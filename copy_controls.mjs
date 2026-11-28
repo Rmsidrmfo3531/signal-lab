@@ -12,6 +12,7 @@ import {displaySymbol} from './public/symbol_display.js';
 export const COPY_CONTROLS_DEFAULTS=Object.freeze({
  sizing:null,
  executionMode:null,
+ marginUSD:null,
  traderBalanceUSD:null,
  maxSymbolMarginPct:0,
  maxLeverage:null,
@@ -53,11 +54,15 @@ export class CopyControls{
   this.now=now;
   this.file=directory?path.join(directory,fileName):null;
   const saved=this.file&&fs.existsSync(this.file)?readStore(this.file):null;
-  const savedSizing=typeof saved?.sizing==='string'&&VALID_SIZINGS.has(saved.sizing.toUpperCase())?saved.sizing.toUpperCase():null;
+  const savedVer=Number(saved?.version)||1;
+  const rawSizing=typeof saved?.sizing==='string'&&VALID_SIZINGS.has(saved.sizing.toUpperCase())?saved.sizing.toUpperCase():null;
+  // User 2026-11-28: switch LIVE default to $1 fixed ladder (1·1·2·4·8). One-time migration for v1 live controls.
+  const savedSizing=String(fileName).includes('live')&&savedVer<2&&rawSizing==='BALANCE_RATIO'?null:rawSizing;
   const savedExec=typeof saved?.executionMode==='string'&&VALID_EXEC_MODES.has(saved.executionMode.toUpperCase())?saved.executionMode.toUpperCase():null;
   this.store={
    sizing:savedSizing,
    executionMode:savedExec,
+   marginUSD:this.#validNullableNum(saved?.marginUSD,.5,100),
    traderBalanceUSD:this.#validNullableNum(saved?.traderBalanceUSD,1000,1e6),
    maxSymbolMarginPct:this.#validNum(saved?.maxSymbolMarginPct,0,100,COPY_CONTROLS_DEFAULTS.maxSymbolMarginPct),
    maxLeverage:this.#validNullableInt(saved?.maxLeverage,1,125),
@@ -83,7 +88,7 @@ export class CopyControls{
  #save(){
   if(!this.file)return;
   fs.mkdirSync(path.dirname(this.file),{recursive:true});
-  atomicWriteStore(this.file,{version:1,...this.store});
+  atomicWriteStore(this.file,{version:2,...this.store});
  }
 
  effectiveSizing(fallback='BALANCE_RATIO'){
@@ -92,6 +97,10 @@ export class CopyControls{
 
  effectiveExecutionMode(fallback='INSTANT'){
   return this.store.executionMode??fallback;
+ }
+
+ effectiveMarginUSD(fallback=1){
+  return this.store.marginUSD??fallback;
  }
 
  effectiveTraderBalanceUSD(fallback=20000){
@@ -216,6 +225,14 @@ export class CopyControls{
     next.executionMode=em;
    }
   }
+  if(Object.hasOwn(patch,'marginUSD')){
+   if(patch.marginUSD===null||patch.marginUSD==='')next.marginUSD=null;
+   else{
+    const v=Number(patch.marginUSD);
+    if(!Number.isFinite(v)||v<.5||v>100)throw err('첫 진입 고정 증거금은 $0.5 ~ $100 범위여야 합니다');
+    next.marginUSD=+v.toFixed(2);
+   }
+  }
   if(Object.hasOwn(patch,'traderBalanceUSD')){
    if(patch.traderBalanceUSD===null||patch.traderBalanceUSD==='')next.traderBalanceUSD=null;
    else{
@@ -291,6 +308,7 @@ export class CopyControls{
   return {
    sizing:this.store.sizing,
    executionMode:this.store.executionMode,
+   marginUSD:this.store.marginUSD,
    traderBalanceUSD:this.store.traderBalanceUSD,
    maxSymbolMarginPct:this.store.maxSymbolMarginPct,
    maxLeverage:this.store.maxLeverage,

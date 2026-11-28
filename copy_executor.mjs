@@ -165,9 +165,11 @@ export function copyConfig(env=process.env,liveMode='OFF'){
  // Real-money copying requires an explicit confirmation. COPY_TRADING=off turns copying off.
  const mode=String(env.COPY_MODE||'').toUpperCase()==='LIVE'&&env.COPY_LIVE_CONFIRM===COPY_LIVE_PHRASE?'LIVE':liveMode==='TESTNET'?'TESTNET':'OFF';
  const enabled=String(env.COPY_TRADING||'').toLowerCase()!=='off'&&mode!=='OFF';
- // Live orders always size from current available margin. Fixed first-margin modes remain available on testnet.
+ // Live copy defaults to $1 fixed first-margin (1·1·2·4·8 proportional to trader adds, user 2026-11-28), with BALANCE_RATIO selectable.
  const sz=String(env.COPY_SIZING||'').trim().toUpperCase();
- const sizing=mode!=='LIVE'&&['MIN_ORDER','FIRST_1USD'].includes(sz)?sz:COPY_DEFAULTS.sizing;
+ const sizing=mode==='LIVE'
+  ?(['FIRST_1USD','BALANCE_RATIO'].includes(sz)?sz:'FIRST_1USD')
+  :(['MIN_ORDER','FIRST_1USD'].includes(sz)?sz:COPY_DEFAULTS.sizing);
  return {enabled,mode,sizing,traderBalanceUSD:n('COPY_TRADER_BALANCE_USD',COPY_DEFAULTS.traderBalanceUSD,100,1e9),marginUSD:n('COPY_MARGIN_USD',COPY_DEFAULTS.marginUSD,.1,1000),
   // MIN_ORDER's first buy is at least this much margin (user 2026-11-14: BTC/ETH minimums were too small); 0 = the bare minimum.
   firstMarginUSD:n('COPY_FIRST_MARGIN_USD',COPY_DEFAULTS.firstMarginUSD,0,1000),maxLossPct:n('COPY_MAX_LOSS_PCT',COPY_DEFAULTS.maxLossPct,1,90),
@@ -221,7 +223,12 @@ export class CopyExecutor{
    }
   }
  }
- #effectiveSizing(){if(this.config.mode==='LIVE'&&this.config.sizing==='BALANCE_RATIO')return 'BALANCE_RATIO';return this.controls?.effectiveSizing?.(this.config.sizing)??this.config.sizing}
+ #effectiveSizing(){
+  const s=this.controls?.effectiveSizing?.(this.config.sizing)??this.config.sizing;
+  if(this.config.mode==='LIVE'&&!['FIRST_1USD','BALANCE_RATIO'].includes(s))return 'FIRST_1USD';
+  return s;
+ }
+ #effectiveMarginUSD(){return this.controls?.effectiveMarginUSD?.(this.config.marginUSD)??this.config.marginUSD}
  #effectiveMakerFirst(){
   const ctrlMode=this.controls?.effectiveExecutionMode?.(null);
   if(ctrlMode==='INSTANT')return false;
@@ -307,7 +314,7 @@ export class CopyExecutor{
   const sizing=this.#effectiveSizing(),traderBalanceUSD=this.#effectiveTraderBalanceUSD(),executionMode=this.#effectiveMakerFirst()?'MAKER_FIRST':'INSTANT';
   const basis=this.config.mode==='LIVE'?availableMargin(this.funds):pos(this.funds?.equity);
   const effectiveRatio=sizing==='BALANCE_RATIO'&&basis>0&&traderBalanceUSD>0?+(basis/traderBalanceUSD).toFixed(4):null;
-  return {funds:this.funds??null,firstMarginUSD:this.config.firstMarginUSD,maxAdds:this.config.maxAdds,mode:this.config.mode,armed:this.armed,stops:this.config.stops,breakVolumeMult:this.config.breakVolumeMult,sizing,executionMode,traderBalanceUSD,effectiveRatio,maxLeverage:this.#effectiveMaxLeverage(),stopMinPct:this.config.stopMinPct,enabled:this.config.enabled,killed:this.store.killed,userPaused:this.store.userPaused===true,breaker:this.breakerReason(),pending:this.store.pending.length,deferredEntries:this.store.deferredEntries.length,maxTotalMarginPct:this.config.maxTotalMarginPct,ledgerLossPct:this.config.ledgerLossPct,marginUSD:this.config.marginUSD,maxLossPct:this.config.maxLossPct,positions:Object.values(this.store.positions),
+  return {funds:this.funds??null,firstMarginUSD:this.config.firstMarginUSD,maxAdds:this.config.maxAdds,mode:this.config.mode,armed:this.armed,stops:this.config.stops,breakVolumeMult:this.config.breakVolumeMult,sizing,executionMode,traderBalanceUSD,effectiveRatio,maxLeverage:this.#effectiveMaxLeverage(),stopMinPct:this.config.stopMinPct,enabled:this.config.enabled,killed:this.store.killed,userPaused:this.store.userPaused===true,breaker:this.breakerReason(),pending:this.store.pending.length,deferredEntries:this.store.deferredEntries.length,maxTotalMarginPct:this.config.maxTotalMarginPct,ledgerLossPct:this.config.ledgerLossPct,marginUSD:this.#effectiveMarginUSD(),maxLossPct:this.config.maxLossPct,positions:Object.values(this.store.positions),
   closed:closed.slice().reverse().map(p=>({...p,settlement:this.settlementStatus(p)})),closedTotal:closed.length,events:this.store.events.slice(-200).reverse(),monitorStartAt:this.store.monitorStartAt||null,
   ...(this.controls?{controls:this.controls.status(this.now())}:{}),
   ...(this.audit?{audit:this.auditStatus()}:{})}}
@@ -1195,7 +1202,8 @@ export class CopyExecutor{
    scale=ratio.scale;
   }
   const minOnly=sizing==='MIN_ORDER';
-  let qty=scale!=null?this.#qty(c,m.quantity*scale/mult):minOnly?this.#qty(c,this.config.firstMarginUSD*leverage/price):this.#qty(c,this.config.marginUSD*leverage/price);
+  const fixedMarginUSD=this.#effectiveMarginUSD();
+  let qty=scale!=null?this.#qty(c,m.quantity*scale/mult):minOnly?this.#qty(c,this.config.firstMarginUSD*leverage/price):this.#qty(c,fixedMarginUSD*leverage/price);
   const minQ=pos(c.minQuantityBase)??0,minN=pos(c.minNotionalUSDT)??0;
   // Below the venue minimum: if BALANCE_RATIO shrank a small trader entry below the minimum (scale < 1),
   // match the trader's exact 1x quantity for this position and its adds instead of entering a tiny venue minimum.
@@ -1221,7 +1229,7 @@ export class CopyExecutor{
   if(scale!=null&&m.marginUSD>0&&m.leverage>0){const implied=m.quantity*(price/mult)/(m.marginUSD*m.leverage);
    if(implied<.7||implied>1.3)throw Object.assign(Error('QUANTITY_UNIT_UNCLEAR'),{code:'QUANTITY_UNIT_UNCLEAR'})}
   // A venue minimum far above the planned size (an expensive stock perp, a low leverage) is not taken.
-  if(minOrder&&qty*price/leverage>this.config.minOrderMaxMarginUSD){this.#event('SKIPPED',{symbol:m.symbol,reason:'MIN_ORDER_TOO_LARGE',need:+(qty*price/leverage).toFixed(2)});return {ok:false,reason:'MIN_ORDER_TOO_LARGE'}}
+  if(minOrder&&qty*price/leverage>Math.max(this.config.minOrderMaxMarginUSD,fixedMarginUSD*1.05)){this.#event('SKIPPED',{symbol:m.symbol,reason:'MIN_ORDER_TOO_LARGE',need:+(qty*price/leverage).toFixed(2)});return {ok:false,reason:'MIN_ORDER_TOO_LARGE'}}
   if(!(qty>0))throw Object.assign(Error('QUANTITY_INVALID'),{code:'QUANTITY_INVALID'});
   // Skip redundant setMarginType / setLeverage calls when already configured within 30 min; run both in parallel on first entry.
   const levSide=leverageSideFor({hedge,direction:m.direction});
@@ -1255,7 +1263,7 @@ export class CopyExecutor{
    }
   }
   const p={id:`${key}|${at}`,symbol:m.symbol,venueSymbol,direction:m.direction,hedge,leverage,tickSize:c.tickSize,status:'OPEN',openedAt:this.now(),
-   scale,mult,sizing,firstQty:qty,qtyStep:pos(c.quantityStep),venueAlias:c.alias??null,minOrder,matchTraderQty,theirEntry:m.entry,theirQty:m.quantity??null,theirFirstQty:m.quantity??null,theirTotal:m.quantity??null,lastTheirEntry:m.entry??null,lastTheirQty:m.quantity??null,lastTheirAt:at,theirMarginUSD:m.marginUSD??null,qty:0,avg:null,adds:0,reduces:0,stop:null,stopOrderId:null,steps:[],fillTracked:true};
+   scale,mult,sizing,firstMarginUSD:sizing==='FIRST_1USD'?fixedMarginUSD:null,firstQty:qty,qtyStep:pos(c.quantityStep),venueAlias:c.alias??null,minOrder,matchTraderQty,theirEntry:m.entry,theirQty:m.quantity??null,theirFirstQty:m.quantity??null,theirTotal:m.quantity??null,lastTheirEntry:m.entry??null,lastTheirQty:m.quantity??null,lastTheirAt:at,theirMarginUSD:m.marginUSD??null,qty:0,avg:null,adds:0,reduces:0,stop:null,stopOrderId:null,steps:[],fillTracked:true};
   // Only fetch 1h/4h volume zones when exchange/zone stops are actually enabled (saves 1.5~3.0s on default stops=off!).
   if(this.config.stops){
    try{const zones=await Promise.race([this.zonesOf(m.symbol,{tickSize:c.tickSize}),new Promise(r=>setTimeout(()=>r([]),3000).unref?.())]);
@@ -1602,12 +1610,16 @@ export class CopyExecutor{
    if(reason){this.#event('ADD_SKIPPED',{symbol:p.symbol,reason});return {ok:false,reason}}
    scale=ratioRes.scale;
    if(p.scale!=null||p.matchTraderQty)p.scale=scale;
+  }else{
+   const blockReason=this.#sendBlock(p,entry);
+   if(blockReason){this.#event('ADD_SKIPPED',{symbol:p.symbol,reason:blockReason});return {ok:false,reason:blockReason}}
   }
   // Manual-linked ratio (user 2026-11-26): our add = manualBaseQty * (theirAdd / theirFirstQty) in venue units.
   const manualRatioQty=isManualRatio?p.manualBaseQty*(theirQty/p.theirFirstQty):null;
   // MIN_ORDER positions: our first quantity x their add / their first quantity (in venue units).
   const byFirst=manualRatioQty==null&&scale==null&&p.sizing==='MIN_ORDER'&&p.firstQty>0&&p.theirFirstQty>0?p.firstQty*theirQty/p.theirFirstQty:null;
-  const marginUSD=manualRatioQty==null&&scale==null&&byFirst==null&&p.theirFirstQty>0?this.config.marginUSD*theirQty/p.theirFirstQty:null;
+  const fixedMargin=pos(p.firstMarginUSD)??this.#effectiveMarginUSD();
+  const marginUSD=manualRatioQty==null&&scale==null&&byFirst==null&&p.theirFirstQty>0?fixedMargin*theirQty/p.theirFirstQty:null;
   const sized=manualRatioQty??(scale!=null?theirQty*scale/(p.mult||1):byFirst??(marginUSD!=null?marginUSD*p.leverage/price:null));
   let buy;
   // Adds below the venue minimum are carried in venue units.
