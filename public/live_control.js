@@ -465,27 +465,29 @@ export function copyHTML(c){
  const cooldownBanner=ctrl?.cooldownActive?`<p class="live-warn-text">⏸ 자동 쿨다운 중 (${esc(ctrl.cooldownReason||'손실 제한')} · ${esc(ctrl.cooldownLeftMin)}분 남음) <button type="button" class="outline-btn small" data-copy-clear-cooldown>쿨다운 해제</button></p>`:'';
  const controlsPanel=isLive&&ctrl?(()=>{
   const tb=Number(c.traderBalanceUSD)||20000;
-  const curSizing=c.sizing||'BALANCE_RATIO';
+  const mUsd=fin(c.marginUSD)&&Number(c.marginUSD)>0?Number(c.marginUSD):1;
+  const curSizing=c.sizing||'FIRST_1USD';
   const basisVal=isLive?(fin(c.funds?.available)?Number(c.funds.available):Number(c.funds?.equity)):Number(c.funds?.equity);
   const ratioPct=curSizing==='BALANCE_RATIO'&&basisVal>0&&tb>0?(basisVal/tb*100).toFixed(1):null;
-  const sizingModes=[['BALANCE_RATIO','잔고 비례 (자동)'],['MIN_ORDER','최소 주문'],['FIRST_1USD','$1 고정']];
+  const sizingModes=[['FIRST_1USD',`$${mUsd} 고정 (1·1·2·4·8)`],['BALANCE_RATIO','잔고 비례 (자동)'],['MIN_ORDER','최소 주문']];
   const sizingBtns=sizingModes.map(([m,lbl])=>{
-   const locked=isLive&&m!=='BALANCE_RATIO';
-   return `<button type="button" class="outline-btn small${curSizing===m?' is-current':''}" data-copy-sizing="${m}"${locked?' disabled title="실계좌는 안전을 위해 가용 증거금 비례(자동) 방식만 사용합니다"':''}>${lbl}</button>`;
+   const locked=isLive&&m==='MIN_ORDER';
+   return `<button type="button" class="outline-btn small${curSizing===m?' is-current':''}" data-copy-sizing="${m}"${locked?' disabled title="실계좌는 고정 증거금(1·1·2·4·8) 또는 잔고 비례 방식만 사용합니다"':''}>${lbl}</button>`;
   }).join('');
   const curExec=c.executionMode||(ctrl.executionMode==='MAKER_FIRST'?'MAKER_FIRST':'INSTANT');
   const execBtns=[['INSTANT','⚡ 즉시 시장가 (기본)'],['MAKER_FIRST','메이커 우선 (1초)']].map(([m,lbl])=>`<button type="button" class="outline-btn small${curExec===m?' is-current':''}" data-copy-exec-mode="${m}" title="${m==='INSTANT'?'트레이더 알림 수신 즉시 시장가 체결 (가장 빠름)':'지정가(PostOnly 0.02%) 1초 대기 후 미체결분 시장가 체결'}">${lbl}</button>`).join('');
-  const sizingSummary=curSizing==='BALANCE_RATIO'?(ratioPct?`잔고 비례 ${ratioPct}% (기준 $${Number(tb).toLocaleString()})`:`잔고 비례 · 기준 $${Number(tb).toLocaleString()}`):curSizing==='MIN_ORDER'?'최소 주문':'$1 고정';
+  const sizingSummary=curSizing==='FIRST_1USD'?`$${mUsd} 고정 (1·1·2·4·8)`:curSizing==='BALANCE_RATIO'?(ratioPct?`잔고 비례 ${ratioPct}% (기준 $${Number(tb).toLocaleString()})`:`잔고 비례 · 기준 $${Number(tb).toLocaleString()}`):'최소 주문';
   const presets=[[40000,'0.5배 ($40k)'],[20000,'1배 ($20k)'],[13333,'1.5배 ($13.3k)'],[10000,'2배 ($10k)']];
-  const presetBtns=presets.map(([v,lbl])=>`<button type="button" class="outline-btn small${Math.abs(tb-v)<=5?' is-current':''}" data-copy-tb="${v}">${lbl}</button>`).join('');
+  const presetBtns=presets.map(([v,lbl])=>`<button type="button" class="outline-btn small${curSizing==='BALANCE_RATIO'&&Math.abs(tb-v)<=5?' is-current':''}" data-copy-tb="${v}">${lbl}</button>`).join('');
   const isAllow=ctrl.filterMode==='ALLOWLIST',symList=isAllow?(ctrl.allowedSymbols||[]):(ctrl.blockedSymbols||[]);
   const chips=symList.length?symList.map(s=>`<span class="ctrl-chip">${esc(symText(s))}<button type="button" data-copy-sym-remove="${esc(s)}" data-copy-sym-kind="${isAllow?'allowed':'blocked'}" aria-label="${esc(symText(s))} 제거">×</button></span>`).join(''):`<span class="muted">${isAllow?'등록된 허용 종목 없음 (전체 차단)':'제외된 종목 없음'}</span>`;
   return `<details class="copy-controls-fold"${controlsOpen?' open':''}><summary data-controls-toggle>카피 비중 · 위험 제어 <small>${curExec==='MAKER_FIRST'?'메이커우선':'⚡즉시체결'} · ${sizingSummary}${ctrl.maxSymbolMarginPct>0?` · 종목한도 ${ctrl.maxSymbolMarginPct}%`:''}${ctrl.maxLeverage?` · 최대 ${ctrl.maxLeverage}배`:''}</small></summary>
    <div class="copy-ctrl-body">
     <div class="ctrl-row"><span class="ctrl-label">체결 속도</span><div class="ctrl-presets">${execBtns}</div></div>
     <div class="ctrl-row"><span class="ctrl-label">수량 방식</span><div class="ctrl-presets">${sizingBtns}</div></div>
-    <div class="ctrl-row"><span class="ctrl-label">비중 프리셋</span><div class="ctrl-presets">${presetBtns}</div></div>
+    <div class="ctrl-row"><span class="ctrl-label">비례 프리셋</span><div class="ctrl-presets">${presetBtns}</div></div>
     <form class="ctrl-form" data-copy-controls-form>
+     <label>첫 진입 고정 증거금 ($) <input name="marginUSD" type="number" min="0.5" max="100" step="any" value="${esc(mUsd)}" title="고정 모드 첫 진입 증거금 ($1 시작 → 트레이더 비율대로 1·1·2·4·8 추매)"></label>
      <label>기준 잔고 ($) <input name="traderBalanceUSD" type="number" min="1000" max="1000000" step="1" value="${esc(tb)}"></label>
      <label>종목당 최대 증거금 (%) <input name="maxSymbolMarginPct" type="number" min="0" max="100" step="any" value="${esc(ctrl.maxSymbolMarginPct??0)}" title="0 = 제한 없음"></label>
      <label>최대 레버리지 (배) <input name="maxLeverage" type="number" min="0" max="125" step="1" value="${esc(ctrl.maxLeverage??0)}" title="0 = 기본(125배)"></label>
@@ -577,12 +579,13 @@ export function copyHTML(c){
  // balance is the testnet account's, shown once in the status box above.
  const liveBasis=fin(f?.available)?Number(f.available):Number(f?.equity);
  const liveRatioVal=isLive&&c.sizing==='BALANCE_RATIO'&&liveBasis>0&&Number(c.traderBalanceUSD)>0?`${(liveBasis/Number(c.traderBalanceUSD)*100).toFixed(1)}%`:null;
+ const liveFixedVal=isLive&&c.sizing==='FIRST_1USD'?`$${esc(fin(c.marginUSD)&&Number(c.marginUSD)>0?Number(c.marginUSD):1)} 고정 (1·1·2·4·8)`:null;
  const dailyVals=isLive&&c.daily?.at&&c.daily?.byDay&&typeof c.daily.byDay==='object'?Object.values(c.daily.byDay).map(Number).filter(Number.isFinite):[];
  const exNet=dailyVals.length?Math.round(dailyVals.reduce((s,v)=>s+v,0)*1e4)/1e4:null;
  const unsettledCount=isLive?closed.filter(x=>!confirmedCopyResult(x)&&x.netSource!=='PENDING').length:0;
  const displayNet=exNet!=null?exNet:(counted?net:null);
  const netTitle=exNet!=null?' title="BingX 거래소 기준 실현 손익 + 수수료 + 펀딩 합계 (미확정 원장 왜곡 없음)"':'';
- const stats=`<div class="copy-stats">${isLive?stat('잔고',usd(f?.equity)):''}${stat('사용 가능',usd(f?.available))}${liveRatioVal?stat('카피 비율',liveRatioVal):''}${vpList?'':stat('미실현',money(open.length?unreal:null),`class="${cls(unreal)}"`)}
+ const stats=`<div class="copy-stats">${isLive?stat('잔고',usd(f?.equity)):''}${stat('사용 가능',usd(f?.available))}${liveFixedVal?stat('카피 방식',liveFixedVal):liveRatioVal?stat('카피 비율',liveRatioVal):''}${vpList?'':stat('미실현',money(open.length?unreal:null),`class="${cls(unreal)}"`)}
   ${stat(isLive?'정산 확인':'종료',counted+'건')}${stat('승률',counted?Math.round(wins/counted*100)+'%':'—')}${stat('PF',loss>0?(gross/loss).toFixed(2):counted?'∞':'—')}${stat(exNet!=null?'누적 손익 (거래소)':'누적 손익',money(displayNet),`class="${cls(displayNet)}"${netTitle}`)}</div>`+
   (c.manual?`<p class="copy-split">카피 <b class="${cls(st.copy.net)}">${money(st.copy.n?st.copy.net:null)}</b> (${st.copy.n}건) · 수동 <b class="${cls(st.manual.net)}">${money(st.manual.n?st.manual.net:null)}</b> (${st.manual.n}건)${st.pending?` · <span class="muted">정산 중 ${st.pending}건</span>`:''}${exNet!=null&&unsettledCount>0?` · <span class="muted">원장 미확정 ${unsettledCount}건 제외</span>`:''}</p>`:'')+
   (!isLive&&(st.all.n||st.all.unknown)?`<p class="copy-rules muted">거래소 확인 ${st.all.settled}건 · 추정 ${st.all.estimated}건${st.all.unknown?` · 손익 미확인 ${st.all.unknown}건`:''}</p>`:'');
@@ -599,7 +602,7 @@ export function copyHTML(c){
  const ls_=c.listener||null;
  const listenerLine=ls_?`<p class="copy-stamp" data-copy-listener>카피 수신 ${ls_.state==='OK'?'<b class="paper-profit">OK</b>':ls_.state==='DOWN'?'<b class="paper-loss">끊김</b>':'<b>확인 대기</b>'} · 마지막 신호 ${ls_.lastBeatAt?esc(new Date(ls_.lastBeatAt).toLocaleTimeString('ko-KR',{hour12:false})):'없음'}${ls_.state==='DOWN'&&ls_.reason==='TELEGRAM_DISCONNECTED'?' <small class="muted">(텔레그램 연결 끊김)</small>':''}</p>`:'';
  const sizingBasis=isLive?'내 가용 증거금':'내 잔고';
- const rules=`<details class="copy-rules-fold"><summary>규칙 보기</summary><p class="copy-rules">수량 ${c.sizing==='BALANCE_RATIO'?`트레이더 수량 × ${sizingBasis} ÷ $${Number(c.traderBalanceUSD).toLocaleString()} (최소 주문 미달 시 트레이더 1배 수량·추매 1배)`:c.sizing==='MIN_ORDER'?`첫 증거금 $${esc(c.firstMarginUSD??0)} (거래소 최소 주문보다 작으면 최소 주문), 추매는 트레이더 비율`:`첫 증거금 $${esc(c.marginUSD)}`} · 추매 최대 ${esc(c.maxAdds??10)}회 · 손절 ${c.stops?`포지션당 잔고 ${esc(c.maxLossPct)}%`:'없음(트레이더 청산만)'} · 한도 증거금 ${esc(c.maxTotalMarginPct)}%·손실 ${esc(c.ledgerLossPct)}%</p></details>`;
+ const rules=`<details class="copy-rules-fold"><summary>규칙 보기</summary><p class="copy-rules">수량 ${c.sizing==='BALANCE_RATIO'?`트레이더 수량 × ${sizingBasis} ÷ $${Number(c.traderBalanceUSD).toLocaleString()} (최소 주문 미달 시 트레이더 1배 수량·추매 1배)`:c.sizing==='MIN_ORDER'?`첫 증거금 $${esc(c.firstMarginUSD??0)} (거래소 최소 주문보다 작으면 최소 주문), 추매는 트레이더 비율`:`첫 증거금 $${esc(c.marginUSD)} 고정 · 추매는 트레이더 비율대로 (1·1·2·4·8)`} · 추매 최대 ${esc(c.maxAdds??10)}회 · 손절 ${c.stops?`포지션당 잔고 ${esc(c.maxLossPct)}%`:'없음(트레이더 청산만)'} · 한도 증거금 ${esc(c.maxTotalMarginPct)}%·손실 ${esc(c.ledgerLossPct)}%</p></details>`;
  const row=p=>`<li>${symTag(p.symbol)}${p.closing?'<small>청산 중</small>':''}${side(p.direction)}<span>${esc(p.leverage)}배</span><span>수량 ${esc(p.qty)}${p.avg?` · 평단 ${esc(p.avg)}`:''}</span><span>추매 ${esc(p.adds||0)}회 · 부분청산 ${p.reduces==null?'—':esc(p.reduces)+'회'}</span><span class="muted">${held(p.openedAt,Date.now())}째</span>${p.unrealized!=null?`<b class="${cls(p.unrealized)} end">${money(p.unrealized)}</b>`:''}</li>`;
  // Manual closes: the yellow 수동 badge; the result is BingX's own (income) unless marked 추정 / 정산 중.
  const isMan=x=>x.origin==='manual',manBadge=x=>isMan(x)?'<span class="vp-badge manual">수동</span>':'';
@@ -1109,7 +1112,7 @@ function bindCopyButtons(el){
   try{const r=await fetch(path,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})}),d=await r.json().catch(()=>({}));
    if(!r.ok)throw Error(d.message||d.error||'HTTP '+r.status);
    ok=true;copyMutationSeq++;
-   const text=d.summary?'✓ '+d.summary:d.armed===true?'✓ 활성화됐습니다':d.armed===false?'✓ 비활성화됐습니다':path==='/api/copy/controls'&&Number.isFinite(Number(d.traderBalanceUSD))&&body&&'traderBalanceUSD' in body?`✓ 저장됨 (기준 $${Number(d.traderBalanceUSD).toLocaleString()})`:'✓ 저장됨';
+   const text=d.summary?'✓ '+d.summary:d.armed===true?'✓ 활성화됐습니다':d.armed===false?'✓ 비활성화됐습니다':path==='/api/copy/controls'&&body?.sizing==='FIRST_1USD'?`✓ $${Number(d.marginUSD??1)} 고정 (1·1·2·4·8) 적용됨`:path==='/api/copy/controls'&&body?.sizing==='BALANCE_RATIO'?`✓ 잔고 비례 적용됨 (기준 $${Number(d.traderBalanceUSD??20000).toLocaleString()})`:path==='/api/copy/controls'&&body&&('marginUSD' in body||'traderBalanceUSD' in body)?`✓ 저장됨 (첫 진입 $${Number(d.marginUSD??1)} · 기준 $${Number(d.traderBalanceUSD??20000).toLocaleString()})`:'✓ 저장됨';
    copyFlash={sel:msgSel,text,err:false,at:Date.now()};
    if(msg){msg.classList.remove('err');msg.textContent=text}}
   catch(e){
@@ -1178,6 +1181,7 @@ function bindCopyButtons(el){
   e.preventDefault();
   const val=n=>form.elements.namedItem(n)?.value;
   const body={
+   marginUSD:Number(val('marginUSD')),
    traderBalanceUSD:Number(val('traderBalanceUSD')),
    maxSymbolMarginPct:Number(val('maxSymbolMarginPct')),
    maxLeverage:Number(val('maxLeverage'))||null,

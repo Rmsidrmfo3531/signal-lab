@@ -1561,7 +1561,7 @@ async function uploadReport(force=false){
   if(COPY.mode==='LIVE'){
    report.copyAudit=copyTrader.auditStatus();
    const cs=copyTrader.status();
-   report.copySizing={mode:cs.sizing,balanceBasis:'AVAILABLE_MARGIN',traderBalanceUSD:cs.traderBalanceUSD,
+   report.copySizing={mode:cs.sizing,balanceBasis:cs.sizing==='BALANCE_RATIO'?'AVAILABLE_MARGIN':'FIXED_MARGIN',marginUSD:cs.marginUSD,traderBalanceUSD:cs.traderBalanceUSD,
     equityUSD:cs.funds?.equity??null,availableUSD:cs.funds?.available??null,
     ratioPct:cs.effectiveRatio!=null?+(cs.effectiveRatio*100).toFixed(2):null};
   }
@@ -2626,10 +2626,10 @@ const server=http.createServer(async(req,res)=>{
   if(pathname==='/api/copy/resume'&&req.method==='POST'){if(COPY.mode==='LIVE'){const body=await bodyJson(req);if(body.confirm!=='COPY_RESUME')return response(res,400,{error:'CONFIRM_REQUIRED'})}return response(res,200,copyTrader.resume())}
   if(pathname==='/api/copy/arm'&&req.method==='POST'){const body=await bodyJson(req);if(body.confirm!=='COPY_ARM')return response(res,400,{error:'CONFIRM_REQUIRED'});if(updateJob.active||live.updating||shuttingDown)return response(res,409,{error:'UPDATE_IN_PROGRESS'});if(COPY.mode==='LIVE'&&realSafety?.isTripped())return response(res,409,{error:'DAILY_LOSS_CIRCUIT_BREAKER',message:'오늘 일일 손실 차단이 발동 중입니다. 계좌 안전 가드에서 차단 해제 후 다시 시도하세요'});try{return response(res,200,copyTrader.arm())}catch(e){return response(res,e.httpStatus||409,{error:e.code||'ARM_REFUSED',message:e.message})}}
   if(pathname==='/api/copy/disarm'&&req.method==='POST')return response(res,200,copyTrader.disarm({user:true}));
-  if(pathname==='/api/copy/controls'&&req.method==='GET')return response(res,200,{controls:copyControls.status(),traderBalanceUSD:copyControls.effectiveTraderBalanceUSD(COPY.traderBalanceUSD),maxLeverage:copyControls.effectiveMaxLeverage(COPY.maxLeverage)});
+  if(pathname==='/api/copy/controls'&&req.method==='GET')return response(res,200,{controls:copyControls.status(),marginUSD:copyControls.effectiveMarginUSD(COPY.marginUSD),traderBalanceUSD:copyControls.effectiveTraderBalanceUSD(COPY.traderBalanceUSD),maxLeverage:copyControls.effectiveMaxLeverage(COPY.maxLeverage)});
   if(pathname==='/api/copy/controls'&&req.method==='POST'){
    const body=await bodyJson(req);
-   try{const controls=copyControls.configure(body);reportsDirty=true;return response(res,200,{controls,traderBalanceUSD:copyControls.effectiveTraderBalanceUSD(COPY.traderBalanceUSD),maxLeverage:copyControls.effectiveMaxLeverage(COPY.maxLeverage)})}
+   try{const controls=copyControls.configure(body);reportsDirty=true;return response(res,200,{controls,marginUSD:copyControls.effectiveMarginUSD(COPY.marginUSD),traderBalanceUSD:copyControls.effectiveTraderBalanceUSD(COPY.traderBalanceUSD),maxLeverage:copyControls.effectiveMaxLeverage(COPY.maxLeverage)})}
    catch(e){return response(res,e.httpStatus||500,{error:e.code||'COPY_CONTROLS_SAVE_FAILED',message:e.message})}
   }
   if(pathname==='/api/account/alerts'&&req.method==='GET'){

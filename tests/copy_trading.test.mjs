@@ -401,7 +401,7 @@ test('live BALANCE_RATIO: a 1x trader-quantity match is capped at COPY_MIN_ORDER
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'copy-live-1x-'));
  try{
   const openSmall=`📌 포지션 진입\n━━━━━━━━━━━━━━━━\nTNSRUSDT 🔴 Short ×7\n━━━━━━━━━━━━━━━━\n진입가 0.05100 USDT\n현재가 0.05100 USDT\n수량 200`;
-  const v=venue(),config=copyConfig({COPY_MODE:'LIVE',COPY_LIVE_CONFIRM:'REAL_MONEY_COPY'});
+  const v=venue(),config=copyConfig({COPY_MODE:'LIVE',COPY_LIVE_CONFIRM:'REAL_MONEY_COPY',COPY_SIZING:'BALANCE_RATIO'});
   assert.equal(config.minOrderMaxMarginUSD,5);
   const makeEx=()=>new CopyExecutor({config,client:v.client,contractOf:async()=>contract,directory:dir,
    balance:async()=>({equity:3081,available:2921}),now:()=>1e12});
@@ -447,11 +447,35 @@ test('copy: a card whose quantity does not match its margin x leverage is not tr
  await ex.handle({id:6,date:1e12+800000,text:card(1000,'0.05300')});assert.equal(v.size,140,'the next small one carried again');
 });
 
-test('live copy uses fresh available margin for new entries and each increase even with a legacy fixed sizing setting',async()=>{
- const env={COPY_MODE:'LIVE',COPY_LIVE_CONFIRM:'REAL_MONEY_COPY',COPY_SIZING:'MIN_ORDER'};
+test('live copy defaults to FIRST_1USD ($1 fixed start) and follows 1·1·2·4·8 margin ladder even when available margin drops',async()=>{
+ const baseEnv={COPY_MODE:'LIVE',COPY_LIVE_CONFIRM:'REAL_MONEY_COPY'};
+ const config=copyConfig(baseEnv);
+ assert.equal(config.sizing,'FIRST_1USD');
+ assert.equal(copyConfig({...baseEnv,COPY_SIZING:'MIN_ORDER'}).sizing,'FIRST_1USD','MIN_ORDER falls back to FIRST_1USD on LIVE');
+ assert.equal(copyConfig({...baseEnv,COPY_SIZING:'BALANCE_RATIO'}).sizing,'BALANCE_RATIO','BALANCE_RATIO remains selectable on LIVE');
+ // TNSR at 0.05 USDT, 5x leverage: $1 margin = 100 coins, $2 = 200, $4 = 400, $8 = 800
+ let available=3000;
+ const v=venue(),ex=new CopyExecutor({config,client:v.client,contractOf:async()=>contract,
+  balance:async()=>({equity:3100,available}),now:()=>1e12});
+ const card=(id,text)=>ex.handle({id,date:1e12+id*1000,text});
+ const buys=()=>v.calls.filter(c=>c.type==='MARKET'&&!c.reduceOnly).map(c=>Number(c.quantity));
+ const open1=`📌 포지션 진입\nTNSRUSDT 🔴 Short ×5\n진입가 0.05000 USDT\n현재가 0.05000 USDT\n수량 100`;
+ const add=(from,to)=>`📈 포지션 변경\nTNSRUSDT 🔴 Short ×5\n수량 ${from} → ${to}\n진입가 0.05000 → 0.05000 USDT\n현재가 0.05000 USDT`;
+ assert.equal((await card(1,open1)).ok,true);
+ // Manual positions consume most free margin (available drops $3000 -> $350), yet fixed $1 ladder stays exact 1·1·2·4·8
+ available=350;
+ assert.equal((await card(2,add(100,200))).ok,true);   // +1x -> $1 margin (100 coins)
+ assert.equal((await card(3,add(200,400))).ok,true);   // +2x -> $2 margin (200 coins)
+ assert.equal((await card(4,add(400,800))).ok,true);   // +4x -> $4 margin (400 coins)
+ assert.equal((await card(5,add(800,1600))).ok,true);  // +8x -> $8 margin (800 coins)
+ assert.deepEqual(buys(),[100,100,200,400,800],'exact 1·1·2·4·8 fixed margin ladder ($1,$1,$2,$4,$8)');
+ assert.equal(ex.status().positions[0].firstMarginUSD,1);
+});
+
+test('live copy in BALANCE_RATIO mode uses fresh available margin for new entries and each increase',async()=>{
+ const env={COPY_MODE:'LIVE',COPY_LIVE_CONFIRM:'REAL_MONEY_COPY',COPY_SIZING:'BALANCE_RATIO'};
  const config=copyConfig(env);
  assert.equal(config.sizing,'BALANCE_RATIO');
- assert.equal(copyConfig({...env,COPY_SIZING:'FIRST_1USD'}).sizing,'BALANCE_RATIO');
  let available=3000;
  const v=venue(),ex=new CopyExecutor({config,client:v.client,contractOf:async()=>contract,
   balance:async()=>({equity:6500,available}),now:()=>1e12});
@@ -468,14 +492,14 @@ test('live copy uses fresh available margin for new entries and each increase ev
  assert.deepEqual(buys(),[132,264,264]);
 });
 
-test('live copy applies current available margin to the next trader increase of a position saved in MIN_ORDER mode',async()=>{
+test('live copy in BALANCE_RATIO mode applies current available margin to the next trader increase of a position saved in MIN_ORDER mode',async()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'copy-live-margin-'));
  try{
   let available=3000;
-  const v=venue(),config=copyConfig({COPY_MODE:'LIVE',COPY_LIVE_CONFIRM:'REAL_MONEY_COPY'});
+  const v=venue(),config=copyConfig({COPY_MODE:'LIVE',COPY_LIVE_CONFIRM:'REAL_MONEY_COPY',COPY_SIZING:'BALANCE_RATIO'});
   const create=config=>new CopyExecutor({config,client:v.client,contractOf:async()=>contract,directory:dir,
    balance:async()=>({equity:6500,available}),now:()=>1e12});
-  let ex=create({...config,sizing:'MIN_ORDER'});
+  let ex=create({...config,mode:'TESTNET',sizing:'MIN_ORDER'});
   assert.equal((await ex.handle({id:1,date:1e12,text:OPEN})).ok,true);
   const savedSize=v.size;
   available=6000;
