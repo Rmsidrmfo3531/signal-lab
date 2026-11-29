@@ -395,6 +395,29 @@ assert out2 == [10, 11], f'unexpected catchup order: {out2}'
  const r=spawnSync(PY,['-c',pyCode],{encoding:'utf8',env:{PATH:process.env.PATH,PYTHONDONTWRITEBYTECODE:'1',TELEGRAM_API_ID:'1',TELEGRAM_API_HASH:'h',COPY_CHANNEL_ID:'-100123',COPY_LISTENER_TOKEN:TOKEN}});
  assert.equal(r.status,0,r.stderr||r.stdout);
 });
+
+test('copy_listener.py: topic/sender watcher matches chart photos & coin/position calls while dropping off-topic noise',()=>{
+ const pyCode=`
+import importlib.util, sys
+sys.path.insert(0, ${JSON.stringify(path.join(ROOT,'tests/fixtures/fake_telethon'))})
+spec = importlib.util.spec_from_file_location('copy_listener', ${JSON.stringify(LISTENER)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+assert mod.matches_watch_sender('수호랑', 'suhorang', 123, ['수호랑']) is True
+assert mod.matches_watch_sender('다른사람', 'other', 456, ['수호랑']) is False
+assert mod.matches_watch_sender('이름없음', 'suho_kr', 789, ['@suho_kr']) is True
+assert mod.is_watch_topic_match('', has_photo=True) is True
+assert mod.is_watch_topic_match('비트코인 차트입니다. 58k 스윕 후 반등 기대', has_photo=True) is True
+assert mod.is_watch_topic_match('롱 모두 정리', has_photo=False) is True
+assert mod.is_watch_topic_match('숏 스위칭', has_photo=False) is True
+assert mod.is_watch_topic_match('62.1k 돌파 못하면 다시 하방', has_photo=False) is True
+assert mod.is_watch_topic_match('네프콘 적정 구독료 의견 주세요', has_photo=False) is False
+assert mod.is_watch_topic_match('국장은 경쟁력이 없어서 줄였어요', has_photo=False) is False
+assert mod.is_watch_topic_match('둘다하죠', has_photo=False) is False
+`;
+ const r=spawnSync(PY,['-c',pyCode],{encoding:'utf8',env:{PATH:process.env.PATH,PYTHONDONTWRITEBYTECODE:'1',TELEGRAM_API_ID:'1',TELEGRAM_API_HASH:'h',COPY_CHANNEL_ID:'-100123',COPY_LISTENER_TOKEN:TOKEN}});
+ assert.equal(r.status,0,r.stderr||r.stdout);
+});
 }
 
 test('copy.sh unit restarts on a clean exit (Restart=always)',()=>{
