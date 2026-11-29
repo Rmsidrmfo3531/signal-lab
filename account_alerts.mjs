@@ -48,6 +48,13 @@ const err=msg=>Object.assign(Error(msg),{code:'INVALID_ACCOUNT_ALERTS',httpStatu
 const escHtml=s=>String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 const isHtmlMessage=s=>/<(?:b|i|u|s|a|pre|code|blockquote)\b[^>]*>[\s\S]*<\/(?:b|i|u|s|a|pre|code|blockquote)>/.test(String(s||''));
 
+const markPx=v=>{
+ const n=Number(v);
+ if(!Number.isFinite(n)||!(n>0))return null;
+ if(n>=1000)return `$${Number(n.toFixed(1)).toLocaleString('en-US',{maximumFractionDigits:2})}`;
+ return `$${+n.toPrecision(6)}`;
+};
+
 function positionRowParts(p){
  const sym=displaySymbol(p?.symbol||p?.venueSymbol||'');
  const dir=String(p?.direction||p?.side||'').toUpperCase();
@@ -59,7 +66,8 @@ function positionRowParts(p){
  if((p?.roePct==null||!Number.isFinite(roeNum))&&hasU&&Number(p?.margin)>0)roeNum=u/Number(p.margin)*100;
  const roe=Number.isFinite(roeNum)?`${roeNum>=0?'+':'-'}${Math.abs(roeNum).toFixed(1)}%`:null;
  const dot=!hasU?'⚪':u>0?'🟢':u<0?'🔴':'⚪';
- return {sym,side,u:hasU?u:null,pnl,roe,dot};
+ const mark=markPx(p?.mark??p?.markPrice??p?.price);
+ return {sym,side,u:hasU?u:null,pnl,roe,dot,mark};
 }
 
 export function formatPositionPnlLine(p){
@@ -92,22 +100,21 @@ function propPadSuffix(s,targetWidth){
  return EN_SPACE.repeat(en)+THIN_SPACE.repeat(thin);
 }
 
-export function formatPositionCell(p,{symWidth=0,pnlWidth=0,roeWidth=0}={}){
+export function formatPositionCell(p){
  const r=positionRowParts(p);
  const symRaw=r.sym||'—';
- const symPad=symWidth>0?propPadSuffix(symRaw,symWidth):'';
- const pnl=padFig(tabMinus(r.pnl),pnlWidth);
- const roe=r.roe?padFig(tabMinus(r.roe),roeWidth):null;
- return `${r.dot} <b>${escHtml(symRaw)}</b>${symPad} │ ${r.side||'—'} │ <b>${escHtml(pnl)}</b>${roe?` │ ${escHtml(roe)}`:''}`;
+ const sidePart=r.side?` · ${r.side}`:'';
+ const markPart=r.mark?` │ 현재가 ${escHtml(r.mark)}`:'';
+ const pnl=tabMinus(r.pnl);
+ const roe=r.roe?tabMinus(r.roe):null;
+ const line1=`${r.dot} <b>${escHtml(symRaw)}</b>${sidePart}${markPart}`;
+ const line2=`   <b>${escHtml(pnl)}</b>${roe?` │ ${escHtml(roe)}`:''}`;
+ return `${line1}\n${line2}`;
 }
 
 export function formatPositionsTable(positions=[]){
  const list=Array.isArray(positions)?positions:[];
- const parts=list.map(positionRowParts);
- const symWidth=parts.reduce((m,r)=>Math.max(m,propWidth(r.sym||'—')),0);
- const pnlWidth=parts.reduce((m,r)=>Math.max(m,tabMinus(r.pnl).length),0);
- const roeWidth=parts.reduce((m,r)=>Math.max(m,r.roe?tabMinus(r.roe).length:0),0);
- return list.map(p=>formatPositionCell(p,{symWidth,pnlWidth,roeWidth})).join('\n');
+ return list.map(p=>formatPositionCell(p)).join('\n\n');
 }
 
 export function formatPositionsSummary(positions=[]){
