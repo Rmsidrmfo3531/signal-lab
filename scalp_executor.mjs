@@ -287,7 +287,7 @@ export function scalpExecConfig(env=process.env){
   // 매물대 반전 (user 2026-11-17 23:12): on by default, SCALP_ZONE_SIGNALS=off turns it off.
   zoneSignals:!['off','false','0','no'].includes(String(env.SCALP_ZONE_SIGNALS??'').trim().toLowerCase()),zoneMinMovePct:SCALP_ZONE_MIN_MOVE_PCT,zoneTouchPct:ZONE_TOUCH_PCT,
   // 급변 알림 trigger (user 2026-11-24): on by default; only ever acts in TESTNET mode (LIVE is refused above).
-  pumpAlerts:!['off','false','0','no'].includes(String(env.SCALP_PUMP_ALERTS??'').trim().toLowerCase()),
+  pumpAlerts:!['off','false','0','no'].includes(String(env.SCALP_PUMP_ALERTS??'off').trim().toLowerCase()),
   // @ggangalt2_bot strategy (user 2026-11-26, TESTNET only): TWO_PCT (default: 15m >=2% trend candle -> wick flip LONG/SHORT,
   // wick SL <=2.2%, 50% TP1 at 1:2 RR + auto breakeven stop + 50% TP2 at capped 1D level, 20x leverage).
   ...(()=>{

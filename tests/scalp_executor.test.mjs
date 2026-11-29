@@ -1675,7 +1675,7 @@ function pumpMake({direction='LONG',config={},btc=null,contracts=null,clock={t:T
  const isShort=direction==='SHORT',px=price??(isShort?SMALL_PX_S:SMALL_PX);
  const v=venue({fillAt:px});
  const pumpStrategy=config.pumpStrategy??(config.pumpImmediate===false?'REVERSAL':'IMMEDIATE');
- const ex=make(v,{clock,price:px,trend:isShort?down4h:up4h,rows:rows??(isShort?smallRise:smallCrash),config:{zoneSignals:false,stopLossEnabled:false,pumpStrategy,...config}});
+ const ex=make(v,{clock,price:px,trend:isShort?down4h:up4h,rows:rows??(isShort?smallRise:smallCrash),config:{zoneSignals:false,stopLossEnabled:false,pumpAlerts:true,pumpStrategy,...config}});
  ex.contracts=async()=>contracts??new Map([['SOLUSDT',SOL],['BTCUSDT',BTC_C]]);
  ex.tickers=async()=>[{symbol:'BTC-USDT',quoteVolume:'900000000',lastPrice:'60000'},{symbol:'SOL-USDT',quoteVolume:'90000000',lastPrice:String(px)}];
  const base=ex.candles;
@@ -1800,7 +1800,8 @@ test('pump alert (SCALP_PUMP_IMMEDIATE=off): kept for the next 5m closes — an 
 });
 
 test('pump alert: never in LIVE or OFF, never unarmed, SCALP_PUMP_ALERTS=off turns it off, disarm clears the watch',async()=>{
- assert.equal(scalpExecConfig({}).pumpAlerts,true,'default on (testnet)');
+ assert.equal(scalpExecConfig({}).pumpAlerts,false,'default off (record-only unless opted in via SCALP_PUMP_ALERTS=on)');
+ assert.equal(scalpExecConfig({SCALP_PUMP_ALERTS:'on'}).pumpAlerts,true);
  assert.equal(scalpExecConfig({SCALP_PUMP_ALERTS:'off'}).pumpAlerts,false);
  const liveCfg=scalpExecConfig({SCALP_EXEC_MODE:'LIVE'});assert.equal(liveCfg.mode,'OFF');assert.equal(liveCfg.refused,'LIVE_REFUSED');
  assert.throws(()=>new ScalpExecutor({config:{...scalpExecConfig({}),mode:'LIVE'}}),/SCALP_TESTNET_ONLY/);
