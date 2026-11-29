@@ -179,8 +179,8 @@ test('copyHTML renders accountAlerts panel on LIVE',()=>{
 test('open-position PnL summary sends clean blockquote row cells (no code block), respects interval cooldown, and supports /pos command',async()=>{
  const {formatPositionPnlLine,formatPositionsSummary}=await import('../account_alerts.mjs');
  const positions=[
-  {symbol:'NCSKSNDK2USDUSDT',direction:'SHORT',unrealized:-45.2,margin:544.58},
-  {symbol:'BTCUSDT',direction:'LONG',unrealized:100.11,roePct:12.5},
+  {symbol:'NCSKSNDK2USDUSDT',direction:'SHORT',mark:41.25,unrealized:-45.2,margin:544.58},
+  {symbol:'BTCUSDT',direction:'LONG',mark:58656.9,unrealized:100.11,roePct:12.5},
  ];
  assert.equal(formatPositionPnlLine(positions[1]),'🟢 <b>BTCUSDT</b> [롱]   +$100.11 (+12.5%)');
  assert.equal(formatPositionPnlLine(positions[0]),'🔴 <b>SNDKUSDT</b> [숏]   -$45.20 (-8.3%)');
@@ -191,8 +191,11 @@ test('open-position PnL summary sends clean blockquote row cells (no code block)
   [
    '📊 <b>진행 중 포지션 (2개)</b> · 합계 <b>+$54.91</b>',
    '',
-   '🟢 <b>BTCUSDT</b>\u2002\u2009 │ 롱 │ <b>+$100.11</b> │ +12.5%',
-   '🔴 <b>SNDKUSDT</b> │ 숏 │ <b>\u2007−$45.20</b> │ \u2007−8.3%',
+   '🟢 <b>BTCUSDT</b> · 롱 │ 현재가 $58,656.9',
+   '   <b>+$100.11</b> │ +12.5%',
+   '',
+   '🔴 <b>SNDKUSDT</b> · 숏 │ 현재가 $41.25',
+   '   <b>−$45.20</b> │ −8.3%',
   ].join('\n')
  );
 
