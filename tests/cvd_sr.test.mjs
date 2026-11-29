@@ -145,7 +145,7 @@ test('CvdSrAlertMonitor records baseline silently, alerts on both REMOVED and AD
     assert.equal(rRem.changes[0].kind, 'SUPPORT');
     assert.equal(rRem.changes[0].reason, 'PRICE_BREAK');
     assert.equal(rRem.changes[0].sentiment, 'ADVERSE');
-    assert.match(sent[0], /🔴 <b>BTCUSDT \(롱\) · CVD 주의<\/b>/);
+    assert.match(sent[0], /🧱🔴 <b>BTCUSDT \(롱\) · CVD 주의<\/b>/);
     assert.match(sent[0], /🔴 <b>주의<\/b> │ 1D ▪▪ │ 지지대 소멸/);
     assert.match(sent[0], /\$94\.00.*가격 이탈/);
     assert.doesNotMatch(sent[0], /<pre>|<code>|<blockquote>/);
@@ -158,7 +158,7 @@ test('CvdSrAlertMonitor records baseline silently, alerts on both REMOVED and AD
     assert.equal(rAdd.changes[0].event, 'ADDED');
     assert.equal(rAdd.changes[0].kind, 'SUPPORT');
     assert.equal(rAdd.changes[0].sentiment, 'FAVORABLE');
-    assert.match(sent[1], /🟢 <b>BTCUSDT \(롱\) · CVD 유리<\/b>/);
+    assert.match(sent[1], /🧱🟢 <b>BTCUSDT \(롱\) · CVD 유리<\/b>/);
     assert.match(sent[1], /🟢 <b>유리<\/b> │ 1D ▪▪ │ 지지대 신규/);
     assert.match(sent[1], /\$88\.00.*강도 85/);
     assert.doesNotMatch(sent[1], /<pre>|<code>|<blockquote>/);
@@ -179,7 +179,7 @@ test('CvdSrAlertMonitor records baseline silently, alerts on both REMOVED and AD
         { event: 'ADDED', tf: '6M', kind: 'RESISTANCE', price: 4.25, distPct: 9.6, strength: 88, netDeltaUsd: -9500000 },
       ],
     });
-    assert.match(msgShortFav, /🟩🔥 <b>PIEVERSEUSDT \(숏\) · CVD 대형 유리<\/b>/);
+    assert.match(msgShortFav, /🧱🟩🔥 <b>PIEVERSEUSDT \(숏\) · CVD 대형 유리<\/b>/);
     assert.match(msgShortFav, /🟩🔥 <b><u>대형 유리<\/u><\/b> │ <b><u>6M █████<\/u><\/b> │ <b>저항대 신규<\/b>/);
     assert.match(msgShortFav, /🟢 <b>유리<\/b> │ 실시간 ▫ │ 저항대 신규/);
     assert.ok(msgShortFav.indexOf('6M █████') < msgShortFav.indexOf('실시간 ▫'), 'longer/heavier TF sorted first');
@@ -192,7 +192,7 @@ test('CvdSrAlertMonitor records baseline silently, alerts on both REMOVED and AD
       markPrice: 210,
       changes: [{ event: 'ADDED', tf: '1Y', kind: 'SUPPORT', price: 195, distPct: -7.1, strength: 91, netDeltaUsd: 24000000 }],
     });
-    assert.match(msgShortAdv, /🟥🚨 <b>SNDKUSDT \(숏\) · CVD 초대형 주의<\/b>/);
+    assert.match(msgShortAdv, /🧱🟥🚨 <b>SNDKUSDT \(숏\) · CVD 초대형 주의<\/b>/);
     assert.match(msgShortAdv, /🟥🚨 <b><u>초대형 주의<\/u><\/b> │ <b><u>1Y ██████<\/u><\/b> │ <b>지지대 신규<\/b>/);
     assert.doesNotMatch(msgShortAdv, /<pre>|<code>/);
   } finally {
