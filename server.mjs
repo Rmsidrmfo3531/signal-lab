@@ -111,6 +111,8 @@ const CONFIG={
  hotBatch:Math.max(5,Math.min(80,Number(process.env.SCAN_HOT_BATCH||12))),
  quoteVolume:Math.max(0,Number(process.env.MIN_DAILY_VOLUME_USDT||5000000)),
  tgToken:process.env.TELEGRAM_BOT_TOKEN||'',tgChat:process.env.TELEGRAM_CHAT_ID||'',tgScannerChat:(process.env.TELEGRAM_SCANNER_CHAT_ID||'').trim(),
+ tgCvdToken:(process.env.TELEGRAM_CVD_BOT_TOKEN||'').trim(),tgCvdChat:(process.env.TELEGRAM_CVD_CHAT_ID||'').trim(),
+ tgPosToken:(process.env.TELEGRAM_POS_BOT_TOKEN||'').trim(),tgPosChat:(process.env.TELEGRAM_POS_CHAT_ID||'').trim(),
  // Paper entries / closes to Telegram (opt-in on the paper page; needs the bot token and chat ID above).
  paperTelegram:process.env.PAPER_TELEGRAM==='true'?true:process.env.PAPER_TELEGRAM==='false'?false:null,
  // Automatic paper trading (new paper positions, 1/5/15m scalps, paper notices) is OFF by default since
@@ -1030,11 +1032,31 @@ if(COPY.mode==='LIVE'){
   const {response,error}=await sendRealTradeRequest({chat_id,text,parse_mode:'HTML'});
   if(!response?.ok)console.warn('[TRADE TELEGRAM]',error??`HTTP_${response?.status}`);
  };
+ const makeTopicTelegramSender=(token,chatId,label,fallback)=>{
+  const tok=String(token||'').trim();
+  const cid=String(chatId||CONFIG.tgChat||'').trim();
+  if(!tok||!cid)return fallback;
+  return async text=>{
+   if(persisted.notifySettings?.telegramLive===false)return;
+   const html=/<(?:b|i|u|s|a|pre|code|blockquote)\b[^>]*>[\s\S]*<\/(?:b|i|u|s|a|pre|code|blockquote)>/.test(String(text||''));
+   try{
+    const response=await fetch(`${TELEGRAM_API_BASE}/bot${tok}/sendMessage`,{
+     method:'POST',headers:{'Content-Type':'application/json'},
+     body:JSON.stringify({chat_id:cid,text,disable_web_page_preview:true,...(html?{parse_mode:'HTML'}:{})}),
+     signal:AbortSignal.timeout(10000),
+    });
+    if(!response.ok)console.warn(`[${label} TELEGRAM]`,`HTTP_${response.status}`);
+   }catch(e){console.warn(`[${label} TELEGRAM]`,e?.message||'SEND_FAILED')}
+  };
+ };
+ const sendPosSummaryTelegram=makeTopicTelegramSender(CONFIG.tgPosToken,CONFIG.tgPosChat,'POS',sendAccountAlertTelegram);
+ const sendCvdTelegram=makeTopicTelegramSender(CONFIG.tgCvdToken,CONFIG.tgCvdChat,'CVD',sendAccountAlertTelegram);
  accountAlerts=new AccountAlerts({
   directory:storage.dir,
   allowedChatId:CONFIG.tgChat,
   post:CONFIG.tgToken?telegramPost:null,
   sendText:sendAccountAlertTelegram,
+  sendSummaryText:sendPosSummaryTelegram,
   log:(...a)=>console.log(...a),
   getSnapshot:async()=>{
    const st=await copyLiveStatus();
@@ -1112,7 +1134,7 @@ if(COPY.mode==='LIVE'){
  };
  cvdSrMonitor=new CvdSrAlertMonitor({
   directory:storage.dir,
-  sendText:sendAccountAlertTelegram,
+  sendText:sendCvdTelegram,
   log:(...a)=>console.log('[CVD_SR]',...a),
  });
  let cvdSrBusy=false;

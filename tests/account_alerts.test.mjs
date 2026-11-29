@@ -309,4 +309,21 @@ test('P2/P3: checkRisk respects skipMarginAlert and /close previews matching liv
  assert.match(ask,/🔴 <b>BTCUSDT<\/b> │ 롱 │ 수량 0\.05 │ <b>−\$120\.00<\/b>/);
 });
 
+test('AccountAlerts routes checkPositionSummary through dedicated sendSummaryText bot when provided',async()=>{
+ let now=1795000000000;
+ const mainSent=[],posSent=[];
+ const alerts=new AccountAlerts({
+  now:()=>now,
+  sendText:async t=>{mainSent.push(t)},
+  sendSummaryText:async t=>{posSent.push(t)},
+ });
+ const positions=[{symbol:'BTCUSDT',direction:'LONG',mark:58656.9,unrealized:25,margin:100}];
+ const r=await alerts.checkPositionSummary({positions,now});
+ assert.equal(r.sent,true);
+ assert.equal(posSent.length,1);
+ assert.equal(mainSent.length,0,'position summary should go only to dedicated summary bot');
+ assert.match(posSent[0],/💼 <b>진행 중 포지션/);
+});
+
+
 
