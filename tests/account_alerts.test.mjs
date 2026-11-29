@@ -323,6 +323,9 @@ test('AccountAlerts routes checkPositionSummary through dedicated sendSummaryTex
  assert.equal(posSent.length,1);
  assert.equal(mainSent.length,0,'position summary should go only to dedicated summary bot');
  assert.match(posSent[0],/💼 <b>진행 중 포지션/);
+ const srvSrc=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
+ assert.doesNotMatch(srvSrc,/\bTELEGRAM_API_BASE\b/,'server.mjs must not reference undefined TELEGRAM_API_BASE');
+ assert.match(srvSrc,/sendRealTradeRequest\(\{_botToken:tok,/);
 });
 
 

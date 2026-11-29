@@ -1040,12 +1040,8 @@ if(COPY.mode==='LIVE'){
    if(persisted.notifySettings?.telegramLive===false)return;
    const html=/<(?:b|i|u|s|a|pre|code|blockquote)\b[^>]*>[\s\S]*<\/(?:b|i|u|s|a|pre|code|blockquote)>/.test(String(text||''));
    try{
-    const response=await fetch(`${TELEGRAM_API_BASE}/bot${tok}/sendMessage`,{
-     method:'POST',headers:{'Content-Type':'application/json'},
-     body:JSON.stringify({chat_id:cid,text,disable_web_page_preview:true,...(html?{parse_mode:'HTML'}:{})}),
-     signal:AbortSignal.timeout(10000),
-    });
-    if(!response.ok)console.warn(`[${label} TELEGRAM]`,`HTTP_${response.status}`);
+    const {response,error}=await sendRealTradeRequest({_botToken:tok,chat_id:cid,text,disable_web_page_preview:true,...(html?{parse_mode:'HTML'}:{})});
+    if(!response?.ok)console.warn(`[${label} TELEGRAM]`,error??`HTTP_${response?.status}`);
    }catch(e){console.warn(`[${label} TELEGRAM]`,e?.message||'SEND_FAILED')}
   };
  };
@@ -1348,10 +1344,11 @@ async function tgNotify(s){
 }
 // Shared Bot API transport for chat verification and posting notices (with IPv4 fallback & safe HTML truncation).
 function telegramPost(payload,{ipv4=false,method='sendMessage'}={}){
- let body=payload;
- if(typeof payload?.text==='string'&&payload.text.length>4096){
-  let txt=payload.text.slice(0,4080);
-  if(String(payload.parse_mode||'').toUpperCase()==='HTML'){
+ const botToken=payload?._botToken||CONFIG.tgToken;
+ let body=payload&&Object.hasOwn(payload,'_botToken')?(()=>{const {_botToken:_,...rest}=payload;return rest})():payload;
+ if(typeof body?.text==='string'&&body.text.length>4096){
+  let txt=body.text.slice(0,4080);
+  if(String(body.parse_mode||'').toUpperCase()==='HTML'){
    txt=txt.replace(/<[^>]*$/,'');
    const open=[];
    for(const m of txt.matchAll(/<(\/?)(b|i|u|s|code|pre|a|blockquote)\b[^>]*>/gi)){
@@ -1360,10 +1357,10 @@ function telegramPost(payload,{ipv4=false,method='sendMessage'}={}){
    }
    txt+='…'+open.reverse().map(t=>`</${t}>`).join('');
   }else txt+='…';
-  body={...payload,text:txt};
+  body={...body,text:txt};
  }
  const rawPost=(p,{ipv4:useV4=false,method:m='sendMessage'}={})=>{
-  const u=`https://api.telegram.org/bot${CONFIG.tgToken}/${m}`;
+  const u=`https://api.telegram.org/bot${botToken}/${m}`;
   return useV4&&typeof postTelegramIPv4==='function'
    ?postTelegramIPv4(u,p)
    :fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(p),signal:AbortSignal.timeout(10000)});
