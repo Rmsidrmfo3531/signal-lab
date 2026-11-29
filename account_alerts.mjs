@@ -221,10 +221,10 @@ export function formatScalpStatusReply(rt,{now=Date.now()}={}){
 
 export class AccountAlerts{
  constructor({directory=null,fileName='account-alerts.json',now=()=>Date.now(),log=()=>{},
-  sendText=async()=>({ok:false}),post=null,allowedChatId='',
+  sendText=async()=>({ok:false}),sendSummaryText=null,post=null,allowedChatId='',
   getSnapshot=async()=>null,getScalpStatus=async()=>null,getReadiness=async()=>null,onControls=null,
   onPause=async()=>null,onResume=async()=>null,onClose=async()=>null,onPanic=null}={}){
-  Object.assign(this,{now,log,sendText,allowedChatId:String(allowedChatId||'').trim(),getSnapshot,getScalpStatus,getReadiness,onControls,onPause,onResume,onClose,onPanic});
+  Object.assign(this,{now,log,sendText,sendSummaryText:typeof sendSummaryText==='function'?sendSummaryText:sendText,allowedChatId:String(allowedChatId||'').trim(),getSnapshot,getScalpStatus,getReadiness,onControls,onPause,onResume,onClose,onPanic});
   this.file=directory?path.join(directory,fileName):null;
   const saved=this.file&&fs.existsSync(this.file)?readStore(this.file):null;
   this.store={
@@ -454,7 +454,7 @@ export class AccountAlerts{
    return {sent:false,reason:'UNCHANGED'};
   }
   const text=formatPositionsSummary(list);
-  await this.sendText(text);
+  await this.sendSummaryText(text);
   this.store.lastPositionSummaryAt=now;
   this.store.lastPositionSummarySig=sig;
   this.store.lastPositionSummaryTotal=total;
