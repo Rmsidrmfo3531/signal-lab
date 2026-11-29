@@ -1036,16 +1036,19 @@ if(COPY.mode==='LIVE'){
   const tok=String(token||'').trim();
   const cid=String(chatId||CONFIG.tgChat||'').trim();
   if(!tok||!cid)return fallback;
+  const rawSend=(p,{ipv4:useV4=false}={})=>{
+   const u=`https://api.telegram.org/bot${tok}/sendMessage`;
+   return useV4&&typeof postTelegramIPv4==='function'
+    ?postTelegramIPv4(u,p)
+    :fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(p),signal:AbortSignal.timeout(10000)});
+  };
+  const sendReq=typeof createTelegramNetworkRecovery==='function'?createTelegramNetworkRecovery(rawSend):async p=>({response:await rawSend(p)});
   return async text=>{
    if(persisted.notifySettings?.telegramLive===false)return;
    const html=/<(?:b|i|u|s|a|pre|code|blockquote)\b[^>]*>[\s\S]*<\/(?:b|i|u|s|a|pre|code|blockquote)>/.test(String(text||''));
    try{
-    const response=await fetch(`${TELEGRAM_API_BASE}/bot${tok}/sendMessage`,{
-     method:'POST',headers:{'Content-Type':'application/json'},
-     body:JSON.stringify({chat_id:cid,text,disable_web_page_preview:true,...(html?{parse_mode:'HTML'}:{})}),
-     signal:AbortSignal.timeout(10000),
-    });
-    if(!response.ok)console.warn(`[${label} TELEGRAM]`,`HTTP_${response.status}`);
+    const {response,error}=await sendReq({chat_id:cid,text,disable_web_page_preview:true,...(html?{parse_mode:'HTML'}:{})});
+    if(!response?.ok)console.warn(`[${label} TELEGRAM]`,error??`HTTP_${response?.status}`);
    }catch(e){console.warn(`[${label} TELEGRAM]`,e?.message||'SEND_FAILED')}
   };
  };
