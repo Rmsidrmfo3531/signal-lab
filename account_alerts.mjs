@@ -125,7 +125,7 @@ export function formatPositionsSummary(positions=[]){
  const totalVal=hasTotal?sorted.reduce((s,p)=>s+(Number(p?.unrealized)||0),0):null;
  const totalText=hasTotal?` · 합계 <b>${totalVal>=0?'+':'−'}$${Math.abs(totalVal).toFixed(2)}</b>`:'';
  return [
-  `📊 <b>진행 중 포지션 (${sorted.length}개)</b>${totalText}`,
+  `💼 <b>진행 중 포지션 (${sorted.length}개)</b>${totalText}`,
   '',
   formatPositionsTable(sorted),
  ].join('\n');

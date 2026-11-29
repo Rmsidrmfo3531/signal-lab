@@ -429,13 +429,13 @@ export function formatCvdSrChangeMessage({ symbol, directions = [], markPrice = 
   const maxTier = enriched.reduce((m, x) => Math.max(m, x.style.tier), 1);
   const allFav = enriched.length > 0 && enriched.every(x => x.sentiment === 'FAVORABLE');
   const allAdv = enriched.length > 0 && enriched.every(x => x.sentiment === 'ADVERSE');
-  let headIcon = '🔔';
+  let headIcon = '🧱';
   let headTone = 'CVD 지지/저항 변동';
   if (allFav) {
-    headIcon = maxTier >= 5 ? '🟩🔥' : maxTier >= 3 ? '🟩' : '🟢';
+    headIcon = maxTier >= 5 ? '🧱🟩🔥' : maxTier >= 3 ? '🧱🟩' : '🧱🟢';
     headTone = maxTier >= 6 ? 'CVD 초대형 유리' : maxTier >= 5 ? 'CVD 대형 유리' : 'CVD 유리';
   } else if (allAdv) {
-    headIcon = maxTier >= 5 ? '🟥🚨' : maxTier >= 3 ? '🟥' : '🔴';
+    headIcon = maxTier >= 5 ? '🧱🟥🚨' : maxTier >= 3 ? '🧱🟥' : '🧱🔴';
     headTone = maxTier >= 6 ? 'CVD 초대형 주의' : maxTier >= 5 ? 'CVD 대형 주의' : 'CVD 주의';
   }
 

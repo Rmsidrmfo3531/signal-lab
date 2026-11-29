@@ -189,7 +189,7 @@ test('open-position PnL summary sends clean blockquote row cells (no code block)
  assert.equal(
   summary,
   [
-   '📊 <b>진행 중 포지션 (2개)</b> · 합계 <b>+$54.91</b>',
+   '💼 <b>진행 중 포지션 (2개)</b> · 합계 <b>+$54.91</b>',
    '',
    '🟢 <b>BTCUSDT</b> · 롱 │ 현재가 $58,656.9',
    '   <b>+$100.11</b> │ +12.5%',
