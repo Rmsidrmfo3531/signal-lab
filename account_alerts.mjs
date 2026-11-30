@@ -14,6 +14,7 @@ import {atomicWriteStore,readStore} from './persistence.mjs';
 import {createTelegramNetworkRecovery} from './telegram_transport.mjs';
 import {displaySymbol} from './public/symbol_display.js';
 import {reasonLabel} from './public/scalp_reasons.js';
+import {tradeNet,ownerOf,SETTLED_SOURCES} from './pnl_attribution.mjs';
 
 export const ACCOUNT_ALERTS_DEFAULTS=Object.freeze({
  riskAlerts:true,
@@ -108,7 +109,10 @@ export function formatPositionCell(p){
  const pnl=tabMinus(r.pnl);
  const roe=r.roe?tabMinus(r.roe):null;
  const line1=`${r.dot} <b>${escHtml(symRaw)}</b>${sidePart}${markPart}`;
- const line2=`   <b>${escHtml(pnl)}</b>${roe?` │ ${escHtml(roe)}`:''}`;
+ const ro=p?.realizedOpen,roNet=ro&&Number.isFinite(Number(ro.netUSD))?Number(ro.netUSD):null;
+ // Partial closes of a still-open position, after fees and funding (user 2026-11-30, BTW).
+ const realized=roNet!=null&&(ro.closes>0||roNet!==0)?` │ 실현 ${escHtml(tabMinus(`${roNet>=0?'+':'-'}$${Math.abs(roNet).toFixed(2)}`))} (수수료 포함)`:'';
+ const line2=`   <b>${escHtml(pnl)}</b>${roe?` │ ${escHtml(roe)}`:''}${realized}`;
  return `${line1}\n${line2}`;
 }
 
@@ -139,14 +143,17 @@ function parseTierList(raw,lo,hi,field){
 }
 
 export function formatDailyReport({day,copyClosed=[],manualClosed=[],dailyByDay=null,equityUSD=null,openCount=0,liveToday=false}){
- const confirmed=x=>['EXCHANGE','EXCHANGE_FILLS'].includes(x?.netSource)&&x?.netUSD!=null&&Number.isFinite(Number(x.netUSD));
+ // Results after fees (user 2026-11-30 "진행"): each row's net is realized + fees + funding as BingX settled it; a copy
+ // record linked to a manual position (ratio follow) holds the user's own quantity and is counted as 수동.
+ const confirmed=x=>SETTLED_SOURCES.has(x?.netSource)&&x?.netUSD!=null&&Number.isFinite(Number(x.netUSD));
  const onDay=list=>(Array.isArray(list)?list:[]).filter(x=>!x?.archivedFromHistory&&Number(x?.closedAt)>0&&kstDay(x.closedAt)===day&&confirmed(x));
+ const all=[...onDay(copyClosed).map(x=>({x,o:ownerOf(x,'copy')})),...onDay(manualClosed).map(x=>({x,o:'manual'}))];
  const summarize=list=>{
-  const n=list.length,wins=list.filter(x=>Number(x.netUSD)>0).length;
-  const net=list.reduce((s,x)=>s+Number(x.netUSD),0);
-  return {n,wins,wr:n?Math.round(wins/n*100):null,net};
+  const v=list.map(({x})=>tradeNet(x)),n=v.length,wins=v.filter(t=>t.netUSD>0).length;
+  const net=v.reduce((s,t)=>s+t.netUSD,0),fee=v.reduce((s,t)=>s+(t.feeUSD??0),0),gross=v.reduce((s,t)=>s+(t.grossUSD??t.netUSD),0);
+  return {n,wins,wr:n?Math.round(wins/n*100):null,net,fee,gross};
  };
- const cp=summarize(onDay(copyClosed)),man=summarize(onDay(manualClosed));
+ const cp=summarize(all.filter(t=>t.o==='copy')),man=summarize(all.filter(t=>t.o==='manual'));
  const ledgerTotal=cp.net+man.net;
  const exchangeDay=dailyByDay&&Number.isFinite(Number(dailyByDay[day]))?Number(dailyByDay[day]):null;
  const items=[{label:'카피',s:cp},{label:'수동',s:man}].map(({label,s})=>({
@@ -156,11 +163,15 @@ export function formatDailyReport({day,copyClosed=[],manualClosed=[],dailyByDay=
  const wrW=Math.max(...items.map(x=>x.wr.length));
  const netW=Math.max(...items.map(x=>x.net.length));
  const rowLines=items.map(x=>`<b>${x.label}</b> │ ${padFig(x.cnt,cntW)} │ 승률 ${padFig(x.wr,wrW)} │ <b>${escHtml(padFig(x.net,netW))}</b>`);
+ const feeLine=cp.n+man.n?`수수료 포함 순손익 · 총 ${escHtml(money(cp.gross+man.gross))} · 수수료 ${escHtml(money(cp.fee+man.fee))} (카피 ${escHtml(money(cp.fee))} · 수동 ${escHtml(money(man.fee))})`:null;
+ const gap=exchangeDay!=null&&cp.n+man.n?exchangeDay-ledgerTotal:null;
  const lines=[
   `📊 <b>${liveToday?'오늘 중간 리포트':'일일 마감 리포트'} · ${escHtml(day)} KST</b>`,
-  exchangeDay!=null?`거래소 실현 합계: <b>${escHtml(money(exchangeDay))}</b> (수수료·펀딩 포함)`:`원장 정산 합계: <b>${escHtml(money(cp.n+man.n?ledgerTotal:0))}</b>`,
+  exchangeDay!=null?`거래소 실현 합계: <b>${escHtml(money(exchangeDay))}</b> (수수료·펀딩 포함)`:`원장 정산 합계: <b>${escHtml(money(cp.n+man.n?ledgerTotal:0))}</b> (수수료 포함)`,
   '',
   ...rowLines,
+  ...(feeLine?[feeLine]:[]),
+  ...(gap!=null&&Math.abs(gap)>=0.01?[`원장 미귀속 ${escHtml(money(gap))} (열린 포지션 부분 청산·날짜 경계 등)`]:[]),
   '',
   `현재 순자산: ${escHtml(usd(equityUSD))} · 보유 포지션 ${openCount}개`,
  ];

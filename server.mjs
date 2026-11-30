@@ -64,6 +64,8 @@ import {TestnetBudget,TESTNET_BALANCE_REFRESH_MS,TESTNET_CAPITAL_CAP_DEFAULT,tes
 import {resetTestnetHistory,resetTestnetPnl,recordManualTestnetPnlReset,latestTestnetReset,withTestnetResetRisk} from './testnet_history_reset.mjs';
 import {createVenuePositionsReader,venueRows,normalizeVenuePosition} from './venue_positions.mjs';
 import {ManualLedger,MANUAL_LEDGER_FILE} from './manual_ledger.mjs';
+import {tradeNet,periodSummary,reconcileMissing} from './pnl_attribution.mjs';
+import {createIncomeCache} from './income_cache.mjs';
 import {CopyControls} from './copy_controls.mjs';
 import {AccountAlerts} from './account_alerts.mjs';
 import {RealMarginAlert,marginFieldsOfBingxRow} from './real_margin_alert.mjs';
@@ -406,13 +408,15 @@ async function copyLiveStatus(){const s0=await copyTrader.liveStatus(),s=dailyPn
  const analytics=buildCopyAnalytics({copyClosed:copyTrader.store.closed,manualClosed:manualLedger?.store.closed??[],scalpClosed:realScalpClosed(),dailyByDay:dailyPnl?.status()?.byDay??null,equityUSD:s0.funds?.equity??null,confirmedOnly:COPY.mode==='LIVE',exchangeCosts:dailyPnl?.costSummary?.()??null});
  const liveScalp=scalpLiveExec&&SCALP_LIVE_EXEC.mode==='LIVE'?await scalpLiveExec.liveStatus():null;
  const extra={analytics,...(accountAlerts?{accountAlerts:accountAlerts.status()}:{}),...(realMarginAlert?{marginAlert:realMarginAlert.status()}:{}),...(copyListenerHealth?{listener:copyListenerHealth.status()}:{}),...(realTrailing?{trailing:realTrailing.status()}:{}),...(realSafety?{safety:realSafety.status()}:{}),...(liveScalp?{liveScalp}:{})};
- if(!venuePositionsReader)return {...s,...extra};
+ if(!venuePositionsReader)return {...s,closed:withPnlView(s.closed),...extra};
  const v0=await venuePositionsReader.snapshot(realCopyPositions(),realScalpPositions());
  const stStops=await readRealOpenStops(v0.venuePositions);
  const v=Array.isArray(v0.venuePositions)?{...v0,venuePositions:v0.venuePositions.map(p=>({...p,stop:stStops.byKey.get(`${p.venueSymbol}|${p.direction}`)??null,stopChecked:stStops.ready}))}:v0;
  if(!manualLedger)return {...s,...v,...extra};
  try{manualLedger.observe(v);void manualLedger.settle()}catch(e){console.warn('[MANUAL]',e.message)}
- return {...s,...v,manual:manualLedger.status(),...extra}}
+ const man=manualLedger.status(),realizedOf=p=>p?.origin==='manual'?manualLedger.store.positions[`${p.venueSymbol}|${p.direction}`]?.realizedOpen??null:null;
+ const vp=Array.isArray(v.venuePositions)?v.venuePositions.map(p=>{const r=realizedOf(p);return r?{...p,realizedOpen:r}:p}):v.venuePositions;
+ return {...s,...v,venuePositions:vp,closed:withPnlView(s.closed),manual:{...man,closed:withPnlView(man.closed)},pnlPeriods:realPnlPeriods(),...extra}}
 const bingxFunds=(data,{requireAvailable=false,testnet=false}={})=>{
  const list=bingxBalanceRows(data);
  const usdt=list.find(x=>x?.asset==='USDT');
@@ -520,6 +524,40 @@ if(manualLedger){
 const dailyPnl=COPY.mode==='LIVE'
  ?createDailyPnl({client:copyClient?.mode==='LIVE'?copyClient:null,resetAt:PNL_CALENDAR_RESET_AT,log:(...a)=>console.warn(...a)}):null;
 dailyPnl?.start();
+// Results after fees, by owner (user 2026-11-30 16:53 "직접 거래 했고 진행", "진행"; pnl_attribution.mjs): the real
+// account's income rows since EXCHANGE_PNL_LIVE_SINCE (read-only GET income, every 5 min, the whole range hourly) feed
+// the page's period card (copy / manual / mixed / unattributed, adding up to BingX's own total) and rebuild manual
+// trades no ledger recorded (EXCHANGE_RECONCILE). Never an order.
+const REAL_PNL_SINCE=Date.parse(process.env.EXCHANGE_PNL_LIVE_SINCE||'2026-11-14T00:00:00+09:00');
+const realIncome=COPY.mode==='LIVE'&&copyClient?.mode==='LIVE'?createIncomeCache({client:copyClient,since:REAL_PNL_SINCE,log:(...a)=>console.warn(...a)}):null;
+realIncome?.start();
+/** Every real-account ledger record (closed and open) with its owner, for the income attribution. */
+function realLedgerGroups(){
+ return [{list:COPY.mode==='LIVE'?[...copyTrader.store.closed,...Object.values(copyTrader.store.positions)]:[],origin:'copy'},
+  {list:manualLedger?[...manualLedger.store.closed,...Object.values(manualLedger.store.positions)]:[],origin:'manual'},
+  {list:[...realScalpClosed(),...realScalpPositions()],origin:'scalp'}];
+}
+/** Income before both ledgers existed cannot be told apart (BEFORE_LEDGER), and is never rebuilt as manual trades. */
+function realCoverageStart(){
+ const copyStart=[...copyTrader.store.closed,...Object.values(copyTrader.store.positions)].map(p=>Number(p?.openedAt)).filter(t=>t>0);
+ return Math.max(copyStart.length?Math.min(...copyStart):Date.now(),manualLedger?.store.since??Date.now());
+}
+function realPnlPeriods(){
+ if(!realIncome)return null;
+ const st=realIncome.status();
+ if(!st.at)return {error:st.error??'LOADING',since:REAL_PNL_SINCE};
+ try{return {...periodSummary({rows:realIncome.rows(),groups:realLedgerGroups(),now:Date.now(),since:REAL_PNL_SINCE,coverageStart:realCoverageStart(),incomeAt:st.at}),error:st.error}}
+ catch(e){return {error:'SUMMARY_FAILED',since:REAL_PNL_SINCE}}
+}
+async function reconcileRealIncome(){
+ if(!realIncome||!manualLedger)return;
+ const st=realIncome.status();if(!st.at||st.error)return;
+ const recs=reconcileMissing(realIncome.rows(),{groups:realLedgerGroups(),now:Date.now(),coverageStart:realCoverageStart(),settleMs:30*60000});
+ const added=manualLedger.addReconciled(recs);
+ if(added){console.log('[MANUAL] 거래소 내역으로 복원한 수동 거래',added,'건');reportsDirty=true}
+}
+if(realIncome&&manualLedger)setInterval(()=>{void reconcileRealIncome().catch(e=>console.warn('[MANUAL] reconcile',e.message))},15*60000).unref?.();
+const withPnlView=list=>(Array.isArray(list)?list:[]).map(x=>({...x,pnl:tradeNet(x)}));
 // 되돌림 단타 (5m dip-rebound LONG) on the BingX TESTNET only (scalp_executor.mjs, user 2026-11-14 22:29):
 // its own ledger (scalp-store.json), SCALP_EXEC_MODE=OFF|TESTNET (LIVE refused), disarmed after every start.
 if(SCALP_EXEC.refused)console.warn('[SCALP] SCALP_EXEC_MODE refused:',SCALP_EXEC.refused,'— scalps stay OFF (testnet only)');
@@ -1109,7 +1147,8 @@ if(COPY.mode==='LIVE'){
    const eq=copyTrader.funds?.equity??realWallet.last?.equity??null;
    await accountAlerts.checkRisk({equityUSD:eq,positions,skipMarginAlert:Boolean(realMarginAlert)});
    await accountAlerts.checkPositions({positions});
-   await accountAlerts.checkPositionSummary({positions});
+   // Manual positions carry what their partial closes already realized (fees and funding included, user 2026-11-30).
+   await accountAlerts.checkPositionSummary({positions:positions.map(p=>{const r=p.origin==='manual'?manualLedger?.store.positions[`${p.venueSymbol}|${p.direction}`]?.realizedOpen:null;return r?{...p,realizedOpen:r}:p})});
    if(realSafety)await realSafety.evaluateDailyLoss({equityUSD:eq,dailyByDay:dailyPnl?.status()?.byDay??null,positions});
    // Only a fresh, successful venue read; scalp-managed positions run their own trailing + exchange hard stop.
    // Manual first (user 2026-11-25): manual positions are managed only when the lane has no user TP / SL, so the open
@@ -1601,7 +1640,7 @@ async function uploadReport(force=false){
   const report=buildReport({readiness:readiness(),insights:patternInsights(persisted.journal.filter(x=>x.source==='LIVE_AUTO'&&x.review).map(x=>x.review)),
    journal:persisted.journal,records:[...live.store.records,...(live.store.archived||[])],
    // 되돌림 단타 journal (user 2026-11-16 22:18): summary in latest.json, full trades and daily signals as files.
-   scalp:scalpExport?.summary??null,ledgers:reportLedgers(),exchange});
+   scalp:scalpExport?.summary??null,ledgers:reportLedgers(),exchange,pnlPeriods:realPnlPeriods()});
   report.release=appVersion.displayVersion;
   if(testnetHistoryReset)report.testnetHistoryReset={at:testnetHistoryReset.at,removed:testnetHistoryReset.removed};
   if(manualLedger)report.manualAlerts={...manualLedger.alertStatus(),

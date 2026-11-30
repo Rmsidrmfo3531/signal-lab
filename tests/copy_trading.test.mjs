@@ -1594,3 +1594,34 @@ test('#5 directional PRICE_MISMATCH allows favorable better-price fills (<=25%) 
 });
 
 
+
+test('copy settlement does not book manual orders of a lane that held manual quantity as copy (user 2026-11-30, BTC 80x)',async()=>{
+ // A hedge-mode copy SHORT of 98; the user added 50 by hand on the same lane and closed all 148 himself.
+ const results={};
+ for(const shared of [false,true]){
+  const v=venue(),ex=make(v,{config:{mode:'LIVE',stops:false}});ex.goneRecheckMs=0;
+  await ex.handle({id:1,date:1e12,text:OPEN});
+  v.setSize(0);ex.now=()=>1e12+5000;await ex.reconcile();await ex.reconcile();
+  const p=ex.store.closed[0];assert.ok(p,'booked closed');
+  p.hedge=true;delete p.closeEvidence;if(shared)p.manualQtyMax=50;
+  const entry=p.fillOrders.find(x=>x.side==='SELL').id,symbol=p.venueSymbol;
+  const order=(id,side,qty,t)=>({orderId:id,side,executedQty:String(qty),updateTime:p.openedAt+t,status:'FILLED',symbol,positionSide:'SHORT'});
+  v.client.allOrders=async()=>({orders:[order(entry,'SELL',98,0),order('manualAdd','SELL',50,1000),order('manualClose','BUY',148,3000)]});
+  const fill=(id,side,qty,t,pnl)=>({orderId:id,tradeId:id,symbol,side,qty,price:.05,fee:-.01,realizedPnl:pnl,time:p.openedAt+t,positionSide:'SHORT'});
+  v.client.fillHistory=async()=>[fill(entry,'SELL',98,0,0),fill('manualAdd','SELL',50,1000,0),fill('manualClose','BUY',148,3000,-30)];
+  ex.now=()=>1e12+60000;await ex.settle();
+  results[shared]=p;
+ }
+ assert.equal(results.false.netSource,'EXCHANGE_FILLS','a lane that was only ours: every order on it is ours');
+ assert.notEqual(results.true.netSource,'EXCHANGE_FILLS','manual quantity was on the lane: the manual add and close are not taken as copy');
+ assert.equal(results.true.settlement.state,'QUANTITY_MISMATCH');
+});
+
+test('copy remembers the largest manual quantity seen on its lane (manualQtyMax) for the settlement',async()=>{
+ const v=venue(),ex=make(v,{config:{mode:'LIVE',stops:false}});ex.goneRecheckMs=0;
+ await ex.handle({id:1,date:1e12,text:OPEN});
+ v.setSize(105);await ex.reconcile();
+ const p=Object.values(ex.store.positions)[0];
+ assert.equal(p.manualQtyMax,7,'98 ours + 7 manual');
+ v.setSize(98);await ex.reconcile();assert.equal(p.manualQtyMax,7,'kept after the manual part left');
+});

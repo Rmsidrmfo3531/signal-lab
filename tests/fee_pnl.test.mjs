@@ -1,0 +1,196 @@
+// Results after fees and their owner on the real account (user 2026-11-30 16:53 "직접 거래 했고 진행", "진행").
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
+import {ManualLedger} from '../manual_ledger.mjs';
+import {tagOrigins} from '../venue_positions.mjs';
+import {tradeNet,periodSummary,attributeIncome,reconcileMissing,ownerOf,FEE_RATES} from '../pnl_attribution.mjs';
+import {ledgerSummary} from '../reports_push.mjs';
+import {formatDailyReport,formatPositionCell} from '../account_alerts.mjs';
+import {buildCopyAnalytics} from '../copy_analytics.mjs';
+
+const H=3600000,D=24*H;
+const tmp=()=>fs.mkdtempSync(path.join(os.tmpdir(),'sl-feepnl-'));
+const btw=(o={})=>({symbol:'BTWUSDT',venueSymbol:'BTW-USDT',positionSide:'BOTH',direction:'SHORT',size:1100,avg:0.8,mark:0.8,unrealized:0,leverage:2,marginMode:'CROSSED',...o});
+const snap=(at,rows,copy=[])=>({venuePositions:tagOrigins(rows,copy),venuePositionsAt:at,venuePositionsError:null});
+function clock(t0=1_795_579_400_070){let t=t0;return {now:()=>t,add:ms=>{t+=ms;return t}}}
+// BingX income, refusing a window longer than 7 days (as a long position's window would be).
+function incomeClient(rows){const calls=[];return {calls,rows,income:async q=>{calls.push(q);
+ if(q.endTime-q.startTime>7*D)throw Object.assign(Error('window'),{code:'INCOME_WINDOW_TOO_LONG'});
+ return rows.filter(r=>(!q.symbol||r.symbol===q.symbol)&&r.time>=q.startTime&&r.time<=q.endTime)}}}
+
+test('BTW pattern: a manual SHORT reduced at a loss 3 times and added to, never flat, carries its realized loss while open and settles it all at the close',async()=>{
+ const dir=tmp(),c=clock(),inc=incomeClient([]),m=new ManualLedger({directory:dir,client:inc,now:c.now});
+ m.observe(snap(c.now(),[]));
+ const t1=c.add(15000);m.observe(snap(t1,[btw()]));const t2=c.add(15000);m.observe(snap(t2,[btw()]));
+ assert.equal(m.status().open.length,1);
+ const rows=inc.rows,add=(type,income,time,id)=>rows.push({symbol:'BTW-USDT',incomeType:type,income:String(income),time,tranId:id});
+ add('TRADING_FEE',-0.44,t1-2000,'f0');
+ // Day 1..9: adds as the price rises, three reductions at a loss, funding; the position never goes to 0.
+ let size=1100,avg=0.8,n=0;
+ const step=async(newSize,newAvg,mark,dt)=>{const at=c.add(dt);m.observe(snap(at,[btw({size:newSize,avg:newAvg,mark})]));const at2=c.add(15000);m.observe(snap(at2,[btw({size:newSize,avg:newAvg,mark})]));size=newSize;avg=newAvg;return at};
+ let at=await step(2200,0.85,0.9,1*D);add('TRADING_FEE',-0.5,at-3000,'f'+ ++n);
+ at=await step(1500,0.85,0.95,1*D);add('REALIZED_PNL',-70,at-3000,'r1');add('TRADING_FEE',-0.36,at-3000,'f'+ ++n);
+ at=await step(3000,0.93,1.0,2*D);add('TRADING_FEE',-0.75,at-3000,'f'+ ++n);add('FUNDING_FEE',1.2,at-H,'u1');
+ at=await step(1000,0.93,1.3,1*D);add('REALIZED_PNL',-740,at-3000,'r2');add('TRADING_FEE',-0.65,at-3000,'f'+ ++n);
+ at=await step(2500,1.1,1.25,2*D);add('TRADING_FEE',-0.9,at-3000,'f'+ ++n);
+ at=await step(1200,1.1,1.4,1*D);add('REALIZED_PNL',-390,at-3000,'r3');add('TRADING_FEE',-0.84,at-3000,'f'+ ++n);
+ // Before the fix nothing showed this: the record is open, no close, no result.
+ assert.equal(m.status().closed.length,0,'the trade is not lost: it is the one open record');
+ assert.equal(m.status().open[0].reduces,3);assert.equal(m.status().open[0].adds,3);
+ c.add(60000);await m.settle();await m.settle();
+ const o=m.status().open[0];
+ assert.equal(o.realizedOpen.source,'EXCHANGE');assert.equal(o.realizedOpen.closes,3);
+ assert.equal(o.realizedOpen.pnlUSD,-1200);assert.equal(o.realizedOpen.fundingUSD,1.2);
+ assert.equal(o.realizedOpen.feeUSD,-4.44);assert.equal(o.realizedOpen.netUSD,-1203.24);
+ assert.ok(inc.calls.every(q=>q.endTime-q.startTime<=7*D),'income read in pieces of at most 7 days');
+ // The period card gives every BTW row to the manual side (open part shown), nothing unattributed.
+ const groups=[{list:[...m.store.closed,...Object.values(m.store.positions)],origin:'manual'}];
+ const ps=periodSummary({rows,groups,now:c.now(),since:t1-D,coverageStart:t1-D});
+ const p=ps.periods[0];
+ assert.equal(p.exchange.netUSD,-1203.24);assert.equal(p.manual.netUSD,-1203.24);assert.equal(p.manual.openRealizedUSD,-1203.24);
+ assert.equal(p.unattributed.netUSD,0);assert.equal(p.reconciles,true);
+ // The report shows it on the open row.
+ const rep=ledgerSummary(m.store);assert.equal(rep.open[0].realizedOpenUSD,-1203.24);assert.equal(rep.open[0].realizedOpenCloses,3);
+ // Final close (9 days after the open): settled from the whole window, read in pieces.
+ const gone=c.add(D);m.observe(snap(gone,[]));c.add(15000);m.observe(snap(c.now(),[]));
+ add('REALIZED_PNL',-60,gone-4000,'r4');add('TRADING_FEE',-0.8,gone-4000,'f'+ ++n);
+ c.add(30000);await m.settle();
+ const x=m.status().closed[0];
+ assert.equal(x.netSource,'EXCHANGE');assert.equal(x.netUSD,-1264.04);assert.equal(x.pnlUSD,-1260);
+ assert.ok(gone-t1>7*D,'the window is longer than one income read');
+ assert.ok(inc.calls.every(q=>q.endTime-q.startTime<=7*D));
+ fs.rmSync(dir,{recursive:true,force:true});
+});
+
+test('reconcile: income no ledger covers becomes EXCHANGE_RECONCILE manual trades; covered, too recent or pre-ledger rows do not; never twice',()=>{
+ const T=1_796_000_000_000,row=(symbol,type,income,time,id)=>({symbol,incomeType:type,income:String(income),time,tranId:id});
+ const rows=[
+  row('BTW-USDT','REALIZED_PNL',-24.9,T-40*D,'old'),                  // before the ledgers existed
+  row('ABC-USDT','TRADING_FEE',-0.3,T-5*H,'a0'),row('ABC-USDT','REALIZED_PNL',12,T-4*H,'a1'),row('ABC-USDT','REALIZED_PNL',3,T-4*H+10*60000,'a2'),
+  row('ABC-USDT','TRADING_FEE',-0.4,T-4*H+10*60000,'a3'),
+  row('ABC-USDT','REALIZED_PNL',-5,T-H,'b1'),row('ABC-USDT','TRADING_FEE',-0.2,T-H,'b2'),      // a second trade (gap > 30 min)
+  row('ETH-USDT','REALIZED_PNL',7,T-3*H,'e1'),                         // inside a copy trade
+  row('XYZ-USDT','REALIZED_PNL',2,T-5*60000,'z1'),                     // too recent
+ ];
+ const groups=[{list:[{venueSymbol:'ETH-USDT',symbol:'ETHUSDT',openedAt:T-4*H,closedAt:T-3*H+1000,netSource:'EXCHANGE_FILLS',netUSD:7}],origin:'copy'}];
+ const recs=reconcileMissing(rows,{groups,now:T,coverageStart:T-10*D});
+ assert.equal(recs.length,2);
+ assert.deepEqual(recs.map(r=>[r.symbol,r.netSource,r.origin,r.closes,r.netUSD]),[['ABCUSDT','EXCHANGE_RECONCILE','manual',2,14.3],['ABCUSDT','EXCHANGE_RECONCILE','manual',1,-5.2]]);
+ assert.deepEqual(recs[0].incomeIds,['a0','a1','a2','a3']);assert.equal(recs[0].feeUSD,-0.7);
+ const m=new ManualLedger({now:()=>T});
+ assert.equal(m.addReconciled(recs),2);assert.equal(m.addReconciled(recs),0,'the same records again: nothing');
+ assert.equal(m.addReconciled(reconcileMissing(rows,{groups,now:T,coverageStart:T-10*D}).map(r=>({...r,id:r.id+'x'}))),0,'claimed income rows are never used twice');
+ const st=m.status();assert.equal(st.closed.length,2);assert.equal(st.netUSD,9.1);assert.equal(st.closed[0].netSource,'EXCHANGE_RECONCILE');
+ // Once in the ledger, the rows are covered: nothing more to rebuild.
+ const after=reconcileMissing(rows,{groups:[...groups,{list:m.store.closed,origin:'manual'}],now:T,coverageStart:T-10*D});
+ assert.equal(after.length,0);
+ // The report counts them as settled.
+ const rep=ledgerSummary(m.store);assert.equal(rep.settled,2);assert.equal(rep.trades[0].netSource,'EXCHANGE_RECONCILE');assert.equal(rep.trades[0].feeUSD,-0.7);
+});
+
+test('fee-inclusive math: settled keeps the exchange figure, estimates take off notional x rate and say so',()=>{
+ // Manual settled from income: net = realized + fee + funding.
+ let v=tradeNet({origin:'manual',netSource:'EXCHANGE',netUSD:16.15,pnlUSD:17,feeUSD:-0.75,fundingUSD:-0.1});
+ assert.deepEqual([v.netUSD,v.grossUSD,v.feeUSD,v.fundingUSD,v.estimated],[16.15,17,-0.75,-0.1,false]);
+ // Copy settled from fills: no funding row.
+ v=tradeNet({netSource:'EXCHANGE_FILLS',netUSD:0.95,pnlUSD:1,feeUSD:-0.05});
+ assert.deepEqual([v.netUSD,v.grossUSD,v.feeUSD,v.fundingUSD,v.estimated],[0.95,1,-0.05,0,false]);
+ // Copy estimate before fees: 2 BTC opened at 60,000, exit mark 59,000 -> fee 0.05 % of 238,000 = 119.
+ v=tradeNet({netSource:'ESTIMATE_BEFORE_FEES',netUSD:-2000,avg:60000,mark:59000,steps:[{kind:'OPEN',qty:1,avg:60000},{kind:'ADD',qty:1,avg:60000}]});
+ assert.equal(v.feeUSD,-119);assert.equal(v.netUSD,-2119);assert.equal(v.grossUSD,-2000);assert.equal(v.estimated,true);assert.equal(v.feeEstimated,true);assert.equal(v.feeRate,FEE_RATES.taker);
+ // Manual estimate: the ledger already took the fee off; gross is shown with it added back.
+ v=tradeNet({origin:'manual',netSource:'ESTIMATE',netUSD:-10.3,estimateUSD:-10.3,tradedNotionalUSD:300,size:1,exitMark:300});
+ assert.equal(v.netUSD,-10.3);assert.equal(v.feeUSD,-0.3);assert.equal(v.grossUSD,-10);assert.equal(v.estimated,true);
+ assert.equal(tradeNet({netSource:'PENDING',netUSD:null}).netUSD,null);
+ // Report totals are after fees.
+ const rep=ledgerSummary({closed:[{netSource:'EXCHANGE_FILLS',netUSD:0.95,pnlUSD:1,feeUSD:-0.05,closedAt:2},
+  {netSource:'ESTIMATE_BEFORE_FEES',netUSD:-2000,avg:60000,mark:59000,steps:[{kind:'OPEN',qty:2,avg:60000}],closedAt:3}]});
+ assert.equal(rep.netUSD,-2118.05);assert.equal(rep.feeUSD,-119.05);assert.equal(rep.grossUSD,-1999);assert.equal(rep.netIncludesFees,true);
+ assert.equal(rep.trades[1].ledgerNetUSD,-2000);assert.equal(rep.trades[1].estimated,true);
+});
+
+test('attribution: manual-linked copy record is manual, a shared lane is mixed, the rest unattributed with its reason, and it all adds up to BingX',()=>{
+ const T=1_796_020_000_000,row=(symbol,type,income,time,id)=>({symbol,incomeType:type,income:String(income),time,tranId:id});
+ // 11-30 pattern: manual BTC LONG opened 11:53, the copy linked it 11:56 (ratio follow) and it closed at 15:00 for -317.
+ const linked={symbol:'BTCUSDT',venueSymbol:'BTC-USDT',direction:'LONG',manualLinked:true,manualOpenedAt:T-3*H-180000,openedAt:T-3*H,closedAt:T,
+  netSource:'EXCHANGE_FILLS',netUSD:-317.08,pnlUSD:-240,feeUSD:-77.08,adds:0};
+ const copyOwn={symbol:'ETHUSDT',venueSymbol:'ETH-USDT',direction:'LONG',openedAt:T-2*H,closedAt:T-H,netSource:'EXCHANGE_FILLS',netUSD:5,pnlUSD:5.5,feeUSD:-0.5};
+ const shared={symbol:'SOLUSDT',venueSymbol:'SOL-USDT',direction:'LONG',openedAt:T-2*H,closedAt:T-H,netSource:'EXCHANGE_FILLS',netUSD:9,manualQtyMax:3};
+ const rows=[
+  row('BTC-USDT','TRADING_FEE',-38.5,T-3*H-170000,'b0'),row('BTC-USDT','REALIZED_PNL',-240,T-1000,'b1'),row('BTC-USDT','TRADING_FEE',-38.58,T-1000,'b2'),
+  row('ETH-USDT','TRADING_FEE',-0.25,T-2*H+500,'e0'),row('ETH-USDT','REALIZED_PNL',5.5,T-H-500,'e1'),row('ETH-USDT','TRADING_FEE',-0.25,T-H-500,'e2'),
+  row('SOL-USDT','REALIZED_PNL',11,T-H-500,'s1'),
+  row('BTW-USDT','REALIZED_PNL',-24.9,T-20*D,'w1'),row('DOGE-USDT','REALIZED_PNL',-3,T-5*H,'d1'),
+  row('ETH-USDT','TRANSFER',1000,T-5*H,'t1'),
+ ];
+ assert.equal(ownerOf(linked,'copy'),'manual');assert.equal(ownerOf(copyOwn,'copy'),'copy');
+ const groups=[{list:[linked,copyOwn,shared],origin:'copy'},{list:[],origin:'manual'}];
+ const a=attributeIncome(rows,{groups,now:T+60000,coverageStart:T-10*D});
+ assert.equal(a.exchange.netUSD,-328.98,'transfers are not trading');
+ assert.equal(a.manual.netUSD,-317.08);assert.equal(a.manual.feeUSD,-77.08);
+ assert.equal(a.copy.netUSD,5);assert.equal(a.copy.feeUSD,-0.5);
+ assert.equal(a.mixed.netUSD,11);
+ assert.equal(a.unattributed.netUSD,-27.9);assert.deepEqual(a.unattributed.reasons,{BEFORE_LEDGER:-24.9,NO_LEDGER:-3});
+ const total=a.copy.netUSD+a.manual.netUSD+a.mixed.netUSD+a.scalp.netUSD+a.unattributed.netUSD;
+ assert.ok(Math.abs(total-a.exchange.netUSD)<1e-9,'the sides add up to the exchange total');
+ // Period card: since + last 7 days.
+ const ps=periodSummary({rows,groups,now:T+60000,since:T-30*D,coverageStart:T-10*D,incomeAt:T});
+ assert.deepEqual(ps.periods.map(p=>p.key),['since','7d']);
+ assert.ok(ps.periods.every(p=>p.reconciles));
+ assert.equal(ps.periods[0].unattributed.netUSD,-27.9);assert.equal(ps.periods[1].unattributed.netUSD,-3,'the 20-day-old row is outside the last 7 days');
+ assert.equal(ps.periods[0].ledger.manual.linked,1);assert.equal(ps.periods[0].ledger.copy.trades,2);
+ // The copy ledger report keeps the record but says it is manual.
+ const rep=ledgerSummary({closed:[linked,copyOwn]});
+ assert.equal(rep.manualLinked.trades,1);assert.equal(rep.manualLinked.netUSD,-317.08);assert.equal(rep.copyOnlyNetUSD,5);
+ assert.equal(rep.trades.find(t=>t.symbol==='BTCUSDT').attribution,'manual');assert.equal(rep.trades.find(t=>t.symbol==='ETHUSDT').attribution,undefined);
+ // Analytics by origin: linked counted as 수동.
+ const an=buildCopyAnalytics({copyClosed:[linked,copyOwn]});
+ assert.equal(an.byOrigin.find(x=>x.key==='manual').trades,1);assert.equal(an.byOrigin.find(x=>x.key==='copy').trades,1);
+});
+
+test('UI and Telegram text: net after fees with 총·수수료 detail, 추정 marks, linked badge, period card and open realized',async()=>{
+ const m=await import('../public/live_control.js');const T=1_796_020_000_000;
+ const withPnl=x=>({...x,pnl:tradeNet(x)});
+ const closed=[withPnl({symbol:'ETHUSDT',direction:'LONG',openedAt:T-2*H,closedAt:T-H,netSource:'EXCHANGE_FILLS',netUSD:5,pnlUSD:5.5,feeUSD:-0.5}),
+  withPnl({symbol:'BTCUSDT',direction:'LONG',manualLinked:true,openedAt:T-3*H,closedAt:T,netSource:'EXCHANGE_FILLS',netUSD:-317.08,pnlUSD:-240,feeUSD:-77.08}),
+  withPnl({symbol:'SOLUSDT',direction:'SHORT',openedAt:T-3*H,closedAt:T-2*H,netSource:'ESTIMATE_BEFORE_FEES',netUSD:-1,avg:100,mark:101,steps:[{kind:'OPEN',qty:1,avg:100}]})];
+ m.setCopyPage(0);
+ const c={mode:'LIVE',enabled:true,positions:[],events:[],closed,closedTotal:3,manual:{open:[],closed:[],closedTotal:0}};
+ const st=m.copyStats(c,{confirmedOnly:true});
+ assert.equal(st.manual.n,1,'the linked record is counted as manual');assert.equal(st.copy.n,1);
+ assert.equal(st.copy.fee,-0.5);assert.equal(st.manual.fee,-77.08);
+ const h=m.copyHTML(c);
+ assert.match(h,/수동·비율연결/);
+ assert.match(h,/총 \+\$5\.50 · 수수료 −\$0\.50/);
+ assert.match(h,/총 −\$240\.00 · 수수료 −\$77\.08/);
+ assert.match(h,/정산 미확정 · 추정 −\$1\.10/,'estimate: -1 minus 0.05 % of 201 notional');
+ assert.match(h,/수수료 추정 −\$0\.10 \(0\.05%\)/);
+ assert.match(h,/내 손익 <small>\(수수료 포함\)<\/small>/);
+ assert.match(h,/data-fee-split>수수료 포함 · 총/);
+ // Period card.
+ const rows=[{symbol:'ETH-USDT',incomeType:'REALIZED_PNL',income:'5.5',time:T-H-500,tranId:'e1'},{symbol:'ETH-USDT',incomeType:'TRADING_FEE',income:'-0.5',time:T-H-500,tranId:'e2'},
+  {symbol:'DOGE-USDT',incomeType:'REALIZED_PNL',income:'-3',time:T-5*H,tranId:'d1'}];
+ const pp=periodSummary({rows,groups:[{list:closed,origin:'copy'}],now:T+60000,since:T-16*D,coverageStart:T-10*D,incomeAt:T});
+ const card=m.pnlPeriodsHTML(pp);
+ assert.match(card,/기간별 손익 <small>거래소 자금 내역 · 수수료·펀딩 포함<\/small>/);
+ assert.match(card,/data-period="since"/);assert.match(card,/data-period="7d"/);assert.match(card,/최근 7일/);
+ assert.match(card,/<td>카피 <small class="muted">2건<\/small><\/td><td class="num"><b class="paper-profit">\+\$5\.00<\/b><\/td><td class="num">\+\$5\.50<\/td><td class="num paper-loss">−\$0\.50<\/td>/);
+ assert.match(card,/미귀속 <small class="muted">원장에 없음 −\$3\.00<\/small>/);
+ assert.match(card,/✓ 카피 \+ 수동 \+ 미귀속 = 거래소 합계/);
+ assert.match(m.pnlPeriodsHTML({error:'LOADING'}),/불러오는 중/);
+ assert.equal(m.pnlPeriodsHTML(null),'');
+ assert.match(m.copyHTML({...c,pnlPeriods:pp}),/data-pnl-periods/);
+ // An open manual position with partial closes realized.
+ const vp=m.venuePositionsHTML({mode:'LIVE',venuePositions:[{symbol:'BTWUSDT',venueSymbol:'BTW-USDT',direction:'SHORT',origin:'manual',size:1200,avg:1.1,mark:1.4,unrealized:-360,leverage:2,
+  realizedOpen:{netUSD:-1203.24,feeUSD:-4.44,closes:3}}],venuePositionsAt:T});
+ assert.match(vp,/실현 <b class="paper-loss">−\$1203\.24<\/b> \(수수료 포함 · 수수료 −\$4\.44\)/);
+ // Telegram: the daily report and the position summary.
+ const day=new Date(T+9*H).toISOString().slice(0,10);
+ const text=formatDailyReport({day,copyClosed:closed,manualClosed:[],dailyByDay:{[day]:-400},equityUSD:2000,openCount:1});
+ assert.match(text,/<b>카피<\/b>[^\n]*1건[^\n]*\+\$5\.00/);
+ assert.match(text,/<b>수동<\/b>[^\n]*1건[^\n]*-\$317\.08|<b>수동<\/b>[^\n]*1건[^\n]*−\$317\.08/);
+ assert.match(text,/수수료 포함 순손익 · 총 [^\n]*\$234\.50 · 수수료 [^\n]*\$77\.58 \(카피 [^\n]*\$0\.50 · 수동 [^\n]*\$77\.08\)/);
+ assert.match(text,/원장 미귀속/);
+ assert.match(formatPositionCell({symbol:'BTWUSDT',direction:'SHORT',unrealized:-360,realizedOpen:{netUSD:-1203.24,closes:3}}),/실현 −\$1203\.24 \(수수료 포함\)/);
+});

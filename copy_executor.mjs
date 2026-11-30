@@ -530,6 +530,8 @@ export class CopyExecutor{
  #noteSplit(p,sp){
   if(!sp?.known||!this.#live())return;
   const prev=Number(p.manualNoticeQty)||0,step=pos(p.qtyStep),tol=step?step/2:Math.max(1e-10,sp.venue*1e-8);
+  // Remembered for the settlement (user 2026-11-30): a lane that ever held manual quantity is not settled from every order on it.
+  if(sp.manual>=tol&&!(Number(p.manualQtyMax)>=sp.manual))p.manualQtyMax=sp.manual;
   if(Math.abs(sp.manual-prev)<tol)return;
   p.manualNoticeQty=sp.manual;
   this.#event('MANUAL_ON_LANE',{symbol:p.symbol,direction:p.direction,reason:'MANUAL_ON_LANE',ownQty:sp.own,manualQty:sp.manual,prevManualQty:prev,venueQty:sp.venue,
@@ -1923,7 +1925,9 @@ export class CopyExecutor{
   // Isolated hedge-lane recovery (and manualLinked pre-link opening recovery): recover all executed orders on the lane
   // within [startTs, closedAt+10s] ONLY when no other copy position of the same symbol+direction overlaps and open/close
   // quantities balance cleanly.
-  if((p.hedge===true||p.manualLinked===true)&&orders.size>0){
+  // Not for a lane that also held manual quantity (manualQtyMax, user 2026-11-30): every order on it would include the
+  // user's own adds and closes, booking manual PnL as copy (the record stays an estimate of its own part instead).
+  if((p.hedge===true&&!(Number(p.manualQtyMax)>0)||p.manualLinked===true)&&orders.size>0){
    const winStart=p.manualLinked?startTs:p.openedAt-5000;
    const overlap=[...Object.values(this.store.positions||{}),...(this.store.closed||[])].some(other=>
     other&&other!==p&&other.symbol===p.symbol&&other.direction===p.direction&&
