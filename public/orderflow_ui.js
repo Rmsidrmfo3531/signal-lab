@@ -956,14 +956,13 @@ export function orderflowHTML(data, {
   ${realPosStrip}
   <div class="of-chips" aria-label="빠른 종목 선택">${chips}</div>`;
 
-  const cvdSrBox = orderflowCvdSrMatrixHTML(cvdSr, { activeSymbol: activeSym, loading: cvdSrLoading, filter: cvdSrFilter });
   const radarBox = orderflowRadarHTML(radar, activeSym, radarLoading);
 
   if (error && !data) {
-    return `${controls}${cvdSrBox}${radarBox}<div class="venues-status warn" style="margin:14px 18px">수급 데이터 조회 실패: ${esc(error)}</div>`;
+    return `${controls}${radarBox}<div class="venues-status warn" style="margin:14px 18px">수급 데이터 조회 실패: ${esc(error)}</div>`;
   }
   if (!data) {
-    return `${controls}${cvdSrBox}${radarBox}<div class="empty-small" style="padding:36px">호가·CVD·청산맵 데이터를 불러오는 중입니다…</div>`;
+    return `${controls}${radarBox}<div class="empty-small" style="padding:36px">호가·CVD·청산맵 데이터를 불러오는 중입니다…</div>`;
   }
 
   const px = data.price || {}, cvd = data.cvd || {}, oi = data.oi || {}, ratios = data.ratios || {}, fund = data.funding || {}, liq = data.liquidations || {}, sig = data.scalpSignal || {};
@@ -1056,7 +1055,7 @@ export function orderflowHTML(data, {
     </div>
   </div>`;
 
-  return `${controls}${error ? `<div class="venues-status warn" style="margin:8px 18px">${esc(error)}</div>` : ''}${cvdSrBox}${firechartCard}${verdictBanner}${kpis}${mainGrid}${radarBox}`;
+  return `${controls}${error ? `<div class="venues-status warn" style="margin:8px 18px">${esc(error)}</div>` : ''}${firechartCard}${verdictBanner}${kpis}${mainGrid}${radarBox}`;
 }
 
 // Browser controller (lazy-loaded when #orderflow tab is shown; auto-refreshes every 30s while open)
@@ -1391,7 +1390,6 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
     const maybeLoadOnRoute = () => {
       if (!isVisible()) return;
       if (!state.data || Date.now() - (state.data.at || 0) > 25_000) void load();
-      if (!state.cvdSr || Date.now() - (state.cvdSr.at || 0) > 85_000) void loadCvdSr();
       if (!state.radar || Date.now() - (state.radar.at || 0) > 55_000) void loadRadar();
     };
     document.addEventListener('click', e => {
@@ -1419,7 +1417,6 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
     setInterval(() => {
       if (!isVisible()) return;
       void load();
-      if (!state.cvdSr || Date.now() - (state.cvdSr.at || 0) > 85_000) void loadCvdSr();
       if (!state.radar || Date.now() - (state.radar.at || 0) > 55_000) void loadRadar();
     }, 30_000);
     render();
