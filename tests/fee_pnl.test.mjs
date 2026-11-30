@@ -218,3 +218,28 @@ test('open manual realizedOpen: no figure while a copy record (other hedge lane)
  assert.doesNotMatch(formatPositionCell({symbol:'BTCUSDT',direction:'SHORT',unrealized:0,realizedOpen:ro}),/실현/);
  fs.rmSync(dir,{recursive:true,force:true});
 });
+
+test('reconcile never stretches a rebuilt trade over another ledger trade, and waits for its closing rows (review 2026-11-30)',()=>{
+ const T=1_796_000_000_000,M=60000,row=(symbol,type,income,time,id)=>({symbol,incomeType:type,income:String(income),time,tranId:id});
+ // A stray fee 10 days ago, a copy trade 5 days ago, then a manual trade no ledger saw.
+ const copyTrade={venueSymbol:'ABC-USDT',symbol:'ABCUSDT',openedAt:T-5*D,closedAt:T-5*D+H,netSource:'EXCHANGE_FILLS',netUSD:10};
+ const rows=[row('ABC-USDT','TRADING_FEE',-0.3,T-10*D,'orphan'),
+  row('ABC-USDT','TRADING_FEE',-0.5,T-5*D+1000,'cf1'),row('ABC-USDT','REALIZED_PNL',11,T-5*D+H-1000,'cr'),row('ABC-USDT','TRADING_FEE',-0.5,T-5*D+H-1000,'cf2'),
+  row('ABC-USDT','TRADING_FEE',-0.1,T-3*H,'m0'),row('ABC-USDT','REALIZED_PNL',-7,T-2*H,'m1'),row('ABC-USDT','TRADING_FEE',-0.2,T-2*H,'m2')];
+ const groups=[{list:[copyTrade],origin:'copy'}],opts={now:T,coverageStart:T-20*D,settleMs:30*M};
+ const recs=reconcileMissing(rows,{groups,...opts});
+ assert.equal(recs.length,1);assert.deepEqual(recs[0].incomeIds,['m0','m1','m2'],'the stray fee before the copy trade stays out');
+ assert.equal(recs[0].openedAt,T-3*H);assert.equal(recs[0].netUSD,-7.3);
+ const before=attributeIncome(rows,{groups,...opts}),after=attributeIncome(rows,{groups:[...groups,{list:recs,origin:'manual'}],...opts});
+ assert.equal(after.copy.netUSD,before.copy.netUSD,'the copy trade keeps its income');assert.equal(after.mixed.netUSD,0);
+ assert.equal(after.unattributed.netUSD,-0.3,'the stray fee stays 미귀속, shown');
+ // Free closes on both sides of a ledger trade, 20 minutes apart: two trades, not one across it.
+ const mid={venueSymbol:'QQQ-USDT',symbol:'QQQUSDT',openedAt:T-3*H+5*M,closedAt:T-3*H+8*M,netSource:'EXCHANGE_FILLS',netUSD:1};
+ const two=reconcileMissing([row('QQQ-USDT','REALIZED_PNL',2,T-3*H,'q1'),row('QQQ-USDT','REALIZED_PNL',3,T-3*H+20*M,'q2')],{groups:[{list:[mid],origin:'copy'}],...opts});
+ assert.deepEqual(two.map(r=>r.incomeIds),[['q1'],['q2']]);
+ // Closed 31 minutes ago with its closing fee 90 s later: not yet (the fee is inside the settle line); later, whole.
+ const xyz=[row('XYZ-USDT','REALIZED_PNL',5,T-31*M,'x1'),row('XYZ-USDT','TRADING_FEE',-0.4,T-31*M+90000,'x2')];
+ assert.equal(reconcileMissing(xyz,{...opts}).length,0);
+ const late=reconcileMissing(xyz,{...opts,now:T+30*M});
+ assert.equal(late.length,1);assert.equal(late[0].netUSD,4.6);assert.deepEqual(late[0].incomeIds,['x1','x2']);
+});

@@ -174,19 +174,25 @@ export function periodSummary({rows,groups,now=Date.now(),since,coverageStart=nu
 
 /** Manual trades for income no ledger trade covers. Per contract, uncovered REALIZED_PNL rows closer than gapMs form one
  * trade; the uncovered fee / funding rows since the previous one (and up to 2 minutes after it) join it. Rows newer than
- * settleMs (a ledger may still settle them) and rows before coverageStart are left alone. */
+ * settleMs (a ledger may still settle them) and rows before coverageStart are left alone.
+ * Review 2026-11-30: a rebuilt trade never spans another ledger trade of the contract (a stray fee row before it would
+ * otherwise stretch it over that trade and turn its income 'mixed'), and a trade is rebuilt only once no later close
+ * (gapMs) or closing fee (2 min) can still join it past the settleMs line (else it misses rows, or splits in two). */
 export function reconcileMissing(rows,{groups=[],now=Date.now(),coverageStart=null,gapMs=30*60000,settleMs=10*60000}={}){
  const windows=ledgerWindows(groups,now);
  const free=normalizeIncome(rows).filter(r=>r.time<=now-settleMs&&(coverageStart==null||r.time>=coverageStart)&&!ownerOfRow(r,windows).owner);
  const bySym=new Map();for(const r of free){if(!bySym.has(r.key))bySym.set(r.key,[]);bySym.get(r.key).push(r)}
  const out=[];
- for(const [,list] of bySym){
+ for(const [key,list] of bySym){
   const realized=list.filter(r=>r.type==='REALIZED_PNL');if(!realized.length)continue;
-  const clusters=[];for(const r of realized){const last=clusters.at(-1);if(last&&r.time-last.at(-1).time<=gapMs)last.push(r);else clusters.push([r])}
+  const ws=windows.get(key)||[],between=(a,b)=>ws.some(w=>w.start>a&&w.start<b);
+  const clusters=[];for(const r of realized){const last=clusters.at(-1);if(last&&r.time-last.at(-1).time<=gapMs&&!between(last.at(-1).time,r.time))last.push(r);else clusters.push([r])}
   let prevEnd=-Infinity;
   for(const c of clusters){
    const end=c.at(-1).time+POST_MS;
-   const part=list.filter(r=>r.time>prevEnd&&r.time<=end&&(r.type!=='REALIZED_PNL'||c.includes(r)));
+   if(c.at(-1).time+Math.max(gapMs,POST_MS)>now-settleMs)break;
+   const from=Math.max(prevEnd,...ws.filter(w=>w.end<c[0].time).map(w=>w.end));
+   const part=list.filter(r=>r.time>from&&r.time<=end&&(r.type!=='REALIZED_PNL'||c.includes(r)));
    prevEnd=end;
    const sum=t=>part.filter(r=>r.type===t).reduce((a,r)=>a+r.income,0);
    const pnl=sum('REALIZED_PNL'),fee=sum('TRADING_FEE'),funding=sum('FUNDING_FEE');
