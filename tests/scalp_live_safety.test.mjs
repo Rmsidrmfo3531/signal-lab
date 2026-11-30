@@ -286,3 +286,51 @@ test('LIVE scalp auto-rearm persists ON across updates & restarts while respecti
  assert.equal(afterPause.store.autoRearm,false);
  assert.equal(scalpLiveRearmOnBoot({liveEnabled:true,autoRearm:afterPause.store.autoRearm,userPaused:afterPause.store.userPaused}),false);
 });
+
+test('LIVE scalp supports SCALP_LIVE_CAPITAL_BASIS=AVAILABLE (100% real-time available margin) and opt-in SCALP_LIVE_MANAGEMENT=TRADER_LADDER',async()=>{
+ const {copyHTML}=await import('../public/live_control.js');
+ // 1) Default stays EQUITY + $500 cap + CURRENT management even if testnet SCALP_MANAGEMENT=TRADER_LADDER
+ const def=scalpLiveExecConfig({SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,SCALP_MANAGEMENT:'TRADER_LADDER'});
+ assert.equal(def.capitalBasis,'EQUITY');
+ assert.equal(def.balanceCapUSD,500);
+ assert.equal(def.liveLadderOptIn,false);
+ assert.equal(def.management,'CURRENT');
+
+ // 2) Opt-in AVAILABLE 100% (cap=0) + TRADER_LADDER
+ const cfg=scalpLiveExecConfig({
+  SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,
+  SCALP_LIVE_CAPITAL_BASIS:'AVAILABLE',SCALP_LIVE_CAPITAL_CAP_USD:'0',SCALP_LIVE_MANAGEMENT:'TRADER_LADDER',
+ });
+ assert.equal(cfg.capitalBasis,'AVAILABLE');
+ assert.equal(cfg.balanceCapUSD,0);
+ assert.equal(cfg.liveLadderOptIn,true);
+ assert.equal(cfg.management,'TRADER_LADDER');
+
+ let curBal={equity:2650,available:1633};
+ const v=liveVenue();
+ const clock={t:1_700_000_000_000};
+ const ex=new ScalpExecutor({config:cfg,client:v.client,balance:async()=>curBal,now:()=>clock.t,log:()=>{}});
+ assert.equal(ex.status().settings.management,'TRADER_LADDER');
+ assert.equal(ex.status().settings.capitalBasis,'AVAILABLE');
+ assert.equal(ex.status().settings.balanceCapUSD,null);
+
+ // Live status fetches funds using 100% of real-time available margin ($1,633, not $2,650 or $500)
+ await ex.liveStatus();
+ assert.equal(ex.funds.equity,1633);
+ assert.equal(ex.funds.available,1633);
+ assert.equal(ex.funds.accountEquity,2650);
+ assert.equal(ex.funds.accountAvailable,1633);
+
+ // As available margin changes in real time, funds.equity tracks 100% of it
+ clock.t+=20_000;
+ curBal={equity:2700,available:2100};
+ await ex.liveStatus();
+ assert.equal(ex.funds.equity,2100);
+ assert.equal(ex.funds.available,2100);
+
+ // UI copyHTML reflects real-time available margin 100% + 사다리 분할
+ const html=copyHTML({mode:'LIVE',enabled:true,armed:false,positions:[],closed:[],events:[],liveScalp:{mode:'LIVE',armed:false,positions:[],settings:{balanceCapUSD:null,capitalBasis:'AVAILABLE',management:'TRADER_LADDER',hardStopRoePct:85,minFreeAccountMarginPct:40,maxOpen:3,maxSameSide:2,maxSpreadPct:0.25,dailyLossPct:3},stats:{trades:0,todayNetUSD:0}}});
+ assert.ok(html.includes('실시간 가용 증거금 100%'),html);
+ assert.ok(html.includes('사다리 분할'),html);
+});
+
