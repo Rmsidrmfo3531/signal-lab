@@ -81,6 +81,7 @@ import {configureFirechartPersistence,FIRECHART_RANGES} from './firechart.mjs';
 import {CvdSrAlertMonitor,scanCvdSrMatrix} from './cvd_sr.mjs';
 import {SweepDivAlertMonitor,SWEEP_DIV_DEFAULT_SYMBOLS} from './sweep_div_alerts.mjs';
 import {OnchainWhaleMonitor} from './onchain_whale.mjs';
+import {CrimePumpRadar} from './crime_radar.mjs';
 import {buildCopyAnalytics,exportCopyTradesCSV} from './copy_analytics.mjs';
 import {displaySymbol} from './public/symbol_display.js';
 import {readPositionMode,sideParams,positionSideFor} from './bingx_position_mode.mjs';
@@ -124,6 +125,8 @@ const CONFIG={
  onchainMinUSD:Math.max(1000,Number(process.env.ONCHAIN_MIN_USD)||100000),
  onchainPollSec:Math.max(30,Math.min(3600,Number(process.env.ONCHAIN_POLL_SEC)||180)),
  tgOnchainToken:(process.env.ONCHAIN_TELEGRAM_BOT_TOKEN||'').trim(),tgOnchainChat:(process.env.ONCHAIN_TELEGRAM_CHAT_ID||'').trim(),
+ crimeRadarAlerts:/^(on|true|1|yes)$/i.test(String(process.env.CRIME_RADAR_ALERTS||'').trim()),
+ crimeRadarMinScore:Math.max(50,Math.min(95,Number(process.env.CRIME_RADAR_MIN_SCORE)||75)),
  sweepDivAlerts:!['off','false','0','no'].includes(String(process.env.SWEEP_DIV_ALERTS||'on').trim().toLowerCase()),
  sweepDivSymbols:(process.env.SWEEP_DIV_SYMBOLS||'').split(',').map(s=>s.trim().toUpperCase()).filter(s=>/^[A-Z0-9]{4,25}$/.test(s)),
  // Paper entries / closes to Telegram (opt-in on the paper page; needs the bot token and chat ID above).
@@ -369,7 +372,7 @@ const venuePositionsReader=realBingxClient?.mode==='LIVE'
  ?createVenuePositionsReader({read:()=>realBingxClient.positions(),markOf:vs=>Number(copyTickers.rows.find(x=>x.symbol===vs)?.lastPrice)||null}):null;
 // Manual trades on the real account (manual_ledger.mjs, user 2026-11-17 "수동 매매도 기록은 똑같이"): recorded from the
 // same venue snapshots, settled from BingX income, shown with the copy closes and totals marked 수동.
-let accountAlerts=null,realTrailing=null,realSafety=null,cvdSrMonitor=null,sweepDivMonitor=null,onchainWhaleMonitor=null;
+let accountAlerts=null,realTrailing=null,realSafety=null,cvdSrMonitor=null,sweepDivMonitor=null,onchainWhaleMonitor=null,crimePumpRadar=null;
 // Real-account margin usage alert (real_margin_alert.mjs, user decision 2026-11-24 17:34 "1번은 교차로 진행할건데"): the
 // last BingX balance read of the real copy client (equity, availableMargin, usedMargin, unrealizedProfit). Alert only.
 // Copy listener liveness (copy_listener_health.mjs, same decision "2번은 그대로 진행"): built below when the copy is on.
@@ -1260,6 +1263,36 @@ if(COPY.mode==='LIVE'){
   setInterval(()=>{void pollOnchain()},CONFIG.onchainPollSec*1000).unref?.();
   setTimeout(()=>{void pollOnchain()},30000).unref?.();
  }
+ crimePumpRadar=new CrimePumpRadar({
+  directory:storage.dir,
+  enabled:true,
+  sendTelegram:CONFIG.crimeRadarAlerts,
+  alertMinScore:CONFIG.crimeRadarMinScore,
+  fetchTickers:()=>scalpTickerRows(30000),
+  fetchSymbolMetrics:async(vs)=>{
+   const q=encodeURIComponent(vs);
+   const [oiRes,premRes]=await Promise.all([
+    fetch(`https://open-api.bingx.com/openApi/swap/v2/quote/openInterest?symbol=${q}`,{signal:AbortSignal.timeout(8000)}).then(r=>r.ok?r.json():null).catch(()=>null),
+    fetch(`https://open-api.bingx.com/openApi/swap/v2/quote/premiumIndex?symbol=${q}`,{signal:AbortSignal.timeout(8000)}).then(r=>r.ok?r.json():null).catch(()=>null),
+   ]);
+   return {
+    oiUSD:Number(oiRes?.data?.openInterest)||0,
+    fundingRate:Number(premRes?.data?.lastFundingRate)||0,
+   };
+  },
+  getOnchainEvents:()=>onchainWhaleMonitor?.status()?.recentAlerts||[],
+  sendText:sendOnchainTelegram,
+  log:(...a)=>console.log('[CRIME_RADAR]',...a),
+ });
+ let crimeRadarBusy=false;
+ const scanCrimeRadar=async()=>{
+  if(crimeRadarBusy||!crimePumpRadar||!crimePumpRadar.enabled)return;
+  crimeRadarBusy=true;
+  try{await crimePumpRadar.scanOnce()}catch(e){console.warn('[CRIME_RADAR]',e?.message||'ERROR')}
+  finally{crimeRadarBusy=false}
+ };
+ setInterval(()=>{void scanCrimeRadar()},15*60_000).unref?.();
+ setTimeout(()=>{void scanCrimeRadar()},90_000).unref?.();
  if(CONFIG.tgToken&&CONFIG.tgChat)setInterval(()=>{void accountAlerts.pollCommands()},10000).unref?.();
 }
 // The venue's public mid price for a live record (screen and exit estimates only; never an order input).
@@ -3210,6 +3243,18 @@ const server=http.createServer(async(req,res)=>{
     return response(res,400,{ok:false,error:'INVALID_ACTION'});
    }catch(e){
     return response(res,e?.httpStatus||400,{ok:false,error:e?.message||'ONCHAIN_WATCH_FAILED'});
+   }
+  }
+  if(pathname==='/api/onchain/crime-radar'&&req.method==='GET'){
+   return response(res,200,{ok:true,ready:Boolean(crimePumpRadar),...(crimePumpRadar?crimePumpRadar.status():{enabled:false,candidates:[]})});
+  }
+  if(pathname==='/api/onchain/crime-radar/scan'&&req.method==='POST'){
+   if(!crimePumpRadar)return response(res,503,{ok:false,error:'CRIME_RADAR_NOT_READY'});
+   try{
+    const r=await crimePumpRadar.scanOnce();
+    return response(res,200,{...r,status:crimePumpRadar.status()});
+   }catch(e){
+    return response(res,502,{ok:false,error:e?.message||'CRIME_RADAR_SCAN_FAILED'});
    }
   }
   if(pathname==='/api/sweep-div-alerts/scan'&&req.method==='POST'){

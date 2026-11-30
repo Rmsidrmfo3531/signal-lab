@@ -1,0 +1,297 @@
+// Step 2: Crime-Pump Candidate Radar (MM/Insider Pre-Pump & Top-Risk Scorer)
+// Combines BingX small/mid-cap perpetual futures signals (OI buildup, OI/Volume ratio, negative funding squeeze fuel,
+// early-ignition price/volume) with Step 1 on-chain CEX outflow/inflow events from OnchainWhaleMonitor.
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const CRIME_RADAR_EXCLUDED = new Set([
+  'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT', 'ADAUSDT', 'TRXUSDT',
+  'AVAXUSDT', 'LINKUSDT', 'DOTUSDT', 'LTCUSDT', 'BCHUSDT', 'SUIUSDT', 'TONUSDT', 'UNIUSDT',
+  'ATOMUSDT', 'NEARUSDT', 'APTUSDT', 'ARBUSDT', 'OPUSDT', 'USDCUSDT', 'FDUSDUSDT',
+]);
+
+function isExcludedSymbol(sym) {
+  const s = String(sym || '').toUpperCase().replace(/[-_]/g, '');
+  if (!s.endsWith('USDT')) return true;
+  if (CRIME_RADAR_EXCLUDED.has(s)) return true;
+  // Skip TradFi stocks/FX/commodities (NCSK..., NCFX..., NCCO...)
+  if (/^NC[A-Z]{2}/.test(s)) return true;
+  return false;
+}
+
+/**
+ * Score a single BingX small/mid-cap futures symbol for crime-pump candidacy (0..100).
+ * Factors:
+ *  - OI buildup & OI/24hVol ratio (up to 35 pts)
+ *  - Negative funding squeeze fuel (up to 25 pts)
+ *  - Early ignition price/volume sweet spot (up to 20 pts)
+ *  - On-chain CEX outflow / insider accumulation bonus (up to 20 pts)
+ * Also attaches `topWarning: true` when on-chain CEX inflow or extreme >150% pump + heavy inflow is detected.
+ */
+export function scoreCrimeCandidate({
+  symbol,
+  lastPrice,
+  change24hPct = 0,
+  quoteVolume24hUSD = 0,
+  oiUSD = 0,
+  prevOiUSD = null,
+  fundingRate = 0,
+  onchainEvents = [],
+} = {}) {
+  const sym = String(symbol || '').toUpperCase().replace(/[-_]/g, '');
+  if (isExcludedSymbol(sym)) return null;
+  const price = Number(lastPrice);
+  const vol = Number(quoteVolume24hUSD);
+  const oi = Number(oiUSD);
+  const chg = Number(change24hPct);
+  const fund = Number(fundingRate);
+  if (!(price > 0) || !(vol >= 500_000) || vol > 350_000_000) return null;
+
+  let score = 0;
+  const reasons = [];
+
+  // 1) OI concentration & buildup (max 35 pts)
+  const oiVolRatio = vol > 0 && oi > 0 ? oi / vol : 0;
+  const oiChangePct = Number(prevOiUSD) > 0 && oi > 0 ? ((oi / Number(prevOiUSD)) - 1) * 100 : null;
+  if (oiVolRatio >= 0.6) { score += 18; reasons.push(`OI/거래대금 ${(oiVolRatio * 100).toFixed(0)}% 과밀`); }
+  else if (oiVolRatio >= 0.35) { score += 12; reasons.push(`OI/거래대금 ${(oiVolRatio * 100).toFixed(0)}%`); }
+  else if (oiVolRatio >= 0.2) { score += 6; }
+
+  if (oiChangePct !== null) {
+    if (oiChangePct >= 40) { score += 17; reasons.push(`OI 급증 +${oiChangePct.toFixed(0)}%`); }
+    else if (oiChangePct >= 20) { score += 12; reasons.push(`OI 증가 +${oiChangePct.toFixed(0)}%`); }
+    else if (oiChangePct >= 10) { score += 6; reasons.push(`OI +${oiChangePct.toFixed(0)}%`); }
+  }
+
+  // 2) Negative funding = short-squeeze fuel (max 25 pts)
+  const fundPct = fund * 100;
+  if (fundPct <= -0.15) { score += 25; reasons.push(`강한 음펀딩 ${fundPct.toFixed(3)}%`); }
+  else if (fundPct <= -0.05) { score += 18; reasons.push(`음펀딩 ${fundPct.toFixed(3)}%`); }
+  else if (fundPct <= -0.015) { score += 10; reasons.push(`약음펀딩 ${fundPct.toFixed(3)}%`); }
+
+  // 3) Early ignition sweet spot: +5%..+80% (not dead, not already +500% exhausted) (max 20 pts)
+  if (chg >= 8 && chg <= 65) { score += 20; reasons.push(`초기 시동 +${chg.toFixed(1)}%`); }
+  else if (chg > 65 && chg <= 150) { score += 12; reasons.push(`급등 진행 +${chg.toFixed(1)}%`); }
+  else if (chg >= 2 && chg < 8) { score += 10; reasons.push(`압축/상승 초입 +${chg.toFixed(1)}%`); }
+  else if (chg > 150) { score += 6; reasons.push(`고점 과열 구간 +${chg.toFixed(1)}%`); }
+
+  // 4) On-chain bonus / top warning (max 20 pts)
+  const baseSym = sym.replace(/USDT$/, '');
+  const matched = (onchainEvents || []).filter(e => String(e?.symbol || '').toUpperCase().replace(/USDT$/, '') === baseSym);
+  const hasInsiderOutflow = matched.some(e => e.kind === 'INSIDER_CEX_OUTFLOW');
+  const hasCexOutflow = matched.some(e => e.kind === 'CEX_OUTFLOW');
+  const hasInsiderInflow = matched.some(e => e.kind === 'INSIDER_CEX_INFLOW');
+  const hasCexInflow = matched.some(e => e.kind === 'CEX_INFLOW');
+
+  let onchainFlag = null;
+  let topWarning = false;
+  if (hasInsiderOutflow) {
+    score += 20;
+    onchainFlag = 'INSIDER_OUTFLOW';
+    reasons.push('온체인 참고지갑 대량 출금(매집)');
+  } else if (hasCexOutflow) {
+    score += 12;
+    onchainFlag = 'CEX_OUTFLOW';
+    reasons.push('온체인 거래소 대량 출금(품절)');
+  }
+  if (hasInsiderInflow || hasCexInflow) {
+    topWarning = true;
+    onchainFlag = hasInsiderInflow ? 'INSIDER_INFLOW' : 'CEX_INFLOW';
+    reasons.push(hasInsiderInflow ? '⚠️ 참고지갑 거래소 입금(고점경보)' : '⚠️ 거래소 대량 입금(설거지 주의)');
+  }
+
+  score = Math.min(100, Math.round(score));
+  const stage = topWarning
+    ? 'TOP_WARNING'
+    : chg > 150
+      ? 'OVERHEATED'
+      : score >= 75
+        ? 'HIGH_ALERT'
+        : score >= 55
+          ? 'WATCH'
+          : 'LOW';
+
+  return {
+    symbol: sym,
+    lastPrice: price,
+    change24hPct: Math.round(chg * 100) / 100,
+    quoteVolume24hUSD: Math.round(vol),
+    oiUSD: Math.round(oi),
+    oiVolRatioPct: Math.round(oiVolRatio * 1000) / 10,
+    oiChangePct: oiChangePct !== null ? Math.round(oiChangePct * 10) / 10 : null,
+    fundingPct: Math.round(fundPct * 10000) / 10000,
+    onchainFlag,
+    topWarning,
+    stage,
+    score,
+    reasons,
+  };
+}
+
+export function formatCrimeRadarAlert(cand) {
+  if (!cand) return '';
+  const head = cand.topWarning
+    ? `🚨 [크라임·고점경보] ${cand.symbol} · 점수 ${cand.score}`
+    : `🔥 [크라임 후보] ${cand.symbol} · 점수 ${cand.score}`;
+  const oiPart = cand.oiUSD >= 1e6 ? `$${(cand.oiUSD / 1e6).toFixed(2)}M` : `$${(cand.oiUSD / 1e3).toFixed(0)}K`;
+  const volPart = cand.quoteVolume24hUSD >= 1e6 ? `$${(cand.quoteVolume24hUSD / 1e6).toFixed(2)}M` : `$${(cand.quoteVolume24hUSD / 1e3).toFixed(0)}K`;
+  return [
+    head,
+    `현재가 $${cand.lastPrice} (24h ${cand.change24hPct >= 0 ? '+' : ''}${cand.change24hPct}%)`,
+    `OI ${oiPart} (거래대금 ${volPart} 대비 ${cand.oiVolRatioPct}%${cand.oiChangePct != null ? ` · 변동 ${cand.oiChangePct >= 0 ? '+' : ''}${cand.oiChangePct}%` : ''}) · 펀딩 ${cand.fundingPct}%`,
+    `근거: ${cand.reasons.join(' · ')}`,
+  ].join('\n');
+}
+
+function readJsonSafe(file, fallback) {
+  try { if (file && fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
+  return fallback;
+}
+function writeJsonSafe(file, obj) {
+  if (!file) return;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2));
+    fs.renameSync(tmp, file);
+  } catch {}
+}
+
+/**
+ * Step 2 Crime-Pump Candidate Radar.
+ * Scans BingX small/mid-cap perpetual tickers, fetches OI & funding for top active candidates,
+ * merges Step 1 on-chain alerts, and emits optional Telegram alerts for high-conviction candidates.
+ */
+export class CrimePumpRadar {
+  constructor({
+    directory = null,
+    enabled = true,
+    sendTelegram = false,
+    alertMinScore = 75,
+    cooldownMs = 6 * 3600_000,
+    maxInspect = 25,
+    fetchTickers = async () => [],
+    fetchSymbolMetrics = async () => ({ oiUSD: 0, fundingRate: 0 }),
+    getOnchainEvents = () => [],
+    sendText = async () => {},
+    log = () => {},
+    now = () => Date.now(),
+  } = {}) {
+    this.directory = directory;
+    this.enabled = Boolean(enabled);
+    this.sendTelegram = Boolean(sendTelegram);
+    this.alertMinScore = Number(alertMinScore) || 75;
+    this.cooldownMs = Number(cooldownMs) >= 0 ? Number(cooldownMs) : 6 * 3600_000;
+    this.maxInspect = Math.max(5, Math.min(60, Number(maxInspect) || 25));
+    this.fetchTickers = fetchTickers;
+    this.fetchSymbolMetrics = fetchSymbolMetrics;
+    this.getOnchainEvents = getOnchainEvents;
+    this.sendText = sendText;
+    this.log = log;
+    this.now = now;
+
+    this.stateFile = directory ? path.join(directory, 'crime-radar-state.json') : null;
+    const saved = readJsonSafe(this.stateFile, null);
+    this.state = {
+      prevOi: saved?.prevOi && typeof saved.prevOi === 'object' ? saved.prevOi : {},
+      cooldowns: saved?.cooldowns && typeof saved.cooldowns === 'object' ? saved.cooldowns : {},
+      candidates: Array.isArray(saved?.candidates) ? saved.candidates : [],
+      lastScanAt: Number(saved?.lastScanAt) || 0,
+      lastError: saved?.lastError || null,
+    };
+  }
+
+  #save() { writeJsonSafe(this.stateFile, this.state); }
+
+  async scanOnce() {
+    const tNow = this.now();
+    try {
+      const tickers = await this.fetchTickers();
+      const onchain = (this.getOnchainEvents() || []).filter(e => tNow - (Number(e?.timestamp) || 0) <= 24 * 3600_000);
+      const onchainSyms = new Set(onchain.map(e => `${String(e?.symbol || '').toUpperCase().replace(/USDT$/, '')}USDT`));
+
+      // Pre-filter to eligible small/mid-cap movers + any symbol with recent on-chain activity
+      const eligible = (Array.isArray(tickers) ? tickers : [])
+        .map(r => {
+          const sym = String(r.symbol || '').toUpperCase().replace(/[-_]/g, '');
+          const price = Number(r.lastPrice ?? r.close ?? 0);
+          const vol = Number(r.quoteVolume ?? (Number(r.volume || 0) * price));
+          const chg = Number(r.priceChangePercent ?? r.changePct ?? 0);
+          const vs = r.venueSymbol || (sym.endsWith('USDT') ? `${sym.slice(0, -4)}-USDT` : sym);
+          return { sym, vs, price, vol, chg };
+        })
+        .filter(x => !isExcludedSymbol(x.sym) && x.price > 0 && x.vol >= 500_000 && x.vol <= 350_000_000)
+        .sort((a, b) => {
+          const ao = onchainSyms.has(a.sym) ? 1 : 0;
+          const bo = onchainSyms.has(b.sym) ? 1 : 0;
+          if (ao !== bo) return bo - ao;
+          return Math.abs(b.chg) - Math.abs(a.chg);
+        })
+        .slice(0, this.maxInspect);
+
+      const scored = [];
+      const newAlerts = [];
+      for (const item of eligible) {
+        let metrics = { oiUSD: 0, fundingRate: 0 };
+        try {
+          metrics = await this.fetchSymbolMetrics(item.vs, item.price);
+        } catch {}
+        const prevOi = Number(this.state.prevOi[item.sym]?.oiUSD) || null;
+        const cand = scoreCrimeCandidate({
+          symbol: item.sym,
+          lastPrice: item.price,
+          change24hPct: item.chg,
+          quoteVolume24hUSD: item.vol,
+          oiUSD: Number(metrics?.oiUSD) || 0,
+          prevOiUSD: prevOi,
+          fundingRate: Number(metrics?.fundingRate) || 0,
+          onchainEvents: onchain,
+        });
+        if (Number(metrics?.oiUSD) > 0) {
+          this.state.prevOi[item.sym] = { oiUSD: Number(metrics.oiUSD), at: tNow };
+        }
+        if (cand && cand.score >= 45) scored.push(cand);
+      }
+
+      scored.sort((a, b) => b.score - a.score);
+      this.state.candidates = scored.slice(0, 20);
+      this.state.lastScanAt = tNow;
+      this.state.lastError = null;
+
+      if (this.sendTelegram) {
+        for (const c of scored) {
+          if (c.score < this.alertMinScore && !c.topWarning) continue;
+          const cdKey = `${c.symbol}:${c.topWarning ? 'TOP' : 'CAND'}`;
+          const lastSent = Number(this.state.cooldowns[cdKey]) || 0;
+          if (this.cooldownMs > 0 && tNow - lastSent < this.cooldownMs) continue;
+          this.state.cooldowns[cdKey] = tNow;
+          newAlerts.push(c);
+          try {
+            await this.sendText(formatCrimeRadarAlert(c));
+            this.log(`ALERT ${c.symbol} score=${c.score}`);
+          } catch (e) {
+            this.log(`SEND_FAILED ${e?.message || e}`);
+          }
+        }
+      }
+
+      this.#save();
+      return { ok: true, inspected: eligible.length, candidates: this.state.candidates, alerts: newAlerts };
+    } catch (e) {
+      this.state.lastError = e?.message || 'SCAN_FAILED';
+      this.#save();
+      return { ok: false, error: this.state.lastError, candidates: this.state.candidates, alerts: [] };
+    }
+  }
+
+  status() {
+    return {
+      enabled: this.enabled,
+      sendTelegram: this.sendTelegram,
+      alertMinScore: this.alertMinScore,
+      lastScanAt: this.state.lastScanAt || null,
+      lastError: this.state.lastError || null,
+      candidates: this.state.candidates,
+    };
+  }
+}
