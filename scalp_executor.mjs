@@ -1118,6 +1118,9 @@ export class ScalpExecutor{
  /** null = not the quick fade's alert (off, LIVE, invalid, a side it does not trade); else its result (entered, queued or why not). */
  async #pumpQuickRoute(alert){
   if(!this.#pumpQuickOn())return null;
+  // SCALP_PUMP_ALERTS=on (the older modes, opt-in) keeps every alert as before: the quick fade yields rather than
+  // turning a TWO_PCT DOWN->SHORT into a LONG (review 2026-12-01).
+  if(this.config.pumpAlerts!==false)return null;
   const T=SCALP_TRIGGERS.PUMP_QUICK,symbol=String(alert?.symbol||'').toUpperCase(),dirRaw=alert?.dir==='UP'||alert?.dir==='DOWN'?alert.dir:null;
   if(!/^[A-Z0-9]{1,30}USDT$/.test(symbol)||!dirRaw)return {entered:false,reason:'PUMP_ALERT_INVALID',trigger:T};
   const direction=dirRaw==='DOWN'?'LONG':'SHORT';

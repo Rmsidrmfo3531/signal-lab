@@ -359,3 +359,9 @@ test('reports: scalp ledger rows carry their trigger and management, so the quic
  assert.deepEqual(s.trades.map(x=>[x.trigger,x.management]),[['PUMP_FADE_QUICK','PUMP_QUICK'],['SCAN','TRADER_LADDER'],[undefined,undefined]]);
  assert.deepEqual([s.open[0].trigger,s.open[0].management],['PUMP_FADE_QUICK','PUMP_QUICK']);
 });
+
+test('SCALP_PUMP_ALERTS=on keeps the older modes: the quick fade yields every alert (review 2026-12-01)',async()=>{
+ const src=(await import('node:fs')).readFileSync(new URL('../scalp_executor.mjs',import.meta.url),'utf8');
+ const route=src.slice(src.indexOf('async #pumpQuickRoute('),src.indexOf('async #pumpQuickRoute(')+600);
+ assert.match(route,/if\(this\.config\.pumpAlerts!==false\)return null;/);
+});
