@@ -352,7 +352,8 @@ export function scalpLiveExecConfig(env=process.env){
   mode,
   refused,
   allowLive:mode==='LIVE',
-  balanceCapUSD:n('SCALP_LIVE_CAPITAL_CAP_USD',500,50,1e7),
+  balanceCapUSD:n('SCALP_LIVE_CAPITAL_CAP_USD',500,0,1e7),
+  capitalBasis:['AVAILABLE','FREE','AVAIL'].includes(String(env.SCALP_LIVE_CAPITAL_BASIS??'').trim().toUpperCase())?'AVAILABLE':'EQUITY',
   maxOpen:n('SCALP_LIVE_MAX_OPEN',3,1,20),
   maxSameSide:n('SCALP_LIVE_MAX_SAME_SIDE',2,1,10),
   maxMarginPct:n('SCALP_LIVE_MAX_MARGIN_PCT',10,1,50),
@@ -374,8 +375,9 @@ export function scalpLiveExecConfig(env=process.env){
   pumpStrategy:SCALP_PUMP_STRATEGIES.REVERSAL,
   pumpImmediate:false,
   sweepDivTrade:false,
-  // TRADER_LADDER is TESTNET only (user 2026-11-24): a live scalp keeps the management it had.
-  management:SCALP_MANAGEMENTS.CURRENT,
+  // Live scalp defaults to CURRENT; TRADER_LADDER requires explicit SCALP_LIVE_MANAGEMENT=TRADER_LADDER opt-in.
+  liveLadderOptIn:['TRADER_LADDER','LADDER'].includes(String(env.SCALP_LIVE_MANAGEMENT??'').trim().toUpperCase()),
+  management:['TRADER_LADDER','LADDER'].includes(String(env.SCALP_LIVE_MANAGEMENT??'').trim().toUpperCase())?SCALP_MANAGEMENTS.LADDER:SCALP_MANAGEMENTS.CURRENT,
  };
 }
 
@@ -706,8 +708,11 @@ export class ScalpExecutor{
   this.store.migrations={...(this.store.migrations||{}),purgeEvaaBug1795599322:true};
   return Math.max(removedClosed,removedJournal);
  }
- /** The management a new entry gets: TRADER_LADDER only on the TESTNET, without the automatic stop; else CURRENT. */
- #management(){return this.execMode==='TESTNET'&&this.config?.mode==='TESTNET'&&this.config.management===SCALP_MANAGEMENTS.LADDER&&this.config.stopLossEnabled===false?SCALP_MANAGEMENTS.LADDER:SCALP_MANAGEMENTS.CURRENT}
+ /** The management a new entry gets: TRADER_LADDER on TESTNET (default), or on LIVE only with explicit SCALP_LIVE_MANAGEMENT=TRADER_LADDER opt-in, without automatic stop; else CURRENT. */
+ #management(){
+  const allow=this.execMode==='TESTNET'&&this.config?.mode==='TESTNET'||this.execMode==='LIVE'&&this.config?.mode==='LIVE'&&this.config?.allowLive===true&&this.config?.liveLadderOptIn===true;
+  return allow&&this.config.management===SCALP_MANAGEMENTS.LADDER&&this.config.stopLossEnabled===false?SCALP_MANAGEMENTS.LADDER:SCALP_MANAGEMENTS.CURRENT;
+ }
  /** For 실계좌 준비 점검: which trades count (TRADER_LADDER from its switch time). */
  managementScope(){return {management:SCALP_MANAGEMENTS.LADDER,since:Number(this.store.managementSince?.[SCALP_MANAGEMENTS.LADDER])||null,active:this.#management()===SCALP_MANAGEMENTS.LADDER}}
  #save(){if(!this.file)return;const s=this.store;s.closed=s.closed.slice(-MAX_CLOSED);s.events=s.events.slice(-MAX_EVENTS);s.skips=s.skips.slice(-MAX_SKIPS);s.sent=s.sent.slice(-MAX_KEYS);
@@ -1330,9 +1335,13 @@ export class ScalpExecutor{
   const b=await this.balance().catch(()=>null),eq=pos(b?.equity);if(!eq)return null;
   const raw=b.available,available=num(raw);
   if(requireAvailable&&(!['number','string'].includes(typeof raw)||String(raw).trim()===''||available===null))return null;
-  const cap=this.config.balanceCapUSD>0?this.config.balanceCapUSD:Infinity,equity=Math.min(eq,cap),used=Math.max(0,eq-(available??eq));
-  const scaledAvail=cap<Infinity&&eq>cap&&available!==null?equity*(available/eq):Math.min(available??equity,equity-used);
-  this.funds={equity,available:Math.max(0,scaledAvail),accountEquity:eq,accountAvailable:available!==null?Math.max(0,available):null,at:this.now()};return this.funds;
+  const useAvail=this.config.capitalBasis==='AVAILABLE';
+  const availClamped=available!==null?Math.max(0,available):null;
+  if(useAvail&&!(availClamped>0))return null;
+  const baseEq=useAvail?availClamped:eq;
+  const cap=this.config.balanceCapUSD>0?this.config.balanceCapUSD:Infinity,equity=Math.min(baseEq,cap),used=Math.max(0,eq-(available??eq));
+  const scaledAvail=useAvail?Math.min(availClamped,equity):(cap<Infinity&&eq>cap&&available!==null?equity*(available/eq):Math.min(available??equity,equity-used));
+  this.funds={equity,available:Math.max(0,scaledAvail),accountEquity:eq,accountAvailable:availClamped,capitalBasis:useAvail?'AVAILABLE':'EQUITY',at:this.now()};return this.funds;
  }
  /** Real-account free-margin buffer guard: ensures live scalp never starves copy/manual trading margin. */
  #accountMarginLow(funds){
@@ -3634,7 +3643,7 @@ export class ScalpExecutor{
    settings:{interval:c.interval,sides:c.sides,moveWindow:SCALP_DEFAULTS.moveWindow,extremeWithin:SCALP_DEFAULTS.extremeWithin,...c.settings,squeezeFundingPct:c.squeezeFundingPct,squeezeOiChange30mPct:c.squeezeOiChange30mPct,btcGuard5mPct:SCALP_BTC_GUARD_5M_PCT,btcGuard15mPct:SCALP_BTC_GUARD_15M_PCT,btcGuardRelease5mPct:c.btcGuardRelease5mPct??SCALP_BTC_GUARD_RELEASE_5M_PCT,autoShiftTargets:c.autoShiftTargets!==false,maxSameSide:c.maxSameSide??4,trendFilter:c.trendMode==='on',trendMode:c.trendMode,minNetRR:c.minNetRR,maxHoldMin:c.stopLossEnabled===false?null:c.maxHoldMs/60000,
     earlyTakeProfitMin:c.stopLossEnabled===false?(c.earlyFallbackMin??PROFIT_ONLY_EARLY_EXIT_MIN):EARLY_TAKE_PROFIT_MS/60000,profitHoldTargetMin:c.stopLossEnabled===false?SCALP_PROFIT_HOLD_TARGET_MIN:null,minProfitRoePct:c.stopLossEnabled===false?(c.minProfitRoePct??SCALP_MIN_PROFIT_ROE_PCT):null,partialTakeFrac:c.partialTakeFrac??SCALP_PARTIAL_TAKE_FRAC,profitOnlyMaxHoldMin:c.profitOnlyMaxHoldMin??240,makerEntry:c.makerEntry!==false,makerExit:c.makerExit!==false,adaptiveLeverage:c.adaptiveLeverage!==false,profitOnlyTargetMarginPct:c.profitOnlyTargetMarginPct??SCALP_PROFIT_ONLY_TARGET_MARGIN_PCT,
     reversalRecheckMin:REVERSAL_RECHECK_MS/60000,riskPct:c.riskPct,maxOpen:c.maxOpen,leverage:c.leverage,
-    maxMarginPct:c.maxMarginPct,maxTotalMarginPct:this.budget?this.budget.marginCapPct:c.maxTotalMarginPct,dailyLossPct:this.budget?this.budget.dailyLossPct:c.dailyLossPct,sharedBudget:Boolean(this.budget),maxDriftPct:c.maxDriftPct,driftMovePct:c.driftMovePct,stopKeepPct:c.stopKeepPct,maxDriftAtr:c.maxDriftAtr,universeSize:c.universeSize,balanceCapUSD:c.balanceCapUSD||null,
+    maxMarginPct:c.maxMarginPct,maxTotalMarginPct:this.budget?this.budget.marginCapPct:c.maxTotalMarginPct,dailyLossPct:this.budget?this.budget.dailyLossPct:c.dailyLossPct,sharedBudget:Boolean(this.budget),maxDriftPct:c.maxDriftPct,driftMovePct:c.driftMovePct,stopKeepPct:c.stopKeepPct,maxDriftAtr:c.maxDriftAtr,universeSize:c.universeSize,balanceCapUSD:c.balanceCapUSD||null,capitalBasis:c.capitalBasis||'EQUITY',
     zoneSignals:c.zoneSignals===true,zoneMinMovePct:c.zoneMinMovePct,zoneTouchPct:c.zoneTouchPct,pumpAlerts:c.pumpAlerts!==false&&(c.mode==='TESTNET'||(c.mode==='LIVE'&&c.allowLive===true)),pumpStrategy:this.#pumpStrategy(),pumpImmediate:this.#pumpStrategy()===SCALP_PUMP_STRATEGIES.IMMEDIATE,pumpWatchMin:this.#pumpStrategy()===SCALP_PUMP_STRATEGIES.TWO_PCT?(c.twoPctWatchMin??TWO_PCT_DEFAULTS.watchMin):PUMP_WATCH_MIN,
     twoPctLeverage:c.twoPctLeverage??TWO_PCT_DEFAULTS.leverage,twoPctMinBodyPct:c.twoPctMinBodyPct??TWO_PCT_DEFAULTS.minBodyPct,twoPctMinNetRR:c.twoPctMinNetRR??TWO_PCT_DEFAULTS.minNetRR,twoPctPartialTpRR:c.twoPctPartialTpRR??TWO_PCT_DEFAULTS.partialTpRR,twoPctMaxTpRR:c.twoPctMaxTpRR??TWO_PCT_DEFAULTS.maxTpRR,twoPctMaxTpDistPct:c.twoPctMaxTpDistPct??TWO_PCT_DEFAULTS.maxTpDistPct,twoPctMinStopPct:c.twoPctMinStopPct??TWO_PCT_DEFAULTS.minStopPct,twoPctMaxStopPct:c.twoPctMaxStopPct??TWO_PCT_DEFAULTS.maxStopPct,twoPctMaxStopRoePct:c.twoPctMaxStopRoePct??TWO_PCT_DEFAULTS.maxStopRoePct,twoPctWatchMin:c.twoPctWatchMin??TWO_PCT_DEFAULTS.watchMin,twoPctLossCooldownMin:c.twoPctLossCooldownMin??TWO_PCT_DEFAULTS.lossCooldownMin,twoPctWinCooldownMin:c.twoPctWinCooldownMin??TWO_PCT_DEFAULTS.winCooldownMin,
     minScore:c.minScore??SCALP_SCORE_DEFAULTS.minScore,highScore:c.highScore??SCALP_SCORE_DEFAULTS.highScore,highScoreSizeMult:c.highScoreSizeMult??SCALP_SCORE_DEFAULTS.highSizeMult,scoreTierSizing:c.scoreTierSizing!==false,scoreTiers:{...(c.scoreTiers??SCALP_SCORE_TIERS)},scoreTierMults:{...SCALP_SCORE_TIER_MULTS},scoreUnifiedMove:c.scoreUnifiedMove!==false,maxScaleInAdds:c.maxScaleInAdds??2,
