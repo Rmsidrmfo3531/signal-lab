@@ -540,7 +540,8 @@ export class ManualLedger{
      if(!result)continue;
      const openedAt=laneFills[0].at,closedAt=laneFills.at(-1).at;
      const tradeId='fills:'+createHash('sha256').update(laneFills.map(f=>f.tradeId).join('|')).digest('hex').slice(0,24);
-     if(this.store.closed.some(p=>p.id===tradeId||p.venueSymbol===venueSymbol&&p.direction===direction&&p.openedAt<=closedAt&&p.closedAt>=openedAt))continue;
+     // A trade rebuilt from income (EXCHANGE_RECONCILE) has no direction: it covers both lanes (review 2026-11-30).
+     if(this.store.closed.some(p=>p.id===tradeId||p.venueSymbol===venueSymbol&&(p.direction===direction||p.direction==null)&&p.openedAt<=closedAt&&p.closedAt>=openedAt))continue;
      const owners=managed.filter(p=>p.venueSymbol===venueSymbol&&(!p.direction||p.direction===direction)&&
       (p.openedAt??p.createdAt??0)<=closedAt&&(p.closedAt??Infinity)>=openedAt);
      const owner=owners[0];

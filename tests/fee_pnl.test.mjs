@@ -271,3 +271,15 @@ test('a ledger full to its file cap has dropped its oldest closes: their income 
  assert.equal(reconcileMissing(arc,{groups:[{list:[archived],origin:'copy'}],now:T,coverageStart:T-D}).length,0);
  assert.equal(periodSummary({rows:arc,groups:[{list:[archived],origin:'copy'}],now:T,since:T-D}).periods[0].ledger.copy.trades,0,'still out of the trade counts');
 });
+
+test('a round trip already rebuilt from income (no direction) is not recorded again from fills (review 2026-11-30)',async()=>{
+ const c=clock(),start=c.now();
+ const fill=(tradeId,side,time,realizedPnl=0)=>({tradeId,orderId:tradeId,symbol:'BTC-USDT',side,qty:2,price:10,fee:-.1,realizedPnl,time:start+time,positionSide:'BOTH'});
+ const m=new ManualLedger({now:c.now,client:{fillOrders:async()=>[fill('1','BUY',1000),fill('2','SELL',2000,2)]}});
+ // The fill scan was late (its API failing); the income reconcile rebuilt the same round trip first.
+ assert.equal(m.addReconciled([{id:'reconcile:x',origin:'manual',symbol:'BTCUSDT',venueSymbol:'BTC-USDT',direction:null,openedAt:start+1000,closedAt:start+2000,
+  pnlUSD:2,feeUSD:-0.2,fundingUSD:0,netUSD:1.8,incomeIds:['i1','i2','i3']}]),1);
+ m.observe(snap(start,[btw({symbol:'ETHUSDT',venueSymbol:'ETH-USDT',positionSide:'BOTH',direction:'LONG'})]));m.observe(snap(c.add(15000),[]));
+ c.add(45000);await m.recoverFastTrades();await m.recoverFastTrades();
+ assert.deepEqual(m.status().closed.filter(t=>t.venueSymbol==='BTC-USDT').map(t=>t.netSource),['EXCHANGE_RECONCILE'],'one record, not two');
+});
