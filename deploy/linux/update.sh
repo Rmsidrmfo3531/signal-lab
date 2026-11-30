@@ -9,4 +9,4 @@ after=$(sudo -u signallab git -C $APP rev-parse --short HEAD)
 node --check $APP/server.mjs
 node --no-warnings --experimental-vm-modules $APP/link_check.mjs $APP/server.mjs
 systemctl restart signal-lab
-sleep 3; systemctl is-active --quiet signal-lab && echo "업데이트 완료: $before → $after. 화면에서 활성화를 다시 눌러 주세요." || { echo "서버가 시작되지 않았습니다: journalctl -u signal-lab -n 50"; exit 1; }
+sleep 3; systemctl is-active --quiet signal-lab && echo "업데이트 완료: $before → $after. 이전 활성화 상태가 자동으로 복원됩니다." || { echo "서버가 시작되지 않았습니다: journalctl -u signal-lab -n 50"; exit 1; }

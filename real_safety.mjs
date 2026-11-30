@@ -39,11 +39,15 @@ function parseRange(v,lo,hi,name,int=false){
 export function copyRearmable({copyEnabled=false,userPaused=false,killed=false,breakerTripped=false}={}){
  return copyEnabled===true&&!userPaused&&!killed&&!breakerTripped;
 }
-/** At start-up: re-arm the copy from the update marker only when it was rearmable when written, it is fresh (15 min),
- * the copy mode is the same, and none of the stops holds now. */
-export function copyRearmOnBoot({marker,now=Date.now(),copyMode,copyEnabled,killSwitch=false,killed=false,userPaused=false,breakerTripped=false}={}){
- const fresh=Number.isFinite(Number(marker?.at))&&now-Number(marker.at)<15*60000&&!killSwitch;
- return Boolean(fresh&&marker?.copyArmed===true&&marker?.copyMode===copyMode&&copyRearmable({copyEnabled,userPaused,killed,breakerTripped}));
+/** At start-up: re-arm the copy from the update marker (fresh 15 min, same mode) OR on a normal restart when it was
+ * previously armed (autoRearm=true), provided none of the user-pause / loss-limit / breaker / kill-switch stops holds. */
+export function copyRearmOnBoot({marker=null,now=Date.now(),copyMode,copyEnabled,autoRearm=false,killSwitch=false,killed=false,userPaused=false,breakerTripped=false}={}){
+ if(killSwitch||!copyRearmable({copyEnabled,userPaused,killed,breakerTripped}))return false;
+ if(marker){
+  const fresh=Number.isFinite(Number(marker?.at))&&now-Number(marker.at)<15*60000;
+  return Boolean(fresh&&marker?.copyArmed===true&&marker?.copyMode===copyMode);
+ }
+ return autoRearm===true;
 }
 /** Opt-in live scalp auto-rearm guard (user request: stay ON across frequent updates & restarts once enabled,
  * while strictly respecting initial OFF standby, manual disarm, NO_PROTECTIVE_STOP, daily stop, breaker, and kill switch). */

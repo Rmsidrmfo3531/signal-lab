@@ -866,23 +866,24 @@ async function sendRealTradeTelegram(e){
 // armed by itself; any other restart (reboot, crash) also starts disarmed.
 {
  const marker=path.join(storage.dir,'rearm-after-update.json');
- let updateMarker=null;
+ let updateMarker=null,freshMarker=false;
  const restored=[];
  try{
   const m=JSON.parse(fs.readFileSync(marker,'utf8'));fs.rmSync(marker,{force:true});
   updateMarker=m;
-  const fresh=Date.now()-Number(m?.at)<15*60000&&!live.store.killSwitch;
-  if(fresh&&m.signalArmed!==false&&m?.mode==='TESTNET'&&LIVE.mode==='TESTNET'&&!TESTNET_SCALP_ONLY){live.arm();restored.push('신호 전략 ●');console.log('[LIVE] 업데이트 후 자동 활성화 (테스트넷)')}
-  // Copy, real account included (user 2026-11-16 "실계좌도 알아서 켜주고"): only after the one-tap update,
-  // only if it was on when the update started, same mode, copy enabled, its loss limit not hit.
-  // Not when the user paused it (screen / Telegram /pause) or the real-account daily loss breaker holds (2026-11-23).
-  if(copyRearmOnBoot({marker:m,now:Date.now(),copyMode:COPY.mode,copyEnabled:COPY.enabled,killSwitch:live.store.killSwitch,killed:copyTrader.store.killed,
-   userPaused:copyTrader.store.userPaused,breakerTripped:COPY.mode==='LIVE'&&Boolean(realSafety?.isTripped())})){
-   copyTrader.arm();restored.push(`${COPY.mode==='LIVE'?'실계좌':'테스트넷'} 카피 ●`);console.log(`[COPY] 업데이트 후 자동 활성화 (${COPY.mode==='LIVE'?'실계좌':'테스트넷'})`);
-   if(copyTrader.store.deferredEntries.length)setTimeout(()=>{void copyTrader.reconcile().catch(()=>{}).then(()=>copyTrader.replayDeferred()).catch(e=>console.warn('[COPY REPLAY]',e.message))},2000).unref?.();
-  }
-  if(fresh&&m.scalpArmed===true){try{scalpExec.arm();restored.push('테스트넷 단타 ●');console.log('[SCALP] 업데이트 후 자동 활성화 (테스트넷)')}catch(e){console.warn('[SCALP] 복원 안 함:',e.message)}}
+  freshMarker=Date.now()-Number(m?.at)<15*60000&&!live.store.killSwitch;
+  if(freshMarker&&m.signalArmed!==false&&m?.mode==='TESTNET'&&LIVE.mode==='TESTNET'&&!TESTNET_SCALP_ONLY){live.arm();restored.push('신호 전략 ●');console.log('[LIVE] 업데이트 후 자동 활성화 (테스트넷)')}
  }catch{}
+ // Copy, real account included: restores after both one-tap updates and systemctl restarts when previously armed
+ // (respecting user pause, copy loss-limit stop, daily loss breaker, and kill switch).
+ if(copyRearmOnBoot({marker:updateMarker,now:Date.now(),copyMode:COPY.mode,copyEnabled:COPY.enabled,autoRearm:copyTrader.store.autoRearm,killSwitch:live.store.killSwitch,killed:copyTrader.store.killed,
+  userPaused:copyTrader.store.userPaused,breakerTripped:COPY.mode==='LIVE'&&Boolean(realSafety?.isTripped())})){
+  copyTrader.arm();restored.push(`${COPY.mode==='LIVE'?'실계좌':'테스트넷'} 카피 ●`);console.log(`[COPY] ${updateMarker?'업데이트':'재시작'} 후 자동 활성화 (${COPY.mode==='LIVE'?'실계좌':'테스트넷'})`);
+  if(copyTrader.store.deferredEntries.length)setTimeout(()=>{void copyTrader.reconcile().catch(()=>{}).then(()=>copyTrader.replayDeferred()).catch(e=>console.warn('[COPY REPLAY]',e.message))},2000).unref?.();
+ }
+ if((freshMarker&&updateMarker?.scalpArmed===true)||(!updateMarker&&scalpExec.store.autoRearm===true&&!scalpExec.store.userPaused&&!live.store.killSwitch&&(!scalpExec.isDailyStopped()||Boolean(scalpExec.budget)))){
+  try{scalpExec.arm();restored.push('테스트넷 단타 ●');console.log(`[SCALP] ${updateMarker?'업데이트':'재시작'} 후 자동 활성화 (테스트넷)`)}catch(e){console.warn('[SCALP] 복원 안 함:',e.message)}
+ }
  if(scalpLiveExec&&SCALP_LIVE_EXEC.mode==='LIVE'&&scalpLiveRearmOnBoot({marker:updateMarker,now:Date.now(),liveEnabled:true,autoRearm:scalpLiveExec.store.autoRearm,userPaused:scalpLiveExec.store.userPaused,dailyStopped:scalpLiveExec.isDailyStopped(),breakerTripped:Boolean(realSafety?.isTripped()),killSwitch:live.store.killSwitch})){
   try{scalpLiveExec.arm();restored.push('실계좌 단타 ●');console.log(`[SCALP:LIVE] ${updateMarker?'업데이트':'재시작'} 후 자동 활성화 (실계좌)`)}catch(e){console.warn('[SCALP:LIVE] 복원 안 함:',e.message)}
  }

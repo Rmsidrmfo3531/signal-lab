@@ -78,6 +78,10 @@ test('R1 breaker: while tripped the copy refuses new entries and adds (closes st
   assert.equal(copyRearmOnBoot({marker,now:2000,copyMode:'LIVE',copyEnabled:true,userPaused:true}),false,'never after a user pause');
   assert.equal(copyRearmOnBoot({marker:{...marker,copyArmed:false},now:2000,copyMode:'LIVE',copyEnabled:true}),false);
   assert.equal(copyRearmOnBoot({marker,now:1000+16*60000,copyMode:'LIVE',copyEnabled:true}),false,'15-minute window');
+  assert.equal(copyRearmOnBoot({marker:null,copyMode:'LIVE',copyEnabled:true,autoRearm:true}),true,'normal restart restores previously armed copy');
+  assert.equal(copyRearmOnBoot({marker:null,copyMode:'LIVE',copyEnabled:true,autoRearm:false}),false,'fresh install without autoRearm stays OFF');
+  assert.equal(copyRearmOnBoot({marker:null,copyMode:'LIVE',copyEnabled:true,autoRearm:true,userPaused:true}),false,'user pause blocks normal restart');
+  assert.equal(copyRearmOnBoot({marker:null,copyMode:'LIVE',copyEnabled:true,autoRearm:true,breakerTripped:true}),false,'breaker blocks normal restart');
   // The next KST day the breaker is gone and arming works again.
   t+=24*3600000;assert.equal(ex.breakerReason(),null);assert.equal(ex.arm().armed,true);
  }finally{fs.rmSync(dir,{recursive:true,force:true})}
@@ -87,9 +91,10 @@ test('R1 user pause: disarm({user:true}) is kept on disk (no re-arm after an upd
  const dir=tmp();
  try{
   const mk=()=>new CopyExecutor({config:copyConfig({},'TESTNET'),client:venue().client,contractOf:async()=>contract,directory:dir,now:()=>1e12});
-  let ex=mk();ex.arm();ex.disarm();assert.equal(ex.store.userPaused,false,'a non-user disarm (breaker, update) is not a pause');
-  ex.disarm({user:true});ex=mk();assert.equal(ex.store.userPaused,true);assert.equal(ex.status().userPaused,true);
-  ex.arm();ex=mk();assert.equal(ex.store.userPaused,false);
+  let ex=mk();assert.equal(ex.store.autoRearm,false);
+  ex.arm();ex.disarm();assert.equal(ex.store.userPaused,false,'a non-user disarm (breaker, update) is not a pause');assert.equal(ex.store.autoRearm,true);
+  ex.disarm({user:true});ex=mk();assert.equal(ex.store.userPaused,true);assert.equal(ex.store.autoRearm,false);assert.equal(ex.status().userPaused,true);
+  ex.arm();ex=mk();assert.equal(ex.store.userPaused,false);assert.equal(ex.store.autoRearm,true);
  }finally{fs.rmSync(dir,{recursive:true,force:true})}
 });
 
