@@ -3,6 +3,7 @@
 // early-ignition price/volume) with Step 1 on-chain CEX outflow/inflow events from OnchainWhaleMonitor.
 import fs from 'node:fs';
 import path from 'node:path';
+import { whaleThresholds, bucketWhaleCvd } from './whale_cvd.mjs';
 
 export const CRIME_RADAR_EXCLUDED = new Set([
   'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT', 'ADAUSDT', 'TRXUSDT',
@@ -20,13 +21,96 @@ function isExcludedSymbol(sym) {
 }
 
 /**
+ * Summarize BingX public swap trades (/openApi/swap/v2/quote/trades) into Material Indicators
+ * FireCharts CVD whale buckets (orange=shrimp, red, purple+brown=whale).
+ * Merges consecutive same-timestamp & same-side fills into a single taker order.
+ */
+export function summarizeBingxWhaleCvd(rawTrades, {
+  quoteVolume24h = null,
+  referenceQuoteVolume24h = 2_000_000_000,
+  minPurpleUSD = 10_000,
+} = {}) {
+  const rows = Array.isArray(rawTrades) ? rawTrades : [];
+  if (!rows.length) return null;
+
+  const merged = [];
+  let minAt = Infinity;
+  let maxAt = -Infinity;
+  for (const r of rows) {
+    const at = Number(r?.time ?? r?.ts);
+    const price = Number(r?.price ?? r?.p);
+    const qty = Number(r?.qty ?? r?.q);
+    const quoteQty = Number(r?.quoteQty);
+    const notionalUSD = quoteQty > 0 ? quoteQty : (price > 0 && qty > 0 ? price * qty : 0);
+    if (!(notionalUSD > 0) || !Number.isFinite(at)) continue;
+    const side = r?.isBuyerMaker === true || r?.m === true ? 'SELL' : 'BUY';
+    if (at < minAt) minAt = at;
+    if (at > maxAt) maxAt = at;
+    const prev = merged.length ? merged[merged.length - 1] : null;
+    if (prev && prev.at === at && prev.side === side) {
+      prev.notionalUSD += notionalUSD;
+      prev.qty += qty > 0 ? qty : 0;
+    } else {
+      merged.push({ at, price: price > 0 ? price : 0, qty: qty > 0 ? qty : 0, notionalUSD, side });
+    }
+  }
+  if (!merged.length) return null;
+
+  const thresholds = whaleThresholds({
+    mode: 'auto',
+    quoteVolume24h,
+    referenceQuoteVolume24h,
+    minPurpleUSD,
+  });
+  const res = bucketWhaleCvd(merged, { thresholds });
+  const total = Number(res.totalNotionalUSD) || 0;
+  const whaleCvdUSD = Number(res.whaleCvdUSD) || 0; // purple + brown
+  const redCvdUSD = Number(res.buckets?.red?.cvdUSD) || 0;
+  const bigCvdUSD = whaleCvdUSD + redCvdUSD; // red + purple + brown
+  const shrimpCvdUSD = (Number(res.buckets?.orange?.cvdUSD) || 0) + (Number(res.buckets?.green?.cvdUSD) || 0); // orange + green (retail)
+  const whaleSharePct = total > 0 ? Math.round((Math.abs(whaleCvdUSD) / total) * 1000) / 10 : 0;
+  const bigSharePct = total > 0 ? Math.round((Math.abs(bigCvdUSD) / total) * 1000) / 10 : 0;
+
+  const refCvd = res.whaleCount > 0 && Math.abs(whaleCvdUSD) >= thresholds.redMinUSD ? whaleCvdUSD : bigCvdUSD;
+  let divergence = null;
+  if (refCvd > 0 && shrimpCvdUSD < 0) divergence = 'ACCUMULATION';
+  else if (refCvd < 0 && shrimpCvdUSD > 0) divergence = 'DISTRIBUTION';
+
+  return {
+    whaleCvdUSD,
+    redCvdUSD,
+    bigCvdUSD,
+    shrimpCvdUSD,
+    whaleCount: res.whaleCount,
+    redCount: Number(res.buckets?.red?.count) || 0,
+    totalNotionalUSD: total,
+    trades: res.trades,
+    whaleSharePct,
+    bigSharePct,
+    divergence,
+    spanMin: Number.isFinite(minAt) && maxAt >= minAt ? Math.round(((maxAt - minAt) / 60000) * 10) / 10 : 0,
+    thresholds,
+  };
+}
+
+function fmtUsdSigned(v) {
+  const n = Number(v) || 0;
+  const sign = n >= 0 ? '+' : '-';
+  const abs = Math.abs(n);
+  if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(2)}M`;
+  if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(1)}K`;
+  return `${sign}$${Math.round(abs)}`;
+}
+
+/**
  * Score a single BingX small/mid-cap futures symbol for crime-pump candidacy (0..100).
  * Factors:
  *  - OI buildup & OI/24hVol ratio (up to 35 pts)
  *  - Negative funding squeeze fuel (up to 25 pts)
  *  - Early ignition price/volume sweet spot (up to 20 pts)
+ *  - FireCharts CVD whale accumulation / distribution (up to 18 pts; flags distribution)
  *  - On-chain CEX outflow / insider accumulation bonus (up to 20 pts)
- * Also attaches `topWarning: true` when on-chain CEX inflow or extreme >150% pump + heavy inflow is detected.
+ * Also attaches `topWarning: true` when on-chain CEX inflow or pumped-coin CVD whale distribution is detected.
  */
 export function scoreCrimeCandidate({
   symbol,
@@ -36,6 +120,7 @@ export function scoreCrimeCandidate({
   oiUSD = 0,
   prevOiUSD = null,
   fundingRate = 0,
+  whaleCvd = null,
   onchainEvents = [],
 } = {}) {
   const sym = String(symbol || '').toUpperCase().replace(/[-_]/g, '');
@@ -75,7 +160,56 @@ export function scoreCrimeCandidate({
   else if (chg >= 2 && chg < 8) { score += 10; reasons.push(`압축/상승 초입 +${chg.toFixed(1)}%`); }
   else if (chg > 150) { score += 6; reasons.push(`고점 과열 구간 +${chg.toFixed(1)}%`); }
 
-  // 4) On-chain bonus / top warning (max 20 pts)
+  // 4) FireCharts CVD Whale flow (보라+갈색 대형고래 / 빨강 중형고래 vs 주황 새우) (max +18 pts)
+  let cvdWhaleFlag = null;
+  let cvdWhaleSummary = null;
+  let topWarning = false;
+  if (whaleCvd && Number(whaleCvd.totalNotionalUSD) > 0) {
+    const wUsd = Number(whaleCvd.whaleCvdUSD) || 0;
+    const bUsd = Number(whaleCvd.bigCvdUSD) || 0;
+    const sUsd = Number(whaleCvd.shrimpCvdUSD) || 0;
+    const wShare = Number(whaleCvd.whaleSharePct) || 0;
+    const bShare = Number(whaleCvd.bigSharePct) || 0;
+    const wCount = Number(whaleCvd.whaleCount) || 0;
+    const div = whaleCvd.divergence || null;
+
+    if (wCount > 0 && wUsd > 0 && wShare >= 8 && div === 'ACCUMULATION') {
+      score += 18;
+      cvdWhaleFlag = 'WHALE_ACCUMULATION';
+      reasons.push(`CVD 보라/갈색 고래 매집 ${fmtUsdSigned(wUsd)}·새우 매도`);
+    } else if (wCount > 0 && wUsd > 0 && wShare >= 8) {
+      score += 14;
+      cvdWhaleFlag = 'WHALE_BUY';
+      reasons.push(`CVD 보라/갈색 고래 순매수 ${fmtUsdSigned(wUsd)}`);
+    } else if (bUsd > 0 && bShare >= 12 && div === 'ACCUMULATION') {
+      score += 10;
+      cvdWhaleFlag = 'BIG_ACCUMULATION';
+      reasons.push(`CVD 중대형 고래 매집 ${fmtUsdSigned(bUsd)}·새우 매도`);
+    } else if ((wCount > 0 && wUsd < 0 && wShare >= 8) || (bUsd < 0 && bShare >= 15 && div === 'DISTRIBUTION')) {
+      cvdWhaleFlag = 'WHALE_DISTRIBUTION';
+      const dumpUsd = wCount > 0 && wUsd < 0 ? wUsd : bUsd;
+      if (chg >= 40) {
+        topWarning = true;
+        reasons.push(`⚠️ CVD 고래 대량 순매도 ${fmtUsdSigned(dumpUsd)}(고점 설거지 주의)`);
+      } else {
+        score = Math.max(0, score - 10);
+        reasons.push(`⚠️ CVD 고래 순매도 ${fmtUsdSigned(dumpUsd)}`);
+      }
+    }
+
+    cvdWhaleSummary = {
+      whaleCvdUSD: Math.round(wUsd),
+      bigCvdUSD: Math.round(bUsd),
+      shrimpCvdUSD: Math.round(sUsd),
+      whaleCount: wCount,
+      whaleSharePct: wShare,
+      bigSharePct: bShare,
+      divergence: div,
+      flag: cvdWhaleFlag,
+    };
+  }
+
+  // 5) On-chain bonus / top warning (max 20 pts)
   const baseSym = sym.replace(/USDT$/, '');
   const matched = (onchainEvents || []).filter(e => String(e?.symbol || '').toUpperCase().replace(/USDT$/, '') === baseSym);
   const hasInsiderOutflow = matched.some(e => e.kind === 'INSIDER_CEX_OUTFLOW');
@@ -84,7 +218,6 @@ export function scoreCrimeCandidate({
   const hasCexInflow = matched.some(e => e.kind === 'CEX_INFLOW');
 
   let onchainFlag = null;
-  let topWarning = false;
   if (hasInsiderOutflow) {
     score += 20;
     onchainFlag = 'INSIDER_OUTFLOW';
@@ -120,6 +253,7 @@ export function scoreCrimeCandidate({
     oiVolRatioPct: Math.round(oiVolRatio * 1000) / 10,
     oiChangePct: oiChangePct !== null ? Math.round(oiChangePct * 10) / 10 : null,
     fundingPct: Math.round(fundPct * 10000) / 10000,
+    cvdWhale: cvdWhaleSummary,
     onchainFlag,
     topWarning,
     stage,
@@ -135,12 +269,18 @@ export function formatCrimeRadarAlert(cand) {
     : `🔥 [크라임 후보] ${cand.symbol} · 점수 ${cand.score}`;
   const oiPart = cand.oiUSD >= 1e6 ? `$${(cand.oiUSD / 1e6).toFixed(2)}M` : `$${(cand.oiUSD / 1e3).toFixed(0)}K`;
   const volPart = cand.quoteVolume24hUSD >= 1e6 ? `$${(cand.quoteVolume24hUSD / 1e6).toFixed(2)}M` : `$${(cand.quoteVolume24hUSD / 1e3).toFixed(0)}K`;
-  return [
+  const lines = [
     head,
     `현재가 $${cand.lastPrice} (24h ${cand.change24hPct >= 0 ? '+' : ''}${cand.change24hPct}%)`,
     `OI ${oiPart} (거래대금 ${volPart} 대비 ${cand.oiVolRatioPct}%${cand.oiChangePct != null ? ` · 변동 ${cand.oiChangePct >= 0 ? '+' : ''}${cand.oiChangePct}%` : ''}) · 펀딩 ${cand.fundingPct}%`,
-    `근거: ${cand.reasons.join(' · ')}`,
-  ].join('\n');
+  ];
+  if (cand.cvdWhale && (cand.cvdWhale.whaleCount > 0 || cand.cvdWhale.bigCvdUSD !== 0)) {
+    const w = cand.cvdWhale;
+    const divLabel = w.divergence === 'ACCUMULATION' ? ' · 고래매집/새우매도' : w.divergence === 'DISTRIBUTION' ? ' · 고래매도/새우매수' : '';
+    lines.push(`🐋 CVD 고래: 보라+갈색 ${fmtUsdSigned(w.whaleCvdUSD)} (비중 ${w.whaleSharePct}%) · 중대형 ${fmtUsdSigned(w.bigCvdUSD)} · 새우 ${fmtUsdSigned(w.shrimpCvdUSD)}${divLabel}`);
+  }
+  lines.push(`근거: ${cand.reasons.join(' · ')}`);
+  return lines.join('\n');
 }
 
 function readJsonSafe(file, fallback) {
@@ -210,16 +350,19 @@ export class CrimePumpRadar {
       const onchain = (this.getOnchainEvents() || []).filter(e => tNow - (Number(e?.timestamp) || 0) <= 24 * 3600_000);
       const onchainSyms = new Set(onchain.map(e => `${String(e?.symbol || '').toUpperCase().replace(/USDT$/, '')}USDT`));
 
+      const rows = (Array.isArray(tickers) ? tickers : []).map(r => {
+        const sym = String(r.symbol || '').toUpperCase().replace(/[-_]/g, '');
+        const price = Number(r.lastPrice ?? r.close ?? 0);
+        const vol = Number(r.quoteVolume ?? (Number(r.volume || 0) * price));
+        const chg = Number(r.priceChangePercent ?? r.changePct ?? 0);
+        const vs = r.venueSymbol || (sym.endsWith('USDT') ? `${sym.slice(0, -4)}-USDT` : sym);
+        return { sym, vs, price, vol, chg };
+      });
+      const btcRow = rows.find(x => x.sym === 'BTCUSDT' && x.vol > 0);
+      const btcQuoteVolume24h = btcRow ? btcRow.vol : 2_000_000_000;
+
       // Pre-filter to eligible small/mid-cap movers + any symbol with recent on-chain activity
-      const eligible = (Array.isArray(tickers) ? tickers : [])
-        .map(r => {
-          const sym = String(r.symbol || '').toUpperCase().replace(/[-_]/g, '');
-          const price = Number(r.lastPrice ?? r.close ?? 0);
-          const vol = Number(r.quoteVolume ?? (Number(r.volume || 0) * price));
-          const chg = Number(r.priceChangePercent ?? r.changePct ?? 0);
-          const vs = r.venueSymbol || (sym.endsWith('USDT') ? `${sym.slice(0, -4)}-USDT` : sym);
-          return { sym, vs, price, vol, chg };
-        })
+      const eligible = rows
         .filter(x => !isExcludedSymbol(x.sym) && x.price > 0 && x.vol >= 500_000 && x.vol <= 350_000_000)
         .sort((a, b) => {
           const ao = onchainSyms.has(a.sym) ? 1 : 0;
@@ -232,9 +375,12 @@ export class CrimePumpRadar {
       const scored = [];
       const newAlerts = [];
       for (const item of eligible) {
-        let metrics = { oiUSD: 0, fundingRate: 0 };
+        let metrics = { oiUSD: 0, fundingRate: 0, whaleCvd: null };
         try {
-          metrics = await this.fetchSymbolMetrics(item.vs, item.price);
+          metrics = await this.fetchSymbolMetrics(item.vs, item.price, {
+            quoteVolume24h: item.vol,
+            btcQuoteVolume24h,
+          });
         } catch {}
         const prevOi = Number(this.state.prevOi[item.sym]?.oiUSD) || null;
         const cand = scoreCrimeCandidate({
@@ -245,6 +391,7 @@ export class CrimePumpRadar {
           oiUSD: Number(metrics?.oiUSD) || 0,
           prevOiUSD: prevOi,
           fundingRate: Number(metrics?.fundingRate) || 0,
+          whaleCvd: metrics?.whaleCvd || null,
           onchainEvents: onchain,
         });
         if (Number(metrics?.oiUSD) > 0) {

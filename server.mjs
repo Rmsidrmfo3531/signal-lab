@@ -81,7 +81,7 @@ import {configureFirechartPersistence,FIRECHART_RANGES} from './firechart.mjs';
 import {CvdSrAlertMonitor,scanCvdSrMatrix} from './cvd_sr.mjs';
 import {SweepDivAlertMonitor,SWEEP_DIV_DEFAULT_SYMBOLS} from './sweep_div_alerts.mjs';
 import {OnchainWhaleMonitor} from './onchain_whale.mjs';
-import {CrimePumpRadar} from './crime_radar.mjs';
+import {CrimePumpRadar,summarizeBingxWhaleCvd} from './crime_radar.mjs';
 import {buildCopyAnalytics,exportCopyTradesCSV} from './copy_analytics.mjs';
 import {displaySymbol} from './public/symbol_display.js';
 import {readPositionMode,sideParams,positionSideFor} from './bingx_position_mode.mjs';
@@ -1270,15 +1270,20 @@ if(COPY.mode==='LIVE'){
   sendTelegram:CONFIG.crimeRadarAlerts,
   alertMinScore:CONFIG.crimeRadarMinScore,
   fetchTickers:()=>scalpTickerRows(30000),
-  fetchSymbolMetrics:async(vs)=>{
+  fetchSymbolMetrics:async(vs,_price,ctx)=>{
    const q=encodeURIComponent(vs);
-   const [oiRes,premRes]=await Promise.all([
+   const [oiRes,premRes,tradesRes]=await Promise.all([
     fetch(`https://open-api.bingx.com/openApi/swap/v2/quote/openInterest?symbol=${q}`,{signal:AbortSignal.timeout(8000)}).then(r=>r.ok?r.json():null).catch(()=>null),
     fetch(`https://open-api.bingx.com/openApi/swap/v2/quote/premiumIndex?symbol=${q}`,{signal:AbortSignal.timeout(8000)}).then(r=>r.ok?r.json():null).catch(()=>null),
+    fetch(`https://open-api.bingx.com/openApi/swap/v2/quote/trades?symbol=${q}&limit=1000`,{signal:AbortSignal.timeout(8000)}).then(r=>r.ok?r.json():null).catch(()=>null),
    ]);
    return {
     oiUSD:Number(oiRes?.data?.openInterest)||0,
     fundingRate:Number(premRes?.data?.lastFundingRate)||0,
+    whaleCvd:summarizeBingxWhaleCvd(tradesRes?.data,{
+     quoteVolume24h:ctx?.quoteVolume24h,
+     referenceQuoteVolume24h:ctx?.btcQuoteVolume24h,
+    }),
    };
   },
   getOnchainEvents:()=>onchainWhaleMonitor?.status()?.recentAlerts||[],
