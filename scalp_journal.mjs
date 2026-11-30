@@ -120,7 +120,7 @@ export function journalLine(x){
  const L=x.ladder,ladder=L?{units:L.units??null,plannedUnits:L.plannedUnits??null,filled:L.filled??null,state:L.state??null,unitMarginUSD:r4(L.unitMarginUSD),reserveMarginUSD:r4(L.reserveMarginUSD),reserveRiskUSD:r4(L.reserveRiskUSD),
   spacingPct:L.spacingPct??null,spacingCapped:L.spacingCapped===true,atrPct:L.atrPct??null,tpNetPct:L.tpNetPct??null,maxHoldMin:L.maxHoldMin??null,finalLineRoePct:L.finalLineRoePct??null,
   sizeMult:L.sizeMult??null,capped:L.capped===true,raised:L.raised===true,shortened:L.shortened===true,fills:Array.isArray(L.fills)?L.fills:[]}:null;
- return {v:1,strategy:x.strategy,kind:x.kind||'MOVE_REVERSAL',trigger:x.trigger||'SCAN',management:x.management||'CURRENT',...(ladder?{ladder}:{}),...(x.pumpAlert?{pumpAlert:x.pumpAlert}:{}),...(x.twoPct?{twoPct:x.twoPct}:{}),zone:x.zone??null,id:x.id,symbol:x.symbol,venueSymbol:x.venueSymbol,direction:x.direction,interval:x.interval||'5m',mode:x.mode,capitalBasisUSD:positive(x.capitalBasisUSD),
+ return {v:1,strategy:x.strategy,kind:x.kind||'MOVE_REVERSAL',trigger:x.trigger||'SCAN',management:x.management||'CURRENT',...(ladder?{ladder}:{}),...(x.pumpAlert?{pumpAlert:x.pumpAlert}:{}),...(x.pumpQuick?{pumpQuick:x.pumpQuick}:{}),...(x.twoPct?{twoPct:x.twoPct}:{}),zone:x.zone??null,id:x.id,symbol:x.symbol,venueSymbol:x.venueSymbol,direction:x.direction,interval:x.interval||'5m',mode:x.mode,capitalBasisUSD:positive(x.capitalBasisUSD),
   barAt:x.barAt,detectedAt:x.detectedAt??null,evidence:x.evidence??null,candle:x.candle??null,atr:x.atr??null,trend4h:x.trend4h??null,btcTrend4h:x.btcTrend4h??null,withTrend:x.withTrend??null,...(x.scalpScore?{score:x.scalpScore}:{}),
   plan:{signalClose:signal||null,checkedPrice:plan||null,entry:x.entry,stop:x.stopLossEnabled===false?null:x.initialStop,
    ...(x.stopLossEnabled===false?{riskReference:x.initialStop}:{}),targets:x.targets,parts:x.parts,targetCount:x.targetCount??null,merged:x.merged===true,
@@ -155,13 +155,17 @@ const whaleSplit=x=>whaleSplitOf(x?.score);
 const by=(list,key)=>{const m={};for(const x of list){const k=key(x);if(k==null)continue;(m[k]??=[]).push(x)}return Object.fromEntries(Object.entries(m).map(([k,v])=>[k,groupStats(v)]))};
 /** Stats by side, exit reason, move-size bucket, hour of day (KST, entry) and universe rank bucket. */
 export function summarizeJournal(lines,{now=Date.now()}={}){
- const list=(lines||[]).filter(x=>x&&x.exit);
+ const every=(lines||[]).filter(x=>x&&x.exit);
+ // 알림 역매매·단기 (PUMP_FADE_QUICK, 2026-12-01): its trades are summarized on their own (pumpQuick) and kept out of every
+ // other figure here (byTrigger lists every trigger).
+ const isQuick=x=>x.trigger==='PUMP_FADE_QUICK'||x.management==='PUMP_QUICK';
+ const list=every.filter(x=>!isQuick(x)),quick=every.filter(isQuick);
  const experiment=list.filter(x=>x.scaleIn?.version===1),filled=experiment.filter(x=>x.scaleIn.fillQty>0);
  const repeated=list.filter(x=>x.scaleIn?.version===2),repeatedFilled=repeated.filter(x=>x.scaleIn.count>0);
  const move=x=>{const m=Number(x.evidence?.movePct);const b=MOVE_BUCKETS.find(([a,c])=>m>=a&&m<c);return b?bucketLabel(b,'%'):null};
  const rank=x=>{const k=Number(x.universe?.rank);const b=RANK_BUCKETS.find(([a,c])=>k>=a&&k<=c);return b?bucketLabel(b,'위'):null};
  const hour=x=>{const t=x.entry?.at??x.barAt;return t?String(kst(t).getUTCHours()).padStart(2,'0'):null};
- return {generatedAt:new Date(now).toISOString(),all:groupStats(list),byKind:by(list,x=>x.kind||'MOVE_REVERSAL'),byTrigger:by(list,x=>x.trigger||'SCAN'),byManagement:by(list,x=>x.management||'CURRENT'),byWhaleCvd:by(list,whaleSplit),bySide:by(list,x=>x.direction),byExitReason:by(list,x=>x.exit?.reason),
+ return {generatedAt:new Date(now).toISOString(),all:groupStats(list),byKind:by(list,x=>x.kind||'MOVE_REVERSAL'),byTrigger:by(every,x=>x.trigger||'SCAN'),pumpQuick:{all:groupStats(quick),bySide:by(quick,x=>x.direction),byExitReason:by(quick,x=>x.exit?.reason)},byManagement:by(list,x=>x.management||'CURRENT'),byWhaleCvd:by(list,whaleSplit),bySide:by(list,x=>x.direction),byExitReason:by(list,x=>x.exit?.reason),
   scaleIn:{all:groupStats(experiment),filled:groupStats(filled),withoutFill:groupStats(experiment.filter(x=>!(x.scaleIn.fillQty>0))),
    touched:experiment.filter(x=>x.scaleIn.touchedAt!=null).length,recovered:experiment.filter(x=>x.scaleIn.recoveredAt!=null).length,
    attempted:experiment.filter(x=>x.scaleIn.attemptedAt!=null).length,byDecision:by(experiment,x=>x.scaleIn.reason??x.scaleIn.state)},

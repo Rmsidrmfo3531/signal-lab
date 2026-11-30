@@ -22,8 +22,10 @@ export const READY_PUMP_MIN_TRACKED=50;           // B1 alerts on BingX-listed c
 export const READY_PUMP_HORIZON_MIN=15;           // B2/B3 average fade net % at 15 min > 0, both halves > 0
 export const READY_PUMP_LONG_HORIZON_MIN=60;      // B4 average fade net % at 60 min ≥ 0
 export const READY_FILE='live-readiness.json';
-export const READY_GROUPS=Object.freeze(['SCALP_ALL','SCALP_SHORT','SCALP_LONG','PUMP_FADE']);
-export const READY_LABELS=Object.freeze({SCALP_ALL:'단타 전체',SCALP_SHORT:'단타 숏',SCALP_LONG:'단타 롱',PUMP_FADE:'급변 알림 되돌림'});
+// C. 알림 역매매·단기 (PUMP_FADE_QUICK, 2026-12-01): its own filled TESTNET trades, never mixed into A, on the A criteria
+// unchanged (100 closed trades, PF ≥ 1.3, both halves > 0, big loss ≤ 5 × average win).
+export const READY_GROUPS=Object.freeze(['SCALP_ALL','SCALP_SHORT','SCALP_LONG','PUMP_FADE','PUMP_QUICK']);
+export const READY_LABELS=Object.freeze({SCALP_ALL:'단타 전체',SCALP_SHORT:'단타 숏',SCALP_LONG:'단타 롱',PUMP_FADE:'급변 알림 되돌림',PUMP_QUICK:'알림 역매매(체결)'});
 export const READY_NOT_AUTOMATIC='실계좌 적용은 자동으로 되지 않습니다 — 승인 후 코드 변경 필요 (단타는 지금 실계좌 주문이 막혀 있음)';
 
 const num=v=>{const n=Number(v);return Number.isFinite(n)?n:0};
@@ -40,7 +42,7 @@ export function splitHalves(list){const k=Math.floor(list.length/2);return [list
 const withLine=g=>(g.line=readinessLine(g),g);
 const windowOf=(list,at)=>({fromAt:list.length?at(list[0]):null,toAt:list.length?at(list.at(-1)):null,count:list.length});
 
-/** One scalp group. rows: [{direction, netUSD, closedAt, closeReason}] with the stats() PnL (display scale applied). */
+/** One scalp group (or PUMP_QUICK, same criteria). rows: [{direction, netUSD, closedAt, closeReason}] with the stats() PnL (display scale applied). */
 export function scalpGroupReadiness(rows,{group='SCALP_ALL'}={}){
  const side=group==='SCALP_SHORT'?'SHORT':group==='SCALP_LONG'?'LONG':null;
  const list=(Array.isArray(rows)?rows:[]).filter(x=>x&&(!side||(x.direction||'LONG')===side))
@@ -102,10 +104,11 @@ export function scopedScalpRows(rows,scope=null){
 }
 export const scopeText=scope=>scope?.management?`단타는 카피식 추매(${scope.management}) 거래만 셈${Number(scope.since)>0?` · ${kstTime(scope.since)} KST 전환 이후`:''}`:'';
 /** Every group. scalpRows: ScalpExecutor.readinessRows(); pumpRecords: PumpAlertBook.records; scalpScope:
- * ScalpExecutor.managementScope() (only those trades count). Pure. */
-export function evaluateReadiness({scalpRows=[],pumpRecords=[],now=Date.now(),scalpScope=null}={}){
- const rows=scopedScalpRows(scalpRows,scalpScope);
- const groups=[...['SCALP_ALL','SCALP_SHORT','SCALP_LONG'].map(g=>scalpGroupReadiness(rows,{group:g})),pumpReadiness(pumpRecords)];
+ * ScalpExecutor.managementScope() (only those trades count); quickRows: ScalpExecutor.pumpQuickReadinessRows() (알림
+ * 역매매·단기 fills, their own group; a quick row that reached scalpRows is dropped there). Pure. */
+export function evaluateReadiness({scalpRows=[],pumpRecords=[],now=Date.now(),scalpScope=null,quickRows=[]}={}){
+ const rows=scopedScalpRows((Array.isArray(scalpRows)?scalpRows:[]).filter(x=>x?.management!=='PUMP_QUICK'),scalpScope);
+ const groups=[...['SCALP_ALL','SCALP_SHORT','SCALP_LONG'].map(g=>scalpGroupReadiness(rows,{group:g})),pumpReadiness(pumpRecords),scalpGroupReadiness(quickRows,{group:'PUMP_QUICK'})];
  return {at:now,anyReady:groups.some(g=>g.ready),groups,...(scalpScope?.management?{scope:{management:scalpScope.management,since:Number(scalpScope.since)||null,text:scopeText(scalpScope)}}:{}),
   criteria:{scalp:{minTrades:READY_SCALP_MIN_TRADES,minProfitFactor:READY_SCALP_MIN_PROFIT_FACTOR,halvesNetAbove:0,maxBigLossX:READY_SCALP_MAX_BIG_LOSS_X,bigLossReasons:[...READY_BIG_LOSS_EXIT_REASONS]},
    pump:{minTracked:READY_PUMP_MIN_TRACKED,horizonMin:READY_PUMP_HORIZON_MIN,avgAbovePct:0,halvesAbovePct:0,longHorizonMin:READY_PUMP_LONG_HORIZON_MIN,longMinPct:0}}};
@@ -116,7 +119,7 @@ const pfText=v=>v==='INF'?'∞':v===null||v===undefined?'—':(Math.floor(Number
 const xText=v=>v==='INF'?'∞':v===null||v===undefined?'—':(Math.ceil(Number(v)*10)/10).toFixed(1);
 const pct=v=>v===null||v===undefined?'—':`${v>=0?'+':'−'}${Math.abs(v).toFixed(2)}%`;
 const money=v=>v===null||v===undefined?'—':`${v>=0?'+':'−'}$${Math.abs(v).toFixed(2)}`;
-const SHORT={SCALP_ALL:'전체',SCALP_SHORT:'숏',SCALP_LONG:'롱',PUMP_FADE:'급변 되돌림'};
+const SHORT={SCALP_ALL:'전체',SCALP_SHORT:'숏',SCALP_LONG:'롱',PUMP_FADE:'급변 되돌림',PUMP_QUICK:'알림 역매매'};
 /** Compact one-line progress, e.g. "숏 42/100건 · PF 1.74/1.3 ✓ · 앞·뒤 절반 ✓ · 큰 손실 13.1배/5배 ✗". */
 export function readinessLine(g){
  if(g.kind==='PUMP')return `${SHORT[g.group]} ${g.tracked}/${g.minTracked}건 · 15분 평균 ${pct(g.avg15Pct)} ${ok(g.checks.avg15)} · 앞·뒤 절반 ${ok(g.checks.halves)} · 60분 평균 ${pct(g.avg60Pct)}/0 ${ok(g.checks.avg60)}`;
@@ -144,7 +147,7 @@ export function readinessMessage(g,{again=false,lossLimits=null,scope=null}={}){
   `${ok(g.checks.profitFactor)} 수수료 뺀 PF ${pfText(g.profitFactor)} / ${g.minProfitFactor} 이상`,
   `${ok(g.checks.halves)} 앞 절반 ${money(g.olderHalf.netUSD)}(${g.olderHalf.count}건) · 뒤 절반 ${money(g.newerHalf.netUSD)}(${g.newerHalf.count}건) / 둘 다 0 초과`,
   g.bigLoss.count?`${ok(g.checks.bigLoss)} 큰 손실(비상 청산) 평균 ${money(-g.bigLoss.avgLossUSD)} = 평균 수익 ${money(g.bigLoss.avgWinUSD)}의 ${xText(g.bigLoss.ratio)}배 / ${g.bigLoss.max}배 이하 (${g.bigLoss.count}건)`:`✓ 큰 손실(비상 청산) 없음 / ${g.bigLoss.max}배 이하`];
- return [head,...rows,...(g.kind==='SCALP'&&scope?.management?[scopeText(scope)]:[]),`검증 구간: ${windowText(g.window)} — 이 거래들로 다시 한 번 검증한 뒤 결정하세요.`,READY_NOT_AUTOMATIC,lossLimitText(lossLimits||{})].join('\n');
+ return [head,...rows,...(g.kind==='SCALP'&&String(g.group).startsWith('SCALP_')&&scope?.management?[scopeText(scope)]:[]),`검증 구간: ${windowText(g.window)} — 이 거래들로 다시 한 번 검증한 뒤 결정하세요.`,READY_NOT_AUTOMATIC,lossLimitText(lossLimits||{})].join('\n');
 }
 /** /ready reply: every group's progress line. */
 export function readyReplyText(summary,{lossLimits=null}={}){
@@ -152,6 +155,7 @@ export function readyReplyText(summary,{lossLimits=null}={}){
  return ['📋 실계좌 준비 점검 (테스트넷, 조회 전용)',...summary.groups.map(g=>`${g.ready?'✅':'·'} ${g.line}`),...(summary.scope?.text?[summary.scope.text]:[]),
   `단타 기준: ${READY_SCALP_MIN_TRADES}건 · PF ${READY_SCALP_MIN_PROFIT_FACTOR} 이상 · 앞·뒤 절반 모두 플러스 · 큰 손실 평균 ≤ 평균 수익 ${READY_SCALP_MAX_BIG_LOSS_X}배`,
   `급변 기준: ${READY_PUMP_MIN_TRACKED}건 · 15분 평균·앞뒤 절반 플러스 · 60분 평균 0% 이상`,
+  '알림 역매매 기준: 단타 기준과 같음 (실제 체결 거래만)',
   READY_NOT_AUTOMATIC,lossLimitText(lossLimits||{})].join('\n');
 }
 

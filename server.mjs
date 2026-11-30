@@ -762,7 +762,8 @@ setInterval(()=>{void pumpBook.track().catch(e=>console.warn('[PUMP]',e.message)
 // chat per group when it first meets the criteria (live-readiness.json). Never changes a setting, never arms, no orders.
 const readyLossLimits=()=>({dailyLossPct:Number(realSafety?.store?.dailyLossLimitPct)||0,copyLedgerLossPct:COPY.mode==='LIVE'?Number(copyTrader?.config?.ledgerLossPct)||0:0});
 // Only TRADER_LADDER scalp trades from its switch time count (user 2026-11-24, 카피식 추매).
-const readySummary=()=>evaluateReadiness({scalpRows:scalpExec.readinessRows(),pumpRecords:pumpBook.records,scalpScope:(s=>s?.active||Number(s?.since)>0?s:null)(scalpExec.managementScope())});
+// 알림 역매매·단기 (PUMP_FADE_QUICK) fills: their own group, never in the scalp rows.
+const readySummary=()=>evaluateReadiness({scalpRows:scalpExec.readinessRows(),pumpRecords:pumpBook.records,scalpScope:(s=>s?.active||Number(s?.since)>0?s:null)(scalpExec.managementScope()),quickRows:scalpExec.pumpQuickReadinessRows()});
 const readyNotifier=new ReadinessNotifier({directory:storage.dir,log:(...a)=>console.warn(...a),
  send:async text=>{
   if(accountAlerts)return accountAlerts.sendToAllowedChat(text);
@@ -1731,7 +1732,7 @@ async function uploadReport(force=false){
   report.newsTranslation={provider:NEWS_PROVIDER.providerId,translated:state.newsTranslation?.done??null,total:state.newsTranslation?.total??null};
   if(report.scalp)report.scalp.runtime=scalpExec.runtimeSummary();
   // 급변 알림: count, fade / follow averages after costs by horizon, and the testnet scalp trades it triggered.
-  try{report.pumpAlerts={...pumpBook.summary(),scalpTrades:scalpExec.stats().byTrigger?.PUMP_ALERT??null}}catch(e){console.warn('[REPORTS] pump',e.message)}
+  try{const st=scalpExec.stats();report.pumpAlerts={...pumpBook.summary(),scalpTrades:st.byTrigger?.PUMP_ALERT??null,quickTrades:st.pumpQuick??null,quick:scalpExec.runtimeSummary().pumpQuick??null}}catch(e){console.warn('[REPORTS] pump',e.message)}
   // 실계좌 준비 점검: every group's criteria, values and the trade window measured (for a re-check on the same trades).
   try{report.liveReadiness=readyNotifier.status(readySummary())}catch(e){console.warn('[REPORTS] readiness',e.message)}
   const r=await pushReport(REPORTS_DIR,report,{keyFile:fs.existsSync(REPORTS_KEY)?REPORTS_KEY:null,files:scalpExport?.files??{}});
@@ -2749,8 +2750,9 @@ const server=http.createServer(async(req,res)=>{
    };
    const days=Math.max(1,Math.min(30,Math.floor(Number(params.days))||7));
    return response(res,200,simulateScalpSignals({
-    signals:scalpExec.recentSignals(days),
-    trades:scalpExec.recentTrades(days),
+    // The scan-rule simulator: 알림 역매매·단기 signals and trades are not scan candidates.
+    signals:scalpExec.recentSignals(days).filter(x=>x?.trigger!=='PUMP_FADE_QUICK'),
+    trades:scalpExec.recentTrades(days).filter(x=>x?.trigger!=='PUMP_FADE_QUICK'),
     params,
     now:Date.now(),
    }));
@@ -3063,7 +3065,7 @@ const server=http.createServer(async(req,res)=>{
    const testnet=LIVE.mode==='LIVE'?null:(()=>{const eq=Number(scalp?.funds?.equity)>0?Number(scalp.funds.equity):Number(rawBalance?.usd)>0?Math.min(Number(rawBalance.usd),LIVE.balanceCapUSD>0?LIVE.balanceCapUSD:Infinity):null;
     return {...testnetSwitch({live,scalp:scalpExec}),budget:testnetBudget.status(eq??undefined),stats:testnetStats({records:live.store.records,mode:LIVE.mode==='TESTNET'&&!TESTNET_SCALP_ONLY?'TESTNET':null,scalpStats:scalp?.stats??null}),...(tnVenue||{})}})();
    const b=testnet?.budget,balance=hasTestnetBingx&&rawBalance?.venue==='BINGX'&&b?{...rawBalance,usd:b.balanceError?null:b.accountEquityUSD,at:b.balanceAt,error:b.balanceError}:rawBalance;
-   const pumpAlerts=testnet?{...pumpBook.summary(),scalpTrades:scalp?.stats?.byTrigger?.PUMP_ALERT??null}:null;
+   const pumpAlerts=testnet?{...pumpBook.summary(),scalpTrades:scalp?.stats?.byTrigger?.PUMP_ALERT??null,quickTrades:scalp?.stats?.pumpQuick??null,quick:scalp?.settings?{on:scalp.settings.pumpQuick===true,sides:scalp.settings.pumpQuickSides,holdMin:scalp.settings.pumpQuickHoldMin,tpPct:scalp.settings.pumpQuickTpPct,slPct:scalp.settings.pumpQuickSlPct,marginUSD:scalp.settings.pumpQuickMarginUSD,leverage:scalp.settings.pumpQuickLeverage}:null}:null;
    let liveReadiness=null;if(testnet)try{liveReadiness=readyNotifier.status(readySummary())}catch{}
    return response(res,200,{readiness:readiness(),copy:COPY.enabled||copyTrader.store.closed.length?await copyLiveStatus():null,scalp,testnet,pumpAlerts,liveReadiness,...liveOverview({status:live.status(),records:live.store.records.map(r=>({...r,deletable:live.deleteBlock(r)===null})),
    priceOf:liveRecordPrice,balance,paperTrading:CONFIG.paperTrading})})}

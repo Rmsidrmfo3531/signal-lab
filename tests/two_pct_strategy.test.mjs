@@ -247,7 +247,7 @@ test('ScalpExecutor TWO_PCT default integration: 2-stage 50% TP1 (1:2 RR) + auto
  const BTC_C = { symbol: 'BTCUSDT', venueSymbol: 'BTC-USDT', tickSize: '0.1', quantityStep: '0.001', minQuantityBase: '0.001', minNotionalUSDT: 2, tradable: true };
 
  const ex = new ScalpExecutor({
-  config: { ...scalpExecConfig({}), pumpAlerts: true, stopLossEnabled: false, management: 'TRADER_LADDER', makerEntry: false, trendMode: 'off', minScore: 95, dailyLossPct: 15, twoPctPollMs: 15000 },
+  config: { ...scalpExecConfig({}), pumpAlerts: true, pumpQuick: false, stopLossEnabled: false, management: 'TRADER_LADDER', makerEntry: false, trendMode: 'off', minScore: 95, dailyLossPct: 15, twoPctPollMs: 15000 },
   client: v.client,
   now: () => clock.t,
   contracts: async () => new Map([['BULLAUSDT', BULLA], ['BTCUSDT', BTC_C]]),
@@ -384,7 +384,7 @@ test('SHORT symmetric 2% 매매법: @ggangalt2_bot DOWN enters SHORT with upper-
  const BTC_C = { symbol: 'BTCUSDT', venueSymbol: 'BTC-USDT', tickSize: '0.1', quantityStep: '0.001', minQuantityBase: '0.001', minNotionalUSDT: 2, tradable: true };
 
  const ex = new ScalpExecutor({
-  config: { ...scalpExecConfig({}), pumpAlerts: true, stopLossEnabled: false, management: 'TRADER_LADDER', makerEntry: false, trendMode: 'off', minScore: 95, dailyLossPct: 15, twoPctPollMs: 15000 },
+  config: { ...scalpExecConfig({}), pumpAlerts: true, pumpQuick: false, stopLossEnabled: false, management: 'TRADER_LADDER', makerEntry: false, trendMode: 'off', minScore: 95, dailyLossPct: 15, twoPctPollMs: 15000 },
   client: v.client,
   now: () => clock.t,
   contracts: async () => new Map([['FLNCUSDT', FLNC], ['BTCUSDT', BTC_C]]),
@@ -468,7 +468,7 @@ test('Priority 3 & 4: TWO_PCT per-symbol cooldowns (4h loss / 1h win) and EU ses
   const BULLA = { symbol: 'BULLAUSDT', venueSymbol: 'BULLA-USDT', tickSize: '0.00001', quantityStep: '1', minQuantityBase: '1', minNotionalUSDT: 5, takerFeeRate: 0.0005, tradable: true };
   const BTC_C = { symbol: 'BTCUSDT', venueSymbol: 'BTC-USDT', tickSize: '0.1', quantityStep: '0.001', minQuantityBase: '0.001', minNotionalUSDT: 2, tradable: true };
   const ex = new ScalpExecutor({
-   config: { ...scalpExecConfig({}), pumpAlerts: true, stopLossEnabled: false, management: 'TRADER_LADDER', makerEntry: false, trendMode: 'off', minScore: 95, dailyLossPct: 15, twoPctPollMs: 15000, sessionWeighting: true, sessionEuMult: 0.5 },
+   config: { ...scalpExecConfig({}), pumpAlerts: true, pumpQuick: false, stopLossEnabled: false, management: 'TRADER_LADDER', makerEntry: false, trendMode: 'off', minScore: 95, dailyLossPct: 15, twoPctPollMs: 15000, sessionWeighting: true, sessionEuMult: 0.5 },
    client: v.client,
    now: () => clock.t,
    contracts: async () => new Map([['BULLAUSDT', BULLA], ['BTCUSDT', BTC_C]]),

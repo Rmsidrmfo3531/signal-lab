@@ -39,6 +39,7 @@ export function parsePumpAlert(text){
 
 const r4=x=>Number.isFinite(x)?Math.round(x*1e4)/1e4:null;
 const avg=a=>a.length?r4(a.reduce((s,v)=>s+v,0)/a.length):null;
+const quantile=(a,p)=>{if(!a.length)return null;const s=[...a].sort((x,y)=>x-y),i=(s.length-1)*p,lo=Math.floor(i),hi=Math.ceil(i);return r4(s[lo]+(s[hi]-s[lo])*(i-lo))};
 /** Forward outcome of one alert from closed 1m candles ([openTime, open, high, low, close, ..., closeTime]).
  * Reference = the open of the first full minute after the alert (the first price one could act on). Horizon h =
  * the close of the candle opening h minutes after the alert's minute; the best / worst moves are over the candles
@@ -71,20 +72,31 @@ export function pumpOutcome({at,dir,rows,now=Date.now(),horizons=PUMP_HORIZONS_M
  return {refAt:refOpen,refPrice:p0,horizons:out};
 }
 
-/** Per-horizon count and average net % (after costs) of fade and follow, over the recorded alerts. */
+/** Per-horizon count and average net % (after costs) of fade and follow, over the recorded alerts; the same by the
+ * alert's arrow (byDir UP / DOWN), and the fade's best / worst move quantiles at 5 and 15 min (fadeExcursion, % of the
+ * reference price, before costs) for setting the quick fade's stop and target from the reports (2026-12-01: the per-alert
+ * MFE / MAE stayed in pump-alerts.json only). */
 export function summarizePumpAlerts(records,{now=Date.now(),horizons=PUMP_HORIZONS_MIN,costPct=PUMP_COST_PCT,recent=10}={}){
  const list=Array.isArray(records)?records:[];
- const byHorizon={};
+ const byHorizon={},byDir={UP:{},DOWN:{}},fadeExcursion={};
+ const horizonStats=rows=>({n:rows.length,fadeNetPct:avg(rows.map(x=>x.fade.netPct).filter(Number.isFinite)),followNetPct:avg(rows.map(x=>x.follow.netPct).filter(Number.isFinite))});
  for(const h of horizons){
   const rows=list.map(x=>x?.track?.horizons?.[h]).filter(Boolean);
-  byHorizon[h]={n:rows.length,fadeNetPct:avg(rows.map(x=>x.fade.netPct).filter(Number.isFinite)),followNetPct:avg(rows.map(x=>x.follow.netPct).filter(Number.isFinite))};
+  byHorizon[h]=horizonStats(rows);
+  for(const d of ['UP','DOWN'])byDir[d][h]=horizonStats(list.filter(x=>x?.dir===d).map(x=>x?.track?.horizons?.[h]).filter(Boolean));
+ }
+ for(const h of [5,15].filter(h=>horizons.includes(h))){
+  const rows=list.map(x=>x?.track?.horizons?.[h]?.fade).filter(Boolean),mfe=rows.map(x=>x.mfePct).filter(Number.isFinite),mae=rows.map(x=>x.maePct).filter(Number.isFinite);
+  fadeExcursion[h]={n:rows.length,mfeP50:quantile(mfe,.5),mfeP75:quantile(mfe,.75),mfeP90:quantile(mfe,.9),maeP50:quantile(mae,.5),maeP75:quantile(mae,.75),maeP90:quantile(mae,.9)};
  }
  return {count:list.length,last24h:list.filter(x=>now-(x.at||0)<86400000).length,costPct,
   bingxListed:list.filter(x=>x.bingx?.listed===true).length,tracked:list.filter(x=>x.track?.horizons?.[horizons.at(-1)]).length,
   scalp:{entered:list.filter(x=>x.scalp?.entered===true).length,evaluated:list.filter(x=>x.scalp).length},
-  byHorizon,
+  byHorizon,byDir,fadeExcursion,
   recent:list.slice(-recent).reverse().map(x=>({at:x.at,symbol:x.symbol,dir:x.dir,pct:x.pct,bingx:x.bingx?.listed??null,
-   follow60:x.track?.horizons?.[horizons.at(-1)]?.follow?.netPct??null,scalp:x.scalp?.entered?'ENTERED':x.scalp?.reason??null}))};
+   follow60:x.track?.horizons?.[horizons.at(-1)]?.follow?.netPct??null,scalp:x.scalp?.entered?'ENTERED':x.scalp?.reason??null,scalpTrigger:x.scalp?.trigger??null,
+   // Per alert, for the reports history (2026-12-01): the fade's net / best / worst move at 5 and 15 min.
+   fade:Object.fromEntries([5,15].filter(h=>x.track?.horizons?.[h]?.fade).map(h=>{const f=x.track.horizons[h].fade;return [h,{net:f.netPct??null,mfe:f.mfePct??null,mae:f.maePct??null}]}))}))};
 }
 
 const tokenEqual=(a,b)=>{const x=Buffer.from(String(a||'')),y=Buffer.from(String(b||''));return x.length>0&&x.length===y.length&&timingSafeEqual(x,y)};
@@ -140,7 +152,7 @@ export class PumpAlertBook{
  /** The scalp's decision for this alert (entered, or why not). */
  attachScalp(key,result){
   const rec=this.find(key);if(!rec)return;
-  rec.scalp={entered:result?.entered===true,reason:result?.entered?null:String(result?.reason||'').slice(0,60)||null,...(result?.queued===true?{queued:true}:{}),...(Number.isFinite(result?.tries)?{tries:result.tries}:{}),at:this.now()};
+  rec.scalp={entered:result?.entered===true,reason:result?.entered?null:String(result?.reason||'').slice(0,60)||null,...(typeof result?.trigger==='string'?{trigger:result.trigger.slice(0,20)}:{}),...(result?.queued===true?{queued:true}:{}),...(Number.isFinite(result?.tries)?{tries:result.tries}:{}),at:this.now()};
   this.#save();
  }
  /** Measures the horizons that have closed since the last call. One kline read per due alert. */
