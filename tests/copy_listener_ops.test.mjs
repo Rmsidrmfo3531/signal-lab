@@ -411,6 +411,10 @@ assert mod.is_watch_topic_match('비트코인 차트입니다. 58k 스윕 후 �
 assert mod.is_watch_topic_match('롱 모두 정리', has_photo=False) is True
 assert mod.is_watch_topic_match('숏 스위칭', has_photo=False) is True
 assert mod.is_watch_topic_match('62.1k 돌파 못하면 다시 하방', has_photo=False) is True
+assert mod.is_watch_topic_match('말아올린다', has_photo=False) is True
+assert mod.is_watch_topic_match('이번에 뚫어줘야함', has_photo=False) is True
+assert mod.is_watch_topic_match('아래꼬리 달고 말아올리네요', has_photo=False) is True
+assert mod.is_watch_topic_match('리테스트 후 안착하면 진입', has_photo=False) is True
 assert mod.is_watch_topic_match('네프콘 적정 구독료 의견 주세요', has_photo=False) is False
 assert mod.is_watch_topic_match('국장은 경쟁력이 없어서 줄였어요', has_photo=False) is False
 assert mod.is_watch_topic_match('둘다하죠', has_photo=False) is False
