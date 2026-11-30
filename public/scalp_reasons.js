@@ -90,6 +90,7 @@ const G={
  MAX_SAME_SIDE:['limit','같은 방향 한도',S=>`같은 방향(롱 또는 숏)으로 동시에 보유할 수 있는 최대 종목 수(${n(S.maxSameSide)}개)를 채웠습니다.`],
  SYMBOL_ALREADY_HELD:['limit','같은 종목 보유 중',()=>'이 종목을 이미 단타로 갖고 있거나 진입 중입니다(종목당 1개).'],
  SYMBOL_HELD_BY_OTHER_STRATEGY:['limit','다른 전략 보유',()=>'신호 전략이나 카피가 같은 종목을 갖고 있어 겹치지 않게 건너뜁니다.'],
+ PENDING_CANCEL_ORDERS:['limit','취소 대기 주문',()=>'이 종목에서 닫힌 단타의 손절·익절 주문이 거래소에서 사라진 것을 아직 확인하지 못해, 새 포지션이 그 주문에 닫히지 않도록 진입을 건너뜁니다.'],
  SYMBOL_LOSS_COOLDOWN:['limit','종목 손실 휴식',S=>`이 종목에서 손실 뒤 ${n(S.symbolLossCooldownMin)}분 동안, 또는 오늘 ${n(S.symbolDailyMaxLosses)}번 지면 자정까지 쉽니다.`],
  EU_SESSION_AGAINST_TREND:['limit','유럽장 역추세 차단',()=>'유럽 세션(한국 17~23시)에서는 4시간 추세 반대 방향 진입을 차단합니다.'],
  BTC_DUMP_GUARD:['limit','BTC 급변 방어',S=>`BTC가 5분에 ${n(S.btcGuard5mPct)}% 또는 15분에 ${n(S.btcGuard15mPct)}% 넘게 급락(롱 보류)·급등(숏 보류)했습니다(직전 5분봉이 ${n(S.btcGuardRelease5mPct)}% 이상 반전하면 해제).`],
