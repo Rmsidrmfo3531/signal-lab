@@ -11,7 +11,7 @@ const tradeAmount=new Intl.NumberFormat('en-US',{maximumFractionDigits:12});
 const observedTime=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
 const amount=v=>v==null||!Number.isFinite(Number(v))?'—':tradeAmount.format(Number(v));
 const MANUAL_ACTION={MANUAL_OPEN:'신규 진입',MANUAL_ADD:'추가 진입',MANUAL_REDUCE:'부분',MANUAL_SETTLED:'전량'};
-const REAL_ORIGIN={MANUAL:'수동',SIGNAL:'자동 신호'};
+const REAL_ORIGIN={MANUAL:'수동',SIGNAL:'자동 신호',SCALP:'단타'};
 const RULE='━━━━━━━━━━━━━━━━';
 const tradeIcon={SHORT:'🔴',LONG:'🟢'};
 const tradeSide={SHORT:`${tradeIcon.SHORT} ${SIDE.SHORT}`,LONG:`${tradeIcon.LONG} ${SIDE.LONG}`};
