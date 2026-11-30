@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { scoreCrimeCandidate, formatCrimeRadarAlert, CrimePumpRadar } from '../crime_radar.mjs';
+import { scoreCrimeCandidate, formatCrimeRadarAlert, summarizeBingxWhaleCvd, CrimePumpRadar } from '../crime_radar.mjs';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'signal-lab-crime-radar-'));
 
@@ -44,6 +44,83 @@ test('scoreCrimeCandidate ranks small-cap OI buildup + negative funding + on-cha
   assert.equal(top.topWarning, true);
   assert.equal(top.stage, 'TOP_WARNING');
   assert.match(formatCrimeRadarAlert(top), /고점경보/);
+});
+
+test('summarizeBingxWhaleCvd merges same-ms fills and scoreCrimeCandidate rewards CVD whale accumulation & flags distribution', () => {
+  const t0 = 1_700_000_000_000;
+  // Two split fills at the exact same timestamp/side merge into one $18k purple whale buy; shrimp sells $150 x 20
+  const accTrades = [
+    { time: t0, price: '1', qty: '10000', quoteQty: '10000', isBuyerMaker: false },
+    { time: t0, price: '1', qty: '8000', quoteQty: '8000', isBuyerMaker: false },
+    { time: t0 + 5000, price: '1', qty: '25000', quoteQty: '25000', isBuyerMaker: false },
+    ...Array.from({ length: 20 }, (_, i) => ({
+      time: t0 + 10_000 + i * 1000,
+      price: '1',
+      qty: '150',
+      quoteQty: '150',
+      isBuyerMaker: true,
+    })),
+  ];
+  const whaleAcc = summarizeBingxWhaleCvd(accTrades, {
+    quoteVolume24h: 15_000_000,
+    referenceQuoteVolume24h: 2_000_000_000,
+  });
+  assert.equal(whaleAcc.whaleCount, 2);
+  assert.equal(whaleAcc.whaleCvdUSD, 43_000);
+  assert.ok(whaleAcc.shrimpCvdUSD < 0);
+  assert.equal(whaleAcc.divergence, 'ACCUMULATION');
+
+  const base = scoreCrimeCandidate({
+    symbol: 'BARUSDT',
+    lastPrice: 0.5,
+    change24hPct: 18,
+    quoteVolume24hUSD: 15_000_000,
+    oiUSD: 7_000_000,
+    fundingRate: -0.0008,
+  });
+  const boosted = scoreCrimeCandidate({
+    symbol: 'BARUSDT',
+    lastPrice: 0.5,
+    change24hPct: 18,
+    quoteVolume24hUSD: 15_000_000,
+    oiUSD: 7_000_000,
+    fundingRate: -0.0008,
+    whaleCvd: whaleAcc,
+  });
+  assert.equal(boosted.score - base.score, 18);
+  assert.equal(boosted.cvdWhale.flag, 'WHALE_ACCUMULATION');
+  const alertText = formatCrimeRadarAlert(boosted);
+  assert.match(alertText, /🐋 CVD 고래/);
+  assert.match(alertText, /고래매집\/새우매도/);
+
+  // Whale distribution on a pumped coin (+65%) triggers TOP_WARNING
+  const distTrades = [
+    { time: t0, price: '1', qty: '40000', quoteQty: '40000', isBuyerMaker: true },
+    ...Array.from({ length: 15 }, (_, i) => ({
+      time: t0 + 1000 + i * 1000,
+      price: '1',
+      qty: '200',
+      quoteQty: '200',
+      isBuyerMaker: false,
+    })),
+  ];
+  const whaleDist = summarizeBingxWhaleCvd(distTrades, {
+    quoteVolume24h: 15_000_000,
+    referenceQuoteVolume24h: 2_000_000_000,
+  });
+  assert.equal(whaleDist.divergence, 'DISTRIBUTION');
+  const dumped = scoreCrimeCandidate({
+    symbol: 'BARUSDT',
+    lastPrice: 0.85,
+    change24hPct: 65,
+    quoteVolume24hUSD: 15_000_000,
+    oiUSD: 7_000_000,
+    fundingRate: -0.0002,
+    whaleCvd: whaleDist,
+  });
+  assert.equal(dumped.topWarning, true);
+  assert.equal(dumped.stage, 'TOP_WARNING');
+  assert.equal(dumped.cvdWhale.flag, 'WHALE_DISTRIBUTION');
 });
 
 test('CrimePumpRadar scans BingX tickers, tracks OI delta across scans, alerts once per cooldown, and persists state', async () => {
