@@ -354,6 +354,7 @@ export function scalpLiveExecConfig(env=process.env){
   allowLive:mode==='LIVE',
   balanceCapUSD:n('SCALP_LIVE_CAPITAL_CAP_USD',500,0,1e7),
   capitalBasis:['AVAILABLE','FREE','AVAIL'].includes(String(env.SCALP_LIVE_CAPITAL_BASIS??'').trim().toUpperCase())?'AVAILABLE':'EQUITY',
+  minScore:n('SCALP_LIVE_MIN_SCORE',base.minScore,0,100),
   maxOpen:n('SCALP_LIVE_MAX_OPEN',3,1,20),
   maxSameSide:n('SCALP_LIVE_MAX_SAME_SIDE',2,1,10),
   maxMarginPct:n('SCALP_LIVE_MAX_MARGIN_PCT',10,1,50),
