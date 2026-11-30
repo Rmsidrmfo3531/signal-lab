@@ -1152,7 +1152,12 @@ if(COPY.mode==='LIVE'){
  sweepDivMonitor=new SweepDivAlertMonitor({
   directory:storage.dir,
   enabled:CONFIG.sweepDivAlerts,
+  sendTelegram:Boolean(CONFIG.tgSweepToken),
   sendText:sendSweepTelegram,
+  onSignal:async sig=>{
+   if(!scalpExec||scalpExec.config?.mode!=='TESTNET')return null;
+   return await scalpExec.considerSweepSignal(sig);
+  },
   log:(...a)=>console.log('[SWEEP_DIV]',...a),
  });
  let sweepDivBusy=false;

@@ -142,3 +142,115 @@ test('SweepDivAlertMonitor deduplicates alerts per candle, persists across resta
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('TESTNET SWEEP_DIV executes as its own separate category (fixed SL + 2R TP, never TRADER_LADDER, never LIVE) and renders 스윕·다이버전스 UI badge', async () => {
+  const { ScalpExecutor, scalpExecConfig, SCALP_KINDS, SCALP_TRIGGERS } = await import('../scalp_executor.mjs');
+  const { testnetStats } = await import('../live_overview.mjs');
+  const { scalpBadge, scalpPositionCardHTML, testnetSummaryHTML } = await import('../public/live_control.js');
+
+  const dir = tmp();
+  try {
+    const orders = [];
+    const client = {
+      mode: 'TESTNET',
+      contracts: async () => [{ symbol: 'BTC-USDT', tickSize: '0.1', quantityStep: '0.001', minQuantityBase: '0.001', minNotionalUSDT: '5', takerFeeRate: 0.0005 }],
+      positionMode: async () => ({ dualSidePosition: 'true' }),
+      leverage: async () => ({ maxShortLeverage: 50, maxLongLeverage: 50 }),
+      setLeverage: async () => ({}),
+      setMarginType: async () => ({ marginType: 'CROSSED' }),
+      marginType: async () => ({ marginType: 'CROSSED' }),
+      balance: async () => ({ balance: { equity: '3000', availableMargin: '2800' } }),
+      price: async () => ({ price: '61850' }),
+      positions: async () => [],
+      openOrders: async () => [],
+      placeOrder: async o => {
+        orders.push(o);
+        return { order: { orderId: `ord-${orders.length}`, executedQty: String(o.quantity || '0.02'), avgPrice: '61850', status: 'FILLED' } };
+      },
+      cancelOrder: async () => ({}),
+      getOrder: async () => ({}),
+    };
+
+    const now = 1796000000000;
+    const contractMap = new Map([
+      ['BTCUSDT', { symbol: 'BTCUSDT', venueSymbol: 'BTC-USDT', tradable: true, tickSize: '0.1', quantityStep: '0.001', minQuantityBase: '0.001', minNotionalUSDT: '5', takerFeeRate: 0.0005 }],
+    ]);
+    const ex = new ScalpExecutor({
+      directory: dir,
+      client,
+      contracts: async () => contractMap,
+      priceOf: async () => 61850,
+      config: { ...scalpExecConfig({ SCALP_EXEC_MODE: 'TESTNET', SCALP_STOP_LOSS: 'off' }), makerEntry: false, btcGuard: false, squeezeGuard: false, trendMode: 'off' },
+      now: () => now,
+      balance: async () => ({ equity: 3000, available: 2800 }),
+    });
+    ex.arm();
+
+    const sig = {
+      ok: true, symbol: 'BTCUSDT', displaySymbol: 'BTCUSDT', timeframe: '4h', tfLabel: '4H',
+      direction: 'SHORT', tier: 'TOP', barTime: now - 60_000,
+      close: 61850, sweepHigh: 62480, sweepLevel: 62169,
+      rsiNow: 61.4, rsiPrev: 69.8, rsiDrop: 8.4,
+      ema200: 63200, belowEma200: true, atr: 620,
+      entryRef: 61850, stopRef: 62976, tp2rRef: 59598, riskPct: 1.82,
+    };
+
+    // 1) WATCH tier is filtered out by default
+    const filtered = await ex.considerSweepSignal({ ...sig, tier: 'WATCH' });
+    assert.equal(filtered.entered, false);
+    assert.equal(filtered.reason, 'SWEEP_DIV_TIER_FILTERED');
+
+    // 2) TOP tier enters on TESTNET with separate SWEEP_DIV kind/trigger, fixed SL + 2R TP, CURRENT management (NOT TRADER_LADDER)
+    const entered = await ex.considerSweepSignal(sig);
+    assert.equal(entered.entered, true, JSON.stringify(entered));
+    assert.equal(ex.store.open.length, 1);
+    const p = ex.store.open[0];
+    assert.equal(p.kind, SCALP_KINDS.SWEEP);
+    assert.equal(p.trigger, SCALP_TRIGGERS.SWEEP);
+    assert.equal(p.management, 'CURRENT');
+    assert.equal(p.stopLossEnabled, true);
+    assert.equal(p.leverage, 5);
+    assert.equal(p.interval, '4h');
+    assert.ok(p.sweepDiv && p.sweepDiv.tier === 'TOP');
+
+    // 3) LIVE mode strictly refuses considerSweepSignal
+    const liveEx = new ScalpExecutor({
+      directory: dir,
+      filename: 'live-sweep.json',
+      client: { ...client, mode: 'LIVE' },
+      config: { ...scalpExecConfig({ SCALP_EXEC_MODE: 'TESTNET' }), mode: 'LIVE', allowLive: true },
+      now: () => now,
+    });
+    const liveRefused = await liveEx.considerSweepSignal(sig);
+    assert.equal(liveRefused.entered, false);
+    assert.equal(liveRefused.reason, 'SCALP_TESTNET_ONLY');
+
+    // 4) UI badge, position card, and summary breakdown clearly distinguish 스윕·다이버전스 from 단타·급변
+    assert.match(scalpBadge('SWEEP_DIV', 'SWEEP_DIV'), /tn-scalp-sweep.*스윕·다이버전스/);
+    assert.doesNotMatch(scalpBadge('SWEEP_DIV', 'SWEEP_DIV'), /단타·급변/);
+    const cardHtml = scalpPositionCardHTML(p);
+    assert.match(cardHtml, /스윕·다이버전스/);
+    assert.match(cardHtml, /4H ⭐ 최우수/);
+    assert.match(cardHtml, /EMA200 아래 하락추세/);
+    assert.match(cardHtml, /2R 고정 익절/);
+
+    const st = testnetStats({
+      records: [],
+      mode: null,
+      scalpStats: {
+        trades: 5, wins: 4, grossProfitUSD: 90, grossLossUSD: 20, netUSD: 70,
+        byTrigger: {
+          SCAN: { trades: 3, wins: 3, grossProfitUSD: 40, grossLossUSD: 0, netUSD: 40 },
+          SWEEP_DIV: { trades: 2, wins: 1, grossProfitUSD: 50, grossLossUSD: 20, netUSD: 30 },
+        },
+      },
+    });
+    assert.equal(st.sweepDiv.trades, 2);
+    assert.equal(st.sweepDiv.netUSD, 30);
+    const sumHtml = testnetSummaryHTML(st, { scalpOnly: true });
+    assert.match(sumHtml, /단타·급변.*3건/);
+    assert.match(sumHtml, /스윕·다이버전스.*2건/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

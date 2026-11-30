@@ -57,7 +57,7 @@ export const SCALP_EXEC_MODES=Object.freeze(['OFF','TESTNET']);
 export const SCALP_EXEC_SETTINGS=Object.freeze({minMovePct:3.5,minMoveAtr:3,retracements:Object.freeze([.382,.5,.618]),stopAtr:.25,climaxVolume:2,rsiExtreme:30,wickShare:.35,maxRetracedBeforeEntry:.35});
 // The backtest's cost assumptions (backtest.mjs BACKTEST_COSTS), the venue's taker fee when higher.
 // Signal kinds (journal, screen badge, report): the 3.5 % move rule, and candidate B at a 4H / 1D volume zone.
-export const SCALP_KINDS=Object.freeze({MOVE:'MOVE_REVERSAL',ZONE:'ZONE_REVERSAL'});
+export const SCALP_KINDS=Object.freeze({MOVE:'MOVE_REVERSAL',ZONE:'ZONE_REVERSAL',SWEEP:'SWEEP_DIV'});
 // Candidate B as in backtestScalp: zoneMinMovePct = the 5m default (2.5 %), touch within ZONE_TOUCH_PCT (0.3 %).
 export const SCALP_ZONE_MIN_MOVE_PCT=SCALP_TIMEFRAMES['5m'].minMovePct;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -104,7 +104,7 @@ export const SCALP_BTC_GUARD_5M_PCT=1.5;
 export const SCALP_BTC_GUARD_15M_PCT=2.5;
 export const SCALP_BTC_GUARD_RELEASE_5M_PCT=0.15;
 const REVERSAL_RECHECK_MS=30*60000;
-export const SCALP_TRIGGERS=Object.freeze({SCAN:'SCAN',PUMP:'PUMP_ALERT'});
+export const SCALP_TRIGGERS=Object.freeze({SCAN:'SCAN',PUMP:'PUMP_ALERT',SWEEP:'SWEEP_DIV'});
 export const SCALP_PUMP_STRATEGIES=Object.freeze({TWO_PCT:'TWO_PCT',IMMEDIATE:'IMMEDIATE',REVERSAL:'REVERSAL'});
 // A 급변 알림 is evaluated at once and at the next 5m closes within this window (the detection needs the extreme in the
 // last 3 closed candles and a closed rejection candle, which an alert sent mid-candle does not have yet).
@@ -114,7 +114,7 @@ const WYCKOFF_SCAN_BUDGET_MS=12_000;
 const RECHECK_REASONS=new Set(['PRICE_DRIFT','TP1_NET_RR_BELOW_MINIMUM']);
 const num=v=>{const n=Number(v);return Number.isFinite(n)?n:null};
 const pos=v=>{const n=Number(v);return Number.isFinite(n)&&n>0?n:null};
-const posNoStop=(p,cfg)=>p?.twoPct?false:cfg?.stopLossEnabled===false;
+const posNoStop=(p,cfg)=>(p?.twoPct||p?.sweepDiv)?false:cfg?.stopLossEnabled===false;
 const orderOf=d=>d?.order??d;
 const r4=x=>Number.isFinite(x)?Math.round(x*1e4)/1e4:null;
 /** The touched zone of a ZONE_REVERSAL signal (the nearer one when both touch, 4H on a tie) and both lookups, for the records. */
@@ -320,6 +320,12 @@ export function scalpExecConfig(env=process.env){
   pumpLadderTpNetPct:n('SCALP_PUMP_TP_PCT',2,.1,10),
   ladderMaxHoldMin:n('SCALP_LADDER_MAX_HOLD_MIN',TRADER_LADDER.maxHoldMin,60,4320),
   ladderMakerWaitMs:n('SCALP_LADDER_MAKER_WAIT_MS',5000,200,15000),
+  // 4H/1H high sweep + RSI(14) bearish divergence (TESTNET separate category SWEEP_DIV; never on LIVE).
+  sweepDivTrade:!['off','false','0','no'].includes(String(env.SCALP_SWEEP_DIV??'on').trim().toLowerCase()),
+  sweepDivTiers:(String(env.SCALP_SWEEP_DIV_TIERS||'TOP,STRONG,VALID').split(',').map(s=>s.trim().toUpperCase()).filter(Boolean)),
+  sweepDivLeverage:n('SCALP_SWEEP_DIV_LEVERAGE',5,1,20),
+  sweepDivRiskPct:n('SCALP_SWEEP_DIV_RISK_PCT',1.0,0.2,5),
+  sweepDivMaxHoldMs:n('SCALP_SWEEP_DIV_MAX_HOLD_HOURS',72,6,168)*3600_000,
   // Live-account safety rails (disabled = 0 on TESTNET by default so testnet verification is unaffected; active in scalpLiveExecConfig).
   hardStopRoePct:n('SCALP_HARD_STOP_ROE_PCT',0,0,95),
   minFreeAccountMarginPct:n('SCALP_MIN_FREE_MARGIN_PCT',0,0,90),
@@ -367,6 +373,7 @@ export function scalpLiveExecConfig(env=process.env){
   pumpAlerts:!['off','false','0','no'].includes(String(env.SCALP_LIVE_PUMP_ALERTS??'off').trim().toLowerCase()),
   pumpStrategy:SCALP_PUMP_STRATEGIES.REVERSAL,
   pumpImmediate:false,
+  sweepDivTrade:false,
   // TRADER_LADDER is TESTNET only (user 2026-11-24): a live scalp keeps the management it had.
   management:SCALP_MANAGEMENTS.CURRENT,
  };
@@ -525,7 +532,7 @@ export function planScalpOrder({det,price,contract:c,equity,available=null,usedM
  if(!pos(equity))return fail('NO_BALANCE');
  const riskUSD=equity*config.riskPct/100,scaleIn=(det.singleTarget===true||det.twoPct===true)?false:config.scaleIn===true;
  const assumedEntry=entry*(1+dir*cost.slippageBps/10000);
- const riskUnit=scaleIn||det.twoPct?riskAtStop(det.direction,assumedEntry,stop,cost.takerRate,cost):dir*(entry-stop);
+ const riskUnit=scaleIn||det.twoPct||det.sweepDiv?riskAtStop(det.direction,assumedEntry,stop,cost.takerRate,cost):dir*(entry-stop);
  // Each unit of the initial entry reserves the same notional at the worst permitted add price.
  const worstAdd=stop+(assumedEntry-stop)*SCALP_SCALE_IN.far;
  const addRiskUnit=scaleIn?assumedEntry/worstAdd*riskAtStop(det.direction,worstAdd,stop,cost.takerRate,cost):0;
@@ -1172,6 +1179,69 @@ export class ScalpExecutor{
    this.#save();
   }
  }
+ /** Evaluate a backtest-validated 4H/1H high-sweep + RSI(14) bearish-divergence signal on TESTNET under its own
+  * separate category (kind/trigger = SWEEP_DIV, fixed SL + 2R TP, never mixed with 단타·급변 or TRADER_LADDER). */
+ async considerSweepSignal(sig){
+  if(!sig||typeof sig!=='object')return {entered:false,reason:'SWEEP_DIV_INVALID'};
+  if(this.config.mode!=='TESTNET')return {entered:false,reason:'SCALP_TESTNET_ONLY'};
+  if(this.config.sweepDivTrade===false)return {entered:false,reason:'SWEEP_DIV_OFF'};
+  const sym=String(sig.symbol||'').replace(/[-_]/g,'').toUpperCase();
+  if(!/^[A-Z0-9]{4,25}$/.test(sym))return {entered:false,reason:'SWEEP_DIV_INVALID'};
+  const tiers=Array.isArray(this.config.sweepDivTiers)&&this.config.sweepDivTiers.length?this.config.sweepDivTiers:['TOP','STRONG','VALID'];
+  if(!tiers.includes(String(sig.tier||'').toUpperCase()))return {entered:false,reason:'SWEEP_DIV_TIER_FILTERED'};
+  const entry=pos(sig.entryRef??sig.close),stop=pos(sig.stopRef),tp=pos(sig.tp2rRef),atr=pos(sig.atr);
+  if(!(entry&&stop&&tp&&stop>entry&&tp<entry))return {entered:false,reason:'SWEEP_DIV_INVALID_LEVELS'};
+  const blocked=this.#blocked();
+  if(blocked)return {entered:false,reason:blocked};
+  if(this.scanning)return {entered:false,reason:'SCAN_BUSY'};
+  this.scanning=true;
+  const revision=this.entryRevision,now=this.now();
+  const tf=String(sig.timeframe||'4h').toLowerCase();
+  const sweepMeta={
+   timeframe:tf,tfLabel:sig.tfLabel||tf.toUpperCase(),tier:sig.tier||'VALID',
+   sweepLevel:sig.sweepLevel??null,sweepHigh:sig.sweepHigh??null,
+   rsiNow:sig.rsiNow??null,rsiPrev:sig.rsiPrev??null,rsiDrop:sig.rsiDrop??null,
+   ema200:sig.ema200??null,belowEma200:sig.belowEma200??null,riskPct:sig.riskPct??null,
+  };
+  const ctx={at:now,symbol:sym,venueSymbol:null,kind:SCALP_KINDS.SWEEP,trigger:SCALP_TRIGGERS.SWEEP,sweepDiv:sweepMeta,
+   direction:'SHORT',barAt:Number(sig.barTime)||now,reason:null,detail:null,
+   scan:{startedAt:now,bucket:Math.floor(now/I5),position:null,of:null,elapsedMs:0,trigger:SCALP_TRIGGERS.SWEEP}};
+  this.cur=ctx;
+  let r=null;
+  try{
+   let u=this.universe.find(x=>x.symbol===sym)||null;
+   if(!u&&typeof this.contracts==='function'){
+    const map=await this.contracts(sym).catch(()=>null);
+    const c=map?.get?.(sym);
+    if(c?.tradable&&c.venueSymbol)u={symbol:sym,venueSymbol:c.venueSymbol};
+   }
+   if(!u&&typeof this.client?.contracts==='function'){
+    const list=await this.client.contracts().catch(()=>[]);
+    const c=(Array.isArray(list)?list:[]).find(x=>String(x?.symbol||'').replace(/[-_]/g,'').toUpperCase()===sym);
+    if(c)u={symbol:sym,venueSymbol:c.symbol,contract:c};
+   }
+   if(!u){this.#skip(sym,'SWEEP_NOT_ON_BINGX');return r={entered:false,reason:'SWEEP_NOT_ON_BINGX'}}
+   ctx.venueSymbol=u.venueSymbol??null;
+   const det={
+    ok:true,sweepDiv:true,singleTarget:true,symbol:sym,direction:'SHORT',kind:SCALP_KINDS.SWEEP,
+    interval:tf,pattern:`SWEEP_DIV_${tf.toUpperCase()}`,barAt:ctx.barAt,
+    entry,stop,targets:[tp],atr:atr??(stop-entry)/1.5,
+    leverage:this.config.sweepDivLeverage??5,
+    sweepDivMeta:sweepMeta,
+    evidence:{symbol:sym,movePct:sig.riskPct??null,rsiPeak:sig.rsiNow??null,interval:tf,sweepDiv:true,candleCloseAt:ctx.barAt},
+   };
+   ctx.evidence=det.evidence;ctx.atr=det.atr;ctx.lensEntry=entry;
+   r=await this.#consider(u,det,revision);
+   return r;
+  }catch(e){
+   this.#skip(sym,'ENTRY_SETUP_FAILED',e?.code||e?.message);
+   return r={entered:false,reason:'ENTRY_SETUP_FAILED'};
+  }finally{
+   this.cur=null;this.scanning=false;
+   if(r&&ctx.barAt!=null&&r.reason!=='ALREADY_SENT')try{this.#logSignal(ctx,r)}catch{}
+   this.#save();
+  }
+ }
  #recheckReversal(symbol,closed,now){
   const candidate=this.reversalWatch.get(symbol);
   if(!candidate)return null;
@@ -1250,7 +1320,7 @@ export class ScalpExecutor{
   const d=dirOf(p.direction),e=pos(p.avg||p.entry),st=pos(p.stop),q=pos(p.size||p.qty),pending=p.scaleIn?.state==='PENDING'?(p.scaleIn.reservedRiskUSD||0):0;
   if(!e||!st||!q)return t+pending;
   if(posNoStop(p,this.config))return t+this.#repeatRisk(p,e,p.mark)*q+pending;
-  const unit=p.scaleIn||p.twoPct?riskAtStop(p.direction,e,st,p.takerRate):Math.max(0,d*(e-st));
+  const unit=p.scaleIn||p.twoPct||p.sweepDiv?riskAtStop(p.direction,e,st,p.takerRate):Math.max(0,d*(e-st));
   if(p.scaleIn&&p.status==='SUBMITTING')return t+Math.max(unit*q,p.riskUSD)+pending;
   return t+unit*q+pending;
  },0)}
@@ -1358,28 +1428,33 @@ export class ScalpExecutor{
      targets:[price+d*span*0.382,price+d*span*0.618,price+d*span*0.786]};
     if(this.cur){this.cur.atr=a;this.cur.lensEntry=price}
    }
-   const lev=det.twoPct
-    ?Math.max(1,Math.floor(maxVenueLev>0?Math.min(Number(det.leverage)||Number(this.config.twoPctLeverage)||TWO_PCT_DEFAULTS.leverage,maxVenueLev):(Number(det.leverage)||Number(this.config.twoPctLeverage)||TWO_PCT_DEFAULTS.leverage)))
-    :scalpAdaptiveLeverage({atr:det.atr,price:price??det.entry,baseLeverage:this.config.leverage,maxLeverage:maxVenueLev,config:this.config});
+   const fixedStrat=det.twoPct===true||det.sweepDiv===true;
+   const lev=det.sweepDiv
+    ?Math.max(1,Math.floor(maxVenueLev>0?Math.min(Number(det.leverage)||Number(this.config.sweepDivLeverage)||5,maxVenueLev):(Number(det.leverage)||Number(this.config.sweepDivLeverage)||5)))
+    :det.twoPct
+     ?Math.max(1,Math.floor(maxVenueLev>0?Math.min(Number(det.leverage)||Number(this.config.twoPctLeverage)||TWO_PCT_DEFAULTS.leverage,maxVenueLev):(Number(det.leverage)||Number(this.config.twoPctLeverage)||TWO_PCT_DEFAULTS.leverage)))
+     :scalpAdaptiveLeverage({atr:det.atr,price:price??det.entry,baseLeverage:this.config.leverage,maxLeverage:maxVenueLev,config:this.config});
    const shared=this.budget?.snapshot(funds.equity,{who:'scalp'});
    if(shared&&!shared.ok)return skip('TESTNET_BUDGET_UNAVAILABLE');
    // Legacy 4H against-trend 50% reduction applies only when 100-point scoring is disabled (scoring already weights 4H trend 0/20).
-   const againstTrend=!det.twoPct&&!(Number(this.config.minScore)>0)&&this.config.trendMode==='record'&&this.cur?.withTrend===false;
+   const againstTrend=!fixedStrat&&!(Number(this.config.minScore)>0)&&this.config.trendMode==='record'&&this.cur?.withTrend===false;
    const rawSess=scalpSessionMultiplier(this.now(),this.config);
    const euMult=rawSess.session==='EUROPE'?rawSess.mult:1;
-   const basePlanConfig=det.twoPct
-    ?{...this.config,riskPct:this.config.riskPct*euMult,stopLossEnabled:true,scaleIn:false,minNetRR:Number(this.config.twoPctMinNetRR??TWO_PCT_DEFAULTS.minNetRR),maxDriftPct:Math.max(Number(this.config.maxDriftPct)||0.4,0.8),driftMovePct:10,stopKeepPct:50}
-    :(againstTrend?{...this.config,riskPct:this.config.riskPct*SCALP_AGAINST_TREND_RISK_SCALE}:this.config);
+   const basePlanConfig=det.sweepDiv
+    ?{...this.config,riskPct:Number(this.config.sweepDivRiskPct)||1.0,stopLossEnabled:true,scaleIn:false,minNetRR:1.5,maxDriftPct:1.2,driftMovePct:10,stopKeepPct:50}
+    :det.twoPct
+     ?{...this.config,riskPct:this.config.riskPct*euMult,stopLossEnabled:true,scaleIn:false,minNetRR:Number(this.config.twoPctMinNetRR??TWO_PCT_DEFAULTS.minNetRR),maxDriftPct:Math.max(Number(this.config.maxDriftPct)||0.4,0.8),driftMovePct:10,stopKeepPct:50}
+     :(againstTrend?{...this.config,riskPct:this.config.riskPct*SCALP_AGAINST_TREND_RISK_SCALE}:this.config);
    let plan=planScalpOrder({det,price,contract:c,equity:funds.equity,available:funds.available,
     usedMargin:shared?.marginUSD??this.#usedMargin(),totalMarginCapUSD:shared?.marginCapUSD,leverage:lev,config:basePlanConfig});
-   if(!plan.ok&&!det.twoPct&&this.#management()===SCALP_MANAGEMENTS.LADDER&&price>0&&Array.isArray(plan.reasons)&&plan.reasons.length
+   if(!plan.ok&&!fixedStrat&&this.#management()===SCALP_MANAGEMENTS.LADDER&&price>0&&Array.isArray(plan.reasons)&&plan.reasons.length
     &&plan.reasons.every(r=>r==='TARGETS_NOT_BEYOND_EXECUTABLE_ENTRY'||r==='TP1_NET_RR_BELOW_MINIMUM')){
     const takerRate=Math.max(Number(c?.takerFeeRate)||0,SCALP_EXEC_COSTS.takerRate);
     plan={ok:true,entry:price,stop:det.stop,targets:det.targets||[],parts:[1,0,0],takerRate,netRR:plan.netRR??0,driftPct:plan.driftPct??0,qty:0,riskUSD:0,marginUSD:0,ladderBypassedFib:true};
    }
    if(this.cur)this.cur.plan={price,ok:plan.ok,entry:plan.entry??null,stop:plan.stop??null,targets:plan.targets??null,netRR:plan.netRR??null,driftPct:plan.driftPct??null,qty:plan.qty??null,riskUSD:plan.riskUSD??null,leverage:lev};
    if(!plan.ok)return skip(plan.reasons[0],plan.driftPct!=null?`${plan.driftPct}%${plan.allowedPct!=null?` > ${plan.allowedPct}%`:''}`:plan.netRR!=null?`RR ${Number(plan.netRR).toFixed(2)}`:null);
-   const skipScore=det.immediatePump===true||det.twoPct===true;
+   const skipScore=det.immediatePump===true||fixedStrat;
    // Data-calibrated 100-point setup score (40-coin BingX 5m Train/OOS): filter negative-EV (<minScore) & scale up A/S setups.
    let scalpScore=scoreScalpSetup({direction:det.direction,evidence:det.evidence,trend4h:this.cur?.trend4h??null,btcTrend4h,netRR:plan.netRR,config:this.config});
    // Backtest-validated confirmed-bounce sizing (C7, 40 coins Train/OOS): >=20% bounce (PF 3.55) -> 1.35x, <20% (PF 1.64) -> 0.8x.
@@ -1455,8 +1530,8 @@ export class ScalpExecutor{
    }
    // TRADER_LADDER (tuned 2026-11-27, grade-tier wired 2026-11-29): 4-step 2·2·4·8 ladder (base 50% capShare = A 1.0x),
    // scaled by grade tier (B 0.75x, B+ 0.9x, A 1.0x, A+ 1.2x, S 1.4x) x EU session 0.5x, capped under per-symbol maxMarginPct.
-   // TWO_PCT uses fixed wick SL + 2-stage TP (never TRADER_LADDER).
-   if(!det.twoPct&&this.#management()===SCALP_MANAGEMENTS.LADDER){
+   // TWO_PCT and SWEEP_DIV use fixed SL + TP (never TRADER_LADDER).
+   if(!fixedStrat&&this.#management()===SCALP_MANAGEMENTS.LADDER){
     const tierMult=!skipScore&&scoreTier.active?scoreTier.mult:1;
     const ladderSizeMult=+(euMult*tierMult).toFixed(4);
     const lad=await this.#ladderPlan({u,c,plan,funds,shared,lev,sizeMult:ladderSizeMult,trigger:this.cur?.trigger??null});
@@ -1561,8 +1636,8 @@ export class ScalpExecutor{
  async #precheck(u,det){
   const skip=reason=>detail=>{this.#skip(u.symbol,reason,detail);return {entered:false,reason}};
   if(this.config.trendMode!=='off'){const trend=await this.#trend(u.symbol);if(this.cur){this.cur.trend4h=trend;this.cur.withTrend=trend==null||trend==='range'?null:trendAllows(det.direction,trend)}
-   if(!det.twoPct&&this.config.trendMode==='on'&&!trendAllows(det.direction,trend))return skip(trend===null?'TREND_4H_UNAVAILABLE':'AGAINST_4H_TREND')(trend)}
-  if(!det.twoPct&&this.config.euBlockCounterTrend!==false&&this.cur?.withTrend===false&&scalpSessionMultiplier(this.now(),this.config).session==='EUROPE'){
+   if(!det.twoPct&&!det.sweepDiv&&this.config.trendMode==='on'&&!trendAllows(det.direction,trend))return skip(trend===null?'TREND_4H_UNAVAILABLE':'AGAINST_4H_TREND')(trend)}
+  if(!det.twoPct&&!det.sweepDiv&&this.config.euBlockCounterTrend!==false&&this.cur?.withTrend===false&&scalpSessionMultiplier(this.now(),this.config).session==='EUROPE'){
    return skip('EU_SESSION_AGAINST_TREND')('유럽장(17~23 KST) 4H 역추세 진입 차단');
   }
   if(u.symbol!=='BTCUSDT'&&this.config.btcGuard!==false){
@@ -1621,7 +1696,7 @@ export class ScalpExecutor{
     const sc=scaleOf(p),d=dirOf(p.direction),e=pos(p.avg||p.entry),st=pos(p.stop),q=pos(p.size||p.qty),pending=(p.scaleIn?.state==='PENDING'?(p.scaleIn.reservedRiskUSD||0):0)*sc;
     if(!e||!st||!q)return t+pending;
     if(posNoStop(p,this.config))return t+this.#repeatRisk(p,e,p.mark)*q*sc+pending;
-    const unit=p.scaleIn||p.twoPct?riskAtStop(p.direction,e,st,p.takerRate):Math.max(0,d*(e-st));
+    const unit=p.scaleIn||p.twoPct||p.sweepDiv?riskAtStop(p.direction,e,st,p.takerRate):Math.max(0,d*(e-st));
     if(p.scaleIn&&p.status==='SUBMITTING')return t+Math.max(unit*q,p.riskUSD)*sc+pending;
     return t+unit*q*sc+pending;
    },0)+reserved('riskUSD'),
@@ -1701,13 +1776,14 @@ export class ScalpExecutor{
   const blocked=beforeSend();if(blocked)return skip(blocked);
   const tick=c.tickSize,px=v=>grid(v,tick,awayMode(d))??String(v);
   const kind=this.cur?.kind||SCALP_KINDS.MOVE;
-  const trigger=this.cur?.trigger===SCALP_TRIGGERS.PUMP?SCALP_TRIGGERS.PUMP:SCALP_TRIGGERS.SCAN;
-  const slEnabled=det.twoPct===true?true:this.config.stopLossEnabled!==false;
+  const trigger=this.cur?.trigger===SCALP_TRIGGERS.PUMP?SCALP_TRIGGERS.PUMP:this.cur?.trigger===SCALP_TRIGGERS.SWEEP?SCALP_TRIGGERS.SWEEP:SCALP_TRIGGERS.SCAN;
+  const slEnabled=(det.twoPct===true||det.sweepDiv===true)?true:this.config.stopLossEnabled!==false;
   const twoPctMeta=det.twoPct?{...(det.twoPctMeta||{}),netRR:Number.isFinite(Number(plan.netRR))?+Number(plan.netRR).toFixed(2):det.twoPctMeta?.netRR??null,stopPrice:plan.stop,tp1Price:plan.targets?.length>=2?plan.targets[0]:null,tp2Price:plan.targets?.length>=2?plan.targets[1]:(plan.targets?.[0]??null),tpPrice:plan.targets?.at(-1)??null,splitPartial:plan.targets?.length>=2&&plan.parts?.[1]>0}:null;
-  const p={id,strategy:SCALP_EXEC_STRATEGY,strategyProfile:SCALP_EXEC_STRATEGY,kind,trigger,...(trigger===SCALP_TRIGGERS.PUMP&&this.cur?.pumpAlert?{pumpAlert:this.cur.pumpAlert}:{}),...(twoPctMeta?{twoPct:twoPctMeta}:{}),...(kind===SCALP_KINDS.ZONE&&this.cur?.zone?{zone:this.cur.zone}:{}),mode:this.execMode,venue:'BINGX',symbol:u.symbol,venueSymbol:vs,direction:d,hedge,...(otherSide?{otherSideSeen:true}:{}),interval:det.twoPct?TWO_PCT_INTERVAL:'5m',
+  const sweepDivMeta=det.sweepDiv?{...(det.sweepDivMeta||{}),netRR:Number.isFinite(Number(plan.netRR))?+Number(plan.netRR).toFixed(2):2.0,stopPrice:plan.stop,tpPrice:plan.targets?.[0]??null}:null;
+  const p={id,strategy:SCALP_EXEC_STRATEGY,strategyProfile:SCALP_EXEC_STRATEGY,kind,trigger,...(trigger===SCALP_TRIGGERS.PUMP&&this.cur?.pumpAlert?{pumpAlert:this.cur.pumpAlert}:{}),...(twoPctMeta?{twoPct:twoPctMeta}:{}),...(sweepDivMeta?{sweepDiv:sweepDivMeta}:{}),...(kind===SCALP_KINDS.ZONE&&this.cur?.zone?{zone:this.cur.zone}:{}),mode:this.execMode,venue:'BINGX',symbol:u.symbol,venueSymbol:vs,direction:d,hedge,...(otherSide?{otherSideSeen:true}:{}),interval:det.sweepDiv?(det.interval||'4h'):det.twoPct?TWO_PCT_INTERVAL:'5m',
    pattern:det.pattern,barAt:det.barAt,plannedEntry:det.entry,checkedPrice:plan.entry,driftPct:plan.driftPct,entry:plan.entry,stop:plan.stop,initialStop:plan.stop,targets:plan.targets,
    qty:plan.qty,initialQty:plan.qty,parts:plan.parts,targetCount:plan.targetCount,merged:plan.merged,leverage:plan.leverage,riskUSD:plan.riskUSD,initialRiskUSD:plan.riskUSD,marginUSD:plan.marginUSD,initialMarginUSD:plan.marginUSD,capitalBasisUSD:pos(equity)??null,netRR:plan.netRR,
-   tickSize:tick,quantityStep:c.quantityStep,takerRate:plan.takerRate,evidence:det.evidence,status:'SUBMITTING',createdAt:this.now(),deadline:det.twoPct?this.now()+(this.config.twoPctMaxHoldMs??TWO_PCT_DEFAULTS.maxHoldMs):det.barAt+this.config.maxHoldMs,
+   tickSize:tick,quantityStep:c.quantityStep,takerRate:plan.takerRate,evidence:det.evidence,status:'SUBMITTING',createdAt:this.now(),deadline:det.sweepDiv?this.now()+(this.config.sweepDivMaxHoldMs??72*3600_000):det.twoPct?this.now()+(this.config.twoPctMaxHoldMs??TWO_PCT_DEFAULTS.maxHoldMs):det.barAt+this.config.maxHoldMs,
    avg:null,size:0,filled:0,stopOrderId:null,stopIds:[],tpOrderIds:[null,null,null],tpTries:[0,0,0],breakevenMoved:false,exitIds:[],steps:[],
    stopLossEnabled:slEnabled,
    ...(!slEnabled?{profitTargetsReady:true}:{}),
@@ -1766,7 +1842,7 @@ export class ScalpExecutor{
   if(p.scaleIn){
    p.riskUSD=riskAtStop(d,p.avg,p.initialStop,p.takerRate)*p.filled;p.marginUSD=p.avg*p.filled/p.leverage;
    Object.assign(p.scaleIn,{initialEntry:p.avg,initialQty:p.filled,initialMarginUSD:p.marginUSD,initialRiskUSD:p.riskUSD});
-  }else if(p.twoPct){
+  }else if(p.twoPct||p.sweepDiv){
    p.riskUSD=riskAtStop(d,p.avg,p.initialStop,p.takerRate)*p.filled;p.marginUSD=p.avg*p.filled/p.leverage;
   }
   p.initialRiskUSD=p.riskUSD;p.initialMarginUSD=p.marginUSD;
@@ -1778,7 +1854,7 @@ export class ScalpExecutor{
    p.initialRiskUSD=p.riskUSD;
   }
   if(Math.abs(p.filled-plan.qty)>Number(c.quantityStep)/2){
-   if(p.twoPct)p.parts=twoPctResizeParts(p.filled,c.quantityStep,p.targets?.length||1);
+   if(p.twoPct||p.sweepDiv)p.parts=twoPctResizeParts(p.filled,c.quantityStep,p.targets?.length||1);
    else{const s=scalpSplits(p.filled,c.quantityStep,0);if(s)p.parts=s.parts}
   }
   p.steps.push({kind:'OPEN',at:this.now(),qty:p.filled,avg:p.avg});this.#save();
@@ -1787,7 +1863,7 @@ export class ScalpExecutor{
   trackExcursion(p,p.avg,this.now());
   // BTC 5m / 1h change around the entry: read after the orders are in, never awaited (journal only).
   void withTimeout(this.#btc(),5000).then(b=>{if(b)p.btc=b});
-  this.#event('OPENED',{symbol:p.symbol,direction:d,id:p.id,kind:p.kind,trigger:p.trigger,executionMode,...(p.twoPct?{twoPct:p.twoPct}:{}),...(p.zone?{zone:{tf:p.zone.tf,low:p.zone.low,high:p.zone.high,distPct:p.zone.distPct}}:{}),entry:p.avg,stop:p.stop,stopLossEnabled:p.stopLossEnabled,...(pos(p.hardStopPrice)?{hardStopPrice:p.hardStopPrice}:{}),targets:p.targets,parts:p.parts,qty:p.filled,leverage:p.leverage,riskUSD:+p.riskUSD.toFixed(2),movePct:det.evidence?.movePct,volumeX:det.evidence?.climaxVolumeRatio,merged:p.merged,...(p.scalpScore?{score:p.scalpScore.score,grade:p.scalpScore.grade,minScore:p.scalpScore.minScore,...(p.scalpScore.breakdown?{breakdown:{...p.scalpScore.breakdown}}:{}),...(p.scalpScore.oiBonus>0?{oiBonus:p.scalpScore.oiBonus}:{}),...(p.scalpScore.cvdBonus>0?{cvdBonus:p.scalpScore.cvdBonus}:{}),...(p.scalpScore.whaleCvd?{whaleBonus:p.scalpScore.whaleBonus||0,whaleCvd:p.scalpScore.whaleCvd,whaleSummary:p.scalpScore.whaleCvd.rule===WHALE_ZONE_RULE?whaleZoneSummaryKo(p.scalpScore.whaleCvd):whaleCvdSummaryKo(p.scalpScore.whaleCvd)}:{}),sizeMult:p.scalpScore.sizeMult,...(p.scalpScore.scoreTier?.active?{scoreTierMult:p.scalpScore.scoreTier.mult}:{}),...(Number.isFinite(Number(p.scalpScore.effectiveMult))?{effectiveMult:p.scalpScore.effectiveMult}:{}),...(p.scalpScore.orderflow?.summaryKo?{orderflowSummary:p.scalpScore.orderflow.summaryKo}:{}),...(p.scalpScore.session?.labelKo?{sessionLabel:p.scalpScore.session.labelKo,sessionMult:p.scalpScore.session.mult}:{})}:{}),...(isLadder(p)?{management:p.management,ladder:this.#ladderView(p)}:{})});
+  this.#event('OPENED',{symbol:p.symbol,direction:d,id:p.id,kind:p.kind,trigger:p.trigger,executionMode,...(p.twoPct?{twoPct:p.twoPct}:{}),...(p.sweepDiv?{sweepDiv:p.sweepDiv}:{}),...(p.zone?{zone:{tf:p.zone.tf,low:p.zone.low,high:p.zone.high,distPct:p.zone.distPct}}:{}),entry:p.avg,stop:p.stop,stopLossEnabled:p.stopLossEnabled,...(pos(p.hardStopPrice)?{hardStopPrice:p.hardStopPrice}:{}),targets:p.targets,parts:p.parts,qty:p.filled,leverage:p.leverage,riskUSD:+p.riskUSD.toFixed(2),movePct:det.evidence?.movePct,volumeX:det.evidence?.climaxVolumeRatio,merged:p.merged,...(p.scalpScore?{score:p.scalpScore.score,grade:p.scalpScore.grade,minScore:p.scalpScore.minScore,...(p.scalpScore.breakdown?{breakdown:{...p.scalpScore.breakdown}}:{}),...(p.scalpScore.oiBonus>0?{oiBonus:p.scalpScore.oiBonus}:{}),...(p.scalpScore.cvdBonus>0?{cvdBonus:p.scalpScore.cvdBonus}:{}),...(p.scalpScore.whaleCvd?{whaleBonus:p.scalpScore.whaleBonus||0,whaleCvd:p.scalpScore.whaleCvd,whaleSummary:p.scalpScore.whaleCvd.rule===WHALE_ZONE_RULE?whaleZoneSummaryKo(p.scalpScore.whaleCvd):whaleCvdSummaryKo(p.scalpScore.whaleCvd)}:{}),sizeMult:p.scalpScore.sizeMult,...(p.scalpScore.scoreTier?.active?{scoreTierMult:p.scalpScore.scoreTier.mult}:{}),...(Number.isFinite(Number(p.scalpScore.effectiveMult))?{effectiveMult:p.scalpScore.effectiveMult}:{}),...(p.scalpScore.orderflow?.summaryKo?{orderflowSummary:p.scalpScore.orderflow.summaryKo}:{}),...(p.scalpScore.session?.labelKo?{sessionLabel:p.scalpScore.session.labelKo,sessionMult:p.scalpScore.session.mult}:{})}:{}),...(isLadder(p)?{management:p.management,ladder:this.#ladderView(p)}:{})});
   this.#save();return {entered:true};
  }
  /** BTC change over the last closed 5m candle and the last hour (12 candles), cached per 5m candle. */
@@ -2261,7 +2337,7 @@ export class ScalpExecutor{
  }
  /** One attempt: closed midpoint retest after entry, then a price in the band in the immediately following candle. */
  async #considerAdd(p,mark){
-  if(isLadder(p)||p.twoPct)return;
+  if(isLadder(p)||p.twoPct||p.sweepDiv)return;
   if(posNoStop(p,this.config))return this.#considerRepeat(p,mark);
   const a=p.scaleIn,now=this.now(),bucket=Math.floor(now/I5)*I5,dir=dirOf(p.direction);
   if(!a||a.state!=='WATCH')return;
@@ -2591,7 +2667,7 @@ export class ScalpExecutor{
   this.#save();
  }
  async #tryEarlyTakeProfit(p,mark){
-  if(isLadder(p)||p.twoPct)return false;
+  if(isLadder(p)||p.twoPct||p.sweepDiv)return false;
   const now=this.now(),opened=p.openedAt??p.createdAt,profitOnly=posNoStop(p,this.config);
   const delay=profitOnly?0:EARLY_TAKE_PROFIT_MS,retry=profitOnly?PROFIT_ONLY_RETRY_MS:EARLY_EXIT_RETRY_MS;
   const activeMode=this.config.mode==='LIVE'&&this.config.allowLive===true?'LIVE':this.config.mode==='TESTNET'?'TESTNET':null;
@@ -3272,7 +3348,7 @@ export class ScalpExecutor{
        delete p.unknownOrder;
        p.status='OPEN';p.filled=p.size=size;p.avg=pos(row.avgPrice)??p.entry;p.firstEntryPrice??=pos(row.avgPrice);p.openedAt??=this.now();this.#event('ENTRY_RECOVERED',{symbol:p.symbol,qty:size});
        if(noStop){p.steps.push({kind:'OPEN',at:this.now(),qty:size,avg:p.avg});if(isLadder(p)){this.#ladderOpened(p);p.riskUSD=p.initialRiskUSD=ladderHeldRisk(p)}else this.#enableRepeat(p)}
-       if(p.twoPct)p.parts=twoPctResizeParts(size,p.quantityStep,p.targets?.length||1);
+       if(p.twoPct||p.sweepDiv)p.parts=twoPctResizeParts(size,p.quantityStep,p.targets?.length||1);
        else{const s=scalpSplits(size,p.quantityStep,0);if(s)p.parts=s.parts}
        if(await this.#protect(p))await this.#placeTargets(p);
       }

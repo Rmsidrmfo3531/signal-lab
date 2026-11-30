@@ -120,6 +120,13 @@ const G={
  TWO_PCT_RR_BELOW_MIN:['pump','일봉 손익비 미달',S=>`가장 가까운 일봉(1D) 저항·지지선까지 수수료를 뺀 순손익비가 최소 기준 1:${n(S.twoPctMinNetRR)}에 못 미칩니다.`],
  TWO_PCT_LOSS_COOLDOWN:['pump','2% 손실 휴식',S=>`이 종목에서 2% 매매법 손실 종료 뒤 ${n(S.twoPctLossCooldownMin,240)}분 동안 재진입을 쉽니다.`],
  TWO_PCT_WIN_COOLDOWN:['pump','2% 익절 휴식',S=>`이 종목에서 2% 매매법 익절 종료 뒤 ${n(S.twoPctWinCooldownMin,60)}분 동안 고점 추격 재진입을 쉽니다.`],
+ // 스윕·다이버전스 — 4H/1H high sweep + RSI(14) bearish divergence (TESTNET separate category)
+ SWEEP_DIV_OFF:['limit','스윕 전략 꺼짐',()=>'서버 설정(SCALP_SWEEP_DIV=off)으로 스윕·다이버전스 테스트넷 진입이 꺼져 있습니다.'],
+ SWEEP_DIV_INVALID:['entry','스윕 신호 오류',()=>'스윕·다이버전스 신호의 종목 또는 기본 정보가 올바르지 않습니다.'],
+ SWEEP_DIV_TIER_FILTERED:['entry','스윕 등급 제외',()=>'검증된 상위 등급(4H 최우수·우수, 1H 하락추세)이 아니라 진입하지 않았습니다.'],
+ SWEEP_DIV_INVALID_LEVELS:['entry','스윕 가격 오류',()=>'스윕·다이버전스 진입가·손절가·2R 목표가 관계가 올바르지 않습니다.'],
+ SWEEP_NOT_ON_BINGX:['venue','BingX 미상장',()=>'스윕·다이버전스 감지 종목이 BingX 선물 목록에 없어 진입하지 않았습니다.'],
+ SCAN_BUSY:['limit','스캔 진행 중',()=>'정기 5분봉 스캔이 실행 중이라 충돌을 피하기 위해 이번 진입을 건너뛰었습니다.'],
  // 거래소 — data, contract and order problems
  SCALP_INTERVAL_UNSUPPORTED:['venue','지원 안 하는 봉',()=>'1분·5분·15분봉이 아닌 봉은 반전 판정을 하지 않습니다.'],
  KLINE_SCHEMA_OR_SEQUENCE_INVALID:['venue','캔들 자료 오류',()=>'받은 캔들 값이 이상하거나 순서가 끊겨 판정하지 않았습니다.'],
