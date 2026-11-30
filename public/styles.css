@@ -1322,3 +1322,10 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 
 
 
+/* Fee-inclusive results (user 2026-11-30): period card, gross/fee detail under a result, realized part of an open position. */
+.pnl-periods{margin:6px 0 12px;min-width:0}
+.pp-card{margin:0 0 8px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:#0e1b2a;min-width:0}
+.pp-head{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;font-size:12px;margin-bottom:4px}
+.pp-table{width:100%;font-size:11.5px}.pp-table tfoot td{border-top:1px solid var(--line);font-weight:700}
+.pp-check{margin:4px 0 0;font-size:11px}
+.net-detail,.vp-realized{display:block;font-size:10.5px;font-weight:400;color:var(--dim);overflow-wrap:anywhere}

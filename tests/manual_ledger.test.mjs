@@ -366,7 +366,9 @@ test('page: copy and manual closes in one newest-first list with 수동 badges a
  assert.doesNotMatch(h,/>체결<\/small>/);
  assert.match(desk,/<tr class=""><td class="muted">[^<]*<\/td><td><b>C0<\/b> <\/td>/,'copy rows keep their look');
  assert.match(h,/<li class="vp-manual"><span class="muted">[^<]*<\/span><b>M1<\/b><span class="vp-badge manual">수동<\/span>/);
- assert.match(h,/같은 종목의 카피 거래와 정산 내역 겹침/);assert.doesNotMatch(h,/−\$3\.00|추정/);
+ assert.match(h,/같은 종목의 카피 거래와 정산 내역 겹침/);
+ // User 2026-11-30 "진행" (results after fees): an unsettled row shows its estimate (fees taken off) beside 정산 미확정; totals stay settled-only.
+ assert.match(h,/정산 미확정 · 추정 −\$3\.00/);assert.match(h,/누적 손익<b class="paper-profit">\+\$5\.00/);
  assert.ok(!h.includes('>M2<'),'11th row on page 2');
  m.setCopyPage(1);h=m.copyHTML(c);assert.match(h,/2 \/ 2쪽/);assert.ok(h.includes('>M2<'));assert.match(h,/정산 미확정<\/span>/);assert.ok(!h.includes('>C0<'));
  m.setCopyPage(0);
