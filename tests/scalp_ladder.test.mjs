@@ -570,6 +570,41 @@ test('#ladderTakeProfit tries PostOnly maker first when makerExit !== false and 
  }
 });
 
+test('TRADER_LADDER grade-tier sizing (Option 1): B 0.75x / B+ 0.9x / A 1.0x / A+ 1.2x / S 1.4x scales initial margin under maxCapUSD',async()=>{
+ const base={symbolCapUSD:1000,maxCapUSD:2000,leverage:10,price:100,quantityStep:'0.01',minQty:0.01,minNotional:2};
+ const byMult=Object.fromEntries([0.75,0.9,1,1.2,1.4].map(m=>[m,planLadder({...base,sizeMult:m})]));
+ assert.equal(byMult[0.75].firstMarginUSD,93.75);
+ assert.equal(byMult[0.9].firstMarginUSD,112.5);
+ assert.equal(byMult[1].firstMarginUSD,125);
+ assert.equal(byMult[1.2].firstMarginUSD,150);
+ assert.equal(byMult[1.4].firstMarginUSD,175);
+ assert.equal(byMult[1.4].capped,false);
+ assert.equal(byMult[1.4].totalMarginUSD,1400);
+ // Hard ceiling still enforces full per-symbol maxCapUSD (2000)
+ const huge=planLadder({...base,sizeMult:2.5});
+ assert.equal(huge.capped,true);
+ assert.equal(huge.totalMarginUSD,2000);
+
+ // End-to-end ScalpExecutor: shift scoreTiers edges so the same setup is graded B (0.75x), A (1.0x), and S (1.4x)
+ const runWithTiers=async(scoreTiers,clockTime=T0)=>{
+  const v=venue(),clock={t:clockTime};
+  const ex=make(v,{clock,trend:up4h,config:{minScore:50,scoreTierSizing:true,scoreTiers,sessionWeighting:true,sessionEuMult:0.5,trendMode:'record'}});
+  ex.arm();await ex.scan();
+  return ex.store.open[0];
+ };
+ const pB=await runWithTiers({'B+':85,A:88,'A+':92,S:95});
+ const pA=await runWithTiers({'B+':75,A:80,'A+':88,S:95});
+ const pS=await runWithTiers({'B+':65,A:70,'A+':75,S:80});
+ assert.equal(pB.ladder.sizeMult,0.75);assert.equal(pB.ladder.reserveMarginUSD,750);
+ assert.equal(pA.ladder.sizeMult,1);assert.equal(pA.ladder.reserveMarginUSD,1000);
+ assert.equal(pS.ladder.sizeMult,1.4);assert.equal(pS.ladder.reserveMarginUSD,1400);
+ const mOf=p=>p.size*p.avg/p.leverage;
+ assert.ok(mOf(pB)<mOf(pA)&&mOf(pA)<mOf(pS),`expected B < A < S margins, got B=${mOf(pB).toFixed(2)} A=${mOf(pA).toFixed(2)} S=${mOf(pS).toFixed(2)}`);
+ assert.ok(Math.abs(mOf(pB)-93.75)<0.5);
+ assert.ok(Math.abs(mOf(pA)-125)<0.5);
+ assert.ok(Math.abs(mOf(pS)-175)<0.5);
+});
+
 
 
 
