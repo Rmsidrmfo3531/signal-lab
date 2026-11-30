@@ -14,6 +14,8 @@ const zoneText=z=>z?.tf?` — ${String(z.tf).toUpperCase()} 매물대 ${fmt(z.lo
 /** Kind label: 급변 (5 % move) / 매물대 (2.5 % at a 4H / 1D volume zone). */
 export const scalpKindKo=k=>k==='ZONE_REVERSAL'?'매물대':'급변';
 const mins=ms=>Number.isFinite(ms)?Math.max(1,Math.round(ms/60000))+'분':'—';
+/** 알림 역매매·단기 (PUMP_FADE_QUICK, 2026-12-01) label: "알림 역매매·5분". */
+export const pumpQuickLabel=holdMin=>`알림 역매매·${Number(holdMin)>0?Number(holdMin):5}분`;
 
 /** Text for one scalp event, or null when it is not worth a notice. */
 export function scalpEventText(e){
@@ -35,6 +37,10 @@ export function scalpEventText(e){
   if(e.management==='TRADER_LADDER'&&e.ladder){
    const L=e.ladder;
    return `🟢 ${head} ${side(e)} ${e.leverage}배 진입 · 카피식 추매${e.trigger==='PUMP_ALERT'?' · 공습·2% (급변 알림)':''}${e.kind==='ZONE_REVERSAL'?` · 매물대 반전(4H/1D)${zoneText(e.zone)}`:''}\n${ladderStepText(L,{fmt})}\n사다리 ${(L.units||[]).join('·')}단위 · 1단위 $${Number(L.unitMarginUSD||0).toFixed(2)} · 간격 ${L.spacingPct}% · 예약 증거금 $${Number(L.reserveMarginUSD||0).toFixed(2)}\n익절 ${fmt(L.tpPrice)} (평단 +${L.tpNetPct}% 수수료 뺀) · 마지막 선 −${L.finalLineRoePct}% ROE · 최대 ${Math.round((Number(L.maxHoldMin)||0)/60)}시간\n${e.direction==='SHORT'?'급등':'급락'} ${e.movePct??'—'}% · 거래량 ${e.volumeX??'—'}배${scorePart}${sessPart}${ofPart}${execPart}`;
+  }
+  if(e.trigger==='PUMP_FADE_QUICK'&&e.pumpQuick){
+   const q=e.pumpQuick,alertKo=q.alertDir==='UP'?'급등':'급락',delay=Number(q.delayMs)>=0?` · 알림 뒤 ${Math.round(Number(q.delayMs)/1000)}초`:'';
+   return `🟢 ${head} ${side(e)} ${e.leverage}배 진입 · ${pumpQuickLabel(q.holdMin)}\n진입 ${fmt(e.entry)} · 손절 ${fmt(e.stop)} (−${q.slPct}%) · 익절 ${fmt(e.targets?.[0])} (+${q.tpPct}%) · 위험 $${e.riskUSD}\n${alertKo} 알림 ${q.alertPct??e.movePct??'—'}%${delay} · 증거금 $${Number(q.marginUSD||0).toFixed(2)} · 추매 없음 · ${q.holdMin}분 뒤 시장가 정리`;
   }
   if(e.twoPct){
    const isShort=e.direction==='SHORT',tp=e.twoPct,rrTxt=Number.isFinite(Number(tp.netRR))?`1:${Number(tp.netRR).toFixed(2)}`:'—';
@@ -88,7 +94,8 @@ export function scalpEventText(e){
   const scorePart=Number.isFinite(Number(e.score))?` · ${e.score}점(${e.grade||''}급)`:'';
   const roePart=Number.isFinite(Number(e.roePct))?` (${Number(e.roePct)>=0?'+':''}${Number(e.roePct).toFixed(1)}% ROE)`:'';
   const addPart=e.management==='TRADER_LADDER'&&Number(e.of)>0?` · 카피식 추매 ${e.step}/${e.of}단계`:Number.isFinite(Number(e.adds))?` · 추매 ${Number(e.adds)}회`:'';
-  return `${Number(e.netUSD)>0?'✅':Number(e.netUSD)<0?'🔻':'⚪'} ${head} ${side(e)} 청산 · ${scalpReasonKo(e.reason)}${trailPart}${scorePart}\n손익 ${usd(e.netUSD)}${roePart} (수수료 포함 추정) · 목표 ${e.tp||0}개${addPart} · 보유 ${mins(e.holdMs)}`;
+  const quickPart=e.trigger==='PUMP_FADE_QUICK'?` · ${pumpQuickLabel(e.pumpQuick?.holdMin)}`:'';
+  return `${Number(e.netUSD)>0?'✅':Number(e.netUSD)<0?'🔻':'⚪'} ${head} ${side(e)} 청산${quickPart} · ${scalpReasonKo(e.reason)}${trailPart}${scorePart}\n손익 ${usd(e.netUSD)}${roePart} (수수료 포함 추정) · 목표 ${e.tp||0}개${addPart} · 보유 ${mins(e.holdMs)}`;
  }
  if(e.type==='DAILY_LOSS_LIMIT')return e.shared?`⛔ [테스트넷] 하루 손실 한도 도달 (신호+단타 ${usd(e.lossUSD)})\n오늘(한국 시간)은 신호 전략·단타 모두 신규 진입과 추매를 멈췄습니다.`
   :`⛔ ${label} 하루 손실 한도 도달 (${usd(e.lossUSD)})\n오늘은 신규 진입과 추매를 멈췄습니다.`;

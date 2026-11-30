@@ -1675,7 +1675,8 @@ function pumpMake({direction='LONG',config={},btc=null,contracts=null,clock={t:T
  const isShort=direction==='SHORT',px=price??(isShort?SMALL_PX_S:SMALL_PX);
  const v=venue({fillAt:px});
  const pumpStrategy=config.pumpStrategy??(config.pumpImmediate===false?'REVERSAL':'IMMEDIATE');
- const ex=make(v,{clock,price:px,trend:isShort?down4h:up4h,rows:rows??(isShort?smallRise:smallCrash),config:{zoneSignals:false,stopLossEnabled:false,pumpAlerts:true,pumpStrategy,...config}});
+ // The older pump-alert modes: 알림 역매매·단기 (on by default on the testnet) is off here unless a test turns it on.
+ const ex=make(v,{clock,price:px,trend:isShort?down4h:up4h,rows:rows??(isShort?smallRise:smallCrash),config:{zoneSignals:false,stopLossEnabled:false,pumpAlerts:true,pumpQuick:false,pumpStrategy,...config}});
  ex.contracts=async()=>contracts??new Map([['SOLUSDT',SOL],['BTCUSDT',BTC_C]]);
  ex.tickers=async()=>[{symbol:'BTC-USDT',quoteVolume:'900000000',lastPrice:'60000'},{symbol:'SOL-USDT',quoteVolume:'90000000',lastPrice:String(px)}];
  const base=ex.candles;

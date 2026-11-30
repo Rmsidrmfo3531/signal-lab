@@ -26,6 +26,13 @@
 //    UP -> SHORT fade. Only the move-size rule (minMovePct) counts as met by the alert; every other rule above (listing,
 //    detection, score, BTC guard, budget, sizing, maker entry, exits) is unchanged. Trades carry trigger 'PUMP_ALERT'.
 //    SCALP_PUMP_ALERTS=off turns it off; TESTNET only like everything here.
+//  - 알림 역매매·단기 (PUMP_FADE_QUICK, user-approved 2026-12-01; trigger 'PUMP_FADE_QUICK', management 'PUMP_QUICK'): the
+//    same alert, a short fade measured on pump-alerts.json (fade net after costs +0.84 % at 5 min, −0.48 % at 60 min):
+//    market entry against the alert right away, fixed small margin, no adds, a fixed stop and one take-profit order on
+//    the venue, a market close after PUMP_QUICK_DEFAULTS.holdMin. TESTNET only and on by default there
+//    (SCALP_PUMP_QUICK=off turns it off); the real-account scalp config forces it off and the executor refuses it on any
+//    other mode or client. Its trades are counted apart (stats().pumpQuick, pumpQuickReadinessRows()), never in the
+//    scalp / TRADER_LADDER figures or readiness rows.
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
@@ -105,7 +112,23 @@ export const SCALP_BTC_GUARD_5M_PCT=1.5;
 export const SCALP_BTC_GUARD_15M_PCT=2.5;
 export const SCALP_BTC_GUARD_RELEASE_5M_PCT=0.15;
 const REVERSAL_RECHECK_MS=30*60000;
-export const SCALP_TRIGGERS=Object.freeze({SCAN:'SCAN',PUMP:'PUMP_ALERT',SWEEP:'SWEEP_DIV'});
+export const SCALP_TRIGGERS=Object.freeze({SCAN:'SCAN',PUMP:'PUMP_ALERT',SWEEP:'SWEEP_DIV',PUMP_QUICK:'PUMP_FADE_QUICK'});
+// 알림 역매매·단기 (2026-12-01): 209 recorded alerts (200 tracked, 165 on BingX), per-alert fade net at 1 / 5 / 15 / 60 min
+// rebuilt from the hourly report history. The 5-min close was the steadiest horizon (BingX-listed: +0.57 %, both halves
+// +0.57 %; DOWN alerts +1.46 %, halves +0.28 / +2.64 %); 15 min failed the halves check (older half < 0) and UP alerts
+// (fade = SHORT) had no edge at any horizon (5 min −0.08 %, 15 min −0.29 %), so only the LONG side trades by default.
+// No per-alert MFE / MAE reached the reports, so the stop / target sit in the tails of the 5-min close distribution
+// (DOWN p5 −6.3 %, p90 +10.2 %) as catastrophe / spike exits; the 5-min market close is the main exit.
+export const PUMP_QUICK_MANAGEMENT='PUMP_QUICK';
+export const PUMP_QUICK_DEFAULTS=Object.freeze({holdMin:5,tpPct:8,slPct:6,marginUSD:20,leverage:5,maxDelaySec:90,sides:Object.freeze(['LONG']),maxStopRoePct:75});
+/** SCALP_PUMP_QUICK_SIDES: LONG (default; DOWN alert -> LONG bounce) and / or SHORT (UP alert -> SHORT fade). */
+export function pumpQuickSides(value){
+ if(value===undefined||value===null||String(value).trim()==='')return [...PUMP_QUICK_DEFAULTS.sides];
+ return SCALP_SIDES.filter(x=>String(value).toUpperCase().split(/[\s,]+/).includes(x));
+}
+const isPumpQuick=x=>x?.trigger===SCALP_TRIGGERS.PUMP_QUICK||x?.management===PUMP_QUICK_MANAGEMENT||Boolean(x?.pumpQuick);
+// Stop + take-profit on the venue, no adds, no ladder (TWO_PCT, SWEEP_DIV and the quick fade).
+const fixedExit=p=>Boolean(p?.twoPct||p?.sweepDiv||p?.pumpQuick);
 export const SCALP_PUMP_STRATEGIES=Object.freeze({TWO_PCT:'TWO_PCT',IMMEDIATE:'IMMEDIATE',REVERSAL:'REVERSAL'});
 // A 급변 알림 is evaluated at once and at the next 5m closes within this window (the detection needs the extreme in the
 // last 3 closed candles and a closed rejection candle, which an alert sent mid-candle does not have yet).
@@ -115,7 +138,7 @@ const WYCKOFF_SCAN_BUDGET_MS=12_000;
 const RECHECK_REASONS=new Set(['PRICE_DRIFT','TP1_NET_RR_BELOW_MINIMUM']);
 const num=v=>{const n=Number(v);return Number.isFinite(n)?n:null};
 const pos=v=>{const n=Number(v);return Number.isFinite(n)&&n>0?n:null};
-const posNoStop=(p,cfg)=>(p?.twoPct||p?.sweepDiv)?false:cfg?.stopLossEnabled===false;
+const posNoStop=(p,cfg)=>fixedExit(p)?false:cfg?.stopLossEnabled===false;
 const orderOf=d=>d?.order??d;
 const r4=x=>Number.isFinite(x)?Math.round(x*1e4)/1e4:null;
 /** The touched zone of a ZONE_REVERSAL signal (the nearer one when both touch, 4H on a tie) and both lookups, for the records. */
@@ -289,6 +312,15 @@ export function scalpExecConfig(env=process.env){
   zoneSignals:!['off','false','0','no'].includes(String(env.SCALP_ZONE_SIGNALS??'').trim().toLowerCase()),zoneMinMovePct:SCALP_ZONE_MIN_MOVE_PCT,zoneTouchPct:ZONE_TOUCH_PCT,
   // 급변 알림 trigger (user 2026-11-24): on by default; only ever acts in TESTNET mode (LIVE is refused above).
   pumpAlerts:!['off','false','0','no'].includes(String(env.SCALP_PUMP_ALERTS??'off').trim().toLowerCase()),
+  // 알림 역매매·단기 (PUMP_FADE_QUICK, 2026-12-01): on by default, acts only on the TESTNET (SCALP_PUMP_QUICK=off turns it off).
+  pumpQuick:!['off','false','0','no'].includes(String(env.SCALP_PUMP_QUICK??'on').trim().toLowerCase()),
+  pumpQuickSides:pumpQuickSides(env.SCALP_PUMP_QUICK_SIDES),
+  pumpQuickHoldMin:n('SCALP_PUMP_QUICK_HOLD_MIN',PUMP_QUICK_DEFAULTS.holdMin,5,15),
+  pumpQuickTpPct:n('SCALP_PUMP_QUICK_TP_PCT',PUMP_QUICK_DEFAULTS.tpPct,1,20),
+  pumpQuickSlPct:n('SCALP_PUMP_QUICK_SL_PCT',PUMP_QUICK_DEFAULTS.slPct,1,15),
+  pumpQuickMarginUSD:n('SCALP_PUMP_QUICK_MARGIN_USD',PUMP_QUICK_DEFAULTS.marginUSD,5,100),
+  pumpQuickLeverage:n('SCALP_PUMP_QUICK_LEVERAGE',PUMP_QUICK_DEFAULTS.leverage,1,10),
+  pumpQuickMaxDelaySec:n('SCALP_PUMP_QUICK_MAX_DELAY_SEC',PUMP_QUICK_DEFAULTS.maxDelaySec,15,180),
   // @ggangalt2_bot strategy (user 2026-11-26, TESTNET only): TWO_PCT (default: 15m >=2% trend candle -> wick flip LONG/SHORT,
   // wick SL <=2.2%, 50% TP1 at 1:2 RR + auto breakeven stop + 50% TP2 at capped 1D level, 20x leverage).
   ...(()=>{
@@ -374,6 +406,8 @@ export function scalpLiveExecConfig(env=process.env){
   scaleInMarketFallback:['on','true','1','yes'].includes(String(env.SCALP_LIVE_SCALE_IN_MARKET_FALLBACK??'').trim().toLowerCase()),
   scaleInRetrySlippagePct:n('SCALP_LIVE_SCALE_IN_RETRY_SLIP_PCT',1.1,0.2,3),
   pumpAlerts:!['off','false','0','no'].includes(String(env.SCALP_LIVE_PUMP_ALERTS??'off').trim().toLowerCase()),
+  // 알림 역매매·단기 is TESTNET only: never on the real account, whatever the env says (no switch reads it here).
+  pumpQuick:false,pumpQuickSides:[],
   pumpStrategy:SCALP_PUMP_STRATEGIES.REVERSAL,
   pumpImmediate:false,
   sweepDivTrade:false,
@@ -581,6 +615,38 @@ function twoPctResizeParts(qty,step,targetCount){
  }
  return [qty,0,0];
 }
+/** 알림 역매매·단기 order plan (pure): entry at the nearest tick of the live price, the stop slPct % away (rounded away from
+ * the entry: LONG down, SHORT up), one take-profit tpPct % away (rounded toward the entry), quantity = marginUSD x
+ * leverage / entry rounded DOWN to the lot step (never more than the fixed margin). The leverage is capped so the stop
+ * stays within maxStopRoePct of ROE. Below the venue minimum (quantity or notional): PUMP_QUICK_BELOW_MINIMUM, never
+ * raised. Fees, slippage and spread of SCALP_EXEC_COSTS are in riskUSD and netRR. */
+export function planPumpQuick({direction,price,contract:c,marginUSD,leverage,tpPct,slPct,maxStopRoePct=PUMP_QUICK_DEFAULTS.maxStopRoePct,costs=SCALP_EXEC_COSTS}){
+ const fail=(reason,detail=null)=>({ok:false,reason,detail});
+ if(direction!=='LONG'&&direction!=='SHORT')return fail('SIDE_OFF');
+ if(!pos(price))return fail('PRICE_UNAVAILABLE');
+ const tick=c?.tickSize,step=c?.quantityStep;if(!pos(Number(tick))||!pos(Number(step)))return fail('CONTRACT_GRID_INVALID');
+ const sl=pos(slPct),tpP=pos(tpPct),margin=pos(marginUSD);if(!sl||!tpP||!margin)return fail('ENTRY_SETUP_FAILED','설정값 없음');
+ const dir=dirOf(direction),lev=Math.max(1,Math.min(Math.floor(pos(leverage)??1),Math.floor((pos(maxStopRoePct)??75)/sl)||1));
+ const down=Number(grid(price,tick,'DOWN')),up=Number(grid(price,tick,'UP')),entry=price-down<=up-price?down:up;
+ if(!(entry>0))return fail('PRICE_UNAVAILABLE');
+ // Binary noise off first (96.5 x 0.94 must stay 90.71, not 90.70999… -> one tick lower), then the side's rounding.
+ const fix=v=>Number(Number(v).toPrecision(12));
+ const stop=Number(grid(fix(entry*(1-dir*sl/100)),tick,awayMode(direction))),tp=Number(grid(fix(entry*(1+dir*tpP/100)),tick,towardMode(direction)));
+ if(!(stop>0)||!(dir*(entry-stop)>0))return fail('ENTRY_AT_OR_BEYOND_STOP');
+ if(!(tp>0)||!(dir*(tp-entry)>0))return fail('TARGETS_NOT_BEYOND_EXECUTABLE_ENTRY');
+ const qty=Number(grid(fix(margin*lev/entry),step,'DOWN'))||0;
+ const minQty=pos(Number(c.minQuantityBase))??0,minNotional=pos(Number(c.minNotionalUSDT))??0;
+ const minPart=Math.max(minQty,minNotional>0?Number(grid(fix(minNotional/entry),step,'UP'))||0:0);
+ if(!(qty>0)||qty<minQty-Number(step)*1e-6||qty*entry<minNotional-1e-9)
+  return fail('PUMP_QUICK_BELOW_MINIMUM',`${qty}개 · 최소 ${minQty||'—'}개 · $${minNotional||'—'}`);
+ const takerRate=Math.max(costs.takerRate,pos(c.takerFeeRate)??0);
+ const riskUnit=riskAtStop(direction,entry,stop,takerRate,costs);
+ const rewardUnit=dir*(tp-entry)-takerRate*(entry+tp)-entry*((2*costs.slippageBps+costs.spreadBps)/1e4);
+ return {ok:true,entry,stop,targets:[tp],parts:[qty,0,0],targetCount:1,merged:false,qty,minPart:minPart||qty,leverage:lev,
+  marginUSD:qty*entry/lev,riskUSD:riskUnit*qty,takerRate,netRR:riskUnit>0?+(rewardUnit/riskUnit).toFixed(4):null,driftPct:0};
+}
+/** One client id per alert (symbol, alert time, side) for the quick fade: never sent twice, never equal to a scan id. */
+export const pumpQuickClientId=(symbol,alertAt,direction='LONG')=>'sc'+createHash('sha256').update(`${SCALP_EXEC_STRATEGY}|${SCALP_TRIGGERS.PUMP_QUICK}|${symbol}|${alertAt}|${direction}`).digest('hex').slice(0,22);
 /** Deterministic client order ids: one signal candle of one symbol and side can be sent once (LONG keeps
  * the id it had before shorts were added, so a ledger written then still blocks a resend). */
 export const scalpClientId=(symbol,barAt,direction='LONG')=>'sc'+createHash('sha256').update(`${SCALP_EXEC_STRATEGY}|${symbol}|${barAt}${direction==='SHORT'?'|SHORT':''}`).digest('hex').slice(0,22);
@@ -664,7 +730,7 @@ export class ScalpExecutor{
   // When TRADER_LADDER first ran here (ready_check.mjs counts only its trades from then on): written once, kept.
   if(this.#management()===SCALP_MANAGEMENTS.LADDER&&!(Number(this.store.managementSince[SCALP_MANAGEMENTS.LADDER])>0))this.store.managementSince[SCALP_MANAGEMENTS.LADDER]=this.now();
   this.armed=false;this.entryRevision=0;this.reserved=new Set();this.reservedDirections=new Map();this.universe=[];this.universeAt=0;this.trendCache=new Map();this.lastScanBucket=null;this.lastScan=null;
-  this.reversalWatch=new Map();this.pumpWatch=new Map();
+  this.reversalWatch=new Map();this.pumpWatch=new Map();this.quickQueue=new Map();
   this.wyckoffCache=new Map();
   this.scanning=false;this.reconciling=false;this.lastReconcileAt=0;this.cooldownUntil=0;this.funds=null;
   // Trade journal (scalp_journal.mjs, user 2026-11-16 22:18): every finished trade, never truncated; the stats
@@ -803,6 +869,8 @@ export class ScalpExecutor{
  }
  disarm(reason='MANUAL'){
   const was=this.armed;this.entryRevision++;this.armed=false;this.reversalWatch.clear();this.pumpWatch.clear();
+  for(const q of this.quickQueue.values())try{this.onPumpResult?.(q.alert.key,{entered:false,reason:'NOT_ARMED',trigger:SCALP_TRIGGERS.PUMP_QUICK})}catch{}
+  this.quickQueue.clear();
   if(reason==='MANUAL'){this.store.userPaused=true;this.store.autoRearm=false}
   else if(reason==='NO_PROTECTIVE_STOP'){this.store.autoRearm=false}
   if(was)this.#event('DISARMED',{reason});this.#save();return this.status();
@@ -820,6 +888,8 @@ export class ScalpExecutor{
   if(this.armed&&this.lastScanBucket!==bucket&&this.prefetch?.bucket!==bucket&&(this.tickersFresh||this.tickers))
    this.prefetch={bucket,rows:withTimeout((this.tickersFresh||this.tickers)(),8000)};
   if(this.armed&&!this.scanning&&this.lastScanBucket!==bucket&&now-bucket*I5>=this.config.scanDelayMs)await this.scan(now);
+  // 알림 역매매·단기 alerts that came during a scan (or an alert evaluation): evaluated as soon as the lock is free.
+  if(this.quickQueue.size&&!this.scanning)await this.#pumpQuickTick();
   // 급변 알림 candidates: TWO_PCT polls on 15s cadence for live 15m red->green flips; REVERSAL waits for 5m scan bucket inside #pumpEvaluate.
   if(this.pumpWatch.size&&!this.scanning)await this.#pumpTick();
   const every=this.store.open.length?(this.config.stopLossEnabled===false?5000:15000):60000;
@@ -947,6 +1017,7 @@ export class ScalpExecutor{
   finally{
    try{await this.#recordWyckoff(observations,st)}finally{this.scanning=false;this.lastScan=st;this.#save()}
   }
+  if(this.quickQueue.size&&!this.scanning)await this.#pumpQuickTick();
   if(this.pumpWatch.size&&this.armed&&!this.scanning)await this.#pumpTick();
   return st;
  }
@@ -1016,6 +1087,10 @@ export class ScalpExecutor{
   *  - IMMEDIATE / REVERSAL: legacy reverse-entry modes on DOWN->LONG / UP->SHORT.
   * TESTNET only: refused in any other mode or with any other client. */
  async pumpAlert(alert){
+  // 알림 역매매·단기 first (TESTNET only): an alert on one of its sides is its alone; the other side falls through to the
+  // older pump-alert modes below (off unless SCALP_PUMP_ALERTS=on).
+  const quick=await this.#pumpQuickRoute(alert);
+  if(quick)return quick;
   if(this.config.pumpAlerts===false)return {entered:false,reason:'PUMP_ALERTS_OFF'};
   const activeMode=this.config.mode==='LIVE'&&this.config.allowLive===true?'LIVE':this.config.mode==='TESTNET'?'TESTNET':null;
   if(!activeMode||!this.client||this.client.mode!==activeMode)return {entered:false,reason:this.config.refused||'SCALP_TESTNET_ONLY'};
@@ -1035,6 +1110,110 @@ export class ScalpExecutor{
   this.pumpWatch.set(symbol,{symbol,direction,mode:strat,since:now,until,lastBucket:null,lastCheckAt:0,lastSkipKey:null,tries:0,lastReason:null,alert:normAlert});
   if(this.scanning)return {entered:false,queued:true,reason:'QUEUED_AFTER_SCAN'};
   return await this.#pumpEvaluate(symbol)??{entered:false,queued:true,reason:'QUEUED_AFTER_SCAN'};
+ }
+ /** 알림 역매매·단기 may act: TESTNET executor, config and client, and SCALP_PUMP_QUICK not off. Never on LIVE. */
+ #pumpQuickOn(){
+  return this.config?.pumpQuick===true&&this.config.allowLive!==true&&this.execMode==='TESTNET'&&this.config.mode==='TESTNET'&&this.client?.mode==='TESTNET';
+ }
+ /** null = not the quick fade's alert (off, LIVE, invalid, a side it does not trade); else its result (entered, queued or why not). */
+ async #pumpQuickRoute(alert){
+  if(!this.#pumpQuickOn())return null;
+  // SCALP_PUMP_ALERTS=on (the older modes, opt-in) keeps every alert as before: the quick fade yields rather than
+  // turning a TWO_PCT DOWN->SHORT into a LONG (review 2026-12-01).
+  if(this.config.pumpAlerts!==false)return null;
+  const T=SCALP_TRIGGERS.PUMP_QUICK,symbol=String(alert?.symbol||'').toUpperCase(),dirRaw=alert?.dir==='UP'||alert?.dir==='DOWN'?alert.dir:null;
+  if(!/^[A-Z0-9]{1,30}USDT$/.test(symbol)||!dirRaw)return {entered:false,reason:'PUMP_ALERT_INVALID',trigger:T};
+  const direction=dirRaw==='DOWN'?'LONG':'SHORT';
+  // A side it does not trade (default: UP alerts -> no SHORT): the older modes' when SCALP_PUMP_ALERTS=on, else not traded.
+  if(!(this.config.pumpQuickSides||[]).includes(direction))return this.config.pumpAlerts===false?{entered:false,reason:'PUMP_QUICK_SIDE_OFF',trigger:T}:null;
+  const now=this.now();
+  if(!this.armed)return {entered:false,reason:'NOT_ARMED',trigger:T};
+  // As the older modes: the alert's own time (a late relay keeps only what is left of the window), never after delivery.
+  const at=Number(alert.at),alertAt=Number.isFinite(at)&&at>0?Math.min(at,now):now;
+  if(now-alertAt>(Number(this.config.pumpQuickMaxDelaySec)||PUMP_QUICK_DEFAULTS.maxDelaySec)*1000)return {entered:false,reason:'PUMP_QUICK_STALE',trigger:T};
+  const item={symbol,direction,alertAt,alert:{key:typeof alert.key==='string'?alert.key.slice(0,100):null,at:alertAt,dir:dirRaw,pct:Number(alert.pct)||null,low:Number(alert.low)||null,high:Number(alert.high)||null,price:Number(alert.price)||null,ticks:Number.isFinite(Number(alert.ticks))?Number(alert.ticks):null}};
+  if(this.scanning){this.quickQueue.set(`${symbol}|${direction}|${alertAt}`,item);return {entered:false,queued:true,reason:'QUEUED_AFTER_SCAN',trigger:T}}
+  return await this.#pumpQuickEvaluate(item);
+ }
+ /** Queued quick-fade alerts, oldest first, once the lock is free; each result goes to the alert's record. */
+ async #pumpQuickTick(){
+  for(const [k,item] of [...this.quickQueue]){
+   if(this.scanning)return;
+   this.quickQueue.delete(k);
+   try{const r=await this.#pumpQuickEvaluate(item);try{this.onPumpResult?.(item.alert.key,r)}catch{}}
+   catch(e){this.log('[SCALP] quick',item.symbol,e?.message)}
+  }
+ }
+ /** One 알림 역매매·단기 evaluation under the scan's lock (this.cur and the order path are shared with the scan). */
+ async #pumpQuickEvaluate(item){
+  const T=SCALP_TRIGGERS.PUMP_QUICK,{symbol,direction,alert,alertAt}=item;
+  if(this.scanning){this.quickQueue.set(`${symbol}|${direction}|${alertAt}`,item);return {entered:false,queued:true,reason:'QUEUED_AFTER_SCAN',trigger:T}}
+  const now=this.now(),bucket=Math.floor(now/I5),revision=this.entryRevision;
+  this.scanning=true;
+  const ctx={at:now,symbol,venueSymbol:null,kind:SCALP_KINDS.MOVE,trigger:T,pumpAlert:alert,direction,barAt:alertAt,reason:null,detail:null,
+   evidence:{symbol,movePct:pos(alert.pct),alertDir:alert.dir,alertPrice:pos(alert.price),low:pos(alert.low),high:pos(alert.high),interval:'1m',pumpQuick:true,candleCloseAt:null},
+   scan:{startedAt:now,bucket,position:null,of:null,elapsedMs:0,trigger:T,delayMs:now-alertAt}};
+  this.cur=ctx;
+  const skip=(reason,detail=null)=>{this.#skip(symbol,reason,detail);return {entered:false,reason}};
+  let r=null;
+  try{
+   if(!this.#pumpQuickOn())return r=skip('PUMP_QUICK_TESTNET_ONLY');
+   {const why=this.#blocked();if(why)return r=skip(why)}
+   const late=this.now()-alertAt;
+   if(late>(Number(this.config.pumpQuickMaxDelaySec)||PUMP_QUICK_DEFAULTS.maxDelaySec)*1000)return r=skip('PUMP_QUICK_STALE',`${Math.round(late/1000)}초`);
+   // The universe carries BTCUSDT for the BTC shock guard (#precheck).
+   try{await this.#refreshUniverse(now)}catch{}
+   if(!this.universe.some(x=>x.symbol==='BTCUSDT'))return r=skip('PUMP_UNIVERSE_UNAVAILABLE');
+   const c=(await this.contracts(symbol).catch(()=>null))?.get?.(symbol),vs=String(c?.venueSymbol||'');
+   if(!c?.tradable||!/^[A-Z0-9]{1,20}-USDT$/.test(vs)||vs.startsWith('NC'))return r=skip('PUMP_NOT_ON_BINGX',c?(c.tradable?vs:'거래 중지'):'목록에 없음');
+   ctx.venueSymbol=vs;
+   const ix=this.universe.findIndex(x=>x.symbol===symbol),u={symbol,venueSymbol:vs,quoteVolume:ix>=0?this.universe[ix].quoteVolume:null};
+   ctx.universe={rank:ix>=0?ix+1:null,size:this.universe.length,quoteVolume:u.quoteVolume};
+   const det={ok:true,pumpQuick:true,singleTarget:true,symbol,direction,kind:SCALP_KINDS.MOVE,interval:'1m',pattern:T,barAt:alertAt,entry:pos(alert.price),atr:null,evidence:ctx.evidence};
+   r=await this.#considerQuick(u,det,revision);
+   return r;
+  }catch(e){return r=skip('ENTRY_SETUP_FAILED',e?.code||e?.message)}
+  finally{
+   this.cur=null;this.scanning=false;
+   if(r&&r.reason!=='ALREADY_SENT')try{this.#logSignal(ctx,r)}catch{}
+   if(r)r.trigger=T;
+   this.#save();
+  }
+ }
+ /** The quick fade's order: #precheck (BTC guard, caps, one per symbol, another strategy's coin, loss cooldown), a fixed-margin
+  * plan (planPumpQuick), the margin caps and the shared budget, then the common entry path (#enter: stop attached, one
+  * take-profit, the hold deadline). No score, no ladder, no adds. */
+ async #considerQuick(u,det,revision){
+  const D=PUMP_QUICK_DEFAULTS,cfg=this.config,key=pumpQuickClientId(u.symbol,det.barAt,det.direction),skip=(reason,detail)=>{this.#skip(u.symbol,reason,detail);return {entered:false,reason}};
+  if(this.store.sent.includes(key))return {entered:false,reason:'ALREADY_SENT'};
+  {const why=this.#blocked()||(revision!==this.entryRevision?'NOT_ARMED':null);if(why)return skip(why)}
+  if(!this.#pumpQuickOn())return skip('PUMP_QUICK_TESTNET_ONLY');
+  const pre=await this.#precheck(u,det);if(pre)return pre;
+  this.reserved.add(u.symbol);this.reservedDirections.set(u.symbol,det.direction);
+  try{
+   const [contractsMap,rawPrice,funds,levInfo]=await Promise.all([
+    this.contracts(u.symbol).catch(()=>null),
+    withTimeout(Promise.resolve().then(()=>this.priceOf(u.symbol,u.venueSymbol)),3000),
+    this.#funds(),
+    typeof this.client.leverage==='function'?Promise.resolve().then(()=>this.client.leverage(u.venueSymbol)).catch(()=>null):null]);
+   const c=contractsMap?.get?.(u.symbol);if(!c?.tradable)return skip('CONTRACT_UNAVAILABLE');
+   if(!funds)return skip('NO_BALANCE');
+   const want=Number(cfg.pumpQuickLeverage)||D.leverage,maxVenue=Number((det.direction==='SHORT'?levInfo?.maxShortLeverage:levInfo?.maxLongLeverage)??levInfo?.maxLeverage);
+   const plan=planPumpQuick({direction:det.direction,price:pos(rawPrice),contract:c,marginUSD:Number(cfg.pumpQuickMarginUSD)||D.marginUSD,
+    leverage:maxVenue>0?Math.min(want,Math.floor(maxVenue)):want,tpPct:Number(cfg.pumpQuickTpPct)||D.tpPct,slPct:Number(cfg.pumpQuickSlPct)||D.slPct});
+   if(this.cur)this.cur.plan={price:pos(rawPrice),ok:plan.ok,entry:plan.entry??null,stop:plan.stop??null,targets:plan.targets??null,netRR:plan.netRR??null,qty:plan.qty??null,
+    riskUSD:plan.riskUSD??null,marginUSD:plan.marginUSD??null,leverage:plan.leverage??null,alertPrice:det.entry??null};
+   if(!plan.ok)return skip(plan.reason,plan.detail);
+   const shared=this.budget?.snapshot(funds.equity,{who:'scalp'});
+   if(shared&&!shared.ok)return skip('TESTNET_BUDGET_UNAVAILABLE');
+   // Per position (maxMarginPct), all scalps / the shared cap (maxTotalMarginPct), 90 % of the free margin.
+   const room=Math.min(funds.equity*cfg.maxMarginPct/100,(shared?.marginCapUSD??funds.equity*cfg.maxTotalMarginPct/100)-(shared?.marginUSD??this.#usedMargin()),funds.available!=null?funds.available*.9:Infinity);
+   if(plan.marginUSD>room+1e-9)return skip('MARGIN_CAP',`$${plan.marginUSD.toFixed(2)} > $${Math.max(0,room).toFixed(2)}`);
+   if(this.budget?.check({equity:funds.equity,newRiskUSD:plan.riskUSD,newMarginUSD:plan.marginUSD,who:'scalp'}).ok)
+    this.reservedRisk.set(u.symbol,{riskUSD:plan.riskUSD,marginUSD:plan.marginUSD});
+   return await this.#enter(u,det,c,plan,key,{revision,equity:funds.equity});
+  }catch(e){return skip(e?.code==='HTTP_429'?'HTTP_429':'ENTRY_SETUP_FAILED',e?.code||e?.message)}
+  finally{this.reserved.delete(u.symbol);this.reservedDirections.delete(u.symbol);this.reservedRisk.delete(u.symbol)}
  }
  async #pumpTick(){
   for(const symbol of [...this.pumpWatch.keys()]){
@@ -1327,7 +1506,7 @@ export class ScalpExecutor{
   const d=dirOf(p.direction),e=pos(p.avg||p.entry),st=pos(p.stop),q=pos(p.size||p.qty),pending=p.scaleIn?.state==='PENDING'?(p.scaleIn.reservedRiskUSD||0):0;
   if(!e||!st||!q)return t+pending;
   if(posNoStop(p,this.config))return t+this.#repeatRisk(p,e,p.mark)*q+pending;
-  const unit=p.scaleIn||p.twoPct||p.sweepDiv?riskAtStop(p.direction,e,st,p.takerRate):Math.max(0,d*(e-st));
+  const unit=p.scaleIn||fixedExit(p)?riskAtStop(p.direction,e,st,p.takerRate):Math.max(0,d*(e-st));
   if(p.scaleIn&&p.status==='SUBMITTING')return t+Math.max(unit*q,p.riskUSD)+pending;
   return t+unit*q+pending;
  },0)}
@@ -1646,9 +1825,10 @@ export class ScalpExecutor{
   * A skip result, or null. Used by #consider and, before any zone read, by #zoneCheck. */
  async #precheck(u,det){
   const skip=reason=>detail=>{this.#skip(u.symbol,reason,detail);return {entered:false,reason}};
-  if(this.config.trendMode!=='off'){const trend=await this.#trend(u.symbol);if(this.cur){this.cur.trend4h=trend;this.cur.withTrend=trend==null||trend==='range'?null:trendAllows(det.direction,trend)}
-   if(!det.twoPct&&!det.sweepDiv&&this.config.trendMode==='on'&&!trendAllows(det.direction,trend))return skip(trend===null?'TREND_4H_UNAVAILABLE':'AGAINST_4H_TREND')(trend)}
-  if(!det.twoPct&&!det.sweepDiv&&this.config.euBlockCounterTrend!==false&&this.cur?.withTrend===false&&scalpSessionMultiplier(this.now(),this.config).session==='EUROPE'){
+  // The quick fade skips the 4H read (its edge was measured without it, and the read would delay a 5-minute trade).
+  if(this.config.trendMode!=='off'&&!det.pumpQuick){const trend=await this.#trend(u.symbol);if(this.cur){this.cur.trend4h=trend;this.cur.withTrend=trend==null||trend==='range'?null:trendAllows(det.direction,trend)}
+   if(!fixedExit(det)&&this.config.trendMode==='on'&&!trendAllows(det.direction,trend))return skip(trend===null?'TREND_4H_UNAVAILABLE':'AGAINST_4H_TREND')(trend)}
+  if(!fixedExit(det)&&this.config.euBlockCounterTrend!==false&&this.cur?.withTrend===false&&scalpSessionMultiplier(this.now(),this.config).session==='EUROPE'){
    return skip('EU_SESSION_AGAINST_TREND')('유럽장(17~23 KST) 4H 역추세 진입 차단');
   }
   if(u.symbol!=='BTCUSDT'&&this.config.btcGuard!==false){
@@ -1707,7 +1887,7 @@ export class ScalpExecutor{
     const sc=scaleOf(p),d=dirOf(p.direction),e=pos(p.avg||p.entry),st=pos(p.stop),q=pos(p.size||p.qty),pending=(p.scaleIn?.state==='PENDING'?(p.scaleIn.reservedRiskUSD||0):0)*sc;
     if(!e||!st||!q)return t+pending;
     if(posNoStop(p,this.config))return t+this.#repeatRisk(p,e,p.mark)*q*sc+pending;
-    const unit=p.scaleIn||p.twoPct||p.sweepDiv?riskAtStop(p.direction,e,st,p.takerRate):Math.max(0,d*(e-st));
+    const unit=p.scaleIn||fixedExit(p)?riskAtStop(p.direction,e,st,p.takerRate):Math.max(0,d*(e-st));
     if(p.scaleIn&&p.status==='SUBMITTING')return t+Math.max(unit*q,p.riskUSD)*sc+pending;
     return t+unit*q*sc+pending;
    },0)+reserved('riskUSD'),
@@ -1722,6 +1902,8 @@ export class ScalpExecutor{
  }
  async #enter(u,det,c,initialPlan,id,{revision,equity}){
   const cl=this.client,vs=u.venueSymbol,d=det.direction,skip=(reason,detail)=>{this.#skip(u.symbol,reason,detail);return {entered:false,reason}};
+  // 알림 역매매·단기: TESTNET only, checked again right before any venue call (never a real-account order).
+  if(det.pumpQuick&&!this.#pumpQuickOn())return skip('PUMP_QUICK_TESTNET_ONLY');
   let plan=initialPlan;
   // The account's position mode (one-way or hedge, user 2026-11-17), read before every entry and kept on the
   // position: its stop, targets, breakeven and closes use the mode it was opened under. Never guessed.
@@ -1787,27 +1969,32 @@ export class ScalpExecutor{
   const blocked=beforeSend();if(blocked)return skip(blocked);
   const tick=c.tickSize,px=v=>grid(v,tick,awayMode(d))??String(v);
   const kind=this.cur?.kind||SCALP_KINDS.MOVE;
-  const trigger=this.cur?.trigger===SCALP_TRIGGERS.PUMP?SCALP_TRIGGERS.PUMP:this.cur?.trigger===SCALP_TRIGGERS.SWEEP?SCALP_TRIGGERS.SWEEP:SCALP_TRIGGERS.SCAN;
-  const slEnabled=(det.twoPct===true||det.sweepDiv===true)?true:this.config.stopLossEnabled!==false;
+  const trigger=det.pumpQuick?SCALP_TRIGGERS.PUMP_QUICK:this.cur?.trigger===SCALP_TRIGGERS.PUMP?SCALP_TRIGGERS.PUMP:this.cur?.trigger===SCALP_TRIGGERS.SWEEP?SCALP_TRIGGERS.SWEEP:SCALP_TRIGGERS.SCAN;
+  // 알림 역매매·단기: its settings on the trade (screen / Telegram label, journal) and the alert-to-entry delay.
+  const quickMeta=det.pumpQuick?{holdMin:Number(this.config.pumpQuickHoldMin)||PUMP_QUICK_DEFAULTS.holdMin,tpPct:Number(this.config.pumpQuickTpPct)||PUMP_QUICK_DEFAULTS.tpPct,slPct:Number(this.config.pumpQuickSlPct)||PUMP_QUICK_DEFAULTS.slPct,
+   marginUSD:+Number(plan.marginUSD).toFixed(4),leverage:plan.leverage,alertAt:det.barAt,alertPrice:pos(det.entry),alertPct:pos(det.evidence?.movePct),alertDir:det.evidence?.alertDir??null,delayMs:Number.isFinite(det.barAt)?this.now()-det.barAt:null}:null;
+  const slEnabled=fixedExit(det)?true:this.config.stopLossEnabled!==false;
   const twoPctMeta=det.twoPct?{...(det.twoPctMeta||{}),netRR:Number.isFinite(Number(plan.netRR))?+Number(plan.netRR).toFixed(2):det.twoPctMeta?.netRR??null,stopPrice:plan.stop,tp1Price:plan.targets?.length>=2?plan.targets[0]:null,tp2Price:plan.targets?.length>=2?plan.targets[1]:(plan.targets?.[0]??null),tpPrice:plan.targets?.at(-1)??null,splitPartial:plan.targets?.length>=2&&plan.parts?.[1]>0}:null;
   const sweepDivMeta=det.sweepDiv?{...(det.sweepDivMeta||{}),netRR:Number.isFinite(Number(plan.netRR))?+Number(plan.netRR).toFixed(2):2.0,stopPrice:plan.stop,tpPrice:plan.targets?.[0]??null}:null;
-  const p={id,strategy:SCALP_EXEC_STRATEGY,strategyProfile:SCALP_EXEC_STRATEGY,kind,trigger,...(trigger===SCALP_TRIGGERS.PUMP&&this.cur?.pumpAlert?{pumpAlert:this.cur.pumpAlert}:{}),...(twoPctMeta?{twoPct:twoPctMeta}:{}),...(sweepDivMeta?{sweepDiv:sweepDivMeta}:{}),...(kind===SCALP_KINDS.ZONE&&this.cur?.zone?{zone:this.cur.zone}:{}),mode:this.execMode,venue:'BINGX',symbol:u.symbol,venueSymbol:vs,direction:d,hedge,...(otherSide?{otherSideSeen:true}:{}),interval:det.sweepDiv?(det.interval||'4h'):det.twoPct?TWO_PCT_INTERVAL:'5m',
+  const p={id,strategy:SCALP_EXEC_STRATEGY,strategyProfile:SCALP_EXEC_STRATEGY,kind,trigger,...((trigger===SCALP_TRIGGERS.PUMP||trigger===SCALP_TRIGGERS.PUMP_QUICK)&&this.cur?.pumpAlert?{pumpAlert:this.cur.pumpAlert}:{}),...(quickMeta?{pumpQuick:quickMeta}:{}),...(twoPctMeta?{twoPct:twoPctMeta}:{}),...(sweepDivMeta?{sweepDiv:sweepDivMeta}:{}),...(kind===SCALP_KINDS.ZONE&&this.cur?.zone?{zone:this.cur.zone}:{}),mode:this.execMode,venue:'BINGX',symbol:u.symbol,venueSymbol:vs,direction:d,hedge,...(otherSide?{otherSideSeen:true}:{}),interval:det.pumpQuick?'1m':det.sweepDiv?(det.interval||'4h'):det.twoPct?TWO_PCT_INTERVAL:'5m',
    pattern:det.pattern,barAt:det.barAt,plannedEntry:det.entry,checkedPrice:plan.entry,driftPct:plan.driftPct,entry:plan.entry,stop:plan.stop,initialStop:plan.stop,targets:plan.targets,
    qty:plan.qty,initialQty:plan.qty,parts:plan.parts,targetCount:plan.targetCount,merged:plan.merged,leverage:plan.leverage,riskUSD:plan.riskUSD,initialRiskUSD:plan.riskUSD,marginUSD:plan.marginUSD,initialMarginUSD:plan.marginUSD,capitalBasisUSD:pos(equity)??null,netRR:plan.netRR,
-   tickSize:tick,quantityStep:c.quantityStep,takerRate:plan.takerRate,evidence:det.evidence,status:'SUBMITTING',createdAt:this.now(),deadline:det.sweepDiv?this.now()+(this.config.sweepDivMaxHoldMs??72*3600_000):det.twoPct?this.now()+(this.config.twoPctMaxHoldMs??TWO_PCT_DEFAULTS.maxHoldMs):det.barAt+this.config.maxHoldMs,
+   tickSize:tick,quantityStep:c.quantityStep,takerRate:plan.takerRate,evidence:det.evidence,status:'SUBMITTING',createdAt:this.now(),deadline:quickMeta?this.now()+quickMeta.holdMin*60000:det.sweepDiv?this.now()+(this.config.sweepDivMaxHoldMs??72*3600_000):det.twoPct?this.now()+(this.config.twoPctMaxHoldMs??TWO_PCT_DEFAULTS.maxHoldMs):det.barAt+this.config.maxHoldMs,
    avg:null,size:0,filled:0,stopOrderId:null,stopIds:[],tpOrderIds:[null,null,null],tpTries:[0,0,0],breakevenMoved:false,exitIds:[],steps:[],
    stopLossEnabled:slEnabled,
    ...(!slEnabled?{profitTargetsReady:true}:{}),
-   management:plan.ladder?SCALP_MANAGEMENTS.LADDER:SCALP_MANAGEMENTS.CURRENT,...(plan.ladder?{ladder:plan.ladder}:{}),
+   management:quickMeta?PUMP_QUICK_MANAGEMENT:plan.ladder?SCALP_MANAGEMENTS.LADDER:SCALP_MANAGEMENTS.CURRENT,...(plan.ladder?{ladder:plan.ladder}:{}),
    ...(plan.scaleIn?{scaleIn:plan.scaleIn}:{}),
    // Journal context (analysis only).
    atr:det.atr,detectedAt:this.cur?.at??null,candle:this.cur?.candle??null,trend4h:this.cur?.trend4h??null,btcTrend4h:this.cur?.btcTrend4h??null,withTrend:this.cur?.withTrend??null,
    ...(this.cur?.score?{scalpScore:{score:this.cur.score.score,grade:this.cur.score.grade,minScore:this.cur.score.minScore,sizeMult:this.cur.score.sizeMult,breakdown:this.cur.score.breakdown,summary:this.cur.score.summary,...(this.cur.score.oiBonus?{oiBonus:this.cur.score.oiBonus}:{}),...(this.cur.score.cvdBonus?{cvdBonus:this.cur.score.cvdBonus}:{}),...(this.cur.score.orderflow?{orderflow:this.cur.score.orderflow}:{}),...(this.cur.score.whaleCvd?{whaleBonus:this.cur.score.whaleBonus||0,whaleCvd:this.cur.score.whaleCvd}:{}),...(this.cur.score.scoreTier?{scoreTier:this.cur.score.scoreTier}:{}),...(this.cur.score.session?{session:this.cur.score.session}:{}),...(Number.isFinite(Number(this.cur.score.effectiveMult))?{effectiveMult:this.cur.score.effectiveMult}:{})}}:{}),
    universe:this.cur?.universe??null,scan:this.cur?.scan?{...this.cur.scan}:null,tpFills:[null,null,null],journalV:1};
   this.store.open.push(p);this.store.sent.push(id);this.#save();
-  let fill,executionMode='MARKET';
+  let fill,executionMode='MARKET',makerSent=false;
   try{
-   if(this.config.makerEntry!==false&&typeof cl.getOrder==='function'&&typeof cl.cancelOrder==='function'){
+   // The quick fade enters at market at once (its edge was measured from the next minute's open at taker cost).
+   if(this.config.makerEntry!==false&&!det.pumpQuick&&typeof cl.getOrder==='function'&&typeof cl.cancelOrder==='function'){
+    makerSent=true;
     const exec=await placeMakerThenMarket({
      client:cl,symbol:vs,side:openSide(d),positionSide:positionSideFor({hedge,direction:d}),
      quantity:plan.qty,quantityStep:c.quantityStep,minQuantity:plan.minPart,tickSize:tick,markPrice:plan.entry,
@@ -1834,7 +2021,9 @@ export class ScalpExecutor{
     // HTTP 5xx: an answer that does not say the order was refused (maker_order.mjs rethrows it, review 2026-11-23).
     if(e?.code==='NETWORK_UNREACHABLE'||e?.code==='HTTP_429'||e?.code==='MAKER_STATE_UNCONFIRMED'||/^HTTP_5\d\d$/.test(String(e?.code||''))){
      p.status='UNKNOWN';
-     const makerCid=e?.makerClientOrderId||(this.config.makerEntry!==false?makerChildIds(id).limit:null);
+     // Only an entry that went the PostOnly way has a maker child to look up: a market-only entry (the quick fade) never
+     // sent one, and BingX answering "no such order" for it must not drop a market fill (review 2026-12-01).
+     const makerCid=e?.makerClientOrderId||(makerSent?makerChildIds(id).limit:null);
      if(makerCid||e?.makerOrderId)p.unknownOrder={makerClientOrderId:makerCid||null,makerOrderId:e?.makerOrderId??null,reason:e?.code||null};
      this.#event('ENTRY_OUTCOME_UNKNOWN',{symbol:p.symbol,reason:e.code});this.#save();return {entered:false,reason:'UNKNOWN'};
     }
@@ -1853,7 +2042,7 @@ export class ScalpExecutor{
   if(p.scaleIn){
    p.riskUSD=riskAtStop(d,p.avg,p.initialStop,p.takerRate)*p.filled;p.marginUSD=p.avg*p.filled/p.leverage;
    Object.assign(p.scaleIn,{initialEntry:p.avg,initialQty:p.filled,initialMarginUSD:p.marginUSD,initialRiskUSD:p.riskUSD});
-  }else if(p.twoPct||p.sweepDiv){
+  }else if(fixedExit(p)){
    p.riskUSD=riskAtStop(d,p.avg,p.initialStop,p.takerRate)*p.filled;p.marginUSD=p.avg*p.filled/p.leverage;
   }
   p.initialRiskUSD=p.riskUSD;p.initialMarginUSD=p.marginUSD;
@@ -1865,7 +2054,7 @@ export class ScalpExecutor{
    p.initialRiskUSD=p.riskUSD;
   }
   if(Math.abs(p.filled-plan.qty)>Number(c.quantityStep)/2){
-   if(p.twoPct||p.sweepDiv)p.parts=twoPctResizeParts(p.filled,c.quantityStep,p.targets?.length||1);
+   if(fixedExit(p))p.parts=twoPctResizeParts(p.filled,c.quantityStep,p.targets?.length||1);
    else{const s=scalpSplits(p.filled,c.quantityStep,0);if(s)p.parts=s.parts}
   }
   p.steps.push({kind:'OPEN',at:this.now(),qty:p.filled,avg:p.avg});this.#save();
@@ -1874,7 +2063,7 @@ export class ScalpExecutor{
   trackExcursion(p,p.avg,this.now());
   // BTC 5m / 1h change around the entry: read after the orders are in, never awaited (journal only).
   void withTimeout(this.#btc(),5000).then(b=>{if(b)p.btc=b});
-  this.#event('OPENED',{symbol:p.symbol,direction:d,id:p.id,kind:p.kind,trigger:p.trigger,executionMode,...(p.twoPct?{twoPct:p.twoPct}:{}),...(p.sweepDiv?{sweepDiv:p.sweepDiv}:{}),...(p.zone?{zone:{tf:p.zone.tf,low:p.zone.low,high:p.zone.high,distPct:p.zone.distPct}}:{}),entry:p.avg,stop:p.stop,stopLossEnabled:p.stopLossEnabled,...(pos(p.hardStopPrice)?{hardStopPrice:p.hardStopPrice}:{}),targets:p.targets,parts:p.parts,qty:p.filled,leverage:p.leverage,riskUSD:+p.riskUSD.toFixed(2),movePct:det.evidence?.movePct,volumeX:det.evidence?.climaxVolumeRatio,merged:p.merged,...(p.scalpScore?{score:p.scalpScore.score,grade:p.scalpScore.grade,minScore:p.scalpScore.minScore,...(p.scalpScore.breakdown?{breakdown:{...p.scalpScore.breakdown}}:{}),...(p.scalpScore.oiBonus>0?{oiBonus:p.scalpScore.oiBonus}:{}),...(p.scalpScore.cvdBonus>0?{cvdBonus:p.scalpScore.cvdBonus}:{}),...(p.scalpScore.whaleCvd?{whaleBonus:p.scalpScore.whaleBonus||0,whaleCvd:p.scalpScore.whaleCvd,whaleSummary:p.scalpScore.whaleCvd.rule===WHALE_ZONE_RULE?whaleZoneSummaryKo(p.scalpScore.whaleCvd):whaleCvdSummaryKo(p.scalpScore.whaleCvd)}:{}),sizeMult:p.scalpScore.sizeMult,...(p.scalpScore.scoreTier?.active?{scoreTierMult:p.scalpScore.scoreTier.mult}:{}),...(Number.isFinite(Number(p.scalpScore.effectiveMult))?{effectiveMult:p.scalpScore.effectiveMult}:{}),...(p.scalpScore.orderflow?.summaryKo?{orderflowSummary:p.scalpScore.orderflow.summaryKo}:{}),...(p.scalpScore.session?.labelKo?{sessionLabel:p.scalpScore.session.labelKo,sessionMult:p.scalpScore.session.mult}:{})}:{}),...(isLadder(p)?{management:p.management,ladder:this.#ladderView(p)}:{})});
+  this.#event('OPENED',{symbol:p.symbol,direction:d,id:p.id,kind:p.kind,trigger:p.trigger,executionMode,...(p.pumpQuick?{pumpQuick:p.pumpQuick,management:p.management}:{}),...(p.twoPct?{twoPct:p.twoPct}:{}),...(p.sweepDiv?{sweepDiv:p.sweepDiv}:{}),...(p.zone?{zone:{tf:p.zone.tf,low:p.zone.low,high:p.zone.high,distPct:p.zone.distPct}}:{}),entry:p.avg,stop:p.stop,stopLossEnabled:p.stopLossEnabled,...(pos(p.hardStopPrice)?{hardStopPrice:p.hardStopPrice}:{}),targets:p.targets,parts:p.parts,qty:p.filled,leverage:p.leverage,riskUSD:+p.riskUSD.toFixed(2),movePct:det.evidence?.movePct,volumeX:det.evidence?.climaxVolumeRatio,merged:p.merged,...(p.scalpScore?{score:p.scalpScore.score,grade:p.scalpScore.grade,minScore:p.scalpScore.minScore,...(p.scalpScore.breakdown?{breakdown:{...p.scalpScore.breakdown}}:{}),...(p.scalpScore.oiBonus>0?{oiBonus:p.scalpScore.oiBonus}:{}),...(p.scalpScore.cvdBonus>0?{cvdBonus:p.scalpScore.cvdBonus}:{}),...(p.scalpScore.whaleCvd?{whaleBonus:p.scalpScore.whaleBonus||0,whaleCvd:p.scalpScore.whaleCvd,whaleSummary:p.scalpScore.whaleCvd.rule===WHALE_ZONE_RULE?whaleZoneSummaryKo(p.scalpScore.whaleCvd):whaleCvdSummaryKo(p.scalpScore.whaleCvd)}:{}),sizeMult:p.scalpScore.sizeMult,...(p.scalpScore.scoreTier?.active?{scoreTierMult:p.scalpScore.scoreTier.mult}:{}),...(Number.isFinite(Number(p.scalpScore.effectiveMult))?{effectiveMult:p.scalpScore.effectiveMult}:{}),...(p.scalpScore.orderflow?.summaryKo?{orderflowSummary:p.scalpScore.orderflow.summaryKo}:{}),...(p.scalpScore.session?.labelKo?{sessionLabel:p.scalpScore.session.labelKo,sessionMult:p.scalpScore.session.mult}:{})}:{}),...(isLadder(p)?{management:p.management,ladder:this.#ladderView(p)}:{})});
   this.#save();return {entered:true};
  }
  /** BTC change over the last closed 5m candle and the last hour (12 candles), cached per 5m candle. */
@@ -2348,7 +2537,7 @@ export class ScalpExecutor{
  }
  /** One attempt: closed midpoint retest after entry, then a price in the band in the immediately following candle. */
  async #considerAdd(p,mark){
-  if(isLadder(p)||p.twoPct||p.sweepDiv)return;
+  if(isLadder(p)||fixedExit(p))return;
   if(posNoStop(p,this.config))return this.#considerRepeat(p,mark);
   const a=p.scaleIn,now=this.now(),bucket=Math.floor(now/I5)*I5,dir=dirOf(p.direction);
   if(!a||a.state!=='WATCH')return;
@@ -2678,7 +2867,7 @@ export class ScalpExecutor{
   this.#save();
  }
  async #tryEarlyTakeProfit(p,mark){
-  if(isLadder(p)||p.twoPct||p.sweepDiv)return false;
+  if(isLadder(p)||fixedExit(p))return false;
   const now=this.now(),opened=p.openedAt??p.createdAt,profitOnly=posNoStop(p,this.config);
   const delay=profitOnly?0:EARLY_TAKE_PROFIT_MS,retry=profitOnly?PROFIT_ONLY_RETRY_MS:EARLY_EXIT_RETRY_MS;
   const activeMode=this.config.mode==='LIVE'&&this.config.allowLive===true?'LIVE':this.config.mode==='TESTNET'?'TESTNET':null;
@@ -3359,7 +3548,7 @@ export class ScalpExecutor{
        delete p.unknownOrder;
        p.status='OPEN';p.filled=p.size=size;p.avg=pos(row.avgPrice)??p.entry;p.firstEntryPrice??=pos(row.avgPrice);p.openedAt??=this.now();this.#event('ENTRY_RECOVERED',{symbol:p.symbol,qty:size});
        if(noStop){p.steps.push({kind:'OPEN',at:this.now(),qty:size,avg:p.avg});if(isLadder(p)){this.#ladderOpened(p);p.riskUSD=p.initialRiskUSD=ladderHeldRisk(p)}else this.#enableRepeat(p)}
-       if(p.twoPct||p.sweepDiv)p.parts=twoPctResizeParts(size,p.quantityStep,p.targets?.length||1);
+       if(fixedExit(p))p.parts=twoPctResizeParts(size,p.quantityStep,p.targets?.length||1);
        else{const s=scalpSplits(size,p.quantityStep,0);if(s)p.parts=s.parts}
        if(await this.#protect(p))await this.#placeTargets(p);
       }
@@ -3461,6 +3650,16 @@ export class ScalpExecutor{
        continue;
       }
      }else{
+      if(this.now()>=p.deadline&&p.pumpQuick){
+       // 알림 역매매·단기: the time exit is its main exit, so its stop and take-profit stay on the venue until the position
+       // reads flat (a partly filled or lost close keeps them; the next check sends the rest). A position the stop or the
+       // target already closed keeps the reason its fills give (review 2026-12-01).
+       p.exitTries=(p.exitTries||0)+1;const r=await this.#market(p,'x'+p.exitTries);
+       if('exitAvg' in r)p.exitReason='PUMP_QUICK_TIME_EXIT';
+       const left=await this.#position(p.venueSymbol,p.direction,p.hedge===true).catch(()=>null);
+       if(left&&!(left.size>0))await this.#finish(p);else this.#save();
+       continue;
+      }
       if(this.now()>=p.deadline){p.exitTries=(p.exitTries||0)+1;const r=await this.#market(p,'x'+p.exitTries);p.exitReason='TIME_STOP';if(!(r.size>0))await this.#finish(p);continue}
       if(p.tpDone[0]&&!p.breakevenMoved)await this.#breakeven(p,mark);
      }
@@ -3583,7 +3782,7 @@ export class ScalpExecutor{
   const marginBase=p.avg>0&&p.filled>0?(p.avg*p.filled/(p.leverage||1)):0;
   const roePct=marginBase>0?+(row.netUSD/marginBase*100).toFixed(2):null;
   const adds=scalpAddCount(p);
-  this.#event('CLOSED',{symbol:p.symbol,direction:p.direction,reason,netUSD:row.netUSD,tp:tpFilled,adds,...(isLadder(p)?{management:p.management,step:p.ladder.filled,of:p.ladder.units.length}:{}),holdMs:row.holdMs,entry:p.avg,roePct,peakRoePct:pos(p.trailPeakRoePct)??null,...(p.scalpScore?{score:p.scalpScore.score,grade:p.scalpScore.grade}:{})});
+  this.#event('CLOSED',{symbol:p.symbol,direction:p.direction,reason,netUSD:row.netUSD,tp:tpFilled,adds,...(p.pumpQuick?{trigger:p.trigger,pumpQuick:{holdMin:p.pumpQuick.holdMin}}:{}),...(isLadder(p)?{management:p.management,step:p.ladder.filled,of:p.ladder.units.length}:{}),holdMs:row.holdMs,entry:p.avg,roePct,peakRoePct:pos(p.trailPeakRoePct)??null,...(p.scalpScore?{score:p.scalpScore.score,grade:p.scalpScore.grade}:{})});
   return cleanupPending;
  }
  /** BingX fund flow (realized PnL + fees + funding) of this trade's symbol and lifetime, read after the close. */
@@ -3600,9 +3799,11 @@ export class ScalpExecutor{
  }
  /** Win rate / PF / net over all closed scalps, and per side (bySide.LONG / bySide.SHORT). */
  // Over every trade: the journal plus the closed trades not yet written to it (the store keeps only the last 300).
- stats(){const list=[...this.journalRows,...this.store.closed.filter(x=>!x.journaled)];const all=this.#stats(list);all.bySide=Object.fromEntries(SCALP_SIDES.map(d=>[d,this.#stats(list.filter(x=>(x.direction||'LONG')===d))]));
+ stats(){const every=[...this.journalRows,...this.store.closed.filter(x=>!x.journaled)];
+  // 알림 역매매·단기 trades are kept out of every scalp figure below (byTrigger aside) and counted on their own (pumpQuick).
+  const list=every.filter(x=>!isPumpQuick(x)),quick=every.filter(isPumpQuick);const all=this.#stats(list);all.bySide=Object.fromEntries(SCALP_SIDES.map(d=>[d,this.#stats(list.filter(x=>(x.direction||'LONG')===d))]));
   all.byKind=Object.fromEntries(Object.values(SCALP_KINDS).map(k=>[k,this.#stats(list.filter(x=>(x.kind||SCALP_KINDS.MOVE)===k))]));
-  all.byTrigger=Object.fromEntries(Object.values(SCALP_TRIGGERS).map(k=>[k,this.#stats(list.filter(x=>(x.trigger||SCALP_TRIGGERS.SCAN)===k))]));
+  all.byTrigger=Object.fromEntries(Object.values(SCALP_TRIGGERS).map(k=>[k,this.#stats(every.filter(x=>(x.trigger||SCALP_TRIGGERS.SCAN)===k))]));
   // By grade of the entry total on today's edges (B 70 / B+ 75 / A 80 / A+ 85 / S 90, 2026-11-25); the saved letter when no total.
   const gradeOf=x=>{const t=num(x.scoreTotal??x.scalpScore?.score??x.score?.score);return t!==null?scalpScoreGrade(t,this.config):(x.scoreGrade??x.scalpScore?.grade??x.score?.grade)};
   all.byGrade=Object.fromEntries(SCALP_GRADES.map(g=>[g,this.#stats(list.filter(x=>gradeOf(x)===g))]));
@@ -3615,9 +3816,13 @@ export class ScalpExecutor{
   const experiment=list.filter(x=>x.scaleIn?.version===SCALP_SCALE_IN.version);
   const repeated=list.filter(x=>x.scaleIn?.version===SCALP_REPEAT_SCALE_IN.version);
   all.scaleIn={closed:experiment.length,filled:experiment.filter(x=>x.scaleIn.fillQty>0).length};
-  all.repeatedScaleIn={closed:repeated.length,filled:repeated.filter(x=>x.scaleIn.count>0).length,adds:repeated.reduce((n,x)=>n+(x.scaleIn.count||0),0)};return all}
+  all.repeatedScaleIn={closed:repeated.length,filled:repeated.filter(x=>x.scaleIn.count>0).length,adds:repeated.reduce((n,x)=>n+(x.scaleIn.count||0),0)};
+  all.pumpQuick={...this.#stats(quick),bySide:Object.fromEntries(SCALP_SIDES.map(d=>[d,this.#stats(quick.filter(x=>(x.direction||'LONG')===d))]))};return all}
  /** Read only, for 실계좌 준비 점검 (ready_check.mjs): the same trades and scaled net as stats(), one row each. */
- readinessRows(){return [...this.journalRows,...this.store.closed.filter(x=>!x.journaled)].map(x=>({direction:x.direction||'LONG',netUSD:(Number(x.netUSD)||0)*this.#displayScaleFor(x),closedAt:x.closedAt??null,openedAt:x.openedAt??null,closeReason:x.closeReason??null,management:x.management||SCALP_MANAGEMENTS.CURRENT}))}
+ readinessRows(){return [...this.journalRows,...this.store.closed.filter(x=>!x.journaled)].filter(x=>!isPumpQuick(x)).map(x=>this.#readinessRow(x))}
+ /** 알림 역매매·단기 trades only, the same row shape (ready_check.mjs PUMP_QUICK group). */
+ pumpQuickReadinessRows(){return [...this.journalRows,...this.store.closed.filter(x=>!x.journaled)].filter(isPumpQuick).map(x=>this.#readinessRow(x))}
+ #readinessRow(x){return {direction:x.direction||'LONG',netUSD:(Number(x.netUSD)||0)*this.#displayScaleFor(x),closedAt:x.closedAt??null,openedAt:x.openedAt??null,closeReason:x.closeReason??null,management:x.management||SCALP_MANAGEMENTS.CURRENT}}
  #stats(list){
   const n=list.length,scaled=list.map(x=>({x,net:(Number(x.netUSD)||0)*this.#displayScaleFor(x)}));
   const wins=scaled.filter(r=>r.net>0),gross=wins.reduce((t,r)=>t+r.net,0),loss=-scaled.filter(r=>r.net<0).reduce((t,r)=>t+r.net,0);
@@ -3647,6 +3852,9 @@ export class ScalpExecutor{
     reversalRecheckMin:REVERSAL_RECHECK_MS/60000,riskPct:c.riskPct,maxOpen:c.maxOpen,leverage:c.leverage,
     maxMarginPct:c.maxMarginPct,maxTotalMarginPct:this.budget?this.budget.marginCapPct:c.maxTotalMarginPct,dailyLossPct:this.budget?this.budget.dailyLossPct:c.dailyLossPct,sharedBudget:Boolean(this.budget),maxDriftPct:c.maxDriftPct,driftMovePct:c.driftMovePct,stopKeepPct:c.stopKeepPct,maxDriftAtr:c.maxDriftAtr,universeSize:c.universeSize,balanceCapUSD:c.balanceCapUSD||null,capitalBasis:c.capitalBasis||'EQUITY',
     zoneSignals:c.zoneSignals===true,zoneMinMovePct:c.zoneMinMovePct,zoneTouchPct:c.zoneTouchPct,pumpAlerts:c.pumpAlerts!==false&&(c.mode==='TESTNET'||(c.mode==='LIVE'&&c.allowLive===true)),pumpStrategy:this.#pumpStrategy(),pumpImmediate:this.#pumpStrategy()===SCALP_PUMP_STRATEGIES.IMMEDIATE,pumpWatchMin:this.#pumpStrategy()===SCALP_PUMP_STRATEGIES.TWO_PCT?(c.twoPctWatchMin??TWO_PCT_DEFAULTS.watchMin):PUMP_WATCH_MIN,
+    // 알림 역매매·단기 (TESTNET only): on / off as it acts now, and its fixed settings.
+    pumpQuick:this.#pumpQuickOn(),pumpQuickSides:[...(c.pumpQuickSides||[])],pumpQuickHoldMin:c.pumpQuickHoldMin??PUMP_QUICK_DEFAULTS.holdMin,pumpQuickTpPct:c.pumpQuickTpPct??PUMP_QUICK_DEFAULTS.tpPct,pumpQuickSlPct:c.pumpQuickSlPct??PUMP_QUICK_DEFAULTS.slPct,
+    pumpQuickMarginUSD:c.pumpQuickMarginUSD??PUMP_QUICK_DEFAULTS.marginUSD,pumpQuickLeverage:c.pumpQuickLeverage??PUMP_QUICK_DEFAULTS.leverage,pumpQuickMaxDelaySec:c.pumpQuickMaxDelaySec??PUMP_QUICK_DEFAULTS.maxDelaySec,
     twoPctLeverage:c.twoPctLeverage??TWO_PCT_DEFAULTS.leverage,twoPctMinBodyPct:c.twoPctMinBodyPct??TWO_PCT_DEFAULTS.minBodyPct,twoPctMinNetRR:c.twoPctMinNetRR??TWO_PCT_DEFAULTS.minNetRR,twoPctPartialTpRR:c.twoPctPartialTpRR??TWO_PCT_DEFAULTS.partialTpRR,twoPctMaxTpRR:c.twoPctMaxTpRR??TWO_PCT_DEFAULTS.maxTpRR,twoPctMaxTpDistPct:c.twoPctMaxTpDistPct??TWO_PCT_DEFAULTS.maxTpDistPct,twoPctMinStopPct:c.twoPctMinStopPct??TWO_PCT_DEFAULTS.minStopPct,twoPctMaxStopPct:c.twoPctMaxStopPct??TWO_PCT_DEFAULTS.maxStopPct,twoPctMaxStopRoePct:c.twoPctMaxStopRoePct??TWO_PCT_DEFAULTS.maxStopRoePct,twoPctWatchMin:c.twoPctWatchMin??TWO_PCT_DEFAULTS.watchMin,twoPctLossCooldownMin:c.twoPctLossCooldownMin??TWO_PCT_DEFAULTS.lossCooldownMin,twoPctWinCooldownMin:c.twoPctWinCooldownMin??TWO_PCT_DEFAULTS.winCooldownMin,
     minScore:c.minScore??SCALP_SCORE_DEFAULTS.minScore,highScore:c.highScore??SCALP_SCORE_DEFAULTS.highScore,highScoreSizeMult:c.highScoreSizeMult??SCALP_SCORE_DEFAULTS.highSizeMult,scoreTierSizing:c.scoreTierSizing!==false,scoreTiers:{...(c.scoreTiers??SCALP_SCORE_TIERS)},scoreTierMults:{...SCALP_SCORE_TIER_MULTS},scoreUnifiedMove:c.scoreUnifiedMove!==false,maxScaleInAdds:c.maxScaleInAdds??2,
     emergencyStopRoePct:c.emergencyStopRoePct??75,hardStopRoePct:c.hardStopRoePct??0,minFreeAccountMarginPct:c.minFreeAccountMarginPct??0,maxSpreadPct:c.maxSpreadPct??0,preFundingWindowMin:c.preFundingWindowMin??0,preFundingExtremePct:c.preFundingExtremePct??0,scaleInRetrySlippagePct:c.scaleInRetrySlippagePct??SCALP_REPEAT_SCALE_IN.retrySlippagePct,scaleInMarketFallback:c.scaleInMarketFallback!==false,
@@ -3666,6 +3874,7 @@ export class ScalpExecutor{
     ladderTpNetPct:c.ladderTpNetPct??TRADER_LADDER.tpNetPct,pumpLadderTpNetPct:c.pumpLadderTpNetPct??2,ladderMaxHoldMin:c.ladderMaxHoldMin??TRADER_LADDER.maxHoldMin,ladderMaxHoldHours:+((c.ladderMaxHoldMin??TRADER_LADDER.maxHoldMin)/60).toFixed(1),
     ladderFinalLineRoePct:c.emergencyStopRoePct??75,ladderZoneTouchPct:TRADER_LADDER.zoneTouchPct,ladderZoneMinRejections:TRADER_LADDER.zoneMinRejections,ladderZoneBoost:TRADER_LADDER.zoneBoost,ladderSource:{...TRADER_LADDER.source}},
    pumpWatch:[...this.pumpWatch.values()].map(w=>({symbol:w.symbol,direction:w.direction,until:w.until,tries:w.tries,lastReason:w.lastReason??null})),
+   pumpQuickQueue:[...this.quickQueue.values()].map(q=>({symbol:q.symbol,direction:q.direction,alertAt:q.alertAt})),
    universe:{count:this.universe.length,watchlist:this.config.watchlist,refreshedAt:this.universeAt||null,top:this.universe.slice(0,12).map(u=>u.symbol)},lastScan:this.lastScan,funds:this.funds,dailyStop:this.store.dailyStop,
    blockedKo:scalpReasonKo(this.#blocked()),positions:this.store.open.map(({steps,exchangePosition,...p})=>({...p,details:scalpPositionDetails({...p,steps,exchangePosition},this.now()),...(isLadder(p)?{ladderView:this.#ladderView(p)}:{})})),
    closed:this.store.closed.slice(-SCREEN_CLOSED).reverse().map(({steps,exchangePosition,...x})=>({...x,adds:scalpAddCount({steps,...x}),margin:scalpMargin(x),closeReasonKo:scalpCloseReasonLabel(x)})),stats:this.stats(),
@@ -3686,6 +3895,7 @@ export class ScalpExecutor{
    symbolLossCooldownMin:c.symbolLossCooldownMin??120,symbolDailyMaxLosses:c.symbolDailyMaxLosses??2,makerEntry:c.makerEntry!==false,scoreSummary:this.#scoreSummary(),
    aiLensRecord:c.mode==='TESTNET'&&c.wyckoffRecord===true&&Boolean(this.signalsFile),scaleInEnabled:c.scaleIn,stopLossEnabled:c.stopLossEnabled,
    repeatedScaleIn:c.scaleIn&&!c.stopLossEnabled&&this.#management()!==SCALP_MANAGEMENTS.LADDER,management:this.#management(),open:this.store.open.length,
+   pumpQuick:{on:this.#pumpQuickOn(),sides:[...(c.pumpQuickSides||[])],holdMin:c.pumpQuickHoldMin??PUMP_QUICK_DEFAULTS.holdMin,tpPct:c.pumpQuickTpPct??PUMP_QUICK_DEFAULTS.tpPct,slPct:c.pumpQuickSlPct??PUMP_QUICK_DEFAULTS.slPct,marginUSD:c.pumpQuickMarginUSD??PUMP_QUICK_DEFAULTS.marginUSD,leverage:c.pumpQuickLeverage??PUMP_QUICK_DEFAULTS.leverage,open:this.store.open.filter(isPumpQuick).length},
    ladderPositions:this.store.open.filter(isLadder).map(p=>({symbol:p.symbol,direction:p.direction,step:p.ladder.filled,of:p.ladder.units.length,state:p.ladder.state,lastReason:short(p.ladder.lastReason),pending:Boolean(p.ladder.pending)})),
    ...(c.mode==='TESTNET'&&!c.stopLossEnabled?{profitHoldTargetMin:SCALP_PROFIT_HOLD_TARGET_MIN,profitCheckStartsMin:0,earlyFallbackMin:c.earlyFallbackMin??PROFIT_ONLY_EARLY_EXIT_MIN,minProfitRoePct:c.minProfitRoePct??SCALP_MIN_PROFIT_ROE_PCT,partialTakeFrac:c.partialTakeFrac??SCALP_PARTIAL_TAKE_FRAC,profitOnlyMaxHoldMin:c.profitOnlyMaxHoldMin??240,minMovePct:c.settings?.minMovePct??null}:{}),
    stopRetirementPending:this.store.open.filter(p=>p.stopRetirementError).length,

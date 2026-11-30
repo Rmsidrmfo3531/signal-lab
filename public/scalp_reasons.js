@@ -110,6 +110,11 @@ const G={
  PUMP_EVALUATION_FAILED:['pump','알림 확인 오류',()=>'알림을 단타 조건으로 확인하는 중에 오류가 났습니다.'],
  QUEUED_AFTER_SCAN:['pump','정기 검사 뒤 확인',()=>'정기 5분봉 검사가 도는 중이라 끝난 뒤 이 알림을 확인합니다.'],
  TWO_PCT_UP_ONLY:['pump','2% 상승 전용',()=>'예전 롱 전용 설정에서 하락 알림을 제외한 기록입니다.'],
+ // 알림 역매매·단기 (PUMP_FADE_QUICK, 2026-12-01): the alert faded at market for a few minutes (TESTNET only).
+ PUMP_QUICK_SIDE_OFF:['pump','역매매 제외 방향',S=>`알림 역매매는 ${sidesKo(S.pumpQuickSides)} 쪽만 진입합니다(급락 알림은 롱, 급등 알림은 숏이며, 기록상 급등 알림 되돌림은 5·15분 모두 이익이 없었습니다).`],
+ PUMP_QUICK_STALE:['pump','역매매 알림 늦음',S=>`알림 뒤 ${n(S.pumpQuickMaxDelaySec)}초가 지나 짧은 역매매 구간을 놓쳤다고 보고 진입하지 않습니다.`],
+ PUMP_QUICK_BELOW_MINIMUM:['pump','역매매 최소 미달',S=>`고정 증거금 $${n(S.pumpQuickMarginUSD)} × ${n(S.pumpQuickLeverage)}배 수량이 거래소 최소 주문 수량·금액보다 작습니다.`],
+ PUMP_QUICK_TESTNET_ONLY:['pump','역매매 테스트넷 전용',()=>'알림 역매매는 테스트넷에서만 주문하며 실계좌에서는 어떤 설정으로도 동작하지 않습니다.'],
  TWO_PCT_NO_BASE_CANDLE:['pump','15m 2% 기준봉 대기',S=>`최근 15분봉에 몸통 ±${n(S.twoPctMinBodyPct)}% 이상 강한 기준봉(마루보즈)이 아직 나오지 않았습니다.`],
  TWO_PCT_TREND_BROKEN:['pump','15m 기준봉 이탈',()=>'후속 15분봉 종가가 기준봉 시가를 역방향으로 이탈해 추세가 깨졌습니다.'],
  TWO_PCT_WAIT_GREEN_FLIP:['pump','15m 방향 전환 대기',()=>'진행 중인 15분봉이 아직 눌림 상태라 꼬리 형성 뒤 진입 방향 봉으로 전환될 때까지 기다립니다.'],
@@ -190,6 +195,7 @@ const G={
  STOP:['position','손절',()=>'손절가에 닿아 청산했습니다.'],
  BREAKEVEN_STOP:['position','본전 손절',()=>'1차 목표 뒤 진입가로 올린 손절에 닿아 청산했습니다.'],
  ALL_TARGETS:['position','목표 모두 도달',()=>'목표가를 모두 채워 청산했습니다.'],
+ PUMP_QUICK_TIME_EXIT:['position','역매매 시간 정리',S=>`알림 역매매 최대 보유 ${n(S.pumpQuickHoldMin)}분이 지나 시장가로 정리했습니다.`],
  TIME_STOP:['position','보유 시간 만료',S=>`최대 보유 시간(${n(S.maxHoldMin,'2시간')}${fin(S.maxHoldMin)?'분':''})이 지나 청산했습니다.`],
  MAX_HOLD_EXIT:['position','손실 장기화 컷',S=>`손실 상태로 ${n(S.profitOnlyMaxHoldMin)}분 넘게 보유해 정리했습니다.`],
  EMERGENCY_ROE_STOP:['position','비상 손절',S=>`손실이 −${n(S.emergencyStopRoePct)}% ROE에 닿아 비상 청산했습니다.`],
@@ -345,7 +351,7 @@ const ZONE_KO='4H·1D 매물대 근처에서 생긴 급변의 반전';
 const px=v=>{const x=Number(v);if(!Number.isFinite(x)||x<=0)return '—';const a=Math.abs(x);return a>=1000?x.toLocaleString('en-US',{maximumFractionDigits:2}):a>=1?String(+x.toFixed(4)):String(+x.toPrecision(4))};
 /** Shared head of a row: symbol, kind / trigger badges, direction, move size. */
 function headHTML(x,when,entered=false){
- const pump=x.trigger==='PUMP_ALERT'||reasonInfo(x.reason)?.cat==='pump';
+ const pump=x.trigger==='PUMP_ALERT'||x.trigger==='PUMP_FADE_QUICK'||reasonInfo(x.reason)?.cat==='pump';
  return `<span class="muted">${esc(when(x.at))}</span><b>${esc(x.symbol||'')}</b>${x.kind==='ZONE_REVERSAL'?` ${tipHTML(entered?'매물대 반전':'매물대 후보',ZONE_KO,'rz-badge')}`:''}${pump?` ${tipHTML('급변 알림','텔레그램 급변 알림(공습경보)으로 들어온 코인','rz-badge')}`:''}${x.direction?` <b class="${x.direction==='LONG'?'pos':'neg'}">${SIDE_KO[x.direction]||esc(x.direction)}</b>`:''}${fin(x.movePct)?` <small>${esc(Number(x.movePct).toFixed(1))}% 움직임</small>`:''}`;
 }
 /** One skip row (status().skips): main reason label + its detail, each with an explanation. */
