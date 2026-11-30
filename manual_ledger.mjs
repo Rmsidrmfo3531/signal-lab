@@ -30,6 +30,7 @@ import {readPositionMode} from './bingx_position_mode.mjs';
 
 export const MANUAL_LEDGER_FILE='manual-trades-live.json';
 const MAX_CLOSED=1000,MAX_EVENTS=200,MAX_CLAIMED=3000;
+export const MANUAL_MAX_CLOSED=MAX_CLOSED; // closes kept on file (pnl_attribution coverageStart)
 const INCOME_TYPES=new Set(['REALIZED_PNL','TRADING_FEE','FUNDING_FEE']);
 const num=v=>v===null||v===undefined||v===''?null:Number.isFinite(Number(v))?Number(v):null;
 const r6=x=>x==null?null:Math.round(x*1e6)/1e6;
@@ -77,6 +78,14 @@ function flatTrades(rows){
  }
  return parts.length?[]:completed;
 }
+/** The first time an older ledger file knows of (a record opened or an event), or null. */
+function earliestOf(saved){
+ if(!saved)return null;
+ const times=[...(saved.closed||[]).map(x=>x?.openedAt),...Object.values(saved.positions||{}).map(x=>x?.openedAt),...(saved.events||[]).map(e=>e?.at)]
+  .filter(v=>Number.isFinite(v)&&v>0);
+ return times.length?Math.min(...times):null;
+}
+const INCOME_CHUNK_MS=7*86400000;
 /** A complete fill cycle must agree with both the first and last observed position sizes. */
 function historicalManualCycle(rows,p){
  const opening=p.direction==='SHORT'?'SELL':'BUY',firstAt=p.firstSeenAt??p.openedAt,lastAt=p.lastSeenAt??p.sizeSinceAt;
@@ -112,7 +121,9 @@ export class ManualLedger{
    copyAlertsSince:saved?.copyAlertsSince??null,alertOrders:Array.isArray(saved?.alertOrders)?saved.alertOrders:[],
    telegramQueue:Array.isArray(saved?.telegramQueue)?saved.telegramQueue:[],telegramSent:saved?.telegramSent??0,telegramByOrigin:saved?.telegramByOrigin??{},
    telegramLastAt:saved?.telegramLastAt??null,telegramChatType:saved?.telegramChatType??null,telegramError:saved?.telegramError??null,
-   telegramTransport:saved?.telegramTransport??null};
+   telegramTransport:saved?.telegramTransport??null,
+   // When this ledger started watching (income before it cannot be told apart; older files: the first record).
+   since:Number.isFinite(saved?.since)?saved.since:earliestOf(saved)??now()};
   if(Array.isArray(saved?.reductions))for(const note of saved.reductions)this.#queueAlert(note,note,note.fromAt);
   for(const row of this.store.closed){
    if(row.notifySettlement&&row.exitNote)this.#queueAlert(row,row.exitNote,row.exitNote.fromAt);
@@ -259,6 +270,7 @@ export class ManualLedger{
    if(diff>0){p.adds++;p.tradedNotionalUSD+=diff*mark;this.#event('MANUAL_ADD',detail)}
    else{
     p.reduces++;p.realizedEstUSD+=dir*(mark-(p.avg??mark))*(-diff);p.tradedNotionalUSD+=(-diff)*mark;
+    p.realizedDirtyAt=at; // a partial close realized income: read it soon (user 2026-11-30 BTW, still-open position)
     this.#event('MANUAL_REDUCE',detail);
    }
    p.size=size;p.qty=size;p.maxSize=Math.max(p.maxSize,size);p.sizeSinceAt=at;changed=true;
@@ -528,7 +540,8 @@ export class ManualLedger{
      if(!result)continue;
      const openedAt=laneFills[0].at,closedAt=laneFills.at(-1).at;
      const tradeId='fills:'+createHash('sha256').update(laneFills.map(f=>f.tradeId).join('|')).digest('hex').slice(0,24);
-     if(this.store.closed.some(p=>p.id===tradeId||p.venueSymbol===venueSymbol&&p.direction===direction&&p.openedAt<=closedAt&&p.closedAt>=openedAt))continue;
+     // A trade rebuilt from income (EXCHANGE_RECONCILE) has no direction: it covers both lanes (review 2026-11-30).
+     if(this.store.closed.some(p=>p.id===tradeId||p.venueSymbol===venueSymbol&&(p.direction===direction||p.direction==null)&&p.openedAt<=closedAt&&p.closedAt>=openedAt))continue;
      const owners=managed.filter(p=>p.venueSymbol===venueSymbol&&(!p.direction||p.direction===direction)&&
       (p.openedAt??p.createdAt??0)<=closedAt&&(p.closedAt??Infinity)>=openedAt);
      const owner=owners[0];
@@ -567,6 +580,7 @@ export class ManualLedger{
   void this.deliverAlerts();
   let changed=false;
   for(const x of todo){if(await this.#settleOne(x,now))changed=true}
+  if(await this.#syncOpenRealized(now))changed=true;
   if(await this.#settleHistory(now,historyLimit))changed=true;
   if(changed)this.#save();
   void this.deliverAlerts();
@@ -574,7 +588,7 @@ export class ManualLedger{
  async #settleHistory(now,limit){
   if(typeof this.client?.fillOrders!=='function'&&typeof this.client?.fillHistory!=='function')return false;
   if(this.lastHistoryAt!=null&&now-this.lastHistoryAt<15000)return false;
-  const due=this.store.closed.filter(p=>!['EXCHANGE','EXCHANGE_FILLS','PENDING'].includes(p.netSource)&&p.openedAt>0&&p.closedAt>=p.openedAt);
+  const due=this.store.closed.filter(p=>!['EXCHANGE','EXCHANGE_FILLS','EXCHANGE_RECONCILE','PENDING'].includes(p.netSource)&&p.openedAt>0&&p.closedAt>=p.openedAt);
   const ids=new Set(due.map(p=>p.id));for(const id of this.historyAttempts.keys())if(!ids.has(id))this.historyAttempts.delete(id);
   const batch=due.filter(p=>!this.historyAttempts.has(p.id)||now-this.historyAttempts.get(p.id)>=5*60000)
    .sort((a,b)=>(this.historyAttempts.get(a.id)??0)-(this.historyAttempts.get(b.id)??0)||b.closedAt-a.closedAt).slice(0,limit);
@@ -642,9 +656,7 @@ export class ManualLedger{
   const expired=now>=x.closedAt+this.settleDeadlineMs;
   if(!this.client||typeof this.client.income!=='function')return expired?done('ESTIMATE',x.estimateUSD,{incomeMissing:'NO_CLIENT'}):false;
   let rows;
-  try{const res=await this.client.income({symbol:x.venueSymbol,startTime:w.start,endTime:w.end,limit:1000});
-   rows=Array.isArray(res)?res:Array.isArray(res?.list)?res.list:Array.isArray(res?.data)?res.data:null;
-   if(!rows)throw Object.assign(Error('BAD_RESPONSE'),{code:'BAD_RESPONSE'})}
+  try{rows=await this.#incomeRange(x.venueSymbol,w.start,w.end)}
   catch(e){x.settleError=String(e?.code||e?.message||'INCOME_FAILED').slice(0,60);x.settleTries=(x.settleTries||0)+1;
    return expired?done('ESTIMATE',x.estimateUSD,{incomeMissing:x.settleError}):true}
   const claimed=new Set(this.store.claimed);
@@ -657,6 +669,67 @@ export class ManualLedger{
   for(const r of mine)this.store.claimed.push(incomeKey(r));
   delete x.settleError;
   return done('EXCHANGE',pnl+fee+funding,{pnlUSD:r6(pnl),feeUSD:r6(fee),fundingUSD:r6(funding),incomeRows:mine.length});
+ }
+
+ /** Income of one contract in [start, end], read in 7-day pieces (a long position, e.g. BTW 11-25 -> still open,
+  * spans more than one BingX income window); a full page is read again in halves. */
+ async #incomeRange(symbol,start,end){
+  const out=[];
+  const read=async(from,to,depth=0)=>{
+   const res=await this.client.income({symbol,startTime:from,endTime:to,limit:1000});
+   const rows=Array.isArray(res)?res:Array.isArray(res?.list)?res.list:Array.isArray(res?.data)?res.data:null;
+   if(!rows)throw Object.assign(Error('BAD_RESPONSE'),{code:'BAD_RESPONSE'});
+   if(rows.length>=1000){const mid=Math.floor((from+to)/2);if(depth>=8||mid<=from||mid>=to)throw Object.assign(Error('INCOME_PAGE_FULL'),{code:'INCOME_PAGE_FULL'});
+    await read(from,mid,depth+1);await read(mid+1,to,depth+1);return}
+   out.push(...rows);
+  };
+  for(let from=start;from<=end;from+=INCOME_CHUNK_MS)await read(from,Math.min(end,from+INCOME_CHUNK_MS-1));
+  const seen=new Set();return out.filter(r=>{const k=incomeKey(r);if(seen.has(k))return false;seen.add(k);return true});
+ }
+ /** Realized income of a manual position that is still open (partial closes, fees, funding so far), read-only.
+  * Root cause of the missing BTW history (user 2026-11-30): the BTW SHORT was reduced at a loss 10 times and added
+  * to 19 times without ever going flat, so it stayed ONE open record and its realized -$1.4k was nowhere until the
+  * final close. Now every open record carries realizedOpen (refreshed after a reduction, else every 5 minutes, two
+  * positions per pass); the final settlement still takes the whole window once. */
+ async #syncOpenRealized(now,{limit=2,everyMs=5*60000}={}){
+  if(typeof this.client?.income!=='function')return false;
+  const due=Object.values(this.store.positions).filter(p=>!p.mergedIntoCopy&&(p.realizedDirtyAt!=null&&!(p.realizedOpen?.at>p.realizedDirtyAt)||
+   !(now-(p.realizedOpen?.at??0)<everyMs))).sort((a,b)=>(a.realizedOpen?.at??0)-(b.realizedOpen?.at??0)).slice(0,limit);
+  let changed=false;
+  for(const p of due){
+   const w=this.#window({...p,closedAt:now},now),claimed=new Set(this.store.claimed);
+   // Income rows carry no position side: while a copy record (e.g. the other hedge lane) or another manual record of
+   // the same coin lives in the window, its partial closes would show as this position's (review 2026-11-30). No
+   // figure then, as the final settlement does (MIXED_*).
+   const mixed=this.#mixed({...p,closedAt:now},w);
+   if(mixed){p.realizedOpen={pnlUSD:null,feeUSD:null,fundingUSD:null,netUSD:null,rows:0,closes:0,at:now,source:mixed,mixed};delete p.realizedDirtyAt;changed=true;continue}
+   let rows;
+   try{rows=await this.#incomeRange(p.venueSymbol,w.start,now)}catch(e){p.realizedOpen={...(p.realizedOpen||{}),at:now,error:String(e?.code||'INCOME_FAILED').slice(0,40)};changed=true;continue}
+   const mine=rows.filter(r=>r&&r.symbol===p.venueSymbol&&INCOME_TYPES.has(String(r.incomeType))&&num(r.time)!=null&&r.time>=w.start&&r.time<=now&&!claimed.has(incomeKey(r)));
+   const sum=t=>mine.filter(r=>r.incomeType===t).reduce((a,r)=>a+(num(r.income)||0),0);
+   const pnl=sum('REALIZED_PNL'),fee=sum('TRADING_FEE'),funding=sum('FUNDING_FEE');
+   p.realizedOpen={pnlUSD:r6(pnl),feeUSD:r6(fee),fundingUSD:r6(funding),netUSD:r6(pnl+fee+funding),rows:mine.length,
+    closes:mine.filter(r=>r.incomeType==='REALIZED_PNL').length,at:now,source:'EXCHANGE'};
+   delete p.realizedDirtyAt;changed=true;
+  }
+  return changed;
+ }
+ /** Manual trades rebuilt from BingX income that no ledger covered (pnl_attribution.mjs reconcileMissing), marked
+  * source EXCHANGE_RECONCILE. A record already here, or one whose income rows were already claimed, is skipped; the
+  * rows are claimed so a later settlement never counts them twice. Returns the number added. */
+ addReconciled(records){
+  const claimed=new Set(this.store.claimed),ids=new Set(this.store.closed.map(x=>x.id));let added=0;
+  for(const r of Array.isArray(records)?records:[]){
+   if(!r?.id||ids.has(r.id)||!Array.isArray(r.incomeIds)||!r.incomeIds.length||r.incomeIds.some(k=>claimed.has(k)))continue;
+   if(!(num(r.netUSD)!=null&&num(r.openedAt)>0&&num(r.closedAt)>=r.openedAt))continue;
+   const {incomeIds,...rest}=r;
+   this.store.closed.push({...rest,origin:'manual',status:'CLOSED',netSource:'EXCHANGE_RECONCILE',settledAt:this.now()});
+   for(const k of incomeIds){this.store.claimed.push(k);claimed.add(k)}
+   ids.add(r.id);added++;
+   this.#event('MANUAL_RECONCILED',{symbol:r.symbol,netUSD:r.netUSD,observedAt:r.closedAt});
+  }
+  if(added){this.store.closed.sort((a,b)=>a.closedAt-b.closedAt);this.#save()}
+  return added;
  }
 
  setTradeNote(id,{note='',tags=[]}={}){

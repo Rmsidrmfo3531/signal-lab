@@ -4,6 +4,7 @@
 // Pure functions, zero network / I/O.
 
 import {displaySymbol} from './public/symbol_display.js';
+import {tradeNet,ownerOf,SETTLED_SOURCES} from './pnl_attribution.mjs';
 
 const KST_MS=9*3600000;
 const r2=v=>Math.round(Number(v)*100)/100;
@@ -139,23 +140,26 @@ const ORIGIN_BUCKETS=[
 
 export function buildCopyAnalytics({copyClosed=[],manualClosed=[],scalpClosed=[],dailyByDay=null,equityUSD=null,confirmedOnly=true,exchangeCosts=null}={}){
  const ok=x=>x&&!x.archivedFromHistory&&x.netUSD!=null&&String(x.netUSD).trim()!==''&&Number.isFinite(Number(x.netUSD))
-  &&(!confirmedOnly||['EXCHANGE','EXCHANGE_FILLS'].includes(x.netSource));
+  &&(!confirmedOnly||SETTLED_SOURCES.has(x.netSource));
 
  const mapTrade=(x,origin)=>{
   const rz=x.realized&&typeof x.realized==='object'?x.realized:null;
   const pnlRaw=fin(x.pnlUSD)?x.pnlUSD:(rz&&fin(rz.pnlUSD)?rz.pnlUSD:null);
   const feeRaw=fin(x.feeUSD)?x.feeUSD:(rz&&fin(rz.feeUSD)?rz.feeUSD:null);
   const fundRaw=fin(x.fundingUSD)?x.fundingUSD:(rz&&fin(rz.fundingUSD)?rz.fundingUSD:null);
+  // After fees (user 2026-11-30): an estimate taken before fees has its estimated fee taken off; a copy record linked to a
+  // manual position counts as manual.
+  const v=rz?null:tradeNet(x);
   return {
    symbol:displaySymbol(x.symbol).toUpperCase(),
-   origin,
+   origin:origin==='scalp'?'scalp':ownerOf(x,origin),
    direction:x.direction||null,
    leverage:Number(x.leverage)>0?Number(x.leverage):null,
    openedAt:Number(x.openedAt)||Number(x.createdAt)||Number(x.closedAt)||0,
    closedAt:Number(x.closedAt)||0,
-   netUSD:Number(x.netUSD),
-   pnlUSD:pnlRaw!=null?Number(pnlRaw):null,
-   feeUSD:feeRaw!=null?Number(feeRaw):null,
+   netUSD:v?.netUSD!=null?v.netUSD:Number(x.netUSD),
+   pnlUSD:pnlRaw!=null?Number(pnlRaw):v?.grossUSD??null,
+   feeUSD:feeRaw!=null?Number(feeRaw):v?.feeUSD??null,
    fundingUSD:fundRaw!=null?Number(fundRaw):null,
   };
  };
@@ -295,7 +299,7 @@ export function exportCopyTradesCSV({copyClosed=[],manualClosed=[],scalpClosed=[
   return '"'+s.replaceAll('"','""')+'"';
  }
  const rows=[
-  ...(Array.isArray(copyClosed)?copyClosed:[]).filter(x=>x&&!x.archivedFromHistory).map(x=>({...x,_origin:'카피'})),
+  ...(Array.isArray(copyClosed)?copyClosed:[]).filter(x=>x&&!x.archivedFromHistory).map(x=>({...x,_origin:x.manualLinked===true?'수동(비율연결)':'카피'})),
   ...(Array.isArray(manualClosed)?manualClosed:[]).filter(x=>x&&!x.archivedFromHistory).map(x=>({...x,_origin:'수동'})),
   ...(Array.isArray(scalpClosed)?scalpClosed:[]).filter(x=>x&&!x.archivedFromHistory).map(x=>({...x,_origin:'단타'})),
  ].sort((a,b)=>(Number(b.closedAt)||0)-(Number(a.closedAt)||0));

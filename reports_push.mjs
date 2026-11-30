@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {execFile} from 'node:child_process';
+import {tradeNet,SETTLED_SOURCES} from './pnl_attribution.mjs';
 
 // git gets only what it needs (never the server's keys or tokens from the environment).
 const run=(cwd,args,env)=>new Promise((ok,fail)=>execFile('git',args,{cwd,env:{PATH:process.env.PATH,HOME:process.env.HOME,LANG:'C',...env},timeout:60000},(e,out,err)=>e?fail(Error(String(err||e.message).trim().split('\n').pop())):ok(String(out).trim())));
@@ -35,13 +36,17 @@ export function ledgerSummary(store,{now=Date.now(),equityUSD=null,settlementOf=
  const origin=store.origin==='manual'?'manual':null;
  const closed=(store.closed||[]).filter(x=>x&&x.test!==true&&!x.archivedFromHistory).sort((a,b)=>(a.closedAt||0)-(b.closedAt||0));
  const open=Array.isArray(store.open)?store.open:Object.values(store.positions||{});
- let cum=0,peak=0,maxDD=0,wins=0,known=0,settled=0,confirmedWins=0,confirmedNet=0,estimated=0,unknown=0,pending=0;
+ // netUSD everywhere is after fees (user 2026-11-30 "진행"): realized + fees + funding. Settled trades keep the exchange's
+ // own figure; a copy estimate taken before fees has an estimated fee taken off (tradeNet, pnl_attribution.mjs).
+ let cum=0,peak=0,maxDD=0,wins=0,known=0,settled=0,confirmedWins=0,confirmedNet=0,estimated=0,unknown=0,pending=0,fees=0,gross=0,feeEstimated=0;
+ const linked={trades:0,netUSD:0};
  for(const x of closed){
   if(x.netSource==='PENDING'){pending++;continue}
-  const n=Number(x.netUSD);
-  if(x.netSource==='UNKNOWN'||x.netUSD==null||String(x.netUSD).trim()===''||!Number.isFinite(n)){unknown++;continue}
-  known++;
-  if(['EXCHANGE','EXCHANGE_FILLS'].includes(x.netSource)){settled++;confirmedNet+=n;if(n>0)confirmedWins++}else estimated++;
+  const v=tradeNet(x),n=v.netUSD;
+  if(x.netSource==='UNKNOWN'||n==null){unknown++;continue}
+  known++;fees+=v.feeUSD??0;gross+=v.grossUSD??n;if(v.feeEstimated)feeEstimated++;
+  if(x.manualLinked===true){linked.trades++;linked.netUSD+=n}
+  if(SETTLED_SOURCES.has(x.netSource)){settled++;confirmedNet+=n;if(n>0)confirmedWins++}else estimated++;
   if(n>0)wins++;cum+=n;peak=Math.max(peak,cum);maxDD=Math.max(maxDD,peak-cum);
  }
  const week=now-7*86400000,events=(store.events||[]).filter(e=>e&&(e.at||0)>=week);
@@ -49,14 +54,23 @@ export function ledgerSummary(store,{now=Date.now(),equityUSD=null,settlementOf=
  return {equityUSD:num(equityUSD),closedCount:closed.length,settled,estimated,unknown,pending,winRateSample:known,wins,
   confirmedWinRatePct:settled?Math.round(confirmedWins/settled*1000)/10:null,confirmedNetUSD:settled?num(confirmedNet):null,
   winRatePct:known?Math.round(wins/known*1000)/10:null,netUSD:known?num(cum):null,maxDrawdownUSD:known?num(maxDD):null,killed:store.killed===true,
+  netIncludesFees:true,grossUSD:known?num(gross):null,feeUSD:known?num(fees):null,feeEstimatedTrades:feeEstimated,
+  // Copy records linked to a manual position (user 2026-11-26 ratio follow) hold the user's own quantity: manual results.
+  ...(linked.trades?{manualLinked:{trades:linked.trades,netUSD:num(linked.netUSD)},copyOnlyNetUSD:num(cum-linked.netUSD)}:{}),
   trades:closed.slice(-100).map(x=>{const settlement=settlementOf(x);return { ...(origin?{origin}:{}),...(x.kind?{kind:x.kind}:{}),symbol:x.symbol,direction:x.direction,leverage:x.leverage??null,openedAt:x.openedAt??x.createdAt??null,closedAt:x.closedAt??null,closeReason:shortReason(x.closeReason),
    avg:num(x.avg),adds:x.scaleIn?.count??(typeof x.adds==='number'?x.adds:Array.isArray(x.adds)?x.adds.filter(a=>a?.filled).length:null),reduces:x.reduces??null,tpHits:x.tpHits??null,
-   netUSD:num(x.netUSD),netSource:x.netSource??null,theirPnlUSD:num(x.theirPnlUSD),
+   ...(()=>{const v=tradeNet(x);return {netUSD:num(v.netUSD),grossUSD:num(v.grossUSD),feeUSD:num(v.feeUSD),fundingUSD:num(v.fundingUSD),estimated:v.estimated,
+    ...(x.netSource==='ESTIMATE_BEFORE_FEES'?{ledgerNetUSD:num(x.netUSD)}:{})}})(),
+   netSource:x.netSource??null,theirPnlUSD:num(x.theirPnlUSD),
+   ...(x.manualLinked===true?{manualLinked:true,attribution:'manual'}:{}),
    ...(settlement?{settlement:{state:shortReason(settlement.state),checkedAt:num(settlement.checkedAt),...(settlement.error?{error:shortReason(settlement.error)}:{})}}:{}),
    ...(origin?{maxSize:num(x.maxSize),estimateUSD:num(x.estimateUSD),adoptedAtStart:x.adoptedAtStart===true,mergedIntoCopy:Boolean(x.mergedIntoCopy)}:{})}}),
   open:open.filter(p=>p&&p.status!=='CLOSED').map(p=>({...(origin?{origin}:{}),symbol:p.symbol,direction:p.direction,leverage:p.leverage??null,openedAt:p.openedAt??p.createdAt??null,avg:num(p.avg),
    adds:p.scaleIn?.count??(typeof p.adds==='number'?p.adds:null),stop:p.stopLossEnabled===false?null:num(p.stop),
-   ...(p.stopLossEnabled===false?{riskReference:num(p.initialStop??p.stop),unrealizedUSD:num(p.unrealized)}:{})})),
+   ...(p.stopLossEnabled===false?{riskReference:num(p.initialStop??p.stop),unrealizedUSD:num(p.unrealized)}:{}),
+   ...(p.manualLinked===true?{manualLinked:true,attribution:'manual'}:{}),
+   // A position still open with partial closes already realized (manual ledger, fees and funding included).
+   ...(p.realizedOpen&&p.realizedOpen.netUSD!=null?{realizedOpenUSD:num(p.realizedOpen.netUSD),realizedOpenFeeUSD:num(p.realizedOpen.feeUSD),realizedOpenCloses:p.realizedOpen.closes??null}:{})})),
   eventCounts7d:counts,
   // Skips and errors of the last 7 days with their reason (user 2026-11-17: "오류로 못 들어간 건지 분석해서 못 들어간 건지").
   issues:events.filter(e=>['SKIPPED','ADD_SKIPPED','ERROR','STOP_NOT_SET','LATE_ENTRY','ENTRY_RETRY_MIN','ENTRY_RETRY','ADD_RETRY','CLOSE_RETRY','RETRY_ABANDONED','ENTRY_NOT_FILLED','UNCONFIRMED_ADOPT'].includes(e.type)).slice(-150).map(e=>({type:e.type,at:e.at,symbol:e.symbol??null,direction:e.direction??null,kind:e.kind??null,
@@ -73,9 +87,11 @@ function assertNoSecrets(text,label){
 
 /** The report object (also used by tests to prove nothing secret is included). */
 // scalp: the 되돌림 단타 journal summary (scalp_journal.mjs summarizeJournal), when given.
-export function buildReport({readiness,insights,journal=[],records=[],scalp=null,ledgers={},exchange=null,now=Date.now()}){
+export function buildReport({readiness,insights,journal=[],records=[],scalp=null,ledgers={},exchange=null,pnlPeriods=null,now=Date.now()}){
  // exchange = the BingX accounts' own income history and balance (exchange_pnl.mjs), the exact result.
  const report={generatedAt:new Date(now).toISOString(),readiness,insights,...(scalp?{scalp}:{}),...(exchange?{exchange}:{}),
+  // The real account's income split copy / manual / mixed / unattributed (pnl_attribution.mjs periodSummary).
+  ...(pnlPeriods?{pnlPeriods}:{}),
   journal:journal.filter(x=>x.source==='LIVE_AUTO').map(({id,...x})=>x),
   trades:records.filter(r=>r.status==='CLOSED'&&r.test!==true).map(tradeSummary),
   open:records.filter(r=>r.status==='OPEN'&&r.test!==true).map(r=>({symbol:r.symbol,direction:r.direction,createdAt:r.createdAt,pattern:r.signal?.pattern??null})),

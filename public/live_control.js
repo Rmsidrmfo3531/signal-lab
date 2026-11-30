@@ -227,7 +227,10 @@ export function venuePositionsHTML(c,copyOpen=[]){
   const ofBtn=`<button type="button" class="vp-act-btn" data-open-orderflow="${sym}" title="이 종목의 호가·CVD·청산맵(FireCharts 호가 히트맵·금액대별 새우~고래 CVD·추정 청산맵) 보기">수급/CVD</button>`;
   return `<div class="vp-actions"><button type="button" class="vp-act-btn trade" data-trade-fill data-pos-symbol="${sym}" data-pos-lev="${lev}" data-pos-mm="${mmMode}" title="이 종목을 수동 주문 패널에 불러오기">주문/추매</button>${ofBtn}<button type="button" class="vp-act-btn" data-pos-action="CLOSE_HALF" data-pos-symbol="${sym}" data-pos-dir="${dir}" data-pos-size="${sz}" title="보유 수량의 50% 시장가 부분 청산">50% 청산</button><button type="button" class="vp-act-btn danger" data-pos-action="CLOSE_ALL" data-pos-symbol="${sym}" data-pos-dir="${dir}" data-pos-size="${sz}" title="해당 포지션 전량 시장가 청산">전량</button><button type="button" class="vp-act-btn" data-pos-action="BREAKEVEN_STOP" data-pos-symbol="${sym}" data-pos-dir="${dir}" data-pos-size="${sz}"${inProfit?'':' disabled'} title="${inProfit?'평균 진입가+왕복 수수료에 본전 스탑 설정':'수익 구간에서만 본전 스탑 가능'}">본전 스탑</button>${slBtn}${trBtn}</div>`;
  };
- const row=p=>{const r=info(p),isMan=p.origin!=='copy'&&p.origin!=='scalp';return `<li class="${isMan?'vp-manual':''}">${symTag(p.symbol)}${badge(p)}${stopBadge(p)}${trBadge(p)}${side(p.direction)}<span>${esc(p.leverage??'—')}배 ${mm(p)}</span><span>수량 ${esc(qtyFmt(p.size))} · 평단 ${px(p.avg)}</span><span class="muted">현재 ${px(p.mark)} · 증거금 ${usdv(p.margin)}${p.liquidation?` · 청산 ${px(p.liquidation)}`:''}${r?` · 추매 ${esc(r.adds||0)}회 · 부분청산 ${partialCount(r)} · ${heldTxt(r)}`:''}</span><b class="${cls(p.unrealized)} end">${money(p.unrealized)} <small>${pct(p.roePct)}</small></b>${posActions(p)}</li>`};
+ // Partial closes already realized on a still-open manual position, after fees (user 2026-11-30, BTW).
+ const realizedTxt=p=>p.realizedOpen&&fin(p.realizedOpen.netUSD)&&(Number(p.realizedOpen.closes)>0||Number(p.realizedOpen.netUSD)!==0)
+  ?`<small class="vp-realized" data-realized-open title="부분 청산·수수료·펀딩까지 거래소 자금 내역 기준">실현 <b class="${cls(p.realizedOpen.netUSD)}">${money(p.realizedOpen.netUSD)}</b> (수수료 포함${fin(p.realizedOpen.feeUSD)?` · 수수료 ${money(p.realizedOpen.feeUSD)}`:''})</small>`:'';
+ const row=p=>{const r=info(p),isMan=p.origin!=='copy'&&p.origin!=='scalp';return `<li class="${isMan?'vp-manual':''}">${symTag(p.symbol)}${badge(p)}${stopBadge(p)}${trBadge(p)}${side(p.direction)}<span>${esc(p.leverage??'—')}배 ${mm(p)}</span><span>수량 ${esc(qtyFmt(p.size))} · 평단 ${px(p.avg)}</span><span class="muted">현재 ${px(p.mark)} · 증거금 ${usdv(p.margin)}${p.liquidation?` · 청산 ${px(p.liquidation)}`:''}${r?` · 추매 ${esc(r.adds||0)}회 · 부분청산 ${partialCount(r)} · ${heldTxt(r)}`:''}</span><b class="${cls(p.unrealized)} end">${money(p.unrealized)} <small>${pct(p.roePct)}</small></b>${realizedTxt(p)}${posActions(p)}</li>`};
 
  const table=`<table class="copy-table vp-table vp-two-row only-desk">
   <colgroup><col style="width:26%"><col style="width:12%"><col style="width:12%"><col style="width:17%"><col style="width:18%"><col style="width:15%"></colgroup>
@@ -243,7 +246,7 @@ export function venuePositionsHTML(c,copyOpen=[]){
     <td><small>증거금</small><b>${usdv(p.margin)}</b></td>
     <td><small title="부분청산은 실제 수량을 줄인 횟수이며 익절 여부와는 별개입니다.">추매 · 부분청산</small><b>${r?esc(r.adds||0)+'회':'—'} · ${partialCount(r)}</b></td>
     <td class="num"><small>보유</small><b>${r?heldTxt(r):'—'}</b></td>
-    <td class="num"><small>미실현 · 수익률</small><b class="${cls(p.unrealized)}">${money(p.unrealized)} <span class="vp-roe ${cls(p.roePct)}">(${pct(p.roePct)})</span></b></td>
+    <td class="num"><small>미실현 · 수익률</small><b class="${cls(p.unrealized)}">${money(p.unrealized)} <span class="vp-roe ${cls(p.roePct)}">(${pct(p.roePct)})</span></b>${realizedTxt(p)}</td>
     <td class="num"><small>청산가</small><b>${px(p.liquidation)}</b></td>
    </tr>`;
   }).join('')}</tbody></table>`;
@@ -324,26 +327,68 @@ export function analyticsHTML(a){
 // on the real account (manual_ledger.mjs) are listed and counted like copy trades, marked 수동. Page totals only:
 // the copy loss limit, margin limits and copy decisions are computed on the server from the copy ledger alone.
 export function mergedCloses(c){
- const copy=(c?.closed||[]).map(x=>x.origin==='manual'||x.origin==='scalp'?x:{...x,origin:'copy'});
+ // A copy record linked to a manual position (ratio follow, user 2026-11-26) holds the user's own quantity: 수동 (user 2026-11-30).
+ const copy=(c?.closed||[]).map(x=>x.origin==='manual'||x.origin==='scalp'?x:x.manualLinked===true?{...x,origin:'manual',linked:true}:{...x,origin:'copy'});
  const manual=(c?.manual?.closed||[]).map(x=>({...x,origin:'manual'}));
  const scalp=c?.mode==='LIVE'&&c?.liveScalp?.mode==='LIVE'?(c.liveScalp.closed||[]).map(x=>({...x,origin:'scalp'})):[];
  return [...copy,...manual,...scalp].sort((a,b)=>(Number(b.closedAt)||0)-(Number(a.closedAt)||0));
 }
 /** Totals of the closes the page counts: every copy close (as before), every settled manual close, and live scalp closes.
  * {all, copy, manual, scalp}: n, wins, net, gross, loss; plus pending manual closes. */
-const confirmedCopyResult=x=>['EXCHANGE','EXCHANGE_FILLS'].includes(x.netSource)&&fin(x.netUSD)&&String(x.netUSD).trim()!=='';
+const confirmedCopyResult=x=>['EXCHANGE','EXCHANGE_FILLS','EXCHANGE_RECONCILE'].includes(x.netSource)&&fin(x.netUSD)&&String(x.netUSD).trim()!=='';
+/** The result after fees the server attached (x.pnl, pnl_attribution.mjs tradeNet), else the ledger's own figure. */
+export const netOf=x=>fin(x?.pnl?.netUSD)?Number(x.pnl.netUSD):fin(x?.netUSD)?Number(x.netUSD):null;
+/** "총 +$X · 수수료 −$Y" under a result; 추정 when the fee (or the result) is estimated. */
+export function netDetail(x,money=v=>`${v>=0?'+':'−'}$${Math.abs(v).toFixed(2)}`){
+ const v=x?.pnl;if(!v||!fin(v.netUSD))return '';
+ const parts=[];
+ if(fin(v.grossUSD))parts.push(`총 ${money(Number(v.grossUSD))}`);
+ if(fin(v.feeUSD))parts.push(`수수료 ${v.feeEstimated?'추정 ':''}${money(Number(v.feeUSD))}${v.feeEstimated&&fin(v.feeRate)?` (${(Number(v.feeRate)*100).toFixed(2)}%)`:''}`);
+ if(fin(v.fundingUSD)&&Number(v.fundingUSD)!==0)parts.push(`펀딩 ${money(Number(v.fundingUSD))}`);
+ return parts.length?`<small class="net-detail">${esc(parts.join(' · '))}</small>`:'';
+}
 export function copyStats(c,{confirmedOnly=false}={}){
  const one=list=>{
   const known=list.filter(x=>confirmedOnly?confirmedCopyResult(x):!['PENDING','UNKNOWN'].includes(x.netSource)&&x.netUSD!=null&&String(x.netUSD).trim()!==''&&fin(x.netUSD));
-  const values=known.map(x=>Number(x.netUSD)),wins=values.filter(x=>x>0),losses=values.filter(x=>x<0);
-  const sum=rows=>rows.reduce((a,x)=>a+x,0),confirmed=known.filter(x=>['EXCHANGE','EXCHANGE_FILLS'].includes(x.netSource)).map(x=>Number(x.netUSD));
+  // After fees (user 2026-11-30 "진행"): settled = the exchange's own net; an estimate has its estimated fee taken off.
+  const values=known.map(netOf),wins=values.filter(x=>x>0),losses=values.filter(x=>x<0);
+  const sum=rows=>rows.reduce((a,x)=>a+x,0),confirmed=known.filter(confirmedCopyResult).map(netOf);
+  const fee=sum(known.map(x=>fin(x.pnl?.feeUSD)?Number(x.pnl.feeUSD):0)),grossAll=sum(known.map(x=>fin(x.pnl?.grossUSD)?Number(x.pnl.grossUSD):netOf(x)));
   const settled=confirmed.length;
   const pending=list.filter(x=>x.netSource==='PENDING').length;
-  return {n:known.length,wins:wins.length,net:sum(values),gross:sum(wins),loss:-sum(losses),
+  return {n:known.length,wins:wins.length,net:sum(values),gross:sum(wins),loss:-sum(losses),fee,grossAll,
    settled,confirmedNet:sum(confirmed),confirmedWins:confirmed.filter(x=>x>0).length,estimated:known.length-settled,pending,unknown:list.length-known.length-pending};
  };
  const all=mergedCloses(c),copy=one(all.filter(x=>x.origin==='copy')),manual=one(all.filter(x=>x.origin==='manual')),scalp=one(all.filter(x=>x.origin==='scalp')),totals=one(all);
  return {all:totals,copy,manual,scalp,pending:totals.pending};
+}
+/** Period card (user 2026-11-30 "진행"): since the start date and the last 7 days, BingX income split by owner after fees.
+ * The rows add up to the exchange total; whatever no ledger trade holds is shown as 미귀속 with its reason. */
+export function pnlPeriodsHTML(pp){
+ if(!pp)return '';
+ const money=v=>!fin(v)?'—':`${Number(v)>=0?'+':'−'}$${Math.abs(Number(v)).toFixed(2)}`,cls=v=>!fin(v)?'':Number(v)>0?'paper-profit':Number(v)<0?'paper-loss':'';
+ const head='<h5 class="copy-sub">기간별 손익 <small>거래소 자금 내역 · 수수료·펀딩 포함</small></h5>';
+ if(!Array.isArray(pp.periods))return `<section class="pnl-periods" data-pnl-periods>${head}<p class="empty-small">${pp.error&&pp.error!=='LOADING'?`거래소 내역을 읽지 못했습니다 (${esc(pp.error)})`:'거래소 내역 불러오는 중…'}</p></section>`;
+ const REASONS={BEFORE_LEDGER:'원장 시작 전',NO_LEDGER:'원장에 없음'};
+ const line=(label,s,extra='',title='')=>`<tr${title?` title="${esc(title)}"`:''}><td>${label}${extra}</td><td class="num"><b class="${cls(s.netUSD)}">${money(s.netUSD)}</b></td><td class="num">${money(s.pnlUSD)}</td><td class="num ${cls(s.feeUSD)}">${money(s.feeUSD)}</td></tr>`;
+ const card=p=>{
+  const L=p.ledger||{},u=p.unattributed||{},reasons=Object.entries(u.reasons||{}).filter(([,v])=>Math.abs(v)>=0.005).map(([k,v])=>`${REASONS[k]||k} ${money(v)}`).join(' · ');
+  const open=fin(p.manual?.openRealizedUSD)&&Math.abs(p.manual.openRealizedUSD)>=0.005?` <small class="muted">열린 포지션 부분 실현 ${money(p.manual.openRealizedUSD)} 포함</small>`:'';
+  const rows=[
+   line('카피',p.copy,` <small class="muted">${esc(L.copy?.trades??0)}건</small>`),
+   line('수동',p.manual,` <small class="muted">${esc(L.manual?.trades??0)}건${L.manual?.linked?` · 비율연결 ${esc(L.manual.linked)}`:''}</small>${open}`),
+   ...(p.scalp?.rows?[line('단타',p.scalp)]:[]),
+   ...(p.mixed?.rows?[line('카피·수동 겹침',p.mixed,' <small class="muted">같은 자리를 함께 써 나눌 수 없음</small>')]:[]),
+   line('미귀속',u,reasons?` <small class="muted">${esc(reasons)}</small>`:' <small class="muted">없음</small>','어느 원장 거래 시간에도 들지 않는 거래소 손익'),
+  ].join('');
+  const ex=p.exchange||{};
+  return `<div class="pp-card" data-period="${esc(p.key)}"><div class="pp-head"><b>${esc(p.label)}</b> <span>거래소 <b class="${cls(ex.netUSD)}">${money(ex.netUSD)}</b></span> <small class="muted">총 ${money(ex.pnlUSD)} · 수수료 ${money(ex.feeUSD)}${fin(ex.fundingUSD)&&Number(ex.fundingUSD)!==0?` · 펀딩 ${money(ex.fundingUSD)}`:''}</small></div>
+  <div class="copy-table-scroll"><table class="copy-table pp-table"><thead><tr><th>구분</th><th class="num">순손익</th><th class="num">총손익</th><th class="num">수수료</th></tr></thead><tbody>${rows}</tbody>
+  <tfoot><tr><td>합계</td><td class="num"><b class="${cls(ex.netUSD)}">${money(ex.netUSD)}</b></td><td class="num">${money(ex.pnlUSD)}</td><td class="num">${money(ex.feeUSD)}</td></tr></tfoot></table></div>
+  <p class="pp-check ${p.reconciles?'muted':'live-warn-text'}">${p.reconciles?'✓ 카피 + 수동 + 미귀속 = 거래소 합계':'⚠ 합계가 거래소와 다릅니다'}</p></div>`;
+ };
+ const stamp=fin(pp.incomeAt)?`<p class="copy-stamp">${esc(new Date(Number(pp.incomeAt)).toLocaleTimeString('ko-KR',{hour12:false}))} 거래소 내역 기준${pp.error?` · <span class="cal-err">갱신 실패 (${esc(pp.error)})</span>`:''}</p>`:'';
+ return `<section class="pnl-periods" data-pnl-periods aria-label="기간별 손익">${head}${pp.periods.map(card).join('')}${stamp}</section>`;
 }
 // Monthly BingX P&L in KST, with Monday-first weeks.
 const KST_MS=9*3600000;
@@ -429,7 +474,7 @@ export function pnlCalendarHTML(daily,{now=Date.now()}={}){
  <span>최고 ${day(best)}</span><span>최저 ${day(worst)}</span></div>`+(loaded&&!complete&&points.length?`<p class="cal-note">조회된 기간 ${points[0].date} ~ ${points.at(-1).date}</p>`:'');
  const resetNote=resetDay?`<p class="cal-note">집계 시작 ${resetDay} ${hhmm(daily.resetAt)} KST</p>`:'';
  const label=complete?`${month}월 누적 PNL`:'조회된 기간 누적 PNL';
- return `<section class="pnl-cal" aria-label="월별 손익"><h5 class="copy-sub">일별 손익 <small>거래소 기준 · 카피+수동</small></h5>
+ return `<section class="pnl-cal" aria-label="월별 손익"><h5 class="copy-sub">일별 손익 <small>거래소 기준 · 카피+수동 · 수수료·펀딩 포함</small></h5>
  <div class="cal-head"><button type="button" class="outline-btn small" data-cal-month="-1" aria-label="이전 달"${ym<=floor?' disabled':''}>‹</button><strong>${year}년 ${month}월</strong><button type="button" class="outline-btn small" data-cal-month="1" aria-label="다음 달"${ym>=currentMonth?' disabled':''}>›</button></div>
  <div class="cal-grid" data-cal-ym="${ym}">${'월화수목금토일'.split('').map((d,i)=>`<span class="cal-dow${i>4?' cal-we':''}">${d}</span>`).join('')}${weeks.flat().map(cell).join('')}</div>${foot}${pnlCurve(points,label)}${resetNote}<p class="cal-state">${state}</p></section>`;
 }
@@ -589,7 +634,9 @@ export function copyHTML(c){
  const netTitle=exNet!=null?' title="BingX 거래소 기준 실현 손익 + 수수료 + 펀딩 합계 (미확정 원장 왜곡 없음)"':'';
  const stats=`<div class="copy-stats">${isLive?stat('잔고',usd(f?.equity)):''}${stat('사용 가능',usd(f?.available))}${liveFixedVal?stat('카피 방식',liveFixedVal):liveRatioVal?stat('카피 비율',liveRatioVal):''}${vpList?'':stat('미실현',money(open.length?unreal:null),`class="${cls(unreal)}"`)}
   ${stat(isLive?'정산 확인':'종료',counted+'건')}${stat('승률',counted?Math.round(wins/counted*100)+'%':'—')}${stat('PF',loss>0?(gross/loss).toFixed(2):counted?'∞':'—')}${stat(exNet!=null?'누적 손익 (거래소)':'누적 손익',money(displayNet),`class="${cls(displayNet)}"${netTitle}`)}</div>`+
-  (c.manual?`<p class="copy-split">카피 <b class="${cls(st.copy.net)}">${money(st.copy.n?st.copy.net:null)}</b> (${st.copy.n}건)${st.scalp?.n>0||c.liveScalp?.mode==='LIVE'?` · 단타 <b class="${cls(st.scalp.net)}">${money(st.scalp.n?st.scalp.net:null)}</b> (${st.scalp.n}건)`:''} · 수동 <b class="${cls(st.manual.net)}">${money(st.manual.n?st.manual.net:null)}</b> (${st.manual.n}건)${st.pending?` · <span class="muted">정산 중 ${st.pending}건</span>`:''}${exNet!=null&&unsettledCount>0?` · <span class="muted">원장 미확정 ${unsettledCount}건 제외</span>`:''}</p>`:'')+
+  (c.manual?`<p class="copy-split">카피 <b class="${cls(st.copy.net)}">${money(st.copy.n?st.copy.net:null)}</b> (${st.copy.n}건)${st.scalp?.n>0||c.liveScalp?.mode==='LIVE'?` · 단타 <b class="${cls(st.scalp.net)}">${money(st.scalp.n?st.scalp.net:null)}</b> (${st.scalp.n}건)`:''} · 수동 <b class="${cls(st.manual.net)}">${money(st.manual.n?st.manual.net:null)}</b> (${st.manual.n}건)${st.pending?` · <span class="muted">정산 중 ${st.pending}건</span>`:''}${exNet!=null&&unsettledCount>0?` · <span class="muted">원장 미확정 ${unsettledCount}건 제외</span>`:''}</p>
+   <p class="copy-split muted" data-fee-split>수수료 포함 · 총 ${money(st.all.n?st.all.grossAll:null)} · 수수료 카피 ${money(st.copy.n?st.copy.fee:null)}${st.scalp?.n>0?` · 단타 ${money(st.scalp.fee)}`:''} · 수동 ${money(st.manual.n?st.manual.fee:null)}</p>`:'')+
+  (isLive?pnlPeriodsHTML(c.pnlPeriods):'')+
   (!isLive&&(st.all.n||st.all.unknown)?`<p class="copy-rules muted">거래소 확인 ${st.all.settled}건 · 추정 ${st.all.estimated}건${st.all.unknown?` · 손익 미확인 ${st.all.unknown}건`:''}</p>`:'');
  // Exchange margin usage (user decision 2026-11-24 17:34, alert only) and the copy listener's heartbeat (same day, "2번").
  const mu=isLive?c.marginAlert?.current:null,muLv=c.marginAlert?.levels||[];
@@ -607,9 +654,14 @@ export function copyHTML(c){
  const rules=`<details class="copy-rules-fold"><summary>규칙 보기</summary><p class="copy-rules">수량 ${c.sizing==='BALANCE_RATIO'?`트레이더 수량 × ${sizingBasis} ÷ $${Number(c.traderBalanceUSD).toLocaleString()} (최소 주문 미달 시 트레이더 1배 수량·추매 1배)`:c.sizing==='MIN_ORDER'?`첫 증거금 $${esc(c.firstMarginUSD??0)} (거래소 최소 주문보다 작으면 최소 주문), 추매는 트레이더 비율`:`첫 증거금 $${esc(c.marginUSD)} 고정 · 추매는 트레이더 비율대로 (1·1·2·4·8)`} · 추매 최대 ${esc(c.maxAdds??10)}회 · 손절 ${c.stops?`포지션당 잔고 ${esc(c.maxLossPct)}%`:'없음(트레이더 청산만)'} · 한도 증거금 ${esc(c.maxTotalMarginPct)}%·손실 ${esc(c.ledgerLossPct)}%</p></details>`;
  const row=p=>`<li>${symTag(p.symbol)}${p.closing?'<small>청산 중</small>':''}${side(p.direction)}<span>${esc(p.leverage)}배</span><span>수량 ${esc(p.qty)}${p.avg?` · 평단 ${esc(p.avg)}`:''}</span><span>추매 ${esc(p.adds||0)}회 · 부분청산 ${p.reduces==null?'—':esc(p.reduces)+'회'}</span><span class="muted">${held(p.openedAt,Date.now())}째</span>${p.unrealized!=null?`<b class="${cls(p.unrealized)} end">${money(p.unrealized)}</b>`:''}</li>`;
  // Manual closes: the yellow 수동 badge; live scalp closes: the 단타 badge; the result is BingX's own (income) unless marked 추정 / 정산 중.
- const isMan=x=>x.origin==='manual',isScalp=x=>x.origin==='scalp',manBadge=x=>isMan(x)?'<span class="vp-badge manual">수동</span>':isScalp(x)?'<span class="vp-badge scalp">단타</span>':'';
- const result=x=>isLive&&!confirmedCopyResult(x)?(isScalp(x)&&x.netSource==='ESTIMATE'&&fin(x.netUSD)?`추정 ${money(x.netUSD)}`:'<span class="muted">정산 미확정</span>'):x.netSource==='PENDING'?`<span class="muted" title="거래소 손익 내역을 기다리는 중">정산 중</span>`
-  :x.netUSD==null?'<span class="muted">확인 불가</span>':money(x.netUSD);
+ const isMan=x=>x.origin==='manual',isScalp=x=>x.origin==='scalp',manBadge=x=>isScalp(x)?'<span class="vp-badge scalp">단타</span>':!isMan(x)?'':x.linked?'<span class="vp-badge manual" title="카피가 비율 연결한 내 수동 포지션 (카피 진입 생략) — 수동으로 집계">수동·비율연결</span>'
+  :x.netSource==='EXCHANGE_RECONCILE'?'<span class="vp-badge manual" title="원장에 없던 거래를 BingX 자금 내역으로 복원">수동·복원</span>':'<span class="vp-badge manual">수동</span>';
+ // After fees (user 2026-11-30): settled = BingX's net; an estimate is net of an estimated fee and says 추정.
+ // The real account's totals still count settled trades only; an unsettled row shows its estimate after fees beside it.
+ const result=x=>isLive&&!confirmedCopyResult(x)?(x.netSource!=='PENDING'&&netOf(x)!=null?`<span class="muted" title="거래소 정산 전 — 수수료 추정치를 뺀 추정값 (합계에는 넣지 않음)">정산 미확정 · 추정 ${money(netOf(x))}</span>`:'<span class="muted">정산 미확정</span>')
+  :x.netSource==='PENDING'?`<span class="muted" title="거래소 손익 내역을 기다리는 중">정산 중</span>`
+  :netOf(x)==null?'<span class="muted">확인 불가</span>'
+  :x.pnl?.estimated?`추정 ${money(netOf(x))}`:money(netOf(x));
  const settlement=x=>{const s=x.settlement,state=s?.state??(confirmedCopyResult(x)?'CONFIRMED':SETTLEMENT_STATES[x.netSource]?x.netSource:'WAITING'),label=SETTLEMENT_STATES[state];
   return isLive&&label?`<small class="muted"${s?.error?` title="${esc(s.error)}"`:''}>${esc(label)}${s?.checkedAt?` · ${esc(when(s.checkedAt))} 조회`:''}</small>`:''};
  const manualMemo=x=>{
@@ -620,7 +672,7 @@ export function copyHTML(c){
   const btn=`<button type="button" class="note-edit-btn" data-manual-note-id="${esc(x.id)}" data-manual-note="${esc(x.note||'')}" data-manual-tags="${esc(tags.join(', '))}">${x.note||tags.length?'수정':'메모'}</button>`;
   return `<div class="trade-memo-line">${chips}${note}${btn}</div>`;
  };
- const done=x=>`<li class="${isMan(x)?'vp-manual':''}"><span class="muted">${when(x.closedAt)}</span>${symTag(x.symbol)}${manBadge(x)}${side(x.direction)}<span>추매 ${esc(x.adds||0)}회</span><span class="muted">${held(x.openedAt,x.closedAt)}</span>${x.theirPnlUSD!=null?`<small>트레이더 ${money(x.theirPnlUSD)}</small>`:''}${settlement(x)}<b class="${cls(x.netUSD)} end">${result(x)}</b>${manualMemo(x)}</li>`;
+ const done=x=>`<li class="${isMan(x)?'vp-manual':''}"><span class="muted">${when(x.closedAt)}</span>${symTag(x.symbol)}${manBadge(x)}${side(x.direction)}<span>추매 ${esc(x.adds||0)}회</span><span class="muted">${held(x.openedAt,x.closedAt)}</span>${x.theirPnlUSD!=null?`<small>트레이더 ${money(x.theirPnlUSD)}</small>`:''}${settlement(x)}<b class="${cls(netOf(x))} end">${result(x)}${netDetail(x,money)}</b>${manualMemo(x)}</li>`;
  // Entry failures and skips under the closes (user 2026-11-17 "코인 종목 / 롱,숏 / 진입 실패 이유"), 10 per page.
  const notesAll=(c.events||[]).filter(e=>['SKIPPED','ADD_SKIPPED','ERROR','STOP_NOT_SET','LATE_ENTRY','MANUAL_PROTECT_HOLD','MANUAL_ON_LANE','MANUAL_LINKED','MANUAL_RELEASED'].includes(e.type));
  // Collapsed by default, 5 per page (user 2026-11-18 "진입 실패·건너뜀 부분 너무 차지하는 비율이 크다").
@@ -632,7 +684,7 @@ export function copyHTML(c){
  const margin=p=>p.qty>0&&p.avg>0&&p.leverage>0?p.qty*p.avg/p.leverage:null,roe=p=>{const m=margin(p);return m&&p.unrealized!=null?p.unrealized/m*100:null};
  const pctText=v=>v==null?'—':`${v>=0?'+':'−'}${Math.abs(v).toFixed(1)}%`;
  const openTable=`<table class="copy-table only-desk"><thead><tr><th>종목</th><th>방향</th><th>배율</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">증거금</th><th class="num">추매 / 부분청산</th><th>보유</th><th class="num">미실현</th><th class="num">수익률</th></tr></thead><tbody>${open.map(p=>`<tr><td>${symTag(p.symbol)}${p.closing?' <small>청산 중</small>':''}</td><td>${side(p.direction)}</td><td>${esc(p.leverage)}배</td><td class="num">${esc(p.qty)}</td><td class="num">${esc(p.avg??'—')}</td><td class="num">${esc(p.mark?+Number(p.mark).toPrecision(6):'—')}</td><td class="num">${usd(margin(p))}</td><td class="num">${esc(p.adds||0)}회 / ${p.reduces==null?'—':esc(p.reduces)+'회'}</td><td class="muted">${held(p.openedAt,Date.now())}</td><td class="num"><b class="${cls(p.unrealized)}">${money(p.unrealized)}</b></td><td class="num ${cls(roe(p))}">${pctText(roe(p))}</td></tr>`).join('')}</tbody></table>`;
- const closedTable=`<table class="copy-table only-desk"><thead><tr><th>종료</th><th>종목</th><th>방향</th><th class="num">추매</th><th>보유 시간</th><th class="num">트레이더 손익</th><th class="num">내 손익</th>${isLive?'<th>정산 상태</th>':''}</tr></thead><tbody>${shown.map(x=>`<tr class="${isMan(x)?'vp-manual':''}"><td class="muted">${when(x.closedAt)}</td><td>${symTag(x.symbol)} ${manBadge(x)}${manualMemo(x)}</td><td>${side(x.direction)}</td><td class="num">${esc(x.adds||0)}회</td><td class="muted">${held(x.openedAt,x.closedAt)}</td><td class="num">${x.theirPnlUSD!=null?money(x.theirPnlUSD):'—'}</td><td class="num"><b class="${cls(x.netUSD)}">${result(x)}</b></td>${isLive?`<td>${settlement(x)||'—'}</td>`:''}</tr>`).join('')}</tbody></table>`;
+ const closedTable=`<table class="copy-table only-desk"><thead><tr><th>종료</th><th>종목</th><th>방향</th><th class="num">추매</th><th>보유 시간</th><th class="num">트레이더 손익</th><th class="num">내 손익 <small>(수수료 포함)</small></th>${isLive?'<th>정산 상태</th>':''}</tr></thead><tbody>${shown.map(x=>`<tr class="${isMan(x)?'vp-manual':''}"><td class="muted">${when(x.closedAt)}</td><td>${symTag(x.symbol)} ${manBadge(x)}${manualMemo(x)}</td><td>${side(x.direction)}</td><td class="num">${esc(x.adds||0)}회</td><td class="muted">${held(x.openedAt,x.closedAt)}</td><td class="num">${x.theirPnlUSD!=null?money(x.theirPnlUSD):'—'}</td><td class="num"><b class="${cls(netOf(x))}">${result(x)}</b>${netDetail(x,money)}</td>${isLive?`<td>${settlement(x)||'—'}</td>`:''}</tr>`).join('')}</tbody></table>`;
  // One time stamp per panel: the real-account page's (3 s refresh); the testnet page has its header time.
  const fresh=open.map(p=>p.markAt).filter(Boolean),updated=Math.max(f?.at||0,Number(c.venuePositionsAt)||0,...fresh);
  const deferredNote=c.deferredEntries>0?`<p class="copy-stamp">⏳ 업데이트 대기 중인 카피 신호 ${esc(c.deferredEntries)}건 (재시작 직후 처리)</p>`:'';
