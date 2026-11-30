@@ -1453,10 +1453,13 @@ export class ScalpExecutor{
      if(this.cur?.plan)Object.assign(this.cur.plan,{qty:plan.qty??null,riskUSD:plan.riskUSD??null,sizeMult:effectiveMult});
     }
    }
-   // TRADER_LADDER (tuned 2026-11-27): 4-step 2·2·4·8 ladder (50% capShare), full 1.0x in Asia/US and 0.5x in EU session.
+   // TRADER_LADDER (tuned 2026-11-27, grade-tier wired 2026-11-29): 4-step 2·2·4·8 ladder (base 50% capShare = A 1.0x),
+   // scaled by grade tier (B 0.75x, B+ 0.9x, A 1.0x, A+ 1.2x, S 1.4x) x EU session 0.5x, capped under per-symbol maxMarginPct.
    // TWO_PCT uses fixed wick SL + 2-stage TP (never TRADER_LADDER).
    if(!det.twoPct&&this.#management()===SCALP_MANAGEMENTS.LADDER){
-    const lad=await this.#ladderPlan({u,c,plan,funds,shared,lev,sizeMult:euMult,trigger:this.cur?.trigger??null});
+    const tierMult=!skipScore&&scoreTier.active?scoreTier.mult:1;
+    const ladderSizeMult=+(euMult*tierMult).toFixed(4);
+    const lad=await this.#ladderPlan({u,c,plan,funds,shared,lev,sizeMult:ladderSizeMult,trigger:this.cur?.trigger??null});
     if(!lad.ok)return skip(lad.reason,lad.detail);
     plan=lad.plan;
     if(this.cur?.plan)Object.assign(this.cur.plan,{qty:plan.qty,riskUSD:plan.riskUSD,management:SCALP_MANAGEMENTS.LADDER,ladderUnits:plan.ladder.units,unitMarginUSD:plan.ladder.unitMarginUSD,reserveMarginUSD:plan.ladder.reserveMarginUSD,spacingPct:plan.ladder.spacingPct});
@@ -1469,15 +1472,16 @@ export class ScalpExecutor{
   }catch(e){return skip(e?.code==='HTTP_429'?'HTTP_429':'ENTRY_SETUP_FAILED',e?.code||e?.message)}
   finally{this.reserved.delete(u.symbol);this.reservedDirections.delete(u.symbol);this.reservedRisk.delete(u.symbol)}
  }
- /** The TRADER_LADDER plan of an entry (scalp_ladder.mjs): 4-step 2·2·4·8 (16 units) on 50% of per-symbol cap, held
-  * within the shared margin room and 90 % of the free margin; spacing from the 1H ATR (>= 2.5%); worst case reserved. */
+ /** The TRADER_LADDER plan of an entry (scalp_ladder.mjs): 4-step 2·2·4·8 (16 units) on 50% of per-symbol cap (A=1.0x),
+  * scaled by grade tier (0.75x..1.4x) and EU session (0.5x), hard-capped under full per-symbol cap, shared room, and 90% free margin. */
  async #ladderPlan({u,c,plan,funds,shared,lev,sizeMult,trigger=null}){
   const finalLine=Number(this.config.emergencyStopRoePct)||0;
   // Without the final line a full ladder would have no loss exit: no entry.
   if(!(finalLine>0))return {ok:false,reason:'LADDER_FINAL_LINE_OFF'};
-  const symbolCapUSD=funds.equity*this.config.maxMarginPct/100*(TRADER_LADDER.capShare??1);
+  const fullSymbolCapUSD=funds.equity*this.config.maxMarginPct/100;
+  const symbolCapUSD=fullSymbolCapUSD*(TRADER_LADDER.capShare??1);
   const roomUSD=Math.min((shared?.marginCapUSD??funds.equity*this.config.maxTotalMarginPct/100)-(shared?.marginUSD??this.#usedMargin()),funds.available!=null?funds.available*.9:Infinity);
-  const lad=planLadder({symbolCapUSD,roomUSD,leverage:lev,price:plan.entry,quantityStep:c.quantityStep,minQty:c.minQuantityBase,minNotional:c.minNotionalUSDT,sizeMult});
+  const lad=planLadder({symbolCapUSD,maxCapUSD:fullSymbolCapUSD,roomUSD,leverage:lev,price:plan.entry,quantityStep:c.quantityStep,minQty:c.minQuantityBase,minNotional:c.minNotionalUSDT,sizeMult});
   if(!lad.ok)return {ok:false,reason:lad.reason,detail:lad.reason==='LADDER_BELOW_MINIMUM'?`첫 진입 최소 $${lad.minUnitMarginUSD} · 한도 $${lad.capUSD}`:null};
   const sp=ladderSpacing({atrPct:await this.#atr1h(u.symbol),leverage:lev,finalLineRoePct:finalLine,minPct:this.config.ladderSpacingMinPct});
   const reservePct=(SCALP_EXEC_COSTS.spreadBps+SCALP_EXEC_COSTS.slippageBps)/1e4+SCALP_EXEC_COSTS.fundingRate;

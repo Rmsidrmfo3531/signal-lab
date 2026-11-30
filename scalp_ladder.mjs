@@ -60,14 +60,15 @@ export function ladderSpacing({atrPct:atr=null,leverage=10,finalLineRoePct=75,mi
  return {spacingPct:+spacingPct.toFixed(4),basePct:+base.toFixed(4),capPct:Number.isFinite(cap)?+cap.toFixed(4):null,capped:spacingPct<base-1e-12,atrPct:Number.isFinite(Number(atr))?+Number(atr).toFixed(4):null};
 }
 
-/** The ladder for a new entry. unit = symbolCapUSD / sum(steps) x sizeMult, held so the whole ladder fits min(symbolCap, room).
+/** The ladder for a new entry. unit = symbolCapUSD / sum(steps) x sizeMult, held so the whole ladder fits min(maxCapUSD, room).
  * A first step under the venue minimum is raised to it and the ladder shortened from the END to stay within the cap;
  * fewer than two steps (entry + one add) cannot be placed: LADDER_BELOW_MINIMUM. */
-export function planLadder({symbolCapUSD,roomUSD=Infinity,leverage,price,quantityStep,minQty=0,minNotional=0,sizeMult=1,steps=TRADER_LADDER.steps}){
+export function planLadder({symbolCapUSD,maxCapUSD=null,roomUSD=Infinity,leverage,price,quantityStep,minQty=0,minNotional=0,sizeMult=1,steps=TRADER_LADDER.steps}){
  const fail=(reason,extra={})=>({ok:false,reason,...extra});
  const lev=pos(leverage),px=pos(price),step=pos(quantityStep),symCap=pos(symbolCapUSD);
  if(!lev||!px||!step)return fail('CONTRACT_GRID_INVALID');
- const capUSD=Math.min(symCap??0,Number.isFinite(Number(roomUSD))?Math.max(0,Number(roomUSD)):Infinity);
+ const hardCap=pos(maxCapUSD)??symCap??0;
+ const capUSD=Math.min(hardCap,Number.isFinite(Number(roomUSD))?Math.max(0,Number(roomUSD)):Infinity);
  if(!(capUSD>0))return fail('MARGIN_CAP');
  const mult=pos(sizeMult)??1;
  let units=[...steps],unit=symCap/sum(steps)*mult,capped=false,raised=false;
