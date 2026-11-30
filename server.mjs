@@ -80,6 +80,7 @@ import {fetchOrderflow,fetchOrderflowWithFirechart,normalizeOrderflowSymbol,scan
 import {configureFirechartPersistence,FIRECHART_RANGES} from './firechart.mjs';
 import {CvdSrAlertMonitor,scanCvdSrMatrix} from './cvd_sr.mjs';
 import {SweepDivAlertMonitor,SWEEP_DIV_DEFAULT_SYMBOLS} from './sweep_div_alerts.mjs';
+import {OnchainWhaleMonitor} from './onchain_whale.mjs';
 import {buildCopyAnalytics,exportCopyTradesCSV} from './copy_analytics.mjs';
 import {displaySymbol} from './public/symbol_display.js';
 import {readPositionMode,sideParams,positionSideFor} from './bingx_position_mode.mjs';
@@ -117,6 +118,12 @@ const CONFIG={
  tgCvdToken:(process.env.TELEGRAM_CVD_BOT_TOKEN||'').trim(),tgCvdChat:(process.env.TELEGRAM_CVD_CHAT_ID||'').trim(),
  tgPosToken:(process.env.TELEGRAM_POS_BOT_TOKEN||'').trim(),tgPosChat:(process.env.TELEGRAM_POS_CHAT_ID||'').trim(),
  tgSweepToken:(process.env.TELEGRAM_SWEEP_BOT_TOKEN||'').trim(),tgSweepChat:(process.env.TELEGRAM_SWEEP_CHAT_ID||'').trim(),
+ onchainMonitor:/^(on|true|1|yes)$/i.test(String(process.env.ONCHAIN_MONITOR||'').trim()),
+ onchainEtherscanKey:(process.env.ETHERSCAN_API_KEY||'').trim(),
+ onchainHeliusKey:(process.env.HELIUS_API_KEY||'').trim(),
+ onchainMinUSD:Math.max(1000,Number(process.env.ONCHAIN_MIN_USD)||100000),
+ onchainPollSec:Math.max(30,Math.min(3600,Number(process.env.ONCHAIN_POLL_SEC)||180)),
+ tgOnchainToken:(process.env.ONCHAIN_TELEGRAM_BOT_TOKEN||'').trim(),tgOnchainChat:(process.env.ONCHAIN_TELEGRAM_CHAT_ID||'').trim(),
  sweepDivAlerts:!['off','false','0','no'].includes(String(process.env.SWEEP_DIV_ALERTS||'on').trim().toLowerCase()),
  sweepDivSymbols:(process.env.SWEEP_DIV_SYMBOLS||'').split(',').map(s=>s.trim().toUpperCase()).filter(s=>/^[A-Z0-9]{4,25}$/.test(s)),
  // Paper entries / closes to Telegram (opt-in on the paper page; needs the bot token and chat ID above).
@@ -362,7 +369,7 @@ const venuePositionsReader=realBingxClient?.mode==='LIVE'
  ?createVenuePositionsReader({read:()=>realBingxClient.positions(),markOf:vs=>Number(copyTickers.rows.find(x=>x.symbol===vs)?.lastPrice)||null}):null;
 // Manual trades on the real account (manual_ledger.mjs, user 2026-11-17 "수동 매매도 기록은 똑같이"): recorded from the
 // same venue snapshots, settled from BingX income, shown with the copy closes and totals marked 수동.
-let accountAlerts=null,realTrailing=null,realSafety=null,cvdSrMonitor=null,sweepDivMonitor=null;
+let accountAlerts=null,realTrailing=null,realSafety=null,cvdSrMonitor=null,sweepDivMonitor=null,onchainWhaleMonitor=null;
 // Real-account margin usage alert (real_margin_alert.mjs, user decision 2026-11-24 17:34 "1번은 교차로 진행할건데"): the
 // last BingX balance read of the real copy client (equity, availableMargin, usedMargin, unrealizedProfit). Alert only.
 // Copy listener liveness (copy_listener_health.mjs, same decision "2번은 그대로 진행"): built below when the copy is on.
@@ -1225,6 +1232,33 @@ if(COPY.mode==='LIVE'){
  if(CONFIG.sweepDivAlerts){
   setInterval(()=>{void checkSweepDivAlerts()},15*60000).unref?.();
   setTimeout(()=>{void checkSweepDivAlerts()},75000).unref?.();
+ }
+ const sendOnchainTelegram=makeTopicTelegramSender(CONFIG.tgOnchainToken,CONFIG.tgOnchainChat,'ONCHAIN',sendCvdTelegram);
+ onchainWhaleMonitor=new OnchainWhaleMonitor({
+  directory:storage.dir,
+  enabled:CONFIG.onchainMonitor,
+  etherscanApiKey:CONFIG.onchainEtherscanKey,
+  heliusApiKey:CONFIG.onchainHeliusKey,
+  minUSD:CONFIG.onchainMinUSD,
+  priceOf:async sym=>{
+   const rows=await scalpTickerRows(30000).catch(()=>[]);
+   const vs=sym.endsWith('USDT')?`${sym.slice(0,-4)}-USDT`:sym;
+   const hit=rows.find(r=>r.symbol===sym||r.venueSymbol===vs||r.symbol===vs);
+   return hit&&Number(hit.lastPrice)>0?Number(hit.lastPrice):null;
+  },
+  sendText:sendOnchainTelegram,
+  log:(...a)=>console.log('[ONCHAIN]',...a),
+ });
+ let onchainBusy=false;
+ const pollOnchain=async()=>{
+  if(onchainBusy||!onchainWhaleMonitor||!onchainWhaleMonitor.enabled)return;
+  onchainBusy=true;
+  try{await onchainWhaleMonitor.pollOnce()}catch(e){console.warn('[ONCHAIN]',e?.message||'ERROR')}
+  finally{onchainBusy=false}
+ };
+ if(CONFIG.onchainMonitor){
+  setInterval(()=>{void pollOnchain()},CONFIG.onchainPollSec*1000).unref?.();
+  setTimeout(()=>{void pollOnchain()},30000).unref?.();
  }
  if(CONFIG.tgToken&&CONFIG.tgChat)setInterval(()=>{void accountAlerts.pollCommands()},10000).unref?.();
 }
@@ -3158,6 +3192,24 @@ const server=http.createServer(async(req,res)=>{
     return response(res,200,r);
    }catch(e){
     return response(res,502,{ok:false,error:e?.message||'SWEEP_DIV_TEST_FAILED'});
+   }
+  }
+  if(pathname==='/api/onchain/status'&&req.method==='GET'){
+   return response(res,200,{ok:true,monitoring:Boolean(onchainWhaleMonitor),...(onchainWhaleMonitor?onchainWhaleMonitor.status():{enabled:false,tokens:[],wallets:[],recentAlerts:[]})});
+  }
+  if(pathname==='/api/onchain/watch'&&req.method==='POST'){
+   if(!onchainWhaleMonitor)return response(res,503,{ok:false,error:'ONCHAIN_MONITOR_NOT_READY'});
+   try{
+    const body=await readBody(req);
+    const act=String(body?.action||'').trim().toLowerCase();
+    if(act==='add_token')return response(res,200,{ok:true,token:onchainWhaleMonitor.addToken(body),status:onchainWhaleMonitor.status()});
+    if(act==='remove_token')return response(res,200,{ok:true,...onchainWhaleMonitor.removeToken(body),status:onchainWhaleMonitor.status()});
+    if(act==='add_wallet')return response(res,200,{ok:true,wallet:onchainWhaleMonitor.addWallet(body),status:onchainWhaleMonitor.status()});
+    if(act==='remove_wallet')return response(res,200,{ok:true,...onchainWhaleMonitor.removeWallet(body),status:onchainWhaleMonitor.status()});
+    if(act==='poll')return response(res,200,{...(await onchainWhaleMonitor.pollOnce()),status:onchainWhaleMonitor.status()});
+    return response(res,400,{ok:false,error:'INVALID_ACTION'});
+   }catch(e){
+    return response(res,e?.httpStatus||400,{ok:false,error:e?.message||'ONCHAIN_WATCH_FAILED'});
    }
   }
   if(pathname==='/api/sweep-div-alerts/scan'&&req.method==='POST'){
