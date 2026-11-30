@@ -27,6 +27,9 @@ const SERIOUS_EVENTS=new Set(['ERROR','STOP_NOT_SET','COPY_LOSS_LIMIT','DAILY_LO
 const num=v=>Number.isFinite(Number(v))&&v!==null&&v!==''?Math.round(Number(v)*1e4)/1e4:null;
 // A reason is kept as a short code or a short text cut at 80 characters (venue messages, never ids).
 const shortReason=v=>v==null?null:String(v).replace(/\d{9,}/g,'#').slice(0,80);
+// Scalp rows: their trigger and management codes (short upper-case constants only), when the ledger keeps them.
+const tagCode=v=>typeof v==='string'&&/^[A-Z0-9_]{1,24}$/.test(v)?v:null;
+const tradeTags=x=>({...(tagCode(x?.trigger)?{trigger:x.trigger}:{}),...(tagCode(x?.management)?{management:x.management}:{})});
 
 /** Copy (testnet / real account) or scalp ledger: closed and open positions, totals and serious events.
  * Whitelisted fields only (no order ids, no position ids). Null when the ledger file does not exist. */
@@ -57,7 +60,9 @@ export function ledgerSummary(store,{now=Date.now(),equityUSD=null,settlementOf=
   netIncludesFees:true,grossUSD:known?num(gross):null,feeUSD:known?num(fees):null,feeEstimatedTrades:feeEstimated,
   // Copy records linked to a manual position (user 2026-11-26 ratio follow) hold the user's own quantity: manual results.
   ...(linked.trades?{manualLinked:{trades:linked.trades,netUSD:num(linked.netUSD)},copyOnlyNetUSD:num(cum-linked.netUSD)}:{}),
-  trades:closed.slice(-100).map(x=>{const settlement=settlementOf(x);return { ...(origin?{origin}:{}),...(x.kind?{kind:x.kind}:{}),symbol:x.symbol,direction:x.direction,leverage:x.leverage??null,openedAt:x.openedAt??x.createdAt??null,closedAt:x.closedAt??null,closeReason:shortReason(x.closeReason),
+  // Scalp ledger: trigger / management on each row (2026-12-01: the 알림 역매매·단기 trades PUMP_FADE_QUICK / PUMP_QUICK are
+  // counted apart from the scalp figures everywhere else and must be told apart here too).
+  trades:closed.slice(-100).map(x=>{const settlement=settlementOf(x);return { ...(origin?{origin}:{}),...(x.kind?{kind:x.kind}:{}),...tradeTags(x),symbol:x.symbol,direction:x.direction,leverage:x.leverage??null,openedAt:x.openedAt??x.createdAt??null,closedAt:x.closedAt??null,closeReason:shortReason(x.closeReason),
    avg:num(x.avg),adds:x.scaleIn?.count??(typeof x.adds==='number'?x.adds:Array.isArray(x.adds)?x.adds.filter(a=>a?.filled).length:null),reduces:x.reduces??null,tpHits:x.tpHits??null,
    ...(()=>{const v=tradeNet(x);return {netUSD:num(v.netUSD),grossUSD:num(v.grossUSD),feeUSD:num(v.feeUSD),fundingUSD:num(v.fundingUSD),estimated:v.estimated,
     ...(x.netSource==='ESTIMATE_BEFORE_FEES'?{ledgerNetUSD:num(x.netUSD)}:{})}})(),
@@ -65,7 +70,7 @@ export function ledgerSummary(store,{now=Date.now(),equityUSD=null,settlementOf=
    ...(x.manualLinked===true?{manualLinked:true,attribution:'manual'}:{}),
    ...(settlement?{settlement:{state:shortReason(settlement.state),checkedAt:num(settlement.checkedAt),...(settlement.error?{error:shortReason(settlement.error)}:{})}}:{}),
    ...(origin?{maxSize:num(x.maxSize),estimateUSD:num(x.estimateUSD),adoptedAtStart:x.adoptedAtStart===true,mergedIntoCopy:Boolean(x.mergedIntoCopy)}:{})}}),
-  open:open.filter(p=>p&&p.status!=='CLOSED').map(p=>({...(origin?{origin}:{}),symbol:p.symbol,direction:p.direction,leverage:p.leverage??null,openedAt:p.openedAt??p.createdAt??null,avg:num(p.avg),
+  open:open.filter(p=>p&&p.status!=='CLOSED').map(p=>({...(origin?{origin}:{}),...tradeTags(p),symbol:p.symbol,direction:p.direction,leverage:p.leverage??null,openedAt:p.openedAt??p.createdAt??null,avg:num(p.avg),
    adds:p.scaleIn?.count??(typeof p.adds==='number'?p.adds:null),stop:p.stopLossEnabled===false?null:num(p.stop),
    ...(p.stopLossEnabled===false?{riskReference:num(p.initialStop??p.stop),unrealizedUSD:num(p.unrealized)}:{}),
    ...(p.manualLinked===true?{manualLinked:true,attribution:'manual'}:{}),

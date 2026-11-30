@@ -1987,10 +1987,11 @@ export class ScalpExecutor{
    ...(this.cur?.score?{scalpScore:{score:this.cur.score.score,grade:this.cur.score.grade,minScore:this.cur.score.minScore,sizeMult:this.cur.score.sizeMult,breakdown:this.cur.score.breakdown,summary:this.cur.score.summary,...(this.cur.score.oiBonus?{oiBonus:this.cur.score.oiBonus}:{}),...(this.cur.score.cvdBonus?{cvdBonus:this.cur.score.cvdBonus}:{}),...(this.cur.score.orderflow?{orderflow:this.cur.score.orderflow}:{}),...(this.cur.score.whaleCvd?{whaleBonus:this.cur.score.whaleBonus||0,whaleCvd:this.cur.score.whaleCvd}:{}),...(this.cur.score.scoreTier?{scoreTier:this.cur.score.scoreTier}:{}),...(this.cur.score.session?{session:this.cur.score.session}:{}),...(Number.isFinite(Number(this.cur.score.effectiveMult))?{effectiveMult:this.cur.score.effectiveMult}:{})}}:{}),
    universe:this.cur?.universe??null,scan:this.cur?.scan?{...this.cur.scan}:null,tpFills:[null,null,null],journalV:1};
   this.store.open.push(p);this.store.sent.push(id);this.#save();
-  let fill,executionMode='MARKET';
+  let fill,executionMode='MARKET',makerSent=false;
   try{
    // The quick fade enters at market at once (its edge was measured from the next minute's open at taker cost).
    if(this.config.makerEntry!==false&&!det.pumpQuick&&typeof cl.getOrder==='function'&&typeof cl.cancelOrder==='function'){
+    makerSent=true;
     const exec=await placeMakerThenMarket({
      client:cl,symbol:vs,side:openSide(d),positionSide:positionSideFor({hedge,direction:d}),
      quantity:plan.qty,quantityStep:c.quantityStep,minQuantity:plan.minPart,tickSize:tick,markPrice:plan.entry,
@@ -2017,7 +2018,9 @@ export class ScalpExecutor{
     // HTTP 5xx: an answer that does not say the order was refused (maker_order.mjs rethrows it, review 2026-11-23).
     if(e?.code==='NETWORK_UNREACHABLE'||e?.code==='HTTP_429'||e?.code==='MAKER_STATE_UNCONFIRMED'||/^HTTP_5\d\d$/.test(String(e?.code||''))){
      p.status='UNKNOWN';
-     const makerCid=e?.makerClientOrderId||(this.config.makerEntry!==false?makerChildIds(id).limit:null);
+     // Only an entry that went the PostOnly way has a maker child to look up: a market-only entry (the quick fade) never
+     // sent one, and BingX answering "no such order" for it must not drop a market fill (review 2026-12-01).
+     const makerCid=e?.makerClientOrderId||(makerSent?makerChildIds(id).limit:null);
      if(makerCid||e?.makerOrderId)p.unknownOrder={makerClientOrderId:makerCid||null,makerOrderId:e?.makerOrderId??null,reason:e?.code||null};
      this.#event('ENTRY_OUTCOME_UNKNOWN',{symbol:p.symbol,reason:e.code});this.#save();return {entered:false,reason:'UNKNOWN'};
     }
@@ -3644,7 +3647,17 @@ export class ScalpExecutor{
        continue;
       }
      }else{
-      if(this.now()>=p.deadline){p.exitTries=(p.exitTries||0)+1;const r=await this.#market(p,'x'+p.exitTries);p.exitReason=p.pumpQuick?'PUMP_QUICK_TIME_EXIT':'TIME_STOP';if(!(r.size>0))await this.#finish(p);continue}
+      if(this.now()>=p.deadline&&p.pumpQuick){
+       // 알림 역매매·단기: the time exit is its main exit, so its stop and take-profit stay on the venue until the position
+       // reads flat (a partly filled or lost close keeps them; the next check sends the rest). A position the stop or the
+       // target already closed keeps the reason its fills give (review 2026-12-01).
+       p.exitTries=(p.exitTries||0)+1;const r=await this.#market(p,'x'+p.exitTries);
+       if('exitAvg' in r)p.exitReason='PUMP_QUICK_TIME_EXIT';
+       const left=await this.#position(p.venueSymbol,p.direction,p.hedge===true).catch(()=>null);
+       if(left&&!(left.size>0))await this.#finish(p);else this.#save();
+       continue;
+      }
+      if(this.now()>=p.deadline){p.exitTries=(p.exitTries||0)+1;const r=await this.#market(p,'x'+p.exitTries);p.exitReason='TIME_STOP';if(!(r.size>0))await this.#finish(p);continue}
       if(p.tpDone[0]&&!p.breakevenMoved)await this.#breakeven(p,mark);
      }
      if(p.status==='OPEN'&&await this.#tryEarlyTakeProfit(p,mark))continue;

@@ -12,6 +12,7 @@ import {journalLine,summarizeJournal} from '../scalp_journal.mjs';
 import {testnetStats} from '../live_overview.mjs';
 import {scalpBadge,testnetSummaryHTML,pumpAlertsHTML} from '../public/live_control.js';
 import {reasonInfo} from '../public/scalp_reasons.js';
+import {ledgerSummary} from '../reports_push.mjs';
 
 const I=300000,BUCKET=Math.floor(Date.parse('2026-12-01T03:00:00Z')/I),T0=BUCKET*I+125000;
 const PX=96.5;
@@ -20,27 +21,37 @@ const BTC={symbol:'BTCUSDT',venueSymbol:'BTC-USDT',tickSize:'0.1',quantityStep:'
 const ALERT={symbol:'SOLUSDT',dir:'DOWN',pct:11.6,low:96,high:108.4,price:96.5,ticks:492,key:'777:2'};
 
 // One-way BingX fake (testnet or live client): amt is the signed position.
-function venue({mode='TESTNET',fillAt=PX,failStop=false}={}){
- const calls=[],orders=new Map();let amt=0,avg=0,mark=0,id=1;
+// realGetOrder: an unknown id is refused with 80016 as BingX does. exitFill: share of a reduce-only market close filled.
+// lostEntry: the entry fills but its answer (and the id lookup right after) is lost. bulk: what the all-symbols position
+// read returns instead of the live rows (a stale or partial venue list); hideBulk: that many all-symbols reads come back empty.
+function venue({mode='TESTNET',fillAt=PX,failStop=false,realGetOrder=false,exitFill=1,lostEntry=false}={}){
+ const calls=[],orders=new Map();let amt=0,avg=0,mark=0,id=1,lookupDown=false;
  const reduce=q=>{amt=amt>0?+Math.max(0,amt-q).toFixed(8):+Math.min(0,amt+q).toFixed(8)};
  const add=(p,extra={})=>{const o={orderId:String(id++),...p,status:'NEW',...extra};orders.set(o.orderId,o);return o};
+ const rows=()=>amt!==0?[{symbol:'SOL-USDT',positionSide:'BOTH',positionAmt:String(amt),avgPrice:String(avg),markPrice:String(mark||avg),unrealizedProfit:String(((mark||avg)-avg)*amt)}]:[];
+ const v={hideBulk:0,bulk:null,calls,orders,rows,lookupUp(){lookupDown=false},get size(){return Math.abs(amt)},get amt(){return amt},set mark(x){mark=x},get avg(){return avg},
+  fill(o,price){o.status='FILLED';o.executedQty=o.quantity??String(Math.abs(amt));o.avgPrice=String(price??o.stopPrice);reduce(Math.abs(amt))}};
  const client={mode,
   positionMode:async()=>({dualSidePosition:false}),marginType:async()=>({marginType:'CROSSED'}),setMarginType:async()=>({}),
   leverage:async()=>({maxLongLeverage:20,maxShortLeverage:20}),setLeverage:async(s,side,l)=>{calls.push({op:'lev',l});return {leverage:l}},
-  positions:async()=>amt!==0?[{symbol:'SOL-USDT',positionSide:'BOTH',positionAmt:String(amt),avgPrice:String(avg),markPrice:String(mark||avg),unrealizedProfit:String(((mark||avg)-avg)*amt)}]:[],
+  positions:async vs=>{if(!vs&&v.hideBulk>0){v.hideBulk--;return []}if(!vs&&v.bulk)return v.bulk;return rows()},
   openOrders:async()=>({orders:[...orders.values()].filter(o=>o.status==='NEW')}),
-  getOrder:async(s,{orderId,clientOrderId})=>({order:[...orders.values()].find(o=>orderId?o.orderId===orderId:o.clientOrderId===clientOrderId)??null}),
+  getOrder:async(s,{orderId,clientOrderId})=>{
+   if(lookupDown)throw Object.assign(Error('timeout'),{code:'NETWORK_UNREACHABLE'});
+   const o=[...orders.values()].find(o=>orderId?o.orderId===orderId:o.clientOrderId===clientOrderId)??null;
+   if(!o&&realGetOrder)throw Object.assign(Error('order not exist'),{code:'VENUE_ERROR_80016'});
+   return {order:o}},
   cancelOrder:async(s,oid)=>{calls.push({op:'cancel',oid});const o=orders.get(oid);if(o&&o.status==='NEW')o.status='CANCELED';return {}},
   placeOrder:async(p,{beforeSend}={})=>{const reason=beforeSend?.();if(reason)throw Object.assign(Error(reason),{code:'ENTRY_NOT_SENT',reason});calls.push({op:'order',...p});
    if(failStop&&p.type==='STOP_MARKET')throw Object.assign(Error('no'),{code:'VENUE_ERROR_1'});
    if(p.type==='MARKET'){const q=Number(p.quantity);
-    if(p.reduceOnly){reduce(q);return {order:add(p,{status:'FILLED',executedQty:String(q),avgPrice:String(mark||avg)})}}
+    if(p.reduceOnly){const f=+(q*exitFill).toFixed(8);reduce(f);return {order:add(p,{status:'FILLED',executedQty:String(f),avgPrice:String(mark||avg)})}}
     avg=mark||fillAt;amt=+(amt+(p.side==='SELL'?-q:q)).toFixed(8);const o=add(p,{status:'FILLED',executedQty:String(q),avgPrice:String(avg)});
     if(p.stopLoss){const sl=JSON.parse(p.stopLoss);add({symbol:p.symbol,type:'STOP_MARKET',stopPrice:String(sl.stopPrice),side:p.side==='SELL'?'BUY':'SELL',clientOrderId:p.clientOrderId+'att'})}
+    if(lostEntry){lostEntry=false;lookupDown=true;throw Object.assign(Error('timeout'),{code:'NETWORK_UNREACHABLE'})}
     return {order:o}}
    return {order:add(p)}}};
- return {client,calls,orders,get size(){return Math.abs(amt)},get amt(){return amt},set mark(v){mark=v},get avg(){return avg},
-  fill(o,price){o.status='FILLED';o.executedQty=o.quantity??String(Math.abs(amt));o.avgPrice=String(price??o.stopPrice);reduce(Math.abs(amt))}};
+ v.client=client;return v;
 }
 const placed=(v,type)=>v.calls.filter(c=>c.op==='order'&&c.type===type);
 const orders=v=>v.calls.filter(c=>c.op==='order');
@@ -274,4 +285,77 @@ test('pump-alert book: the alert keeps the trigger of its decision; the summary 
  assert.equal(s.fadeExcursion[15].n,2);
  const a=s.recent.find(x=>x.symbol==='A');assert.deepEqual(a.fade[5],{net:2,mfe:3,mae:1});assert.equal(a.scalpTrigger,'PUMP_FADE_QUICK');
  assert.deepEqual(s.recent.find(x=>x.symbol==='C').fade,{5:{net:0,mfe:2,mae:2}});
+});
+
+// Review 2026-12-01 (signal-reviewer): failures around the venue must never leave a quick-fade position unmanaged.
+test('lost entry answer: the market-only entry is never dropped on a PostOnly child it did not send; the fill is recovered with its stop, target and deadline',async()=>{
+ const v=venue({realGetOrder:true,lostEntry:true}),{ex,clock}=make({v});ex.arm();
+ const r=await ex.pumpAlert({...ALERT,at:T0});
+ assert.equal(r.reason,'UNKNOWN');const p=ex.store.open[0];
+ assert.equal(p.status,'UNKNOWN');assert.equal(p.unknownOrder,undefined,'no maker child id for a market-only entry');
+ assert.equal((await ex.pumpAlert({...ALERT,symbol:'ETHUSDT',key:'777:9',at:T0})).reason,'UNRESOLVED_ORDER_STATE','new entries wait while the outcome is unknown');
+ // The venue answers again, but its all-symbols list does not show the new position on the first check.
+ v.lookupUp();v.hideBulk=1;
+ clock.t=T0+6000;await ex.reconcile();
+ assert.equal(ex.store.open.length,1,'not dropped on one empty read');assert.equal(ex.store.open[0].status,'UNKNOWN');
+ clock.t=T0+12000;await ex.reconcile();
+ const q=ex.store.open[0];assert.equal(q.status,'OPEN');assert.equal(q.filled,1.03);
+ assert.ok(q.stopOrderId,'the attached stop is adopted');assert.ok(q.tpOrderIds[0],'the take-profit is placed');
+ assert.equal(q.deadline,T0+5*60000,'the deadline from the entry is kept');
+ clock.t=q.deadline;await ex.reconcile();
+ assert.equal(v.size,0);assert.equal(ex.store.closed.at(-1).closeReason,'PUMP_QUICK_TIME_EXIT');
+ assert.ok(v.orders.get(q.stopOrderId).status==='CANCELED'&&v.orders.get(q.tpOrderIds[0]).status==='CANCELED');
+ // An entry that really did not fill is still dropped, after the two reads and the symbol check.
+ {const v2=venue({realGetOrder:true}),{ex:ex2,clock:c2}=make({v:v2});ex2.arm();
+  v2.client.placeOrder=async()=>{throw Object.assign(Error('timeout'),{code:'NETWORK_UNREACHABLE'})};
+  assert.equal((await ex2.pumpAlert({...ALERT,at:T0})).reason,'UNKNOWN');
+  for(const dt of [6000,12000])(c2.t=T0+dt,await ex2.reconcile());
+  assert.equal(ex2.store.open.length,0);assert.ok(ex2.store.events.some(e=>e.type==='ENTRY_NOT_FILLED'))}
+});
+
+test('time exit partly filled: the stop and target stay while a position is left, the rest is closed on the next check, then both are cancelled',async()=>{
+ const v=venue({exitFill:.5}),{ex,clock}=make({v});ex.arm();
+ await ex.pumpAlert({...ALERT,at:T0});const p=ex.store.open[0],stopId=p.stopOrderId,tpId=p.tpOrderIds[0];
+ clock.t=p.deadline;await ex.reconcile();
+ assert.ok(v.size>0,'half left on the venue');
+ assert.equal(ex.store.open.length,1,'kept in the ledger');assert.equal(ex.store.open[0].exitReason,'PUMP_QUICK_TIME_EXIT');
+ assert.equal(v.orders.get(stopId).status,'NEW','the stop stays');assert.equal(v.orders.get(tpId).status,'NEW','the target stays');
+ v.client.placeOrder=(orig=>async(o,x)=>{if(o.type==='MARKET'&&o.reduceOnly){v.calls.push({op:'order',...o});const q=Number(o.quantity);const before=v.size;v.fill({quantity:String(q)},v.avg);return {order:{orderId:'rest',status:'FILLED',executedQty:String(before),avgPrice:String(v.avg)}}}return orig(o,x)})(v.client.placeOrder);
+ clock.t=p.deadline+5000;await ex.reconcile();
+ const exits=placed(v,'MARKET').filter(o=>o.reduceOnly==='true');
+ assert.equal(exits.length,2);assert.equal(exits[1].quantity,String(+(1.03-1.03*.5).toFixed(8)),'only what is left');
+ assert.equal(v.size,0);assert.equal(ex.store.open.length,0);
+ assert.equal(ex.store.closed.at(-1).closeReason,'PUMP_QUICK_TIME_EXIT');
+ assert.equal(v.orders.get(stopId).status,'CANCELED');assert.equal(v.orders.get(tpId).status,'CANCELED');
+});
+
+test('time exit when the close answer is lost or the position cannot be read: nothing is cancelled until the venue reads flat',async()=>{
+ const v=venue(),{ex,clock}=make({v});ex.arm();
+ await ex.pumpAlert({...ALERT,at:T0});const p=ex.store.open[0],stopId=p.stopOrderId;
+ const orig=v.client.positions;let symbolReads=0;
+ v.client.positions=async vs=>{if(vs&&clock.t>=p.deadline&&symbolReads++===1)throw Object.assign(Error('timeout'),{code:'NETWORK_UNREACHABLE'});return orig(vs)};
+ clock.t=p.deadline;await ex.reconcile();
+ assert.equal(v.size,0,'the close went through');assert.equal(ex.store.open.length,1,'but the flat read failed: kept');
+ assert.equal(v.orders.get(stopId).status,'NEW');
+ clock.t=p.deadline+5000;await ex.reconcile();clock.t=p.deadline+10000;await ex.reconcile();
+ assert.equal(ex.store.open.length,0);assert.equal(ex.store.closed.at(-1).closeReason,'PUMP_QUICK_TIME_EXIT');assert.equal(v.orders.get(stopId).status,'CANCELED');
+ assert.equal(placed(v,'MARKET').filter(o=>o.reduceOnly==='true').length,1,'no second close sent for a flat position');
+});
+
+test('deadline reached after the stop already closed it (the all-symbols list still shows it): booked as STOP, no time-exit order',async()=>{
+ const v=venue(),{ex,clock}=make({v});ex.arm();
+ await ex.pumpAlert({...ALERT,at:T0});const p=ex.store.open[0];
+ v.bulk=v.rows();v.fill(v.orders.get(p.stopOrderId),p.stop);
+ clock.t=p.deadline;await ex.reconcile();
+ assert.equal(placed(v,'MARKET').filter(o=>o.reduceOnly==='true').length,0);
+ assert.equal(ex.store.open.length,0);assert.equal(ex.store.closed.at(-1).closeReason,'STOP');
+ assert.equal(v.orders.get(p.tpOrderIds[0]).status,'CANCELED');
+});
+
+test('reports: scalp ledger rows carry their trigger and management, so the quick fade is told apart there too',()=>{
+ const s=ledgerSummary({closed:[{symbol:'SOLUSDT',direction:'LONG',closedAt:T0,netUSD:-1,trigger:'PUMP_FADE_QUICK',management:'PUMP_QUICK'},
+  {symbol:'ETHUSDT',direction:'SHORT',closedAt:T0+1,netUSD:2,trigger:'SCAN',management:'TRADER_LADDER'},{symbol:'XUSDT',closedAt:T0+2,netUSD:1,trigger:'bad value <x>'}],
+  open:[{symbol:'BNBUSDT',direction:'LONG',status:'OPEN',trigger:'PUMP_FADE_QUICK',management:'PUMP_QUICK',avg:1,stop:.94}],events:[]},{now:T0+10});
+ assert.deepEqual(s.trades.map(x=>[x.trigger,x.management]),[['PUMP_FADE_QUICK','PUMP_QUICK'],['SCAN','TRADER_LADDER'],[undefined,undefined]]);
+ assert.deepEqual([s.open[0].trigger,s.open[0].management],['PUMP_FADE_QUICK','PUMP_QUICK']);
 });
