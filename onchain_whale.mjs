@@ -1,0 +1,587 @@
+// Step 1: On-chain Whale & Insider Wallet Monitor (CEX Inflow/Outflow & Reference Wallet Tracking)
+// - Tracks EVM chains (ETH, BSC, Base, Arbitrum, Optimism, Polygon) via Etherscan V2 unified API
+// - Tracks Solana via Helius Enhanced Transactions API (optional HELIUS_API_KEY)
+// - Detects:
+//   1) INSIDER_CEX_INFLOW / CEX_INFLOW: large transfer to known CEX hot wallets (top/dump warning)
+//   2) INSIDER_CEX_OUTFLOW / CEX_OUTFLOW: large withdrawal from CEX hot wallets (accumulation / supply squeeze)
+//   3) INSIDER_MOVE: user-registered reference/insider/MM wallet moving large size
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const EVM_CHAIN_IDS = Object.freeze({
+  ethereum: 1,
+  eth: 1,
+  bsc: 56,
+  bnb: 56,
+  base: 8453,
+  arbitrum: 42161,
+  arb: 42161,
+  optimism: 10,
+  op: 10,
+  polygon: 137,
+  matic: 137,
+});
+
+export const EXPLORER_TX_BASE = Object.freeze({
+  ethereum: 'https://etherscan.io/tx/',
+  bsc: 'https://bscscan.com/tx/',
+  base: 'https://basescan.org/tx/',
+  arbitrum: 'https://arbiscan.io/tx/',
+  optimism: 'https://optimistic.etherscan.io/tx/',
+  polygon: 'https://polygonscan.com/tx/',
+  solana: 'https://solscan.io/tx/',
+});
+
+/** Curated major CEX hot wallets (lowercase for EVM, exact base58 for Solana). Extensible via onchain-watch.json. */
+export const KNOWN_CEX_WALLETS = Object.freeze({
+  // Binance EVM hot wallets
+  '0x28c6c06298d514db089934071355e5743bf21d60': 'Binance',
+  '0x21a31ee1afc51d94c2efccaa2092ad1028285549': 'Binance',
+  '0xdfd5293d8e347dfe59e90efd55b2956a1343963d': 'Binance',
+  '0x56eddb7aa87536c09ccc2793473599fd21a8b17f': 'Binance',
+  '0x9696f59e4d72e237be84ffd425dcad154bf96976': 'Binance',
+  '0x8894e0a0c962cb723c1976a4421c95949be2d4e3': 'Binance (BSC)',
+  '0xe2fc31f816a9b94326492132018c3aecc4a93ae1': 'Binance (BSC)',
+  '0xf977814e90da44bfa03b6295a0616a897441acec': 'Binance Cold',
+  // Bybit EVM hot wallets
+  '0xf89d7b9c864f589bbf53a82105107622b35eaa40': 'Bybit',
+  '0x1db92e2eebc8e0c075a02bea49a2935bcd2dfcf4': 'Bybit',
+  // OKX EVM hot wallets
+  '0x6cc5f688a315f3dc28a7781717a9a798a59fda7b': 'OKX',
+  '0x98ec059dc3adfbdd63429454aeb0c990fba4a128': 'OKX',
+  '0x5041ed759dd4afc3a72b8192c143f72f4724081a': 'OKX',
+  // Gate.io EVM hot wallets
+  '0x0d0707963952f2fba59dd06f2b425ace40b492fe': 'Gate.io',
+  '0x1c4b70a3968436b9a0a9cf5205c787eb81bb558c': 'Gate.io',
+  '0xd793281182a0e3e023116004778f45c29fc14f19': 'Gate.io',
+  // Bitget EVM hot wallets
+  '0x97b9d2102a9a65a26e1ee82d59e42d1b73b68689': 'Bitget',
+  '0x1ab4973a48dc892cd9971ece8e01dcc7688f8f23': 'Bitget',
+  '0x0639556f03714a74a5feeaf5736a1a64947f203c': 'Bitget',
+  // BingX EVM hot wallets
+  '0x75e89d5979e4f6fba9f97c104c2f0afb3f1dcb88': 'MEXC',
+  '0x4982085c9e2f89f2ecb8131eca71afad896e89cb': 'MEXC',
+  '0x18709e89bd403f470088abdacebe86cc60dda12e': 'BingX',
+  // Coinbase EVM
+  '0x71660c4005ba85c37ccec55d0c4493e66fe775d3': 'Coinbase',
+  '0xa9d1e08c7793af67e9d92fe308d5697fb81d3e43': 'Coinbase',
+  // Upbit / Bithumb EVM
+  '0xba826fec90cefdf6706858e5fbafcb27a290fbe0': 'Upbit',
+  '0x5e032243d507c743b061ef021e2ec7fcc6d3ab89': 'Bithumb',
+  // Major Solana CEX hot wallets
+  '5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9': 'Binance (SOL)',
+  '9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM': 'Binance (SOL)',
+  'AC5RDfQFmDS1deWZos921JfqscXdByf8BKHs5ACWjtW2': 'Bybit (SOL)',
+  '5VCwKtCXgCJ6kit5FybXjvriW3xELsFDhYrPSqtJNmcD': 'OKX (SOL)',
+  'u6PJ8DtQuPFnfmwHbGFULQ4u4EgjDiyYKjVEsynXq2w': 'Gate.io (SOL)',
+  'A77HErqtfN1hLLpvZ9pCtu66FEtM8BveoaKbbMoZ4RiR': 'Bitget (SOL)',
+  'ASTyfSima4LLAdDgoFGkgqoKowG1LZFDr9fAQrg7iaJZ': 'MEXC (SOL)',
+  'H8sMJSCQxfKiFTCfDR3DUMLPwcRbM61LGFJ8N4dK3WjS': 'Coinbase (SOL)',
+});
+
+export function normalizeChain(chain) {
+  const c = String(chain || '').trim().toLowerCase();
+  if (c === 'eth' || c === 'ethereum' || c === 'erc20') return 'ethereum';
+  if (c === 'bsc' || c === 'bnb' || c === 'bep20') return 'bsc';
+  if (c === 'base') return 'base';
+  if (c === 'arb' || c === 'arbitrum') return 'arbitrum';
+  if (c === 'op' || c === 'optimism') return 'optimism';
+  if (c === 'matic' || c === 'polygon') return 'polygon';
+  if (c === 'sol' || c === 'solana' || c === 'spl') return 'solana';
+  return c || 'ethereum';
+}
+
+export function normalizeAddress(addr, chain = 'ethereum') {
+  const s = String(addr || '').trim();
+  if (!s) return '';
+  return normalizeChain(chain) === 'solana' ? s : s.toLowerCase();
+}
+
+export function shortAddr(addr) {
+  const s = String(addr || '').trim();
+  if (s.length <= 12) return s;
+  return `${s.slice(0, 6)}…${s.slice(-4)}`;
+}
+
+function fmtUsd(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '$0';
+  if (Math.abs(n) >= 1e6) return `$${(n / 1e6).toFixed(2)}M`;
+  if (Math.abs(n) >= 1e3) return `$${(n / 1e3).toFixed(1)}K`;
+  return `$${n.toFixed(0)}`;
+}
+
+function fmtQty(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '0';
+  if (n >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
+  if (n >= 1e3) return n.toLocaleString('en-US', { maximumFractionDigits: 1 });
+  return n.toLocaleString('en-US', { maximumFractionDigits: 4 });
+}
+
+/** Classify a token transfer against known CEX hot wallets and user-registered reference/insider wallets. */
+export function classifyTransfer({
+  from,
+  to,
+  amount,
+  priceUSD = null,
+  symbol = '',
+  chain = 'ethereum',
+  txHash = '',
+  timestamp = Date.now(),
+  watchWallets = [],
+  cexWallets = KNOWN_CEX_WALLETS,
+  minUSD = 100_000,
+  supplyTotal = null,
+} = {}) {
+  const ch = normalizeChain(chain);
+  const f = normalizeAddress(from, ch);
+  const t = normalizeAddress(to, ch);
+  const qty = Number(amount);
+  if (!f || !t || f === t || !(qty > 0)) return null;
+
+  const px = Number(priceUSD);
+  const usdValue = Number.isFinite(px) && px > 0 ? qty * px : null;
+  const supplyPct = Number(supplyTotal) > 0 ? (qty / Number(supplyTotal)) * 100 : null;
+
+  const cexLookup = a => cexWallets[a] || (ch !== 'solana' ? cexWallets[a.toLowerCase()] : null) || null;
+  const fromCex = cexLookup(f);
+  const toCex = cexLookup(t);
+
+  const watchMap = new Map();
+  for (const w of watchWallets || []) {
+    const wa = normalizeAddress(w?.address, w?.chain || ch);
+    if (wa) watchMap.set(wa, w);
+  }
+  const fromWatch = watchMap.get(f) || null;
+  const toWatch = watchMap.get(t) || null;
+  const hasWatch = Boolean(fromWatch || toWatch);
+
+  // Determine effective USD threshold (watch wallet can have lower custom minUSD)
+  const watchMin = Math.min(
+    ...[fromWatch?.minUSD, toWatch?.minUSD].map(Number).filter(v => Number.isFinite(v) && v >= 0),
+    Infinity,
+  );
+  const threshold = Number.isFinite(watchMin) ? Math.min(minUSD, watchMin) : minUSD;
+
+  // If price is known, require >= threshold (unless supplyPct >= 0.5% for unpriced tokens)
+  if (usdValue !== null) {
+    if (usdValue < threshold) return null;
+  } else if (!hasWatch && !(supplyPct !== null && supplyPct >= 0.5)) {
+    return null;
+  }
+
+  // Ignore routine CEX-to-CEX internal rebalancing unless a user reference wallet is involved
+  if (fromCex && toCex && !hasWatch) return null;
+
+  let kind = null;
+  let severity = 'MEDIUM';
+  if (fromWatch && toCex) {
+    kind = 'INSIDER_CEX_INFLOW';
+    severity = 'HIGH';
+  } else if (!fromCex && toCex) {
+    kind = 'CEX_INFLOW';
+    severity = (usdValue >= threshold * 3 || (supplyPct !== null && supplyPct >= 1.0)) ? 'HIGH' : 'MEDIUM';
+  } else if (fromCex && toWatch) {
+    kind = 'INSIDER_CEX_OUTFLOW';
+    severity = 'HIGH';
+  } else if (fromCex && !toCex) {
+    kind = 'CEX_OUTFLOW';
+    severity = (usdValue >= threshold * 3 || (supplyPct !== null && supplyPct >= 1.0)) ? 'HIGH' : 'MEDIUM';
+  } else if (hasWatch) {
+    kind = 'INSIDER_MOVE';
+    severity = 'MEDIUM';
+  } else {
+    return null;
+  }
+
+  const fromLabel = fromWatch
+    ? `참고지갑(${fromWatch.label || fromWatch.tag || '내부자'})`
+    : fromCex
+      ? `${fromCex} 핫월렛`
+      : '외부 지갑';
+  const toLabel = toWatch
+    ? `참고지갑(${toWatch.label || toWatch.tag || '내부자'})`
+    : toCex
+      ? `${toCex} 핫월렛`
+      : '외부 지갑';
+
+  return {
+    kind,
+    severity,
+    symbol: String(symbol || '').toUpperCase().replace(/USDT$/, ''),
+    chain: ch,
+    from: f,
+    to: t,
+    fromLabel,
+    toLabel,
+    fromCex,
+    toCex,
+    fromWatchLabel: fromWatch?.label || null,
+    toWatchLabel: toWatch?.label || null,
+    amount: qty,
+    priceUSD: Number.isFinite(px) && px > 0 ? px : null,
+    usdValue: usdValue !== null ? Math.round(usdValue * 100) / 100 : null,
+    supplyPct: supplyPct !== null ? Math.round(supplyPct * 1000) / 1000 : null,
+    txHash: String(txHash || ''),
+    timestamp: Number(timestamp) || Date.now(),
+  };
+}
+
+/** Format an on-chain whale/insider event into a concise Korean Telegram alert. */
+export function formatOnchainAlert(ev) {
+  if (!ev) return '';
+  const chainTag = ev.chain.toUpperCase();
+  const sym = ev.symbol || 'TOKEN';
+  const headlineMap = {
+    INSIDER_CEX_INFLOW: `🚨 [온체인·고점경보] ${sym} (${chainTag}) · 참고지갑 → ${ev.toCex || '거래소'} 대량 입금`,
+    CEX_INFLOW: `🔴 [온체인·고점주의] ${sym} (${chainTag}) · ${ev.toCex || '거래소'} 대량 입금`,
+    INSIDER_CEX_OUTFLOW: `🟢 [온체인·매집포착] ${sym} (${chainTag}) · ${ev.fromCex || '거래소'} → 참고지갑 대량 출금`,
+    CEX_OUTFLOW: `🟢 [온체인·품절신호] ${sym} (${chainTag}) · ${ev.fromCex || '거래소'} 대량 출금`,
+    INSIDER_MOVE: `🟡 [온체인·참고지갑] ${sym} (${chainTag}) · 참고지갑 대량 이동`,
+  };
+  const hintMap = {
+    INSIDER_CEX_INFLOW: '해석: 내부자/MM 고점 매도(설거지) 직전 가능성 높음 · 15분~4시간 내 급락 주의',
+    CEX_INFLOW: '해석: 대형 물량 거래소 유입 · 단기 고점/매도 압력 주의',
+    INSIDER_CEX_OUTFLOW: '해석: 참고지갑의 거래소 출금(매집/유통량 잠금) · 펌핑 전조 주시',
+    CEX_OUTFLOW: '해석: 거래소 유통물량 출금 · 매도 압력 감소/매집 신호',
+    INSIDER_MOVE: '해석: 등록된 참고지갑의 대량 토큰 이동 포착',
+  };
+  const valPart = ev.usdValue != null ? `${fmtUsd(ev.usdValue)} (${fmtQty(ev.amount)} ${sym})` : `${fmtQty(ev.amount)} ${sym}`;
+  const supPart = ev.supplyPct != null ? ` · 유통량 ${ev.supplyPct.toFixed(2)}%` : '';
+  const txBase = EXPLORER_TX_BASE[ev.chain] || '';
+  const lines = [
+    headlineMap[ev.kind] || `[온체인] ${sym} (${chainTag})`,
+    `규모: ${valPart}${supPart}`,
+    `출발: ${ev.fromLabel} ${shortAddr(ev.from)}`,
+    `도착: ${ev.toLabel} ${shortAddr(ev.to)}`,
+    hintMap[ev.kind] || '',
+    txBase && ev.txHash ? `${txBase}${ev.txHash}` : '',
+  ].filter(Boolean);
+  return lines.join('\n');
+}
+
+function readJsonSafe(file, fallback) {
+  try {
+    if (file && fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {}
+  return fallback;
+}
+
+function writeJsonSafe(file, obj) {
+  if (!file) return;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2));
+    fs.renameSync(tmp, file);
+  } catch {}
+}
+
+/**
+ * Step 1 On-chain Whale & Reference Wallet Monitor.
+ * Polls watched token contracts and/or user-registered reference wallets on EVM (Etherscan V2) & Solana (Helius).
+ */
+export class OnchainWhaleMonitor {
+  constructor({
+    directory = null,
+    enabled = false,
+    etherscanApiKey = '',
+    heliusApiKey = '',
+    minUSD = 100_000,
+    cooldownMs = 15 * 60_000,
+    fetchImpl = globalThis.fetch,
+    priceOf = async () => null,
+    sendText = async () => {},
+    log = () => {},
+    now = () => Date.now(),
+  } = {}) {
+    this.directory = directory;
+    this.enabled = Boolean(enabled);
+    this.etherscanApiKey = String(etherscanApiKey || '').trim();
+    this.heliusApiKey = String(heliusApiKey || '').trim();
+    this.minUSD = Number(minUSD) > 0 ? Number(minUSD) : 100_000;
+    this.cooldownMs = Number(cooldownMs) >= 0 ? Number(cooldownMs) : 15 * 60_000;
+    this.fetchImpl = fetchImpl;
+    this.priceOf = priceOf;
+    this.sendText = sendText;
+    this.log = log;
+    this.now = now;
+
+    this.watchFile = directory ? path.join(directory, 'onchain-watch.json') : null;
+    this.stateFile = directory ? path.join(directory, 'onchain-whale-state.json') : null;
+
+    const savedWatch = readJsonSafe(this.watchFile, null);
+    this.watch = {
+      tokens: Array.isArray(savedWatch?.tokens) ? savedWatch.tokens : [],
+      wallets: Array.isArray(savedWatch?.wallets) ? savedWatch.wallets : [],
+      cexWallets: savedWatch?.cexWallets && typeof savedWatch.cexWallets === 'object' ? savedWatch.cexWallets : {},
+    };
+    const savedState = readJsonSafe(this.stateFile, null);
+    this.state = {
+      seenTx: Array.isArray(savedState?.seenTx) ? savedState.seenTx.slice(-500) : [],
+      cooldowns: savedState?.cooldowns && typeof savedState.cooldowns === 'object' ? savedState.cooldowns : {},
+      recentAlerts: Array.isArray(savedState?.recentAlerts) ? savedState.recentAlerts.slice(-50) : [],
+      lastPollAt: Number(savedState?.lastPollAt) || 0,
+      lastError: savedState?.lastError || null,
+    };
+  }
+
+  #saveWatch() { writeJsonSafe(this.watchFile, this.watch); }
+  #saveState() {
+    this.state.seenTx = this.state.seenTx.slice(-500);
+    this.state.recentAlerts = this.state.recentAlerts.slice(-50);
+    writeJsonSafe(this.stateFile, this.state);
+  }
+
+  #allCexWallets() {
+    return { ...KNOWN_CEX_WALLETS, ...(this.watch.cexWallets || {}) };
+  }
+
+  addToken({ symbol, chain = 'bsc', contract, decimals = 18, minUSD = null, supplyTotal = null }) {
+    const ch = normalizeChain(chain);
+    const addr = normalizeAddress(contract, ch);
+    const sym = String(symbol || '').trim().toUpperCase().replace(/USDT$/, '');
+    if (!sym || !addr) throw Object.assign(Error('symbol and contract are required'), { httpStatus: 400 });
+    this.watch.tokens = this.watch.tokens.filter(t => !(normalizeChain(t.chain) === ch && normalizeAddress(t.contract, ch) === addr));
+    const entry = {
+      symbol: sym,
+      chain: ch,
+      contract: addr,
+      decimals: Number.isFinite(Number(decimals)) ? Number(decimals) : 18,
+      minUSD: Number(minUSD) > 0 ? Number(minUSD) : null,
+      supplyTotal: Number(supplyTotal) > 0 ? Number(supplyTotal) : null,
+      addedAt: this.now(),
+    };
+    this.watch.tokens.push(entry);
+    this.#saveWatch();
+    return entry;
+  }
+
+  removeToken({ chain, contract, symbol } = {}) {
+    const before = this.watch.tokens.length;
+    const ch = chain ? normalizeChain(chain) : null;
+    const addr = contract ? normalizeAddress(contract, ch || 'ethereum') : null;
+    const sym = symbol ? String(symbol).trim().toUpperCase().replace(/USDT$/, '') : null;
+    this.watch.tokens = this.watch.tokens.filter(t => {
+      if (addr && normalizeAddress(t.contract, t.chain) === addr && (!ch || normalizeChain(t.chain) === ch)) return false;
+      if (!addr && sym && t.symbol === sym && (!ch || normalizeChain(t.chain) === ch)) return false;
+      return true;
+    });
+    this.#saveWatch();
+    return { removed: before - this.watch.tokens.length };
+  }
+
+  addWallet({ address, chain = 'ethereum', label = '', tag = 'INSIDER', minUSD = null }) {
+    const ch = normalizeChain(chain);
+    const addr = normalizeAddress(address, ch);
+    if (!addr) throw Object.assign(Error('address is required'), { httpStatus: 400 });
+    const t = String(tag || 'INSIDER').trim().toUpperCase();
+    if (t === 'CEX') {
+      this.watch.cexWallets[addr] = String(label || 'CEX').trim();
+      this.#saveWatch();
+      return { address: addr, chain: ch, label: this.watch.cexWallets[addr], tag: 'CEX' };
+    }
+    this.watch.wallets = this.watch.wallets.filter(w => !(normalizeChain(w.chain) === ch && normalizeAddress(w.address, ch) === addr));
+    const entry = {
+      address: addr,
+      chain: ch,
+      label: String(label || `${t}-${shortAddr(addr)}`).trim(),
+      tag: t,
+      minUSD: Number(minUSD) >= 0 && minUSD !== null && minUSD !== '' ? Number(minUSD) : null,
+      addedAt: this.now(),
+    };
+    this.watch.wallets.push(entry);
+    this.#saveWatch();
+    return entry;
+  }
+
+  removeWallet({ address, chain } = {}) {
+    const ch = chain ? normalizeChain(chain) : null;
+    const addr = normalizeAddress(address, ch || 'ethereum');
+    const before = this.watch.wallets.length;
+    this.watch.wallets = this.watch.wallets.filter(w => !(normalizeAddress(w.address, w.chain) === addr && (!ch || normalizeChain(w.chain) === ch)));
+    if (this.watch.cexWallets[addr]) delete this.watch.cexWallets[addr];
+    this.#saveWatch();
+    return { removed: before - this.watch.wallets.length };
+  }
+
+  async #fetchEvmTokenTxs({ chain, contract = null, address = null, limit = 25 }) {
+    const chainId = EVM_CHAIN_IDS[normalizeChain(chain)];
+    if (!chainId || !this.etherscanApiKey) return [];
+    const qs = new URLSearchParams({
+      chainid: String(chainId),
+      module: 'account',
+      action: 'tokentx',
+      page: '1',
+      offset: String(limit),
+      sort: 'desc',
+      apikey: this.etherscanApiKey,
+    });
+    if (contract) qs.set('contractaddress', contract);
+    if (address) qs.set('address', address);
+    const res = await this.fetchImpl(`https://api.etherscan.io/v2/api?${qs.toString()}`);
+    if (!res?.ok) throw Error(`ETHERSCAN_HTTP_${res?.status}`);
+    const body = await res.json();
+    if (!Array.isArray(body?.result)) return [];
+    return body.result.map(tx => {
+      const dec = Number(tx.tokenDecimal ?? 18);
+      const rawVal = Number(tx.value);
+      const amount = Number.isFinite(rawVal) ? rawVal / Math.pow(10, Number.isFinite(dec) ? dec : 18) : 0;
+      return {
+        txHash: String(tx.hash || ''),
+        from: tx.from,
+        to: tx.to,
+        amount,
+        symbol: String(tx.tokenSymbol || '').toUpperCase(),
+        contract: String(tx.contractAddress || contract || '').toLowerCase(),
+        chain: normalizeChain(chain),
+        timestamp: Number(tx.timeStamp) ? Number(tx.timeStamp) * 1000 : this.now(),
+      };
+    });
+  }
+
+  async #fetchSolanaAddressTxs({ address, limit = 20 }) {
+    if (!this.heliusApiKey || !address) return [];
+    const url = `https://api.helius.xyz/v0/addresses/${encodeURIComponent(address)}/transactions?api-key=${encodeURIComponent(this.heliusApiKey)}&limit=${limit}`;
+    const res = await this.fetchImpl(url);
+    if (!res?.ok) throw Error(`HELIUS_HTTP_${res?.status}`);
+    const txs = await res.json();
+    if (!Array.isArray(txs)) return [];
+    const out = [];
+    for (const tx of txs) {
+      const hash = String(tx.signature || '');
+      const ts = Number(tx.timestamp) ? Number(tx.timestamp) * 1000 : this.now();
+      for (const tr of tx.tokenTransfers || []) {
+        const amt = Number(tr.tokenAmount);
+        if (!(amt > 0)) continue;
+        out.push({
+          txHash: hash,
+          from: tr.fromUserAccount || '',
+          to: tr.toUserAccount || '',
+          amount: amt,
+          symbol: String(tr.symbol || '').toUpperCase(),
+          contract: String(tr.mint || ''),
+          chain: 'solana',
+          timestamp: ts,
+        });
+      }
+    }
+    return out;
+  }
+
+  async #processTransfers(transfers, { defaultSymbol = '', minUSD = null, supplyTotal = null, maxAgeMs = 6 * 3600_000 } = {}) {
+    const seen = new Set(this.state.seenTx);
+    const cexWallets = this.#allCexWallets();
+    const alerts = [];
+    const tNow = this.now();
+
+    for (const tr of transfers) {
+      const key = `${tr.txHash}:${tr.from}:${tr.to}:${tr.contract || tr.symbol}`;
+      if (!tr.txHash || seen.has(key)) continue;
+      if (tNow - (Number(tr.timestamp) || tNow) > maxAgeMs) {
+        seen.add(key);
+        this.state.seenTx.push(key);
+        continue;
+      }
+      const sym = (tr.symbol || defaultSymbol || '').toUpperCase().replace(/USDT$/, '');
+      const priceUSD = sym ? await Promise.resolve(this.priceOf(`${sym}USDT`)).catch(() => null) : null;
+      const ev = classifyTransfer({
+        from: tr.from,
+        to: tr.to,
+        amount: tr.amount,
+        priceUSD,
+        symbol: sym,
+        chain: tr.chain,
+        txHash: tr.txHash,
+        timestamp: tr.timestamp,
+        watchWallets: this.watch.wallets,
+        cexWallets,
+        minUSD: minUSD ?? this.minUSD,
+        supplyTotal,
+      });
+      seen.add(key);
+      this.state.seenTx.push(key);
+      if (!ev) continue;
+
+      const cdKey = `${ev.chain}:${ev.symbol}:${ev.kind}`;
+      const lastSent = Number(this.state.cooldowns[cdKey]) || 0;
+      if (this.cooldownMs > 0 && tNow - lastSent < this.cooldownMs) continue;
+
+      this.state.cooldowns[cdKey] = tNow;
+      this.state.recentAlerts.unshift(ev);
+      alerts.push(ev);
+      const text = formatOnchainAlert(ev);
+      try {
+        await this.sendText(text);
+        this.log(`ALERT ${ev.kind} ${ev.symbol} ${fmtUsd(ev.usdValue)}`);
+      } catch (e) {
+        this.log(`SEND_FAILED ${e?.message || e}`);
+      }
+    }
+    return alerts;
+  }
+
+  async pollOnce() {
+    if (!this.watch.tokens.length && !this.watch.wallets.length) {
+      this.state.lastPollAt = this.now();
+      return { ok: true, alerts: [], checkedTokens: 0, checkedWallets: 0 };
+    }
+    const alerts = [];
+    let lastError = null;
+
+    for (const tok of this.watch.tokens) {
+      try {
+        const txs = tok.chain === 'solana'
+          ? await this.#fetchSolanaAddressTxs({ address: tok.contract })
+          : await this.#fetchEvmTokenTxs({ chain: tok.chain, contract: tok.contract });
+        const hit = await this.#processTransfers(txs, {
+          defaultSymbol: tok.symbol,
+          minUSD: tok.minUSD ?? this.minUSD,
+          supplyTotal: tok.supplyTotal,
+        });
+        alerts.push(...hit);
+      } catch (e) {
+        lastError = `${tok.symbol}:${e?.message || e}`;
+        this.log(`TOKEN_POLL_ERR ${lastError}`);
+      }
+    }
+
+    for (const w of this.watch.wallets) {
+      try {
+        const txs = w.chain === 'solana'
+          ? await this.#fetchSolanaAddressTxs({ address: w.address })
+          : await this.#fetchEvmTokenTxs({ chain: w.chain, address: w.address });
+        const hit = await this.#processTransfers(txs, {
+          minUSD: w.minUSD ?? this.minUSD,
+        });
+        alerts.push(...hit);
+      } catch (e) {
+        lastError = `${w.label}:${e?.message || e}`;
+        this.log(`WALLET_POLL_ERR ${lastError}`);
+      }
+    }
+
+    this.state.lastPollAt = this.now();
+    this.state.lastError = lastError;
+    this.#saveState();
+    return { ok: true, alerts, checkedTokens: this.watch.tokens.length, checkedWallets: this.watch.wallets.length, lastError };
+  }
+
+  status() {
+    return {
+      enabled: this.enabled,
+      hasEtherscanKey: Boolean(this.etherscanApiKey),
+      hasHeliusKey: Boolean(this.heliusApiKey),
+      minUSD: this.minUSD,
+      cooldownMin: Math.round(this.cooldownMs / 60_000),
+      tokens: this.watch.tokens,
+      wallets: this.watch.wallets,
+      customCexCount: Object.keys(this.watch.cexWallets || {}).length,
+      builtinCexCount: Object.keys(KNOWN_CEX_WALLETS).length,
+      lastPollAt: this.state.lastPollAt || null,
+      lastError: this.state.lastError || null,
+      recentAlerts: this.state.recentAlerts.slice(0, 20),
+    };
+  }
+}
