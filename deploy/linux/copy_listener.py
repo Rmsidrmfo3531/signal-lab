@@ -396,13 +396,16 @@ async def on_pump_message(event):
 WATCH_NOISE_RE = re.compile(r'(네프콘|구독료|구독시스템|에센셜\s*블프|share_your_love|tradingview\.com/pricing|할인|도움이\s*될수도)', re.I)
 WATCH_OFFTOPIC_RE = re.compile(r'(국장|바이오|필수소비재|반도체주|엔비디아랑|정보당국|스캔들|중간선거|민주당|공화당)', re.I)
 WATCH_TOPIC_RE = re.compile(
-    r'(차트|비트코인|이더리움|솔라나|알트코인|알트|매물대?|지지(?:라인|선|구간)?|저항(?:라인|선|구간)?|'
+    r'(차트|비트코인|이더리움|솔라나|알트코인|알트|코인|크립토|매물대?|지지(?:라인|선|구간)?|저항(?:라인|선|구간)?|'
     r'박스권|넥라인|이탈|돌파|반등|스윕|유동성|손익비|쌍바닥|쌍고점|다이버전스|타점|저점|고점|'
-    r'말아\s*올[리린릴렸림려]|뚫[어었으기]|못\s*뚫|눌림|눌렸|되돌림|리테스트|안착|꼬리|윗꼬리|아래꼬리|양봉|음봉|마감|'
-    r'털고|털었|스탑헌팅|헤드앤숄더|헤숄|역헤숄|삼각수렴|수렴|채널|이평|EMA|RSI|거래량|호가|매수벽|매도벽|'
+    r'말아\s*올[리린릴렸림려]|뚫[어었으기]|못\s*뚫|넘겨|넘기|버텨|버티|지켜|지키|깨[지졌면]|밀[리렸]|털[어고었]|'
+    r'눌림|눌렸|되돌림|리테스트|안착|꼬리|윗꼬리|아래꼬리|양봉|음봉|마감|'
+    r'스탑헌팅|헤드앤숄더|헤숄|역헤숄|삼각수렴|수렴|채널|이평|EMA|RSI|거래량|호가|매수벽|매도벽|'
+    r'증시|나스닥|미장|연준|금리|FOMC|CPI|파월|고래|세력|변동성|랠리|불장|하락장|상승장|장세|매크로|거시|'
     r'횡보|하락|상승|추세|조정|관점|시나리오|프랙탈|베팅|물량|스퀴징|스퀴즈|컨펌|'
     r'롱|숏|포지션|익절|손절|스톱|스탑|스위칭|현물|선물|평단|추매|물타기|분할|비중|진입|청산|본절|본전|'
-    r'\d+(?:\.\d+)?\s*[kK]\b|\b(?:BTC|ETH|SOL|TAO|AERO|NEAR|WLD|XRP|BNB|SUI|ARB|OP|DOGE|AVAX|LINK|USDT)\b)',
+    r'(?<![A-Za-z0-9])\d+(?:\.\d+)?\s*[kK](?![A-Za-z0-9])|'
+    r'(?<![A-Za-z0-9])(?:BTC|ETH|SOL|TAO|AERO|NEAR|WLD|XRP|BNB|SUI|ARB|OP|DOGE|AVAX|LINK|USDT)(?![A-Za-z0-9]))',
     re.I,
 )
 WATCH_SHORT_ACTION_RE = re.compile(
@@ -411,6 +414,7 @@ WATCH_SHORT_ACTION_RE = re.compile(
     r'(?:익절|손절|본절)\s*(?:완료|마감)|'
     r'말아\s*올[리린릴렸림려]|뚫[어었으]|못\s*뚫|안착|리테스트|스탑헌팅|'
     r'(?:반등|돌파|이탈|눌림|꼬리)\s*(?:나오|시작|위치|성공|실패|확인|달았|마감)|'
+    r'(?<![A-Za-z0-9])\d+(?:\.\d+)?\s*[kK](?![A-Za-z0-9])|'
     r'\d{3,5}\s*(?:는\s*찍|밑으로|위로|돌파|이탈|지지|저항))',
     re.I,
 )
@@ -421,7 +425,7 @@ def is_watch_topic_match(text, has_photo=False):
         return not WATCH_NOISE_RE.search(t)
     if not t or WATCH_NOISE_RE.search(t):
         return False
-    if WATCH_OFFTOPIC_RE.search(t) and not re.search(r'(비트코인|이더리움|솔라나|차트|롱|숏|\d+(?:\.\d+)?[kK]\b)', t):
+    if WATCH_OFFTOPIC_RE.search(t) and not re.search(r'(비트코인|이더리움|솔라나|차트|롱|숏|(?<![A-Za-z0-9])\d+(?:\.\d+)?[kK](?![A-Za-z0-9]))', t):
         return False
     if WATCH_SHORT_ACTION_RE.search(t):
         return True
