@@ -77,6 +77,7 @@ import {atrPct as ladderAtrPct} from './scalp_ladder.mjs';
 import {fetchOrderflow,fetchOrderflowWithFirechart,normalizeOrderflowSymbol,scanOrderflowAnomalies,ORDERFLOW_RADAR_DEFAULTS} from './orderflow.mjs';
 import {configureFirechartPersistence,FIRECHART_RANGES} from './firechart.mjs';
 import {CvdSrAlertMonitor,scanCvdSrMatrix} from './cvd_sr.mjs';
+import {SweepDivAlertMonitor,SWEEP_DIV_DEFAULT_SYMBOLS} from './sweep_div_alerts.mjs';
 import {buildCopyAnalytics,exportCopyTradesCSV} from './copy_analytics.mjs';
 import {displaySymbol} from './public/symbol_display.js';
 import {readPositionMode,sideParams,positionSideFor} from './bingx_position_mode.mjs';
@@ -113,6 +114,9 @@ const CONFIG={
  tgToken:process.env.TELEGRAM_BOT_TOKEN||'',tgChat:process.env.TELEGRAM_CHAT_ID||'',tgScannerChat:(process.env.TELEGRAM_SCANNER_CHAT_ID||'').trim(),
  tgCvdToken:(process.env.TELEGRAM_CVD_BOT_TOKEN||'').trim(),tgCvdChat:(process.env.TELEGRAM_CVD_CHAT_ID||'').trim(),
  tgPosToken:(process.env.TELEGRAM_POS_BOT_TOKEN||'').trim(),tgPosChat:(process.env.TELEGRAM_POS_CHAT_ID||'').trim(),
+ tgSweepToken:(process.env.TELEGRAM_SWEEP_BOT_TOKEN||'').trim(),tgSweepChat:(process.env.TELEGRAM_SWEEP_CHAT_ID||'').trim(),
+ sweepDivAlerts:!['off','false','0','no'].includes(String(process.env.SWEEP_DIV_ALERTS||'on').trim().toLowerCase()),
+ sweepDivSymbols:(process.env.SWEEP_DIV_SYMBOLS||'').split(',').map(s=>s.trim().toUpperCase()).filter(s=>/^[A-Z0-9]{4,25}$/.test(s)),
  // Paper entries / closes to Telegram (opt-in on the paper page; needs the bot token and chat ID above).
  paperTelegram:process.env.PAPER_TELEGRAM==='true'?true:process.env.PAPER_TELEGRAM==='false'?false:null,
  // Automatic paper trading (new paper positions, 1/5/15m scalps, paper notices) is OFF by default since
@@ -356,7 +360,7 @@ const venuePositionsReader=realBingxClient?.mode==='LIVE'
  ?createVenuePositionsReader({read:()=>realBingxClient.positions(),markOf:vs=>Number(copyTickers.rows.find(x=>x.symbol===vs)?.lastPrice)||null}):null;
 // Manual trades on the real account (manual_ledger.mjs, user 2026-11-17 "수동 매매도 기록은 똑같이"): recorded from the
 // same venue snapshots, settled from BingX income, shown with the copy closes and totals marked 수동.
-let accountAlerts=null,realTrailing=null,realSafety=null,cvdSrMonitor=null;
+let accountAlerts=null,realTrailing=null,realSafety=null,cvdSrMonitor=null,sweepDivMonitor=null;
 // Real-account margin usage alert (real_margin_alert.mjs, user decision 2026-11-24 17:34 "1번은 교차로 진행할건데"): the
 // last BingX balance read of the real copy client (equity, availableMargin, usedMargin, unrealizedProfit). Alert only.
 // Copy listener liveness (copy_listener_health.mjs, same decision "2번은 그대로 진행"): built below when the copy is on.
@@ -1144,11 +1148,35 @@ if(COPY.mode==='LIVE'){
   }catch(e){console.warn('[CVD_SR]',e?.message||'ERROR')}
   finally{cvdSrBusy=false}
  };
+ const sendSweepTelegram=makeTopicTelegramSender(CONFIG.tgSweepToken,CONFIG.tgSweepChat,'SWEEP',sendCvdTelegram);
+ sweepDivMonitor=new SweepDivAlertMonitor({
+  directory:storage.dir,
+  enabled:CONFIG.sweepDivAlerts,
+  sendText:sendSweepTelegram,
+  log:(...a)=>console.log('[SWEEP_DIV]',...a),
+ });
+ let sweepDivBusy=false;
+ const checkSweepDivAlerts=async()=>{
+  if(sweepDivBusy||!sweepDivMonitor||!sweepDivMonitor.enabled)return;
+  sweepDivBusy=true;
+  try{
+   const v=venuePositionsReader?await venuePositionsReader.snapshot(realCopyPositions(),realScalpPositions()).catch(()=>null):null;
+   const held=(Array.isArray(v?.venuePositions)?v.venuePositions:[]).map(p=>String(p?.symbol||p?.venueSymbol||'').replace(/[-_]/g,'').toUpperCase());
+   const baseList=CONFIG.sweepDivSymbols.length?CONFIG.sweepDivSymbols:SWEEP_DIV_DEFAULT_SYMBOLS;
+   const symbols=[...new Set([...held,...baseList])].filter(s=>/^[A-Z0-9]{4,25}$/.test(s));
+   await sweepDivMonitor.scanSymbols(symbols,{budget:publicReadBudget});
+  }catch(e){console.warn('[SWEEP_DIV]',e?.message||'ERROR')}
+  finally{sweepDivBusy=false}
+ };
  setInterval(()=>{void checkRiskAndRoi()},15000).unref?.();
  setInterval(()=>{void checkDaily()},60000).unref?.();
  setTimeout(()=>{void checkDaily()},25000).unref?.();
  setInterval(()=>{void checkHeldCvdSr()},180000).unref?.();
  setTimeout(()=>{void checkHeldCvdSr()},45000).unref?.();
+ if(CONFIG.sweepDivAlerts){
+  setInterval(()=>{void checkSweepDivAlerts()},15*60000).unref?.();
+  setTimeout(()=>{void checkSweepDivAlerts()},75000).unref?.();
+ }
  if(CONFIG.tgToken&&CONFIG.tgChat)setInterval(()=>{void accountAlerts.pollCommands()},10000).unref?.();
 }
 // The venue's public mid price for a live record (screen and exit estimates only; never an order input).
@@ -3069,6 +3097,30 @@ const server=http.createServer(async(req,res)=>{
     });
    }catch(e){
     return response(res,502,{ok:false,error:e?.message||'CVD_SR_FETCH_FAILED'});
+   }
+  }
+  if(pathname==='/api/sweep-div-alerts'&&req.method==='GET'){
+   return response(res,200,{ok:true,monitoring:Boolean(sweepDivMonitor),...(sweepDivMonitor?sweepDivMonitor.status():{enabled:false,lastScanAt:0,lastScanSymbols:0,recentAlerts:[]})});
+  }
+  if(pathname==='/api/sweep-div-alerts/test'&&req.method==='POST'){
+   if(!sweepDivMonitor)return response(res,503,{ok:false,error:'SWEEP_DIV_MONITOR_NOT_READY'});
+   try{
+    const r=await sweepDivMonitor.sendTestAlert();
+    return response(res,200,r);
+   }catch(e){
+    return response(res,502,{ok:false,error:e?.message||'SWEEP_DIV_TEST_FAILED'});
+   }
+  }
+  if(pathname==='/api/sweep-div-alerts/scan'&&req.method==='POST'){
+   if(!sweepDivMonitor)return response(res,503,{ok:false,error:'SWEEP_DIV_MONITOR_NOT_READY'});
+   try{
+    const {openSymbols}=await realOrderflowHoldings();
+    const baseList=CONFIG.sweepDivSymbols.length?CONFIG.sweepDivSymbols:SWEEP_DIV_DEFAULT_SYMBOLS;
+    const list=[...new Set([...openSymbols,...baseList])].filter(s=>/^[A-Z0-9]{4,25}$/.test(s));
+    const r=await sweepDivMonitor.scanSymbols(list,{budget:publicReadBudget});
+    return response(res,200,r);
+   }catch(e){
+    return response(res,502,{ok:false,error:e?.message||'SWEEP_DIV_SCAN_FAILED'});
    }
   }
   if(pathname==='/api/orderflow/radar'&&req.method==='GET'){

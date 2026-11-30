@@ -217,6 +217,7 @@ export function computeCvdSrZones(series = [], markPrice = 0, {
       const clusterBonus = g.bins.length >= 2 ? Math.min(5, (g.bins.length - 1) * 2) : 0;
       const strength = Math.min(100, maxStr + clusterBonus);
       const grade = strength >= strongMin ? 'STRONG' : 'MEDIUM';
+      const recentTouches = countRecentZoneTouches(series, centerPrice);
       return {
         kind,
         centerPrice: round(centerPrice, centerPrice >= 10 ? 2 : centerPrice >= 1 ? 4 : 6),
@@ -226,6 +227,8 @@ export function computeCvdSrZones(series = [], markPrice = 0, {
         netDeltaUsd: Math.round(netDelta),
         totalUsd: Math.round(totalUsd),
         touches,
+        recentTouches,
+        multiTouchWarn: recentTouches >= 3,
         strength,
         grade,
       };
@@ -256,8 +259,51 @@ export function computeCvdSrZones(series = [], markPrice = 0, {
   };
 }
 
+/** Count distinct recent price tests (separated by >= 3 bars) of a zone to flag exhaustion ("다중터치 주의"). */
+export function countRecentZoneTouches(series = [], zonePrice = 0, { recentBars = 48, tolPct = 0.35 } = {}) {
+  if (!Array.isArray(series) || !(zonePrice > 0)) return 0;
+  const start = Math.max(0, series.length - recentBars);
+  const tol = zonePrice * (tolPct / 100);
+  let count = 0;
+  let lastIdx = -999;
+  for (let i = start; i < series.length; i++) {
+    const l = num(series[i]?.l);
+    const h = num(series[i]?.h);
+    if (!(h >= l && h > 0)) continue;
+    if (l <= zonePrice + tol && h >= zonePrice - tol) {
+      if (i - lastIdx >= 3) {
+        count += 1;
+        lastIdx = i;
+      }
+    }
+  }
+  return count;
+}
+
+/** Compute EMA(200) trend regime against markPrice from a candle series (>= 200 bars). */
+export function computeEma200Trend(series = [], markPrice = 0, tfLabel = '4H', period = 200) {
+  if (!Array.isArray(series) || series.length < period) return null;
+  const k = 2 / (period + 1);
+  let ema = 0;
+  for (let i = 0; i < series.length; i++) {
+    const c = num(series[i]?.c);
+    if (!(c > 0)) return null;
+    if (i < period - 1) ema += c;
+    else if (i === period - 1) ema = (ema + c) / period;
+    else ema = c * k + ema * (1 - k);
+  }
+  const price = num(markPrice) > 0 ? num(markPrice) : num(series.at(-1)?.c);
+  if (!(ema > 0 && price > 0)) return null;
+  return {
+    tf: tfLabel,
+    value: round(ema, ema >= 10 ? 2 : ema >= 1 ? 4 : 6),
+    trend: price >= ema ? 'UP' : 'DOWN',
+    distPct: round(((price - ema) / ema) * 100, 2),
+  };
+}
+
 /**
- * Fetch 3 kline series (15m x 96, 4h x 180, 1d x 365) and compute all 6 CVD S/R timeframes for one symbol.
+ * Fetch 3 kline series (15m x 96, 4h x 220, 1d x 365) and compute all 6 CVD S/R timeframes for one symbol.
  */
 export async function fetchSymbolCvdSr(symbol, {
   force = false,
@@ -271,7 +317,7 @@ export async function fetchSymbolCvdSr(symbol, {
 
   const [r15m, r4h, r1d] = await Promise.all([
     fetchSeries(sym, { interval: '15m', limit: 96, force, budget }).catch(() => null),
-    fetchSeries(sym, { interval: '4h', limit: 180, force, budget }).catch(() => null),
+    fetchSeries(sym, { interval: '4h', limit: 220, force, budget }).catch(() => null),
     fetchSeries(sym, { interval: '1d', limit: 365, force, budget }).catch(() => null),
   ]);
 
@@ -302,6 +348,10 @@ export async function fetchSymbolCvdSr(symbol, {
     };
   }
 
+  const ema200 =
+    computeEma200Trend(r4h?.series, markPrice, '4H') ||
+    computeEma200Trend(r1d?.series, markPrice, '1D');
+
   const data = {
     symbol: sym,
     displaySymbol: displaySymbol(sym),
@@ -309,6 +359,7 @@ export async function fetchSymbolCvdSr(symbol, {
     source,
     at: now,
     strongCount,
+    ema200,
     timeframes,
   };
   symbolCache.set(sym, { at: now, data });
@@ -409,7 +460,7 @@ function sameZonePrice(a, b, tfKey) {
 }
 
 /** Format a clean, position-aware, timeframe-weighted Telegram alert (NO <pre> / NO <code> / NO <blockquote>). */
-export function formatCvdSrChangeMessage({ symbol, directions = [], markPrice = 0, changes = [] }) {
+export function formatCvdSrChangeMessage({ symbol, directions = [], markPrice = 0, changes = [], ema200 = null }) {
   const sym = displaySymbol(symbol);
   const dirs = [...new Set((Array.isArray(directions) ? directions : [])
     .map(d => String(d || '').toUpperCase())
@@ -439,9 +490,16 @@ export function formatCvdSrChangeMessage({ symbol, directions = [], markPrice = 
     headTone = maxTier >= 6 ? 'CVD 초대형 주의' : maxTier >= 5 ? 'CVD 대형 주의' : 'CVD 주의';
   }
 
+  let emaSuffix = '';
+  if (ema200 && Number(ema200.value) > 0 && (ema200.trend === 'UP' || ema200.trend === 'DOWN')) {
+    const tfTag = escHtml(ema200.tf || '4H');
+    const dirKo = ema200.trend === 'UP' ? '위 (상승추세)' : '아래 (하락추세)';
+    emaSuffix = ` · ${tfTag} EMA200 ${dirKo}`;
+  }
+
   const lines = [
     `${headIcon} <b>${escHtml(sym)}${escHtml(dirLabel)} · ${headTone}</b>`,
-    `현재가 <b>${escHtml(fmtPrice(markPrice))}</b>`,
+    `현재가 <b>${escHtml(fmtPrice(markPrice))}</b>${emaSuffix}`,
   ];
 
   for (const ch of enriched) {
@@ -480,7 +538,11 @@ export function formatCvdSrChangeMessage({ symbol, directions = [], markPrice = 
       const reason = ch.reason === 'PRICE_BREAK' ? '가격 이탈' : '수급 약화·소멸';
       lines.push(`<b>${escHtml(fmtPrice(ch.price))}</b> (${dist}) · ${reason}`);
     } else {
-      lines.push(`<b>${escHtml(fmtPrice(ch.price))}</b> (${dist}) · 강도 ${ch.strength} (${escHtml(fmtUsdCompact(ch.netDeltaUsd))})`);
+      const touchesN = Number(ch.recentTouches) || 0;
+      const touchWarn = (ch.multiTouchWarn || touchesN >= 3)
+        ? ` · ⚠️ 다중터치 주의 (${touchesN >= 3 ? `${touchesN}회` : '3회+'})`
+        : '';
+      lines.push(`<b>${escHtml(fmtPrice(ch.price))}</b> (${dist}) · 강도 ${ch.strength} (${escHtml(fmtUsdCompact(ch.netDeltaUsd))})${touchWarn}`);
     }
   }
   return lines.join('\n');
@@ -547,6 +609,7 @@ export class CvdSrAlertMonitor {
             strength: z.strength,
             netDeltaUsd: z.netDeltaUsd,
             distPct: z.distPct,
+            ...(Number.isFinite(Number(z.recentTouches)) ? { recentTouches: Number(z.recentTouches), multiTouchWarn: Boolean(z.multiTouchWarn) } : {}),
           })),
           RESISTANCE: (tfData.strongResistances || []).map(z => ({
             price: z.centerPrice,
@@ -555,6 +618,7 @@ export class CvdSrAlertMonitor {
             strength: z.strength,
             netDeltaUsd: z.netDeltaUsd,
             distPct: z.distPct,
+            ...(Number.isFinite(Number(z.recentTouches)) ? { recentTouches: Number(z.recentTouches), multiTouchWarn: Boolean(z.multiTouchWarn) } : {}),
           })),
         };
       }
@@ -603,6 +667,7 @@ export class CvdSrAlertMonitor {
               strength: hystMatch.strength,
               netDeltaUsd: hystMatch.netDeltaUsd,
               distPct: hystMatch.distPct,
+              ...(Number.isFinite(Number(hystMatch.recentTouches)) ? { recentTouches: Number(hystMatch.recentTouches), multiTouchWarn: Boolean(hystMatch.multiTouchWarn) } : {}),
             });
             continue;
           }
@@ -653,6 +718,7 @@ export class CvdSrAlertMonitor {
                 distPct: cz.distPct,
                 strength: cz.strength,
                 netDeltaUsd: cz.netDeltaUsd,
+                ...(Number.isFinite(Number(cz.recentTouches)) ? { recentTouches: Number(cz.recentTouches), multiTouchWarn: Boolean(cz.multiTouchWarn) } : {}),
                 at: now,
               });
             }
@@ -674,7 +740,7 @@ export class CvdSrAlertMonitor {
     if (changes.length) {
       for (const ch of changes) this.store.recentEvents.unshift(ch);
       this.store.recentEvents = this.store.recentEvents.slice(0, MAX_RECENT_EVENTS);
-      const text = formatCvdSrChangeMessage({ symbol: sym, directions, markPrice: mark, changes });
+      const text = formatCvdSrChangeMessage({ symbol: sym, directions, markPrice: mark, changes, ema200: snapshot.ema200 || null });
       try {
         await this.sendText(text);
         sent = true;

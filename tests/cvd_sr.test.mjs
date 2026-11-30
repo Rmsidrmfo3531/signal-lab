@@ -390,3 +390,28 @@ test('CvdSrAlertMonitor suppresses Telegram alerts for zones too far from markPr
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('formatCvdSrChangeMessage renders EMA200 trend regime and multi-touch exhaustion warning when provided', () => {
+  const msg = formatCvdSrChangeMessage({
+    symbol: 'BTCUSDT',
+    directions: ['SHORT'],
+    markPrice: 60500,
+    ema200: { tf: '4H', value: 62800, trend: 'DOWN', distPct: -3.66 },
+    changes: [
+      {
+        event: 'ADDED',
+        tf: '1D',
+        kind: 'SUPPORT',
+        price: 59700,
+        distPct: -1.32,
+        strength: 82,
+        netDeltaUsd: 3400000,
+        recentTouches: 4,
+        multiTouchWarn: true,
+      },
+    ],
+  });
+  assert.match(msg, /현재가 <b>\$60,500<\/b> · 4H EMA200 아래 \(하락추세\)/);
+  assert.match(msg, /⚠️ 다중터치 주의 \(4회\)/);
+  assert.doesNotMatch(msg, /<pre>|<code>|<blockquote>/);
+});
