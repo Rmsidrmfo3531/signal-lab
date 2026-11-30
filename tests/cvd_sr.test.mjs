@@ -268,7 +268,7 @@ test('orderflowCvdSrMatrixHTML renders all-symbol multi-TF table with TF thickne
   assert.doesNotMatch(htmlHeld, /data-of-symbol="ETHUSDT"/);
 
   const fullScreen = orderflowHTML(null, { cvdSr, cvdSrFilter: 'all' });
-  assert.match(fullScreen, /of-sr-box/);
+  assert.doesNotMatch(fullScreen, /of-sr-box/);
 });
 
 test('cvdSrPositionSentiment maps all LONG / SHORT / hedged x SUPPORT / RESISTANCE x ADDED / REMOVED combinations accurately', () => {
