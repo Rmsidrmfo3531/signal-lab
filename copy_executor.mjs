@@ -204,7 +204,7 @@ export class CopyExecutor{
   Object.assign(this,{config,client,contractOf,markOf,manualPositions,zonesOf,candlesOf,gate,breaker,entryGateRevision,isBusy,balance,controls,now,log,onEvent,retryDelaysMs,retryBudgetMs,goneRecheckMs,sleep});
   this.file=directory?path.join(directory,fileName):null;
   const saved=this.file&&fs.existsSync(this.file)?readStore(this.file):null;
-  this.store={positions:saved?.positions||{},closed:saved?.closed||[],events:saved?.events||[],seen:saved?.seen||[],monitorStartAt:saved?.monitorStartAt||0,lastMsgAt:saved?.lastMsgAt||{},lastTraderCloseAt:saved?.lastTraderCloseAt||{},leverageOf:saved?.leverageOf||{},pending:saved?.pending||[],deferredEntries:Array.isArray(saved?.deferredEntries)?saved.deferredEntries:[],killed:saved?.killed||false,userPaused:saved?.userPaused===true,
+  this.store={positions:saved?.positions||{},closed:saved?.closed||[],events:saved?.events||[],seen:saved?.seen||[],monitorStartAt:saved?.monitorStartAt||0,lastMsgAt:saved?.lastMsgAt||{},lastTraderCloseAt:saved?.lastTraderCloseAt||{},leverageOf:saved?.leverageOf||{},pending:saved?.pending||[],deferredEntries:Array.isArray(saved?.deferredEntries)?saved.deferredEntries:[],killed:saved?.killed||false,userPaused:saved?.userPaused===true,autoRearm:saved?.autoRearm===true,
    // MANUAL_FIRST entry skips (real account): key -> skippedAt; the trader's later adds / entry cards for that trader
    // position are not followed until the trader closes it (#handle drops the key).
    manualFirstSkips:saved?.manualFirstSkips&&typeof saved.manualFirstSkips==='object'&&!Array.isArray(saved.manualFirstSkips)?saved.manualFirstSkips:{},
@@ -291,11 +291,11 @@ export class CopyExecutor{
  arm(){
   const b=this.breakerReason();
   if(b)throw Object.assign(Error('오늘 실계좌 일일 손실 차단이 발동 중이라 카피를 켤 수 없습니다'),{code:b,httpStatus:409});
-  this.armed=true;if(this.store.userPaused){this.store.userPaused=false;try{this.#save()}catch{}}
+  this.armed=true;if(this.store.userPaused||!this.store.autoRearm){this.store.userPaused=false;this.store.autoRearm=true;try{this.#save()}catch{}}
   this.#event('ARMED',{mode:this.config.mode});if(this.config.mode==='LIVE')void this.warmCache();return this.status()}
- /** user:true = paused by the user (screen button or Telegram /pause): kept on disk so an update restart does not
+ /** user:true = paused by the user (screen button or Telegram /pause): kept on disk so an update/restart does not
   * switch it back on (2026-11-23 audit). Other disarms (breaker, update) leave the flag as it is. */
- disarm({user=false}={}){this.entryRevision++;this.armed=false;if(user&&!this.store.userPaused){this.store.userPaused=true;try{this.#save()}catch{}}
+ disarm({user=false}={}){this.entryRevision++;this.armed=false;if(user&&(!this.store.userPaused||this.store.autoRearm)){this.store.userPaused=true;this.store.autoRearm=false;try{this.#save()}catch{}}
   this.#event('DISARMED',{mode:this.config.mode,...(user?{by:'USER'}:{})});return this.status()}
  resetTestnetHistory(){
   if(this.config.mode==='LIVE')throw Object.assign(Error('NOT_TESTNET'),{code:'NOT_TESTNET',httpStatus:409});
