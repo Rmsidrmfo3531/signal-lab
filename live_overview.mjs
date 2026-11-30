@@ -108,9 +108,12 @@ export function testnetStats({records=[],mode='TESTNET',scalpStats=null}={}){
  const sig=mode?records.filter(r=>r.status==='CLOSED'&&r.test!==true&&r.mode===mode&&r.realized&&r.realized.source!=='UNKNOWN'&&num(r.realized.netUSD)!==null).map(r=>Number(r.realized.netUSD)):[];
  const signal={trades:sig.length,wins:sig.filter(x=>x>0).length,grossProfitUSD:sig.filter(x=>x>0).reduce((a,b)=>a+b,0),grossLossUSD:-sig.filter(x=>x<0).reduce((a,b)=>a+b,0),netUSD:sig.reduce((a,b)=>a+b,0)};
  const s=scalpStats||{},scalp={trades:Number(s.trades)||0,wins:Number(s.wins)||0,grossProfitUSD:Number(s.grossProfitUSD)||0,grossLossUSD:Number(s.grossLossUSD)||0,netUSD:Number(s.netUSD)||0};
+ const pick=x=>({trades:Number(x?.trades)||0,wins:Number(x?.wins)||0,grossProfitUSD:Number(x?.grossProfitUSD)||0,grossLossUSD:Number(x?.grossLossUSD)||0,netUSD:Number(x?.netUSD)||0});
  const done=x=>({trades:x.trades,wins:x.wins,winRatePct:x.trades?round(x.wins/x.trades*100,1):null,profitFactor:x.grossLossUSD>0?round(x.grossProfitUSD/x.grossLossUSD,2):null,netUSD:round(x.netUSD,2)});
  const all={trades:signal.trades+scalp.trades,wins:signal.wins+scalp.wins,grossProfitUSD:signal.grossProfitUSD+scalp.grossProfitUSD,grossLossUSD:signal.grossLossUSD+scalp.grossLossUSD,netUSD:signal.netUSD+scalp.netUSD};
- return {all:done(all),signal:done(signal),scalp:done(scalp)};
+ const sweepDiv=done(pick(s.byTrigger?.SWEEP_DIV));
+ const scalpScan=done(pick(s.byTrigger?.SCAN));
+ return {all:done(all),signal:done(signal),scalp:done(scalp),sweepDiv,scalpScan};
 }
 
 /** The whole 실매매 screen. status: LiveExecutor.status(); records: its full records. */

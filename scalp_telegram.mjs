@@ -51,7 +51,14 @@ export function scalpEventText(e){
     :`목표 ${fmt(e.targets?.[0])} (${tpLbl}${capTag} · 손익비 ${rrTxt})`;
    return `🟢 ${head} ${side(e)} ${e.leverage}배 진입 · 공습·2% (15m 2% 매매법)\n진입 ${fmt(e.entry)} · ${slLbl} ${fmt(e.stop)}${slPct} · 위험 $${e.riskUSD}\n${tpLine}\n15m 기준 ${isShort?'음봉':'양봉'} ${basePct}${wickPct}${execPart}`;
   }
-  return `🟢 ${head} ${side(e)} ${e.leverage}배 진입${e.trigger==='PUMP_ALERT'?' · 공습·2% (급변 알림)':''}${e.kind==='ZONE_REVERSAL'?` · 매물대 반전(4H/1D)${zoneText(e.zone)}`:''}\n진입 ${fmt(e.entry)} · ${stopText} $${e.riskUSD}\n목표 ${(e.targets||[]).map((t,i)=>e.parts?.[i]>0?fmt(t):null).filter(Boolean).join(' / ')}${e.merged?' (최소 주문 때문에 목표 합침)':''}\n${e.direction==='SHORT'?'급등':'급락'} ${e.movePct??'—'}% · 거래량 ${e.volumeX??'—'}배${scorePart}${sessPart}${ofPart}${execPart}`;
+  if(e.trigger==='SWEEP_DIV'&&e.sweepDiv){
+   const sw=e.sweepDiv;
+   const tierKo=sw.tier==='TOP'?'⭐ 최우수':sw.tier==='STRONG'?'✅ 우수':'✅ 유효';
+   const emaKo=sw.belowEma200===true?'EMA200 아래 하락추세':sw.belowEma200===false?'EMA200 위':'EMA200 미확인';
+   const rsiTxt=Number.isFinite(Number(sw.rsiPrev))&&Number.isFinite(Number(sw.rsiNow))?`RSI ${sw.rsiPrev} → ${sw.rsiNow}`:'RSI 하락 다이버전스';
+   return `⚡📉 ${head} ${side(e)} ${e.leverage}배 진입 · 스윕·다이버전스 (${sw.tfLabel||'4H'} ${tierKo})\n진입 ${fmt(e.entry)} · 손절 ${fmt(e.stop)} · 목표 ${fmt(e.targets?.[0])} (2R) · 위험 $${e.riskUSD}\n${rsiTxt} · ${emaKo}${execPart}`;
+  }
+  return `🟢 ${head} ${side(e)} ${e.leverage}배 진입${e.trigger==='PUMP_ALERT'?' · 공습·2% (급변 알림)':e.trigger==='SWEEP_DIV'?' · 스윕·다이버전스':''}${e.kind==='ZONE_REVERSAL'?` · 매물대 반전(4H/1D)${zoneText(e.zone)}`:''}\n진입 ${fmt(e.entry)} · ${stopText} $${e.riskUSD}\n목표 ${(e.targets||[]).map((t,i)=>e.parts?.[i]>0?fmt(t):null).filter(Boolean).join(' / ')}${e.merged?' (최소 주문 때문에 목표 합침)':''}\n${e.direction==='SHORT'?'급등':'급락'} ${e.movePct??'—'}% · 거래량 ${e.volumeX??'—'}배${scorePart}${sessPart}${ofPart}${execPart}`;
  }
  if(e.type==='LADDER_ADD'&&e.qty>0){
   const z=e.zone&&Number(e.boost)>0?` · 강한 매물대 2배 (${(e.zone.why||[]).map(c=>scalpReasonKo(c)).join('·')})`:'';

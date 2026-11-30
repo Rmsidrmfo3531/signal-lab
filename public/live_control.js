@@ -729,9 +729,10 @@ const tnWhen=t=>t?new Date(t).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',mont
 const tnHeld=(a,b)=>{const m=(b-a)/60000;return !(m>=0)?'':m<90?Math.max(1,Math.round(m))+'분':m<48*60?(+(m/60).toFixed(1))+'시간':(+(m/1440).toFixed(1))+'일'};
 export const TN_BADGE={signal:'<span class="vp-badge tn-signal">신호</span>',scalp:'<span class="vp-badge tn-scalp">단타·급변</span>',
  scalpZone:'<span class="vp-badge tn-scalp tn-scalp-zone">단타·매물대</span>',
- scalpPump:'<span class="vp-badge tn-scalp tn-scalp-pump" title="깡이알트시즌2 선별 · 15분봉 2% 매매법 (급등 롱·급락 숏 · 꼬리 손절 · 일봉 저항/지지 1:2+ 익절)">공습·2%</span>'};
-// Scalp badge by kind/trigger: 공습·2% = @ggangalt2_bot PUMP_ALERT (15m 2% 매매법), 단타·매물대 = ZONE_REVERSAL, 단타·급변 = MOVE_REVERSAL.
-export function scalpBadge(kind,trigger=null){if(trigger==='PUMP_ALERT')return TN_BADGE.scalpPump;return kind==='ZONE_REVERSAL'?TN_BADGE.scalpZone:TN_BADGE.scalp}
+ scalpPump:'<span class="vp-badge tn-scalp tn-scalp-pump" title="깡이알트시즌2 선별 · 15분봉 2% 매매법 (급등 롱·급락 숏 · 꼬리 손절 · 일봉 저항/지지 1:2+ 익절)">공습·2%</span>',
+ scalpSweep:'<span class="vp-badge tn-scalp tn-scalp-sweep" title="4H/1H 고점 유동성 스윕 + RSI(14) 하락 다이버전스 · 고정 손절 · 2R 익절">스윕·다이버전스</span>'};
+// Scalp badge by kind/trigger: 스윕·다이버전스 = SWEEP_DIV, 공습·2% = @ggangalt2_bot PUMP_ALERT, 단타·매물대 = ZONE_REVERSAL, 단타·급변 = MOVE_REVERSAL.
+export function scalpBadge(kind,trigger=null){if(trigger==='SWEEP_DIV'||kind==='SWEEP_DIV')return TN_BADGE.scalpSweep;if(trigger==='PUMP_ALERT')return TN_BADGE.scalpPump;return kind==='ZONE_REVERSAL'?TN_BADGE.scalpZone:TN_BADGE.scalp}
 
 /** Proportional display scale for legacy uncapped VST items when a testnet capital cap (default $3,000) is active. */
 export function tnScaleOf(item,budget){
@@ -827,18 +828,18 @@ export function scalpPositionCardHTML(p,{allowClose=false,budget=null}={}){
  const showMult=!lv&&Number.isFinite(Number(p.scalpScore?.sizeMult))&&Math.abs(Number(p.scalpScore.sizeMult)-1)>1e-4;
  const grade=p.scalpScore?.grade;
  const gradeClass=['S','A+','A','B+','B'].includes(grade)?' grade-'+grade.toLowerCase().replace('+','-plus'):'';
- const scoreBadge=p.trigger!=='PUMP_ALERT'&&fin(p.scalpScore?.score)?`<span class="vp-badge tn-scalp-score${gradeClass}" title="${esc(p.scalpScore.summary||'')}">${esc(p.scalpScore.score)}점${p.scalpScore.grade?` ${esc(p.scalpScore.grade)}급`:''}${showMult?` · ${esc(p.scalpScore.sizeMult)}x`:''}</span>`:'';
+ const scoreBadge=p.trigger!=='PUMP_ALERT'&&p.trigger!=='SWEEP_DIV'&&fin(p.scalpScore?.score)?`<span class="vp-badge tn-scalp-score${gradeClass}" title="${esc(p.scalpScore.summary||'')}">${esc(p.scalpScore.score)}점${p.scalpScore.grade?` ${esc(p.scalpScore.grade)}급`:''}${showMult?` · ${esc(p.scalpScore.sizeMult)}x`:''}</span>`:'';
  const ofJump=p.symbol?`<button type="button" class="vp-act-btn" data-open-orderflow="${esc(p.symbol)}" title="이 종목의 호가·CVD·청산맵(FireCharts 호가 히트맵·금액대별 새우~고래 CVD) 보기">수급/CVD</button>`:'';
  const status=p.status&&p.status!=='OPEN'?p.status:null;
  return `<article class="paper-trade live-position tn-scalp-card${status?' live-warn':''}">
- <header><b>${esc(p.symbol)}</b>${p.trigger==='PUMP_ALERT'||p.kind==='ZONE_REVERSAL'?scalpBadge(p.kind,p.trigger):''}${side(p.direction||'LONG')}${scoreBadge}${scaleBadge}${ofJump}<span>${fin(p.leverage)?esc(p.leverage)+'배 교차':'배율 —'} · BingX</span>${status?`<span class="live-state s-${esc(status)}">${esc(LIVE_STATUS[status]??status)}</span>`:''}</header>
+ <header><b>${esc(p.symbol)}</b>${p.trigger==='PUMP_ALERT'||p.trigger==='SWEEP_DIV'||p.kind==='ZONE_REVERSAL'||p.kind==='SWEEP_DIV'?scalpBadge(p.kind,p.trigger):''}${side(p.direction||'LONG')}${scoreBadge}${scaleBadge}${ofJump}<span>${fin(p.leverage)?esc(p.leverage)+'배 교차':'배율 —'} · BingX</span>${status?`<span class="live-state s-${esc(status)}">${esc(LIVE_STATUS[status]??status)}</span>`:''}</header>
  <div class="paper-trade-values live-values">
   ${positionMetricsHTML(details)}
   ${lv?`<span class="tp-cell">익절<b>${px(lv.tpPrice)}</b><small>평단 +${esc(lv.tpNetPct)}% (수수료 뺀)</small></span>
   ${fin(nextAdd)&&Number(nextAdd)>0?`<span>다음 추매<b>${px(nextAdd)}</b></span>`:''}`:`${p.stopLossEnabled===false?'<span>자동 손절<b>없음</b></span>':`<span>손절가<b>${px(p.stop)}</b>${p.breakevenMoved?'<small>1차 목표 뒤 본전</small>':''}</span>`}
   <span class="tp-cell">목표<b>${tgt}</b></span>
   <span>${p.stopLossEnabled===false?'한도 계산 위험':'위험'}<b>${tnUsd(riskVal)}</b></span>`}
- </div>${p.twoPct?(()=>{const sh=p.direction==='SHORT',tpLbl=p.twoPct.tpSource==='ATH_BREAKOUT_RR'?'신고점 돌파 목표':p.twoPct.tpSource==='ATL_BREAKDOWN_RR'?'신저점 이탈 목표':sh?'일봉(1D) 지지':'일봉(1D) 저항';return `<p class="copy-rules tn-zone">15m 2% 매매법 · 기준 ${sh?'음봉':'양봉'} ${fin(p.twoPct.baseCandle?.bodyPct)?`${sh?'−':'+'}${esc(Number(p.twoPct.baseCandle.bodyPct).toFixed(1))}%`:'—'}${fin(p.twoPct.stopDistPct)?` · ${sh?'윗꼬리':'아래꼬리'} 손절 ${sh?'+':'−'}${esc(Number(p.twoPct.stopDistPct).toFixed(2))}%`:''} · ${tpLbl}${fin(p.twoPct.netRR)?` · 손익비 1:${esc(Number(p.twoPct.netRR).toFixed(2))}`:''}</p>`})():''}${p.kind==='ZONE_REVERSAL'&&p.zone?.tf?`<p class="copy-rules tn-zone">매물대 반전 · ${esc(String(p.zone.tf).toUpperCase())} 매물대 ${px(p.zone.low)}~${px(p.zone.high)}${fin(p.zone.sharePct)?` · 거래량 ${esc(Number(p.zone.sharePct).toFixed(1))}% · ${esc(p.zone.rank)}위`:''}${fin(p.zone.distPct)&&p.zone.distPct>0?` · ${esc(Number(p.zone.distPct).toFixed(2))}% 거리`:''}</p>`:''}
+ </div>${p.sweepDiv?(()=>{const sw=p.sweepDiv,tierKo=sw.tier==='TOP'?'⭐ 최우수':sw.tier==='STRONG'?'✅ 우수':'✅ 유효',emaKo=sw.belowEma200===true?'EMA200 아래 하락추세':sw.belowEma200===false?'EMA200 위':'';return `<p class="copy-rules tn-zone">스윕·다이버전스 · ${esc(sw.tfLabel||'4H')} ${tierKo}${emaKo?` · ${emaKo}`:''}${fin(sw.rsiPrev)&&fin(sw.rsiNow)?` · RSI ${esc(sw.rsiPrev)}→${esc(sw.rsiNow)}`:''}${fin(sw.sweepLevel)?` · 기준선 ${px(sw.sweepLevel)}`:''}${fin(sw.riskPct)?` · 손절 +${esc(Number(sw.riskPct).toFixed(2))}%`:''} · 2R 고정 익절</p>`})():''}${p.twoPct?(()=>{const sh=p.direction==='SHORT',tpLbl=p.twoPct.tpSource==='ATH_BREAKOUT_RR'?'신고점 돌파 목표':p.twoPct.tpSource==='ATL_BREAKDOWN_RR'?'신저점 이탈 목표':sh?'일봉(1D) 지지':'일봉(1D) 저항';return `<p class="copy-rules tn-zone">15m 2% 매매법 · 기준 ${sh?'음봉':'양봉'} ${fin(p.twoPct.baseCandle?.bodyPct)?`${sh?'−':'+'}${esc(Number(p.twoPct.baseCandle.bodyPct).toFixed(1))}%`:'—'}${fin(p.twoPct.stopDistPct)?` · ${sh?'윗꼬리':'아래꼬리'} 손절 ${sh?'+':'−'}${esc(Number(p.twoPct.stopDistPct).toFixed(2))}%`:''} · ${tpLbl}${fin(p.twoPct.netRR)?` · 손익비 1:${esc(Number(p.twoPct.netRR).toFixed(2))}`:''}</p>`})():''}${p.kind==='ZONE_REVERSAL'&&p.zone?.tf?`<p class="copy-rules tn-zone">매물대 반전 · ${esc(String(p.zone.tf).toUpperCase())} 매물대 ${px(p.zone.low)}~${px(p.zone.high)}${fin(p.zone.sharePct)?` · 거래량 ${esc(Number(p.zone.sharePct).toFixed(1))}% · ${esc(p.zone.rank)}위`:''}${fin(p.zone.distPct)&&p.zone.distPct>0?` · ${esc(Number(p.zone.distPct).toFixed(2))}% 거리`:''}</p>`:''}
  ${allowClose&&p.status==='OPEN'&&p.size>0&&p.id?testnetCloseButton('scalp',p.id,p):''}
  </article>`;
 }
@@ -916,26 +917,31 @@ export function testnetClosedHTML(o){
  const pages=Math.max(1,Math.ceil(all.length/TESTNET_PAGE_SIZE)),page=Math.min(tnPage,pages-1),shown=all.slice(page*TESTNET_PAGE_SIZE,page*TESTNET_PAGE_SIZE+TESTNET_PAGE_SIZE);
  const pager=pages>1?`<div class="copy-pager"><button type="button" class="outline-btn small" data-tn-page="-1"${page===0?' disabled':''}>‹ 이전</button><span class="muted">총 ${all.length}건 · ${page+1} / ${pages}쪽</span><button type="button" class="outline-btn small" data-tn-page="1"${page>=pages-1?' disabled':''}>다음 ›</button></div>`:'';
  const del=x=>x.kind==='signal'&&x.deletable?` <button type="button" class="ghost small" data-live-delete="${esc(x.key)}">삭제</button>`:x.kind==='scalp'&&x.key?` <button type="button" class="ghost small" data-scalp-delete="${esc(x.key)}">삭제</button>`:'';
- const scoreTag=x=>x.trigger!=='PUMP_ALERT'&&fin(x.scalpScore?.score)?` <small class="vp-badge" title="${esc(x.scalpScore.summary||'')}">${esc(x.scalpScore.score)}점 ${esc(x.scalpScore.grade||'')}급</small>`:'';
+ const scoreTag=x=>x.trigger!=='PUMP_ALERT'&&x.trigger!=='SWEEP_DIV'&&fin(x.scalpScore?.score)?` <small class="vp-badge" title="${esc(x.scalpScore.summary||'')}">${esc(x.scalpScore.score)}점 ${esc(x.scalpScore.grade||'')}급</small>`:'';
  const tag=x=>`${x.kind==='scalp'?scalpBadge(x.scalpKind,x.trigger):TN_BADGE[x.kind]}${scoreTag(x)}${x.test?' <small class="muted">시험(합계 제외)</small>':''}`;
  const li=x=>`<li class="tn-${x.kind}"><span class="muted">${tnWhen(x.closedAt)}</span><b>${esc(x.symbol)}</b>${tag(x)}${side(x.direction)}<span>${esc(x.reason||'')}</span><span class="muted">${tnHeld(x.openedAt,x.closedAt)}</span>${x.kind==='scalp'?`<span>${tnLeverage(x.leverage)}</span><span>추매 ${esc(x.adds??0)}회</span><small>증거금 ${tnScalpMargin(x.margin)}</small>`:fin(x.adds)?`<span>추매 ${esc(x.adds)}회</span>`:''}<b class="${tnCls(x.netUSD)} end">${tnResult(x)}</b>${del(x)}</li>`;
  const table=`<table class="copy-table only-desk"><thead><tr><th>종료</th><th>구분</th><th>종목</th><th>방향</th><th>보유</th><th>배율</th><th class="num">증거금</th><th class="num">추매</th><th>사유</th><th class="num">손익</th></tr></thead><tbody>${shown.map(x=>`<tr class="tn-${x.kind}"><td class="muted">${tnWhen(x.closedAt)}</td><td>${tag(x)}</td><td><b>${esc(x.symbol)}</b></td><td>${side(x.direction)}</td><td class="muted">${tnHeld(x.openedAt,x.closedAt)}</td><td>${tnLeverage(x.leverage)}</td><td class="num">${tnScalpMargin(x.margin)}</td><td class="num">${tnAdds(x.adds)}</td><td class="tn-reason">${esc(x.reason||'')}</td><td class="num"><b class="${tnCls(x.netUSD)}">${tnResult(x)}</b>${del(x)}</td></tr>`).join('')}</tbody></table>`;
  return `<ul class="copy-list only-mob">${shown.map(li).join('')}</ul>${scrollCopyTable(table,'테스트넷 종료 거래')}${pager}`;
 }
-/** Totals over both strategies (server testnetStats) and the 신호 / 단타 breakdown line. */
+/** Totals over both strategies (server testnetStats) and the 신호 / 단타 / 스윕·다이버전스 breakdown line. */
 export function testnetSummaryHTML(st,{scalpOnly=false,open=[],budget=null}={}){
- const a=st?.all||{},s=st?.signal||{},c=st?.scalp||{};
+ const a=st?.all||{},s=st?.signal||{},c=st?.scalp||{},sw=st?.sweepDiv||{},sc=st?.scalpScan||{};
  const priced=open.filter(p=>fin(p?.usd));
  const unrealized=priced.length?priced.reduce((total,p)=>total+Number(p.usd),0):open.length?null:0;
  const coverage=priced.length<open.length?`확인 ${priced.length}/${open.length}건`:`보유 ${open.length}건`;
  const profitSource=priced.some(p=>p.source==='ESTIMATE')?' · 추정 포함':'';
  const scaledCap=fin(budget?.capitalCapUSD)&&Number(budget.capitalCapUSD)>0&&fin(budget?.displayScale)&&Number(budget.displayScale)<1?`<small>기준 자본 ${tnUsd(budget.capitalCapUSD)} 비례 환산</small>`:'';
+ const hasSweep=(sw.trades??0)>0;
+ const sweepPart=hasSweep?` · 스윕·다이버전스 <b class="${tnCls(sw.netUSD)}">${tnMoney(sw.netUSD??0)}</b> (${esc(sw.trades)}건${fin(sw.winRatePct)?` · ${Number(sw.winRatePct).toFixed(0)}%`:''})`:'';
+ const splitLine=scalpOnly
+  ?(hasSweep?`<p class="copy-split tn-split">단타·급변 <b class="${tnCls(sc.netUSD)}">${tnMoney(sc.netUSD??0)}</b> (${esc(sc.trades??0)}건)${sweepPart}</p>`:'')
+  :`<p class="copy-split tn-split">신호 <b class="${tnCls(s.netUSD)}">${tnMoney(s.netUSD??0)}</b> (${esc(s.trades??0)}건) · 단타 <b class="${tnCls(c.netUSD)}">${tnMoney(c.netUSD??0)}</b> (${esc(c.trades??0)}건)${sweepPart}</p>`;
  return `<div><span>누적 실현 손익 (수수료 반영)</span><strong class="${tnCls(a.netUSD)}">${a.trades?tnMoney(a.netUSD):'—'}</strong>${scaledCap}</div>
  <div><span>미실현 손익 합계</span><strong class="${tnCls(unrealized)}">${unrealized===0?'$0.00':tnMoney(unrealized)}</strong><small>${coverage}${profitSource}</small></div>
  <div><span>거래</span><strong>${esc(a.trades??0)}건</strong><small>${esc(a.wins??0)}승 ${esc((a.trades??0)-(a.wins??0))}패</small></div>
  <div><span>승률</span><strong>${fin(a.winRatePct)?Number(a.winRatePct).toFixed(1)+'%':'—'}</strong></div>
  <div><span>PF</span><strong>${fin(a.profitFactor)?Number(a.profitFactor).toFixed(2):a.trades?'∞':'—'}</strong></div>
- ${scalpOnly?'':`<p class="copy-split tn-split">신호 <b class="${tnCls(s.netUSD)}">${tnMoney(s.netUSD??0)}</b> (${esc(s.trades??0)}건) · 단타 <b class="${tnCls(c.netUSD)}">${tnMoney(c.netUSD??0)}</b> (${esc(c.trades??0)}건)</p>`}`;
+ ${splitLine}`;
 }
 
 let scalpSimOpen=false,scalpSimCustomized=false,lastScalpSim=null,lastScalpSimParams={days:7,minMovePct:3.5,trendMode:'off',zoneSignals:true,minNetRR:0,minScore:70,sides:'LONG,SHORT'};

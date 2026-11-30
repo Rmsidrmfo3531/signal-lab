@@ -273,6 +273,8 @@ export class SweepDivAlertMonitor {
     directory,
     filename = 'sweep-div-alerts.json',
     sendText = async () => ({ ok: true }),
+    sendTelegram = true,
+    onSignal = null,
     now = () => Date.now(),
     cooldownMs = COOLDOWN_MS,
     enabled = true,
@@ -280,6 +282,8 @@ export class SweepDivAlertMonitor {
   } = {}) {
     this.file = directory ? path.join(directory, filename) : null;
     this.sendText = sendText;
+    this.sendTelegram = sendTelegram !== false;
+    this.onSignal = typeof onSignal === 'function' ? onSignal : null;
     this.now = now;
     this.cooldownMs = cooldownMs;
     this.enabled = enabled !== false;
@@ -308,6 +312,8 @@ export class SweepDivAlertMonitor {
   status() {
     return {
       enabled: this.enabled,
+      sendTelegram: this.sendTelegram,
+      testnetWired: Boolean(this.onSignal),
       lastScanAt: this.store.lastScanAt,
       lastScanSymbols: this.store.lastScanSymbols,
       recentAlerts: this.store.recentAlerts.slice(0, 15),
@@ -329,8 +335,6 @@ export class SweepDivAlertMonitor {
     this.store.seen[seenKey] = now;
     this.store.cooldowns[cdKey] = now;
     const entry = { ...sig, at: now };
-    this.store.recentAlerts.unshift(entry);
-    this.store.recentAlerts = this.store.recentAlerts.slice(0, MAX_RECENT_ALERTS);
 
     // Prune old seen entries
     const keys = Object.keys(this.store.seen);
@@ -339,15 +343,30 @@ export class SweepDivAlertMonitor {
       for (const k of keys.slice(0, keys.length - MAX_SEEN_KEYS)) delete this.store.seen[k];
     }
 
+    let testnetResult = null;
+    if (this.onSignal) {
+      try {
+        testnetResult = await this.onSignal(sig);
+        if (testnetResult) entry.testnet = { entered: testnetResult.entered === true, reason: testnetResult.reason ?? null };
+      } catch (e) {
+        this.log('[SWEEP_DIV] testnet entry hook failed', sig.symbol, e?.message || 'ERROR');
+      }
+    }
+
+    this.store.recentAlerts.unshift(entry);
+    this.store.recentAlerts = this.store.recentAlerts.slice(0, MAX_RECENT_ALERTS);
+
     let sent = false;
-    try {
-      await this.sendText(formatSweepDivAlert(sig));
-      sent = true;
-    } catch (e) {
-      this.log('[SWEEP_DIV] telegram send failed', e?.message || 'ERROR');
+    if (this.sendTelegram) {
+      try {
+        await this.sendText(formatSweepDivAlert(sig));
+        sent = true;
+      } catch (e) {
+        this.log('[SWEEP_DIV] telegram send failed', e?.message || 'ERROR');
+      }
     }
     this.#save();
-    return { alert: entry, sent };
+    return { alert: entry, sent, testnet: testnetResult };
   }
 
   async scanSymbols(symbols = SWEEP_DIV_DEFAULT_SYMBOLS, {
@@ -372,7 +391,7 @@ export class SweepDivAlertMonitor {
           try {
             const data = await fetchSeries(sym, { interval: cfg.interval, limit: cfg.limit, budget });
             const res = await this.evaluateSeries({ symbol: sym, timeframe: cfg.interval, series: data?.series || [], now });
-            if (res.sent && res.alert) found.push(res.alert);
+            if (res.alert && !res.deduped && !res.cooledDown) found.push(res.alert);
           } catch (e) {
             this.log('[SWEEP_DIV] scan failed', sym, tf, e?.message || 'ERROR');
           }
