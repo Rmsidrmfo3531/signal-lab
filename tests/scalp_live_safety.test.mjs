@@ -343,4 +343,15 @@ test('LIVE scalp Telegram alerts are labeled simply as 단타 ([단타] and 단�
  assert.ok(close.text.startsWith('단타 | 전량 익절'),close.text);
 });
 
+test('SCALP_LIVE_MIN_SCORE overrides live minScore independently of testnet SCALP_MIN_SCORE',async()=>{
+ const {copyHTML}=await import('../public/live_control.js');
+ const env={SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,SCALP_MIN_SCORE:'70',SCALP_LIVE_MIN_SCORE:'80'};
+ assert.equal(scalpExecConfig(env).minScore,70);
+ assert.equal(scalpLiveExecConfig(env).minScore,80);
+ assert.equal(scalpLiveExecConfig({SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,SCALP_MIN_SCORE:'72'}).minScore,72);
+ const html=copyHTML({mode:'LIVE',enabled:true,armed:false,positions:[],closed:[],events:[],liveScalp:{mode:'LIVE',armed:false,positions:[],settings:{minScore:80,balanceCapUSD:null,capitalBasis:'AVAILABLE',management:'TRADER_LADDER',hardStopRoePct:85,minFreeAccountMarginPct:40,maxOpen:3,maxSameSide:2,maxSpreadPct:0.25,dailyLossPct:3},stats:{trades:0,todayNetUSD:0}}});
+ assert.ok(html.includes('최소 <b>80점</b>'),html);
+});
+
+
 
