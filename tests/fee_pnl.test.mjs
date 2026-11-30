@@ -194,3 +194,27 @@ test('UI and Telegram text: net after fees with 총·수수료 detail, 추정 ma
  assert.match(text,/원장 미귀속/);
  assert.match(formatPositionCell({symbol:'BTWUSDT',direction:'SHORT',unrealized:-360,realizedOpen:{netUSD:-1203.24,closes:3}}),/실현 −\$1203\.24 \(수수료 포함\)/);
 });
+
+test('open manual realizedOpen: no figure while a copy record (other hedge lane) of the same coin shares the window (review 2026-11-30)',async()=>{
+ const dir=tmp(),c=clock(),inc=incomeClient([]);
+ const copy=[];
+ const m=new ManualLedger({directory:dir,client:inc,now:c.now,copyRecords:()=>copy});
+ const pos=(o={})=>({symbol:'BTCUSDT',venueSymbol:'BTC-USDT',positionSide:'SHORT',direction:'SHORT',size:1,avg:90000,mark:90000,unrealized:0,leverage:5,marginMode:'CROSSED',...o});
+ m.observe(snap(c.now(),[]));
+ const t1=c.add(15000);m.observe(snap(t1,[pos()]));c.add(15000);m.observe(snap(c.now(),[pos()]));
+ assert.equal(m.status().open.length,1);
+ // Alone on the coin: its own partial close shows.
+ inc.rows.push({symbol:'BTC-USDT',incomeType:'REALIZED_PNL',income:'-12',time:c.now()-1000,tranId:'own1'},{symbol:'BTC-USDT',incomeType:'TRADING_FEE',income:'-0.5',time:c.now()-1000,tranId:'own2'});
+ c.add(6*60000);await m.settle();
+ assert.equal(m.status().open[0].realizedOpen.netUSD,-12.5);
+ // The copy opens a LONG on the other lane and the trader cuts it: +250 realized on the same contract.
+ copy.push({venueSymbol:'BTC-USDT',symbol:'BTCUSDT',direction:'LONG',openedAt:c.now(),status:'OPEN'});
+ inc.rows.push({symbol:'BTC-USDT',incomeType:'REALIZED_PNL',income:'250',time:c.now()+60000,tranId:'cp1'},{symbol:'BTC-USDT',incomeType:'TRADING_FEE',income:'-4',time:c.now()+60000,tranId:'cp2'});
+ c.add(6*60000);const calls=inc.calls.length;await m.settle();
+ const ro=m.status().open[0].realizedOpen;
+ assert.equal(ro.netUSD,null,'the copy LONG partial close is not shown as the manual SHORT realized');
+ assert.equal(ro.mixed,'MIXED_WITH_COPY');assert.equal(inc.calls.length,calls,'nothing read for a figure that cannot be told apart');
+ assert.equal(ledgerSummary(m.store).open[0].realizedOpenUSD,undefined);
+ assert.doesNotMatch(formatPositionCell({symbol:'BTCUSDT',direction:'SHORT',unrealized:0,realizedOpen:ro}),/실현/);
+ fs.rmSync(dir,{recursive:true,force:true});
+});

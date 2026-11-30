@@ -109,7 +109,7 @@ export function formatPositionCell(p){
  const pnl=tabMinus(r.pnl);
  const roe=r.roe?tabMinus(r.roe):null;
  const line1=`${r.dot} <b>${escHtml(symRaw)}</b>${sidePart}${markPart}`;
- const ro=p?.realizedOpen,roNet=ro&&Number.isFinite(Number(ro.netUSD))?Number(ro.netUSD):null;
+ const ro=p?.realizedOpen,roNet=ro&&ro.netUSD!=null&&String(ro.netUSD).trim()!==''&&Number.isFinite(Number(ro.netUSD))?Number(ro.netUSD):null;
  // Partial closes of a still-open position, after fees and funding (user 2026-11-30, BTW).
  const realized=roNet!=null&&(ro.closes>0||roNet!==0)?` │ 실현 ${escHtml(tabMinus(`${roNet>=0?'+':'-'}$${Math.abs(roNet).toFixed(2)}`))} (수수료 포함)`:'';
  const line2=`   <b>${escHtml(pnl)}</b>${roe?` │ ${escHtml(roe)}`:''}${realized}`;

@@ -696,6 +696,11 @@ export class ManualLedger{
   let changed=false;
   for(const p of due){
    const w=this.#window({...p,closedAt:now},now),claimed=new Set(this.store.claimed);
+   // Income rows carry no position side: while a copy record (e.g. the other hedge lane) or another manual record of
+   // the same coin lives in the window, its partial closes would show as this position's (review 2026-11-30). No
+   // figure then, as the final settlement does (MIXED_*).
+   const mixed=this.#mixed({...p,closedAt:now},w);
+   if(mixed){p.realizedOpen={pnlUSD:null,feeUSD:null,fundingUSD:null,netUSD:null,rows:0,closes:0,at:now,source:mixed,mixed};delete p.realizedDirtyAt;changed=true;continue}
    let rows;
    try{rows=await this.#incomeRange(p.venueSymbol,w.start,now)}catch(e){p.realizedOpen={...(p.realizedOpen||{}),at:now,error:String(e?.code||'INCOME_FAILED').slice(0,40)};changed=true;continue}
    const mine=rows.filter(r=>r&&r.symbol===p.venueSymbol&&INCOME_TYPES.has(String(r.incomeType))&&num(r.time)!=null&&r.time>=w.start&&r.time<=now&&!claimed.has(incomeKey(r)));
