@@ -124,9 +124,11 @@ const CONFIG={
  onchainHeliusKey:(process.env.HELIUS_API_KEY||'').trim(),
  onchainMinUSD:Math.max(1000,Number(process.env.ONCHAIN_MIN_USD)||100000),
  onchainPollSec:Math.max(30,Math.min(3600,Number(process.env.ONCHAIN_POLL_SEC)||180)),
- tgOnchainToken:(process.env.ONCHAIN_TELEGRAM_BOT_TOKEN||'').trim(),tgOnchainChat:(process.env.ONCHAIN_TELEGRAM_CHAT_ID||'').trim(),
- crimeRadarAlerts:/^(on|true|1|yes)$/i.test(String(process.env.CRIME_RADAR_ALERTS||'').trim()),
+ tgOnchainToken:(process.env.ONCHAIN_TELEGRAM_BOT_TOKEN||process.env.TELEGRAM_ONCHAIN_BOT_TOKEN||'').trim(),tgOnchainChat:(process.env.ONCHAIN_TELEGRAM_CHAT_ID||process.env.TELEGRAM_ONCHAIN_CHAT_ID||'').trim(),
+ tgCrimeToken:(process.env.CRIME_RADAR_TELEGRAM_BOT_TOKEN||process.env.TELEGRAM_CRIME_BOT_TOKEN||'').trim(),tgCrimeChat:(process.env.CRIME_RADAR_TELEGRAM_CHAT_ID||process.env.TELEGRAM_CRIME_CHAT_ID||'').trim(),
+ crimeRadarAlerts:process.env.CRIME_RADAR_ALERTS!==undefined?/^(on|true|1|yes)$/i.test(String(process.env.CRIME_RADAR_ALERTS||'').trim()):Boolean((process.env.CRIME_RADAR_TELEGRAM_BOT_TOKEN||process.env.TELEGRAM_CRIME_BOT_TOKEN||'').trim()),
  crimeRadarMinScore:Math.max(50,Math.min(95,Number(process.env.CRIME_RADAR_MIN_SCORE)||75)),
+ crimeRadarPollSec:Math.max(180,Math.min(3600,Number(process.env.CRIME_RADAR_POLL_SEC)||900)),
  sweepDivAlerts:!['off','false','0','no'].includes(String(process.env.SWEEP_DIV_ALERTS||'on').trim().toLowerCase()),
  sweepDivSymbols:(process.env.SWEEP_DIV_SYMBOLS||'').split(',').map(s=>s.trim().toUpperCase()).filter(s=>/^[A-Z0-9]{4,25}$/.test(s)),
  // Paper entries / closes to Telegram (opt-in on the paper page; needs the bot token and chat ID above).
@@ -1264,6 +1266,7 @@ if(COPY.mode==='LIVE'){
   setInterval(()=>{void pollOnchain()},CONFIG.onchainPollSec*1000).unref?.();
   setTimeout(()=>{void pollOnchain()},30000).unref?.();
  }
+ const sendCrimeRadarTelegram=makeTopicTelegramSender(CONFIG.tgCrimeToken,CONFIG.tgCrimeChat,'CRIME_RADAR',sendOnchainTelegram);
  crimePumpRadar=new CrimePumpRadar({
   directory:storage.dir,
   enabled:true,
@@ -1287,7 +1290,7 @@ if(COPY.mode==='LIVE'){
    };
   },
   getOnchainEvents:()=>onchainWhaleMonitor?.status()?.recentAlerts||[],
-  sendText:sendOnchainTelegram,
+  sendText:sendCrimeRadarTelegram,
   log:(...a)=>console.log('[CRIME_RADAR]',...a),
  });
  let crimeRadarBusy=false;
@@ -1297,7 +1300,7 @@ if(COPY.mode==='LIVE'){
   try{await crimePumpRadar.scanOnce()}catch(e){console.warn('[CRIME_RADAR]',e?.message||'ERROR')}
   finally{crimeRadarBusy=false}
  };
- setInterval(()=>{void scanCrimeRadar()},15*60_000).unref?.();
+ setInterval(()=>{void scanCrimeRadar()},CONFIG.crimeRadarPollSec*1000).unref?.();
  setTimeout(()=>{void scanCrimeRadar()},90_000).unref?.();
  if(CONFIG.tgToken&&CONFIG.tgChat)setInterval(()=>{void accountAlerts.pollCommands()},10000).unref?.();
 }
@@ -3235,7 +3238,7 @@ const server=http.createServer(async(req,res)=>{
    }
   }
   if(pathname==='/api/onchain/status'&&req.method==='GET'){
-   return response(res,200,{ok:true,monitoring:Boolean(onchainWhaleMonitor),...(onchainWhaleMonitor?onchainWhaleMonitor.status():{enabled:false,tokens:[],wallets:[],recentAlerts:[]})});
+   return response(res,200,{ok:true,monitoring:Boolean(onchainWhaleMonitor),channelConfigured:Boolean(CONFIG.tgOnchainToken),pollSec:CONFIG.onchainPollSec,...(onchainWhaleMonitor?onchainWhaleMonitor.status():{enabled:false,tokens:[],wallets:[],recentAlerts:[]})});
   }
   if(pathname==='/api/onchain/watch'&&req.method==='POST'){
    if(!onchainWhaleMonitor)return response(res,503,{ok:false,error:'ONCHAIN_MONITOR_NOT_READY'});
@@ -3253,7 +3256,7 @@ const server=http.createServer(async(req,res)=>{
    }
   }
   if(pathname==='/api/onchain/crime-radar'&&req.method==='GET'){
-   return response(res,200,{ok:true,ready:Boolean(crimePumpRadar),...(crimePumpRadar?crimePumpRadar.status():{enabled:false,candidates:[]})});
+   return response(res,200,{ok:true,ready:Boolean(crimePumpRadar),channelConfigured:Boolean(CONFIG.tgCrimeToken),pollSec:CONFIG.crimeRadarPollSec,...(crimePumpRadar?crimePumpRadar.status():{enabled:false,candidates:[]})});
   }
   if(pathname==='/api/onchain/crime-radar/scan'&&req.method==='POST'){
    if(!crimePumpRadar)return response(res,503,{ok:false,error:'CRIME_RADAR_NOT_READY'});
