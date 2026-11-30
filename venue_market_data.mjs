@@ -41,7 +41,8 @@ export function normalizeBingXContract(raw){
  if(String(raw.apiStateOpen)!=='true'||String(raw.apiStateClose)!=='true')reasons.push('VENUE_API_TRADING_DISABLED');
  if(!tickSize||!quantityStep)reasons.push('VENUE_PRECISION_INVALID');
  if(!positive(minQuantity))reasons.push('VENUE_MIN_QUANTITY_INVALID');
- return {venue:'BINGX',symbol,venueSymbol:raw.symbol,baseAsset:symbol.slice(0,-4),quoteAsset:'USDT',
+ const displayName=canonicalSymbol('BINGX',raw?.displayName);
+ return {venue:'BINGX',symbol,venueSymbol:raw.symbol,displaySymbol:displayName&&displayName!==symbol?displayName:null,baseAsset:symbol.slice(0,-4),quoteAsset:'USDT',
   tickSize,quantityStep,quantityUnit:'BASE_ASSET',contractSizeBase:'1',minQuantityBase:positive(minQuantity)?text(raw.tradeMinQuantity):null,
   minNotionalUSDT:positive(minNotional)?minNotional:null,
   takerFeeRate:Number.isFinite(num(raw.takerFeeRate))?num(raw.takerFeeRate):null,makerFeeRate:Number.isFinite(num(raw.makerFeeRate))?num(raw.makerFeeRate):null,

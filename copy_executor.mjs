@@ -120,13 +120,21 @@ export function userProtectOrder(o,{hedge,direction,ownIds=null}){
  return reduce||hedgeClosing||CLOSING_TYPE.test(String(o.type||''))&&(!hedge?true:(!side||side===closeSide));
 }
 
-/** BingX contract for a channel symbol: the same name, a 1000-coin contract (1000PEPEUSDT), or a stock
- * perpetual (SNDKUSDT -> NCSKSNDK2USD-USDT). contracts: Map(symbol -> normalized contract). */
+/** BingX contract for a channel symbol: exact name, 1000-coin contract (1000PEPEUSDT), BingX displayName alias
+ * (FIGHTUSDT -> FIGHTID-USDT, TRUMPUSDT -> TRUMPSOL-USDT), or stock perpetual (SNDKUSDT -> NCSKSNDK2USD-USDT). */
 export function resolveCopyContract(contracts,symbol){
  if(!contracts?.get)return null;
  const hit=contracts.get(symbol);if(hit)return hit;
  const base=String(symbol).replace(/USDT$/,'');
  const k=contracts.get('1000'+symbol);if(k)return {...k,unitMultiplier:1000,alias:k.symbol};
+ let displayFallback=null;
+ for(const [key,c] of contracts){
+  if(c?.displaySymbol===symbol){
+   if(c.tradable!==false)return {...c,alias:key};
+   if(!displayFallback)displayFallback={...c,alias:key};
+  }
+ }
+ if(displayFallback)return displayFallback;
  const re=new RegExp('^NCS[A-Z]?'+base.replace(/[^A-Z0-9]/g,'')+'\\d*USDUSDT$');
  for(const [key,c] of contracts)if(re.test(key))return {...c,alias:key};
  return null;
@@ -1104,7 +1112,7 @@ export class CopyExecutor{
   {const cardPrice=(pos(m.price)??pos(m.entry))*(Number(c.unitMultiplier)||1);
    if(!(venuePrice>0)){if(c.alias){this.#event('SKIPPED',{symbol:m.symbol,reason:'PRICE_UNVERIFIED'});return {ok:false,reason:'PRICE_UNVERIFIED'}}}
    else{
-    const chk=checkCopyPriceDrift({cardPrice,venuePrice,direction:m.direction,isAlias:c.alias===true});
+    const chk=checkCopyPriceDrift({cardPrice,venuePrice,direction:m.direction,isAlias:Boolean(c.alias)});
     if(!chk.ok){this.#event('SKIPPED',{symbol:m.symbol,reason:'PRICE_MISMATCH',detail:`카드 ${cardPrice} / 거래소 ${venuePrice} (${chk.driftPct>=0?'+':''}${chk.driftPct}%${chk.adverse?' 불리':' 괴리'})`});return {ok:false,reason:'PRICE_MISMATCH'}}
    }}
   let leverage=Math.max(1,Math.min(Math.round(m.leverage||this.store.leverageOf[m.symbol]||10),this.#effectiveMaxLeverage()));
