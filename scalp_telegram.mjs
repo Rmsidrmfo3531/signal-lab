@@ -3,7 +3,7 @@
 // nothing per scan. Text only: symbol, prices and results — never keys or order ids.
 import {REASON_ALIASES,REASON_CODES,reasonLabel,ladderStepText} from './public/scalp_reasons.js';
 export const SCALP_LABEL='[되돌림 단타·테스트넷]';
-export const SCALP_LIVE_LABEL='[되돌림 단타·실계좌]';
+export const SCALP_LIVE_LABEL='[단타]';
 // Korean labels: the shared glossary (public/scalp_reasons.js, the same short labels the #live screen shows).
 export const SCALP_REASON_KO=Object.freeze(Object.fromEntries([...REASON_CODES,...Object.keys(REASON_ALIASES)].map(c=>[c,reasonLabel(c)])));
 export const scalpReasonKo=r=>r?reasonLabel(r):'';

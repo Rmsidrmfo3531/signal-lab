@@ -334,3 +334,13 @@ test('LIVE scalp supports SCALP_LIVE_CAPITAL_BASIS=AVAILABLE (100% real-time ava
  assert.ok(html.includes('사다리 분할'),html);
 });
 
+test('LIVE scalp Telegram alerts are labeled simply as 단타 ([단타] and 단타 | ...)',async()=>{
+ const {realTradeMessage}=await import('../live_telegram.mjs');
+ assert.equal(SCALP_LIVE_LABEL,'[단타]');
+ const open=realTradeMessage({type:'MANUAL_OPEN',fromFills:true,alertOrigin:'SCALP',symbol:'SOLUSDT',direction:'SHORT',leverage:10,size:1,fillPrice:150,at:Date.UTC(2026,10,30,4,0,0)},{availableMargin:1500});
+ assert.ok(open.text.startsWith('단타 | 신규 진입'),open.text);
+ const close=realTradeMessage({type:'MANUAL_SETTLED',fromFills:true,alertOrigin:'SCALP',symbol:'SOLUSDT',direction:'SHORT',leverage:10,size:1,netUSD:5.2,netSource:'EXCHANGE_FILLS',at:Date.UTC(2026,10,30,4,10,0)},{availableMargin:1505.2});
+ assert.ok(close.text.startsWith('단타 | 전량 익절'),close.text);
+});
+
+
