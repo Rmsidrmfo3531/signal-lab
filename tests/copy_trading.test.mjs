@@ -684,8 +684,11 @@ test('copy stop: a venue that refuses the far backstop gets 30 %, then 20 %',asy
 
 test('copy: SNDKUSDT follows the BingX stock perpetual, PEPEUSDT the 1000-coin contract (quantity / 1000, price x 1000)',async()=>{
  const {resolveCopyContract}=await import('../copy_executor.mjs');
- const m=new Map([['NCSKSNDK2USDUSDT',{symbol:'NCSKSNDK2USDUSDT',venueSymbol:'NCSKSNDK2USD-USDT'}],['1000PEPEUSDT',{symbol:'1000PEPEUSDT',venueSymbol:'1000PEPE-USDT',quantityStep:'1',tickSize:'0.000001',minQuantityBase:'1',minNotionalUSDT:2,tradable:true}]]);
+ const {normalizeBingXContract}=await import('../venue_market_data.mjs');
+ const fight=normalizeBingXContract({symbol:'FIGHTID-USDT',displayName:'FIGHT-USDT',currency:'USDT',pricePrecision:6,quantityPrecision:1,tradeMinQuantity:163.3,tradeMinUSDT:2,status:1,apiStateOpen:'true',apiStateClose:'true'});
+ const m=new Map([['NCSKSNDK2USDUSDT',{symbol:'NCSKSNDK2USDUSDT',venueSymbol:'NCSKSNDK2USD-USDT'}],['1000PEPEUSDT',{symbol:'1000PEPEUSDT',venueSymbol:'1000PEPE-USDT',quantityStep:'1',tickSize:'0.000001',minQuantityBase:'1',minNotionalUSDT:2,tradable:true}],['FIGHTIDUSDT',fight]]);
  assert.equal(resolveCopyContract(m,'SNDKUSDT').venueSymbol,'NCSKSNDK2USD-USDT');assert.equal(resolveCopyContract(m,'AKEUSDT'),null);
+ assert.equal(resolveCopyContract(m,'FIGHTUSDT').venueSymbol,'FIGHTID-USDT');assert.equal(resolveCopyContract(m,'FIGHTUSDT').alias,'FIGHTIDUSDT');
  const pepe=resolveCopyContract(m,'PEPEUSDT');assert.equal(pepe.unitMultiplier,1000);
  const calls=[];let size=0;
  const client={leverage:async()=>({maxLongLeverage:50}),setMarginType:async()=>({}),setLeverage:async()=>({}),cancelOrder:async()=>({}),
