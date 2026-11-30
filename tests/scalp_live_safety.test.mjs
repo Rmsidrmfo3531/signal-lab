@@ -353,5 +353,29 @@ test('SCALP_LIVE_MIN_SCORE overrides live minScore independently of testnet SCAL
  assert.ok(html.includes('최소 <b>80점</b>'),html);
 });
 
+test('#real 최근 종료 merges liveScalp.closed with 단타 badge and counts them in copyStats',async()=>{
+ const {copyHTML,mergedCloses,copyStats}=await import('../public/live_control.js');
+ const payload={
+  mode:'LIVE',enabled:true,armed:true,positions:[],events:[],
+  closed:[{symbol:'EVAAUSDT',direction:'LONG',openedAt:1000,closedAt:2000,adds:0,netUSD:1.5,netSource:'EXCHANGE'}],
+  manual:{closed:[{id:'m1',symbol:'BTCUSDT',direction:'LONG',openedAt:1000,closedAt:3000,adds:0,netUSD:10.0,netSource:'EXCHANGE'}]},
+  liveScalp:{mode:'LIVE',armed:true,positions:[],settings:{minScore:70,balanceCapUSD:null,capitalBasis:'AVAILABLE',management:'TRADER_LADDER',hardStopRoePct:85,minFreeAccountMarginPct:40,maxOpen:5,maxSameSide:2,maxSpreadPct:0.25,dailyLossPct:3},
+   closed:[{symbol:'ARIAUSDT',direction:'LONG',openedAt:3500,closedAt:4000,adds:0,netUSD:0.11,netSource:'EXCHANGE',closeReasonKo:'사다리 익절'}],
+   stats:{trades:1,todayNetUSD:0.11}},
+ };
+ const rows=mergedCloses(payload);
+ assert.equal(rows.length,3);
+ assert.equal(rows[0].symbol,'ARIAUSDT');
+ assert.equal(rows[0].origin,'scalp');
+ const st=copyStats(payload,{confirmedOnly:true});
+ assert.equal(st.scalp.n,1);
+ assert.equal(st.all.n,3);
+ const html=copyHTML(payload);
+ assert.ok(html.includes('ARIAUSDT'),html);
+ assert.ok(html.includes('<span class="vp-badge scalp">단타</span>'),html);
+ assert.ok(html.includes('전체 3건'),html);
+});
+
+
 
 

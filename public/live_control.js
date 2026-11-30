@@ -328,11 +328,13 @@ export function analyticsHTML(a){
 // the copy loss limit, margin limits and copy decisions are computed on the server from the copy ledger alone.
 export function mergedCloses(c){
  // A copy record linked to a manual position (ratio follow, user 2026-11-26) holds the user's own quantity: 수동 (user 2026-11-30).
- const copy=(c?.closed||[]).map(x=>x.origin==='manual'?x:x.manualLinked===true?{...x,origin:'manual',linked:true}:{...x,origin:'copy'}),manual=(c?.manual?.closed||[]).map(x=>({...x,origin:'manual'}));
- return [...copy,...manual].sort((a,b)=>(Number(b.closedAt)||0)-(Number(a.closedAt)||0));
+ const copy=(c?.closed||[]).map(x=>x.origin==='manual'||x.origin==='scalp'?x:x.manualLinked===true?{...x,origin:'manual',linked:true}:{...x,origin:'copy'});
+ const manual=(c?.manual?.closed||[]).map(x=>({...x,origin:'manual'}));
+ const scalp=c?.mode==='LIVE'&&c?.liveScalp?.mode==='LIVE'?(c.liveScalp.closed||[]).map(x=>({...x,origin:'scalp'})):[];
+ return [...copy,...manual,...scalp].sort((a,b)=>(Number(b.closedAt)||0)-(Number(a.closedAt)||0));
 }
-/** Totals of the closes the page counts: every copy close (as before) and every settled manual close (a manual close
- * still PENDING has no result yet). {all, copy, manual}: n, wins, net, gross, loss; plus pending manual closes. */
+/** Totals of the closes the page counts: every copy close (as before), every settled manual close, and live scalp closes.
+ * {all, copy, manual, scalp}: n, wins, net, gross, loss; plus pending manual closes. */
 const confirmedCopyResult=x=>['EXCHANGE','EXCHANGE_FILLS','EXCHANGE_RECONCILE'].includes(x.netSource)&&fin(x.netUSD)&&String(x.netUSD).trim()!=='';
 /** The result after fees the server attached (x.pnl, pnl_attribution.mjs tradeNet), else the ledger's own figure. */
 export const netOf=x=>fin(x?.pnl?.netUSD)?Number(x.pnl.netUSD):fin(x?.netUSD)?Number(x.netUSD):null;
@@ -357,8 +359,8 @@ export function copyStats(c,{confirmedOnly=false}={}){
   return {n:known.length,wins:wins.length,net:sum(values),gross:sum(wins),loss:-sum(losses),fee,grossAll,
    settled,confirmedNet:sum(confirmed),confirmedWins:confirmed.filter(x=>x>0).length,estimated:known.length-settled,pending,unknown:list.length-known.length-pending};
  };
- const all=mergedCloses(c),copy=one(all.filter(x=>x.origin!=='manual')),manual=one(all.filter(x=>x.origin==='manual')),totals=one(all);
- return {all:totals,copy,manual,pending:totals.pending};
+ const all=mergedCloses(c),copy=one(all.filter(x=>x.origin==='copy')),manual=one(all.filter(x=>x.origin==='manual')),scalp=one(all.filter(x=>x.origin==='scalp')),totals=one(all);
+ return {all:totals,copy,manual,scalp,pending:totals.pending};
 }
 /** Period card (user 2026-11-30 "진행"): since the start date and the last 7 days, BingX income split by owner after fees.
  * The rows add up to the exchange total; whatever no ledger trade holds is shown as 미귀속 with its reason. */
@@ -492,7 +494,7 @@ export function copyHTML(c){
  const when=t=>t?new Date(t).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'';
  const held=(a,b)=>{const h=(b-a)/3600000;return !(h>=0)?'':h<1?Math.max(1,Math.round(h*60))+'분':h<48?(+h.toFixed(1))+'시간':(+(h/24).toFixed(1))+'일'};
  const isLive=c.mode==='LIVE',open=c.positions||[],closed=mergedCloses(c),st=copyStats(c,{confirmedOnly:isLive}),net=st.all.net,wins=st.all.wins,counted=st.all.n;
- const closedTotal=(c.closedTotal??(c.closed||[]).length)+(c.manual?(c.manual.closedTotal??(c.manual.closed||[]).length):0);
+ const closedTotal=(c.closedTotal??(c.closed||[]).length)+(c.manual?(c.manual.closedTotal??(c.manual.closed||[]).length):0)+(isLive&&c.liveScalp?.mode==='LIVE'?(c.liveScalp.stats?.trades??(c.liveScalp.closed||[]).length):0);
  const pages=Math.max(1,Math.ceil(closed.length/COPY_PAGE_SIZE)),page=Math.min(copyPage,pages-1),shown=closed.slice(page*COPY_PAGE_SIZE,page*COPY_PAGE_SIZE+COPY_PAGE_SIZE);
  const pager=pages>1?`<div class="copy-pager"><button type="button" class="outline-btn small" data-copy-page="-1"${page===0?' disabled':''}>‹ 이전</button><span class="muted">${page+1} / ${pages}쪽</span><button type="button" class="outline-btn small" data-copy-page="1"${page>=pages-1?' disabled':''}>다음 ›</button></div>`:'';
  const gross=st.all.gross,loss=st.all.loss;
@@ -632,8 +634,8 @@ export function copyHTML(c){
  const netTitle=exNet!=null?' title="BingX 거래소 기준 실현 손익 + 수수료 + 펀딩 합계 (미확정 원장 왜곡 없음)"':'';
  const stats=`<div class="copy-stats">${isLive?stat('잔고',usd(f?.equity)):''}${stat('사용 가능',usd(f?.available))}${liveFixedVal?stat('카피 방식',liveFixedVal):liveRatioVal?stat('카피 비율',liveRatioVal):''}${vpList?'':stat('미실현',money(open.length?unreal:null),`class="${cls(unreal)}"`)}
   ${stat(isLive?'정산 확인':'종료',counted+'건')}${stat('승률',counted?Math.round(wins/counted*100)+'%':'—')}${stat('PF',loss>0?(gross/loss).toFixed(2):counted?'∞':'—')}${stat(exNet!=null?'누적 손익 (거래소)':'누적 손익',money(displayNet),`class="${cls(displayNet)}"${netTitle}`)}</div>`+
-  (c.manual?`<p class="copy-split">카피 <b class="${cls(st.copy.net)}">${money(st.copy.n?st.copy.net:null)}</b> (${st.copy.n}건) · 수동 <b class="${cls(st.manual.net)}">${money(st.manual.n?st.manual.net:null)}</b> (${st.manual.n}건)${st.pending?` · <span class="muted">정산 중 ${st.pending}건</span>`:''}${exNet!=null&&unsettledCount>0?` · <span class="muted">원장 미확정 ${unsettledCount}건 제외</span>`:''}</p>
-   <p class="copy-split muted" data-fee-split>수수료 포함 · 총 ${money(st.all.n?st.all.grossAll:null)} · 수수료 카피 ${money(st.copy.n?st.copy.fee:null)} · 수동 ${money(st.manual.n?st.manual.fee:null)}</p>`:'')+
+  (c.manual?`<p class="copy-split">카피 <b class="${cls(st.copy.net)}">${money(st.copy.n?st.copy.net:null)}</b> (${st.copy.n}건)${st.scalp?.n>0||c.liveScalp?.mode==='LIVE'?` · 단타 <b class="${cls(st.scalp.net)}">${money(st.scalp.n?st.scalp.net:null)}</b> (${st.scalp.n}건)`:''} · 수동 <b class="${cls(st.manual.net)}">${money(st.manual.n?st.manual.net:null)}</b> (${st.manual.n}건)${st.pending?` · <span class="muted">정산 중 ${st.pending}건</span>`:''}${exNet!=null&&unsettledCount>0?` · <span class="muted">원장 미확정 ${unsettledCount}건 제외</span>`:''}</p>
+   <p class="copy-split muted" data-fee-split>수수료 포함 · 총 ${money(st.all.n?st.all.grossAll:null)} · 수수료 카피 ${money(st.copy.n?st.copy.fee:null)}${st.scalp?.n>0?` · 단타 ${money(st.scalp.fee)}`:''} · 수동 ${money(st.manual.n?st.manual.fee:null)}</p>`:'')+
   (isLive?pnlPeriodsHTML(c.pnlPeriods):'')+
   (!isLive&&(st.all.n||st.all.unknown)?`<p class="copy-rules muted">거래소 확인 ${st.all.settled}건 · 추정 ${st.all.estimated}건${st.all.unknown?` · 손익 미확인 ${st.all.unknown}건`:''}</p>`:'');
  // Exchange margin usage (user decision 2026-11-24 17:34, alert only) and the copy listener's heartbeat (same day, "2번").
@@ -651,8 +653,8 @@ export function copyHTML(c){
  const sizingBasis=isLive?'내 가용 증거금':'내 잔고';
  const rules=`<details class="copy-rules-fold"><summary>규칙 보기</summary><p class="copy-rules">수량 ${c.sizing==='BALANCE_RATIO'?`트레이더 수량 × ${sizingBasis} ÷ $${Number(c.traderBalanceUSD).toLocaleString()} (최소 주문 미달 시 트레이더 1배 수량·추매 1배)`:c.sizing==='MIN_ORDER'?`첫 증거금 $${esc(c.firstMarginUSD??0)} (거래소 최소 주문보다 작으면 최소 주문), 추매는 트레이더 비율`:`첫 증거금 $${esc(c.marginUSD)} 고정 · 추매는 트레이더 비율대로 (1·1·2·4·8)`} · 추매 최대 ${esc(c.maxAdds??10)}회 · 손절 ${c.stops?`포지션당 잔고 ${esc(c.maxLossPct)}%`:'없음(트레이더 청산만)'} · 한도 증거금 ${esc(c.maxTotalMarginPct)}%·손실 ${esc(c.ledgerLossPct)}%</p></details>`;
  const row=p=>`<li>${symTag(p.symbol)}${p.closing?'<small>청산 중</small>':''}${side(p.direction)}<span>${esc(p.leverage)}배</span><span>수량 ${esc(p.qty)}${p.avg?` · 평단 ${esc(p.avg)}`:''}</span><span>추매 ${esc(p.adds||0)}회 · 부분청산 ${p.reduces==null?'—':esc(p.reduces)+'회'}</span><span class="muted">${held(p.openedAt,Date.now())}째</span>${p.unrealized!=null?`<b class="${cls(p.unrealized)} end">${money(p.unrealized)}</b>`:''}</li>`;
- // Manual closes: the yellow 수동 badge; the result is BingX's own (income) unless marked 추정 / 정산 중.
- const isMan=x=>x.origin==='manual',manBadge=x=>!isMan(x)?'':x.linked?'<span class="vp-badge manual" title="카피가 비율 연결한 내 수동 포지션 (카피 진입 생략) — 수동으로 집계">수동·비율연결</span>'
+ // Manual closes: the yellow 수동 badge; live scalp closes: the 단타 badge; the result is BingX's own (income) unless marked 추정 / 정산 중.
+ const isMan=x=>x.origin==='manual',isScalp=x=>x.origin==='scalp',manBadge=x=>isScalp(x)?'<span class="vp-badge scalp">단타</span>':!isMan(x)?'':x.linked?'<span class="vp-badge manual" title="카피가 비율 연결한 내 수동 포지션 (카피 진입 생략) — 수동으로 집계">수동·비율연결</span>'
   :x.netSource==='EXCHANGE_RECONCILE'?'<span class="vp-badge manual" title="원장에 없던 거래를 BingX 자금 내역으로 복원">수동·복원</span>':'<span class="vp-badge manual">수동</span>';
  // After fees (user 2026-11-30): settled = BingX's net; an estimate is net of an estimated fee and says 추정.
  // The real account's totals still count settled trades only; an unsettled row shows its estimate after fees beside it.
