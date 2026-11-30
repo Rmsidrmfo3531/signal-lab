@@ -97,11 +97,13 @@ export function normalizeIncome(rows){
  return out.sort((a,b)=>a.time-b.time);
 }
 
-/** Every ledger window by contract. trades: [{list, origin}] (closed and open records alike). */
+/** Every ledger window by contract. trades: [{list, origin}] (closed and open records alike). A copy close archived from
+ * the history (copy_executor ARCHIVE_COPY_CLOSES, "kept in the ledger for trade attribution") still holds its income:
+ * left out, its rows would read as no ledger's and could be rebuilt as manual trades (review 2026-11-30). */
 export function ledgerWindows(groups,now=Date.now()){
  const by=new Map();
  for(const {list,origin} of groups||[])for(const x of Array.isArray(list)?list:[]){
-  if(!x||x.archivedFromHistory||x.test===true)continue;
+  if(!x||x.test===true)continue;
   const w=windowOf(x,origin,now);if(!w||!w.key)continue;
   if(!by.has(w.key))by.set(w.key,[]);by.get(w.key).push(w);
  }
@@ -156,6 +158,24 @@ export function ledgerPeriod(groups,{from=-Infinity,to=Infinity}={}){
  }
  for(const o of Object.values(out)){o.netUSD=r4(o.netUSD);o.feeUSD=r4(o.feeUSD)}
  return out;
+}
+
+/** From when the ledgers still hold every trade (review 2026-11-30): income before it cannot be told apart
+ * (BEFORE_LEDGER) and is never rebuilt as a manual trade. ledgers: [{start, closed, cap}]; start: when that ledger began
+ * (null: no bound from it). A ledger keeping only its last `cap` closes (copy 2000, manual 1000, scalp 300) has dropped
+ * its oldest once full, and a dropped trade's income ends by the earliest close still kept (+2 min of closing rows):
+ * without this its income would read as no ledger's and come back as a manual trade. null when nothing bounds it. */
+export function coverageStart(ledgers){
+ let t=-Infinity;
+ for(const {start=null,closed=[],cap=null} of ledgers||[]){
+  if(fin(start))t=Math.max(t,Number(start));
+  const list=Array.isArray(closed)?closed:[];
+  if(cap>0&&list.length>=cap){
+   let first=Infinity;for(const x of list){const c=num(x?.closedAt);if(c!=null&&c>0&&c<first)first=c}
+   if(Number.isFinite(first))t=Math.max(t,first+POST_MS);
+  }
+ }
+ return Number.isFinite(t)?t:null;
 }
 
 const KST=9*3600000,DAY=86400000;

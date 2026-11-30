@@ -30,6 +30,7 @@ import {readPositionMode} from './bingx_position_mode.mjs';
 
 export const MANUAL_LEDGER_FILE='manual-trades-live.json';
 const MAX_CLOSED=1000,MAX_EVENTS=200,MAX_CLAIMED=3000;
+export const MANUAL_MAX_CLOSED=MAX_CLOSED; // closes kept on file (pnl_attribution coverageStart)
 const INCOME_TYPES=new Set(['REALIZED_PNL','TRADING_FEE','FUNDING_FEE']);
 const num=v=>v===null||v===undefined||v===''?null:Number.isFinite(Number(v))?Number(v):null;
 const r6=x=>x==null?null:Math.round(x*1e6)/1e6;

@@ -4,7 +4,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {ManualLedger} from '../manual_ledger.mjs';
 import {tagOrigins} from '../venue_positions.mjs';
-import {tradeNet,periodSummary,attributeIncome,reconcileMissing,ownerOf,FEE_RATES} from '../pnl_attribution.mjs';
+import {tradeNet,periodSummary,attributeIncome,reconcileMissing,ownerOf,FEE_RATES,coverageStart} from '../pnl_attribution.mjs';
+import {COPY_MAX_CLOSED} from '../copy_executor.mjs';
+import {MANUAL_MAX_CLOSED} from '../manual_ledger.mjs';
+import {SCALP_MAX_CLOSED} from '../scalp_executor.mjs';
 import {ledgerSummary} from '../reports_push.mjs';
 import {formatDailyReport,formatPositionCell} from '../account_alerts.mjs';
 import {buildCopyAnalytics} from '../copy_analytics.mjs';
@@ -242,4 +245,29 @@ test('reconcile never stretches a rebuilt trade over another ledger trade, and w
  assert.equal(reconcileMissing(xyz,{...opts}).length,0);
  const late=reconcileMissing(xyz,{...opts,now:T+30*M});
  assert.equal(late.length,1);assert.equal(late[0].netUSD,4.6);assert.deepEqual(late[0].incomeIds,['x1','x2']);
+});
+
+test('a ledger full to its file cap has dropped its oldest closes: their income is BEFORE_LEDGER, never a rebuilt manual trade; archived copy closes keep theirs (review 2026-11-30)',()=>{
+ const T=1_796_000_000_000,M=60000,row=(symbol,type,income,time,id)=>({symbol,incomeType:type,income:String(income),time,tranId:id});
+ assert.deepEqual([COPY_MAX_CLOSED,MANUAL_MAX_CLOSED,SCALP_MAX_CLOSED],[2000,1000,300],'the caps the server passes');
+ // The copy ledger is full: its oldest kept close is 1 day ago, while a long hold it still keeps opened 3 days ago.
+ const kept=Array.from({length:4},(_,i)=>({venueSymbol:'ETH-USDT',symbol:'ETHUSDT',openedAt:T-3*D+i,closedAt:T-D+i*M,netSource:'EXCHANGE_FILLS',netUSD:1}));
+ // A SOL copy trade 2 days ago was dropped from the file; its income is still on BingX.
+ const rows=[row('SOL-USDT','TRADING_FEE',-0.5,T-2*D,'s0'),row('SOL-USDT','REALIZED_PNL',40,T-2*D+H,'s1'),row('SOL-USDT','TRADING_FEE',-0.5,T-2*D+H,'s2')];
+ const groups=[{list:kept,origin:'copy'}];
+ const notFull=coverageStart([{start:T-3*D,closed:kept,cap:5},{start:T-10*D,closed:[],cap:1000}]);
+ assert.equal(notFull,T-3*D,'below its cap a ledger is bounded by its first record and the manual ledger start only');
+ assert.equal(reconcileMissing(rows,{groups,now:T,coverageStart:notFull,settleMs:30*M}).length,1,'(what the dropped trade would become)');
+ const full=coverageStart([{start:T-3*D,closed:kept,cap:4},{start:T-10*D,closed:[],cap:1000}]);
+ assert.equal(full,T-D+120000,'full: the earliest kept close + 2 min');
+ assert.equal(reconcileMissing(rows,{groups,now:T,coverageStart:full,settleMs:30*M}).length,0,'the dropped copy trade is not rebuilt as manual');
+ const a=attributeIncome(rows,{groups,now:T,coverageStart:full});
+ assert.deepEqual(a.unattributed.reasons,{BEFORE_LEDGER:39},'shown as before the ledger, with its amount');
+ assert.equal(coverageStart([{closed:[],cap:300}]),null);
+ // An archived copy close (kept for attribution) still holds its income: copy, never rebuilt.
+ const archived={venueSymbol:'ARC-USDT',symbol:'ARCUSDT',openedAt:T-5*H,closedAt:T-4*H,netSource:'ESTIMATE_BEFORE_FEES',netUSD:-2,archivedFromHistory:true};
+ const arc=[row('ARC-USDT','REALIZED_PNL',-2,T-4*H-1000,'a1'),row('ARC-USDT','TRADING_FEE',-0.1,T-4*H-1000,'a2')];
+ assert.equal(attributeIncome(arc,{groups:[{list:[archived],origin:'copy'}],now:T,coverageStart:T-D}).copy.netUSD,-2.1);
+ assert.equal(reconcileMissing(arc,{groups:[{list:[archived],origin:'copy'}],now:T,coverageStart:T-D}).length,0);
+ assert.equal(periodSummary({rows:arc,groups:[{list:[archived],origin:'copy'}],now:T,since:T-D}).periods[0].ledger.copy.trades,0,'still out of the trade counts');
 });

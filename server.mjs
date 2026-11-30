@@ -7,10 +7,10 @@ import {journalEntryFor,patternInsights} from './live_review.mjs';
 import {buildReport,pushReport} from './reports_push.mjs';
 import {exchangePnl,bingxBalanceRows,balanceOf} from './exchange_pnl.mjs';
 import {createDailyPnl,PNL_CALENDAR_RESET_AT} from './daily_pnl.mjs';
-import {CopyExecutor,copyConfig,resolveCopyContract} from './copy_executor.mjs';
+import {CopyExecutor,copyConfig,resolveCopyContract,COPY_MAX_CLOSED} from './copy_executor.mjs';
 import {lookupRealTradeSymbol,executeRealManualOrder,listRealOpenOrders,cancelRealOpenOrder,buildBingxMarketList,REAL_CHART_INTERVALS,executeRealPanicFlat,REAL_PANIC_CONFIRM_TOKEN} from './real_manual_trade.mjs';
 import {copyEventText} from './copy_telegram.mjs';
-import {ScalpExecutor,scalpExecConfig,scalpLiveExecConfig} from './scalp_executor.mjs';
+import {ScalpExecutor,scalpExecConfig,scalpLiveExecConfig,SCALP_MAX_CLOSED} from './scalp_executor.mjs';
 import {scalpEventText} from './scalp_telegram.mjs';
 import {scalpReportFiles} from './scalp_journal.mjs';
 import {PumpAlertBook,pumpAlertEndpoint} from './pump_alert.mjs';
@@ -63,8 +63,8 @@ import {liveOverview,checkLiveLevels,testnetStats} from './live_overview.mjs';
 import {TestnetBudget,TESTNET_BALANCE_REFRESH_MS,TESTNET_CAPITAL_CAP_DEFAULT,testnetDailyLossPct,testnetMarginCapPct,armTestnet,disarmTestnet,testnetSwitch} from './testnet_budget.mjs';
 import {resetTestnetHistory,resetTestnetPnl,recordManualTestnetPnlReset,latestTestnetReset,withTestnetResetRisk} from './testnet_history_reset.mjs';
 import {createVenuePositionsReader,venueRows,normalizeVenuePosition} from './venue_positions.mjs';
-import {ManualLedger,MANUAL_LEDGER_FILE} from './manual_ledger.mjs';
-import {tradeNet,periodSummary,reconcileMissing} from './pnl_attribution.mjs';
+import {ManualLedger,MANUAL_LEDGER_FILE,MANUAL_MAX_CLOSED} from './manual_ledger.mjs';
+import {tradeNet,periodSummary,reconcileMissing,coverageStart} from './pnl_attribution.mjs';
 import {createIncomeCache} from './income_cache.mjs';
 import {CopyControls} from './copy_controls.mjs';
 import {AccountAlerts} from './account_alerts.mjs';
@@ -537,10 +537,14 @@ function realLedgerGroups(){
   {list:manualLedger?[...manualLedger.store.closed,...Object.values(manualLedger.store.positions)]:[],origin:'manual'},
   {list:[...realScalpClosed(),...realScalpPositions()],origin:'scalp'}];
 }
-/** Income before both ledgers existed cannot be told apart (BEFORE_LEDGER), and is never rebuilt as manual trades. */
+/** Income before both ledgers existed cannot be told apart (BEFORE_LEDGER), and is never rebuilt as manual trades; nor is
+ * the income of closes a ledger has dropped past its file cap (review 2026-11-30, pnl_attribution coverageStart). */
 function realCoverageStart(){
  const copyStart=[...copyTrader.store.closed,...Object.values(copyTrader.store.positions)].map(p=>Number(p?.openedAt)).filter(t=>t>0);
- return Math.max(copyStart.length?Math.min(...copyStart):Date.now(),manualLedger?.store.since??Date.now());
+ let copyFirst=Infinity;for(const t of copyStart)if(t<copyFirst)copyFirst=t;
+ return coverageStart([{start:Number.isFinite(copyFirst)?copyFirst:Date.now(),closed:copyTrader.store.closed,cap:COPY_MAX_CLOSED},
+  {start:manualLedger?.store.since??Date.now(),closed:manualLedger?.store.closed??[],cap:MANUAL_MAX_CLOSED},
+  {closed:realScalpClosed(),cap:SCALP_MAX_CLOSED}]);
 }
 function realPnlPeriods(){
  if(!realIncome)return null;

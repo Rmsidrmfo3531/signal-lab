@@ -32,6 +32,8 @@ import {readPositionMode,leverageSideFor,positionSideFor,positionRow} from './bi
 
 export const COPY_DEFAULTS=Object.freeze({stops:false,backstopPct:50,sizing:'BALANCE_RATIO',traderBalanceUSD:20000,maxAdds:100,breakVolumeMult:1.5,stopMinPct:20,stopMaxPct:40,stopBufferPct:.3,marginUSD:1,firstMarginUSD:0.3,maxLossPct:25,snapshotMs:120000,maxLeverage:125,maxTotalMarginPct:100,ledgerLossPct:0,minOrderMaxMarginUSD:5});
 const MAX_CLOSED=2000,MAX_EVENTS=200,MAX_SEEN=1000;
+/** Closes kept on file (the oldest are dropped past it): income attribution needs to know (pnl_attribution coverageStart). */
+export const COPY_MAX_CLOSED=MAX_CLOSED;
 const AUDIT_MAX_AGE=135000,CLOSE_DELAY=120000;
 const num=v=>{const n=Number(v);return Number.isFinite(n)?n:null};
 const pos=v=>{const n=Number(v);return Number.isFinite(n)&&n>0?n:null};
