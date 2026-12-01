@@ -3283,7 +3283,7 @@ const server=http.createServer(async(req,res)=>{
   if(pathname==='/api/onchain/watch'&&req.method==='POST'){
    if(!onchainWhaleMonitor)return response(res,503,{ok:false,error:'ONCHAIN_MONITOR_NOT_READY'});
    try{
-    const body=await readBody(req);
+    const body=await bodyJson(req);
     const act=String(body?.action||'').trim().toLowerCase();
     if(act==='add_token')return response(res,200,{ok:true,token:onchainWhaleMonitor.addToken(body),status:onchainWhaleMonitor.status()});
     if(act==='remove_token')return response(res,200,{ok:true,...onchainWhaleMonitor.removeToken(body),status:onchainWhaleMonitor.status()});
