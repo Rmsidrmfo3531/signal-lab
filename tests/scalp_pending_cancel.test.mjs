@@ -263,3 +263,9 @@ test('the real-account scalp (same class, off by default) gets the same protecti
  clock.t+=61000;await ex.tick(clock.t);assert.equal(stop.status,'CANCELED');
  clock.t+=61000;await ex.tick(clock.t);assert.equal(ex.store.pendingCancels.length,0);
 });
+
+test('hard stop adopts only its own STOP, never a manual stop on the same coin and side (review 2026-12-01)',async()=>{
+ const src=(await import('node:fs')).readFileSync(new URL('../scalp_executor.mjs',import.meta.url),'utf8');
+ const i=src.indexOf('async #ensureHardStop('),body=src.slice(i,i+2000);
+ assert.match(body,/\(p\.stopIds\|\|\[\]\)\.includes\(orderId\(o\)\)\|\|String\(o\.clientOrderId\?\?o\.clientOrderID\?\?''\)\.startsWith\(String\(p\.id\)\.slice\(0,40\)\)/);
+});

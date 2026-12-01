@@ -2194,7 +2194,10 @@ export class ScalpExecutor{
   }
   let open=[];
   try{open=await this.#openOrders(vs)}catch{open=[]}
-  const match=open.find(o=>/^STOP(?:_|$)/i.test(String(o?.type))&&orderOnSide(o,side)&&(!o.side||String(o.side).toUpperCase()===closeSide(p.direction))&&pos(o.stopPrice)&&Math.abs(Number(o.stopPrice)-target)<=tol);
+  const match=open.find(o=>/^STOP(?:_|$)/i.test(String(o?.type))&&orderOnSide(o,side)&&(!o.side||String(o.side).toUpperCase()===closeSide(p.direction))&&pos(o.stopPrice)&&Math.abs(Number(o.stopPrice)-target)<=tol
+   // Only its own STOP (a recorded id, or a clientOrderId from #stopParams = p.id+tag): never adopt the user's manual stop
+   // on the same coin and side, which #finish would then cancel and 취소 대기 retry for days (manual first, review 2026-12-01).
+   &&((p.stopIds||[]).includes(orderId(o))||String(o.clientOrderId??o.clientOrderID??'').startsWith(String(p.id).slice(0,40))));
   if(match&&!forceReplace){
    const id=orderId(match);
    p.hardStopOrderId=p.stopOrderId=id;
