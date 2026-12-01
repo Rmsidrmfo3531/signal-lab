@@ -1,11 +1,27 @@
 const kst=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
 const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
-export function candidateCards(rows,minimum,{history=false}={}){
+export function candidatePriority(row,minimum,{history=false,stale=false}={}){
+ if(row.topWarning||row.stage==='TOP_WARNING')return ['danger','고점 경보 · 진입 보류'];
+ if(history)return ['neutral','과거 감지'];
+ if(stale)return ['neutral','갱신 대기 · 진입 보류'];
+ if(row.stage==='OVERHEATED'||row.change24hPct>150)return ['caution','24시간 과열 · 진입 보류'];
+ if(row.cvdWhale?.flag==='WHALE_DISTRIBUTION')return ['caution','고래 순매도 · 진입 보류'];
+ if(Number.isFinite(minimum)&&Number.isFinite(row.score)&&row.score>=minimum)return ['ready','진입 검토 가능'];
+ return row.score>=55?['watch','관찰'] : ['neutral','기준 미달'];
+}
+
+export function scanNeedsRefresh(data,now=Date.now()){
+ const interval=Number(data.pollSec)*1000;
+ return !data.ready||!data.enabled||Boolean(data.lastError)||!(data.lastScanAt>0)||
+  (interval>0&&now-data.lastScanAt>=2*interval);
+}
+
+export function candidateCards(rows,minimum,{history=false,stale=false}={}){
  if(!rows?.length)return '<p class="muted">'+(history?'저장된 감지 기록이 없습니다.':'이번 스캔에서 감지된 후보가 없습니다.')+'</p>';
  return '<ul class="crime-list">'+rows.map(row=>{
-  const label=row.topWarning?'고점 경보':(history||row.score>=minimum)?'알림 기준 충족':'관찰';
-  return `<li><header><strong>${escape(row.symbol)}</strong><b>${escape(row.score)}점</b><span class="${row.topWarning?'crime-warning':'muted'}">${label}</span></header>
+  const [priority,label]=candidatePriority(row,minimum,{history,stale});
+  return `<li class="crime-${priority}"><header><strong>${escape(row.symbol)}</strong><b>${escape(row.score)}점</b><span class="crime-priority">${label}</span></header>
    ${history&&row.detectedAt?`<small>최근 감지 ${kst.format(row.detectedAt)} KST</small>`:''}
    <p>${escape((row.reasons||[]).join(' · '))}</p></li>`;
  }).join('')+'</ul>';
@@ -13,7 +29,8 @@ export function candidateCards(rows,minimum,{history=false}={}){
 
 function mount(){
  const status=document.getElementById('crimeStatus'),current=document.getElementById('crimeCandidates'),history=document.getElementById('crimeHistory');
- let busy=false,lastScan=null;
+ const threshold=document.getElementById('crimeThreshold');
+ let busy=false,lastScan=null,lastData=null;
  async function refresh(){
   if(location.hash!=='#crime'||document.hidden||busy)return;
   busy=true;
@@ -21,12 +38,17 @@ function mount(){
    const res=await fetch('/api/onchain/crime-radar',{cache:'no-store',signal:AbortSignal.timeout(10000)});
    if(!res.ok)throw Error('조회 실패');
    const data=await res.json();
+   lastData=data;
    lastScan=data.lastScanAt;
+   const stale=scanNeedsRefresh(data);
+   const minimum=data.alertMinScore;
+   threshold.textContent=Number.isFinite(minimum)?`수동 진입 검토 기준 ${minimum}점 이상`:'진입 검토 기준 확인 대기';
    const stamp=lastScan?`최근 스캔 ${kst.format(lastScan)} KST`:'첫 스캔 대기 중';
-   status.textContent=[!data.ready?'레이더 준비 중':!data.enabled?'레이더 꺼짐':null,stamp,data.lastError?'스캔 실패 · 마지막 결과 표시':null,Number.isFinite(data.alertMinScore)?`알림 기준 ${data.alertMinScore}점 또는 고점 경보`:null].filter(Boolean).join(' · ');
-   current.innerHTML=lastScan?candidateCards(data.candidates,data.alertMinScore):'';
+   status.textContent=[!data.ready?'레이더 준비 중':!data.enabled?'레이더 꺼짐':null,stamp,data.lastError?'스캔 실패 · 마지막 결과 표시':stale&&lastScan?'갱신 대기 · 마지막 결과 표시':null].filter(Boolean).join(' · ');
+   current.innerHTML=lastScan?candidateCards(data.candidates,minimum,{stale}):'';
    history.innerHTML=candidateCards(data.detections,data.alertMinScore,{history:true});
   }catch{
+   if(lastData?.lastScanAt)current.innerHTML=candidateCards(lastData.candidates,lastData.alertMinScore,{stale:true});
    status.textContent='후보 조회 실패'+(lastScan?` · 마지막 스캔 ${kst.format(lastScan)} KST`:'');
   }finally{busy=false}
  }

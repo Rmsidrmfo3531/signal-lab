@@ -190,3 +190,19 @@ test('candidate cards show warning, score, reason and escaped text',async()=>{
   const html=candidateCards([{symbol:'FOOUSDT',score:60,topWarning:true,reasons:['<b>거래소 입금</b>'],detectedAt:1}],75,{history:true});
   for(const phrase of ['FOOUSDT','고점 경보','60점','최근 감지','KST','&lt;b&gt;거래소 입금'])assert.ok(html.includes(phrase));
 });
+
+test('entry review uses the configured cutoff and places market warnings above score',async()=>{
+  const {candidatePriority,scanNeedsRefresh}=await import('../public/crime_radar_ui.js');
+  assert.equal(candidatePriority({score:79},80)[0],'watch');
+  assert.equal(candidatePriority({score:54},80)[0],'neutral');
+  assert.equal(candidatePriority({score:80},80)[0],'ready');
+  assert.equal(candidatePriority({score:100,stage:'OVERHEATED'},80)[0],'caution');
+  assert.equal(candidatePriority({score:100,cvdWhale:{flag:'WHALE_DISTRIBUTION'}},80)[0],'caution');
+  assert.equal(candidatePriority({score:100,topWarning:true,stage:'OVERHEATED'},80,{stale:true})[0],'danger');
+  assert.equal(candidatePriority({score:100},80,{history:true})[0],'neutral');
+  const data={ready:true,enabled:true,pollSec:900,lastScanAt:100000};
+  assert.equal(scanNeedsRefresh(data,1899999),false);
+  assert.equal(scanNeedsRefresh(data,1900000),true);
+  assert.equal(scanNeedsRefresh({...data,lastError:'BINGX_TICKERS_UNAVAILABLE'},100000),true);
+  assert.match(candidatePriority({score:100},80,{stale:true})[1],/진입 보류/);
+});
