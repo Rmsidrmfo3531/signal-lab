@@ -12,6 +12,35 @@ import {
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'signal-lab-onchain-'));
 
+const pool = '0xdddddddddddddddddddddddddddddddddddddddd';
+const swapTopic = '0xd78ad95fa46c994b6551d0da85fc275fe613ce37657fb8d5e3d130840159d822';
+const json = data => ({ ok: true, json: async () => data });
+const tokenPrices = {
+  '0xcontract_evaa': ['EVAA', 10], '0xevaa': ['EVAA', 10],
+  '0xaa036928c9c0df07d525b55ea8ee690bb5a628c1': ['EVAA', 10],
+  '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb': ['BTW', 1.5], SolMintBTW1111: ['BTW', 1.5],
+  '0xtiny': ['TINY', 1], '0xalpha': ['ALPHA', 0.36],
+};
+function withMarkets(fetchTxs) {
+  return async url => {
+    const u = new URL(url);
+    if (u.searchParams.get('action') === 'eth_getTransactionReceipt') {
+      return json({ result: { status: '0x1', logs: [{ address: u.searchParams.get('txhash') === '0xdex_sell_1' ? pool.replaceAll('d', 'c') : pool, topics: [swapTopic] }] } });
+    }
+    if (!u.pathname.includes('/token-pairs/v1/')) return fetchTxs(url);
+    const [, , , chainId, address] = u.pathname.split('/');
+    const item = tokenPrices[address];
+    if (!item) return json([]);
+    const [symbol, priceUsd] = item;
+    return json(['0xusdt', '0xwbnb'].map(quote => ({
+      chainId, pairAddress: quote === '0xwbnb' ? pool.replaceAll('d', 'c') : pool,
+      baseToken: { symbol, address }, quoteToken: { address: quote },
+      liquidity: { usd: 200_000 }, priceUsd, priceNative: quote === '0xusdt' ? priceUsd : priceUsd / 600,
+      volume: { h24: symbol === 'TINY' ? 3_000_000 : null },
+    })));
+  };
+}
+
 test('classifyTransfer detects INSIDER_CEX_INFLOW, CEX_INFLOW, CEX_OUTFLOW, INSIDER_MOVE and suppresses CEX-to-CEX noise', () => {
   const binance = '0x28c6c06298d514db089934071355e5743bf21d60';
   const bybit = '0xf89d7b9c864f589bbf53a82105107622b35eaa40';
@@ -127,7 +156,7 @@ test('OnchainWhaleMonitor persists tokens/wallets, polls EVM & Solana transfers,
     heliusApiKey: 'test-hel-key',
     minUSD: 50_000,
     cooldownMs: 10 * 60_000,
-    fetchImpl: mockFetch,
+    fetchImpl: withMarkets(mockFetch),
     priceOf: async sym => (sym === 'EVAAUSDT' ? 10 : sym === 'BTWUSDT' ? 1.5 : null),
     sendText: async text => { sent.push(text); },
   });
@@ -226,7 +255,7 @@ test('OnchainWhaleMonitor auto-discovers crime-radar token contracts and promote
     etherscanApiKey: 'test-key',
     minUSD: 100_000,
     cooldownMs: 0,
-    fetchImpl: mockFetch,
+    fetchImpl: withMarkets(mockFetch),
     priceOf: async sym => (sym === 'EVAAUSDT' ? 10 : sym === 'BTWUSDT' ? 1.5 : null),
     sendText: async text => { sent.push(text); },
   });
@@ -255,6 +284,7 @@ test('OnchainWhaleMonitor auto-discovers crime-radar token contracts and promote
   assert.equal(sent.some(t => t.includes('자동승격')), false);
 
   // 4) Direct huntTokenWhales on a single symbol ranks CEX accumulators/dumpers and supports autoRegisterTop
+  phase = 1;
   const hunt = await mon.huntTokenWhales({ symbol: 'EVAA', minUSD: 50_000, autoRegisterTop: 1, notify: true });
   assert.equal(hunt.ok, true);
   assert.ok(hunt.whales.length >= 1);
@@ -291,8 +321,8 @@ test('OnchainWhaleMonitor detects high-impact DEX buy/sell, filters small/mega-c
         { hash: '0xdex_buy_1', from: smartWallet, to: dexPool, value: String(180_000n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'USDT', contractAddress: '0xusdt', timeStamp: String(nowSec - 60) },
         { hash: '0xdex_buy_1', from: dexPool, to: smartWallet, value: String(500_000n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'ALPHA', contractAddress: '0xalpha', timeStamp: String(nowSec - 60) },
         // 2) High-impact DEX SELL (300 WBNB = $180K): smartWallet sells ALPHA
-        { hash: '0xdex_sell_1', from: smartWallet, to: dexPool, value: String(500_000n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'ALPHA', contractAddress: '0xalpha', timeStamp: String(nowSec - 30) },
-        { hash: '0xdex_sell_1', from: dexPool, to: smartWallet, value: String(300n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'WBNB', contractAddress: '0xwbnb', timeStamp: String(nowSec - 30) },
+        { hash: '0xdex_sell_1', from: smartWallet, to: dexPool.replaceAll('d', 'c'), value: String(500_000n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'ALPHA', contractAddress: '0xalpha', timeStamp: String(nowSec - 30) },
+        { hash: '0xdex_sell_1', from: dexPool.replaceAll('d', 'c'), to: smartWallet, value: String(300n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'WBNB', contractAddress: '0xwbnb', timeStamp: String(nowSec - 30) },
         // 3) Small $40K ETH move to Binance (mega-cap < $5M -> must be ignored!)
         { hash: '0xeth_small', from: smartWallet, to: binance, value: String(200n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'ETH', contractAddress: '0xeth', timeStamp: String(nowSec - 25) },
         // 4) Standalone $400K USDT transfer -> must be ignored!
@@ -309,7 +339,7 @@ test('OnchainWhaleMonitor detects high-impact DEX buy/sell, filters small/mega-c
     etherscanApiKey: 'test-key',
     minUSD: 250_000,
     cooldownMs: 0,
-    fetchImpl: mockFetch,
+    fetchImpl: withMarkets(mockFetch),
     priceOf: async sym => (sym === 'BNBUSDT' ? 600 : sym === 'ETHUSDT' ? 2000 : sym === 'EVAAUSDT' ? 10 : null),
     sendText: async text => { sent.push(text); },
   });
@@ -328,7 +358,7 @@ test('OnchainWhaleMonitor detects high-impact DEX buy/sell, filters small/mega-c
   const alt = mon.status().wallets.find(w => w.address === burnerWallet);
   assert.ok(alt, '지갑갈이 burner wallet should be auto-registered');
   assert.equal(alt.tag, 'AUTO_ALT');
-  assert.match(alt.label, /지갑갈이\(BSC gmgn 레전드\)/);
+  assert.match(alt.label, /연관 수신지\(BSC gmgn 레전드\)/);
   assert.equal(sent.some(t => t.includes('연관 지갑(지갑갈이) 자동추적')), false);
 
   // With onlyListedSymbols=true, unlisted ALPHA DEX swaps are suppressed while BingX-listed EVAA still fires
@@ -340,7 +370,7 @@ test('OnchainWhaleMonitor detects high-impact DEX buy/sell, filters small/mega-c
     etherscanApiKey: 'test-key',
     minUSD: 250_000,
     cooldownMs: 0,
-    fetchImpl: mockFetch,
+    fetchImpl: withMarkets(mockFetch),
     priceOf: async sym => (sym === 'BNBUSDT' ? 600 : sym === 'ETHUSDT' ? 2000 : sym === 'EVAAUSDT' ? 10 : null),
   });
   monListed.addWallet({ address: smartWallet, chain: 'bsc', label: 'BSC gmgn 레전드', tag: 'WHALE' });
@@ -382,7 +412,7 @@ test('OnchainWhaleMonitor.huntRotatingBatch rotates through BingX symbols, respe
     enabled: true,
     etherscanApiKey: 'test-key',
     minUSD: 100_000,
-    fetchImpl: mockFetch,
+    fetchImpl: withMarkets(mockFetch),
     priceOf: async sym => (sym === 'LYNUSDT' ? 2 : sym === 'EULUSDT' ? 5 : null),
     sendText: async t => { sent.push(t); },
   });
@@ -436,7 +466,7 @@ test('OnchainWhaleMonitor excludes all majors, applies dynamic 24h-volume impact
     etherscanApiKey: 'test-key',
     minUSD: 250_000,
     cooldownMs: 0,
-    fetchImpl: mockFetch,
+    fetchImpl: withMarkets(mockFetch),
     tickerOf: async sym => {
       if (sym === 'ETHUSDT') return { price: 2000, quoteVolume24h: 10_000_000_000 };
       if (sym === 'TINYUSDT') return { price: 1, quoteVolume24h: 3_000_000 };
@@ -458,4 +488,95 @@ test('OnchainWhaleMonitor excludes all majors, applies dynamic 24h-volume impact
   assert.equal(alt.tag, 'AUTO_ALT');
 
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('37 observations of nine logs stay deduplicated across scopes, 500 newer logs and a restart', async t => {
+  const directory = tmp();
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const binance = '0x28c6c06298d514db089934071355e5743bf21d60';
+  const rows = [];
+  const make = (hash, logIndex, from = '0xalice', to = binance) => ({
+    hash, from, to, value: '200000', tokenDecimal: '0', tokenSymbol: 'EVAA', contractAddress: '0xevaa',
+    logIndex, timeStamp: Math.floor(Date.now() / 1000),
+  });
+  for (let n = 0; n < 37; n++) rows.push(make('tx' + n % 9, 3));
+  const sent = [];
+  const config = { directory, etherscanApiKey: 'test', cooldownMs: 0, autoDiscover: false,
+    fetchImpl: withMarkets(async () => json({ result: rows })), sendText: text => sent.push(text) };
+  const monitor = new OnchainWhaleMonitor(config);
+  monitor.addWallet({ address: '0xalice', label: 'EVAA' });
+  monitor.addToken({ chain: 'ethereum', symbol: 'EVAA', contract: '0xevaa' });
+  await Promise.all([monitor.pollOnce(), monitor.pollOnce()]);
+  assert.equal(sent.length, 9);
+  for (let n = 0; n < 510; n++) rows.push(make('noise' + n, 0, '0xother', '0xanother'));
+  await monitor.pollOnce();
+  const fresh = new OnchainWhaleMonitor(config);
+  fresh.addWallet({ address: '0xalice', label: 'VVV' });
+  rows.push(make('tx0', 4));
+  await fresh.pollOnce();
+  assert.equal(sent.length, 10, 'a distinct second log of the same tx is delivered');
+  assert.equal(fresh.status().recentAlerts[0].txHash, 'tx0');
+});
+
+test('matching wallets require two distinct confirmed swaps near the reference buy and retain the evidence after restart', async t => {
+  const directory = tmp();
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const reference = '0xreference', other = '0xother', candidate = '0xcandidate';
+  const unconfirmed = '0xunconfirmed';
+  const now = Math.floor(Date.now() / 1000);
+  function buy(w, hash) {
+    const base = { hash, tokenDecimal: '0', timeStamp: now };
+    return [
+      { ...base, from: w, to: pool, logIndex: 2, contractAddress: '0xusdt', tokenSymbol: 'USDT', value: '180000' },
+      { ...base, from: pool, to: w, logIndex: 3, contractAddress: '0xalpha', tokenSymbol: 'ALPHA', value: '500000' },
+    ];
+  }
+  const history = [...buy(reference, 'seed'), ...buy(other, 'single'), ...buy(other, 'single'),
+    ...buy(candidate, 'first'), ...buy(candidate, 'second'),
+    ...buy(unconfirmed, 'mint-liquidity1'), ...buy(unconfirmed, 'mint-liquidity2')];
+  const fetchTxs = withMarkets(async url => {
+    const params = new URL(url).searchParams;
+    return json({ result: params.has('address') ? history.filter(l => [l.from, l.to].includes(params.get('address'))) :
+      history.filter(l => l.contractAddress === params.get('contractaddress')) });
+  });
+  const config = { directory, etherscanApiKey: 'test', cooldownMs: 0, fetchImpl: async url =>
+    new URL(url).searchParams.get('txhash')?.includes('liquidity') ? json({ result: { status: '0x1', logs: [] } }) : fetchTxs(url) };
+  const mon = new OnchainWhaleMonitor(config);
+  mon.addWallet({ address: reference, label: '수동 참고 지갑' });
+  await mon.pollOnce();
+  const reload = new OnchainWhaleMonitor(config);
+  await reload.pollOnce();
+  const wallets = reload.status().wallets;
+  assert.deepEqual(wallets.map(w => w.address).sort(), [reference, candidate].sort());
+  const added = wallets.find(w => w.tag === 'AUTO_SIMILAR');
+  assert.equal(added.evidence.reference.address, reference);
+  assert.deepEqual(added.evidence.buys.map(b => b.txHash).sort(), ['first', 'second']);
+});
+
+test('a mint with an unpriced lookalike symbol cannot generate a buy, dollar value or new watch', async () => {
+  const zero = '0x' + '0'.repeat(40);
+  const tx = { hash: 'mint', from: zero, to: '0xalice', tokenDecimal: '0', value: '90000000',
+    tokenSymbol: 'TAO', contractAddress: '0ximpostor', timeStamp: Math.floor(Date.now() / 1000) };
+  const mon = new OnchainWhaleMonitor({ etherscanApiKey: 'test', onlyListedSymbols: true,
+    priceOf: async () => 500, fetchImpl: withMarkets(async () => json({ result: [tx] })) });
+  mon.addWallet({ address: '0xalice', label: '수동 참고 지갑' });
+  const { alerts } = await mon.pollOnce();
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0].kind, 'TOKEN_MINT');
+  assert.equal(alerts[0].usdValue, null);
+  assert.equal(mon.status().wallets.length, 1);
+  const hunt = await mon.huntTokenWhales({ symbol: 'TAO', chain: 'ethereum', contract: '0ximpostor', autoRegisterTop: 3 });
+  assert.deepEqual(hunt.registered, []);
+  assert.deepEqual(hunt.whales, []);
+});
+
+test('indexless ERC-20 transfers keep distinct raw quantities and ignore exact replays', async () => {
+  const row = { hash: 'same', from: '0xAlice', to: '0x28c6c06298d514db089934071355e5743bf21d60',
+    contractAddress: '0xevaa', tokenSymbol: 'EVAA', tokenDecimal: '0', value: '120000',
+    timeStamp: Math.floor(Date.now() / 1000) };
+  const mon = new OnchainWhaleMonitor({ etherscanApiKey: 'test', cooldownMs: 0, autoDiscover: false,
+    fetchImpl: withMarkets(async () => json({ result: [row, { ...row }, { ...row, value: '120001' }] })) });
+  mon.addWallet({ address: row.from, label: '참고' });
+  assert.equal((await mon.pollOnce()).alerts.length, 2);
+  assert.equal((await mon.pollOnce()).alerts.length, 0);
 });
