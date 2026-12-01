@@ -489,3 +489,22 @@ test('review 2026-12-01: closing from the screen with a manual quantity on the l
  v.client.income=async()=>[{symbol:'SOL-USDT',incomeType:'REALIZED_PNL',income:'99',time:String(clock.t)}];
  clock.t+=160000;await ex.reconcile();assert.equal(x.realized,undefined);assert.equal(x.netSource,'ESTIMATE');
 });
+
+test('실계좌 단타 패널 (user 2026-12-01 16:53): liveStatus() already gives each open ladder its step, margins, next add, take-profit, final line, 24 h close and the entry score; the panel renders them and the report keeps grade / step / reason codes',async()=>{
+ const {liveScalpOpenHTML,liveScalpPositionView}=await import('../public/live_control.js');
+ const v=fakeVenue(),ex=makeExec({v});
+ await ex.scan(T0);const p=ex.store.open[0];assert.ok(p,JSON.stringify(ex.store.skips));
+ const st=await ex.liveStatus(),sp=st.positions[0];
+ assert.equal(sp.ladderView.step,1);assert.equal(sp.ladderView.of,TRADER_LADDER.steps.length);
+ assert.equal(sp.ladderView.finalLineRoePct,75);assert.ok(sp.ladderView.closeBy>T0,'24 h close time');assert.ok(sp.ladderView.tpPrice>0);
+ assert.ok(sp.ladderView.nextAdd?.price>0&&sp.ladderView.nextAdd.price<p.avg,'a LONG adds below');
+ assert.ok(sp.initialMarginUSD>0);assert.ok(sp.scalpScore&&sp.scalpScore.breakdown,'entry score with its items');
+ const view=liveScalpPositionView(sp,st.settings,T0);
+ assert.equal(view.adds,0);assert.ok(Math.abs(view.finalLinePrice-p.avg*(1-.75/p.leverage))<1e-9,'final line on the average');
+ const html=liveScalpOpenHTML(st,{now:T0});
+ assert.ok(html.includes(`1/${TRADER_LADDER.steps.length} 단계 · 추매 0회`),html);assert.ok(html.includes('−75% ROE'));assert.ok(html.includes('급변 '));
+ const sum=ledgerSummary({open:[p],closed:[],events:[]},{now:T0});
+ assert.equal(sum.open[0].ladderStep,`1/${TRADER_LADDER.steps.length}`);assert.equal(sum.open[0].adds,0);assert.equal(sum.open[0].score,p.scalpScore.score);
+ assert.ok(Array.isArray(sum.open[0].reasonCodes));
+ assert.equal(v.calls.filter(c=>/L\d+n\d+/.test(c.clientOrderId||'')).length,0,'rendering and the report send nothing');
+});

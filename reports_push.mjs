@@ -45,6 +45,33 @@ const scalpSizing=x=>{
  return out;
 };
 
+// Scalp rows (user 2026-12-01 16:53 "현재 들어가는 포지션에 대한 이유, 추매횟수 등도 같이"): the entry grade and score, the
+// ladder step (adds = step − 1) and the main reasons as short codes. The codes: the kind (ZONE_REVERSAL), each score item that
+// earned at least 60 % of its max (heaviest first) and the bonuses (OI / CVD / 고래 매물대 ±). Numbers and codes only.
+const SCORE_ITEM_CODES=Object.freeze([['movePct','MOVE',25],['trend4h','TREND_4H',20],['btcTrend4h','BTC_4H',15],['moveAtr','MOVE_ATR',15],['retracedPct','RETRACE',10],['climaxVolume','VOLUME',5],['netRR','NET_RR',5],['rsiExtreme','RSI',5]]);
+export function scalpReasonCodes(x){
+ const sc=x?.scalpScore&&typeof x.scalpScore==='object'?x.scalpScore:null,b=sc?.breakdown&&typeof sc.breakdown==='object'?sc.breakdown:null;
+ const out=[];
+ if(x?.kind==='ZONE_REVERSAL')out.push('ZONE_REVERSAL');
+ if(b)for(const [k,code,max] of SCORE_ITEM_CODES){const v=Number(b[k]);if(Number.isFinite(v)&&v>=max*0.6)out.push(code)}
+ if(Number(sc?.oiBonus)>0)out.push('OI_BONUS');
+ if(Number(sc?.cvdBonus)>0)out.push('CVD_BONUS');
+ const wb=Number(sc?.whaleBonus);if(sc?.whaleCvd&&Number.isFinite(wb)&&wb!==0)out.push(wb>0?'WHALE_ZONE_PLUS':'WHALE_ZONE_MINUS');
+ return out;
+}
+const scalpEntry=x=>{
+ const out={},sc=x?.scalpScore&&typeof x.scalpScore==='object'?x.scalpScore:null,L=x?.ladder;
+ if(sc){
+  if(typeof sc.grade==='string'&&/^(S|A\+?|B\+?|C|D)$/.test(sc.grade))out.grade=sc.grade;
+  if(num(sc.score)!==null)out.score=num(sc.score);
+  if(sc.breakdown&&typeof sc.breakdown==='object')out.scoreBreakdown=Object.fromEntries(SCORE_ITEM_CODES.filter(([k])=>num(sc.breakdown[k])!==null).map(([k])=>[k,num(sc.breakdown[k])]));
+  if(num(sc.effectiveMult)!==null)out.sizeMult=num(sc.effectiveMult);
+ }
+ if(L&&typeof L==='object'&&Array.isArray(L.units)&&Number.isFinite(Number(L.filled))){out.ladderStep=`${Number(L.filled)}/${L.units.length}`;out.adds=Math.max(0,Number(L.filled)-1)}
+ const codes=scalpReasonCodes(x);if(codes.length||sc)out.reasonCodes=codes;
+ return out;
+};
+
 /** Copy (testnet / real account) or scalp ledger: closed and open positions, totals and serious events.
  * Whitelisted fields only (no order ids, no position ids). Null when the ledger file does not exist. */
 export function ledgerSummary(store,{now=Date.now(),equityUSD=null,settlementOf=p=>p.settlement??null}={}){
@@ -80,12 +107,12 @@ export function ledgerSummary(store,{now=Date.now(),equityUSD=null,settlementOf=
    avg:num(x.avg),adds:x.scaleIn?.count??(typeof x.adds==='number'?x.adds:Array.isArray(x.adds)?x.adds.filter(a=>a?.filled).length:null),reduces:x.reduces??null,tpHits:x.tpHits??null,
    ...(()=>{const v=tradeNet(x);return {netUSD:num(v.netUSD),grossUSD:num(v.grossUSD),feeUSD:num(v.feeUSD),fundingUSD:num(v.fundingUSD),estimated:v.estimated,
     ...(x.netSource==='ESTIMATE_BEFORE_FEES'?{ledgerNetUSD:num(x.netUSD)}:{})}})(),
-   netSource:x.netSource??null,theirPnlUSD:num(x.theirPnlUSD),...scalpSizing(x),
+   netSource:x.netSource??null,theirPnlUSD:num(x.theirPnlUSD),...scalpSizing(x),...scalpEntry(x),
    ...(x.manualLinked===true?{manualLinked:true,attribution:'manual'}:{}),
    ...(settlement?{settlement:{state:shortReason(settlement.state),checkedAt:num(settlement.checkedAt),...(settlement.error?{error:shortReason(settlement.error)}:{})}}:{}),
    ...(origin?{maxSize:num(x.maxSize),estimateUSD:num(x.estimateUSD),adoptedAtStart:x.adoptedAtStart===true,mergedIntoCopy:Boolean(x.mergedIntoCopy)}:{})}}),
   open:open.filter(p=>p&&p.status!=='CLOSED').map(p=>({...(origin?{origin}:{}),...tradeTags(p),symbol:p.symbol,direction:p.direction,leverage:p.leverage??null,openedAt:p.openedAt??p.createdAt??null,avg:num(p.avg),
-   adds:p.scaleIn?.count??(typeof p.adds==='number'?p.adds:null),stop:p.stopLossEnabled===false?null:num(p.stop),...scalpSizing(p),
+   adds:p.scaleIn?.count??(typeof p.adds==='number'?p.adds:null),stop:p.stopLossEnabled===false?null:num(p.stop),...scalpSizing(p),...scalpEntry(p),
    ...(p.stopLossEnabled===false?{riskReference:num(p.initialStop??p.stop),unrealizedUSD:num(p.unrealized)}:{}),
    ...(p.manualLinked===true?{manualLinked:true,attribution:'manual'}:{}),
    // A position still open with partial closes already realized (manual ledger, fees and funding included).

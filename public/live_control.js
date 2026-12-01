@@ -3,7 +3,7 @@
 import {priceFmt} from './price_format.js';
 import {displaySymbol} from './symbol_display.js';
 import {createRealTradeController} from './real_trade.js';
-import {reasonHTML,skipRowHTML,enteredRowHTML,reasonGlossaryHTML,bindReasonTips,scoreTierRangesText,scoreGradeLabels} from './scalp_reasons.js';
+import {reasonHTML,skipRowHTML,enteredRowHTML,reasonGlossaryHTML,bindReasonTips,scoreTierRangesText,scoreGradeLabels,scoreItemsHTML,scoreTier,reasonInfo,tipHTML} from './scalp_reasons.js';
 
 const LABEL={BINGX:'BingX',GATEIO:'Gate.io'};
 const MODE={OFF:{badge:'OFF',text:'주문 없음',title:'실매매 (꺼짐)',cls:'off'},TESTNET:{badge:'TESTNET',text:'모의 자금',title:'실매매 (테스트넷)',cls:'testnet'},
@@ -486,6 +486,86 @@ const SETTLEMENT_STATES={CONFIRMED:'정산 확인',WAITING:'체결 내역 대기
  MISSING_TIMESTAMPS:'거래 시각 기록 부족',ORDER_LIMIT:'자동 정산 주문 수 한도 초과'};
 const auditTime=t=>t?new Date(t).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour12:false}):'';
 
+// ---- 실계좌 단타 보유 중 (user 2026-12-01 16:53 "현재 들어가는 포지션에 대한 이유, 추매횟수 등도 같이 있으면 좋겠어"):
+// per open live scalp (liveStatus().positions, read only) the ladder step and adds, average, first / current margin, next add,
+// take-profit, final line, hold and the 24 h close time, unrealized, and the entry score / grade with its score items
+// (public/scalp_reasons.js labels and importance colours, as on the testnet list). Display only: no order, no setting.
+/** The ladder's final line price: where ROE on the average reaches −roePct % (the same formula as the executor's check). */
+export function liveScalpFinalLinePrice(avg,direction,leverage,roePct){
+ const a=Number(avg),lev=Math.max(1,Number(leverage)||10),line=Number(roePct);
+ if(!(a>0&&line>0))return null;
+ return a*(1-(direction==='SHORT'?-1:1)*line/100/lev);
+}
+const lsPx=v=>fin(v)&&Number(v)>0?esc(+Number(v).toPrecision(6)):'—';
+const lsUsd=v=>fin(v)?`$${Number(v).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}`:'—';
+const lsHeld=ms=>{const m=ms/60000;return !(m>=0)?'—':m<90?Math.max(1,Math.round(m))+'분':m<48*60?(+(m/60).toFixed(1))+'시간':(+(m/1440).toFixed(1))+'일'};
+/** The numbers one open live scalp row shows (plain values; the HTML below formats them). */
+export function liveScalpPositionView(p,S={},now=Date.now()){
+ const lv=p?.management==='TRADER_LADDER'&&p.ladderView?p.ladderView:null;
+ const lev=fin(p?.leverage)&&Number(p.leverage)>0?Number(p.leverage):null;
+ const avg=fin(p?.avg)&&Number(p.avg)>0?Number(p.avg):fin(lv?.avg)&&Number(lv.avg)>0?Number(lv.avg):null;
+ const size=Number(p?.size)||0;
+ const step=lv&&fin(lv.step)?Number(lv.step):null,of=lv&&fin(lv.of)?Number(lv.of):null;
+ const adds=step!=null?Math.max(0,step-1):Number(p?.details?.adds?.filled)||0;
+ const marginNow=fin(p?.details?.margin?.usd)?Number(p.details.margin.usd):avg&&size>0&&lev?avg*size/lev:null;
+ const lineRoe=fin(lv?.finalLineRoePct)&&Number(lv.finalLineRoePct)>0?Number(lv.finalLineRoePct):fin(S?.ladderFinalLineRoePct)&&Number(S.ladderFinalLineRoePct)>0?Number(S.ladderFinalLineRoePct):null;
+ const unrealized=fin(p?.unrealized)?Number(p.unrealized):fin(p?.details?.unrealized?.usd)?Number(p.details.unrealized.usd):null;
+ const openedAt=Number(p?.openedAt||p?.createdAt)||null;
+ const sc=p?.scalpScore&&fin(p.scalpScore.score)?p.scalpScore:null;
+ const grade=sc?(scoreTier(sc.score,{...(S||{}),minScore:sc.minScore??S?.minScore})||sc.grade||null):null;
+ const next=lv?.nextAdd&&fin(lv.nextAdd.price)&&Number(lv.nextAdd.price)>0?{price:Number(lv.nextAdd.price),zone:Boolean(lv.nextAdd.zone)}:null;
+ return {lv,leverage:lev,avg,size,step,of,adds,firstMarginUSD:fin(p?.initialMarginUSD)?Number(p.initialMarginUSD):null,marginUSD:marginNow,
+  nextAdd:next,addsDone:step!=null&&of!=null&&step>=of,stopped:lv?.state==='STOPPED',stoppedReason:lv?.state==='STOPPED'?lv.lastReason??null:null,pending:Boolean(lv?.pending),
+  tpPrice:fin(lv?.tpPrice)?Number(lv.tpPrice):null,tpNetPct:fin(lv?.tpNetPct)?Number(lv.tpNetPct):null,
+  finalLineRoePct:lineRoe,finalLinePrice:lv?liveScalpFinalLinePrice(avg,p.direction,lev,lineRoe):null,
+  openedAt,heldMs:openedAt?Math.max(0,now-openedAt):null,closeBy:fin(lv?.closeBy)?Number(lv.closeBy):null,
+  unrealized,roePct:unrealized!=null&&marginNow>0?unrealized/marginNow*100:null,
+  score:sc?Number(sc.score):null,grade,sizeMult:sc&&fin(sc.effectiveMult)?Number(sc.effectiveMult):null};
+}
+const lsGradeHTML=v=>v.score==null?'<span class="muted">점수 기록 없음</span>':`<span class="rz-total ls-grade ${v.grade?'rz-g-'+esc(String(v.grade).replace('+','p')):''}">${esc(v.score)}점${v.grade?` ${esc(v.grade)}급`:''}</span>`;
+const lsStepText=v=>v.step!=null?`${v.step}/${v.of} 단계 · 추매 ${v.adds}회`:`추매 ${v.adds}회`;
+const lsNextHTML=(v,S)=>v.stopped?`추매 중지${v.stoppedReason?` (${reasonInfo(v.stoppedReason,S)?tipHTML(reasonInfo(v.stoppedReason,S).label,reasonInfo(v.stoppedReason,S).desc,'rz rz-c-position'):esc(v.stoppedReason)})`:''}`
+ :v.pending?'추매 주문 확인 중':v.nextAdd?`${lsPx(v.nextAdd.price)}${v.nextAdd.zone?' <small>강한 매물대 2배</small>':''}`:v.addsDone?'추매 끝 · 마지막 선만 남음':'—';
+/** Why it entered: the kind / trigger badge, the score items (each once, importance colours) and the size multiplier. */
+export function liveScalpReasonHTML(p,S={}){
+ const sc=p?.scalpScore;
+ // Items only (the total and grade are the row's badge): score:null leaves the 합계 part out of scoreItemsHTML.
+ const items=sc&&sc.breakdown?scoreItemsHTML({...sc,score:null},S):'';
+ const kind=p?.kind==='ZONE_REVERSAL'||p?.trigger==='PUMP_ALERT'||p?.trigger==='SWEEP_DIV'?scalpBadge(p.kind,p.trigger):'';
+ const mult=sc&&fin(sc.effectiveMult)&&Math.abs(Number(sc.effectiveMult)-1)>1e-4?` <small class="muted" title="등급·세션 크기 배수 (첫 진입 증거금에 곱함)">크기 ×${esc(+Number(sc.effectiveMult).toFixed(2))}${sc.session?.labelKo?` · ${esc(sc.session.labelKo)}`:''}</small>`:'';
+ const body=[kind,items].filter(Boolean).join(' ');
+ return body||mult?`${body}${mult}`:'<span class="muted">기록된 진입 이유 없음</span>';
+}
+/** 실계좌 단타 보유 중: phone list and desktop table (the copy page's own styles). */
+export function liveScalpOpenHTML(ls,{now=Date.now()}={}){
+ if(!ls)return '';
+ const S=ls.settings||{},open=(ls.positions||[]).filter(p=>p&&p.status!=='CLOSED');
+ const head=`<h5 class="copy-sub">보유 중 <small>${open.length}개</small></h5>`;
+ if(!open.length)return `${head}<p class="empty-small">보유 중인 실계좌 단타가 없습니다.${ls.armed?' 5분봉 마감마다 급락 후 반등·급등 후 되돌림을 찾습니다.':''}</p>`;
+ const cls=v=>!fin(v)?'':Number(v)>0?'paper-profit':Number(v)<0?'paper-loss':'';
+ const pnl=v=>v.unrealized==null?'—':`<b class="${cls(v.unrealized)}">${usd(v.unrealized)}</b>${v.roePct!=null?` <small class="${cls(v.roePct)}">${v.roePct>=0?'+':'−'}${Math.abs(v.roePct).toFixed(1)}%</small>`:''}`;
+ const state=p=>p.status&&p.status!=='OPEN'?` <small class="paper-loss">${esc(LIVE_STATUS[p.status]||p.status)}</small>`:'';
+ const tpText=v=>v.tpPrice!=null?`${lsPx(v.tpPrice)}${v.tpNetPct!=null?` <small>평단 +${esc(v.tpNetPct)}% (수수료 뺀)</small>`:''}`:'—';
+ const lineText=v=>v.finalLinePrice!=null?`${lsPx(v.finalLinePrice)} <small>−${esc(v.finalLineRoePct)}% ROE</small>`:'—';
+ const holdText=v=>`${v.heldMs!=null?lsHeld(v.heldMs)+'째':'—'}${v.closeBy?` · ${esc(tnWhen(v.closeBy))} 정리`:''}`;
+ const views=open.map(p=>[p,liveScalpPositionView(p,S,now)]);
+ const row=([p,v])=>`<li class="ls-open-row">${symTag(p.symbol)}${side(p.direction||'LONG')}<span>${v.leverage!=null?esc(v.leverage)+'배':'배율 —'}</span><span>${esc(lsStepText(v))}</span>${lsGradeHTML(v)}${state(p)}<span class="end">${pnl(v)}</span>
+  <span class="ls-line">평단 <b>${lsPx(v.avg)}</b> · 증거금 첫 ${lsUsd(v.firstMarginUSD)} → 지금 ${lsUsd(v.marginUSD)}</span>
+  ${v.lv?`<span class="ls-line">다음 추매 ${lsNextHTML(v,S)} · 익절 ${tpText(v)} · 마지막 선 ${lineText(v)}</span>`:''}
+  <span class="ls-line muted">보유 ${holdText(v)}</span>
+  <span class="ls-line ls-why">진입 이유 — ${liveScalpReasonHTML(p,S)}</span></li>`;
+ const table=`<table class="copy-table only-desk ls-open-table"><thead><tr><th>종목</th><th>배율</th><th>단계 · 추매</th><th>점수</th><th class="num">평단</th><th class="num">증거금 첫 → 지금</th><th class="num">다음 추매</th><th class="num">익절</th><th class="num">마지막 선</th><th>보유 · 정리</th><th class="num">미실현</th></tr></thead><tbody>${views.map(([p,v])=>`<tr><td>${symTag(p.symbol)} ${side(p.direction||'LONG')}${state(p)}</td><td>${v.leverage!=null?esc(v.leverage)+'배':'—'}</td><td>${esc(lsStepText(v))}</td><td>${lsGradeHTML(v)}</td><td class="num">${lsPx(v.avg)}</td><td class="num">${lsUsd(v.firstMarginUSD)} → ${lsUsd(v.marginUSD)}</td><td class="num">${v.lv?lsNextHTML(v,S):'—'}</td><td class="num">${tpText(v)}</td><td class="num">${lineText(v)}</td><td class="muted">${holdText(v)}</td><td class="num">${pnl(v)}</td></tr><tr class="ls-why-row"><td colspan="11" class="ls-why">진입 이유 — ${liveScalpReasonHTML(p,S)}</td></tr>`).join('')}</tbody></table>`;
+ return `${head}<ul class="copy-list only-mob ls-open">${views.map(row).join('')}</ul>${scrollCopyTable(table,'실계좌 단타 보유 포지션')}`;
+}
+/** A live scalp close in 최근 종료: adds with the final ladder step, and the close reason in Korean (with its explanation). */
+export function liveScalpCloseHTML(x,S={}){
+ const L=x?.ladder,step=L&&Array.isArray(L.units)&&fin(L.filled)?`${Number(L.filled)}/${L.units.length} 단계`:'';
+ const adds=fin(x?.adds)?Number(x.adds):L&&fin(L.filled)?Math.max(0,Number(L.filled)-1):0;
+ const info=x?.closeReason?reasonInfo(x.closeReason,S):null,label=x?.closeReasonKo||info?.label||x?.closeReason||'';
+ const why=label?(info?tipHTML(label,info.desc,`rz rz-c-${info.cat}`):esc(label)):'';
+ return `<span class="ls-close">추매 ${esc(adds)}회${step?` · 최종 ${esc(step)}`:''}${why?` · ${why}`:''}</span>`;
+}
+
 export function copyHTML(c){
  lastCopy=c;
  if(!c)return '';
@@ -672,7 +752,8 @@ export function copyHTML(c){
   const btn=`<button type="button" class="note-edit-btn" data-manual-note-id="${esc(x.id)}" data-manual-note="${esc(x.note||'')}" data-manual-tags="${esc(tags.join(', '))}">${x.note||tags.length?'수정':'메모'}</button>`;
   return `<div class="trade-memo-line">${chips}${note}${btn}</div>`;
  };
- const done=x=>`<li class="${isMan(x)?'vp-manual':''}"><span class="muted">${when(x.closedAt)}</span>${symTag(x.symbol)}${manBadge(x)}${side(x.direction)}<span>추매 ${esc(x.adds||0)}회</span><span class="muted">${held(x.openedAt,x.closedAt)}</span>${x.theirPnlUSD!=null?`<small>트레이더 ${money(x.theirPnlUSD)}</small>`:''}${settlement(x)}<b class="${cls(netOf(x))} end">${result(x)}${netDetail(x,money)}</b>${manualMemo(x)}</li>`;
+ const lsS=c.liveScalp?.settings||{};
+ const done=x=>`<li class="${isMan(x)?'vp-manual':''}"><span class="muted">${when(x.closedAt)}</span>${symTag(x.symbol)}${manBadge(x)}${side(x.direction)}${isScalp(x)?liveScalpCloseHTML(x,lsS):`<span>추매 ${esc(x.adds||0)}회</span>`}<span class="muted">${held(x.openedAt,x.closedAt)}</span>${x.theirPnlUSD!=null?`<small>트레이더 ${money(x.theirPnlUSD)}</small>`:''}${settlement(x)}<b class="${cls(netOf(x))} end">${result(x)}${netDetail(x,money)}</b>${manualMemo(x)}</li>`;
  // Entry failures and skips under the closes (user 2026-11-17 "코인 종목 / 롱,숏 / 진입 실패 이유"), 10 per page.
  const notesAll=(c.events||[]).filter(e=>['SKIPPED','ADD_SKIPPED','ERROR','STOP_NOT_SET','LATE_ENTRY','MANUAL_PROTECT_HOLD','MANUAL_ON_LANE','MANUAL_LINKED','MANUAL_RELEASED'].includes(e.type));
  // Collapsed by default, 5 per page (user 2026-11-18 "진입 실패·건너뜀 부분 너무 차지하는 비율이 크다").
@@ -684,7 +765,7 @@ export function copyHTML(c){
  const margin=p=>p.qty>0&&p.avg>0&&p.leverage>0?p.qty*p.avg/p.leverage:null,roe=p=>{const m=margin(p);return m&&p.unrealized!=null?p.unrealized/m*100:null};
  const pctText=v=>v==null?'—':`${v>=0?'+':'−'}${Math.abs(v).toFixed(1)}%`;
  const openTable=`<table class="copy-table only-desk"><thead><tr><th>종목</th><th>방향</th><th>배율</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">증거금</th><th class="num">추매 / 부분청산</th><th>보유</th><th class="num">미실현</th><th class="num">수익률</th></tr></thead><tbody>${open.map(p=>`<tr><td>${symTag(p.symbol)}${p.closing?' <small>청산 중</small>':''}</td><td>${side(p.direction)}</td><td>${esc(p.leverage)}배</td><td class="num">${esc(p.qty)}</td><td class="num">${esc(p.avg??'—')}</td><td class="num">${esc(p.mark?+Number(p.mark).toPrecision(6):'—')}</td><td class="num">${usd(margin(p))}</td><td class="num">${esc(p.adds||0)}회 / ${p.reduces==null?'—':esc(p.reduces)+'회'}</td><td class="muted">${held(p.openedAt,Date.now())}</td><td class="num"><b class="${cls(p.unrealized)}">${money(p.unrealized)}</b></td><td class="num ${cls(roe(p))}">${pctText(roe(p))}</td></tr>`).join('')}</tbody></table>`;
- const closedTable=`<table class="copy-table only-desk"><thead><tr><th>종료</th><th>종목</th><th>방향</th><th class="num">추매</th><th>보유 시간</th><th class="num">트레이더 손익</th><th class="num">내 손익 <small>(수수료 포함)</small></th>${isLive?'<th>정산 상태</th>':''}</tr></thead><tbody>${shown.map(x=>`<tr class="${isMan(x)?'vp-manual':''}"><td class="muted">${when(x.closedAt)}</td><td>${symTag(x.symbol)} ${manBadge(x)}${manualMemo(x)}</td><td>${side(x.direction)}</td><td class="num">${esc(x.adds||0)}회</td><td class="muted">${held(x.openedAt,x.closedAt)}</td><td class="num">${x.theirPnlUSD!=null?money(x.theirPnlUSD):'—'}</td><td class="num"><b class="${cls(netOf(x))}">${result(x)}</b>${netDetail(x,money)}</td>${isLive?`<td>${settlement(x)||'—'}</td>`:''}</tr>`).join('')}</tbody></table>`;
+ const closedTable=`<table class="copy-table only-desk"><thead><tr><th>종료</th><th>종목</th><th>방향</th><th class="num">추매</th><th>보유 시간</th><th class="num">트레이더 손익</th><th class="num">내 손익 <small>(수수료 포함)</small></th>${isLive?'<th>정산 상태</th>':''}</tr></thead><tbody>${shown.map(x=>`<tr class="${isMan(x)?'vp-manual':''}"><td class="muted">${when(x.closedAt)}</td><td>${symTag(x.symbol)} ${manBadge(x)}${manualMemo(x)}</td><td>${side(x.direction)}</td><td class="num">${isScalp(x)?liveScalpCloseHTML(x,lsS):`${esc(x.adds||0)}회`}</td><td class="muted">${held(x.openedAt,x.closedAt)}</td><td class="num">${x.theirPnlUSD!=null?money(x.theirPnlUSD):'—'}</td><td class="num"><b class="${cls(netOf(x))}">${result(x)}</b>${netDetail(x,money)}</td>${isLive?`<td>${settlement(x)||'—'}</td>`:''}</tr>`).join('')}</tbody></table>`;
  // One time stamp per panel: the real-account page's (3 s refresh); the testnet page has its header time.
  const fresh=open.map(p=>p.markAt).filter(Boolean),updated=Math.max(f?.at||0,Number(c.venuePositionsAt)||0,...fresh);
  const deferredNote=c.deferredEntries>0?`<p class="copy-stamp">⏳ 업데이트 대기 중인 카피 신호 ${esc(c.deferredEntries)}건 (재시작 직후 처리)</p>`:'';
@@ -693,7 +774,9 @@ export function copyHTML(c){
  const lsSet=ls?.settings||{};
  const lsCapText=lsSet.capitalBasis==='AVAILABLE'?(lsSet.balanceCapUSD?`실시간 가용 증거금 100% (최대 $${esc(lsSet.balanceCapUSD)})`:'실시간 가용 증거금 100%'):(lsSet.balanceCapUSD?`자본 상한 $${esc(lsSet.balanceCapUSD)}`:'계좌 잔고 100%');
  const lsMgmtText=lsSet.management==='TRADER_LADDER'?' · 관리 <b>사다리 분할</b>':'';
- const liveScalpPanel=ls?`<details class="copy-controls-fold"${liveScalpOpen?' open':''}><summary data-live-scalp-toggle>되돌림 단타 · 실계좌 파일럿 <small>${ls.armed?`ON · 보유 ${(ls.positions||[]).length}${Number(lsSet.maxOpen)>0?`/${esc(lsSet.maxOpen)}`:''}개`:'OFF (안전 대기)'}</small></summary>
+ // Collapsed panel: each open live scalp's coin, side and ladder step (e.g. "BTW 숏 1/4"), up to three.
+ const lsOpen=(ls?.positions||[]).filter(p=>p&&p.status!=='CLOSED'),lsSummary=lsOpen.length?' · '+lsOpen.slice(0,3).map(p=>{const v=p.management==='TRADER_LADDER'?p.ladderView:null;return `${esc(symText(p.symbol))} ${p.direction==='SHORT'?'숏':'롱'}${v&&fin(v.step)&&fin(v.of)?` ${esc(v.step)}/${esc(v.of)}`:''}`}).join(', ')+(lsOpen.length>3?` 외 ${lsOpen.length-3}`:''):'';
+ const liveScalpPanel=ls?`<details class="copy-controls-fold"${liveScalpOpen?' open':''}><summary data-live-scalp-toggle>되돌림 단타 · 실계좌 파일럿 <small>${ls.armed?`ON · 보유 ${(ls.positions||[]).length}${Number(lsSet.maxOpen)>0?`/${esc(lsSet.maxOpen)}`:''}개`:'OFF (안전 대기)'}${lsSummary}</small></summary>
   <div class="copy-controls-form">
    <p class="copy-stamp"><b>${lsCapText}</b>${lsMgmtText}${fin(lsSet.maxMarginPct)?` · 종목당 <b>${esc(lsSet.maxMarginPct)}%</b>`:''}${fin(lsSet.maxTotalMarginPct)?` · 전체 <b>${esc(lsSet.maxTotalMarginPct)}%</b>`:''} · 거래소 비상스탑 <b>−${esc(lsSet.hardStopRoePct??85)}% ROE</b> · 여유 마진 <b>${esc(lsSet.minFreeAccountMarginPct??40)}%</b> 보호</p>
    <p class="copy-stamp">최소 <b>${esc(lsSet.minScore??70)}점</b> · ${Number(lsSet.maxOpen)>0?`최대 <b>${esc(lsSet.maxOpen)}종목</b>`:'종목 수 제한 없음'}${Number(lsSet.maxSameSide)>0?` (같은 방향 ${esc(lsSet.maxSameSide)}종목)`:''} · 스프레드 ≤ <b>${esc(lsSet.maxSpreadPct??0.25)}%</b> · ${fin(lsSet.dailyRealizedLossPct)?`하루 확정 손실 <b>−${esc(lsSet.dailyRealizedLossPct)}%</b>(순자산) 시 신규 진입 정지`:`일일 한도 <b>−${esc(lsSet.dailyLossPct??3)}%</b>`} · 업데이트·재시작 시 자동 복원</p>
@@ -703,6 +786,7 @@ export function copyHTML(c){
     ${ls.armed?'<button type="button" class="outline-btn small" data-live-scalp-disarm>실계좌 단타 끄기</button>':'<button type="button" class="outline-btn small danger-btn" data-live-scalp-arm>실계좌 단타 켜기</button>'}
     <span class="copy-msg" data-live-scalp-msg></span>
    </div>
+   <div class="ls-detail">${liveScalpOpenHTML(ls)}${scalpReasonListHTML(ls,lsSet,when)}</div>
   </div></details>`:'';
  const side_=`<div class="copy-side">${modeLine}${kill}${cooldownBanner}${safetyBanner}${deferredNote}${stats}${marginLine}${listenerLine}${safetyPanel}${liveScalpPanel}${controlsPanel}${alertsPanel}${trailingPanel}${isLive&&c.daily?pnlCalendarHTML(c.daily):''}${rules}${stamp}</div>`;
  const merged=c.mode==='LIVE'&&('venuePositions' in c||c.venuePositionsError);
@@ -1166,6 +1250,8 @@ function renderCopyBox(el,html){
  el.innerHTML=html;
  el.querySelectorAll('.copy-table-scroll').forEach((n,i)=>{if(sc[i]){n.scrollLeft=sc[i][0];n.scrollTop=sc[i][1]}});
  applyCopyFlash(el);
+ // Live scalp reasons (실계좌 단타 패널): tap-to-expand on phones, like the testnet list (idempotent).
+ try{bindReasonTips(document)}catch{}
 }
 
 function bindCopyButtons(el){
