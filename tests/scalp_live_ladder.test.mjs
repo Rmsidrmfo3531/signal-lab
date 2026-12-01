@@ -436,3 +436,56 @@ test('the testnet ladder add keeps its market remainder and has none of the live
  assert.equal(p.ladder.filled,2,JSON.stringify(p.ladder.lastReason));
  assert.ok(addOrders(v).some(c=>c.type==='MARKET'));assert.equal(addOrders(v).filter(c=>c.timeInForce==='IOC').length,0);
 });
+
+test('review 2026-12-01: the realized day stop is asked again right before a new entry (a loss booked outside a reconcile never lets a ladder in)',async()=>{
+ const loss=(ex,usd)=>ex.store.closed.push({id:'l'+usd,symbol:'ETHUSDT',venueSymbol:'ETH-USDT',direction:'LONG',status:'CLOSED',closedAt:T0-1000,openedAt:T0-60000,netUSD:usd,closeReason:'MANUAL',journaled:true});
+ // -$101 closed today (a close from the screen or a settle, no reconcile since): >= 5 % of the $2,000 equity just read.
+ {const v=fakeVenue(),ex=makeExec({v});loss(ex,-101);
+  const st=await ex.scan(T0);
+  assert.equal(st.entered,0);assert.equal(ex.store.open.length,0);assert.equal(v.calls.length,0,'no order sent');
+  assert.equal(ex.store.skips.at(-1).reason,'DAILY_LOSS_LIMIT');
+  assert.equal(ex.isDailyStopped(),true);assert.equal(ex.armed,false);assert.equal(ex.store.dayStopPaused,true);
+  assert.deepEqual({rule:ex.store.dailyStop.rule,lossUSD:ex.store.dailyStop.lossUSD,equity:ex.store.dailyStop.equity},{rule:'REALIZED',lossUSD:-101,equity:2000});
+  assert.throws(()=>ex.arm(),/DAILY_LOSS_LIMIT/)}
+ // Under the line (-$99): enters as before.
+ {const v=fakeVenue(),ex=makeExec({v});loss(ex,-99);
+  const st=await ex.scan(T0);assert.equal(st.entered,1,JSON.stringify(ex.store.skips));assert.equal(ex.isDailyStopped(),false)}
+});
+
+test('review 2026-12-01: a trade whose lane held a manual quantity keeps its own fill estimate (the user\'s closes on the coin never settle into the scalp result or its day stop)',async()=>{
+ const clock={t:T0},v=fakeVenue(),events=[];
+ const ex=makeExec({v,clock,events});await ex.scan(T0);const p=ex.store.open[0];
+ // Earlier today: -$50 closed.
+ ex.store.closed.push({id:'early',symbol:'ETHUSDT',venueSymbol:'ETH-USDT',direction:'LONG',status:'CLOSED',closedAt:T0-1000,openedAt:T0-60000,netUSD:-50,closeReason:'LADDER_FINAL_LINE',journaled:true});
+ v.manual(1);clock.t+=10000;await ex.reconcile();assert.equal(p.manualQty,1);assert.equal(p.manualSeen,true);
+ // The scalp's own size closes at the final line (a loss); the user's 1 SOL stays.
+ v.setMark(+(p.avg*(1-.0755)).toFixed(2));clock.t+=10000;await ex.reconcile();
+ const x=ex.store.closed.at(-1);assert.equal(x.id,p.id);assert.equal(x.manualSeen,true);assert.ok(x.netUSD<-10,String(x.netUSD));
+ assert.ok(Math.abs(v.st.amt-1)<1e-9,'the manual 1 SOL stays');assert.equal(ex.isDailyStopped(),false);
+ const estimate=x.netUSD;
+ // The coin's fund flow in the trade's window also holds the user's own close of the manual lot (+$60).
+ const tc=clock.t;v.client.income=async()=>[{symbol:'SOL-USDT',incomeType:'REALIZED_PNL',income:'-15',time:String(tc)},{symbol:'SOL-USDT',incomeType:'REALIZED_PNL',income:'60',time:String(tc+30000)}];
+ clock.t+=160000;await ex.reconcile();
+ assert.equal(x.realized,undefined);assert.equal(x.netUSD,estimate,'the estimate of its own size stays');assert.equal(x.netSource,'ESTIMATE');
+ assert.equal(x.journaled,true,'journaled without waiting for a settle');
+ // A later -$40 close: -$50 + its own loss - $40 reaches 5 % of $2,000 (the manual +$60 would have hidden it).
+ ex.store.closed.push({id:'late',symbol:'XRPUSDT',venueSymbol:'XRP-USDT',direction:'LONG',status:'CLOSED',closedAt:clock.t-1000,openedAt:clock.t-60000,netUSD:-40,closeReason:'LADDER_FINAL_LINE',journaled:true});
+ clock.t+=10000;await ex.reconcile();
+ assert.ok(-50+estimate-40<=-100);assert.equal(ex.isDailyStopped(),true);
+ // A trade without a manual quantity still settles from the venue (unchanged).
+ const c2={t:T0},v2=fakeVenue(),ex2=makeExec({v:v2,clock:c2});await ex2.scan(T0);const q=ex2.store.open[0];
+ v2.setMark(+(q.avg*(1-.0755)).toFixed(2));c2.t+=10000;await ex2.reconcile();const y=ex2.store.closed.at(-1);assert.equal(y.manualSeen,undefined);
+ const t2=c2.t;v2.client.income=async()=>[{symbol:'SOL-USDT',incomeType:'REALIZED_PNL',income:'-15',time:String(t2)},{symbol:'SOL-USDT',incomeType:'TRADING_FEE',income:'-0.02',time:String(t2)}];
+ c2.t+=160000;await ex2.reconcile();assert.equal(y.netSource,'EXCHANGE');assert.equal(y.netUSD,-15.02);
+});
+
+test('review 2026-12-01: closing from the screen with a manual quantity on the lane marks the trade as mixed (estimate kept)',async()=>{
+ const clock={t:T0},v=fakeVenue(),ex=makeExec({v,clock});await ex.scan(T0);const p=ex.store.open[0],own=p.size;
+ // The manual lot is added right before the close, before any reconcile saw it.
+ v.manual(1);
+ const r=await ex.closePosition(p.id,{sleep:async()=>{}});assert.equal(r.ok,true,JSON.stringify(r));
+ assert.deepEqual(v.calls.filter(c=>String(c.reduceOnly)==='true'&&c.type==='MARKET').map(c=>Number(c.quantity)),[own]);
+ const x=ex.store.closed.at(-1);assert.equal(x.manualSeen,true);
+ v.client.income=async()=>[{symbol:'SOL-USDT',incomeType:'REALIZED_PNL',income:'99',time:String(clock.t)}];
+ clock.t+=160000;await ex.reconcile();assert.equal(x.realized,undefined);assert.equal(x.netSource,'ESTIMATE');
+});

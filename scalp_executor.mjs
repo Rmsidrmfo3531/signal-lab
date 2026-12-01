@@ -1667,6 +1667,8 @@ export class ScalpExecutor{
    const c=contractsMap?.get?.(u.symbol);if(!c?.tradable)return skip('CONTRACT_UNAVAILABLE');
    const price=pos(rawPrice);
    if(!funds)return skip('NO_BALANCE');
+   // Real account: the realized day stop on the equity just read, before any venue call of a new entry.
+   if(this.execMode==='LIVE'&&this.#liveDayStop(funds))return skip('DAILY_LOSS_LIMIT');
    const lowMargin=this.#accountMarginLow(funds);
    if(lowMargin)return skip('ACCOUNT_MARGIN_RESERVE',lowMargin);
    if(maxSpread>0&&bk){
@@ -2163,7 +2165,7 @@ export class ScalpExecutor{
   const now=this.now(),income=typeof this.client?.income==='function';
   for(const x of this.store.closed){
    if(x.journaled)continue;
-   if(!(x.realized||!income||x.otherSideSeen||(x.settleTries||0)>=SETTLE_TRIES||now-(x.closedAt||0)>=2*3600000))continue;
+   if(!(x.realized||!income||x.otherSideSeen||x.manualSeen||(x.settleTries||0)>=SETTLE_TRIES||now-(x.closedAt||0)>=2*3600000))continue;
    // Already in the file (written before a restart that came before the ledger was saved): not again.
    if(x.id&&this.journalIds?.has(x.id)){x.journaled=true;continue}
    x.journalAt=now;if(!x.journalV)x.journalBackfill=true;
@@ -2903,6 +2905,7 @@ export class ScalpExecutor{
    const first=await raw();
    // Manual first (real account): a manual part of the lane stays; only our own part has to go.
    const manualPart=this.config.mode==='LIVE'&&pos(p.size)?Math.max(0,first.size-p.size):0;
+   if(manualPart>(Number(p.quantityStep)||0)/2)p.manualSeen=true;
    const read=async()=>{const r=await raw();return manualPart>0?{...r,size:Math.max(0,+(r.size-manualPart).toFixed(12))}:r};
    const held=manualPart>0?{...first,size:Math.max(0,+(first.size-manualPart).toFixed(12))}:first;
    let forced=null;
@@ -3204,7 +3207,7 @@ export class ScalpExecutor{
   if(this.config.mode==='LIVE'&&!L.exit&&size>L.size+step/2){
    const manualQty=+(size-L.size).toFixed(12);
    if(!(p.manualQty>0))this.#event('MANUAL_FIRST',{symbol:p.symbol,direction:p.direction,reason:'MANUAL_ON_LANE',qty:manualQty,detail:`같은 자리에 수동 ${manualQty} — 단타는 자기 수량만 관리`});
-   p.manualQty=manualQty;size=L.size;p.size=L.size;
+   p.manualQty=manualQty;p.manualSeen=true;size=L.size;p.size=L.size;
   }
   // A fill the ledger has not booked (an add answered after we gave up on it, a PostOnly child that rested): booked
   // as the next step, never added again. Less than booked: something else closed part of it, so no more adds.
@@ -3716,7 +3719,7 @@ export class ScalpExecutor{
      if(this.config.mode==='LIVE'&&pos(p.size)&&size>p.size+(Number(p.quantityStep)||0)/2){
       const manualQty=+(size-p.size).toFixed(12);
       if(!(p.manualQty>0))this.#event('MANUAL_FIRST',{symbol:p.symbol,direction:p.direction,reason:'MANUAL_ON_LANE',qty:manualQty,detail:`같은 자리에 수동 ${manualQty} — 단타는 자기 수량만 관리`});
-      p.manualQty=manualQty;size=p.size;
+      p.manualQty=manualQty;p.manualSeen=true;size=p.size;
      }else if(p.manualQty>0)p.manualQty=0;
      if(size<p.size-1e-12){
       const qty=+(p.size-size).toFixed(12);p.everReduced=true;p.steps.push({kind:'REDUCE',at:this.now(),qty,mark});
@@ -3818,7 +3821,7 @@ export class ScalpExecutor{
    if(this.config.mode==='TESTNET'&&Array.isArray(list)&&list.length){
     this.#recoverFalseExternalPositions(list);
    }
-   for(const x of this.store.closed.filter(x=>!x.realized&&!x.otherSideSeen&&(x.settleTries||0)<SETTLE_TRIES&&this.now()-x.closedAt>=SETTLE_DELAY_MS&&this.now()-x.closedAt<2*3600000))await this.#settle(x).catch(()=>{});
+   for(const x of this.store.closed.filter(x=>!x.realized&&!x.otherSideSeen&&!x.manualSeen&&(x.settleTries||0)<SETTLE_TRIES&&this.now()-x.closedAt>=SETTLE_DELAY_MS&&this.now()-x.closedAt<2*3600000))await this.#settle(x).catch(()=>{});
    this.#flushJournal();
    // A check that runs only to finish the journal (disarmed, nothing open) changes nothing else.
    const journalOnly=!this.store.open.length&&!this.armed;
@@ -3839,16 +3842,8 @@ export class ScalpExecutor{
       this.#event('DAILY_LOSS_LIMIT',{reason:`${loss.toFixed(2)} ≤ -${this.budget.dailyLossPct}% of ${(snap.equityUSD||0).toFixed(2)} (신호+단타)`,lossUSD:+loss.toFixed(2),shared:true});
      }
     }else if(this.execMode==='LIVE'){
-     // Real account (user 2026-12-01 10:19 "그럼 그렇게 진행해줘", both managements): today's (KST) closed scalp trades net of
-     // fees, open positions' unrealized left out, against dailyRealizedLossPct (default 5) of the account equity read now.
-     // Reached: switched off for the day (re-arm refused); open ladders keep adding / exiting (#blocked ladderAdd).
-     const realized=this.store.closed.filter(x=>kstDay(x.closedAt)===today).reduce((t,x)=>t+(Number(x.netUSD)||0),0);
-     const base=pos(funds.accountEquity)??funds.equity,pct=Number(this.config.dailyRealizedLossPct)||5;
-     if(!this.#todayStopped()&&realized<=-base*pct/100){
-      this.store.dailyStop={day:today,at:this.now(),lossUSD:+realized.toFixed(2),equity:+base.toFixed(2),rule:'REALIZED',pct};
-      this.#event('DAILY_LOSS_LIMIT',{reason:`확정 ${realized.toFixed(2)} ≤ -${pct}% of 순자산 ${base.toFixed(2)}`,lossUSD:+realized.toFixed(2)});
-      this.disarm('DAILY_LOSS_LIMIT');
-     }
+     // Real account: the realized-only day stop (#liveDayStop), also asked right before every new entry.
+     this.#liveDayStop(funds);
     }else{
      // Alone (testnet without the shared budget): the scalp's own numbers and 3 %, disarmed as before.
      const realized=this.store.closed.filter(x=>kstDay(x.closedAt)===today).reduce((t,x)=>t+(Number(x.netUSD)||0),0),total=realized+unrealized,pct=this.config.dailyLossPct;
@@ -3860,6 +3855,23 @@ export class ScalpExecutor{
     }
    }
   }finally{this.reconciling=false;this.#save()}
+ }
+ /** Real account (user 2026-12-01 10:19 "그럼 그렇게 진행해줘", both managements): today's (KST) closed scalp trades net of
+  * fees, open positions' unrealized left out, against dailyRealizedLossPct (default 5) of the account equity read now.
+  * Reached: written once for the day and switched off (re-arm refused); open ladders keep adding / exiting (#blocked
+  * ladderAdd). true = today is stopped (now or before). Asked by every reconcile and again by every new entry (review
+  * 2026-12-01: a loss booked outside a reconcile — a close from the screen, a settle — let a ladder enter before the next
+  * check wrote the stop; the ladder entry has no OPEN_RISK_LIMIT test, whose realized part used to refuse it). */
+ #liveDayStop(funds){
+  if(this.#todayStopped())return true;
+  const base=pos(funds?.accountEquity)??pos(funds?.equity);if(!base)return false;
+  const today=kstDay(this.now()),pct=Number(this.config.dailyRealizedLossPct)||5;
+  const realized=this.store.closed.filter(x=>kstDay(x.closedAt)===today).reduce((t,x)=>t+(Number(x.netUSD)||0),0);
+  if(!(realized<=-base*pct/100))return false;
+  this.store.dailyStop={day:today,at:this.now(),lossUSD:+realized.toFixed(2),equity:+base.toFixed(2),rule:'REALIZED',pct};
+  this.#event('DAILY_LOSS_LIMIT',{reason:`확정 ${realized.toFixed(2)} ≤ -${pct}% of 순자산 ${base.toFixed(2)}`,lossUSD:+realized.toFixed(2)});
+  this.disarm('DAILY_LOSS_LIMIT');
+  return true;
  }
  /** TESTNET only: if a recently EXTERNAL-closed (unsettled) scalp position is still live on BingX with matching entry/size, restore it to open. */
  #recoverFalseExternalPositions(list){
@@ -4010,9 +4022,13 @@ export class ScalpExecutor{
   }
   return cleanupPending;
  }
- /** BingX fund flow (realized PnL + fees + funding) of this trade's symbol and lifetime, read after the close. */
+ /** BingX fund flow (realized PnL + fees + funding) of this trade's symbol and lifetime, read after the close.
+  * Not for a trade whose lane ever held a manual quantity (manual first, real account; review 2026-12-01): the symbol's
+  * rows then carry the user's own closes (and BingX realizes on the blended average), so the fill estimate of the scalp's
+  * own size and fees stays — as with a hedge position on the other side. Else a manual gain hid a scalp loss from the
+  * realized day stop (and a manual loss stopped the scalp). */
  async #settle(x){
-  if(typeof this.client.income!=='function'||x.otherSideSeen)return;
+  if(typeof this.client.income!=='function'||x.otherSideSeen||x.manualSeen)return;
   const from=(x.createdAt||x.closedAt)-30000,to=Math.min(this.now(),x.closedAt+120000);
   const data=await this.client.income({symbol:x.venueSymbol,startTime:from,endTime:to,limit:1000}),list=Array.isArray(data)?data:Array.isArray(data?.list)?data.list:[];
   x.settleTries=(x.settleTries||0)+1;
