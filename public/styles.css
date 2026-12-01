@@ -1047,6 +1047,15 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 .rz-total.rz-pass{border-style:solid}.rz-total.rz-fail{border:2px dashed currentColor;font-weight:600}
 .rz-g-S{color:var(--rz-pass);background:var(--rz-pass-soft);font-weight:700}.rz-g-Ap{color:var(--rz-pass)}.rz-g-A{color:var(--rz-mid)}.rz-g-Bp{color:var(--rz-b);font-weight:600}.rz-g-B{color:var(--rz-b)}
 .rz-g-C{color:var(--rz-warn);background:var(--rz-warn-soft)}.rz-g-D{color:var(--rz-fail);background:var(--rz-fail-soft)}
+/* 실계좌 단타 보유 중 (user 2026-12-01 16:53): step, margins, next add / take-profit / final line, and the entry reasons. */
+.ls-detail{margin-top:8px}
+.ls-open li.ls-open-row .ls-line{flex-basis:100%;font-size:11.5px;line-height:1.6}
+.ls-open li.ls-open-row .ls-why,.ls-open-table td.ls-why{color:var(--muted);line-height:1.7}
+.ls-grade{font-size:11px}
+.copy-table-scroll .ls-open-table{width:100%;min-width:0}
+.copy-table-scroll .ls-open-table td.ls-why{white-space:normal;overflow-wrap:anywhere;padding-top:0}
+.ls-open-table tr:has(+ .ls-why-row) td{border-bottom:0}
+.ls-close .rz{margin-left:2px}
 /* 고래 CVD (user 2026-11-25, Material Indicators FireCharts 분류): the legend colours — 주황 새우, 초록, 빨강, 보라, 갈색 고래, 파랑 전체. */
 :root{--wcv-orange:#fb923c;--wcv-green:#4ade80;--wcv-red:#f87171;--wcv-purple:#c084fc;--wcv-brown:#d19a66;--wcv-blue:#60a5fa}
 :root[data-theme="light"]{--wcv-orange:#c2410c;--wcv-green:#15803d;--wcv-red:#b91c1c;--wcv-purple:#7e22ce;--wcv-brown:#8b4513;--wcv-blue:#1d4ed8}
