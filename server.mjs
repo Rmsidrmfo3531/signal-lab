@@ -126,6 +126,7 @@ const CONFIG={
  onchainMinUSD:Math.max(1000,Number(process.env.ONCHAIN_MIN_USD)||100000),
  onchainPollSec:Math.max(30,Math.min(3600,Number(process.env.ONCHAIN_POLL_SEC)||180)),
  onchainOnlyBingx:!['off','false','0','no'].includes(String(process.env.ONCHAIN_ONLY_BINGX||'on').trim().toLowerCase()),
+ testnetAlerts:/^(on|true|1|yes)$/i.test(String(process.env.TESTNET_ALERTS||'').trim()),
  tgOnchainToken:(process.env.ONCHAIN_TELEGRAM_BOT_TOKEN||process.env.TELEGRAM_ONCHAIN_BOT_TOKEN||'').trim(),tgOnchainChat:(process.env.ONCHAIN_TELEGRAM_CHAT_ID||process.env.TELEGRAM_ONCHAIN_CHAT_ID||'').trim(),
  tgCrimeToken:(process.env.CRIME_RADAR_TELEGRAM_BOT_TOKEN||process.env.TELEGRAM_CRIME_BOT_TOKEN||'').trim(),tgCrimeChat:(process.env.CRIME_RADAR_TELEGRAM_CHAT_ID||process.env.TELEGRAM_CRIME_CHAT_ID||'').trim(),
  crimeRadarAlerts:process.env.CRIME_RADAR_ALERTS!==undefined?/^(on|true|1|yes)$/i.test(String(process.env.CRIME_RADAR_ALERTS||'').trim()):Boolean((process.env.CRIME_RADAR_TELEGRAM_BOT_TOKEN||process.env.TELEGRAM_CRIME_BOT_TOKEN||'').trim()),
@@ -773,7 +774,7 @@ const readyNotifier=new ReadinessNotifier({directory:storage.dir,log:(...a)=>con
   if(accountAlerts)return accountAlerts.sendToAllowedChat(text);
   if(!CONFIG.tgToken||!CONFIG.tgChat.trim())throw Error('TELEGRAM_NOT_CONFIGURED');
   const res=await telegramPost({chat_id:CONFIG.tgChat.trim(),text});if(!res?.ok)throw Error(`HTTP_${res?.status}`);return true}});
-async function readyCheck(){try{await readyNotifier.check(readySummary(),{lossLimits:readyLossLimits()})}catch(e){console.warn('[READY]',e.message)}}
+async function readyCheck(){if(!CONFIG.testnetAlerts)return;try{await readyNotifier.check(readySummary(),{lossLimits:readyLossLimits()})}catch(e){console.warn('[READY]',e.message)}}
 // Copy listener liveness (copy_listener_health.mjs, user decision 2026-11-24 17:34 "2번은 그대로 진행"): heartbeats from
 // deploy/linux/copy_listener.py; one "카피 수신 끊김" / "카피 수신 복구" to the allowed chat. Off with the copy mode OFF.
 if(COPY.enabled){
@@ -785,6 +786,7 @@ if(COPY.enabled){
 setInterval(()=>{void readyCheck()},3600000).unref?.();setTimeout(()=>{void readyCheck()},180000).unref?.();
 function scalpNotice(e){
  if(e?.type==='CLOSED')try{reportsDirty=true}catch{} // the journal line follows within minutes; the report picks it up
+ if(!CONFIG.testnetAlerts)return;
  const text=scalpEventText(e);if(!text)return;
  try{send('live-notice',{type:'SCALP_'+e.type,symbol:e.symbol??null,text,at:Date.now()})}catch{}
 }
@@ -822,7 +824,7 @@ function copyNotice(e){
   reportsDirty=true;if(!/LIQUIDATION|NO_STOP|LOSS_LIMIT|EMERGENCY/.test(e.reason)){void manualLedger.settle();return;}void manualLedger.settle();
  }
  const text=copyEventText(e);if(!text)return;
- try{send('live-notice',{type:'COPY_'+e.type,symbol:e.symbol??null,text,at:Date.now()})}catch{}
+ if(e.mode==='LIVE'||CONFIG.testnetAlerts)try{send('live-notice',{type:'COPY_'+e.type,symbol:e.symbol??null,text,at:Date.now()})}catch{}
  if(e.mode==='LIVE'&&['SKIPPED','ADD_SKIPPED'].includes(e.type)&&accountAlerts&&!accountAlerts.shouldSendSkip(e))return;
  if(e.mode==='LIVE')void sendTradeTelegram(text);
 }
@@ -1809,7 +1811,7 @@ function liveTelegramNotice(record,type,detail){
  if(record?.mode==='LIVE'&&record.venue==='BINGX'&&['PROTECTED','ADD_FILLED','SETTLED'].includes(type)){refreshRealTradeNotices();return}
  const text=liveEventText(record,type,detail);if(!text)return;
  // Open dashboards show it as a Chrome/system notification (public/app.js 'live-notice').
- try{send('live-notice',{type,symbol:record?.symbol??null,text,at:Date.now()})}catch{}
+ if(record?.mode==='LIVE'||CONFIG.testnetAlerts)try{send('live-notice',{type,symbol:record?.symbol??null,text,at:Date.now()})}catch{}
  if(record?.mode==='LIVE'&&record.test!==true)void sendTradeTelegram(text);
 }
 async function checkSoftwareUpdate(){
