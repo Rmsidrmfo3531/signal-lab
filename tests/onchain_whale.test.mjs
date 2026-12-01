@@ -272,3 +272,58 @@ test('OnchainWhaleMonitor auto-discovers crime-radar token contracts and promote
 
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('OnchainWhaleMonitor detects watched wallet DEX buy/sell (even on unlisted tokens) and auto-follows 지갑갈이 burner wallets', async () => {
+  const dir = tmp();
+  const sent = [];
+  const nowSec = Math.floor(Date.now() / 1000);
+  const smartWallet = '0xc727b771bf71045ca9b62806dde5b16c7fdf5982';
+  const dexPool = '0xdddddddddddddddddddddddddddddddddddddddd';
+  const burnerWallet = '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+
+  const mockFetch = async () => ({
+    ok: true,
+    json: async () => ({
+      status: '1',
+      result: [
+        // 1) Same-txHash DEX BUY: smartWallet sends 75,000 USDT -> receives 500,000 UNLISTED_ALPHA
+        { hash: '0xdex_buy_1', from: smartWallet, to: dexPool, value: String(75_000n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'USDT', contractAddress: '0xusdt', timeStamp: String(nowSec - 60) },
+        { hash: '0xdex_buy_1', from: dexPool, to: smartWallet, value: String(500_000n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'ALPHA', contractAddress: '0xalpha', timeStamp: String(nowSec - 60) },
+        // 2) Same-txHash DEX SELL: smartWallet sends 500,000 ALPHA -> receives 150 WBNB ($90k @ $600/BNB)
+        { hash: '0xdex_sell_1', from: smartWallet, to: dexPool, value: String(500_000n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'ALPHA', contractAddress: '0xalpha', timeStamp: String(nowSec - 30) },
+        { hash: '0xdex_sell_1', from: dexPool, to: smartWallet, value: String(150n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'WBNB', contractAddress: '0xwbnb', timeStamp: String(nowSec - 30) },
+        // 3) 지갑갈이: smartWallet sends $300K EVAA directly to fresh unknown burnerWallet
+        { hash: '0xalt_move_1', from: smartWallet, to: burnerWallet, value: String(30_000n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'EVAA', contractAddress: '0xevaa', timeStamp: String(nowSec - 15) },
+      ],
+    }),
+  });
+
+  const mon = new OnchainWhaleMonitor({
+    directory: dir,
+    enabled: true,
+    etherscanApiKey: 'test-key',
+    minUSD: 250_000,
+    cooldownMs: 0,
+    fetchImpl: mockFetch,
+    // ALPHA is unlisted (returns null!), BNB=$600, EVAA=$10
+    priceOf: async sym => (sym === 'BNBUSDT' ? 600 : sym === 'EVAAUSDT' ? 10 : null),
+    sendText: async text => { sent.push(text); },
+  });
+  mon.addWallet({ address: smartWallet, chain: 'bsc', label: 'BSC gmgn 레전드', tag: 'WHALE' });
+
+  const r = await mon.pollOnce();
+  assert.equal(r.ok, true);
+  assert.ok(r.alerts.some(a => a.kind === 'INSIDER_DEX_BUY' && a.symbol === 'ALPHA' && a.usdValue === 75_000));
+  assert.ok(r.alerts.some(a => a.kind === 'INSIDER_DEX_SELL' && a.symbol === 'ALPHA' && a.usdValue === 90_000));
+  assert.ok(sent.some(t => t.includes('DEX매집') && t.includes('ALPHA')));
+  assert.ok(sent.some(t => t.includes('DEX매도') && t.includes('ALPHA')));
+
+  // Burner wallet auto-registered as AUTO_ALT
+  const alt = mon.status().wallets.find(w => w.address === burnerWallet);
+  assert.ok(alt, '지갑갈이 burner wallet should be auto-registered');
+  assert.equal(alt.tag, 'AUTO_ALT');
+  assert.match(alt.label, /지갑갈이\(BSC gmgn 레전드\)/);
+  assert.ok(sent.some(t => t.includes('연관 지갑(지갑갈이) 자동추적')));
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});

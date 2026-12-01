@@ -1,0 +1,30 @@
+{
+  "action": "add_wallets_bulk",
+  "wallets": [
+    {"address":"0x51c72848c68a965f66fa7a88855f9f7784502a7f","chain":"ethereum","label":"Wintermute MM(ETH)","tag":"MM"},
+    {"address":"0x51c72848c68a965f66fa7a88855f9f7784502a7f","chain":"base","label":"Wintermute MM(Base)","tag":"MM"},
+    {"address":"0xdb9e7412e8b7f2576e83006e11a9bf902831dcdd","chain":"ethereum","label":"GSR MM(NXPC)","tag":"MM"},
+    {"address":"0xf1a95a75737878ef4b020f654ec98cab56540e4c","chain":"ethereum","label":"LAB MM추정","tag":"MM"},
+    {"address":"0x677fd4ed8ae623f2f625deb2d64f2070e46ca1a1","chain":"ethereum","label":"ONDO 재단","tag":"INSIDER"},
+    {"address":"0xf0465df588906d820f831970262bdcca0f2b3e2d","chain":"ethereum","label":"Ethena Labs 팀매도","tag":"INSIDER"},
+    {"address":"0x049a022d95c02c3f552d54eb2e94743e5abb8e0d","chain":"ethereum","label":"KAITO 팀언락","tag":"INSIDER"},
+    {"address":"0x11183871852a6ce45dc48bebd9f1b97aa43aaff4","chain":"bsc","label":"TRADOOR 팀고점매도","tag":"INSIDER"},
+    {"address":"0x01259429366cd2e2fc8877ebde55546248310b22","chain":"bsc","label":"EVAA 참고지갑#1","tag":"WHALE"},
+    {"address":"0xc564c71519c473e3e3d58affc157a4ef4497f787","chain":"bsc","label":"EVAA 참고지갑#2","tag":"WHALE"},
+    {"address":"0xbe69b1f74a9c302eaf984b2586f2d137c23a96b4","chain":"bsc","label":"HANA 팀입금#1","tag":"INSIDER"},
+    {"address":"0xe5b1191810fd39c2a4544bc4b9319a4e23dfc037","chain":"bsc","label":"HANA 팀입금#2","tag":"INSIDER"},
+    {"address":"0x1fd95564e1f71623b7d84e39b70ada3d23880106","chain":"bsc","label":"흑마·노자 내부자","tag":"INSIDER"},
+    {"address":"0xafeecf2def92819df55428b144bf41319b8adf5e","chain":"bsc","label":"기글·4 클러스터#3","tag":"WHALE"},
+    {"address":"0xbf004bff64725914ee36d03b87d6965b0ced4903","chain":"bsc","label":"Afeng(BSC gmgn)","tag":"WHALE"},
+    {"address":"0x65fef251653b1bb680f22dc695aa72c623864d47","chain":"bsc","label":"straw_hat1688(BSC)","tag":"WHALE"},
+    {"address":"0x4a0da0a34c07a0967e6b94daad9f0b7f4d9a2c17","chain":"bsc","label":"259BNB 펌핑고래","tag":"WHALE"},
+    {"address":"0x7d9471511a6c027e978adaf02014c3d2f40a0571","chain":"bsc","label":"Cowboy BNB KOL","tag":"WHALE"},
+    {"address":"0x5a9798d5e9956ce8e28f665735c03705bc46455d","chain":"bsc","label":"비안인생 초기매집#2","tag":"WHALE"},
+    {"address":"0x35288dde7bbfe4ddb68468dead85038439e901f9","chain":"bsc","label":"20yoTrader(BSC)","tag":"WHALE"},
+    {"address":"0xdf977bf5a4555443c8c588f3274ad15c3b693361","chain":"ethereum","label":"산드라(버추얼·EDEL)","tag":"WHALE"},
+    {"address":"0xf4844a06d4f995c4c03195afcb5aa59dcbb5b4fc","chain":"ethereum","label":"PNKSTR 초기보유자","tag":"WHALE"},
+    {"address":"0x2ee6d537750b2711777e81038960b8f987bd08d1","chain":"ethereum","label":"RLS 167K 급매수","tag":"WHALE"},
+    {"address":"0x37a5081adfae6ad03587b3fda16a0ff5f4ec8649","chain":"ethereum","label":"ZORA 언락·업비트","tag":"INSIDER"},
+    {"address":"0xd0254dd9c10498b256b6ec3bd8de37a9ba4329de","chain":"arbitrum","label":"POPCAT 롱숏고수","tag":"WHALE"}
+  ]
+}
