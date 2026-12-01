@@ -58,7 +58,7 @@ const orders=v=>v.calls.filter(c=>c.op==='order');
 // The testnet defaults (SCALP_STOP_LOSS off, TRADER_LADDER management, maker entry on): the quick fade must not use any of them.
 function make({v=venue(),clock={t:T0},config={},funds={equity:3000,available:2700},price=PX,live=false}={}){
  const reads={trend:0};
- const base=live?scalpLiveExecConfig({SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,SCALP_MIN_SCORE:'0'}):scalpExecConfig({});
+ const base=live?scalpLiveExecConfig({SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,SCALP_MIN_SCORE:'0'}):scalpExecConfig({SCALP_PUMP_QUICK:'on'});
  const ex=new ScalpExecutor({config:{...base,...config},client:v.client,
   contracts:async()=>new Map([['SOLUSDT',SOL],['BTCUSDT',BTC]]),
   tickers:async()=>[{symbol:'BTC-USDT',quoteVolume:'900000000',lastPrice:'60000'},{symbol:'SOL-USDT',quoteVolume:'90000000',lastPrice:String(price)}],
@@ -69,10 +69,11 @@ function make({v=venue(),clock={t:T0},config={},funds={equity:3000,available:270
  return {v,ex,clock,reads};
 }
 
-test('config: on by default on the testnet (LONG side, 5 min, stop 6 %, target 8 %, $20 x 5), SCALP_PUMP_QUICK=off turns it off; the older pump modes stay off',()=>{
+test('config: off by default on the testnet (SCALP_PUMP_QUICK=on enables LONG side, 5 min, stop 6 %, target 8 %, $20 x 5); the older pump modes stay off',()=>{
  const c=scalpExecConfig({});
- assert.deepEqual([c.pumpQuick,c.pumpQuickSides,c.pumpQuickHoldMin,c.pumpQuickSlPct,c.pumpQuickTpPct,c.pumpQuickMarginUSD,c.pumpQuickLeverage,c.pumpQuickMaxDelaySec],[true,['LONG'],5,6,8,20,5,90]);
+ assert.deepEqual([c.pumpQuick,c.pumpQuickSides,c.pumpQuickHoldMin,c.pumpQuickSlPct,c.pumpQuickTpPct,c.pumpQuickMarginUSD,c.pumpQuickLeverage,c.pumpQuickMaxDelaySec],[false,['LONG'],5,6,8,20,5,90]);
  assert.equal(c.pumpAlerts,false,'SCALP_PUMP_ALERTS (24 h ladder) stays off by default');
+ assert.equal(scalpExecConfig({SCALP_PUMP_QUICK:'on'}).pumpQuick,true);
  assert.equal(scalpExecConfig({SCALP_PUMP_QUICK:'off'}).pumpQuick,false);
  assert.deepEqual(scalpExecConfig({SCALP_PUMP_QUICK_SIDES:'LONG,SHORT'}).pumpQuickSides,['LONG','SHORT']);
  assert.deepEqual(pumpQuickSides('short'),['SHORT']);assert.deepEqual(pumpQuickSides('bogus'),[]);
