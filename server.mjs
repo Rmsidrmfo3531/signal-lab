@@ -43,6 +43,7 @@ import {buildMarketCommentary} from './market_commentary.mjs';
 import {appendDominanceHistory,buildMarketDominanceReport,fetchGlobalDominance,computeDominanceDeltas} from './market_dominance.mjs';
 import {MarketRatioReader,appendDominanceCandle,seedDominanceCandles,buildDominanceCard,buildMarketRatiosReport,marketRatiosSummary} from './market_ratios.mjs';
 import {fetchChipNotices,buildEconomicCalendarReport,fetchEconomicCalendar,isReleaseWatchWindow,findNewlyReleasedEvents} from './economic_calendar.mjs';
+import {fetchAndAdviseSymbol,formatTradeAdviceTelegram} from './trade_advisor.mjs';
 import {ExternalSignalInbox,parseExternalSignalText,verifyWebhookSecret,formatExternalSignalNotice,formatExternalSignalTelegram} from './external_signal_inbox.mjs';
 import {TelegramChannelWatcher,parseChannelHandles,formatChannelAlertNotice,formatChannelAlertTelegram,channelPostPrefill} from './telegram_channel_watch.mjs';
 import {PublicReadBudget,budgetedPublicRead} from './public_read_budget.mjs';
@@ -1139,6 +1140,7 @@ async function runRealPanicFlat(confirm){
   },
   getScalpStatus:async()=>scalpExec?.runtimeSummary?.()??null,
   getReadiness:async()=>readyReplyText(readySummary(),{lossLimits:readyLossLimits()}),
+  getTradeAdvice:async opts=>formatTradeAdviceTelegram(await fetchAndAdviseSymbol(opts)),
   onControls:patch=>{
    if(patch){copyControls.configure(patch);reportsDirty=true}
    return {controls:copyControls.status(),traderBalanceUSD:copyControls.effectiveTraderBalanceUSD(COPY.traderBalanceUSD)};
@@ -3436,6 +3438,24 @@ const server=http.createServer(async(req,res)=>{
   if(pathname==='/api/onchain/crime-radar'&&req.method==='GET'){
    const holdings=crimePumpRadar?await crimePumpRadar.holdingStatus():null;
    return response(res,200,{ok:true,ready:Boolean(crimePumpRadar),channelConfigured:Boolean(CONFIG.tgCrimeToken),pollSec:CONFIG.crimeRadarPollSec,holdings,testnetArmed:scalpClient?.mode==='TESTNET'&&scalpExec.armed,...(crimePumpRadar?crimePumpRadar.status():{enabled:false,candidates:[]})});
+  }
+  if(pathname==='/api/trade-advisor'&&req.method==='GET'){
+   const symbol=url.searchParams.get('symbol')||'';
+   const leverage=Number(url.searchParams.get('leverage'))||3;
+   const budgetPct=Number(url.searchParams.get('budgetPct'))||20;
+   try{
+    const funds=await readRealFunds(30000).catch(()=>null);
+    const adv=await fetchAndAdviseSymbol({
+     symbol,
+     leverage,
+     budgetPct,
+     availableUSD:funds?.availableMargin??funds?.available??copyTrader?.funds?.available??null,
+     equityUSD:funds?.equity??copyTrader?.funds?.equity??null,
+    });
+    return response(res,adv.ok?200:400,adv);
+   }catch(e){
+    return response(res,502,{ok:false,error:e?.message||'TRADE_ADVISOR_FAILED'});
+   }
   }
   if(pathname==='/api/onchain/crime-radar/scan'&&req.method==='POST'){
    if(!crimePumpRadar)return response(res,503,{ok:false,error:'CRIME_RADAR_NOT_READY'});
