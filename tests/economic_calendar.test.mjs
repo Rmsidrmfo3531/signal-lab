@@ -322,3 +322,23 @@ test('server.mjs, public/app.js, public/index.html, public/styles.css, and updat
  assert.match(updaterSrc,/'econ_impact_stats\.json'/);
  assert.match(updaterSrc,/'scripts\/backtest-econ-impact\.mjs'/);
 });
+
+test('official market dates keep US date-only deadlines and closed-door interviews separate from indicator releases',()=>{
+ const now=Date.parse('2026-12-01T08:00:00Z');
+ const nfp=Date.parse('2026-12-04T13:30:00Z');
+ const d=buildEconomicCalendarReport({now,events:[{at:nfp,familyKey:'NFP',titleKo:'고용보고서'}]});
+ assert.equal(d.marketEvents.some(e=>e.family==='NFP'),false);
+ const hearing=d.marketEvents.find(e=>e.title.includes('젠슨 황'));
+ assert.equal(new Date(hearing.at).toISOString(),'2026-12-01T14:00:00.000Z');
+ const budget=d.marketEvents.find(e=>e.title.includes('임시예산'));
+ assert.equal(budget.at,null);assert.equal(budget.date,'2026-12-11');
+ const html=renderEconomicCalendarHTML(d);
+ assert.match(html,/비공개 면담/);assert.match(html,/23:00 KST/);assert.match(html,/발표일 미정/);assert.match(html,/2026-12-11 미국 현지일/);
+ assert.equal(d.releaseWatch,false);
+});
+test('official BIS bulletins distinguish publication, effective and comment dates and omit unrelated notices',async()=>{
+ const {fetchChipNotices}=await import('../economic_calendar.mjs');
+ const doc={title:'Advanced semiconductor export controls',publication_date:'2026-12-01',effective_on:'2026-12-15',comments_close_on:null,html_url:'https://www.federalregister.gov/documents/2026/12/01/example'};
+ const list=await fetchChipNotices({fetcher:async()=>({ok:true,json:async()=>({results:[doc,{...doc,title:'Other notice'}]})})});
+ assert.deepEqual(list.map(r=>r.date),['2026-12-01','2026-12-15']);
+});

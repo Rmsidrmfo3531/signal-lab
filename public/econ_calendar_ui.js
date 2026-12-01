@@ -119,6 +119,20 @@ function renderEventRow(ev,isRecent=false){
   </div>`;
 }
 
+function renderMarketEvents(d){
+ const rows=[...(d.marketEvents||[]),...(d.congressionalFollowup?[d.congressionalFollowup]:[])];
+ if(!rows.length&&!d.chipError)return '';
+ const formatter=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'long',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+ const items=rows.map(e=>{
+  const when=e.status||(e.at?formatter.format(e.at)+' KST':e.date+' 미국 현지일');
+  return `<div class="econ-row"><div class="econ-title"><b>${esc(e.title)}</b> · ${esc(when)}</div>
+   <div class="econ-hint">${e.detail?esc(e.detail)+' · ':''}<a href="${esc(e.url)}" target="_blank" rel="noopener noreferrer">${esc(e.source)} 원문</a></div></div>`;
+ }).join('');
+ const checked=d.chipCheckedAt?new Date(d.chipCheckedAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}):'';
+ return `<section><h3 class="econ-subhead">의회·수출 규제 및 주요 일정</h3><div class="econ-list">${items}</div>
+  <small>${d.chipError?'미 연방관보 후속 공고 갱신 지연 · ':''}${checked?'후속 공고 마지막 확인 '+esc(checked)+' KST':''}</small></section>`;
+}
+
 export function renderEconomicCalendarHTML(d){
  if(!d){
   return `<summary class="econ-summary"><span class="econ-badge neutral">📅 주요 경제지표</span><span class="econ-pills"><span class="econ-pill">고영향 거시지표 일정 불러오는 중…</span></span><span class="econ-chevron">일정 <span aria-hidden="true">▾</span></span></summary>`;
@@ -192,12 +206,13 @@ export function renderEconomicCalendarHTML(d){
   </summary>
   <div class="econ-body">
    <div class="econ-top-row">
-    <p class="econ-desc"><b>Investing.com 미국 중요도 ★★★(별 3개 이상 · 높은 변동성 예상)</b> 지표만 취급하며, 최근 2년 BTC 5분봉 실측 변동성 등급(<b>S초강력 · A강력 · B주요</b>)을 함께 표시합니다. 중국·타국 지표와 별 1~2개 지표(미시간대 소비심리·주택·산업생산·단독 근원 PPI·주간 ADP 등)는 모두 제외했습니다.</p>
+    <p class="econ-desc"><b>Investing.com 미국 중요도 ★★★(별 3개 이상 · 높은 변동성 예상)</b> 지표에는, 최근 2년 BTC 5분봉 실측 변동성 등급(<b>S초강력 · A강력 · B주요</b>)을 함께 표시합니다. 중국·타국 지표와 별 1~2개 지표(미시간대 소비심리·주택·산업생산·단독 근원 PPI·주간 ADP 등)는 모두 제외했습니다.</p>
     <div class="econ-actions"><small>${esc(d.source||'')} · ${kstTime(d.updatedAt)} KST</small><button type="button" class="outline-btn small" data-econ-refresh="1">↻ 갱신</button></div>
    </div>
    ${errNote}
    ${conflictBanner}
    ${justReleasedHtml}
+   ${renderMarketEvents(d)}
    ${upcomingHtml}
    ${recentHtml}
   </div>`;

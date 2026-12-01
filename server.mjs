@@ -41,7 +41,7 @@ import {createTelegramNetworkRecovery,postTelegramIPv4} from './telegram_transpo
 import {translateNewsArticles,googleTranslate,googleTranslateStatus,createOpenAINewsTranslator} from './news_translation.mjs';
 import {buildMarketCommentary} from './market_commentary.mjs';
 import {appendDominanceHistory,buildMarketDominanceReport,fetchGlobalDominance} from './market_dominance.mjs';
-import {buildEconomicCalendarReport,fetchEconomicCalendar,isReleaseWatchWindow,findNewlyReleasedEvents} from './economic_calendar.mjs';
+import {fetchChipNotices,buildEconomicCalendarReport,fetchEconomicCalendar,isReleaseWatchWindow,findNewlyReleasedEvents} from './economic_calendar.mjs';
 import {ExternalSignalInbox,parseExternalSignalText,verifyWebhookSecret,formatExternalSignalNotice,formatExternalSignalTelegram} from './external_signal_inbox.mjs';
 import {TelegramChannelWatcher,parseChannelHandles,formatChannelAlertNotice,formatChannelAlertTelegram,channelPostPrefill} from './telegram_channel_watch.mjs';
 import {PublicReadBudget,budgetedPublicRead} from './public_read_budget.mjs';
@@ -1894,6 +1894,17 @@ async function refreshGlobalDominance({force=false}={}){
 // High-impact economic calendar cache on disk (read-only macro schedule, 30m TTL + 7d fallback).
 const econCalendarFile=path.join(storage.dir,'economic-calendar.json');
 const econCache={events:[],at:0,error:'',failedAt:0,loaded:false,inflight:null};
+const chipCalendar={events:[],checkedAt:null,attemptedAt:0,pending:null,error:false};
+function refreshChipNotices(){
+ if(chipCalendar.pending)return chipCalendar.pending;
+ if(Date.now()-chipCalendar.attemptedAt<(chipCalendar.error?300000:3600000))return;
+ chipCalendar.attemptedAt=Date.now();
+ chipCalendar.pending=fetchChipNotices().then(events=>{
+  chipCalendar.events=events;chipCalendar.checkedAt=Date.now();chipCalendar.error=false;
+ }).catch(()=>{chipCalendar.error=true}).finally(()=>{chipCalendar.pending=null});
+ return chipCalendar.pending;
+}
+const chipCalendarFields=()=>({chipNotices:chipCalendar.events,chipCheckedAt:chipCalendar.checkedAt,chipError:chipCalendar.error});
 function loadEconCache(){
  if(econCache.loaded)return;
  econCache.loaded=true;
@@ -1923,7 +1934,7 @@ async function refreshEconomicCalendar({force=false}={}){
    const released=findNewlyReleasedEvents(prevEvents,events);
    if(released.length){
     console.log('[ECON RELEASE]',released.map(e=>`${e.titleKo}: 실제 ${e.actual}${e.forecast?` (예상 ${e.forecast})`:''}`).join(' | '));
-    try{send('economic-calendar',buildEconomicCalendarReport({events,now:Date.now(),updatedAt:econCache.at,error:''}))}catch{}
+    try{send('economic-calendar',buildEconomicCalendarReport({...chipCalendarFields(),events,now:Date.now(),updatedAt:econCache.at,error:''}))}catch{}
    }
    return events;
   }catch(e){
@@ -3383,9 +3394,9 @@ const server=http.createServer(async(req,res)=>{
   }
   if(pathname==='/api/economic-calendar'&&req.method==='GET'){
    const force=url.searchParams.get('force')==='1';
-   await refreshEconomicCalendar({force}).catch(()=>[]);
+   await Promise.all([refreshEconomicCalendar({force}).catch(()=>[]),refreshChipNotices()]);
    return response(res,200,buildEconomicCalendarReport({
-    events:econCache.events,
+    ...chipCalendarFields(),events:econCache.events,
     now:Date.now(),
     updatedAt:econCache.at||Date.now(),
     error:econCache.error,
