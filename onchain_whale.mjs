@@ -304,7 +304,8 @@ export async function discoverTokenContract(symbol, {
       const contract = p?.baseToken?.address ? normalizeAddress(p.baseToken.address, chain || 'ethereum') : '';
       const liq = Number(p?.liquidity?.usd) || 0;
       const vol24h = Number(p?.volume?.h24) || 0;
-      return { chain, baseSym, contract, liq, vol24h, dexId: String(p?.dexId || '') };
+      const priceUSD = Number(p?.priceUsd) > 0 ? Number(p.priceUsd) : null;
+      return { chain, baseSym, contract, liq, vol24h, priceUSD, dexId: String(p?.dexId || '') };
     })
     .filter(x => x.chain && x.baseSym === sym && x.contract && x.liq >= minLiquidityUSD)
     .sort((a, b) => b.liq - a.liq);
@@ -317,8 +318,122 @@ export async function discoverTokenContract(symbol, {
     contract: best.contract,
     liquidityUSD: Math.round(best.liq),
     volume24hUSD: Math.round(best.vol24h),
+    priceUSD: best.priceUSD,
     dexId: best.dexId,
   };
+}
+
+const ZERO_OR_BURN_ADDRS = new Set([
+  '0x0000000000000000000000000000000000000000',
+  '0x000000000000000000000000000000000000dead',
+  '0x0000000000000000000000000000000000000001',
+]);
+
+/**
+ * Aggregate a token's recent on-chain transfers and rank the largest non-CEX whale/insider wallets
+ * (prioritizing large CEX withdrawals = accumulation and CEX deposits = dump risk).
+ */
+export function rankTokenWhales(transfers, {
+  chain = 'ethereum',
+  priceUSD = null,
+  cexWallets = KNOWN_CEX_WALLETS,
+  minUSD = 50_000,
+  topN = 15,
+} = {}) {
+  const ch = normalizeChain(chain);
+  const px = Number(priceUSD) > 0 ? Number(priceUSD) : null;
+  const cexLookup = a => cexWallets[a] || (ch !== 'solana' ? cexWallets[a.toLowerCase()] : null) || null;
+  const isIgnored = a => !a || ZERO_OR_BURN_ADDRS.has(a.toLowerCase()) || Boolean(cexLookup(a));
+
+  const map = new Map();
+  const getRec = addr => {
+    let r = map.get(addr);
+    if (!r) {
+      r = {
+        address: addr,
+        chain: ch,
+        cexOutflowUSD: 0,
+        cexInflowUSD: 0,
+        inUSD: 0,
+        outUSD: 0,
+        inQty: 0,
+        outQty: 0,
+        txCount: 0,
+        cexes: new Set(),
+        lastAt: 0,
+      };
+      map.set(addr, r);
+    }
+    return r;
+  };
+
+  for (const tr of Array.isArray(transfers) ? transfers : []) {
+    const from = normalizeAddress(tr?.from, ch);
+    const to = normalizeAddress(tr?.to, ch);
+    const qty = Number(tr?.amount);
+    if (!from || !to || from === to || !(qty > 0)) continue;
+    const usd = px ? qty * px : 0;
+    const ts = Number(tr?.timestamp) || 0;
+    const fromCex = cexLookup(from);
+    const toCex = cexLookup(to);
+
+    if (!isIgnored(to)) {
+      const r = getRec(to);
+      r.inQty += qty;
+      r.inUSD += usd;
+      r.txCount += 1;
+      if (ts > r.lastAt) r.lastAt = ts;
+      if (fromCex) {
+        r.cexOutflowUSD += usd;
+        r.cexes.add(fromCex);
+      }
+    }
+    if (!isIgnored(from)) {
+      const r = getRec(from);
+      r.outQty += qty;
+      r.outUSD += usd;
+      r.txCount += 1;
+      if (ts > r.lastAt) r.lastAt = ts;
+      if (toCex) {
+        r.cexInflowUSD += usd;
+        r.cexes.add(toCex);
+      }
+    }
+  }
+
+  const addrBase = EXPLORER_ADDR_BASE[ch] || '';
+  const ranked = [];
+  for (const r of map.values()) {
+    const netUSD = r.inUSD - r.outUSD;
+    const totalUSD = r.inUSD + r.outUSD;
+    const cexTotalUSD = r.cexOutflowUSD + r.cexInflowUSD;
+    if (px && Math.max(r.cexOutflowUSD, r.cexInflowUSD, Math.abs(netUSD)) < minUSD) continue;
+
+    let role = 'WHALE_MOVER';
+    if (r.cexOutflowUSD >= minUSD && r.cexOutflowUSD >= r.cexInflowUSD) role = 'CEX_ACCUMULATOR';
+    else if (r.cexInflowUSD >= minUSD && r.cexInflowUSD > r.cexOutflowUSD) role = 'CEX_DUMPER';
+    else if (netUSD >= minUSD) role = 'NET_BUYER';
+    else if (-netUSD >= minUSD) role = 'NET_SELLER';
+
+    ranked.push({
+      address: r.address,
+      chain: ch,
+      role,
+      cexOutflowUSD: Math.round(r.cexOutflowUSD),
+      cexInflowUSD: Math.round(r.cexInflowUSD),
+      netUSD: Math.round(netUSD),
+      totalUSD: Math.round(totalUSD),
+      netQty: Math.round((r.inQty - r.outQty) * 100) / 100,
+      txCount: r.txCount,
+      cexes: [...r.cexes],
+      lastAt: r.lastAt || null,
+      explorerUrl: addrBase ? `${addrBase}${r.address}` : null,
+      _sortKey: cexTotalUSD * 2 + Math.abs(netUSD) + totalUSD * 0.1,
+    });
+  }
+
+  ranked.sort((a, b) => (px ? b._sortKey - a._sortKey : Math.abs(b.netQty) - Math.abs(a.netQty)));
+  return ranked.slice(0, topN).map(({ _sortKey, ...rest }) => rest);
 }
 
 /** Format a Korean Telegram alert when a new whale/insider wallet is auto-discovered in real time. */
@@ -557,14 +672,143 @@ export class OnchainWhaleMonitor {
         if (!canPoll) continue;
         const tok = this.addToken({ symbol: hit.symbol, chain: hit.chain, contract: hit.contract, auto: true });
         watchedSyms.add(sym);
-        discovered.push({ ...tok, liquidityUSD: hit.liquidityUSD });
-        this.log(`AUTO_TOKEN ${tok.symbol} (${tok.chain}) ${shortAddr(tok.contract)} liq=${fmtUsd(hit.liquidityUSD)}`);
+        let hunted = 0;
+        try {
+          const hr = await this.huntTokenWhales({
+            symbol: tok.symbol,
+            chain: tok.chain,
+            contract: tok.contract,
+            priceFallbackUSD: hit.priceUSD,
+            minUSD: this.minUSD,
+            limit: 150,
+            autoRegisterTop: 3,
+            notify: true,
+          });
+          hunted = hr?.registered?.length || 0;
+        } catch {}
+        discovered.push({ ...tok, liquidityUSD: hit.liquidityUSD, huntedWallets: hunted });
+        this.log(`AUTO_TOKEN ${tok.symbol} (${tok.chain}) ${shortAddr(tok.contract)} liq=${fmtUsd(hit.liquidityUSD)} hunted=${hunted}`);
       } catch (e) {
         this.log(`AUTO_TOKEN_ERR ${sym}: ${e?.message || e}`);
       }
     }
     if (discovered.length) this.#saveState();
     return { ok: true, discovered };
+  }
+
+  /**
+   * Scan recent on-chain transfers (up to 200 txs) of a single coin's contract to find & rank its
+   * largest whale/insider wallets by CEX withdrawal (accumulation), CEX deposit (dump), and net flow.
+   * Optionally auto-registers the top N discovered whales and sends a Korean Telegram summary.
+   */
+  async huntTokenWhales({
+    symbol,
+    chain = null,
+    contract = null,
+    priceFallbackUSD = null,
+    minUSD = null,
+    limit = 200,
+    topN = 10,
+    autoRegisterTop = 0,
+    notify = false,
+  } = {}) {
+    const sym = String(symbol || '').trim().toUpperCase().replace(/[-_]/g, '').replace(/USDT$/, '');
+    if (!sym && !contract) throw Object.assign(Error('symbol or contract is required'), { httpStatus: 400 });
+
+    let ch = chain ? normalizeChain(chain) : null;
+    let addr = contract ? normalizeAddress(contract, ch || 'ethereum') : null;
+    let dexPrice = Number(priceFallbackUSD) > 0 ? Number(priceFallbackUSD) : null;
+
+    if (!addr) {
+      const existing = this.watch.tokens.find(t => t.symbol === sym && (!ch || normalizeChain(t.chain) === ch));
+      if (existing) {
+        ch = normalizeChain(existing.chain);
+        addr = existing.contract;
+      } else {
+        const hit = await discoverTokenContract(sym, { fetchImpl: this.fetchImpl });
+        if (!hit) return { ok: false, error: 'CONTRACT_NOT_FOUND', symbol: sym, whales: [], registered: [] };
+        ch = hit.chain;
+        addr = hit.contract;
+        if (!dexPrice && hit.priceUSD) dexPrice = hit.priceUSD;
+      }
+    }
+    ch = ch || 'ethereum';
+
+    const priceUSD = (sym ? await Promise.resolve(this.priceOf(`${sym}USDT`)).catch(() => null) : null) || dexPrice;
+    const txs = ch === 'solana'
+      ? await this.#fetchSolanaAddressTxs({ address: addr, limit: Math.min(50, Number(limit) || 50) })
+      : await this.#fetchEvmTokenTxs({ chain: ch, contract: addr, limit: Math.min(200, Number(limit) || 200) });
+
+    const threshold = Number(minUSD) > 0 ? Number(minUSD) : Math.min(this.minUSD, 50_000);
+    const whales = rankTokenWhales(txs, {
+      chain: ch,
+      priceUSD,
+      cexWallets: this.#allCexWallets(),
+      minUSD: threshold,
+      topN: Math.max(1, Math.min(30, Number(topN) || 10)),
+    });
+
+    const registered = [];
+    const regCap = Math.max(0, Math.min(15, Number(autoRegisterTop) || 0));
+    const roleLabel = {
+      CEX_ACCUMULATOR: '거래소출금 매집',
+      CEX_DUMPER: '거래소입금 매도',
+      NET_BUYER: '대량 순매수',
+      NET_SELLER: '대량 순매도',
+      WHALE_MOVER: '대량 이동',
+    };
+    for (const w of whales.slice(0, regCap)) {
+      const cexHint = w.cexes.length ? `·${w.cexes[0]}` : '';
+      const label = `${sym} ${roleLabel[w.role] || '고래'}${cexHint}`;
+      const saved = this.addWallet({
+        address: w.address,
+        chain: ch,
+        label,
+        tag: w.role === 'CEX_ACCUMULATOR' || w.role === 'CEX_DUMPER' ? 'AUTO_WHALE' : 'WHALE',
+        auto: true,
+      });
+      const key = `${ch}:${w.address}`;
+      const prev = this.state.discoveredCandidates[key] || { address: w.address, chain: ch, symbols: [], totalUsd: 0, outflowCount: 0, inflowCount: 0, firstSeenAt: this.now(), lastSeenAt: 0 };
+      const syms = new Set(Array.isArray(prev.symbols) ? prev.symbols : []);
+      if (sym) syms.add(sym);
+      this.state.discoveredCandidates[key] = {
+        ...prev,
+        symbols: [...syms],
+        totalUsd: Math.round((Number(prev.totalUsd) || 0) + (w.cexOutflowUSD || w.cexInflowUSD || Math.abs(w.netUSD) || 0)),
+        lastSeenAt: this.now(),
+      };
+      registered.push(saved);
+    }
+
+    if (notify && whales.length) {
+      const topLines = whales.slice(0, 5).map((w, idx) => {
+        const tag = roleLabel[w.role] || w.role;
+        const amt = w.cexOutflowUSD > 0
+          ? `출금 ${fmtUsd(w.cexOutflowUSD)}`
+          : w.cexInflowUSD > 0
+            ? `입금 ${fmtUsd(w.cexInflowUSD)}`
+            : `순유입 ${fmtUsd(Math.abs(w.netUSD))}`;
+        return `${idx + 1}. ${shortAddr(w.address)} (${tag} · ${amt}${w.cexes.length ? ` · ${w.cexes.join('/')}` : ''})`;
+      });
+      const msg = [
+        `🔎 [종목 고래 사냥] ${sym} (${ch.toUpperCase()}) · 최근 ${txs.length}건 분석`,
+        ...topLines,
+        registered.length ? `자동 감시 등록: 상위 ${registered.length}개 지갑` : '',
+      ].filter(Boolean).join('\n');
+      try { await this.sendText(msg); } catch {}
+    }
+
+    return {
+      ok: true,
+      symbol: sym,
+      chain: ch,
+      contract: addr,
+      priceUSD: priceUSD || null,
+      scannedTxs: txs.length,
+      minUSD: threshold,
+      whales,
+      registered,
+    };
   }
 
   removeWallet({ address, chain } = {}) {
