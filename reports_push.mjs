@@ -133,11 +133,13 @@ function assertNoSecrets(text,label){
 
 /** The report object (also used by tests to prove nothing secret is included). */
 // scalp: the 되돌림 단타 journal summary (scalp_journal.mjs summarizeJournal), when given.
-export function buildReport({readiness,insights,journal=[],records=[],scalp=null,ledgers={},exchange=null,pnlPeriods=null,now=Date.now()}){
+// marketRatios: BTC.D · ETH/BTC · SOL/BTC · SOL/ETH 요약 (market_ratios.mjs marketRatiosSummary), read-only market context.
+export function buildReport({readiness,insights,journal=[],records=[],scalp=null,ledgers={},exchange=null,pnlPeriods=null,marketRatios=null,now=Date.now()}){
  // exchange = the BingX accounts' own income history and balance (exchange_pnl.mjs), the exact result.
  const report={generatedAt:new Date(now).toISOString(),readiness,insights,...(scalp?{scalp}:{}),...(exchange?{exchange}:{}),
   // The real account's income split copy / manual / mixed / unattributed (pnl_attribution.mjs periodSummary).
   ...(pnlPeriods?{pnlPeriods}:{}),
+  ...(marketRatios?{marketRatios}:{}),
   journal:journal.filter(x=>x.source==='LIVE_AUTO').map(({id,...x})=>x),
   trades:records.filter(r=>r.status==='CLOSED'&&r.test!==true).map(tradeSummary),
   open:records.filter(r=>r.status==='OPEN'&&r.test!==true).map(r=>({symbol:r.symbol,direction:r.direction,createdAt:r.createdAt,pattern:r.signal?.pattern??null})),

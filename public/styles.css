@@ -1373,3 +1373,49 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 .copy-table.closed-fit th:last-child,.copy-table.closed-fit td:last-child{width:28%}
 .copy-table.closed-fit td .vp-badge{margin-left:2px}
 .copy-table.closed-fit .ls-close-why{display:block}
+/* 도미넌스 · 비율 차트 지지/저항·추세 (market_ratios_ui.js) */
+.mr-wrap{display:grid;gap:10px;min-width:0}
+.mr-head-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.mr-head-row h3{margin:0;font-size:14px}
+.mr-actions{display:flex;align-items:center;gap:8px}
+.mr-actions small,.mr-loading,.mr-method{color:var(--dim);font-size:11px}
+.mr-method{margin:0;line-height:1.55}
+.mr-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr));gap:10px}
+.mr-card{min-width:0;display:grid;gap:7px;align-content:start;padding:12px;border:1px solid var(--line);border-radius:11px;background:var(--panel-deep,#0d1520)}
+.mr-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.mr-head h4{margin:0;font-size:13.5px;font-weight:800}
+.mr-head h4 small{color:var(--muted);font-weight:600;font-size:11px}
+.mr-tv{font-size:11px;font-weight:700;color:var(--accent);text-decoration:none;white-space:nowrap}
+.mr-tv:hover,.mr-sub a:hover{text-decoration:underline}
+.mr-value{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.mr-value>b{font-family:'DM Mono',monospace;font-size:20px;color:var(--text)}
+.mr-chg{font-family:'DM Mono',monospace;font-size:12px;font-weight:700;color:var(--muted)}
+.mr-chg small{font-weight:600;color:var(--dim)}
+.mr-card .positive{color:var(--up,#3fcf9b)}.mr-card .negative{color:var(--down,#ff7b8b)}
+.mr-sub{font-size:11.5px;color:var(--muted)}
+.mr-sub b{font-family:'DM Mono',monospace;color:var(--text)}
+.mr-sub a{color:var(--accent);text-decoration:none}
+.mr-spark{width:100%;height:40px;display:block}
+.mr-spark path{stroke:var(--accent,#6ea8ff)}.mr-spark circle{fill:var(--accent,#6ea8ff)}
+.mr-trends{list-style:none;margin:0;padding:0;display:grid;gap:3px}
+.mr-trends li{display:grid;grid-template-columns:26px auto 1fr;align-items:center;gap:6px;font-size:11px;min-width:0}
+.mr-trends small{color:var(--dim);font-size:10.5px;line-height:1.35;min-width:0;overflow-wrap:anywhere}
+.mr-tf{font-family:'DM Mono',monospace;color:var(--muted);font-weight:700}
+.mr-trend{display:inline-block;padding:1px 7px;border-radius:999px;font-weight:700;font-size:10.5px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+.mr-trend.up{color:var(--up,#3fcf9b);background:var(--up-soft,rgba(63,207,155,.12));border-color:transparent}
+.mr-trend.down{color:var(--down,#ff7b8b);background:var(--down-soft,rgba(255,123,139,.12));border-color:transparent}
+.mr-trend.range{color:var(--warn,#f2c46d);background:var(--warn-soft,rgba(242,196,109,.12));border-color:transparent}
+.mr-levels{display:grid;gap:2px;border-top:1px solid var(--line);padding-top:6px}
+.mr-levels ul{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.mr-lv{display:grid;grid-template-columns:24px auto 1fr;align-items:baseline;gap:6px;font-size:11px;min-width:0}
+.mr-lv b{font-family:'DM Mono',monospace;color:var(--text);font-weight:600;white-space:nowrap}
+.mr-lv small{color:var(--dim);font-size:10.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.mr-lv-tag{font-family:'DM Mono',monospace;font-weight:700;font-size:10px}
+.mr-lv.res .mr-lv-tag{color:var(--down,#ff7b8b)}.mr-lv.sup .mr-lv-tag{color:var(--up,#3fcf9b)}
+.mr-lv-empty{font-size:10.5px;color:var(--dim)}
+.mr-now{font-size:11px;color:var(--muted);padding:2px 0;border-top:1px dashed var(--line);border-bottom:1px dashed var(--line)}
+.mr-now b{font-family:'DM Mono',monospace;color:var(--text)}
+.mr-inside,.mr-hist,.mr-warn,.mr-src,.mr-failmsg{margin:0;font-size:10.5px;line-height:1.5}
+.mr-inside,.mr-hist,.mr-src{color:var(--dim)}
+.mr-warn{color:var(--amber,#eebd71)}
+.mr-failmsg{color:var(--amber,#eebd71);font-size:12px;font-weight:700}
