@@ -249,7 +249,7 @@ export function scalpExecConfig(env=process.env){
   makerWaitMs:n('SCALP_MAKER_WAIT_MS',2500,200,10000),
   // Pillar 4: PostOnly-first profit exits (1.2s wait -> IOC fallback for remainder; emergency/max-hold exits remain instant MARKET).
   makerExit:!['off','false','0','no'].includes(String(env.SCALP_MAKER_EXIT??'').trim().toLowerCase()),
-  makerExitWaitMs:n('SCALP_MAKER_EXIT_WAIT_MS',1200,100,5000),
+  makerExitWaitMs:n('SCALP_MAKER_EXIT_WAIT_MS',3000,100,8000),
   // Margin per position and for all scalps together, as a share of the equity; quantity is cut to fit (user 2026-11-25: 20% per symbol on testnet).
   maxMarginPct:n('SCALP_MAX_MARGIN_PCT',20,1,50),maxTotalMarginPct:n('SCALP_MAX_TOTAL_MARGIN_PCT',60,1,80),
   dailyLossPct:n('SCALP_DAILY_LOSS_PCT',3,.5,10),
@@ -322,8 +322,8 @@ export function scalpExecConfig(env=process.env){
   zoneSignals:!['off','false','0','no'].includes(String(env.SCALP_ZONE_SIGNALS??'').trim().toLowerCase()),zoneMinMovePct:SCALP_ZONE_MIN_MOVE_PCT,zoneTouchPct:ZONE_TOUCH_PCT,
   // 급변 알림 trigger (user 2026-11-24): on by default; only ever acts in TESTNET mode (LIVE is refused above).
   pumpAlerts:!['off','false','0','no'].includes(String(env.SCALP_PUMP_ALERTS??'off').trim().toLowerCase()),
-  // 알림 역매매·단기 (PUMP_FADE_QUICK, 2026-12-01): on by default, acts only on the TESTNET (SCALP_PUMP_QUICK=off turns it off).
-  pumpQuick:!['off','false','0','no'].includes(String(env.SCALP_PUMP_QUICK??'on').trim().toLowerCase()),
+  // 알림 역매매·단기 (PUMP_FADE_QUICK, 2026-12-01): off by default after live testnet backtest (25% WR, -$14.62); SCALP_PUMP_QUICK=on re-enables on TESTNET.
+  pumpQuick:!['off','false','0','no'].includes(String(env.SCALP_PUMP_QUICK??'off').trim().toLowerCase()),
   pumpQuickSides:pumpQuickSides(env.SCALP_PUMP_QUICK_SIDES),
   pumpQuickHoldMin:n('SCALP_PUMP_QUICK_HOLD_MIN',PUMP_QUICK_DEFAULTS.holdMin,5,15),
   pumpQuickTpPct:n('SCALP_PUMP_QUICK_TP_PCT',PUMP_QUICK_DEFAULTS.tpPct,1,20),

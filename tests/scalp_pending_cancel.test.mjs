@@ -49,7 +49,7 @@ const entries=v=>v.calls.filter(c=>c.op==='order'&&c.type==='MARKET'&&!c.reduceO
 const cancelsOf=(v,oid)=>v.calls.filter(c=>c.op==='cancel'&&c.oid===oid).length;
 // Testnet defaults; the per-coin loss rest is off here so only the new rule can hold an entry back.
 function make({v=venue(),clock={t:T0},config={},directory=null,live=false}={}){
- const base=live?scalpLiveExecConfig({SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN}):scalpExecConfig({});
+ const base=live?scalpLiveExecConfig({SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN}):scalpExecConfig({SCALP_PUMP_QUICK:'on'});
  const ex=new ScalpExecutor({config:{...base,symbolLossCooldownMin:0,symbolDailyMaxLosses:0,...config},client:v.client,directory,
   contracts:async()=>new Map([['SOLUSDT',SOL],['BTCUSDT',BTC]]),
   tickers:async()=>[{symbol:'BTC-USDT',quoteVolume:'900000000',lastPrice:'60000'},{symbol:'SOL-USDT',quoteVolume:'90000000',lastPrice:String(PX)}],
