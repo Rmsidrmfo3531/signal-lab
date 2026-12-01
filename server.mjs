@@ -133,6 +133,13 @@ const CONFIG={
  crimeRadarMinScore:Math.max(50,Math.min(95,Number(process.env.CRIME_RADAR_MIN_SCORE)||75)),
  crimeRadarPollSec:Math.max(180,Math.min(3600,Number(process.env.CRIME_RADAR_POLL_SEC)||900)),
  crimeRadarAutoExit:!['off','false','0','no'].includes(String(process.env.CRIME_RADAR_AUTO_EXIT||'on').trim().toLowerCase()),
+ crimeRadarAutoEntry:!['off','false','0','no'].includes(String(process.env.CRIME_RADAR_AUTO_ENTRY||'on').trim().toLowerCase()),
+ crimeRadarEntryMinUSD:Math.max(10,Number(process.env.CRIME_RADAR_ENTRY_MIN_USD)||200),
+ crimeRadarEntryMaxUSD:Math.max(10,Number(process.env.CRIME_RADAR_ENTRY_MAX_USD)||300),
+ crimeRadarEntryMinLev:Math.max(1,Math.min(20,Math.round(Number(process.env.CRIME_RADAR_ENTRY_MIN_LEV)||2))),
+ crimeRadarEntryMaxLev:Math.max(1,Math.min(20,Math.round(Number(process.env.CRIME_RADAR_ENTRY_MAX_LEV)||3))),
+ crimeRadarMaxOpen:Math.max(1,Math.min(10,Math.round(Number(process.env.CRIME_RADAR_MAX_OPEN)||3))),
+ crimeRadarEntrySlPct:process.env.CRIME_RADAR_ENTRY_SL_PCT!==undefined?Math.max(0,Math.min(50,Number(process.env.CRIME_RADAR_ENTRY_SL_PCT)||0)):12,
  sweepDivAlerts:!['off','false','0','no'].includes(String(process.env.SWEEP_DIV_ALERTS||'on').trim().toLowerCase()),
  sweepDivSymbols:(process.env.SWEEP_DIV_SYMBOLS||'').split(',').map(s=>s.trim().toUpperCase()).filter(s=>/^[A-Z0-9]{4,25}$/.test(s)),
  // Paper entries / closes to Telegram (opt-in on the paper page; needs the bot token and chat ID above).
@@ -1306,8 +1313,47 @@ async function runRealPanicFlat(confirm){
   sendTelegram:CONFIG.crimeRadarAlerts,
   alertMinScore:CONFIG.crimeRadarMinScore,
   autoExitEnabled:COPY.mode==='LIVE'&&Boolean(realBingxClient)&&CONFIG.crimeRadarAutoExit,
+  autoEntryEnabled:COPY.mode==='LIVE'&&Boolean(realBingxClient)&&CONFIG.crimeRadarAutoEntry,
+  maxAutoEntryOpen:CONFIG.crimeRadarMaxOpen,
+  autoEntryConfig:{
+   minMarginUSD:CONFIG.crimeRadarEntryMinUSD,
+   maxMarginUSD:CONFIG.crimeRadarEntryMaxUSD,
+   minLeverage:CONFIG.crimeRadarEntryMinLev,
+   maxLeverage:CONFIG.crimeRadarEntryMaxLev,
+   slPct:CONFIG.crimeRadarEntrySlPct,
+  },
   getStrategyLongs:()=>scalpExec.store.open.filter(p=>p.crime&&p.direction==='LONG'&&p.status==='OPEN').map(p=>p.symbol),
   onTradingScan:scan=>scalpExec.queueCrimeScan(scan,CONFIG.crimeRadarPollSec*1000),
+  onCrimeEntry:async(cand,plan)=>{
+   const markOf=async vs=>{
+    if(!copyTickers.at||Date.now()-copyTickers.at>3000){
+     copyTickers.pending??=venueQuotes.clients.BINGX.tickers().then(rows=>{copyTickers={at:Date.now(),rows}},()=>{copyTickers.pending=null});
+     await copyTickers.pending;
+    }
+    return Number(copyTickers.rows.find(x=>x.symbol===vs)?.lastPrice)||Number(cand.lastPrice)||null;
+   };
+   const r=await executeRealManualOrder({
+    confirm:'REAL_MANUAL_ORDER',
+    symbol:cand.symbol,
+    side:'LONG',
+    orderType:'MARKET',
+    amountMode:'MARGIN_USDT',
+    amount:plan.marginUSD,
+    leverage:plan.leverage,
+    marginMode:plan.marginMode||'CROSSED',
+    slPrice:plan.slPrice||null,
+    client:realBingxClient,
+    contractsFor:sym=>venueQuotes.clients.BINGX.contractsFor(sym),
+    markOf,
+    safety:realSafety?.orderGuard({equityUSD:copyTrader.funds?.equity??realWallet.last?.equity??null})??null,
+    copyPositions:[...(COPY.mode==='LIVE'?Object.values(copyTrader.store.positions):[]),...(scalpLiveExec?.store?.open||[])],
+   });
+   if(r?.ok){
+    copyTrader?.clearContractCache?.(r.plan?.venueSymbol);
+    void refreshRealTradeNotices();
+   }
+   return r;
+  },
   onHeldTopWarning:async cand=>{
    const closeRes=await executeRealPositionAction({symbol:cand.symbol,direction:'LONG',action:'CLOSE_HALF',closePct:50});
    if(!closeRes.ok&&closeRes.error==='HALF_QTY_TOO_SMALL'){
