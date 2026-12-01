@@ -1083,7 +1083,7 @@ async function runRealPanicFlat(confirm){
  void readRealWallet().catch(()=>{});
  return r;
 }
-if(COPY.mode==='LIVE'){
+{
  const sendAccountAlertTelegram=async text=>{
   if(!/<(?:b|pre|blockquote)>[\s\S]*<\/(?:b|pre|blockquote)>/.test(String(text||'')))return sendTradeTelegram(text);
   if(persisted.notifySettings?.telegramLive===false)return;
@@ -1107,6 +1107,8 @@ if(COPY.mode==='LIVE'){
  };
  const sendPosSummaryTelegram=makeTopicTelegramSender(CONFIG.tgPosToken,CONFIG.tgPosChat,'POS',sendAccountAlertTelegram);
  const sendCvdTelegram=makeTopicTelegramSender(CONFIG.tgCvdToken,CONFIG.tgCvdChat,'CVD',sendAccountAlertTelegram);
+ const sendOnchainTelegram=makeTopicTelegramSender(CONFIG.tgOnchainToken,CONFIG.tgOnchainChat,'ONCHAIN',sendCvdTelegram);
+ if(COPY.mode==='LIVE'){
  accountAlerts=new AccountAlerts({
   directory:storage.dir,
   allowedChatId:CONFIG.tgChat,
@@ -1239,7 +1241,8 @@ if(COPY.mode==='LIVE'){
   setInterval(()=>{void checkSweepDivAlerts()},15*60000).unref?.();
   setTimeout(()=>{void checkSweepDivAlerts()},75000).unref?.();
  }
- const sendOnchainTelegram=makeTopicTelegramSender(CONFIG.tgOnchainToken,CONFIG.tgOnchainChat,'ONCHAIN',sendCvdTelegram);
+ if(CONFIG.tgToken&&CONFIG.tgChat)setInterval(()=>{void accountAlerts.pollCommands()},10000).unref?.();
+
  onchainWhaleMonitor=new OnchainWhaleMonitor({
   directory:storage.dir,
   enabled:CONFIG.onchainMonitor,
@@ -1266,12 +1269,16 @@ if(COPY.mode==='LIVE'){
   setInterval(()=>{void pollOnchain()},CONFIG.onchainPollSec*1000).unref?.();
   setTimeout(()=>{void pollOnchain()},30000).unref?.();
  }
+ }
+ if(COPY.mode==='LIVE'||scalpClient?.mode==='TESTNET'){
  const sendCrimeRadarTelegram=makeTopicTelegramSender(CONFIG.tgCrimeToken,CONFIG.tgCrimeChat,'CRIME_RADAR',sendOnchainTelegram);
  crimePumpRadar=new CrimePumpRadar({
   directory:storage.dir,
   enabled:true,
   sendTelegram:CONFIG.crimeRadarAlerts,
   alertMinScore:CONFIG.crimeRadarMinScore,
+  getStrategyLongs:()=>scalpExec.store.open.filter(p=>p.crime&&p.direction==='LONG'&&p.status==='OPEN').map(p=>p.symbol),
+  onTradingScan:scan=>scalpExec.queueCrimeScan(scan,CONFIG.crimeRadarPollSec*1000),
   getHeldLongs:async()=>{
    const snapshot=await venuePositionsReader?.snapshot(realCopyPositions(),realScalpPositions());
    if(!snapshot?.venuePositionsAt||snapshot.venuePositionsError||Date.now()-snapshot.venuePositionsAt>15000||!Array.isArray(snapshot.venuePositions))return null;
@@ -1291,6 +1298,8 @@ if(COPY.mode==='LIVE'){
     fetch(`https://open-api.bingx.com/openApi/swap/v2/quote/trades?symbol=${q}&limit=1000`,{signal:AbortSignal.timeout(8000)}).then(r=>r.ok?r.json():null).catch(()=>null),
    ]);
    return {
+    marketDataComplete:oiRes?.data?.openInterest>0&&premRes?.data?.lastFundingRate!=null&&
+     Number.isFinite(Number(premRes.data.lastFundingRate))&&Array.isArray(tradesRes?.data)&&tradesRes.data.length>0,
     oiUSD:Number(oiRes?.data?.openInterest)||0,
     fundingRate:Number(premRes?.data?.lastFundingRate)||0,
     whaleCvd:summarizeBingxWhaleCvd(tradesRes?.data,{
@@ -1317,7 +1326,8 @@ if(COPY.mode==='LIVE'){
  };
  setInterval(()=>{void scanCrimeRadar()},CONFIG.crimeRadarPollSec*1000).unref?.();
  setTimeout(()=>{void scanCrimeRadar()},90_000).unref?.();
- if(CONFIG.tgToken&&CONFIG.tgChat)setInterval(()=>{void accountAlerts.pollCommands()},10000).unref?.();
+
+}
 }
 // The venue's public mid price for a live record (screen and exit estimates only; never an order input).
 function livePublicPrice(record){const book=venueBooks.get(record.venue+':'+record.symbol);return book?.ok&&Number.isFinite(book.mid)&&Date.now()-book.receivedAt<60000?book.mid:null}
@@ -3278,7 +3288,7 @@ const server=http.createServer(async(req,res)=>{
   }
   if(pathname==='/api/onchain/crime-radar'&&req.method==='GET'){
    const holdings=crimePumpRadar?await crimePumpRadar.holdingStatus():null;
-   return response(res,200,{ok:true,ready:Boolean(crimePumpRadar),channelConfigured:Boolean(CONFIG.tgCrimeToken),pollSec:CONFIG.crimeRadarPollSec,holdings,...(crimePumpRadar?crimePumpRadar.status():{enabled:false,candidates:[]})});
+   return response(res,200,{ok:true,ready:Boolean(crimePumpRadar),channelConfigured:Boolean(CONFIG.tgCrimeToken),pollSec:CONFIG.crimeRadarPollSec,holdings,testnetArmed:scalpClient?.mode==='TESTNET'&&scalpExec.armed,...(crimePumpRadar?crimePumpRadar.status():{enabled:false,candidates:[]})});
   }
   if(pathname==='/api/onchain/crime-radar/scan'&&req.method==='POST'){
    if(!crimePumpRadar)return response(res,503,{ok:false,error:'CRIME_RADAR_NOT_READY'});

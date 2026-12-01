@@ -122,6 +122,7 @@ export function scoreCrimeCandidate({
   fundingRate = 0,
   whaleCvd = null,
   onchainEvents = [],
+  monitorHolding = false,
 } = {}) {
   const sym = String(symbol || '').toUpperCase().replace(/[-_]/g, '');
   if (isExcludedSymbol(sym)) return null;
@@ -130,7 +131,7 @@ export function scoreCrimeCandidate({
   const oi = Number(oiUSD);
   const chg = Number(change24hPct);
   const fund = Number(fundingRate);
-  if (!(price > 0) || !(vol >= 500_000) || vol > 350_000_000) return null;
+  if (!(price > 0) || !(vol > 0) || (!monitorHolding && (vol < 500_000 || vol > 350_000_000))) return null;
 
   let score = 0;
   const reasons = [];
@@ -321,6 +322,8 @@ export class CrimePumpRadar {
     fetchSymbolMetrics = async () => ({ oiUSD: 0, fundingRate: 0 }),
     getOnchainEvents = () => [],
     getHeldLongs = async () => null,
+    getStrategyLongs = () => [],
+    onTradingScan = () => {},
     sendText = async () => {},
     log = () => {},
     now = () => Date.now(),
@@ -335,6 +338,8 @@ export class CrimePumpRadar {
     this.fetchSymbolMetrics = fetchSymbolMetrics;
     this.getOnchainEvents = getOnchainEvents;
     this.getHeldLongs = getHeldLongs;
+    this.getStrategyLongs = getStrategyLongs;
+    this.onTradingScan = onTradingScan;
     this.sendText = sendText;
     this.log = log;
     this.now = now;
@@ -393,7 +398,10 @@ export class CrimePumpRadar {
         .slice(0, this.maxInspect);
 
       const candidateSymbols = new Set(eligible.map(item => item.sym));
-      const heldRows = market.filter(item => heldSymbols.has(item.sym));
+      const strategyLongs = new Set(this.getStrategyLongs());
+      const heldRows = uniqueRows.filter(item => heldSymbols.has(item.sym) || strategyLongs.has(item.sym));
+      const strategyTops = [];
+      const entryCandidates = [];
       const inspect = new Map([...heldRows, ...eligible].map(item => [item.sym, item]));
       const heldWarnings = [];
       const scored = [];
@@ -417,11 +425,16 @@ export class CrimePumpRadar {
           fundingRate: Number(metrics?.fundingRate) || 0,
           whaleCvd: metrics?.whaleCvd || null,
           onchainEvents: onchain,
+          monitorHolding: strategyLongs.has(item.sym) || heldSymbols.has(item.sym),
         });
         if (Number(metrics?.oiUSD) > 0) {
           this.state.prevOi[item.sym] = { oiUSD: Number(metrics.oiUSD), at: tNow };
         }
         if (!cand) continue;
+        const warning = crimeMarketWarning(cand);
+        if (strategyLongs.has(item.sym) && warning === 'TOP') strategyTops.push(cand);
+        if (candidateSymbols.has(item.sym) && !warning && cand.score >= this.alertMinScore &&
+            metrics?.oiUSD > 0 && metrics.marketDataComplete === true) entryCandidates.push(cand);
         if (heldSymbols.has(item.sym) && crimeMarketWarning(cand)) heldWarnings.push(cand);
         if (candidateSymbols.has(item.sym) && cand.score >= 45) scored.push(cand);
       }
@@ -438,6 +451,8 @@ export class CrimePumpRadar {
       const latest = new Map(this.state.detections.map(c => [detectionKey(c), c]));
       for (const c of qualified) latest.set(detectionKey(c), {...c, detectedAt: tNow});
       this.state.detections = [...latest.values()].sort((a,b) => b.detectedAt-a.detectedAt || b.score-a.score).slice(0,100);
+
+      this.onTradingScan({at:tNow, tops:strategyTops, entries:entryCandidates.sort((a,b)=>b.score-a.score)});
 
       if (this.sendTelegram) {
         for (const c of qualified) {

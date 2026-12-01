@@ -874,7 +874,7 @@ export const TN_BADGE={signal:'<span class="vp-badge tn-signal">신호</span>',s
 // 알림 역매매·N분 (PUMP_FADE_QUICK, 2026-12-01): the @ggangalt2_bot alert faded at market, fixed stop / target, closed after N minutes.
 export const scalpQuickBadge=holdMin=>`<span class="vp-badge tn-scalp tn-scalp-quick" title="급변 알림 즉시 반대 진입(시장가) · 고정 소액 증거금 · 추매 없음 · 고정 손절·익절 · ${fin(holdMin)?esc(holdMin):5}분 뒤 시장가 정리 (테스트넷 전용)">알림 역매매·${fin(holdMin)?esc(holdMin):5}분</span>`;
 // Scalp badge by kind/trigger: 스윕·다이버전스 = SWEEP_DIV, 공습·2% = @ggangalt2_bot PUMP_ALERT, 알림 역매매 = PUMP_FADE_QUICK, 단타·매물대 = ZONE_REVERSAL, 단타·급변 = MOVE_REVERSAL.
-export function scalpBadge(kind,trigger=null,holdMin=null){if(trigger==='PUMP_FADE_QUICK')return scalpQuickBadge(holdMin);if(trigger==='SWEEP_DIV'||kind==='SWEEP_DIV')return TN_BADGE.scalpSweep;if(trigger==='PUMP_ALERT')return TN_BADGE.scalpPump;return kind==='ZONE_REVERSAL'?TN_BADGE.scalpZone:TN_BADGE.scalp}
+export function scalpBadge(kind,trigger=null,holdMin=null){if(trigger==='CRIME_RADAR'||kind==='CRIME_RADAR')return '<span class="vp-badge tn-scalp">크라임</span>';if(trigger==='PUMP_FADE_QUICK')return scalpQuickBadge(holdMin);if(trigger==='SWEEP_DIV'||kind==='SWEEP_DIV')return TN_BADGE.scalpSweep;if(trigger==='PUMP_ALERT')return TN_BADGE.scalpPump;return kind==='ZONE_REVERSAL'?TN_BADGE.scalpZone:TN_BADGE.scalp}
 
 /** Proportional display scale for legacy uncapped VST items when a testnet capital cap (default $3,000) is active. */
 export function tnScaleOf(item,budget){
@@ -974,7 +974,7 @@ export function scalpPositionCardHTML(p,{allowClose=false,budget=null}={}){
  const ofJump=p.symbol?`<button type="button" class="vp-act-btn" data-open-orderflow="${esc(p.symbol)}" title="이 종목의 호가·CVD·청산맵(FireCharts 호가 히트맵·금액대별 새우~고래 CVD) 보기">수급/CVD</button>`:'';
  const status=p.status&&p.status!=='OPEN'?p.status:null;
  return `<article class="paper-trade live-position tn-scalp-card${status?' live-warn':''}">
- <header><b>${esc(p.symbol)}</b>${p.trigger==='PUMP_ALERT'||p.trigger==='PUMP_FADE_QUICK'||p.trigger==='SWEEP_DIV'||p.kind==='ZONE_REVERSAL'||p.kind==='SWEEP_DIV'?scalpBadge(p.kind,p.trigger,p.pumpQuick?.holdMin):''}${side(p.direction||'LONG')}${scoreBadge}${scaleBadge}${ofJump}<span>${fin(p.leverage)?esc(p.leverage)+'배 교차':'배율 —'} · BingX</span>${status?`<span class="live-state s-${esc(status)}">${esc(LIVE_STATUS[status]??status)}</span>`:''}</header>
+ <header><b>${esc(p.symbol)}</b>${p.trigger==='CRIME_RADAR'||p.trigger==='PUMP_ALERT'||p.trigger==='PUMP_FADE_QUICK'||p.trigger==='SWEEP_DIV'||p.kind==='ZONE_REVERSAL'||p.kind==='SWEEP_DIV'?scalpBadge(p.kind,p.trigger,p.pumpQuick?.holdMin):''}${side(p.direction||'LONG')}${scoreBadge}${scaleBadge}${ofJump}<span>${fin(p.leverage)?esc(p.leverage)+'배 교차':'배율 —'} · BingX</span>${status?`<span class="live-state s-${esc(status)}">${esc(LIVE_STATUS[status]??status)}</span>`:''}</header>
  <div class="paper-trade-values live-values">
   ${positionMetricsHTML(details)}
   ${lv?`<span class="tp-cell">익절<b>${px(lv.tpPrice)}</b><small>평단 +${esc(lv.tpNetPct)}% (수수료 뺀)</small></span>
