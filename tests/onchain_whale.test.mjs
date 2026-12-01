@@ -345,3 +345,57 @@ test('OnchainWhaleMonitor detects watched wallet DEX buy/sell (even on unlisted 
   fs.rmSync(dir, { recursive: true, force: true });
   fs.rmSync(dir2, { recursive: true, force: true });
 });
+
+test('OnchainWhaleMonitor.huntRotatingBatch rotates through BingX symbols, respects TTL, and auto-registers new whale wallets', async () => {
+  const dir = tmp();
+  const sent = [];
+  const nowSec = Math.floor(Date.now() / 1000);
+  const bybit = '0xf89d7b9c864f589bbf53a82105107622b35eaa40';
+  const whaleA = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const whaleB = '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+
+  const mockFetch = async url => {
+    const u = String(url);
+    if (u.includes('dexscreener.com') && u.includes('q=LYN')) {
+      return { ok: true, json: async () => ({ pairs: [{ chainId: 'bsc', baseToken: { symbol: 'LYN', address: '0x1111111111111111111111111111111111111111' }, liquidity: { usd: 300_000 }, priceUsd: '2' }] }) };
+    }
+    if (u.includes('dexscreener.com') && u.includes('q=EUL')) {
+      return { ok: true, json: async () => ({ pairs: [{ chainId: 'ethereum', baseToken: { symbol: 'EUL', address: '0x2222222222222222222222222222222222222222' }, liquidity: { usd: 500_000 }, priceUsd: '5' }] }) };
+    }
+    if (u.includes('contractaddress=0x1111111111111111111111111111111111111111')) {
+      return { ok: true, json: async () => ({ status: '1', result: [{ hash: '0xlyn1', from: bybit, to: whaleA, value: String(100_000n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'LYN', timeStamp: String(nowSec - 100) }] }) };
+    }
+    if (u.includes('contractaddress=0x2222222222222222222222222222222222222222')) {
+      return { ok: true, json: async () => ({ status: '1', result: [{ hash: '0xeul1', from: bybit, to: whaleB, value: String(50_000n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'EUL', timeStamp: String(nowSec - 100) }] }) };
+    }
+    return { ok: true, json: async () => ({ status: '1', result: [] }) };
+  };
+
+  const mon = new OnchainWhaleMonitor({
+    directory: dir,
+    enabled: true,
+    etherscanApiKey: 'test-key',
+    minUSD: 100_000,
+    fetchImpl: mockFetch,
+    priceOf: async sym => (sym === 'LYNUSDT' ? 2 : sym === 'EULUSDT' ? 5 : null),
+    sendText: async t => { sent.push(t); },
+  });
+
+  // Batch 1 hunts LYN only (batchSize=1)
+  const r1 = await mon.huntRotatingBatch(['LYNUSDT', 'EULUSDT'], { batchSize: 1, autoRegisterTop: 2 });
+  assert.equal(r1.hunted.length, 1);
+  assert.equal(r1.hunted[0].symbol, 'LYN');
+  assert.equal(r1.newlyRegistered, 1);
+  assert.ok(mon.status().wallets.some(w => w.address === whaleA));
+  assert.ok(sent.some(t => t.includes('신규 고래 지갑 자동등록') && t.includes('LYN')));
+
+  // Batch 2 skips recently hunted LYN and rotates to EUL
+  const r2 = await mon.huntRotatingBatch(['LYNUSDT', 'EULUSDT'], { batchSize: 1, autoRegisterTop: 2 });
+  assert.equal(r2.hunted.length, 1);
+  assert.equal(r2.hunted[0].symbol, 'EUL');
+  assert.equal(r2.newlyRegistered, 1);
+  assert.ok(mon.status().wallets.some(w => w.address === whaleB));
+  assert.equal(mon.status().huntedSymbolsCount, 2);
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});
