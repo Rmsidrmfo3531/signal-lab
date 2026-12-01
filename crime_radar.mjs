@@ -313,6 +313,32 @@ export function formatCrimeRadarAlert(cand) {
   return lines.join('\n');
 }
 
+export function formatCrimeDowngradeAlert(cand, prev = null, alertMinScore = 75) {
+  if (!cand) return '';
+  const prevScore = Number(prev?.score);
+  const scorePart = Number.isFinite(prevScore) ? `${cand.score}점 (이전 ${prevScore}점)` : `${cand.score}점`;
+  const oiPart = cand.oiUSD >= 1e6 ? `$${(cand.oiUSD / 1e6).toFixed(2)}M` : `$${(cand.oiUSD / 1e3).toFixed(0)}K`;
+  const volPart = cand.quoteVolume24hUSD >= 1e6 ? `$${(cand.quoteVolume24hUSD / 1e6).toFixed(2)}M` : `$${(cand.quoteVolume24hUSD / 1e3).toFixed(0)}K`;
+  const fundNote = cand.fundingPct <= -0.15 ? ' (강한 숏 과밀)' : cand.fundingPct <= -0.05 ? ' (숏 우위)' : '';
+  const lines = [
+    `📉 [크라임 → 관찰 후보] ${cand.symbol} · ${scorePart}`,
+    '━━━━━━━━━━━━━━━━━━',
+    `• 종목: ${cand.symbol}`,
+    '• 신호: 강도 약화 · 크라임 후보 → 관찰 후보 하향',
+    `• 가격: $${cand.lastPrice} (24h ${cand.change24hPct >= 0 ? '+' : ''}${cand.change24hPct}%)`,
+    `• 선물: OI ${oiPart} (거래대금 ${volPart} 대비 ${cand.oiVolRatioPct}%${cand.oiChangePct != null ? ` · 변동 ${cand.oiChangePct >= 0 ? '+' : ''}${cand.oiChangePct}%` : ''})`,
+    `• 펀딩: ${cand.fundingPct}%${fundNote}`,
+  ];
+  if (cand.cvdWhale && (cand.cvdWhale.whaleCount > 0 || cand.cvdWhale.bigCvdUSD !== 0)) {
+    const w = cand.cvdWhale;
+    const divLabel = w.divergence === 'ACCUMULATION' ? ' · 고래매집/새우매도' : w.divergence === 'DISTRIBUTION' ? ' · 고래매도/새우매수' : '';
+    lines.push(`• 🐋 CVD 고래: 보라+갈색 ${fmtUsdSigned(w.whaleCvdUSD)} (비중 ${w.whaleSharePct}%) · 중대형 ${fmtUsdSigned(w.bigCvdUSD)} · 새우 ${fmtUsdSigned(w.shrimpCvdUSD)}${divLabel}`);
+  }
+  lines.push(`• 근거: ${cand.reasons.join(' · ')}`);
+  lines.push(`• 의미: 크라임 후보 기준(${alertMinScore}점)에서 내려와 관찰 후보(55~${alertMinScore - 1}점)로 강도가 약화됐습니다. 추격 진입을 보류하고 재강화·이탈 여부를 지켜보세요.`);
+  return lines.join('\n');
+}
+
 function readJsonSafe(file, fallback) {
   try { if (file && fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
   return fallback;
@@ -371,6 +397,7 @@ export class CrimePumpRadar {
     this.state = {
       prevOi: saved?.prevOi && typeof saved.prevOi === 'object' ? saved.prevOi : {},
       cooldowns: saved?.cooldowns && typeof saved.cooldowns === 'object' ? saved.cooldowns : {},
+      activeHighAlerts: saved?.activeHighAlerts && typeof saved.activeHighAlerts === 'object' ? saved.activeHighAlerts : {},
       candidates: Array.isArray(saved?.candidates) ? saved.candidates : [],
       heldWarnings: [],
       heldScanAt: null,
@@ -421,12 +448,15 @@ export class CrimePumpRadar {
 
       const candidateSymbols = new Set(eligible.map(item => item.sym));
       const strategyLongs = new Set(this.getStrategyLongs());
+      const activeHighSyms = new Set(Object.keys(this.state.activeHighAlerts || {}));
       const heldRows = uniqueRows.filter(item => heldSymbols.has(item.sym) || strategyLongs.has(item.sym));
+      const trackedHighRows = market.filter(item => activeHighSyms.has(item.sym));
       const strategyTops = [];
       const entryCandidates = [];
-      const inspect = new Map([...heldRows, ...eligible].map(item => [item.sym, item]));
+      const inspect = new Map([...heldRows, ...trackedHighRows, ...eligible].map(item => [item.sym, item]));
       const heldWarnings = [];
       const scored = [];
+      const scoredBySym = new Map();
       const newAlerts = [];
       for (const item of inspect.values()) {
         let metrics = { oiUSD: 0, fundingRate: 0, whaleCvd: null };
@@ -453,12 +483,13 @@ export class CrimePumpRadar {
           this.state.prevOi[item.sym] = { oiUSD: Number(metrics.oiUSD), at: tNow };
         }
         if (!cand) continue;
+        scoredBySym.set(cand.symbol, cand);
         const warning = crimeMarketWarning(cand);
         if (strategyLongs.has(item.sym) && warning === 'TOP') strategyTops.push(cand);
         if (candidateSymbols.has(item.sym) && !warning && cand.score >= this.alertMinScore &&
             metrics?.oiUSD > 0 && metrics.marketDataComplete === true) entryCandidates.push(cand);
         if (heldSymbols.has(item.sym) && crimeMarketWarning(cand)) heldWarnings.push(cand);
-        if (candidateSymbols.has(item.sym) && cand.score >= 45) scored.push(cand);
+        if ((candidateSymbols.has(item.sym) || activeHighSyms.has(item.sym)) && cand.score >= 45) scored.push(cand);
       }
 
       scored.sort((a, b) => b.score - a.score);
@@ -476,6 +507,31 @@ export class CrimePumpRadar {
 
       this.onTradingScan({at:tNow, tops:strategyTops, entries:entryCandidates.sort((a,b)=>b.score-a.score)});
 
+      // Detect downgrades from 크라임 후보 (>= alertMinScore) -> 관찰 후보 (WATCH, 55..alertMinScore-1)
+      const downgrades = [];
+      for (const [sym, prev] of Object.entries(this.state.activeHighAlerts || {})) {
+        const cur = scoredBySym.get(sym);
+        if (!cur || tNow - (Number(prev?.at) || 0) > 24 * 3600_000) {
+          delete this.state.activeHighAlerts[sym];
+          continue;
+        }
+        if (cur.topWarning) {
+          delete this.state.activeHighAlerts[sym];
+          continue;
+        }
+        if (cur.score < this.alertMinScore) {
+          delete this.state.activeHighAlerts[sym];
+          if (cur.stage === 'WATCH' || (cur.stage !== 'OVERHEATED' && cur.score >= 55 && cur.score < this.alertMinScore)) {
+            downgrades.push({ cand: cur, prev });
+          }
+        }
+      }
+      for (const c of qualified) {
+        if (!c.topWarning && c.score >= this.alertMinScore) {
+          this.state.activeHighAlerts[c.symbol] = { score: c.score, at: tNow, lastPrice: c.lastPrice };
+        }
+      }
+
       if (this.sendTelegram) {
         for (const c of qualified) {
           const cdKey = `${c.symbol}:${c.topWarning ? 'TOP' : 'CAND'}`;
@@ -486,6 +542,19 @@ export class CrimePumpRadar {
           try {
             await this.sendText(formatCrimeRadarAlert(c));
             this.log(`ALERT ${c.symbol} score=${c.score}`);
+          } catch (e) {
+            this.log(`SEND_FAILED ${e?.message || e}`);
+          }
+        }
+        for (const { cand, prev } of downgrades) {
+          const cdKey = `${cand.symbol}:DOWNGRADE`;
+          const lastSent = Number(this.state.cooldowns[cdKey]) || 0;
+          if (this.cooldownMs > 0 && tNow - lastSent < this.cooldownMs) continue;
+          this.state.cooldowns[cdKey] = tNow;
+          newAlerts.push({ ...cand, downgradedFrom: prev.score, alertType: 'DOWNGRADE_TO_WATCH' });
+          try {
+            await this.sendText(formatCrimeDowngradeAlert(cand, prev, this.alertMinScore));
+            this.log(`DOWNGRADE ${cand.symbol} ${prev.score}->${cand.score}`);
           } catch (e) {
             this.log(`SEND_FAILED ${e?.message || e}`);
           }
