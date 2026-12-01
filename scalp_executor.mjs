@@ -401,7 +401,7 @@ export function scalpLiveManagementOf(value){
 // The live-only names first, then the ones shared with the testnet that the live config inherits (the ladder, its final line,
 // the stop switch, leverage, score sizing, maker orders). One string: env names are not reason codes (tests/scalp_reasons).
 export const SCALP_LIVE_SIZING_ENV=Object.freeze(`SCALP_LIVE_MANAGEMENT SCALP_LIVE_CAPITAL_BASIS SCALP_LIVE_CAPITAL_CAP_USD SCALP_LIVE_MAX_MARGIN_PCT SCALP_LIVE_MAX_TOTAL_MARGIN_PCT
- SCALP_LIVE_TARGET_MARGIN_PCT SCALP_LIVE_MIN_SCORE SCALP_LIVE_MAX_OPEN SCALP_LIVE_MAX_SAME_SIDE SCALP_LIVE_DAILY_LOSS_PCT SCALP_LIVE_HARD_STOP_ROE_PCT SCALP_LIVE_MIN_FREE_MARGIN_PCT
+ SCALP_LIVE_TARGET_MARGIN_PCT SCALP_LIVE_MIN_SCORE SCALP_LIVE_MAX_OPEN SCALP_LIVE_MAX_SAME_SIDE SCALP_LIVE_DAILY_REALIZED_LOSS_PCT SCALP_LIVE_DAILY_LOSS_PCT SCALP_LIVE_HARD_STOP_ROE_PCT SCALP_LIVE_MIN_FREE_MARGIN_PCT
  SCALP_LIVE_MAX_SPREAD_PCT SCALP_LIVE_PRE_FUNDING_WINDOW_MIN SCALP_LIVE_PRE_FUNDING_EXTREME_PCT SCALP_LIVE_SCALE_IN_MARKET_FALLBACK SCALP_LIVE_SCALE_IN_RETRY_SLIP_PCT SCALP_LIVE_PUMP_ALERTS
  SCALP_STOP_LOSS SCALP_EMERGENCY_STOP_ROE_PCT SCALP_LADDER_SPACING_MIN_PCT SCALP_LADDER_TP_PCT SCALP_LADDER_MAX_HOLD_MIN SCALP_LADDER_MAKER_WAIT_MS SCALP_LEVERAGE SCALP_ADAPTIVE_LEVERAGE
  SCALP_MIN_SCORE SCALP_SCORE_TIERS SCALP_SCORE_TIER_SIZING SCALP_SESSION_WEIGHTING SCALP_SESSION_EU_MULT SCALP_SESSION_US_MULT SCALP_MAKER_ENTRY SCALP_MAKER_EXIT SCALP_RISK_PCT`.split(/\s+/).filter(Boolean));
@@ -426,11 +426,19 @@ export function scalpLiveExecConfig(env=process.env){
   balanceCapUSD:n('SCALP_LIVE_CAPITAL_CAP_USD',SCALP_LIVE_DEFAULTS.balanceCapUSD,0,1e7),
   capitalBasis:scalpLiveCapitalBasis(env.SCALP_LIVE_CAPITAL_BASIS),
   minScore:n('SCALP_LIVE_MIN_SCORE',base.minScore,0,100),
-  maxOpen:n('SCALP_LIVE_MAX_OPEN',3,1,20),
-  maxSameSide:n('SCALP_LIVE_MAX_SAME_SIDE',2,1,10),
+  // Position count / same-side count = the testnet's (user 2026-12-01 10:13 "조건이랑 여러 가지 그대로 옮겨서", 10:19 "그럼 그렇게
+  // 진행해줘"; was 3 / 2): no count cap by default, 4 per side; the 60 % total and 40 % free-margin rails limit instead.
+  maxOpen:n('SCALP_LIVE_MAX_OPEN',base.maxOpen,0,200),
+  maxSameSide:n('SCALP_LIVE_MAX_SAME_SIDE',base.maxSameSide,0,50),
   maxMarginPct:n('SCALP_LIVE_MAX_MARGIN_PCT',SCALP_LIVE_DEFAULTS.maxMarginPct,1,50),
   maxTotalMarginPct:n('SCALP_LIVE_MAX_TOTAL_MARGIN_PCT',SCALP_LIVE_DEFAULTS.maxTotalMarginPct,1,80),
+  // The CURRENT management's open-risk budget only (entry OPEN_RISK_LIMIT and repeat scale-in room, % of the basis). Since
+  // 2026-12-01 it no longer sets the day stop: that is dailyRealizedLossPct below.
   dailyLossPct:n('SCALP_LIVE_DAILY_LOSS_PCT',3,0.5,15),
+  // Day stop (user 2026-12-01 10:19 "그럼 그렇게 진행해줘"; replaces realized + unrealized <= 3 % of the basis): today's (KST)
+  // closed scalp trades net of fees, open positions left out, reaching this % of the account equity read then -> new first
+  // entries stop for the day; open ladders keep being managed.
+  dailyRealizedLossPct:n('SCALP_LIVE_DAILY_REALIZED_LOSS_PCT',5,1,20),
   profitOnlyTargetMarginPct:n('SCALP_LIVE_TARGET_MARGIN_PCT',3.0,0.5,10),
   // Exchange-side catastrophic STOP_MARKET safety net on BingX servers when local reconcile/network stalls.
   hardStopRoePct:n('SCALP_LIVE_HARD_STOP_ROE_PCT',85,50,95),
@@ -459,7 +467,7 @@ export function scalpLiveExecConfig(env=process.env){
 export function scalpLiveConfigSummary(c,env=process.env){
  const set=k=>env?.[k]!==undefined&&String(env[k]).trim()!=='';
  return {mode:c?.mode??'OFF',refused:c?.refused??null,management:c?.management??null,capitalBasis:c?.capitalBasis??null,balanceCapUSD:Number(c?.balanceCapUSD)>0?Number(c.balanceCapUSD):null,
-  maxMarginPct:c?.maxMarginPct??null,maxTotalMarginPct:c?.maxTotalMarginPct??null,minScore:c?.minScore??null,dailyLossPct:c?.dailyLossPct??null,maxOpen:c?.maxOpen??null,maxSameSide:c?.maxSameSide??null,
+  maxMarginPct:c?.maxMarginPct??null,maxTotalMarginPct:c?.maxTotalMarginPct??null,minScore:c?.minScore??null,dailyRealizedLossPct:c?.dailyRealizedLossPct??null,dailyLossPct:c?.dailyLossPct??null,maxOpen:c?.maxOpen??null,maxSameSide:c?.maxSameSide??null,
   hardStopRoePct:c?.hardStopRoePct??null,minFreeAccountMarginPct:c?.minFreeAccountMarginPct??null,maxSpreadPct:c?.maxSpreadPct??null,stopLossEnabled:c?.stopLossEnabled!==false,
   finalLineRoePct:c?.emergencyStopRoePct??null,ladderSteps:[...TRADER_LADDER.steps],ladderCapShare:TRADER_LADDER.capShare??1,ladderSpacingMinPct:c?.ladderSpacingMinPct??null,ladderTpNetPct:c?.ladderTpNetPct??null,ladderMaxHoldMin:c?.ladderMaxHoldMin??null,
   pumpAlerts:c?.pumpAlerts===true,pumpQuick:c?.pumpQuick===true,scaleInMarketFallback:c?.scaleInMarketFallback!==false,scaleInRetrySlippagePct:c?.scaleInRetrySlippagePct??null,
@@ -3830,8 +3838,19 @@ export class ScalpExecutor{
       this.store.dailyStop={day:today,at:this.now(),lossUSD:+loss.toFixed(2),equity:snap.equityUSD,shared:true};
       this.#event('DAILY_LOSS_LIMIT',{reason:`${loss.toFixed(2)} ≤ -${this.budget.dailyLossPct}% of ${(snap.equityUSD||0).toFixed(2)} (신호+단타)`,lossUSD:+loss.toFixed(2),shared:true});
      }
+    }else if(this.execMode==='LIVE'){
+     // Real account (user 2026-12-01 10:19 "그럼 그렇게 진행해줘", both managements): today's (KST) closed scalp trades net of
+     // fees, open positions' unrealized left out, against dailyRealizedLossPct (default 5) of the account equity read now.
+     // Reached: switched off for the day (re-arm refused); open ladders keep adding / exiting (#blocked ladderAdd).
+     const realized=this.store.closed.filter(x=>kstDay(x.closedAt)===today).reduce((t,x)=>t+(Number(x.netUSD)||0),0);
+     const base=pos(funds.accountEquity)??funds.equity,pct=Number(this.config.dailyRealizedLossPct)||5;
+     if(!this.#todayStopped()&&realized<=-base*pct/100){
+      this.store.dailyStop={day:today,at:this.now(),lossUSD:+realized.toFixed(2),equity:+base.toFixed(2),rule:'REALIZED',pct};
+      this.#event('DAILY_LOSS_LIMIT',{reason:`확정 ${realized.toFixed(2)} ≤ -${pct}% of 순자산 ${base.toFixed(2)}`,lossUSD:+realized.toFixed(2)});
+      this.disarm('DAILY_LOSS_LIMIT');
+     }
     }else{
-     // Alone: the scalp's own numbers and 3 %, disarmed as before.
+     // Alone (testnet without the shared budget): the scalp's own numbers and 3 %, disarmed as before.
      const realized=this.store.closed.filter(x=>kstDay(x.closedAt)===today).reduce((t,x)=>t+(Number(x.netUSD)||0),0),total=realized+unrealized,pct=this.config.dailyLossPct;
      if(!this.#todayStopped()&&total<=-funds.equity*pct/100){
       this.store.dailyStop={day:today,at:this.now(),lossUSD:+total.toFixed(2),equity:funds.equity};
@@ -4056,7 +4075,7 @@ export class ScalpExecutor{
    settings:{interval:c.interval,sides:c.sides,moveWindow:SCALP_DEFAULTS.moveWindow,extremeWithin:SCALP_DEFAULTS.extremeWithin,...c.settings,squeezeFundingPct:c.squeezeFundingPct,squeezeOiChange30mPct:c.squeezeOiChange30mPct,btcGuard5mPct:SCALP_BTC_GUARD_5M_PCT,btcGuard15mPct:SCALP_BTC_GUARD_15M_PCT,btcGuardRelease5mPct:c.btcGuardRelease5mPct??SCALP_BTC_GUARD_RELEASE_5M_PCT,autoShiftTargets:c.autoShiftTargets!==false,maxSameSide:c.maxSameSide??4,trendFilter:c.trendMode==='on',trendMode:c.trendMode,minNetRR:c.minNetRR,maxHoldMin:c.stopLossEnabled===false?null:c.maxHoldMs/60000,
     earlyTakeProfitMin:c.stopLossEnabled===false?(c.earlyFallbackMin??PROFIT_ONLY_EARLY_EXIT_MIN):EARLY_TAKE_PROFIT_MS/60000,profitHoldTargetMin:c.stopLossEnabled===false?SCALP_PROFIT_HOLD_TARGET_MIN:null,minProfitRoePct:c.stopLossEnabled===false?(c.minProfitRoePct??SCALP_MIN_PROFIT_ROE_PCT):null,partialTakeFrac:c.partialTakeFrac??SCALP_PARTIAL_TAKE_FRAC,profitOnlyMaxHoldMin:c.profitOnlyMaxHoldMin??240,makerEntry:c.makerEntry!==false,makerExit:c.makerExit!==false,adaptiveLeverage:c.adaptiveLeverage!==false,profitOnlyTargetMarginPct:c.profitOnlyTargetMarginPct??SCALP_PROFIT_ONLY_TARGET_MARGIN_PCT,
     reversalRecheckMin:REVERSAL_RECHECK_MS/60000,riskPct:c.riskPct,maxOpen:c.maxOpen,leverage:c.leverage,
-    maxMarginPct:c.maxMarginPct,maxTotalMarginPct:this.budget?this.budget.marginCapPct:c.maxTotalMarginPct,dailyLossPct:this.budget?this.budget.dailyLossPct:c.dailyLossPct,sharedBudget:Boolean(this.budget),maxDriftPct:c.maxDriftPct,driftMovePct:c.driftMovePct,stopKeepPct:c.stopKeepPct,maxDriftAtr:c.maxDriftAtr,universeSize:c.universeSize,balanceCapUSD:c.balanceCapUSD||null,capitalBasis:c.capitalBasis||'EQUITY',
+    maxMarginPct:c.maxMarginPct,maxTotalMarginPct:this.budget?this.budget.marginCapPct:c.maxTotalMarginPct,dailyLossPct:this.budget?this.budget.dailyLossPct:c.dailyLossPct,dailyRealizedLossPct:this.budget?null:c.dailyRealizedLossPct??null,sharedBudget:Boolean(this.budget),maxDriftPct:c.maxDriftPct,driftMovePct:c.driftMovePct,stopKeepPct:c.stopKeepPct,maxDriftAtr:c.maxDriftAtr,universeSize:c.universeSize,balanceCapUSD:c.balanceCapUSD||null,capitalBasis:c.capitalBasis||'EQUITY',
     zoneSignals:c.zoneSignals===true,zoneMinMovePct:c.zoneMinMovePct,zoneTouchPct:c.zoneTouchPct,pumpAlerts:c.pumpAlerts!==false&&(c.mode==='TESTNET'||(c.mode==='LIVE'&&c.allowLive===true)),pumpStrategy:this.#pumpStrategy(),pumpImmediate:this.#pumpStrategy()===SCALP_PUMP_STRATEGIES.IMMEDIATE,pumpWatchMin:this.#pumpStrategy()===SCALP_PUMP_STRATEGIES.TWO_PCT?(c.twoPctWatchMin??TWO_PCT_DEFAULTS.watchMin):PUMP_WATCH_MIN,
     // 알림 역매매·단기 (TESTNET only): on / off as it acts now, and its fixed settings.
     pumpQuick:this.#pumpQuickOn(),pumpQuickSides:[...(c.pumpQuickSides||[])],pumpQuickHoldMin:c.pumpQuickHoldMin??PUMP_QUICK_DEFAULTS.holdMin,pumpQuickTpPct:c.pumpQuickTpPct??PUMP_QUICK_DEFAULTS.tpPct,pumpQuickSlPct:c.pumpQuickSlPct??PUMP_QUICK_DEFAULTS.slPct,
@@ -4111,7 +4130,7 @@ export class ScalpExecutor{
     initialMarginUSD:num(p.initialMarginUSD),unitMarginUSD:num(p.ladder.unitMarginUSD),reserveMarginUSD:num(p.ladder.reserveMarginUSD),reserveRiskUSD:num(p.ladder.reserveRiskUSD),capitalBasisUSD:num(p.capitalBasisUSD)})),
    // The size basis in force and the last balance read (2026-12-01: remote check of the real-account scalp's sizing).
    sizing:{capitalBasis:c.capitalBasis||'EQUITY',balanceCapUSD:Number(c.balanceCapUSD)>0?Number(c.balanceCapUSD):null,maxMarginPct:c.maxMarginPct,maxTotalMarginPct:this.budget?this.budget.marginCapPct:c.maxTotalMarginPct,
-    dailyLossPct:this.budget?this.budget.dailyLossPct:c.dailyLossPct,basisUSD:num(this.funds?.equity),accountAvailableUSD:num(this.funds?.accountAvailable),accountEquityUSD:num(this.funds?.accountEquity),fundsAt:this.funds?.at??null},
+    dailyLossPct:this.budget?this.budget.dailyLossPct:c.dailyLossPct,dailyRealizedLossPct:this.budget?null:c.dailyRealizedLossPct??null,basisUSD:num(this.funds?.equity),accountAvailableUSD:num(this.funds?.accountAvailable),accountEquityUSD:num(this.funds?.accountEquity),fundsAt:this.funds?.at??null},
    ...(c.mode==='TESTNET'&&!c.stopLossEnabled?{profitHoldTargetMin:SCALP_PROFIT_HOLD_TARGET_MIN,profitCheckStartsMin:0,earlyFallbackMin:c.earlyFallbackMin??PROFIT_ONLY_EARLY_EXIT_MIN,minProfitRoePct:c.minProfitRoePct??SCALP_MIN_PROFIT_ROE_PCT,partialTakeFrac:c.partialTakeFrac??SCALP_PARTIAL_TAKE_FRAC,profitOnlyMaxHoldMin:c.profitOnlyMaxHoldMin??240,minMovePct:c.settings?.minMovePct??null}:{}),
    stopRetirementPending:this.store.open.filter(p=>p.stopRetirementError).length,
    pendingCancels:this.store.pendingCancels.length, // 취소 대기 (count only, no order ids)

@@ -693,10 +693,10 @@ export function copyHTML(c){
  const lsSet=ls?.settings||{};
  const lsCapText=lsSet.capitalBasis==='AVAILABLE'?(lsSet.balanceCapUSD?`실시간 가용 증거금 100% (최대 $${esc(lsSet.balanceCapUSD)})`:'실시간 가용 증거금 100%'):(lsSet.balanceCapUSD?`자본 상한 $${esc(lsSet.balanceCapUSD)}`:'계좌 잔고 100%');
  const lsMgmtText=lsSet.management==='TRADER_LADDER'?' · 관리 <b>사다리 분할</b>':'';
- const liveScalpPanel=ls?`<details class="copy-controls-fold"${liveScalpOpen?' open':''}><summary data-live-scalp-toggle>되돌림 단타 · 실계좌 파일럿 <small>${ls.armed?`ON · 보유 ${(ls.positions||[]).length}/${esc(lsSet.maxOpen||3)}개`:'OFF (안전 대기)'}</small></summary>
+ const liveScalpPanel=ls?`<details class="copy-controls-fold"${liveScalpOpen?' open':''}><summary data-live-scalp-toggle>되돌림 단타 · 실계좌 파일럿 <small>${ls.armed?`ON · 보유 ${(ls.positions||[]).length}${Number(lsSet.maxOpen)>0?`/${esc(lsSet.maxOpen)}`:''}개`:'OFF (안전 대기)'}</small></summary>
   <div class="copy-controls-form">
    <p class="copy-stamp"><b>${lsCapText}</b>${lsMgmtText}${fin(lsSet.maxMarginPct)?` · 종목당 <b>${esc(lsSet.maxMarginPct)}%</b>`:''}${fin(lsSet.maxTotalMarginPct)?` · 전체 <b>${esc(lsSet.maxTotalMarginPct)}%</b>`:''} · 거래소 비상스탑 <b>−${esc(lsSet.hardStopRoePct??85)}% ROE</b> · 여유 마진 <b>${esc(lsSet.minFreeAccountMarginPct??40)}%</b> 보호</p>
-   <p class="copy-stamp">최소 <b>${esc(lsSet.minScore??70)}점</b> · 최대 <b>${esc(lsSet.maxOpen??3)}종목</b> (같은 방향 ${esc(lsSet.maxSameSide??2)}종목) · 스프레드 ≤ <b>${esc(lsSet.maxSpreadPct??0.25)}%</b> · 일일 한도 <b>−${esc(lsSet.dailyLossPct??3)}%</b> · 업데이트·재시작 시 자동 복원</p>
+   <p class="copy-stamp">최소 <b>${esc(lsSet.minScore??70)}점</b> · ${Number(lsSet.maxOpen)>0?`최대 <b>${esc(lsSet.maxOpen)}종목</b>`:'종목 수 제한 없음'}${Number(lsSet.maxSameSide)>0?` (같은 방향 ${esc(lsSet.maxSameSide)}종목)`:''} · 스프레드 ≤ <b>${esc(lsSet.maxSpreadPct??0.25)}%</b> · ${fin(lsSet.dailyRealizedLossPct)?`하루 확정 손실 <b>−${esc(lsSet.dailyRealizedLossPct)}%</b>(순자산) 시 신규 진입 정지`:`일일 한도 <b>−${esc(lsSet.dailyLossPct??3)}%</b>`} · 업데이트·재시작 시 자동 복원</p>
    ${ls.blocked&&ls.blocked!=='NOT_ARMED'?`<p class="copy-stamp">상태: <b>${esc(ls.blockedKo||ls.blocked)}</b></p>`:''}
    <p class="copy-stamp">오늘 실현 <b class="${cls(ls.stats?.todayNetUSD)}">${money(ls.stats?.todayNetUSD)}</b> · 누적 ${esc(ls.stats?.trades||0)}건 (${ls.stats?.winRatePct!=null?`${esc(ls.stats.winRatePct)}%`:'—'})</p>
    <div class="copy-controls-actions">
