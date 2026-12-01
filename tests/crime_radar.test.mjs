@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { scoreCrimeCandidate, formatCrimeRadarAlert, summarizeBingxWhaleCvd, CrimePumpRadar } from '../crime_radar.mjs';
+import { scoreCrimeCandidate, formatCrimeRadarAlert, summarizeBingxWhaleCvd, computeCrimeEntryPlan, CrimePumpRadar } from '../crime_radar.mjs';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'signal-lab-crime-radar-'));
 
@@ -351,5 +351,77 @@ test('CrimePumpRadar auto-exits held TOP_WARNING longs in profit or loss, dedupl
   assert.equal(r4.autoExits.length, 1);
   assert.equal(execCalls.length, 3);
 });
+
+test('CrimePumpRadar auto-enters new HIGH_ALERT candidates ($200~$300, 2~3x), skips held/cooldown/cap, and requires verified holdings', async t => {
+  const dir = tmp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  // Verify score-adaptive sizing within $200~$300 and 2~3x
+  const p76 = computeCrimeEntryPlan({ symbol: 'AUSDT', score: 76, lastPrice: 2.0 });
+  assert.equal(p76.marginUSD, 200);
+  assert.equal(p76.leverage, 2);
+  assert.equal(p76.slPrice, 1.76);
+  const p82 = computeCrimeEntryPlan({ symbol: 'BUSDT', score: 82, lastPrice: 2.0 });
+  assert.equal(p82.marginUSD, 250);
+  assert.equal(p82.leverage, 3);
+  const p88 = computeCrimeEntryPlan({ symbol: 'CUSDT', score: 88, lastPrice: 2.0 });
+  assert.equal(p88.marginUSD, 300);
+  assert.equal(p88.leverage, 3);
+
+  const now = 1_700_000_000_000;
+  const sent = [];
+  const entries = [];
+  let holdings = null; // Unverified holdings -> must NOT enter
+  const radar = new CrimePumpRadar({
+    directory: dir,
+    enabled: true,
+    sendTelegram: true,
+    alertMinScore: 75,
+    autoEntryEnabled: true,
+    maxAutoEntryOpen: 1,
+    now: () => now,
+    fetchTickers: async () => [
+      { symbol: 'HELD-USDT', lastPrice: '1.5', quoteVolume: '12000000', priceChangePercent: '24' },
+      { symbol: 'NEW1-USDT', lastPrice: '1.25', quoteVolume: '12000000', priceChangePercent: '24' },
+      { symbol: 'NEW2-USDT', lastPrice: '0.80', quoteVolume: '12000000', priceChangePercent: '22' },
+    ],
+    fetchSymbolMetrics: async () => ({ oiUSD: 8_000_000, fundingRate: -0.0018, marketDataComplete: true }),
+    getOnchainEvents: () => [
+      { symbol: 'HELD', kind: 'INSIDER_CEX_OUTFLOW', timestamp: now - 10_000 },
+      { symbol: 'NEW1', kind: 'INSIDER_CEX_OUTFLOW', timestamp: now - 10_000 },
+      { symbol: 'NEW2', kind: 'INSIDER_CEX_OUTFLOW', timestamp: now - 10_000 },
+    ],
+    getHeldLongs: async () => holdings,
+    onCrimeEntry: async (cand, plan) => {
+      entries.push({ symbol: cand.symbol, plan });
+      return { ok: true, orderId: `ord-${entries.length}`, filledQty: 500 };
+    },
+    sendText: async text => { sent.push(text); },
+  });
+
+  // Scan 1: holdings === null -> zero auto entries
+  const r0 = await radar.scanOnce();
+  assert.equal(r0.autoEntries.length, 0);
+  assert.equal(entries.length, 0);
+
+  // Scan 2: HELDUSDT already held, maxAutoEntryOpen=1 -> enters NEW1USDT only, skips HELDUSDT and caps NEW2USDT
+  holdings = [{ symbol: 'HELDUSDT', inProfit: true, openedAt: now - 60_000 }];
+  const r1 = await radar.scanOnce();
+  assert.equal(r1.autoEntries.length, 1);
+  assert.equal(entries[0].symbol, 'NEW1USDT');
+  assert.ok(entries[0].plan.marginUSD >= 200 && entries[0].plan.marginUSD <= 300);
+  assert.ok(entries[0].plan.leverage >= 2 && entries[0].plan.leverage <= 3);
+  assert.ok(sent.some(m => m.includes('실계좌 크라임 후보 자동 진입') && m.includes('NEW1USDT')));
+
+  // Scan 3: NEW1USDT now held -> no duplicate entry
+  holdings = [
+    { symbol: 'HELDUSDT', inProfit: true, openedAt: now - 60_000 },
+    { symbol: 'NEW1USDT', inProfit: false, openedAt: now },
+  ];
+  const r2 = await radar.scanOnce();
+  assert.equal(r2.autoEntries.length, 0);
+  assert.equal(entries.length, 1);
+});
+
 
 

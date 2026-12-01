@@ -376,6 +376,64 @@ export function formatCrimeAutoExitAlert(cand, held = null, result = null) {
   return lines.join('\n');
 }
 
+export function computeCrimeEntryPlan(cand, {
+  minMarginUSD = 200,
+  maxMarginUSD = 300,
+  minLeverage = 2,
+  maxLeverage = 3,
+  slPct = 12,
+} = {}) {
+  const minM = Math.max(10, Number(minMarginUSD) || 200);
+  const maxM = Math.max(minM, Number(maxMarginUSD) || 300);
+  const minL = Math.max(1, Math.min(20, Math.round(Number(minLeverage) || 2)));
+  const maxL = Math.max(minL, Math.min(20, Math.round(Number(maxLeverage) || 3)));
+  const score = Number(cand?.score) || 0;
+  let marginUSD = minM;
+  let leverage = minL;
+  if (score >= 85) {
+    marginUSD = maxM;
+    leverage = maxL;
+  } else if (score >= 80) {
+    marginUSD = Math.round((minM + maxM) / 2);
+    leverage = maxL;
+  }
+  const price = Number(cand?.lastPrice) || 0;
+  const sl = Number(slPct) > 0 && price > 0
+    ? Number((price * (1 - Number(slPct) / 100)).toPrecision(6))
+    : null;
+  return {
+    symbol: cand?.symbol || '',
+    side: 'LONG',
+    marginUSD,
+    leverage,
+    notionalUSD: Math.round(marginUSD * leverage),
+    marginMode: 'CROSSED',
+    slPct: Number(slPct) > 0 ? Number(slPct) : 0,
+    slPrice: sl,
+  };
+}
+
+export function formatCrimeAutoEntryAlert(cand, plan, result = null) {
+  if (!cand || !plan) return '';
+  const ok = Boolean(result?.ok);
+  const execLine = ok
+    ? `시장가 진입 완료 · 수량 ${result?.filledQty ?? result?.plan?.qty ?? '-'}${plan.slPrice ? ` · 손절가 $${plan.slPrice} (-${plan.slPct}%)` : ''}`
+    : `진입 실패 (${result?.error || result?.message || 'UNKNOWN'})`;
+  const lines = [
+    `${ok ? '🚀' : '⚠️'} [실계좌 크라임 후보 자동 진입${ok ? '' : ' 실패'}] ${cand.symbol} · ${cand.score}점`,
+    '━━━━━━━━━━━━━━━━━━',
+    `• 종목: ${cand.symbol} (실계좌 롱 · ${plan.marginMode === 'ISOLATED' ? '격리' : '교차'})`,
+    `• 진입: 증거금 $${plan.marginUSD} · 레버리지 ${plan.leverage}배 (명목 약 $${plan.notionalUSD})`,
+    `• 가격: $${cand.lastPrice} (24h ${cand.change24hPct >= 0 ? '+' : ''}${cand.change24hPct}%)`,
+    `• 체결: ${execLine}`,
+    `• 근거: ${(cand.reasons || []).join(' · ')}`,
+    `• 의미: ${ok
+      ? '크라임 후보 신규 등록으로 실계좌 롱 자동 진입을 완료했습니다. 고점경보 발생 시 절반 익절+본전 스탑이 자동 작동합니다.'
+      : '크라임 후보 신규 등록으로 자동 진입을 시도했으나 거절/실패했습니다. 잔고·증거금·포지션 상태를 확인해 주세요.'}`,
+  ];
+  return lines.join('\n');
+}
+
 function readJsonSafe(file, fallback) {
   try { if (file && fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
   return fallback;
@@ -405,6 +463,10 @@ export class CrimePumpRadar {
     maxInspect = 25,
     autoExitEnabled = false,
     autoExitCooldownMs = 12 * 3600_000,
+    autoEntryEnabled = false,
+    autoEntryCooldownMs = 24 * 3600_000,
+    maxAutoEntryOpen = 3,
+    autoEntryConfig = {},
     fetchTickers = async () => [],
     fetchSymbolMetrics = async () => ({ oiUSD: 0, fundingRate: 0 }),
     getOnchainEvents = () => [],
@@ -412,6 +474,7 @@ export class CrimePumpRadar {
     getStrategyLongs = () => [],
     onTradingScan = () => {},
     onHeldTopWarning = null,
+    onCrimeEntry = null,
     sendText = async () => {},
     log = () => {},
     now = () => Date.now(),
@@ -424,6 +487,10 @@ export class CrimePumpRadar {
     this.maxInspect = Math.max(5, Math.min(60, Number(maxInspect) || 25));
     this.autoExitEnabled = Boolean(autoExitEnabled);
     this.autoExitCooldownMs = Number(autoExitCooldownMs) >= 0 ? Number(autoExitCooldownMs) : 12 * 3600_000;
+    this.autoEntryEnabled = Boolean(autoEntryEnabled);
+    this.autoEntryCooldownMs = Number(autoEntryCooldownMs) >= 0 ? Number(autoEntryCooldownMs) : 24 * 3600_000;
+    this.maxAutoEntryOpen = Math.max(1, Math.min(10, Number(maxAutoEntryOpen) || 3));
+    this.autoEntryConfig = autoEntryConfig && typeof autoEntryConfig === 'object' ? { ...autoEntryConfig } : {};
     this.fetchTickers = fetchTickers;
     this.fetchSymbolMetrics = fetchSymbolMetrics;
     this.getOnchainEvents = getOnchainEvents;
@@ -431,6 +498,7 @@ export class CrimePumpRadar {
     this.getStrategyLongs = getStrategyLongs;
     this.onTradingScan = onTradingScan;
     this.onHeldTopWarning = typeof onHeldTopWarning === 'function' ? onHeldTopWarning : null;
+    this.onCrimeEntry = typeof onCrimeEntry === 'function' ? onCrimeEntry : null;
     this.sendText = sendText;
     this.log = log;
     this.now = now;
@@ -442,6 +510,8 @@ export class CrimePumpRadar {
       cooldowns: saved?.cooldowns && typeof saved.cooldowns === 'object' ? saved.cooldowns : {},
       activeHighAlerts: saved?.activeHighAlerts && typeof saved.activeHighAlerts === 'object' ? saved.activeHighAlerts : {},
       autoExitedPositions: saved?.autoExitedPositions && typeof saved.autoExitedPositions === 'object' ? saved.autoExitedPositions : {},
+      autoEnteredActive: saved?.autoEnteredActive && typeof saved.autoEnteredActive === 'object' ? saved.autoEnteredActive : {},
+      autoEntryCooldowns: saved?.autoEntryCooldowns && typeof saved.autoEntryCooldowns === 'object' ? saved.autoEntryCooldowns : {},
       candidates: Array.isArray(saved?.candidates) ? saved.candidates : [],
       heldWarnings: [],
       heldScanAt: null,
@@ -582,6 +652,9 @@ export class CrimePumpRadar {
           const sym = key.replace(/:LONG$/, '');
           if (!heldSymbols.has(sym)) delete this.state.autoExitedPositions[key];
         }
+        for (const sym of Object.keys(this.state.autoEnteredActive || {})) {
+          if (!heldSymbols.has(sym)) delete this.state.autoEnteredActive[sym];
+        }
       }
 
       const autoExits = [];
@@ -622,6 +695,49 @@ export class CrimePumpRadar {
         }
       }
 
+      const autoEntries = [];
+      if (this.autoEntryEnabled && this.onCrimeEntry && holds !== null) {
+        let enteredThisScan = 0;
+        for (const cand of entryCandidates) {
+          if (enteredThisScan >= 2) break;
+          if (Object.keys(this.state.autoEnteredActive || {}).length >= this.maxAutoEntryOpen) break;
+          if (heldSymbols.has(cand.symbol) || this.state.autoEnteredActive[cand.symbol]) continue;
+          const lastEntered = Number(this.state.autoEntryCooldowns?.[cand.symbol]) || 0;
+          if (this.autoEntryCooldownMs > 0 && tNow - lastEntered < this.autoEntryCooldownMs) continue;
+          const plan = computeCrimeEntryPlan(cand, this.autoEntryConfig);
+          let res;
+          try {
+            res = await this.onCrimeEntry(cand, plan);
+          } catch (e) {
+            res = { ok: false, error: e?.code || e?.message || 'AUTO_ENTRY_FAILED', message: e?.message };
+          }
+          if (res?.ok) {
+            enteredThisScan++;
+            heldSymbols.add(cand.symbol);
+            this.state.autoEnteredActive[cand.symbol] = {
+              at: tNow,
+              score: cand.score,
+              marginUSD: plan.marginUSD,
+              leverage: plan.leverage,
+              orderId: res?.orderId || null,
+            };
+            this.state.autoEntryCooldowns[cand.symbol] = tNow;
+          } else {
+            // Short 1h retry backoff on failure (e.g. insufficient margin / copy lane conflict) to avoid scan spam
+            this.state.autoEntryCooldowns[cand.symbol] = tNow - Math.max(0, this.autoEntryCooldownMs - 3600_000);
+          }
+          autoEntries.push({ symbol: cand.symbol, plan, ...res });
+          this.log(`AUTO_ENTRY ${cand.symbol} ok=${Boolean(res?.ok)} margin=$${plan.marginUSD} lev=${plan.leverage}x err=${res?.error || ''}`);
+          if (this.sendTelegram) {
+            try {
+              await this.sendText(formatCrimeAutoEntryAlert(cand, plan, res));
+            } catch (e) {
+              this.log(`SEND_FAILED ${e?.message || e}`);
+            }
+          }
+        }
+      }
+
       if (this.sendTelegram) {
         for (const c of qualified) {
           const cdKey = `${c.symbol}:${c.topWarning ? 'TOP' : 'CAND'}`;
@@ -652,12 +768,12 @@ export class CrimePumpRadar {
       }
 
       this.#save();
-      return { ok: true, inspected: eligible.length, candidates: this.state.candidates, alerts: newAlerts, autoExits };
+      return { ok: true, inspected: eligible.length, candidates: this.state.candidates, alerts: newAlerts, autoExits, autoEntries };
     } catch (e) {
       this.onTradingScan({at:tNow, tops:[], entries:[]});
       this.state.lastError = e?.message || 'SCAN_FAILED';
       this.#save();
-      return { ok: false, error: this.state.lastError, candidates: this.state.candidates, alerts: [], autoExits: [] };
+      return { ok: false, error: this.state.lastError, candidates: this.state.candidates, alerts: [], autoExits: [], autoEntries: [] };
     }
   }
 
@@ -681,6 +797,9 @@ export class CrimePumpRadar {
       alertMinScore: this.alertMinScore,
       autoExitEnabled: this.autoExitEnabled,
       autoExitedCount: Object.keys(this.state.autoExitedPositions || {}).length,
+      autoEntryEnabled: this.autoEntryEnabled,
+      autoEnteredActiveCount: Object.keys(this.state.autoEnteredActive || {}).length,
+      maxAutoEntryOpen: this.maxAutoEntryOpen,
       lastScanAt: this.state.lastScanAt || null,
       lastError: this.state.lastError || null,
       candidates: this.state.candidates,
