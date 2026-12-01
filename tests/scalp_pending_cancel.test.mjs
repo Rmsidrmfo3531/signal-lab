@@ -58,7 +58,7 @@ function make({v=venue(),clock={t:T0},config={},directory=null,live=false}={}){
   balance:async()=>({equity:3000,available:2700}),now:()=>clock.t,log:()=>{}});
  return {v,ex,clock};
 }
-const tmpDir=()=>fs.mkdtempSync(path.join(process.env.SIGNAL_LAB_DATA_DIR||os.tmpdir(),'scalp-pending-cancel-'));
+const tmpDir=()=>fs.mkdtempSync(path.join(os.tmpdir(),'scalp-pending-cancel-'));
 // A quick-fade trade on SOL closed at its deadline (in profit, so nothing else holds the next entry back).
 async function closedQuickFade({cancelDown=0,...o}={}){
  const s=make(o),{v,ex,clock}=s;ex.arm();
