@@ -405,3 +405,57 @@ test('OnchainWhaleMonitor.huntRotatingBatch rotates through BingX symbols, respe
 
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('OnchainWhaleMonitor excludes all majors, applies dynamic 24h-volume impact threshold, and auto-tracks split child wallets', async () => {
+  const dir = tmp();
+  const sent = [];
+  const nowSec = Math.floor(Date.now() / 1000);
+  const binance = '0x28c6c06298d514db089934071355e5743bf21d60';
+  const insider = '0x1111111111111111111111111111111111111111';
+  const splitChild = '0x2222222222222222222222222222222222222222';
+
+  const mockFetch = async () => ({
+    ok: true,
+    json: async () => ({
+      status: '1',
+      result: [
+        // 1) Huge $20M ETH move -> excluded major, must NOT alert
+        { hash: '0xeth_huge', from: insider, to: binance, value: String(10_000n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'ETH', contractAddress: '0xeth', timeStamp: String(nowSec - 60) },
+        // 2) Small-cap TINY ($3M 24h vol -> 1% dynamic min = $30K): $45K CEX inflow (1.5% of daily vol!) -> MUST alert!
+        { hash: '0xtiny_dump', from: insider, to: binance, value: String(45_000n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'TINY', contractAddress: '0xtiny', timeStamp: String(nowSec - 40) },
+        // 3) Split child wallet: insider splits $20K TINY (>= 0.5x $30K = $15K) to fresh splitChild -> silently registered as AUTO_ALT!
+        { hash: '0xtiny_split', from: insider, to: splitChild, value: String(20_000n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'TINY', contractAddress: '0xtiny', timeStamp: String(nowSec - 20) },
+      ],
+    }),
+  });
+
+  const mon = new OnchainWhaleMonitor({
+    directory: dir,
+    enabled: true,
+    onlyListedSymbols: true,
+    etherscanApiKey: 'test-key',
+    minUSD: 250_000,
+    cooldownMs: 0,
+    fetchImpl: mockFetch,
+    tickerOf: async sym => {
+      if (sym === 'ETHUSDT') return { price: 2000, quoteVolume24h: 10_000_000_000 };
+      if (sym === 'TINYUSDT') return { price: 1, quoteVolume24h: 3_000_000 };
+      return null;
+    },
+    sendText: async text => { sent.push(text); },
+  });
+  mon.addWallet({ address: insider, chain: 'bsc', label: 'TINY 내부자', tag: 'INSIDER' });
+
+  const r = await mon.pollOnce();
+  assert.equal(r.alerts.some(a => a.symbol === 'ETH'), false, 'all majors must be excluded regardless of size');
+  const tinyHit = r.alerts.find(a => a.symbol === 'TINY' && a.kind === 'INSIDER_CEX_INFLOW');
+  assert.ok(tinyHit, 'small-cap $45K move (1.5% of $3M vol) must alert via dynamic impact threshold');
+  assert.equal(tinyHit.volImpactPct, 1.5);
+  assert.ok(sent.some(t => t.includes('24h 거래대금의 1.5%')));
+
+  const alt = mon.status().wallets.find(w => w.address === splitChild);
+  assert.ok(alt, 'split child wallet receiving 0.5x impact chunk must be auto-tracked');
+  assert.equal(alt.tag, 'AUTO_ALT');
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});

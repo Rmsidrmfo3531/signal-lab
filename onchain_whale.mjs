@@ -252,8 +252,23 @@ export const NATIVE_QUOTE_MAP = Object.freeze({
   WPOL: 'POLUSDT',
   WMATIC: 'POLUSDT',
 });
-export const MEGA_CAP_SYMBOLS = new Set(['BTC', 'WBTC', 'ETH', 'WETH', 'STETH', 'WSTETH', 'SOL', 'WSOL', 'BNB', 'WBNB', 'XRP']);
-export const MEGA_CAP_MIN_USD = 5_000_000;
+export const EXCLUDED_MAJOR_SYMBOLS = new Set([
+  'BTC', 'WBTC', 'ETH', 'WETH', 'STETH', 'WSTETH', 'SOL', 'WSOL', 'BNB', 'WBNB',
+  'XRP', 'DOGE', 'ADA', 'TRX', 'AVAX', 'LINK', 'DOT', 'LTC', 'BCH', 'SUI',
+  'TON', 'UNI', 'ATOM', 'NEAR', 'APT', 'ARB', 'OP',
+]);
+
+/**
+ * Compute a per-coin dynamic market-impact USD threshold from its 24h trading volume.
+ * Small-cap coins ($2M vol) trigger at ~$25K (~1% of daily vol); larger mid-caps scale up to capUSD.
+ */
+export function computeImpactMinUSD(quoteVolume24hUSD, { capUSD = 250_000, floorUSD = 25_000, pct = 0.01 } = {}) {
+  const cap = Number(capUSD) > 0 ? Number(capUSD) : 250_000;
+  const floor = Math.min(cap, Math.max(5_000, Number(floorUSD) || 25_000));
+  const vol = Number(quoteVolume24hUSD);
+  if (!(vol > 0)) return cap;
+  return Math.round(Math.max(floor, Math.min(cap, vol * pct)));
+}
 
 /** Format an on-chain whale/insider event into a clean, aligned Korean Telegram alert card. */
 export function formatOnchainAlert(ev) {
@@ -290,13 +305,14 @@ export function formatOnchainAlert(ev) {
   };
   const valPart = ev.usdValue != null ? `${fmtUsd(ev.usdValue)} (${fmtQty(ev.amount)} ${sym})` : `${fmtQty(ev.amount)} ${sym}`;
   const supPart = ev.supplyPct != null ? ` · 유통량 ${ev.supplyPct.toFixed(2)}%` : '';
+  const volPart = ev.volImpactPct != null ? ` · 24h 거래대금의 ${ev.volImpactPct.toFixed(1)}%` : '';
   const txBase = EXPLORER_TX_BASE[ev.chain] || '';
   const lines = [
     headlineMap[ev.kind] || `[온체인] ${sym} (${chainTag})`,
     '━━━━━━━━━━━━━━━━━━',
     `• 종목: ${pairSym} (${chainTag})`,
     `• 신호: ${signalMap[ev.kind] || ev.kind}`,
-    `• 규모: ${valPart}${supPart}`,
+    `• 규모: ${valPart}${volPart}${supPart}`,
     `• 이동: ${ev.fromLabel} ${shortAddr(ev.from)}`,
     `      → ${ev.toLabel} ${shortAddr(ev.to)}`,
     `• 의미: ${hintMap[ev.kind] || ''}`,
@@ -544,6 +560,7 @@ export class OnchainWhaleMonitor {
     maxAutoWallets = 80,
     fetchImpl = globalThis.fetch,
     priceOf = async () => null,
+    tickerOf = null,
     sendText = async () => {},
     log = () => {},
     now = () => Date.now(),
@@ -564,6 +581,7 @@ export class OnchainWhaleMonitor {
     this.maxAutoWallets = Math.max(10, Math.min(200, Number(maxAutoWallets) || 80));
     this.fetchImpl = fetchImpl;
     this.priceOf = priceOf;
+    this.tickerOf = typeof tickerOf === 'function' ? tickerOf : null;
     this.sendText = sendText;
     this.log = log;
     this.now = now;
@@ -1014,13 +1032,14 @@ export class OnchainWhaleMonitor {
     return out;
   }
 
-  async #maybeDiscoverWallet(ev, cexWallets) {
+  async #maybeDiscoverWallet(ev, cexWallets, { minSplitUSD = null } = {}) {
     if (!this.autoDiscover || !ev) return null;
     const ch = normalizeChain(ev.chain);
     const isCexAddr = a => Boolean(cexWallets[a] || (ch !== 'solana' && cexWallets[a.toLowerCase()]));
+    const splitFloor = Number(minSplitUSD) > 0 ? Number(minSplitUSD) : this.minUSD;
 
-    // Case A: Watched insider/whale sends large size to a fresh unknown wallet ("지갑갈이" alt wallet)
-    if (ev.kind === 'INSIDER_MOVE' && ev.fromWatchLabel && !ev.toWatchLabel && !ev.toCex && Number(ev.usdValue) >= this.minUSD) {
+    // Case A: Watched insider/whale sends large size to a fresh unknown wallet ("지갑갈이/지갑 분산" alt wallet)
+    if (ev.kind === 'INSIDER_MOVE' && ev.fromWatchLabel && !ev.toWatchLabel && !ev.toCex && Number(ev.usdValue) >= splitFloor) {
       const addr = ev.to;
       if (!addr || ZERO_OR_BURN_ADDRS.has(addr.toLowerCase()) || isCexAddr(addr)) return null;
       const existing = this.watch.wallets.find(w => normalizeChain(w.chain) === ch && normalizeAddress(w.address, ch) === addr);
@@ -1173,14 +1192,16 @@ export class OnchainWhaleMonitor {
           else if (s) recvTargets.push(l);
         }
 
-        const wMin = Number(watch.minUSD) >= 0 && watch.minUSD !== null && watch.minUSD !== '' ? Math.min(dexThreshold, Number(watch.minUSD)) : dexThreshold;
-        if (sentQuoteUsd >= wMin && recvTargets.length && !sentTargets.length) {
+        const wMin = Number(watch.minUSD) > 0 && watch.minUSD !== null && watch.minUSD !== '' ? Math.min(dexThreshold, Number(watch.minUSD)) : dexThreshold;
+        if (recvTargets.length && !sentTargets.length && sentQuoteUsd > 0) {
           const tgt = recvTargets.sort((a, b) => Number(b.amount) - Number(a.amount))[0];
           const sym = String(tgt.symbol || '').toUpperCase().replace(/USDT$/, '');
-          if (this.onlyListedSymbols) {
-            const listedPx = sym ? await Promise.resolve(this.priceOf(`${sym}USDT`)).catch(() => null) : null;
-            if (!(Number(listedPx) > 0)) { consumedTxHashes.add(txHash); this.state.seenTx.push(swapKey); break; }
-          }
+          if (EXCLUDED_MAJOR_SYMBOLS.has(sym)) { consumedTxHashes.add(txHash); this.state.seenTx.push(swapKey); break; }
+          const tk = await this.#resolveTicker(sym);
+          if (this.onlyListedSymbols && !(tk.price > 0)) { consumedTxHashes.add(txHash); this.state.seenTx.push(swapKey); break; }
+          const dynDexMin = computeImpactMinUSD(tk.quoteVolume24h, { capUSD: wMin, floorUSD: 20_000, pct: 0.008 });
+          if (sentQuoteUsd < dynDexMin) continue;
+          const volImpactPct = tk.quoteVolume24h > 0 ? Math.round((sentQuoteUsd / tk.quoteVolume24h) * 1000) / 10 : null;
           swapEvents.push({
             kind: 'INSIDER_DEX_BUY',
             severity: 'HIGH',
@@ -1197,6 +1218,7 @@ export class OnchainWhaleMonitor {
             amount: Number(tgt.amount),
             priceUSD: Number(tgt.amount) > 0 ? sentQuoteUsd / Number(tgt.amount) : null,
             usdValue: Math.round(sentQuoteUsd * 100) / 100,
+            volImpactPct,
             supplyPct: null,
             txHash,
             timestamp: Number(tgt.timestamp) || tNow,
@@ -1205,13 +1227,15 @@ export class OnchainWhaleMonitor {
           this.state.seenTx.push(swapKey);
           break;
         }
-        if (recvQuoteUsd >= wMin && sentTargets.length && !recvTargets.length) {
+        if (sentTargets.length && !recvTargets.length && recvQuoteUsd > 0) {
           const tgt = sentTargets.sort((a, b) => Number(b.amount) - Number(a.amount))[0];
           const sym = String(tgt.symbol || '').toUpperCase().replace(/USDT$/, '');
-          if (this.onlyListedSymbols) {
-            const listedPx = sym ? await Promise.resolve(this.priceOf(`${sym}USDT`)).catch(() => null) : null;
-            if (!(Number(listedPx) > 0)) { consumedTxHashes.add(txHash); this.state.seenTx.push(swapKey); break; }
-          }
+          if (EXCLUDED_MAJOR_SYMBOLS.has(sym)) { consumedTxHashes.add(txHash); this.state.seenTx.push(swapKey); break; }
+          const tk = await this.#resolveTicker(sym);
+          if (this.onlyListedSymbols && !(tk.price > 0)) { consumedTxHashes.add(txHash); this.state.seenTx.push(swapKey); break; }
+          const dynDexMin = computeImpactMinUSD(tk.quoteVolume24h, { capUSD: wMin, floorUSD: 20_000, pct: 0.008 });
+          if (recvQuoteUsd < dynDexMin) continue;
+          const volImpactPct = tk.quoteVolume24h > 0 ? Math.round((recvQuoteUsd / tk.quoteVolume24h) * 1000) / 10 : null;
           swapEvents.push({
             kind: 'INSIDER_DEX_SELL',
             severity: 'HIGH',
@@ -1228,6 +1252,7 @@ export class OnchainWhaleMonitor {
             amount: Number(tgt.amount),
             priceUSD: Number(tgt.amount) > 0 ? recvQuoteUsd / Number(tgt.amount) : null,
             usdValue: Math.round(recvQuoteUsd * 100) / 100,
+            volImpactPct,
             supplyPct: null,
             txHash,
             timestamp: Number(tgt.timestamp) || tNow,
@@ -1239,6 +1264,22 @@ export class OnchainWhaleMonitor {
       }
     }
     return { swapEvents, consumedTxHashes };
+  }
+
+  async #resolveTicker(sym) {
+    if (!sym) return { price: null, quoteVolume24h: null };
+    const pair = sym.endsWith('USDT') ? sym : `${sym}USDT`;
+    if (this.tickerOf) {
+      const tk = await Promise.resolve(this.tickerOf(pair)).catch(() => null);
+      if (tk && typeof tk === 'object') {
+        return {
+          price: Number(tk.price) > 0 ? Number(tk.price) : null,
+          quoteVolume24h: Number(tk.quoteVolume24h) > 0 ? Number(tk.quoteVolume24h) : null,
+        };
+      }
+    }
+    const px = await Promise.resolve(this.priceOf(pair)).catch(() => null);
+    return { price: Number(px) > 0 ? Number(px) : null, quoteVolume24h: null };
   }
 
   async #processTransfers(transfers, { defaultSymbol = '', minUSD = null, supplyTotal = null, maxAgeMs = 6 * 3600_000 } = {}) {
@@ -1282,19 +1323,22 @@ export class OnchainWhaleMonitor {
         continue;
       }
       const sym = (tr.symbol || defaultSymbol || '').toUpperCase().replace(/USDT$/, '');
-      if (STABLE_QUOTE_SYMBOLS.has(sym)) {
+      if (STABLE_QUOTE_SYMBOLS.has(sym) || EXCLUDED_MAJOR_SYMBOLS.has(sym)) {
         seen.add(key);
         this.state.seenTx.push(key);
         continue;
       }
-      const priceUSD = sym ? await Promise.resolve(this.priceOf(`${sym}USDT`)).catch(() => null) : null;
+      const tk = await this.#resolveTicker(sym);
+      const priceUSD = tk.price;
       if (this.onlyListedSymbols && !(Number(priceUSD) > 0)) {
         seen.add(key);
         this.state.seenTx.push(key);
         continue;
       }
       const baseMin = minUSD ?? this.minUSD;
-      const effectiveMin = MEGA_CAP_SYMBOLS.has(sym) ? Math.max(baseMin, MEGA_CAP_MIN_USD) : baseMin;
+      const effectiveMin = computeImpactMinUSD(tk.quoteVolume24h, { capUSD: baseMin, floorUSD: 25_000, pct: 0.01 });
+      // Allow 0.5x threshold for silent wallet-split ("지갑 분산") discovery, while alerting only at >= effectiveMin
+      const splitMin = Math.round(effectiveMin * 0.5);
       const ev = classifyTransfer({
         from: tr.from,
         to: tr.to,
@@ -1306,15 +1350,23 @@ export class OnchainWhaleMonitor {
         timestamp: tr.timestamp,
         watchWallets: this.watch.wallets,
         cexWallets,
-        minUSD: effectiveMin,
+        minUSD: splitMin,
         supplyTotal,
       });
       seen.add(key);
       this.state.seenTx.push(key);
       if (!ev) continue;
 
-      await this.#maybeDiscoverWallet(ev, cexWallets);
-      // Only send Telegram for wallet-to-wallet INSIDER_MOVE when truly massive (>= 2x minUSD)
+      if (tk.quoteVolume24h > 0 && ev.usdValue != null) {
+        ev.volImpactPct = Math.round((ev.usdValue / tk.quoteVolume24h) * 1000) / 10;
+      }
+
+      // Silently follow wallet splits ("지갑 분산") even at 0.5x threshold, and CEX whales at >= effectiveMin
+      if (ev.kind === 'INSIDER_MOVE' || (ev.usdValue != null && ev.usdValue >= effectiveMin)) {
+        await this.#maybeDiscoverWallet(ev, cexWallets, { minSplitUSD: splitMin });
+      }
+      if (ev.usdValue != null && ev.usdValue < effectiveMin) continue;
+      // Only send Telegram for wallet-to-wallet INSIDER_MOVE when truly massive (>= 2x effectiveMin)
       if (ev.kind === 'INSIDER_MOVE' && !(Number(ev.usdValue) >= effectiveMin * 2)) continue;
       await emitEvent(ev);
     }
