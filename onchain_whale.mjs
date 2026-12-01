@@ -506,6 +506,7 @@ export class OnchainWhaleMonitor {
     minUSD = 100_000,
     cooldownMs = 15 * 60_000,
     autoDiscover = true,
+    onlyListedSymbols = false,
     maxAutoTokens = 25,
     maxAutoWallets = 60,
     fetchImpl = globalThis.fetch,
@@ -521,6 +522,7 @@ export class OnchainWhaleMonitor {
     this.minUSD = Number(minUSD) > 0 ? Number(minUSD) : 100_000;
     this.cooldownMs = Number(cooldownMs) >= 0 ? Number(cooldownMs) : 15 * 60_000;
     this.autoDiscover = Boolean(autoDiscover);
+    this.onlyListedSymbols = Boolean(onlyListedSymbols);
     this.maxAutoTokens = Math.max(5, Math.min(100, Number(maxAutoTokens) || 25));
     this.maxAutoWallets = Math.max(10, Math.min(200, Number(maxAutoWallets) || 60));
     this.fetchImpl = fetchImpl;
@@ -1058,6 +1060,10 @@ export class OnchainWhaleMonitor {
         if (sentQuoteUsd >= wMin && recvTargets.length && !sentTargets.length) {
           const tgt = recvTargets.sort((a, b) => Number(b.amount) - Number(a.amount))[0];
           const sym = String(tgt.symbol || '').toUpperCase().replace(/USDT$/, '');
+          if (this.onlyListedSymbols) {
+            const listedPx = sym ? await Promise.resolve(this.priceOf(`${sym}USDT`)).catch(() => null) : null;
+            if (!(Number(listedPx) > 0)) { consumedTxHashes.add(txHash); this.state.seenTx.push(swapKey); break; }
+          }
           swapEvents.push({
             kind: 'INSIDER_DEX_BUY',
             severity: 'HIGH',
@@ -1085,6 +1091,10 @@ export class OnchainWhaleMonitor {
         if (recvQuoteUsd >= wMin && sentTargets.length && !recvTargets.length) {
           const tgt = sentTargets.sort((a, b) => Number(b.amount) - Number(a.amount))[0];
           const sym = String(tgt.symbol || '').toUpperCase().replace(/USDT$/, '');
+          if (this.onlyListedSymbols) {
+            const listedPx = sym ? await Promise.resolve(this.priceOf(`${sym}USDT`)).catch(() => null) : null;
+            if (!(Number(listedPx) > 0)) { consumedTxHashes.add(txHash); this.state.seenTx.push(swapKey); break; }
+          }
           swapEvents.push({
             kind: 'INSIDER_DEX_SELL',
             severity: 'HIGH',
@@ -1156,6 +1166,11 @@ export class OnchainWhaleMonitor {
       }
       const sym = (tr.symbol || defaultSymbol || '').toUpperCase().replace(/USDT$/, '');
       const priceUSD = sym ? await Promise.resolve(this.priceOf(`${sym}USDT`)).catch(() => null) : null;
+      if (this.onlyListedSymbols && !(Number(priceUSD) > 0)) {
+        seen.add(key);
+        this.state.seenTx.push(key);
+        continue;
+      }
       const ev = classifyTransfer({
         from: tr.from,
         to: tr.to,
@@ -1230,6 +1245,7 @@ export class OnchainWhaleMonitor {
     return {
       enabled: this.enabled,
       autoDiscover: this.autoDiscover,
+      onlyListedSymbols: this.onlyListedSymbols,
       hasEtherscanKey: Boolean(this.etherscanApiKey),
       hasHeliusKey: Boolean(this.heliusApiKey),
       minUSD: this.minUSD,

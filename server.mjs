@@ -124,6 +124,7 @@ const CONFIG={
  onchainHeliusKey:(process.env.HELIUS_API_KEY||'').trim(),
  onchainMinUSD:Math.max(1000,Number(process.env.ONCHAIN_MIN_USD)||100000),
  onchainPollSec:Math.max(30,Math.min(3600,Number(process.env.ONCHAIN_POLL_SEC)||180)),
+ onchainOnlyBingx:!['off','false','0','no'].includes(String(process.env.ONCHAIN_ONLY_BINGX||'on').trim().toLowerCase()),
  tgOnchainToken:(process.env.ONCHAIN_TELEGRAM_BOT_TOKEN||process.env.TELEGRAM_ONCHAIN_BOT_TOKEN||'').trim(),tgOnchainChat:(process.env.ONCHAIN_TELEGRAM_CHAT_ID||process.env.TELEGRAM_ONCHAIN_CHAT_ID||'').trim(),
  tgCrimeToken:(process.env.CRIME_RADAR_TELEGRAM_BOT_TOKEN||process.env.TELEGRAM_CRIME_BOT_TOKEN||'').trim(),tgCrimeChat:(process.env.CRIME_RADAR_TELEGRAM_CHAT_ID||process.env.TELEGRAM_CRIME_CHAT_ID||'').trim(),
  crimeRadarAlerts:process.env.CRIME_RADAR_ALERTS!==undefined?/^(on|true|1|yes)$/i.test(String(process.env.CRIME_RADAR_ALERTS||'').trim()):Boolean((process.env.CRIME_RADAR_TELEGRAM_BOT_TOKEN||process.env.TELEGRAM_CRIME_BOT_TOKEN||'').trim()),
@@ -1246,6 +1247,7 @@ async function runRealPanicFlat(confirm){
  onchainWhaleMonitor=new OnchainWhaleMonitor({
   directory:storage.dir,
   enabled:CONFIG.onchainMonitor,
+  onlyListedSymbols:CONFIG.onchainOnlyBingx,
   etherscanApiKey:CONFIG.onchainEtherscanKey,
   heliusApiKey:CONFIG.onchainHeliusKey,
   minUSD:CONFIG.onchainMinUSD,
