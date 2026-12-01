@@ -167,9 +167,12 @@ export function classifyTransfer({
   const toWatch = watchMap.get(t) || null;
   const hasWatch = Boolean(fromWatch || toWatch);
 
-  // Determine effective USD threshold (watch wallet can have lower custom minUSD)
+  // Determine effective USD threshold (watch wallet can specify a positive custom minUSD)
   const watchMin = Math.min(
-    ...[fromWatch?.minUSD, toWatch?.minUSD].map(Number).filter(v => Number.isFinite(v) && v >= 0),
+    ...[fromWatch?.minUSD, toWatch?.minUSD]
+      .filter(v => v !== null && v !== undefined && v !== '')
+      .map(Number)
+      .filter(v => Number.isFinite(v) && v > 0),
     Infinity,
   );
   const threshold = Number.isFinite(watchMin) ? Math.min(minUSD, watchMin) : minUSD;
@@ -249,6 +252,8 @@ export const NATIVE_QUOTE_MAP = Object.freeze({
   WPOL: 'POLUSDT',
   WMATIC: 'POLUSDT',
 });
+export const MEGA_CAP_SYMBOLS = new Set(['BTC', 'WBTC', 'ETH', 'WETH', 'STETH', 'WSTETH', 'SOL', 'WSOL', 'BNB', 'WBNB', 'XRP']);
+export const MEGA_CAP_MIN_USD = 5_000_000;
 
 /** Format an on-chain whale/insider event into a clean, aligned Korean Telegram alert card. */
 export function formatOnchainAlert(ev) {
@@ -531,7 +536,9 @@ export class OnchainWhaleMonitor {
     minUSD = 100_000,
     cooldownMs = 15 * 60_000,
     autoDiscover = true,
+    notifyDiscovery = false,
     onlyListedSymbols = false,
+    dexMinUSD = null,
     etherscanGapMs = 0,
     maxAutoTokens = 25,
     maxAutoWallets = 80,
@@ -546,8 +553,10 @@ export class OnchainWhaleMonitor {
     this.etherscanApiKey = String(etherscanApiKey || '').trim();
     this.heliusApiKey = String(heliusApiKey || '').trim();
     this.minUSD = Number(minUSD) > 0 ? Number(minUSD) : 100_000;
+    this.dexMinUSD = Number(dexMinUSD) > 0 ? Number(dexMinUSD) : Math.min(this.minUSD, 150_000);
     this.cooldownMs = Number(cooldownMs) >= 0 ? Number(cooldownMs) : 15 * 60_000;
     this.autoDiscover = Boolean(autoDiscover);
+    this.notifyDiscovery = Boolean(notifyDiscovery);
     this.onlyListedSymbols = Boolean(onlyListedSymbols);
     this.etherscanGapMs = Math.max(0, Math.min(2000, Number(etherscanGapMs) || 0));
     this._lastEtherscanAt = 0;
@@ -730,7 +739,7 @@ export class OnchainWhaleMonitor {
             minUSD: this.minUSD,
             limit: 150,
             autoRegisterTop: 3,
-            notify: true,
+            notify: this.notifyDiscovery,
           });
           hunted = hr?.registered?.length || 0;
         } catch {}
@@ -1031,11 +1040,13 @@ export class OnchainWhaleMonitor {
         '• 의미: 기존 참고지갑이 새 지갑으로 대량 물량을 옮겼습니다. 추적을 피한 거래소 입금(고점 매도) 전조일 수 있어 새 지갑도 자동 감시합니다.',
         addrBase ? `• 링크: ${addrBase}${addr}` : '',
       ].filter(Boolean).join('\n');
-      try {
-        await this.sendText(msg);
-        this.log(`DISCOVERED AUTO_ALT ${ev.symbol} ${shortAddr(addr)} from ${ev.fromWatchLabel}`);
-      } catch (e) {
-        this.log(`DISCOVER_ALT_SEND_FAILED ${e?.message || e}`);
+      if (this.notifyDiscovery) {
+        try {
+          await this.sendText(msg);
+          this.log(`DISCOVERED AUTO_ALT ${ev.symbol} ${shortAddr(addr)} from ${ev.fromWatchLabel}`);
+        } catch (e) {
+          this.log(`DISCOVER_ALT_SEND_FAILED ${e?.message || e}`);
+        }
       }
       return wallet;
     }
@@ -1077,7 +1088,7 @@ export class OnchainWhaleMonitor {
       ? `자동발굴 내부자(${updated.symbols.slice(0, 4).join(',')})`
       : `자동발굴 고래(${ev.symbol} ${isOut ? '매집' : '고점입금'})`;
 
-    const shouldNotify = !existing || (existing.tag !== 'AUTO_INSIDER' && tag === 'AUTO_INSIDER');
+    const shouldNotify = this.notifyDiscovery && (!existing || (existing.tag !== 'AUTO_INSIDER' && tag === 'AUTO_INSIDER'));
     const wallet = this.addWallet({ address: addr, chain: ch, label, tag, auto: true });
     if (shouldNotify) {
       const msg = formatAutoDiscoveryAlert(wallet, ev, updated);
@@ -1105,7 +1116,7 @@ export class OnchainWhaleMonitor {
   async #detectWatchedDexSwaps(transfers, { minUSD = null, maxAgeMs = 6 * 3600_000 } = {}) {
     const tNow = this.now();
     const seen = new Set(this.state.seenTx);
-    const dexThreshold = Math.min(Number(minUSD ?? this.minUSD) || 100_000, 50_000);
+    const dexThreshold = Math.min(Number(minUSD ?? this.minUSD) || 150_000, this.dexMinUSD);
     const byTx = new Map();
     for (const tr of transfers) {
       if (!tr?.txHash) continue;
@@ -1271,12 +1282,19 @@ export class OnchainWhaleMonitor {
         continue;
       }
       const sym = (tr.symbol || defaultSymbol || '').toUpperCase().replace(/USDT$/, '');
+      if (STABLE_QUOTE_SYMBOLS.has(sym)) {
+        seen.add(key);
+        this.state.seenTx.push(key);
+        continue;
+      }
       const priceUSD = sym ? await Promise.resolve(this.priceOf(`${sym}USDT`)).catch(() => null) : null;
       if (this.onlyListedSymbols && !(Number(priceUSD) > 0)) {
         seen.add(key);
         this.state.seenTx.push(key);
         continue;
       }
+      const baseMin = minUSD ?? this.minUSD;
+      const effectiveMin = MEGA_CAP_SYMBOLS.has(sym) ? Math.max(baseMin, MEGA_CAP_MIN_USD) : baseMin;
       const ev = classifyTransfer({
         from: tr.from,
         to: tr.to,
@@ -1288,7 +1306,7 @@ export class OnchainWhaleMonitor {
         timestamp: tr.timestamp,
         watchWallets: this.watch.wallets,
         cexWallets,
-        minUSD: minUSD ?? this.minUSD,
+        minUSD: effectiveMin,
         supplyTotal,
       });
       seen.add(key);
@@ -1296,6 +1314,8 @@ export class OnchainWhaleMonitor {
       if (!ev) continue;
 
       await this.#maybeDiscoverWallet(ev, cexWallets);
+      // Only send Telegram for wallet-to-wallet INSIDER_MOVE when truly massive (>= 2x minUSD)
+      if (ev.kind === 'INSIDER_MOVE' && !(Number(ev.usdValue) >= effectiveMin * 2)) continue;
       await emitEvent(ev);
     }
     return alerts;

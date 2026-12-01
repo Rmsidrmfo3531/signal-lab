@@ -231,13 +231,13 @@ test('OnchainWhaleMonitor auto-discovers crime-radar token contracts and promote
     sendText: async text => { sent.push(text); },
   });
 
-  // 1) Auto-discover EVAA contract from crime-radar candidate (also immediately hunts pre-pump whales)
+  // 1) Auto-discover EVAA contract from crime-radar candidate (silently registers pre-pump whales without spam)
   const sync = await mon.syncCrimeCandidates([{ symbol: 'EVAAUSDT', score: 82 }]);
   assert.equal(sync.discovered.length, 1);
   assert.equal(sync.discovered[0].chain, 'bsc');
   assert.equal(sync.discovered[0].contract, '0xaa036928c9c0df07d525b55ea8ee690bb5a628c1');
   assert.equal(mon.status().autoTokenCount, 1);
-  assert.ok(sent.some(t => t.includes('종목 고래 사냥') && t.includes('EVAA')));
+  assert.equal(sent.length, 0, 'discovery registration should be silent by default');
 
   // 2) Unknown whale withdrawing $300K EVAA from Bybit is registered as AUTO_WHALE
   await mon.pollOnce();
@@ -246,13 +246,13 @@ test('OnchainWhaleMonitor auto-discovers crime-radar token contracts and promote
   assert.equal(w1.tag, 'AUTO_WHALE');
   assert.equal(w1.auto, true);
 
-  // 3) Same whale withdraws $300K BTW on second token -> promoted to AUTO_INSIDER
+  // 3) Same whale withdraws $300K BTW on second token -> silently promoted to AUTO_INSIDER, only movement alert sent
   phase = 2;
   await mon.pollOnce();
   const w2 = mon.status().wallets.find(w => w.address === unknownWhale);
   assert.equal(w2.tag, 'AUTO_INSIDER');
   assert.match(w2.label, /EVAA,BTW/);
-  assert.ok(sent.some(t => t.includes('반복 내부자 지갑 자동승격')));
+  assert.equal(sent.some(t => t.includes('자동승격')), false);
 
   // 4) Direct huntTokenWhales on a single symbol ranks CEX accumulators/dumpers and supports autoRegisterTop
   const hunt = await mon.huntTokenWhales({ symbol: 'EVAA', minUSD: 50_000, autoRegisterTop: 1, notify: true });
@@ -273,27 +273,32 @@ test('OnchainWhaleMonitor auto-discovers crime-radar token contracts and promote
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('OnchainWhaleMonitor detects watched wallet DEX buy/sell (even on unlisted tokens) and auto-follows 지갑갈이 burner wallets', async () => {
+test('OnchainWhaleMonitor detects high-impact DEX buy/sell, filters small/mega-cap/stablecoin noise, and silently follows 지갑갈이', async () => {
   const dir = tmp();
   const sent = [];
   const nowSec = Math.floor(Date.now() / 1000);
   const smartWallet = '0xc727b771bf71045ca9b62806dde5b16c7fdf5982';
   const dexPool = '0xdddddddddddddddddddddddddddddddddddddddd';
   const burnerWallet = '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+  const binance = '0x28c6c06298d514db089934071355e5743bf21d60';
 
   const mockFetch = async () => ({
     ok: true,
     json: async () => ({
       status: '1',
       result: [
-        // 1) Same-txHash DEX BUY: smartWallet sends 75,000 USDT -> receives 500,000 UNLISTED_ALPHA
-        { hash: '0xdex_buy_1', from: smartWallet, to: dexPool, value: String(75_000n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'USDT', contractAddress: '0xusdt', timeStamp: String(nowSec - 60) },
+        // 1) High-impact DEX BUY ($180K >= $150K default): smartWallet buys UNLISTED_ALPHA
+        { hash: '0xdex_buy_1', from: smartWallet, to: dexPool, value: String(180_000n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'USDT', contractAddress: '0xusdt', timeStamp: String(nowSec - 60) },
         { hash: '0xdex_buy_1', from: dexPool, to: smartWallet, value: String(500_000n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'ALPHA', contractAddress: '0xalpha', timeStamp: String(nowSec - 60) },
-        // 2) Same-txHash DEX SELL: smartWallet sends 500,000 ALPHA -> receives 150 WBNB ($90k @ $600/BNB)
+        // 2) High-impact DEX SELL (300 WBNB = $180K): smartWallet sells ALPHA
         { hash: '0xdex_sell_1', from: smartWallet, to: dexPool, value: String(500_000n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'ALPHA', contractAddress: '0xalpha', timeStamp: String(nowSec - 30) },
-        { hash: '0xdex_sell_1', from: dexPool, to: smartWallet, value: String(150n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'WBNB', contractAddress: '0xwbnb', timeStamp: String(nowSec - 30) },
-        // 3) 지갑갈이: smartWallet sends $300K EVAA directly to fresh unknown burnerWallet
-        { hash: '0xalt_move_1', from: smartWallet, to: burnerWallet, value: String(30_000n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'EVAA', contractAddress: '0xevaa', timeStamp: String(nowSec - 15) },
+        { hash: '0xdex_sell_1', from: dexPool, to: smartWallet, value: String(300n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'WBNB', contractAddress: '0xwbnb', timeStamp: String(nowSec - 30) },
+        // 3) Small $40K ETH move to Binance (mega-cap < $5M -> must be ignored!)
+        { hash: '0xeth_small', from: smartWallet, to: binance, value: String(200n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'ETH', contractAddress: '0xeth', timeStamp: String(nowSec - 25) },
+        // 4) Standalone $400K USDT transfer -> must be ignored!
+        { hash: '0xusdt_only', from: smartWallet, to: binance, value: String(400_000n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'USDT', contractAddress: '0xusdt', timeStamp: String(nowSec - 20) },
+        // 5) 지갑갈이: smartWallet sends $600K EVAA (>= 2x minUSD) directly to fresh unknown burnerWallet
+        { hash: '0xalt_move_1', from: smartWallet, to: burnerWallet, value: String(60_000n * 10n ** 18n), tokenDecimal: '18', tokenSymbol: 'EVAA', contractAddress: '0xevaa', timeStamp: String(nowSec - 15) },
       ],
     }),
   });
@@ -305,25 +310,26 @@ test('OnchainWhaleMonitor detects watched wallet DEX buy/sell (even on unlisted 
     minUSD: 250_000,
     cooldownMs: 0,
     fetchImpl: mockFetch,
-    // ALPHA is unlisted (returns null!), BNB=$600, EVAA=$10
-    priceOf: async sym => (sym === 'BNBUSDT' ? 600 : sym === 'EVAAUSDT' ? 10 : null),
+    priceOf: async sym => (sym === 'BNBUSDT' ? 600 : sym === 'ETHUSDT' ? 2000 : sym === 'EVAAUSDT' ? 10 : null),
     sendText: async text => { sent.push(text); },
   });
   mon.addWallet({ address: smartWallet, chain: 'bsc', label: 'BSC gmgn 레전드', tag: 'WHALE' });
 
   const r = await mon.pollOnce();
   assert.equal(r.ok, true);
-  assert.ok(r.alerts.some(a => a.kind === 'INSIDER_DEX_BUY' && a.symbol === 'ALPHA' && a.usdValue === 75_000));
-  assert.ok(r.alerts.some(a => a.kind === 'INSIDER_DEX_SELL' && a.symbol === 'ALPHA' && a.usdValue === 90_000));
+  assert.ok(r.alerts.some(a => a.kind === 'INSIDER_DEX_BUY' && a.symbol === 'ALPHA' && a.usdValue === 180_000));
+  assert.ok(r.alerts.some(a => a.kind === 'INSIDER_DEX_SELL' && a.symbol === 'ALPHA' && a.usdValue === 180_000));
+  assert.equal(r.alerts.some(a => a.symbol === 'ETH'), false, 'mega-cap < $5M must be filtered');
+  assert.equal(r.alerts.some(a => a.symbol === 'USDT'), false, 'standalone stablecoin must be filtered');
   assert.ok(sent.some(t => t.includes('DEX매집') && t.includes('ALPHA')));
   assert.ok(sent.some(t => t.includes('DEX매도') && t.includes('ALPHA')));
 
-  // Burner wallet auto-registered as AUTO_ALT
+  // Burner wallet silently auto-registered as AUTO_ALT (no extra registration spam message)
   const alt = mon.status().wallets.find(w => w.address === burnerWallet);
   assert.ok(alt, '지갑갈이 burner wallet should be auto-registered');
   assert.equal(alt.tag, 'AUTO_ALT');
   assert.match(alt.label, /지갑갈이\(BSC gmgn 레전드\)/);
-  assert.ok(sent.some(t => t.includes('연관 지갑(지갑갈이) 자동추적')));
+  assert.equal(sent.some(t => t.includes('연관 지갑(지갑갈이) 자동추적')), false);
 
   // With onlyListedSymbols=true, unlisted ALPHA DEX swaps are suppressed while BingX-listed EVAA still fires
   const dir2 = tmp();
@@ -335,7 +341,7 @@ test('OnchainWhaleMonitor detects watched wallet DEX buy/sell (even on unlisted 
     minUSD: 250_000,
     cooldownMs: 0,
     fetchImpl: mockFetch,
-    priceOf: async sym => (sym === 'BNBUSDT' ? 600 : sym === 'EVAAUSDT' ? 10 : null),
+    priceOf: async sym => (sym === 'BNBUSDT' ? 600 : sym === 'ETHUSDT' ? 2000 : sym === 'EVAAUSDT' ? 10 : null),
   });
   monListed.addWallet({ address: smartWallet, chain: 'bsc', label: 'BSC gmgn 레전드', tag: 'WHALE' });
   const rListed = await monListed.pollOnce();

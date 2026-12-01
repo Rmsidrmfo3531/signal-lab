@@ -1283,7 +1283,7 @@ async function runRealPanicFlat(confirm){
     .slice(0,40)
     .map(x=>x.sym);
    const pool=[...new Set([...radarSyms,...movers])];
-   await onchainWhaleMonitor.huntRotatingBatch(pool,{batchSize:2,huntTtlMs:12*3600_000,minUSD:Math.min(CONFIG.onchainMinUSD,100_000),autoRegisterTop:2,notify:true});
+   await onchainWhaleMonitor.huntRotatingBatch(pool,{batchSize:2,huntTtlMs:12*3600_000,minUSD:Math.min(CONFIG.onchainMinUSD,100_000),autoRegisterTop:2,notify:false});
   }catch(e){console.warn('[ONCHAIN_HUNT]',e?.message||'ERROR')}
   finally{onchainHuntBusy=false}
  };
