@@ -336,6 +336,7 @@ export class CrimePumpRadar {
       prevOi: saved?.prevOi && typeof saved.prevOi === 'object' ? saved.prevOi : {},
       cooldowns: saved?.cooldowns && typeof saved.cooldowns === 'object' ? saved.cooldowns : {},
       candidates: Array.isArray(saved?.candidates) ? saved.candidates : [],
+      detections: Array.isArray(saved?.detections) ? saved.detections : [],
       lastScanAt: Number(saved?.lastScanAt) || 0,
       lastError: saved?.lastError || null,
     };
@@ -343,14 +344,20 @@ export class CrimePumpRadar {
 
   #save() { writeJsonSafe(this.stateFile, this.state); }
 
-  async scanOnce() {
+  scanOnce() {
+    this.pendingScan ??= this.#scan().finally(() => { this.pendingScan = null; });
+    return this.pendingScan;
+  }
+
+  async #scan() {
     const tNow = this.now();
     try {
       const tickers = await this.fetchTickers();
+      if (!Array.isArray(tickers) || !tickers.length) throw Error('BINGX_TICKERS_UNAVAILABLE');
       const onchain = (this.getOnchainEvents() || []).filter(e => tNow - (Number(e?.timestamp) || 0) <= 24 * 3600_000);
       const onchainSyms = new Set(onchain.map(e => `${String(e?.symbol || '').toUpperCase().replace(/USDT$/, '')}USDT`));
 
-      const rows = (Array.isArray(tickers) ? tickers : []).map(r => {
+      const rows = tickers.map(r => {
         const sym = String(r.symbol || '').toUpperCase().replace(/[-_]/g, '');
         const price = Number(r.lastPrice ?? r.close ?? 0);
         const vol = Number(r.quoteVolume ?? (Number(r.volume || 0) * price));
@@ -362,7 +369,8 @@ export class CrimePumpRadar {
       const btcQuoteVolume24h = btcRow ? btcRow.vol : 2_000_000_000;
 
       // Pre-filter to eligible small/mid-cap movers + any symbol with recent on-chain activity
-      const eligible = rows
+      const uniqueRows = [...new Map(rows.map(row => [row.sym, row])).values()];
+      const eligible = uniqueRows
         .filter(x => !isExcludedSymbol(x.sym) && x.price > 0 && x.vol >= 500_000 && x.vol <= 350_000_000)
         .sort((a, b) => {
           const ao = onchainSyms.has(a.sym) ? 1 : 0;
@@ -405,9 +413,14 @@ export class CrimePumpRadar {
       this.state.lastScanAt = tNow;
       this.state.lastError = null;
 
+      const qualified = scored.filter(c => c.score >= this.alertMinScore || c.topWarning);
+      const detectionKey = c => c.symbol + (c.topWarning ? ':TOP' : ':CAND');
+      const latest = new Map(this.state.detections.map(c => [detectionKey(c), c]));
+      for (const c of qualified) latest.set(detectionKey(c), {...c, detectedAt: tNow});
+      this.state.detections = [...latest.values()].sort((a,b) => b.detectedAt-a.detectedAt || b.score-a.score).slice(0,100);
+
       if (this.sendTelegram) {
-        for (const c of scored) {
-          if (c.score < this.alertMinScore && !c.topWarning) continue;
+        for (const c of qualified) {
           const cdKey = `${c.symbol}:${c.topWarning ? 'TOP' : 'CAND'}`;
           const lastSent = Number(this.state.cooldowns[cdKey]) || 0;
           if (this.cooldownMs > 0 && tNow - lastSent < this.cooldownMs) continue;
@@ -439,6 +452,7 @@ export class CrimePumpRadar {
       lastScanAt: this.state.lastScanAt || null,
       lastError: this.state.lastError || null,
       candidates: this.state.candidates,
+      detections: this.state.detections,
     };
   }
 }

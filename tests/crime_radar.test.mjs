@@ -160,3 +160,33 @@ test('CrimePumpRadar scans BingX tickers, tracks OI delta across scans, alerts o
   assert.equal(reloaded.status().candidates.length, 1);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('joined scans persist one detection per symbol and type even with Telegram off', async t => {
+  const dir = tmp();
+  t.after(() => fs.rmSync(dir, {recursive:true,force:true}));
+  const ticker = {symbol:'FOO-USDT',lastPrice:'1',quoteVolume:'12000000',priceChangePercent:'24'};
+  let now = Date.now(), rows = [ticker, ticker], reads = 0;
+  const radar = new CrimePumpRadar({directory:dir,now:()=>now,alertMinScore:55,
+    fetchTickers:async()=>rows,fetchSymbolMetrics:async()=>{reads++;return {oiUSD:8000000,fundingRate:-0.0016}}});
+  await Promise.all([radar.scanOnce(),radar.scanOnce()]);
+  assert.equal(reads,1);
+  assert.equal(radar.status().candidates.length,1);
+  now+=900000;
+  await radar.scanOnce();
+  assert.equal(radar.status().detections.length,1);
+  assert.equal(radar.status().detections[0].detectedAt,now);
+  rows=[];
+  assert.equal((await radar.scanOnce()).ok,false);
+  assert.equal(radar.status().candidates.length,1);
+  rows=[{...ticker,symbol:'BTC-USDT'}];
+  await radar.scanOnce();
+  const saved=new CrimePumpRadar({directory:dir}).status();
+  assert.equal(saved.candidates.length,0);
+  assert.equal(saved.detections[0].symbol,'FOOUSDT');
+});
+
+test('candidate cards show warning, score, reason and escaped text',async()=>{
+  const {candidateCards}=await import('../public/crime_radar_ui.js');
+  const html=candidateCards([{symbol:'FOOUSDT',score:60,topWarning:true,reasons:['<b>거래소 입금</b>'],detectedAt:1}],75,{history:true});
+  for(const phrase of ['FOOUSDT','고점 경보','60점','최근 감지','KST','&lt;b&gt;거래소 입금'])assert.ok(html.includes(phrase));
+});
