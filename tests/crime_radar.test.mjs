@@ -190,3 +190,43 @@ test('candidate cards show warning, score, reason and escaped text',async()=>{
   const html=candidateCards([{symbol:'FOOUSDT',score:60,topWarning:true,reasons:['<b>거래소 입금</b>'],detectedAt:1}],75,{history:true});
   for(const phrase of ['FOOUSDT','고점 경보','60점','최근 감지','KST','&lt;b&gt;거래소 입금'])assert.ok(html.includes(phrase));
 });
+
+test('entry review uses the configured cutoff and places market warnings above score',async()=>{
+  const {candidatePriority,scanNeedsRefresh}=await import('../public/crime_radar_ui.js');
+  assert.equal(candidatePriority({score:79},80)[0],'watch');
+  assert.equal(candidatePriority({score:54},80)[0],'neutral');
+  assert.equal(candidatePriority({score:80},80)[0],'ready');
+  assert.equal(candidatePriority({score:100,stage:'OVERHEATED'},80)[0],'caution');
+  assert.equal(candidatePriority({score:100,cvdWhale:{flag:'WHALE_DISTRIBUTION'}},80)[0],'caution');
+  assert.equal(candidatePriority({score:100,topWarning:true,stage:'OVERHEATED'},80,{stale:true})[0],'danger');
+  assert.equal(candidatePriority({score:100},80,{history:true})[0],'neutral');
+  const data={ready:true,enabled:true,pollSec:900,lastScanAt:100000};
+  assert.equal(scanNeedsRefresh(data,1899999),false);
+  assert.equal(scanNeedsRefresh(data,1900000),true);
+  assert.equal(scanNeedsRefresh({...data,lastError:'BINGX_TICKERS_UNAVAILABLE'},100000),true);
+  assert.match(candidatePriority({score:100},80,{stale:true})[1],/진입 보류/);
+});
+
+test('open longs outside the candidate inspection limit get fresh warnings, cleared on exit or re-entry',async()=>{
+  const {holdingCards}=await import('../public/crime_radar_ui.js');
+  const now=1700000000000;
+  const ticker=(symbol,change)=>({symbol,lastPrice:'1',quoteVolume:'10000000',priceChangePercent:change});
+  const tickers=[...Array.from({length:6},(_,i)=>ticker('FAKE'+i+'-USDT',200+i)),ticker('HOLD-USDT',9)];
+  let holdings=[{symbol:'HOLDUSDT',inProfit:true,openedAt:now-60000}];
+  const radar=new CrimePumpRadar({maxInspect:5,now:()=>now,fetchTickers:async()=>tickers,getHeldLongs:async()=>holdings,
+    getOnchainEvents:()=>[{symbol:'HOLD',kind:'CEX_INFLOW',timestamp:now-1000}]});
+  await radar.scanOnce();
+  const status=await radar.holdingStatus();
+  assert.equal(status.warnings[0].symbol,'HOLDUSDT');
+  assert.equal(radar.status().candidates.some(row=>row.symbol==='HOLDUSDT'),false);
+  assert.match(holdingCards(status),/익절 검토/);
+  assert.doesNotMatch(holdingCards(status,{stale:true}),/익절 검토/);
+  holdings[0].inProfit=false;
+  assert.match(holdingCards(await radar.holdingStatus()),/위험 점검/);
+  holdings[0].openedAt=now+1000;
+  assert.deepEqual((await radar.holdingStatus()).warnings,[]);
+  holdings=[];
+  assert.deepEqual((await radar.holdingStatus()).warnings,[]);
+  holdings=null;
+  assert.equal((await radar.holdingStatus()).verified,false);
+});

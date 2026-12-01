@@ -121,6 +121,14 @@
       <section id="crime" class="panel workspace-widget-panel" data-workspace-route="crime" hidden>
         <h2>크라임 후보</h2>
         <p id="crimeStatus" class="muted" role="status">후보를 불러오는 중…</p>
+        <div class="crime-rules">
+          <strong id="crimeThreshold">진입 검토 기준 확인 중…</strong>
+          <p>기준 점수 이상이어도 고점 경보, 24시간 상승률 150% 초과, 고래 순매도, 시세 갱신 지연·실패 시 검토를 보류합니다.</p>
+        </div>
+        <section class="crime-holdings">
+          <h3>실계좌 보유 롱 · 고점 경보</h3>
+          <div id="crimeHoldings" aria-live="polite"></div>
+        </section>
         <div id="crimeCandidates"></div>
         <details class="crime-history"><summary>최근 알림 조건 충족 기록</summary><div id="crimeHistory"></div></details>
       </section>
