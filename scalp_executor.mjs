@@ -3477,8 +3477,11 @@ export class ScalpExecutor{
  async reconcile(){
   if(this.reconciling||!this.client)return;this.reconciling=true;this.lastReconcileAt=this.now();
   try{
-   // 취소 대기 first: it needs no position read and still runs when that read fails below.
-   await this.#sweepPendingCancels();
+   // 취소 대기 first: it needs no position read and still runs when that read fails below. Its failure never ends the
+   // check (review 2026-12-01: an exception here stopped every position's check below, emergency closes included);
+   // told once per distinct reason.
+   try{await this.#sweepPendingCancels();this.pendingSweepError=null}
+   catch(e){const why=String(e?.code||e?.message||e).slice(0,120);if(this.pendingSweepError!==why){this.pendingSweepError=why;this.#event('RECONCILE_ERROR',{reason:why,stage:'pendingCancels'})}}
    let list=null;
    const hasRecoverableExternal=this.config.mode==='TESTNET'&&this.store.closed.some(x=>x.closeReason==='EXTERNAL'&&!x.realized&&this.now()-(x.closedAt||0)<7*86400000);
    if(this.store.open.length||hasRecoverableExternal){
@@ -3768,8 +3771,9 @@ export class ScalpExecutor{
  #pendingCancelCount(symbol,venueSymbol){return this.store.pendingCancels.filter(x=>symbol&&x.symbol===symbol||venueSymbol&&x.venueSymbol===venueSymbol).length}
  /** Stop / target ids an open position of this ledger still uses: never cancelled as 취소 대기. */
  #openPositionOrderIds(){
-  const s=new Set();
-  for(const p of this.store.open)for(const id of [p.stopOrderId,p.hardStopOrderId,...(p.stopIds||[]),...(p.tpOrderIds||[]),...(p.addTargets||[]).flatMap(g=>g?.ids||[])])if(id)s.add(String(id));
+  // Read leniently (review 2026-12-01): one malformed open record must not fail the sweep for every position.
+  const s=new Set(),list=v=>Array.isArray(v)?v:[];
+  for(const p of this.store.open)for(const id of [p?.stopOrderId,p?.hardStopOrderId,...list(p?.stopIds),...list(p?.tpOrderIds),...list(p?.addTargets).flatMap(g=>list(g?.ids))])if(id)s.add(String(id));
   return s;
  }
  /** A closed position's stop / target ids whose cancel failed, kept on file (each id once). */

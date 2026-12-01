@@ -206,6 +206,48 @@ test('every exit that uses this executor\'s stop / targets: a TWO_PCT and a SWEE
  assert.equal(ex.store.pendingCancels.length,0);
 });
 
+// Review 2026-12-01: the sweep runs ahead of every position's check, outside the per-position error handling. A malformed
+// open record (tpOrderIds not a list) made it throw, which ended the whole check: another, healthy position that the venue
+// had closed stayed open in the ledger, check after check (no close, no emergency line). Without kept ids the same record
+// only failed its own check.
+test('a failing sweep never stops the position checks: a malformed open record, or any exception in the sweep',async()=>{
+ const {v,ex,clock}=await closedQuickFade({cancelDown:4});
+ assert.equal(ex.store.pendingCancels.length,2);
+ const stop=v.add({symbol:'BTC-USDT',type:'STOP_MARKET',side:'SELL',closePosition:'true',stopPrice:'50000'});
+ const rec=(id,symbol,venueSymbol,extra)=>({id,strategy:'SCALP_REVERSAL',symbol,venueSymbol,direction:'LONG',hedge:false,status:'OPEN',mode:'TESTNET',twoPct:{netRR:2},
+  stop:50000,initialStop:50000,targets:[61000],parts:[0.01,0,0],stopLossEnabled:true,tpTries:[0,0,0],exitIds:[],steps:[],tickSize:'0.1',quantityStep:'0.001',leverage:5,takerRate:.0006,
+  createdAt:clock.t,openedAt:clock.t,deadline:clock.t+3600000,...extra});
+ ex.store.open.push(rec('bad','ETHUSDT','ETH-USDT',{avg:3000,entry:3000,size:0.01,filled:0.01,stopOrderId:null,stopIds:[],tpOrderIds:{}}));
+ // Flat on the venue (the fake holds SOL only): closed as EXTERNAL on its second check.
+ ex.store.open.push(rec('good','BTCUSDT','BTC-USDT',{avg:60000,entry:60000,size:0.01,filled:0.01,stopOrderId:stop.orderId,stopIds:[stop.orderId],tpOrderIds:[null,null,null]}));
+ for(let i=0;i<2;i++){clock.t+=5000;await ex.reconcile()}
+ assert.equal(ex.store.open.some(p=>p.id==='good'),false,'the healthy position is still checked and closed');
+ assert.equal(ex.store.closed.at(-1).id,'good');
+ assert.ok(ex.store.events.some(e=>e.type==='RECONCILE_ERROR'&&e.symbol==='ETHUSDT'),'the malformed record fails on its own');
+ assert.equal(ex.store.pendingCancels.filter(x=>x.symbol==='SOLUSDT').length,0,'the SOL ids were still swept');
+ // Any exception inside the sweep: told once, the check goes on.
+ ex.store.open=ex.store.open.filter(p=>p.id!=='bad');
+ ex.store.pendingCancels.push({id:'1',symbol:'XUSDT',at:clock.t,get venueSymbol(){throw Error('boom')}});
+ const good2=v.add({symbol:'BTC-USDT',type:'STOP_MARKET',side:'SELL',closePosition:'true',stopPrice:'50000'});
+ ex.store.open.push(rec('good2','BTCUSDT','BTC-USDT',{avg:60000,entry:60000,size:0.01,filled:0.01,stopOrderId:good2.orderId,stopIds:[good2.orderId],tpOrderIds:[null,null,null]}));
+ for(let i=0;i<3;i++){clock.t+=5000;await ex.reconcile()}
+ assert.equal(ex.store.open.some(p=>p.id==='good2'),false);
+ assert.equal(ex.store.events.filter(e=>e.type==='RECONCILE_ERROR'&&e.stage==='pendingCancels'&&e.reason==='boom').length,1,'one notice per reason');
+});
+
+test('HTTP 429 in the sweep: a 60 s rest, the other coins wait, nothing dropped, then both coins are read',async()=>{
+ const {v,ex,clock}=await closedQuickFade({cancelDown:4});
+ const btc=v.add({symbol:'BTC-USDT',type:'STOP_MARKET',side:'SELL',closePosition:'true',stopPrice:'50000'});
+ ex.store.pendingCancels.push({id:btc.orderId,symbol:'BTCUSDT',venueSymbol:'BTC-USDT',direction:'LONG',positionId:'old',kind:'SL',at:clock.t,tries:1,lastAt:clock.t+1,lastError:null});
+ const read=v.client.openOrders;let n=0;v.client.openOrders=async s=>{n++;if(n===1)throw Object.assign(Error('too many'),{code:'HTTP_429'});return read(s)};
+ const before=v.calls.length;clock.t+=5000;await ex.reconcile();
+ assert.equal(n,1,'stopped at the 429');assert.equal(ex.cooldownUntil,clock.t+60000);
+ assert.equal(v.calls.slice(before).filter(c=>c.op==='cancel').length,0);assert.equal(ex.store.pendingCancels.length,3);
+ clock.t+=30000;await ex.reconcile();assert.equal(n,1,'no read during the rest');
+ clock.t+=31000;await ex.reconcile();assert.equal(n,3,'both coins read after the rest');
+ assert.equal(btc.status,'CANCELED');
+});
+
 test('the real-account scalp (same class, off by default) gets the same protection on its own ledger',async()=>{
  const v=venue({mode:'LIVE'}),{ex,clock}=make({v,live:true});
  assert.equal(ex.execMode,'LIVE');
