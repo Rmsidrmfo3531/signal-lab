@@ -325,5 +325,23 @@ test('OnchainWhaleMonitor detects watched wallet DEX buy/sell (even on unlisted 
   assert.match(alt.label, /지갑갈이\(BSC gmgn 레전드\)/);
   assert.ok(sent.some(t => t.includes('연관 지갑(지갑갈이) 자동추적')));
 
+  // With onlyListedSymbols=true, unlisted ALPHA DEX swaps are suppressed while BingX-listed EVAA still fires
+  const dir2 = tmp();
+  const monListed = new OnchainWhaleMonitor({
+    directory: dir2,
+    enabled: true,
+    onlyListedSymbols: true,
+    etherscanApiKey: 'test-key',
+    minUSD: 250_000,
+    cooldownMs: 0,
+    fetchImpl: mockFetch,
+    priceOf: async sym => (sym === 'BNBUSDT' ? 600 : sym === 'EVAAUSDT' ? 10 : null),
+  });
+  monListed.addWallet({ address: smartWallet, chain: 'bsc', label: 'BSC gmgn 레전드', tag: 'WHALE' });
+  const rListed = await monListed.pollOnce();
+  assert.equal(rListed.alerts.some(a => a.symbol === 'ALPHA'), false);
+  assert.equal(rListed.alerts.some(a => a.symbol === 'EVAA'), true);
+
   fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir2, { recursive: true, force: true });
 });
