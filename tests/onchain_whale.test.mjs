@@ -231,20 +231,20 @@ test('OnchainWhaleMonitor auto-discovers crime-radar token contracts and promote
     sendText: async text => { sent.push(text); },
   });
 
-  // 1) Auto-discover EVAA contract from crime-radar candidate
+  // 1) Auto-discover EVAA contract from crime-radar candidate (also immediately hunts pre-pump whales)
   const sync = await mon.syncCrimeCandidates([{ symbol: 'EVAAUSDT', score: 82 }]);
   assert.equal(sync.discovered.length, 1);
   assert.equal(sync.discovered[0].chain, 'bsc');
   assert.equal(sync.discovered[0].contract, '0xaa036928c9c0df07d525b55ea8ee690bb5a628c1');
   assert.equal(mon.status().autoTokenCount, 1);
+  assert.ok(sent.some(t => t.includes('종목 고래 사냥') && t.includes('EVAA')));
 
-  // 2) Poll detects unknown whale withdrawing $300K EVAA from Bybit -> auto-registered as AUTO_WHALE
+  // 2) Unknown whale withdrawing $300K EVAA from Bybit is registered as AUTO_WHALE
   await mon.pollOnce();
   const w1 = mon.status().wallets.find(w => w.address === unknownWhale);
   assert.ok(w1, 'unknown whale should be auto-registered');
   assert.equal(w1.tag, 'AUTO_WHALE');
   assert.equal(w1.auto, true);
-  assert.ok(sent.some(t => t.includes('신규 고래/내부자 자동발굴') && t.includes(unknownWhale)));
 
   // 3) Same whale withdraws $300K BTW on second token -> promoted to AUTO_INSIDER
   phase = 2;
@@ -254,7 +254,15 @@ test('OnchainWhaleMonitor auto-discovers crime-radar token contracts and promote
   assert.match(w2.label, /EVAA,BTW/);
   assert.ok(sent.some(t => t.includes('반복 내부자 지갑 자동승격')));
 
-  // 4) Bulk wallet import helper
+  // 4) Direct huntTokenWhales on a single symbol ranks CEX accumulators/dumpers and supports autoRegisterTop
+  const hunt = await mon.huntTokenWhales({ symbol: 'EVAA', minUSD: 50_000, autoRegisterTop: 1, notify: true });
+  assert.equal(hunt.ok, true);
+  assert.ok(hunt.whales.length >= 1);
+  assert.equal(hunt.whales[0].address, unknownWhale);
+  assert.equal(hunt.whales[0].role, 'CEX_ACCUMULATOR');
+  assert.ok(hunt.whales[0].explorerUrl.includes('bscscan.com/address/'));
+
+  // 5) Bulk wallet import helper
   const bulk = mon.addWalletsBulk([
     { address: '0x1234567890123456789012345678901234567890', chain: 'ethereum', label: '채널 참고#1' },
     { address: '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd', chain: 'bsc', label: '채널 참고#2' },

@@ -3256,6 +3256,7 @@ const server=http.createServer(async(req,res)=>{
     if(act==='add_wallets_bulk')return response(res,200,{ok:true,...onchainWhaleMonitor.addWalletsBulk(body?.wallets),status:onchainWhaleMonitor.status()});
     if(act==='remove_wallet')return response(res,200,{ok:true,...onchainWhaleMonitor.removeWallet(body),status:onchainWhaleMonitor.status()});
     if(act==='discover_symbol')return response(res,200,{...(await onchainWhaleMonitor.syncCrimeCandidates([{symbol:body?.symbol,score:100}],{minScore:0,maxNewPerSync:1,lookupTtlMs:0})),status:onchainWhaleMonitor.status()});
+    if(act==='hunt_symbol')return response(res,200,{...(await onchainWhaleMonitor.huntTokenWhales({symbol:body?.symbol,chain:body?.chain,contract:body?.contract,minUSD:body?.minUSD,limit:body?.limit,topN:body?.topN,autoRegisterTop:body?.autoRegisterTop??0,notify:Boolean(body?.notify)})),status:onchainWhaleMonitor.status()});
     if(act==='poll')return response(res,200,{...(await onchainWhaleMonitor.pollOnce()),status:onchainWhaleMonitor.status()});
     return response(res,400,{ok:false,error:'INVALID_ACTION'});
    }catch(e){
