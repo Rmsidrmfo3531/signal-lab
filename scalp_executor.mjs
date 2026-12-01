@@ -1436,7 +1436,7 @@ export class ScalpExecutor{
   }
  }
  queueCrimeScan({at,entries,tops},maxAgeMs){
-  this.crimeQueue=[];
+  this.crimeQueue=[];this.crimeScanAt=at;
   if(this.config.mode!=='TESTNET'||this.client?.mode!=='TESTNET'||!this.armed)return;
   const expiresAt=at+maxAgeMs;
   const topSymbols=new Set(tops.map(row=>row.symbol));
@@ -1461,7 +1461,7 @@ export class ScalpExecutor{
     const long=this.store.open.find(p=>p.crime&&p.mode==='TESTNET'&&p.symbol===symbol&&p.direction==='LONG'&&p.status==='OPEN');
     if(!long||!(long.openedAt<at)||long.crime.flipAttempted||!(long.initialMarginUSD>0))return;
     marginUSD=long.initialMarginUSD;
-    const close=await this.closePosition(long.id,{crimeFlip:{revision,expiresAt}});
+    const close=await this.closePosition(long.id,{crimeFlip:{revision,at,expiresAt}});
     if(!close.ok||close.alreadyFlat||close.cleanupPending||!close.fullFlipFill)return;
    }
    const leverage=direction==='SHORT'?2:Math.max(5,Math.min(10,5+Math.floor((row.score-75)/5)));
@@ -2082,7 +2082,7 @@ export class ScalpExecutor{
    if(risk>limit&&!liveLadder)return skip('OPEN_RISK_LIMIT',`$${risk.toFixed(2)} > $${limit.toFixed(2)}`);
   }
   const beforeSend=()=>{
-   if(det.crime&&this.now()>=det.crime.expiresAt)return 'CRIME_SCAN_STALE';
+   if(det.crime&&(this.now()>=det.crime.expiresAt||this.crimeScanAt!==det.barAt))return 'CRIME_SCAN_STALE';
    const blocked=this.#blocked()||(revision!==this.entryRevision?'NOT_ARMED':null);
    if(blocked)return blocked;
    // The pending entry is included in the ledger by the time the order reaches dispatch.
@@ -2954,7 +2954,9 @@ export class ScalpExecutor{
    let fullFlipFill=false;
    if(crimeFlip){
     const order=orderOf(await this.client.getOrder(p.venueSymbol,{clientOrderId:p.id}));
+    const current=await raw();
     if(!p.crime||activeMode!=='TESTNET'||p.direction!=='LONG'||first.other>0||
+       current.size!==first.size||current.other>0||crimeFlip.at!==this.crimeScanAt||
        order?.status!=='FILLED'||!(p.qty>0)||Number(order.executedQty)!==p.qty||first.size!==p.qty||
        this.#blocked()||crimeFlip.revision!==this.entryRevision||this.now()>=crimeFlip.expiresAt)return refuse('CRIME_FLIP_UNCONFIRMED');
     p.crime.flipAttempted=true;

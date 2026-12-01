@@ -473,6 +473,7 @@ export class CrimePumpRadar {
       this.#save();
       return { ok: true, inspected: eligible.length, candidates: this.state.candidates, alerts: newAlerts };
     } catch (e) {
+      this.onTradingScan({at:tNow, tops:[], entries:[]});
       this.state.lastError = e?.message || 'SCAN_FAILED';
       this.#save();
       return { ok: false, error: this.state.lastError, candidates: this.state.candidates, alerts: [] };
