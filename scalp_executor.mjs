@@ -355,7 +355,8 @@ export function scalpExecConfig(env=process.env){
   twoPctPollMs:n('SCALP_TWO_PCT_POLL_MS',TWO_PCT_DEFAULTS.pollMs,5000,60000),
   twoPctMaxHoldMs:n('SCALP_TWO_PCT_MAX_HOLD_MIN',TWO_PCT_DEFAULTS.maxHoldMs/60000,60,4320)*60000,
   // Position management (user 2026-11-24, tuned 2026-11-27): TRADER_LADDER (default; 4-step 2·2·4·8 ladder, 50% capShare,
-  // 2.5% min spacing, take profit on average, 24 h, final line) or CURRENT. TESTNET only.
+  // 2.5% min spacing, take profit on average, 24 h, final line) or CURRENT. The real account has its own switch
+  // (scalpLiveExecConfig SCALP_LIVE_MANAGEMENT, TRADER_LADDER by default since 2026-12-01) and never reads this one.
   management:scalpManagementOf(env),
   ladderSpacingMinPct:n('SCALP_LADDER_SPACING_MIN_PCT',TRADER_LADDER.spacingMinPct,.3,10),
   ladderTpNetPct:n('SCALP_LADDER_TP_PCT',TRADER_LADDER.tpNetPct,.1,5),
@@ -379,6 +380,31 @@ export function scalpExecConfig(env=process.env){
 }
 
 export const SCALP_LIVE_CONFIRM_TOKEN='REAL_MONEY_SCALP';
+// Real-account scalp sizing and management = the testnet's (user 2026-12-01 09:31 / 09:35 "(나) 매매 방식까지 테스트넷과 똑같이:
+// 카피식 추매와 한 코인 20% 한도까지 맞춥니다", "리스크 감수를 할거고 남은 증거금을 실시간으로 계산해서 매매를 하도록 해", "진행해 이제"):
+// TRADER_LADDER by default (SCALP_LIVE_MANAGEMENT=CURRENT goes back), 20 % per coin / 60 % in all (testnet SCALP_MAX_MARGIN_PCT /
+// SCALP_MAX_TOTAL_MARGIN_PCT defaults), sized on the account's available margin read at every entry and add, no $ cap.
+// The live-only rails (double opt-in, 40 % free margin, 3 % day loss, 85 % ROE venue stop, spread / funding guards,
+// no pump trades) are unchanged.
+export const SCALP_LIVE_DEFAULTS=Object.freeze({management:SCALP_MANAGEMENTS.LADDER,capitalBasis:'AVAILABLE',balanceCapUSD:0,maxMarginPct:20,maxTotalMarginPct:60});
+/** SCALP_LIVE_CAPITAL_BASIS: AVAILABLE (default; the free margin now) or EQUITY (the account equity). Anything else = AVAILABLE,
+ * never more than the equity basis. */
+export function scalpLiveCapitalBasis(value){
+ return /^(?:EQUITY|BALANCE|TOTAL)$/i.test(String(value??'').trim())?'EQUITY':'AVAILABLE';
+}
+/** SCALP_LIVE_MANAGEMENT: TRADER_LADDER (default) | CURRENT (the live management before 2026-12-01). */
+export function scalpLiveManagementOf(value){
+ return String(value??'').trim().toUpperCase()===SCALP_MANAGEMENTS.CURRENT?SCALP_MANAGEMENTS.CURRENT:SCALP_MANAGEMENTS.LADDER;
+}
+// The env names read by the real-account scalp for its size, management and rails: a set one replaces the default above
+// (report: names only, never values of anything else).
+// The live-only names first, then the ones shared with the testnet that the live config inherits (the ladder, its final line,
+// the stop switch, leverage, score sizing, maker orders). One string: env names are not reason codes (tests/scalp_reasons).
+export const SCALP_LIVE_SIZING_ENV=Object.freeze(`SCALP_LIVE_MANAGEMENT SCALP_LIVE_CAPITAL_BASIS SCALP_LIVE_CAPITAL_CAP_USD SCALP_LIVE_MAX_MARGIN_PCT SCALP_LIVE_MAX_TOTAL_MARGIN_PCT
+ SCALP_LIVE_TARGET_MARGIN_PCT SCALP_LIVE_MIN_SCORE SCALP_LIVE_MAX_OPEN SCALP_LIVE_MAX_SAME_SIDE SCALP_LIVE_DAILY_LOSS_PCT SCALP_LIVE_HARD_STOP_ROE_PCT SCALP_LIVE_MIN_FREE_MARGIN_PCT
+ SCALP_LIVE_MAX_SPREAD_PCT SCALP_LIVE_PRE_FUNDING_WINDOW_MIN SCALP_LIVE_PRE_FUNDING_EXTREME_PCT SCALP_LIVE_SCALE_IN_MARKET_FALLBACK SCALP_LIVE_SCALE_IN_RETRY_SLIP_PCT SCALP_LIVE_PUMP_ALERTS
+ SCALP_STOP_LOSS SCALP_EMERGENCY_STOP_ROE_PCT SCALP_LADDER_SPACING_MIN_PCT SCALP_LADDER_TP_PCT SCALP_LADDER_MAX_HOLD_MIN SCALP_LADDER_MAKER_WAIT_MS SCALP_LEVERAGE SCALP_ADAPTIVE_LEVERAGE
+ SCALP_MIN_SCORE SCALP_SCORE_TIERS SCALP_SCORE_TIER_SIZING SCALP_SESSION_WEIGHTING SCALP_SESSION_EU_MULT SCALP_SESSION_US_MULT SCALP_MAKER_ENTRY SCALP_MAKER_EXIT SCALP_RISK_PCT`.split(/\s+/).filter(Boolean));
 
 /** Dedicated real-money scalp config (default OFF): requires BOTH SCALP_LIVE_MODE=LIVE AND SCALP_LIVE_CONFIRM=REAL_MONEY_SCALP.
  * Completely independent from testnet SCALP_EXEC_MODE so testnet verification runs undisturbed alongside live pilot rails. */
@@ -390,18 +416,20 @@ export function scalpLiveExecConfig(env=process.env){
  const wantLive=raw==='LIVE';
  const mode=wantLive&&confirmed?'LIVE':'OFF';
  const refused=wantLive&&!confirmed?'LIVE_CONFIRM_REQUIRED':(raw===''||raw==='OFF'||raw==='LIVE'?null:'MODE_INVALID');
+ const management=scalpLiveManagementOf(env.SCALP_LIVE_MANAGEMENT);
  return {
   ...base,
   mode,
   refused,
   allowLive:mode==='LIVE',
-  balanceCapUSD:n('SCALP_LIVE_CAPITAL_CAP_USD',500,0,1e7),
-  capitalBasis:['AVAILABLE','FREE','AVAIL'].includes(String(env.SCALP_LIVE_CAPITAL_BASIS??'').trim().toUpperCase())?'AVAILABLE':'EQUITY',
+  // 0 = no $ cap (user 2026-12-01): the basis below is the whole available margin at that moment.
+  balanceCapUSD:n('SCALP_LIVE_CAPITAL_CAP_USD',SCALP_LIVE_DEFAULTS.balanceCapUSD,0,1e7),
+  capitalBasis:scalpLiveCapitalBasis(env.SCALP_LIVE_CAPITAL_BASIS),
   minScore:n('SCALP_LIVE_MIN_SCORE',base.minScore,0,100),
   maxOpen:n('SCALP_LIVE_MAX_OPEN',3,1,20),
   maxSameSide:n('SCALP_LIVE_MAX_SAME_SIDE',2,1,10),
-  maxMarginPct:n('SCALP_LIVE_MAX_MARGIN_PCT',10,1,50),
-  maxTotalMarginPct:n('SCALP_LIVE_MAX_TOTAL_MARGIN_PCT',30,1,80),
+  maxMarginPct:n('SCALP_LIVE_MAX_MARGIN_PCT',SCALP_LIVE_DEFAULTS.maxMarginPct,1,50),
+  maxTotalMarginPct:n('SCALP_LIVE_MAX_TOTAL_MARGIN_PCT',SCALP_LIVE_DEFAULTS.maxTotalMarginPct,1,80),
   dailyLossPct:n('SCALP_LIVE_DAILY_LOSS_PCT',3,0.5,15),
   profitOnlyTargetMarginPct:n('SCALP_LIVE_TARGET_MARGIN_PCT',3.0,0.5,10),
   // Exchange-side catastrophic STOP_MARKET safety net on BingX servers when local reconcile/network stalls.
@@ -421,10 +449,21 @@ export function scalpLiveExecConfig(env=process.env){
   pumpStrategy:SCALP_PUMP_STRATEGIES.REVERSAL,
   pumpImmediate:false,
   sweepDivTrade:false,
-  // Live scalp defaults to CURRENT; TRADER_LADDER requires explicit SCALP_LIVE_MANAGEMENT=TRADER_LADDER opt-in.
-  liveLadderOptIn:['TRADER_LADDER','LADDER'].includes(String(env.SCALP_LIVE_MANAGEMENT??'').trim().toUpperCase()),
-  management:['TRADER_LADDER','LADDER'].includes(String(env.SCALP_LIVE_MANAGEMENT??'').trim().toUpperCase())?SCALP_MANAGEMENTS.LADDER:SCALP_MANAGEMENTS.CURRENT,
+  // TRADER_LADDER by default since 2026-12-01 (the testnet's ladder, final line, 24 h hold, the same parameters through the
+  // same code); SCALP_LIVE_MANAGEMENT=CURRENT goes back. liveLadder is set here only, so a hand-built config never ladders live.
+  liveLadder:management===SCALP_MANAGEMENTS.LADDER,
+  management,
  };
+}
+/** What the real-account scalp applies (report / screen): the values in force and which env names replaced a default. */
+export function scalpLiveConfigSummary(c,env=process.env){
+ const set=k=>env?.[k]!==undefined&&String(env[k]).trim()!=='';
+ return {mode:c?.mode??'OFF',refused:c?.refused??null,management:c?.management??null,capitalBasis:c?.capitalBasis??null,balanceCapUSD:Number(c?.balanceCapUSD)>0?Number(c.balanceCapUSD):null,
+  maxMarginPct:c?.maxMarginPct??null,maxTotalMarginPct:c?.maxTotalMarginPct??null,minScore:c?.minScore??null,dailyLossPct:c?.dailyLossPct??null,maxOpen:c?.maxOpen??null,maxSameSide:c?.maxSameSide??null,
+  hardStopRoePct:c?.hardStopRoePct??null,minFreeAccountMarginPct:c?.minFreeAccountMarginPct??null,maxSpreadPct:c?.maxSpreadPct??null,stopLossEnabled:c?.stopLossEnabled!==false,
+  finalLineRoePct:c?.emergencyStopRoePct??null,ladderSteps:[...TRADER_LADDER.steps],ladderCapShare:TRADER_LADDER.capShare??1,ladderSpacingMinPct:c?.ladderSpacingMinPct??null,ladderTpNetPct:c?.ladderTpNetPct??null,ladderMaxHoldMin:c?.ladderMaxHoldMin??null,
+  pumpAlerts:c?.pumpAlerts===true,pumpQuick:c?.pumpQuick===true,scaleInMarketFallback:c?.scaleInMarketFallback!==false,scaleInRetrySlippagePct:c?.scaleInRetrySlippagePct??null,
+  defaults:{...SCALP_LIVE_DEFAULTS},envOverrides:SCALP_LIVE_SIZING_ENV.filter(set)};
 }
 
 /** Backtest-validated session size multiplier (40 coins, Train/OOS): EU(08-14 UTC / 17-23 KST) 0.5x, US/Late(14-24 UTC / 23-09 KST) 1.15x, Asia 1.0x. */
@@ -788,9 +827,10 @@ export class ScalpExecutor{
   this.store.migrations={...(this.store.migrations||{}),purgeEvaaBug1795599322:true};
   return Math.max(removedClosed,removedJournal);
  }
- /** The management a new entry gets: TRADER_LADDER on TESTNET (default), or on LIVE only with explicit SCALP_LIVE_MANAGEMENT=TRADER_LADDER opt-in, without automatic stop; else CURRENT. */
+ /** The management a new entry gets: TRADER_LADDER on TESTNET (default) and on LIVE (default since 2026-12-01, from
+  * scalpLiveExecConfig only: SCALP_LIVE_MANAGEMENT=CURRENT goes back), without automatic stop; else CURRENT. */
  #management(){
-  const allow=this.execMode==='TESTNET'&&this.config?.mode==='TESTNET'||this.execMode==='LIVE'&&this.config?.mode==='LIVE'&&this.config?.allowLive===true&&this.config?.liveLadderOptIn===true;
+  const allow=this.execMode==='TESTNET'&&this.config?.mode==='TESTNET'||this.execMode==='LIVE'&&this.config?.mode==='LIVE'&&this.config?.allowLive===true&&this.config?.liveLadder===true;
   return allow&&this.config.management===SCALP_MANAGEMENTS.LADDER&&this.config.stopLossEnabled===false?SCALP_MANAGEMENTS.LADDER:SCALP_MANAGEMENTS.CURRENT;
  }
  /** For 실계좌 준비 점검: which trades count (TRADER_LADDER from its switch time). */
@@ -3139,6 +3179,13 @@ export class ScalpExecutor{
   // A take-profit order whose answer was lost: its outcome first, so its fill is booked before the size is compared
   // (a partial fill was taken as a reduction here and then subtracted again: a phantom late add, review 2026-11-24).
   if(L.exit){await this.#ladderExitCheck(p);if(p.status!=='OPEN')return}
+  // Real account, manual first: more on the lane than the ladder booked is the user's, never adopted as a step (the
+  // reconcile clamps it to p.size already; this also covers a p.size that followed a lane read after an own exit).
+  if(this.config.mode==='LIVE'&&!L.exit&&size>L.size+step/2){
+   const manualQty=+(size-L.size).toFixed(12);
+   if(!(p.manualQty>0))this.#event('MANUAL_FIRST',{symbol:p.symbol,direction:p.direction,reason:'MANUAL_ON_LANE',qty:manualQty,detail:`같은 자리에 수동 ${manualQty} — 단타는 자기 수량만 관리`});
+   p.manualQty=manualQty;size=L.size;p.size=L.size;
+  }
   // A fill the ledger has not booked (an add answered after we gave up on it, a PostOnly child that rested): booked
   // as the next step, never added again. Less than booked: something else closed part of it, so no more adds.
   // Not while the take-profit outcome is unknown, and not after it filled (a position read that lags is not an add).
@@ -3252,14 +3299,14 @@ export class ScalpExecutor{
      const mid=orderId(latest);
      if(mid&&!p.exitIds.includes(mid))p.exitIds.push(mid);
      const makerFilled=pos(latest?.executedQty)??0;
-     if(makerFilled>0)L.size=Math.max(0,+(L.size-makerFilled).toFixed(12));
+     if(makerFilled>0){L.size=Math.max(0,+(L.size-makerFilled).toFixed(12));this.#ladderOwnSize(p)}
      remQty=Number(grid(Math.max(0,Number((qty-makerFilled).toPrecision(12))),p.quantityStep,'DOWN'))||0;
      delete L.exit;
      if(!(remQty>0)){
       p.exitReason='LADDER_TAKE_PROFIT';
       this.#save();
       const nowPos=await this.#position(p.venueSymbol,p.direction,p.hedge===true).catch(()=>null);
-      if(nowPos&&!(nowPos.size>0))await this.#finish(p,'LADDER_TAKE_PROFIT');
+      if(nowPos&&(!(nowPos.size>0)||this.#ladderOwnGone(p)))await this.#finish(p,'LADDER_TAKE_PROFIT');
       return true;
      }
      if(makerFilled>0)p.everReduced=true;
@@ -3284,15 +3331,21 @@ export class ScalpExecutor{
  async #ladderExitResult(p,o){
   const L=p.ladder,x=L.exit,step=Number(p.quantityStep)||0,id=orderId(o),filled=pos(o?.executedQty)??0,status=String(o?.status||'').toUpperCase();
   if(id&&!p.exitIds.includes(id))p.exitIds.push(id);
-  if(filled>0&&!x?.booked){L.size=Math.max(0,+(L.size-filled).toFixed(12));if(x)x.booked=true;if(filled>=(x?.qty??0)-step/2)p.exitReason='LADDER_TAKE_PROFIT';else p.everReduced=true}
+  if(filled>0&&!x?.booked){L.size=Math.max(0,+(L.size-filled).toFixed(12));if(x)x.booked=true;if(filled>=(x?.qty??0)-step/2)p.exitReason='LADDER_TAKE_PROFIT';else p.everReduced=true;this.#ladderOwnSize(p)}
   if(['FILLED','CANCELED','CANCELLED','EXPIRED','REJECTED','FAILED'].includes(status)||filled>=(x?.qty??Infinity)-step/2)delete L.exit;
   this.#save();
   if(p.exitReason==='LADDER_TAKE_PROFIT'){
    const now=await this.#position(p.venueSymbol,p.direction,p.hedge===true).catch(()=>null);
-   if(now&&!(now.size>0))await this.#finish(p,'LADDER_TAKE_PROFIT');
+   if(now&&(!(now.size>0)||this.#ladderOwnGone(p)))await this.#finish(p,'LADDER_TAKE_PROFIT');
   }
   return true;
  }
+ // Manual first with a ladder on the real account (2026-12-01, found when the ladder became the live default): the ladder's
+ // own size is what its own fills and exits booked (L.size). After its own take-profit (part or all) with a manual quantity
+ // on the same one-way lane, the rest of the lane is the user's: never re-read as the scalp's size, never closed by it.
+ #ladderOwnSize(p){if(this.config.mode==='LIVE'&&isLadder(p)&&p.manualQty>0)p.size=Math.max(0,Number(p.ladder.size)||0)}
+ /** LIVE: the ladder's own take-profit has closed its whole own size (whatever is left on the lane is not the scalp's). */
+ #ladderOwnGone(p){return this.config.mode==='LIVE'&&isLadder(p)&&p.exitReason==='LADDER_TAKE_PROFIT'&&!p.ladder.exit&&!(Number(p.ladder.size)>(Number(p.quantityStep)||0)/2)}
  /** A take-profit order sent without an answer: its outcome by client id. true = the check may go on. */
  async #ladderExitCheck(p){
   const L=p.ladder,old=this.now()-(L.exit.at||0)>120000;let o=null;
@@ -3307,6 +3360,25 @@ export class ScalpExecutor{
   }
   await this.#ladderExitResult(p,o);
   return p.status==='OPEN'&&!L.exit;
+ }
+ /** capitalBasis AVAILABLE (the real account, 2026-12-01 "남은 증거금을 실시간으로 계산해서"): the per-coin (maxMarginPct) and
+  * total (maxTotalMarginPct) caps checked again at an add, on the available margin read now plus the scalp's own open margin
+  * (which that figure already leaves out, so a ladder is never squeezed by its own fills). A shortfall (copy / manual
+  * positions or losses took the margin) -> the reason text: the add waits, as an add over 90 % of the free margin does
+  * on the testnet. null = fits, and always on the equity basis (the testnet), whose caps stay the ones fixed at entry. */
+ #ladderRealtimeCap(p,{funds,used,addMargin}){
+  if(this.config.capitalBasis!=='AVAILABLE')return null;
+  const read=v=>v==null||v===''?null:num(v),avail=read(funds?.accountAvailable)??read(funds?.available);
+  if(!(avail>=0))return 'NO_BALANCE';
+  const cap=Number(this.config.balanceCapUSD)>0?Number(this.config.balanceCapUSD):Infinity;
+  const openMargin=x=>x.status==='OPEN'&&pos(x.size)&&pos(x.avg)?x.size*x.avg/(x.leverage||1):0;
+  const coinCap=Math.min(avail+used,cap)*this.config.maxMarginPct/100;
+  if(used+addMargin>coinCap+1e-9)return `종목 $${(used+addMargin).toFixed(2)} > $${coinCap.toFixed(2)} (${this.config.maxMarginPct}%)`;
+  const totalCap=Math.min(avail+this.store.open.reduce((t,x)=>t+openMargin(x),0),cap)*this.config.maxTotalMarginPct/100;
+  // Every scalp's held margin (a ladder: its reserved budget), this one with the add.
+  const held=this.#usedMargin()-ladderHeldMargin(p)+Math.max(Number(p.ladder?.reserveMarginUSD)||0,used+addMargin);
+  if(held>totalCap+1e-9)return `전체 $${held.toFixed(2)} > $${totalCap.toFixed(2)} (${this.config.maxTotalMarginPct}%)`;
+  return null;
  }
  /** The next ladder add when the price reaches it (from the last fill, or a strong zone before that). One order at a time,
   * saved as pending before it is sent (a restart settles it from the position, never sends it again). */
@@ -3340,26 +3412,44 @@ export class ScalpExecutor{
   if(qty<L.minQty&&L.minQty*price/p.leverage<=left+1e-9)qty=L.minQty;
   if(!(qty>=L.minQty)){L.state='STOPPED';L.lastReason='MIN_QUANTITY';this.#save();return}
   if(qty*price/p.leverage>funds.available*.9){L.lastReason='RISK_OR_MARGIN_CAP';L.retryAfterAt=nowTs+60000;return}
+  // Real-account rails on every add too (2026-12-01, ladder on the real account; all 0 / off on the testnet): the 40 % free
+  // account margin, the per-coin and total caps on the available margin read now, the spread. Never shrunk or forced:
+  // the add waits 60 s and is checked again (the final line and the venue stop keep running meanwhile).
+  {const low=this.#accountMarginLow(funds);if(low){L.lastReason='ACCOUNT_MARGIN_RESERVE';L.lastDetail=low;L.retryAfterAt=nowTs+60000;return}}
+  {const why=this.#ladderRealtimeCap(p,{funds,used,addMargin:qty*price/p.leverage});if(why){L.lastReason='RISK_OR_MARGIN_CAP';L.lastDetail=why;L.retryAfterAt=nowTs+60000;return}}
+  const maxSpread=Number(this.config.maxSpreadPct)||0;
+  if(maxSpread>0&&typeof this.bookOf==='function'){
+   const bk=await withTimeout(Promise.resolve().then(()=>this.bookOf(p.symbol,vs)),2500);
+   const bid=pos(bk?.bid),ask=pos(bk?.ask),mid=bid&&ask?(bid+ask)/2:0,spPct=mid>0&&ask>=bid?(ask-bid)/mid*100:null;
+   if(spPct!==null&&spPct>maxSpread){L.lastReason='SPREAD_TOO_WIDE';L.lastDetail=`${spPct.toFixed(2)}% > ${maxSpread}%`;L.retryAfterAt=nowTs+60000;return}
+  }
   const rawRoom=p.direction==='SHORT'?levInfo?.availableShortVol:levInfo?.availableLongVol;
   const room=typeof rawRoom==='number'||(typeof rawRoom==='string'&&rawRoom.trim()!=='')?num(rawRoom):null;
   if(room!==null&&room>=0&&room<qty){L.lastReason='VENUE_POSITION_LIMIT';L.retryAfterAt=nowTs+60000;return}
   const guard=()=>this.#blocked(p.id)||(revision!==this.entryRevision?'NOT_ARMED':null);
   if(guard())return;
-  L.attempt=(L.attempt||0)+1;
+  L.attempt=(L.attempt||0)+1;delete L.lastDetail;
   const id=(p.id+'L'+(index+1)+'n'+L.attempt).slice(0,31);
   // maker: a PostOnly child (id 'p') may rest on the book; it is cancelled and confirmed finished before a retry.
   const maker=this.config.makerEntry!==false&&typeof cl.getOrder==='function'&&typeof cl.cancelOrder==='function';
-  L.pending={step:index+1,index,units,plannedUnits:boosted.units,boost:boosted.boost,zone:next.zone,level:next.level,clientOrderId:id,maker,attemptedAt:nowTs,preSize:fresh.size,preAvg:fresh.avg,requestedQty:qty,prevLastFill:L.lastFill};
+  // Real account (scaleInMarketFallback off, as its CURRENT adds): what the PostOnly leaves is sent as an IOC limit at most
+  // scaleInRetrySlippagePct % past the price (rounded toward it), never at market; an unfilled IOC gives the step back
+  // through the usual settle (2 min, then tried again). The testnet keeps the market remainder.
+  const slipPct=Number(this.config.scaleInRetrySlippagePct)||SCALP_REPEAT_SCALE_IN.retrySlippagePct;
+  const iocPrice=this.execMode==='LIVE'&&this.config.scaleInMarketFallback===false?Number(grid(price*(1+dir*slipPct/100),p.tickSize,awayMode(p.direction)))||null:null;
+  L.pending={step:index+1,index,units,plannedUnits:boosted.units,boost:boosted.boost,zone:next.zone,level:next.level,clientOrderId:id,maker,attemptedAt:nowTs,preSize:fresh.size,preAvg:fresh.avg,requestedQty:qty,prevLastFill:L.lastFill,...(iocPrice?{iocPrice}:{})};
   this.#save();
   try{
    if(maker){
     const exec=await placeMakerThenMarket({client:cl,symbol:vs,side:openSide(p.direction),positionSide:positionSideFor({hedge,direction:p.direction}),
      quantity:qty,quantityStep:p.quantityStep,minQuantity:L.minQty,tickSize:p.tickSize,markPrice:price,hedge,clientOrderId:id,
-     waitMs:this.config.ladderMakerWaitMs??this.config.makerWaitMs??5000,pollMs:this.config.makerPollMs??400,beforeSend:guard});
+     waitMs:this.config.ladderMakerWaitMs??this.config.makerWaitMs??5000,pollMs:this.config.makerPollMs??400,beforeSend:guard,
+     ...(iocPrice?{fallbackLimitPrice:iocPrice}:{})});
     Object.assign(L.pending,{executionMode:exec.executionMode||'MARKET',reportedQty:pos(exec.filledQty),reportedPrice:pos(exec.avg)});
    }else{
-    const o=orderOf(await cl.placeOrder({symbol:vs,side:openSide(p.direction),positionSide:positionSideFor({hedge,direction:p.direction}),type:'MARKET',quantity:String(qty),clientOrderId:id},{beforeSend:guard}));
-    Object.assign(L.pending,{executionMode:'MARKET',reportedQty:pos(o?.executedQty),reportedPrice:pos(o?.avgPrice)});
+    const o=orderOf(await cl.placeOrder({symbol:vs,side:openSide(p.direction),positionSide:positionSideFor({hedge,direction:p.direction}),
+     ...(iocPrice?{type:'LIMIT',timeInForce:'IOC',price:String(iocPrice)}:{type:'MARKET'}),quantity:String(qty),clientOrderId:id},{beforeSend:guard}));
+    Object.assign(L.pending,{executionMode:iocPrice?'IOC':'MARKET',reportedQty:pos(o?.executedQty),reportedPrice:pos(o?.avgPrice)});
    }
   }catch(e){
    if(e?.code==='ENTRY_NOT_SENT'){delete L.pending;L.lastReason=e.reason||'ENTRY_NOT_SENT';this.#save();return}
@@ -3597,6 +3687,9 @@ export class ScalpExecutor{
       }
      }
      p.zeroSeen=0;
+     // Manual first with a ladder (real account): its own take-profit closed all of its own size and the lane still holds the
+     // user's manual quantity (or the position read after the close failed): finished here, never re-read as ours.
+     if(this.#ladderOwnGone(p)){await this.#finish(p,'LADDER_TAKE_PROFIT');continue}
      // Manual first (real account): a lane that grew beyond our own size holds a manual position: never adopted as ours
      // (closes stay at our own size, adds see POSITION_CHANGED), told once.
      if(this.config.mode==='LIVE'&&pos(p.size)&&size>p.size+(Number(p.quantityStep)||0)/2){
@@ -3990,6 +4083,7 @@ export class ScalpExecutor{
  runtimeSummary(){
   const c=this.config,ls=this.lastScan;
   const short=v=>v==null?null:String(v).replace(/\d{9,}/g,'#').slice(0,80);
+  const num=v=>v==null||v===''||!Number.isFinite(Number(v))?null:+Number(v).toFixed(4);
   const skipCounts=Object.fromEntries(Object.entries(this.store.skipCounts||{}).filter(([,v])=>Number.isFinite(Number(v))&&Number(v)>0).slice(0,30));
   return {
    mode:c.mode,armed:this.armed,blocked:this.#blocked(),scanning:this.scanning===true,
@@ -3998,7 +4092,11 @@ export class ScalpExecutor{
    aiLensRecord:c.mode==='TESTNET'&&c.wyckoffRecord===true&&Boolean(this.signalsFile),scaleInEnabled:c.scaleIn,stopLossEnabled:c.stopLossEnabled,
    repeatedScaleIn:c.scaleIn&&!c.stopLossEnabled&&this.#management()!==SCALP_MANAGEMENTS.LADDER,management:this.#management(),open:this.store.open.length,
    pumpQuick:{on:this.#pumpQuickOn(),sides:[...(c.pumpQuickSides||[])],holdMin:c.pumpQuickHoldMin??PUMP_QUICK_DEFAULTS.holdMin,tpPct:c.pumpQuickTpPct??PUMP_QUICK_DEFAULTS.tpPct,slPct:c.pumpQuickSlPct??PUMP_QUICK_DEFAULTS.slPct,marginUSD:c.pumpQuickMarginUSD??PUMP_QUICK_DEFAULTS.marginUSD,leverage:c.pumpQuickLeverage??PUMP_QUICK_DEFAULTS.leverage,open:this.store.open.filter(isPumpQuick).length},
-   ladderPositions:this.store.open.filter(isLadder).map(p=>({symbol:p.symbol,direction:p.direction,step:p.ladder.filled,of:p.ladder.units.length,state:p.ladder.state,lastReason:short(p.ladder.lastReason),pending:Boolean(p.ladder.pending)})),
+   ladderPositions:this.store.open.filter(isLadder).map(p=>({symbol:p.symbol,direction:p.direction,step:p.ladder.filled,of:p.ladder.units.length,state:p.ladder.state,lastReason:short(p.ladder.lastReason),lastDetail:short(p.ladder.lastDetail),pending:Boolean(p.ladder.pending),
+    initialMarginUSD:num(p.initialMarginUSD),unitMarginUSD:num(p.ladder.unitMarginUSD),reserveMarginUSD:num(p.ladder.reserveMarginUSD),reserveRiskUSD:num(p.ladder.reserveRiskUSD),capitalBasisUSD:num(p.capitalBasisUSD)})),
+   // The size basis in force and the last balance read (2026-12-01: remote check of the real-account scalp's sizing).
+   sizing:{capitalBasis:c.capitalBasis||'EQUITY',balanceCapUSD:Number(c.balanceCapUSD)>0?Number(c.balanceCapUSD):null,maxMarginPct:c.maxMarginPct,maxTotalMarginPct:this.budget?this.budget.marginCapPct:c.maxTotalMarginPct,
+    dailyLossPct:this.budget?this.budget.dailyLossPct:c.dailyLossPct,basisUSD:num(this.funds?.equity),accountAvailableUSD:num(this.funds?.accountAvailable),accountEquityUSD:num(this.funds?.accountEquity),fundsAt:this.funds?.at??null},
    ...(c.mode==='TESTNET'&&!c.stopLossEnabled?{profitHoldTargetMin:SCALP_PROFIT_HOLD_TARGET_MIN,profitCheckStartsMin:0,earlyFallbackMin:c.earlyFallbackMin??PROFIT_ONLY_EARLY_EXIT_MIN,minProfitRoePct:c.minProfitRoePct??SCALP_MIN_PROFIT_ROE_PCT,partialTakeFrac:c.partialTakeFrac??SCALP_PARTIAL_TAKE_FRAC,profitOnlyMaxHoldMin:c.profitOnlyMaxHoldMin??240,minMovePct:c.settings?.minMovePct??null}:{}),
    stopRetirementPending:this.store.open.filter(p=>p.stopRetirementError).length,
    pendingCancels:this.store.pendingCancels.length, // 취소 대기 (count only, no order ids)

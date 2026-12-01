@@ -73,6 +73,9 @@ export async function placeMakerThenMarket({
  pollMs=500,
  sleep=defaultSleep,
  beforeSend,
+ // Optional bound for the remainder (real-account scalp ladder adds, 2026-12-01): sent as an IOC LIMIT at this price instead
+ // of MARKET, its fill read from the answer (an unfilled IOC reports 0, never the asked quantity). Unset = MARKET, as before.
+ fallbackLimitPrice=null,
 }){
  const qty=pos(quantity);
  if(!qty)throw Object.assign(Error('INVALID_QUANTITY'),{code:'INVALID_QUANTITY'});
@@ -84,12 +87,13 @@ export async function placeMakerThenMarket({
   ...extraParams,
  },hedge);
 
+ const ioc=pos(fallbackLimitPrice);
  const sendMarket=async(remQty,cid,{omitTpSl=false}={})=>{
-  const params={...baseParams,type:'MARKET',quantity:String(remQty),clientOrderId:cid};
+  const params={...baseParams,...(ioc?{type:'LIMIT',timeInForce:'IOC',price:String(ioc)}:{type:'MARKET'}),quantity:String(remQty),clientOrderId:cid};
   if(omitTpSl){delete params.takeProfit;delete params.stopLoss}
   const res=orderOf(await client.placeOrder(params,{beforeSend}));
-  const filled=pos(res?.executedQty)??remQty;
-  return {res,orderId:res?.orderId!=null?String(res.orderId):null,filledQty:filled,avg:pos(res?.avgPrice),status:res?.status??'FILLED'};
+  const filled=ioc?Math.max(0,num(res?.executedQty)??0):pos(res?.executedQty)??remQty;
+  return {res,orderId:res?.orderId!=null?String(res.orderId):null,filledQty:filled,avg:pos(res?.avgPrice),status:res?.status??(ioc?'UNKNOWN':'FILLED'),...(ioc?{ioc:true}:{})};
  };
 
  const canMaker=Boolean(

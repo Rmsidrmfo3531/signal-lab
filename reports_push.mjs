@@ -30,6 +30,20 @@ const shortReason=v=>v==null?null:String(v).replace(/\d{9,}/g,'#').slice(0,80);
 // Scalp rows: their trigger and management codes (short upper-case constants only), when the ledger keeps them.
 const tagCode=v=>typeof v==='string'&&/^[A-Z0-9_]{1,24}$/.test(v)?v:null;
 const tradeTags=x=>({...(tagCode(x?.trigger)?{trigger:x.trigger}:{}),...(tagCode(x?.management)?{management:x.management}:{})});
+// Scalp rows (2026-12-01, the real-account scalp sized on the available margin): the first entry's margin, the size basis it
+// was planned on and, for a TRADER_LADDER trade, its plan (units, unit / reserved margin, steps filled). Numbers only.
+const scalpSizing=x=>{
+ const out={};
+ if(num(x?.initialMarginUSD)!==null)out.initialMarginUSD=num(x.initialMarginUSD);
+ if(num(x?.capitalBasisUSD)!==null)out.capitalBasisUSD=num(x.capitalBasisUSD);
+ const L=x?.ladder;
+ if(L&&typeof L==='object'&&Array.isArray(L.units)){
+  const f0=Array.isArray(L.fills)?L.fills[0]:null,lev=Number(x.leverage)||null;
+  out.ladder={units:L.units.filter(u=>Number.isFinite(Number(u))).map(Number),filled:Number(L.filled)||0,unitMarginUSD:num(L.unitMarginUSD),reserveMarginUSD:num(L.reserveMarginUSD),reserveRiskUSD:num(L.reserveRiskUSD),
+   firstFillMarginUSD:f0&&lev&&num(f0.qty)!==null&&num(f0.price)!==null?num(f0.qty*f0.price/lev):null,sizeMult:num(L.sizeMult)};
+ }
+ return out;
+};
 
 /** Copy (testnet / real account) or scalp ledger: closed and open positions, totals and serious events.
  * Whitelisted fields only (no order ids, no position ids). Null when the ledger file does not exist. */
@@ -66,12 +80,12 @@ export function ledgerSummary(store,{now=Date.now(),equityUSD=null,settlementOf=
    avg:num(x.avg),adds:x.scaleIn?.count??(typeof x.adds==='number'?x.adds:Array.isArray(x.adds)?x.adds.filter(a=>a?.filled).length:null),reduces:x.reduces??null,tpHits:x.tpHits??null,
    ...(()=>{const v=tradeNet(x);return {netUSD:num(v.netUSD),grossUSD:num(v.grossUSD),feeUSD:num(v.feeUSD),fundingUSD:num(v.fundingUSD),estimated:v.estimated,
     ...(x.netSource==='ESTIMATE_BEFORE_FEES'?{ledgerNetUSD:num(x.netUSD)}:{})}})(),
-   netSource:x.netSource??null,theirPnlUSD:num(x.theirPnlUSD),
+   netSource:x.netSource??null,theirPnlUSD:num(x.theirPnlUSD),...scalpSizing(x),
    ...(x.manualLinked===true?{manualLinked:true,attribution:'manual'}:{}),
    ...(settlement?{settlement:{state:shortReason(settlement.state),checkedAt:num(settlement.checkedAt),...(settlement.error?{error:shortReason(settlement.error)}:{})}}:{}),
    ...(origin?{maxSize:num(x.maxSize),estimateUSD:num(x.estimateUSD),adoptedAtStart:x.adoptedAtStart===true,mergedIntoCopy:Boolean(x.mergedIntoCopy)}:{})}}),
   open:open.filter(p=>p&&p.status!=='CLOSED').map(p=>({...(origin?{origin}:{}),...tradeTags(p),symbol:p.symbol,direction:p.direction,leverage:p.leverage??null,openedAt:p.openedAt??p.createdAt??null,avg:num(p.avg),
-   adds:p.scaleIn?.count??(typeof p.adds==='number'?p.adds:null),stop:p.stopLossEnabled===false?null:num(p.stop),
+   adds:p.scaleIn?.count??(typeof p.adds==='number'?p.adds:null),stop:p.stopLossEnabled===false?null:num(p.stop),...scalpSizing(p),
    ...(p.stopLossEnabled===false?{riskReference:num(p.initialStop??p.stop),unrealizedUSD:num(p.unrealized)}:{}),
    ...(p.manualLinked===true?{manualLinked:true,attribution:'manual'}:{}),
    // A position still open with partial closes already realized (manual ledger, fees and funding included).
