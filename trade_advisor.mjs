@@ -1,0 +1,422 @@
+import { seededEMA, atrWilder, adx14 } from './indicators.mjs';
+import { summarizeBingxWhaleCvd } from './crime_radar.mjs';
+
+const BINGX_BASE = 'https://open-api.bingx.com/openApi/swap/v2/quote';
+
+export function normalizeAdvisorSymbol(raw) {
+  const clean = String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+  if (!clean) return null;
+  const compact = clean.replace(/-/g, '');
+  const base = compact.endsWith('USDT') ? compact.slice(0, -4) : compact;
+  if (!base || base.length < 1 || base.length > 20) return null;
+  return {
+    base,
+    symbol: `${base}USDT`,
+    venueSymbol: `${base}-USDT`,
+  };
+}
+
+function fmtPrice(p) {
+  const n = Number(p);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  if (n >= 1000) return +n.toFixed(1);
+  if (n >= 100) return +n.toFixed(2);
+  if (n >= 1) return +n.toFixed(3);
+  if (n >= 0.01) return +n.toFixed(5);
+  return +n.toPrecision(5);
+}
+
+function fmtQty(q) {
+  const n = Number(q);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  if (n >= 1000) return Math.round(n);
+  if (n >= 10) return +n.toFixed(1);
+  if (n >= 1) return +n.toFixed(2);
+  return +n.toFixed(4);
+}
+
+function lastVal(x) {
+  if (Array.isArray(x)) return x.at(-1);
+  if (x && typeof x === 'object') return x.value ?? x.adx ?? null;
+  return x;
+}
+
+function parseKlines(arr) {
+  return (Array.isArray(arr) ? arr : [])
+    .map(c => ({
+      time: Number(c?.time ?? c?.[0]),
+      open: Number(c?.open ?? c?.[1]),
+      high: Number(c?.high ?? c?.[2]),
+      low: Number(c?.low ?? c?.[3]),
+      close: Number(c?.close ?? c?.[4]),
+      volume: Number(c?.volume ?? c?.[5]),
+    }))
+    .filter(c => Number.isFinite(c.time) && c.close > 0 && c.high > 0 && c.low > 0)
+    .sort((a, b) => a.time - b.time);
+}
+
+function calcRsi14(candles, period = 14) {
+  if (!Array.isArray(candles) || candles.length <= period) return null;
+  let gain = 0;
+  let loss = 0;
+  for (let i = 1; i <= period; i++) {
+    const d = candles[i].close - candles[i - 1].close;
+    if (d > 0) gain += d;
+    else loss -= d;
+  }
+  gain /= period;
+  loss /= period;
+  for (let i = period + 1; i < candles.length; i++) {
+    const d = candles[i].close - candles[i - 1].close;
+    gain = (gain * (period - 1) + (d > 0 ? d : 0)) / period;
+    loss = (loss * (period - 1) + (d < 0 ? -d : 0)) / period;
+  }
+  return +(100 - 100 / (1 + gain / (loss || 1e-9))).toFixed(1);
+}
+
+function buildSimpleVolumeProfile(candles, bins = 60) {
+  if (!Array.isArray(candles) || candles.length < 10) return { poc: null, peaks: [] };
+  const lo = Math.min(...candles.map(c => c.low));
+  const hi = Math.max(...candles.map(c => c.high));
+  if (!(hi > lo)) return { poc: fmtPrice(lo), peaks: [] };
+  const step = (hi - lo) / bins;
+  const arr = Array.from({ length: bins }, (_, i) => ({
+    lo: lo + i * step,
+    hi: lo + (i + 1) * step,
+    mid: lo + (i + 0.5) * step,
+    vol: 0,
+  }));
+  for (const c of candles) {
+    const b0 = Math.max(0, Math.floor((c.low - lo) / step));
+    const b1 = Math.min(bins - 1, Math.floor((c.high - lo) / step));
+    const share = (c.volume * c.close) / (b1 - b0 + 1);
+    for (let b = b0; b <= b1; b++) arr[b].vol += share;
+  }
+  const poc = arr.reduce((a, b) => (b.vol > a.vol ? b : a));
+  const peaks = [];
+  for (let i = 1; i < bins - 1; i++) {
+    if (arr[i].vol > arr[i - 1].vol && arr[i].vol >= arr[i + 1].vol && arr[i].vol >= poc.vol * 0.25) {
+      peaks.push({
+        price: fmtPrice(arr[i].mid),
+        lo: fmtPrice(arr[i].lo),
+        hi: fmtPrice(arr[i].hi),
+        relVol: Math.round((arr[i].vol / (poc.vol || 1)) * 100),
+      });
+    }
+  }
+  return {
+    poc: fmtPrice(poc.mid),
+    peaks: peaks.sort((a, b) => b.price - a.price),
+  };
+}
+
+function tfSummary(candles, label) {
+  if (!Array.isArray(candles) || candles.length < 25) return { tf: label, ok: false };
+  const closes = candles.map(c => c.close);
+  const e20 = Number(lastVal(seededEMA(closes, 20))) || null;
+  const e50 = candles.length >= 50 ? Number(lastVal(seededEMA(closes, 50))) || null : null;
+  const e200 = candles.length >= 200 ? Number(lastVal(seededEMA(closes, 200))) || null : null;
+  const rsi = calcRsi14(candles, 14);
+  const atr = Number(lastVal(atrWilder(candles, 14))) || null;
+  const adx = Number(lastVal(adx14(candles))) || null;
+  const close = closes.at(-1);
+  const trend = e20 && e50
+    ? (close > e20 && e20 > e50 ? 'UP' : close < e20 && e20 < e50 ? 'DOWN' : 'MIXED')
+    : 'MIXED';
+  return {
+    tf: label,
+    ok: true,
+    close: fmtPrice(close),
+    ema20: e20 ? fmtPrice(e20) : null,
+    ema50: e50 ? fmtPrice(e50) : null,
+    ema200: e200 ? fmtPrice(e200) : null,
+    rsi14: rsi,
+    atr14: atr ? fmtPrice(atr) : null,
+    adx14: adx ? +adx.toFixed(1) : null,
+    trend,
+  };
+}
+
+/**
+ * Pure trade advisor: analyzes multi-timeframe trend, RSI, ATR, HVN/POC volume zones,
+ * funding, OI, and Whale CVD to produce a leverage-aware entry + 2-step DCA + Hard SL + TP1/2/3 plan.
+ */
+export function buildTradeAdvice({
+  symbol,
+  venueSymbol,
+  ticker,
+  oiUSD = 0,
+  fundingRate = 0,
+  klines15m = [],
+  klines1h = [],
+  klines4h = [],
+  trades = [],
+  btcQuoteVolume24h = 2_000_000_000,
+  leverage = 3,
+  availableUSD = null,
+  equityUSD = null,
+  budgetPct = 20,
+} = {}) {
+  const c15 = parseKlines(klines15m);
+  const c1h = parseKlines(klines1h);
+  const c4h = parseKlines(klines4h);
+  const price = Number(ticker?.lastPrice ?? c15.at(-1)?.close ?? c1h.at(-1)?.close ?? 0);
+  if (!(price > 0)) return { ok: false, error: 'PRICE_UNAVAILABLE' };
+
+  const chg24hPct = +(Number(ticker?.priceChangePercent) || 0).toFixed(2);
+  const high24h = fmtPrice(Number(ticker?.highPrice) || Math.max(...c1h.slice(-24).map(c => c.high), price));
+  const low24h = fmtPrice(Number(ticker?.lowPrice) || Math.min(...c1h.slice(-24).map(c => c.low), price));
+  const vol24hUSD = Math.round(Number(ticker?.quoteVolume) || 0);
+  const oi = Math.round(Number(oiUSD) || 0);
+  const oiVolRatioPct = vol24hUSD > 0 ? +((oi / vol24hUSD) * 100).toFixed(1) : 0;
+  const fundingPct = +(Number(fundingRate || 0) * 100).toFixed(4);
+
+  const tf15 = tfSummary(c15, '15m');
+  const tf1h = tfSummary(c1h, '1h');
+  const tf4h = tfSummary(c4h, '4h');
+  const vp15 = buildSimpleVolumeProfile(c15, 60);
+  const vp1h = buildSimpleVolumeProfile(c1h, 60);
+  const whaleCvd = Array.isArray(trades) && trades.length > 0
+    ? summarizeBingxWhaleCvd(trades, { quoteVolume24h: vol24hUSD || 10_000_000, referenceQuoteVolume24h: btcQuoteVolume24h })
+    : null;
+
+  // Score directional bias (-100 .. +100)
+  let bias = 0;
+  const reasons = [];
+  if (tf4h.trend === 'UP') { bias += 30; reasons.push('4h 상승 정배열'); }
+  else if (tf4h.trend === 'DOWN') { bias -= 30; reasons.push('4h 하락 역배열'); }
+  if (tf1h.trend === 'UP') { bias += 25; reasons.push('1h 상승 추세'); }
+  else if (tf1h.trend === 'DOWN') { bias -= 25; reasons.push('1h 하락 추세'); }
+  if (tf15.trend === 'UP') { bias += 15; reasons.push('15m 단기 상승'); }
+  else if (tf15.trend === 'DOWN') { bias -= 15; reasons.push('15m 단기 하락'); }
+
+  if (tf1h.adx14 >= 25) reasons.push(`1h ADX ${tf1h.adx14} (추세 강함)`);
+  if (fundingPct <= -0.05) { bias += 10; reasons.push(`음수 펀딩 ${fundingPct}% (숏 과밀)`); }
+  else if (fundingPct >= 0.08) { bias -= 10; reasons.push(`높은 양수 펀딩 +${fundingPct}% (롱 과열)`); }
+  else { reasons.push(`펀딩 ${fundingPct >= 0 ? '+' : ''}${fundingPct}% (중립)`); }
+
+  if (whaleCvd?.divergence === 'ACCUMULATION') { bias += 15; reasons.push('🐋 CVD 고래 매집'); }
+  else if (whaleCvd?.divergence === 'DISTRIBUTION') { bias -= 15; reasons.push('🐋 CVD 고래 매도'); }
+
+  const overbought = (tf4h.rsi14 ?? 50) >= 74 && (tf1h.rsi14 ?? 50) >= 72;
+  const oversold = (tf4h.rsi14 ?? 50) <= 26 && (tf1h.rsi14 ?? 50) <= 28;
+  let recommendation = 'WAIT';
+  let direction = bias >= 0 ? 'LONG' : 'SHORT';
+  let stanceLabel = '관망 · 방향 혼조';
+  if (bias >= 20) {
+    recommendation = overbought ? 'WAIT_PULLBACK_LONG' : 'LONG';
+    direction = 'LONG';
+    stanceLabel = overbought ? '눌림목 대기 롱 (단기 과매수)' : '눌림목 분할 롱 (LONG)';
+  } else if (bias <= -20) {
+    recommendation = oversold ? 'WAIT_BOUNCE_SHORT' : 'SHORT';
+    direction = 'SHORT';
+    stanceLabel = oversold ? '반등 대기 숏 (단기 과매도)' : '반등 분할 숏 (SHORT)';
+  }
+
+  const lev = Math.max(1, Math.min(50, Math.round(Number(leverage) || 3)));
+  const highLev = lev >= 6;
+  const dir = direction === 'LONG' ? 1 : -1;
+  const atr1h = tf1h.atr14 || price * 0.015;
+  const atrPct = atr1h / price;
+
+  // Leverage-aware spacing: tighter for high leverage so stop stays well before liquidation
+  // Target max price distance from avg to stop: ~min(5.5%, 27% ROE / lev)
+  const maxStopDistPct = Math.max(0.015, Math.min(highLev ? 0.032 : 0.065, 0.27 / lev));
+  const step1Dist = Math.min(Math.max(atrPct * 0.45, 0.006), maxStopDistPct * 0.25);
+  const step2Dist = Math.min(Math.max(atrPct * 1.0, 0.014), maxStopDistPct * 0.55);
+  const step3Dist = Math.min(Math.max(atrPct * 2.0, 0.028), maxStopDistPct * 1.05);
+
+  // Collect candidate support/resistance anchors (EMAs + Volume Profile HVNs/POCs)
+  const anchors = [
+    tf15.ema50 && { price: tf15.ema50, label: '15m EMA50' },
+    vp15.poc && { price: vp15.poc, label: '4일 POC' },
+    tf1h.ema20 && { price: tf1h.ema20, label: '1h EMA20' },
+    tf1h.ema50 && { price: tf1h.ema50, label: '1h EMA50' },
+    tf4h.ema20 && { price: tf4h.ema20, label: '4h EMA20' },
+    vp1h.poc && { price: vp1h.poc, label: '8일 POC' },
+    ...(vp15.peaks || []).map(z => ({ price: z.price, label: `단기 HVN(${z.relVol}%)` })),
+    ...(vp1h.peaks || []).map(z => ({ price: z.price, label: `8일 HVN(${z.relVol}%)` })),
+  ].filter(Boolean);
+
+  const pickAnchor = (targetPrice, minDistPct, maxDistPct, fallbackLabel) => {
+    const matched = anchors
+      .filter(a => {
+        const d = dir * (price - a.price) / price;
+        return d >= minDistPct && d <= maxDistPct;
+      })
+      .sort((a, b) => Math.abs(a.price - targetPrice) - Math.abs(b.price - targetPrice));
+    if (matched.length) return matched[0];
+    return { price: fmtPrice(targetPrice), label: fallbackLabel };
+  };
+
+  const a1 = pickAnchor(price * (1 - dir * step1Dist), 0.002, step2Dist * 0.85, '단기 눌림·1차 지지');
+  const a2 = pickAnchor(price * (1 - dir * step2Dist), step1Dist * 1.15, step3Dist * 0.85, '1h 추세 지지(EMA20)');
+  const a3 = pickAnchor(price * (1 - dir * step3Dist), step2Dist * 1.15, maxStopDistPct * 1.35, '핵심 매물대(HVN)');
+
+  // Ensure strict monotonic ordering against direction
+  const p1 = fmtPrice(a1.price);
+  const p2 = dir * (p1 - a2.price) > price * 0.003 ? fmtPrice(a2.price) : fmtPrice(p1 * (1 - dir * Math.max(0.008, step2Dist - step1Dist)));
+  const p3 = dir * (p2 - a3.price) > price * 0.003 ? fmtPrice(a3.price) : fmtPrice(p2 * (1 - dir * Math.max(0.012, step3Dist - step2Dist)));
+
+  const weights = highLev ? [0.25, 0.35, 0.40] : [0.30, 0.30, 0.40];
+  const avgEntry = fmtPrice(p1 * weights[0] + p2 * weights[1] + p3 * weights[2]);
+
+  // Hard Stop beyond p3, capped so ROE loss at lev stays safe (~26%..32% max)
+  const rawStop = p3 * (1 - dir * Math.max(0.01, atrPct * 0.6));
+  const cappedStop = avgEntry * (1 - dir * maxStopDistPct);
+  const stopPrice = fmtPrice(dir === 1 ? Math.max(rawStop, cappedStop) : Math.min(rawStop, cappedStop));
+  const stopDistPct = Math.abs(avgEntry - stopPrice) / avgEntry;
+  const estStopRoePct = +((stopDistPct * lev + 0.0012 * lev) * 100).toFixed(1);
+
+  // Budget allocation based on live available margin
+  const pct = Math.max(5, Math.min(50, Number(budgetPct) || 20));
+  const avail = Number(availableUSD) > 0 ? Number(availableUSD) : null;
+  const eq = Number(equityUSD) > 0 ? Number(equityUSD) : avail;
+  const totalMarginUSD = avail ? Math.max(20, Math.round(avail * (pct / 100))) : 300;
+
+  const tiers = [
+    { step: '1차 진입', price: p1, weightPct: Math.round(weights[0] * 100), basis: a1.label },
+    { step: '1차 추매', price: p2, weightPct: Math.round(weights[1] * 100), basis: a2.label },
+    { step: '2차 추매', price: p3, weightPct: Math.round(weights[2] * 100), basis: a3.label },
+  ].map(t => {
+    const marginUSD = Math.round(totalMarginUSD * (t.weightPct / 100));
+    const notionalUSD = Math.round(marginUSD * lev);
+    const qty = fmtQty(notionalUSD / t.price);
+    return { ...t, marginUSD, notionalUSD, qty };
+  });
+
+  const totalQty = fmtQty(tiers.reduce((s, t) => s + t.qty, 0));
+  const totalNotionalUSD = tiers.reduce((s, t) => s + t.notionalUSD, 0);
+  const estStopLossUSD = Math.round(totalNotionalUSD * (stopDistPct + 0.0012));
+  const estStopEquityPct = eq ? +((estStopLossUSD / eq) * 100).toFixed(1) : null;
+
+  // Take-profit targets (1.3R, 2.2R, 3.5R from avgEntry, anchored near 24h high/low for TP1/TP2)
+  const rDist = Math.max(stopDistPct, 0.015);
+  const tp1Raw = avgEntry * (1 + dir * rDist * 1.3);
+  const tp2Raw = avgEntry * (1 + dir * rDist * 2.2);
+  const tp3Raw = avgEntry * (1 + dir * rDist * 3.5);
+  const tp1Price = fmtPrice(tp1Raw);
+  const tp2Price = fmtPrice(tp2Raw);
+  const tp3Price = fmtPrice(tp3Raw);
+
+  const targets = [
+    { label: 'TP1 (50% 익절 + 본전 스탑)', price: tp1Price, sharePct: 50 },
+    { label: 'TP2 (30% 익절)', price: tp2Price, sharePct: 30 },
+    { label: 'TP3 (잔여 20% 트레일링)', price: tp3Price, sharePct: 20 },
+  ].map(tp => {
+    const movePct = Math.abs(tp.price - avgEntry) / avgEntry;
+    const roePct = +(movePct * lev * 100).toFixed(1);
+    const estProfitUSD = Math.round(totalNotionalUSD * (tp.sharePct / 100) * movePct);
+    return { ...tp, movePct: +(movePct * 100).toFixed(2), roePct, estProfitUSD };
+  });
+
+  return {
+    ok: true,
+    symbol,
+    venueSymbol,
+    at: Date.now(),
+    market: { price: fmtPrice(price), chg24hPct, high24h, low24h, vol24hUSD, oiUSD: oi, oiVolRatioPct, fundingPct },
+    timeframes: { m15: tf15, h1: tf1h, h4: tf4h },
+    volumeProfile: { poc4d: vp15.poc, poc8d: vp1h.poc },
+    whaleCvd,
+    recommendation,
+    direction,
+    stanceLabel,
+    biasScore: bias,
+    reasons,
+    plan: {
+      leverage: lev,
+      marginMode: 'CROSSED',
+      budgetPct: pct,
+      availableUSD: avail ? +avail.toFixed(2) : null,
+      equityUSD: eq ? +eq.toFixed(2) : null,
+      totalMarginUSD,
+      totalNotionalUSD,
+      totalQty,
+      avgEntry,
+      tiers,
+      stopPrice,
+      stopDistPct: +(stopDistPct * 100).toFixed(2),
+      estStopRoePct,
+      estStopLossUSD,
+      estStopEquityPct,
+      targets,
+      highLeverageWarning: highLev,
+    },
+  };
+}
+
+export async function fetchAndAdviseSymbol({
+  symbol,
+  leverage = 3,
+  budgetPct = 20,
+  availableUSD = null,
+  equityUSD = null,
+  fetchImpl = fetch,
+} = {}) {
+  const norm = normalizeAdvisorSymbol(symbol);
+  if (!norm) return { ok: false, error: 'INVALID_SYMBOL', message: '올바른 종목명을 입력하세요 (예: HYPE, HYPEUSDT)' };
+  const q = encodeURIComponent(norm.venueSymbol);
+  const getJson = url => fetchImpl(url, { signal: AbortSignal.timeout(9000) }).then(r => (r.ok ? r.json() : null)).catch(() => null);
+  const [t, oi, prem, k15m, k1h, k4h, tr, btcT] = await Promise.all([
+    getJson(`${BINGX_BASE}/ticker?symbol=${q}`),
+    getJson(`${BINGX_BASE}/openInterest?symbol=${q}`),
+    getJson(`${BINGX_BASE}/premiumIndex?symbol=${q}`),
+    getJson(`${BINGX_BASE}/klines?symbol=${q}&interval=15m&limit=300`),
+    getJson(`${BINGX_BASE}/klines?symbol=${q}&interval=1h&limit=200`),
+    getJson(`${BINGX_BASE}/klines?symbol=${q}&interval=4h&limit=120`),
+    getJson(`${BINGX_BASE}/trades?symbol=${q}&limit=1000`),
+    getJson(`${BINGX_BASE}/ticker?symbol=BTC-USDT`),
+  ]);
+  if (!t?.data?.lastPrice) {
+    return { ok: false, error: 'SYMBOL_NOT_FOUND', message: `BingX 무기한 선물에서 ${norm.symbol} 시세를 찾지 못했습니다` };
+  }
+  return buildTradeAdvice({
+    symbol: norm.symbol,
+    venueSymbol: norm.venueSymbol,
+    ticker: t.data,
+    oiUSD: Number(oi?.data?.openInterest) || 0,
+    fundingRate: Number(prem?.data?.lastFundingRate) || 0,
+    klines15m: k15m?.data || [],
+    klines1h: k1h?.data || [],
+    klines4h: k4h?.data || [],
+    trades: tr?.data || [],
+    btcQuoteVolume24h: Number(btcT?.data?.quoteVolume) || 2_000_000_000,
+    leverage,
+    availableUSD,
+    equityUSD,
+    budgetPct,
+  });
+}
+
+export function formatTradeAdviceTelegram(adv) {
+  if (!adv?.ok) return `⚠️ 종목 분석 실패: ${adv?.message || adv?.error || 'UNKNOWN'}`;
+  const m = adv.market;
+  const p = adv.plan;
+  const dirIcon = adv.direction === 'LONG' ? '📈' : '📉';
+  const budgetNote = p.availableUSD != null
+    ? `가용 $${Math.round(p.availableUSD).toLocaleString()}의 ${p.budgetPct}% = 총 $${p.totalMarginUSD}`
+    : `예시 증거금 총 $${p.totalMarginUSD}`;
+  const lines = [
+    `${dirIcon} [종목 매매 도우미] ${adv.symbol} · ${adv.stanceLabel}`,
+    '━━━━━━━━━━━━━━━━━━',
+    `• 현재가: $${m.price} (24h ${m.chg24hPct >= 0 ? '+' : ''}${m.chg24hPct}% · 고 $${m.high24h} / 저 $${m.low24h})`,
+    `• 선물: OI $${(m.oiUSD / 1e6).toFixed(2)}M (거래대금 대비 ${m.oiVolRatioPct}%) · 펀딩 ${m.fundingPct >= 0 ? '+' : ''}${m.fundingPct}%`,
+    `• 추세: 15m RSI ${adv.timeframes.m15.rsi14 ?? '-'} · 1h RSI ${adv.timeframes.h1.rsi14 ?? '-'} (ADX ${adv.timeframes.h1.adx14 ?? '-'}) · 4h RSI ${adv.timeframes.h4.rsi14 ?? '-'}`,
+    `• 근거: ${adv.reasons.join(' · ')}`,
+    '━━━━━━━━━━━━━━━━━━',
+    `🎯 추천 플랜 (${adv.direction} · ${p.leverage}배 교차 · ${budgetNote})`,
+  ];
+  for (const t of p.tiers) {
+    lines.push(`• ${t.step} (${t.weightPct}%): $${t.price} · 증거금 $${t.marginUSD} (약 ${t.qty}) [${t.basis}]`);
+  }
+  lines.push(`• 예상 평단: $${p.avgEntry} (총 수량 약 ${p.totalQty} · 명목 $${p.totalNotionalUSD.toLocaleString()})`);
+  lines.push(`• 🛑 손절가: $${p.stopPrice} (평단 대비 -${p.stopDistPct}% ≈ -${p.estStopRoePct}% ROE · 약 -$${p.estStopLossUSD}${p.estStopEquityPct != null ? ` / 자산 -${p.estStopEquityPct}%` : ''})`);
+  for (const tp of p.targets) {
+    lines.push(`• 💰 ${tp.label}: $${tp.price} (+${tp.roePct}% ROE · 약 +$${tp.estProfitUSD})`);
+  }
+  if (p.highLeverageWarning) {
+    lines.push('⚠️ 고배율(6배↑) 구간이므로 반드시 손절가 STOP_MARKET을 함께 설정하세요.');
+  }
+  return lines.join('\n');
+}

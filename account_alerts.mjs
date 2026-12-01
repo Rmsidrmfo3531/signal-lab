@@ -233,9 +233,9 @@ export function formatScalpStatusReply(rt,{now=Date.now()}={}){
 export class AccountAlerts{
  constructor({directory=null,fileName='account-alerts.json',now=()=>Date.now(),log=()=>{},
   sendText=async()=>({ok:false}),sendSummaryText=null,post=null,allowedChatId='',
-  getSnapshot=async()=>null,getScalpStatus=async()=>null,getReadiness=async()=>null,onControls=null,
+  getSnapshot=async()=>null,getScalpStatus=async()=>null,getReadiness=async()=>null,getTradeAdvice=null,onControls=null,
   onPause=async()=>null,onResume=async()=>null,onClose=async()=>null,onPanic=null}={}){
-  Object.assign(this,{now,log,sendText,sendSummaryText:typeof sendSummaryText==='function'?sendSummaryText:sendText,allowedChatId:String(allowedChatId||'').trim(),getSnapshot,getScalpStatus,getReadiness,onControls,onPause,onResume,onClose,onPanic});
+  Object.assign(this,{now,log,sendText,sendSummaryText:typeof sendSummaryText==='function'?sendSummaryText:sendText,allowedChatId:String(allowedChatId||'').trim(),getSnapshot,getScalpStatus,getReadiness,getTradeAdvice,onControls,onPause,onResume,onClose,onPanic});
   this.file=directory?path.join(directory,fileName):null;
   const saved=this.file&&fs.existsSync(this.file)?readStore(this.file):null;
   this.store={
@@ -486,6 +486,7 @@ export class AccountAlerts{
    return [
     '🤖 Signal Lab 원격 명령어',
     '/status — 실계좌 잔고·증거금·보유 포지션',
+    '/분석 종목 [배율] [비중%] — 종목 추천 매매·추매라인·손절·익절 (예: /분석 HYPE 10)',
     '/pos [분] — 진행 중 포지션 손익 요약 (숫자 입력 시 알림 주기 변경)',
     '/scalp — 테스트넷 단타 5분 스캔 상태',
     '/ready — 실계좌 준비 점검 진행 상황 (조회 전용)',
@@ -498,6 +499,28 @@ export class AccountAlerts{
     '/panic — 🚨 비상 일괄 청산 (전체 자동매매 중지 + 미체결 취소 + 전 포지션 시장가 청산, 2단계 확인)',
     '/confirm 코드 — /close · /resume · /size · /panic 실행 확인 (60초 안)',
    ].join('\n');
+  }
+
+  if(cmd==='/분석'||cmd==='/plan'||cmd==='/advise'){
+   const sym=String(parts[1]||'').trim();
+   if(!sym)return '사용법: /분석 종목명 [배율] [가용비중%]\n예) /분석 HYPE 10  또는  /분석 SOL 3 20';
+   if(typeof this.getTradeAdvice!=='function')return '⚠️ 종목 매매 도우미가 아직 연결되어 있지 않습니다.';
+   const levArg=String(parts[2]||'').replace(/[배xX]/g,'');
+   const pctArg=String(parts[3]||'').replace(/%/g,'');
+   const leverage=levArg&&Number.isFinite(Number(levArg))?Math.max(1,Math.min(50,Math.round(Number(levArg)))):3;
+   const budgetPct=pctArg&&Number.isFinite(Number(pctArg))?Math.max(5,Math.min(50,Math.round(Number(pctArg)))):20;
+   try{
+    const snap=await this.getSnapshot().catch(()=>null);
+    return await this.getTradeAdvice({
+     symbol:sym,
+     leverage,
+     budgetPct,
+     availableUSD:snap?.availableUSD??null,
+     equityUSD:snap?.equityUSD??null,
+    });
+   }catch(e){
+    return `⚠️ 종목 분석 실패: ${e?.message||'UNKNOWN'}`;
+   }
   }
 
   if(cmd==='/pos'||cmd==='/포지션'){

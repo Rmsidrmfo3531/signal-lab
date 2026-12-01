@@ -117,6 +117,23 @@
       </section>
       <section id="signals" class="panel workspace-widget-panel" data-workspace-route="signals" hidden>
         <h3 class="sr-only">외부 신호 · 수동 매매</h3>
+        <div class="advisor-card" style="margin-bottom:14px;padding:12px 14px;border:1px solid rgba(255,255,255,0.12);border-radius:12px;background:rgba(255,255,255,0.02)">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px">
+            <strong>🎯 종목 매매 도우미 (추천 방향 · 추매라인 · 실계좌 증거금 자동 계산)</strong>
+            <span class="muted" style="font-size:0.82rem">텔레그램: /분석 HYPE 10</span>
+          </div>
+          <form id="tradeAdvisorForm" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+            <input id="advisorSymbol" type="text" placeholder="종목명 (예: HYPE, SOL, BTC)" style="min-width:160px;flex:1" autocomplete="off" />
+            <label class="muted" style="font-size:0.85rem">배율
+              <input id="advisorLeverage" type="number" min="1" max="50" value="3" style="width:64px;margin-left:4px" />
+            </label>
+            <label class="muted" style="font-size:0.85rem">가용비중(%)
+              <input id="advisorBudgetPct" type="number" min="5" max="50" value="20" style="width:64px;margin-left:4px" />
+            </label>
+            <button id="advisorSubmit" type="submit" class="btn">분석 조회</button>
+          </form>
+          <div id="tradeAdvisorResult" aria-live="polite"></div>
+        </div>
         <details class="ext-bar" id="externalSignalBar" open><summary class="ext-summary"><span class="ext-badge neutral">📥 외부 신호 · 수동 매매 도우미</span><span class="ext-pills"><span class="ext-pill">외부 신호 알림함 불러오는 중…</span></span><span class="ext-chevron">열기 <span aria-hidden="true">▾</span></span></summary></details>
       </section>
       <section id="crime" class="panel workspace-widget-panel" data-workspace-route="crime" hidden>
@@ -140,6 +157,7 @@
 </div>
 <div class="toast-holder" id="toastHolder" aria-live="polite"></div>
 <script type="module" src="/crime_radar_ui.js"></script>
+<script type="module" src="/trade_advisor_ui.js"></script>
 <script type="module" src="/workspace_nav.js"></script>
 <script type="module" src="/app.js"></script>
 <script type="module" src="/live_control.js"></script>
