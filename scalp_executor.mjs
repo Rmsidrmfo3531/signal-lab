@@ -768,7 +768,7 @@ export class ScalpExecutor{
   const saved=this.file&&fs.existsSync(this.file)?readStore(this.file):null;
   this.store={open:Array.isArray(saved?.open)?saved.open:[],closed:Array.isArray(saved?.closed)?saved.closed:[],events:Array.isArray(saved?.events)?saved.events:[],
    skipCounts:saved?.skipCounts||{},skips:Array.isArray(saved?.skips)?saved.skips:[],sent:Array.isArray(saved?.sent)?saved.sent:[],dailyStop:saved?.dailyStop||null,
-   autoRearm:saved?.autoRearm===true,userPaused:saved?.userPaused===true,
+   autoRearm:saved?.autoRearm===true,userPaused:saved?.userPaused===true,dayStopPaused:saved?.dayStopPaused===true,
    managementSince:saved?.managementSince&&typeof saved.managementSince==='object'?{...saved.managementSince}:{},
    migrations:saved?.migrations&&typeof saved.migrations==='object'?{...saved.migrations}:{},
    // 취소 대기: kept across restarts until a read of the coin's open orders no longer lists them (#sweepPendingCancels).
@@ -893,15 +893,19 @@ export class ScalpExecutor{
   this.#save();
   return {ok:true,removed:1,status:this.status()};
  }
- /** Why no new entry may be sent now (null = may). */
- #blocked(ignoreAddId=null){
+ /** Why no new entry may be sent now (null = may). ladderAdd: the question is asked for an add of an open real-account
+  * ladder (user 2026-12-01 "추매만 테스트넷처럼 (권장)"): the 3 % day-loss stop — and the switch-off it caused, kept on file
+  * as dayStopPaused — stops new first entries only, so it does not stop that add. A switch-off by hand, the kill switch, the
+  * account breaker, an update, an unresolved order or a rate-limit cooldown still stop it, as before. */
+ #blocked(ignoreAddId=null,{ladderAdd=false}={}){
   const activeMode=this.config.mode==='LIVE'&&this.config.allowLive===true?'LIVE':this.config.mode==='TESTNET'?'TESTNET':null;
   if(!activeMode)return this.config.refused||'SCALP_MODE_OFF';
   if(!this.client)return 'CREDENTIALS_MISSING';
   if(this.client.mode!==activeMode)return 'SCALP_TESTNET_ONLY';
-  if(!this.armed)return 'NOT_ARMED';
+  const dayStopOnly=ladderAdd&&this.execMode==='LIVE'&&activeMode==='LIVE';
+  if(!this.armed&&!(dayStopOnly&&this.store.dayStopPaused===true&&this.store.userPaused!==true))return 'NOT_ARMED';
   const g=this.#gate();if(!g.ok)return g.reason||'GATE_CLOSED';
-  if(this.#todayStopped())return 'DAILY_LOSS_LIMIT';
+  if(this.#todayStopped()&&!dayStopOnly)return 'DAILY_LOSS_LIMIT';
   // Shared budget: the signal strategy's and the scalp's realized loss today reached the shared limit.
   if(this.budget?.stopped(this.funds?.equity))return 'DAILY_LOSS_LIMIT';
   if(this.store.open.some(p=>p.status==='UNKNOWN'||p.id!==ignoreAddId&&(p.scaleIn?.state==='PENDING'&&this.now()-(p.scaleIn.attemptedAt||0)<5*60000||p.ladder?.pending&&this.now()-(p.ladder.pending.attemptedAt||0)<5*60000)))return 'UNRESOLVED_ORDER_STATE';
@@ -917,12 +921,15 @@ export class ScalpExecutor{
   const g=this.#gate();if(!g.ok)throw err(g.reason==='KILL_SWITCH'?'KILL_SWITCH_ON':g.reason||'GATE_CLOSED');
   // Shared budget (one testnet switch): the switch may stay on through a day stop; entries wait for the next KST day.
   if(this.#todayStopped()&&!this.budget)throw err('DAILY_LOSS_LIMIT');
-  this.armed=true;this.store.autoRearm=true;this.store.userPaused=false;this.#event('ARMED');this.#save();return this.status();
+  this.armed=true;this.store.autoRearm=true;this.store.userPaused=false;this.store.dayStopPaused=false;this.#event('ARMED');this.#save();return this.status();
  }
  disarm(reason='MANUAL'){
   const was=this.armed;this.entryRevision++;this.armed=false;this.reversalWatch.clear();this.pumpWatch.clear();
   for(const q of this.quickQueue.values())try{this.onPumpResult?.(q.alert.key,{entered:false,reason:'NOT_ARMED',trigger:SCALP_TRIGGERS.PUMP_QUICK})}catch{}
   this.quickQueue.clear();
+  // Switched off by the day-loss stop (and nothing else since): open real-account ladders keep adding (#blocked ladderAdd).
+  // Any other switch-off clears it; a day stop reached while already off leaves it as it was.
+  if(reason==='DAILY_LOSS_LIMIT'){if(was)this.store.dayStopPaused=true}else this.store.dayStopPaused=false;
   if(reason==='MANUAL'){this.store.userPaused=true;this.store.autoRearm=false}
   else if(reason==='NO_PROTECTIVE_STOP'){this.store.autoRearm=false}
   if(was)this.#event('DISARMED',{reason});this.#save();return this.status();
@@ -2014,7 +2021,12 @@ export class ScalpExecutor{
    const risk=Math.max(0,-realized)+this.#openRisk()+holdRisk,limit=equity*this.config.dailyLossPct/100;
    if(plan.ladder&&this.#usedMargin()+holdMargin>equity*this.config.maxTotalMarginPct/100+1e-9)return skip('MARGIN_CAP',`$${(this.#usedMargin()+holdMargin).toFixed(2)} > $${(equity*this.config.maxTotalMarginPct/100).toFixed(2)}`);
    if(this.cur?.plan)this.cur.plan.openRiskUSD=+risk.toFixed(2);
-   if(risk>limit)return skip('OPEN_RISK_LIMIT',`$${risk.toFixed(2)} > $${limit.toFixed(2)}`);
+   // Real-account ladder (user 2026-12-01 "추매만 테스트넷처럼 (권장)", approved as a relaxation): no worst-case open-risk test
+   // against the day-loss % at entry; it is bounded by 20 % per coin / 60 % in all of the available margin, the 40 % free
+   // account margin, the spread / funding guards and the final line, and the day-loss stop still ends new entries for the
+   // day. CURRENT on the real account and every testnet entry keep the test.
+   const liveLadder=this.execMode==='LIVE'&&Boolean(plan.ladder);
+   if(risk>limit&&!liveLadder)return skip('OPEN_RISK_LIMIT',`$${risk.toFixed(2)} > $${limit.toFixed(2)}`);
   }
   const beforeSend=()=>{
    const blocked=this.#blocked()||(revision!==this.entryRevision?'NOT_ARMED':null);
@@ -3387,8 +3399,9 @@ export class ScalpExecutor{
   if(L.state!=='WATCH'||L.pending)return;
   if(L.filled>=L.units.length){L.state='COMPLETE';this.#save();return}
   if(L.retryAfterAt&&nowTs<L.retryAfterAt)return;
-  // Adds pause while new entries are blocked (switch off, day loss stop, kill switch), as the earlier adds did.
-  if(this.#blocked(p.id))return;
+  // Adds pause while new entries are blocked (switch off, day loss stop, kill switch), as the earlier adds did. Real account
+  // (user 2026-12-01 "추매만 테스트넷처럼"): the day-loss stop stops new first entries only, an open ladder keeps adding.
+  if(this.#blocked(p.id,{ladderAdd:true}))return;
   // No add before the price is zoneMinFrac of the spacing from the last fill (a nearer zone is never used), so nothing is
   // read before that. The 4H / 1D read shares the scan's paced candle queue: the routine check waits at most 5 s for it
   // and tries again next time (review 2026-11-24: it held the final-line checks of the other positions behind the scan).
@@ -3426,7 +3439,7 @@ export class ScalpExecutor{
   const rawRoom=p.direction==='SHORT'?levInfo?.availableShortVol:levInfo?.availableLongVol;
   const room=typeof rawRoom==='number'||(typeof rawRoom==='string'&&rawRoom.trim()!=='')?num(rawRoom):null;
   if(room!==null&&room>=0&&room<qty){L.lastReason='VENUE_POSITION_LIMIT';L.retryAfterAt=nowTs+60000;return}
-  const guard=()=>this.#blocked(p.id)||(revision!==this.entryRevision?'NOT_ARMED':null);
+  const guard=()=>this.#blocked(p.id,{ladderAdd:true})||(revision!==this.entryRevision?'NOT_ARMED':null);
   if(guard())return;
   L.attempt=(L.attempt||0)+1;delete L.lastDetail;
   const id=(p.id+'L'+(index+1)+'n'+L.attempt).slice(0,31);
@@ -4070,7 +4083,7 @@ export class ScalpExecutor{
    pumpQuickQueue:[...this.quickQueue.values()].map(q=>({symbol:q.symbol,direction:q.direction,alertAt:q.alertAt})),
    // 취소 대기 per coin (no order ids): new entries on these coins wait until the venue no longer lists the orders.
    pendingCancels:[...this.store.pendingCancels.reduce((m,x)=>{const k=x.symbol||x.venueSymbol,g=m.get(k)||{symbol:k,count:0,since:x.at};g.count++;g.since=Math.min(g.since,x.at);m.set(k,g);return m},new Map()).values()],
-   universe:{count:this.universe.length,watchlist:this.config.watchlist,refreshedAt:this.universeAt||null,top:this.universe.slice(0,12).map(u=>u.symbol)},lastScan:this.lastScan,funds:this.funds,dailyStop:this.store.dailyStop,
+   universe:{count:this.universe.length,watchlist:this.config.watchlist,refreshedAt:this.universeAt||null,top:this.universe.slice(0,12).map(u=>u.symbol)},lastScan:this.lastScan,funds:this.funds,dailyStop:this.store.dailyStop,dayStopPaused:this.store.dayStopPaused===true,
    blockedKo:scalpReasonKo(this.#blocked()),positions:this.store.open.map(({steps,exchangePosition,...p})=>({...p,details:scalpPositionDetails({...p,steps,exchangePosition},this.now()),...(isLadder(p)?{ladderView:this.#ladderView(p)}:{})})),
    closed:this.store.closed.slice(-SCREEN_CLOSED).reverse().map(({steps,exchangePosition,...x})=>({...x,adds:scalpAddCount({steps,...x}),margin:scalpMargin(x),closeReasonKo:scalpCloseReasonLabel(x)})),stats:this.stats(),
    scoreSummary:this.#scoreSummary(),
@@ -4087,6 +4100,8 @@ export class ScalpExecutor{
   const skipCounts=Object.fromEntries(Object.entries(this.store.skipCounts||{}).filter(([,v])=>Number.isFinite(Number(v))&&Number(v)>0).slice(0,30));
   return {
    mode:c.mode,armed:this.armed,blocked:this.#blocked(),scanning:this.scanning===true,
+   // Today's day-loss stop and whether it is what switched entries off (open real-account ladders then keep adding).
+   dailyStop:this.store.dailyStop?{day:this.store.dailyStop.day??null,lossUSD:num(this.store.dailyStop.lossUSD),basisUSD:num(this.store.dailyStop.equity)}:null,dayStopPaused:this.store.dayStopPaused===true,
    trendMode:c.trendMode,minScore:c.minScore??SCALP_SCORE_DEFAULTS.minScore,highScore:c.highScore??SCALP_SCORE_DEFAULTS.highScore,scoreTiers:{...(c.scoreTiers??SCALP_SCORE_TIERS)},highScoreSizeMult:c.highScoreSizeMult??SCALP_SCORE_DEFAULTS.highSizeMult,scoreUnifiedMove:c.scoreUnifiedMove!==false,
    symbolLossCooldownMin:c.symbolLossCooldownMin??120,symbolDailyMaxLosses:c.symbolDailyMaxLosses??2,makerEntry:c.makerEntry!==false,scoreSummary:this.#scoreSummary(),
    aiLensRecord:c.mode==='TESTNET'&&c.wyckoffRecord===true&&Boolean(this.signalsFile),scaleInEnabled:c.scaleIn,stopLossEnabled:c.stopLossEnabled,

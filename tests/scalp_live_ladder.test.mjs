@@ -23,9 +23,9 @@ const hourly=now=>Array.from({length:40},(_,i)=>{const t=now-(40-i)*H-1000,c=94;
 const ENTRY=Number(crash().at(-1)[4]),PX=+(ENTRY+.02).toFixed(2);
 const SOL={symbol:'SOLUSDT',venueSymbol:'SOL-USDT',tickSize:'0.01',quantityStep:'0.01',minQuantityBase:'0.01',minNotionalUSDT:2,tradable:true};
 const LIVE_ENV={SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,SCALP_ZONE_SIGNALS:'off',SCALP_MIN_SCORE:'0',SCALP_BTC_GUARD:'off',SCALP_STOP_LOSS:'off'};
-// The 3 % live day-loss rule counts a ladder's whole worst case (every step filled, closed at the final line) at entry; the
-// tests that need a position raise it (the env allows up to 15). The default is checked on its own below.
-const ROOM={SCALP_LIVE_DAILY_LOSS_PCT:'10'};
+// The add-rail test drops the available margin to a few hundred dollars, where the 3 % day-loss stop would also fire on the
+// add level's unrealized loss; it raises that stop to keep the rails apart (the stop itself is tested on its own below).
+const NO_DAY_STOP={SCALP_LIVE_DAILY_LOSS_PCT:'15'};
 
 /** One-way BingX fake (LONG only): PostOnly never rests (CANCELED, 0), IOC fills at the mark when its price allows it. */
 function fakeVenue({mode='LIVE'}={}){
@@ -112,18 +112,118 @@ test('env overrides: every SCALP_LIVE_* sizing name set on the server replaces t
  const none=scalpLiveConfigSummary(scalpLiveExecConfig({}),{});assert.equal(none.mode,'OFF');assert.deepEqual(none.envOverrides,[]);assert.equal(none.management,'TRADER_LADDER');
 });
 
-test('the unchanged 3 % day-loss rule refuses a default ladder (its whole worst case is counted at entry): OPEN_RISK_LIMIT',async()=>{
+test('user 2026-12-01 "추매만 테스트넷처럼": a default A ladder at $1,600 available enters although its worst case is over 3 % (no OPEN_RISK_LIMIT on a real-account ladder); the testnet and CURRENT keep the test',async()=>{
+ // Before that decision this test asserted OPEN_RISK_LIMIT "$122.56 > $48.00" for the same entry.
  const v=fakeVenue(),ex=makeExec({v});
  const st=await ex.scan(T0);
- assert.equal(st.entered,0);assert.equal(ex.store.open.length,0);
- const s=ex.store.skips.at(-1);
+ assert.equal(st.entered,1,JSON.stringify(ex.store.skips));
+ const p=ex.store.open[0];
+ assert.equal(p.management,'TRADER_LADDER');assert.equal(ex.config.dailyLossPct,3);
  // $1,600 available: ladder 16 units x $10 = $160 margin, worst case $160 x 75 % + fees = $122.56 > 3 % = $48.
- assert.equal(s.reason,'OPEN_RISK_LIMIT');assert.equal(s.detail,'$122.56 > $48.00');
- assert.equal(v.calls.length,0,'no order');
+ assert.equal(p.ladder.reserveRiskUSD,122.56);assert.ok(p.ladder.reserveRiskUSD>1600*.03);
+ assert.ok(!ex.store.skips.some(s=>s.reason==='OPEN_RISK_LIMIT'));
+ // The testnet scalp without the shared budget (its own 3 %) still refuses the same ladder.
+ const tv=fakeVenue({mode:'TESTNET'}),tx=makeExec({v:tv,live:false,balance:{equity:1600,available:1600}});
+ await tx.scan(T0);assert.equal(tx.store.open.length,0);
+ assert.equal(tx.store.skips.at(-1).reason,'OPEN_RISK_LIMIT');assert.equal(tx.store.skips.at(-1).detail,'$122.56 > $48.00');
+ // A real-account CURRENT entry still has the test: $47.9 lost today (just under the $48 stop) + its own risk > $48.
+ const cv=fakeVenue(),cx=makeExec({v:cv,env:{SCALP_LIVE_MANAGEMENT:'CURRENT'}});
+ cx.store.closed.push({id:'old',symbol:'ETHUSDT',venueSymbol:'ETH-USDT',direction:'LONG',status:'CLOSED',closedAt:T0-1000,openedAt:T0-60000,netUSD:-47.9,closeReason:'MAX_HOLD_EXIT',journaled:true});
+ await cx.scan(T0);assert.equal(cx.store.open.length,0,JSON.stringify(cx.store.open[0]?.riskUSD));
+ assert.equal(cx.store.skips.at(-1).reason,'OPEN_RISK_LIMIT');
+ // ...while the same loss today does not refuse the ladder (only the stop itself, once reached, ends new entries).
+ const lv=fakeVenue(),lx=makeExec({v:lv});
+ lx.store.closed.push({id:'old',symbol:'ETHUSDT',venueSymbol:'ETH-USDT',direction:'LONG',status:'CLOSED',closedAt:T0-1000,openedAt:T0-60000,netUSD:-47.9,closeReason:'MAX_HOLD_EXIT',journaled:true});
+ await lx.scan(T0);assert.equal(lx.store.open.length,1,JSON.stringify(lx.store.skips));
+});
+
+test('real-account ladder entries are still refused at the 40 % free margin, the 60 % total and the 20 % per-coin caps (of the available margin)',async()=>{
+ // 40 %: $700 free of $2,000.
+ {const v=fakeVenue(),ex=makeExec({v,balance:{equity:2000,available:700}});await ex.scan(T0);
+  assert.equal(ex.store.open.length,0);assert.equal(ex.store.skips.at(-1).reason,'ACCOUNT_MARGIN_RESERVE');assert.equal(v.calls.length,0)}
+ // 60 %: other open ladders already hold $960 = 60 % of $1,600.
+ {const v=fakeVenue(),ex=makeExec({v});
+  ex.store.open.push({id:'held',symbol:'ETHUSDT',venueSymbol:'ETH-USDT',direction:'SHORT',status:'OPEN',management:'TRADER_LADDER',size:1,avg:100,leverage:10,
+   ladder:{units:[2,2,4,8],filled:1,size:1,reserveMarginUSD:960,reserveRiskUSD:740,state:'WATCH'}});
+  await ex.scan(T0);
+  assert.equal(ex.store.open.length,1);assert.equal(ex.store.skips.at(-1).reason,'MARGIN_CAP');assert.equal(v.calls.length,0)}
+ // 20 % per coin: $100 available -> $20 for the coin; the venue minimum (1 SOL = $9.4 margin, +10 %) leaves fewer than 2 steps.
+ // (A 10 % target margin lets the shared base plan clear the 1 SOL minimum first, so the ladder's own cap is what refuses.)
+ {const v=fakeVenue(),ex=makeExec({v,env:{SCALP_LIVE_TARGET_MARGIN_PCT:'10'},balance:{equity:200,available:100}});
+  ex.contracts=async()=>new Map([['SOLUSDT',{...SOL,minQuantityBase:'1'}]]);
+  await ex.scan(T0);
+  assert.equal(ex.store.open.length,0);const s=ex.store.skips.at(-1);
+  assert.equal(s.reason,'LADDER_BELOW_MINIMUM');assert.match(s.detail,/한도 \$20/);assert.equal(v.calls.length,0)}
+});
+
+test('the 3 % day-loss stop (realized + unrealized of the scalp, on the available margin) ends new first entries only: an open ladder keeps adding, taking profit, its final line, 24 h and the venue stop; also after a restart that day',async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'scalp-live-daystop-'));
+ const clock={t:T0},v=fakeVenue(),events=[];
+ const ex=makeExec({v,clock,events,dir});await ex.scan(T0);const p=ex.store.open[0];
+ const hsId=p.hardStopOrderId;assert.ok(hsId);
+ // Today's realized -$46 plus -$2.12 unrealized = -$48.12 <= -3 % of $1,600 -> stopped and switched off.
+ ex.store.closed.push({id:'old',symbol:'ETHUSDT',venueSymbol:'ETH-USDT',direction:'LONG',status:'CLOSED',closedAt:T0-1000,openedAt:T0-60000,netUSD:-46,closeReason:'LADDER_FINAL_LINE',journaled:true,realized:{source:'EXCHANGE',netUSD:-46}});
+ v.setMark(+(p.avg-1).toFixed(2));clock.t+=10000;await ex.reconcile();
+ assert.equal(ex.isDailyStopped(),true);assert.equal(ex.armed,false);assert.equal(ex.store.dayStopPaused,true);
+ assert.ok(events.some(e=>e.type==='DAILY_LOSS_LIMIT'));
+ assert.equal(ex.store.open.length,1,'nothing closed by the stop');assert.equal(v.orders.get(hsId).status,'NEW','venue stop kept');
+ // New first entries: none (switched off; arm refused for the day).
+ assert.throws(()=>ex.arm(),/DAILY_LOSS_LIMIT/);
+ const before=v.calls.length;await ex.scan(clock.t);assert.equal(v.calls.length,before,'no new entry order');
+ // The open ladder still adds at its next level (IOC within 1.1 %, never market).
+ v.setMark(nextAddMark(p));clock.t+=10000;await ex.reconcile();
+ assert.equal(p.ladder.filled,2,String(p.ladder.lastReason));
+ assert.ok(addOrders(v).some(c=>c.timeInForce==='IOC'));assert.equal(addOrders(v).filter(c=>c.type==='MARKET').length,0);
+ // A restart the same day (a new executor from the same files, not switched on: arm is refused today): still adding.
+ const ex3=new ScalpExecutor({config:ex.config,client:v.client,contracts:async()=>new Map([['SOLUSDT',SOL]]),tickers:async()=>[],candles:async(s,iv)=>iv==='1h'?hourly(clock.t):up4h(clock.t),
+  trendCandles:async()=>up4h(clock.t),zoneCandles:async()=>[],priceOf:async()=>v.st.mark,markOf:async()=>v.st.mark,bookOf:async()=>({ok:true,bid:v.st.mark-.01,ask:v.st.mark+.01,mid:v.st.mark}),
+  balance:async()=>({equity:2000,available:1600}),now:()=>clock.t,directory:dir,log:()=>{}});
+ assert.equal(ex3.armed,false);assert.equal(ex3.store.dayStopPaused,true);assert.equal(ex3.isDailyStopped(),true);
+ const q=ex3.store.open[0];assert.equal(q.ladder.filled,2);
+ v.setMark(nextAddMark(q));clock.t+=10000;await ex3.reconcile();
+ assert.equal(q.ladder.filled,3,String(q.ladder.lastReason));
+ // Take profit still runs after the stop (the price set at the last check was for the average before this add: higher).
+ assert.throws(()=>ex3.arm(),/DAILY_LOSS_LIMIT/);
+ v.setMark(+(q.ladder.tpPrice+.05).toFixed(2));
+ clock.t+=10000;await ex3.reconcile();
+ assert.equal(ex3.store.open.length,0);assert.equal(ex3.store.closed.at(-1).closeReason,'LADDER_TAKE_PROFIT');
+ assert.equal(v.st.amt,0);
+});
+
+test('after the day-loss stop the final line and the 24 h close still run; a switch-off by hand (or the kill switch) stops the adds as before; the testnet stop still stops adds',async()=>{
+ const stopToday=ex=>ex.store.closed.push({id:'old',symbol:'ETHUSDT',venueSymbol:'ETH-USDT',direction:'LONG',status:'CLOSED',closedAt:T0-1000,openedAt:T0-60000,netUSD:-60,closeReason:'LADDER_FINAL_LINE',journaled:true,realized:{source:'EXCHANGE',netUSD:-60}});
+ // Final line.
+ {const clock={t:T0},v=fakeVenue(),ex=makeExec({v,clock});await ex.scan(T0);const p=ex.store.open[0];stopToday(ex);
+  clock.t+=10000;await ex.reconcile();assert.equal(ex.armed,false);assert.equal(ex.store.dayStopPaused,true);
+  v.setMark(+(p.avg*(1-.0755)).toFixed(2));clock.t+=10000;await ex.reconcile();
+  assert.equal(ex.store.open.length,0);assert.equal(ex.store.closed.at(-1).closeReason,'EMERGENCY_ROE_STOP')}
+ // 24 h close.
+ {const clock={t:T0},v=fakeVenue(),ex=makeExec({v,clock});await ex.scan(T0);stopToday(ex);
+  clock.t+=10000;await ex.reconcile();assert.equal(ex.armed,false);
+  clock.t+=24*H;await ex.reconcile();
+  assert.equal(ex.store.open.length,0);assert.equal(ex.store.closed.at(-1).closeReason,'LADDER_MAX_HOLD')}
+ // Switched off by hand after the stop: no more adds.
+ {const clock={t:T0},v=fakeVenue(),ex=makeExec({v,clock});await ex.scan(T0);const p=ex.store.open[0];stopToday(ex);
+  clock.t+=10000;await ex.reconcile();ex.disarm('MANUAL');assert.equal(ex.store.dayStopPaused,false);
+  v.setMark(nextAddMark(p));clock.t+=10000;await ex.reconcile();
+  assert.equal(addOrders(v).length,0);assert.equal(p.ladder.filled,1)}
+ // Kill switch (gate) after the stop: no adds either.
+ {const clock={t:T0},v=fakeVenue(),ex=makeExec({v,clock});await ex.scan(T0);const p=ex.store.open[0];stopToday(ex);
+  clock.t+=10000;await ex.reconcile();assert.equal(ex.store.dayStopPaused,true);
+  ex.gate=()=>({ok:false,reason:'KILL_SWITCH'});
+  v.setMark(nextAddMark(p));clock.t+=10000;await ex.reconcile();
+  assert.equal(addOrders(v).length,0)}
+ // Testnet (no shared budget, its own 3 %): the stop still pauses the adds (unchanged).
+ {const clock={t:T0},v=fakeVenue({mode:'TESTNET'}),ex=makeExec({v,live:false,clock,env:{SCALP_DAILY_LOSS_PCT:'10'},balance:{equity:1600,available:1600}});
+  await ex.scan(T0);const p=ex.store.open[0];assert.ok(p);
+  ex.store.closed.push({id:'old',symbol:'ETHUSDT',venueSymbol:'ETH-USDT',direction:'LONG',status:'CLOSED',closedAt:T0-1000,openedAt:T0-60000,netUSD:-170,closeReason:'LADDER_FINAL_LINE',journaled:true});
+  clock.t+=10000;await ex.reconcile();assert.equal(ex.isDailyStopped(),true);
+  v.setMark(nextAddMark(p));clock.t+=10000;await ex.reconcile();
+  assert.equal(addOrders(v).length,0);assert.equal(p.ladder.filled,1)}
 });
 
 test('entry: the testnet ladder through the same code (20 % of the available margin read now, capShare 50 %, 2·2·4·8), and the venue stop at -85 % ROE',async()=>{
- const v=fakeVenue(),events=[],ex=makeExec({v,env:ROOM,events});
+ const v=fakeVenue(),events=[],ex=makeExec({v,events});
  const st=await ex.scan(T0);assert.equal(st.entered,1,JSON.stringify(ex.store.skips));
  const p=ex.store.open[0];
  assert.equal(p.mode,'LIVE');assert.equal(p.management,'TRADER_LADDER');assert.equal(p.capitalBasisUSD,1600,'sized on the available margin, not the $2,000 equity');
@@ -159,7 +259,7 @@ test('the basis is the available margin itself, with no $500 cap any more; an ex
 
 test('ladder adds on the real account: fresh balance each time; the 40 % free margin, the real-time 20 % / 60 % caps and the spread make it wait; the remainder is an IOC within 1.1 %, never market',async()=>{
  const clock={t:T0},v=fakeVenue();let bal={equity:2000,available:1600},book={bid:PX-.01,ask:PX+.01};let reads=0;
- const ex=makeExec({v,env:ROOM,clock,balance:async()=>{reads++;return bal},book:()=>book});
+ const ex=makeExec({v,env:NO_DAY_STOP,clock,balance:async()=>{reads++;return bal},book:()=>book});
  await ex.scan(T0);const p=ex.store.open[0];assert.ok(p);
  const firstStop=p.hardStopPrice,mk=nextAddMark(p);
  v.setMark(mk);
@@ -192,7 +292,7 @@ test('ladder adds on the real account: fresh balance each time; the 40 % free ma
 
 test('an IOC add that does not fill: no market fallback, the step comes back after the usual 2-minute settle',async()=>{
  const clock={t:T0},v=fakeVenue();v.iocFill=false;
- const ex=makeExec({v,env:ROOM,clock});await ex.scan(T0);const p=ex.store.open[0];
+ const ex=makeExec({v,clock});await ex.scan(T0);const p=ex.store.open[0];
  v.setMark(nextAddMark(p));clock.t+=10000;await ex.reconcile();
  assert.ok(p.ladder.pending,'kept pending, settled from the position');
  assert.equal(addOrders(v).filter(c=>c.type==='MARKET').length,0);
@@ -205,7 +305,7 @@ test('an IOC add that does not fill: no market fallback, the step comes back aft
 
 test('final line (-75 % ROE) closes at market before the venue stop (-85 %); the venue stop is then cancelled',async()=>{
  const clock={t:T0},v=fakeVenue(),events=[];
- const ex=makeExec({v,env:ROOM,clock,events});await ex.scan(T0);const p=ex.store.open[0];
+ const ex=makeExec({v,clock,events});await ex.scan(T0);const p=ex.store.open[0];
  const hsId=p.hardStopOrderId;assert.ok(hsId);
  const line=+(p.avg*(1-.0755)).toFixed(2);assert.ok(line>p.hardStopPrice);
  v.setMark(line);clock.t+=10000;await ex.reconcile();
@@ -217,7 +317,7 @@ test('final line (-75 % ROE) closes at market before the venue stop (-85 %); the
 
 test('manual first with the ladder: a manual add on the lane is never adopted, blocks the adds, and a close sends only the scalp size',async()=>{
  const clock={t:T0},v=fakeVenue(),events=[];
- const ex=makeExec({v,env:ROOM,clock,events});await ex.scan(T0);const p=ex.store.open[0],own=p.size;
+ const ex=makeExec({v,clock,events});await ex.scan(T0);const p=ex.store.open[0],own=p.size;
  v.manual(1);clock.t+=10000;await ex.reconcile();
  assert.equal(p.size,own);assert.equal(p.manualQty,1);assert.equal(p.ladder.filled,1);assert.equal(p.ladder.size,own,'not booked as a ladder step');
  assert.ok(events.some(e=>e.type==='MANUAL_FIRST'));
@@ -232,7 +332,7 @@ test('manual first with the ladder: a manual add on the lane is never adopted, b
 test('manual first with the ladder: its own take-profit (all or part) never re-reads the manual rest of the lane as its own, nor closes it',async()=>{
  const own=async({partial=false}={})=>{
   const clock={t:T0},v=fakeVenue(),events=[];
-  const ex=makeExec({v,env:ROOM,clock,events});await ex.scan(T0);const p=ex.store.open[0],mine=p.size;
+  const ex=makeExec({v,clock,events});await ex.scan(T0);const p=ex.store.open[0],mine=p.size;
   v.manual(1);clock.t+=10000;await ex.reconcile();assert.equal(p.manualQty,1);
   if(partial){let n=0;v.reduceFill=q=>++n===1?+(Math.floor(q/2*100)/100).toFixed(2):q}// the first IOC take-profit fills half
   v.setMark(+(p.ladder.tpPrice+.05).toFixed(2));
