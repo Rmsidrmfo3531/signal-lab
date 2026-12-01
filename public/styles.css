@@ -1361,3 +1361,15 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 
 .crime-holdings{margin:18px 0}
 .crime-holdings h3{margin:0;font-size:1rem}
+
+/* 최근 종료 (실계좌): fits the column, no sideways scroll (user 2026-12-01) */
+.copy-table-scroll .copy-table.closed-fit{width:100%;min-width:0;table-layout:fixed}
+.copy-table-scroll .copy-table.closed-fit th,.copy-table-scroll .copy-table.closed-fit td{white-space:normal;overflow-wrap:anywhere;padding:7px 6px}
+.copy-table.closed-fit th:nth-child(1),.copy-table.closed-fit td:nth-child(1){width:7.6em}
+.copy-table.closed-fit th:nth-child(3),.copy-table.closed-fit td:nth-child(3){width:3.4em}
+.copy-table.closed-fit th,.copy-table.closed-fit td:nth-child(1),.copy-table.closed-fit td:nth-child(3),.copy-table.closed-fit td:nth-child(5){white-space:nowrap!important}
+.copy-table.closed-fit th:nth-child(4),.copy-table.closed-fit td:nth-child(4){width:11em}
+.copy-table.closed-fit th:nth-child(5),.copy-table.closed-fit td:nth-child(5){width:5.6em}
+.copy-table.closed-fit th:last-child,.copy-table.closed-fit td:last-child{width:28%}
+.copy-table.closed-fit td .vp-badge{margin-left:2px}
+.copy-table.closed-fit .ls-close-why{display:block}

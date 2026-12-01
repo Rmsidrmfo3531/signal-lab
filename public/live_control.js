@@ -563,7 +563,7 @@ export function liveScalpCloseHTML(x,S={}){
  const adds=fin(x?.adds)?Number(x.adds):L&&fin(L.filled)?Math.max(0,Number(L.filled)-1):0;
  const info=x?.closeReason?reasonInfo(x.closeReason,S):null,label=x?.closeReasonKo||info?.label||x?.closeReason||'';
  const why=label?(info?tipHTML(label,info.desc,`rz rz-c-${info.cat}`):esc(label)):'';
- return `<span class="ls-close">추매 ${esc(adds)}회${step?` · 최종 ${esc(step)}`:''}${why?` · ${why}`:''}</span>`;
+ return `<span class="ls-close">추매 ${esc(adds)}회${step?` · 최종 ${esc(step)}`:''}${why?`<span class="ls-close-why"> · ${why}</span>`:''}</span>`;
 }
 
 export function copyHTML(c){
@@ -767,7 +767,10 @@ export function copyHTML(c){
  const margin=p=>p.qty>0&&p.avg>0&&p.leverage>0?p.qty*p.avg/p.leverage:null,roe=p=>{const m=margin(p);return m&&p.unrealized!=null?p.unrealized/m*100:null};
  const pctText=v=>v==null?'—':`${v>=0?'+':'−'}${Math.abs(v).toFixed(1)}%`;
  const openTable=`<table class="copy-table only-desk"><thead><tr><th>종목</th><th>방향</th><th>배율</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">증거금</th><th class="num">추매 / 부분청산</th><th>보유</th><th class="num">미실현</th><th class="num">수익률</th></tr></thead><tbody>${open.map(p=>`<tr><td>${symTag(p.symbol)}${p.closing?' <small>청산 중</small>':''}</td><td>${side(p.direction)}</td><td>${esc(p.leverage)}배</td><td class="num">${esc(p.qty)}</td><td class="num">${esc(p.avg??'—')}</td><td class="num">${esc(p.mark?+Number(p.mark).toPrecision(6):'—')}</td><td class="num">${usd(margin(p))}</td><td class="num">${esc(p.adds||0)}회 / ${p.reduces==null?'—':esc(p.reduces)+'회'}</td><td class="muted">${held(p.openedAt,Date.now())}</td><td class="num"><b class="${cls(p.unrealized)}">${money(p.unrealized)}</b></td><td class="num ${cls(roe(p))}">${pctText(roe(p))}</td></tr>`).join('')}</tbody></table>`;
- const closedTable=`<table class="copy-table only-desk"><thead><tr><th>종료</th><th>종목</th><th>방향</th><th class="num">추매</th><th>보유 시간</th><th class="num">트레이더 손익</th><th class="num">내 손익 <small>(수수료 포함)</small></th></tr></thead><tbody>${shown.map(x=>`<tr class="${isMan(x)?'vp-manual':''}"><td class="muted">${when(x.closedAt)}</td><td>${symTag(x.symbol)} ${manBadge(x)}${manualMemo(x)}</td><td>${side(x.direction)}</td><td class="num">${isScalp(x)?liveScalpCloseHTML(x,lsS):`${esc(x.adds||0)}회`}</td><td class="muted">${held(x.openedAt,x.closedAt)}</td><td class="num">${x.theirPnlUSD!=null?money(x.theirPnlUSD):'—'}</td><td class="num"><b class="${cls(netOf(x))}">${result(x)}</b>${netDetail(x,money)}${settlement(x)?`<br>${settlement(x)}`:''}</td></tr>`).join('')}</tbody></table>`;
+ const hasTheir=shown.some(x=>x.theirPnlUSD!=null);
+ // Fits the panel without sideways scrolling (user 2026-12-01 "한눈에 보이도록 해줘 끝부분이 잘려있어"): fixed layout,
+ // wrapping cells, no 트레이더 손익 column when no row has one.
+ const closedTable=`<table class="copy-table only-desk closed-fit"><thead><tr><th>종료</th><th>종목</th><th>방향</th><th class="num">추매</th><th>보유 시간</th>${hasTheir?'<th class="num">트레이더 손익</th>':''}<th class="num">내 손익 <small>(수수료 포함)</small></th></tr></thead><tbody>${shown.map(x=>`<tr class="${isMan(x)?'vp-manual':''}"><td class="muted">${when(x.closedAt)}</td><td>${symTag(x.symbol)} ${manBadge(x)}${manualMemo(x)}</td><td>${side(x.direction)}</td><td class="num">${isScalp(x)?liveScalpCloseHTML(x,lsS):`${esc(x.adds||0)}회`}</td><td class="muted">${held(x.openedAt,x.closedAt)}</td>${hasTheir?`<td class="num">${x.theirPnlUSD!=null?money(x.theirPnlUSD):'—'}</td>`:''}<td class="num"><b class="${cls(netOf(x))}">${result(x)}</b>${netDetail(x,money)}${settlement(x)?`<br>${settlement(x)}`:''}</td></tr>`).join('')}</tbody></table>`;
  // One time stamp per panel: the real-account page's (3 s refresh); the testnet page has its header time.
  const fresh=open.map(p=>p.markAt).filter(Boolean),updated=Math.max(f?.at||0,Number(c.venuePositionsAt)||0,...fresh);
  const deferredNote=c.deferredEntries>0?`<p class="copy-stamp">⏳ 업데이트 대기 중인 카피 신호 ${esc(c.deferredEntries)}건 (재시작 직후 처리)</p>`:'';
