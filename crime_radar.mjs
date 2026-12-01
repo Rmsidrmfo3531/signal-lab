@@ -262,6 +262,13 @@ export function scoreCrimeCandidate({
   };
 }
 
+export function crimeMarketWarning(candidate) {
+  if (candidate.topWarning || candidate.stage === 'TOP_WARNING') return 'TOP';
+  if (candidate.stage === 'OVERHEATED' || candidate.change24hPct > 150) return 'OVERHEATED';
+  if (candidate.cvdWhale?.flag === 'WHALE_DISTRIBUTION') return 'DISTRIBUTION';
+  return null;
+}
+
 export function formatCrimeRadarAlert(cand) {
   if (!cand) return '';
   const head = cand.topWarning
@@ -313,6 +320,7 @@ export class CrimePumpRadar {
     fetchTickers = async () => [],
     fetchSymbolMetrics = async () => ({ oiUSD: 0, fundingRate: 0 }),
     getOnchainEvents = () => [],
+    getHeldLongs = async () => null,
     sendText = async () => {},
     log = () => {},
     now = () => Date.now(),
@@ -326,6 +334,7 @@ export class CrimePumpRadar {
     this.fetchTickers = fetchTickers;
     this.fetchSymbolMetrics = fetchSymbolMetrics;
     this.getOnchainEvents = getOnchainEvents;
+    this.getHeldLongs = getHeldLongs;
     this.sendText = sendText;
     this.log = log;
     this.now = now;
@@ -336,6 +345,8 @@ export class CrimePumpRadar {
       prevOi: saved?.prevOi && typeof saved.prevOi === 'object' ? saved.prevOi : {},
       cooldowns: saved?.cooldowns && typeof saved.cooldowns === 'object' ? saved.cooldowns : {},
       candidates: Array.isArray(saved?.candidates) ? saved.candidates : [],
+      heldWarnings: [],
+      heldScanAt: null,
       detections: Array.isArray(saved?.detections) ? saved.detections : [],
       lastScanAt: Number(saved?.lastScanAt) || 0,
       lastError: saved?.lastError || null,
@@ -352,7 +363,8 @@ export class CrimePumpRadar {
   async #scan() {
     const tNow = this.now();
     try {
-      const tickers = await this.fetchTickers();
+      const [tickers, holds] = await Promise.all([this.fetchTickers(), this.getHeldLongs().catch(() => null)]);
+      const heldSymbols = new Set((holds ?? []).map(position => position.symbol));
       if (!Array.isArray(tickers) || !tickers.length) throw Error('BINGX_TICKERS_UNAVAILABLE');
       const onchain = (this.getOnchainEvents() || []).filter(e => tNow - (Number(e?.timestamp) || 0) <= 24 * 3600_000);
       const onchainSyms = new Set(onchain.map(e => `${String(e?.symbol || '').toUpperCase().replace(/USDT$/, '')}USDT`));
@@ -370,8 +382,8 @@ export class CrimePumpRadar {
 
       // Pre-filter to eligible small/mid-cap movers + any symbol with recent on-chain activity
       const uniqueRows = [...new Map(rows.map(row => [row.sym, row])).values()];
-      const eligible = uniqueRows
-        .filter(x => !isExcludedSymbol(x.sym) && x.price > 0 && x.vol >= 500_000 && x.vol <= 350_000_000)
+      const market = uniqueRows.filter(x => !isExcludedSymbol(x.sym) && x.price > 0 && x.vol >= 500_000 && x.vol <= 350_000_000);
+      const eligible = [...market]
         .sort((a, b) => {
           const ao = onchainSyms.has(a.sym) ? 1 : 0;
           const bo = onchainSyms.has(b.sym) ? 1 : 0;
@@ -380,9 +392,13 @@ export class CrimePumpRadar {
         })
         .slice(0, this.maxInspect);
 
+      const candidateSymbols = new Set(eligible.map(item => item.sym));
+      const heldRows = market.filter(item => heldSymbols.has(item.sym));
+      const inspect = new Map([...heldRows, ...eligible].map(item => [item.sym, item]));
+      const heldWarnings = [];
       const scored = [];
       const newAlerts = [];
-      for (const item of eligible) {
+      for (const item of inspect.values()) {
         let metrics = { oiUSD: 0, fundingRate: 0, whaleCvd: null };
         try {
           metrics = await this.fetchSymbolMetrics(item.vs, item.price, {
@@ -405,11 +421,15 @@ export class CrimePumpRadar {
         if (Number(metrics?.oiUSD) > 0) {
           this.state.prevOi[item.sym] = { oiUSD: Number(metrics.oiUSD), at: tNow };
         }
-        if (cand && cand.score >= 45) scored.push(cand);
+        if (!cand) continue;
+        if (heldSymbols.has(item.sym) && crimeMarketWarning(cand)) heldWarnings.push(cand);
+        if (candidateSymbols.has(item.sym) && cand.score >= 45) scored.push(cand);
       }
 
       scored.sort((a, b) => b.score - a.score);
       this.state.candidates = scored.slice(0, 20);
+      this.state.heldWarnings = heldWarnings;
+      this.state.heldScanAt = holds ? tNow : null;
       this.state.lastScanAt = tNow;
       this.state.lastError = null;
 
@@ -442,6 +462,19 @@ export class CrimePumpRadar {
       this.#save();
       return { ok: false, error: this.state.lastError, candidates: this.state.candidates, alerts: [] };
     }
+  }
+
+  async holdingStatus() {
+    const positions = await this.getHeldLongs().catch(() => null);
+    const holdings = new Map((positions ?? []).map(position => [position.symbol, position]));
+    return {
+      verified: positions !== null,
+      scannedAt: this.state.heldScanAt,
+      warnings: this.state.heldWarnings.filter(row => holdings.has(row.symbol) &&
+        !(holdings.get(row.symbol).openedAt > this.state.heldScanAt)).map(row => ({
+        ...row, inProfit: holdings.get(row.symbol).inProfit,
+      })),
+    };
   }
 
   status() {

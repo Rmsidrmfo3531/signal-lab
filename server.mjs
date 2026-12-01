@@ -1272,6 +1272,16 @@ if(COPY.mode==='LIVE'){
   enabled:true,
   sendTelegram:CONFIG.crimeRadarAlerts,
   alertMinScore:CONFIG.crimeRadarMinScore,
+  getHeldLongs:async()=>{
+   const snapshot=await venuePositionsReader?.snapshot(realCopyPositions(),realScalpPositions());
+   if(!snapshot?.venuePositionsAt||snapshot.venuePositionsError||Date.now()-snapshot.venuePositionsAt>15000||!Array.isArray(snapshot.venuePositions))return null;
+   const copyPositions=realCopyPositions(),scalpPositions=realScalpPositions();
+   return snapshot.venuePositions.filter(row=>row.direction==='LONG'&&row.size>0).map(row=>{
+    const ledger=(row.origin==='copy'?copyPositions:row.origin==='scalp'?scalpPositions:Object.values(manualLedger?.store.positions??{}))
+     .find(position=>position.venueSymbol===row.venueSymbol&&position.direction==='LONG');
+    return {symbol:row.venueSymbol.toUpperCase().replace(/[-_]/g,''),inProfit:row.unrealized>0,openedAt:ledger?.openedAt};
+   });
+  },
   fetchTickers:()=>scalpTickerRows(30000),
   fetchSymbolMetrics:async(vs,_price,ctx)=>{
    const q=encodeURIComponent(vs);
@@ -3263,7 +3273,8 @@ const server=http.createServer(async(req,res)=>{
    }
   }
   if(pathname==='/api/onchain/crime-radar'&&req.method==='GET'){
-   return response(res,200,{ok:true,ready:Boolean(crimePumpRadar),channelConfigured:Boolean(CONFIG.tgCrimeToken),pollSec:CONFIG.crimeRadarPollSec,...(crimePumpRadar?crimePumpRadar.status():{enabled:false,candidates:[]})});
+   const holdings=crimePumpRadar?await crimePumpRadar.holdingStatus():null;
+   return response(res,200,{ok:true,ready:Boolean(crimePumpRadar),channelConfigured:Boolean(CONFIG.tgCrimeToken),pollSec:CONFIG.crimeRadarPollSec,holdings,...(crimePumpRadar?crimePumpRadar.status():{enabled:false,candidates:[]})});
   }
   if(pathname==='/api/onchain/crime-radar/scan'&&req.method==='POST'){
    if(!crimePumpRadar)return response(res,503,{ok:false,error:'CRIME_RADAR_NOT_READY'});

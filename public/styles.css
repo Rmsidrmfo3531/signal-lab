@@ -1349,3 +1349,6 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 .crime-list p{margin:8px 0 0}
 .crime-history{margin-top:20px}
 .crime-history summary{cursor:pointer}
+
+.crime-holdings{margin:18px 0}
+.crime-holdings h3{margin:0;font-size:1rem}
