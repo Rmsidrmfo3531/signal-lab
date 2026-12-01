@@ -156,3 +156,111 @@ test('OnchainWhaleMonitor persists tokens/wallets, polls EVM & Solana transfers,
   assert.equal(st.recentAlerts.length, 2);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('OnchainWhaleMonitor auto-discovers crime-radar token contracts and promotes unknown CEX whale wallets to AUTO_WHALE / AUTO_INSIDER', async () => {
+  const dir = tmp();
+  const sent = [];
+  const nowSec = Math.floor(Date.now() / 1000);
+  const bybit = '0xf89d7b9c864f589bbf53a82105107622b35eaa40';
+  const binance = '0x28c6c06298d514db089934071355e5743bf21d60';
+  const unknownWhale = '0x9999999999999999999999999999999999999999';
+  let phase = 1;
+
+  const mockFetch = async url => {
+    const u = String(url);
+    if (u.includes('api.dexscreener.com/latest/dex/search?q=EVAA')) {
+      return {
+        ok: true,
+        json: async () => ({
+          pairs: [
+            // Low-liquidity imposter pool must be ignored
+            { chainId: 'bsc', baseToken: { symbol: 'EVAA', address: '0x000000000000000000000000000000000000dead' }, liquidity: { usd: 500 }, volume: { h24: 100 } },
+            // Real liquid pool
+            { chainId: 'bsc', baseToken: { symbol: 'EVAA', address: '0xaa036928c9c0df07d525b55ea8ee690bb5a628c1' }, liquidity: { usd: 540_000 }, volume: { h24: 37_000_000 } },
+          ],
+        }),
+      };
+    }
+    if (u.includes('api.etherscan.io/v2/api')) {
+      if (phase === 1) {
+        return {
+          ok: true,
+          json: async () => ({
+            status: '1',
+            result: [{
+              hash: '0xauto_tx_evaa',
+              from: bybit,
+              to: unknownWhale,
+              value: String(30_000n * 10n ** 18n),
+              tokenDecimal: '18',
+              tokenSymbol: 'EVAA',
+              contractAddress: '0xaa036928c9c0df07d525b55ea8ee690bb5a628c1',
+              timeStamp: String(nowSec - 45),
+            }],
+          }),
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          status: '1',
+          result: [{
+            hash: '0xauto_tx_btw',
+            from: binance,
+            to: unknownWhale,
+            value: String(200_000n * 10n ** 18n),
+            tokenDecimal: '18',
+            tokenSymbol: 'BTW',
+            contractAddress: '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+            timeStamp: String(nowSec - 20),
+          }],
+        }),
+      };
+    }
+    throw Error(`unexpected url ${u}`);
+  };
+
+  const mon = new OnchainWhaleMonitor({
+    directory: dir,
+    enabled: true,
+    etherscanApiKey: 'test-key',
+    minUSD: 100_000,
+    cooldownMs: 0,
+    fetchImpl: mockFetch,
+    priceOf: async sym => (sym === 'EVAAUSDT' ? 10 : sym === 'BTWUSDT' ? 1.5 : null),
+    sendText: async text => { sent.push(text); },
+  });
+
+  // 1) Auto-discover EVAA contract from crime-radar candidate
+  const sync = await mon.syncCrimeCandidates([{ symbol: 'EVAAUSDT', score: 82 }]);
+  assert.equal(sync.discovered.length, 1);
+  assert.equal(sync.discovered[0].chain, 'bsc');
+  assert.equal(sync.discovered[0].contract, '0xaa036928c9c0df07d525b55ea8ee690bb5a628c1');
+  assert.equal(mon.status().autoTokenCount, 1);
+
+  // 2) Poll detects unknown whale withdrawing $300K EVAA from Bybit -> auto-registered as AUTO_WHALE
+  await mon.pollOnce();
+  const w1 = mon.status().wallets.find(w => w.address === unknownWhale);
+  assert.ok(w1, 'unknown whale should be auto-registered');
+  assert.equal(w1.tag, 'AUTO_WHALE');
+  assert.equal(w1.auto, true);
+  assert.ok(sent.some(t => t.includes('신규 고래/내부자 자동발굴') && t.includes(unknownWhale)));
+
+  // 3) Same whale withdraws $300K BTW on second token -> promoted to AUTO_INSIDER
+  phase = 2;
+  await mon.pollOnce();
+  const w2 = mon.status().wallets.find(w => w.address === unknownWhale);
+  assert.equal(w2.tag, 'AUTO_INSIDER');
+  assert.match(w2.label, /EVAA,BTW/);
+  assert.ok(sent.some(t => t.includes('반복 내부자 지갑 자동승격')));
+
+  // 4) Bulk wallet import helper
+  const bulk = mon.addWalletsBulk([
+    { address: '0x1234567890123456789012345678901234567890', chain: 'ethereum', label: '채널 참고#1' },
+    { address: '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd', chain: 'bsc', label: '채널 참고#2' },
+  ]);
+  assert.equal(bulk.added, 2);
+  assert.equal(bulk.errors.length, 0);
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});

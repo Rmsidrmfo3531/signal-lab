@@ -32,6 +32,16 @@ export const EXPLORER_TX_BASE = Object.freeze({
   solana: 'https://solscan.io/tx/',
 });
 
+export const EXPLORER_ADDR_BASE = Object.freeze({
+  ethereum: 'https://etherscan.io/address/',
+  bsc: 'https://bscscan.com/address/',
+  base: 'https://basescan.org/address/',
+  arbitrum: 'https://arbiscan.io/address/',
+  optimism: 'https://optimistic.etherscan.io/address/',
+  polygon: 'https://polygonscan.com/address/',
+  solana: 'https://solscan.io/account/',
+});
+
 /** Curated major CEX hot wallets (lowercase for EVM, exact base58 for Solana). Extensible via onchain-watch.json. */
 export const KNOWN_CEX_WALLETS = Object.freeze({
   // Binance EVM hot wallets
@@ -261,6 +271,80 @@ export function formatOnchainAlert(ev) {
   return lines.join('\n');
 }
 
+const DEXSCREENER_CHAIN_MAP = Object.freeze({
+  ethereum: 'ethereum',
+  bsc: 'bsc',
+  base: 'base',
+  arbitrum: 'arbitrum',
+  optimism: 'optimism',
+  polygon: 'polygon',
+  solana: 'solana',
+});
+
+/**
+ * Resolve the primary liquid token contract for a symbol using DexScreener's free public search API.
+ * Filters out low-liquidity imposter pools (< minLiquidityUSD) and unsupported chains.
+ */
+export async function discoverTokenContract(symbol, {
+  fetchImpl = globalThis.fetch,
+  minLiquidityUSD = 50_000,
+} = {}) {
+  const sym = String(symbol || '').trim().toUpperCase().replace(/[-_]/g, '').replace(/USDT$/, '');
+  if (!sym || !/^[A-Z0-9]{2,20}$/.test(sym)) return null;
+  const res = await fetchImpl(`https://api.dexscreener.com/latest/dex/search?q=${encodeURIComponent(sym)}`, {
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (!res?.ok) return null;
+  const json = await res.json().catch(() => null);
+  const pairs = Array.isArray(json?.pairs) ? json.pairs : [];
+  const matches = pairs
+    .map(p => {
+      const chain = DEXSCREENER_CHAIN_MAP[String(p?.chainId || '').toLowerCase()];
+      const baseSym = String(p?.baseToken?.symbol || '').trim().toUpperCase();
+      const contract = p?.baseToken?.address ? normalizeAddress(p.baseToken.address, chain || 'ethereum') : '';
+      const liq = Number(p?.liquidity?.usd) || 0;
+      const vol24h = Number(p?.volume?.h24) || 0;
+      return { chain, baseSym, contract, liq, vol24h, dexId: String(p?.dexId || '') };
+    })
+    .filter(x => x.chain && x.baseSym === sym && x.contract && x.liq >= minLiquidityUSD)
+    .sort((a, b) => b.liq - a.liq);
+
+  if (!matches.length) return null;
+  const best = matches[0];
+  return {
+    symbol: sym,
+    chain: best.chain,
+    contract: best.contract,
+    liquidityUSD: Math.round(best.liq),
+    volume24hUSD: Math.round(best.vol24h),
+    dexId: best.dexId,
+  };
+}
+
+/** Format a Korean Telegram alert when a new whale/insider wallet is auto-discovered in real time. */
+export function formatAutoDiscoveryAlert(wallet, ev, stats = {}) {
+  if (!wallet || !ev) return '';
+  const chainTag = wallet.chain.toUpperCase();
+  const isRepeat = wallet.tag === 'AUTO_INSIDER';
+  const head = isRepeat
+    ? `🕵️ [반복 내부자 지갑 자동승격] ${ev.symbol} (${chainTag})`
+    : `🕵️ [신규 고래/내부자 자동발굴] ${ev.symbol} (${chainTag})`;
+  const action = ev.kind === 'CEX_OUTFLOW'
+    ? `${ev.fromCex || '거래소'} → 신규지갑 ${fmtUsd(ev.usdValue)} 대량 출금(매집)`
+    : `신규지갑 → ${ev.toCex || '거래소'} ${fmtUsd(ev.usdValue)} 대량 입금(매도주의)`;
+  const syms = Array.isArray(stats.symbols) && stats.symbols.length ? stats.symbols.join(', ') : ev.symbol;
+  const addrBase = EXPLORER_ADDR_BASE[wallet.chain] || '';
+  return [
+    head,
+    `지갑: ${wallet.address}`,
+    `라벨: ${wallet.label}`,
+    `포착: ${action}`,
+    `누적: ${Array.isArray(stats.symbols) ? stats.symbols.length : 1}종목 (${syms}) · 총 ${fmtUsd(stats.totalUsd || ev.usdValue)}`,
+    '상태: 자동 추적 지갑 등록 완료 (향후 타 종목 이동 시 즉시 알림)',
+    addrBase ? `${addrBase}${wallet.address}` : '',
+  ].filter(Boolean).join('\n');
+}
+
 function readJsonSafe(file, fallback) {
   try {
     if (file && fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -290,6 +374,9 @@ export class OnchainWhaleMonitor {
     heliusApiKey = '',
     minUSD = 100_000,
     cooldownMs = 15 * 60_000,
+    autoDiscover = true,
+    maxAutoTokens = 25,
+    maxAutoWallets = 60,
     fetchImpl = globalThis.fetch,
     priceOf = async () => null,
     sendText = async () => {},
@@ -302,6 +389,9 @@ export class OnchainWhaleMonitor {
     this.heliusApiKey = String(heliusApiKey || '').trim();
     this.minUSD = Number(minUSD) > 0 ? Number(minUSD) : 100_000;
     this.cooldownMs = Number(cooldownMs) >= 0 ? Number(cooldownMs) : 15 * 60_000;
+    this.autoDiscover = Boolean(autoDiscover);
+    this.maxAutoTokens = Math.max(5, Math.min(100, Number(maxAutoTokens) || 25));
+    this.maxAutoWallets = Math.max(10, Math.min(200, Number(maxAutoWallets) || 60));
     this.fetchImpl = fetchImpl;
     this.priceOf = priceOf;
     this.sendText = sendText;
@@ -322,6 +412,8 @@ export class OnchainWhaleMonitor {
       seenTx: Array.isArray(savedState?.seenTx) ? savedState.seenTx.slice(-500) : [],
       cooldowns: savedState?.cooldowns && typeof savedState.cooldowns === 'object' ? savedState.cooldowns : {},
       recentAlerts: Array.isArray(savedState?.recentAlerts) ? savedState.recentAlerts.slice(-50) : [],
+      discoveredCandidates: savedState?.discoveredCandidates && typeof savedState.discoveredCandidates === 'object' ? savedState.discoveredCandidates : {},
+      symbolLookupAt: savedState?.symbolLookupAt && typeof savedState.symbolLookupAt === 'object' ? savedState.symbolLookupAt : {},
       lastPollAt: Number(savedState?.lastPollAt) || 0,
       lastError: savedState?.lastError || null,
     };
@@ -338,11 +430,35 @@ export class OnchainWhaleMonitor {
     return { ...KNOWN_CEX_WALLETS, ...(this.watch.cexWallets || {}) };
   }
 
-  addToken({ symbol, chain = 'bsc', contract, decimals = 18, minUSD = null, supplyTotal = null }) {
+  #trimAutoTokens() {
+    const autos = this.watch.tokens.filter(t => t.auto);
+    if (autos.length <= this.maxAutoTokens) return;
+    autos.sort((a, b) => (Number(a.addedAt) || 0) - (Number(b.addedAt) || 0));
+    const drop = new Set(autos.slice(0, autos.length - this.maxAutoTokens));
+    this.watch.tokens = this.watch.tokens.filter(t => !drop.has(t));
+  }
+
+  #trimAutoWallets() {
+    const autos = this.watch.wallets.filter(w => w.auto);
+    if (autos.length <= this.maxAutoWallets) return;
+    // Keep repeat AUTO_INSIDER wallets over single-hit AUTO_WHALE when trimming
+    autos.sort((a, b) => {
+      const pa = a.tag === 'AUTO_INSIDER' ? 1 : 0;
+      const pb = b.tag === 'AUTO_INSIDER' ? 1 : 0;
+      if (pa !== pb) return pa - pb;
+      return (Number(a.addedAt) || 0) - (Number(b.addedAt) || 0);
+    });
+    const drop = new Set(autos.slice(0, autos.length - this.maxAutoWallets));
+    this.watch.wallets = this.watch.wallets.filter(w => !drop.has(w));
+  }
+
+  addToken({ symbol, chain = 'bsc', contract, decimals = 18, minUSD = null, supplyTotal = null, auto = false }) {
     const ch = normalizeChain(chain);
     const addr = normalizeAddress(contract, ch);
     const sym = String(symbol || '').trim().toUpperCase().replace(/USDT$/, '');
     if (!sym || !addr) throw Object.assign(Error('symbol and contract are required'), { httpStatus: 400 });
+    const existing = this.watch.tokens.find(t => normalizeChain(t.chain) === ch && normalizeAddress(t.contract, ch) === addr);
+    if (existing && !existing.auto && auto) return existing; // never downgrade manual token to auto
     this.watch.tokens = this.watch.tokens.filter(t => !(normalizeChain(t.chain) === ch && normalizeAddress(t.contract, ch) === addr));
     const entry = {
       symbol: sym,
@@ -351,9 +467,11 @@ export class OnchainWhaleMonitor {
       decimals: Number.isFinite(Number(decimals)) ? Number(decimals) : 18,
       minUSD: Number(minUSD) > 0 ? Number(minUSD) : null,
       supplyTotal: Number(supplyTotal) > 0 ? Number(supplyTotal) : null,
+      auto: Boolean(auto),
       addedAt: this.now(),
     };
     this.watch.tokens.push(entry);
+    if (entry.auto) this.#trimAutoTokens();
     this.#saveWatch();
     return entry;
   }
@@ -372,7 +490,7 @@ export class OnchainWhaleMonitor {
     return { removed: before - this.watch.tokens.length };
   }
 
-  addWallet({ address, chain = 'ethereum', label = '', tag = 'INSIDER', minUSD = null }) {
+  addWallet({ address, chain = 'ethereum', label = '', tag = 'INSIDER', minUSD = null, auto = false }) {
     const ch = normalizeChain(chain);
     const addr = normalizeAddress(address, ch);
     if (!addr) throw Object.assign(Error('address is required'), { httpStatus: 400 });
@@ -382,6 +500,8 @@ export class OnchainWhaleMonitor {
       this.#saveWatch();
       return { address: addr, chain: ch, label: this.watch.cexWallets[addr], tag: 'CEX' };
     }
+    const existing = this.watch.wallets.find(w => normalizeChain(w.chain) === ch && normalizeAddress(w.address, ch) === addr);
+    if (existing && !existing.auto && auto) return existing; // never overwrite manual reference wallet
     this.watch.wallets = this.watch.wallets.filter(w => !(normalizeChain(w.chain) === ch && normalizeAddress(w.address, ch) === addr));
     const entry = {
       address: addr,
@@ -389,11 +509,62 @@ export class OnchainWhaleMonitor {
       label: String(label || `${t}-${shortAddr(addr)}`).trim(),
       tag: t,
       minUSD: Number(minUSD) >= 0 && minUSD !== null && minUSD !== '' ? Number(minUSD) : null,
+      auto: Boolean(auto),
       addedAt: this.now(),
     };
     this.watch.wallets.push(entry);
+    if (entry.auto) this.#trimAutoWallets();
     this.#saveWatch();
     return entry;
+  }
+
+  addWalletsBulk(wallets = []) {
+    const added = [];
+    const errors = [];
+    for (const item of Array.isArray(wallets) ? wallets : []) {
+      try {
+        added.push(this.addWallet(item));
+      } catch (e) {
+        errors.push({ item, error: e?.message || 'INVALID_WALLET' });
+      }
+    }
+    return { added: added.length, errors, wallets: added };
+  }
+
+  /**
+   * Automatically resolve & watch token contracts for top crime-radar candidates via DexScreener.
+   * Respects 24h per-symbol lookup cache and only watches chains with an active API key.
+   */
+  async syncCrimeCandidates(candidates = [], { minScore = 60, maxNewPerSync = 5, lookupTtlMs = 24 * 3600_000 } = {}) {
+    if (!this.autoDiscover) return { ok: true, discovered: [] };
+    const tNow = this.now();
+    const watchedSyms = new Set(this.watch.tokens.map(t => String(t.symbol || '').toUpperCase()));
+    const discovered = [];
+
+    for (const c of Array.isArray(candidates) ? candidates : []) {
+      if (discovered.length >= maxNewPerSync) break;
+      if (Number(c?.score || 0) < minScore && !c?.topWarning) continue;
+      const sym = String(c?.symbol || '').toUpperCase().replace(/[-_]/g, '').replace(/USDT$/, '');
+      if (!sym || watchedSyms.has(sym)) continue;
+      const lastLookup = Number(this.state.symbolLookupAt[sym]) || 0;
+      if (tNow - lastLookup < lookupTtlMs) continue;
+      this.state.symbolLookupAt[sym] = tNow;
+
+      try {
+        const hit = await discoverTokenContract(sym, { fetchImpl: this.fetchImpl });
+        if (!hit) continue;
+        const canPoll = hit.chain === 'solana' ? Boolean(this.heliusApiKey) : Boolean(this.etherscanApiKey);
+        if (!canPoll) continue;
+        const tok = this.addToken({ symbol: hit.symbol, chain: hit.chain, contract: hit.contract, auto: true });
+        watchedSyms.add(sym);
+        discovered.push({ ...tok, liquidityUSD: hit.liquidityUSD });
+        this.log(`AUTO_TOKEN ${tok.symbol} (${tok.chain}) ${shortAddr(tok.contract)} liq=${fmtUsd(hit.liquidityUSD)}`);
+      } catch (e) {
+        this.log(`AUTO_TOKEN_ERR ${sym}: ${e?.message || e}`);
+      }
+    }
+    if (discovered.length) this.#saveState();
+    return { ok: true, discovered };
   }
 
   removeWallet({ address, chain } = {}) {
@@ -470,6 +641,62 @@ export class OnchainWhaleMonitor {
     return out;
   }
 
+  async #maybeDiscoverWallet(ev, cexWallets) {
+    if (!this.autoDiscover || !ev) return null;
+    if (!['CEX_OUTFLOW', 'CEX_INFLOW', 'INSIDER_CEX_OUTFLOW', 'INSIDER_CEX_INFLOW'].includes(ev.kind)) return null;
+    const isOut = ev.kind === 'CEX_OUTFLOW' || ev.kind === 'INSIDER_CEX_OUTFLOW';
+    const addr = isOut ? ev.to : ev.from;
+    if (!addr) return null;
+    const ch = normalizeChain(ev.chain);
+    const isCex = Boolean(cexWallets[addr] || (ch !== 'solana' && cexWallets[addr.toLowerCase()]));
+    if (isCex) return null;
+
+    const existing = this.watch.wallets.find(w => normalizeChain(w.chain) === ch && normalizeAddress(w.address, ch) === addr);
+    if (existing && !existing.auto) return null; // manual user reference wallet — keep untouched
+
+    const key = `${ch}:${addr}`;
+    const prev = this.state.discoveredCandidates[key] || {
+      address: addr,
+      chain: ch,
+      symbols: [],
+      totalUsd: 0,
+      outflowCount: 0,
+      inflowCount: 0,
+      firstSeenAt: this.now(),
+      lastSeenAt: 0,
+    };
+    const syms = new Set(Array.isArray(prev.symbols) ? prev.symbols : []);
+    if (ev.symbol) syms.add(ev.symbol);
+    const updated = {
+      ...prev,
+      symbols: [...syms],
+      totalUsd: Math.round((Number(prev.totalUsd) || 0) + (Number(ev.usdValue) || 0)),
+      outflowCount: (Number(prev.outflowCount) || 0) + (isOut ? 1 : 0),
+      inflowCount: (Number(prev.inflowCount) || 0) + (isOut ? 0 : 1),
+      lastSeenAt: this.now(),
+    };
+    this.state.discoveredCandidates[key] = updated;
+
+    const isRepeat = updated.symbols.length >= 2;
+    const tag = isRepeat ? 'AUTO_INSIDER' : 'AUTO_WHALE';
+    const label = isRepeat
+      ? `자동발굴 내부자(${updated.symbols.slice(0, 4).join(',')})`
+      : `자동발굴 고래(${ev.symbol} ${isOut ? '매집' : '고점입금'})`;
+
+    const shouldNotify = !existing || (existing.tag !== 'AUTO_INSIDER' && tag === 'AUTO_INSIDER');
+    const wallet = this.addWallet({ address: addr, chain: ch, label, tag, auto: true });
+    if (shouldNotify) {
+      const msg = formatAutoDiscoveryAlert(wallet, ev, updated);
+      try {
+        await this.sendText(msg);
+        this.log(`DISCOVERED ${tag} ${ev.symbol} ${shortAddr(addr)}`);
+      } catch (e) {
+        this.log(`DISCOVER_SEND_FAILED ${e?.message || e}`);
+      }
+    }
+    return wallet;
+  }
+
   async #processTransfers(transfers, { defaultSymbol = '', minUSD = null, supplyTotal = null, maxAgeMs = 6 * 3600_000 } = {}) {
     const seen = new Set(this.state.seenTx);
     const cexWallets = this.#allCexWallets();
@@ -504,6 +731,8 @@ export class OnchainWhaleMonitor {
       this.state.seenTx.push(key);
       if (!ev) continue;
 
+      await this.#maybeDiscoverWallet(ev, cexWallets);
+
       const cdKey = `${ev.chain}:${ev.symbol}:${ev.kind}`;
       const lastSent = Number(this.state.cooldowns[cdKey]) || 0;
       if (this.cooldownMs > 0 && tNow - lastSent < this.cooldownMs) continue;
@@ -530,7 +759,7 @@ export class OnchainWhaleMonitor {
     const alerts = [];
     let lastError = null;
 
-    for (const tok of this.watch.tokens) {
+    for (const tok of [...this.watch.tokens]) {
       try {
         const txs = tok.chain === 'solana'
           ? await this.#fetchSolanaAddressTxs({ address: tok.contract })
@@ -547,7 +776,7 @@ export class OnchainWhaleMonitor {
       }
     }
 
-    for (const w of this.watch.wallets) {
+    for (const w of [...this.watch.wallets]) {
       try {
         const txs = w.chain === 'solana'
           ? await this.#fetchSolanaAddressTxs({ address: w.address })
@@ -571,12 +800,16 @@ export class OnchainWhaleMonitor {
   status() {
     return {
       enabled: this.enabled,
+      autoDiscover: this.autoDiscover,
       hasEtherscanKey: Boolean(this.etherscanApiKey),
       hasHeliusKey: Boolean(this.heliusApiKey),
       minUSD: this.minUSD,
       cooldownMin: Math.round(this.cooldownMs / 60_000),
       tokens: this.watch.tokens,
       wallets: this.watch.wallets,
+      autoTokenCount: this.watch.tokens.filter(t => t.auto).length,
+      autoWalletCount: this.watch.wallets.filter(w => w.auto).length,
+      discoveredCount: Object.keys(this.state.discoveredCandidates || {}).length,
       customCexCount: Object.keys(this.watch.cexWallets || {}).length,
       builtinCexCount: Object.keys(KNOWN_CEX_WALLETS).length,
       lastPollAt: this.state.lastPollAt || null,
