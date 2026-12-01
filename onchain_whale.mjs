@@ -507,8 +507,9 @@ export class OnchainWhaleMonitor {
     cooldownMs = 15 * 60_000,
     autoDiscover = true,
     onlyListedSymbols = false,
+    etherscanGapMs = 0,
     maxAutoTokens = 25,
-    maxAutoWallets = 60,
+    maxAutoWallets = 80,
     fetchImpl = globalThis.fetch,
     priceOf = async () => null,
     sendText = async () => {},
@@ -523,8 +524,10 @@ export class OnchainWhaleMonitor {
     this.cooldownMs = Number(cooldownMs) >= 0 ? Number(cooldownMs) : 15 * 60_000;
     this.autoDiscover = Boolean(autoDiscover);
     this.onlyListedSymbols = Boolean(onlyListedSymbols);
+    this.etherscanGapMs = Math.max(0, Math.min(2000, Number(etherscanGapMs) || 0));
+    this._lastEtherscanAt = 0;
     this.maxAutoTokens = Math.max(5, Math.min(100, Number(maxAutoTokens) || 25));
-    this.maxAutoWallets = Math.max(10, Math.min(200, Number(maxAutoWallets) || 60));
+    this.maxAutoWallets = Math.max(10, Math.min(200, Number(maxAutoWallets) || 80));
     this.fetchImpl = fetchImpl;
     this.priceOf = priceOf;
     this.sendText = sendText;
@@ -547,6 +550,7 @@ export class OnchainWhaleMonitor {
       recentAlerts: Array.isArray(savedState?.recentAlerts) ? savedState.recentAlerts.slice(-50) : [],
       discoveredCandidates: savedState?.discoveredCandidates && typeof savedState.discoveredCandidates === 'object' ? savedState.discoveredCandidates : {},
       symbolLookupAt: savedState?.symbolLookupAt && typeof savedState.symbolLookupAt === 'object' ? savedState.symbolLookupAt : {},
+      symbolHuntAt: savedState?.symbolHuntAt && typeof savedState.symbolHuntAt === 'object' ? savedState.symbolHuntAt : {},
       lastPollAt: Number(savedState?.lastPollAt) || 0,
       lastError: savedState?.lastError || null,
     };
@@ -574,10 +578,11 @@ export class OnchainWhaleMonitor {
   #trimAutoWallets() {
     const autos = this.watch.wallets.filter(w => w.auto);
     if (autos.length <= this.maxAutoWallets) return;
-    // Keep repeat AUTO_INSIDER wallets over single-hit AUTO_WHALE when trimming
+    // Keep repeat AUTO_INSIDER and AUTO_ALT wallets over single-hit AUTO_WHALE when trimming
+    const prio = tag => (tag === 'AUTO_INSIDER' ? 2 : tag === 'AUTO_ALT' ? 1 : 0);
     autos.sort((a, b) => {
-      const pa = a.tag === 'AUTO_INSIDER' ? 1 : 0;
-      const pb = b.tag === 'AUTO_INSIDER' ? 1 : 0;
+      const pa = prio(a.tag);
+      const pb = prio(b.tag);
       if (pa !== pb) return pa - pb;
       return (Number(a.addedAt) || 0) - (Number(b.addedAt) || 0);
     });
@@ -668,7 +673,7 @@ export class OnchainWhaleMonitor {
    * Automatically resolve & watch token contracts for top crime-radar candidates via DexScreener.
    * Respects 24h per-symbol lookup cache and only watches chains with an active API key.
    */
-  async syncCrimeCandidates(candidates = [], { minScore = 60, maxNewPerSync = 5, lookupTtlMs = 24 * 3600_000 } = {}) {
+  async syncCrimeCandidates(candidates = [], { minScore = 45, maxNewPerSync = 5, lookupTtlMs = 24 * 3600_000 } = {}) {
     if (!this.autoDiscover) return { ok: true, discovered: [] };
     const tNow = this.now();
     const watchedSyms = new Set(this.watch.tokens.map(t => String(t.symbol || '').toUpperCase()));
@@ -829,6 +834,63 @@ export class OnchainWhaleMonitor {
     };
   }
 
+  /**
+   * Continuously rotate through BingX small/mid-cap mover symbols, resolve their on-chain contracts,
+   * scan recent transfers, and auto-register newly discovered whale/insider wallets (respecting huntTtlMs).
+   */
+  async huntRotatingBatch(symbols = [], {
+    batchSize = 2,
+    huntTtlMs = 12 * 3600_000,
+    minUSD = null,
+    limit = 150,
+    autoRegisterTop = 2,
+    notify = true,
+  } = {}) {
+    if (!this.autoDiscover) return { ok: true, hunted: [], newlyRegistered: 0 };
+    const tNow = this.now();
+    const maxBatch = Math.max(1, Math.min(10, Number(batchSize) || 2));
+    const hunted = [];
+    let newlyRegistered = 0;
+
+    for (const rawSym of Array.isArray(symbols) ? symbols : []) {
+      if (hunted.length >= maxBatch) break;
+      const sym = String(rawSym || '').toUpperCase().replace(/[-_]/g, '').replace(/USDT$/, '');
+      if (!sym || !/^[A-Z0-9]{2,20}$/.test(sym)) continue;
+      const lastHunt = Number(this.state.symbolHuntAt[sym]) || 0;
+      if (tNow - lastHunt < huntTtlMs) continue;
+      this.state.symbolHuntAt[sym] = tNow;
+
+      try {
+        const existingSet = new Set(this.watch.wallets.map(w => `${normalizeChain(w.chain)}:${normalizeAddress(w.address, w.chain)}`));
+        const res = await this.huntTokenWhales({
+          symbol: sym,
+          minUSD: minUSD ?? Math.min(this.minUSD, 100_000),
+          limit,
+          autoRegisterTop,
+          notify: false,
+        });
+        if (!res?.ok) continue;
+        const fresh = (res.registered || []).filter(w => !existingSet.has(`${normalizeChain(w.chain)}:${normalizeAddress(w.address, w.chain)}`));
+        newlyRegistered += fresh.length;
+        hunted.push({ symbol: sym, chain: res.chain, whales: res.whales.length, fresh: fresh.length });
+        if (notify && fresh.length) {
+          const lines = [
+            `🕵️ [신규 고래 지갑 자동등록] ${sym} (${res.chain.toUpperCase()}) · +${fresh.length}개`,
+            ...fresh.map((w, i) => `${i + 1}. ${w.label} · ${shortAddr(w.address)}`),
+            `총 감시 지갑: ${this.watch.wallets.length}개`,
+          ];
+          try { await this.sendText(lines.join('\n')); } catch {}
+        }
+        this.log(`ROTATE_HUNT ${sym} (${res.chain}) whales=${res.whales.length} fresh=${fresh.length}`);
+      } catch (e) {
+        this.log(`ROTATE_HUNT_ERR ${sym}: ${e?.message || e}`);
+      }
+    }
+
+    if (hunted.length || Object.keys(this.state.symbolHuntAt).length) this.#saveState();
+    return { ok: true, hunted, newlyRegistered };
+  }
+
   removeWallet({ address, chain } = {}) {
     const ch = chain ? normalizeChain(chain) : null;
     const addr = normalizeAddress(address, ch || 'ethereum');
@@ -842,6 +904,11 @@ export class OnchainWhaleMonitor {
   async #fetchEvmTokenTxs({ chain, contract = null, address = null, limit = 25 }) {
     const chainId = EVM_CHAIN_IDS[normalizeChain(chain)];
     if (!chainId || !this.etherscanApiKey) return [];
+    if (this.etherscanGapMs > 0) {
+      const wait = this.etherscanGapMs - (Date.now() - this._lastEtherscanAt);
+      if (wait > 0) await new Promise(r => setTimeout(r, wait));
+      this._lastEtherscanAt = Date.now();
+    }
     const qs = new URLSearchParams({
       chainid: String(chainId),
       module: 'account',
@@ -1255,6 +1322,7 @@ export class OnchainWhaleMonitor {
       autoTokenCount: this.watch.tokens.filter(t => t.auto).length,
       autoWalletCount: this.watch.wallets.filter(w => w.auto).length,
       discoveredCount: Object.keys(this.state.discoveredCandidates || {}).length,
+      huntedSymbolsCount: Object.keys(this.state.symbolHuntAt || {}).length,
       customCexCount: Object.keys(this.watch.cexWallets || {}).length,
       builtinCexCount: Object.keys(KNOWN_CEX_WALLETS).length,
       lastPollAt: this.state.lastPollAt || null,

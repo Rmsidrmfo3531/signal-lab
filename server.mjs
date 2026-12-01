@@ -1248,6 +1248,8 @@ async function runRealPanicFlat(confirm){
   directory:storage.dir,
   enabled:CONFIG.onchainMonitor,
   onlyListedSymbols:CONFIG.onchainOnlyBingx,
+  etherscanGapMs:220,
+  maxAutoWallets:80,
   etherscanApiKey:CONFIG.onchainEtherscanKey,
   heliusApiKey:CONFIG.onchainHeliusKey,
   minUSD:CONFIG.onchainMinUSD,
@@ -1267,9 +1269,29 @@ async function runRealPanicFlat(confirm){
   try{await onchainWhaleMonitor.pollOnce()}catch(e){console.warn('[ONCHAIN]',e?.message||'ERROR')}
   finally{onchainBusy=false}
  };
+ let onchainHuntBusy=false;
+ const continuousWhaleHunt=async()=>{
+  if(onchainHuntBusy||!onchainWhaleMonitor||!onchainWhaleMonitor.enabled)return;
+  onchainHuntBusy=true;
+  try{
+   const rows=await scalpTickerRows(30000).catch(()=>[]);
+   const radarSyms=(crimePumpRadar?.status()?.candidates||[]).map(c=>c.symbol);
+   const movers=(Array.isArray(rows)?rows:[])
+    .map(r=>({sym:String(r.symbol||'').toUpperCase().replace(/[-_]/g,''),vol:Number(r.quoteVolume||0),chg:Math.abs(Number(r.priceChangePercent??r.changePct??0))}))
+    .filter(x=>x.sym.endsWith('USDT')&&!/^NC[A-Z]{2}/.test(x.sym)&&x.vol>=500_000&&x.vol<=350_000_000)
+    .sort((a,b)=>b.chg-a.chg)
+    .slice(0,40)
+    .map(x=>x.sym);
+   const pool=[...new Set([...radarSyms,...movers])];
+   await onchainWhaleMonitor.huntRotatingBatch(pool,{batchSize:2,huntTtlMs:12*3600_000,minUSD:Math.min(CONFIG.onchainMinUSD,100_000),autoRegisterTop:2,notify:true});
+  }catch(e){console.warn('[ONCHAIN_HUNT]',e?.message||'ERROR')}
+  finally{onchainHuntBusy=false}
+ };
  if(CONFIG.onchainMonitor){
   setInterval(()=>{void pollOnchain()},CONFIG.onchainPollSec*1000).unref?.();
   setTimeout(()=>{void pollOnchain()},30000).unref?.();
+  setInterval(()=>{void continuousWhaleHunt()},10*60_000).unref?.();
+  setTimeout(()=>{void continuousWhaleHunt()},120_000).unref?.();
  }
  }
  if(COPY.mode==='LIVE'||scalpClient?.mode==='TESTNET'){
