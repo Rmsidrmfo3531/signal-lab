@@ -191,6 +191,7 @@ export function copyConfig(env=process.env,liveMode='OFF'){
   // COPY_STOPS=on brings back the exchange backstop and the volume-zone exit. Off by default (user
   // 2026-11-13, testnet: "손절라인을 없애보자"): the copy follows the trader's own exits; only the ledger
   // loss limit (COPY_LEDGER_LOSS_PCT) and the margin caps stay.
+  followSharedAdds:String(env.COPY_FOLLOW_SHARED_ADDS||'on').toLowerCase()!=='off',
   stops:String(env.COPY_STOPS||'').toLowerCase()==='on',
   backstopPct:n('COPY_BACKSTOP_PCT',COPY_DEFAULTS.backstopPct,5,90),
   maxAdds:n('COPY_MAX_ADDS',COPY_DEFAULTS.maxAdds,0,100),breakVolumeMult:n('COPY_BREAK_VOLUME_MULT',COPY_DEFAULTS.breakVolumeMult,1,10),
@@ -474,11 +475,12 @@ export class CopyExecutor{
   if(p.unverifiedAdds?.length){
    const keep=[],step=pos(p.qtyStep);
    for(const u of p.unverifiedAdds){
-    let f={};try{f=typeof this.client.getOrder==='function'?await this.#lookupFamily(p,u.cid):{}}catch{f={}}
+    let f={};try{f=typeof this.client.getOrder==='function'?await this.#lookupFamily(p,u.cid,{finalOnly:u.shared===true}):{}}catch{f={}}
     if(f.filled&&pos(f.qty)){const base=this.#ownQty(p)??0;p.ownQty=Number((base+f.qty).toFixed(12));p.adds=(p.adds||0)+1;
+     if(u.shared){p.qty=p.ownQty;if(this.audit)p.auditQty=p.ownQty;if(base>0&&p.avg>0&&f.avg>0)p.avg=(base*p.avg+f.qty*f.avg)/p.ownQty;if(this.config.stops)p.stopStale=true}
      p.steps.push({kind:'ADD',at:this.now(),qty:f.qty,avg:f.avg??null,recovered:true});this.#rememberFillOrder(p,f.orderId,p.direction==='LONG'?'BUY':'SELL',true);
      this.#event('ADD_RECOVERED',{symbol:p.symbol,direction:p.direction,qty:f.qty,detail:'응답을 잃은 추매의 체결을 주문 조회로 확인'});changed=true;continue}
-    if(f.absent||!f.filled&&Number.isFinite(u.venueBefore)&&size<=u.venueBefore+(step?step/2:Math.max(1e-10,size*1e-8))){changed=true;continue}
+    if(f.absent&&!(u.acknowledged&&f.allMissing)||!u.shared&&!f.filled&&Number.isFinite(u.venueBefore)&&size<=u.venueBefore+(step?step/2:Math.max(1e-10,size*1e-8))){changed=true;continue}
     keep.push(u);
    }
    if(keep.length)p.unverifiedAdds=keep;else delete p.unverifiedAdds;
@@ -536,7 +538,7 @@ export class CopyExecutor{
   if(sp.manual>=tol&&!(Number(p.manualQtyMax)>=sp.manual))p.manualQtyMax=sp.manual;
   if(Math.abs(sp.manual-prev)<tol)return;
   p.manualNoticeQty=sp.manual;
-  this.#event('MANUAL_ON_LANE',{symbol:p.symbol,direction:p.direction,reason:'MANUAL_ON_LANE',ownQty:sp.own,manualQty:sp.manual,prevManualQty:prev,venueQty:sp.venue,
+  this.#event('MANUAL_ON_LANE',{symbol:p.symbol,direction:p.direction,reason:'MANUAL_ON_LANE',followAdds:this.#followShared(p)===true,ownQty:sp.own,manualQty:sp.manual,prevManualQty:prev,venueQty:sp.venue,
    detail:`카피 ${sp.own} · 수동 ${sp.manual}${p.ownQtySource==='STEPS'?' (카피 수량은 이전 체결 기록으로 계산)':''}`,...(p.ownQtySource==='STEPS'?{source:'STEPS'}:{})});
  }
  /** A close or cut held back to protect a manual position: an event (screen, Telegram) at most once per position per 10 min. */
@@ -666,11 +668,18 @@ export class CopyExecutor{
   if(String(o.reduceOnly).toLowerCase()==='true'||String(o.closePosition).toLowerCase()==='true')return false;
   return true;
  }
+ // Only exchange-confirmed copy entries can own a copy-first shared position.
+ #followShared(p){
+  return this.#live()&&this.config.followSharedAdds!==false&&!p.manualLinked&&p.steps?.[0]?.kind==='OPEN'&&
+   p.fillOrders?.some(o=>o.confirmed&&o.notice?.tag?.startsWith('open'));
+ }
  #compareLane(p,qty,orders){
   const issues=[],expected=p.auditQty??pos(p.qty);
+  const own=this.#followShared(p)&&!p.unverifiedAdds?.length?ledgerOwnQty(p):null;
+  const observed=own>0&&qty>own?own:qty;
   if(p.closing){if(this.now()-p.closing.at>=CLOSE_DELAY)issues.push('CLOSE_DELAYED')}
   else if(!(qty>0))issues.push('POSITION_MISSING');
-  else if(expected==null||!sameSize(qty,expected))issues.push('SIZE_MISMATCH');
+  else if(expected==null||!sameSize(observed,expected))issues.push('SIZE_MISMATCH');
   let stop=p.manualLinked?'MANUAL':this.config.stops?'UNKNOWN':'OFF';
   if(orders===null)issues.push('ORDERS_UNREADABLE');
   const onSide=o=>!p.hedge||!o.positionSide||String(o.positionSide).toUpperCase()===p.direction;
@@ -691,7 +700,7 @@ export class CopyExecutor{
     const protectedSize=full||size!=null&&(size>cover||sameSize(size,cover))&&
      (p.hedge===true||o.closePosition==null||String(o.reduceOnly).toLowerCase()==='true');
     const trigger=pos(o.stopPrice),tick=pos(p.tickSize),priceOK=trigger!=null&&pos(p.stop)!=null&&(tick?Math.abs(trigger-p.stop)<tick*.51:sameSize(trigger,p.stop));
-    const match=String(o.type).toUpperCase()==='STOP_MARKET'&&side===expectedSide&&(!lane||lane===expectedLane)&&
+    const match=!(full&&observed<qty)&&String(o.type).toUpperCase()==='STOP_MARKET'&&side===expectedSide&&(!lane||lane===expectedLane)&&
      !['FILLED','CANCELED','CANCELLED','EXPIRED','REJECTED','FAILED'].includes(String(o.status).toUpperCase())&&protectedSize&&priceOK;
     stop=match?'OK':'MISMATCH';if(!match)issues.push('STOP_MISMATCH');
    }
@@ -1035,20 +1044,22 @@ export class CopyExecutor{
  }
  /** One order id and its MAKER_FIRST children (maker_order.mjs makerChildIds): {filled, qty (summed), avg, orderId} /
   * {absent} (each one "does not exist" or finished without a fill) / {why} (cannot tell). */
- async #lookupFamily(p,clientOrderId){
+ async #lookupFamily(p,clientOrderId,{finalOnly=false}={}){
   // Children only for ids sent through the maker-first path (p.makerCids), so a plain market id costs one lookup.
   const kids=makerChildIds(clientOrderId),ids=p.makerCids?.includes(clientOrderId)?[...new Set([clientOrderId,kids.limit,kids.market])]:[clientOrderId];
-  let qty=0,cost=0,orderId=null,anyFill=false,absent=0,why=null;const resting=[];
+  let qty=0,cost=0,orderId=null,anyFill=false,absent=0,missing=0,why=null;const resting=[];
   for(const id of ids){
    try{const o=orderOf(await this.client.getOrder(p.venueSymbol,{clientOrderId:id})),st=String(o?.status||'').toUpperCase(),exec=num(o?.executedQty)??0;
+    if(finalOnly&&(!TERMINAL_ORDER.has(st)||st==='FILLED'&&!(exec>0))){why='ORDER_UNCONFIRMED';continue}
     if(o&&RESTING_ORDER.has(st))resting.push(id); // still on the book (a PostOnly child left by a failed entry)
     if(o&&(exec>0||st==='FILLED'||st==='PARTIALLY_FILLED')){anyFill=true;orderId??=o.orderId??null;if(exec>0){qty+=exec;const a=pos(o.avgPrice);if(a)cost+=a*exec}continue}
     if(o&&['CANCELED','CANCELLED','EXPIRED','REJECTED','FAILED'].includes(st)){absent++;continue}
     why??='ORDER_STATE_'+(st||'UNKNOWN');
-   }catch(e){if(orderAbsent(e))absent++;else why??='LOOKUP_'+(e.code||'FAILED')}
+   }catch(e){if(orderAbsent(e)){absent++;missing++}else why??='LOOKUP_'+(e.code||'FAILED')}
   }
+  if(finalOnly&&why)return {why};
   if(anyFill)return {filled:true,orderId,qty:qty>0?+qty.toFixed(12):null,avg:qty>0&&cost>0?+(cost/qty).toPrecision(10):null,resting};
-  return absent===ids.length?{absent:true}:{why:why??'UNKNOWN',resting};
+  return absent===ids.length?{absent:true,allMissing:missing===ids.length}:{why:why??'UNKNOWN',resting};
  }
  /** Our last close of this coin and side that did not follow the trader, with no trader close since. Unless it
   * was a confirmed manual close (externalClose), entering again would undo it (review 2026-11-14 / 2026-11-17). */
@@ -1583,6 +1594,7 @@ export class CopyExecutor{
   const symBlock=this.controls?.checkSymbol(p.symbol);if(symBlock){this.#event('ADD_SKIPPED',{symbol:p.symbol,...symBlock});return {ok:false,reason:symBlock.reason}}
   price=price!=null?price*(p.mult||1):now.mark; // the message price is per coin; the venue price per contract unit
   const activeSizing=this.#effectiveSizing();
+  const shared=sp.known&&sp.manual>0&&this.#followShared(p);
   const isManualRatio=p.manualLinked===true&&p.manualBaseQty>0&&p.theirFirstQty>0;
   // A 1x-matched entry's adds follow the normal balance ratio with carry-over (user decision 2026-11-23 (b)).
   const needFunds=isManualRatio||p.matchTraderQty===true||activeSizing==='BALANCE_RATIO'&&(this.config.mode==='LIVE'||p.scale!=null);
@@ -1599,7 +1611,7 @@ export class CopyExecutor{
     const {issues}=this.#compareLane(p,now.size,checkedAudit?.orders??null);
     if(issues.length||!p.steps?.length||now.direction!==p.direction)reason=checkedAudit?.orders?'COPY_AUDIT_BLOCKED':'COPY_ORDERS_UNREADABLE';
     // A user TP / SL / reduce-only order on the lane is a manual position's protection (manual first).
-    else if(checkedAudit?.orders?.some(o=>userProtectOrder(o,{hedge:p.hedge===true,direction:p.direction,ownIds:this.#ownOrderIds(p)}))){reason='MANUAL_FIRST';detail='같은 자리에 사용자 TP/SL 주문 있음 — 카피 추매 건너뜀'}
+    else if(!shared&&checkedAudit?.orders?.some(o=>userProtectOrder(o,{hedge:p.hedge===true,direction:p.direction,ownIds:this.#ownOrderIds(p)}))){reason='MANUAL_FIRST';detail='같은 자리에 사용자 TP/SL 주문 있음 — 카피 추매 건너뜀'}
    }
    if(reason){this.#event('ADD_SKIPPED',{symbol:p.symbol,reason,...(detail?{detail}:{})});return {ok:false,reason}}
   }else if(p.manualLinked&&this.#live()){
@@ -1609,8 +1621,8 @@ export class CopyExecutor{
   }
   // Manual first (user 2026-11-25): never add into a lane that holds a manual position (or whose own part is unknown).
   if(!sp.known){this.#event('ADD_SKIPPED',{symbol:p.symbol,reason:'COPY_QTY_UNKNOWN',detail:'카피 몫 불명'});return {ok:false,reason:'COPY_QTY_UNKNOWN'}}
-  if(sp.manual>0){this.#event('ADD_SKIPPED',{symbol:p.symbol,reason:'MANUAL_FIRST',detail:`같은 자리에 수동 ${sp.manual} 보유 — 카피 추매 건너뜀`});return {ok:false,reason:'MANUAL_FIRST'}}
-  if(!p.manualLinked){const ml=this.#live()?this.#manualLedgerOnLane(p.venueSymbol,p.direction,p.hedge===true):null;
+  if(sp.manual>0&&!shared){this.#event('ADD_SKIPPED',{symbol:p.symbol,reason:'MANUAL_FIRST',detail:`같은 자리에 수동 ${sp.manual} 보유 — 카피 추매 건너뜀`});return {ok:false,reason:'MANUAL_FIRST'}}
+  if(!shared&&!p.manualLinked){const ml=this.#live()?this.#manualLedgerOnLane(p.venueSymbol,p.direction,p.hedge===true):null;
    if(ml){this.#event('ADD_SKIPPED',{symbol:p.symbol,reason:'MANUAL_FIRST',detail:'같은 종목에 수동 포지션 기록 있음 — 카피 추매 건너뜀'});return {ok:false,reason:'MANUAL_FIRST'}}}
   if(!(price>0)){this.#event('ADD_SKIPPED',{symbol:p.symbol,reason:'PRICE_UNVERIFIED'});return {ok:false,reason:'PRICE_UNVERIFIED'}}
   let scale=p.scale;
@@ -1640,22 +1652,41 @@ export class CopyExecutor{
    p.addCarry=Math.max(0,raw-buy)}
   else{buy=this.#qty(c,p.qty*((ratio??((p.theirTotal+theirQty)/p.theirTotal))-1));if(!(buy>0))return {ok:true,tooSmall:true}}
   let fill;const addTag=this.#tag(p,'add');
+  const pending=shared?{cid:this.#clientId(p,addTag),at:this.now(),venueBefore:now.size,shared:true}:null;
+  if(pending){this.#noteSplit(p,sp);p.unverifiedAdds=[pending];this.#save()}
   try{fill=await this.#send(p,p.direction==='LONG'?'BUY':'SELL',buy,{tag:addTag},
-   {event:'ADD_RETRY',before:p.qty,step:c.quantityStep,entry,marginUSD:buy*Math.max(price,now.mark||0)/p.leverage,funds,markPrice:now.mark||price,minQty:pos(c.minQuantityBase)??0})}
+   {event:'ADD_RETRY',before:now.size,step:c.quantityStep,entry,marginUSD:buy*Math.max(price,now.mark||0)/p.leverage,funds,markPrice:now.mark||price,minQty:pos(c.minQuantityBase)??0})}
   catch(e){
    // An add that may have filled without our knowing (no answer, not a refusal): the own quantity is unknown until its
    // order is looked up (#resolveOwn) — never counted as manual, never closed as ours meanwhile (manual first).
-   if(this.#live()&&!e.orderBlock&&e.code!=='RETRY_ABANDONED'&&!/^(?:VENUE_ERROR_\d+|HTTP_4\d\d)$/.test(String(e.code||''))){
+   if(pending){
+    if(e.orderBlock||e.code==='RETRY_ABANDONED'||(!p.makerCids?.includes(pending.cid)&&/^VENUE_ERROR_/.test(e.code||''))){delete p.unverifiedAdds;this.#save()}
+   }else if(this.#live()&&!e.orderBlock&&e.code!=='RETRY_ABANDONED'&&!/^(?:VENUE_ERROR_\d+|HTTP_4\d\d)$/.test(String(e.code||''))){
     (p.unverifiedAdds??=[]).push({cid:this.#clientId(p,addTag),at:this.now(),venueBefore:now.size});try{this.#save()}catch{}}
    if(!e.orderBlock)throw e;
    this.#event('ADD_SKIPPED',{symbol:p.symbol,...e.orderBlock});
    return {ok:false,reason:e.orderBlock.reason};
+  }
+  if(pending){
+   pending.acknowledged=Boolean(fill.orderId);
+   // Only a final, quantified receipt can increase the copy's share. Reconcile the same order after a restart.
+   if(p.makerCids?.includes(pending.cid)||!TERMINAL_ORDER.has(String(fill.status).toUpperCase())||!pos(fill.executedQty)){
+    this.#save();
+    await this.#resolveOwn(p,now);
+    if(p.unverifiedAdds?.length)return {ok:false,reason:'COPY_QTY_UNKNOWN'};
+    return {ok:true};
+   }
+   delete p.unverifiedAdds;
   }
   const prevQty=p.qty,prevAvg=p.avg;
   delete p.cutOrder;
   const addedQty=pos(fill.executedQty)??fill.qty??buy;
   p.ownQty=Number(((this.#ownQty(p)??prevQty)+addedQty).toFixed(12));
   p.adds++;
+  if(shared){
+   p.qty=p.ownQty;if(this.audit)p.auditQty=p.qty;
+   if(prevAvg>0&&fill.avg>0)p.avg=(prevQty*prevAvg+addedQty*fill.avg)/p.qty;
+  }
   p.steps.push({kind:'ADD',at:this.now(),qty:addedQty,avg:fill.avg,theirQty,marginUSD});this.#save();
   if((!this.config.stops||p.manualLinked)&&!p.stopOrderId&&String(fill.status).toUpperCase()==='FILLED'&&pos(fill.executedQty)&&pos(fill.avg)){
    const newQty=Number((prevQty+fill.executedQty).toFixed(12));
@@ -1668,7 +1699,7 @@ export class CopyExecutor{
   }
   if(p.status!=='OPEN')return {ok:false,reason:p.closeReason};
   const execMs=Math.max(0,Math.round(performance.now()-execStart));
-  this.#event('ADDED',{symbol:p.symbol,direction:p.direction,qty:buy,total:p.qty,avg:p.avg,stop:p.stop,n:p.adds,marginUSD:marginUSD!=null?+marginUSD.toFixed(2):null,scale:isManualRatio?p.manualScale:scale,matchTraderQty:p.matchTraderQty===true,manualLinked:p.manualLinked===true,execMs});
+  this.#event('ADDED',{symbol:p.symbol,direction:p.direction,qty:addedQty,total:p.qty,avg:p.avg,stop:p.stop,n:p.adds,marginUSD:marginUSD!=null?+marginUSD.toFixed(2):null,scale:isManualRatio?p.manualScale:scale,matchTraderQty:p.matchTraderQty===true,manualLinked:p.manualLinked===true,execMs});
   return {ok:true,execMs};
  }
  async #close(m,reason){
