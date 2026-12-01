@@ -99,6 +99,9 @@ export function scalpEventText(e){
  }
  if(e.type==='DAILY_LOSS_LIMIT')return e.shared?`⛔ [테스트넷] 하루 손실 한도 도달 (신호+단타 ${usd(e.lossUSD)})\n오늘(한국 시간)은 신호 전략·단타 모두 신규 진입과 추매를 멈췄습니다.`
   :`⛔ ${label} 하루 손실 한도 도달 (${usd(e.lossUSD)})\n오늘은 신규 진입과 추매를 멈췄습니다.`;
+ // 취소 대기 (review 2026-12-01): a closed position's stop / take-profit not confirmed cancelled (count only, never ids).
+ if(e.type==='CANCEL_FAILED')return `⚠️ ${head} ${side(e)} 청산 뒤 손절·익절 주문${Number(e.count)>0?` ${e.count}건`:''} 취소 확인 안 됨 — 확인 때마다 다시 취소하고, 사라질 때까지 이 종목은 새로 진입하지 않습니다.`;
+ if(e.type==='CANCEL_PENDING_DROPPED')return `⚠️ ${head} ${side(e)} 청산 뒤 남은 손절·익절 주문${Number(e.count)>0?` ${e.count}건`:''}을 ${e.reason==='CAP'?'보관 한도를 넘어':'7일 동안 취소 확인하지 못해'} 취소 대기에서 뺐습니다 — 거래소에서 직접 확인해 주세요.`;
  if(['STOP_FAILED','EMERGENCY_CLOSE_FAILED','ENTRY_OUTCOME_UNKNOWN'].includes(e.type))return `⚠️ ${head} ${e.type==='STOP_FAILED'?'손절 주문 실패 — 긴급 청산':e.type==='ENTRY_OUTCOME_UNKNOWN'?'진입 결과 확인 안 됨 — 새 진입 멈춤':'긴급 청산 실패 — 즉시 확인 필요'}${e.reason?` (${scalpReasonKo(e.reason)})`:''}`;
  return null;
 }

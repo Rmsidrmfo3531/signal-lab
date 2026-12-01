@@ -824,7 +824,7 @@ function copyNotice(e){
  if(e.mode==='LIVE'&&['SKIPPED','ADD_SKIPPED'].includes(e.type)&&accountAlerts&&!accountAlerts.shouldSendSkip(e))return;
  if(e.mode==='LIVE')void sendTradeTelegram(text);
 }
-const SCALP_LIVE_TG_EVENTS=new Set(['MANUAL_FIRST','MANUAL_PROTECT_HOLD','ARMED','DISARMED','OPENED','SCALE_IN_FILLED','PARTIAL_TAKE_PROFIT','CLOSED','EMERGENCY_ROE_STOP','MAX_HOLD_EXIT','STOP_FAILED','DAILY_LOSS_LIMIT','EMERGENCY_CLOSE_FAILED']);
+const SCALP_LIVE_TG_EVENTS=new Set(['MANUAL_FIRST','MANUAL_PROTECT_HOLD','ARMED','DISARMED','OPENED','SCALE_IN_FILLED','PARTIAL_TAKE_PROFIT','CLOSED','EMERGENCY_ROE_STOP','MAX_HOLD_EXIT','STOP_FAILED','DAILY_LOSS_LIMIT','EMERGENCY_CLOSE_FAILED','CANCEL_FAILED','CANCEL_PENDING_DROPPED']);
 function scalpLiveNotice(e){
  if(e?.type==='CLOSED'||e?.type==='OPENED')try{reportsDirty=true}catch{}
  const text=scalpEventText(e);if(!text)return;

@@ -86,6 +86,9 @@ export const SCALP_REPEAT_SCALE_IN=Object.freeze({
 });
 const SCREEN_CLOSED=100,I5=SCALP_TIMEFRAMES['5m'].intervalMs,FRACTIONS=[.4,.35,.25],MAX_CLOSED=300,MAX_EVENTS=200,MAX_SKIPS=60,MAX_KEYS=500,SETTLE_DELAY_MS=150000,SETTLE_TRIES=4;
 export const SCALP_MAX_CLOSED=MAX_CLOSED; // closes kept on file (pnl_attribution coverageStart)
+// 취소 대기 (review 2026-12-01): a closed position's stop / take-profit ids whose cancel was not confirmed are kept on file
+// (store.pendingCancels) at most this many (oldest dropped first) and this long; each check reads at most this many coins.
+export const SCALP_PENDING_CANCEL_LIMITS=Object.freeze({max:200,maxAgeMs:7*86400000,symbolsPerCheck:10});
 const EARLY_TAKE_PROFIT_MS=45*60000,EARLY_EXIT_RETRY_MS=60000;
 const PROFIT_ONLY_EARLY_EXIT_MIN=0,PROFIT_ONLY_RETRY_MS=5000;
 export const SCALP_BASE_RISK_PCT=0.75;
@@ -151,6 +154,13 @@ export function zoneRecord(touches){
 }
 const orderId=d=>{const o=orderOf(d),id=o?.orderId??o?.orderID;return id===undefined||id===null?null:String(id)};
 const orderAbsent=e=>/80016/.test(String(e?.code||''))||/not exist/i.test(String(e?.message||''));
+// An open-orders answer read strictly (취소 대기): an array or {orders: array | null}, every row with an id. Any other
+// shape -> null, and no order is taken as gone from it (copy_executor rowsOf, review 2026-11-17).
+const openOrderRows=d=>{
+ const rows=Array.isArray(d)?d:d&&typeof d==='object'&&Object.hasOwn(d,'orders')&&(Array.isArray(d.orders)||d.orders===null)?d.orders||[]:null;
+ return rows&&rows.every(o=>orderId(o)!==null)?rows:null;
+};
+const pendingCancelRow=x=>x&&typeof x==='object'&&typeof x.id==='string'&&x.id!==''&&typeof x.venueSymbol==='string'&&x.venueSymbol!=='';
 const kstDay=t=>new Date(t+9*3600000).toISOString().slice(0,10);
 const grid=(v,step,mode)=>{try{return roundDecimalToStep(v,step,mode)}catch{return null}};
 const withTimeout=(p,ms,fallback=null)=>Promise.race([Promise.resolve(p).catch(()=>fallback),new Promise(r=>setTimeout(()=>r(fallback),ms).unref?.())]);
@@ -721,7 +731,9 @@ export class ScalpExecutor{
    skipCounts:saved?.skipCounts||{},skips:Array.isArray(saved?.skips)?saved.skips:[],sent:Array.isArray(saved?.sent)?saved.sent:[],dailyStop:saved?.dailyStop||null,
    autoRearm:saved?.autoRearm===true,userPaused:saved?.userPaused===true,
    managementSince:saved?.managementSince&&typeof saved.managementSince==='object'?{...saved.managementSince}:{},
-   migrations:saved?.migrations&&typeof saved.migrations==='object'?{...saved.migrations}:{}};
+   migrations:saved?.migrations&&typeof saved.migrations==='object'?{...saved.migrations}:{},
+   // 취소 대기: kept across restarts until a read of the coin's open orders no longer lists them (#sweepPendingCancels).
+   pendingCancels:Array.isArray(saved?.pendingCancels)?saved.pendingCancels.filter(pendingCancelRow):[]};
   // An entry cut off by a restart: its outcome is read from the venue by the next check.
   for(const p of this.store.open)if(p.status==='SUBMITTING')p.status='UNKNOWN';
   // budget (testnet_budget.mjs, user 2026-11-17 "한도까지 하나로"): the daily loss, open risk and margin shared with the
@@ -894,7 +906,8 @@ export class ScalpExecutor{
   if(this.pumpWatch.size&&!this.scanning)await this.#pumpTick();
   const every=this.store.open.length?(this.config.stopLossEnabled===false?5000:15000):60000;
   const hasRecoverableExternal=this.config.mode==='TESTNET'&&this.store.closed.some(x=>x.closeReason==='EXTERNAL'&&!x.realized&&now-(x.closedAt||0)<7*86400000);
-  if(!this.reconciling&&this.client&&now-this.lastReconcileAt>=every&&(this.store.open.length||this.armed||hasRecoverableExternal||this.store.closed.some(x=>!x.journaled)))await this.reconcile();
+  // 취소 대기 keeps the check running while disarmed with nothing open, until every kept id is confirmed gone.
+  if(!this.reconciling&&this.client&&now-this.lastReconcileAt>=every&&(this.store.open.length||this.armed||hasRecoverableExternal||this.store.closed.some(x=>!x.journaled)||this.store.pendingCancels.length))await this.reconcile();
  }
  async #refreshUniverse(now){
   if(this.universe.length&&now-this.universeAt<this.config.universeRefreshMs)return;
@@ -1849,6 +1862,8 @@ export class ScalpExecutor{
    if(openSame+resSame>=maxSide)return skip('MAX_SAME_SIDE')(`${det.direction==='SHORT'?'숏':'롱'} ${openSame+resSame}/${maxSide}종목`);
   }
   if(this.store.open.some(p=>p.symbol===u.symbol)||this.reserved.has(u.symbol))return skip('SYMBOL_ALREADY_HELD')();
+  // 취소 대기: a stop / take-profit of a closed position on this coin not yet confirmed gone could close the new position.
+  {const n=this.#pendingCancelCount(u.symbol,u.venueSymbol);if(n)return skip('PENDING_CANCEL_ORDERS')(`${n}건`)}
   let busy=false;try{busy=this.isBusy(u.symbol,u.venueSymbol)}catch{busy=true}
   if(busy)return skip('SYMBOL_HELD_BY_OTHER_STRATEGY')();
   if(det.twoPct){
@@ -1904,6 +1919,8 @@ export class ScalpExecutor{
   const cl=this.client,vs=u.venueSymbol,d=det.direction,skip=(reason,detail)=>{this.#skip(u.symbol,reason,detail);return {entered:false,reason}};
   // 알림 역매매·단기: TESTNET only, checked again right before any venue call (never a real-account order).
   if(det.pumpQuick&&!this.#pumpQuickOn())return skip('PUMP_QUICK_TESTNET_ONLY');
+  // 취소 대기, checked again right before the first venue call of the entry.
+  if(this.#pendingCancelCount(u.symbol,vs))return skip('PENDING_CANCEL_ORDERS');
   let plan=initialPlan;
   // The account's position mode (one-way or hedge, user 2026-11-17), read before every entry and kept on the
   // position: its stop, targets, breakeven and closes use the mode it was opened under. Never guessed.
@@ -2177,7 +2194,10 @@ export class ScalpExecutor{
   }
   let open=[];
   try{open=await this.#openOrders(vs)}catch{open=[]}
-  const match=open.find(o=>/^STOP(?:_|$)/i.test(String(o?.type))&&orderOnSide(o,side)&&(!o.side||String(o.side).toUpperCase()===closeSide(p.direction))&&pos(o.stopPrice)&&Math.abs(Number(o.stopPrice)-target)<=tol);
+  const match=open.find(o=>/^STOP(?:_|$)/i.test(String(o?.type))&&orderOnSide(o,side)&&(!o.side||String(o.side).toUpperCase()===closeSide(p.direction))&&pos(o.stopPrice)&&Math.abs(Number(o.stopPrice)-target)<=tol
+   // Only its own STOP (a recorded id, or a clientOrderId from #stopParams = p.id+tag): never adopt the user's manual stop
+   // on the same coin and side, which #finish would then cancel and 취소 대기 retry for days (manual first, review 2026-12-01).
+   &&((p.stopIds||[]).includes(orderId(o))||String(o.clientOrderId??o.clientOrderID??'').startsWith(String(p.id).slice(0,40))));
   if(match&&!forceReplace){
    const id=orderId(match);
    p.hardStopOrderId=p.stopOrderId=id;
@@ -3460,6 +3480,11 @@ export class ScalpExecutor{
  async reconcile(){
   if(this.reconciling||!this.client)return;this.reconciling=true;this.lastReconcileAt=this.now();
   try{
+   // 취소 대기 first: it needs no position read and still runs when that read fails below. Its failure never ends the
+   // check (review 2026-12-01: an exception here stopped every position's check below, emergency closes included);
+   // told once per distinct reason.
+   try{await this.#sweepPendingCancels();this.pendingSweepError=null}
+   catch(e){const why=String(e?.code||e?.message||e).slice(0,120);if(this.pendingSweepError!==why){this.pendingSweepError=why;this.#event('RECONCILE_ERROR',{reason:why,stage:'pendingCancels'})}}
    let list=null;
    const hasRecoverableExternal=this.config.mode==='TESTNET'&&this.store.closed.some(x=>x.closeReason==='EXTERNAL'&&!x.realized&&this.now()-(x.closedAt||0)<7*86400000);
    if(this.store.open.length||hasRecoverableExternal){
@@ -3740,22 +3765,86 @@ export class ScalpExecutor{
    if(pos(v.leverage))c.leverage=v.leverage;
    c.exchangePosition={size:v.size,entryPrice:c.avg,markPrice:v.mark??c.mark,unrealizedPnLUSD:v.unrealized,marginUSD:v.margin,at:now};
    this.store.open.push(c);
+   // Its stop / target ids kept for cancelling at the false close belong to an open position again: never cancelled for it.
+   this.store.pendingCancels=this.store.pendingCancels.filter(x=>x.positionId!==c.id);
    this.#event('POSITION_RECOVERED',{symbol:c.symbol,direction:c.direction,qty:c.size,entry:c.avg,reason:'FALSE_EXTERNAL_RECOVERED'});
   }
+ }
+ /** 취소 대기 kept for this coin (by symbol or venue symbol); 0 = none. */
+ #pendingCancelCount(symbol,venueSymbol){return this.store.pendingCancels.filter(x=>symbol&&x.symbol===symbol||venueSymbol&&x.venueSymbol===venueSymbol).length}
+ /** Stop / target ids an open position of this ledger still uses: never cancelled as 취소 대기. */
+ #openPositionOrderIds(){
+  // Read leniently (review 2026-12-01): one malformed open record must not fail the sweep for every position.
+  const s=new Set(),list=v=>Array.isArray(v)?v:[];
+  for(const p of this.store.open)for(const id of [p?.stopOrderId,p?.hardStopOrderId,...list(p?.stopIds),...list(p?.tpOrderIds),...list(p?.addTargets).flatMap(g=>list(g?.ids))])if(id)s.add(String(id));
+  return s;
+ }
+ /** A closed position's stop / target ids whose cancel failed, kept on file (each id once). */
+ #queuePendingCancels(p,failed){
+  const now=this.now(),have=new Set(this.store.pendingCancels.map(x=>x.id));
+  for(const f of failed){
+   if(have.has(f.id))continue;have.add(f.id);
+   this.store.pendingCancels.push({id:f.id,symbol:p.symbol,venueSymbol:p.venueSymbol,direction:p.direction,positionId:p.id,kind:f.kind,at:now,tries:1,lastAt:now,lastError:f.error??null});
+  }
+  this.#prunePendingCancels();this.#save();
+ }
+ /** Bounds (SCALP_PENDING_CANCEL_LIMITS): ids kept longer than maxAgeMs, then the oldest beyond max, are dropped with one
+  * notice per coin asking for a look on the venue (the order may still be live there). */
+ #prunePendingCancels(){
+  const {max,maxAgeMs}=SCALP_PENDING_CANCEL_LIMITS,now=this.now();
+  for(const x of this.store.pendingCancels)if(!Number.isFinite(Number(x.at)))x.at=now;
+  const keep=this.store.pendingCancels.filter(x=>now-Number(x.at)<=maxAgeMs).sort((a,b)=>Number(a.at)-Number(b.at));
+  const aged=this.store.pendingCancels.filter(x=>!keep.includes(x)),over=keep.length>max?keep.splice(0,keep.length-max):[];
+  this.store.pendingCancels=keep;
+  for(const [reason,rows] of [['AGE',aged],['CAP',over]]){
+   const byCoin=new Map();for(const x of rows){const k=x.symbol||x.venueSymbol;byCoin.set(k,[...(byCoin.get(k)||[]),x])}
+   for(const [symbol,xs] of byCoin)this.#event('CANCEL_PENDING_DROPPED',{symbol,direction:xs[0].direction,reason,count:xs.length});
+  }
+ }
+ /** 취소 대기, on every check and right after a close: one open-orders read per coin (at most symbolsPerCheck coins, the
+  * least recently tried first). A kept id still listed is cancelled again and kept until a later read no longer lists it;
+  * one no longer listed is dropped; a failed or unreadable read keeps every id of the coin for the next check. Only the
+  * kept ids are cancelled (never by coin, type or side, so another strategy's orders are never touched), and never one an
+  * open position of this ledger uses. */
+ async #sweepPendingCancels({venueSymbol=null}={}){
+  if(!this.store.pendingCancels.length)return;
+  this.#prunePendingCancels();
+  const cl=this.client,rateLimited=c=>c==='HTTP_429'||c==='VENUE_ERROR_109429';
+  if(!this.store.pendingCancels.length||!cl||typeof cl.openOrders!=='function'||typeof cl.cancelOrder!=='function'||this.cooldownUntil>this.now()){this.#save();return}
+  const inUse=this.#openPositionOrderIds();
+  this.store.pendingCancels=this.store.pendingCancels.filter(x=>!inUse.has(x.id));
+  const lastTry=new Map();
+  for(const x of this.store.pendingCancels)if(!venueSymbol||x.venueSymbol===venueSymbol)lastTry.set(x.venueSymbol,Math.min(lastTry.get(x.venueSymbol)??Infinity,Number(x.lastAt)||0));
+  const coins=[...lastTry].sort((a,b)=>a[1]-b[1]).slice(0,SCALP_PENDING_CANCEL_LIMITS.symbolsPerCheck).map(([vs])=>vs);
+  try{
+   for(const vs of coins){
+    const now=this.now(),mine=this.store.pendingCancels.filter(x=>x.venueSymbol===vs);
+    let rows=null,error=null;
+    try{rows=openOrderRows(await cl.openOrders(vs));if(!rows)error='UNEXPECTED_OPEN_ORDERS'}catch(e){error=String(e?.code||e?.message||e)}
+    if(!rows){
+     for(const x of mine){x.lastAt=now;x.lastError=error}
+     if(rateLimited(error)){this.cooldownUntil=now+60000;return}
+     continue;
+    }
+    const listed=new Set(rows.map(o=>orderId(o)));
+    for(const x of mine){
+     if(!listed.has(x.id)){this.store.pendingCancels=this.store.pendingCancels.filter(y=>y!==x);continue}
+     x.tries=(Number(x.tries)||0)+1;x.lastAt=now;
+     try{await cl.cancelOrder(vs,x.id);x.lastError=null}
+     catch(e){x.lastError=String(e?.code||e?.message||e);if(rateLimited(e?.code)){this.cooldownUntil=now+60000;return}}
+    }
+   }
+  }finally{this.#save()}
  }
  /** Flat on the venue: leftover orders cancelled, the fills read, close reason and estimated result booked. */
  async #finish(p,forced=null,{verifyCleanup=false}={}){
   const cl=this.client,vs=p.venueSymbol,targets=new Map(),fills=[];
   for(const group of [{ids:p.tpOrderIds},...(p.addTargets||[])])group.ids.forEach((id,i)=>{if(id)targets.set(id,i)});
   const exits=[...new Set([...p.stopIds,...targets.keys()].filter(Boolean))],ids=[...new Set([...exits,...p.exitIds].filter(Boolean))];
+  // 취소 대기 (review 2026-12-01): a stop / take-profit whose cancel fails is no longer forgotten (it could close the next
+  // position on this coin). Kept below, once the position has left the open list (#sweepPendingCancels).
   const failedExits=[];
-  for(const id of exits){try{await cl.cancelOrder(vs,id)}catch{if(verifyCleanup)failedExits.push(id)}}
-  let cleanupPending=false;
-  if(failedExits.length){
-   const open=await cl.openOrders(vs).catch(()=>null),orders=open?.orders??open;
-   cleanupPending=!Array.isArray(orders)||orders.some(o=>failedExits.includes(orderId(o)));
-   if(cleanupPending)this.#event('CANCEL_FAILED',{symbol:p.symbol,direction:p.direction,reason:'MANUAL_CLOSE_CLEANUP'});
-  }
+  for(const id of exits){try{await cl.cancelOrder(vs,id)}catch(e){failedExits.push({id:String(id),kind:p.stopIds.includes(id)?'SL':'TP',error:String(e?.code||e?.message||e)})}}
   for(const id of ids){try{const o=orderOf(await cl.getOrder(vs,{orderId:id})),q=pos(o?.executedQty),price=pos(o?.avgPrice);if(q&&price)fills.push({id,qty:q,price,status:o?.status})}catch{}}
   // Journal: fill prices count as excursions; target fills replace the price seen on the reconcile.
   p.tpFills??=[null,null,null];
@@ -3783,6 +3872,17 @@ export class ScalpExecutor{
   const roePct=marginBase>0?+(row.netUSD/marginBase*100).toFixed(2):null;
   const adds=scalpAddCount(p);
   this.#event('CLOSED',{symbol:p.symbol,direction:p.direction,reason,netUSD:row.netUSD,tp:tpFilled,adds,...(p.pumpQuick?{trigger:p.trigger,pumpQuick:{holdMin:p.pumpQuick.holdMin}}:{}),...(isLadder(p)?{management:p.management,step:p.ladder.filled,of:p.ladder.units.length}:{}),holdMs:row.holdMs,entry:p.avg,roePct,peakRoePct:pos(p.trailPeakRoePct)??null,...(p.scalpScore?{score:p.scalpScore.score,grade:p.scalpScore.grade}:{})});
+  // 취소 대기: the ids whose cancel failed are kept and their coin read at once (the venue may already have removed them:
+  // a filled stop, or BingX cancelling a closed position's TP / SL itself). Told when one may still be live (read failed
+  // or the cancel refused again); a cancel sent again is confirmed by the next check before the id is dropped.
+  let cleanupPending=false;
+  if(failedExits.length){
+   this.#queuePendingCancels(p,failedExits);
+   await this.#sweepPendingCancels({venueSymbol:vs}).catch(()=>{});
+   const left=this.store.pendingCancels.filter(x=>x.positionId===p.id);
+   cleanupPending=left.length>0;
+   if(left.some(x=>x.lastError))this.#event('CANCEL_FAILED',{symbol:p.symbol,direction:p.direction,reason:verifyCleanup?'MANUAL_CLOSE_CLEANUP':'CLOSE_CLEANUP',count:left.length});
+  }
   return cleanupPending;
  }
  /** BingX fund flow (realized PnL + fees + funding) of this trade's symbol and lifetime, read after the close. */
@@ -3875,6 +3975,8 @@ export class ScalpExecutor{
     ladderFinalLineRoePct:c.emergencyStopRoePct??75,ladderZoneTouchPct:TRADER_LADDER.zoneTouchPct,ladderZoneMinRejections:TRADER_LADDER.zoneMinRejections,ladderZoneBoost:TRADER_LADDER.zoneBoost,ladderSource:{...TRADER_LADDER.source}},
    pumpWatch:[...this.pumpWatch.values()].map(w=>({symbol:w.symbol,direction:w.direction,until:w.until,tries:w.tries,lastReason:w.lastReason??null})),
    pumpQuickQueue:[...this.quickQueue.values()].map(q=>({symbol:q.symbol,direction:q.direction,alertAt:q.alertAt})),
+   // 취소 대기 per coin (no order ids): new entries on these coins wait until the venue no longer lists the orders.
+   pendingCancels:[...this.store.pendingCancels.reduce((m,x)=>{const k=x.symbol||x.venueSymbol,g=m.get(k)||{symbol:k,count:0,since:x.at};g.count++;g.since=Math.min(g.since,x.at);m.set(k,g);return m},new Map()).values()],
    universe:{count:this.universe.length,watchlist:this.config.watchlist,refreshedAt:this.universeAt||null,top:this.universe.slice(0,12).map(u=>u.symbol)},lastScan:this.lastScan,funds:this.funds,dailyStop:this.store.dailyStop,
    blockedKo:scalpReasonKo(this.#blocked()),positions:this.store.open.map(({steps,exchangePosition,...p})=>({...p,details:scalpPositionDetails({...p,steps,exchangePosition},this.now()),...(isLadder(p)?{ladderView:this.#ladderView(p)}:{})})),
    closed:this.store.closed.slice(-SCREEN_CLOSED).reverse().map(({steps,exchangePosition,...x})=>({...x,adds:scalpAddCount({steps,...x}),margin:scalpMargin(x),closeReasonKo:scalpCloseReasonLabel(x)})),stats:this.stats(),
@@ -3899,6 +4001,7 @@ export class ScalpExecutor{
    ladderPositions:this.store.open.filter(isLadder).map(p=>({symbol:p.symbol,direction:p.direction,step:p.ladder.filled,of:p.ladder.units.length,state:p.ladder.state,lastReason:short(p.ladder.lastReason),pending:Boolean(p.ladder.pending)})),
    ...(c.mode==='TESTNET'&&!c.stopLossEnabled?{profitHoldTargetMin:SCALP_PROFIT_HOLD_TARGET_MIN,profitCheckStartsMin:0,earlyFallbackMin:c.earlyFallbackMin??PROFIT_ONLY_EARLY_EXIT_MIN,minProfitRoePct:c.minProfitRoePct??SCALP_MIN_PROFIT_ROE_PCT,partialTakeFrac:c.partialTakeFrac??SCALP_PARTIAL_TAKE_FRAC,profitOnlyMaxHoldMin:c.profitOnlyMaxHoldMin??240,minMovePct:c.settings?.minMovePct??null}:{}),
    stopRetirementPending:this.store.open.filter(p=>p.stopRetirementError).length,
+   pendingCancels:this.store.pendingCancels.length, // 취소 대기 (count only, no order ids)
    openAdds:this.store.open.reduce((n,p)=>n+scalpAddCount(p),0),
     ...(c.scaleIn&&!c.stopLossEnabled?{
      availableMarginUSD:this.funds?.available??null,
