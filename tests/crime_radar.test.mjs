@@ -244,3 +244,49 @@ test('automatic orders use complete current metrics and monitor owned longs beyo
  assert.deepEqual(calls[0].entries.map(x=>x.symbol),['READYUSDT']);
  complete=false;await radar.scanOnce();assert.deepEqual(calls[1].entries,[]);
 });
+
+test('CrimePumpRadar sends downgrade alert when a HIGH_ALERT candidate drops back to WATCH and does not spam', async t => {
+  const dir = tmp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const sent = [];
+  let funding = -0.0018;
+  let onchain = [{ symbol: 'FOO', kind: 'INSIDER_CEX_OUTFLOW', timestamp: Date.now() - 30_000 }];
+  const radar = new CrimePumpRadar({
+    directory: dir,
+    enabled: true,
+    sendTelegram: true,
+    alertMinScore: 75,
+    cooldownMs: 3600_000,
+    fetchTickers: async () => [
+      { symbol: 'FOO-USDT', lastPrice: '1.25', quoteVolume: '12000000', priceChangePercent: '24' },
+    ],
+    fetchSymbolMetrics: async () => ({ oiUSD: 8_000_000, fundingRate: funding, marketDataComplete: true }),
+    getOnchainEvents: () => onchain,
+    sendText: async text => { sent.push(text); },
+  });
+
+  // Scan 1: HIGH_ALERT (>= 75) -> sends 크라임 후보 alert
+  const r1 = await radar.scanOnce();
+  assert.equal(r1.ok, true);
+  assert.ok(r1.candidates[0].score >= 75, `expected >= 75, got ${r1.candidates[0].score}`);
+  const highScore = r1.candidates[0].score;
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /크라임 후보/);
+
+  // Scan 2: drops to WATCH (55..74) -> sends 크라임 → 관찰 후보 downgrade alert
+  onchain = [];
+  funding = -0.0008;
+  const r2 = await radar.scanOnce();
+  assert.equal(r2.ok, true);
+  assert.ok(r2.candidates[0].score >= 55 && r2.candidates[0].score < 75, `expected WATCH score 55..74, got ${r2.candidates[0].score}`);
+  assert.equal(sent.length, 2);
+  assert.match(sent[1], /크라임 → 관찰 후보/);
+  assert.match(sent[1], new RegExp(`이전 ${highScore}점`));
+  assert.match(sent[1], /• 의미:/);
+
+  // Scan 3: remains in WATCH -> no duplicate downgrade alert
+  const r3 = await radar.scanOnce();
+  assert.equal(r3.ok, true);
+  assert.equal(sent.length, 2);
+});
+
