@@ -40,7 +40,8 @@ import {finalTelegramMatch} from './telegram_final.mjs';
 import {createTelegramNetworkRecovery,postTelegramIPv4} from './telegram_transport.mjs';
 import {translateNewsArticles,googleTranslate,googleTranslateStatus,createOpenAINewsTranslator} from './news_translation.mjs';
 import {buildMarketCommentary} from './market_commentary.mjs';
-import {appendDominanceHistory,buildMarketDominanceReport,fetchGlobalDominance} from './market_dominance.mjs';
+import {appendDominanceHistory,buildMarketDominanceReport,fetchGlobalDominance,computeDominanceDeltas} from './market_dominance.mjs';
+import {MarketRatioReader,appendDominanceCandle,seedDominanceCandles,buildDominanceCard,buildMarketRatiosReport,marketRatiosSummary} from './market_ratios.mjs';
 import {fetchChipNotices,buildEconomicCalendarReport,fetchEconomicCalendar,isReleaseWatchWindow,findNewlyReleasedEvents} from './economic_calendar.mjs';
 import {ExternalSignalInbox,parseExternalSignalText,verifyWebhookSecret,formatExternalSignalNotice,formatExternalSignalTelegram} from './external_signal_inbox.mjs';
 import {TelegramChannelWatcher,parseChannelHandles,formatChannelAlertNotice,formatChannelAlertTelegram,channelPostPrefill} from './telegram_channel_watch.mjs';
@@ -1766,11 +1767,13 @@ async function uploadReport(force=false){
  try{
   let scalpExport=null;try{scalpExport=scalpExec?scalpReportFiles({journalFile:scalpExec.journalFile,signalsFile:scalpExec.signalsFile}):null}catch(e){console.warn('[REPORTS] scalp',e.message)}
   const exchange=await exchangeReport().catch(e=>({error:e.message}));
+  // BTC.D + ETH/BTC · SOL/BTC · SOL/ETH 요약 (market_ratios.mjs, read only): at most 20 s, else the last one computed.
+  let marketRatios=null;try{marketRatios=marketRatiosSummary(await Promise.race([marketRatiosReport(),new Promise(ok=>setTimeout(()=>ok(marketRatiosLast),20000).unref?.())]))}catch(e){console.warn('[REPORTS] marketRatios',e.message)}
   if(hasTestnetBingx)await refreshTestnetBudgetBalance();
   const report=buildReport({readiness:readiness(),insights:patternInsights(persisted.journal.filter(x=>x.source==='LIVE_AUTO'&&x.review).map(x=>x.review)),
    journal:persisted.journal,records:[...live.store.records,...(live.store.archived||[])],
    // 되돌림 단타 journal (user 2026-11-16 22:18): summary in latest.json, full trades and daily signals as files.
-   scalp:scalpExport?.summary??null,ledgers:reportLedgers(),exchange,pnlPeriods:realPnlPeriods()});
+   scalp:scalpExport?.summary??null,ledgers:reportLedgers(),exchange,pnlPeriods:realPnlPeriods(),marketRatios});
   report.release=appVersion.displayVersion;
   if(testnetHistoryReset)report.testnetHistoryReset={at:testnetHistoryReset.at,removed:testnetHistoryReset.removed};
   if(manualLedger)report.manualAlerts={...manualLedger.alertStatus(),
@@ -1894,7 +1897,8 @@ async function refreshGlobalDominance({force=false}={}){
  const now=Date.now();
  const ttl=force?30000:10*60000;
  if(dominanceCache.global&&now-dominanceCache.at<ttl)return dominanceCache.global;
- if(!force&&dominanceCache.error&&now-(dominanceCache.failedAt||0)<5*60000)return dominanceCache.global&&now-dominanceCache.at<86400000?dominanceCache.global:null;
+ // After a failure wait 5 min (15 min after CoinGecko 429 rate limiting, keyless public API) before asking again.
+ if(!force&&dominanceCache.error&&now-(dominanceCache.failedAt||0)<(/HTTP 429/.test(dominanceCache.error)?15:5)*60000)return dominanceCache.global&&now-dominanceCache.at<86400000?dominanceCache.global:null;
  if(dominanceCache.inflight)return dominanceCache.inflight;
  dominanceCache.inflight=(async()=>{
   try{
@@ -1905,6 +1909,7 @@ async function refreshGlobalDominance({force=false}={}){
    dominanceCache.failedAt=0;
    dominanceCache.history=appendDominanceHistory(dominanceCache.history,parsed);
    try{fs.writeFileSync(dominanceFile+'.tmp',JSON.stringify({at:dominanceCache.at,global:parsed,history:dominanceCache.history}));fs.renameSync(dominanceFile+'.tmp',dominanceFile)}catch{}
+   recordDominanceCandle(parsed);
    return parsed;
   }catch(e){
    dominanceCache.error=String(e.message||e);
@@ -1914,6 +1919,49 @@ async function refreshGlobalDominance({force=false}={}){
   }finally{dominanceCache.inflight=null}
  })();
  return dominanceCache.inflight;
+}
+// BTC.D / ETH.D own hourly record (market_ratios.mjs, user 2026-12-01 17:54 "도미넌스에 대한 지지대 저항대도 알려주고"):
+// CoinGecko has no free keyless dominance history, so every successful /global read above (at most every 10 min, the
+// 15 min background refresh) folds into one OHLC row per UTC hour, capped at 300 days. First fill: the 7-day
+// dominance-history.json points. Read only; nothing here feeds a trade decision.
+const dominanceCandleFile=path.join(storage.dir,'dominance-candles.json');
+const dominanceCandles={rows:[],loaded:false};
+function loadDominanceCandles(){
+ if(dominanceCandles.loaded)return dominanceCandles.rows;
+ dominanceCandles.loaded=true;
+ try{const d=JSON.parse(fs.readFileSync(dominanceCandleFile,'utf8'));if(Array.isArray(d?.rows))dominanceCandles.rows=d.rows.filter(r=>Array.isArray(r)&&Number.isFinite(r[0])&&Number(r[4])>0)}catch{}
+ loadDominanceCache();
+ const before=dominanceCandles.rows.length;
+ dominanceCandles.rows=seedDominanceCandles(dominanceCache.history,dominanceCandles.rows);
+ if(dominanceCandles.rows.length!==before)saveDominanceCandles();
+ return dominanceCandles.rows;
+}
+function saveDominanceCandles(){
+ try{fs.writeFileSync(dominanceCandleFile+'.tmp',JSON.stringify({v:1,rows:dominanceCandles.rows}));fs.renameSync(dominanceCandleFile+'.tmp',dominanceCandleFile)}catch{}
+}
+function recordDominanceCandle(point){
+ try{loadDominanceCandles();dominanceCandles.rows=appendDominanceCandle(dominanceCandles.rows,point);saveDominanceCandles()}catch(e){console.warn('[DOMINANCE] candles',e.message)}
+}
+// Ratio pairs ETHBTC / SOLBTC / SOLETH: Binance spot public klines (api.binance.com, spot has its own limits), read on
+// demand with per-interval caches (1H 60 s, 4H 5 min, 1D 15 min) on a separate local budget, so a spot 418 / 429 never
+// pauses the futures scanner and a failure never touches state.rest / state.error. A failed card shows 조회 실패.
+const spotReadBudget=new PublicReadBudget({maxWeight:300});
+const marketRatioReader=new MarketRatioReader({fetchRows:(symbol,interval,limit)=>
+ budgetedPublicRead(`/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}`,{budget:spotReadBudget,timeoutMs:8000,base:'https://api.binance.com'})});
+let marketRatiosLast=null,marketRatiosInflight=null;
+async function marketRatiosReport({force=false}={}){
+ if(marketRatiosInflight)return marketRatiosInflight;
+ marketRatiosInflight=(async()=>{
+  await refreshGlobalDominance({force}).catch(()=>null);
+  const now=Date.now(),fresh=dominanceCache.global&&now-dominanceCache.at<86400000?dominanceCache.global:null;
+  let dominance=null;
+  try{dominance=buildDominanceCard({global:fresh,deltas:fresh?computeDominanceDeltas(fresh,dominanceCache.history):null,candles:loadDominanceCandles(),now,error:dominanceCache.error,fetchedAt:dominanceCache.at||null})}
+  catch(e){dominance={key:'BTC.D',kind:'DOMINANCE',label:'BTC.D',ok:false,errorKo:'조회 실패',error:String(e.message||e).slice(0,160)}}
+  let ratios=[];try{ratios=await marketRatioReader.cards()}catch(e){console.warn('[MARKET_RATIOS]',e.message)}
+  marketRatiosLast=buildMarketRatiosReport({dominance,ratios,now:Date.now()});
+  return marketRatiosLast;
+ })();
+ try{return await marketRatiosInflight}finally{marketRatiosInflight=null}
 }
 // High-impact economic calendar cache on disk (read-only macro schedule, 30m TTL + 7d fallback).
 const econCalendarFile=path.join(storage.dir,'economic-calendar.json');
@@ -3416,6 +3464,10 @@ const server=http.createServer(async(req,res)=>{
     now:Date.now(),
     globalError:dominanceCache.error,
    }));
+  }
+  if(pathname==='/api/market-ratios'&&req.method==='GET'){
+   try{return response(res,200,await marketRatiosReport({force:url.searchParams.get('force')==='1'}))}
+   catch(e){return response(res,200,{ok:false,updatedAt:Date.now(),readOnly:true,cards:[],error:'조회 실패'})}
   }
   if(pathname==='/api/economic-calendar'&&req.method==='GET'){
    const force=url.searchParams.get('force')==='1';
