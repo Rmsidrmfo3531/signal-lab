@@ -272,22 +272,44 @@ export function crimeMarketWarning(candidate) {
 
 export function formatCrimeRadarAlert(cand) {
   if (!cand) return '';
-  const head = cand.topWarning
-    ? `🚨 [크라임·고점경보] ${cand.symbol} · 점수 ${cand.score}`
-    : `🔥 [크라임 후보] ${cand.symbol} · 점수 ${cand.score}`;
+  const isTop = Boolean(cand.topWarning);
+  const isDist = cand.cvdWhale?.flag === 'WHALE_DISTRIBUTION';
+  const head = isTop
+    ? `🚨 [크라임·고점경보] ${cand.symbol} · ${cand.score}점`
+    : `🔥 [크라임 후보] ${cand.symbol} · ${cand.score}점`;
+  const signalText = isTop
+    ? '고점 매도 경보 (설거지·급락 주의)'
+    : isDist
+      ? '고래 매도 혼조 (추격 주의)'
+      : cand.stage === 'OVERHEATED'
+        ? '과열 급등 구간 (변동성·고점 경계)'
+        : '펌핑 후보 (매집·숏스퀴즈 연료 축적)';
+  const meaningText = isTop
+    ? '급등 구간에서 온체인 거래소 대량 입금 또는 CVD 고래 순매도가 포착됐습니다. 신규 롱 추격을 피하고 익절·숏 전환을 경계하세요.'
+    : isDist
+      ? '선물 지표는 강하지만 CVD 고래 순매도가 섞여 있습니다. 고점 물량 떠넘기기 가능성을 확인하세요.'
+      : cand.stage === 'OVERHEATED'
+        ? '이미 큰 폭으로 오른 과열 구간입니다. 추가 스퀴즈와 급락 변동성이 모두 크니 추격 진입을 주의하세요.'
+        : '중소형 선물에 OI와 숏 포지션이 몰리며 매집 신호가 겹친 상태입니다. 숏스퀴즈 급등 후보로 주시하세요.';
   const oiPart = cand.oiUSD >= 1e6 ? `$${(cand.oiUSD / 1e6).toFixed(2)}M` : `$${(cand.oiUSD / 1e3).toFixed(0)}K`;
   const volPart = cand.quoteVolume24hUSD >= 1e6 ? `$${(cand.quoteVolume24hUSD / 1e6).toFixed(2)}M` : `$${(cand.quoteVolume24hUSD / 1e3).toFixed(0)}K`;
+  const fundNote = cand.fundingPct <= -0.15 ? ' (강한 숏 과밀)' : cand.fundingPct <= -0.05 ? ' (숏 우위)' : '';
   const lines = [
     head,
-    `현재가 $${cand.lastPrice} (24h ${cand.change24hPct >= 0 ? '+' : ''}${cand.change24hPct}%)`,
-    `OI ${oiPart} (거래대금 ${volPart} 대비 ${cand.oiVolRatioPct}%${cand.oiChangePct != null ? ` · 변동 ${cand.oiChangePct >= 0 ? '+' : ''}${cand.oiChangePct}%` : ''}) · 펀딩 ${cand.fundingPct}%`,
+    '━━━━━━━━━━━━━━━━━━',
+    `• 종목: ${cand.symbol}`,
+    `• 신호: ${signalText}`,
+    `• 가격: $${cand.lastPrice} (24h ${cand.change24hPct >= 0 ? '+' : ''}${cand.change24hPct}%)`,
+    `• 선물: OI ${oiPart} (거래대금 ${volPart} 대비 ${cand.oiVolRatioPct}%${cand.oiChangePct != null ? ` · 변동 ${cand.oiChangePct >= 0 ? '+' : ''}${cand.oiChangePct}%` : ''})`,
+    `• 펀딩: ${cand.fundingPct}%${fundNote}`,
   ];
   if (cand.cvdWhale && (cand.cvdWhale.whaleCount > 0 || cand.cvdWhale.bigCvdUSD !== 0)) {
     const w = cand.cvdWhale;
     const divLabel = w.divergence === 'ACCUMULATION' ? ' · 고래매집/새우매도' : w.divergence === 'DISTRIBUTION' ? ' · 고래매도/새우매수' : '';
-    lines.push(`🐋 CVD 고래: 보라+갈색 ${fmtUsdSigned(w.whaleCvdUSD)} (비중 ${w.whaleSharePct}%) · 중대형 ${fmtUsdSigned(w.bigCvdUSD)} · 새우 ${fmtUsdSigned(w.shrimpCvdUSD)}${divLabel}`);
+    lines.push(`• 🐋 CVD 고래: 보라+갈색 ${fmtUsdSigned(w.whaleCvdUSD)} (비중 ${w.whaleSharePct}%) · 중대형 ${fmtUsdSigned(w.bigCvdUSD)} · 새우 ${fmtUsdSigned(w.shrimpCvdUSD)}${divLabel}`);
   }
-  lines.push(`근거: ${cand.reasons.join(' · ')}`);
+  lines.push(`• 근거: ${cand.reasons.join(' · ')}`);
+  lines.push(`• 의미: ${meaningText}`);
   return lines.join('\n');
 }
 
