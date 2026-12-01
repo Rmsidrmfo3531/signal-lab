@@ -1297,7 +1297,12 @@ if(COPY.mode==='LIVE'){
  const scanCrimeRadar=async()=>{
   if(crimeRadarBusy||!crimePumpRadar||!crimePumpRadar.enabled)return;
   crimeRadarBusy=true;
-  try{await crimePumpRadar.scanOnce()}catch(e){console.warn('[CRIME_RADAR]',e?.message||'ERROR')}
+  try{
+   const r=await crimePumpRadar.scanOnce();
+   if(r?.ok&&Array.isArray(r.candidates)&&onchainWhaleMonitor?.enabled){
+    await onchainWhaleMonitor.syncCrimeCandidates(r.candidates).catch(e=>console.warn('[ONCHAIN_DISCOVER]',e?.message||'ERROR'));
+   }
+  }catch(e){console.warn('[CRIME_RADAR]',e?.message||'ERROR')}
   finally{crimeRadarBusy=false}
  };
  setInterval(()=>{void scanCrimeRadar()},CONFIG.crimeRadarPollSec*1000).unref?.();
@@ -3248,7 +3253,9 @@ const server=http.createServer(async(req,res)=>{
     if(act==='add_token')return response(res,200,{ok:true,token:onchainWhaleMonitor.addToken(body),status:onchainWhaleMonitor.status()});
     if(act==='remove_token')return response(res,200,{ok:true,...onchainWhaleMonitor.removeToken(body),status:onchainWhaleMonitor.status()});
     if(act==='add_wallet')return response(res,200,{ok:true,wallet:onchainWhaleMonitor.addWallet(body),status:onchainWhaleMonitor.status()});
+    if(act==='add_wallets_bulk')return response(res,200,{ok:true,...onchainWhaleMonitor.addWalletsBulk(body?.wallets),status:onchainWhaleMonitor.status()});
     if(act==='remove_wallet')return response(res,200,{ok:true,...onchainWhaleMonitor.removeWallet(body),status:onchainWhaleMonitor.status()});
+    if(act==='discover_symbol')return response(res,200,{...(await onchainWhaleMonitor.syncCrimeCandidates([{symbol:body?.symbol,score:100}],{minScore:0,maxNewPerSync:1,lookupTtlMs:0})),status:onchainWhaleMonitor.status()});
     if(act==='poll')return response(res,200,{...(await onchainWhaleMonitor.pollOnce()),status:onchainWhaleMonitor.status()});
     return response(res,400,{ok:false,error:'INVALID_ACTION'});
    }catch(e){
@@ -3262,7 +3269,10 @@ const server=http.createServer(async(req,res)=>{
    if(!crimePumpRadar)return response(res,503,{ok:false,error:'CRIME_RADAR_NOT_READY'});
    try{
     const r=await crimePumpRadar.scanOnce();
-    return response(res,200,{...r,status:crimePumpRadar.status()});
+    const discovered=r?.ok&&Array.isArray(r.candidates)&&onchainWhaleMonitor?.enabled
+     ?(await onchainWhaleMonitor.syncCrimeCandidates(r.candidates).catch(()=>({discovered:[]}))).discovered
+     :[];
+    return response(res,200,{...r,autoDiscoveredTokens:discovered,status:crimePumpRadar.status()});
    }catch(e){
     return response(res,502,{ok:false,error:e?.message||'CRIME_RADAR_SCAN_FAILED'});
    }
