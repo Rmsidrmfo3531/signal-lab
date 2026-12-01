@@ -362,7 +362,8 @@ test('page: copy and manual closes in one newest-first list with 수동 badges a
  assert.doesNotMatch(h,/정산 미확정 10건|정산 다시 조회|data-copy-settle/);
  const desk=h.slice(h.indexOf('<th>종료</th>'));
  assert.match(desk,/<tr class="vp-manual"><td class="muted">[^<]*<\/td><td><b>M0<\/b> <span class="vp-badge manual">수동<\/span>/);
- assert.match(desk,/<b class="paper-profit">\+\$5\.00<\/b><\/td><td><small class="muted">정산 확인<\/small>/);
+ // The 정산 상태 line / column was removed (user 2026-12-01 "최근 종료 내역에 정산 확인 라인은 지워줘").
+ assert.match(desk,/<b class="paper-profit">\+\$5\.00<\/b><\/td><\/tr>/);assert.doesNotMatch(h,/정산 상태|<small class="muted">정산 확인|체결 내역 대기/);
  assert.doesNotMatch(h,/>체결<\/small>/);
  assert.match(desk,/<tr class=""><td class="muted">[^<]*<\/td><td><b>C0<\/b> <\/td>/,'copy rows keep their look');
  assert.match(h,/<li class="vp-manual"><span class="muted">[^<]*<\/span><b>M1<\/b><span class="vp-badge manual">수동<\/span>/);
