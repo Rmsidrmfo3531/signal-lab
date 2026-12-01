@@ -276,9 +276,9 @@ function scalpVenue(){
  const v={client,calls,userOrders:[],get amt(){return amt},manual(d){amt=+(amt+d).toFixed(8);avg=avg||PX}};
  return v;
 }
-function liveScalp(v,events=[]){
+function liveScalp(v,events=[],env={}){
  const config=scalpLiveExecConfig({SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,SCALP_MAKER_ENTRY:'off',SCALP_TREND_MODE:'on',SCALP_ZONE_SIGNALS:'off',
-  SCALP_MIN_SCORE:'0',SCALP_BTC_GUARD:'off',SCALP_STOP_LOSS:'off',SCALP_SCALE_IN:'on'});
+  SCALP_MIN_SCORE:'0',SCALP_BTC_GUARD:'off',SCALP_STOP_LOSS:'off',SCALP_SCALE_IN:'on',...env});
  const ex=new ScalpExecutor({config,client:v.client,contracts:async()=>new Map([['SOLUSDT',SOL]]),
   tickers:async()=>[{symbol:'SOL-USDT',lastPrice:String(PX),quoteVolume:'50000000'}],candles:async(s,int)=>int==='5m'?crash():up4h(T0),trendCandles:async()=>up4h(T0),
   priceOf:async()=>PX,markOf:async()=>PX,bookOf:async()=>({ok:true,bid:PX-.01,ask:PX+.01,mid:PX}),balance:async()=>({equity:2000,available:1600}),now:()=>T0,
@@ -296,7 +296,8 @@ test('live scalp: a manual position or a user TP / SL on the coin skips the entr
 });
 
 test('live scalp: a manual add on its lane is not adopted, and its close sends only the scalp\'s own size',async()=>{
- const v=scalpVenue(),events=[];const ex=liveScalp(v,events);
+ // CURRENT management here (the live default before 2026-12-01); the TRADER_LADDER case is in tests/scalp_live_ladder.test.mjs.
+ const v=scalpVenue(),events=[];const ex=liveScalp(v,events,{SCALP_LIVE_MANAGEMENT:'CURRENT'});
  const st=await ex.scan(T0);assert.equal(st.entered,1);
  const p=ex.store.open[0],own=p.size;assert.ok(own>0);
  v.manual(1); // the user adds 1 SOL by hand on the same one-way lane

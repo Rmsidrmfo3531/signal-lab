@@ -10,7 +10,7 @@ import {createDailyPnl,PNL_CALENDAR_RESET_AT} from './daily_pnl.mjs';
 import {CopyExecutor,copyConfig,resolveCopyContract,COPY_MAX_CLOSED} from './copy_executor.mjs';
 import {lookupRealTradeSymbol,executeRealManualOrder,listRealOpenOrders,cancelRealOpenOrder,buildBingxMarketList,REAL_CHART_INTERVALS,executeRealPanicFlat,REAL_PANIC_CONFIRM_TOKEN} from './real_manual_trade.mjs';
 import {copyEventText} from './copy_telegram.mjs';
-import {ScalpExecutor,scalpExecConfig,scalpLiveExecConfig,SCALP_MAX_CLOSED} from './scalp_executor.mjs';
+import {ScalpExecutor,scalpExecConfig,scalpLiveExecConfig,scalpLiveConfigSummary,SCALP_MAX_CLOSED} from './scalp_executor.mjs';
 import {scalpEventText} from './scalp_telegram.mjs';
 import {scalpReportFiles} from './scalp_journal.mjs';
 import {PumpAlertBook,pumpAlertEndpoint} from './pump_alert.mjs';
@@ -1709,7 +1709,8 @@ function reportLedgers(){
  const equity=mode=>COPY.mode===mode?copyTrader?.funds?.equity??null:null;
  const pack=(f,mode)=>{const store=read(f);return store?{store,equityUSD:mode?equity(mode):null,
   ...(mode&&mode===COPY.mode&&f!==MANUAL_LEDGER_FILE?{settlementOf:p=>copyTrader.settlementStatus(p)}:{})}:null};
- return {copyLive:pack('copy-store-live.json','LIVE'),manualLive:pack(MANUAL_LEDGER_FILE,'LIVE'),copyTestnet:pack('copy-store.json','TESTNET'),scalp:pack('scalp-store.json',null)};
+ // scalpLive: the real-account scalp ledger (scalp-store-live.json, 2026-12-01: first-entry margin per trade for the remote check).
+ return {copyLive:pack('copy-store-live.json','LIVE'),manualLive:pack(MANUAL_LEDGER_FILE,'LIVE'),copyTestnet:pack('copy-store.json','TESTNET'),scalp:pack('scalp-store.json',null),scalpLive:pack('scalp-store-live.json',null)};
 }
 // Exact results from BingX itself (user 2026-11-17 "수익률이 얼마인지 정확하게"): income + balance of the real
 // account (copy) and the testnet account, since the dates below (KST); read-only.
@@ -1754,6 +1755,9 @@ async function uploadReport(force=false){
   }
   report.newsTranslation={provider:NEWS_PROVIDER.providerId,translated:state.newsTranslation?.done??null,total:state.newsTranslation?.total??null};
   if(report.scalp)report.scalp.runtime=scalpExec.runtimeSummary();
+  // 실계좌 단타 (2026-12-01): the values in force (env names that replaced a default, never their other values), on / off,
+  // and the last available-margin basis read; reported while OFF too so a wrong setting shows from outside.
+  try{report.scalpLive={...scalpLiveConfigSummary(SCALP_LIVE_EXEC,process.env),configured:Boolean(scalpLiveExec),armed:scalpLiveExec?.armed===true,runtime:scalpLiveExec?scalpLiveExec.runtimeSummary():null}}catch(e){console.warn('[REPORTS] scalpLive',e.message)}
   // 급변 알림: count, fade / follow averages after costs by horizon, and the testnet scalp trades it triggered.
   try{const st=scalpExec.stats();report.pumpAlerts={...pumpBook.summary(),scalpTrades:st.byTrigger?.PUMP_ALERT??null,quickTrades:st.pumpQuick??null,quick:scalpExec.runtimeSummary().pumpQuick??null}}catch(e){console.warn('[REPORTS] pump',e.message)}
   // 실계좌 준비 점검: every group's criteria, values and the trade window measured (for a re-check on the same trades).

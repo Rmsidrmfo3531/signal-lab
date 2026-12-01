@@ -153,16 +153,26 @@ test('take profit on the average is net positive after fees, both sides',()=>{
  assert.equal(r.marginUSD,1000);assert.equal(r.riskUSD,766);
 });
 
-test('management: TRADER_LADDER by default on the testnet; CURRENT on request, with the automatic stop, and always for LIVE',()=>{
+test('management: TRADER_LADDER by default on the testnet and (since 2026-12-01) on the real account; CURRENT on request or with the automatic stop',()=>{
  assert.equal(scalpManagementOf({}),'TRADER_LADDER');assert.equal(scalpManagementOf({SCALP_MANAGEMENT:'current'}),'CURRENT');
  assert.equal(scalpExecConfig({}).management,'TRADER_LADDER');
  const off=scalpExecConfig({SCALP_EXEC_MODE:'LIVE'});assert.equal(off.mode,'OFF');assert.equal(off.refused,'LIVE_REFUSED');
  assert.throws(()=>new ScalpExecutor({config:{...scalpExecConfig({}),mode:'LIVE'},client:{mode:'LIVE'}}),/SCALP_TESTNET_ONLY/);
- const live=scalpLiveExecConfig({SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,SCALP_MANAGEMENT:'TRADER_LADDER'});
- assert.equal(live.management,'CURRENT');
- // Even a live config forced to TRADER_LADDER stays CURRENT: the ladder never runs outside the TESTNET.
- const ex=new ScalpExecutor({config:{...live,management:'TRADER_LADDER',stopLossEnabled:false},client:{mode:'LIVE'}});
+ // Real account (user 2026-12-01 "(나) 매매 방식까지 테스트넷과 똑같이"; before it: always CURRENT): its own switch only,
+ // the testnet SCALP_MANAGEMENT never steers it.
+ const live=scalpLiveExecConfig({SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,SCALP_MANAGEMENT:'CURRENT'});
+ assert.equal(live.management,'TRADER_LADDER');
+ const lx=new ScalpExecutor({config:live,client:{mode:'LIVE'}});
+ assert.equal(lx.status().settings.management,'TRADER_LADDER');assert.equal(lx.managementScope().active,true);
+ const back=scalpLiveExecConfig({SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,SCALP_LIVE_MANAGEMENT:'CURRENT'});
+ assert.equal(new ScalpExecutor({config:back,client:{mode:'LIVE'}}).status().settings.management,'CURRENT');
+ // The automatic stop keeps CURRENT on the real account too.
+ assert.equal(new ScalpExecutor({config:{...live,stopLossEnabled:true},client:{mode:'LIVE'}}).status().settings.management,'CURRENT');
+ // A hand-built LIVE config (not from scalpLiveExecConfig: no liveLadder) never ladders.
+ const ex=new ScalpExecutor({config:{...live,liveLadder:undefined,management:'TRADER_LADDER',stopLossEnabled:false},client:{mode:'LIVE'}});
  assert.equal(ex.status().settings.management,'CURRENT');assert.equal(ex.managementScope().active,false);
+ // The real account's OFF mode (no double opt-in) cannot run at all.
+ assert.throws(()=>new ScalpExecutor({config:scalpLiveExecConfig({}),client:{mode:'LIVE'}}),/SCALP_TESTNET_ONLY/);
  assert.equal(new ScalpExecutor({config:{...scalpExecConfig({}),stopLossEnabled:true},client:{mode:'TESTNET'}}).status().settings.management,'CURRENT');
  const tn=new ScalpExecutor({config:scalpExecConfig({}),client:{mode:'TESTNET'},now:()=>T0});
  assert.equal(tn.status().settings.management,'TRADER_LADDER');assert.equal(tn.managementScope().since,T0);
@@ -409,11 +419,11 @@ test('P1-1/P1-2: STOPPED ladder releases unspent tail budget, journalLine uses l
  assert.ok(iocCalls[1]<iocCalls[0],'LONG TP retry steps down 1 tick while staying profitable');
 });
 
-test('Priority 4 (EU session protection): EU 4H counter-trend blocked (EU_SESSION_AGAINST_TREND), EU with-trend halved to 0.5x; non-EU keeps full 2/16 ($125) and LIVE stays 10%',async()=>{
- // LIVE real-money scalp must remain pinned to 10% / 30%
+test('Priority 4 (EU session protection): EU 4H counter-trend blocked (EU_SESSION_AGAINST_TREND), EU with-trend halved to 0.5x; non-EU keeps full 2/16 ($125) and LIVE matches the testnet 20% / 60%',async()=>{
+ // LIVE real-money scalp: the testnet's 20% per coin / 60% in all since 2026-12-01 (user "한 코인 20% 한도까지 맞춥니다"; was 10% / 30%).
  const liveCfg=scalpLiveExecConfig({});
- assert.equal(liveCfg.maxMarginPct,10);
- assert.equal(liveCfg.maxTotalMarginPct,30);
+ assert.equal(liveCfg.maxMarginPct,20);assert.equal(liveCfg.maxMarginPct,scalpExecConfig({}).maxMarginPct);
+ assert.equal(liveCfg.maxTotalMarginPct,60);assert.equal(liveCfg.maxTotalMarginPct,scalpExecConfig({}).maxTotalMarginPct);
  // 10:00 UTC (19:00 KST) = EU session (0.5x)
  const euBucket=Math.floor(Date.parse('2026-11-16T10:00:00Z')/I);
  const euNow=euBucket*I+5000;
