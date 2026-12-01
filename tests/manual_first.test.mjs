@@ -139,21 +139,21 @@ test('a user TP / SL on the lane (open orders) or a recent manual-ledger record 
 
 for(const hedge of [false,true]){
  const lane=hedge?'SHORT':'BOTH',sign=hedge?1:-1;
- test(`${hedge?'hedge':'one-way'}: a manual position opened on the copy's lane AFTER the copy is never added to, cut or closed`,async()=>{
-  const v=laneVenue({hedge});const ex=copy(v);
+ test(`${hedge?'hedge':'one-way'}: a manual position opened on the copy's lane AFTER the copy is preserved across copy adds, cuts and closes`,async()=>{
+  const v=laneVenue({hedge});const ex=copy(v,{audit:true});await ex.reconcile();
   assert.equal((await ex.msg(OPEN)).ok,true);assert.equal(v.lanes[lane],sign*98);
   v.manual(lane,sign*40); // the user adds 40 by hand on the same lane
   if(hedge)v.manual('LONG',10);
+  v.userOrders=[{symbol:'TNSR-USDT',orderId:'u1',type:'STOP_MARKET',side:'BUY',positionSide:lane,closePosition:'true',status:'NEW'}];
   await ex.reconcile();
   const p=ex.status().positions[0];assert.equal(p.qty,98,'the copy shows its own part only');assert.equal(p.manualQty,40);
-  // add: skipped
-  assert.equal((await ex.msg(CHANGE(880,1760))).reason,'MANUAL_FIRST');assert.equal(v.orders().length,1);
-  // trader halves: our cut is half of OUR 98 (ledger), not of the 138 on the lane
+  const added=await ex.msg(CHANGE(880,1760));assert.equal(added.ok,true,JSON.stringify(added));
+  const qty=Number(v.orders()[1].quantity),own=98+qty;
+  assert.equal(v.lanes[lane],sign*(own+40));
   assert.equal((await ex.msg(CHANGE(1760,880))).ok,true);
-  assert.deepEqual(v.reduces().map(c=>c.quantity),['49']);assert.equal(v.lanes[lane],sign*89);
-  // trader closes: only our 49; the user's 40 stays
+  assert.ok(Math.abs(Number(v.reduces()[0].quantity)-own/2)<=0.5);
   assert.equal((await ex.msg(CLOSE)).ok,true);
-  assert.deepEqual(v.reduces().map(c=>c.quantity),['49','49']);
+  assert.equal(v.reduces().reduce((n,o)=>n+Number(o.quantity),0),own);
   assert.equal(v.lanes[lane],sign*40,'manual quantity untouched');if(hedge)assert.equal(v.lanes.LONG,10);
   assert.equal(ex.status().positions.length,0);assert.equal(ex.status().closed[0].closeReason,'TRADER_CLOSE');
   assert.equal(v.calls.filter(c=>c.op==='cancel').length,0);
@@ -637,4 +637,35 @@ test('ManualLedger re-adopts a released manualLinked position cleanly as manual 
  assert.equal(ml.store.closed.length,1);
  assert.equal(ml.store.closed[0].origin,'manual');
  assert.equal(ml.store.pendingAlerts.some(a=>a.alertOrigin==='COPY'),false,'no [카피] alerts queued for detached manual close');
+});
+
+test('a shared copy add reconciles its final partial fill after restart before selling only copy units',async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'shared-add-'));
+ try{
+  const v=laneVenue(),clock={t:1e12},ex=copy(v,{dir,clock});
+  await ex.msg(OPEN);v.manual('BOTH',-40);
+  const place=v.client.placeOrder,get=v.client.getOrder;
+  let cid,terminal=false;
+  v.client.placeOrder=async params=>{
+   if(params.side!=='SELL')return place(params);
+   cid=params.clientOrderId;
+   const {order}=await place({...params,quantity:'7'});
+   return {order:{...order,status:'PARTIALLY_FILLED'}};
+  };
+  v.client.getOrder=async(s,q)=>{
+   const result=await get(s,q);
+   if(q.clientOrderId===cid)result.order={...result.order,status:terminal?'CANCELED':'PARTIALLY_FILLED'};
+   return result;
+  };
+  await ex.msg(CHANGE(880,1760));
+  assert.equal(ex.store.positions['TNSRUSDT|SHORT'].ownQty,98);
+  const restarted=copy(v,{dir,clock});
+  await restarted.reconcile();
+  assert.equal(restarted.store.positions['TNSRUSDT|SHORT'].unverifiedAdds.length,1);
+  terminal=true;
+  await restarted.reconcile();
+  assert.equal(restarted.store.positions['TNSRUSDT|SHORT'].ownQty,105);
+  assert.equal((await restarted.handle({id:90,date:clock.t+1000,text:CLOSE})).ok,true);
+  assert.equal(v.lanes.BOTH,-40);
+ }finally{fs.rmSync(dir,{recursive:true,force:true})}
 });

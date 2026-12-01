@@ -46,7 +46,7 @@ export function copyEventText(e){
  if(e.type==='MANUAL_RELEASED')return `[카피] 🔓 ${symHead?symHead+' ':''}수동 비율 연결 해제 (주문 미발주)\n${e.detail||'수동 TP/SL 보호를 위해 카피 연결을 해제하고 수동 관리로 전환했습니다.'}`;
  if(e.type==='SKIPPED'&&e.reason==='MANUAL_FIRST')return `${head} 🛡 수동 포지션 우선 — 카피 진입 건너뜀${e.detail?` (${e.detail})`:''}`;
  if(e.type==='MANUAL_ON_LANE')return Number(e.manualQty)>0
-  ?`[카피] 🛡 ${symHead?symHead+' ':''}같은 자리에 수동 ${e.manualQty} 확인 — 카피는 자기 수량 ${e.ownQty}만 관리합니다 (추매 안 함 · 청산은 ${e.ownQty}까지만)${e.source==='STEPS'?'\n카피 수량은 이전 체결 기록으로 계산했습니다 — 수동 포지션이 아니라면 실계좌 화면에서 확인해 주세요.':''}`
+  ?`[카피] 🛡 ${symHead?symHead+' ':''}같은 자리에 수동 ${e.manualQty} 확인 — 카피는 자기 수량 ${e.ownQty}만 관리합니다 (${e.followAdds?'카피 추매 추종':'추매 안 함'} · 청산은 ${e.ownQty}까지만)${e.source==='STEPS'?'\n카피 수량은 이전 체결 기록으로 계산했습니다 — 수동 포지션이 아니라면 실계좌 화면에서 확인해 주세요.':''}`
   :`[카피] 🛡 ${symHead?symHead+' ':''}같은 자리의 수동 몫이 0이 되었습니다 (이전 ${e.prevManualQty}) — 남은 ${e.ownQty}는 카피 수량이라 트레이더 청산 때 함께 청산합니다. 수동 몫이 남아 있다면 확인해 주세요.`;
  if(e.type==='MANUAL_PROTECT_HOLD'){
   if(e.reason==='MANUAL_FIRST')return `[카피] 🛡 ${symHead?symHead+' ':''}수동 TP/SL 보호 — 카피 작업 건너뜀${e.detail?`\n${e.detail}`:''}`;
