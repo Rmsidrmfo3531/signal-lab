@@ -17,8 +17,8 @@ test('the update completion popup uses the running server state rather than the 
  context.showCompletedUpdate({displayVersion:'fixture',runtime:{copy:false,signal:true,scalp:false}});
  assert.match(notices[0],/카피 꺼짐 · 신호 전략 켜짐 · 되돌림 단타 꺼짐/);
 });
-// The dashboard shows seven pages: 실계좌·카피 / 테스트넷 / 호가·CVD·청산맵 / 뉴스 + separated 시장·보조 도구 (도미넌스 / 경제지표 / 외부 신호).
-const routes=['real','live','orderflow','news','dominance','calendar','signals'];
+// The dashboard shows eight pages: 실계좌·카피 / 테스트넷 / 호가·CVD·청산맵 / 뉴스 + separated 시장·보조 도구 (도미넌스 / 경제지표 / 외부 신호).
+const routes=['real','live','orderflow','news','dominance','calendar','signals','crime'];
 
 test('dashboard shows 실계좌·카피 / 테스트넷 / 호가·CVD·청산맵 / 뉴스 / 도미넌스 / 경제지표 / 외부신호',()=>{
  const markers=[...html.matchAll(/<section\b[^>]*data-workspace-route="([^"]+)"/g)].map(x=>x[1]);
@@ -29,7 +29,7 @@ test('dashboard shows 실계좌·카피 / 테스트넷 / 호가·CVD·청산맵 
  for(const id of ['overview','scanner','workGrid','chartPanel','execution','matched','alerts','notifySettings','scanButton','refreshButton','testNotificationButton','journal','journalForm','closeTradeDialog'])
   assert.doesNotMatch(html,new RegExp('id="'+id+'"'),'removed view still present: '+id);
  assert.doesNotMatch(html,/class="page-head"|class="metrics"|tradingview|href="#(?:overview|alerts|chartPanel|venues|scanner|journal)"/i);
- // Mobile bottom navigation: all seven pages.
+ // Mobile bottom navigation: all eight pages.
  const bottom=html.match(/<nav class="mobile-bottom-nav"[\s\S]*?<\/nav>/)[0];
  assert.deepEqual([...bottom.matchAll(/href="#([a-z]+)"/g)].map(x=>x[1]),routes);
  // Renamed section (user 2026-11-25 09:51): every label says 호가·CVD·청산맵 and the old 수급·청산 name is gone.
@@ -99,6 +99,7 @@ test('default landing is #real; old and unknown hashes redirect to #real',()=>{
  h.go('#calendar');assert.deepEqual(h.shown(),['calendar']);assert.equal(h.crumb.textContent,'미국 ★★★ 경제지표');assert.equal(h.links[5].attributes['aria-current'],'page');
  h.go('#econ');assert.deepEqual(h.shown(),['calendar']);assert.equal(h.window.location.hash,'#calendar');
  h.go('#signals');assert.deepEqual(h.shown(),['signals']);assert.equal(h.crumb.textContent,'외부 신호 · 수동 매매');assert.equal(h.links[6].attributes['aria-current'],'page');
+ h.go('#crime');assert.deepEqual(h.shown(),['crime']);assert.equal(h.crumb.textContent,'크라임 후보');assert.equal(h.links[7].attributes['aria-current'],'page');
  h.go('#external');assert.deepEqual(h.shown(),['signals']);assert.equal(h.window.location.hash,'#signals');
  // The removed 매매일지 tab: old #journal bookmarks open 실계좌.
  h.go('#journal');assert.deepEqual(h.shown(),['real']);assert.equal(h.window.location.hash,'#real');assert.equal(h.document.title,'Signal Lab · 실계좌 · 카피 매매');

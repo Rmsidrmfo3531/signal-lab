@@ -10,7 +10,8 @@ const workspaceRoutes = Object.freeze({
   news: '시황 · 뉴스',
   dominance: '도미넌스 · 시장 주도권',
   calendar: '미국 ★★★ 경제지표',
-  signals: '외부 신호 · 수동 매매'
+  signals: '외부 신호 · 수동 매매',
+  crime: '크라임 후보'
 });
 const defaultRoute = 'real';
 // Old bookmarks of the removed 자동 모의매매 page open the 테스트넷 page.
