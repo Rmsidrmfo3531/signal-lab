@@ -238,6 +238,18 @@ export function classifyTransfer({
   };
 }
 
+export const STABLE_QUOTE_SYMBOLS = new Set(['USDT', 'USDC', 'USD1', 'DAI', 'FDUSD', 'BUSD', 'USDE', 'TUSD', 'PYUSD']);
+export const NATIVE_QUOTE_MAP = Object.freeze({
+  WETH: 'ETHUSDT',
+  ETH: 'ETHUSDT',
+  WBNB: 'BNBUSDT',
+  BNB: 'BNBUSDT',
+  WSOL: 'SOLUSDT',
+  SOL: 'SOLUSDT',
+  WPOL: 'POLUSDT',
+  WMATIC: 'POLUSDT',
+});
+
 /** Format an on-chain whale/insider event into a concise Korean Telegram alert. */
 export function formatOnchainAlert(ev) {
   if (!ev) return '';
@@ -248,6 +260,8 @@ export function formatOnchainAlert(ev) {
     CEX_INFLOW: `🔴 [온체인·고점주의] ${sym} (${chainTag}) · ${ev.toCex || '거래소'} 대량 입금`,
     INSIDER_CEX_OUTFLOW: `🟢 [온체인·매집포착] ${sym} (${chainTag}) · ${ev.fromCex || '거래소'} → 참고지갑 대량 출금`,
     CEX_OUTFLOW: `🟢 [온체인·품절신호] ${sym} (${chainTag}) · ${ev.fromCex || '거래소'} 대량 출금`,
+    INSIDER_DEX_BUY: `🟢 [온체인·DEX매집] ${sym} (${chainTag}) · ${ev.toLabel} 대량 매수`,
+    INSIDER_DEX_SELL: `🔴 [온체인·DEX매도] ${sym} (${chainTag}) · ${ev.fromLabel} 대량 매도`,
     INSIDER_MOVE: `🟡 [온체인·참고지갑] ${sym} (${chainTag}) · 참고지갑 대량 이동`,
   };
   const hintMap = {
@@ -255,6 +269,8 @@ export function formatOnchainAlert(ev) {
     CEX_INFLOW: '해석: 대형 물량 거래소 유입 · 단기 고점/매도 압력 주의',
     INSIDER_CEX_OUTFLOW: '해석: 참고지갑의 거래소 출금(매집/유통량 잠금) · 펌핑 전조 주시',
     CEX_OUTFLOW: '해석: 거래소 유통물량 출금 · 매도 압력 감소/매집 신호',
+    INSIDER_DEX_BUY: '해석: 참고지갑의 DEX 직접 매집 포착 · 선취매/상승 초입 주시',
+    INSIDER_DEX_SELL: '해석: 참고지갑의 DEX 직접 매도(익절/정리) · 단기 고점/하락 전환 주의',
     INSIDER_MOVE: '해석: 등록된 참고지갑의 대량 토큰 이동 포착',
   };
   const valPart = ev.usdValue != null ? `${fmtUsd(ev.usdValue)} (${fmtQty(ev.amount)} ${sym})` : `${fmtQty(ev.amount)} ${sym}`;
@@ -887,13 +903,39 @@ export class OnchainWhaleMonitor {
 
   async #maybeDiscoverWallet(ev, cexWallets) {
     if (!this.autoDiscover || !ev) return null;
+    const ch = normalizeChain(ev.chain);
+    const isCexAddr = a => Boolean(cexWallets[a] || (ch !== 'solana' && cexWallets[a.toLowerCase()]));
+
+    // Case A: Watched insider/whale sends large size to a fresh unknown wallet ("지갑갈이" alt wallet)
+    if (ev.kind === 'INSIDER_MOVE' && ev.fromWatchLabel && !ev.toWatchLabel && !ev.toCex && Number(ev.usdValue) >= this.minUSD) {
+      const addr = ev.to;
+      if (!addr || ZERO_OR_BURN_ADDRS.has(addr.toLowerCase()) || isCexAddr(addr)) return null;
+      const existing = this.watch.wallets.find(w => normalizeChain(w.chain) === ch && normalizeAddress(w.address, ch) === addr);
+      if (existing) return null;
+      const label = `지갑갈이(${ev.fromWatchLabel})`;
+      const wallet = this.addWallet({ address: addr, chain: ch, label, tag: 'AUTO_ALT', auto: true });
+      const addrBase = EXPLORER_ADDR_BASE[ch] || '';
+      const msg = [
+        `🕵️ [연관 지갑(지갑갈이) 자동추적] ${ev.symbol} (${ch.toUpperCase()})`,
+        `원본: ${ev.fromLabel} ${shortAddr(ev.from)}`,
+        `신규: ${addr}`,
+        `규모: ${fmtUsd(ev.usdValue)} (${fmtQty(ev.amount)} ${ev.symbol})`,
+        '상태: 자동 감시 지갑 등록 완료 (거래소 입금·매도 시 즉시 경보)',
+        addrBase ? `${addrBase}${addr}` : '',
+      ].filter(Boolean).join('\n');
+      try {
+        await this.sendText(msg);
+        this.log(`DISCOVERED AUTO_ALT ${ev.symbol} ${shortAddr(addr)} from ${ev.fromWatchLabel}`);
+      } catch (e) {
+        this.log(`DISCOVER_ALT_SEND_FAILED ${e?.message || e}`);
+      }
+      return wallet;
+    }
+
     if (!['CEX_OUTFLOW', 'CEX_INFLOW', 'INSIDER_CEX_OUTFLOW', 'INSIDER_CEX_INFLOW'].includes(ev.kind)) return null;
     const isOut = ev.kind === 'CEX_OUTFLOW' || ev.kind === 'INSIDER_CEX_OUTFLOW';
     const addr = isOut ? ev.to : ev.from;
-    if (!addr) return null;
-    const ch = normalizeChain(ev.chain);
-    const isCex = Boolean(cexWallets[addr] || (ch !== 'solana' && cexWallets[addr.toLowerCase()]));
-    if (isCex) return null;
+    if (!addr || ZERO_OR_BURN_ADDRS.has(addr.toLowerCase()) || isCexAddr(addr)) return null;
 
     const existing = this.watch.wallets.find(w => normalizeChain(w.chain) === ch && normalizeAddress(w.address, ch) === addr);
     if (existing && !existing.auto) return null; // manual user reference wallet — keep untouched
@@ -941,15 +983,172 @@ export class OnchainWhaleMonitor {
     return wallet;
   }
 
+  async #quoteUsdOf(sym, amount) {
+    const s = String(sym || '').toUpperCase();
+    const qty = Number(amount) || 0;
+    if (!(qty > 0)) return 0;
+    if (STABLE_QUOTE_SYMBOLS.has(s)) return qty;
+    const pair = NATIVE_QUOTE_MAP[s];
+    if (!pair) return 0;
+    const px = await Promise.resolve(this.priceOf(pair)).catch(() => null);
+    return Number(px) > 0 ? qty * Number(px) : 0;
+  }
+
+  async #detectWatchedDexSwaps(transfers, { minUSD = null, maxAgeMs = 6 * 3600_000 } = {}) {
+    const tNow = this.now();
+    const seen = new Set(this.state.seenTx);
+    const dexThreshold = Math.min(Number(minUSD ?? this.minUSD) || 100_000, 50_000);
+    const byTx = new Map();
+    for (const tr of transfers) {
+      if (!tr?.txHash) continue;
+      if (tNow - (Number(tr.timestamp) || tNow) > maxAgeMs) continue;
+      const arr = byTx.get(tr.txHash) || [];
+      arr.push(tr);
+      byTx.set(tr.txHash, arr);
+    }
+
+    const watchByChainAddr = new Map();
+    for (const w of this.watch.wallets) {
+      const ch = normalizeChain(w.chain);
+      const a = normalizeAddress(w.address, ch);
+      if (a) watchByChainAddr.set(`${ch}:${a}`, w);
+    }
+
+    const swapEvents = [];
+    const consumedTxHashes = new Set();
+    for (const [txHash, legs] of byTx.entries()) {
+      if (legs.length < 2) continue;
+      const ch = normalizeChain(legs[0].chain);
+      const swapKey = `SWAP:${ch}:${txHash}`;
+      if (seen.has(swapKey)) continue;
+
+      // Find watched wallet participating in both outgoing & incoming legs of this tx
+      const touchedWatches = new Map();
+      for (const l of legs) {
+        const f = normalizeAddress(l.from, ch);
+        const t = normalizeAddress(l.to, ch);
+        const wf = watchByChainAddr.get(`${ch}:${f}`);
+        const wt = watchByChainAddr.get(`${ch}:${t}`);
+        if (wf) touchedWatches.set(f, wf);
+        if (wt) touchedWatches.set(t, wt);
+      }
+
+      for (const [wAddr, watch] of touchedWatches.entries()) {
+        const sentLegs = legs.filter(l => normalizeAddress(l.from, ch) === wAddr);
+        const recvLegs = legs.filter(l => normalizeAddress(l.to, ch) === wAddr);
+        if (!sentLegs.length || !recvLegs.length) continue;
+
+        let sentQuoteUsd = 0;
+        let recvQuoteUsd = 0;
+        const sentTargets = [];
+        const recvTargets = [];
+
+        for (const l of sentLegs) {
+          const s = String(l.symbol || '').toUpperCase();
+          if (STABLE_QUOTE_SYMBOLS.has(s) || NATIVE_QUOTE_MAP[s]) sentQuoteUsd += await this.#quoteUsdOf(s, l.amount);
+          else if (s) sentTargets.push(l);
+        }
+        for (const l of recvLegs) {
+          const s = String(l.symbol || '').toUpperCase();
+          if (STABLE_QUOTE_SYMBOLS.has(s) || NATIVE_QUOTE_MAP[s]) recvQuoteUsd += await this.#quoteUsdOf(s, l.amount);
+          else if (s) recvTargets.push(l);
+        }
+
+        const wMin = Number(watch.minUSD) >= 0 && watch.minUSD !== null && watch.minUSD !== '' ? Math.min(dexThreshold, Number(watch.minUSD)) : dexThreshold;
+        if (sentQuoteUsd >= wMin && recvTargets.length && !sentTargets.length) {
+          const tgt = recvTargets.sort((a, b) => Number(b.amount) - Number(a.amount))[0];
+          const sym = String(tgt.symbol || '').toUpperCase().replace(/USDT$/, '');
+          swapEvents.push({
+            kind: 'INSIDER_DEX_BUY',
+            severity: 'HIGH',
+            symbol: sym,
+            chain: ch,
+            from: normalizeAddress(tgt.from, ch),
+            to: wAddr,
+            fromLabel: 'DEX 풀/라우터',
+            toLabel: `참고지갑(${watch.label || watch.tag || '내부자'})`,
+            fromCex: null,
+            toCex: null,
+            fromWatchLabel: null,
+            toWatchLabel: watch.label || null,
+            amount: Number(tgt.amount),
+            priceUSD: Number(tgt.amount) > 0 ? sentQuoteUsd / Number(tgt.amount) : null,
+            usdValue: Math.round(sentQuoteUsd * 100) / 100,
+            supplyPct: null,
+            txHash,
+            timestamp: Number(tgt.timestamp) || tNow,
+          });
+          consumedTxHashes.add(txHash);
+          this.state.seenTx.push(swapKey);
+          break;
+        }
+        if (recvQuoteUsd >= wMin && sentTargets.length && !recvTargets.length) {
+          const tgt = sentTargets.sort((a, b) => Number(b.amount) - Number(a.amount))[0];
+          const sym = String(tgt.symbol || '').toUpperCase().replace(/USDT$/, '');
+          swapEvents.push({
+            kind: 'INSIDER_DEX_SELL',
+            severity: 'HIGH',
+            symbol: sym,
+            chain: ch,
+            from: wAddr,
+            to: normalizeAddress(tgt.to, ch),
+            fromLabel: `참고지갑(${watch.label || watch.tag || '내부자'})`,
+            toLabel: 'DEX 풀/라우터',
+            fromCex: null,
+            toCex: null,
+            fromWatchLabel: watch.label || null,
+            toWatchLabel: null,
+            amount: Number(tgt.amount),
+            priceUSD: Number(tgt.amount) > 0 ? recvQuoteUsd / Number(tgt.amount) : null,
+            usdValue: Math.round(recvQuoteUsd * 100) / 100,
+            supplyPct: null,
+            txHash,
+            timestamp: Number(tgt.timestamp) || tNow,
+          });
+          consumedTxHashes.add(txHash);
+          this.state.seenTx.push(swapKey);
+          break;
+        }
+      }
+    }
+    return { swapEvents, consumedTxHashes };
+  }
+
   async #processTransfers(transfers, { defaultSymbol = '', minUSD = null, supplyTotal = null, maxAgeMs = 6 * 3600_000 } = {}) {
     const seen = new Set(this.state.seenTx);
     const cexWallets = this.#allCexWallets();
     const alerts = [];
     const tNow = this.now();
 
+    const emitEvent = async ev => {
+      const cdKey = `${ev.chain}:${ev.symbol}:${ev.kind}`;
+      const lastSent = Number(this.state.cooldowns[cdKey]) || 0;
+      if (this.cooldownMs > 0 && tNow - lastSent < this.cooldownMs) return;
+      this.state.cooldowns[cdKey] = tNow;
+      this.state.recentAlerts.unshift(ev);
+      alerts.push(ev);
+      const text = formatOnchainAlert(ev);
+      try {
+        await this.sendText(text);
+        this.log(`ALERT ${ev.kind} ${ev.symbol} ${fmtUsd(ev.usdValue)}`);
+      } catch (e) {
+        this.log(`SEND_FAILED ${e?.message || e}`);
+      }
+    };
+
+    const { swapEvents, consumedTxHashes } = await this.#detectWatchedDexSwaps(transfers, { minUSD, maxAgeMs });
+    for (const ev of swapEvents) {
+      await emitEvent(ev);
+    }
+
     for (const tr of transfers) {
       const key = `${tr.txHash}:${tr.from}:${tr.to}:${tr.contract || tr.symbol}`;
       if (!tr.txHash || seen.has(key)) continue;
+      if (consumedTxHashes.has(tr.txHash)) {
+        seen.add(key);
+        this.state.seenTx.push(key);
+        continue;
+      }
       if (tNow - (Number(tr.timestamp) || tNow) > maxAgeMs) {
         seen.add(key);
         this.state.seenTx.push(key);
@@ -976,21 +1175,7 @@ export class OnchainWhaleMonitor {
       if (!ev) continue;
 
       await this.#maybeDiscoverWallet(ev, cexWallets);
-
-      const cdKey = `${ev.chain}:${ev.symbol}:${ev.kind}`;
-      const lastSent = Number(this.state.cooldowns[cdKey]) || 0;
-      if (this.cooldownMs > 0 && tNow - lastSent < this.cooldownMs) continue;
-
-      this.state.cooldowns[cdKey] = tNow;
-      this.state.recentAlerts.unshift(ev);
-      alerts.push(ev);
-      const text = formatOnchainAlert(ev);
-      try {
-        await this.sendText(text);
-        this.log(`ALERT ${ev.kind} ${ev.symbol} ${fmtUsd(ev.usdValue)}`);
-      } catch (e) {
-        this.log(`SEND_FAILED ${e?.message || e}`);
-      }
+      await emitEvent(ev);
     }
     return alerts;
   }
