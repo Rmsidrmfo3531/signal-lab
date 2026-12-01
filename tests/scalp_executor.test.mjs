@@ -2270,3 +2270,51 @@ test('P0-2: reconcile clears earlyTakeProfit on VENUE_ERROR_109421 and backs off
 
 
 
+
+test('crime radar sizes testnet longs by score and flips its fully filled long at the same margin basis',async()=>{
+ for(const [score,lev] of [[75,5],[85,7],[100,10]]){
+  let quote=PX;
+  const v=venue(),clock={t:T0},ex=make(v,{clock,price:()=>quote});ex.arm();
+  const row={score,symbol:'SOLUSDT',lastPrice:PX};
+  ex.queueCrimeScan({at:clock.t,entries:[row],tops:[]},60000);
+  assert.deepEqual(await ex.processCrimeScan(),{entered:true});
+  const [p]=ex.store.open;
+  assert.equal(p.trigger,'CRIME_RADAR');assert.equal(p.leverage,lev);assert.equal(p.crime.score,score);
+  assert.ok(p.initialMarginUSD<=20.01);
+  v.mark=quote=PX*1.02;
+  clock.t+=1000;
+  ex.queueCrimeScan({at:clock.t,entries:[],tops:[row]},60000);
+  assert.deepEqual(await ex.processCrimeScan(),{entered:true});
+  assert.equal(ex.store.closed.at(-1).closeReason,'CRIME_TOP');
+  const [short]=ex.store.open;
+  assert.equal(short.direction,'SHORT');assert.equal(short.leverage,2);
+  assert.ok(short.initialMarginUSD<=p.initialMarginUSD+.01);
+ }
+});
+
+test('crime radar never reverses a manual change, partial fill or stale scan',async()=>{
+ for(const scenario of ['manual','partial','expired','live','partialExit']){
+  const v=venue(),clock={t:T0},ex=make(v,{clock});ex.arm();
+  const row={score:90,symbol:'SOLUSDT',lastPrice:PX};
+  ex.queueCrimeScan({at:clock.t,entries:[row],tops:[]},60000);
+  await ex.processCrimeScan();
+  const [p]=ex.store.open;
+  if(scenario==='manual')v.size=p.qty+1;
+  if(scenario==='partial')v.orders.get(p.entryOrderId).executedQty=String(p.qty/2);
+  if(scenario==='live')v.client.mode='LIVE';
+  if(scenario==='partialExit'){
+   const place=v.client.placeOrder;
+   v.client.placeOrder=async(q,opts)=>q.reduceOnly&&q.type==='MARKET'?place({...q,quantity:String(p.qty/2)},opts):place(q,opts);
+  }
+  clock.t++;
+  ex.queueCrimeScan({at:clock.t,entries:[],tops:[row]},60000);
+  if(scenario==='expired')clock.t+=60000;
+  await ex.processCrimeScan();
+  assert.equal(ex.store.open[0],p);
+  assert.equal(placed(v,'MARKET').length,scenario==='partialExit'?2:1);
+  if(scenario==='partialExit'){
+   ex.queueCrimeScan({at:++clock.t,entries:[],tops:[row]},60000);
+   await ex.processCrimeScan();assert.equal(placed(v,'MARKET').length,2);
+  }
+ }
+});

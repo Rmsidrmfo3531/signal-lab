@@ -60,7 +60,7 @@ const EVENT_RULES=[
   hint:'향후 금리 인하 횟수 전망 변화 시 급변동',
   watch:'올해·내년 점도표 중위값 · 장기 중립금리 · 근원 PCE 전망치',
   reversal:'금리가 동결돼도 점도표상 연내 인하 횟수가 줄거나 늘면 즉시 반대 방향으로 급변합니다.'},
- {re:/fomc press conference/i,familyKey:'FOMC_RATE',ko:'FOMC 파월 의장 기자회견',critical:true,polarity:'NEUTRAL',
+ {re:/fomc press conference/i,familyKey:'FOMC_RATE',ko:'FOMC 의장 기자회견',critical:true,polarity:'NEUTRAL',
   hint:'매파·비둘기파 발언 톤에 따라 실시간 급등락',
   watch:'추가 인하/동결 시사 · 인플레이션 평가 · 고용 하방 리스크 언급',
   reversal:'성명서 발표 직후 방향을 추격하면 기자회견 질의응답 중 V자 반전(청산 휩소) 위험이 큽니다.'},
@@ -710,7 +710,7 @@ export function findNewlyReleasedEvents(prevEvents,nextEvents){
 }
 
 /** Build the dashboard/API economic calendar payload relative to `now`. */
-export function buildEconomicCalendarReport({events=[],now=Date.now(),updatedAt=null,error='',source=''}={}){
+export function buildEconomicCalendarReport({events=[],now=Date.now(),updatedAt=null,error='',source='',chipNotices=[],chipCheckedAt=null,chipError=false}={}){
  const t=Number(now)||Date.now();
  const todayKey=formatKstEventTime(t).dateKey;
  const list=(Array.isArray(events)?events:[]).map(e=>({...e,subEvents:Array.isArray(e?.subEvents)?e.subEvents:[]}));
@@ -762,6 +762,7 @@ export function buildEconomicCalendarReport({events=[],now=Date.now(),updatedAt=
   updatedAt:Number(updatedAt)||t,
   serverNow:t,
   source:detectedSource,
+  marketEvents:marketCalendar(t,[...upcoming,...recent],chipNotices),congressionalFollowup:congressionalFollowup(t),chipCheckedAt,chipError,
   baseline:ECON_IMPACT_STATS?.baseline||null,
   error:error||'',
   releaseWatch,
@@ -828,4 +829,60 @@ export async function fetchEconomicCalendar({fetcher=fetch,now=Date.now(),timeou
   }
  }
  return fetchForexFactoryCalendar({fetcher,timeoutMs}).catch(()=>[]);
+}
+
+// Timed notices use the published offset. US legislative and regulatory deadlines can specify only a date.
+const house='https://foreignaffairs.house.gov/news/press-releases/';
+const bls='https://www.bls.gov/schedule/2026/12_sched_list.htm';
+const fed='https://www.federalreserve.gov/newsevents/2026-december.htm';
+const rule='https://www.govinfo.gov/content/pkg/FR-2026-11-19/html/2026-23529.htm';
+const schedule=[
+ {time:'2026-12-01T09:00:00-05:00',title:'젠슨 황 미 하원 비공개 면담',detail:'엔비디아의 대중 반도체 수출 관련 의회 조사',source:'미 하원',url:house+'media-advisory-jensen-huang-to-appear-before-house-foreign-affairs-and-select-committee-on-ccp'},
+ {time:'2026-12-02T09:00:00-05:00',title:'엔비디아 법무총괄 팀 테터 후속 면담',detail:'미 하원 외교위원회·중국특위 비공개 면담',source:'미 하원',url:house+'media-advisory-nvidia-general-counsel-tim-teter-to-appear-before-house-foreign-affairs-and-select-committee-on-ccp'},
+ {time:'2026-12-04T08:30:00-05:00',title:'미국 11월 고용보고서',family:'NFP',source:'미 노동통계국',url:bls},
+ {time:'2026-12-09T14:00:00-05:00',title:'FOMC 기준금리 결정·경제전망·점도표',family:'FOMC_RATE',source:'미 연준',url:fed},
+ {time:'2026-12-09T14:30:00-05:00',title:'FOMC 기자회견',family:'FOMC_RATE',source:'미 연준',url:fed},
+ {time:'2026-12-10T08:30:00-05:00',title:'미국 11월 소비자물가지수(CPI)',family:'CPI',source:'미 노동통계국',url:bls},
+ {date:'2026-12-11',title:'미 연방정부 임시예산 지원 기한',detail:'공법 119-103에 따른 지원 마지막 날. 후속 예산안·연장안의 입법 여부가 관건입니다.',source:'미 예산관리국',url:'https://www.whitehouse.gov/wp-content/uploads/2026/09/2026.09.28-Apportionment-of-the-Continuing-Resolutions-for-Fiscal-Year-2027-1.pdf'},
+ {date:'2026-12-21',title:'첨단 반도체 수출 규정 경과조치 종료',detail:'11월 19일 당시 실제 주문으로 이미 운송 중이던 적격 물량의 종전 요건 적용 기한입니다.',source:'미 연방관보',url:rule},
+ {time:'2026-12-30T14:00:00-05:00',title:'12월 FOMC 회의록 공개',family:'FOMC_RATE',source:'미 연준',url:fed},
+ {date:'2027-01-19',title:'첨단 반도체 원격접근 수출 규정 의견 마감',detail:'11월 19일 시행된 잠정 최종규칙에 대해 미 상무부가 의견을 접수합니다.',source:'미 연방관보',url:rule},
+];
+const dayMs=86400000;
+const usDate=at=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(at);
+export function marketCalendar(now,indicators=[],bulletins=[]){
+ const earliest=usDate(now-7*dayMs),last=usDate(now+60*dayMs);
+ return [...schedule,...bulletins].flatMap(row=>{
+  const at=row.time?Date.parse(row.time):null,date=row.date||usDate(at);
+  if(date<earliest||date>last)return [];
+  if(row.family&&indicators.some(e=>e.at===at&&e.familyKey===row.family))return [];
+  return [{...row,at,date}];
+ }).sort((a,b)=>a.date.localeCompare(b.date)||(a.at??Infinity)-(b.at??Infinity));
+}
+
+export function congressionalFollowup(now){
+ if(now<Date.parse('2026-11-30T00:00:00-05:00')||now>=Date.parse('2026-12-12T00:00:00-05:00'))return null;
+ return {title:'의회 조사 결과·추가 수출허가 조치',status:'발표일 미정',detail:'12월 1일 확인 기준. 하원은 11월 19일 엔비디아·AMD 대중 AI 칩 수출허가 신청 정보를 공개했습니다.',source:'미 하원 외교위',url:house+'chairman-brian-mast-exercises-legislative-authority-to-publicly-release-ai-chip-license-information-for-china'};
+}
+
+export async function fetchChipNotices({now=Date.now(),fetcher=fetch}={}){
+ const api=new URL('https://www.federalregister.gov/api/v1/documents.json');
+ api.searchParams.set('conditions[agencies][]','industry-and-security-bureau');
+ api.searchParams.set('conditions[publication_date][gte]',usDate(now-60*dayMs));
+ for(const field of ['title','html_url','document_number','publication_date','effective_on','comments_close_on'])api.searchParams.append('fields[]',field);
+ api.searchParams.set('order','newest');
+ api.searchParams.set('per_page','100');
+ const res=await fetcher(api,{signal:AbortSignal.timeout(4500)});
+ if(!res.ok)throw Error('FEDERAL_REGISTER_UNAVAILABLE');
+ const {results}=await res.json();
+ if(!Array.isArray(results))throw Error('FEDERAL_REGISTER_UNAVAILABLE');
+ return results.flatMap(doc=>{
+  if(!/semiconductor|advanced computing|AI chip/i.test(doc.title)||!/^https:\/\/www\.federalregister\.gov\/documents\//.test(doc.html_url))return [];
+  return [['publication_date','공고'],['effective_on','시행'],['comments_close_on','의견 마감']].flatMap(([key,label])=>{
+   const date=doc[key];
+   if(!/^\d{4}-\d{2}-\d{2}$/.test(date))return [];
+   if(doc.document_number==='2026-23529'&&key==='comments_close_on'&&date==='2027-01-19')return [];
+   return [{date,title:'반도체 수출 규정 '+label,detail:doc.title,source:'미 연방관보',url:doc.html_url}];
+  });
+ });
 }

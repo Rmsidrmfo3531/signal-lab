@@ -230,3 +230,17 @@ test('open longs outside the candidate inspection limit get fresh warnings, clea
   holdings=null;
   assert.equal((await radar.holdingStatus()).verified,false);
 });
+
+test('automatic orders use complete current metrics and monitor owned longs beyond the entry volume range',async()=>{
+ const at=1700000000000,calls=[];
+ let complete=true;
+ const radar=new CrimePumpRadar({now:()=>at,alertMinScore:60,getStrategyLongs:()=>['HOLDUSDT'],
+  fetchTickers:async()=>['HOLD','READY'].map(s=>({symbol:s+'-USDT',quoteVolume:s==='HOLD'?400000000:2000000,lastPrice:1,priceChangePercent:20})),
+  fetchSymbolMetrics:async()=>({oiUSD:3000000,fundingRate:-.002,marketDataComplete:complete}),
+  getOnchainEvents:()=>[{symbol:'HOLD',kind:'CEX_INFLOW',timestamp:at}],
+  onTradingScan:s=>calls.push(s)});
+ await radar.scanOnce();
+ assert.deepEqual(calls[0].tops.map(x=>x.symbol),['HOLDUSDT']);
+ assert.deepEqual(calls[0].entries.map(x=>x.symbol),['READYUSDT']);
+ complete=false;await radar.scanOnce();assert.deepEqual(calls[1].entries,[]);
+});

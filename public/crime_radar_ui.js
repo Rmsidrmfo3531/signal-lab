@@ -51,7 +51,7 @@ function mount(){
    lastScan=data.lastScanAt;
    const stale=scanNeedsRefresh(data);
    const minimum=data.alertMinScore;
-   threshold.textContent=Number.isFinite(minimum)?`수동 진입 검토 기준 ${minimum}점 이상`:'진입 검토 기준 확인 대기';
+   threshold.textContent=Number.isFinite(minimum)?`진입 기준 ${minimum}점 이상 · 테스트넷 자동매매 ${data.testnetArmed?'활성':'대기'}`:'진입 검토 기준 확인 대기';
    const stamp=lastScan?`최근 스캔 ${kst.format(lastScan)} KST`:'첫 스캔 대기 중';
    status.textContent=[!data.ready?'레이더 준비 중':!data.enabled?'레이더 꺼짐':null,stamp,data.lastError?'스캔 실패 · 마지막 결과 표시':stale&&lastScan?'갱신 대기 · 마지막 결과 표시':null].filter(Boolean).join(' · ');
    const warnings=holdingCards(data.holdings,{stale});

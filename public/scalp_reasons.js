@@ -127,6 +127,11 @@ const G={
  TWO_PCT_LOSS_COOLDOWN:['pump','2% 손실 휴식',S=>`이 종목에서 2% 매매법 손실 종료 뒤 ${n(S.twoPctLossCooldownMin,240)}분 동안 재진입을 쉽니다.`],
  TWO_PCT_WIN_COOLDOWN:['pump','2% 익절 휴식',S=>`이 종목에서 2% 매매법 익절 종료 뒤 ${n(S.twoPctWinCooldownMin,60)}분 동안 고점 추격 재진입을 쉽니다.`],
  // 스윕·다이버전스 — 4H/1H high sweep + RSI(14) bearish divergence (TESTNET separate category)
+ LEVERAGE_UNAVAILABLE:['limit','거래소 배율 한도',()=>'이 종목의 허용 배율이 크라임 전략의 최소 배율보다 낮습니다.'],
+ VENUE_ORDERS_EXIST:['limit','기존 주문 확인',()=>'해당 종목의 미체결 주문이 있거나 주문 목록을 확인할 수 없습니다.'],
+ CRIME_SCAN_STALE:['entry','크라임 신호 만료',()=>'최근 스캔의 주문 가능 시간이 지났습니다.'],
+ CRIME_FLIP_UNCONFIRMED:['entry','숏 전환 보류',()=>'크라임 롱의 체결 수량과 현재 보유량 또는 주문 가능 상태를 확인해야 합니다.'],
+ CRIME_TOP:['entry','크라임 고점 경보 청산',()=>'고점 경보에 따라 크라임 롱을 청산했습니다.'],
  SWEEP_DIV_OFF:['limit','스윕 전략 꺼짐',()=>'서버 설정(SCALP_SWEEP_DIV=off)으로 스윕·다이버전스 테스트넷 진입이 꺼져 있습니다.'],
  SWEEP_DIV_INVALID:['entry','스윕 신호 오류',()=>'스윕·다이버전스 신호의 종목 또는 기본 정보가 올바르지 않습니다.'],
  SWEEP_DIV_TIER_FILTERED:['entry','스윕 등급 제외',()=>'검증된 상위 등급(4H 최우수·우수, 1H 하락추세)이 아니라 진입하지 않았습니다.'],

@@ -131,7 +131,7 @@ export function pumpQuickSides(value){
 }
 const isPumpQuick=x=>x?.trigger===SCALP_TRIGGERS.PUMP_QUICK||x?.management===PUMP_QUICK_MANAGEMENT||Boolean(x?.pumpQuick);
 // Stop + take-profit on the venue, no adds, no ladder (TWO_PCT, SWEEP_DIV and the quick fade).
-const fixedExit=p=>Boolean(p?.twoPct||p?.sweepDiv||p?.pumpQuick);
+const fixedExit=p=>Boolean(p?.twoPct||p?.sweepDiv||p?.pumpQuick||p?.crime);
 export const SCALP_PUMP_STRATEGIES=Object.freeze({TWO_PCT:'TWO_PCT',IMMEDIATE:'IMMEDIATE',REVERSAL:'REVERSAL'});
 // A 급변 알림 is evaluated at once and at the next 5m closes within this window (the detection needs the extreme in the
 // last 3 closed candles and a closed rejection candle, which an alert sent mid-candle does not have yet).
@@ -789,7 +789,7 @@ export class ScalpExecutor{
   // When TRADER_LADDER first ran here (ready_check.mjs counts only its trades from then on): written once, kept.
   if(this.#management()===SCALP_MANAGEMENTS.LADDER&&!(Number(this.store.managementSince[SCALP_MANAGEMENTS.LADDER])>0))this.store.managementSince[SCALP_MANAGEMENTS.LADDER]=this.now();
   this.armed=false;this.entryRevision=0;this.reserved=new Set();this.reservedDirections=new Map();this.universe=[];this.universeAt=0;this.trendCache=new Map();this.lastScanBucket=null;this.lastScan=null;
-  this.reversalWatch=new Map();this.pumpWatch=new Map();this.quickQueue=new Map();
+  this.reversalWatch=new Map();this.pumpWatch=new Map();this.quickQueue=new Map();this.crimeQueue=[];
   this.wyckoffCache=new Map();
   this.scanning=false;this.reconciling=false;this.lastReconcileAt=0;this.cooldownUntil=0;this.funds=null;
   // Trade journal (scalp_journal.mjs, user 2026-11-16 22:18): every finished trade, never truncated; the stats
@@ -934,7 +934,7 @@ export class ScalpExecutor{
  disarm(reason='MANUAL'){
   const was=this.armed;this.entryRevision++;this.armed=false;this.reversalWatch.clear();this.pumpWatch.clear();
   for(const q of this.quickQueue.values())try{this.onPumpResult?.(q.alert.key,{entered:false,reason:'NOT_ARMED',trigger:SCALP_TRIGGERS.PUMP_QUICK})}catch{}
-  this.quickQueue.clear();
+  this.quickQueue.clear();this.crimeQueue=[];
   // Switched off by the day-loss stop (and nothing else since): open real-account ladders keep adding (#blocked ladderAdd).
   // Any other switch-off clears it; a day stop reached while already off leaves it as it was.
   if(reason==='DAILY_LOSS_LIMIT'){if(was)this.store.dayStopPaused=true}else this.store.dayStopPaused=false;
@@ -956,6 +956,7 @@ export class ScalpExecutor{
    this.prefetch={bucket,rows:withTimeout((this.tickersFresh||this.tickers)(),8000)};
   if(this.armed&&!this.scanning&&this.lastScanBucket!==bucket&&now-bucket*I5>=this.config.scanDelayMs)await this.scan(now);
   // 알림 역매매·단기 alerts that came during a scan (or an alert evaluation): evaluated as soon as the lock is free.
+  if(this.crimeQueue.length&&!this.scanning)await this.processCrimeScan();
   if(this.quickQueue.size&&!this.scanning)await this.#pumpQuickTick();
   // 급변 알림 candidates: TWO_PCT polls on 15s cadence for live 15m red->green flips; REVERSAL waits for 5m scan bucket inside #pumpEvaluate.
   if(this.pumpWatch.size&&!this.scanning)await this.#pumpTick();
@@ -1252,10 +1253,10 @@ export class ScalpExecutor{
   * plan (planPumpQuick), the margin caps and the shared budget, then the common entry path (#enter: stop attached, one
   * take-profit, the hold deadline). No score, no ladder, no adds. */
  async #considerQuick(u,det,revision){
-  const D=PUMP_QUICK_DEFAULTS,cfg=this.config,key=pumpQuickClientId(u.symbol,det.barAt,det.direction),skip=(reason,detail)=>{this.#skip(u.symbol,reason,detail);return {entered:false,reason}};
+  const D=PUMP_QUICK_DEFAULTS,cfg=this.config,key=pumpQuickClientId(det.crime?`crime/${u.symbol}`:u.symbol,det.barAt,det.direction),skip=(reason,detail)=>{this.#skip(u.symbol,reason,detail);return {entered:false,reason}};
   if(this.store.sent.includes(key))return {entered:false,reason:'ALREADY_SENT'};
   {const why=this.#blocked()||(revision!==this.entryRevision?'NOT_ARMED':null);if(why)return skip(why)}
-  if(!this.#pumpQuickOn())return skip('PUMP_QUICK_TESTNET_ONLY');
+  if(!det.crime&&!this.#pumpQuickOn())return skip('PUMP_QUICK_TESTNET_ONLY');
   const pre=await this.#precheck(u,det);if(pre)return pre;
   this.reserved.add(u.symbol);this.reservedDirections.set(u.symbol,det.direction);
   try{
@@ -1266,9 +1267,10 @@ export class ScalpExecutor{
     typeof this.client.leverage==='function'?Promise.resolve().then(()=>this.client.leverage(u.venueSymbol)).catch(()=>null):null]);
    const c=contractsMap?.get?.(u.symbol);if(!c?.tradable)return skip('CONTRACT_UNAVAILABLE');
    if(!funds)return skip('NO_BALANCE');
-   const want=Number(cfg.pumpQuickLeverage)||D.leverage,maxVenue=Number((det.direction==='SHORT'?levInfo?.maxShortLeverage:levInfo?.maxLongLeverage)??levInfo?.maxLeverage);
-   const plan=planPumpQuick({direction:det.direction,price:pos(rawPrice),contract:c,marginUSD:Number(cfg.pumpQuickMarginUSD)||D.marginUSD,
-    leverage:maxVenue>0?Math.min(want,Math.floor(maxVenue)):want,tpPct:Number(cfg.pumpQuickTpPct)||D.tpPct,slPct:Number(cfg.pumpQuickSlPct)||D.slPct});
+   const want=det.crime?.leverage||Number(cfg.pumpQuickLeverage)||D.leverage,maxVenue=Number((det.direction==='SHORT'?levInfo?.maxShortLeverage:levInfo?.maxLongLeverage)??levInfo?.maxLeverage);
+   if(det.crime&&maxVenue>0&&maxVenue<(det.direction==='SHORT'?2:5))return skip('LEVERAGE_UNAVAILABLE');
+   const plan=planPumpQuick({direction:det.direction,price:pos(rawPrice),contract:c,marginUSD:det.crime?.marginUSD||Number(cfg.pumpQuickMarginUSD)||D.marginUSD,
+    leverage:maxVenue>0?Math.min(want,Math.floor(maxVenue)):want,tpPct:det.crime?D.tpPct:Number(cfg.pumpQuickTpPct)||D.tpPct,slPct:det.crime?D.slPct:Number(cfg.pumpQuickSlPct)||D.slPct});
    if(this.cur)this.cur.plan={price:pos(rawPrice),ok:plan.ok,entry:plan.entry??null,stop:plan.stop??null,targets:plan.targets??null,netRR:plan.netRR??null,qty:plan.qty??null,
     riskUSD:plan.riskUSD??null,marginUSD:plan.marginUSD??null,leverage:plan.leverage??null,alertPrice:det.entry??null};
    if(!plan.ok)return skip(plan.reason,plan.detail);
@@ -1432,6 +1434,42 @@ export class ScalpExecutor{
    if(r&&ctx.barAt!=null&&r.reason!=='ALREADY_SENT')try{this.#logSignal(ctx,r)}catch{}
    this.#save();
   }
+ }
+ queueCrimeScan({at,entries,tops},maxAgeMs){
+  this.crimeQueue=[];this.crimeScanAt=at;
+  if(this.config.mode!=='TESTNET'||this.client?.mode!=='TESTNET'||!this.armed)return;
+  const expiresAt=at+maxAgeMs;
+  const topSymbols=new Set(tops.map(row=>row.symbol));
+  this.crimeQueue=[
+   ...tops.map(row=>({row,direction:'SHORT',at,expiresAt})),
+   ...entries.filter(row=>!topSymbols.has(row.symbol)).map(row=>({row,direction:'LONG',at,expiresAt})),
+  ];
+ }
+ async processCrimeScan(){
+  if(this.scanning||!this.crimeQueue.length)return;
+  const {row,direction,at,expiresAt}=this.crimeQueue.shift();
+  if(this.config.mode!=='TESTNET'||this.client?.mode!=='TESTNET'||this.now()>=expiresAt||this.#blocked())return;
+  const revision=this.entryRevision,symbol=row.symbol;
+  const venueSymbol=symbol.replace(/USDT$/,'-USDT');
+  const trigger='CRIME_RADAR';
+  this.scanning=true;
+  const evidence={symbol,score:row.score};
+  this.cur={at,symbol,venueSymbol,kind:trigger,trigger,direction,barAt:at,evidence};
+  try{
+   let marginUSD=PUMP_QUICK_DEFAULTS.marginUSD;
+   if(direction==='SHORT'){
+    const long=this.store.open.find(p=>p.crime&&p.mode==='TESTNET'&&p.symbol===symbol&&p.direction==='LONG'&&p.status==='OPEN');
+    if(!long||!(long.openedAt<at)||long.crime.flipAttempted||!(long.initialMarginUSD>0))return;
+    marginUSD=long.initialMarginUSD;
+    const close=await this.closePosition(long.id,{crimeFlip:{revision,at,expiresAt}});
+    if(!close.ok||close.alreadyFlat||close.cleanupPending||!close.fullFlipFill)return;
+   }
+   const leverage=direction==='SHORT'?2:Math.max(5,Math.min(10,5+Math.floor((row.score-75)/5)));
+   const det={crime:{score:row.score,leverage,marginUSD,expiresAt},direction,singleTarget:true,
+    pattern:trigger,barAt:at,entry:row.lastPrice,evidence};
+   return await this.#considerQuick({symbol,venueSymbol},det,revision);
+  }catch(e){this.#skip(symbol,'ENTRY_SETUP_FAILED',e?.code||e?.message)}
+  finally{this.cur=null;this.scanning=false;this.#save()}
  }
  /** Evaluate a backtest-validated 4H/1H high-sweep + RSI(14) bearish-divergence signal on TESTNET under its own
   * separate category (kind/trigger = SWEEP_DIV, fixed SL + 2R TP, never mixed with 단타·급변 or TRADER_LADDER). */
@@ -1987,7 +2025,12 @@ export class ScalpExecutor{
   // Manual first on the real account (user 2026-11-25 "수동이 먼저야"): any position of the coin that is not ours is the
   // user's -> MANUAL_FIRST (testnet keeps VENUE_POSITION_EXISTS); so is a user TP / SL / reduce-only order on the coin.
   const live=this.config.mode==='LIVE';
-  let otherSide=false;{const now=await this.#position(vs,d,hedge);if(now.any>0)return skip(live?'MANUAL_FIRST':'VENUE_POSITION_EXISTS',`${now.signed}`);otherSide=now.other>0}
+  let otherSide=false;{const now=await this.#position(vs,d,hedge,{strict:Boolean(det.crime)});if(now.any>0||(det.crime&&now.other>0))return skip(live?'MANUAL_FIRST':'VENUE_POSITION_EXISTS',`${now.signed}`);otherSide=now.other>0}
+  if(det.crime){
+   const orders=await cl.openOrders(vs);
+   const list=orders?.orders??orders;
+   if(!Array.isArray(list)||list.length)return skip('VENUE_ORDERS_EXIST');
+  }
   if(live&&typeof cl.openOrders==='function'){
    let orders;try{orders=await this.#openOrders(vs)}catch{return skip('MANUAL_ORDERS_UNREADABLE')}
    const userOrder=(Array.isArray(orders)?orders:[]).find(o=>o?.symbol===vs&&(String(o.reduceOnly).toLowerCase()==='true'||String(o.closePosition).toLowerCase()==='true'||/STOP|TAKE_PROFIT|TRAILING/i.test(String(o.type||''))));
@@ -2039,6 +2082,7 @@ export class ScalpExecutor{
    if(risk>limit&&!liveLadder)return skip('OPEN_RISK_LIMIT',`$${risk.toFixed(2)} > $${limit.toFixed(2)}`);
   }
   const beforeSend=()=>{
+   if(det.crime&&(this.now()>=det.crime.expiresAt||this.crimeScanAt!==det.barAt))return 'CRIME_SCAN_STALE';
    const blocked=this.#blocked()||(revision!==this.entryRevision?'NOT_ARMED':null);
    if(blocked)return blocked;
    // The pending entry is included in the ledger by the time the order reaches dispatch.
@@ -2048,14 +2092,14 @@ export class ScalpExecutor{
   const blocked=beforeSend();if(blocked)return skip(blocked);
   const tick=c.tickSize,px=v=>grid(v,tick,awayMode(d))??String(v);
   const kind=this.cur?.kind||SCALP_KINDS.MOVE;
-  const trigger=det.pumpQuick?SCALP_TRIGGERS.PUMP_QUICK:this.cur?.trigger===SCALP_TRIGGERS.PUMP?SCALP_TRIGGERS.PUMP:this.cur?.trigger===SCALP_TRIGGERS.SWEEP?SCALP_TRIGGERS.SWEEP:SCALP_TRIGGERS.SCAN;
+  const trigger=det.crime?'CRIME_RADAR':det.pumpQuick?SCALP_TRIGGERS.PUMP_QUICK:this.cur?.trigger===SCALP_TRIGGERS.PUMP?SCALP_TRIGGERS.PUMP:this.cur?.trigger===SCALP_TRIGGERS.SWEEP?SCALP_TRIGGERS.SWEEP:SCALP_TRIGGERS.SCAN;
   // 알림 역매매·단기: its settings on the trade (screen / Telegram label, journal) and the alert-to-entry delay.
   const quickMeta=det.pumpQuick?{holdMin:Number(this.config.pumpQuickHoldMin)||PUMP_QUICK_DEFAULTS.holdMin,tpPct:Number(this.config.pumpQuickTpPct)||PUMP_QUICK_DEFAULTS.tpPct,slPct:Number(this.config.pumpQuickSlPct)||PUMP_QUICK_DEFAULTS.slPct,
    marginUSD:+Number(plan.marginUSD).toFixed(4),leverage:plan.leverage,alertAt:det.barAt,alertPrice:pos(det.entry),alertPct:pos(det.evidence?.movePct),alertDir:det.evidence?.alertDir??null,delayMs:Number.isFinite(det.barAt)?this.now()-det.barAt:null}:null;
   const slEnabled=fixedExit(det)?true:this.config.stopLossEnabled!==false;
   const twoPctMeta=det.twoPct?{...(det.twoPctMeta||{}),netRR:Number.isFinite(Number(plan.netRR))?+Number(plan.netRR).toFixed(2):det.twoPctMeta?.netRR??null,stopPrice:plan.stop,tp1Price:plan.targets?.length>=2?plan.targets[0]:null,tp2Price:plan.targets?.length>=2?plan.targets[1]:(plan.targets?.[0]??null),tpPrice:plan.targets?.at(-1)??null,splitPartial:plan.targets?.length>=2&&plan.parts?.[1]>0}:null;
   const sweepDivMeta=det.sweepDiv?{...(det.sweepDivMeta||{}),netRR:Number.isFinite(Number(plan.netRR))?+Number(plan.netRR).toFixed(2):2.0,stopPrice:plan.stop,tpPrice:plan.targets?.[0]??null}:null;
-  const p={id,strategy:SCALP_EXEC_STRATEGY,strategyProfile:SCALP_EXEC_STRATEGY,kind,trigger,...((trigger===SCALP_TRIGGERS.PUMP||trigger===SCALP_TRIGGERS.PUMP_QUICK)&&this.cur?.pumpAlert?{pumpAlert:this.cur.pumpAlert}:{}),...(quickMeta?{pumpQuick:quickMeta}:{}),...(twoPctMeta?{twoPct:twoPctMeta}:{}),...(sweepDivMeta?{sweepDiv:sweepDivMeta}:{}),...(kind===SCALP_KINDS.ZONE&&this.cur?.zone?{zone:this.cur.zone}:{}),mode:this.execMode,venue:'BINGX',symbol:u.symbol,venueSymbol:vs,direction:d,hedge,...(otherSide?{otherSideSeen:true}:{}),interval:det.pumpQuick?'1m':det.sweepDiv?(det.interval||'4h'):det.twoPct?TWO_PCT_INTERVAL:'5m',
+  const p={id,strategy:SCALP_EXEC_STRATEGY,strategyProfile:SCALP_EXEC_STRATEGY,kind,trigger,...(det.crime?{crime:{score:det.crime.score}}:{}),...((trigger===SCALP_TRIGGERS.PUMP||trigger===SCALP_TRIGGERS.PUMP_QUICK)&&this.cur?.pumpAlert?{pumpAlert:this.cur.pumpAlert}:{}),...(quickMeta?{pumpQuick:quickMeta}:{}),...(twoPctMeta?{twoPct:twoPctMeta}:{}),...(sweepDivMeta?{sweepDiv:sweepDivMeta}:{}),...(kind===SCALP_KINDS.ZONE&&this.cur?.zone?{zone:this.cur.zone}:{}),mode:this.execMode,venue:'BINGX',symbol:u.symbol,venueSymbol:vs,direction:d,hedge,...(otherSide?{otherSideSeen:true}:{}),interval:det.pumpQuick?'1m':det.sweepDiv?(det.interval||'4h'):det.twoPct?TWO_PCT_INTERVAL:'5m',
    pattern:det.pattern,barAt:det.barAt,plannedEntry:det.entry,checkedPrice:plan.entry,driftPct:plan.driftPct,entry:plan.entry,stop:plan.stop,initialStop:plan.stop,targets:plan.targets,
    qty:plan.qty,initialQty:plan.qty,parts:plan.parts,targetCount:plan.targetCount,merged:plan.merged,leverage:plan.leverage,riskUSD:plan.riskUSD,initialRiskUSD:plan.riskUSD,marginUSD:plan.marginUSD,initialMarginUSD:plan.marginUSD,capitalBasisUSD:pos(equity)??null,netRR:plan.netRR,
    tickSize:tick,quantityStep:c.quantityStep,takerRate:plan.takerRate,evidence:det.evidence,status:'SUBMITTING',createdAt:this.now(),deadline:quickMeta?this.now()+quickMeta.holdMin*60000:det.sweepDiv?this.now()+(this.config.sweepDivMaxHoldMs??72*3600_000):det.twoPct?this.now()+(this.config.twoPctMaxHoldMs??TWO_PCT_DEFAULTS.maxHoldMs):det.barAt+this.config.maxHoldMs,
@@ -2072,7 +2116,7 @@ export class ScalpExecutor{
   let fill,executionMode='MARKET',makerSent=false;
   try{
    // The quick fade enters at market at once (its edge was measured from the next minute's open at taker cost).
-   if(this.config.makerEntry!==false&&!det.pumpQuick&&typeof cl.getOrder==='function'&&typeof cl.cancelOrder==='function'){
+   if(this.config.makerEntry!==false&&!det.crime&&!det.pumpQuick&&typeof cl.getOrder==='function'&&typeof cl.cancelOrder==='function'){
     makerSent=true;
     const exec=await placeMakerThenMarket({
      client:cl,symbol:vs,side:openSide(d),positionSide:positionSideFor({hedge,direction:d}),
@@ -2213,9 +2257,8 @@ export class ScalpExecutor{
   * counts as 0 for us and is never closed by us), `any` any position at all. */
  async #position(vs,direction,hedge=false,{strict=false}={}){
   const rows=await this.client.positions(vs);
-  if(strict&&!Array.isArray(rows))throw err('POSITION_CHECK_FAILED',502);
+  if(strict&&(!Array.isArray(rows)||rows.some(r=>!r?.symbol||r.symbol===vs&&(r.positionAmt==null||String(r.positionAmt).trim()===''||!Number.isFinite(Number(r.positionAmt))))))throw err('POSITION_CHECK_FAILED',502);
   const p=positionOf(rows,vs,direction,hedge);
-  if(strict&&p.row&&(p.row.positionAmt==null||p.row.positionAmt===''||num(p.row.positionAmt)===null))throw err('POSITION_CHECK_FAILED',502);
   if(strict&&p.any>0&&p.size===0)throw err('POSITION_SIDE_MISMATCH');
   return p;
  }
@@ -2882,14 +2925,14 @@ export class ScalpExecutor{
   now??=await this.#position(p.venueSymbol,p.direction,p.hedge===true);if(!(now.size>0))return now;
   // Manual first (real account): at most our own size, never the whole lane; our own size unknown -> nothing is sent.
   let qty=now.size;
-  if(this.config.mode==='LIVE'){const own=pos(p.size);
+  if(this.config.mode==='LIVE'||p.crime){const own=pos(p.size);
    if(!own){this.#event('MANUAL_PROTECT_HOLD',{symbol:p.symbol,direction:p.direction,reason:'OWN_QTY_UNKNOWN'});throw err('OWN_QTY_UNKNOWN')}
    qty=Math.min(now.size,own)}
   const o=await this.client.placeOrder(forMode({symbol:p.venueSymbol,side:closeSide(p.direction),positionSide:positionSideFor({hedge:p.hedge===true,direction:p.direction}),type:'MARKET',quantity:String(qty),reduceOnly:'true',clientOrderId:(p.id+tag).slice(0,40)},p.hedge===true));
   const id=orderId(o);if(id)p.exitIds.push(id);return {...now,size:0,exitAvg:pos(orderOf(o)?.avgPrice)};
  }
  /** User-initiated exit for one tracked scalp position (testnet or opt-in live). */
- async closePosition(id,{sleep}={}){
+ async closePosition(id,{sleep,crimeFlip}={}){
   const refuse=(error,status=409)=>({ok:false,error,status});
   const activeMode=this.config.mode==='LIVE'&&this.config.allowLive===true?'LIVE':this.config.mode==='TESTNET'?'TESTNET':null;
   if(!activeMode||this.client?.mode!==activeMode)return refuse(activeMode==='LIVE'?'SCALP_MODE_OFF':'TESTNET_CLOSE_ONLY');
@@ -2908,6 +2951,16 @@ export class ScalpExecutor{
    if(manualPart>(Number(p.quantityStep)||0)/2)p.manualSeen=true;
    const read=async()=>{const r=await raw();return manualPart>0?{...r,size:Math.max(0,+(r.size-manualPart).toFixed(12))}:r};
    const held=manualPart>0?{...first,size:Math.max(0,+(first.size-manualPart).toFixed(12))}:first;
+   let fullFlipFill=false;
+   if(crimeFlip){
+    const order=orderOf(await this.client.getOrder(p.venueSymbol,{clientOrderId:p.id}));
+    const current=await raw();
+    if(!p.crime||activeMode!=='TESTNET'||p.direction!=='LONG'||first.other>0||
+       current.size!==first.size||current.other>0||crimeFlip.at!==this.crimeScanAt||
+       order?.status!=='FILLED'||!(p.qty>0)||Number(order.executedQty)!==p.qty||first.size!==p.qty||
+       this.#blocked()||crimeFlip.revision!==this.entryRevision||this.now()>=crimeFlip.expiresAt)return refuse('CRIME_FLIP_UNCONFIRMED');
+    p.crime.flipAttempted=true;
+   }
    let forced=null;
    if(held.other>0)p.otherSideSeen=true;
    if(held.size>0){
@@ -2921,10 +2974,15 @@ export class ScalpExecutor{
      if(id&&!p.exitIds.includes(id))p.exitIds.push(id);
      if(pos(orderOf(order)?.executedQty))forced='MANUAL';
     }
+    if(crimeFlip){
+     const order=orderOf(await this.client.getOrder(p.venueSymbol,{clientOrderId:(p.id+tag).slice(0,40)}).catch(()=>null));
+     fullFlipFill=order?.status==='FILLED'&&Number(order.executedQty)===p.qty;
+     if(fullFlipFill)forced='CRIME_TOP';
+    }
     if(!await waitForFlat(read,sleep))return refuse('CLOSE_UNCONFIRMED',502);
    }
    const cleanupPending=await this.#finish(p,forced,{verifyCleanup:true});
-   return {ok:true,alreadyFlat:held.size===0,cleanupPending};
+   return {ok:true,alreadyFlat:held.size===0,cleanupPending,...(crimeFlip?{fullFlipFill}:{})};
   }catch(error){return refuse(error.code||'CLOSE_FAILED',error.httpStatus||502)}
   finally{this.reserved.delete(p.symbol);this.#save()}
  }
@@ -3716,7 +3774,7 @@ export class ScalpExecutor{
      if(this.#ladderOwnGone(p)){await this.#finish(p,'LADDER_TAKE_PROFIT');continue}
      // Manual first (real account): a lane that grew beyond our own size holds a manual position: never adopted as ours
      // (closes stay at our own size, adds see POSITION_CHANGED), told once.
-     if(this.config.mode==='LIVE'&&pos(p.size)&&size>p.size+(Number(p.quantityStep)||0)/2){
+     if((this.config.mode==='LIVE'||p.crime)&&pos(p.size)&&size>p.size+(Number(p.quantityStep)||0)/2){
       const manualQty=+(size-p.size).toFixed(12);
       if(!(p.manualQty>0))this.#event('MANUAL_FIRST',{symbol:p.symbol,direction:p.direction,reason:'MANUAL_ON_LANE',qty:manualQty,detail:`같은 자리에 수동 ${manualQty} — 단타는 자기 수량만 관리`});
       p.manualQty=manualQty;p.manualSeen=true;size=p.size;
@@ -3792,12 +3850,12 @@ export class ScalpExecutor{
        continue;
       }
      }else{
-      if(this.now()>=p.deadline&&p.pumpQuick){
+      if(this.now()>=p.deadline&&(p.pumpQuick||p.crime)){
        // 알림 역매매·단기: the time exit is its main exit, so its stop and take-profit stay on the venue until the position
        // reads flat (a partly filled or lost close keeps them; the next check sends the rest). A position the stop or the
        // target already closed keeps the reason its fills give (review 2026-12-01).
        p.exitTries=(p.exitTries||0)+1;const r=await this.#market(p,'x'+p.exitTries);
-       if('exitAvg' in r)p.exitReason='PUMP_QUICK_TIME_EXIT';
+       if('exitAvg' in r)p.exitReason=p.crime?'TIME_STOP':'PUMP_QUICK_TIME_EXIT';
        const left=await this.#position(p.venueSymbol,p.direction,p.hedge===true).catch(()=>null);
        if(left&&!(left.size>0))await this.#finish(p);else this.#save();
        continue;
