@@ -290,3 +290,66 @@ test('CrimePumpRadar sends downgrade alert when a HIGH_ALERT candidate drops bac
   assert.equal(sent.length, 2);
 });
 
+test('CrimePumpRadar auto-exits held TOP_WARNING longs in profit or loss, deduplicates same position, and resets after close', async t => {
+  const dir = tmp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const now = 1_700_000_000_000;
+  const sent = [];
+  const execCalls = [];
+  let holdings = [
+    { symbol: 'WINUSDT', inProfit: true, openedAt: now - 60_000 },
+    { symbol: 'LOSSUSDT', inProfit: false, openedAt: now - 60_000 },
+  ];
+  const radar = new CrimePumpRadar({
+    directory: dir,
+    enabled: true,
+    sendTelegram: true,
+    autoExitEnabled: true,
+    now: () => now,
+    fetchTickers: async () => [
+      { symbol: 'WIN-USDT', lastPrice: '2.5', quoteVolume: '15000000', priceChangePercent: '45' },
+      { symbol: 'LOSS-USDT', lastPrice: '0.8', quoteVolume: '15000000', priceChangePercent: '-5' },
+    ],
+    fetchSymbolMetrics: async () => ({ oiUSD: 5_000_000, fundingRate: -0.0002, marketDataComplete: true }),
+    getOnchainEvents: () => [
+      { symbol: 'WIN', kind: 'INSIDER_CEX_INFLOW', timestamp: now - 10_000 },
+      { symbol: 'LOSS', kind: 'CEX_INFLOW', timestamp: now - 10_000 },
+    ],
+    getHeldLongs: async () => holdings,
+    onHeldTopWarning: async (cand, held) => {
+      execCalls.push({ symbol: cand.symbol, inProfit: held.inProfit });
+      return held.inProfit
+        ? { ok: true, halfClosed: true, fullClosed: false, stopResult: { ok: true, stopPrice: 2.01 } }
+        : { ok: true, halfClosed: true, fullClosed: false, stopResult: { ok: false, error: 'NOT_IN_PROFIT' } };
+    },
+    sendText: async text => { sent.push(text); },
+  });
+
+  // Scan 1: both profitable and loss-making held longs trigger auto-exit
+  const r1 = await radar.scanOnce();
+  assert.equal(r1.ok, true);
+  assert.equal(execCalls.length, 2);
+  assert.equal(r1.autoExits.length, 2);
+  const autoMsgs = sent.filter(m => m.includes('실계좌 자동 청산·익절'));
+  assert.equal(autoMsgs.length, 2);
+  assert.ok(autoMsgs.some(m => m.includes('WINUSDT') && m.includes('본전 스탑 설정 (2.01 USDT)')));
+  assert.ok(autoMsgs.some(m => m.includes('LOSSUSDT') && m.includes('본전 스탑 불가 (손실 구간')));
+
+  // Scan 2: same positions still open -> no duplicate 50% close!
+  const r2 = await radar.scanOnce();
+  assert.equal(r2.autoExits.length, 0);
+  assert.equal(execCalls.length, 2);
+
+  // Scan 3: positions closed on exchange -> clears autoExitedPositions
+  holdings = [];
+  await radar.scanOnce();
+  assert.equal(radar.status().autoExitedCount, 0);
+
+  // Scan 4: re-entered WINUSDT -> fresh auto-exit protection triggers again
+  holdings = [{ symbol: 'WINUSDT', inProfit: true, openedAt: now - 1_000 }];
+  const r4 = await radar.scanOnce();
+  assert.equal(r4.autoExits.length, 1);
+  assert.equal(execCalls.length, 3);
+});
+
+

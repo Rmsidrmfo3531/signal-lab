@@ -132,6 +132,7 @@ const CONFIG={
  crimeRadarAlerts:process.env.CRIME_RADAR_ALERTS!==undefined?/^(on|true|1|yes)$/i.test(String(process.env.CRIME_RADAR_ALERTS||'').trim()):Boolean((process.env.CRIME_RADAR_TELEGRAM_BOT_TOKEN||process.env.TELEGRAM_CRIME_BOT_TOKEN||'').trim()),
  crimeRadarMinScore:Math.max(50,Math.min(95,Number(process.env.CRIME_RADAR_MIN_SCORE)||75)),
  crimeRadarPollSec:Math.max(180,Math.min(3600,Number(process.env.CRIME_RADAR_POLL_SEC)||900)),
+ crimeRadarAutoExit:!['off','false','0','no'].includes(String(process.env.CRIME_RADAR_AUTO_EXIT||'on').trim().toLowerCase()),
  sweepDivAlerts:!['off','false','0','no'].includes(String(process.env.SWEEP_DIV_ALERTS||'on').trim().toLowerCase()),
  sweepDivSymbols:(process.env.SWEEP_DIV_SYMBOLS||'').split(',').map(s=>s.trim().toUpperCase()).filter(s=>/^[A-Z0-9]{4,25}$/.test(s)),
  // Paper entries / closes to Telegram (opt-in on the paper page; needs the bot token and chat ID above).
@@ -1304,8 +1305,22 @@ async function runRealPanicFlat(confirm){
   enabled:true,
   sendTelegram:CONFIG.crimeRadarAlerts,
   alertMinScore:CONFIG.crimeRadarMinScore,
+  autoExitEnabled:COPY.mode==='LIVE'&&Boolean(realBingxClient)&&CONFIG.crimeRadarAutoExit,
   getStrategyLongs:()=>scalpExec.store.open.filter(p=>p.crime&&p.direction==='LONG'&&p.status==='OPEN').map(p=>p.symbol),
   onTradingScan:scan=>scalpExec.queueCrimeScan(scan,CONFIG.crimeRadarPollSec*1000),
+  onHeldTopWarning:async cand=>{
+   const closeRes=await executeRealPositionAction({symbol:cand.symbol,direction:'LONG',action:'CLOSE_HALF',closePct:50});
+   if(!closeRes.ok&&closeRes.error==='HALF_QTY_TOO_SMALL'){
+    const fullRes=await executeRealPositionAction({symbol:cand.symbol,direction:'LONG',action:'CLOSE_ALL'});
+    return {ok:Boolean(fullRes.ok),halfClosed:false,fullClosed:Boolean(fullRes.ok),closeResult:{...fullRes,fallbackFromHalf:true},stopResult:null,error:fullRes.ok?null:fullRes.error,summary:fullRes.summary||fullRes.message||''};
+   }
+   if(!closeRes.ok){
+    return {ok:false,halfClosed:false,fullClosed:false,closeResult:closeRes,stopResult:null,error:closeRes.error,summary:closeRes.message||closeRes.error||''};
+   }
+   const stopRes=await executeRealPositionAction({symbol:cand.symbol,direction:'LONG',action:'BREAKEVEN_STOP'})
+    .catch(e=>({ok:false,error:e?.code||e?.message||'BREAKEVEN_FAILED'}));
+   return {ok:true,halfClosed:true,fullClosed:false,closeResult:closeRes,stopResult:stopRes,summary:[closeRes.summary,stopRes?.summary||stopRes?.error].filter(Boolean).join(' · ')};
+  },
   getHeldLongs:async()=>{
    const snapshot=await venuePositionsReader?.snapshot(realCopyPositions(),realScalpPositions());
    if(!snapshot?.venuePositionsAt||snapshot.venuePositionsError||Date.now()-snapshot.venuePositionsAt>15000||!Array.isArray(snapshot.venuePositions))return null;

@@ -339,6 +339,43 @@ export function formatCrimeDowngradeAlert(cand, prev = null, alertMinScore = 75)
   return lines.join('\n');
 }
 
+export function formatCrimeAutoExitAlert(cand, held = null, result = null) {
+  if (!cand) return '';
+  const inProfit = held?.inProfit === true;
+  const stateLabel = held?.inProfit === true ? '수익 구간' : held?.inProfit === false ? '손실 구간 (강제 리스크 축소)' : '보유 롱';
+  const closeLine = result?.fullClosed
+    ? `전량 시장가 청산 완료${result?.closeResult?.fallbackFromHalf ? ' (최소 주문 단위 미만으로 전량 전환)' : ''}`
+    : result?.halfClosed
+      ? '50% 시장가 익절·청산 완료'
+      : `청산 실패 (${result?.closeResult?.error || result?.error || 'UNKNOWN'})`;
+  let stopLine = '';
+  if (result?.fullClosed) {
+    stopLine = '잔여 포지션 없음';
+  } else if (result?.stopResult?.ok) {
+    stopLine = `잔여 50% 본전 스탑 설정 (${result.stopResult.stopPrice} USDT)`;
+  } else if (result?.stopResult?.error === 'NOT_IN_PROFIT') {
+    stopLine = '본전 스탑 불가 (손실 구간 · 잔여 50% 수동 확인 필요)';
+  } else if (result?.stopResult?.error === 'VENUE_ERROR_110406') {
+    stopLine = '기존 보호 스탑 유지 중';
+  } else if (result?.halfClosed && result?.stopResult) {
+    stopLine = `본전 스탑 실패 (${result.stopResult.error || 'UNKNOWN'} · 잔여 50% 확인 필요)`;
+  }
+  const execSummary = stopLine ? `${closeLine} · ${stopLine}` : closeLine;
+  const lines = [
+    `🛡️ [실계좌 자동 청산·익절] ${cand.symbol} · ${cand.score}점`,
+    '━━━━━━━━━━━━━━━━━━',
+    `• 종목: ${cand.symbol} (실계좌 롱 · ${stateLabel})`,
+    '• 트리거: 고점경보 (TOP_WARNING)',
+    `• 가격: $${cand.lastPrice} (24h ${cand.change24hPct >= 0 ? '+' : ''}${cand.change24hPct}%)`,
+    `• 체결: ${execSummary}`,
+    `• 근거: ${(cand.reasons || []).join(' · ')}`,
+    `• 의미: ${inProfit
+      ? '수익 중인 보유 롱 종목에 세력 고점 경보가 감지되어 절반을 즉시 익절하고 잔여 물량에 본전 스탑을 적용했습니다.'
+      : '손실 구간 보유 롱 종목에 세력 고점 경보가 감지되어 절반을 즉시 청산해 리스크를 축소했습니다. 잔여 50%를 확인해 주세요.'}`,
+  ];
+  return lines.join('\n');
+}
+
 function readJsonSafe(file, fallback) {
   try { if (file && fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
   return fallback;
@@ -366,12 +403,15 @@ export class CrimePumpRadar {
     alertMinScore = 75,
     cooldownMs = 6 * 3600_000,
     maxInspect = 25,
+    autoExitEnabled = false,
+    autoExitCooldownMs = 12 * 3600_000,
     fetchTickers = async () => [],
     fetchSymbolMetrics = async () => ({ oiUSD: 0, fundingRate: 0 }),
     getOnchainEvents = () => [],
     getHeldLongs = async () => null,
     getStrategyLongs = () => [],
     onTradingScan = () => {},
+    onHeldTopWarning = null,
     sendText = async () => {},
     log = () => {},
     now = () => Date.now(),
@@ -382,12 +422,15 @@ export class CrimePumpRadar {
     this.alertMinScore = Number(alertMinScore) || 75;
     this.cooldownMs = Number(cooldownMs) >= 0 ? Number(cooldownMs) : 6 * 3600_000;
     this.maxInspect = Math.max(5, Math.min(60, Number(maxInspect) || 25));
+    this.autoExitEnabled = Boolean(autoExitEnabled);
+    this.autoExitCooldownMs = Number(autoExitCooldownMs) >= 0 ? Number(autoExitCooldownMs) : 12 * 3600_000;
     this.fetchTickers = fetchTickers;
     this.fetchSymbolMetrics = fetchSymbolMetrics;
     this.getOnchainEvents = getOnchainEvents;
     this.getHeldLongs = getHeldLongs;
     this.getStrategyLongs = getStrategyLongs;
     this.onTradingScan = onTradingScan;
+    this.onHeldTopWarning = typeof onHeldTopWarning === 'function' ? onHeldTopWarning : null;
     this.sendText = sendText;
     this.log = log;
     this.now = now;
@@ -398,6 +441,7 @@ export class CrimePumpRadar {
       prevOi: saved?.prevOi && typeof saved.prevOi === 'object' ? saved.prevOi : {},
       cooldowns: saved?.cooldowns && typeof saved.cooldowns === 'object' ? saved.cooldowns : {},
       activeHighAlerts: saved?.activeHighAlerts && typeof saved.activeHighAlerts === 'object' ? saved.activeHighAlerts : {},
+      autoExitedPositions: saved?.autoExitedPositions && typeof saved.autoExitedPositions === 'object' ? saved.autoExitedPositions : {},
       candidates: Array.isArray(saved?.candidates) ? saved.candidates : [],
       heldWarnings: [],
       heldScanAt: null,
@@ -532,6 +576,52 @@ export class CrimePumpRadar {
         }
       }
 
+      const heldMap = new Map((holds ?? []).map(position => [position.symbol, position]));
+      if (holds !== null) {
+        for (const key of Object.keys(this.state.autoExitedPositions || {})) {
+          const sym = key.replace(/:LONG$/, '');
+          if (!heldSymbols.has(sym)) delete this.state.autoExitedPositions[key];
+        }
+      }
+
+      const autoExits = [];
+      if (this.autoExitEnabled && this.onHeldTopWarning && holds !== null) {
+        for (const cand of heldWarnings) {
+          if (crimeMarketWarning(cand) !== 'TOP') continue;
+          const held = heldMap.get(cand.symbol);
+          if (!held || (held.openedAt && held.openedAt > tNow)) continue;
+          const key = `${cand.symbol}:LONG`;
+          const prev = this.state.autoExitedPositions[key];
+          if (prev) {
+            if (held.openedAt && prev.openedAt === held.openedAt) continue;
+            if (!held.openedAt && tNow - (Number(prev.at) || 0) < this.autoExitCooldownMs) continue;
+          }
+          let res;
+          try {
+            res = await this.onHeldTopWarning(cand, held);
+          } catch (e) {
+            res = { ok: false, error: e?.code || e?.message || 'AUTO_EXIT_FAILED' };
+          }
+          if (res?.ok || res?.halfClosed || res?.fullClosed) {
+            this.state.autoExitedPositions[key] = {
+              at: tNow,
+              openedAt: held.openedAt ?? null,
+              score: cand.score,
+              summary: res?.summary || '',
+            };
+          }
+          autoExits.push({ symbol: cand.symbol, inProfit: Boolean(held.inProfit), ...res });
+          this.log(`AUTO_EXIT ${cand.symbol} half=${Boolean(res?.halfClosed)} full=${Boolean(res?.fullClosed)} stop=${Boolean(res?.stopResult?.ok)} err=${res?.error || res?.closeResult?.error || ''}`);
+          if (this.sendTelegram) {
+            try {
+              await this.sendText(formatCrimeAutoExitAlert(cand, held, res));
+            } catch (e) {
+              this.log(`SEND_FAILED ${e?.message || e}`);
+            }
+          }
+        }
+      }
+
       if (this.sendTelegram) {
         for (const c of qualified) {
           const cdKey = `${c.symbol}:${c.topWarning ? 'TOP' : 'CAND'}`;
@@ -562,12 +652,12 @@ export class CrimePumpRadar {
       }
 
       this.#save();
-      return { ok: true, inspected: eligible.length, candidates: this.state.candidates, alerts: newAlerts };
+      return { ok: true, inspected: eligible.length, candidates: this.state.candidates, alerts: newAlerts, autoExits };
     } catch (e) {
       this.onTradingScan({at:tNow, tops:[], entries:[]});
       this.state.lastError = e?.message || 'SCAN_FAILED';
       this.#save();
-      return { ok: false, error: this.state.lastError, candidates: this.state.candidates, alerts: [] };
+      return { ok: false, error: this.state.lastError, candidates: this.state.candidates, alerts: [], autoExits: [] };
     }
   }
 
@@ -589,6 +679,8 @@ export class CrimePumpRadar {
       enabled: this.enabled,
       sendTelegram: this.sendTelegram,
       alertMinScore: this.alertMinScore,
+      autoExitEnabled: this.autoExitEnabled,
+      autoExitedCount: Object.keys(this.state.autoExitedPositions || {}).length,
       lastScanAt: this.state.lastScanAt || null,
       lastError: this.state.lastError || null,
       candidates: this.state.candidates,
