@@ -1498,6 +1498,8 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 .lqd-sw.long{background:var(--lqd-long)}
 .lqd-sw.short{background:var(--lqd-short)}
 .lqd-empty-note{margin:0;font-size:11px;color:var(--fc-muted)}
+.lqd-alert-line{margin:0;padding:0 12px 6px;font-size:11px;color:var(--fc-muted)}
+.lqd-alert-line.on{color:inherit}
 .lqd-tops{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .lqd-top{border:1px solid var(--fc-line);border-radius:10px;background:var(--lqd-kpi-bg);padding:12px 14px;min-width:0}
 .lqd-top h5{margin:0 0 8px;font-size:12.5px;font-weight:800;line-height:1.35}

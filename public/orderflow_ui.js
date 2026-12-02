@@ -5,7 +5,7 @@
 // Pure rendering helpers are exported for unit tests; DOM bindings initialize automatically in browser.
 
 import { LIQ_HM_INTERVALS, LIQ_HM_NOTE, liqHeatmapChartHTML, liqHeatmapTooltipHTML, liqHeatmapHitTest, drawLiqHeatmap } from './liq_heatmap_ui.js';
-import { LIQ_VIEWS, liqDistViewHTML, liqDistSvg, liqDistTooltipHTML } from './liq_dist_ui.js';
+import { LIQ_VIEWS, liqDistViewHTML, liqDistSvg, liqDistTooltipHTML, liqAlertLineHTML } from './liq_dist_ui.js';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fin = v => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
@@ -694,6 +694,7 @@ export function orderflowLiqHeatmapCardHTML({ liqHm = null, interval = '1h', loa
       </div>
     </div>
     <div class="of-lhm-body${v === 'dist' ? ' lqd-body' : ''}" data-of-lhm-wrap>${body}</div>
+    ${liqAlertLineHTML(liqHm?.liqAlerts)}
     <p class="of-liq-note of-lhm-note">${note}</p>
   </section>`;
 }

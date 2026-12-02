@@ -76,3 +76,34 @@ test('GET /api/liq-heatmap: every public read failing → 502 for this screen on
   assert.equal(body.ok,true);assert.deepEqual(body.realLiquidations.dots,[]);assert.ok(body.columns.length>1);
  }finally{await stopChild(s2.child);await fs.rm(s2.sandbox,{recursive:true,force:true})}
 });
+
+// 청산 근접 알림 (liq_alerts.mjs): runs on the server from mocked public data with a fake CVD bot (mock_network answers
+// api.telegram.org), status on /api/liq-alerts and in /api/liq-heatmap; off without the CVD bot or with LIQ_ALERTS=off.
+test('청산 근접 알림: server round over BTC/ETH/SOL with a fake CVD bot, state file written; off without the bot / LIQ_ALERTS=off',{timeout:90000},async t=>{
+ const token='test-cvd-token-not-real';
+ const s=await startServer(t,{TELEGRAM_CVD_BOT_TOKEN:token,TELEGRAM_CVD_CHAT_ID:'-100200300',LIQ_ALERT_FIRST_DELAY_MS:'300'});
+ try{
+  let st=null;
+  for(let n=0;n<100;n++){st=await(await s.request(s.base+'/api/liq-alerts')).json();if(st.lastCheckAt)break;await nap(150)}
+  assert.equal(st.ok,true);assert.equal(st.enabled,true,JSON.stringify(st)+' logs='+s.logs().slice(-600));assert.equal(st.reason,'ON');
+  assert.ok(st.lastCheckAt>0);assert.deepEqual(st.symbols.slice(0,3),['BTCUSDT','ETHUSDT','SOLUSDT']);
+  assert.equal(st.proximityPct,1);assert.equal(st.interval,'1h');assert.equal(st.lastError,null,String(st.lastError));
+  assert.ok(Array.isArray(st.recent));
+  const saved=JSON.parse(await fs.readFile(path.join(s.data,'liq-alerts.json'),'utf8'));
+  assert.ok(saved.symbols.BTCUSDT&&saved.symbols.BTCUSDT.checkedAt>0);
+  const hm=await(await s.request(s.base+'/api/liq-heatmap?symbol=BTCUSDT&interval=1h')).json();
+  assert.equal(hm.liqAlerts.enabled,true);
+  assert.doesNotMatch(JSON.stringify(st)+JSON.stringify(hm.liqAlerts)+JSON.stringify(saved),new RegExp(token+'|-100200300'));
+  assert.doesNotMatch(s.logs(),new RegExp(token));
+  const status=await(await s.request(s.base+'/api/status')).json();assert.equal(status.actualOrdersEnabled,false);
+ }finally{await stopChild(s.child);await fs.rm(s.sandbox,{recursive:true,force:true})}
+ for(const [env,reason] of [[{TELEGRAM_CVD_BOT_TOKEN:'',TELEGRAM_CVD_CHAT_ID:''},'NO_CVD_TELEGRAM'],[{TELEGRAM_CVD_BOT_TOKEN:token,TELEGRAM_CVD_CHAT_ID:'-1',LIQ_ALERTS:'off'},'OFF']]){
+  const s2=await startServer(t,{...env,LIQ_ALERT_FIRST_DELAY_MS:'100'});
+  try{
+   await nap(600);
+   const st=await(await s2.request(s2.base+'/api/liq-alerts')).json();
+   assert.equal(st.enabled,false);assert.equal(st.reason,reason);assert.equal(st.lastCheckAt,null);
+   await assert.rejects(fs.stat(path.join(s2.data,'liq-alerts.json')));
+  }finally{await stopChild(s2.child);await fs.rm(s2.sandbox,{recursive:true,force:true})}
+ }
+});
