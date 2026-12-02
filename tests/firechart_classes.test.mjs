@@ -21,7 +21,7 @@ test('the 6 classes, colours and legend text follow the screenshot, and the UI c
   assert.deepEqual(FIRECHART_CLASSES.map(c => c.colorKo), ['주황', '초록', '빨강', '보라', '갈색', '파랑']);
   assert.deepEqual(FIRECHART_CVD_CLASSES.map(c => [c.key, c.legend, c.color]), FIRECHART_CLASSES.map(c => [c.key, c.legend, c.color]));
   for (const c of FIRECHART_CLASSES) assert.equal(c.token, `--wcv-${c.key}`);
-  assert.deepEqual([...FIRECHART_CVD_NOTES], ['고래 : CVD 증가 = 매집 경향', '새우 : CVD 감소 = 매도 경향']);
+  assert.deepEqual([...FIRECHART_CVD_NOTES], ['고래 : CVD 증가 = 매수 체결 우위', '새우 : CVD 감소 = 매도 경향']);
   assert.deepEqual(FIRECHART_RANGE_TABS.map(x => x[0]), ['LIVE', '1D', '1W', '1M', '6M', '1Y', '3Y']);
   for (const [k] of FIRECHART_RANGE_TABS) assert.ok(Object.hasOwn(FIRECHART_RANGES, k), k);
 });
@@ -94,7 +94,7 @@ function fixtureData({ range = 'LIVE', norm = [0, 0.5, 1] } = {}) {
     firechart: {
       range, cohortMode: range === 'LIVE' ? 'REAL_TRADES' : 'ESTIMATED_BY_BAR_SIZE', bookSource: 'BINANCE',
       cohorts: { series: pts, classCounts: { orange: 4, green: 0, red: 0, purple: 0, brown: 1, blue: 5 }, tradeCount: 5, spanSec: 300,
-        divergence: { type: 'WHALE_ACCUMULATION', badgeKo: '고래 매집 · 새우 매도 역행', tone: 'pos' } },
+        divergence: { type: 'WHALE_ACCUMULATION', badgeKo: '대형·소형 체결 CVD 역행', tone: 'pos' } },
       heatmap: { priceBins: 40, minPrice: 90, maxPrice: 110, maxUsd: 1e6, cells: [], liveWalls: [], snapshotCount: 0 },
     },
   };
@@ -138,7 +138,7 @@ test('legend chips, notes, mode toggle and the Volume Percentiles a .. b control
   assert.match(leg, /data-of-cvd-class="blue" aria-pressed="true"/);
   assert.match(leg, /aria-label="CVD 표시 모드"/);
   assert.match(leg, /data-of-cvd-mode="absolute" aria-pressed="true"/);
-  assert.match(leg, /고래 : CVD 증가 = 매집 경향/);
+  assert.match(leg, /고래 : CVD 증가 = 매수 체결 우위/);
   assert.match(leg, /새우 : CVD 감소 = 매도 경향/);
   assert.match(leg, /\+\$10\.00M/, 'brown latest value');
   assert.match(leg, /체결 없음/, 'a class with no trades says so');

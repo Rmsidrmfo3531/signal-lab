@@ -58,7 +58,8 @@ test('classifyTransfer detects INSIDER_CEX_INFLOW, CEX_INFLOW, CEX_OUTFLOW, INSI
   assert.equal(ev1.toCex, 'Binance');
   assert.equal(ev1.usdValue, 420_000);
   const txt1 = formatOnchainAlert(ev1);
-  assert.match(txt1, /고점경보/);
+  assert.match(txt1, /온체인·거래소 입금/);
+  assert.doesNotMatch(txt1, /고점|설거지|급락|매도 경보/);
   assert.match(txt1, /EVAA 내부자#1/);
   assert.match(txt1, /bscscan\.com\/tx\/0xtx1/);
 
@@ -77,7 +78,8 @@ test('classifyTransfer detects INSIDER_CEX_INFLOW, CEX_INFLOW, CEX_OUTFLOW, INSI
   });
   assert.equal(ev3.kind, 'INSIDER_CEX_OUTFLOW');
   assert.equal(ev3.severity, 'HIGH');
-  assert.match(formatOnchainAlert(ev3), /매집포착/);
+  assert.match(formatOnchainAlert(ev3), /온체인·거래소 출금/);
+  assert.doesNotMatch(formatOnchainAlert(ev3), /매집|펌핑|품절/);
 
   // 4) Routine CEX-to-CEX transfer ignored
   const ev4 = classifyTransfer({
@@ -169,8 +171,8 @@ test('OnchainWhaleMonitor persists tokens/wallets, polls EVM & Solana transfers,
   assert.equal(r1.ok, true);
   assert.equal(r1.alerts.length, 2);
   assert.equal(sent.length, 2);
-  assert.ok(sent.some(t => t.includes('EVAA') && t.includes('고점경보')));
-  assert.ok(sent.some(t => t.includes('BTW') && t.includes('매집포착')));
+  assert.ok(sent.some(t => t.includes('EVAA') && t.includes('거래소 입금')));
+  assert.ok(sent.some(t => t.includes('BTW') && t.includes('거래소 출금')));
 
   // Second poll with same txHashes must dedupe cleanly (0 new alerts)
   const r2 = await mon.pollOnce();
@@ -351,14 +353,14 @@ test('OnchainWhaleMonitor detects high-impact DEX buy/sell, filters small/mega-c
   assert.ok(r.alerts.some(a => a.kind === 'INSIDER_DEX_SELL' && a.symbol === 'ALPHA' && a.usdValue === 180_000));
   assert.equal(r.alerts.some(a => a.symbol === 'ETH'), false, 'mega-cap < $5M must be filtered');
   assert.equal(r.alerts.some(a => a.symbol === 'USDT'), false, 'standalone stablecoin must be filtered');
-  assert.ok(sent.some(t => t.includes('DEX매집') && t.includes('ALPHA')));
+  assert.ok(sent.some(t => t.includes('DEX매수') && t.includes('ALPHA')));
   assert.ok(sent.some(t => t.includes('DEX매도') && t.includes('ALPHA')));
 
   // Burner wallet silently auto-registered as AUTO_ALT (no extra registration spam message)
   const alt = mon.status().wallets.find(w => w.address === burnerWallet);
   assert.ok(alt, '지갑갈이 burner wallet should be auto-registered');
   assert.equal(alt.tag, 'AUTO_ALT');
-  assert.match(alt.label, /연관 수신지\(BSC gmgn 레전드\)/);
+  assert.match(alt.label, /전송 수신지\(보낸 주소 0xc727…5982\)/);
   assert.equal(sent.some(t => t.includes('연관 지갑(지갑갈이) 자동추적')), false);
 
   // With onlyListedSymbols=true, unlisted ALPHA DEX swaps are suppressed while BingX-listed EVAA still fires

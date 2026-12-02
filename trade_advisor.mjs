@@ -195,7 +195,7 @@ export function buildTradeAdvice({
   else if (fundingPct >= 0.08) { bias -= 10; reasons.push(`높은 양수 펀딩 +${fundingPct}% (롱 과열)`); }
   else { reasons.push(`펀딩 ${fundingPct >= 0 ? '+' : ''}${fundingPct}% (중립)`); }
 
-  if (whaleCvd?.divergence === 'ACCUMULATION') { bias += 15; reasons.push('🐋 CVD 고래 매집'); }
+  if (whaleCvd?.divergence === 'ACCUMULATION') { bias += 15; reasons.push('🐋 대형·소형 체결 CVD 역행'); }
   else if (whaleCvd?.divergence === 'DISTRIBUTION') { bias -= 15; reasons.push('🐋 CVD 고래 매도'); }
 
   const overbought = (tf4h.rsi14 ?? 50) >= 74 && (tf1h.rsi14 ?? 50) >= 72;

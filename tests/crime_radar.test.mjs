@@ -30,6 +30,7 @@ test('scoreCrimeCandidate ranks small-cap OI buildup + negative funding + on-cha
   const txt = formatCrimeRadarAlert(cand);
   assert.match(txt, /크라임 후보/);
   assert.match(txt, /EVAAUSDT/);
+  assert.doesNotMatch(txt, /매집|품절/);
 
   // Top warning when insider CEX inflow arrives
   const top = scoreCrimeCandidate({
@@ -43,7 +44,9 @@ test('scoreCrimeCandidate ranks small-cap OI buildup + negative funding + on-cha
   });
   assert.equal(top.topWarning, true);
   assert.equal(top.stage, 'TOP_WARNING');
-  assert.match(formatCrimeRadarAlert(top), /고점경보/);
+  assert.match(formatCrimeRadarAlert(top), /크라임·위험 점검/);
+  assert.match(formatCrimeRadarAlert(top), /참고지갑 거래소 입금/);
+  assert.doesNotMatch(formatCrimeRadarAlert(top), /고점|설거지/);
 });
 
 test('summarizeBingxWhaleCvd merges same-ms fills and scoreCrimeCandidate rewards CVD whale accumulation & flags distribution', () => {
@@ -91,7 +94,7 @@ test('summarizeBingxWhaleCvd merges same-ms fills and scoreCrimeCandidate reward
   assert.equal(boosted.cvdWhale.flag, 'WHALE_ACCUMULATION');
   const alertText = formatCrimeRadarAlert(boosted);
   assert.match(alertText, /🐋 CVD 고래/);
-  assert.match(alertText, /고래매집\/새우매도/);
+  assert.match(alertText, /대형 체결 순매수\/소형 체결 순매도/);
 
   // Whale distribution on a pumped coin (+65%) triggers TOP_WARNING
   const distTrades = [
@@ -188,7 +191,7 @@ test('joined scans persist one detection per symbol and type even with Telegram 
 test('candidate cards show warning, score, reason and escaped text',async()=>{
   const {candidateCards}=await import('../public/crime_radar_ui.js');
   const html=candidateCards([{symbol:'FOOUSDT',score:60,topWarning:true,reasons:['<b>거래소 입금</b>'],detectedAt:1}],75,{history:true});
-  for(const phrase of ['FOOUSDT','고점 경보','60점','최근 감지','KST','&lt;b&gt;거래소 입금'])assert.ok(html.includes(phrase));
+  for(const phrase of ['FOOUSDT','위험 경보','60점','최근 감지','KST','&lt;b&gt;거래소 입금'])assert.ok(html.includes(phrase));
 });
 
 test('entry review uses the configured cutoff and places market warnings above score',async()=>{
@@ -425,3 +428,16 @@ test('CrimePumpRadar auto-enters new HIGH_ALERT candidates ($200~$300, 2~3x), sk
 
 
 
+
+test('restored radar cards show the observation that triggered older alerts', t => {
+  const directory = tmp();
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const card = { symbol: 'NILUSDT', score: 40, stage: 'TOP_WARNING', topWarning: true,
+    reasons: ['⚠️ 참고지갑 거래소 입금(고점경보)', '온체인 참고지갑 대량 출금(매집)'] };
+  fs.writeFileSync(path.join(directory, 'crime-radar-state.json'), JSON.stringify({ candidates: [card], detections: [card] }));
+  const status = new CrimePumpRadar({ directory }).status();
+  for (const restored of [status.candidates[0], status.detections[0]]) {
+    assert.deepEqual(restored.reasons, ['⚠️ 참고지갑 거래소 입금', '온체인 참고지갑 대량 출금']);
+    assert.equal(restored.stage, card.stage);
+  }
+});

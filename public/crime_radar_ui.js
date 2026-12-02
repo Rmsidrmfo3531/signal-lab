@@ -2,7 +2,7 @@ const kst=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'short',d
 const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 export function candidatePriority(row,minimum,{history=false,stale=false}={}){
- if(row.topWarning||row.stage==='TOP_WARNING')return ['danger','고점 경보 · 진입 보류'];
+ if(row.topWarning||row.stage==='TOP_WARNING')return ['danger','위험 경보 · 진입 보류'];
  if(history)return ['neutral','과거 감지'];
  if(stale)return ['neutral','갱신 대기 · 진입 보류'];
  if(row.stage==='OVERHEATED'||row.change24hPct>150)return ['caution','24시간 과열 · 진입 보류'];
@@ -29,7 +29,7 @@ export function candidateCards(rows,minimum,{history=false,stale=false}={}){
 
 export function holdingCards(holdings,{stale=false}={}){
  if(!holdings?.verified)return '<p class="muted">BingX 실계좌 보유 종목 확인 대기</p>';
- if(stale||!holdings.scannedAt)return '<p class="muted">보유 종목의 최신 고점 스캔 대기</p>';
+ if(stale||!holdings.scannedAt)return '<p class="muted">보유 종목의 최신 위험 점검 대기</p>';
  if(!holdings.warnings?.length)return '<p class="muted">이번 스캔에 감지된 보유 롱 경보가 없습니다.</p>';
  return '<ul class="crime-list">'+holdings.warnings.map(row=>`
   <li class="crime-danger"><header><strong>${escape(row.symbol)}</strong><b>${row.inProfit?'익절 검토':'위험 점검'}</b></header>
@@ -52,7 +52,7 @@ function mount(){
    const stale=scanNeedsRefresh(data);
    const minimum=data.alertMinScore;
    const liveEntryText=data.autoEntryEnabled?`실계좌 자동 진입 활성 (${data.autoEnteredActiveCount??0}/${data.maxAutoEntryOpen??3}종목)`:'실계좌 자동 진입 대기';
-   const liveExitText=data.autoExitEnabled?'고점경보 자동 청산 활성':'고점경보 자동 청산 대기';
+   const liveExitText=data.autoExitEnabled?'위험 경보 자동 청산 활성':'위험 경보 자동 청산 대기';
    threshold.textContent=Number.isFinite(minimum)?`진입 기준 ${minimum}점 이상 · ${liveEntryText} · ${liveExitText}`:'진입 검토 기준 확인 대기';
    const stamp=lastScan?`최근 스캔 ${kst.format(lastScan)} KST`:'첫 스캔 대기 중';
    status.textContent=[!data.ready?'레이더 준비 중':!data.enabled?'레이더 꺼짐':null,stamp,data.lastError?'스캔 실패 · 마지막 결과 표시':stale&&lastScan?'갱신 대기 · 마지막 결과 표시':null].filter(Boolean).join(' · ');
