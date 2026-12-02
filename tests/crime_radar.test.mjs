@@ -423,5 +423,66 @@ test('CrimePumpRadar auto-enters new HIGH_ALERT candidates ($200~$300, 2~3x), sk
   assert.equal(entries.length, 1);
 });
 
+test('summarizeBingxWhaleCvd detects TWAP stealth whale splitting and scoreCrimeCandidate avoids false TOP_WARNING on early CVD-accumulation conflict or stale inflow', () => {
+  const t0 = 1_700_000_010_000;
+  // 8 uniform $1,600 buys within 12s (each below $10k purple threshold, sum $12.8k >= $10k)
+  const twapTrades = Array.from({ length: 8 }, (_, i) => ({
+    time: t0 + i * 1500,
+    price: '1',
+    qty: '1600',
+    quoteQty: '1600',
+    isBuyerMaker: false,
+  }));
+  const sw = summarizeBingxWhaleCvd(twapTrades, { quoteVolume24h: 10_000_000, referenceQuoteVolume24h: 2_000_000_000 });
+  assert.ok(sw.stealthWhale, 'expected stealthWhale detection');
+  assert.equal(sw.stealthWhale.side, 'BUY');
+  assert.equal(sw.stealthWhale.count, 8);
+  assert.equal(sw.stealthWhale.totalUSD, 12_800);
+
+  const boosted = scoreCrimeCandidate({
+    symbol: 'TWAPUSDT',
+    lastPrice: 1.0,
+    change24hPct: 12,
+    quoteVolume24hUSD: 10_000_000,
+    oiUSD: 6_000_000,
+    fundingRate: -0.0006,
+    whaleCvd: sw,
+  });
+  assert.equal(boosted.cvdWhale.flag, 'STEALTH_ACCUMULATION');
+  assert.match(formatCrimeRadarAlert(boosted), /🕵️ 은닉 고래\(TWAP 쪼개기\)/);
+
+  // WLFI-style: early +9.8% + strong whale CVD accumulation + fresh CEX inflow -> INFLOW_CONFLICT (no false TOP_WARNING)
+  const whaleAcc = {
+    whaleCvdUSD: 42_600, bigCvdUSD: 39_300, shrimpCvdUSD: -108, whaleCount: 2, whaleSharePct: 44.5, divergence: 'ACCUMULATION', trades: 100, totalNotionalUSD: 95_700,
+  };
+  const conflict = scoreCrimeCandidate({
+    symbol: 'WLFIUSDT',
+    lastPrice: 0.0151,
+    change24hPct: 9.8,
+    quoteVolume24hUSD: 2_280_000,
+    oiUSD: 1_950_000,
+    fundingRate: -0.00035,
+    whaleCvd: whaleAcc,
+    onchainEvents: [{ symbol: 'WLFI', kind: 'INSIDER_CEX_INFLOW', timestamp: t0 - 600_000 }],
+    nowMs: t0,
+  });
+  assert.equal(conflict.topWarning, false);
+  assert.equal(conflict.onchainFlag, 'INFLOW_CONFLICT');
+
+  // Stale CEX inflow (> 4h old) does not trigger TOP_WARNING
+  const stale = scoreCrimeCandidate({
+    symbol: 'STALEUSDT',
+    lastPrice: 1.0,
+    change24hPct: 45,
+    quoteVolume24hUSD: 10_000_000,
+    oiUSD: 6_000_000,
+    fundingRate: -0.0005,
+    onchainEvents: [{ symbol: 'STALE', kind: 'INSIDER_CEX_INFLOW', timestamp: t0 - 6 * 3600_000 }],
+    nowMs: t0,
+  });
+  assert.equal(stale.topWarning, false);
+});
+
+
 
 

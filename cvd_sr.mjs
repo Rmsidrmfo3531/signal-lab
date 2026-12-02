@@ -444,7 +444,7 @@ export function formatCvdSrChangeMessage({ symbol, directions = [], markPrice = 
     `현재가 <b>${escHtml(fmtPrice(markPrice))}</b>`,
   ];
 
-  for (const ch of enriched) {
+  const renderItem = ch => {
     const { tier, bar } = ch.style;
     const tfLbl = escHtml(TF_LABEL[ch.tf] || ch.tf);
     const kindKo = ch.kind === 'SUPPORT' ? '지지대' : '저항대';
@@ -482,6 +482,24 @@ export function formatCvdSrChangeMessage({ symbol, directions = [], markPrice = 
     } else {
       lines.push(`<b>${escHtml(fmtPrice(ch.price))}</b> (${dist}) · 강도 ${ch.strength} (${escHtml(fmtUsdCompact(ch.netDeltaUsd))})`);
     }
+  };
+
+  const favs = enriched.filter(x => x.sentiment === 'FAVORABLE');
+  const advs = enriched.filter(x => x.sentiment === 'ADVERSE');
+  const neus = enriched.filter(x => x.sentiment !== 'FAVORABLE' && x.sentiment !== 'ADVERSE');
+  const hasBoth = favs.length > 0 && advs.length > 0;
+
+  if (hasBoth) {
+    lines.push('', `━━ 🟩 <b>유리 (${favs.length}건)</b> ━━`);
+    for (const ch of favs) renderItem(ch);
+    lines.push('', `━━ 🟥 <b>주의 (${advs.length}건)</b> ━━`);
+    for (const ch of advs) renderItem(ch);
+    if (neus.length) {
+      lines.push('', `━━ 🟨 <b>기타 (${neus.length}건)</b> ━━`);
+      for (const ch of neus) renderItem(ch);
+    }
+  } else {
+    for (const ch of enriched) renderItem(ch);
   }
   return lines.join('\n');
 }
