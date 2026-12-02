@@ -407,10 +407,11 @@ test('scalp planned add levels and partial-TP runner status render in tagOrigins
  assert.equal(tagged[1].scalpLadder.runner.bePrice,3.1859);
 
  const html=venuePositionsHTML({mode:'LIVE',venuePositions:tagged},[]);
- assert.ok(html.includes('추매 예정 구간'),html);
- assert.ok(html.includes('1/4 · 102.5 →'),html);
+ assert.ok(html.includes('vp-ladder-row'),html);
+ assert.ok(html.includes('1/4단계'),html);
+ assert.ok(html.includes('<i>2차</i><b>102.5</b>'),html);
  assert.ok(html.includes('반익절 러너'),html);
- assert.ok(html.includes('3.1859'),html);
+ assert.ok(html.includes('<i>본전스탑</i><b>3.1859</b>'),html);
 
  const tg0=formatPositionCell(tagged[0]);
  assert.ok(tg0.includes('단타 1/4단계 · 추매 예정 $102.5'),tg0);
