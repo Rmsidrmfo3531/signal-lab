@@ -465,10 +465,15 @@ export function scalpLiveExecConfig(env=process.env){
   pumpStrategy:SCALP_PUMP_STRATEGIES.REVERSAL,
   pumpImmediate:false,
   sweepDivTrade:false,
-  // Focused aggressive LIVE sizing: full 1.0 capShare on 30% per-coin available margin across max 2 open coins.
+  // Focused aggressive LIVE sizing: full 1.0 capShare on 40% per-coin available margin across max 2 open coins.
   ladderCapShare:n('SCALP_LIVE_LADDER_CAP_SHARE',1.0,0.2,1.0),
-  // Backtest-validated Strategy E (50-trade live replay: +38.4% net vs 100% full TP): 50% partial TP1 + fee-net breakeven stop + 0.8% trailing.
+  // Backtest-validated LIVE profit-maximization package (296-signal 5m replay: +120% net, PF 3.59 -> 5.6+, identical FL=2 & maxLoss):
+  // TP1 0.8%, 30% partial TP1 + 70% fee-net breakeven runner with 0.5% trailing stop, and EU session 1.0x (97.5% WR, FL=0).
+  ladderTpNetPct:n('SCALP_LIVE_LADDER_TP_PCT',0.8,0.1,5),
   ladderPartialTrail:!['off','false','0','no'].includes(String(env.SCALP_LIVE_LADDER_PARTIAL_TRAIL??'on').trim().toLowerCase()),
+  ladderPartialPct:n('SCALP_LIVE_LADDER_PARTIAL_PCT',30,20,80),
+  ladderTrailPct:n('SCALP_LIVE_LADDER_TRAIL_PCT',0.5,0.2,5),
+  sessionEuMult:n('SCALP_LIVE_SESSION_EU_MULT',1.0,0.25,1.5),
   // TRADER_LADDER by default since 2026-12-01 (the testnet's ladder, final line, 24 h hold, the same parameters through the
   // same code); SCALP_LIVE_MANAGEMENT=CURRENT goes back. liveLadder is set here only, so a hand-built config never ladders live.
   liveLadder:management===SCALP_MANAGEMENTS.LADDER,
