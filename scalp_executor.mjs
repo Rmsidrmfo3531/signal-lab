@@ -54,7 +54,7 @@ import {vsaStatus} from './scalp_vsa.mjs';
 import {aiLensHigherTimeframe,aiLensRiskMap,aiLensStatus,LENS_HIGHER_INTERVAL_MS} from './scalp_ai_lens.mjs';
 import {zoneBook,zoneTouches,zoneTagFields,zoneSpanMs,ZONE_PROFILES,ZONE_TOUCH_PCT} from './backtest.mjs';
 import {placeMakerThenMarket,makerLimitPrice,makerChildIds} from './maker_order.mjs';
-import {SCALP_MANAGEMENTS,TRADER_LADDER,scalpManagementOf,atrPct,ladderSpacing,planLadder,ladderZoneBoost,ladderReserve,strongZones,ladderNextAdd,ladderTpPrice,ladderPlannedAdds} from './scalp_ladder.mjs';
+import {SCALP_MANAGEMENTS,TRADER_LADDER,scalpManagementOf,atrPct,ladderSpacing,planLadder,ladderZoneBoost,ladderReserve,strongZones,ladderNextAdd,ladderTpPrice,ladderPlannedAdds,shouldDelayLadderAdd} from './scalp_ladder.mjs';
 import {TWO_PCT_DEFAULTS,TWO_PCT_INTERVAL,TWO_PCT_INTERVAL_MS,detectTwoPctSetup} from './two_pct_strategy.mjs';
 
 export const SCALP_EXEC_STRATEGY='SCALP_REVERSAL';
@@ -370,6 +370,10 @@ export function scalpExecConfig(env=process.env){
   ladderPartialPct:n('SCALP_LADDER_PARTIAL_PCT',50,20,80),
   ladderTrailPct:n('SCALP_LADDER_TRAIL_PCT',0.8,0.2,5),
   ladderRunnerMaxHoldMin:n('SCALP_LADDER_RUNNER_MAX_HOLD_MIN',120,15,720),
+  // Delay 3rd/4th ladder adds by 30s when 5m candle is an adverse marubozu (>65% body) or real-time CVD explodes against us.
+  ladderDelayAdverse:!['off','false','0','no'].includes(String(env.SCALP_LADDER_DELAY_ADVERSE??'on').trim().toLowerCase()),
+  ladderDelayMinStep:n('SCALP_LADDER_DELAY_MIN_STEP',3,2,4),
+  ladderDelayMs:n('SCALP_LADDER_DELAY_MS',30000,5000,180000),
   // 4H/1H high sweep + RSI(14) bearish divergence (TESTNET separate category SWEEP_DIV; never on LIVE).
   sweepDivTrade:!['off','false','0','no'].includes(String(env.SCALP_SWEEP_DIV??'on').trim().toLowerCase()),
   sweepDivTiers:(String(env.SCALP_SWEEP_DIV_TIERS||'TOP,STRONG,VALID').split(',').map(s=>s.trim().toUpperCase()).filter(Boolean)),
@@ -3575,6 +3579,19 @@ export class ScalpExecutor{
   if(!fresh.avg||Math.abs(fresh.size-L.size)>stepQ/2){L.lastReason='POSITION_CHANGED';return}
   const price=pos(fresh.mark)??mark;
   if(dir*(price-next.level)>0){L.lastReason='PRICE_OUTSIDE_BAND';return}
+  const delayMinStep=Number(this.config.ladderDelayMinStep??3);
+  if(this.config.ladderDelayAdverse!==false&&L.filled+1>=delayMinStep){
+   const [bars5m,ofSnap]=await Promise.all([
+    typeof this.candles==='function'?withTimeout(Promise.resolve().then(()=>this.candles(p.symbol,'5m',2)),2000).catch(()=>null):null,
+    typeof this.orderflow==='function'?withTimeout(Promise.resolve().then(()=>this.orderflow(p.symbol)),2000).catch(()=>null):null,
+   ]);
+   const latestBar=Array.isArray(bars5m)&&bars5m.length?bars5m[bars5m.length-1]:null;
+   const chk=shouldDelayLadderAdd({direction:p.direction,filled:L.filled,bar:latestBar,orderflow:ofSnap,minStep:delayMinStep});
+   if(chk.delay){
+    L.lastReason='LADDER_ADD_DELAYED';L.lastDetail=chk.detail;L.retryAfterAt=nowTs+(Number(this.config.ladderDelayMs)||30000);
+    return;
+   }
+  }
   const index=L.filled,boosted=next.zone?ladderZoneBoost(L.units,index):{units:[...L.units],boost:0},units=boosted.units[index];
   // The per-symbol cap: the margin of the fills so far + this step never goes past it.
   const used=L.fills.reduce((t,f)=>t+f.qty*f.price/p.leverage,0),left=L.capUSD-used;

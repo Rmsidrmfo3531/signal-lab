@@ -216,6 +216,7 @@ const G={
  LADDER_RUNNER_TIME:['position','반익절 러너 시간 만료',()=>'1차 반익절 뒤 러너 최대 보유 시간이 지나 잔여 물량을 정리했습니다.'],
  LADDER_MAX_HOLD:['position','추매 보유 만료',S=>`카피식 추매 포지션을 ${n(S.ladderMaxHoldHours)}시간 넘게 보유해 손익과 관계없이 정리했습니다.`],
  LADDER_FINAL_LINE:['position','마지막 선 정리',S=>`추매 ${Array.isArray(S.ladderSteps)?S.ladderSteps.length:'모든'}단계를 다 채운 뒤에도 밀려 손실이 전체 증거금 기준 −${n(S.ladderFinalLineRoePct)}% ROE에 닿아 정리했습니다.`],
+ LADDER_ADD_DELAYED:['position','역방향 급변으로 추매 대기',()=>'3·4차 추매 시점에 5분봉 역방향 장대봉 또는 실시간 CVD 폭발이 감지되어 30초 뒤 재확인합니다.'],
  OVERLAP_4H_1D:['position','4H·1D 매물대 겹침',S=>`4시간·1일 매물대가 ±${n(S.ladderZoneTouchPct)}% 안에서 겹치는 강한 자리라 이 추매를 ${n(S.ladderZoneBoost)}배로 넣었습니다.`],
  TOP_VOLUME_NODE:['position','최대 거래량 매물대',S=>`4시간 또는 1일 거래량 분포에서 가장 큰 매물대(1위)라 이 추매를 ${n(S.ladderZoneBoost)}배로 넣었습니다.`],
  WHALE_BUY_ZONE:['position','고래 매수 매물대 추매',S=>`롱 사다리의 추매 자리가 최근 ${n(S.whaleZoneHours)}시간 고래 매수 매물대(지지)라 4H·1D 강한 매물대처럼 이 추매를 ${n(S.ladderZoneBoost)}배로 넣었습니다.`],
@@ -228,6 +229,7 @@ export const REASON_ALIASES=Object.freeze({
  ENTRY_AT_OR_BELOW_STOP:'ENTRY_AT_OR_BEYOND_STOP',SHORT_NOT_TRADED:'SIDE_OFF',KILL_SWITCH_ON:'KILL_SWITCH',NOT_TESTNET:'SCALP_TESTNET_ONLY',
  GATE_ERROR:'GATE_CLOSED',BALANCE_STALE:'NO_BALANCE',BALANCE_UNAVAILABLE:'NO_BALANCE',INVALID_BUDGET_METRIC:'TESTNET_BUDGET_UNAVAILABLE',
  INVALID_TESTNET_BUDGET:'TESTNET_BUDGET_UNAVAILABLE',READ_FAILED:'TESTNET_BUDGET_UNAVAILABLE',BTC_PUMP_GUARD:'BTC_DUMP_GUARD',LONG_SQUEEZE_GUARD:'SHORT_SQUEEZE_GUARD',
+ ADVERSE_CANDLE:'LADDER_ADD_DELAYED',ADVERSE_CVD:'LADDER_ADD_DELAYED',
  UNKNOWN:'ENTRY_OUTCOME_UNKNOWN',ENTRY_FILL_UNCONFIRMED:'ENTRY_OUTCOME_UNKNOWN',LEVERAGE_NOT_CONFIRMED:'MARGIN_SETUP_FAILED',CROSS_NOT_CONFIRMED:'MARGIN_SETUP_FAILED',
  VENUE_ERROR_101429:'VENUE_POSITION_LIMIT',VENUE_ERROR_100410:'HTTP_429',NO_PROTECTIVE_STOP:'NO_STOP',DAILY_LOSS_CIRCUIT_BREAKER:'DAILY_LOSS_LIMIT',
  FALSE_EXTERNAL_RECOVERED:'POSITION_RECOVERED'});
