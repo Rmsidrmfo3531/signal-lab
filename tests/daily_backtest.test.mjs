@@ -88,10 +88,10 @@ test('DailyBacktestScheduler runs once per KST day at 03:30 KST, replays signals
 
   // Pure simulateLadderReplay also detects -75% ROE FINAL_LINE stop cleanly
   const flRes = simulateLadderReplay(
-    { at: tSig1, symbol: 'BADUSDT', direction: 'SHORT', plan: { entry: 100, leverage: 10, spacingPct: 2.5 } },
+    { at: tSig1, symbol: 'BADUSDT', direction: 'SHORT', plan: { entry: 100, leverage: 10, spacingPct: 3.0 } },
     [
-      { t: tSig1, o: 100.5, h: 103, l: 100.5, c: 102.5 },
-      { t: tSig1 + 5 * 60_000, o: 102.5, h: 118, l: 102.5, c: 117 },
+      { t: tSig1, o: 101.0, h: 103.2, l: 101.0, c: 103.0 },
+      { t: tSig1 + 5 * 60_000, o: 103.0, h: 118, l: 103.0, c: 117 },
     ],
     { tpNetPct: 0.8, partialPct: 30, trailPct: 0.5, euMult: 1.0, delay34: true },
   );

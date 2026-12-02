@@ -80,7 +80,8 @@ test('defaults: TRADER_LADDER, AVAILABLE basis, no $ cap, 40 % / 90 % / max 3 op
  const t=scalpExecConfig({});
  assert.equal(c.management,'TRADER_LADDER');assert.equal(c.liveLadder,true);assert.equal(c.capitalBasis,'AVAILABLE');assert.equal(c.balanceCapUSD,0);
  assert.equal(c.maxMarginPct,40);assert.equal(c.maxTotalMarginPct,90);assert.equal(c.ladderCapShare,0.80);
- for(const k of ['ladderSpacingMinPct','ladderMaxHoldMin','ladderMakerWaitMs','emergencyStopRoePct','scoreTierSizing','sessionWeighting','stopLossEnabled'])assert.deepEqual(c[k],t[k],k);
+ for(const k of ['ladderMaxHoldMin','ladderMakerWaitMs','emergencyStopRoePct','scoreTierSizing','sessionWeighting','stopLossEnabled'])assert.deepEqual(c[k],t[k],k);
+ assert.deepEqual(c.ladderSteps,[2,2,4,6]);assert.equal(c.ladderSpacingMinPct,3.0);assert.equal(c.ladderSpacingAtrMult,1.1);
  assert.equal(c.ladderTpNetPct,0.8);assert.equal(c.ladderPartialPct,30);assert.equal(c.ladderTrailPct,0.5);assert.equal(c.sessionEuMult,1.0);
  assert.deepEqual(c.scoreTierMults,{B:0.9,'B+':1.0,A:1.0,'A+':1.25,S:1.4});
  assert.equal(c.ladderMaxHoldMin,1440);assert.equal(c.emergencyStopRoePct,75);
@@ -225,17 +226,18 @@ test('after the day-loss stop the final line and the 24 h close still run; a swi
   assert.equal(addOrders(v).length,0);assert.equal(p.ladder.filled,1)}
 });
 
-test('entry: the testnet ladder through the same code (40 % ceiling, LIVE capShare 80 % = 32 % A-base, 2·2·4·8), and the venue stop at -85 % ROE',async()=>{
+test('entry: the testnet ladder through the same code (40 % ceiling, LIVE capShare 80 % = 32 % A-base, 2·2·4·6), and the venue stop at -85 % ROE',async()=>{
  const v=fakeVenue(),events=[],ex=makeExec({v,events});
  const st=await ex.scan(T0);assert.equal(st.entered,1,JSON.stringify(ex.store.skips));
  const p=ex.store.open[0];
  assert.equal(p.mode,'LIVE');assert.equal(p.management,'TRADER_LADDER');assert.equal(p.capitalBasisUSD,1600,'sized on the available margin, not the $2,000 equity');
- assert.deepEqual(p.ladder.units,[...TRADER_LADDER.steps]);
- assert.equal(p.ladder.symbolCapUSD,512);assert.equal(p.ladder.unitMarginUSD,32);assert.equal(p.ladder.reserveMarginUSD,512);
- assert.ok(Math.abs(p.initialMarginUSD-64)<.3,`first entry 2 units = $64, got ${p.initialMarginUSD}`);
+ assert.deepEqual(p.ladder.units,[2,2,4,6]);
+ assert.equal(p.ladder.symbolCapUSD,512);assert.ok(Math.abs(p.ladder.unitMarginUSD-512/14)<1e-4);assert.equal(p.ladder.reserveMarginUSD,512);
+ assert.ok(Math.abs(p.initialMarginUSD-(512*2/14))<.3,`first entry 2/14 units = $73.14, got ${p.initialMarginUSD}`);
  assert.equal(p.ladder.finalLineRoePct,75);assert.equal(p.ladder.maxHoldMin,1440);assert.equal(p.ladder.tpNetPct,0.8);
- // The testnet executor with the same basis & capShare (0.5) & maxMarginPct (20%) & tpPct (0.6%) plans the identical ladder as LIVE with matching overrides.
- const lv5=fakeVenue(),lx5=makeExec({v:lv5,env:{SCALP_LIVE_MAX_MARGIN_PCT:'20',SCALP_LIVE_LADDER_CAP_SHARE:'0.5',SCALP_LIVE_LADDER_TP_PCT:'0.6'}});
+ assert.ok(p.ladder.spacingPct>=3.0,`LIVE min spacing >= 3.0%, got ${p.ladder.spacingPct}`);
+ // The testnet executor with the same basis & capShare (0.5) & maxMarginPct (20%) & steps & spacing & tpPct plans the identical ladder as LIVE with matching overrides.
+ const lv5=fakeVenue(),lx5=makeExec({v:lv5,env:{SCALP_LIVE_MAX_MARGIN_PCT:'20',SCALP_LIVE_LADDER_CAP_SHARE:'0.5',SCALP_LIVE_LADDER_TP_PCT:'0.6',SCALP_LIVE_LADDER_STEPS:'2,2,4,8',SCALP_LIVE_LADDER_SPACING_MIN_PCT:'2.5',SCALP_LIVE_LADDER_SPACING_ATR_MULT:'1.0'}});
  await lx5.scan(T0);const p5=lx5.store.open[0];assert.ok(p5);
  const tv=fakeVenue({mode:'TESTNET'}),tx=makeExec({v:tv,live:false,env:{SCALP_DAILY_LOSS_PCT:'10'},balance:{equity:1600,available:1600}});
  await tx.scan(T0);const q=tx.store.open[0];assert.ok(q,JSON.stringify(tx.store.skips));
@@ -248,16 +250,16 @@ test('entry: the testnet ladder through the same code (40 % ceiling, LIVE capSha
  assert.equal(tv.calls.filter(c=>c.type==='STOP_MARKET').length,0,'no venue stop on the testnet (unchanged)');
  // Report: the first-entry margin and the ladder plan, numbers only.
  const sum=ledgerSummary({open:[p],closed:[],events:[]},{now:T0});
- assert.ok(Math.abs(sum.open[0].initialMarginUSD-64)<.3);assert.equal(sum.open[0].capitalBasisUSD,1600);assert.equal(sum.open[0].management,'TRADER_LADDER');
- assert.deepEqual(sum.open[0].ladder.units,[2,2,4,8]);assert.equal(sum.open[0].ladder.unitMarginUSD,32);assert.equal(sum.open[0].ladder.reserveMarginUSD,512);assert.ok(sum.open[0].ladder.firstFillMarginUSD>63);
+ assert.ok(Math.abs(sum.open[0].initialMarginUSD-(512*2/14))<.3);assert.equal(sum.open[0].capitalBasisUSD,1600);assert.equal(sum.open[0].management,'TRADER_LADDER');
+ assert.deepEqual(sum.open[0].ladder.units,[2,2,4,6]);assert.ok(Math.abs(sum.open[0].ladder.unitMarginUSD-512/14)<1e-4);assert.equal(sum.open[0].ladder.reserveMarginUSD,512);assert.ok(sum.open[0].ladder.firstFillMarginUSD>72);
  const rt=ex.runtimeSummary();assert.equal(rt.sizing.capitalBasis,'AVAILABLE');assert.equal(rt.sizing.basisUSD,1600);assert.equal(rt.sizing.accountEquityUSD,2000);assert.equal(rt.sizing.maxMarginPct,40);assert.equal(rt.management,'TRADER_LADDER');
- assert.ok(Math.abs(rt.ladderPositions[0].initialMarginUSD-64)<.3);
+ assert.ok(Math.abs(rt.ladderPositions[0].initialMarginUSD-(512*2/14))<.3);
 });
 
 test('the basis is the available margin itself, with no $500 cap any more; an explicit SCALP_LIVE_CAPITAL_CAP_USD still caps it',async()=>{
  const v=fakeVenue(),ex=makeExec({v,env:{SCALP_LIVE_DAILY_LOSS_PCT:'15'},balance:{equity:5000,available:4000}});
  await ex.scan(T0);const p=ex.store.open[0];
- assert.equal(p.capitalBasisUSD,4000,'no $500 cap any more');assert.equal(p.ladder.unitMarginUSD,80);
+ assert.equal(p.capitalBasisUSD,4000,'no $500 cap any more');assert.ok(Math.abs(p.ladder.unitMarginUSD-(4000*.4*.8/14))<1e-4);
  const v2=fakeVenue(),ex2=makeExec({v:v2,env:{SCALP_LIVE_DAILY_LOSS_PCT:'15',SCALP_LIVE_CAPITAL_CAP_USD:'500'},balance:{equity:5000,available:4000}});
  await ex2.scan(T0);assert.equal(ex2.store.open[0].capitalBasisUSD,500,'an explicit cap still applies');
 });
@@ -391,7 +393,7 @@ test('entry selection = the testnet: the live config differs only in the live-on
  const LIVE_ONLY=new Set(['mode','allowLive','liveLadder','capitalBasis','dailyRealizedLossPct',
   'maxOpen','maxSameSide','maxOpenWhenAdding','maxMarginPct','maxTotalMarginPct',
   'hardStopRoePct','minFreeAccountMarginPct','maxSpreadPct','preFundingWindowMin','preFundingExtremePct','scaleInMarketFallback','scaleInRetrySlippagePct',
-  'ladderCapShare','ladderTpNetPct','ladderPartialTrail','ladderPartialPct','ladderTrailPct','sessionEuMult','scoreTierMults','pumpQuick','pumpQuickSides','pumpStrategy','sweepDivTrade']);
+  'ladderSteps','ladderSpacingMinPct','ladderSpacingAtrMult','ladderCapShare','ladderTpNetPct','ladderPartialTrail','ladderPartialPct','ladderTrailPct','sessionEuMult','scoreTierMults','pumpQuick','pumpQuickSides','pumpStrategy','sweepDivTrade']);
  for(const env of [{},{SCALP_MIN_SCORE:'75',SCALP_SCORE_TIERS:'78,83,88,93',SCALP_MAX_OPEN:'6',SCALP_MAX_SAME_SIDE:'3',SCALP_EXEC_TREND_FILTER:'on',SCALP_ZONE_SIGNALS:'off',SCALP_UNIVERSE_SIZE:'80',
   SCALP_SYMBOL_LOSS_COOLDOWN_MIN:'60',SCALP_SYMBOL_DAILY_MAX_LOSSES:'3',SCALP_SESSION_EU_MULT:'0.6',SCALP_WATCHLIST:'XRPUSDT',SCALP_WHALE_ZONE_HOURS:'6',SCALP_EXEC_SIDES:'LONG',SCALP_LEVERAGE:'8'}]){
   const t=scalpExecConfig(env),l=scalpLiveExecConfig({...env,SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN});
@@ -565,4 +567,43 @@ test('Strategy E (LIVE default): 30% partial TP1 at +0.8% activates runner with 
   assert.equal(v.st.amt,0);
  }
 });
+
+test('scalp positions expose entry reason, score, and grade across venue_positions, Telegram /pos, #real, and #live UI',async()=>{
+ const {tagOrigins,scalpEntryMeta}=await import('../venue_positions.mjs');
+ const {formatPositionCell}=await import('../account_alerts.mjs');
+ const {venuePositionsHTML,copyHTML,scalpPositionCardHTML,testnetClosedHTML,setTestnetPage}=await import('../public/live_control.js');
+ const scalpPos={
+  id:'sp-1',symbol:'FIGHTIDUSDT',venueSymbol:'FIGHTID-USDT',direction:'LONG',status:'OPEN',openedAt:T0-600000,
+  kind:'MOVE_REVERSAL',management:'TRADER_LADDER',interval:'5m',avg:0.0235,mark:0.0238,size:1000,leverage:5,unrealized:1.5,
+  trend4h:'up',evidence:{movePct:13.6,retracedPct:29.3,rejection:'WICK',interval:'5m'},
+  scalpScore:{score:84,grade:'A',summary:'84점(A급) · 급변25·4H20',shortBreakdown:'급변25·4H20',breakdown:{movePct:25,trend4h:20},orderflow:{summaryKo:'CVD 강한반전 +36%'},effectiveMult:1.25,session:{labelKo:'미국·야간장'}},
+  ladder:{units:[2,2,4,6],filled:1,state:'WATCH',spacingPct:3.0,lastFill:0.0235,size:1000},
+  ladderView:{step:1,of:4,tpPrice:0.02375,tpNetPct:0.8,nextAdd:{price:0.02279}},
+ };
+ // 1) scalpEntryMeta & tagOrigins
+ const meta=scalpEntryMeta(scalpPos);
+ assert.equal(meta.score,84);assert.equal(meta.grade,'A');
+ assert.match(meta.reason,/5m 급락 −13\.6% 되돌림 29%\(꼬리\)/);
+ assert.match(meta.reason,/4H 상승/);assert.match(meta.reason,/CVD 강한반전 \+36%/);
+ const tagged=tagOrigins([{symbol:'FIGHTIDUSDT',venueSymbol:'FIGHTID-USDT',direction:'LONG',size:1000,avg:0.0235,mark:0.0238,margin:4.7,unrealized:1.5,roePct:31.9,leverage:5,marginMode:'CROSSED'}],[],[scalpPos]);
+ assert.equal(tagged[0].origin,'scalp');assert.equal(tagged[0].scalpMeta.score,84);assert.equal(tagged[0].scalpMeta.grade,'A');
+ // 2) Telegram /pos formatPositionCell
+ const tg=formatPositionCell(tagged[0]);
+ assert.match(tg,/🎯 단타 <b>84점\(A급\)<\/b> · 5m 급락 −13\.6% 되돌림 29%\(꼬리\) · 4H 상승 · CVD 강한반전 \+36%/);
+ assert.match(tg,/📍 단타 1\/4단계 · 추매 예정/);
+ // 3) #real Open (venuePositionsHTML)
+ const vpHtml=venuePositionsHTML({mode:'LIVE',venuePositions:tagged,liveScalp:{mode:'LIVE',positions:[scalpPos],settings:{}}},[]);
+ assert.match(vpHtml,/84점 A급/);assert.match(vpHtml,/진입 이유/);assert.match(vpHtml,/5m 급락 −13\.6% 되돌림 29%\(꼬리\)/);
+ // 4) #real Closed (copyHTML)
+ const closedRec={...scalpPos,status:'CLOSED',closedAt:T0,netUSD:12.34,netSource:'EXCHANGE',adds:0,closeReason:'LADDER_TAKE_PROFIT',closeReasonKo:'익절'};
+ const realHtml=copyHTML({mode:'LIVE',enabled:true,armed:true,sizing:'FIRST_1USD',marginUSD:1,maxAdds:4,maxTotalMarginPct:90,ledgerLossPct:50,positions:[],closed:[],events:[],liveScalp:{mode:'LIVE',armed:true,positions:[],closed:[closedRec],settings:{}}});
+ assert.match(realHtml,/84점 A급/);assert.match(realHtml,/진입 · 5m 급락 −13\.6% 되돌림 29%\(꼬리\)/);
+ // 5) #live Testnet Open (scalpPositionCardHTML) & Closed (testnetClosedHTML)
+ const tnCard=scalpPositionCardHTML(scalpPos);
+ assert.match(tnCard,/84점 A급/);assert.match(tnCard,/진입 이유/);assert.match(tnCard,/5m 급락 −13\.6% 되돌림 29%\(꼬리\)/);
+ setTestnetPage(0);
+ const tnClosed=testnetClosedHTML({closed:[],scalp:{closed:[closedRec]}});
+ assert.match(tnClosed,/84점 A급/);assert.match(tnClosed,/진입 · 5m 급락 −13\.6% 되돌림 29%\(꼬리\)/);
+});
+
 

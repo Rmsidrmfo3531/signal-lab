@@ -399,6 +399,7 @@ export const SCALP_LIVE_CONFIRM_TOKEN='REAL_MONEY_SCALP';
 // no pump trades) are unchanged.
 export const SCALP_LIVE_DEFAULTS=Object.freeze({management:SCALP_MANAGEMENTS.LADDER,capitalBasis:'AVAILABLE',balanceCapUSD:0,maxMarginPct:40,maxTotalMarginPct:90});
 export const SCALP_LIVE_SCORE_TIER_MULTS=Object.freeze({B:0.9,'B+':1.0,A:1.0,'A+':1.25,S:1.4});
+export const SCALP_LIVE_LADDER_STEPS=Object.freeze([2,2,4,6]);
 /** SCALP_LIVE_CAPITAL_BASIS: AVAILABLE (default; the free margin now) or EQUITY (the account equity). Anything else = AVAILABLE,
  * never more than the equity basis. */
 export function scalpLiveCapitalBasis(value){
@@ -408,6 +409,11 @@ export function scalpLiveCapitalBasis(value){
 export function scalpLiveManagementOf(value){
  return String(value??'').trim().toUpperCase()===SCALP_MANAGEMENTS.CURRENT?SCALP_MANAGEMENTS.CURRENT:SCALP_MANAGEMENTS.LADDER;
 }
+function parseLadderSteps(raw,fallback){
+ if(raw==null||String(raw).trim()==='')return [...fallback];
+ const arr=String(raw).split(',').map(v=>Number(v.trim())).filter(v=>Number.isFinite(v)&&v>0);
+ return arr.length>=2&&arr.length<=8?arr:[...fallback];
+}
 // The env names read by the real-account scalp for its size, management and rails: a set one replaces the default above
 // (report: names only, never values of anything else).
 // The live-only names first, then the ones shared with the testnet that the live config inherits (the ladder, its final line,
@@ -415,7 +421,7 @@ export function scalpLiveManagementOf(value){
 export const SCALP_LIVE_SIZING_ENV=Object.freeze(`SCALP_LIVE_MANAGEMENT SCALP_LIVE_CAPITAL_BASIS SCALP_LIVE_CAPITAL_CAP_USD SCALP_LIVE_MAX_MARGIN_PCT SCALP_LIVE_MAX_TOTAL_MARGIN_PCT
  SCALP_LIVE_TARGET_MARGIN_PCT SCALP_LIVE_MIN_SCORE SCALP_LIVE_MAX_OPEN SCALP_LIVE_MAX_SAME_SIDE SCALP_LIVE_MAX_OPEN_WHEN_ADDING SCALP_LIVE_DAILY_REALIZED_LOSS_PCT SCALP_LIVE_DAILY_LOSS_PCT SCALP_LIVE_HARD_STOP_ROE_PCT SCALP_LIVE_MIN_FREE_MARGIN_PCT
  SCALP_LIVE_MAX_SPREAD_PCT SCALP_LIVE_PRE_FUNDING_WINDOW_MIN SCALP_LIVE_PRE_FUNDING_EXTREME_PCT SCALP_LIVE_SCALE_IN_MARKET_FALLBACK SCALP_LIVE_SCALE_IN_RETRY_SLIP_PCT SCALP_LIVE_PUMP_ALERTS
- SCALP_LIVE_LADDER_CAP_SHARE SCALP_LIVE_LADDER_TP_PCT SCALP_LIVE_LADDER_PARTIAL_TRAIL SCALP_LIVE_LADDER_PARTIAL_PCT SCALP_LIVE_LADDER_TRAIL_PCT SCALP_LIVE_SESSION_EU_MULT SCALP_LADDER_PARTIAL_PCT SCALP_LADDER_TRAIL_PCT SCALP_LADDER_RUNNER_MAX_HOLD_MIN
+ SCALP_LIVE_LADDER_STEPS SCALP_LIVE_LADDER_SPACING_MIN_PCT SCALP_LIVE_LADDER_SPACING_ATR_MULT SCALP_LIVE_LADDER_CAP_SHARE SCALP_LIVE_LADDER_TP_PCT SCALP_LIVE_LADDER_PARTIAL_TRAIL SCALP_LIVE_LADDER_PARTIAL_PCT SCALP_LIVE_LADDER_TRAIL_PCT SCALP_LIVE_SESSION_EU_MULT SCALP_LADDER_PARTIAL_PCT SCALP_LADDER_TRAIL_PCT SCALP_LADDER_RUNNER_MAX_HOLD_MIN
  SCALP_STOP_LOSS SCALP_EMERGENCY_STOP_ROE_PCT SCALP_LADDER_SPACING_MIN_PCT SCALP_LADDER_TP_PCT SCALP_LADDER_MAX_HOLD_MIN SCALP_LADDER_MAKER_WAIT_MS SCALP_LEVERAGE SCALP_ADAPTIVE_LEVERAGE
  SCALP_MIN_SCORE SCALP_SCORE_TIERS SCALP_SCORE_TIER_SIZING SCALP_SESSION_WEIGHTING SCALP_SESSION_EU_MULT SCALP_SESSION_US_MULT SCALP_MAKER_ENTRY SCALP_MAKER_EXIT SCALP_RISK_PCT`.split(/\s+/).filter(Boolean));
 
@@ -430,6 +436,7 @@ export function scalpLiveExecConfig(env=process.env){
  const mode=wantLive&&confirmed?'LIVE':'OFF';
  const refused=wantLive&&!confirmed?'LIVE_CONFIRM_REQUIRED':(raw===''||raw==='OFF'||raw==='LIVE'?null:'MODE_INVALID');
  const management=scalpLiveManagementOf(env.SCALP_LIVE_MANAGEMENT);
+ const hasBaseSpacing=env.SCALP_LADDER_SPACING_MIN_PCT!==undefined&&String(env.SCALP_LADDER_SPACING_MIN_PCT).trim()!=='';
  return {
   ...base,
   mode,
@@ -473,6 +480,11 @@ export function scalpLiveExecConfig(env=process.env){
   // and lets 3 step-1 coins fit cleanly under the 90% total margin cap.
   ladderCapShare:n('SCALP_LIVE_LADDER_CAP_SHARE',0.80,0.2,1.0),
   scoreTierMults:{...SCALP_LIVE_SCORE_TIER_MULTS},
+  // Chronological 349-signal portfolio backtest (10d, H1/H2/leave-one-out verified):
+  // steps [2,2,4,6] (1:1:2:3, 14u) + spacing >= 3.0% / 1.1x ATR(1H) cuts MDD 44.5% -> 21.1% and lifts PF 2.48 -> 3.95.
+  ladderSteps:parseLadderSteps(env.SCALP_LIVE_LADDER_STEPS,SCALP_LIVE_LADDER_STEPS),
+  ladderSpacingMinPct:n('SCALP_LIVE_LADDER_SPACING_MIN_PCT',hasBaseSpacing?base.ladderSpacingMinPct:3.0,.3,10),
+  ladderSpacingAtrMult:n('SCALP_LIVE_LADDER_SPACING_ATR_MULT',1.1,0.5,3),
   // Backtest-validated LIVE profit-maximization package (296-signal 5m replay: +120% net, PF 3.59 -> 5.6+, identical FL=2 & maxLoss):
   // TP1 0.8%, 30% partial TP1 + 70% fee-net breakeven runner with 0.5% trailing stop, and EU session 1.0x (97.5% WR, FL=0).
   ladderTpNetPct:n('SCALP_LIVE_LADDER_TP_PCT',0.8,0.1,5),
@@ -492,7 +504,7 @@ export function scalpLiveConfigSummary(c,env=process.env){
  return {mode:c?.mode??'OFF',refused:c?.refused??null,management:c?.management??null,capitalBasis:c?.capitalBasis??null,balanceCapUSD:Number(c?.balanceCapUSD)>0?Number(c.balanceCapUSD):null,
   maxMarginPct:c?.maxMarginPct??null,maxTotalMarginPct:c?.maxTotalMarginPct??null,minScore:c?.minScore??null,dailyRealizedLossPct:c?.dailyRealizedLossPct??null,dailyLossPct:c?.dailyLossPct??null,maxOpen:c?.maxOpen??null,maxSameSide:c?.maxSameSide??null,maxOpenWhenAdding:c?.maxOpenWhenAdding??null,
   hardStopRoePct:c?.hardStopRoePct??null,minFreeAccountMarginPct:c?.minFreeAccountMarginPct??null,maxSpreadPct:c?.maxSpreadPct??null,stopLossEnabled:c?.stopLossEnabled!==false,
-  finalLineRoePct:c?.emergencyStopRoePct??null,ladderSteps:[...TRADER_LADDER.steps],ladderCapShare:c?.ladderCapShare??TRADER_LADDER.capShare??1,ladderSpacingMinPct:c?.ladderSpacingMinPct??null,ladderTpNetPct:c?.ladderTpNetPct??null,ladderMaxHoldMin:c?.ladderMaxHoldMin??null,
+  finalLineRoePct:c?.emergencyStopRoePct??null,ladderSteps:[...(c?.ladderSteps??TRADER_LADDER.steps)],ladderCapShare:c?.ladderCapShare??TRADER_LADDER.capShare??1,ladderSpacingMinPct:c?.ladderSpacingMinPct??null,ladderSpacingAtrMult:c?.ladderSpacingAtrMult??TRADER_LADDER.spacingAtrMult,ladderTpNetPct:c?.ladderTpNetPct??null,ladderMaxHoldMin:c?.ladderMaxHoldMin??null,
   ladderPartialTrail:c?.ladderPartialTrail===true,ladderPartialPct:c?.ladderPartialPct??null,ladderTrailPct:c?.ladderTrailPct??null,ladderRunnerMaxHoldMin:c?.ladderRunnerMaxHoldMin??null,
   scoreTierMults:c?.scoreTierMults?{...c.scoreTierMults}:null,
   pumpAlerts:c?.pumpAlerts===true,pumpQuick:c?.pumpQuick===true,scaleInMarketFallback:c?.scaleInMarketFallback!==false,scaleInRetrySlippagePct:c?.scaleInRetrySlippagePct??null,
@@ -1881,9 +1893,10 @@ export class ScalpExecutor{
   const capShare=Number(this.config.ladderCapShare)>0?Number(this.config.ladderCapShare):(TRADER_LADDER.capShare??1);
   const symbolCapUSD=fullSymbolCapUSD*capShare;
   const roomUSD=Math.min((shared?.marginCapUSD??funds.equity*this.config.maxTotalMarginPct/100)-(shared?.marginUSD??this.#usedMargin()),funds.available!=null?funds.available*.9:Infinity);
-  const lad=planLadder({symbolCapUSD,maxCapUSD:fullSymbolCapUSD,roomUSD,leverage:lev,price:plan.entry,quantityStep:c.quantityStep,minQty:c.minQuantityBase,minNotional:c.minNotionalUSDT,sizeMult});
+  const steps=Array.isArray(this.config.ladderSteps)&&this.config.ladderSteps.length>=2?this.config.ladderSteps:TRADER_LADDER.steps;
+  const lad=planLadder({symbolCapUSD,maxCapUSD:fullSymbolCapUSD,roomUSD,leverage:lev,price:plan.entry,quantityStep:c.quantityStep,minQty:c.minQuantityBase,minNotional:c.minNotionalUSDT,sizeMult,steps});
   if(!lad.ok)return {ok:false,reason:lad.reason,detail:lad.reason==='LADDER_BELOW_MINIMUM'?`첫 진입 최소 $${lad.minUnitMarginUSD} · 한도 $${lad.capUSD}`:null};
-  const sp=ladderSpacing({atrPct:await this.#atr1h(u.symbol),leverage:lev,finalLineRoePct:finalLine,minPct:this.config.ladderSpacingMinPct});
+  const sp=ladderSpacing({atrPct:await this.#atr1h(u.symbol),leverage:lev,finalLineRoePct:finalLine,minPct:this.config.ladderSpacingMinPct,atrMult:this.config.ladderSpacingAtrMult??TRADER_LADDER.spacingAtrMult});
   const reservePct=(SCALP_EXEC_COSTS.spreadBps+SCALP_EXEC_COSTS.slippageBps)/1e4+SCALP_EXEC_COSTS.fundingRate;
   const reserve=ladderReserve({totalMarginUSD:lad.totalMarginUSD,leverage:lev,finalLineRoePct:finalLine,takerRate:plan.takerRate,reservePct});
   const tpNetPct=trigger===SCALP_TRIGGERS.PUMP?(this.config.pumpLadderTpNetPct??2):this.config.ladderTpNetPct;
@@ -4295,7 +4308,7 @@ export class ScalpExecutor{
     scaleIn:c.scaleIn===true,scaleInMarginRatio:c.stopLossEnabled===false?null:1,stopLossEnabled:c.stopLossEnabled!==false,repeatedScaleIn:c.scaleIn===true&&c.stopLossEnabled===false&&this.#management()!==SCALP_MANAGEMENTS.LADDER,
     // TRADER_LADDER (scalp_ladder.mjs): the settings the screen and the reason glossary show.
     management:this.#management(),managementConfigured:c.management??SCALP_MANAGEMENTS.LADDER,managementSince:this.managementScope().since,
-    ladderSteps:[...TRADER_LADDER.steps],ladderTotalUnits:TRADER_LADDER.totalUnits,ladderCapShare:c.ladderCapShare??TRADER_LADDER.capShare??1,ladderSpacingMinPct:c.ladderSpacingMinPct??TRADER_LADDER.spacingMinPct,ladderSpacingAtrMult:TRADER_LADDER.spacingAtrMult,
+    ladderSteps:[...(c.ladderSteps??TRADER_LADDER.steps)],ladderTotalUnits:(c.ladderSteps??TRADER_LADDER.steps).reduce((s,v)=>s+Number(v||0),0),ladderCapShare:c.ladderCapShare??TRADER_LADDER.capShare??1,ladderSpacingMinPct:c.ladderSpacingMinPct??TRADER_LADDER.spacingMinPct,ladderSpacingAtrMult:c.ladderSpacingAtrMult??TRADER_LADDER.spacingAtrMult,
     ladderTpNetPct:c.ladderTpNetPct??TRADER_LADDER.tpNetPct,pumpLadderTpNetPct:c.pumpLadderTpNetPct??2,ladderMaxHoldMin:c.ladderMaxHoldMin??TRADER_LADDER.maxHoldMin,ladderMaxHoldHours:+((c.ladderMaxHoldMin??TRADER_LADDER.maxHoldMin)/60).toFixed(1),
     ladderFinalLineRoePct:c.emergencyStopRoePct??75,ladderZoneTouchPct:TRADER_LADDER.zoneTouchPct,ladderZoneMinRejections:TRADER_LADDER.zoneMinRejections,ladderZoneBoost:TRADER_LADDER.zoneBoost,ladderSource:{...TRADER_LADDER.source}},
    pumpWatch:[...this.pumpWatch.values()].map(w=>({symbol:w.symbol,direction:w.direction,until:w.until,tries:w.tries,lastReason:w.lastReason??null})),

@@ -113,6 +113,12 @@ export function formatPositionCell(p){
  // Partial closes of a still-open position, after fees and funding (user 2026-11-30, BTW).
  const realized=roNet!=null&&(ro.closes>0||roNet!==0)?` │ 실현 ${escHtml(tabMinus(`${roNet>=0?'+':'-'}$${Math.abs(roNet).toFixed(2)}`))} (수수료 포함)`:'';
  const line2=`   <b>${escHtml(pnl)}</b>${roe?` │ ${escHtml(roe)}`:''}${realized}`;
+ const sm=p?.origin==='scalp'?p?.scalpMeta:null;
+ let metaLine='';
+ if(sm&&(Number.isFinite(Number(sm.score))||sm.grade||sm.reason)){
+  const scTxt=sm.score!=null&&Number.isFinite(Number(sm.score))?`${Number(sm.score)}점${sm.grade?`(${sm.grade}급)`:''}`:(sm.grade?`${sm.grade}급`:'');
+  metaLine=`\n   🎯 단타${scTxt?` <b>${escHtml(scTxt)}</b>`:''}${sm.reason?` · ${escHtml(sm.reason)}`:''}`;
+ }
  const sl=p?.origin==='scalp'?p?.scalpLadder:null;
  let line3='';
  if(sl){
@@ -126,7 +132,7 @@ export function formatPositionCell(p){
    line3=`\n   📍 단타 ${sl.step}/${sl.of}단계 · 추매 완료`;
   }
  }
- return `${line1}\n${line2}${line3}`;
+ return `${line1}\n${line2}${metaLine}${line3}`;
 }
 
 export function formatPositionsTable(positions=[]){
