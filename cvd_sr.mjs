@@ -23,6 +23,7 @@ export const CVD_SR_ALERT_MAX_DIST = Object.freeze(
 
 export const CVD_SR_STRONG_ENTER = 70;
 export const CVD_SR_STRONG_EXIT = 58;
+export const CVD_SR_CORE_MIN = 80;
 export const CVD_SR_MEDIUM_MIN = 45;
 const SYMBOL_CACHE_TTL_MS = 90_000;
 const ALERT_COOLDOWN_MS = 20 * 60_000;
@@ -502,8 +503,9 @@ export function formatCvdSrChangeMessage({ symbol, directions = [], markPrice = 
     for (const ch of enriched) renderItem(ch);
   }
 
-  // Append full post-change active resistance/support price ladder
+  // Append post-change core bright-white walls only (strength >= CVD_SR_CORE_MIN, excluding weak/medium walls)
   if (activeZones && typeof activeZones === 'object') {
+    const minStr = CVD_SR_CORE_MIN;
     const collectSide = kind => {
       const raw = [];
       for (const tf of CVD_SR_TIMEFRAMES) {
@@ -511,9 +513,10 @@ export function formatCvdSrChangeMessage({ symbol, directions = [], markPrice = 
         const tier = (CVD_SR_TF_STYLE[tf.key] || CVD_SR_TF_STYLE.LIVE).tier;
         for (const z of list) {
           const px = Number(z?.price ?? z?.centerPrice);
-          if (!(px > 0)) continue;
+          const str = Number(z?.strength) || 0;
+          if (!(px > 0) || str < minStr) continue;
           const distPct = markPrice > 0 ? ((px - markPrice) / markPrice) * 100 : Number(z?.distPct);
-          raw.push({ price: px, tf: TF_LABEL[tf.key] || tf.key, tier, distPct, strength: Number(z?.strength) || 0 });
+          raw.push({ price: px, tf: TF_LABEL[tf.key] || tf.key, tier, distPct, strength: str });
         }
       }
       // Sort by price descending (high -> low), merge near-duplicate levels within 0.35%
@@ -523,19 +526,20 @@ export function formatCvdSrChangeMessage({ symbol, directions = [], markPrice = 
         const last = merged.at(-1);
         if (last && Math.abs(last.price - item.price) / Math.max(last.price, 1e-12) <= 0.0035) {
           if (!last.tfs.some(x => x.tf === item.tf)) last.tfs.push({ tf: item.tf, tier: item.tier });
+          if (item.strength > last.maxStrength) last.maxStrength = item.strength;
           if (item.tier > last.maxTier) {
             last.maxTier = item.tier;
             last.price = item.price;
             last.distPct = item.distPct;
           }
         } else {
-          merged.push({ price: item.price, distPct: item.distPct, tfs: [{ tf: item.tf, tier: item.tier }], maxTier: item.tier });
+          merged.push({ price: item.price, distPct: item.distPct, tfs: [{ tf: item.tf, tier: item.tier }], maxTier: item.tier, maxStrength: item.strength });
         }
       }
-      // Keep closest 6 levels to markPrice (then sort high -> low for clean ladder display)
+      // Keep closest 4 core walls to markPrice (then sort high -> low for clean ladder display)
       const closest = markPrice > 0
-        ? [...merged].sort((a, b) => Math.abs(a.price - markPrice) - Math.abs(b.price - markPrice)).slice(0, 6)
-        : merged.slice(0, 6);
+        ? [...merged].sort((a, b) => Math.abs(a.price - markPrice) - Math.abs(b.price - markPrice)).slice(0, 4)
+        : merged.slice(0, 4);
       return closest.sort((a, b) => b.price - a.price);
     };
 
@@ -546,20 +550,21 @@ export function formatCvdSrChangeMessage({ symbol, directions = [], markPrice = 
         ? `${lv.distPct >= 0 ? '+' : '−'}${Math.abs(lv.distPct).toFixed(1)}%`
         : '—';
       const tfTag = escHtml([...lv.tfs].sort((a, b) => b.tier - a.tier).map(x => x.tf).join('·'));
-      return `<b>${escHtml(fmtPrice(lv.price))}</b> (${dist}) [${tfTag}]`;
+      const fire = lv.maxStrength >= 90 ? '🔥 ' : '';
+      return `${fire}<b>${escHtml(fmtPrice(lv.price))}</b> (${dist}) [${tfTag} · 강도 ${lv.maxStrength}]`;
     };
 
-    lines.push('', '━━ 📍 <b>반영 후 전체 유효 가격대</b> ━━');
+    lines.push('', `━━ 📍 <b>핵심 매물대 (강도 ${minStr}↑ · 반영 후)</b> ━━`);
     if (resLevels.length) {
       for (const lv of resLevels) lines.push(`🔺 저항 │ ${fmtRow(lv)}`);
     } else {
-      lines.push('🔺 저항 │ 없음 (상방 매물 공백)');
+      lines.push('🔺 저항 │ 없음 (상방 핵심 매물 공백)');
     }
     lines.push(`▸ <b>현재가 ${escHtml(fmtPrice(markPrice))}</b>`);
     if (supLevels.length) {
       for (const lv of supLevels) lines.push(`🔻 지지 │ ${fmtRow(lv)}`);
     } else {
-      lines.push('🔻 지지 │ 없음 (하방 지지 공백)');
+      lines.push('🔻 지지 │ 없음 (하방 핵심 지지 공백)');
     }
   }
   return lines.join('\n');

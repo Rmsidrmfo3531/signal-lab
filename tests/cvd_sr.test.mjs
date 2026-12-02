@@ -410,7 +410,7 @@ test('formatCvdSrChangeMessage groups mixed alerts cleanly into 유리 and 주�
   assert.ok(txt.indexOf('1M ▮▮▮▮') < advIdx, 'all 유리 items should precede 주의 section');
   assert.ok(txt.indexOf('$114.31') > advIdx, '주의 items should appear inside 주의 section');
 
-  // With activeZones provided: renders full post-change resistance/support price ladder around current price
+  // With activeZones provided: renders core bright-white walls (strength >= 80) only, excluding weak (< 80) walls
   const withLadder = formatCvdSrChangeMessage({
     symbol: 'ANTHROPICUSDT',
     directions: ['SHORT'],
@@ -424,12 +424,12 @@ test('formatCvdSrChangeMessage groups mixed alerts cleanly into 유리 and 주�
       '1M': { RESISTANCE: [{ price: 112.1, strength: 78 }], SUPPORT: [{ price: 104.2, strength: 76 }] },
     },
   });
-  assert.match(withLadder, /━━ 📍 <b>반영 후 전체 유효 가격대<\/b> ━━/);
-  assert.match(withLadder, /🔺 저항 │ <b>\$118\.40<\/b> \(\+9\.5%\) \[1Y·6M\]/);
-  assert.match(withLadder, /🔺 저항 │ <b>\$112\.10<\/b> \(\+3\.7%\) \[1M\]/);
+  assert.match(withLadder, /━━ 📍 <b>핵심 매물대 \(강도 80↑ · 반영 후\)<\/b> ━━/);
+  assert.match(withLadder, /🔺 저항 │ 🔥 <b>\$118\.40<\/b> \(\+9\.5%\) \[1Y·6M · 강도 90\]/);
+  assert.doesNotMatch(withLadder, /\$112\.10/, 'weak (<80) resistance should be excluded');
   assert.match(withLadder, /▸ <b>현재가 \$108\.13<\/b>/);
-  assert.match(withLadder, /🔻 지지 │ <b>\$104\.20<\/b> \(−3\.6%\) \[1M\]/);
-  assert.match(withLadder, /🔻 지지 │ <b>\$102\.00<\/b> \(−5\.7%\) \[6M\]/);
+  assert.doesNotMatch(withLadder, /\$104\.20/, 'weak (<80) support should be excluded');
+  assert.match(withLadder, /🔻 지지 │ <b>\$102\.00<\/b> \(−5\.7%\) \[6M · 강도 82\]/);
 });
 
 
