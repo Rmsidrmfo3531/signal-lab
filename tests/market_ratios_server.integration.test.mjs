@@ -50,5 +50,5 @@ test('GET /api/market-ratios: BTC.D + ratio cards from mocked public data; a fai
   const html=await(await request(base+'/')).text();
   assert.match(html,/id="marketRatios"/);
   const js=await request(base+'/market_ratios_ui.js');assert.equal(js.status,200);await js.arrayBuffer();
- }finally{await stopChild(child);await fs.rm(sandbox,{recursive:true,force:true})}
+ }finally{await stopChild(child);await fs.rm(sandbox,{recursive:true,force:true,maxRetries:8,retryDelay:100})}
 });

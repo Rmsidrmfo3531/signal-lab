@@ -59,7 +59,7 @@ test('GET /api/liq-heatmap: estimate columns + Gate.io real liquidation dots fro
   const js=await s.request(s.base+'/liq_heatmap_ui.js');assert.equal(js.status,200);assert.match(await js.text(),/export function drawLiqHeatmap/);
   const status=await(await s.request(s.base+'/api/status')).json();
   assert.equal(status.actualOrdersEnabled,false);
- }finally{await stopChild(s.child);await fs.rm(s.sandbox,{recursive:true,force:true})}
+ }finally{await stopChild(s.child);await fs.rm(s.sandbox,{recursive:true,force:true,maxRetries:8,retryDelay:100})}
 });
 
 test('GET /api/liq-heatmap: every public read failing → 502 for this screen only, server keeps answering; no liquidations → empty dots',{timeout:60000},async t=>{
@@ -69,12 +69,12 @@ test('GET /api/liq-heatmap: every public read failing → 502 for this screen on
   assert.equal(r.status,502);
   const body=await r.json();assert.equal(body.ok,false);assert.match(body.error,/ORDERFLOW_UNAVAILABLE/);
   const status=await s.request(s.base+'/api/status');assert.equal(status.status,200);await status.arrayBuffer();
- }finally{await stopChild(s.child);await fs.rm(s.sandbox,{recursive:true,force:true})}
+ }finally{await stopChild(s.child);await fs.rm(s.sandbox,{recursive:true,force:true,maxRetries:8,retryDelay:100})}
  const s2=await startServer(t,{MOCK_LIQ_NO_LIQ:'1'});
  try{
   const body=await(await s2.request(s2.base+'/api/liq-heatmap?symbol=BTCUSDT&interval=15m')).json();
   assert.equal(body.ok,true);assert.deepEqual(body.realLiquidations.dots,[]);assert.ok(body.columns.length>1);
- }finally{await stopChild(s2.child);await fs.rm(s2.sandbox,{recursive:true,force:true})}
+ }finally{await stopChild(s2.child);await fs.rm(s2.sandbox,{recursive:true,force:true,maxRetries:8,retryDelay:100})}
 });
 
 // 청산 근접 알림 (liq_alerts.mjs): runs on the server from mocked public data with a fake CVD bot (mock_network answers
@@ -96,7 +96,7 @@ test('청산 근접 알림: server round over BTC/ETH/SOL with a fake CVD bot, s
   assert.doesNotMatch(JSON.stringify(st)+JSON.stringify(hm.liqAlerts)+JSON.stringify(saved),new RegExp(token+'|-100200300'));
   assert.doesNotMatch(s.logs(),new RegExp(token));
   const status=await(await s.request(s.base+'/api/status')).json();assert.equal(status.actualOrdersEnabled,false);
- }finally{await stopChild(s.child);await fs.rm(s.sandbox,{recursive:true,force:true})}
+ }finally{await stopChild(s.child);await fs.rm(s.sandbox,{recursive:true,force:true,maxRetries:8,retryDelay:100})}
  for(const [env,reason] of [[{TELEGRAM_CVD_BOT_TOKEN:'',TELEGRAM_CVD_CHAT_ID:''},'NO_CVD_TELEGRAM'],[{TELEGRAM_CVD_BOT_TOKEN:token,TELEGRAM_CVD_CHAT_ID:'-1',LIQ_ALERTS:'off'},'OFF']]){
   const s2=await startServer(t,{...env,LIQ_ALERT_FIRST_DELAY_MS:'100'});
   try{
@@ -104,6 +104,6 @@ test('청산 근접 알림: server round over BTC/ETH/SOL with a fake CVD bot, s
    const st=await(await s2.request(s2.base+'/api/liq-alerts')).json();
    assert.equal(st.enabled,false);assert.equal(st.reason,reason);assert.equal(st.lastCheckAt,null);
    await assert.rejects(fs.stat(path.join(s2.data,'liq-alerts.json')));
-  }finally{await stopChild(s2.child);await fs.rm(s2.sandbox,{recursive:true,force:true})}
+  }finally{await stopChild(s2.child);await fs.rm(s2.sandbox,{recursive:true,force:true,maxRetries:8,retryDelay:100})}
  }
 });
