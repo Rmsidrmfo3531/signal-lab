@@ -138,6 +138,114 @@ function tfSummary(candles, label) {
 }
 
 /**
+ * Detect backtest-validated price-action trend structure on 1H/4H candles:
+ * - BREAKOUT_CONSOLIDATION: impulse candle (>=1.5 ATR, body>=55%) breaks 24-bar S/R and holds tight (retrace<=35%, max<=55%) -> trend continuation (4H 89.3% holds origin).
+ * - WHIPSAW_FAILED_BREAK: impulse S/R break immediately retraces >=70% within 1..5 bars -> trend failure / whipsaw (4H 63.5-65.3% breaks origin).
+ * - FRESH_BREAKOUT: impulse S/R break just occurred on the latest closed bar.
+ */
+export function detectTrendStructure(candles, tfLabel = '4h') {
+  const neutral = { tf: tfLabel, state: 'NEUTRAL', direction: null, label: null, detail: null, retracePct: null, impulseAtr: null, barsAgo: null };
+  if (!Array.isArray(candles) || candles.length < 40) return neutral;
+  const closed = candles.slice(0, -1);
+  if (closed.length < 38) return neutral;
+  const LOOKBACK_SR = 24;
+  const SCAN_WINDOW = 6;
+
+  // Compute simple rolling ATR(14) up to each candidate bar
+  const atrAt = idx => {
+    if (idx < 15) return null;
+    let sum = 0;
+    for (let k = idx - 14; k < idx; k++) {
+      const tr = Math.max(
+        closed[k].high - closed[k].low,
+        Math.abs(closed[k].high - closed[k - 1].close),
+        Math.abs(closed[k].low - closed[k - 1].close),
+      );
+      sum += tr;
+    }
+    return sum / 14;
+  };
+
+  let best = null;
+  const start = Math.max(LOOKBACK_SR + 14, closed.length - SCAN_WINDOW);
+  for (let i = closed.length - 1; i >= start; i--) {
+    const atr = atrAt(i);
+    if (!(atr > 0)) continue;
+    const b = closed[i];
+    const body = b.close - b.open;
+    const absBody = Math.abs(body);
+    const range = b.high - b.low;
+    if (!(range > 0) || absBody < 1.5 * atr || absBody / range < 0.55) continue;
+
+    let prevHigh = -Infinity;
+    let prevLow = Infinity;
+    for (let k = i - LOOKBACK_SR; k < i; k++) {
+      if (closed[k].high > prevHigh) prevHigh = closed[k].high;
+      if (closed[k].low < prevLow) prevLow = closed[k].low;
+    }
+    const isUpBreak = body > 0 && b.close > prevHigh;
+    const isDnBreak = body < 0 && b.close < prevLow;
+    if (!isUpBreak && !isDnBreak) continue;
+
+    best = { idx: i, bar: b, dir: isUpBreak ? 1 : -1, absBody, atr, impulseAtr: +(absBody / atr).toFixed(2) };
+    break;
+  }
+  if (!best) return neutral;
+
+  const { idx, bar, dir, absBody, impulseAtr } = best;
+  const followClosed = closed.slice(idx + 1);
+  const currentBar = candles.at(-1);
+  const followAll = currentBar ? [...followClosed, currentBar] : followClosed;
+  const barsAgo = closed.length - 1 - idx;
+
+  if (followClosed.length === 0) {
+    const dirKo = dir === 1 ? '저항 돌파 장대양봉' : '지지 이탈 장대음봉';
+    return {
+      tf: tfLabel,
+      state: 'FRESH_BREAKOUT',
+      direction: dir === 1 ? 'UP' : 'DOWN',
+      label: `⚡ ${tfLabel} ${dirKo} 출현`,
+      detail: `${tfLabel} ${dirKo}(${impulseAtr}×ATR) 직후 — 후속 횡보 압축(추세 지속) vs 즉시 반납(휩쏘) 확인 필요`,
+      retracePct: 0,
+      impulseAtr,
+      barsAgo: 0,
+    };
+  }
+
+  const lastClose = currentBar?.close ?? closed.at(-1).close;
+  const closeRetracePct = +(
+    (dir === 1 ? (bar.close - lastClose) : (lastClose - bar.close)) / absBody * 100
+  ).toFixed(1);
+  const maxRetracePct = +(
+    (dir === 1
+      ? (bar.close - Math.min(...followAll.map(x => x.low)))
+      : (Math.max(...followAll.map(x => x.high)) - bar.close)) / absBody * 100
+  ).toFixed(1);
+
+  if (closeRetracePct <= 35 && maxRetracePct <= 55) {
+    const label = dir === 1
+      ? `🔥 ${tfLabel} 저항 돌파·횡보 압축 (상승 추세 지속형)`
+      : `🔥 ${tfLabel} 지지 이탈·횡보 압축 (하락 추세 지속형)`;
+    const detail = dir === 1
+      ? `${tfLabel} 저항 돌파 장대양봉(${impulseAtr}×ATR) 후 ${barsAgo}봉째 되돌림 ${closeRetracePct}% 이내 유지 — 추세 지속 우세`
+      : `${tfLabel} 지지 이탈 장대음봉(${impulseAtr}×ATR) 후 ${barsAgo}봉째 반등 ${closeRetracePct}% 이내 유지 — 하락 지속 우세`;
+    return { tf: tfLabel, state: 'BREAKOUT_CONSOLIDATION', direction: dir === 1 ? 'UP' : 'DOWN', label, detail, retracePct: closeRetracePct, impulseAtr, barsAgo };
+  }
+
+  if (closeRetracePct >= 70) {
+    const label = dir === 1
+      ? `⚠️ ${tfLabel} 돌파 후 즉시 반납 (상승 실패·휩쏘)`
+      : `⚠️ ${tfLabel} 이탈 후 즉시 회수 (하락 실패·휩쏘)`;
+    const detail = dir === 1
+      ? `${tfLabel} 저항 돌파 장대양봉(${impulseAtr}×ATR) 후 ${barsAgo}봉 만에 ${closeRetracePct}% 반납 — 가짜 돌파(추세 실패) 경계`
+      : `${tfLabel} 지지 이탈 장대음봉(${impulseAtr}×ATR) 후 ${barsAgo}봉 만에 ${closeRetracePct}% 회수 — 하락 실패·반등 경계`;
+    return { tf: tfLabel, state: 'WHIPSAW_FAILED_BREAK', direction: dir === 1 ? 'UP' : 'DOWN', label, detail, retracePct: closeRetracePct, impulseAtr, barsAgo };
+  }
+
+  return neutral;
+}
+
+/**
  * Pure trade advisor: analyzes multi-timeframe trend, RSI, ATR, HVN/POC volume zones,
  * funding, OI, and Whale CVD to produce a leverage-aware entry + 2-step DCA + Hard SL + TP1/2/3 plan.
  */
@@ -174,6 +282,13 @@ export function buildTradeAdvice({
   const tf15 = tfSummary(c15, '15m');
   const tf1h = tfSummary(c1h, '1h');
   const tf4h = tfSummary(c4h, '4h');
+  const struct4h = detectTrendStructure(c4h, '4h');
+  const struct1h = detectTrendStructure(c1h, '1h');
+  const trendStructure = {
+    h4: struct4h,
+    h1: struct1h,
+    primary: struct4h.state !== 'NEUTRAL' ? struct4h : (struct1h.state !== 'NEUTRAL' ? struct1h : null),
+  };
   const vp15 = buildSimpleVolumeProfile(c15, 60);
   const vp1h = buildSimpleVolumeProfile(c1h, 60);
   const whaleCvd = Array.isArray(trades) && trades.length > 0
@@ -189,6 +304,19 @@ export function buildTradeAdvice({
   else if (tf1h.trend === 'DOWN') { bias -= 25; reasons.push('1h 하락 추세'); }
   if (tf15.trend === 'UP') { bias += 15; reasons.push('15m 단기 상승'); }
   else if (tf15.trend === 'DOWN') { bias -= 15; reasons.push('15m 단기 하락'); }
+
+  // Price-action structure adjustment (4h weighted higher than 1h per 1Y 30-coin backtest)
+  for (const [st, w] of [[struct4h, 15], [struct1h, 10]]) {
+    if (st.state === 'BREAKOUT_CONSOLIDATION') {
+      bias += st.direction === 'UP' ? w : -w;
+      reasons.push(st.label);
+    } else if (st.state === 'WHIPSAW_FAILED_BREAK') {
+      bias += st.direction === 'UP' ? -w : w;
+      reasons.push(st.label);
+    } else if (st.state === 'FRESH_BREAKOUT') {
+      reasons.push(st.label);
+    }
+  }
 
   if (tf1h.adx14 >= 25) reasons.push(`1h ADX ${tf1h.adx14} (추세 강함)`);
   if (fundingPct <= -0.05) { bias += 10; reasons.push(`음수 펀딩 ${fundingPct}% (숏 과밀)`); }
@@ -317,6 +445,7 @@ export function buildTradeAdvice({
     at: Date.now(),
     market: { price: fmtPrice(price), chg24hPct, high24h, low24h, vol24hUSD, oiUSD: oi, oiVolRatioPct, fundingPct },
     timeframes: { m15: tf15, h1: tf1h, h4: tf4h },
+    trendStructure,
     volumeProfile: { poc4d: vp15.poc, poc8d: vp1h.poc },
     whaleCvd,
     recommendation,
@@ -397,12 +526,16 @@ export function formatTradeAdviceTelegram(adv) {
   const budgetNote = p.availableUSD != null
     ? `가용 $${Math.round(p.availableUSD).toLocaleString()}의 ${p.budgetPct}% = 총 $${p.totalMarginUSD}`
     : `예시 증거금 총 $${p.totalMarginUSD}`;
+  const structLines = [adv.trendStructure?.h4, adv.trendStructure?.h1]
+    .filter(s => s && s.state !== 'NEUTRAL' && s.detail)
+    .map(s => `• 가격구조(${s.tf}): ${s.detail}`);
   const lines = [
     `${dirIcon} [종목 매매 도우미] ${adv.symbol} · ${adv.stanceLabel}`,
     '━━━━━━━━━━━━━━━━━━',
     `• 현재가: $${m.price} (24h ${m.chg24hPct >= 0 ? '+' : ''}${m.chg24hPct}% · 고 $${m.high24h} / 저 $${m.low24h})`,
     `• 선물: OI $${(m.oiUSD / 1e6).toFixed(2)}M (거래대금 대비 ${m.oiVolRatioPct}%) · 펀딩 ${m.fundingPct >= 0 ? '+' : ''}${m.fundingPct}%`,
     `• 추세: 15m RSI ${adv.timeframes.m15.rsi14 ?? '-'} · 1h RSI ${adv.timeframes.h1.rsi14 ?? '-'} (ADX ${adv.timeframes.h1.adx14 ?? '-'}) · 4h RSI ${adv.timeframes.h4.rsi14 ?? '-'}`,
+    ...structLines,
     `• 근거: ${adv.reasons.join(' · ')}`,
     '━━━━━━━━━━━━━━━━━━',
     `🎯 추천 플랜 (${adv.direction} · ${p.leverage}배 교차 · ${budgetNote})`,

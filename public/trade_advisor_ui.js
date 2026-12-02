@@ -21,6 +21,10 @@ export function renderTradeAdvice(adv) {
     </tr>`).join('');
   const tpHtml = p.targets.map(tp => `
     <li><strong>${esc(tp.label)}</strong>: <b>$${esc(tp.price)}</b> <span class="muted">(+${tp.roePct}% ROE · 약 +$${tp.estProfitUSD.toLocaleString()})</span></li>`).join('');
+  const structItems = [adv.trendStructure?.h4, adv.trendStructure?.h1]
+    .filter(s => s && s.state !== 'NEUTRAL' && s.detail)
+    .map(s => `<div style="font-size:0.86rem;margin-top:4px">${esc(s.label)} — <span class="muted">${esc(s.detail)}</span></div>`)
+    .join('');
   return `
     <div class="advisor-result" style="margin-top:12px;padding:12px;border:1px solid rgba(255,255,255,0.12);border-radius:10px;background:rgba(255,255,255,0.03)">
       <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px">
@@ -31,6 +35,7 @@ export function renderTradeAdvice(adv) {
       <div class="muted" style="font-size:0.88rem;margin-bottom:8px">
         15m RSI ${adv.timeframes.m15.rsi14 ?? '-'} · 1h RSI ${adv.timeframes.h1.rsi14 ?? '-'} (ADX ${adv.timeframes.h1.adx14 ?? '-'}) · 4h RSI ${adv.timeframes.h4.rsi14 ?? '-'} · 근거: ${esc((adv.reasons || []).join(' · '))}
       </div>
+      ${structItems ? `<div style="margin-bottom:8px;padding:6px 10px;border-radius:6px;background:rgba(255,255,255,0.04);border-left:3px solid rgba(255,200,80,0.7)">${structItems}</div>` : ''}
       <div style="font-size:0.9rem;margin-bottom:8px">
         <strong>${esc(adv.direction)} · ${p.leverage}배 교차</strong> · ${esc(availNote)} · 예상 평단 <b>$${esc(p.avgEntry)}</b> (총 명목 $${p.totalNotionalUSD.toLocaleString()})
       </div>

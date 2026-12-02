@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeAdvisorSymbol, buildTradeAdvice, formatTradeAdviceTelegram } from '../trade_advisor.mjs';
+import { normalizeAdvisorSymbol, detectTrendStructure, buildTradeAdvice, formatTradeAdviceTelegram } from '../trade_advisor.mjs';
+import { renderTradeAdvice } from '../public/trade_advisor_ui.js';
 import { AccountAlerts } from '../account_alerts.mjs';
 
 function makeCandles({ start = 50, end = 70, count = 120, stepMs = 3600_000, spread = 0.8 } = {}) {
@@ -125,3 +126,61 @@ test('AccountAlerts handles /분석 HYPE 10 command with live snapshot funds', a
   assert.equal(calls[0].leverage, 10);
   assert.equal(calls[0].budgetPct, 20);
 });
+
+test('detectTrendStructure identifies BREAKOUT_CONSOLIDATION vs WHIPSAW_FAILED_BREAK and renders in Telegram & UI', () => {
+  const now = 1_796_000_000_000;
+  const stepMs = 14_400_000;
+  const baseBars = Array.from({ length: 50 }, (_, i) => ({
+    time: now - (55 - i) * stepMs,
+    open: 100,
+    high: 101,
+    low: 99,
+    close: 100 + (i % 2 === 0 ? 0.3 : -0.3),
+    volume: 10000,
+  }));
+
+  // 1) Resistance breakout impulse (+6 = 3x ATR) + 3 bars holding tightly near top (retrace ~10%)
+  const breakoutConsol = [
+    ...baseBars,
+    { time: now - 4 * stepMs, open: 100, high: 106.5, low: 99.8, close: 106, volume: 30000 },
+    { time: now - 3 * stepMs, open: 106, high: 106.4, low: 105.2, close: 105.8, volume: 12000 },
+    { time: now - 2 * stepMs, open: 105.8, high: 106.2, low: 105.1, close: 105.5, volume: 11000 },
+    { time: now - 1 * stepMs, open: 105.5, high: 106.0, low: 105.0, close: 105.4, volume: 10500 },
+    { time: now, open: 105.4, high: 105.9, low: 105.1, close: 105.4, volume: 5000 },
+  ];
+  const stFlag = detectTrendStructure(breakoutConsol, '4h');
+  assert.equal(stFlag.state, 'BREAKOUT_CONSOLIDATION');
+  assert.equal(stFlag.direction, 'UP');
+  assert.ok(stFlag.retracePct <= 35);
+  assert.match(stFlag.label, /횡보 압축/);
+
+  // 2) Same resistance breakout impulse, then immediately gives back 85% -> WHIPSAW_FAILED_BREAK
+  const whipsaw = [
+    ...baseBars,
+    { time: now - 3 * stepMs, open: 100, high: 106.5, low: 99.8, close: 106, volume: 30000 },
+    { time: now - 2 * stepMs, open: 106, high: 106.1, low: 102.0, close: 102.5, volume: 22000 },
+    { time: now - 1 * stepMs, open: 102.5, high: 103.0, low: 100.5, close: 100.9, volume: 20000 },
+    { time: now, open: 100.9, high: 101.2, low: 100.4, close: 100.8, volume: 8000 },
+  ];
+  const stFail = detectTrendStructure(whipsaw, '4h');
+  assert.equal(stFail.state, 'WHIPSAW_FAILED_BREAK');
+  assert.equal(stFail.direction, 'UP');
+  assert.ok(stFail.retracePct >= 70);
+  assert.match(stFail.label, /즉시 반납/);
+
+  // Verify buildTradeAdvice + Telegram + Web UI include price-action structure diagnosis
+  const adv = buildTradeAdvice({
+    symbol: 'SOLUSDT',
+    venueSymbol: 'SOL-USDT',
+    ticker: { lastPrice: '105.4', priceChangePercent: '5.4', highPrice: '106.5', lowPrice: '99.0', quoteVolume: '50000000' },
+    klines15m: makeCandles({ start: 100, end: 105.4, count: 120, stepMs: 900_000, spread: 0.4 }),
+    klines1h: makeCandles({ start: 100, end: 105.4, count: 120, stepMs: 3600_000, spread: 0.8 }),
+    klines4h: breakoutConsol,
+    leverage: 3,
+    availableUSD: 1500,
+  });
+  assert.equal(adv.trendStructure.h4.state, 'BREAKOUT_CONSOLIDATION');
+  assert.match(formatTradeAdviceTelegram(adv), /가격구조\(4h\):/);
+  assert.match(renderTradeAdvice(adv), /횡보 압축/);
+});
+
