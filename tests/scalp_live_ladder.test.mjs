@@ -74,19 +74,20 @@ function makeExec({v,env={},live=true,balance={equity:2000,available:1600},clock
 const addOrders=v=>v.calls.filter(c=>/L\d+n\d+/.test(c.clientOrderId||'')&&String(c.reduceOnly)!=='true');
 const nextAddMark=p=>+(Math.floor(p.ladder.lastFill*(1-p.ladder.spacingPct/100)*100)/100-.02).toFixed(2);
 
-test('defaults: TRADER_LADDER, AVAILABLE basis, no $ cap, 40 % / 80 % / max 2 open; the live-only rails unchanged; OFF without the double opt-in',()=>{
- assert.deepEqual({...SCALP_LIVE_DEFAULTS},{management:'TRADER_LADDER',capitalBasis:'AVAILABLE',balanceCapUSD:0,maxMarginPct:40,maxTotalMarginPct:80});
+test('defaults: TRADER_LADDER, AVAILABLE basis, no $ cap, 40 % / 90 % / max 3 open (2 when adding); the live-only rails unchanged; OFF without the double opt-in',()=>{
+ assert.deepEqual({...SCALP_LIVE_DEFAULTS},{management:'TRADER_LADDER',capitalBasis:'AVAILABLE',balanceCapUSD:0,maxMarginPct:40,maxTotalMarginPct:90});
  const c=scalpLiveExecConfig({SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN});
  const t=scalpExecConfig({});
  assert.equal(c.management,'TRADER_LADDER');assert.equal(c.liveLadder,true);assert.equal(c.capitalBasis,'AVAILABLE');assert.equal(c.balanceCapUSD,0);
- assert.equal(c.maxMarginPct,40);assert.equal(c.maxTotalMarginPct,80);assert.equal(c.ladderCapShare,1.0);
+ assert.equal(c.maxMarginPct,40);assert.equal(c.maxTotalMarginPct,90);assert.equal(c.ladderCapShare,0.80);
  for(const k of ['ladderSpacingMinPct','ladderMaxHoldMin','ladderMakerWaitMs','emergencyStopRoePct','scoreTierSizing','sessionWeighting','stopLossEnabled'])assert.deepEqual(c[k],t[k],k);
  assert.equal(c.ladderTpNetPct,0.8);assert.equal(c.ladderPartialPct,30);assert.equal(c.ladderTrailPct,0.5);assert.equal(c.sessionEuMult,1.0);
+ assert.deepEqual(c.scoreTierMults,{B:0.9,'B+':1.0,A:1.0,'A+':1.25,S:1.4});
  assert.equal(c.ladderMaxHoldMin,1440);assert.equal(c.emergencyStopRoePct,75);
  assert.equal(c.dailyLossPct,3,'CURRENT open-risk budget only');assert.equal(c.hardStopRoePct,85);assert.equal(c.minFreeAccountMarginPct,20);assert.equal(c.maxSpreadPct,.25);
  assert.equal(c.preFundingWindowMin,15);assert.equal(c.preFundingExtremePct,.3);assert.equal(c.scaleInMarketFallback,false);assert.equal(c.scaleInRetrySlippagePct,1.1);
  assert.equal(c.pumpAlerts,false);assert.equal(c.pumpQuick,false);assert.equal(c.sweepDivTrade,false);
- assert.equal(c.maxOpen,2);assert.equal(c.maxSameSide,2);
+ assert.equal(c.maxOpen,3);assert.equal(c.maxSameSide,3);assert.equal(c.maxOpenWhenAdding,2);
  assert.equal(c.dailyRealizedLossPct,10);
  // Still OFF without both switches (no live by default).
  for(const env of [{},{SCALP_LIVE_MODE:'LIVE'},{SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN},{SCALP_LIVE_MODE:'TESTNET',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN}]){
@@ -119,8 +120,8 @@ test('user 2026-12-01 "추매만 테스트넷처럼": a default A ladder at $1,6
  assert.equal(st.entered,1,JSON.stringify(ex.store.skips));
  const p=ex.store.open[0];
  assert.equal(p.management,'TRADER_LADDER');assert.equal(ex.config.dailyLossPct,3);
- // $1,600 available: 40% cap x 1.0 capShare = $640 margin, worst case $640 x 75 % + fees = $490.24 > 3 % = $48.
- assert.equal(p.ladder.reserveRiskUSD,490.24);assert.ok(p.ladder.reserveRiskUSD>1600*.03);
+ // $1,600 available: 40% cap x 0.80 capShare = $512 margin, worst case $512 x 75 % + fees = $392.192 > 3 % = $48.
+ assert.equal(p.ladder.reserveRiskUSD,392.192);assert.ok(p.ladder.reserveRiskUSD>1600*.03);
  assert.ok(!ex.store.skips.some(s=>s.reason==='OPEN_RISK_LIMIT'));
  // The testnet scalp without the shared budget (its own 3 %) still refuses the same ladder.
  const tv=fakeVenue({mode:'TESTNET'}),tx=makeExec({v:tv,live:false,balance:{equity:1600,available:1600}});
@@ -137,14 +138,14 @@ test('user 2026-12-01 "추매만 테스트넷처럼": a default A ladder at $1,6
  await lx.scan(T0);assert.equal(lx.store.open.length,1,JSON.stringify(lx.store.skips));
 });
 
-test('real-account ladder entries are still refused at the 20 % free margin, the 80 % total and per-coin caps (of the available margin)',async()=>{
+test('real-account ladder entries are still refused at the 20 % free margin, the 90 % total and per-coin caps (of the available margin)',async()=>{
  // 20 %: $300 free of $2,000 (15% < 20%).
  {const v=fakeVenue(),ex=makeExec({v,balance:{equity:2000,available:300}});await ex.scan(T0);
   assert.equal(ex.store.open.length,0);assert.equal(ex.store.skips.at(-1).reason,'ACCOUNT_MARGIN_RESERVE');assert.equal(v.calls.length,0)}
- // 80 %: another open ladder already holds $1,280 = 80 % of $1,600.
+ // 90 %: another open ladder already holds $1,440 = 90 % of $1,600.
  {const v=fakeVenue(),ex=makeExec({v});
   ex.store.open.push({id:'held',symbol:'ETHUSDT',venueSymbol:'ETH-USDT',direction:'SHORT',status:'OPEN',management:'TRADER_LADDER',size:1,avg:100,leverage:10,
-   ladder:{units:[2,2,4,8],filled:1,size:1,reserveMarginUSD:1280,reserveRiskUSD:980,state:'WATCH'}});
+   ladder:{units:[2,2,4,8],filled:1,size:1,reserveMarginUSD:1440,reserveRiskUSD:1100,state:'WATCH'}});
   await ex.scan(T0);
   assert.equal(ex.store.open.length,1);assert.equal(ex.store.skips.at(-1).reason,'MARGIN_CAP');assert.equal(v.calls.length,0)}
  // per-coin cap (e.g. 20 % of $100 = $20): the venue minimum (1 SOL = $9.4 margin, +10 %) leaves fewer than 2 steps.
@@ -224,14 +225,14 @@ test('after the day-loss stop the final line and the 24 h close still run; a swi
   assert.equal(addOrders(v).length,0);assert.equal(p.ladder.filled,1)}
 });
 
-test('entry: the testnet ladder through the same code (40 % of available margin read now, LIVE capShare 100 %, 2·2·4·8), and the venue stop at -85 % ROE',async()=>{
+test('entry: the testnet ladder through the same code (40 % ceiling, LIVE capShare 80 % = 32 % A-base, 2·2·4·8), and the venue stop at -85 % ROE',async()=>{
  const v=fakeVenue(),events=[],ex=makeExec({v,events});
  const st=await ex.scan(T0);assert.equal(st.entered,1,JSON.stringify(ex.store.skips));
  const p=ex.store.open[0];
  assert.equal(p.mode,'LIVE');assert.equal(p.management,'TRADER_LADDER');assert.equal(p.capitalBasisUSD,1600,'sized on the available margin, not the $2,000 equity');
  assert.deepEqual(p.ladder.units,[...TRADER_LADDER.steps]);
- assert.equal(p.ladder.symbolCapUSD,640);assert.equal(p.ladder.unitMarginUSD,40);assert.equal(p.ladder.reserveMarginUSD,640);
- assert.ok(Math.abs(p.initialMarginUSD-80)<.3,`first entry 2 units = $80, got ${p.initialMarginUSD}`);
+ assert.equal(p.ladder.symbolCapUSD,512);assert.equal(p.ladder.unitMarginUSD,32);assert.equal(p.ladder.reserveMarginUSD,512);
+ assert.ok(Math.abs(p.initialMarginUSD-64)<.3,`first entry 2 units = $64, got ${p.initialMarginUSD}`);
  assert.equal(p.ladder.finalLineRoePct,75);assert.equal(p.ladder.maxHoldMin,1440);assert.equal(p.ladder.tpNetPct,0.8);
  // The testnet executor with the same basis & capShare (0.5) & maxMarginPct (20%) & tpPct (0.6%) plans the identical ladder as LIVE with matching overrides.
  const lv5=fakeVenue(),lx5=makeExec({v:lv5,env:{SCALP_LIVE_MAX_MARGIN_PCT:'20',SCALP_LIVE_LADDER_CAP_SHARE:'0.5',SCALP_LIVE_LADDER_TP_PCT:'0.6'}});
@@ -247,16 +248,16 @@ test('entry: the testnet ladder through the same code (40 % of available margin 
  assert.equal(tv.calls.filter(c=>c.type==='STOP_MARKET').length,0,'no venue stop on the testnet (unchanged)');
  // Report: the first-entry margin and the ladder plan, numbers only.
  const sum=ledgerSummary({open:[p],closed:[],events:[]},{now:T0});
- assert.ok(Math.abs(sum.open[0].initialMarginUSD-80)<.3);assert.equal(sum.open[0].capitalBasisUSD,1600);assert.equal(sum.open[0].management,'TRADER_LADDER');
- assert.deepEqual(sum.open[0].ladder.units,[2,2,4,8]);assert.equal(sum.open[0].ladder.unitMarginUSD,40);assert.equal(sum.open[0].ladder.reserveMarginUSD,640);assert.ok(sum.open[0].ladder.firstFillMarginUSD>79);
+ assert.ok(Math.abs(sum.open[0].initialMarginUSD-64)<.3);assert.equal(sum.open[0].capitalBasisUSD,1600);assert.equal(sum.open[0].management,'TRADER_LADDER');
+ assert.deepEqual(sum.open[0].ladder.units,[2,2,4,8]);assert.equal(sum.open[0].ladder.unitMarginUSD,32);assert.equal(sum.open[0].ladder.reserveMarginUSD,512);assert.ok(sum.open[0].ladder.firstFillMarginUSD>63);
  const rt=ex.runtimeSummary();assert.equal(rt.sizing.capitalBasis,'AVAILABLE');assert.equal(rt.sizing.basisUSD,1600);assert.equal(rt.sizing.accountEquityUSD,2000);assert.equal(rt.sizing.maxMarginPct,40);assert.equal(rt.management,'TRADER_LADDER');
- assert.ok(Math.abs(rt.ladderPositions[0].initialMarginUSD-80)<.3);
+ assert.ok(Math.abs(rt.ladderPositions[0].initialMarginUSD-64)<.3);
 });
 
 test('the basis is the available margin itself, with no $500 cap any more; an explicit SCALP_LIVE_CAPITAL_CAP_USD still caps it',async()=>{
  const v=fakeVenue(),ex=makeExec({v,env:{SCALP_LIVE_DAILY_LOSS_PCT:'15'},balance:{equity:5000,available:4000}});
  await ex.scan(T0);const p=ex.store.open[0];
- assert.equal(p.capitalBasisUSD,4000,'no $500 cap any more');assert.equal(p.ladder.unitMarginUSD,100);
+ assert.equal(p.capitalBasisUSD,4000,'no $500 cap any more');assert.equal(p.ladder.unitMarginUSD,80);
  const v2=fakeVenue(),ex2=makeExec({v:v2,env:{SCALP_LIVE_DAILY_LOSS_PCT:'15',SCALP_LIVE_CAPITAL_CAP_USD:'500'},balance:{equity:5000,available:4000}});
  await ex2.scan(T0);assert.equal(ex2.store.open[0].capitalBasisUSD,500,'an explicit cap still applies');
 });
@@ -388,9 +389,9 @@ test('day stop: closed trades only (unrealized left out), 10 % of the account eq
 
 test('entry selection = the testnet: the live config differs only in the live-only rails, focused sizing/caps and its day stop, whatever the shared env says',()=>{
  const LIVE_ONLY=new Set(['mode','allowLive','liveLadder','capitalBasis','dailyRealizedLossPct',
-  'maxOpen','maxSameSide','maxMarginPct','maxTotalMarginPct',
+  'maxOpen','maxSameSide','maxOpenWhenAdding','maxMarginPct','maxTotalMarginPct',
   'hardStopRoePct','minFreeAccountMarginPct','maxSpreadPct','preFundingWindowMin','preFundingExtremePct','scaleInMarketFallback','scaleInRetrySlippagePct',
-  'ladderCapShare','ladderTpNetPct','ladderPartialTrail','ladderPartialPct','ladderTrailPct','sessionEuMult','pumpQuick','pumpQuickSides','pumpStrategy','sweepDivTrade']);
+  'ladderCapShare','ladderTpNetPct','ladderPartialTrail','ladderPartialPct','ladderTrailPct','sessionEuMult','scoreTierMults','pumpQuick','pumpQuickSides','pumpStrategy','sweepDivTrade']);
  for(const env of [{},{SCALP_MIN_SCORE:'75',SCALP_SCORE_TIERS:'78,83,88,93',SCALP_MAX_OPEN:'6',SCALP_MAX_SAME_SIDE:'3',SCALP_EXEC_TREND_FILTER:'on',SCALP_ZONE_SIGNALS:'off',SCALP_UNIVERSE_SIZE:'80',
   SCALP_SYMBOL_LOSS_COOLDOWN_MIN:'60',SCALP_SYMBOL_DAILY_MAX_LOSSES:'3',SCALP_SESSION_EU_MULT:'0.6',SCALP_WATCHLIST:'XRPUSDT',SCALP_WHALE_ZONE_HOURS:'6',SCALP_EXEC_SIDES:'LONG',SCALP_LEVERAGE:'8'}]){
   const t=scalpExecConfig(env),l=scalpLiveExecConfig({...env,SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN});
@@ -403,17 +404,40 @@ test('entry selection = the testnet: the live config differs only in the live-on
  assert.equal(scalpLiveExecConfig({SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,SCALP_MIN_SCORE:'75',SCALP_LIVE_MIN_SCORE:'80'}).minScore,80);
 });
 
-test('focused LIVE cap: at most 2 open coins by default (3rd coin waits with MAX_OPEN_POSITIONS)',async()=>{
- const v=fakeVenue(),ex=makeExec({v});
- ex.store.open.push({id:'h0',symbol:'ETHUSDT',venueSymbol:'ETH-USDT',direction:'LONG',status:'OPEN',management:'TRADER_LADDER',size:1,avg:10,leverage:10,
-  ladder:{units:[2,2,4,8],filled:1,size:1,reserveMarginUSD:50,reserveRiskUSD:38,state:'WATCH'}});
- const st=await ex.scan(T0);
- assert.equal(st.entered,1,JSON.stringify(ex.store.skips));assert.equal(ex.store.open.length,2);
- // 3rd coin waits at maxOpen = 2.
- const v2=fakeVenue(),ex2=makeExec({v:v2});
- for(const [i,sym] of ['ETHUSDT','XRPUSDT'].entries())ex2.store.open.push({id:'h'+i,symbol:sym,venueSymbol:sym.replace('USDT','-USDT'),direction:'SHORT',status:'OPEN',management:'TRADER_LADDER',size:1,avg:10,leverage:10,
-  ladder:{units:[2,2,4,8],filled:1,size:1,reserveMarginUSD:50,reserveRiskUSD:38,state:'WATCH'}});
- await ex2.scan(T0);assert.equal(ex2.store.open.length,2);assert.equal(ex2.store.skips.at(-1).reason,'MAX_OPEN_POSITIONS');
+test('compounding LIVE slots: up to 3 step-1 coins open, tightens to 2 when any coin is at step 2+, and excludes breakeven runners from slots & margin reserve',async()=>{
+ // 1) 2 step-1 coins open -> 3rd coin enters cleanly (maxOpen=3).
+ {const v=fakeVenue(),ex=makeExec({v});
+  for(const [i,sym] of ['ETHUSDT','XRPUSDT'].entries())ex.store.open.push({id:'h'+i,symbol:sym,venueSymbol:sym.replace('USDT','-USDT'),direction:'LONG',status:'OPEN',management:'TRADER_LADDER',size:1,avg:10,leverage:10,
+   ladder:{units:[2,2,4,8],filled:1,size:1,reserveMarginUSD:400,reserveRiskUSD:300,state:'WATCH'}});
+  const st=await ex.scan(T0);
+  assert.equal(st.entered,1,JSON.stringify(ex.store.skips));assert.equal(ex.store.open.length,3);
+ }
+ // 2) 2 coins open where 1 has already added (filled=2) -> conditional cap tightens to 2, 3rd coin waits with MAX_OPEN_POSITIONS.
+ {const v=fakeVenue(),ex=makeExec({v});
+  ex.store.open.push({id:'h0',symbol:'ETHUSDT',venueSymbol:'ETH-USDT',direction:'LONG',status:'OPEN',management:'TRADER_LADDER',size:2,avg:10,leverage:10,
+   ladder:{units:[2,2,4,8],filled:2,size:2,reserveMarginUSD:400,reserveRiskUSD:300,state:'WATCH'}});
+  ex.store.open.push({id:'h1',symbol:'XRPUSDT',venueSymbol:'XRP-USDT',direction:'SHORT',status:'OPEN',management:'TRADER_LADDER',size:1,avg:10,leverage:10,
+   ladder:{units:[2,2,4,8],filled:1,size:1,reserveMarginUSD:400,reserveRiskUSD:300,state:'WATCH'}});
+  await ex.scan(T0);
+  assert.equal(ex.store.open.length,2);assert.equal(ex.store.skips.at(-1).reason,'MAX_OPEN_POSITIONS');
+  assert.match(ex.store.skips.at(-1).detail,/추매 진행 종목 있어 동시 2종목 제한/);
+ }
+ // 3) 3 coins open, but 1 is a breakeven-protected runner (L.runner active, originally reserved $1200) -> does NOT consume a slot OR its old $1200 reserve, so new coin enters!
+ {const v=fakeVenue(),ex=makeExec({v});
+  ex.store.open.push({id:'run0',symbol:'BTCUSDT',venueSymbol:'BTC-USDT',direction:'LONG',status:'OPEN',management:'TRADER_LADDER',size:1,avg:100,leverage:10,
+   ladder:{units:[2,2,4,8],filled:1,size:1,reserveMarginUSD:1200,reserveRiskUSD:900,state:'COMPLETE',runner:{at:T0-60000,bePrice:100.2,trailPct:0.5,peakPrice:101.5}}});
+  for(const [i,sym] of ['ETHUSDT','XRPUSDT'].entries())ex.store.open.push({id:'h'+i,symbol:sym,venueSymbol:sym.replace('USDT','-USDT'),direction:'LONG',status:'OPEN',management:'TRADER_LADDER',size:1,avg:10,leverage:10,
+   ladder:{units:[2,2,4,8],filled:1,size:1,reserveMarginUSD:400,reserveRiskUSD:300,state:'WATCH'}});
+  const st=await ex.scan(T0);
+  assert.equal(st.entered,1,JSON.stringify(ex.store.skips));
+  assert.equal(ex.store.open.length,4,'1 runner + 3 active non-runner coins');
+ }
+ // 4) 3 active non-runner coins open -> 4th coin waits with MAX_OPEN_POSITIONS.
+ {const v=fakeVenue(),ex=makeExec({v});
+  for(const [i,sym] of ['BTCUSDT','ETHUSDT','XRPUSDT'].entries())ex.store.open.push({id:'h'+i,symbol:sym,venueSymbol:sym.replace('USDT','-USDT'),direction:'SHORT',status:'OPEN',management:'TRADER_LADDER',size:1,avg:10,leverage:10,
+   ladder:{units:[2,2,4,8],filled:1,size:1,reserveMarginUSD:200,reserveRiskUSD:150,state:'WATCH'}});
+  await ex.scan(T0);assert.equal(ex.store.open.length,3);assert.equal(ex.store.skips.at(-1).reason,'MAX_OPEN_POSITIONS');
+ }
 });
 
 test('maker helper: an IOC bound replaces the market remainder only when asked; an unfilled IOC reports 0',async()=>{

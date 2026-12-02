@@ -423,7 +423,7 @@ test('Priority 4 (EU session protection): EU 4H counter-trend blocked (EU_SESSIO
  // LIVE real-money scalp: the testnet's 20% per coin / 60% in all since 2026-12-01 (user "한 코인 20% 한도까지 맞춥니다"; was 10% / 30%).
  const liveCfg=scalpLiveExecConfig({});
  assert.equal(liveCfg.maxMarginPct,40);
- assert.equal(liveCfg.maxTotalMarginPct,80);
+ assert.equal(liveCfg.maxTotalMarginPct,90);
  // 10:00 UTC (19:00 KST) = EU session (0.5x)
  const euBucket=Math.floor(Date.parse('2026-11-16T10:00:00Z')/I);
  const euNow=euBucket*I+5000;

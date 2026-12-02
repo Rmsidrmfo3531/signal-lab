@@ -177,9 +177,10 @@ const POSITION_LIMIT_ERROR='VENUE_ERROR_101429';
 // the margin in use and the reserved ladder margin, risk = the reserved worst case (every step filled, closed at the final
 // line). Many small first entries laddering down together can then never commit more than the shared limits allow.
 const isLadder=p=>p?.management===SCALP_MANAGEMENTS.LADDER&&Boolean(p.ladder);
+const isLadderRunner=p=>isLadder(p)&&Boolean(p.ladder?.runner);
 const ladderOpenMargin=p=>(p.size||p.qty||0)*(p.avg||p.entry||0)/(p.leverage||1);
-const ladderHeldMargin=p=>{const open=ladderOpenMargin(p);if(p.ladder?.state==='STOPPED')return open;return Math.max(open,Number(p.ladder?.reserveMarginUSD)||0)};
-const ladderHeldRisk=p=>{if(p.ladder?.state==='STOPPED')return ladderReserve({totalMarginUSD:ladderOpenMargin(p),leverage:p.leverage,finalLineRoePct:p.ladder?.finalLineRoePct??75,takerRate:p.takerRate||SCALP_EXEC_COSTS.takerRate,reservePct:p.ladder?.reservePct??.0004}).riskUSD;return Number(p.ladder?.reserveRiskUSD)||0};
+const ladderHeldMargin=p=>{const open=ladderOpenMargin(p);if(p.ladder?.state==='STOPPED'||p.ladder?.runner)return open;return Math.max(open,Number(p.ladder?.reserveMarginUSD)||0)};
+const ladderHeldRisk=p=>{if(p.ladder?.runner)return 0;if(p.ladder?.state==='STOPPED')return ladderReserve({totalMarginUSD:ladderOpenMargin(p),leverage:p.leverage,finalLineRoePct:p.ladder?.finalLineRoePct??75,takerRate:p.takerRate||SCALP_EXEC_COSTS.takerRate,reservePct:p.ladder?.reservePct??.0004}).riskUSD;return Number(p.ladder?.reserveRiskUSD)||0};
 // An order read back by client id: {order:null} (or an empty answer) is no order at all.
 const ladderOrderOf=d=>d&&typeof d==='object'&&'order' in d?d.order:d;
 const LADDER_TERMINAL=new Set(['FILLED','CANCELED','CANCELLED','EXPIRED','REJECTED','FAILED']);
@@ -396,7 +397,8 @@ export const SCALP_LIVE_CONFIRM_TOKEN='REAL_MONEY_SCALP';
 // SCALP_MAX_TOTAL_MARGIN_PCT defaults), sized on the account's available margin read at every entry and add, no $ cap.
 // The live-only rails (double opt-in, 40 % free margin, 3 % day loss, 85 % ROE venue stop, spread / funding guards,
 // no pump trades) are unchanged.
-export const SCALP_LIVE_DEFAULTS=Object.freeze({management:SCALP_MANAGEMENTS.LADDER,capitalBasis:'AVAILABLE',balanceCapUSD:0,maxMarginPct:40,maxTotalMarginPct:80});
+export const SCALP_LIVE_DEFAULTS=Object.freeze({management:SCALP_MANAGEMENTS.LADDER,capitalBasis:'AVAILABLE',balanceCapUSD:0,maxMarginPct:40,maxTotalMarginPct:90});
+export const SCALP_LIVE_SCORE_TIER_MULTS=Object.freeze({B:0.9,'B+':1.0,A:1.0,'A+':1.25,S:1.4});
 /** SCALP_LIVE_CAPITAL_BASIS: AVAILABLE (default; the free margin now) or EQUITY (the account equity). Anything else = AVAILABLE,
  * never more than the equity basis. */
 export function scalpLiveCapitalBasis(value){
@@ -411,9 +413,9 @@ export function scalpLiveManagementOf(value){
 // The live-only names first, then the ones shared with the testnet that the live config inherits (the ladder, its final line,
 // the stop switch, leverage, score sizing, maker orders). One string: env names are not reason codes (tests/scalp_reasons).
 export const SCALP_LIVE_SIZING_ENV=Object.freeze(`SCALP_LIVE_MANAGEMENT SCALP_LIVE_CAPITAL_BASIS SCALP_LIVE_CAPITAL_CAP_USD SCALP_LIVE_MAX_MARGIN_PCT SCALP_LIVE_MAX_TOTAL_MARGIN_PCT
- SCALP_LIVE_TARGET_MARGIN_PCT SCALP_LIVE_MIN_SCORE SCALP_LIVE_MAX_OPEN SCALP_LIVE_MAX_SAME_SIDE SCALP_LIVE_DAILY_REALIZED_LOSS_PCT SCALP_LIVE_DAILY_LOSS_PCT SCALP_LIVE_HARD_STOP_ROE_PCT SCALP_LIVE_MIN_FREE_MARGIN_PCT
+ SCALP_LIVE_TARGET_MARGIN_PCT SCALP_LIVE_MIN_SCORE SCALP_LIVE_MAX_OPEN SCALP_LIVE_MAX_SAME_SIDE SCALP_LIVE_MAX_OPEN_WHEN_ADDING SCALP_LIVE_DAILY_REALIZED_LOSS_PCT SCALP_LIVE_DAILY_LOSS_PCT SCALP_LIVE_HARD_STOP_ROE_PCT SCALP_LIVE_MIN_FREE_MARGIN_PCT
  SCALP_LIVE_MAX_SPREAD_PCT SCALP_LIVE_PRE_FUNDING_WINDOW_MIN SCALP_LIVE_PRE_FUNDING_EXTREME_PCT SCALP_LIVE_SCALE_IN_MARKET_FALLBACK SCALP_LIVE_SCALE_IN_RETRY_SLIP_PCT SCALP_LIVE_PUMP_ALERTS
- SCALP_LIVE_LADDER_CAP_SHARE SCALP_LIVE_LADDER_PARTIAL_TRAIL SCALP_LADDER_PARTIAL_PCT SCALP_LADDER_TRAIL_PCT SCALP_LADDER_RUNNER_MAX_HOLD_MIN
+ SCALP_LIVE_LADDER_CAP_SHARE SCALP_LIVE_LADDER_TP_PCT SCALP_LIVE_LADDER_PARTIAL_TRAIL SCALP_LIVE_LADDER_PARTIAL_PCT SCALP_LIVE_LADDER_TRAIL_PCT SCALP_LIVE_SESSION_EU_MULT SCALP_LADDER_PARTIAL_PCT SCALP_LADDER_TRAIL_PCT SCALP_LADDER_RUNNER_MAX_HOLD_MIN
  SCALP_STOP_LOSS SCALP_EMERGENCY_STOP_ROE_PCT SCALP_LADDER_SPACING_MIN_PCT SCALP_LADDER_TP_PCT SCALP_LADDER_MAX_HOLD_MIN SCALP_LADDER_MAKER_WAIT_MS SCALP_LEVERAGE SCALP_ADAPTIVE_LEVERAGE
  SCALP_MIN_SCORE SCALP_SCORE_TIERS SCALP_SCORE_TIER_SIZING SCALP_SESSION_WEIGHTING SCALP_SESSION_EU_MULT SCALP_SESSION_US_MULT SCALP_MAKER_ENTRY SCALP_MAKER_EXIT SCALP_RISK_PCT`.split(/\s+/).filter(Boolean));
 
@@ -437,11 +439,13 @@ export function scalpLiveExecConfig(env=process.env){
   balanceCapUSD:n('SCALP_LIVE_CAPITAL_CAP_USD',SCALP_LIVE_DEFAULTS.balanceCapUSD,0,1e7),
   capitalBasis:scalpLiveCapitalBasis(env.SCALP_LIVE_CAPITAL_BASIS),
   minScore:n('SCALP_LIVE_MIN_SCORE',base.minScore,0,100),
-  // Focused aggressive LIVE mode (user 2026-12-02): concentrate larger margin into at most 2 open coins on available margin.
-  maxOpen:n('SCALP_LIVE_MAX_OPEN',2,0,200),
-  maxSameSide:n('SCALP_LIVE_MAX_SAME_SIDE',2,0,50),
+  // Compounding LIVE slot policy (user 2026-12-02): up to 3 active non-runner coins when all are at step 1,
+  // tightening automatically to 2 whenever any open ladder has entered step 2+ (maxOpenWhenAdding=2).
+  maxOpen:n('SCALP_LIVE_MAX_OPEN',3,0,200),
+  maxSameSide:n('SCALP_LIVE_MAX_SAME_SIDE',3,0,50),
+  maxOpenWhenAdding:n('SCALP_LIVE_MAX_OPEN_WHEN_ADDING',2,0,50),
   maxMarginPct:n('SCALP_LIVE_MAX_MARGIN_PCT',SCALP_LIVE_DEFAULTS.maxMarginPct,1,50),
-  maxTotalMarginPct:n('SCALP_LIVE_MAX_TOTAL_MARGIN_PCT',SCALP_LIVE_DEFAULTS.maxTotalMarginPct,1,80),
+  maxTotalMarginPct:n('SCALP_LIVE_MAX_TOTAL_MARGIN_PCT',SCALP_LIVE_DEFAULTS.maxTotalMarginPct,1,95),
   // The CURRENT management's open-risk budget only (entry OPEN_RISK_LIMIT and repeat scale-in room, % of the basis). Since
   // 2026-12-01 it no longer sets the day stop: that is dailyRealizedLossPct below.
   dailyLossPct:n('SCALP_LIVE_DAILY_LOSS_PCT',3,0.5,15),
@@ -450,7 +454,7 @@ export function scalpLiveExecConfig(env=process.env){
   profitOnlyTargetMarginPct:n('SCALP_LIVE_TARGET_MARGIN_PCT',3.0,0.5,10),
   // Exchange-side catastrophic STOP_MARKET safety net on BingX servers when local reconcile/network stalls.
   hardStopRoePct:n('SCALP_LIVE_HARD_STOP_ROE_PCT',85,50,95),
-  // Reserve >= 20% free real-account margin while deploying 40% x max 2 open coins (80% total).
+  // Reserve >= 20% free real-account margin as live exchange safety floor across all concurrent positions.
   minFreeAccountMarginPct:n('SCALP_LIVE_MIN_FREE_MARGIN_PCT',20,0,90),
   // Live execution quality guards: filter thin alt spreads and pre-settlement extreme funding bleed.
   maxSpreadPct:n('SCALP_LIVE_MAX_SPREAD_PCT',0.25,0,5),
@@ -465,8 +469,10 @@ export function scalpLiveExecConfig(env=process.env){
   pumpStrategy:SCALP_PUMP_STRATEGIES.REVERSAL,
   pumpImmediate:false,
   sweepDivTrade:false,
-  // Focused aggressive LIVE sizing: full 1.0 capShare on 40% per-coin available margin across max 2 open coins.
-  ladderCapShare:n('SCALP_LIVE_LADDER_CAP_SHARE',1.0,0.2,1.0),
+  // 0.80 capShare on 40% ceiling (base A=32%): lets B(28.8%)/B+(32%)/A(32%)/A+(40%)/S(40%) differentiate without clamping A+/S,
+  // and lets 3 step-1 coins fit cleanly under the 90% total margin cap.
+  ladderCapShare:n('SCALP_LIVE_LADDER_CAP_SHARE',0.80,0.2,1.0),
+  scoreTierMults:{...SCALP_LIVE_SCORE_TIER_MULTS},
   // Backtest-validated LIVE profit-maximization package (296-signal 5m replay: +120% net, PF 3.59 -> 5.6+, identical FL=2 & maxLoss):
   // TP1 0.8%, 30% partial TP1 + 70% fee-net breakeven runner with 0.5% trailing stop, and EU session 1.0x (97.5% WR, FL=0).
   ladderTpNetPct:n('SCALP_LIVE_LADDER_TP_PCT',0.8,0.1,5),
@@ -484,10 +490,11 @@ export function scalpLiveExecConfig(env=process.env){
 export function scalpLiveConfigSummary(c,env=process.env){
  const set=k=>env?.[k]!==undefined&&String(env[k]).trim()!=='';
  return {mode:c?.mode??'OFF',refused:c?.refused??null,management:c?.management??null,capitalBasis:c?.capitalBasis??null,balanceCapUSD:Number(c?.balanceCapUSD)>0?Number(c.balanceCapUSD):null,
-  maxMarginPct:c?.maxMarginPct??null,maxTotalMarginPct:c?.maxTotalMarginPct??null,minScore:c?.minScore??null,dailyRealizedLossPct:c?.dailyRealizedLossPct??null,dailyLossPct:c?.dailyLossPct??null,maxOpen:c?.maxOpen??null,maxSameSide:c?.maxSameSide??null,
+  maxMarginPct:c?.maxMarginPct??null,maxTotalMarginPct:c?.maxTotalMarginPct??null,minScore:c?.minScore??null,dailyRealizedLossPct:c?.dailyRealizedLossPct??null,dailyLossPct:c?.dailyLossPct??null,maxOpen:c?.maxOpen??null,maxSameSide:c?.maxSameSide??null,maxOpenWhenAdding:c?.maxOpenWhenAdding??null,
   hardStopRoePct:c?.hardStopRoePct??null,minFreeAccountMarginPct:c?.minFreeAccountMarginPct??null,maxSpreadPct:c?.maxSpreadPct??null,stopLossEnabled:c?.stopLossEnabled!==false,
   finalLineRoePct:c?.emergencyStopRoePct??null,ladderSteps:[...TRADER_LADDER.steps],ladderCapShare:c?.ladderCapShare??TRADER_LADDER.capShare??1,ladderSpacingMinPct:c?.ladderSpacingMinPct??null,ladderTpNetPct:c?.ladderTpNetPct??null,ladderMaxHoldMin:c?.ladderMaxHoldMin??null,
   ladderPartialTrail:c?.ladderPartialTrail===true,ladderPartialPct:c?.ladderPartialPct??null,ladderTrailPct:c?.ladderTrailPct??null,ladderRunnerMaxHoldMin:c?.ladderRunnerMaxHoldMin??null,
+  scoreTierMults:c?.scoreTierMults?{...c.scoreTierMults}:null,
   pumpAlerts:c?.pumpAlerts===true,pumpQuick:c?.pumpQuick===true,scaleInMarketFallback:c?.scaleInMarketFallback!==false,scaleInRetrySlippagePct:c?.scaleInRetrySlippagePct??null,
   defaults:{...SCALP_LIVE_DEFAULTS},envOverrides:SCALP_LIVE_SIZING_ENV.filter(set)};
 }
@@ -521,8 +528,9 @@ export function scalpBounceMultiplier(retracedPct,config={}){
  * Below the gate it never sizes a trade (the gate skips first); it reads as B. */
 export function scalpScoreTierMultiplier(score,config={}){
  if(config?.scoreTierSizing===false||!Number.isFinite(Number(score)))return {active:false,tier:null,mult:1};
- const g=scalpScoreGrade(score,{minScore:config?.minScore??SCALP_SCORE_DEFAULTS.minScore,scoreTiers:config?.scoreTiers}),tier=SCALP_SCORE_TIER_MULTS[g]!=null?g:'B';
- return {active:true,tier,mult:SCALP_SCORE_TIER_MULTS[tier]};
+ const mults=config?.scoreTierMults&&typeof config.scoreTierMults==='object'?config.scoreTierMults:SCALP_SCORE_TIER_MULTS;
+ const g=scalpScoreGrade(score,{minScore:config?.minScore??SCALP_SCORE_DEFAULTS.minScore,scoreTiers:config?.scoreTiers}),tier=mults[g]!=null?g:'B';
+ return {active:true,tier,mult:Number(mults[tier])||1};
 }
 
 /** Pillar 1 — Volatility-targeted leverage (5m ATR%): <1.2% -> base (10x), 1.2~2.0% -> min(base, 7x), >=2.0% -> min(base, 5x). */
@@ -1968,12 +1976,19 @@ export class ScalpExecutor{
      return skip('BTC_PUMP_GUARD')(`BTC 5m +${shock.pct5m}% · 15m +${shock.pct15m}%`);
    }
   }
-  if(this.config.maxOpen>0&&this.store.open.length+this.reserved.size>=this.config.maxOpen)return skip('MAX_OPEN_POSITIONS')();
+  const activeOpen=this.store.open.filter(p=>!isLadderRunner(p));
+  const hasDeepLadder=activeOpen.some(p=>isLadder(p)&&Number(p.ladder?.filled)>=2);
+  const deepCap=Number(this.config.maxOpenWhenAdding)||0;
+  const effectiveMaxOpen=this.config.maxOpen>0?(hasDeepLadder&&deepCap>0?Math.min(this.config.maxOpen,deepCap):this.config.maxOpen):0;
+  if(effectiveMaxOpen>0&&activeOpen.length+this.reserved.size>=effectiveMaxOpen){
+   return skip('MAX_OPEN_POSITIONS')(hasDeepLadder&&deepCap>0&&effectiveMaxOpen<this.config.maxOpen?`추매 진행 종목 있어 동시 ${effectiveMaxOpen}종목 제한`:undefined);
+  }
   const maxSide=Number(this.config.maxSameSide)||0;
   if(maxSide>0){
-   const openSame=this.store.open.filter(p=>p.direction===det.direction).length;
+   const effectiveMaxSide=hasDeepLadder&&deepCap>0?Math.min(maxSide,deepCap):maxSide;
+   const openSame=activeOpen.filter(p=>p.direction===det.direction).length;
    let resSame=0;for(const [sym,dir] of this.reservedDirections)if(dir===det.direction&&!this.store.open.some(p=>p.symbol===sym))resSame++;
-   if(openSame+resSame>=maxSide)return skip('MAX_SAME_SIDE')(`${det.direction==='SHORT'?'숏':'롱'} ${openSame+resSame}/${maxSide}종목`);
+   if(openSame+resSame>=effectiveMaxSide)return skip('MAX_SAME_SIDE')(`${det.direction==='SHORT'?'숏':'롱'} ${openSame+resSame}/${effectiveMaxSide}종목`);
   }
   if(this.store.open.some(p=>p.symbol===u.symbol)||this.reserved.has(u.symbol))return skip('SYMBOL_ALREADY_HELD')();
   // 취소 대기: a stop / take-profit of a closed position on this coin not yet confirmed gone could close the new position.
@@ -3486,6 +3501,7 @@ export class ScalpExecutor{
   L.state='COMPLETE';
   p.everReduced=true;
   p.size=L.size;
+  p.riskUSD=0;
   const lev=Math.max(1,Number(p.leverage)||10);
   const netRoePct=avg>0&&peakPrice>0?+(((dir*(peakPrice-avg)/avg)-(2*fee+reserve))*lev*100).toFixed(1):null;
   const estProfitUSD=avg>0&&peakPrice>0&&filledQty>0?+(filledQty*(dir*(peakPrice-avg)-avg*(2*fee+reserve))).toFixed(2):null;
@@ -4265,7 +4281,7 @@ export class ScalpExecutor{
     pumpQuick:this.#pumpQuickOn(),pumpQuickSides:[...(c.pumpQuickSides||[])],pumpQuickHoldMin:c.pumpQuickHoldMin??PUMP_QUICK_DEFAULTS.holdMin,pumpQuickTpPct:c.pumpQuickTpPct??PUMP_QUICK_DEFAULTS.tpPct,pumpQuickSlPct:c.pumpQuickSlPct??PUMP_QUICK_DEFAULTS.slPct,
     pumpQuickMarginUSD:c.pumpQuickMarginUSD??PUMP_QUICK_DEFAULTS.marginUSD,pumpQuickLeverage:c.pumpQuickLeverage??PUMP_QUICK_DEFAULTS.leverage,pumpQuickMaxDelaySec:c.pumpQuickMaxDelaySec??PUMP_QUICK_DEFAULTS.maxDelaySec,
     twoPctLeverage:c.twoPctLeverage??TWO_PCT_DEFAULTS.leverage,twoPctMinBodyPct:c.twoPctMinBodyPct??TWO_PCT_DEFAULTS.minBodyPct,twoPctMinNetRR:c.twoPctMinNetRR??TWO_PCT_DEFAULTS.minNetRR,twoPctPartialTpRR:c.twoPctPartialTpRR??TWO_PCT_DEFAULTS.partialTpRR,twoPctMaxTpRR:c.twoPctMaxTpRR??TWO_PCT_DEFAULTS.maxTpRR,twoPctMaxTpDistPct:c.twoPctMaxTpDistPct??TWO_PCT_DEFAULTS.maxTpDistPct,twoPctMinStopPct:c.twoPctMinStopPct??TWO_PCT_DEFAULTS.minStopPct,twoPctMaxStopPct:c.twoPctMaxStopPct??TWO_PCT_DEFAULTS.maxStopPct,twoPctMaxStopRoePct:c.twoPctMaxStopRoePct??TWO_PCT_DEFAULTS.maxStopRoePct,twoPctWatchMin:c.twoPctWatchMin??TWO_PCT_DEFAULTS.watchMin,twoPctLossCooldownMin:c.twoPctLossCooldownMin??TWO_PCT_DEFAULTS.lossCooldownMin,twoPctWinCooldownMin:c.twoPctWinCooldownMin??TWO_PCT_DEFAULTS.winCooldownMin,
-    minScore:c.minScore??SCALP_SCORE_DEFAULTS.minScore,highScore:c.highScore??SCALP_SCORE_DEFAULTS.highScore,highScoreSizeMult:c.highScoreSizeMult??SCALP_SCORE_DEFAULTS.highSizeMult,scoreTierSizing:c.scoreTierSizing!==false,scoreTiers:{...(c.scoreTiers??SCALP_SCORE_TIERS)},scoreTierMults:{...SCALP_SCORE_TIER_MULTS},scoreUnifiedMove:c.scoreUnifiedMove!==false,maxScaleInAdds:c.maxScaleInAdds??2,
+    minScore:c.minScore??SCALP_SCORE_DEFAULTS.minScore,highScore:c.highScore??SCALP_SCORE_DEFAULTS.highScore,highScoreSizeMult:c.highScoreSizeMult??SCALP_SCORE_DEFAULTS.highSizeMult,scoreTierSizing:c.scoreTierSizing!==false,scoreTiers:{...(c.scoreTiers??SCALP_SCORE_TIERS)},scoreTierMults:{...(c.scoreTierMults??SCALP_SCORE_TIER_MULTS)},scoreUnifiedMove:c.scoreUnifiedMove!==false,maxScaleInAdds:c.maxScaleInAdds??2,
     emergencyStopRoePct:c.emergencyStopRoePct??75,hardStopRoePct:c.hardStopRoePct??0,minFreeAccountMarginPct:c.minFreeAccountMarginPct??0,maxSpreadPct:c.maxSpreadPct??0,preFundingWindowMin:c.preFundingWindowMin??0,preFundingExtremePct:c.preFundingExtremePct??0,scaleInRetrySlippagePct:c.scaleInRetrySlippagePct??SCALP_REPEAT_SCALE_IN.retrySlippagePct,scaleInMarketFallback:c.scaleInMarketFallback!==false,
     defensiveAddRoePct:c.defensiveAddRoePct??40,defensiveBouncePct:c.defensiveBouncePct??0.4,defensiveForceRoePct:c.defensiveForceRoePct??55,scaleInMinStepPct:c.scaleInMinStepPct??SCALP_REPEAT_SCALE_IN.minStepPct,scaleInMaxStepPct:c.scaleInMaxStepPct??SCALP_REPEAT_SCALE_IN.maxStepPct,scaleInSteps:SCALP_REPEAT_SCALE_IN.stepRs.slice(0,2),scaleInMults:SCALP_REPEAT_SCALE_IN.qtyMultipliers.slice(0,2),
     orderflowBoost:c.orderflowBoost!==false,orderflowOiBonus:c.orderflowOiBonus??5,orderflowCvdBonus:c.orderflowCvdBonus??5,orderflowCvdSizeMult:c.orderflowCvdSizeMult??1.5,
