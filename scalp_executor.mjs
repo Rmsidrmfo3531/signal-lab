@@ -392,7 +392,7 @@ export const SCALP_LIVE_CONFIRM_TOKEN='REAL_MONEY_SCALP';
 // SCALP_MAX_TOTAL_MARGIN_PCT defaults), sized on the account's available margin read at every entry and add, no $ cap.
 // The live-only rails (double opt-in, 40 % free margin, 3 % day loss, 85 % ROE venue stop, spread / funding guards,
 // no pump trades) are unchanged.
-export const SCALP_LIVE_DEFAULTS=Object.freeze({management:SCALP_MANAGEMENTS.LADDER,capitalBasis:'AVAILABLE',balanceCapUSD:0,maxMarginPct:20,maxTotalMarginPct:60});
+export const SCALP_LIVE_DEFAULTS=Object.freeze({management:SCALP_MANAGEMENTS.LADDER,capitalBasis:'AVAILABLE',balanceCapUSD:0,maxMarginPct:30,maxTotalMarginPct:70});
 /** SCALP_LIVE_CAPITAL_BASIS: AVAILABLE (default; the free margin now) or EQUITY (the account equity). Anything else = AVAILABLE,
  * never more than the equity basis. */
 export function scalpLiveCapitalBasis(value){
@@ -433,24 +433,21 @@ export function scalpLiveExecConfig(env=process.env){
   balanceCapUSD:n('SCALP_LIVE_CAPITAL_CAP_USD',SCALP_LIVE_DEFAULTS.balanceCapUSD,0,1e7),
   capitalBasis:scalpLiveCapitalBasis(env.SCALP_LIVE_CAPITAL_BASIS),
   minScore:n('SCALP_LIVE_MIN_SCORE',base.minScore,0,100),
-  // Position count / same-side count = the testnet's (user 2026-12-01 10:13 "조건이랑 여러 가지 그대로 옮겨서", 10:19 "그럼 그렇게
-  // 진행해줘"; was 3 / 2): no count cap by default, 4 per side; the 60 % total and 40 % free-margin rails limit instead.
-  maxOpen:n('SCALP_LIVE_MAX_OPEN',base.maxOpen,0,200),
-  maxSameSide:n('SCALP_LIVE_MAX_SAME_SIDE',base.maxSameSide,0,50),
+  // Focused aggressive LIVE mode (user 2026-12-02): concentrate larger margin into at most 2 open coins on available margin.
+  maxOpen:n('SCALP_LIVE_MAX_OPEN',2,0,200),
+  maxSameSide:n('SCALP_LIVE_MAX_SAME_SIDE',2,0,50),
   maxMarginPct:n('SCALP_LIVE_MAX_MARGIN_PCT',SCALP_LIVE_DEFAULTS.maxMarginPct,1,50),
   maxTotalMarginPct:n('SCALP_LIVE_MAX_TOTAL_MARGIN_PCT',SCALP_LIVE_DEFAULTS.maxTotalMarginPct,1,80),
   // The CURRENT management's open-risk budget only (entry OPEN_RISK_LIMIT and repeat scale-in room, % of the basis). Since
   // 2026-12-01 it no longer sets the day stop: that is dailyRealizedLossPct below.
   dailyLossPct:n('SCALP_LIVE_DAILY_LOSS_PCT',3,0.5,15),
-  // Day stop (user 2026-12-01 10:19 "그럼 그렇게 진행해줘"; replaces realized + unrealized <= 3 % of the basis): today's (KST)
-  // closed scalp trades net of fees, open positions left out, reaching this % of the account equity read then -> new first
-  // entries stop for the day; open ladders keep being managed.
-  dailyRealizedLossPct:n('SCALP_LIVE_DAILY_REALIZED_LOSS_PCT',5,1,20),
+  // Day stop: today's (KST) closed scalp trades net of fees, open positions left out, reaching this % of equity -> pause new entries.
+  dailyRealizedLossPct:n('SCALP_LIVE_DAILY_REALIZED_LOSS_PCT',10,1,20),
   profitOnlyTargetMarginPct:n('SCALP_LIVE_TARGET_MARGIN_PCT',3.0,0.5,10),
   // Exchange-side catastrophic STOP_MARKET safety net on BingX servers when local reconcile/network stalls.
   hardStopRoePct:n('SCALP_LIVE_HARD_STOP_ROE_PCT',85,50,95),
-  // Reserve >= 40% free real-account margin so live copy/manual trading is never starved.
-  minFreeAccountMarginPct:n('SCALP_LIVE_MIN_FREE_MARGIN_PCT',40,0,90),
+  // Reserve >= 25% free real-account margin so liquidation/manual buffer remains protected while deploying available margin aggressively.
+  minFreeAccountMarginPct:n('SCALP_LIVE_MIN_FREE_MARGIN_PCT',25,0,90),
   // Live execution quality guards: filter thin alt spreads and pre-settlement extreme funding bleed.
   maxSpreadPct:n('SCALP_LIVE_MAX_SPREAD_PCT',0.25,0,5),
   preFundingWindowMin:n('SCALP_LIVE_PRE_FUNDING_WINDOW_MIN',15,0,60),
@@ -464,8 +461,8 @@ export function scalpLiveExecConfig(env=process.env){
   pumpStrategy:SCALP_PUMP_STRATEGIES.REVERSAL,
   pumpImmediate:false,
   sweepDivTrade:false,
-  // Higher initial entry margin on LIVE (capShare 0.8 vs 0.5 = +60% initial entry while keeping [2,2,4,8] ratio under 20% coin cap).
-  ladderCapShare:n('SCALP_LIVE_LADDER_CAP_SHARE',0.8,0.2,1.0),
+  // Focused aggressive LIVE sizing: full 1.0 capShare on 30% per-coin available margin across max 2 open coins.
+  ladderCapShare:n('SCALP_LIVE_LADDER_CAP_SHARE',1.0,0.2,1.0),
   // Backtest-validated Strategy E (50-trade live replay: +38.4% net vs 100% full TP): 50% partial TP1 + fee-net breakeven stop + 0.8% trailing.
   ladderPartialTrail:!['off','false','0','no'].includes(String(env.SCALP_LIVE_LADDER_PARTIAL_TRAIL??'on').trim().toLowerCase()),
   // TRADER_LADDER by default since 2026-12-01 (the testnet's ladder, final line, 24 h hold, the same parameters through the

@@ -422,8 +422,8 @@ test('P1-1/P1-2: STOPPED ladder releases unspent tail budget, journalLine uses l
 test('Priority 4 (EU session protection): EU 4H counter-trend blocked (EU_SESSION_AGAINST_TREND), EU with-trend halved to 0.5x; non-EU keeps full 2/16 ($125) and LIVE matches the testnet 20% / 60%',async()=>{
  // LIVE real-money scalp: the testnet's 20% per coin / 60% in all since 2026-12-01 (user "한 코인 20% 한도까지 맞춥니다"; was 10% / 30%).
  const liveCfg=scalpLiveExecConfig({});
- assert.equal(liveCfg.maxMarginPct,20);assert.equal(liveCfg.maxMarginPct,scalpExecConfig({}).maxMarginPct);
- assert.equal(liveCfg.maxTotalMarginPct,60);assert.equal(liveCfg.maxTotalMarginPct,scalpExecConfig({}).maxTotalMarginPct);
+ assert.equal(liveCfg.maxMarginPct,30);
+ assert.equal(liveCfg.maxTotalMarginPct,70);
  // 10:00 UTC (19:00 KST) = EU session (0.5x)
  const euBucket=Math.floor(Date.parse('2026-11-16T10:00:00Z')/I);
  const euNow=euBucket*I+5000;
