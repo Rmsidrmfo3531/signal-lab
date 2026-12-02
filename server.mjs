@@ -88,6 +88,7 @@ import {SweepDivAlertMonitor,SWEEP_DIV_DEFAULT_SYMBOLS} from './sweep_div_alerts
 import {OnchainWhaleMonitor} from './onchain_whale.mjs';
 import {CrimePumpRadar,summarizeBingxWhaleCvd} from './crime_radar.mjs';
 import {fetchCrimeCatalyst} from './crime_catalyst.mjs';
+import {DailyBacktestScheduler} from './daily_backtest.mjs';
 import {buildCopyAnalytics,exportCopyTradesCSV} from './copy_analytics.mjs';
 import {displaySymbol} from './public/symbol_display.js';
 import {readPositionMode,sideParams,positionSideFor} from './bingx_position_mode.mjs';
@@ -394,7 +395,7 @@ const venuePositionsReader=realBingxClient?.mode==='LIVE'
  ?createVenuePositionsReader({read:()=>realBingxClient.positions(),markOf:vs=>Number(copyTickers.rows.find(x=>x.symbol===vs)?.lastPrice)||null}):null;
 // Manual trades on the real account (manual_ledger.mjs, user 2026-11-17 "수동 매매도 기록은 똑같이"): recorded from the
 // same venue snapshots, settled from BingX income, shown with the copy closes and totals marked 수동.
-let accountAlerts=null,realTrailing=null,realSafety=null,cvdSrMonitor=null,sweepDivMonitor=null,onchainWhaleMonitor=null,crimePumpRadar=null;
+let accountAlerts=null,realTrailing=null,realSafety=null,cvdSrMonitor=null,sweepDivMonitor=null,onchainWhaleMonitor=null,crimePumpRadar=null,dailyBacktest=null;
 let liqAlertMonitor=null;
 // Real-account margin usage alert (real_margin_alert.mjs, user decision 2026-11-24 17:34 "1번은 교차로 진행할건데"): the
 // last BingX balance read of the real copy client (equity, availableMargin, usedMargin, unrealizedProfit). Alert only.
@@ -1447,6 +1448,23 @@ async function runRealPanicFlat(confirm){
  setInterval(()=>{void scanCrimeRadar()},CONFIG.crimeRadarPollSec*1000).unref?.();
  setTimeout(()=>{void scanCrimeRadar()},90_000).unref?.();
 
+ dailyBacktest=new DailyBacktestScheduler({
+  directory:storage.dir,
+  getLiveConfig:()=>({
+   tpNetPct:SCALP_LIVE_EXEC.ladderTpNetPct??0.8,
+   partialPct:SCALP_LIVE_EXEC.ladderPartialPct??30,
+   trailPct:SCALP_LIVE_EXEC.ladderTrailPct??0.5,
+   euMult:SCALP_LIVE_EXEC.sessionEuMult??1.0,
+   delay34:SCALP_LIVE_EXEC.ladderDelayAdverse!==false,
+  }),
+  sendText:sendCrimeRadarTelegram,
+  runHourKst:3,
+  runMinuteKst:30,
+  log:(...a)=>console.log('[DAILY_BACKTEST]',...a),
+ });
+ setInterval(()=>{void dailyBacktest.tick().catch(e=>console.warn('[DAILY_BACKTEST]',e?.message||'ERROR'))},10*60_000).unref?.();
+ setTimeout(()=>{void dailyBacktest.tick().catch(e=>console.warn('[DAILY_BACKTEST]',e?.message||'ERROR'))},120_000).unref?.();
+
 }
 }
 // The venue's public mid price for a live record (screen and exit estimates only; never an order input).
@@ -1890,6 +1908,7 @@ async function uploadReport(force=false){
   // 실계좌 단타 (2026-12-01): the values in force (env names that replaced a default, never their other values), on / off,
   // and the last available-margin basis read; reported while OFF too so a wrong setting shows from outside.
   try{report.scalpLive={...scalpLiveConfigSummary(SCALP_LIVE_EXEC,process.env),configured:Boolean(scalpLiveExec),armed:scalpLiveExec?.armed===true,runtime:scalpLiveExec?scalpLiveExec.runtimeSummary():null}}catch(e){console.warn('[REPORTS] scalpLive',e.message)}
+  if(dailyBacktest)report.dailyBacktest=dailyBacktest.status();
   // 급변 알림: count, fade / follow averages after costs by horizon, and the testnet scalp trades it triggered.
   try{const st=scalpExec.stats();report.pumpAlerts={...pumpBook.summary(),scalpTrades:st.byTrigger?.PUMP_ALERT??null,quickTrades:st.pumpQuick??null,quick:scalpExec.runtimeSummary().pumpQuick??null}}catch(e){console.warn('[REPORTS] pump',e.message)}
   // 실계좌 준비 점검: every group's criteria, values and the trade window measured (for a re-check on the same trades).
@@ -3527,6 +3546,18 @@ const server=http.createServer(async(req,res)=>{
     return response(res,200,{...r,autoDiscoveredTokens:discovered,status:crimePumpRadar.status()});
    }catch(e){
     return response(res,502,{ok:false,error:e?.message||'CRIME_RADAR_SCAN_FAILED'});
+   }
+  }
+  if(pathname==='/api/scalp/daily-backtest'&&req.method==='GET'){
+   return response(res,200,{ok:true,ready:Boolean(dailyBacktest),...(dailyBacktest?dailyBacktest.status():{running:false,lastReport:null})});
+  }
+  if(pathname==='/api/scalp/daily-backtest/run'&&req.method==='POST'){
+   if(!dailyBacktest)return response(res,503,{ok:false,error:'DAILY_BACKTEST_NOT_READY'});
+   try{
+    const r=await dailyBacktest.runNow({notify:true});
+    return response(res,200,{...r,status:dailyBacktest.status()});
+   }catch(e){
+    return response(res,502,{ok:false,error:e?.message||'DAILY_BACKTEST_FAILED'});
    }
   }
   if(pathname==='/api/sweep-div-alerts/scan'&&req.method==='POST'){
