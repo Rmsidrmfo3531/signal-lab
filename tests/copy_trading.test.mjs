@@ -447,29 +447,40 @@ test('copy: a card whose quantity does not match its margin x leverage is not tr
  await ex.handle({id:6,date:1e12+800000,text:card(1000,'0.05300')});assert.equal(v.size,140,'the next small one carried again');
 });
 
-test('live copy defaults to FIRST_1USD ($1 fixed start) and follows 1·1·2·4·8 margin ladder even when available margin drops',async()=>{
+test('live copy defaults to MATCH_TRADER (exact 1:1 trader quantity on entry and adds) while FIRST_1USD and BALANCE_RATIO remain selectable',async()=>{
  const baseEnv={COPY_MODE:'LIVE',COPY_LIVE_CONFIRM:'REAL_MONEY_COPY'};
  const config=copyConfig(baseEnv);
- assert.equal(config.sizing,'FIRST_1USD');
- assert.equal(copyConfig({...baseEnv,COPY_SIZING:'MIN_ORDER'}).sizing,'FIRST_1USD','MIN_ORDER falls back to FIRST_1USD on LIVE');
+ assert.equal(config.sizing,'MATCH_TRADER');
+ assert.equal(copyConfig({...baseEnv,COPY_SIZING:'MIN_ORDER'}).sizing,'MATCH_TRADER','MIN_ORDER falls back to MATCH_TRADER on LIVE');
+ assert.equal(copyConfig({...baseEnv,COPY_SIZING:'FIRST_1USD'}).sizing,'FIRST_1USD','FIRST_1USD remains selectable on LIVE');
  assert.equal(copyConfig({...baseEnv,COPY_SIZING:'BALANCE_RATIO'}).sizing,'BALANCE_RATIO','BALANCE_RATIO remains selectable on LIVE');
- // TNSR at 0.05 USDT, 5x leverage: $1 margin = 100 coins, $2 = 200, $4 = 400, $8 = 800
+ // Exact 1:1 trader quantity regardless of available margin fluctuations
  let available=3000;
  const v=venue(),ex=new CopyExecutor({config,client:v.client,contractOf:async()=>contract,
   balance:async()=>({equity:3100,available}),now:()=>1e12});
  const card=(id,text)=>ex.handle({id,date:1e12+id*1000,text});
  const buys=()=>v.calls.filter(c=>c.type==='MARKET'&&!c.reduceOnly).map(c=>Number(c.quantity));
- const open1=`📌 포지션 진입\nTNSRUSDT 🔴 Short ×5\n진입가 0.05000 USDT\n현재가 0.05000 USDT\n수량 100`;
+ const open1=`📌 포지션 진입\nTNSRUSDT 🔴 Short ×5\n진입가 0.05000 USDT\n현재가 0.05000 USDT\n수량 250`;
  const add=(from,to)=>`📈 포지션 변경\nTNSRUSDT 🔴 Short ×5\n수량 ${from} → ${to}\n진입가 0.05000 → 0.05000 USDT\n현재가 0.05000 USDT`;
  assert.equal((await card(1,open1)).ok,true);
- // Manual positions consume most free margin (available drops $3000 -> $350), yet fixed $1 ladder stays exact 1·1·2·4·8
  available=350;
- assert.equal((await card(2,add(100,200))).ok,true);   // +1x -> $1 margin (100 coins)
- assert.equal((await card(3,add(200,400))).ok,true);   // +2x -> $2 margin (200 coins)
- assert.equal((await card(4,add(400,800))).ok,true);   // +4x -> $4 margin (400 coins)
- assert.equal((await card(5,add(800,1600))).ok,true);  // +8x -> $8 margin (800 coins)
- assert.deepEqual(buys(),[100,100,200,400,800],'exact 1·1·2·4·8 fixed margin ladder ($1,$1,$2,$4,$8)');
- assert.equal(ex.status().positions[0].firstMarginUSD,1);
+ assert.equal((await card(2,add(250,500))).ok,true);   // +250 coins
+ assert.equal((await card(3,add(500,1000))).ok,true);  // +500 coins
+ assert.equal((await card(4,add(1000,2000))).ok,true); // +1000 coins
+ assert.deepEqual(buys(),[250,250,500,1000],'exact 1:1 trader quantities on entry and every add');
+ assert.equal(ex.status().positions[0].scale,1);
+ assert.equal(ex.status().positions[0].sizing,'MATCH_TRADER');
+
+ // FIRST_1USD selectable mode still follows exact 1·1·2·4·8 fixed margin ladder
+ const v2=venue(),ex2=new CopyExecutor({config:copyConfig({...baseEnv,COPY_SIZING:'FIRST_1USD'}),client:v2.client,contractOf:async()=>contract,
+  balance:async()=>({equity:3100,available:350}),now:()=>1e12});
+ const card2=(id,text)=>ex2.handle({id,date:1e12+id*1000,text});
+ const buys2=()=>v2.calls.filter(c=>c.type==='MARKET'&&!c.reduceOnly).map(c=>Number(c.quantity));
+ assert.equal((await card2(1,`📌 포지션 진입\nTNSRUSDT 🔴 Short ×5\n진입가 0.05000 USDT\n현재가 0.05000 USDT\n수량 100`)).ok,true);
+ assert.equal((await card2(2,add(100,200))).ok,true);
+ assert.equal((await card2(3,add(200,400))).ok,true);
+ assert.deepEqual(buys2(),[100,100,200]);
+ assert.equal(ex2.status().positions[0].firstMarginUSD,1);
 });
 
 test('live copy in BALANCE_RATIO mode uses fresh available margin for new entries and each increase',async()=>{
@@ -1215,7 +1226,7 @@ test('BingX LIVE partial cuts settle the original order across restart',async t=
     if(outcome==='LOST_RECEIPT')throw Object.assign(Error('timeout'),{code:'TIMEOUT'});
     return {order:{orderId:'cut-49',status,executedQty:filled}};
    };
-   const config=copyConfig({COPY_MODE:'LIVE',COPY_LIVE_CONFIRM:'REAL_MONEY_COPY'});
+   const config=copyConfig({COPY_MODE:'LIVE',COPY_LIVE_CONFIRM:'REAL_MONEY_COPY',COPY_SIZING:'FIRST_1USD'});
    const start=()=>new CopyExecutor({config,directory,client:v.client,contractOf:async()=>contract,
     balance:async()=>({equity:3000,available:3000}),auditOrders:true,now:()=>1e12,goneRecheckMs:0});
    let ex=start();
