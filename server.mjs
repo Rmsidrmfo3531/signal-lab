@@ -42,7 +42,8 @@ import {translateNewsArticles,googleTranslate,googleTranslateStatus,createOpenAI
 import {buildMarketCommentary} from './market_commentary.mjs';
 import {appendDominanceHistory,buildMarketDominanceReport,fetchGlobalDominance,computeDominanceDeltas} from './market_dominance.mjs';
 import {MarketRatioReader,appendDominanceCandle,seedDominanceCandles,buildDominanceCard,buildMarketRatiosReport,marketRatiosSummary} from './market_ratios.mjs';
-import {fetchChipNotices,buildEconomicCalendarReport,fetchEconomicCalendar,isReleaseWatchWindow,findNewlyReleasedEvents} from './economic_calendar.mjs';
+import {AdpWatch} from './adp_release.mjs';
+import {activeAdpEvent,fetchChipNotices,buildEconomicCalendarReport,fetchEconomicCalendar,isReleaseWatchWindow,findNewlyReleasedEvents} from './economic_calendar.mjs';
 import {fetchAndAdviseSymbol,formatTradeAdviceTelegram} from './trade_advisor.mjs';
 import {ExternalSignalInbox,parseExternalSignalText,verifyWebhookSecret,formatExternalSignalNotice,formatExternalSignalTelegram} from './external_signal_inbox.mjs';
 import {TelegramChannelWatcher,parseChannelHandles,formatChannelAlertNotice,formatChannelAlertTelegram,channelPostPrefill} from './telegram_channel_watch.mjs';
@@ -2069,6 +2070,30 @@ function refreshChipNotices(){
  return chipCalendar.pending;
 }
 const chipCalendarFields=()=>({chipNotices:chipCalendar.events,chipCheckedAt:chipCalendar.checkedAt,chipError:chipCalendar.error});
+let adpWatch;
+function dashboardCalendar(){
+ return buildEconomicCalendarReport({...chipCalendarFields(),events:econCache.events,officialAdp:adpWatch?.state,
+  updatedAt:Math.max(econCache.at,adpWatch?.state?.observedAt||0),error:econCache.error});
+}
+async function sendAdpAlert(text){
+ if(persisted.notifySettings?.telegramLive===false)return false;
+ const topic=[[CONFIG.tgCrimeToken,CONFIG.tgCrimeChat],[CONFIG.tgOnchainToken,CONFIG.tgOnchainChat]].find(([token,chat])=>token&&chat);
+ const chat=topic?.[1]||(CONFIG.tgToken&&(await resolveTradeTelegramDestination()).chatId);
+ if(!chat)return false;
+ const {response}=await sendRealTradeRequest({...(topic?{_botToken:topic[0]}:{}),chat_id:chat,text,disable_web_page_preview:true});
+ if(!response?.ok||(await response.json()).ok!==true)throw Error('텔레그램 전송 실패');
+ return true;
+}
+try{
+ adpWatch=new AdpWatch({file:path.join(storage.dir,'adp-release.json'),send:sendAdpAlert,
+  publish:()=>send('economic-calendar',dashboardCalendar())});
+}catch(e){console.warn('[ADP]',e.message)}
+function tickAdp(){
+ if(!adpWatch)return;
+ loadEconCache();
+ const event=activeAdpEvent(econCache.events,Date.now(),adpWatch.state);
+ if(event)void adpWatch.tick(event).catch(e=>console.warn('[ADP]',e.message));
+}
 function loadEconCache(){
  if(econCache.loaded)return;
  econCache.loaded=true;
@@ -2098,7 +2123,7 @@ async function refreshEconomicCalendar({force=false}={}){
    const released=findNewlyReleasedEvents(prevEvents,events);
    if(released.length){
     console.log('[ECON RELEASE]',released.map(e=>`${e.titleKo}: 실제 ${e.actual}${e.forecast?` (예상 ${e.forecast})`:''}`).join(' | '));
-    try{send('economic-calendar',buildEconomicCalendarReport({...chipCalendarFields(),events,now:Date.now(),updatedAt:econCache.at,error:''}))}catch{}
+    try{send('economic-calendar',dashboardCalendar())}catch{}
    }
    return events;
   }catch(e){
@@ -3603,12 +3628,7 @@ const server=http.createServer(async(req,res)=>{
   if(pathname==='/api/economic-calendar'&&req.method==='GET'){
    const force=url.searchParams.get('force')==='1';
    await Promise.all([refreshEconomicCalendar({force}).catch(()=>[]),refreshChipNotices()]);
-   return response(res,200,buildEconomicCalendarReport({
-    ...chipCalendarFields(),events:econCache.events,
-    now:Date.now(),
-    updatedAt:econCache.at||Date.now(),
-    error:econCache.error,
-   }));
+   return response(res,200,dashboardCalendar());
   }
   // External signal alert inbox & manual-order helper (NEVER places automatic orders).
   if(pathname==='/api/external-signals'&&req.method==='GET'){
@@ -3808,6 +3828,7 @@ server.listen(CONFIG.port,CONFIG.host,()=>{
  setTimeout(()=>void refreshMarketCaps().catch(()=>{}),15000);setInterval(()=>void refreshMarketCaps().catch(()=>{}),30*60000);
  setTimeout(()=>void refreshGlobalDominance().catch(()=>{}),25000).unref?.();setInterval(()=>void refreshGlobalDominance().catch(()=>{}),15*60000).unref?.();
  setTimeout(()=>void refreshEconomicCalendar().catch(()=>{}),30000).unref?.();setInterval(()=>void refreshEconomicCalendar().catch(()=>{}),30*60000).unref?.();
+ tickAdp();setInterval(tickAdp,3000).unref?.();
  setInterval(()=>{if(isReleaseWatchWindow(econCache.events,Date.now()))void refreshEconomicCalendar().catch(()=>{})},15000).unref?.();
  setTimeout(()=>void runVenueOnlyScan(),CONFIG.venueOnly.startDelayMs);setInterval(()=>void runVenueOnlyScan(),CONFIG.venueOnly.intervalMs);
  // Retry market discovery quickly after an API failure rather than staying empty for 4 minutes.

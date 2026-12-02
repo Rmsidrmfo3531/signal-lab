@@ -710,10 +710,25 @@ export function findNewlyReleasedEvents(prevEvents,nextEvents){
 }
 
 /** Build the dashboard/API economic calendar payload relative to `now`. */
-export function buildEconomicCalendarReport({events=[],now=Date.now(),updatedAt=null,error='',source='',chipNotices=[],chipCheckedAt=null,chipError=false}={}){
+export function buildEconomicCalendarReport({events=[],now=Date.now(),updatedAt=null,error='',source='',chipNotices=[],chipCheckedAt=null,chipError=false,officialAdp=null}={}){
  const t=Number(now)||Date.now();
  const todayKey=formatKstEventTime(t).dateKey;
  const list=(Array.isArray(events)?events:[]).map(e=>({...e,subEvents:Array.isArray(e?.subEvents)?e.subEvents:[]}));
+ if(officialAdp?.report&&officialAdp.at<=t&&officialAdp.at>=t-86400000){
+  const {at,report,forecast}=officialAdp;
+  const existing=list.find(row=>row.familyKey==='ADP'&&row.at===at);
+  const estimate=forecast||existing?.forecast||'';
+  const figure=n=>/K$/i.test(estimate)?String(n/1000)+'K':String(n);
+  const record=normalizeEventRecord({
+   id:existing?.id,title:existing?.title||'ADP Employment Change',at,period:existing?.period,
+   actual:figure(report.actual),forecast:estimate,
+   previous:report.revised==null?(officialAdp.previous||existing?.previous):figure(report.revised),source:'ADP',
+  });
+  record.officialUrl=report.url;
+  if(report.revised!=null)record.previousBeforeRevision=figure(report.previous);
+  if(existing)Object.assign(existing,record,{subEvents:existing.subEvents});
+  else list.push(record);
+ }
  const detectedSource=source||list[0]?.source||'TradingView';
  analyzeReleaseConflicts(list);
 
@@ -849,6 +864,13 @@ const schedule=[
  {time:'2026-12-30T14:00:00-05:00',title:'12월 FOMC 회의록 공개',family:'FOMC_RATE',source:'미 연준',url:fed},
  {date:'2027-01-19',title:'첨단 반도체 원격접근 수출 규정 의견 마감',detail:'11월 19일 시행된 잠정 최종규칙에 대해 미 상무부가 의견을 접수합니다.',source:'미 연방관보',url:rule},
 ];
+const scheduledAdp=schedule.filter(row=>row.family==='ADP').map(row=>({at:Date.parse(row.time)}));
+export function activeAdpEvent(events,now,saved=null){
+ const inWindow=e=>e&&now>=e.at-60000&&now<=e.at+30*60000;
+ const confirmed=scheduledAdp.find(inWindow);
+ const provider=events.find(e=>e.familyKey==='ADP'&&inWindow(e)&&(!confirmed||e.at===confirmed.at));
+ return provider||confirmed||(inWindow(saved)?saved:null);
+}
 const dayMs=86400000;
 const usDate=at=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(at);
 export function marketCalendar(now,indicators=[],bulletins=[]){
