@@ -133,6 +133,7 @@ const CONFIG={
  onchainMinUSD:Math.max(1000,Number(process.env.ONCHAIN_MIN_USD)||100000),
  onchainPollSec:Math.max(30,Math.min(3600,Number(process.env.ONCHAIN_POLL_SEC)||180)),
  onchainOnlyBingx:!['off','false','0','no'].includes(String(process.env.ONCHAIN_ONLY_BINGX||'on').trim().toLowerCase()),
+ onchainTelegramAlerts:/^(on|true|1|yes)$/i.test(String(process.env.ONCHAIN_TELEGRAM_ALERTS||'').trim()),
  testnetAlerts:/^(on|true|1|yes)$/i.test(String(process.env.TESTNET_ALERTS||'').trim()),
  tgOnchainToken:(process.env.ONCHAIN_TELEGRAM_BOT_TOKEN||process.env.TELEGRAM_ONCHAIN_BOT_TOKEN||'').trim(),tgOnchainChat:(process.env.ONCHAIN_TELEGRAM_CHAT_ID||process.env.TELEGRAM_ONCHAIN_CHAT_ID||'').trim(),
  tgCrimeToken:(process.env.CRIME_RADAR_TELEGRAM_BOT_TOKEN||process.env.TELEGRAM_CRIME_BOT_TOKEN||'').trim(),tgCrimeChat:(process.env.CRIME_RADAR_TELEGRAM_CHAT_ID||process.env.TELEGRAM_CRIME_CHAT_ID||'').trim(),
@@ -1280,7 +1281,7 @@ async function runRealPanicFlat(confirm){
    const hit=rows.find(r=>r.symbol===sym||r.venueSymbol===vs||r.symbol===vs);
    return hit&&Number(hit.lastPrice)>0?Number(hit.lastPrice):null;
   },
-  sendText:sendOnchainTelegram,
+  sendText:CONFIG.onchainTelegramAlerts?sendOnchainTelegram:async()=>{},
   log:(...a)=>console.log('[ONCHAIN]',...a),
  });
  let onchainBusy=false;
