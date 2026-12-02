@@ -166,3 +166,25 @@ export function ladderNetPct({direction,avg,exit,takerRate=.0006}){
  const d=dirOf(direction),a=pos(avg),x=pos(exit);if(!a||!x)return null;
  return +((d*(x-a)-takerRate*(a+x))/a*100).toFixed(4);
 }
+
+/** Remaining planned ladder add price levels (next add with strong-zone boost if any, then subsequent spacing steps). */
+export function ladderPlannedAdds(p){
+ const L=p?.ladder;
+ if(!L||!Array.isArray(L.units)||L.runner||L.state!=='WATCH'||L.filled>=L.units.length)return [];
+ const d=dirOf(p.direction),sp=pos(L.spacingPct),tick=pos(p.tickSize);
+ const last=pos(L.lastFill)??pos(p.avg);
+ if(!(d&&sp&&last))return [];
+ const next=L.next??ladderNextAdd({direction:p.direction,lastFill:last,spacingPct:sp,zones:[...(L.zones?.list||[]),...(L.whaleZones?.list||[])]});
+ const out=[];
+ let prev=last;
+ for(let i=L.filled;i<L.units.length;i++){
+  const isFirst=i===L.filled&&next&&pos(next.level);
+  const raw=isFirst?pos(next.level):prev*(1-d*sp/100);
+  if(!(raw>0))break;
+  const price=tick?grid(raw,tick,d>0?'DOWN':'UP'):+raw.toPrecision(6);
+  if(!(price>0))break;
+  out.push({step:i+1,units:L.units[i],price,zone:Boolean(isFirst&&next?.zone)});
+  prev=price;
+ }
+ return out;
+}

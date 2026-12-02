@@ -230,13 +230,34 @@ export function venuePositionsHTML(c,copyOpen=[]){
  // Partial closes already realized on a still-open manual position, after fees (user 2026-11-30, BTW).
  const realizedTxt=p=>p.realizedOpen&&fin(p.realizedOpen.netUSD)&&(Number(p.realizedOpen.closes)>0||Number(p.realizedOpen.netUSD)!==0)
   ?`<small class="vp-realized" data-realized-open title="부분 청산·수수료·펀딩까지 거래소 자금 내역 기준">실현 <b class="${cls(p.realizedOpen.netUSD)}">${money(p.realizedOpen.netUSD)}</b> (수수료 포함${fin(p.realizedOpen.feeUSD)?` · 수수료 ${money(p.realizedOpen.feeUSD)}`:''})</small>`:'';
- const row=p=>{const r=info(p),isMan=p.origin!=='copy'&&p.origin!=='scalp';return `<li class="${isMan?'vp-manual':''}">${symTag(p.symbol)}${badge(p)}${stopBadge(p)}${trBadge(p)}${side(p.direction)}<span>${esc(p.leverage??'—')}배 ${mm(p)}</span><span>수량 ${esc(qtyFmt(p.size))} · 평단 ${px(p.avg)}</span><span class="muted">현재 ${px(p.mark)} · 증거금 ${usdv(p.margin)}${p.liquidation?` · 청산 ${px(p.liquidation)}`:''}${r?` · 추매 ${esc(r.adds||0)}회 · 부분청산 ${partialCount(r)} · ${heldTxt(r)}`:''}</span><b class="${cls(p.unrealized)} end">${money(p.unrealized)} <small>${pct(p.roePct)}</small></b>${realizedTxt(p)}${posActions(p)}</li>`};
+ const scalpMap=new Map((c.liveScalp?.positions||[]).filter(x=>x&&x.status!=='CLOSED').map(x=>[keyOf(x.symbol,x.direction),x]));
+ const scalpInfo=p=>{
+  if(p.origin!=='scalp')return null;
+  const sp=scalpMap.get(keyOf(p.symbol,p.direction))||null;
+  const sl=p.scalpLadder||sp?.ladderView||null;
+  const openedAt=p.openedAt??sp?.openedAt??null;
+  if(!sl&&!openedAt)return null;
+  let addLabel='—';
+  if(sl?.runner){
+   addLabel=`반익절 러너${fin(sl.runner.bePrice)?` (본전 ${px(sl.runner.bePrice)})`:''}`;
+  }else if(Array.isArray(sl?.plannedAdds)&&sl.plannedAdds.length){
+   const lvls=sl.plannedAdds.map(a=>`${a.zone?'⚡':''}${px(a.price)}`).join(' → ');
+   addLabel=`${esc(sl.step)}/${esc(sl.of)} · ${lvls}`;
+  }else if(sl&&fin(sl.step)&&fin(sl.of)&&Number(sl.step)>=Number(sl.of)){
+   addLabel=`${esc(sl.step)}/${esc(sl.of)} · 추매 끝`;
+  }
+  return {sl,openedAt,addLabel};
+ };
+ const row=p=>{const r=info(p),sc=scalpInfo(p),isMan=p.origin!=='copy'&&p.origin!=='scalp';const scTxt=sc?` · ${sc.sl?.runner?'':'추매 예정 '}${sc.addLabel}${sc.openedAt?` · ${heldTxt({openedAt:sc.openedAt})}`:''}`:'';return `<li class="${isMan?'vp-manual':''}">${symTag(p.symbol)}${badge(p)}${stopBadge(p)}${trBadge(p)}${side(p.direction)}<span>${esc(p.leverage??'—')}배 ${mm(p)}</span><span>수량 ${esc(qtyFmt(p.size))} · 평단 ${px(p.avg)}</span><span class="muted">현재 ${px(p.mark)} · 증거금 ${usdv(p.margin)}${p.liquidation?` · 청산 ${px(p.liquidation)}`:''}${r?` · 추매 ${esc(r.adds||0)}회 · 부분청산 ${partialCount(r)} · ${heldTxt(r)}`:scTxt}</span><b class="${cls(p.unrealized)} end">${money(p.unrealized)} <small>${pct(p.roePct)}</small></b>${realizedTxt(p)}${posActions(p)}</li>`};
 
  const table=`<table class="copy-table vp-table vp-two-row only-desk">
   <colgroup><col style="width:26%"><col style="width:12%"><col style="width:12%"><col style="width:17%"><col style="width:18%"><col style="width:15%"></colgroup>
   <thead><tr><th>종목·구분</th><th>방향</th><th>배율</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th></tr></thead>
   <tbody>${list.map(p=>{
-   const r=info(p),manual=p.origin!=='copy'&&p.origin!=='scalp'?' vp-manual':'';
+   const r=info(p),sc=scalpInfo(p),manual=p.origin!=='copy'&&p.origin!=='scalp'?' vp-manual':'';
+   const addHead=sc?'추매 예정 구간':'추매 · 부분청산';
+   const addVal=sc?sc.addLabel:`${r?esc(r.adds||0)+'회':'—'} · ${partialCount(r)}`;
+   const heldVal=r?heldTxt(r):sc?.openedAt?heldTxt({openedAt:sc.openedAt}):'—';
    return `<tr class="vp-primary${manual}">
     <td class="vp-symbol-cell" rowspan="2">${symTag(p.symbol,'vp-symbol')} ${badge(p)} ${stopBadge(p)} ${trBadge(p)}${posActions(p)}</td>
     <td>${side(p.direction)}</td>
@@ -244,8 +265,8 @@ export function venuePositionsHTML(c,copyOpen=[]){
     <td class="num">${esc(qtyFmt(p.size))}</td><td class="num">${px(p.avg)}</td><td class="num">${px(p.mark)}</td>
    </tr><tr class="vp-secondary${manual}">
     <td><small>증거금</small><b>${usdv(p.margin)}</b></td>
-    <td><small title="부분청산은 실제 수량을 줄인 횟수이며 익절 여부와는 별개입니다.">추매 · 부분청산</small><b>${r?esc(r.adds||0)+'회':'—'} · ${partialCount(r)}</b></td>
-    <td class="num"><small>보유</small><b>${r?heldTxt(r):'—'}</b></td>
+    <td><small title="${sc?'단타 사다리 남은 추매 예정 가격 구간':'부분청산은 실제 수량을 줄인 횟수이며 익절 여부와는 별개입니다.'}">${addHead}</small><b>${addVal}</b></td>
+    <td class="num"><small>보유</small><b>${heldVal}</b></td>
     <td class="num"><small>미실현 · 수익률</small><b class="${cls(p.unrealized)}">${money(p.unrealized)} <span class="vp-roe ${cls(p.roePct)}">(${pct(p.roePct)})</span></b>${realizedTxt(p)}</td>
     <td class="num"><small>청산가</small><b>${px(p.liquidation)}</b></td>
    </tr>`;
