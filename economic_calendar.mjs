@@ -839,6 +839,7 @@ const rule='https://www.govinfo.gov/content/pkg/FR-2026-11-19/html/2026-23529.ht
 const schedule=[
  {time:'2026-12-01T09:00:00-05:00',title:'젠슨 황 미 하원 비공개 면담',detail:'엔비디아의 대중 반도체 수출 관련 의회 조사',source:'미 하원',url:house+'media-advisory-jensen-huang-to-appear-before-house-foreign-affairs-and-select-committee-on-ccp'},
  {time:'2026-12-02T09:00:00-05:00',title:'엔비디아 법무총괄 팀 테터 후속 면담',detail:'미 하원 외교위원회·중국특위 비공개 면담',source:'미 하원',url:house+'media-advisory-nvidia-general-counsel-tim-teter-to-appear-before-house-foreign-affairs-and-select-committee-on-ccp'},
+ {time:'2026-12-02T08:15:00-05:00',title:'미국 11월 ADP 민간고용',family:'ADP',source:'ADP',url:'https://mediacenter.adp.com/2026-11-04-ADP-National-Employment-Report-Private-Sector-Employment-Increased-by-86%2C000-Jobs-in-October'},
  {time:'2026-12-04T08:30:00-05:00',title:'미국 11월 고용보고서',family:'NFP',source:'미 노동통계국',url:bls},
  {time:'2026-12-09T14:00:00-05:00',title:'FOMC 기준금리 결정·경제전망·점도표',family:'FOMC_RATE',source:'미 연준',url:fed},
  {time:'2026-12-09T14:30:00-05:00',title:'FOMC 기자회견',family:'FOMC_RATE',source:'미 연준',url:fed},

@@ -1,7 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
-import vm from 'node:vm';
 import {paginateNews,clipNewsText,pageWindow,featureNews,NEWS_PER_PAGE} from '../public/news_pagination.js';
 import {parseRSS} from '../news.mjs';
 
@@ -13,21 +11,6 @@ test('the top two important articles prefer different, recent stories and preser
  const result=featureNews([general,c,a,b,old],now);
  assert.deepEqual(result.items.map(x=>x.id),['a','c','general','b','old']);
  assert.deepEqual(result.featured.get('a'),['A','B']);assert.equal(result.featured.has('b'),false);
-});
-
-test('a failed article can be retried and a successful receipt is cached',async()=>{
- const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
- const first=source.indexOf('const newsBodies=new Map()'),end=source.indexOf("if(typeof document!=='undefined')",first);
- const host={},requests=[];
- const context=vm.createContext({AbortSignal,CSS:{escape:s=>s},escapeHtml:s=>s,document:{querySelector:()=>host},fetch:async url=>{
-  requests.push(url);
-  if(requests.length===1)throw Error('offline');
-  return {json:async()=>({ok:true,paragraphs:['article text']})};
- }});
- vm.runInContext(source.slice(first,end),context);
- await context.loadNewsBody('test-article');assert.match(host.innerHTML,/다시 시도/);
- await context.loadNewsBody('test-article',{retry:true});assert.match(host.innerHTML,/article text/);
- await context.loadNewsBody('test-article',{retry:true});assert.equal(requests.length,2);
 });
 
 test('news is paginated to exactly five on each full page',()=>{

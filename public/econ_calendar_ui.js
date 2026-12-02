@@ -119,32 +119,42 @@ function renderEventRow(ev,isRecent=false){
   </div>`;
 }
 
-function renderMarketEvents(d){
- const rows=[...(d.marketEvents||[]),...(d.congressionalFollowup?[d.congressionalFollowup]:[])];
- if(!rows.length&&!d.chipError)return '';
- const formatter=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'long',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
- const items=rows.map(e=>{
-  const when=e.status||(e.at?formatter.format(e.at)+' KST':e.date+' 미국 현지일');
-  return `<div class="econ-row"><div class="econ-title"><b>${esc(e.title)}</b> · ${esc(when)}</div>
-   <div class="econ-hint">${e.detail?esc(e.detail)+' · ':''}<a href="${esc(e.url)}" target="_blank" rel="noopener noreferrer">${esc(e.source)} 원문</a></div></div>`;
- }).join('');
- const checked=d.chipCheckedAt?new Date(d.chipCheckedAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}):'';
- return `<section><h3 class="econ-subhead">의회·수출 규제 및 주요 일정</h3><div class="econ-list">${items}</div>
-  <small>${d.chipError?'미 연방관보 후속 공고 갱신 지연 · ':''}${checked?'후속 공고 마지막 확인 '+esc(checked)+' KST':''}</small></section>`;
+const marketTime=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'long',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+const usDay=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'});
+
+function renderMarketRow(event){
+ const when=event.status||(event.at?marketTime.format(event.at)+' KST':event.date+' 미국 현지일');
+ const href=/^https:\/\//i.test(event.url||'')?event.url:null;
+ return `<div class="econ-row">
+  <div class="econ-title"><b>${esc(event.title)}</b> · ${esc(when)}</div>
+  <div class="econ-hint">${esc(event.detail||'')}${href?`${event.detail?' · ':''}<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(event.source)} 원문</a>`:''}</div>
+ </div>`;
+}
+
+function scheduleEntries(indicators,marketEvents){
+ return [
+  ...indicators.map(event=>({at:event.at,html:renderEventRow(event)})),
+  ...marketEvents.map(event=>({at:event.at??Date.parse(event.date+'T23:59:59+09:00'),html:renderMarketRow(event)})),
+ ].sort((a,b)=>a.at-b.at).map(row=>row.html);
 }
 
 export function renderEconomicCalendarHTML(d){
  if(!d){
-  return `<summary class="econ-summary"><span class="econ-badge neutral">📅 주요 경제지표</span><span class="econ-pills"><span class="econ-pill">고영향 거시지표 일정 불러오는 중…</span></span><span class="econ-chevron">일정 <span aria-hidden="true">▾</span></span></summary>`;
+  return `<summary class="econ-summary"><span class="econ-badge neutral">📅 주요 발표 일정</span><span class="econ-pills"><span class="econ-pill">발표 일정 불러오는 중…</span></span><span class="econ-chevron">일정 <span aria-hidden="true">▾</span></span></summary>`;
  }
  const next=d.nextEvent||null;
  const upcoming=Array.isArray(d.upcoming)?d.upcoming:[];
  const recent=Array.isArray(d.recent)?d.recent:[];
  const justReleased=Array.isArray(d.justReleased)?d.justReleased:[];
+ const now=Number(d.serverNow)||Number(d.updatedAt)||Date.now();
+ const todayUS=usDay.format(now);
+ const market=(d.marketEvents||[]).filter(event=>event.at?event.at>now:event.date>=todayUS);
+ const pastMarket=(d.marketEvents||[]).filter(event=>event.at?event.at<=now:event.date<todayUS);
+ const entries=scheduleEntries(upcoming,market);
  const latestResult=justReleased[0]||null;
  const activeConflict=justReleased.find(e=>e.conflict?.detected)?.conflict||null;
 
- let badgeCls='neutral',badgeTxt='📅 ★★★ 미국 경제지표';
+ let badgeCls='neutral',badgeTxt='📅 주요 발표 일정';
  if(activeConflict){badgeCls='conflict';badgeTxt='⚡ 지표 엇갈림 · 반전 주의'}
  else if(next?.isAwaitingResult){badgeCls='imminent';badgeTxt='⏳ 지표 결과 수집 중'}
  else if(latestResult){badgeCls='released';badgeTxt='📢 지표 발표 결과'}
@@ -168,15 +178,17 @@ export function renderEconomicCalendarHTML(d){
   const cdAttrs=` data-econ-cd="1" data-econ-at="${Number(next.at)||0}" data-econ-expects="${next.expectsActual===false?'0':'1'}"`;
   pills.push(`<span class="econ-pill econ-next${next.isImminent?' imminent':''}">${esc(next.flag||'')} <b>${esc(next.titleKo)}</b> · ${esc(next.kstDateLabel)} ${esc(next.kstTimeLabel)} KST · <em class="econ-cd-inline"${cdAttrs}>${esc(next.countdownKo)}</em>${fc}</span>`);
   const crit=d.criticalCount>0?` · 초강력 ${d.criticalCount}`:'';
-  pills.push(`<span class="econ-pill">예정 ${upcoming.length}건${crit}</span>`);
+  pills.push(`<span class="econ-pill">예정 ${entries.length}건${crit}</span>`);
   if(!latestResult&&!activeConflict&&upcoming.length>1){
    const second=upcoming[1];
    pills.push(`<span class="econ-pill econ-sub">다음: ${esc(second.flag||'')} ${esc(second.titleKo)} (${esc(second.kstDateLabel)} ${esc(second.kstTimeLabel)})</span>`);
   }
+ }else if(!latestResult&&entries.length){
+  pills.push(`<span class="econ-pill">예정 ${entries.length}건</span>`);
  }else if(!latestResult&&d.error){
   pills.push(`<span class="econ-pill">경제지표 일정 일시 조회 지연 (${esc(d.error)})</span>`);
  }else if(!latestResult){
-  pills.push(`<span class="econ-pill">이번 주 남은 미국 ★★★ 경제지표 일정이 없습니다</span>`);
+  pills.push(`<span class="econ-pill">예정 발표 일정이 없습니다</span>`);
  }
 
  const errNote=d.error?`<span class="econ-err">캘린더 조회 참고: ${esc(d.error)}${upcoming.length||recent.length?' (마지막 캐시 일정 표시 중)':''}</span>`:'';
@@ -187,9 +199,14 @@ export function renderEconomicCalendarHTML(d){
    <div class="econ-list">${justReleased.map(ev=>renderEventRow(ev,false)).join('')}</div>
   </div>`:'';
 
- const upcomingHtml=upcoming.length
-  ?`<div class="econ-list">${upcoming.map(ev=>renderEventRow(ev,false)).join('')}</div>`
-  :`<div class="econ-empty">현재 표시할 예정 미국 ★★★ 주요 경제지표(FOMC·CPI·PCE·NFP·PPI·ISM·JOLTS·GDP·소매판매·실업수당 등)가 없습니다.</div>`;
+ const upcomingHtml=entries.length
+  ?`<div class="econ-list">${entries.join('')}</div>`
+  :'<div class="econ-empty">예정 발표 일정이 없습니다.</div>';
+ const followupHtml=d.congressionalFollowup?
+  `<h3 class="econ-subhead">발표일 미정</h3><div class="econ-list">${renderMarketRow(d.congressionalFollowup)}</div>`:'';
+ const pastMarketHtml=pastMarket.length?
+  `<details class="econ-detail-fold"><summary>지난 정책·공식 일정 (${pastMarket.length}건)</summary><div class="econ-list">${scheduleEntries([],pastMarket).reverse().join('')}</div></details>`:'';
+ const chipNote=d.chipError?'<p class="econ-err">미 연방관보 후속 공고 갱신 지연</p>':'';
 
  const olderRecent=recent.filter(ev=>!ev.isJustReleased);
  const recentHtml=olderRecent.length?`
@@ -212,9 +229,12 @@ export function renderEconomicCalendarHTML(d){
    ${errNote}
    ${conflictBanner}
    ${justReleasedHtml}
-   ${renderMarketEvents(d)}
+   <h3 class="econ-subhead">예정 일정 · 한국시간</h3>
    ${upcomingHtml}
+   ${followupHtml}
    ${recentHtml}
+   ${pastMarketHtml}
+   ${chipNote}
   </div>`;
 }
 
@@ -239,7 +259,9 @@ if(typeof document!=='undefined'&&typeof window!=='undefined'){
     navBadge.textContent=formatClientCountdown(next.at,now,{hasActual:false,expectsActual:next.expectsActual!==false});
     navBadge.className='navright tone-neg';return;
    }
-   const cnt=Array.isArray(data.upcoming)?data.upcoming.length:0;
+   const todayUS=usDay.format(now);
+   const cnt=(data.upcoming||[]).filter(event=>event.at>now).length+
+    (data.marketEvents||[]).filter(event=>event.at?event.at>now:event.date>=todayUS).length;
    navBadge.textContent=cnt>0?`${cnt}건`:'★★★';
    navBadge.className='navright'+(next?.isImminent?' tone-neg':'');
   };
@@ -257,10 +279,12 @@ if(typeof document!=='undefined'&&typeof window!=='undefined'){
    busy=true;
    try{
     const r=await fetch('/api/economic-calendar'+(force?'?force=1':''),{cache:'no-store',signal:AbortSignal.timeout(15000)});
-    if(!r.ok)return;
-    const data=await r.json().catch(()=>null);
-    if(data)applyData(data);
-   }catch{}
+    if(!r.ok)throw Error('일정 조회 실패');
+    applyData(await r.json());
+   }catch{
+    const fallback=lastData||{};
+    host.innerHTML=renderEconomicCalendarHTML({...fallback,error:'일정 조회 지연'});
+   }
    finally{
     busy=false;
     const b=host.querySelector('[data-econ-refresh]');
