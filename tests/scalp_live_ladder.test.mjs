@@ -83,7 +83,7 @@ test('defaults: TRADER_LADDER, AVAILABLE basis, no $ cap, 40 % / 90 % / max 3 op
  for(const k of ['ladderMaxHoldMin','ladderMakerWaitMs','emergencyStopRoePct','scoreTierSizing','sessionWeighting','stopLossEnabled'])assert.deepEqual(c[k],t[k],k);
  assert.deepEqual(c.ladderSteps,[2,2,4,6]);assert.equal(c.ladderSpacingMinPct,3.0);assert.equal(c.ladderSpacingAtrMult,1.1);
  assert.equal(c.ladderTpNetPct,0.8);assert.equal(c.ladderPartialPct,30);assert.equal(c.ladderTrailPct,0.5);assert.equal(c.sessionEuMult,1.0);
- assert.deepEqual(c.scoreTierMults,{B:0.9,'B+':1.0,A:1.0,'A+':1.25,S:1.4});
+ assert.deepEqual(c.scoreTierMults,{B:0.5,'B+':0.75,A:1.0,'A+':1.25,S:1.4});
  assert.equal(c.ladderMaxHoldMin,1440);assert.equal(c.emergencyStopRoePct,75);
  assert.equal(c.dailyLossPct,3,'CURRENT open-risk budget only');assert.equal(c.hardStopRoePct,85);assert.equal(c.minFreeAccountMarginPct,20);assert.equal(c.maxSpreadPct,.25);
  assert.equal(c.preFundingWindowMin,15);assert.equal(c.preFundingExtremePct,.3);assert.equal(c.scaleInMarketFallback,false);assert.equal(c.scaleInRetrySlippagePct,1.1);

@@ -398,7 +398,7 @@ export const SCALP_LIVE_CONFIRM_TOKEN='REAL_MONEY_SCALP';
 // The live-only rails (double opt-in, 40 % free margin, 3 % day loss, 85 % ROE venue stop, spread / funding guards,
 // no pump trades) are unchanged.
 export const SCALP_LIVE_DEFAULTS=Object.freeze({management:SCALP_MANAGEMENTS.LADDER,capitalBasis:'AVAILABLE',balanceCapUSD:0,maxMarginPct:40,maxTotalMarginPct:90});
-export const SCALP_LIVE_SCORE_TIER_MULTS=Object.freeze({B:0.9,'B+':1.0,A:1.0,'A+':1.25,S:1.4});
+export const SCALP_LIVE_SCORE_TIER_MULTS=Object.freeze({B:0.5,'B+':0.75,A:1.0,'A+':1.25,S:1.4});
 export const SCALP_LIVE_LADDER_STEPS=Object.freeze([2,2,4,6]);
 /** SCALP_LIVE_CAPITAL_BASIS: AVAILABLE (default; the free margin now) or EQUITY (the account equity). Anything else = AVAILABLE,
  * never more than the equity basis. */
