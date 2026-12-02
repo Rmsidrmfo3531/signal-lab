@@ -842,7 +842,7 @@ export function orderflowCvdSrMatrixHTML(cvdSr, { activeSymbol = '', loading = f
   });
   const heldCount = allRows.filter(r => r.held).length;
   const recent = Array.isArray(cvdSr?.recentEvents) ? cvdSr.recentEvents.slice(0, 3) : [];
-  const monBadge = cvdSr?.monitoring ? '<span class="of-sr-mon" title="현재가 기준 실시간 ±5% · 1D ±8% · 1W ±12% · 1M ±15% · 6M ±20% · 1Y ±25% 이내 변동만 텔레그램 알림">🔔 보유 종목 생성·소멸 텔레그램 감시 ON</span>' : '';
+  const monBadge = cvdSr?.monitoring ? '<span class="of-sr-mon" title="현재가 기준 실시간 ±5% · 1D ±8% · 1W ±12% · 1M ±15% · 6M ±20% · 1Y ±25% 이내 변동만 텔레그램 알림">🔔 보유 종목 매물대·가격 반응 텔레그램 감시 ON</span>' : '';
 
   const TF_TIER = { LIVE: 1, '1D': 2, '1W': 3, '1M': 4, '6M': 5, '1Y': 6 };
 
@@ -905,15 +905,23 @@ export function orderflowCvdSrMatrixHTML(cvdSr, { activeSymbol = '', loading = f
     const kindKo = ev.kind === 'SUPPORT' ? '지지' : '저항';
     const isRem = ev.event === 'REMOVED';
     const tier = TF_TIER[ev.tf] || 1;
-    const sent = ev.sentiment || heldBiasOf(ev.directions, ev.kind, ev.event);
+    const isAdded = ev.event === 'ADDED';
+    const isReaction = ev.event === 'REJECTED';
+    const sent = isAdded
+      ? heldBiasOf(ev.directions, ev.kind, 'ADDED') === 'FAVORABLE' ? 'ADVERSE' : 'NEUTRAL'
+      : ev.sentiment || heldBiasOf(ev.directions, ev.kind, ev.event);
     const evCls = sent === 'FAVORABLE' ? 'fav' : sent === 'ADVERSE' ? 'adv' : (isRem ? 'rem' : 'add');
     const icon = sent === 'FAVORABLE'
       ? (tier >= 5 ? '🟩🔥 유리' : tier >= 3 ? '🟩 유리' : '🟢 유리')
       : sent === 'ADVERSE'
         ? (tier >= 5 ? '🟥🚨 주의' : tier >= 3 ? '🟥 주의' : '🔴 주의')
         : (isRem ? '⚠️ 소멸' : ev.kind === 'SUPPORT' ? '🟢 신규' : '🔴 신규');
-    const evWord = sent ? (isRem ? '소멸' : '신규') : '';
-    return `<span class="of-sr-ev ${evCls} of-tf-${tier}">${icon} <b>${esc(short)}</b> ${esc(ev.tf)} ${kindKo}${evWord ? ` ${evWord}` : ''} $${esc(fmtPx(ev.price))}</span>`;
+    const support = ev.kind === 'SUPPORT';
+    const label = isAdded
+      ? `${sent === 'ADVERSE' ? '🔴' : '🟡'} ${support ? '하방' : '상방'} 접근 ${sent === 'ADVERSE' ? '주의' : '관찰'}`
+      : isReaction ? `${sent === 'ADVERSE' ? '🔴' : sent === 'FAVORABLE' ? '🟢' : '🟡'} ${support ? '반등' : '반락'} 확인` : icon;
+    const evWord = isRem ? '소멸' : isReaction ? '접촉' : '신규';
+    return `<span class="of-sr-ev ${evCls} of-tf-${tier}">${label} <b>${esc(short)}</b> ${esc(ev.tf)} ${kindKo} ${evWord} $${esc(fmtPx(ev.price))}</span>`;
   }).join('')}</div>` : '';
 
   const fBtn = (k, lbl) => `<button type="button" class="of-fc-tab${activeFilter === k ? ' active' : ''}" data-of-sr-filter="${k}" aria-pressed="${activeFilter === k}">${lbl}</button>`;

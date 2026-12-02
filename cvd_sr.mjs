@@ -1,7 +1,7 @@
 // Multi-timeframe CVD Support / Resistance engine & held-position Telegram alert monitor.
 // Derives LIVE (6h), 1D, 1W, 1M, 6M, and 1Y strong CVD support/resistance zones from 3 cached
 // kline calls per symbol (15m x 96, 4h x 180, 1d x 365) via orderflow.mjs (Binance -> Gate -> BingX).
-// Alerts via Telegram whenever a held real-account symbol gains (ADDED) or loses (REMOVED) a STRONG CVD zone.
+// Alerts on held-position zone changes and on observed reactions to nearby new core zones.
 import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWriteStore, readStore } from './persistence.mjs';
@@ -28,6 +28,9 @@ export const CVD_SR_MEDIUM_MIN = 45;
 const SYMBOL_CACHE_TTL_MS = 90_000;
 const ALERT_COOLDOWN_MS = 20 * 60_000;
 const MAX_RECENT_EVENTS = 40;
+const APPROACH_PCT = 1;
+const REACTION_MOVE_PCT = 0.25;
+const REACTION_WINDOW_MS = 30 * 60_000;
 
 const symbolCache = new Map();
 const escHtml = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -277,15 +280,12 @@ export async function fetchSymbolCvdSr(symbol, {
   ]);
 
   const bySource = { '15m': r15m, '4h': r4h, '1d': r1d };
-  const markPrice =
-    num(r15m?.markPrice) ||
-    num(r4h?.markPrice) ||
-    num(r1d?.markPrice) ||
-    num(r15m?.series?.at(-1)?.c) ||
-    num(r4h?.series?.at(-1)?.c) ||
-    num(r1d?.series?.at(-1)?.c) ||
-    0;
-  const source = r15m?.source || r4h?.source || r1d?.source || null;
+  const feeds = [r15m, r4h, r1d].filter(Boolean);
+  const quoteOf = feed => num(feed.price?.mark) || num(feed.markPrice);
+  const quoteFeed = feeds.find(feed => quoteOf(feed) > 0);
+  const priceFeed = quoteFeed || feeds.find(feed => num(feed.series?.at(-1)?.c) > 0);
+  const markPrice = priceFeed ? quoteOf(priceFeed) || num(priceFeed.series?.at(-1)?.c) : 0;
+  const source = priceFeed?.source || null;
 
   const timeframes = {};
   let strongCount = 0;
@@ -308,6 +308,7 @@ export async function fetchSymbolCvdSr(symbol, {
     displaySymbol: displaySymbol(sym),
     markPrice: round(markPrice, markPrice >= 10 ? 2 : markPrice >= 1 ? 4 : 6),
     source,
+    quoteAt: quoteFeed ? (quoteFeed.at ?? now) : null,
     at: now,
     strongCount,
     timeframes,
@@ -385,22 +386,53 @@ export const CVD_SR_TF_STYLE = Object.freeze({
   '1Y': Object.freeze({ tier: 6, bar: '██████', weightKo: '초대형' }),
 });
 
-/**
- * Evaluate whether a CVD S/R change is FAVORABLE or ADVERSE for the user's held direction(s).
- * - LONG:  SUPPORT ADDED / RESISTANCE REMOVED -> FAVORABLE; RESISTANCE ADDED / SUPPORT REMOVED -> ADVERSE
- * - SHORT: RESISTANCE ADDED / SUPPORT REMOVED -> FAVORABLE; SUPPORT ADDED / RESISTANCE REMOVED -> ADVERSE
- * - Hedged (both LONG & SHORT) or unknown -> NEUTRAL
- */
-export function cvdSrPositionSentiment({ directions = [], kind, event = 'ADDED' } = {}) {
-  const dirs = [...new Set((Array.isArray(directions) ? directions : [])
+function heldDirections(directions) {
+  return [...new Set((Array.isArray(directions) ? directions : [])
     .map(d => String(d || '').toUpperCase())
-    .filter(d => d === 'LONG' || d === 'SHORT'))];
+    .filter(d => d === 'LONG' || d === 'SHORT'))].sort();
+}
+
+/** A new wall flags the direction of approach. Only a confirmed reaction can favor that side. */
+export function cvdSrPositionSentiment({ directions = [], kind, event = 'ADDED' } = {}) {
+  const dirs = heldDirections(directions);
   if (dirs.length !== 1) return 'NEUTRAL';
-  const isSupport = kind === 'SUPPORT';
-  const isAdded = event !== 'REMOVED';
-  const bullish = isSupport ? isAdded : !isAdded;
-  const favorable = dirs[0] === 'LONG' ? bullish : !bullish;
-  return favorable ? 'FAVORABLE' : 'ADVERSE';
+  const support = kind === 'SUPPORT';
+  if (event === 'ADDED') return (dirs[0] === 'LONG') === support ? 'ADVERSE' : 'NEUTRAL';
+  const bullish = event === 'REJECTED' ? support : !support;
+  return (dirs[0] === 'LONG') === bullish ? 'FAVORABLE' : 'ADVERSE';
+}
+
+function approachLabel(kind) {
+  return kind === 'SUPPORT' ? '하방 접근' : '상방 접근';
+}
+
+function reactionLabel(kind) {
+  return kind === 'SUPPORT' ? '반등 확인' : '반락 확인';
+}
+
+function advanceReactions(pending, { mark, quoteAt, source, directionKey, now }) {
+  const waiting = [], confirmed = [];
+  for (const zone of pending) {
+    if (zone.directionKey !== directionKey || now - zone.at > REACTION_WINDOW_MS) continue;
+    if (quoteAt == null) {
+      waiting.push(zone);
+      continue;
+    }
+    if (zone.source !== source) continue;
+    if (quoteAt <= zone.quoteAt) {
+      waiting.push(zone);
+      continue;
+    }
+    const support = zone.kind === 'SUPPORT';
+    const brokeThrough = support ? mark < zone.low : mark > zone.high;
+    if (brokeThrough) continue;
+    const reached = support ? mark <= zone.high : mark >= zone.low;
+    const move = REACTION_MOVE_PCT / 100;
+    const movedAway = support ? mark >= zone.high * (1 + move) : mark <= zone.low * (1 - move);
+    if (zone.touched && movedAway) confirmed.push(zone);
+    else waiting.push({ ...zone, touched: zone.touched || reached, quoteAt });
+  }
+  return { waiting, confirmed };
 }
 
 function sameZonePrice(a, b, tfKey) {
@@ -412,17 +444,20 @@ function sameZonePrice(a, b, tfKey) {
 /** Format a clean, position-aware, timeframe-weighted Telegram alert (NO <pre> / NO <code> / NO <blockquote>). */
 export function formatCvdSrChangeMessage({ symbol, directions = [], markPrice = 0, changes = [], activeZones = null }) {
   const sym = displaySymbol(symbol);
-  const dirs = [...new Set((Array.isArray(directions) ? directions : [])
-    .map(d => String(d || '').toUpperCase())
-    .filter(d => d === 'LONG' || d === 'SHORT'))];
+  const dirs = heldDirections(directions);
   const dirLabel = dirs.length
     ? ` (${dirs.map(d => (d === 'LONG' ? '롱' : '숏')).join('/')})`
     : '';
 
   const enriched = (Array.isArray(changes) ? changes : []).map(ch => {
     const style = CVD_SR_TF_STYLE[ch.tf] || CVD_SR_TF_STYLE.LIVE;
-    const sentiment = ch.sentiment || cvdSrPositionSentiment({ directions: dirs, kind: ch.kind, event: ch.event });
-    return { ...ch, style, sentiment };
+    const sentiment = cvdSrPositionSentiment({ directions: dirs, kind: ch.kind, event: ch.event });
+    const label = ch.event === 'ADDED'
+      ? approachLabel(ch.kind) + (sentiment === 'ADVERSE' ? ' 주의' : ' 관찰')
+      : ch.event === 'REJECTED' ? reactionLabel(ch.kind) : '';
+    const distance = Math.abs((ch.price - markPrice) / markPrice) * 100;
+    const near = ch.event === 'ADDED' && sentiment === 'ADVERSE' && ch.strength >= CVD_SR_CORE_MIN && distance <= APPROACH_PCT;
+    return { ...ch, style, sentiment, label, distance, near };
   });
   // Longest / heaviest timeframe walls first (1Y -> 6M -> 1M -> 1W -> 1D -> LIVE)
   enriched.sort((a, b) => (b.style.tier - a.style.tier) || (Number(b.strength) || 0) - (Number(a.strength) || 0));
@@ -432,10 +467,16 @@ export function formatCvdSrChangeMessage({ symbol, directions = [], markPrice = 
   const allAdv = enriched.length > 0 && enriched.every(x => x.sentiment === 'ADVERSE');
   let headIcon = '🧱';
   let headTone = 'CVD 지지/저항 변동';
-  if (allFav) {
+  const nearestWarning = enriched.filter(ch => ch.near).sort((a, b) => a.distance - b.distance)[0];
+  const reaction = enriched.find(ch => ch.event === 'REJECTED');
+  const headline = nearestWarning || reaction;
+  if (headline) {
+    headIcon = headline.sentiment === 'ADVERSE' ? '🧱🔴' : headline.sentiment === 'FAVORABLE' ? '🧱🟢' : '🧱';
+    headTone = `${headline.label} · ${fmtPrice(headline.price)}`;
+  } else if (allFav) {
     headIcon = maxTier >= 5 ? '🧱🟩🔥' : maxTier >= 3 ? '🧱🟩' : '🧱🟢';
     headTone = maxTier >= 6 ? 'CVD 초대형 유리' : maxTier >= 5 ? 'CVD 대형 유리' : 'CVD 유리';
-  } else if (allAdv) {
+  } else if (allAdv && enriched.every(ch => ch.event === 'REMOVED')) {
     headIcon = maxTier >= 5 ? '🧱🟥🚨' : maxTier >= 3 ? '🧱🟥' : '🧱🔴';
     headTone = maxTier >= 6 ? 'CVD 초대형 주의' : maxTier >= 5 ? 'CVD 대형 주의' : 'CVD 주의';
   }
@@ -450,7 +491,7 @@ export function formatCvdSrChangeMessage({ symbol, directions = [], markPrice = 
     const tfLbl = escHtml(TF_LABEL[ch.tf] || ch.tf);
     const kindKo = ch.kind === 'SUPPORT' ? '지지대' : '저항대';
     const isRem = ch.event === 'REMOVED';
-    const evKo = isRem ? '소멸' : '신규';
+    const evKo = isRem ? '소멸' : ch.event === 'REJECTED' ? '접촉 후' : '신규';
     const dist = Number.isFinite(Number(ch.distPct))
       ? `${Number(ch.distPct) >= 0 ? '+' : '−'}${Math.abs(Number(ch.distPct)).toFixed(1)}%`
       : '—';
@@ -467,6 +508,7 @@ export function formatCvdSrChangeMessage({ symbol, directions = [], markPrice = 
       badgeText = tier >= 6 ? `초대형 ${evKo}` : tier >= 5 ? `대형 ${evKo}` : evKo;
     }
 
+    if (ch.label) badgeText = ch.label;
     const badgeHtml = tier >= 5 ? `<b><u>${badgeText}</u></b>` : `<b>${badgeText}</b>`;
     const tfHtml = tier >= 5
       ? `<b><u>${tfLbl} ${bar}</u></b>`
@@ -480,6 +522,8 @@ export function formatCvdSrChangeMessage({ symbol, directions = [], markPrice = 
     if (isRem) {
       const reason = ch.reason === 'PRICE_BREAK' ? '가격 이탈' : '수급 약화·소멸';
       lines.push(`<b>${escHtml(fmtPrice(ch.price))}</b> (${dist}) · ${reason}`);
+    } else if (ch.event === 'REJECTED') {
+      lines.push(`<b>${escHtml(fmtPrice(ch.price))}</b> (${dist}) · 매물대 접촉 후 ${REACTION_MOVE_PCT}% 이상 이격`);
     } else {
       lines.push(`<b>${escHtml(fmtPrice(ch.price))}</b> (${dist}) · 강도 ${ch.strength} (${escHtml(fmtUsdCompact(ch.netDeltaUsd))})`);
     }
@@ -655,7 +699,17 @@ export class CvdSrAlertMonitor {
       return { changes: [], sent: false, baseline: true };
     }
 
-    const changes = [];
+    const source = snapshot.source ?? null;
+    const quoteAt = snapshot.quoteAt === null ? null : (snapshot.quoteAt ?? snapshot.at ?? now);
+    const directionKey = heldDirections(directions).join('/');
+    const { waiting, confirmed } = advanceReactions(Array.isArray(prev.pendingReactions) ? prev.pendingReactions : [], {
+      mark, quoteAt, source, directionKey, now,
+    });
+    const changes = confirmed.map(({ tf, kind, price }) => ({
+      event: 'REJECTED', symbol: sym, displaySymbol: displaySymbol(sym), directions: [...directions],
+      sentiment: cvdSrPositionSentiment({ directions, kind, event: 'REJECTED' }),
+      tf, kind, price, distPct: round((price - mark) / mark * 100, 2), at: now,
+    }));
     const nextTracked = {};
 
     for (const tf of CVD_SR_TIMEFRAMES) {
@@ -725,6 +779,14 @@ export class CvdSrAlertMonitor {
             const lastAt = Number(this.store.cooldowns[cdKey]) || 0;
             if (now - lastAt >= this.cooldownMs) {
               this.store.cooldowns[cdKey] = now;
+              const distPct = (cz.price - mark) / mark * 100;
+              if (quoteAt != null && cz.strength >= CVD_SR_CORE_MIN && Math.abs(distPct) <= APPROACH_PCT &&
+                Number.isFinite(cz.low) && Number.isFinite(cz.high) && cz.low > 0 && cz.low <= cz.price && cz.price <= cz.high &&
+                ![...waiting, ...confirmed].some(z => z.kind === kind && Math.abs(z.price / cz.price - 1) <= REACTION_MOVE_PCT / 100)) {
+                const touched = mark >= cz.low && mark <= cz.high;
+                const onApproachSide = kind === 'SUPPORT' ? mark >= cz.low : mark <= cz.high;
+                if (onApproachSide) waiting.push({ tf: tfKey, kind, price: cz.price, low: cz.low, high: cz.high, touched, quoteAt, source, directionKey, at: now });
+              }
               changes.push({
                 event: 'ADDED',
                 symbol: sym,
@@ -734,7 +796,7 @@ export class CvdSrAlertMonitor {
                 tf: tfKey,
                 kind,
                 price: cz.price,
-                distPct: cz.distPct,
+                distPct: round(distPct, 2),
                 strength: cz.strength,
                 netDeltaUsd: cz.netDeltaUsd,
                 at: now,
@@ -747,7 +809,7 @@ export class CvdSrAlertMonitor {
       }
     }
 
-    this.store.tracked[sym] = { at: now, zones: nextTracked };
+    this.store.tracked[sym] = { at: now, zones: nextTracked, pendingReactions: waiting };
 
     // Prune stale cooldown entries older than 2x cooldown
     for (const [k, at] of Object.entries(this.store.cooldowns)) {
@@ -783,7 +845,7 @@ export class CvdSrAlertMonitor {
     if (dirty) this.#save();
   }
 
-  /** Scan all currently held real-account positions and fire Telegram alerts on ADDED/REMOVED strong zones. */
+  /** Scan currently held real-account positions for zone changes and observed reactions. */
   async checkHeldPositions(heldPositions = [], { fetchSeries = fetchOrderflow, budget = null, now = this.now() } = {}) {
     const bySym = new Map();
     for (const p of Array.isArray(heldPositions) ? heldPositions : []) {

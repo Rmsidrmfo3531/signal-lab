@@ -70,12 +70,13 @@ test('fetchSymbolCvdSr derives all 6 timeframes from 3 kline calls and scanCvdSr
     return {
       symbol: sym,
       source: 'BINANCE',
-      markPrice: base,
+      price: { mark: base },
       series: makeSeries({ count, base, supportPx: base * 0.94, resistPx: base * 1.06 }),
     };
   };
 
   const btc = await fetchSymbolCvdSr('BTCUSDT', { fetchSeries, force: true });
+  assert.equal(btc.markPrice, 95000);
   assert.equal(calls.length, 3, 'must fetch only 3 kline series (15m, 4h, 1d) for all 6 timeframes');
   for (const tf of CVD_SR_TIMEFRAMES) {
     assert.ok(btc.timeframes[tf.key], `missing timeframe ${tf.key}`);
@@ -150,16 +151,16 @@ test('CvdSrAlertMonitor records baseline silently, alerts on both REMOVED and AD
     assert.match(sent[0], /\$94\.00.*가격 이탈/);
     assert.doesNotMatch(sent[0], /<pre>|<code>|<blockquote>/);
 
-    // 4. New strong support forms at 88 -> sends ADDED alert (FAVORABLE for LONG!)
+    // 4. New strong support forms at 88 -> sends ADDED alert with downside approach warning
     now += 60_000;
     const rAdd = await monitor.evaluateSymbol(snap({ mark: 93, strongSupport: true, supportPrice: 88, supportStrength: 85 }), { directions: ['LONG'], now });
     assert.equal(rAdd.sent, true);
     assert.equal(rAdd.changes.length, 1);
     assert.equal(rAdd.changes[0].event, 'ADDED');
     assert.equal(rAdd.changes[0].kind, 'SUPPORT');
-    assert.equal(rAdd.changes[0].sentiment, 'FAVORABLE');
-    assert.match(sent[1], /🧱🟢 <b>BTCUSDT \(롱\) · CVD 유리<\/b>/);
-    assert.match(sent[1], /🟢 <b>유리<\/b> │ 1D ▪▪ │ 지지대 신규/);
+    assert.equal(rAdd.changes[0].sentiment, 'ADVERSE');
+    assert.match(sent[1], /🧱 <b>BTCUSDT \(롱\) · CVD 지지\/저항 변동<\/b>/);
+    assert.match(sent[1], /🔴 <b>하방 접근 주의<\/b> │ 1D ▪▪ │ 지지대 신규/);
     assert.match(sent[1], /\$88\.00.*강도 85/);
     assert.doesNotMatch(sent[1], /<pre>|<code>|<blockquote>/);
 
@@ -169,8 +170,8 @@ test('CvdSrAlertMonitor records baseline silently, alerts on both REMOVED and AD
     reloaded.pruneClosed([]);
     assert.equal(Object.keys(reloaded.store.tracked).length, 0);
 
-    // 6. Position-aware sentiment + timeframe weight/thickness (SHORT: resistance ADDED = FAVORABLE, support ADDED = ADVERSE; 6M/1Y bold+underline & sorted first)
-    const msgShortFav = formatCvdSrChangeMessage({
+    // 6. Position-aware approach direction with timeframe emphasis
+    const msgShortResistance = formatCvdSrChangeMessage({
       symbol: 'PIEVERSEUSDT',
       directions: ['SHORT'],
       markPrice: 3.876,
@@ -179,22 +180,22 @@ test('CvdSrAlertMonitor records baseline silently, alerts on both REMOVED and AD
         { event: 'ADDED', tf: '6M', kind: 'RESISTANCE', price: 4.25, distPct: 9.6, strength: 88, netDeltaUsd: -9500000 },
       ],
     });
-    assert.match(msgShortFav, /🧱🟩🔥 <b>PIEVERSEUSDT \(숏\) · CVD 대형 유리<\/b>/);
-    assert.match(msgShortFav, /🟩🔥 <b><u>대형 유리<\/u><\/b> │ <b><u>6M █████<\/u><\/b> │ <b>저항대 신규<\/b>/);
-    assert.match(msgShortFav, /🟢 <b>유리<\/b> │ 실시간 ▫ │ 저항대 신규/);
-    assert.ok(msgShortFav.indexOf('6M █████') < msgShortFav.indexOf('실시간 ▫'), 'longer/heavier TF sorted first');
-    assert.doesNotMatch(msgShortFav, /🔴|🟥|<pre>|<code>|<blockquote>/);
+    assert.match(msgShortResistance, /🧱 <b>PIEVERSEUSDT \(숏\) · CVD 지지\/저항 변동<\/b>/);
+    assert.match(msgShortResistance, /🟥🚨 <b><u>상방 접근 주의<\/u><\/b> │ <b><u>6M █████<\/u><\/b> │ <b>저항대 신규<\/b>/);
+    assert.match(msgShortResistance, /🔴 <b>상방 접근 주의<\/b> │ 실시간 ▫ │ 저항대 신규/);
+    assert.ok(msgShortResistance.indexOf('6M █████') < msgShortResistance.indexOf('실시간 ▫'), 'longer/heavier TF sorted first');
+    assert.doesNotMatch(msgShortResistance, /유리|<pre>|<code>|<blockquote>/);
 
-    // SHORT + SUPPORT ADDED -> ADVERSE (red caution!), 1Y ultra-thick
-    const msgShortAdv = formatCvdSrChangeMessage({
+    // SHORT + SUPPORT ADDED describes the approach without assigning an outcome
+    const msgShortSupport = formatCvdSrChangeMessage({
       symbol: 'NCSKSNDK2USDUSDT',
       directions: ['SHORT'],
       markPrice: 210,
       changes: [{ event: 'ADDED', tf: '1Y', kind: 'SUPPORT', price: 195, distPct: -7.1, strength: 91, netDeltaUsd: 24000000 }],
     });
-    assert.match(msgShortAdv, /🧱🟥🚨 <b>SNDKUSDT \(숏\) · CVD 초대형 주의<\/b>/);
-    assert.match(msgShortAdv, /🟥🚨 <b><u>초대형 주의<\/u><\/b> │ <b><u>1Y ██████<\/u><\/b> │ <b>지지대 신규<\/b>/);
-    assert.doesNotMatch(msgShortAdv, /<pre>|<code>/);
+    assert.match(msgShortSupport, /🧱 <b>SNDKUSDT \(숏\) · CVD 지지\/저항 변동<\/b>/);
+    assert.match(msgShortSupport, /🟨🔥 <b><u>하방 접근 관찰<\/u><\/b> │ <b><u>1Y ██████<\/u><\/b> │ <b>지지대 신규<\/b>/);
+    assert.doesNotMatch(msgShortSupport, /<pre>|<code>/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -204,7 +205,11 @@ test('orderflowCvdSrMatrixHTML renders all-symbol multi-TF table with TF thickne
   const cvdSr = {
     ok: true,
     monitoring: true,
-    recentEvents: [{ event: 'REMOVED', symbol: 'BTCUSDT', displaySymbol: 'BTCUSDT', directions: ['LONG'], sentiment: 'ADVERSE', tf: '1D', kind: 'SUPPORT', price: 94000 }],
+    recentEvents: [
+      { event: 'ADDED', symbol: 'ANTHROPICUSDT', directions: ['SHORT'], sentiment: 'FAVORABLE', tf: 'LIVE', kind: 'RESISTANCE', price: 107.90 },
+      { event: 'REJECTED', symbol: 'ANTHROPICUSDT', directions: ['SHORT'], sentiment: 'FAVORABLE', tf: 'LIVE', kind: 'RESISTANCE', price: 107.90 },
+      { event: 'REMOVED', symbol: 'BTCUSDT', displaySymbol: 'BTCUSDT', directions: ['LONG'], sentiment: 'ADVERSE', tf: '1D', kind: 'SUPPORT', price: 94000 },
+    ],
     rows: [
       {
         symbol: 'BTCUSDT',
@@ -253,12 +258,14 @@ test('orderflowCvdSrMatrixHTML renders all-symbol multi-TF table with TF thickne
 
   const htmlAll = orderflowCvdSrMatrixHTML(cvdSr, { activeSymbol: 'BTCUSDT', filter: 'all' });
   assert.match(htmlAll, /전 종목 CVD 지지·저항대/);
-  assert.match(htmlAll, /보유 종목 생성·소멸 텔레그램 감시 ON/);
+  assert.match(htmlAll, /보유 종목 매물대·가격 반응 텔레그램 감시 ON/);
   assert.match(htmlAll, /<th class="of-tf-h-1">실시간<\/th><th class="of-tf-h-2">1D<\/th><th class="of-tf-h-3">1W<\/th><th class="of-tf-h-4">1M<\/th><th class="of-tf-h-5">6M<\/th><th class="of-tf-h-6">1Y<\/th>/);
   assert.match(htmlAll, /data-of-send-real-order[^>]*data-symbol="BTCUSDT"[^>]*data-price="94100"[^>]*data-side="LONG"[^>]*data-pos-bias="favorable"/);
   assert.match(htmlAll, /of-sr-fav of-tf-5 is-strong/);
   // SHORT held row: resistance is FAVORABLE (of-sr-fav + 유리)!
   assert.match(htmlAll, /of-sr-fav of-tf-3 is-strong"[^>]*data-symbol="PIEVERSEUSDT"[^>]*data-pos-bias="favorable"[^>]*>[\s\S]*?<em>유리<\/em>/);
+  assert.match(htmlAll, /🔴 상방 접근 주의 <b>ANTHROPIC<\/b>/);
+  assert.match(htmlAll, /🟢 반락 확인 <b>ANTHROPIC<\/b>/);
   assert.match(htmlAll, /🔴 주의.*BTC.*1D.*지지 소멸/);
   assert.match(htmlAll, /ETH/);
 
@@ -272,15 +279,15 @@ test('orderflowCvdSrMatrixHTML renders all-symbol multi-TF table with TF thickne
 });
 
 test('cvdSrPositionSentiment maps all LONG / SHORT / hedged x SUPPORT / RESISTANCE x ADDED / REMOVED combinations accurately', () => {
-  // SHORT: resistance ADDED or support REMOVED = FAVORABLE; support ADDED or resistance REMOVED = ADVERSE
-  assert.equal(cvdSrPositionSentiment({ directions: ['SHORT'], kind: 'RESISTANCE', event: 'ADDED' }), 'FAVORABLE');
+  // An anticipated approach into a held position is adverse. The other side remains unconfirmed.
+  assert.equal(cvdSrPositionSentiment({ directions: ['SHORT'], kind: 'RESISTANCE', event: 'ADDED' }), 'ADVERSE');
   assert.equal(cvdSrPositionSentiment({ directions: ['SHORT'], kind: 'SUPPORT', event: 'REMOVED' }), 'FAVORABLE');
-  assert.equal(cvdSrPositionSentiment({ directions: ['SHORT'], kind: 'SUPPORT', event: 'ADDED' }), 'ADVERSE');
+  assert.equal(cvdSrPositionSentiment({ directions: ['SHORT'], kind: 'SUPPORT', event: 'ADDED' }), 'NEUTRAL');
   assert.equal(cvdSrPositionSentiment({ directions: ['SHORT'], kind: 'RESISTANCE', event: 'REMOVED' }), 'ADVERSE');
   // LONG: exact mirror
-  assert.equal(cvdSrPositionSentiment({ directions: ['LONG'], kind: 'SUPPORT', event: 'ADDED' }), 'FAVORABLE');
+  assert.equal(cvdSrPositionSentiment({ directions: ['LONG'], kind: 'SUPPORT', event: 'ADDED' }), 'ADVERSE');
   assert.equal(cvdSrPositionSentiment({ directions: ['LONG'], kind: 'RESISTANCE', event: 'REMOVED' }), 'FAVORABLE');
-  assert.equal(cvdSrPositionSentiment({ directions: ['LONG'], kind: 'RESISTANCE', event: 'ADDED' }), 'ADVERSE');
+  assert.equal(cvdSrPositionSentiment({ directions: ['LONG'], kind: 'RESISTANCE', event: 'ADDED' }), 'NEUTRAL');
   assert.equal(cvdSrPositionSentiment({ directions: ['LONG'], kind: 'SUPPORT', event: 'REMOVED' }), 'ADVERSE');
   // Hedged or unknown -> NEUTRAL
   assert.equal(cvdSrPositionSentiment({ directions: ['LONG', 'SHORT'], kind: 'RESISTANCE', event: 'ADDED' }), 'NEUTRAL');
@@ -433,3 +440,48 @@ test('formatCvdSrChangeMessage groups mixed alerts cleanly into 유리 and 주�
 });
 
 
+
+test('nearby CVD walls warn about the approach and confirm only a fresh touch and rejection', async () => {
+  for (const kind of ['RESISTANCE', 'SUPPORT']) {
+    const support = kind === 'SUPPORT';
+    const direction = support ? 'LONG' : 'SHORT';
+    const approach = support ? '하방 접근 주의' : '상방 접근 주의';
+    const reaction = support ? '반등 확인' : '반락 확인';
+    const wall = { centerPrice: 107.90, low: 107.85, high: 107.95, strength: 93, netDeltaUsd: support ? 94000 : -94000 };
+    const snapshot = (markPrice, quoteAt, active) => ({
+      symbol: 'ANTHROPICUSDT', markPrice, quoteAt, source: 'BINGX',
+      timeframes: { LIVE: { strongSupports: active && support ? [wall] : [], strongResistances: active && !support ? [wall] : [] } },
+    });
+    for (const outcome of ['rejected', 'broken', 'untouched']) {
+      const dir = tmp();
+      try {
+        let now = 1795000000000;
+        const messages = [];
+        const makeMonitor = () => new CvdSrAlertMonitor({ directory: dir, cooldownMs: 0, sendText: async text => messages.push(text) });
+        let monitor = makeMonitor();
+        const scan = (price, active = false, age = 0) => {
+          now += 180000;
+          return monitor.evaluateSymbol(snapshot(price, now - age, active), { directions: [direction], now });
+        };
+        const initial = support ? 108.10 : 107.70;
+        const movedAway = support ? 108.25 : 107.55;
+        await scan(initial);
+        await scan(initial, true);
+        assert.ok(messages[0].includes(`${approach} · $107.90`));
+        assert.doesNotMatch(messages[0], /CVD 유리|반등 확인|반락 확인/);
+        if (outcome === 'rejected') await scan(107.90);
+        if (outcome === 'broken') await scan(support ? 107.80 : 108.00);
+        monitor = makeMonitor();
+        const stale = await scan(movedAway, false, 180000);
+        assert.ok(!stale.changes.some(change => change.event === 'REJECTED'));
+        const fresh = await scan(movedAway);
+        assert.equal(fresh.changes.some(change => change.event === 'REJECTED'), outcome === 'rejected');
+        assert.equal(messages.some(text => text.includes(reaction)), outcome === 'rejected');
+        const repeat = await scan(movedAway);
+        assert.ok(!repeat.changes.some(change => change.event === 'REJECTED'));
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  }
+});
