@@ -78,7 +78,9 @@ function renderEventRow(ev,isRecent=false){
  const metrics=[];
  if(hasActual)metrics.push(`<span class="econ-actual">실제 <b>${esc(ev.actual)}</b></span>`);
  if(ev.forecast)metrics.push(`<span>예상 <b>${esc(ev.forecast)}</b></span>`);
- if(ev.previous)metrics.push(`<span>이전 <b>${esc(ev.previous)}</b></span>`);
+ if(ev.previousBeforeRevision)metrics.push(`<span>전월 수정 <b>${esc(ev.previousBeforeRevision)} → ${esc(ev.previous)}</b></span>`);
+ else if(ev.previous)metrics.push(`<span>이전 <b>${esc(ev.previous)}</b></span>`);
+ if(/^https:\/\/mediacenter\.adp\.com\//.test(ev.officialUrl||''))metrics.push(`<a href="${esc(ev.officialUrl)}" target="_blank" rel="noopener noreferrer">ADP 원문</a>`);
  const surp=surpriseChip(ev);
  const imp=impactChip(ev);
  const cdAttrs=!hasActual?` data-econ-cd="1" data-econ-at="${Number(ev.at)||0}" data-econ-expects="${ev.expectsActual===false?'0':'1'}"`:'';
