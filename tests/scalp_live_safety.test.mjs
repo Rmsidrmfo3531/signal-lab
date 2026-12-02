@@ -99,7 +99,7 @@ test('scalpLiveExecConfig requires double opt-in while testnet scalpExecConfig k
  // The live-only rails below are unchanged by that switch.
  assert.equal(live.dailyLossPct,3);assert.equal(live.pumpQuick,false);
  assert.equal(live.hardStopRoePct,85);
- assert.equal(live.minFreeAccountMarginPct,25);
+ assert.equal(live.minFreeAccountMarginPct,20);
  assert.equal(live.maxOpen,2);assert.equal(live.maxSameSide,2);
  assert.equal(live.maxSpreadPct,0.25);
  assert.equal(live.preFundingWindowMin,15);assert.equal(live.preFundingExtremePct,0.3);
@@ -167,9 +167,9 @@ test('LIVE exchange-side catastrophic hard STOP_MARKET (-85% ROE): placed on ent
 });
 
 test('LIVE execution guards: ACCOUNT_MARGIN_RESERVE, SPREAD_TOO_WIDE, PRE_FUNDING_EXTREME, and bounded IOC scale-in (no MARKET fallback)',async()=>{
- // 1) Real-account free margin < 25% -> ACCOUNT_MARGIN_RESERVE
+ // 1) Real-account free margin < 20% -> ACCOUNT_MARGIN_RESERVE
  const v1=liveVenue();
- const ex1=makeLiveExec({v:v1,balance:async()=>({equity:2000,available:400})}); // 20% free < 25%
+ const ex1=makeLiveExec({v:v1,balance:async()=>({equity:2000,available:300})}); // 15% free < 20%
  await ex1.scan(T0);
  assert.equal(ex1.store.open.length,0);
  assert.equal(ex1.store.skips.at(-1)?.reason,'ACCOUNT_MARGIN_RESERVE');

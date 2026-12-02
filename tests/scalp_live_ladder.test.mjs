@@ -74,15 +74,15 @@ function makeExec({v,env={},live=true,balance={equity:2000,available:1600},clock
 const addOrders=v=>v.calls.filter(c=>/L\d+n\d+/.test(c.clientOrderId||'')&&String(c.reduceOnly)!=='true');
 const nextAddMark=p=>+(Math.floor(p.ladder.lastFill*(1-p.ladder.spacingPct/100)*100)/100-.02).toFixed(2);
 
-test('defaults: TRADER_LADDER, AVAILABLE basis, no $ cap, 30 % / 70 % / max 2 open; the live-only rails unchanged; OFF without the double opt-in',()=>{
- assert.deepEqual({...SCALP_LIVE_DEFAULTS},{management:'TRADER_LADDER',capitalBasis:'AVAILABLE',balanceCapUSD:0,maxMarginPct:30,maxTotalMarginPct:70});
+test('defaults: TRADER_LADDER, AVAILABLE basis, no $ cap, 40 % / 80 % / max 2 open; the live-only rails unchanged; OFF without the double opt-in',()=>{
+ assert.deepEqual({...SCALP_LIVE_DEFAULTS},{management:'TRADER_LADDER',capitalBasis:'AVAILABLE',balanceCapUSD:0,maxMarginPct:40,maxTotalMarginPct:80});
  const c=scalpLiveExecConfig({SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN});
  const t=scalpExecConfig({});
  assert.equal(c.management,'TRADER_LADDER');assert.equal(c.liveLadder,true);assert.equal(c.capitalBasis,'AVAILABLE');assert.equal(c.balanceCapUSD,0);
- assert.equal(c.maxMarginPct,30);assert.equal(c.maxTotalMarginPct,70);assert.equal(c.ladderCapShare,1.0);
+ assert.equal(c.maxMarginPct,40);assert.equal(c.maxTotalMarginPct,80);assert.equal(c.ladderCapShare,1.0);
  for(const k of ['ladderSpacingMinPct','ladderTpNetPct','ladderMaxHoldMin','ladderMakerWaitMs','emergencyStopRoePct','scoreTierSizing','sessionWeighting','stopLossEnabled'])assert.deepEqual(c[k],t[k],k);
  assert.equal(c.ladderMaxHoldMin,1440);assert.equal(c.emergencyStopRoePct,75);
- assert.equal(c.dailyLossPct,3,'CURRENT open-risk budget only');assert.equal(c.hardStopRoePct,85);assert.equal(c.minFreeAccountMarginPct,25);assert.equal(c.maxSpreadPct,.25);
+ assert.equal(c.dailyLossPct,3,'CURRENT open-risk budget only');assert.equal(c.hardStopRoePct,85);assert.equal(c.minFreeAccountMarginPct,20);assert.equal(c.maxSpreadPct,.25);
  assert.equal(c.preFundingWindowMin,15);assert.equal(c.preFundingExtremePct,.3);assert.equal(c.scaleInMarketFallback,false);assert.equal(c.scaleInRetrySlippagePct,1.1);
  assert.equal(c.pumpAlerts,false);assert.equal(c.pumpQuick,false);assert.equal(c.sweepDivTrade,false);
  assert.equal(c.maxOpen,2);assert.equal(c.maxSameSide,2);
@@ -118,8 +118,8 @@ test('user 2026-12-01 "추매만 테스트넷처럼": a default A ladder at $1,6
  assert.equal(st.entered,1,JSON.stringify(ex.store.skips));
  const p=ex.store.open[0];
  assert.equal(p.management,'TRADER_LADDER');assert.equal(ex.config.dailyLossPct,3);
- // $1,600 available: 30% cap x 1.0 capShare = $480 margin, worst case $480 x 75 % + fees = $367.68 > 3 % = $48.
- assert.equal(p.ladder.reserveRiskUSD,367.68);assert.ok(p.ladder.reserveRiskUSD>1600*.03);
+ // $1,600 available: 40% cap x 1.0 capShare = $640 margin, worst case $640 x 75 % + fees = $490.24 > 3 % = $48.
+ assert.equal(p.ladder.reserveRiskUSD,490.24);assert.ok(p.ladder.reserveRiskUSD>1600*.03);
  assert.ok(!ex.store.skips.some(s=>s.reason==='OPEN_RISK_LIMIT'));
  // The testnet scalp without the shared budget (its own 3 %) still refuses the same ladder.
  const tv=fakeVenue({mode:'TESTNET'}),tx=makeExec({v:tv,live:false,balance:{equity:1600,available:1600}});
@@ -136,14 +136,14 @@ test('user 2026-12-01 "추매만 테스트넷처럼": a default A ladder at $1,6
  await lx.scan(T0);assert.equal(lx.store.open.length,1,JSON.stringify(lx.store.skips));
 });
 
-test('real-account ladder entries are still refused at the 25 % free margin, the 70 % total and the 30 % per-coin caps (of the available margin)',async()=>{
- // 25 %: $400 free of $2,000 (20% < 25%).
- {const v=fakeVenue(),ex=makeExec({v,balance:{equity:2000,available:400}});await ex.scan(T0);
+test('real-account ladder entries are still refused at the 20 % free margin, the 80 % total and per-coin caps (of the available margin)',async()=>{
+ // 20 %: $300 free of $2,000 (15% < 20%).
+ {const v=fakeVenue(),ex=makeExec({v,balance:{equity:2000,available:300}});await ex.scan(T0);
   assert.equal(ex.store.open.length,0);assert.equal(ex.store.skips.at(-1).reason,'ACCOUNT_MARGIN_RESERVE');assert.equal(v.calls.length,0)}
- // 70 %: another open ladder already holds $1,120 = 70 % of $1,600.
+ // 80 %: another open ladder already holds $1,280 = 80 % of $1,600.
  {const v=fakeVenue(),ex=makeExec({v});
   ex.store.open.push({id:'held',symbol:'ETHUSDT',venueSymbol:'ETH-USDT',direction:'SHORT',status:'OPEN',management:'TRADER_LADDER',size:1,avg:100,leverage:10,
-   ladder:{units:[2,2,4,8],filled:1,size:1,reserveMarginUSD:1120,reserveRiskUSD:858,state:'WATCH'}});
+   ladder:{units:[2,2,4,8],filled:1,size:1,reserveMarginUSD:1280,reserveRiskUSD:980,state:'WATCH'}});
   await ex.scan(T0);
   assert.equal(ex.store.open.length,1);assert.equal(ex.store.skips.at(-1).reason,'MARGIN_CAP');assert.equal(v.calls.length,0)}
  // per-coin cap (e.g. 20 % of $100 = $20): the venue minimum (1 SOL = $9.4 margin, +10 %) leaves fewer than 2 steps.
@@ -223,14 +223,14 @@ test('after the day-loss stop the final line and the 24 h close still run; a swi
   assert.equal(addOrders(v).length,0);assert.equal(p.ladder.filled,1)}
 });
 
-test('entry: the testnet ladder through the same code (30 % of available margin read now, LIVE capShare 100 %, 2·2·4·8), and the venue stop at -85 % ROE',async()=>{
+test('entry: the testnet ladder through the same code (40 % of available margin read now, LIVE capShare 100 %, 2·2·4·8), and the venue stop at -85 % ROE',async()=>{
  const v=fakeVenue(),events=[],ex=makeExec({v,events});
  const st=await ex.scan(T0);assert.equal(st.entered,1,JSON.stringify(ex.store.skips));
  const p=ex.store.open[0];
  assert.equal(p.mode,'LIVE');assert.equal(p.management,'TRADER_LADDER');assert.equal(p.capitalBasisUSD,1600,'sized on the available margin, not the $2,000 equity');
  assert.deepEqual(p.ladder.units,[...TRADER_LADDER.steps]);
- assert.equal(p.ladder.symbolCapUSD,480);assert.equal(p.ladder.unitMarginUSD,30);assert.equal(p.ladder.reserveMarginUSD,480);
- assert.ok(Math.abs(p.initialMarginUSD-60)<.2,`first entry 2 units = $60, got ${p.initialMarginUSD}`);
+ assert.equal(p.ladder.symbolCapUSD,640);assert.equal(p.ladder.unitMarginUSD,40);assert.equal(p.ladder.reserveMarginUSD,640);
+ assert.ok(Math.abs(p.initialMarginUSD-80)<.3,`first entry 2 units = $80, got ${p.initialMarginUSD}`);
  assert.equal(p.ladder.finalLineRoePct,75);assert.equal(p.ladder.maxHoldMin,1440);
  // The testnet executor with the same basis & capShare (0.5) & maxMarginPct (20%) plans the identical ladder as LIVE with matching overrides.
  const lv5=fakeVenue(),lx5=makeExec({v:lv5,env:{SCALP_LIVE_MAX_MARGIN_PCT:'20',SCALP_LIVE_LADDER_CAP_SHARE:'0.5'}});
@@ -246,35 +246,35 @@ test('entry: the testnet ladder through the same code (30 % of available margin 
  assert.equal(tv.calls.filter(c=>c.type==='STOP_MARKET').length,0,'no venue stop on the testnet (unchanged)');
  // Report: the first-entry margin and the ladder plan, numbers only.
  const sum=ledgerSummary({open:[p],closed:[],events:[]},{now:T0});
- assert.ok(Math.abs(sum.open[0].initialMarginUSD-60)<.2);assert.equal(sum.open[0].capitalBasisUSD,1600);assert.equal(sum.open[0].management,'TRADER_LADDER');
- assert.deepEqual(sum.open[0].ladder.units,[2,2,4,8]);assert.equal(sum.open[0].ladder.unitMarginUSD,30);assert.equal(sum.open[0].ladder.reserveMarginUSD,480);assert.ok(sum.open[0].ladder.firstFillMarginUSD>59);
- const rt=ex.runtimeSummary();assert.equal(rt.sizing.capitalBasis,'AVAILABLE');assert.equal(rt.sizing.basisUSD,1600);assert.equal(rt.sizing.accountEquityUSD,2000);assert.equal(rt.sizing.maxMarginPct,30);assert.equal(rt.management,'TRADER_LADDER');
- assert.ok(Math.abs(rt.ladderPositions[0].initialMarginUSD-60)<.2);
+ assert.ok(Math.abs(sum.open[0].initialMarginUSD-80)<.3);assert.equal(sum.open[0].capitalBasisUSD,1600);assert.equal(sum.open[0].management,'TRADER_LADDER');
+ assert.deepEqual(sum.open[0].ladder.units,[2,2,4,8]);assert.equal(sum.open[0].ladder.unitMarginUSD,40);assert.equal(sum.open[0].ladder.reserveMarginUSD,640);assert.ok(sum.open[0].ladder.firstFillMarginUSD>79);
+ const rt=ex.runtimeSummary();assert.equal(rt.sizing.capitalBasis,'AVAILABLE');assert.equal(rt.sizing.basisUSD,1600);assert.equal(rt.sizing.accountEquityUSD,2000);assert.equal(rt.sizing.maxMarginPct,40);assert.equal(rt.management,'TRADER_LADDER');
+ assert.ok(Math.abs(rt.ladderPositions[0].initialMarginUSD-80)<.3);
 });
 
 test('the basis is the available margin itself, with no $500 cap any more; an explicit SCALP_LIVE_CAPITAL_CAP_USD still caps it',async()=>{
  const v=fakeVenue(),ex=makeExec({v,env:{SCALP_LIVE_DAILY_LOSS_PCT:'15'},balance:{equity:5000,available:4000}});
  await ex.scan(T0);const p=ex.store.open[0];
- assert.equal(p.capitalBasisUSD,4000,'no $500 cap any more');assert.equal(p.ladder.unitMarginUSD,75);
+ assert.equal(p.capitalBasisUSD,4000,'no $500 cap any more');assert.equal(p.ladder.unitMarginUSD,100);
  const v2=fakeVenue(),ex2=makeExec({v:v2,env:{SCALP_LIVE_DAILY_LOSS_PCT:'15',SCALP_LIVE_CAPITAL_CAP_USD:'500'},balance:{equity:5000,available:4000}});
  await ex2.scan(T0);assert.equal(ex2.store.open[0].capitalBasisUSD,500,'an explicit cap still applies');
 });
 
-test('ladder adds on the real account: fresh balance each time; the 25 % free margin, the real-time 30 % / 70 % caps and the spread make it wait; the remainder is an IOC within 1.1 %, never market',async()=>{
+test('ladder adds on the real account: fresh balance each time; the 20 % free margin, the real-time 40 % / 80 % caps and the spread make it wait; the remainder is an IOC within 1.1 %, never market',async()=>{
  const clock={t:T0},v=fakeVenue();let bal={equity:2000,available:1600},book={bid:PX-.01,ask:PX+.01};let reads=0;
  const ex=makeExec({v,env:NO_DAY_STOP,clock,balance:async()=>{reads++;return bal},book:()=>book});
  await ex.scan(T0);const p=ex.store.open[0];assert.ok(p);
  const firstStop=p.hardStopPrice,mk=nextAddMark(p);
  v.setMark(mk);
- // 1) Free account margin 20 % < 25 %: no add, waits.
- bal={equity:2000,available:400};clock.t+=10000;const r0=reads;await ex.reconcile();
+ // 1) Free account margin 15 % < 20 %: no add, waits.
+ bal={equity:2000,available:300};clock.t+=10000;const r0=reads;await ex.reconcile();
  assert.ok(reads>r0,'the balance is read again at the add');
  assert.equal(addOrders(v).length,0);assert.equal(p.ladder.lastReason,'ACCOUNT_MARGIN_RESERVE');assert.equal(p.ladder.filled,1);
- // 2) Copy / manual took the margin: $150 free of $300 (50 %, over 25 %) -> per-coin 30 % of ($150 + own $60) = $63 < $120 after the add.
+ // 2) Copy / manual took the margin: $150 free of $300 (50 %, over 20 %) -> per-coin 40 % of ($150 + own $80) = $92 < $160 after the add.
  bal={equity:300,available:150};clock.t+=61000;await ex.reconcile();
  assert.equal(addOrders(v).length,0);assert.equal(p.ladder.lastReason,'RISK_OR_MARGIN_CAP');assert.match(p.ladder.lastDetail,/^종목 /);
  assert.equal(p.ladder.state,'WATCH','waits, never stops or shrinks the ladder');
- // 2b) $450 free of $700: per coin 30 % of $510 = $153 fits, but all scalps (this ladder holds its $480 budget) > 70 % of $510 = $357.
+ // 2b) $450 free of $700: per coin 40 % of $530 = $212 fits, but all scalps (this ladder holds its $640 budget) > 80 % of $530 = $424.
  bal={equity:700,available:450};clock.t+=61000;await ex.reconcile();
  assert.equal(addOrders(v).length,0);assert.equal(p.ladder.lastReason,'RISK_OR_MARGIN_CAP');assert.match(p.ladder.lastDetail,/^전체 /);
  // 3) Spread 0.6 % > 0.25 %: waits.

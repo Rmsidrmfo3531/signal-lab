@@ -392,7 +392,7 @@ export const SCALP_LIVE_CONFIRM_TOKEN='REAL_MONEY_SCALP';
 // SCALP_MAX_TOTAL_MARGIN_PCT defaults), sized on the account's available margin read at every entry and add, no $ cap.
 // The live-only rails (double opt-in, 40 % free margin, 3 % day loss, 85 % ROE venue stop, spread / funding guards,
 // no pump trades) are unchanged.
-export const SCALP_LIVE_DEFAULTS=Object.freeze({management:SCALP_MANAGEMENTS.LADDER,capitalBasis:'AVAILABLE',balanceCapUSD:0,maxMarginPct:30,maxTotalMarginPct:70});
+export const SCALP_LIVE_DEFAULTS=Object.freeze({management:SCALP_MANAGEMENTS.LADDER,capitalBasis:'AVAILABLE',balanceCapUSD:0,maxMarginPct:40,maxTotalMarginPct:80});
 /** SCALP_LIVE_CAPITAL_BASIS: AVAILABLE (default; the free margin now) or EQUITY (the account equity). Anything else = AVAILABLE,
  * never more than the equity basis. */
 export function scalpLiveCapitalBasis(value){
@@ -446,8 +446,8 @@ export function scalpLiveExecConfig(env=process.env){
   profitOnlyTargetMarginPct:n('SCALP_LIVE_TARGET_MARGIN_PCT',3.0,0.5,10),
   // Exchange-side catastrophic STOP_MARKET safety net on BingX servers when local reconcile/network stalls.
   hardStopRoePct:n('SCALP_LIVE_HARD_STOP_ROE_PCT',85,50,95),
-  // Reserve >= 25% free real-account margin so liquidation/manual buffer remains protected while deploying available margin aggressively.
-  minFreeAccountMarginPct:n('SCALP_LIVE_MIN_FREE_MARGIN_PCT',25,0,90),
+  // Reserve >= 20% free real-account margin while deploying 40% x max 2 open coins (80% total).
+  minFreeAccountMarginPct:n('SCALP_LIVE_MIN_FREE_MARGIN_PCT',20,0,90),
   // Live execution quality guards: filter thin alt spreads and pre-settlement extreme funding bleed.
   maxSpreadPct:n('SCALP_LIVE_MAX_SPREAD_PCT',0.25,0,5),
   preFundingWindowMin:n('SCALP_LIVE_PRE_FUNDING_WINDOW_MIN',15,0,60),
