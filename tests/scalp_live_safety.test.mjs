@@ -100,7 +100,7 @@ test('scalpLiveExecConfig requires double opt-in while testnet scalpExecConfig k
  assert.equal(live.dailyLossPct,3);assert.equal(live.pumpQuick,false);
  assert.equal(live.hardStopRoePct,85);
  assert.equal(live.minFreeAccountMarginPct,20);
- assert.equal(live.maxOpen,2);assert.equal(live.maxSameSide,2);
+ assert.equal(live.maxOpen,3);assert.equal(live.maxSameSide,3);assert.equal(live.maxOpenWhenAdding,2);
  assert.equal(live.maxSpreadPct,0.25);
  assert.equal(live.preFundingWindowMin,15);assert.equal(live.preFundingExtremePct,0.3);
  assert.equal(live.scaleInMarketFallback,false);assert.equal(live.scaleInRetrySlippagePct,1.1);
