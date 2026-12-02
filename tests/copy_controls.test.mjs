@@ -243,10 +243,11 @@ test('LIVE copy controls allow arbitrary dollar step, unlock FIRST_1USD & BALANC
  assert.match(html,/name="cooldownDailyLossPct"[^>]*step="any"/);
  assert.match(html,/name="cooldownMinutes"[^>]*step="1"/);
 
- // 2. LIVE unlocks FIRST_1USD ($1 fixed 1·1·2·4·8) and BALANCE_RATIO, while keeping MIN_ORDER disabled
+ // 2. LIVE unlocks MATCH_TRADER, FIRST_1USD, and BALANCE_RATIO, while keeping MIN_ORDER disabled
+ assert.match(html,/data-copy-sizing="MATCH_TRADER">트레이더 1:1 동일 수량<\/button>/);
  assert.match(html,/data-copy-sizing="FIRST_1USD">\$1 고정 \(1·1·2·4·8\)<\/button>/);
  assert.match(html,/data-copy-sizing="BALANCE_RATIO">잔고 비례 \(자동\)<\/button>/);
- assert.match(html,/data-copy-sizing="MIN_ORDER" disabled title="[^"]*고정/);
+ assert.match(html,/data-copy-sizing="MIN_ORDER" disabled title="[^"]*트레이더 1:1/);
 
  // 3. live_control.js protects focused inputs during 10s render() and 3s poll, preserves error state, and forces fresh load after save
  const src=fs.readFileSync(new URL('../public/live_control.js',import.meta.url),'utf8');
@@ -258,22 +259,22 @@ test('LIVE copy controls allow arbitrary dollar step, unlock FIRST_1USD & BALANC
  assert.match(src,/seq===copyMutationSeq&&!copyActionBusy&&!isEditingInside\(el\)/);
 });
 
-test('CopyControls persists marginUSD ($0.5~$100) and performs one-time v1->v2 LIVE migration from BALANCE_RATIO to default FIRST_1USD',()=>{
+test('CopyControls persists marginUSD ($0.5~$100) and performs one-time v1/v2->v3 LIVE migration to default MATCH_TRADER',()=>{
  const dir=tmp();
- // Simulate legacy v1 copy-controls-live.json where user previously saved BALANCE_RATIO
- fs.writeFileSync(path.join(dir,'copy-controls-live.json'),JSON.stringify({version:1,sizing:'BALANCE_RATIO',traderBalanceUSD:4000}));
+ // Simulate legacy v2 copy-controls-live.json where user previously had FIRST_1USD
+ fs.writeFileSync(path.join(dir,'copy-controls-live.json'),JSON.stringify({version:2,sizing:'FIRST_1USD',traderBalanceUSD:4000}));
  const live1=new CopyControls({directory:dir,fileName:'copy-controls-live.json'});
- assert.equal(live1.status().sizing,null,'v1 LIVE BALANCE_RATIO migrates once to default (FIRST_1USD)');
- assert.equal(live1.effectiveSizing('FIRST_1USD'),'FIRST_1USD');
+ assert.equal(live1.status().sizing,null,'v2 LIVE FIRST_1USD migrates once to default (MATCH_TRADER)');
+ assert.equal(live1.effectiveSizing('MATCH_TRADER'),'MATCH_TRADER');
  assert.equal(live1.effectiveMarginUSD(1),1);
  assert.equal(live1.effectiveTraderBalanceUSD(20000),4000);
 
- // Configure custom fixed marginUSD & explicit BALANCE_RATIO at v2 -> both persist across reload
+ // Configure custom fixed marginUSD & explicit BALANCE_RATIO at v3 -> both persist across reload
  live1.configure({marginUSD:2.5,sizing:'BALANCE_RATIO'});
  assert.equal(live1.effectiveMarginUSD(1),2.5);
  const live2=new CopyControls({directory:dir,fileName:'copy-controls-live.json'});
  assert.equal(live2.effectiveMarginUSD(1),2.5);
- assert.equal(live2.effectiveSizing('FIRST_1USD'),'BALANCE_RATIO','explicit v2 BALANCE_RATIO selection is preserved');
+ assert.equal(live2.effectiveSizing('MATCH_TRADER'),'BALANCE_RATIO','explicit v3 BALANCE_RATIO selection is preserved');
  assert.throws(()=>live2.configure({marginUSD:0.1}),{code:'INVALID_COPY_CONTROLS'});
  assert.throws(()=>live2.configure({marginUSD:200}),{code:'INVALID_COPY_CONTROLS'});
 

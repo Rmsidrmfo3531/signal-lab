@@ -175,11 +175,11 @@ export function copyConfig(env=process.env,liveMode='OFF'){
  // Real-money copying requires an explicit confirmation. COPY_TRADING=off turns copying off.
  const mode=String(env.COPY_MODE||'').toUpperCase()==='LIVE'&&env.COPY_LIVE_CONFIRM===COPY_LIVE_PHRASE?'LIVE':liveMode==='TESTNET'?'TESTNET':'OFF';
  const enabled=String(env.COPY_TRADING||'').toLowerCase()!=='off'&&mode!=='OFF';
- // Live copy defaults to $1 fixed first-margin (1·1·2·4·8 proportional to trader adds, user 2026-11-28), with BALANCE_RATIO selectable.
+ // Live copy defaults to MATCH_TRADER (exact 1:1 trader quantity on entry and adds, user 2026-12-02), with FIRST_1USD & BALANCE_RATIO selectable.
  const sz=String(env.COPY_SIZING||'').trim().toUpperCase();
  const sizing=mode==='LIVE'
-  ?(['FIRST_1USD','BALANCE_RATIO'].includes(sz)?sz:'FIRST_1USD')
-  :(['MIN_ORDER','FIRST_1USD'].includes(sz)?sz:COPY_DEFAULTS.sizing);
+  ?(['MATCH_TRADER','FIRST_1USD','BALANCE_RATIO'].includes(sz)?sz:'MATCH_TRADER')
+  :(['MIN_ORDER','FIRST_1USD','MATCH_TRADER'].includes(sz)?sz:COPY_DEFAULTS.sizing);
  return {enabled,mode,sizing,traderBalanceUSD:n('COPY_TRADER_BALANCE_USD',COPY_DEFAULTS.traderBalanceUSD,100,1e9),marginUSD:n('COPY_MARGIN_USD',COPY_DEFAULTS.marginUSD,.1,1000),
   // MIN_ORDER's first buy is at least this much margin (user 2026-11-14: BTC/ETH minimums were too small); 0 = the bare minimum.
   firstMarginUSD:n('COPY_FIRST_MARGIN_USD',COPY_DEFAULTS.firstMarginUSD,0,1000),maxLossPct:n('COPY_MAX_LOSS_PCT',COPY_DEFAULTS.maxLossPct,1,90),
@@ -236,7 +236,7 @@ export class CopyExecutor{
  }
  #effectiveSizing(){
   const s=this.controls?.effectiveSizing?.(this.config.sizing)??this.config.sizing;
-  if(this.config.mode==='LIVE'&&!['FIRST_1USD','BALANCE_RATIO'].includes(s))return 'FIRST_1USD';
+  if(this.config.mode==='LIVE'&&!['MATCH_TRADER','FIRST_1USD','BALANCE_RATIO'].includes(s))return 'MATCH_TRADER';
   return s;
  }
  #effectiveMarginUSD(){return this.controls?.effectiveMarginUSD?.(this.config.marginUSD)??this.config.marginUSD}
@@ -1216,9 +1216,12 @@ export class CopyExecutor{
    if(entry&&(entry.revision!==this.entryRevision||entry.gateRevision!==this.entryGateRevision())){this.#event('SKIPPED',{symbol:m.symbol,reason:'ENTRY_INTERRUPTED'});return {ok:false,reason:'ENTRY_INTERRUPTED'}}}
   // unitMultiplier: venue contract of 1000 coins (1000PEPE) -> quantities / 1000, prices x 1000.
   const mult=Number(c.unitMultiplier)||1,price=(pos(m.price)??pos(m.entry))*mult;
-  // BALANCE_RATIO: scale = live available margin (or testnet equity) / trader's baseline, refreshed from exchange.
+  // MATCH_TRADER: exact 1:1 trader quantity (scale = 1); BALANCE_RATIO: live available margin / trader's baseline.
   let scale=null;
-  if(sizing==='BALANCE_RATIO'){
+  if(sizing==='MATCH_TRADER'){
+   if(!(m.quantity>0))throw Object.assign(Error('TRADER_QUANTITY_MISSING'),{code:'TRADER_QUANTITY_MISSING'});
+   scale=1;
+  }else if(sizing==='BALANCE_RATIO'){
    if(!(m.quantity>0))throw Object.assign(Error('TRADER_QUANTITY_MISSING'),{code:'TRADER_QUANTITY_MISSING'});
    const ratio=this.#balanceRatio(funds);
    if(ratio.reason){this.#event('SKIPPED',{symbol:m.symbol,reason:ratio.reason});return {ok:false,reason:ratio.reason}}
@@ -1596,8 +1599,9 @@ export class CopyExecutor{
   const activeSizing=this.#effectiveSizing();
   const shared=sp.known&&sp.manual>0&&this.#followShared(p);
   const isManualRatio=p.manualLinked===true&&p.manualBaseQty>0&&p.theirFirstQty>0;
-  // A 1x-matched entry's adds follow the normal balance ratio with carry-over (user decision 2026-11-23 (b)).
-  const needFunds=isManualRatio||p.matchTraderQty===true||activeSizing==='BALANCE_RATIO'&&(this.config.mode==='LIVE'||p.scale!=null);
+  const isMatchTrader=!isManualRatio&&(activeSizing==='MATCH_TRADER'||p.sizing==='MATCH_TRADER');
+  // A 1x-matched entry's adds follow the normal balance ratio with carry-over (user decision 2026-11-23 (b)); explicit MATCH_TRADER stays 1:1.
+  const needFunds=isManualRatio||isMatchTrader||p.matchTraderQty===true||activeSizing==='BALANCE_RATIO'&&(this.config.mode==='LIVE'||p.scale!=null);
   const auditPreReason=this.audit?this.#auditBlock(p.symbol,p.venueSymbol):null;
   const needOrdersCheck=(this.audit&&!auditPreReason)||(p.manualLinked&&this.#live()&&typeof this.client.openOrders==='function');
   const [checkedAudit,funds]=await Promise.all([
@@ -1629,6 +1633,11 @@ export class CopyExecutor{
   if(isManualRatio){
    const blockReason=this.#sendBlock(p,entry);
    if(blockReason){this.#event('ADD_SKIPPED',{symbol:p.symbol,reason:blockReason});return {ok:false,reason:blockReason}}
+  }else if(isMatchTrader){
+   const blockReason=this.#sendBlock(p,entry);
+   if(blockReason){this.#event('ADD_SKIPPED',{symbol:p.symbol,reason:blockReason});return {ok:false,reason:blockReason}}
+   scale=1;
+   p.scale=1;
   }else if(needFunds){
    const ratioRes=this.#balanceRatio(funds),reason=this.#sendBlock(p,entry)??ratioRes.reason;
    if(reason){this.#event('ADD_SKIPPED',{symbol:p.symbol,reason});return {ok:false,reason}}

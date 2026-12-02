@@ -625,17 +625,17 @@ export function copyHTML(c){
  const controlsPanel=isLive&&ctrl?(()=>{
   const tb=Number(c.traderBalanceUSD)||20000;
   const mUsd=fin(c.marginUSD)&&Number(c.marginUSD)>0?Number(c.marginUSD):1;
-  const curSizing=c.sizing||'FIRST_1USD';
+  const curSizing=c.sizing||'MATCH_TRADER';
   const basisVal=isLive?(fin(c.funds?.available)?Number(c.funds.available):Number(c.funds?.equity)):Number(c.funds?.equity);
   const ratioPct=curSizing==='BALANCE_RATIO'&&basisVal>0&&tb>0?(basisVal/tb*100).toFixed(1):null;
-  const sizingModes=[['FIRST_1USD',`$${mUsd} 고정 (1·1·2·4·8)`],['BALANCE_RATIO','잔고 비례 (자동)'],['MIN_ORDER','최소 주문']];
+  const sizingModes=[['MATCH_TRADER','트레이더 1:1 동일 수량'],['FIRST_1USD',`$${mUsd} 고정 (1·1·2·4·8)`],['BALANCE_RATIO','잔고 비례 (자동)'],['MIN_ORDER','최소 주문']];
   const sizingBtns=sizingModes.map(([m,lbl])=>{
    const locked=isLive&&m==='MIN_ORDER';
-   return `<button type="button" class="outline-btn small${curSizing===m?' is-current':''}" data-copy-sizing="${m}"${locked?' disabled title="실계좌는 고정 증거금(1·1·2·4·8) 또는 잔고 비례 방식만 사용합니다"':''}>${lbl}</button>`;
+   return `<button type="button" class="outline-btn small${curSizing===m?' is-current':''}" data-copy-sizing="${m}"${locked?' disabled title="실계좌는 트레이더 1:1 동일 수량, 고정 증거금, 또는 잔고 비례 방식만 사용합니다"':''}>${lbl}</button>`;
   }).join('');
   const curExec=c.executionMode||(ctrl.executionMode==='MAKER_FIRST'?'MAKER_FIRST':'INSTANT');
   const execBtns=[['INSTANT','⚡ 즉시 시장가 (기본)'],['MAKER_FIRST','메이커 우선 (1초)']].map(([m,lbl])=>`<button type="button" class="outline-btn small${curExec===m?' is-current':''}" data-copy-exec-mode="${m}" title="${m==='INSTANT'?'트레이더 알림 수신 즉시 시장가 체결 (가장 빠름)':'지정가(PostOnly 0.02%) 1초 대기 후 미체결분 시장가 체결'}">${lbl}</button>`).join('');
-  const sizingSummary=curSizing==='FIRST_1USD'?`$${mUsd} 고정 (1·1·2·4·8)`:curSizing==='BALANCE_RATIO'?(ratioPct?`잔고 비례 ${ratioPct}% (기준 $${Number(tb).toLocaleString()})`:`잔고 비례 · 기준 $${Number(tb).toLocaleString()}`):'최소 주문';
+  const sizingSummary=curSizing==='MATCH_TRADER'?'트레이더 1:1 동일 수량':curSizing==='FIRST_1USD'?`$${mUsd} 고정 (1·1·2·4·8)`:curSizing==='BALANCE_RATIO'?(ratioPct?`잔고 비례 ${ratioPct}% (기준 $${Number(tb).toLocaleString()})`:`잔고 비례 · 기준 $${Number(tb).toLocaleString()}`):'최소 주문';
   const presets=[[40000,'0.5배 ($40k)'],[20000,'1배 ($20k)'],[13333,'1.5배 ($13.3k)'],[10000,'2배 ($10k)']];
   const presetBtns=presets.map(([v,lbl])=>`<button type="button" class="outline-btn small${curSizing==='BALANCE_RATIO'&&Math.abs(tb-v)<=5?' is-current':''}" data-copy-tb="${v}">${lbl}</button>`).join('');
   const isAllow=ctrl.filterMode==='ALLOWLIST',symList=isAllow?(ctrl.allowedSymbols||[]):(ctrl.blockedSymbols||[]);
@@ -738,7 +738,7 @@ export function copyHTML(c){
  // balance is the testnet account's, shown once in the status box above.
  const liveBasis=fin(f?.available)?Number(f.available):Number(f?.equity);
  const liveRatioVal=isLive&&c.sizing==='BALANCE_RATIO'&&liveBasis>0&&Number(c.traderBalanceUSD)>0?`${(liveBasis/Number(c.traderBalanceUSD)*100).toFixed(1)}%`:null;
- const liveFixedVal=isLive&&c.sizing==='FIRST_1USD'?`$${esc(fin(c.marginUSD)&&Number(c.marginUSD)>0?Number(c.marginUSD):1)} 고정 (1·1·2·4·8)`:null;
+ const liveFixedVal=isLive&&c.sizing==='MATCH_TRADER'?'트레이더 1:1 동일 수량':isLive&&c.sizing==='FIRST_1USD'?`$${esc(fin(c.marginUSD)&&Number(c.marginUSD)>0?Number(c.marginUSD):1)} 고정 (1·1·2·4·8)`:null;
  const dailyVals=isLive&&c.daily?.at&&c.daily?.byDay&&typeof c.daily.byDay==='object'?Object.values(c.daily.byDay).map(Number).filter(Number.isFinite):[];
  const exNet=dailyVals.length?Math.round(dailyVals.reduce((s,v)=>s+v,0)*1e4)/1e4:null;
  const unsettledCount=isLive?closed.filter(x=>!confirmedCopyResult(x)&&x.netSource!=='PENDING').length:0;
@@ -763,7 +763,7 @@ export function copyHTML(c){
  const ls_=c.listener||null;
  const listenerLine=ls_?`<p class="copy-stamp" data-copy-listener>카피 수신 ${ls_.state==='OK'?'<b class="paper-profit">OK</b>':ls_.state==='DOWN'?'<b class="paper-loss">끊김</b>':'<b>확인 대기</b>'} · 마지막 신호 ${ls_.lastBeatAt?esc(new Date(ls_.lastBeatAt).toLocaleTimeString('ko-KR',{hour12:false})):'없음'}${ls_.state==='DOWN'&&ls_.reason==='TELEGRAM_DISCONNECTED'?' <small class="muted">(텔레그램 연결 끊김)</small>':''}</p>`:'';
  const sizingBasis=isLive?'내 가용 증거금':'내 잔고';
- const rules=`<details class="copy-rules-fold"><summary>규칙 보기</summary><p class="copy-rules">수량 ${c.sizing==='BALANCE_RATIO'?`트레이더 수량 × ${sizingBasis} ÷ $${Number(c.traderBalanceUSD).toLocaleString()} (최소 주문 미달 시 트레이더 1배 수량·추매 1배)`:c.sizing==='MIN_ORDER'?`첫 증거금 $${esc(c.firstMarginUSD??0)} (거래소 최소 주문보다 작으면 최소 주문), 추매는 트레이더 비율`:`첫 증거금 $${esc(c.marginUSD)} 고정 · 추매는 트레이더 비율대로 (1·1·2·4·8)`} · 추매 최대 ${esc(c.maxAdds??10)}회 · 손절 ${c.stops?`포지션당 잔고 ${esc(c.maxLossPct)}%`:'없음(트레이더 청산만)'} · 한도 증거금 ${esc(c.maxTotalMarginPct)}%·손실 ${esc(c.ledgerLossPct)}%</p></details>`;
+ const rules=`<details class="copy-rules-fold"><summary>규칙 보기</summary><p class="copy-rules">수량 ${c.sizing==='MATCH_TRADER'?'트레이더 1:1 동일 수량 (진입·추매 동일)':c.sizing==='BALANCE_RATIO'?`트레이더 수량 × ${sizingBasis} ÷ $${Number(c.traderBalanceUSD).toLocaleString()} (최소 주문 미달 시 트레이더 1배 수량·추매 1배)`:c.sizing==='MIN_ORDER'?`첫 증거금 $${esc(c.firstMarginUSD??0)} (거래소 최소 주문보다 작으면 최소 주문), 추매는 트레이더 비율`:`첫 증거금 $${esc(c.marginUSD)} 고정 · 추매는 트레이더 비율대로 (1·1·2·4·8)`} · 추매 최대 ${esc(c.maxAdds??10)}회 · 손절 ${c.stops?`포지션당 잔고 ${esc(c.maxLossPct)}%`:'없음(트레이더 청산만)'} · 한도 증거금 ${esc(c.maxTotalMarginPct)}%·손실 ${esc(c.ledgerLossPct)}%</p></details>`;
  const row=p=>`<li>${symTag(p.symbol)}${p.closing?'<small>청산 중</small>':''}${side(p.direction)}<span>${esc(p.leverage)}배</span><span>수량 ${esc(p.qty)}${p.avg?` · 평단 ${esc(p.avg)}`:''}</span><span>추매 ${esc(p.adds||0)}회 · 부분청산 ${p.reduces==null?'—':esc(p.reduces)+'회'}</span><span class="muted">${held(p.openedAt,Date.now())}째</span>${p.unrealized!=null?`<b class="${cls(p.unrealized)} end">${money(p.unrealized)}</b>`:''}</li>`;
  // Manual closes: the yellow 수동 badge; live scalp closes: the 단타 badge; the result is BingX's own (income) unless marked 추정 / 정산 중.
  const isMan=x=>x.origin==='manual',isScalp=x=>x.origin==='scalp',manBadge=x=>isScalp(x)?'<span class="vp-badge scalp">단타</span>':!isMan(x)?'':x.linked?'<span class="vp-badge manual" title="카피가 비율 연결한 내 수동 포지션 (카피 진입 생략) — 수동으로 집계">수동·비율연결</span>'
@@ -1303,7 +1303,7 @@ function bindCopyButtons(el){
   try{const r=await fetch(path,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})}),d=await r.json().catch(()=>({}));
    if(!r.ok)throw Error(d.message||d.error||'HTTP '+r.status);
    ok=true;copyMutationSeq++;
-   const text=d.summary?'✓ '+d.summary:d.armed===true?'✓ 활성화됐습니다':d.armed===false?'✓ 비활성화됐습니다':path==='/api/copy/controls'&&body?.sizing==='FIRST_1USD'?`✓ $${Number(d.marginUSD??1)} 고정 (1·1·2·4·8) 적용됨`:path==='/api/copy/controls'&&body?.sizing==='BALANCE_RATIO'?`✓ 잔고 비례 적용됨 (기준 $${Number(d.traderBalanceUSD??20000).toLocaleString()})`:path==='/api/copy/controls'&&body&&('marginUSD' in body||'traderBalanceUSD' in body)?`✓ 저장됨 (첫 진입 $${Number(d.marginUSD??1)} · 기준 $${Number(d.traderBalanceUSD??20000).toLocaleString()})`:'✓ 저장됨';
+   const text=d.summary?'✓ '+d.summary:d.armed===true?'✓ 활성화됐습니다':d.armed===false?'✓ 비활성화됐습니다':path==='/api/copy/controls'&&body?.sizing==='MATCH_TRADER'?'✓ 트레이더 1:1 동일 수량 적용됨':path==='/api/copy/controls'&&body?.sizing==='FIRST_1USD'?`✓ $${Number(d.marginUSD??1)} 고정 (1·1·2·4·8) 적용됨`:path==='/api/copy/controls'&&body?.sizing==='BALANCE_RATIO'?`✓ 잔고 비례 적용됨 (기준 $${Number(d.traderBalanceUSD??20000).toLocaleString()})`:path==='/api/copy/controls'&&body&&('marginUSD' in body||'traderBalanceUSD' in body)?`✓ 저장됨 (첫 진입 $${Number(d.marginUSD??1)} · 기준 $${Number(d.traderBalanceUSD??20000).toLocaleString()})`:'✓ 저장됨';
    copyFlash={sel:msgSel,text,err:false,at:Date.now()};
    if(msg){msg.classList.remove('err');msg.textContent=text}}
   catch(e){
