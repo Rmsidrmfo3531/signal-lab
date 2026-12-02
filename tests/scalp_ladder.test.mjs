@@ -615,6 +615,39 @@ test('TRADER_LADDER grade-tier sizing (Option 1): B 0.75x / B+ 0.9x / A 1.0x / A
  assert.ok(Math.abs(mOf(pS)-175)<0.5);
 });
 
+test('shouldDelayLadderAdd delays 3rd/4th adds on adverse 5m marubozu or adverse CVD explosion, never delays 2nd add, and fails open',async()=>{
+ const {shouldDelayLadderAdd}=await import('../scalp_ladder.mjs');
+ // Strong bearish 5m marubozu (LONG adverse): open 100, high 100.1, low 98.0, close 98.2 -> range 2.1%, advBody = 1.8/2.1 = 85.7%
+ const bearishBar=[T0,100,100.1,98.0,98.2,5000];
+ // Strong bullish 5m marubozu (SHORT adverse): open 100, high 102.0, low 99.9, close 101.8 -> range 2.1%, advBody = 1.8/2.1 = 85.7%
+ const bullishBar=[T0,100,102.0,99.9,101.8,5000];
+ // Rejection wick bar (SHORT): open 100, high 102.0, low 99.9, close 100.5 -> advBody = 0.5/2.1 = 23.8% -> NOT delayed
+ const wickBar=[T0,100,102.0,99.9,100.5,5000];
+ // Tiny flat bar (<0.5% range): NOT delayed even if bodyRatio > 0.65
+ const flatBar=[T0,100,100.2,100.0,100.18,100];
+
+ // Step 2 (filled=1) is never delayed even on exploding adverse candle/CVD
+ assert.equal(shouldDelayLadderAdd({direction:'LONG',filled:1,bar:bearishBar,orderflow:{ok:true,cvd:{lastDeltaNorm:-0.8}}}).delay,false);
+ // Step 3 (filled=2) & Step 4 (filled=3) delayed on adverse marubozu
+ const dLong=shouldDelayLadderAdd({direction:'LONG',filled:2,bar:bearishBar});
+ assert.equal(dLong.delay,true);assert.equal(dLong.reason,'ADVERSE_CANDLE');
+ const dShort=shouldDelayLadderAdd({direction:'SHORT',filled:3,bar:bullishBar});
+ assert.equal(dShort.delay,true);assert.equal(dShort.reason,'ADVERSE_CANDLE');
+ // Rejection wick or flat bar allows immediate fill
+ assert.equal(shouldDelayLadderAdd({direction:'SHORT',filled:2,bar:wickBar}).delay,false);
+ assert.equal(shouldDelayLadderAdd({direction:'SHORT',filled:2,bar:flatBar}).delay,false);
+ // Real-time adverse CVD explosion triggers ADVERSE_CVD for step 3+
+ const dCvdShort=shouldDelayLadderAdd({direction:'SHORT',filled:2,bar:wickBar,orderflow:{ok:true,cvd:{lastDeltaNorm:0.55}}});
+ assert.equal(dCvdShort.delay,true);assert.equal(dCvdShort.reason,'ADVERSE_CVD');
+ const dCvdLong=shouldDelayLadderAdd({direction:'LONG',filled:2,bar:wickBar,orderflow:{ok:true,cvd:{lastDeltaNorm:-0.45}}});
+ assert.equal(dCvdLong.delay,true);assert.equal(dCvdLong.reason,'ADVERSE_CVD');
+ // Favorable CVD does not delay
+ assert.equal(shouldDelayLadderAdd({direction:'SHORT',filled:2,bar:wickBar,orderflow:{ok:true,cvd:{lastDeltaNorm:-0.6}}}).delay,false);
+ // Fail-open when data missing
+ assert.equal(shouldDelayLadderAdd({direction:'LONG',filled:3,bar:null,orderflow:null}).delay,false);
+});
+
+
 
 
 
