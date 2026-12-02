@@ -502,3 +502,89 @@ test('restored radar cards show the observation that triggered older alerts', t 
     assert.equal(restored.stage, card.stage);
   }
 });
+
+test('pre-entry catalyst check classifies listing spikes, bearish news, bullish news, and gates CrimePumpRadar auto-entry', async t => {
+  const { extractBaseTicker, classifyCrimeCatalyst } = await import('../crime_catalyst.mjs');
+  const now = 1_796_200_000_000;
+
+  assert.equal(extractBaseTicker('1000PEPEUSDT'), 'PEPE');
+  assert.equal(extractBaseTicker('TRUMPSOL-USDT'), 'TRUMPSOL');
+
+  // 1) Bearish (delisting / hack) -> block LONG
+  const bear = classifyCrimeCatalyst('FOOUSDT', [
+    { title: '업비트 FOO 유의종목 지정 및 상장폐지 검토', source: 'GoogleNews-KR', published: now - 3600_000 },
+  ], { now });
+  assert.equal(bear.kind, 'BEARISH');
+  assert.equal(bear.allowLong, false);
+  assert.equal(bear.blockReason, 'CATALYST_BEARISH');
+
+  // 2) Listing spike (Upbit / Binance listing) -> block LONG by default, allow if allowListingLong=true
+  const list = classifyCrimeCatalyst('BARUSDT', [
+    { title: 'Upbit announces BAR KRW market new listing today', source: 'GoogleNews-EN', published: now - 1800_000 },
+  ], { now });
+  assert.equal(list.kind, 'LISTING');
+  assert.equal(list.allowLong, false);
+  assert.equal(list.blockReason, 'CATALYST_LISTING_SPIKE');
+  const listAllowed = classifyCrimeCatalyst('BARUSDT', [
+    { title: 'Upbit announces BAR KRW market new listing today', source: 'GoogleNews-EN', published: now - 1800_000 },
+  ], { now, allowListingLong: true });
+  assert.equal(listAllowed.allowLong, true);
+
+  // 3) Bullish catalyst -> allow LONG, block SHORT flip
+  const bull = classifyCrimeCatalyst('BAZUSDT', [
+    { title: 'BAZ token announces major partnership and token burn', source: 'CoinDesk', published: now - 7200_000 },
+  ], { now });
+  assert.equal(bull.kind, 'BULLISH');
+  assert.equal(bull.allowLong, true);
+  assert.equal(bull.allowShort, false);
+  assert.equal(bull.shortBlockReason, 'CATALYST_BULLISH_NO_SHORT');
+
+  // 4) Stale news (>48h) ignored -> NONE (pure flow allowed)
+  const none = classifyCrimeCatalyst('BAZUSDT', [
+    { title: 'Upbit announces BAZ new listing', source: 'GoogleNews-EN', published: now - 72 * 3600_000 },
+  ], { now });
+  assert.equal(none.kind, 'NONE');
+  assert.equal(none.allowLong, true);
+
+  // 5) Integration in CrimePumpRadar.scanOnce: listing-blocked coin does NOT enter LIVE or testnet; pure-flow coin enters & includes catalyst line
+  const directory = tmp();
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const entered = [], tradingScans = [], sentTexts = [];
+  const radar = new CrimePumpRadar({
+    directory,
+    enabled: true,
+    sendTelegram: true,
+    alertMinScore: 75,
+    autoEntryEnabled: true,
+    now: () => now,
+    fetchTickers: async () => [
+      { symbol: 'LIST-USDT', lastPrice: '1.0', priceChangePercent: '35', quoteVolume: '15000000' },
+      { symbol: 'FLOW-USDT', lastPrice: '2.0', priceChangePercent: '25', quoteVolume: '12000000' },
+    ],
+    fetchSymbolMetrics: async () => ({
+      oiUSD: 10_000_000,
+      fundingRate: -0.002,
+      marketDataComplete: true,
+    }),
+    getOnchainEvents: () => [
+      { symbol: 'LIST', kind: 'INSIDER_CEX_OUTFLOW', timestamp: now - 10_000 },
+      { symbol: 'FLOW', kind: 'INSIDER_CEX_OUTFLOW', timestamp: now - 10_000 },
+    ],
+    getHeldLongs: async () => [],
+    checkCatalyst: async sym => sym === 'LISTUSDT' ? list : none,
+    onTradingScan: scan => tradingScans.push(scan),
+    onCrimeEntry: async (cand, plan) => { entered.push(cand.symbol); return { ok: true, orderId: 'ord-1', filledQty: 100 }; },
+    sendText: async text => sentTexts.push(text),
+  });
+
+  const res = await radar.scanOnce();
+  assert.equal(res.ok, true);
+  assert.deepEqual(entered, ['FLOWUSDT'], 'LISTUSDT blocked by listing catalyst; FLOWUSDT entered');
+  assert.deepEqual(tradingScans.at(-1).entries.map(c => c.symbol), ['FLOWUSDT']);
+  assert.equal(res.catalystBlocks.length, 1);
+  assert.equal(res.catalystBlocks[0].symbol, 'LISTUSDT');
+  assert.equal(res.catalystBlocks[0].reason, 'CATALYST_LISTING_SPIKE');
+  assert.ok(sentTexts.some(t => t.includes('크라임 진입 차단') && t.includes('LISTUSDT')), 'Telegram block alert sent');
+  assert.ok(sentTexts.some(t => t.includes('실계좌 크라임 후보 자동 진입') && t.includes('재료/뉴스:')), 'Telegram entry alert includes catalyst line');
+});
+

@@ -379,6 +379,9 @@ export function formatCrimeRadarAlert(cand) {
     const sw = cand.cvdWhale.stealthWhale;
     lines.push(`• 🕵️ 유사 규모 연속 체결: ${sw.side === 'BUY' ? '연속 매수 체결' : '연속 매도 체결'} ${sw.side === 'BUY' ? '+' : '-'}$${(sw.totalUSD / 1e3).toFixed(1)}K (${sw.windowSec}초 내 ${sw.count}건 · 건당 약 $${sw.avgTradeUSD})`);
   }
+  if (cand.catalyst?.summaryKo) {
+    lines.push(`• 📰 재료/뉴스: ${cand.catalyst.summaryKo}`);
+  }
   lines.push(`• 근거: ${cand.reasons.join(' · ')}`);
   lines.push(`• 의미: ${meaningText}`);
   return lines.join('\n');
@@ -494,10 +497,26 @@ export function formatCrimeAutoEntryAlert(cand, plan, result = null) {
     `• 진입: 증거금 $${plan.marginUSD} · 레버리지 ${plan.leverage}배 (명목 약 $${plan.notionalUSD})`,
     `• 가격: $${cand.lastPrice} (24h ${cand.change24hPct >= 0 ? '+' : ''}${cand.change24hPct}%)`,
     `• 체결: ${execLine}`,
+    ...(cand.catalyst?.summaryKo ? [`• 📰 재료/뉴스: ${cand.catalyst.summaryKo}`] : []),
     `• 근거: ${(cand.reasons || []).join(' · ')}`,
     `• 의미: ${ok
       ? '크라임 후보 신규 등록으로 실계좌 롱 자동 진입을 완료했습니다. 전략 위험 조건 충족 시 절반 익절+본전 스탑이 자동 작동합니다.'
       : '크라임 후보 신규 등록으로 자동 진입을 시도했으나 거절/실패했습니다. 잔고·증거금·포지션 상태를 확인해 주세요.'}`,
+  ];
+  return lines.join('\n');
+}
+
+export function formatCrimeCatalystBlockAlert(cand, cat) {
+  if (!cand || !cat) return '';
+  const lines = [
+    `🛑 [크라임 진입 차단 · ${cat.labelKo || cat.kind}] ${cand.symbol} · ${cand.score}점`,
+    '━━━━━━━━━━━━━━━━━━',
+    `• 종목: ${cand.symbol} ($${cand.lastPrice} · 24h ${cand.change24hPct >= 0 ? '+' : ''}${cand.change24hPct}%)`,
+    `• 사유: ${cat.summaryKo || cat.blockReason || 'CATALYST_BLOCK'}`,
+    ...(Array.isArray(cat.headlines) && cat.headlines.length
+      ? [`• 확인 기사: ${cat.headlines.slice(0, 2).map(h => `[${h.source || '뉴스'}] ${h.title}`).join(' / ')}`]
+      : []),
+    `• 의미: 상장빔 추격 또는 악재 구간으로 확인되어 크라임 자동 진입을 보류했습니다.`,
   ];
   return lines.join('\n');
 }
@@ -557,6 +576,8 @@ export class CrimePumpRadar {
     onTradingScan = () => {},
     onHeldTopWarning = null,
     onCrimeEntry = null,
+    checkCatalyst = null,
+    catalystCacheMs = 15 * 60_000,
     sendText = async () => {},
     log = () => {},
     now = () => Date.now(),
@@ -581,6 +602,9 @@ export class CrimePumpRadar {
     this.onTradingScan = onTradingScan;
     this.onHeldTopWarning = typeof onHeldTopWarning === 'function' ? onHeldTopWarning : null;
     this.onCrimeEntry = typeof onCrimeEntry === 'function' ? onCrimeEntry : null;
+    this.checkCatalyst = typeof checkCatalyst === 'function' ? checkCatalyst : null;
+    this.catalystCacheMs = Number(catalystCacheMs) >= 0 ? Number(catalystCacheMs) : 15 * 60_000;
+    this._catalystCache = new Map();
     this.sendText = sendText;
     this.log = log;
     this.now = now;
@@ -696,13 +720,59 @@ export class CrimePumpRadar {
       this.state.lastScanAt = tNow;
       this.state.lastError = null;
 
+      const catalystBlocks = [];
+      let allowedEntryCandidates = entryCandidates;
+      let allowedStrategyTops = strategyTops;
+      if (this.checkCatalyst && (entryCandidates.length > 0 || strategyTops.length > 0)) {
+        const lookupCat = async (sym) => {
+          const cached = this._catalystCache.get(sym);
+          if (cached && this.catalystCacheMs > 0 && tNow - cached.at < this.catalystCacheMs) return cached.cat;
+          let cat = null;
+          try { cat = await this.checkCatalyst(sym); } catch {}
+          if (cat) this._catalystCache.set(sym, { at: tNow, cat });
+          return cat;
+        };
+        const toCheck = [...new Set([...entryCandidates.map(c => c.symbol), ...strategyTops.map(c => c.symbol)])];
+        const catMap = new Map(await Promise.all(toCheck.map(async sym => [sym, await lookupCat(sym)])));
+        allowedEntryCandidates = [];
+        for (const cand of entryCandidates) {
+          const cat = catMap.get(cand.symbol) || null;
+          if (cat) cand.catalyst = cat;
+          if (cat && cat.allowLong === false) {
+            catalystBlocks.push({ symbol: cand.symbol, direction: 'LONG', reason: cat.blockReason || 'CATALYST_BLOCK', catalyst: cat });
+            this.log(`CATALYST_BLOCK ${cand.symbol} LONG ${cat.blockReason || cat.kind}: ${cat.summaryKo || ''}`);
+            if (this.sendTelegram) {
+              const cdKey = `${cand.symbol}:CAT_BLOCK:${cat.kind}`;
+              const lastSent = Number(this.state.cooldowns[cdKey]) || 0;
+              if (!(this.cooldownMs > 0 && tNow - lastSent < this.cooldownMs)) {
+                this.state.cooldowns[cdKey] = tNow;
+                try { await this.sendText(formatCrimeCatalystBlockAlert(cand, cat)); } catch (e) { this.log(`SEND_FAILED ${e?.message || e}`); }
+              }
+            }
+          } else {
+            allowedEntryCandidates.push(cand);
+          }
+        }
+        allowedStrategyTops = [];
+        for (const cand of strategyTops) {
+          const cat = catMap.get(cand.symbol) || null;
+          if (cat) cand.catalyst = cat;
+          if (cat && cat.allowShort === false) {
+            catalystBlocks.push({ symbol: cand.symbol, direction: 'SHORT', reason: cat.shortBlockReason || 'CATALYST_BULLISH_NO_SHORT', catalyst: cat });
+            this.log(`CATALYST_BLOCK ${cand.symbol} SHORT ${cat.shortBlockReason || cat.kind}: ${cat.summaryKo || ''}`);
+          } else {
+            allowedStrategyTops.push(cand);
+          }
+        }
+      }
+
       const qualified = scored.filter(c => c.score >= this.alertMinScore || c.topWarning);
       const detectionKey = c => c.symbol + (c.topWarning ? ':TOP' : ':CAND');
       const latest = new Map(this.state.detections.map(c => [detectionKey(c), c]));
       for (const c of qualified) latest.set(detectionKey(c), {...c, detectedAt: tNow});
       this.state.detections = [...latest.values()].sort((a,b) => b.detectedAt-a.detectedAt || b.score-a.score).slice(0,100);
 
-      this.onTradingScan({at:tNow, tops:strategyTops, entries:entryCandidates.sort((a,b)=>b.score-a.score)});
+      this.onTradingScan({at:tNow, tops:allowedStrategyTops, entries:allowedEntryCandidates.sort((a,b)=>b.score-a.score)});
 
       // Detect downgrades from 크라임 후보 (>= alertMinScore) -> 관찰 후보 (WATCH, 55..alertMinScore-1)
       const downgrades = [];
@@ -781,7 +851,7 @@ export class CrimePumpRadar {
       const autoEntries = [];
       if (this.autoEntryEnabled && this.onCrimeEntry && holds !== null) {
         let enteredThisScan = 0;
-        for (const cand of entryCandidates) {
+        for (const cand of allowedEntryCandidates) {
           if (enteredThisScan >= 2) break;
           if (Object.keys(this.state.autoEnteredActive || {}).length >= this.maxAutoEntryOpen) break;
           if (heldSymbols.has(cand.symbol) || this.state.autoEnteredActive[cand.symbol]) continue;
@@ -851,7 +921,7 @@ export class CrimePumpRadar {
       }
 
       this.#save();
-      return { ok: true, inspected: eligible.length, candidates: this.state.candidates, alerts: newAlerts, autoExits, autoEntries };
+      return { ok: true, inspected: eligible.length, candidates: this.state.candidates, alerts: newAlerts, autoExits, autoEntries, catalystBlocks };
     } catch (e) {
       this.onTradingScan({at:tNow, tops:[], entries:[]});
       this.state.lastError = e?.message || 'SCAN_FAILED';
