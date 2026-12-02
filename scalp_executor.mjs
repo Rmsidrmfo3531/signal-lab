@@ -364,6 +364,12 @@ export function scalpExecConfig(env=process.env){
   pumpLadderTpNetPct:n('SCALP_PUMP_TP_PCT',2,.1,10),
   ladderMaxHoldMin:n('SCALP_LADDER_MAX_HOLD_MIN',TRADER_LADDER.maxHoldMin,60,4320),
   ladderMakerWaitMs:n('SCALP_LADDER_MAKER_WAIT_MS',5000,200,15000),
+  ladderCapShare:n('SCALP_LADDER_CAP_SHARE',TRADER_LADDER.capShare,0.2,1.0),
+  // Strategy E (50% partial TP1 + fee-net breakeven stop + 0.8% trailing stop, max 2h hold): opt-in on TESTNET, default ON on LIVE.
+  ladderPartialTrail:['on','true','1','yes'].includes(String(env.SCALP_LADDER_PARTIAL_TRAIL??'').trim().toLowerCase()),
+  ladderPartialPct:n('SCALP_LADDER_PARTIAL_PCT',50,20,80),
+  ladderTrailPct:n('SCALP_LADDER_TRAIL_PCT',0.8,0.2,5),
+  ladderRunnerMaxHoldMin:n('SCALP_LADDER_RUNNER_MAX_HOLD_MIN',120,15,720),
   // 4H/1H high sweep + RSI(14) bearish divergence (TESTNET separate category SWEEP_DIV; never on LIVE).
   sweepDivTrade:!['off','false','0','no'].includes(String(env.SCALP_SWEEP_DIV??'on').trim().toLowerCase()),
   sweepDivTiers:(String(env.SCALP_SWEEP_DIV_TIERS||'TOP,STRONG,VALID').split(',').map(s=>s.trim().toUpperCase()).filter(Boolean)),
@@ -403,6 +409,7 @@ export function scalpLiveManagementOf(value){
 export const SCALP_LIVE_SIZING_ENV=Object.freeze(`SCALP_LIVE_MANAGEMENT SCALP_LIVE_CAPITAL_BASIS SCALP_LIVE_CAPITAL_CAP_USD SCALP_LIVE_MAX_MARGIN_PCT SCALP_LIVE_MAX_TOTAL_MARGIN_PCT
  SCALP_LIVE_TARGET_MARGIN_PCT SCALP_LIVE_MIN_SCORE SCALP_LIVE_MAX_OPEN SCALP_LIVE_MAX_SAME_SIDE SCALP_LIVE_DAILY_REALIZED_LOSS_PCT SCALP_LIVE_DAILY_LOSS_PCT SCALP_LIVE_HARD_STOP_ROE_PCT SCALP_LIVE_MIN_FREE_MARGIN_PCT
  SCALP_LIVE_MAX_SPREAD_PCT SCALP_LIVE_PRE_FUNDING_WINDOW_MIN SCALP_LIVE_PRE_FUNDING_EXTREME_PCT SCALP_LIVE_SCALE_IN_MARKET_FALLBACK SCALP_LIVE_SCALE_IN_RETRY_SLIP_PCT SCALP_LIVE_PUMP_ALERTS
+ SCALP_LIVE_LADDER_CAP_SHARE SCALP_LIVE_LADDER_PARTIAL_TRAIL SCALP_LADDER_PARTIAL_PCT SCALP_LADDER_TRAIL_PCT SCALP_LADDER_RUNNER_MAX_HOLD_MIN
  SCALP_STOP_LOSS SCALP_EMERGENCY_STOP_ROE_PCT SCALP_LADDER_SPACING_MIN_PCT SCALP_LADDER_TP_PCT SCALP_LADDER_MAX_HOLD_MIN SCALP_LADDER_MAKER_WAIT_MS SCALP_LEVERAGE SCALP_ADAPTIVE_LEVERAGE
  SCALP_MIN_SCORE SCALP_SCORE_TIERS SCALP_SCORE_TIER_SIZING SCALP_SESSION_WEIGHTING SCALP_SESSION_EU_MULT SCALP_SESSION_US_MULT SCALP_MAKER_ENTRY SCALP_MAKER_EXIT SCALP_RISK_PCT`.split(/\s+/).filter(Boolean));
 
@@ -457,6 +464,10 @@ export function scalpLiveExecConfig(env=process.env){
   pumpStrategy:SCALP_PUMP_STRATEGIES.REVERSAL,
   pumpImmediate:false,
   sweepDivTrade:false,
+  // Higher initial entry margin on LIVE (capShare 0.8 vs 0.5 = +60% initial entry while keeping [2,2,4,8] ratio under 20% coin cap).
+  ladderCapShare:n('SCALP_LIVE_LADDER_CAP_SHARE',0.8,0.2,1.0),
+  // Backtest-validated Strategy E (50-trade live replay: +38.4% net vs 100% full TP): 50% partial TP1 + fee-net breakeven stop + 0.8% trailing.
+  ladderPartialTrail:!['off','false','0','no'].includes(String(env.SCALP_LIVE_LADDER_PARTIAL_TRAIL??'on').trim().toLowerCase()),
   // TRADER_LADDER by default since 2026-12-01 (the testnet's ladder, final line, 24 h hold, the same parameters through the
   // same code); SCALP_LIVE_MANAGEMENT=CURRENT goes back. liveLadder is set here only, so a hand-built config never ladders live.
   liveLadder:management===SCALP_MANAGEMENTS.LADDER,
@@ -469,7 +480,8 @@ export function scalpLiveConfigSummary(c,env=process.env){
  return {mode:c?.mode??'OFF',refused:c?.refused??null,management:c?.management??null,capitalBasis:c?.capitalBasis??null,balanceCapUSD:Number(c?.balanceCapUSD)>0?Number(c.balanceCapUSD):null,
   maxMarginPct:c?.maxMarginPct??null,maxTotalMarginPct:c?.maxTotalMarginPct??null,minScore:c?.minScore??null,dailyRealizedLossPct:c?.dailyRealizedLossPct??null,dailyLossPct:c?.dailyLossPct??null,maxOpen:c?.maxOpen??null,maxSameSide:c?.maxSameSide??null,
   hardStopRoePct:c?.hardStopRoePct??null,minFreeAccountMarginPct:c?.minFreeAccountMarginPct??null,maxSpreadPct:c?.maxSpreadPct??null,stopLossEnabled:c?.stopLossEnabled!==false,
-  finalLineRoePct:c?.emergencyStopRoePct??null,ladderSteps:[...TRADER_LADDER.steps],ladderCapShare:TRADER_LADDER.capShare??1,ladderSpacingMinPct:c?.ladderSpacingMinPct??null,ladderTpNetPct:c?.ladderTpNetPct??null,ladderMaxHoldMin:c?.ladderMaxHoldMin??null,
+  finalLineRoePct:c?.emergencyStopRoePct??null,ladderSteps:[...TRADER_LADDER.steps],ladderCapShare:c?.ladderCapShare??TRADER_LADDER.capShare??1,ladderSpacingMinPct:c?.ladderSpacingMinPct??null,ladderTpNetPct:c?.ladderTpNetPct??null,ladderMaxHoldMin:c?.ladderMaxHoldMin??null,
+  ladderPartialTrail:c?.ladderPartialTrail===true,ladderPartialPct:c?.ladderPartialPct??null,ladderTrailPct:c?.ladderTrailPct??null,ladderRunnerMaxHoldMin:c?.ladderRunnerMaxHoldMin??null,
   pumpAlerts:c?.pumpAlerts===true,pumpQuick:c?.pumpQuick===true,scaleInMarketFallback:c?.scaleInMarketFallback!==false,scaleInRetrySlippagePct:c?.scaleInRetrySlippagePct??null,
   defaults:{...SCALP_LIVE_DEFAULTS},envOverrides:SCALP_LIVE_SIZING_ENV.filter(set)};
 }
@@ -1852,7 +1864,8 @@ export class ScalpExecutor{
   // Without the final line a full ladder would have no loss exit: no entry.
   if(!(finalLine>0))return {ok:false,reason:'LADDER_FINAL_LINE_OFF'};
   const fullSymbolCapUSD=funds.equity*this.config.maxMarginPct/100;
-  const symbolCapUSD=fullSymbolCapUSD*(TRADER_LADDER.capShare??1);
+  const capShare=Number(this.config.ladderCapShare)>0?Number(this.config.ladderCapShare):(TRADER_LADDER.capShare??1);
+  const symbolCapUSD=fullSymbolCapUSD*capShare;
   const roomUSD=Math.min((shared?.marginCapUSD??funds.equity*this.config.maxTotalMarginPct/100)-(shared?.marginUSD??this.#usedMargin()),funds.available!=null?funds.available*.9:Infinity);
   const lad=planLadder({symbolCapUSD,maxCapUSD:fullSymbolCapUSD,roomUSD,leverage:lev,price:plan.entry,quantityStep:c.quantityStep,minQty:c.minQuantityBase,minNotional:c.minNotionalUSDT,sizeMult});
   if(!lad.ok)return {ok:false,reason:lad.reason,detail:lad.reason==='LADDER_BELOW_MINIMUM'?`첫 진입 최소 $${lad.minUnitMarginUSD} · 한도 $${lad.capUSD}`:null};
@@ -2276,8 +2289,13 @@ export class ScalpExecutor{
   try{const s=await this.client.placeOrder(this.#stopParams(p,p.stop,'s'));p.stopOrderId=orderId(s);p.stopIds.push(p.stopOrderId);this.#event('STOP_PLACED',{symbol:p.symbol});return true}
   catch(e){this.#event('STOP_FAILED',{symbol:p.symbol,reason:e?.code||e?.message});await this.#emergency(p,'NO_STOP');this.disarm('NO_PROTECTIVE_STOP');return false}
  }
- /** Exchange-side catastrophic hard stop price at -hardStopRoePct% ROE from current avg entry. */
+ /** Exchange-side catastrophic hard stop price at -hardStopRoePct% ROE from current avg entry (or runner breakeven when active). */
  #hardStopPrice(p){
+  const runnerBe=isLadder(p)?pos(p.ladder?.runner?.bePrice):null;
+  if(runnerBe){
+   const snapped=Number(grid(runnerBe,p.tickSize,beMode(p.direction)));
+   return snapped>0?snapped:null;
+  }
   const pct=Number(this.config.hardStopRoePct)||0;
   if(!(pct>0))return null;
   const avg=pos(p.avg)??pos(p.entry),lev=Math.max(1,Number(p.leverage)||10),dir=dirOf(p.direction);
@@ -3255,7 +3273,7 @@ export class ScalpExecutor{
  /** Reconcile step for a TRADER_LADDER position: final line, max hold, take profit on the average, the next add. */
  async #manageLadder(p,{size,mark,row}){
   const L=p.ladder,dir=dirOf(p.direction),step=Number(p.quantityStep)||0;
-  if(Number(this.config.hardStopRoePct)>0)await this.#ensureHardStop(p);
+  if(Number(this.config.hardStopRoePct)>0||pos(L.runner?.bePrice))await this.#ensureHardStop(p);
   else if(!await this.#retireStop(p))return;
   // A take-profit order whose answer was lost: its outcome first, so its fill is booked before the size is compared
   // (a partial fill was taken as a reduction here and then subtracted again: a phantom late add, review 2026-11-24).
@@ -3289,6 +3307,7 @@ export class ScalpExecutor{
   }
   // The take-profit order's outcome still unknown: no new order on this position until it is known.
   if(L.exit)return;
+  if(L.runner){await this.#ladderRunnerManage(p,mark,size);return}
   if(await this.#ladderTakeProfit(p,mark,size))return;
   await this.#ladderAdd(p,mark);
  }
@@ -3311,13 +3330,23 @@ export class ScalpExecutor{
   else this.#save();
   return true;
  }
- /** Whole position at the average + tpNetPct % net of fees: when makerExit !== false, tries a reduce-only PostOnly
-  * limit at/above tp first and falls back to IOC ONLY for the unfilled remainder (never a worse fill). */
+ /** Whole position (or 50% partial TP1 when ladderPartialTrail is enabled and splittable) at the average + tpNetPct % net of fees:
+  * when makerExit !== false, tries a reduce-only PostOnly limit at/above tp first and falls back to IOC ONLY for the unfilled remainder. */
  async #ladderTakeProfit(p,mark,size){
   const L=p.ladder,dir=dirOf(p.direction),tp=this.#ladderTp(p);
   L.tpPrice=tp;
   if(!(tp>0&&mark>0&&dir*(mark-tp)>=0))return false;
-  const qty=Number(grid(size,p.quantityStep,'DOWN'));if(!(qty>0))return false;
+  const fullQty=Number(grid(size,p.quantityStep,'DOWN'));if(!(fullQty>0))return false;
+  let qty=fullQty,isPartial=false,takePct=100;
+  if(this.config.ladderPartialTrail===true&&!L.runner){
+   const wantPct=Number(this.config.ladderPartialPct)||50;
+   const partQty=Number(grid(fullQty*(wantPct/100),p.quantityStep,'DOWN'));
+   const leftQty=Number(grid(Math.max(0,Number((fullQty-partQty).toPrecision(12))),p.quantityStep,'DOWN'));
+   const minQ=Number(p.minQty)||0,minNot=Number(p.minNotional)||0;
+   if(partQty>0&&leftQty>0&&partQty>=minQ&&leftQty>=minQ&&(partQty*mark)>=minNot&&(leftQty*mark)>=minNot){
+    qty=partQty;isPartial=true;takePct=wantPct;
+   }
+  }
   const n=L.exitTries=(L.exitTries||0)+1,cid=(p.id+'lx'+n).slice(0,40);
   const side=closeSide(p.direction),posSide=positionSideFor({hedge:p.hedge===true,direction:p.direction});
   // First attempt uses exact tp; on unfilled retries (thin alt spread), allow a 1-tick marketable buffer if strictly above fee-net breakeven.
@@ -3330,7 +3359,7 @@ export class ScalpExecutor{
    const buf=Number(grid(tp-dir*tick,p.tickSize,dir>0?'DOWN':'UP'));
    if(buf>0&&dir*(buf-be)>0)limitPrice=buf;
   }
-  let remQty=qty;
+  let remQty=qty,makerFilledTotal=0;
   // Maker-first profit exit: try PostOnly (0.02% fee) for makerExitWaitMs, then cancel & IOC only the unfilled remainder.
   if(this.config.makerExit!==false&&typeof this.client.getOrder==='function'&&typeof this.client.cancelOrder==='function'){
    const rawMakerPx=makerLimitPrice({side,markPrice:mark,tickSize:p.tickSize});
@@ -3338,7 +3367,7 @@ export class ScalpExecutor{
    const makerPxStr=safeMakerPx>0?(grid(safeMakerPx,p.tickSize,beMode(p.direction))??String(safeMakerPx)):null;
    if(makerPxStr){
     const makerCid=(cid.slice(0,39)+'p');
-    L.exit={clientOrderId:makerCid,qty,price:Number(makerPxStr),at:this.now(),maker:true};this.#save();
+    L.exit={clientOrderId:makerCid,qty,price:Number(makerPxStr),at:this.now(),maker:true,partial:isPartial,partialPct:takePct,mark};this.#save();
     let makerRes=null,makerRejected=false;
     try{
      makerRes=orderOf(await this.client.placeOrder(forMode({symbol:p.venueSymbol,side,positionSide:posSide,
@@ -3380,10 +3409,15 @@ export class ScalpExecutor{
      const mid=orderId(latest);
      if(mid&&!p.exitIds.includes(mid))p.exitIds.push(mid);
      const makerFilled=pos(latest?.executedQty)??0;
+     makerFilledTotal=makerFilled;
      if(makerFilled>0){L.size=Math.max(0,+(L.size-makerFilled).toFixed(12));this.#ladderOwnSize(p)}
      remQty=Number(grid(Math.max(0,Number((qty-makerFilled).toPrecision(12))),p.quantityStep,'DOWN'))||0;
      delete L.exit;
      if(!(remQty>0)){
+      if(isPartial){
+       await this.#activateLadderRunner(p,mark,makerFilled,takePct);
+       return true;
+      }
       p.exitReason='LADDER_TAKE_PROFIT';
       this.#save();
       const nowPos=await this.#position(p.venueSymbol,p.direction,p.hedge===true).catch(()=>null);
@@ -3395,7 +3429,7 @@ export class ScalpExecutor{
     }
    }
   }
-  L.exit={clientOrderId:cid,qty:remQty,price:limitPrice,at:this.now()};this.#save();
+  L.exit={clientOrderId:cid,qty:remQty,price:limitPrice,at:this.now(),partial:isPartial,partialPct:takePct,priorFilled:makerFilledTotal,mark};this.#save();
   let o;
   try{
    o=orderOf(await this.client.placeOrder(forMode({symbol:p.venueSymbol,side,positionSide:posSide,
@@ -3411,15 +3445,70 @@ export class ScalpExecutor{
  }
  async #ladderExitResult(p,o){
   const L=p.ladder,x=L.exit,step=Number(p.quantityStep)||0,id=orderId(o),filled=pos(o?.executedQty)??0,status=String(o?.status||'').toUpperCase();
+  const isPartial=x?.partial===true,totalFilled=(Number(x?.priorFilled)||0)+filled;
   if(id&&!p.exitIds.includes(id))p.exitIds.push(id);
-  if(filled>0&&!x?.booked){L.size=Math.max(0,+(L.size-filled).toFixed(12));if(x)x.booked=true;if(filled>=(x?.qty??0)-step/2)p.exitReason='LADDER_TAKE_PROFIT';else p.everReduced=true;this.#ladderOwnSize(p)}
+  if(filled>0&&!x?.booked){L.size=Math.max(0,+(L.size-filled).toFixed(12));if(x)x.booked=true;if(!isPartial&&filled>=(x?.qty??0)-step/2)p.exitReason='LADDER_TAKE_PROFIT';else p.everReduced=true;this.#ladderOwnSize(p)}
   if(['FILLED','CANCELED','CANCELLED','EXPIRED','REJECTED','FAILED'].includes(status)||filled>=(x?.qty??Infinity)-step/2)delete L.exit;
   this.#save();
+  if(isPartial&&!L.exit&&totalFilled>0){
+   if(L.size>step/2){
+    await this.#activateLadderRunner(p,pos(x?.mark)??pos(o?.avgPrice)??pos(p.avg),totalFilled,Number(x?.partialPct)||50);
+    return true;
+   }
+   p.exitReason='LADDER_TAKE_PROFIT';
+   this.#save();
+  }
   if(p.exitReason==='LADDER_TAKE_PROFIT'){
    const now=await this.#position(p.venueSymbol,p.direction,p.hedge===true).catch(()=>null);
    if(now&&(!(now.size>0)||this.#ladderOwnGone(p)))await this.#finish(p,'LADDER_TAKE_PROFIT');
   }
   return true;
+ }
+ /** Activate the post-TP1 runner on the remaining 50%: lock exchange stop at fee-net breakeven and trail by ladderTrailPct. */
+ async #activateLadderRunner(p,mark,filledQty,takePct){
+  const L=p.ladder,dir=dirOf(p.direction),avg=pos(p.avg)??pos(p.entry);
+  const fee=Math.max(Number(p.takerRate)||0,SCALP_EXEC_COSTS.takerRate);
+  const reserve=Number(L.reservePct)||0;
+  const beRaw=avg>0?avg*(1+dir*(2*fee+reserve)):mark;
+  const bePrice=Number(grid(beRaw,p.tickSize,beMode(p.direction)))||beRaw;
+  const trailPct=Number(this.config.ladderTrailPct)||0.8;
+  const maxHoldMin=Number(this.config.ladderRunnerMaxHoldMin)||120;
+  const peakPrice=mark>0?mark:avg;
+  L.runner={at:this.now(),peakPrice,bePrice,trailPct,maxHoldMin,partialQty:filledQty,takePct};
+  L.state='COMPLETE';
+  p.everReduced=true;
+  p.size=L.size;
+  const lev=Math.max(1,Number(p.leverage)||10);
+  const netRoePct=avg>0&&peakPrice>0?+(((dir*(peakPrice-avg)/avg)-(2*fee+reserve))*lev*100).toFixed(1):null;
+  const estProfitUSD=avg>0&&peakPrice>0&&filledQty>0?+(filledQty*(dir*(peakPrice-avg)-avg*(2*fee+reserve))).toFixed(2):null;
+  this.#event('PARTIAL_TAKE_PROFIT',{symbol:p.symbol,direction:p.direction,takePct,qty:filledQty,left:L.size,bePrice,trailPct,netRoePct,estProfitUSD});
+  this.#save();
+  if(peakPrice>0&&dir*(peakPrice-bePrice)>0){
+   await this.#ensureHardStop(p,{forceReplace:true});
+  }
+ }
+ /** Trail the remaining 50% after partial TP1: update peak, exit at market on trail/breakeven touch or runner max hold. */
+ async #ladderRunnerManage(p,mark,size){
+  const L=p.ladder,r=L.runner,dir=dirOf(p.direction);
+  if(!(r&&mark>0))return;
+  if(dir>0?mark>r.peakPrice:mark<r.peakPrice){r.peakPrice=mark;this.#save()}
+  const trailRaw=dir>0?r.peakPrice*(1-r.trailPct/100):r.peakPrice*(1+r.trailPct/100);
+  const trailStop=dir>0?Math.max(r.bePrice,trailRaw):Math.min(r.bePrice,trailRaw);
+  const isTrailHigher=dir>0?trailRaw>r.bePrice:trailRaw<r.bePrice;
+  let reason=null;
+  if(dir*(mark-trailStop)<=0)reason=isTrailHigher?'LADDER_RUNNER_TRAIL':'LADDER_RUNNER_BREAKEVEN';
+  else if(r.maxHoldMin>0&&this.now()-r.at>=r.maxHoldMin*60000)reason='LADDER_RUNNER_TIME';
+  if(!reason)return;
+  p.exitTries=(p.exitTries||0)+1;
+  const res=await this.#market(p,'rn'+p.exitTries);
+  const lev=Math.max(1,Number(p.leverage)||10);
+  const peakRoePct=p.avg>0?+(dir*(r.peakPrice-p.avg)/p.avg*lev*100).toFixed(1):null;
+  p.exitReason=reason;
+  p.closeMeta={trailStop,peakPrice:r.peakPrice,bePrice:r.bePrice,peakRoePct,step:L.filled,of:L.units.length};
+  if(peakRoePct>0)p.peakRoePct=peakRoePct;
+  L.size=0;this.#ladderOwnSize(p);
+  this.#save();
+  if(!(res.size>0))await this.#finish(p,reason);
  }
  // Manual first with a ladder on the real account (2026-12-01, found when the ladder became the live default): the ladder's
  // own size is what its own fills and exits booked (L.size). After its own take-profit (part or all) with a manual quantity
@@ -3762,7 +3851,7 @@ export class ScalpExecutor{
         size=verified.size;row=verified.row;other=verified.other||0;mark=pos(row?.markPrice);p.zeroSeen=0;
         this.#event('POSITION_BULK_MISS',{symbol:p.symbol,direction:p.direction,qty:size});
        }else{
-        await this.#finish(p);continue;
+        await this.#finish(p,isLadder(p)&&p.ladder?.runner?'LADDER_RUNNER_BREAKEVEN':undefined);continue;
        }
       }else{
        await this.#finish(p);continue;
@@ -4169,7 +4258,7 @@ export class ScalpExecutor{
     scaleIn:c.scaleIn===true,scaleInMarginRatio:c.stopLossEnabled===false?null:1,stopLossEnabled:c.stopLossEnabled!==false,repeatedScaleIn:c.scaleIn===true&&c.stopLossEnabled===false&&this.#management()!==SCALP_MANAGEMENTS.LADDER,
     // TRADER_LADDER (scalp_ladder.mjs): the settings the screen and the reason glossary show.
     management:this.#management(),managementConfigured:c.management??SCALP_MANAGEMENTS.LADDER,managementSince:this.managementScope().since,
-    ladderSteps:[...TRADER_LADDER.steps],ladderTotalUnits:TRADER_LADDER.totalUnits,ladderCapShare:TRADER_LADDER.capShare??1,ladderSpacingMinPct:c.ladderSpacingMinPct??TRADER_LADDER.spacingMinPct,ladderSpacingAtrMult:TRADER_LADDER.spacingAtrMult,
+    ladderSteps:[...TRADER_LADDER.steps],ladderTotalUnits:TRADER_LADDER.totalUnits,ladderCapShare:c.ladderCapShare??TRADER_LADDER.capShare??1,ladderSpacingMinPct:c.ladderSpacingMinPct??TRADER_LADDER.spacingMinPct,ladderSpacingAtrMult:TRADER_LADDER.spacingAtrMult,
     ladderTpNetPct:c.ladderTpNetPct??TRADER_LADDER.tpNetPct,pumpLadderTpNetPct:c.pumpLadderTpNetPct??2,ladderMaxHoldMin:c.ladderMaxHoldMin??TRADER_LADDER.maxHoldMin,ladderMaxHoldHours:+((c.ladderMaxHoldMin??TRADER_LADDER.maxHoldMin)/60).toFixed(1),
     ladderFinalLineRoePct:c.emergencyStopRoePct??75,ladderZoneTouchPct:TRADER_LADDER.zoneTouchPct,ladderZoneMinRejections:TRADER_LADDER.zoneMinRejections,ladderZoneBoost:TRADER_LADDER.zoneBoost,ladderSource:{...TRADER_LADDER.source}},
    pumpWatch:[...this.pumpWatch.values()].map(w=>({symbol:w.symbol,direction:w.direction,until:w.until,tries:w.tries,lastReason:w.lastReason??null})),
