@@ -1419,3 +1419,35 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 .mr-inside,.mr-hist,.mr-src{color:var(--dim)}
 .mr-warn{color:var(--amber,#eebd71)}
 .mr-failmsg{color:var(--amber,#eebd71);font-size:12px;font-weight:700}
+/* 추정 청산 히트맵 (user 2026-12-02 09:19, Coinglass-style; public/liq_heatmap_ui.js): card chrome follows the Fire Chart
+   tokens; the canvas pane stays dark in both themes like the Fire Chart heatmap (the heat ramps need it). */
+:root{--lhm-bg:#05080f;--lhm-grid:rgba(120,150,180,.14);--lhm-text:#8fa9c2;--lhm-candle-up:#e2e8f0;--lhm-candle-down:#64748b;--lhm-mark:#f8fafc;--lhm-label-bg:rgba(5,8,15,.82);--lhm-short:#fb923c;--lhm-long:#2dd4bf}
+.of-lhm-section{padding:12px 18px 0}
+@media(max-width:640px){.of-lhm-section{padding:10px 12px 0}}
+.of-lhm-card{border:1px solid var(--fc-line);border-radius:10px;background:var(--fc-card-bg);color:var(--fc-text);overflow:hidden}
+.of-lhm-card .of-card-head{background:var(--fc-bar-bg);border-bottom:1px solid var(--fc-line);align-items:center}
+.of-lhm-card .of-card-head h4{color:var(--fc-text);display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px}
+.of-lhm-card .of-card-head h4 small{font-weight:500;color:var(--fc-muted)}
+.of-lhm-body{padding:8px 8px 4px}
+.of-lhm-plot{position:relative;width:100%;border-radius:6px;overflow:hidden;background:var(--lhm-bg)}
+.of-lhm-canvas{display:block;width:100%;touch-action:manipulation;cursor:crosshair}
+.of-lhm-tip{position:absolute;z-index:2;pointer-events:none;display:grid;gap:2px;max-width:240px;padding:7px 9px;border-radius:7px;
+ background:rgba(6,11,20,.94);border:1px solid #2a4562;color:#e6f1fb;font-size:11px;line-height:1.35;box-shadow:0 6px 18px rgba(0,0,0,.4)}
+.of-lhm-tip[hidden]{display:none}
+.of-lhm-tip small{color:#9bb3ca;font-size:10px}
+.of-lhm-tip .lhm-short{color:var(--lhm-short)}
+.of-lhm-tip .lhm-long{color:var(--lhm-long)}
+.of-lhm-legend{display:flex;flex-wrap:wrap;gap:4px 12px;padding:7px 4px 2px;font-size:10.5px;color:var(--fc-muted);align-items:center}
+.of-lhm-sw,.of-lhm-dot{display:inline-flex;align-items:center;gap:5px}
+.of-lhm-sw i{width:26px;height:9px;border-radius:2px;display:inline-block}
+.of-lhm-sw.short i{background:linear-gradient(90deg,#3b1a0a,#f97316,#fde047)}
+.of-lhm-sw.long i{background:linear-gradient(90deg,#082f34,#14b8a6,#a5f3fc)}
+.of-lhm-dot i{width:9px;height:9px;border-radius:50%;display:inline-block;border:1px solid #f8fafc}
+.of-lhm-dot.short i{background:var(--lhm-short)}
+.of-lhm-dot.long i{background:var(--lhm-long)}
+.of-lhm-meta{color:var(--fc-muted)}
+.of-lhm-note{padding:0 12px 10px}
+.of-liq-details{border:1px solid #1e354f;border-radius:7px;padding:4px 8px}
+.of-liq-details>summary{cursor:pointer;font-size:11.5px;color:#a9c4de;padding:4px 0;min-height:24px}
+.of-liq-details .of-liq-wrap{padding:6px 0 2px}
+@media(max-width:420px){.of-liq-head,.of-liq-row{grid-template-columns:58px 44px minmax(0,1fr) 32px 60px;gap:4px}.of-liq-usd{font-size:10.5px}}

@@ -80,6 +80,7 @@ import {WhaleTradeStore,buildWhaleZones,whaleZonesPayload,whaleZoneLookbackMs,WH
 import {atrPct as ladderAtrPct} from './scalp_ladder.mjs';
 import {fetchOrderflow,fetchOrderflowWithFirechart,normalizeOrderflowSymbol,scanOrderflowAnomalies,ORDERFLOW_RADAR_DEFAULTS} from './orderflow.mjs';
 import {configureFirechartPersistence,FIRECHART_RANGES} from './firechart.mjs';
+import {LiqSnapshotBook,liqHeatmapFromOrderflow,LIQ_HEATMAP_INTERVALS,LIQ_HEATMAP_DEFAULTS} from './liq_heatmap.mjs';
 import {CvdSrAlertMonitor,scanCvdSrMatrix} from './cvd_sr.mjs';
 import {SweepDivAlertMonitor,SWEEP_DIV_DEFAULT_SYMBOLS} from './sweep_div_alerts.mjs';
 import {OnchainWhaleMonitor} from './onchain_whale.mjs';
@@ -95,6 +96,8 @@ const appPackage=JSON.parse(fs.readFileSync(path.join(__dirname,'package.json'),
 const appVersion={version:appPackage.version,displayVersion:headDisplayVersionSync(__dirname)||displayVersionOf(appPackage)};
 const storage=prepareData(__dirname);
 configureFirechartPersistence(storage.dir);
+// 추정 청산 히트맵 snapshots (display only; per symbol/interval ring buffer + file-size cap, liq_heatmap.mjs).
+const liqSnapshotBook=new LiqSnapshotBook({directory:storage.dir,log:(...a)=>console.warn(...a)});
 const releaseDataLock=acquireDataLock(storage.dir);
 // Heartbeat so a second PC sharing this data folder (OneDrive etc.) sees the server is running.
 setInterval(()=>releaseDataLock.heartbeat?.(),30000).unref?.();
@@ -3515,6 +3518,22 @@ const server=http.createServer(async(req,res)=>{
     return response(res,502,{ok:false,symbol,interval,error:e?.message||'ORDERFLOW_FETCH_FAILED'});
    }
   }
+  // 추정 청산 히트맵 (read-only, display only; liq_heatmap.mjs): the orderflow snapshot of 15m/1h/4h (30 s cache, public
+  // read budget) → per-bar estimate columns (stored live snapshot or estimateLiquidationMap rebuilt) + Gate.io per-bar
+  // real liquidation totals. No order, no account data; a failed read is a 502 for this screen only.
+  if(pathname==='/api/liq-heatmap'&&req.method==='GET'){
+   const symbol=normalizeOrderflowSymbol(url.searchParams.get('symbol')||'BTCUSDT');
+   const interval=url.searchParams.get('interval')||LIQ_HEATMAP_DEFAULTS.interval;
+   if(!/^[A-Z0-9]{4,25}$/.test(symbol))return response(res,400,{ok:false,error:'INVALID_SYMBOL'});
+   if(!Object.hasOwn(LIQ_HEATMAP_INTERVALS,interval))return response(res,400,{ok:false,error:'INVALID_INTERVAL'});
+   try{
+    const data=await fetchOrderflow(symbol,{interval,limit:LIQ_HEATMAP_DEFAULTS.columns+LIQ_HEATMAP_DEFAULTS.lookback,budget:publicReadBudget});
+    const body=liqHeatmapFromOrderflow(data,{interval,book:liqSnapshotBook});
+    return response(res,body.ok?200:502,body.ok?body:{...body,symbol,interval});
+   }catch(e){
+    return response(res,502,{ok:false,symbol,interval,error:e?.message||'LIQ_HEATMAP_FETCH_FAILED'});
+   }
+  }
   // 고래 매물대 of one symbol (read-only, for the heatmap; whale_zones.mjs whaleZonesPayload): the scalp's settings, the shared
   // trade store (a symbol is read again at most every 30 s), Binance-listed symbols only. No order, no account data.
   // The screen asks every 30 s: its pages run only under 40 % of the budget (apiReservePct) so the score's reads go first,
@@ -3778,5 +3797,5 @@ const gracefulShutdown=async()=>{
  if(shuttingDown)return;shuttingDown=true;
  // No new venue work, then wait (max 15 s) for an order, cancel or position check in progress.
  try{live.updating=true;live.paused=true;live.disarm();for(let i=0;i<30&&!allIdle();i++)await new Promise(r=>setTimeout(r,500))}catch{}
- try{save()}catch(e){console.error('[SHUTDOWN STORE]',e.message)}server.close(()=>process.exit(0));setTimeout(()=>process.exit(0),2000)};
+ try{save()}catch(e){console.error('[SHUTDOWN STORE]',e.message)}try{liqSnapshotBook.flush({force:true})}catch{}server.close(()=>process.exit(0));setTimeout(()=>process.exit(0),2000)};
 process.on('SIGINT',gracefulShutdown);process.on('SIGTERM',gracefulShutdown);
