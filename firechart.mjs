@@ -184,8 +184,8 @@ export function detectCohortDivergence(series = []) {
   if ((whaleAbs > 0 || smartSum > 0) && shrimpAbs < 0 && (whaleNorm - shrimpNorm >= 0.22 || (whaleRecentDelta > 0 && shrimpRecentDelta < 0))) {
     return {
       type: 'WHALE_ACCUMULATION',
-      badgeKo: '고래 매집 · 새우 매도 역행',
-      detailKo: '고래(보라·갈색) CVD 증가 중 새우(주황) CVD 감소 — 큰 주문이 작은 주문의 매도를 받아 가는 모습',
+      badgeKo: '대형·소형 체결 CVD 역행',
+      detailKo: '대형 체결과 소형 체결의 누적 매수·매도 차이가 서로 다른 흐름을 보입니다.',
       tone: 'pos',
     };
   }

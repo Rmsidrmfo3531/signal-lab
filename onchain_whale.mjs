@@ -350,56 +350,32 @@ export function formatOnchainAlert(ev) {
   const chainTag = ev.chain.toUpperCase();
   const sym = ev.symbol || 'TOKEN';
   const pairSym = ev.usdValue == null || sym.endsWith('USDT') ? sym : `${sym}USDT`;
-  const headlineMap = {
-    INSIDER_CEX_INFLOW: `🚨 [온체인·고점경보] ${sym} (${chainTag})`,
-    CEX_INFLOW: `🔴 [온체인·고점주의] ${sym} (${chainTag})`,
-    INSIDER_CEX_OUTFLOW: `🟢 [온체인·매집포착] ${sym} (${chainTag})`,
-    CEX_OUTFLOW: `🟢 [온체인·품절신호] ${sym} (${chainTag})`,
-    INSIDER_DEX_BUY: `🟢 [온체인·DEX매집] ${sym} (${chainTag})`,
-    INSIDER_DEX_SELL: `🔴 [온체인·DEX매도] ${sym} (${chainTag})`,
-    INSIDER_MOVE: `🟡 [온체인·참고지갑] ${sym} (${chainTag})`,
-    COORDINATED_CEX_INFLOW: `🚨 [온체인·쪼개기 입금 합산] ${sym} (${chainTag})`,
-    COORDINATED_CEX_OUTFLOW: `🕵️ [온체인·쪼개기 출금 합산] ${sym} (${chainTag})`,
+  const events = {
+    INSIDER_CEX_INFLOW: ['거래소 입금', `참고지갑 → ${ev.toCex || '거래소'}`],
+    CEX_INFLOW: ['거래소 입금', `외부 지갑 → ${ev.toCex || '거래소'}`],
+    INSIDER_CEX_OUTFLOW: ['거래소 출금', `${ev.fromCex || '거래소'} → 참고지갑`],
+    CEX_OUTFLOW: ['거래소 출금', `${ev.fromCex || '거래소'} → 외부 지갑`],
+    INSIDER_DEX_BUY: ['DEX매수', '참고지갑의 DEX 매수 스왑 확인'],
+    INSIDER_DEX_SELL: ['DEX매도', '참고지갑의 DEX 매도 스왑 확인'],
+    COORDINATED_CEX_INFLOW: ['거래소 입금 합산', `30분 내 ${ev.splitCount}건 입금 · ${ev.uniqueWallets}개 지갑 → ${ev.toCex || '거래소'}`],
+    COORDINATED_CEX_OUTFLOW: ['거래소 출금 합산', `30분 내 ${ev.splitCount}건 출금 · ${ev.fromCex || '거래소'} → ${ev.uniqueWallets}개 지갑`],
+    INSIDER_MOVE: ['지갑 이동', '참고지갑 관련 토큰 전송'],
+    TOKEN_MINT: ['토큰 발행', '영 주소에서 토큰 수령'],
+    TOKEN_BURN: ['소각 주소 전송', '소각 주소로 토큰 전송'],
   };
-  const signalMap = {
-    INSIDER_CEX_INFLOW: `매도 경보 · 참고지갑 → ${ev.toCex || '거래소'} 대량 입금`,
-    CEX_INFLOW: `매도 주의 · 외부 고래 → ${ev.toCex || '거래소'} 대량 입금`,
-    INSIDER_CEX_OUTFLOW: `매집 신호 · ${ev.fromCex || '거래소'} → 참고지갑 대량 출금`,
-    CEX_OUTFLOW: `매집/품절 · ${ev.fromCex || '거래소'} 대량 출금`,
-    INSIDER_DEX_BUY: '매집 신호 · 참고지갑 DEX 직접 매수',
-    INSIDER_DEX_SELL: '매도 신호 · 참고지갑 DEX 직접 매도',
-    TOKEN_MINT: '토큰 발행 · 영 주소에서 수령',
-    TOKEN_BURN: '토큰 소각 주소로 전송',
-    INSIDER_MOVE: '지갑 이동 · 참고지갑 대량 토큰 전송',
-    COORDINATED_CEX_INFLOW: `분산 매도 주의 · 30분 내 ${ev.splitCount || 2}건 (${ev.uniqueWallets || 1}개 지갑) → ${ev.toCex || '거래소'} 쪼개기 입금 합산`,
-    COORDINATED_CEX_OUTFLOW: `분산 매집 포착 · 30분 내 ${ev.splitCount || 2}건 (${ev.uniqueWallets || 1}개 지갑) ${ev.fromCex || '거래소'} 쪼개기 출금 합산`,
-  };
-  const hintMap = {
-    INSIDER_CEX_INFLOW: '내부자·MM 지갑이 거래소로 대량 입금했습니다. 고점 매도(설거지) 직전일 가능성이 높아 15분~4시간 내 급락을 주의하세요.',
-    CEX_INFLOW: '대형 물량이 거래소로 유입됐습니다. 단기 고점·매도 압력 증가에 주의하세요.',
-    INSIDER_CEX_OUTFLOW: '참고지갑이 거래소에서 물량을 대량 출금했습니다. 유통량 잠금·매집 성격으로 펌핑 전조 가능성이 있습니다.',
-    CEX_OUTFLOW: '거래소 유통 물량이 외부로 출금됐습니다. 매도 압력 감소·매집 신호로 볼 수 있습니다.',
-    INSIDER_DEX_BUY: '참고지갑이 거래소를 거치지 않고 DEX에서 직접 매수했습니다. 선취매·상승 초입 매집 가능성을 주시하세요.',
-    INSIDER_DEX_SELL: '참고지갑이 DEX에서 직접 물량을 매도(익절/정리)했습니다. 단기 고점·하락 전환에 주의하세요.',
-    TOKEN_MINT: '발행된 수량을 수령했습니다.',
-    TOKEN_BURN: '소각 주소로 보낸 물량입니다.',
-    INSIDER_MOVE: '등록된 참고지갑의 대량 이동입니다. 지갑갈이(분산) 후 거래소 입금 여부를 이어서 주시하세요.',
-    COORDINATED_CEX_INFLOW: '개별 금액은 기준 미만이지만 30분 내 여러 건으로 쪼개 거래소에 대량 입금됐습니다. 눈속임 분산 매도(설거지) 가능성을 주의하세요.',
-    COORDINATED_CEX_OUTFLOW: '개별 금액은 기준 미만이지만 30분 내 여러 건으로 쪼개 거래소에서 대량 출금됐습니다. 은닉 분할 매집 가능성을 주시하세요.',
-  };
+  const [title, observation] = events[ev.kind] || ['토큰 이동', '토큰 전송'];
   const valPart = ev.usdValue != null ? `${fmtUsd(ev.usdValue)} (${fmtQty(ev.amount)} ${sym})` : `${fmtQty(ev.amount)} ${sym} · 달러 가치 미확인`;
   const supPart = ev.supplyPct != null ? ` · 유통량 ${ev.supplyPct.toFixed(2)}%` : '';
-  const volPart = ev.volImpactPct != null ? ` · 24h 거래대금의 ${ev.volImpactPct.toFixed(1)}%` : '';
+  const volPart = ev.volImpactPct != null ? ` · 참조 DEX 풀 24h 거래대금의 ${ev.volImpactPct.toFixed(1)}%` : '';
   const txBase = EXPLORER_TX_BASE[ev.chain] || '';
   const lines = [
-    headlineMap[ev.kind] || `[온체인] ${sym} (${chainTag})`,
+    `[온체인·${title}] ${sym} (${chainTag})`,
     '━━━━━━━━━━━━━━━━━━',
     `• 종목: ${pairSym} (${chainTag})`,
-    `• 신호: ${signalMap[ev.kind] || ev.kind}`,
+    `• 관측: ${observation}`,
     `• 규모: ${valPart}${volPart}${supPart}`,
     `• 이동: ${ev.fromLabel} ${shortAddr(ev.from)}`,
     `      → ${ev.toLabel} ${shortAddr(ev.to)}`,
-    `• 의미: ${hintMap[ev.kind] || ''}`,
     txBase && ev.txHash ? `• 링크: ${txBase}${ev.txHash}` : '',
   ].filter(Boolean);
   return lines.join('\n');
@@ -581,17 +557,12 @@ export function formatAutoDiscoveryAlert(wallet, ev, stats = {}) {
   const sym = ev.symbol || 'TOKEN';
   const pairSym = sym.endsWith('USDT') ? sym : `${sym}USDT`;
   const head = isRepeat
-    ? `🕵️ [반복 내부자 지갑 자동승격] ${sym} (${chainTag})`
-    : `🕵️ [신규 고래/내부자 자동발굴] ${sym} (${chainTag})`;
-  const signalText = isOut ? '매집 지갑 발굴 (거래소 대량 출금)' : '매도 지갑 발굴 (거래소 대량 입금)';
+    ? `🕵️ [여러 종목 입출금 지갑] ${sym} (${chainTag})`
+    : `🕵️ [신규 입출금 지갑 등록] ${sym} (${chainTag})`;
+  const signalText = isOut ? '거래소 대량 출금 수신' : '거래소 대량 입금 관측';
   const action = isOut
     ? `${ev.fromCex || '거래소'} → 신규지갑 ${fmtUsd(ev.usdValue)} 대량 출금`
     : `신규지갑 → ${ev.toCex || '거래소'} ${fmtUsd(ev.usdValue)} 대량 입금`;
-  const meaning = isRepeat
-    ? '여러 크라임 후보 종목에서 반복 포착된 핵심 내부자 추정 지갑입니다. 향후 다른 종목 매집·입금 시 최우선 경보합니다.'
-    : isOut
-      ? '거래소에서 대량 물량을 빼간 신규 고래 지갑을 자동 등록했습니다. 이후 추가 매집이나 거래소 재입금(매도) 시 즉시 알려드립니다.'
-      : '거래소로 대량 물량을 입금한 고래 지갑을 자동 등록했습니다. 향후 다른 종목 매집·고점 입금 시 즉시 알려드립니다.';
   const syms = Array.isArray(stats.symbols) && stats.symbols.length ? stats.symbols.join(', ') : sym;
   const addrBase = EXPLORER_ADDR_BASE[wallet.chain] || '';
   return [
@@ -603,7 +574,6 @@ export function formatAutoDiscoveryAlert(wallet, ev, stats = {}) {
     `• 라벨: ${wallet.label}`,
     `• 포착: ${action}`,
     `• 누적: ${Array.isArray(stats.symbols) ? stats.symbols.length : 1}종목 (${syms}) · 총 ${fmtUsd(stats.totalUsd || ev.usdValue)}`,
-    `• 의미: ${meaning}`,
     addrBase ? `• 링크: ${addrBase}${wallet.address}` : '',
   ].filter(Boolean).join('\n');
 }
@@ -704,7 +674,14 @@ export class OnchainWhaleMonitor {
       }
     }
     for (const w of this.watch.wallets) {
-      if (w.auto && typeof w.label === 'string') w.label = w.label.replace(/ 대량 순매수$/, ' 대량 순유입').replace(/ 대량 순매도$/, ' 대량 순유출');
+      if (!w.auto || typeof w.label !== 'string') continue;
+      if (w.tag === 'AUTO_ALT' && /^(연관 수신지|지갑갈이)\(/.test(w.label)) {
+        w.label = '참고지갑 전송 수신지';
+      } else {
+        w.label = w.label.replace(/ 대량 순매수$/, ' 대량 순유입').replace(/ 대량 순매도$/, ' 대량 순유출')
+          .replace(/ 거래소출금 매집/, ' 거래소 출금').replace(/ 거래소입금 매도/, ' 거래소 입금')
+          .replace(/ 매집\)$/, ' 거래소 출금)').replace(/ 고점입금\)$/, ' 거래소 입금)');
+      }
     }
   }
 
@@ -967,7 +944,6 @@ export class OnchainWhaleMonitor {
         `• 신호: 대형 입출금 고래 ${whales.length}개 포착`,
         ...topLines,
         registered.length ? `• 등록: 상위 ${registered.length}개 지갑 자동 감시 추가` : '',
-        '• 의미: 최근 대량 출금(매집)·입금(매도) 고래를 추출했습니다. 앞으로 해당 지갑들이 움직이면 실시간 경보합니다.',
       ].filter(Boolean).join('\n');
       try { await this.sendText(msg); } catch {}
     }
@@ -1033,7 +1009,6 @@ export class OnchainWhaleMonitor {
             `• 신호: 자동 순회 발굴 · 신규 고래 ${fresh.length}개 등록`,
             ...fresh.map((w, i) => `  ${i + 1}. ${w.label} (${shortAddr(w.address)})`),
             `• 현황: 총 감시 지갑 ${this.watch.wallets.length}개`,
-            '• 의미: 이 지갑들이 향후 BingX 상장 종목을 매집하거나 거래소로 대량 입금(매도)하면 즉시 알림을 보냅니다.',
           ];
           try { await this.sendText(lines.join('\n')); } catch {}
         }
@@ -1166,19 +1141,18 @@ export class OnchainWhaleMonitor {
       if (!addr || ZERO_OR_BURN_ADDRS.has(addr.toLowerCase()) || isCexAddr(addr)) return null;
       const existing = this.watch.wallets.find(w => normalizeChain(w.chain) === ch && normalizeAddress(w.address, ch) === addr);
       if (existing) return null;
-      const label = `연관 수신지(${ev.fromWatchLabel})`;
+      const label = `전송 수신지(보낸 주소 ${shortAddr(ev.from)})`;
       const wallet = this.addWallet({ address: addr, chain: ch, label, tag: 'AUTO_ALT', auto: true });
       const addrBase = EXPLORER_ADDR_BASE[ch] || '';
       const pairSym = ev.symbol && !ev.symbol.endsWith('USDT') ? `${ev.symbol}USDT` : (ev.symbol || 'TOKEN');
       const msg = [
-        `🕵️ [연관 지갑(지갑갈이) 자동추적] ${ev.symbol} (${ch.toUpperCase()})`,
+        `🕵️ [대량 수신 주소 자동추적] ${ev.symbol} (${ch.toUpperCase()})`,
         '━━━━━━━━━━━━━━━━━━',
         `• 종목: ${pairSym} (${ch.toUpperCase()})`,
         '• 신호: 참고 지갑에서 대량 수령 · 수신 주소 자동 등록',
         `• 원본: ${ev.fromLabel} ${shortAddr(ev.from)}`,
         `• 신규: ${addr}`,
         `• 규모: ${fmtUsd(ev.usdValue)} (${fmtQty(ev.amount)} ${ev.symbol})`,
-        '• 의미: 기존 참고지갑이 새 지갑으로 대량 물량을 옮겼습니다. 추적을 피한 거래소 입금(고점 매도) 전조일 수 있어 새 지갑도 자동 감시합니다.',
         addrBase ? `• 링크: ${addrBase}${addr}` : '',
       ].filter(Boolean).join('\n');
       if (this.notifyDiscovery) {

@@ -96,7 +96,7 @@ export const FIRECHART_CVD_CLASSES = Object.freeze([
 ].map(c => Object.freeze(c)));
 const CVD_KEYS = FIRECHART_CVD_CLASSES.map(c => c.key);
 /** The two readings printed on the screenshot, shown under the legend. */
-export const FIRECHART_CVD_NOTES = Object.freeze(['고래 : CVD 증가 = 매집 경향', '새우 : CVD 감소 = 매도 경향']);
+export const FIRECHART_CVD_NOTES = Object.freeze(['고래 : CVD 증가 = 매수 체결 우위', '새우 : CVD 감소 = 매도 경향']);
 export const FIRECHART_HEAT_NOTE = '색이 밝을수록 매물대가 두터움';
 // A payload from before 2026-11-25 (개미/중형/대형/고래) still draws: retail→orange, mid→green, large→red, whale→brown.
 const LEGACY_CVD_KEY = Object.freeze({ orange: 'retail', green: 'mid', red: 'large', brown: 'whale' });

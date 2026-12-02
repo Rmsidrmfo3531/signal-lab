@@ -79,8 +79,8 @@ export function detectCvdDivergence(series) {
   if (recLowBar.l <= prevLowBar.l * 0.9985 && recLowBar.cvd > prevLowBar.cvd + minCvdDiff) {
     return {
       type: 'BULLISH',
-      labelKo: '강세 CVD 다이버전스 (저점 매집)',
-      detailKo: '가격은 저점을 갱신했으나 누적 매수 델타(CVD)는 저점을 높이며 매집 흔적 포착',
+      labelKo: '강세 CVD 다이버전스',
+      detailKo: '가격은 저점을 갱신했고 누적 체결량 델타(CVD)의 저점은 높아졌습니다.',
     };
   }
   // Bearish divergence: price made a higher high while CVD failed to make a higher high

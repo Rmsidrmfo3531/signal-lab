@@ -201,7 +201,7 @@ export function scoreCrimeCandidate({
   if (chg >= 8 && chg <= 65) { score += 20; reasons.push(`초기 시동 +${chg.toFixed(1)}%`); }
   else if (chg > 65 && chg <= 150) { score += 12; reasons.push(`급등 진행 +${chg.toFixed(1)}%`); }
   else if (chg >= 2 && chg < 8) { score += 10; reasons.push(`압축/상승 초입 +${chg.toFixed(1)}%`); }
-  else if (chg > 150) { score += 6; reasons.push(`고점 과열 구간 +${chg.toFixed(1)}%`); }
+  else if (chg > 150) { score += 6; reasons.push(`24시간 급등 +${chg.toFixed(1)}%`); }
 
   // 4) FireCharts CVD Whale flow (보라+갈색 대형고래 / 빨강 중형고래 vs 주황 새우) (max +18 pts)
   let cvdWhaleFlag = null;
@@ -219,7 +219,7 @@ export function scoreCrimeCandidate({
     if (wCount > 0 && wUsd > 0 && wShare >= 8 && div === 'ACCUMULATION') {
       score += 18;
       cvdWhaleFlag = 'WHALE_ACCUMULATION';
-      reasons.push(`CVD 보라/갈색 고래 매집 ${fmtUsdSigned(wUsd)}·새우 매도`);
+      reasons.push(`CVD 보라/갈색 고래 순매수 ${fmtUsdSigned(wUsd)}·새우 매도`);
     } else if (wCount > 0 && wUsd > 0 && wShare >= 8) {
       score += 14;
       cvdWhaleFlag = 'WHALE_BUY';
@@ -227,13 +227,13 @@ export function scoreCrimeCandidate({
     } else if (bUsd > 0 && bShare >= 12 && div === 'ACCUMULATION') {
       score += 10;
       cvdWhaleFlag = 'BIG_ACCUMULATION';
-      reasons.push(`CVD 중대형 고래 매집 ${fmtUsdSigned(bUsd)}·새우 매도`);
+      reasons.push(`CVD 중대형 고래 순매수 ${fmtUsdSigned(bUsd)}·새우 매도`);
     } else if ((wCount > 0 && wUsd < 0 && wShare >= 8) || (bUsd < 0 && bShare >= 15 && div === 'DISTRIBUTION')) {
       cvdWhaleFlag = 'WHALE_DISTRIBUTION';
       const dumpUsd = wCount > 0 && wUsd < 0 ? wUsd : bUsd;
       if (chg >= 40) {
         topWarning = true;
-        reasons.push(`⚠️ CVD 고래 대량 순매도 ${fmtUsdSigned(dumpUsd)}(고점 설거지 주의)`);
+        reasons.push(`⚠️ CVD 고래 대량 순매도 ${fmtUsdSigned(dumpUsd)}`);
       } else {
         score = Math.max(0, score - 10);
         reasons.push(`⚠️ CVD 고래 순매도 ${fmtUsdSigned(dumpUsd)}`);
@@ -247,11 +247,11 @@ export function scoreCrimeCandidate({
           score += 10;
           cvdWhaleFlag = cvdWhaleFlag || 'STEALTH_ACCUMULATION';
         }
-        reasons.push(`🕵️ 은닉 고래(TWAP 쪼개기 매집 +${fmtUsdSigned(sw.totalUSD).replace(/^\+/, '')}·${sw.count}건)`);
+        reasons.push(`🕵️ 유사 규모 연속 매수 체결( +${fmtUsdSigned(sw.totalUSD).replace(/^\+/, '')}·${sw.count}건)`);
       } else if (sw.side === 'SELL') {
         if (chg >= 50) topWarning = true;
         cvdWhaleFlag = cvdWhaleFlag || 'STEALTH_DISTRIBUTION';
-        reasons.push(`⚠️ 은닉 고래(TWAP 쪼개기 매도 -${fmtUsdSigned(sw.totalUSD).replace(/^\+/, '')}·${sw.count}건)`);
+        reasons.push(`⚠️ 유사 규모 연속 매도 체결( -${fmtUsdSigned(sw.totalUSD).replace(/^\+/, '')}·${sw.count}건)`);
       }
     }
 
@@ -281,22 +281,22 @@ export function scoreCrimeCandidate({
   if (hasInsiderOutflow) {
     score += 20;
     onchainFlag = 'INSIDER_OUTFLOW';
-    reasons.push('온체인 참고지갑 대량 출금(매집)');
+    reasons.push('온체인 참고지갑 대량 출금');
   } else if (hasCexOutflow) {
     score += 12;
     onchainFlag = 'CEX_OUTFLOW';
-    reasons.push('온체인 거래소 대량 출금(품절)');
+    reasons.push('온체인 거래소 대량 출금');
   }
   if (hasInsiderInflow || hasCexInflow) {
     // Early-stage (< +30%) with active futures whale accumulation -> mixed/conflict (block auto-entry, avoid false TOP_WARNING dump)
     if (chg < 30 && cvdWhaleSummary?.flag === 'WHALE_ACCUMULATION') {
       score = Math.max(0, score - 10);
       onchainFlag = 'INFLOW_CONFLICT';
-      reasons.push('⚠️ 거래소 입금·CVD 매집 혼조(신규 진입 보류)');
+      reasons.push('⚠️ 거래소 입금·CVD 순매수 혼조(신규 진입 보류)');
     } else {
       topWarning = true;
       onchainFlag = hasInsiderInflow ? 'INSIDER_INFLOW' : 'CEX_INFLOW';
-      reasons.push(hasInsiderInflow ? '⚠️ 참고지갑 거래소 입금(고점경보)' : '⚠️ 거래소 대량 입금(설거지 주의)');
+      reasons.push(hasInsiderInflow ? '⚠️ 참고지갑 거래소 입금' : '⚠️ 거래소 대량 입금');
     }
   }
 
@@ -342,22 +342,22 @@ export function formatCrimeRadarAlert(cand) {
   const isTop = Boolean(cand.topWarning);
   const isDist = cand.cvdWhale?.flag === 'WHALE_DISTRIBUTION';
   const head = isTop
-    ? `🚨 [크라임·고점경보] ${cand.symbol} · ${cand.score}점`
+    ? `🚨 [크라임·위험 점검] ${cand.symbol} · ${cand.score}점`
     : `🔥 [크라임 후보] ${cand.symbol} · ${cand.score}점`;
   const signalText = isTop
-    ? '고점 매도 경보 (설거지·급락 주의)'
+    ? '전략 위험 조건 감지'
     : isDist
       ? '고래 매도 혼조 (추격 주의)'
       : cand.stage === 'OVERHEATED'
-        ? '과열 급등 구간 (변동성·고점 경계)'
-        : '펌핑 후보 (매집·숏스퀴즈 연료 축적)';
+        ? '24시간 급등'
+        : '크라임 후보 관측';
   const meaningText = isTop
-    ? '급등 구간에서 온체인 거래소 대량 입금 또는 CVD 고래 순매도가 포착됐습니다. 신규 롱 추격을 피하고 익절·숏 전환을 경계하세요.'
+    ? '전략의 신규 롱 진입 보류 조건에 해당합니다.'
     : isDist
-      ? '선물 지표는 강하지만 CVD 고래 순매도가 섞여 있습니다. 고점 물량 떠넘기기 가능성을 확인하세요.'
+      ? '대형 체결 구간에서 매도 우위가 관측됐습니다.'
       : cand.stage === 'OVERHEATED'
         ? '이미 큰 폭으로 오른 과열 구간입니다. 추가 스퀴즈와 급락 변동성이 모두 크니 추격 진입을 주의하세요.'
-        : '중소형 선물에 OI와 숏 포지션이 몰리며 매집 신호가 겹친 상태입니다. 숏스퀴즈 급등 후보로 주시하세요.';
+        : '선물 지표와 관측된 수급을 바탕으로 계산한 후보 점수입니다.';
   const oiPart = cand.oiUSD >= 1e6 ? `$${(cand.oiUSD / 1e6).toFixed(2)}M` : `$${(cand.oiUSD / 1e3).toFixed(0)}K`;
   const volPart = cand.quoteVolume24hUSD >= 1e6 ? `$${(cand.quoteVolume24hUSD / 1e6).toFixed(2)}M` : `$${(cand.quoteVolume24hUSD / 1e3).toFixed(0)}K`;
   const fundNote = cand.fundingPct <= -0.15 ? ' (강한 숏 과밀)' : cand.fundingPct <= -0.05 ? ' (숏 우위)' : '';
@@ -372,12 +372,12 @@ export function formatCrimeRadarAlert(cand) {
   ];
   if (cand.cvdWhale && (cand.cvdWhale.whaleCount > 0 || cand.cvdWhale.bigCvdUSD !== 0)) {
     const w = cand.cvdWhale;
-    const divLabel = w.divergence === 'ACCUMULATION' ? ' · 고래매집/새우매도' : w.divergence === 'DISTRIBUTION' ? ' · 고래매도/새우매수' : '';
+    const divLabel = w.divergence === 'ACCUMULATION' ? ' · 대형 체결 순매수/소형 체결 순매도' : w.divergence === 'DISTRIBUTION' ? ' · 고래매도/새우매수' : '';
     lines.push(`• 🐋 CVD 고래: 보라+갈색 ${fmtUsdSigned(w.whaleCvdUSD)} (비중 ${w.whaleSharePct}%) · 중대형 ${fmtUsdSigned(w.bigCvdUSD)} · 새우 ${fmtUsdSigned(w.shrimpCvdUSD)}${divLabel}`);
   }
   if (cand.cvdWhale?.stealthWhale) {
     const sw = cand.cvdWhale.stealthWhale;
-    lines.push(`• 🕵️ 은닉 고래(TWAP 쪼개기): ${sw.side === 'BUY' ? '매집' : '매도'} ${sw.side === 'BUY' ? '+' : '-'}$${(sw.totalUSD / 1e3).toFixed(1)}K (${sw.windowSec}초 내 ${sw.count}건 · 건당 약 $${sw.avgTradeUSD})`);
+    lines.push(`• 🕵️ 유사 규모 연속 체결: ${sw.side === 'BUY' ? '연속 매수 체결' : '연속 매도 체결'} ${sw.side === 'BUY' ? '+' : '-'}$${(sw.totalUSD / 1e3).toFixed(1)}K (${sw.windowSec}초 내 ${sw.count}건 · 건당 약 $${sw.avgTradeUSD})`);
   }
   lines.push(`• 근거: ${cand.reasons.join(' · ')}`);
   lines.push(`• 의미: ${meaningText}`);
@@ -402,7 +402,7 @@ export function formatCrimeDowngradeAlert(cand, prev = null, alertMinScore = 75)
   ];
   if (cand.cvdWhale && (cand.cvdWhale.whaleCount > 0 || cand.cvdWhale.bigCvdUSD !== 0)) {
     const w = cand.cvdWhale;
-    const divLabel = w.divergence === 'ACCUMULATION' ? ' · 고래매집/새우매도' : w.divergence === 'DISTRIBUTION' ? ' · 고래매도/새우매수' : '';
+    const divLabel = w.divergence === 'ACCUMULATION' ? ' · 대형 체결 순매수/소형 체결 순매도' : w.divergence === 'DISTRIBUTION' ? ' · 고래매도/새우매수' : '';
     lines.push(`• 🐋 CVD 고래: 보라+갈색 ${fmtUsdSigned(w.whaleCvdUSD)} (비중 ${w.whaleSharePct}%) · 중대형 ${fmtUsdSigned(w.bigCvdUSD)} · 새우 ${fmtUsdSigned(w.shrimpCvdUSD)}${divLabel}`);
   }
   lines.push(`• 근거: ${cand.reasons.join(' · ')}`);
@@ -412,7 +412,6 @@ export function formatCrimeDowngradeAlert(cand, prev = null, alertMinScore = 75)
 
 export function formatCrimeAutoExitAlert(cand, held = null, result = null) {
   if (!cand) return '';
-  const inProfit = held?.inProfit === true;
   const stateLabel = held?.inProfit === true ? '수익 구간' : held?.inProfit === false ? '손실 구간 (강제 리스크 축소)' : '보유 롱';
   const closeLine = result?.fullClosed
     ? `전량 시장가 청산 완료${result?.closeResult?.fallbackFromHalf ? ' (최소 주문 단위 미만으로 전량 전환)' : ''}`
@@ -436,13 +435,11 @@ export function formatCrimeAutoExitAlert(cand, held = null, result = null) {
     `🛡️ [실계좌 자동 청산·익절] ${cand.symbol} · ${cand.score}점`,
     '━━━━━━━━━━━━━━━━━━',
     `• 종목: ${cand.symbol} (실계좌 롱 · ${stateLabel})`,
-    '• 트리거: 고점경보 (TOP_WARNING)',
+    '• 트리거: 전략 위험 조건',
     `• 가격: $${cand.lastPrice} (24h ${cand.change24hPct >= 0 ? '+' : ''}${cand.change24hPct}%)`,
     `• 체결: ${execSummary}`,
     `• 근거: ${(cand.reasons || []).join(' · ')}`,
-    `• 의미: ${inProfit
-      ? '수익 중인 보유 롱 종목에 세력 고점 경보가 감지되어 절반을 즉시 익절하고 잔여 물량에 본전 스탑을 적용했습니다.'
-      : '손실 구간 보유 롱 종목에 세력 고점 경보가 감지되어 절반을 즉시 청산해 리스크를 축소했습니다. 잔여 50%를 확인해 주세요.'}`,
+
   ];
   return lines.join('\n');
 }
@@ -499,10 +496,24 @@ export function formatCrimeAutoEntryAlert(cand, plan, result = null) {
     `• 체결: ${execLine}`,
     `• 근거: ${(cand.reasons || []).join(' · ')}`,
     `• 의미: ${ok
-      ? '크라임 후보 신규 등록으로 실계좌 롱 자동 진입을 완료했습니다. 고점경보 발생 시 절반 익절+본전 스탑이 자동 작동합니다.'
+      ? '크라임 후보 신규 등록으로 실계좌 롱 자동 진입을 완료했습니다. 전략 위험 조건 충족 시 절반 익절+본전 스탑이 자동 작동합니다.'
       : '크라임 후보 신규 등록으로 자동 진입을 시도했으나 거절/실패했습니다. 잔고·증거금·포지션 상태를 확인해 주세요.'}`,
   ];
   return lines.join('\n');
+}
+
+// Older saved radar cards contain the original interpretation in their reason strings.
+function restoreCards(rows) {
+  if (!Array.isArray(rows)) return [];
+  return rows.map(card => ({
+    ...card,
+    reasons: (card.reasons || []).map(reason => String(reason)
+      .replace(/\((?:매집|품절|고점경보|설거지 주의|고점 설거지 주의)\)/g, '')
+      .replace('거래소 입금·CVD 매집 혼조', '거래소 입금·CVD 순매수 혼조')
+      .replace('은닉 고래(TWAP 쪼개기 매집', '유사 규모 연속 매수 체결(')
+      .replace('은닉 고래(TWAP 쪼개기 매도', '유사 규모 연속 매도 체결(')
+      .replace('고점 과열 구간', '24시간 급등').replace('고래 매집', '고래 순매수')),
+  }));
 }
 
 function readJsonSafe(file, fallback) {
@@ -583,10 +594,10 @@ export class CrimePumpRadar {
       autoExitedPositions: saved?.autoExitedPositions && typeof saved.autoExitedPositions === 'object' ? saved.autoExitedPositions : {},
       autoEnteredActive: saved?.autoEnteredActive && typeof saved.autoEnteredActive === 'object' ? saved.autoEnteredActive : {},
       autoEntryCooldowns: saved?.autoEntryCooldowns && typeof saved.autoEntryCooldowns === 'object' ? saved.autoEntryCooldowns : {},
-      candidates: Array.isArray(saved?.candidates) ? saved.candidates : [],
+      candidates: restoreCards(saved?.candidates),
       heldWarnings: [],
       heldScanAt: null,
-      detections: Array.isArray(saved?.detections) ? saved.detections : [],
+      detections: restoreCards(saved?.detections),
       lastScanAt: Number(saved?.lastScanAt) || 0,
       lastError: saved?.lastError || null,
     };

@@ -447,7 +447,7 @@ test('FireCharts engine builds the 6-class real-trade CVD (Normalized & Absolute
   assert.match(page, /data-of-range="1M"/);
   assert.match(page, /data-of-range="3Y"/);
   assert.match(page, /aria-label="CVD 표시 모드"/);
-  assert.match(page, /고래 : CVD 증가 = 매집 경향/);
+  assert.match(page, /고래 : CVD 증가 = 매수 체결 우위/);
   assert.match(page, /새우 : CVD 감소 = 매도 경향/);
   assert.match(page, /\$100~\$1000 \(새우\)/);
   assert.match(page, /\$1M~\$10M \(고래\)/);
@@ -563,7 +563,7 @@ test('Whale vs Retail CVD cohort divergence badge, L2 snapshot disk persistence,
   }));
   const accum = normalizeCohortSeries(accumPts);
   assert.equal(accum.divergence.type, 'WHALE_ACCUMULATION');
-  assert.match(accum.divergence.badgeKo, /고래 매집 · 새우 매도 역행/);
+  assert.match(accum.divergence.badgeKo, /대형·소형 체결 CVD 역행/);
 
   // 2) Whale distribution into retail buying
   const distPts = Array.from({ length: 10 }, (_, i) => ({
