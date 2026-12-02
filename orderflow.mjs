@@ -119,7 +119,10 @@ export function detectCvdDivergence(series) {
  * candle anchors and scales them to current OI & Long/Short tilt.
  * Transparently marked as an estimated model (`isEstimated: true`).
  */
-export function estimateLiquidationMap({ candles = [], markPrice = 0, oiUsd = 0, lsrRatio = 1 }) {
+// binsPerSide only sets how finely the same ±spanPct range is split (display resolution, default 9 = the original
+// output). Tier distances, weights, the L/S tilt, the sweep discount and the range are unchanged, so the side totals
+// are the same for any value (the 추정 청산맵 bar chart, liq_heatmap.mjs buildLiquidationDistribution, asks for 25).
+export function estimateLiquidationMap({ candles = [], markPrice = 0, oiUsd = 0, lsrRatio = 1, binsPerSide: binsOpt = 9 }) {
   const px = num(markPrice) || (candles.length ? num(candles.at(-1).c) : 0);
   if (!(px > 0) || candles.length < 4) {
     return { isEstimated: true, markPrice: px, above: [], below: [], nearestShortMagnet: null, nearestLongMagnet: null, maxIntensityUsd: 0 };
@@ -147,7 +150,7 @@ export function estimateLiquidationMap({ candles = [], markPrice = 0, oiUsd = 0,
     if (dev > maxMove) maxMove = dev;
   }
   const spanPct = Math.min(0.14, Math.max(0.045, maxMove * 1.45));
-  const binsPerSide = 9;
+  const binsPerSide = Math.max(3, Math.min(60, Math.round(num(binsOpt, 9)) || 9));
   const step = (px * spanPct) / binsPerSide;
 
   const above = Array.from({ length: binsPerSide }, (_, i) => ({

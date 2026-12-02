@@ -5,6 +5,7 @@
 // Pure rendering helpers are exported for unit tests; DOM bindings initialize automatically in browser.
 
 import { LIQ_HM_INTERVALS, LIQ_HM_NOTE, liqHeatmapChartHTML, liqHeatmapTooltipHTML, liqHeatmapHitTest, drawLiqHeatmap } from './liq_heatmap_ui.js';
+import { LIQ_VIEWS, liqDistViewHTML, liqDistSvg, liqDistTooltipHTML } from './liq_dist_ui.js';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fin = v => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
@@ -660,22 +661,40 @@ export function orderflowLiqMagnetsHTML(liqMap) {
 }
 
 /**
- * 추정 청산 히트맵 card (Coinglass-style, liq_heatmap_ui.js) + the summary card beside the CVD chart: the densest bands,
- * the mark, and the former 9-row list folded in <details> (same estimate as the heatmap's right-most column when the
- * heatmap is loaded, otherwise the screen range's estimate).
+ * 추정 청산맵 card: '분포' (default; KPI cards, price-bucket bars, TOP 5 tables — liq_dist_ui.js, user 2026-12-02 09:59)
+ * or '히트맵' (Coinglass-style time × price, real liquidation dots — liq_heatmap_ui.js). Both read GET /api/liq-heatmap of
+ * the screen's symbol and the card's bar interval (15m/1h/4h). Display only.
  */
-export function orderflowLiqHeatmapCardHTML({ liqHm = null, interval = '1h', loading = false, error = '' } = {}) {
+export function orderflowLiqHeatmapCardHTML({ liqHm = null, interval = '1h', loading = false, error = '', view = 'dist', symbol = '', distWidth = 720 } = {}) {
+  const v = view === 'heatmap' ? 'heatmap' : 'dist';
   const ivBtns = LIQ_HM_INTERVALS.map(([k, lbl]) =>
     `<button type="button" class="of-fc-tab${interval === k ? ' active' : ''}" data-of-lhm-iv="${k}" aria-pressed="${interval === k}">${lbl}</button>`
   ).join('');
+  const viewBtns = LIQ_VIEWS.map(([k, lbl]) =>
+    `<button type="button" class="of-fc-tab${v === k ? ' active' : ''}" data-of-lhm-view="${k}" aria-pressed="${v === k}">${lbl}</button>`
+  ).join('');
   const cols = liqHm?.columns?.length || 0;
-  return `<section class="of-lhm-card" aria-label="추정 청산 히트맵">
+  const ivLabel = (LIQ_HM_INTERVALS.find(([k]) => k === (liqHm?.interval || interval)) || [])[1] || '';
+  const dist = liqHm?.distribution || null;
+  const sub = v === 'dist'
+    ? '가격별 롱·숏 청산 예상 금액 · 100x·50x·25x·10x·5x 레버리지'
+    : '시간별 100x·50x·25x·10x·5x 레버리지 청산 밀집 · 점 = 실제 강제청산';
+  const body = v === 'dist'
+    ? liqDistViewHTML(dist, { symbol: liqHm?.symbol || symbol, width: distWidth, loading, error })
+    : liqHeatmapChartHTML(liqHm, { loading, error });
+  const note = v === 'dist'
+    ? `※ ${LIQ_HM_NOTE}. 최근 ${esc(dist?.lookbackBars || 72)}봉(${esc(ivLabel)}) 거래량·미결제약정·롱/숏 비율로 100x·50x·25x·10x·5x 레버리지 청산가를 추정하고, 그 뒤 가격이 이미 지나간 청산가는 12%만 남깁니다${dist?.spanPct ? ` (현재가 ±${esc(dist.spanPct)}% · ${esc((dist.bins || []).length)}칸)` : ''}.`
+    : `※ ${LIQ_HM_NOTE}. 공개 OHLCV·거래량·OI·롱/숏 기울기로 봉마다 그 시점까지의 청산가 밀집을 추정합니다${cols ? ` (최근 ${cols - (liqHm.columns.at(-1)?.src === 'live' ? 1 : 0)}봉 + 현재)` : ''}. 점은 Gate.io 봉 단위 실제 강제청산 합계이며 가격 위치는 봉 저가(롱)·고가(숏) 근사입니다.`;
+  return `<section class="of-lhm-card" aria-label="추정 청산맵">
     <div class="of-card-head">
-      <h4>추정 청산 히트맵 <small>시간별 100x·50x·25x·10x·5x 레버리지 청산 밀집 · 점 = 실제 강제청산</small></h4>
-      <div class="of-fc-span-toggle" role="group" aria-label="히트맵 봉 단위">${ivBtns}</div>
+      <h4>추정 청산맵 <small>${sub}</small></h4>
+      <div class="of-lhm-toggles">
+        <div class="of-fc-span-toggle" role="group" aria-label="청산맵 보기">${viewBtns}</div>
+        <div class="of-fc-span-toggle" role="group" aria-label="청산맵 봉 단위">${ivBtns}</div>
+      </div>
     </div>
-    <div class="of-lhm-body" data-of-lhm-wrap>${liqHeatmapChartHTML(liqHm, { loading, error })}</div>
-    <p class="of-liq-note of-lhm-note">※ ${LIQ_HM_NOTE}. 공개 OHLCV·거래량·OI·롱/숏 기울기로 봉마다 그 시점까지의 청산가 밀집을 추정합니다${cols ? ` (최근 ${cols - (liqHm.columns.at(-1)?.src === 'live' ? 1 : 0)}봉 + 현재)` : ''}. 점은 Gate.io 봉 단위 실제 강제청산 합계이며 가격 위치는 봉 저가(롱)·고가(숏) 근사입니다.</p>
+    <div class="of-lhm-body${v === 'dist' ? ' lqd-body' : ''}" data-of-lhm-wrap>${body}</div>
+    <p class="of-liq-note of-lhm-note">${note}</p>
   </section>`;
 }
 
@@ -683,15 +702,17 @@ export function orderflowLiqSummaryHTML(data, liqHm = null, interval = '1h') {
   const useHm = Boolean(liqHm?.liquidationMap?.above?.length || liqHm?.liquidationMap?.below?.length);
   const map = useHm ? liqHm.liquidationMap : data?.liquidationMap;
   const ivLabel = (LIQ_HM_INTERVALS.find(([k]) => k === (liqHm?.interval || interval)) || [])[1] || '';
-  const basis = useHm ? `${ivLabel} 히트맵의 현재 추정` : '화면 범위 봉 기준 추정';
+  const basis = useHm ? `${ivLabel} 청산맵의 현재 추정` : '화면 범위 봉 기준 추정';
   if (!map || (!map.above?.length && !map.below?.length)) return orderflowLiqMapHTML(map);
+  // The 9-row list is only a fallback now: when the card's 분포 view is loaded its 50 bars + TOP 5 tables replace it.
+  const hasDist = Boolean(liqHm?.distribution?.bins?.length);
   return `<div class="of-liq-wrap of-liq-summary">
     <div class="of-liq-mark"><span>현재 마크가</span><b>${esc(fmtPx(map.markPrice))}</b><small>스캔 폭 ±${esc(map.spanPct ?? 6)}% · ${esc(basis)}</small></div>
     ${orderflowLiqMagnetsHTML(map)}
-    <details class="of-liq-details">
+    ${hasDist ? '<p class="of-liq-note">가격대별 막대와 TOP 5는 위 추정 청산맵 카드(분포)에 있습니다.</p>' : `<details class="of-liq-details">
       <summary>구간별 목록 보기 (현재가 위·아래 9칸씩)</summary>
       ${orderflowLiqMapHTML(map, { magnets: false })}
-    </details>
+    </details>`}
     <p class="of-liq-note">※ ${LIQ_HM_NOTE}.</p>
   </div>`;
 }
@@ -942,6 +963,8 @@ export function orderflowHTML(data, {
   liqHmInterval = '1h',
   liqHmLoading = false,
   liqHmError = '',
+  liqHmView = 'dist',
+  lqdWidth = 720,
 } = {}) {
   const activeSym = data?.symbol || symbol;
   const activeRange = data?.range || range || 'LIVE';
@@ -1102,7 +1125,7 @@ export function orderflowHTML(data, {
     </div>
   </div>`;
   const hmForSym = liqHm?.symbol === activeSym ? liqHm : null;
-  const liqHeatmapCard = `<div class="of-lhm-section">${orderflowLiqHeatmapCardHTML({ liqHm: hmForSym, interval: liqHmInterval, loading: liqHmLoading, error: hmForSym ? '' : liqHmError })}</div>`;
+  const liqHeatmapCard = `<div class="of-lhm-section">${orderflowLiqHeatmapCardHTML({ liqHm: hmForSym, interval: liqHmInterval, loading: liqHmLoading, error: hmForSym ? '' : liqHmError, view: liqHmView, symbol: activeSym, distWidth: lqdWidth })}</div>`;
 
   return `${controls}${error ? `<div class="venues-status warn" style="margin:8px 18px">${esc(error)}</div>` : ''}${firechartCard}${verdictBanner}${kpis}${liqHeatmapCard}${mainGrid}${radarBox}`;
 }
@@ -1139,6 +1162,8 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
       liqHmLoading: false,
       liqHmError: '',
       liqHmLayout: null,
+      liqHmView: readLS('sl_of_lhm_view', 'dist') === 'heatmap' ? 'heatmap' : 'dist',
+      lqdWidth: 720,
     };
     ({ minPct: state.minPct, maxPct: state.maxPct } = clampPercentiles(state.minPct, state.maxPct));
 
@@ -1156,12 +1181,24 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
       const w = canvas.parentElement?.clientWidth || host.clientWidth || 720;
       try { state.liqHmLayout = drawLiqHeatmap(canvas, hm, { width: w }); } catch { state.liqHmLayout = null; }
     };
+    // 추정 청산맵 분포: the SVG is drawn again at the box's real width (phone / resize) after every HTML render.
+    const drawLiqDist = () => {
+      const box = host.querySelector('[data-of-lqd-box]');
+      const dist = state.liqHm?.distribution;
+      if (!box || !dist?.bins?.length) return;
+      const w = Math.round(box.clientWidth || 0);
+      if (w > 0 && (Math.abs(w - state.lqdWidth) > 2 || !box.querySelector('svg'))) {
+        state.lqdWidth = w;
+        box.innerHTML = liqDistSvg(dist, { width: w });
+      }
+    };
     const render = () => {
       if (host.clientWidth > 0) state.fcWidth = measureWidth();
       host.innerHTML = orderflowHTML(state.data, state);
       const w = measureWidth();
       if (state.data && Math.abs(w - state.fcWidth) > 4) { state.fcWidth = w; rerenderFirechartOnly(); }
       drawLiqHm();
+      drawLiqDist();
     };
     const rerenderFirechartOnly = () => {
       const box = host.querySelector('[data-of-fc-canvas]');
@@ -1334,14 +1371,47 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
       tip.style.left = `${Math.max(2, Math.min(rect.width - tw - 2, left + (left > rect.width / 2 ? -tw - 12 : 12)))}px`;
       tip.style.top = `${Math.max(2, Math.min(rect.height - th - 2, top - th / 2))}px`;
     };
+    // 분포 bar tooltip: hover (mouse) or tap a bar; anywhere else in the chart hides it.
+    const showDistTip = e => {
+      const tip = host.querySelector('[data-of-lqd-tip]');
+      const plot = host.querySelector('[data-of-lqd-plot]');
+      if (!tip || !plot) return;
+      const g = e.target?.closest?.('[data-lqd-i]');
+      const bin = g ? state.liqHm?.distribution?.bins?.[Number(g.dataset.lqdI)] : null;
+      host.querySelectorAll('.lqd-bin.hover').forEach(el => { if (el !== g) el.classList.remove('hover'); });
+      if (!bin) { tip.hidden = true; return; }
+      g.classList.add('hover');
+      tip.innerHTML = liqDistTooltipHTML(bin);
+      tip.hidden = false;
+      const rect = plot.getBoundingClientRect();
+      const left = e.clientX - rect.left, top = e.clientY - rect.top;
+      const tw = tip.offsetWidth || 190, th = tip.offsetHeight || 80;
+      tip.style.left = `${Math.max(2, Math.min(rect.width - tw - 2, left + (left > rect.width / 2 ? -tw - 12 : 12)))}px`;
+      tip.style.top = `${Math.max(2, Math.min(rect.height - th - 2, top - th - 8))}px`;
+    };
+    const hideDistTip = () => {
+      const tip = host.querySelector('[data-of-lqd-tip]');
+      if (tip && !tip.hidden) tip.hidden = true;
+      host.querySelectorAll('.lqd-bin.hover').forEach(el => el.classList.remove('hover'));
+    };
     host.addEventListener('pointermove', e => {
       if (e.pointerType && e.pointerType !== 'mouse') return;
       if (e.target?.closest?.('[data-of-lhm-canvas]')) showLiqTip(e);
       else { const tip = host.querySelector('[data-of-lhm-tip]'); if (tip && !tip.hidden) tip.hidden = true; }
+      if (e.target?.closest?.('[data-lqd-i]')) showDistTip(e);
+      else hideDistTip();
     });
 
     host.addEventListener('click', e => {
       if (e.target.closest('[data-of-lhm-canvas]')) { showLiqTip(e); return; }
+      if (e.target.closest('[data-of-lqd-box]')) { showDistTip(e); return; }
+      const lhmView = e.target.closest('[data-of-lhm-view]');
+      if (lhmView) {
+        state.liqHmView = lhmView.dataset.ofLhmView === 'heatmap' ? 'heatmap' : 'dist';
+        try { localStorage.setItem('sl_of_lhm_view', state.liqHmView); } catch {}
+        render();
+        return;
+      }
       const lhmIv = e.target.closest('[data-of-lhm-iv]');
       if (lhmIv) {
         state.liqHmInterval = lhmIv.dataset.ofLhmIv;
@@ -1535,6 +1605,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
         const w = measureWidth();
         if (Math.abs(w - state.fcWidth) > 4) { state.fcWidth = w; rerenderFirechartOnly(); }
         drawLiqHm();
+        drawLiqDist();
       }, 150);
     });
     setInterval(() => {

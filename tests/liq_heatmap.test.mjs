@@ -281,29 +281,40 @@ test('drawLiqHeatmap paints cells, candles, the mark, both labels and every dot 
   assert.ok(calls.text.includes('청산 기록 없음'));
 });
 
-test('#orderflow screen: heatmap card + summary with the folded 9-row list, estimate note kept, magnets once each', () => {
+test('#orderflow screen: 추정 청산맵 card (분포 default / 히트맵 view), summary list only as a fallback, estimate note kept', () => {
   const series = fakeSeries();
   const candles = series.map(b => ({ ...b, buyVol: b.q * 0.5, sellVol: b.q * 0.5 }));
   const data = analyzeOrderflowSeries({ symbol: 'BTCUSDT', interval: '5m', candles, funding: { markPrice: series.at(-1).c } });
   const hm = liqHeatmapFromOrderflow({ ...data, liquidations: { hasActualData: true } }, { interval: '1h' });
+  // Default view: 분포 (bars, KPI, TOP 5), no canvas; both toggles present.
   const html = orderflowHTML(data, { symbol: 'BTCUSDT', liqHm: hm, liqHmInterval: '1h' });
-  assert.match(html, /추정 청산 히트맵/);
-  assert.match(html, /data-of-lhm-canvas/);
+  assert.match(html, /추정 청산맵/);
+  assert.match(html, /data-of-lhm-view="dist" aria-pressed="true"[\s\S]*data-of-lhm-view="heatmap" aria-pressed="false"/);
   assert.match(html, /data-of-lhm-iv="15m"[\s\S]*data-of-lhm-iv="1h" aria-pressed="true"[\s\S]*data-of-lhm-iv="4h"/);
+  assert.match(html, /data-lqd-svg/);
+  assert.doesNotMatch(html, /data-of-lhm-canvas/);
+  assert.match(html, /롱 청산 물량 많은 가격대 TOP 5 \(현재가 아래\)/);
   assert.ok(html.includes(LIQ_HM_NOTE));
-  assert.match(html, /추정치이며 거래소 실제 포지션 자료가 아닙니다/);
-  assert.match(html, /<details class="of-liq-details">[\s\S]*구간별 목록 보기/);
-  assert.equal((html.match(/class="of-liq-row /g) || []).length, 18, '9 rows above + 9 below kept');
+  assert.doesNotMatch(html, /<details class="of-liq-details">/, 'TOP 5 + 50 bars replace the folded 9-row list');
+  assert.equal((html.match(/class="of-liq-row /g) || []).length, 0);
   assert.equal((html.match(/상단 최대 숏 청산존/g) || []).length, 1);
-  assert.match(html, /1시간봉 히트맵의 현재 추정/);
-  // Heatmap of another symbol (switching) is not shown; summary falls back to the screen's estimate.
+  assert.match(html, /1시간봉 청산맵의 현재 추정/);
+  // 히트맵 view keeps the canvas, the real-liquidation legend and the interval buttons.
+  const heat = orderflowHTML(data, { symbol: 'BTCUSDT', liqHm: hm, liqHmInterval: '1h', liqHmView: 'heatmap' });
+  assert.match(heat, /data-of-lhm-canvas/);
+  assert.match(heat, /실제 숏 청산/);
+  assert.match(heat, /data-of-lhm-iv="4h"/);
+  assert.doesNotMatch(heat, /data-lqd-svg/);
+  assert.match(heat, /추정치이며 거래소 실제 포지션 자료가 아닙니다/);
+  // Heatmap of another symbol (switching) is not shown; summary falls back to the screen's estimate and its 9-row list.
   const other = orderflowHTML(data, { symbol: 'BTCUSDT', liqHm: { ...hm, symbol: 'ETHUSDT' }, liqHmLoading: true });
-  assert.match(other, /청산 히트맵을 불러오는 중/);
+  assert.match(other, /추정 청산맵을 불러오는 중/);
   assert.match(other, /화면 범위 봉 기준 추정/);
   assert.equal((other.match(/class="of-liq-row /g) || []).length, 18);
-  // A failed heatmap read: message, list still there.
+  // A failed read: message in both views, list still there.
   const failed = orderflowHTML(data, { symbol: 'BTCUSDT', liqHmError: 'HTTP 502' });
-  assert.match(failed, /청산 히트맵 조회 실패: HTTP 502/);
+  assert.match(failed, /추정 청산맵 조회 실패: HTTP 502/);
+  assert.match(orderflowHTML(data, { symbol: 'BTCUSDT', liqHmError: 'HTTP 502', liqHmView: 'heatmap' }), /청산 히트맵 조회 실패: HTTP 502/);
   assert.equal((failed.match(/class="of-liq-row /g) || []).length, 18);
   // The old list renderer keeps its own magnets by default.
   assert.match(orderflowLiqMapHTML(data.liquidationMap), /상단 최대 숏 청산존/);
@@ -313,5 +324,6 @@ test('#orderflow screen: heatmap card + summary with the folded 9-row list, esti
 test('auto-update bundle lists the new server module and the screen file', () => {
   assert.equal(allowedFile('liq_heatmap.mjs'), true);
   assert.equal(allowedFile('public/liq_heatmap_ui.js'), true);
+  assert.equal(allowedFile('public/liq_dist_ui.js'), true);
   assert.equal(allowedFile('tests/mock_liq_heatmap.mjs'), true);
 });

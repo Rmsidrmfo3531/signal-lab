@@ -41,6 +41,13 @@ test('GET /api/liq-heatmap: estimate columns + Gate.io real liquidation dots fro
   assert.ok(body.maxCellUsd>0);
   assert.ok(body.liquidationMap?.nearestLongMagnet||body.liquidationMap?.nearestShortMagnet);
   assert.equal(body.realLiquidations.available,true);
+  // 추정 청산맵 분포 (bars + KPI + TOP 5): read-only fields from the same snapshot.
+  const d=body.distribution;
+  assert.equal(d.isEstimated,true);assert.equal(d.bins.length,50);assert.equal(d.interval,'1h');
+  assert.ok(d.totals.longUsd>0&&d.totals.shortUsd>0);assert.ok(d.maxLong.usd>0&&d.maxShort.usd>0);
+  assert.ok(d.topLong.length<=5&&d.topShort.length<=5);
+  assert.ok(d.oiUsd>0);assert.equal(d.lsrSource,'TOP_TRADER');assert.ok(d.longSharePct>50);
+  const dj=await s.request(s.base+'/liq_dist_ui.js');assert.equal(dj.status,200);assert.match(await dj.text(),/export function liqDistSvg/);
   assert.ok(body.realLiquidations.dots.length>0);
   assert.ok(body.realLiquidations.dots.every(d=>['LONG_LIQ','SHORT_LIQ'].includes(d.side)&&d.usd>0&&d.price>0));
   // The live estimate is saved (first write is immediate) under the data folder, keyed at the bar in progress.

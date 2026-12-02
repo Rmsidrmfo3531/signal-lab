@@ -7,7 +7,8 @@
 //    (liq-heatmap-snapshots.json, per symbol/interval ring buffer + file-size cap), or
 //  - 'rebuilt': orderflow.mjs estimateLiquidationMap run again on the candles up to that bar (its close as the mark,
 //    that bar's OI, the latest L/S ratio — per-bar L/S history is not in the series).
-// The estimate formula itself is orderflow.mjs estimateLiquidationMap, unchanged.
+// The estimate formula itself is orderflow.mjs estimateLiquidationMap, unchanged. `distribution` (bar chart + TOP 5 of
+// the 추정 청산맵 card) is the same estimate at the current mark split into 25 bands per side.
 // Real liquidations: Gate.io contract_stats long_liq_usd / short_liq_usd per bar (orderflow series longLiqUsd /
 // shortLiqUsd). They are per-bar totals, not single fills: a dot sits at the bar time and at the bar low (long
 // liquidations) or high (short liquidations) as an approximate price.
@@ -294,6 +295,87 @@ export function buildLiquidationHeatmap({
   };
 }
 
+export const LIQ_DIST_BINS_PER_SIDE = 25; // 50 price bars over the estimate's own ±spanPct range (4.5–14 %)
+const LSR_SOURCE_KO = {
+  BINANCE: { TOP_TRADER: '바이낸스 상위 트레이더 롱숏 포지션비 기준', ACCOUNT: '바이낸스 롱숏 계좌비 기준' },
+  GATEIO: { TOP_TRADER: 'Gate.io 상위 트레이더 롱숏 비율 기준', ACCOUNT: 'Gate.io 롱숏 계좌비 기준' },
+};
+
+/**
+ * 추정 청산맵 bar-chart payload (read-only, display only): orderflow.mjs estimateLiquidationMap (same inputs as the
+ * screen's live estimate: all candles, mark, OI, top-trader ratio first then account ratio) at a finer price split.
+ * bins: low → high price; below the mark only longUsd (long liquidations), above only shortUsd. Side totals equal the
+ * 9-bin estimate's totals (same formula, finer bins). The L/S ratio is clamped to 0.33..3 by the formula; longSharePct
+ * is the share the formula actually used.
+ */
+export function buildLiquidationDistribution({
+  candles = [],
+  markPrice = 0,
+  oiUsd = 0,
+  ratios = null,
+  source = null,
+  interval = null,
+  binsPerSide = LIQ_DIST_BINS_PER_SIDE,
+  topN = 5,
+} = {}) {
+  const list = Array.isArray(candles) ? candles : [];
+  const top = num(ratios?.topTrader?.ratio) > 0 ? num(ratios.topTrader.ratio) : null;
+  const acc = num(ratios?.account?.ratio) > 0 ? num(ratios.account.ratio) : null;
+  const lsrRatio = top ?? acc ?? 1;
+  const lsrSource = top != null ? 'TOP_TRADER' : acc != null ? 'ACCOUNT' : 'DEFAULT';
+  const used = Math.min(3, Math.max(0.33, lsrRatio));
+  const oi = num(oiUsd) > 0 ? num(oiUsd) : 0;
+  const venue = String(source || 'BINANCE').toUpperCase() === 'GATEIO' ? 'GATEIO' : 'BINANCE';
+  const map = estimateLiquidationMap({ candles: list, markPrice: num(markPrice), oiUsd: oi, lsrRatio, binsPerSide });
+  const mark = num(map.markPrice);
+  const base = {
+    isEstimated: true,
+    interval,
+    lookbackBars: Math.min(72, list.length),
+    markPrice: mark,
+    spanPct: map.spanPct ?? null,
+    binsPerSide: 0,
+    bins: [],
+    totals: { longUsd: 0, shortUsd: 0 },
+    maxLong: null,
+    maxShort: null,
+    topLong: [],
+    topShort: [],
+    oiUsd: oi > 0 ? Math.round(oi) : null,
+    oiSource: oi > 0 ? 'OPEN_INTEREST' : 'VOLUME_PROXY',
+    lsrRatio: Number(lsrRatio.toFixed(4)),
+    lsrSource,
+    lsrSourceKo: lsrSource === 'DEFAULT' ? '롱숏 비율 자료 없음 · 50% 가정' : LSR_SOURCE_KO[venue][lsrSource],
+    lsrClamped: used !== lsrRatio,
+    longSharePct: Math.round((used / (1 + used)) * 1000) / 10,
+  };
+  if (!(mark > 0) || !map.above?.length || !map.below?.length) return { ...base, empty: true };
+  const pick = b => ({ price: b.price, priceLow: b.priceLow, priceHigh: b.priceHigh, distPct: b.distPct, usd: b.usd, lev: b.dominantLeverage });
+  const below = [...map.below].reverse(); // low → high, ends at the mark
+  const bins = [
+    ...below.map(b => ({ ...pick(b), side: 'LONG_LIQ', longUsd: b.usd, shortUsd: 0 })),
+    ...map.above.map(b => ({ ...pick(b), side: 'SHORT_LIQ', longUsd: 0, shortUsd: b.usd })),
+  ].map(({ usd, ...b }) => b);
+  // Largest first; equal amounts → nearer the mark first (stable, deterministic).
+  const rank = side => side.filter(b => b.usd > 0).sort((a, b) => b.usd - a.usd || Math.abs(a.distPct) - Math.abs(b.distPct)).map(pick);
+  const longRank = rank(map.below), shortRank = rank(map.above);
+  const longTotal = map.below.reduce((a, b) => a + b.usd, 0);
+  const shortTotal = map.above.reduce((a, b) => a + b.usd, 0);
+  return {
+    ...base,
+    empty: longTotal + shortTotal <= 0,
+    binsPerSide: map.below.length,
+    minPrice: bins[0].priceLow,
+    maxPrice: bins.at(-1).priceHigh,
+    bins,
+    totals: { longUsd: longTotal, shortUsd: shortTotal },
+    maxLong: longRank[0] || null,
+    maxShort: shortRank[0] || null,
+    topLong: longRank.slice(0, topN),
+    topShort: shortRank.slice(0, topN),
+  };
+}
+
 /**
  * Orderflow snapshot (fetchOrderflow result of `interval`) → heatmap payload. Records the live estimate in `book`
  * (keyed at the bar in progress, so it replaces the rebuilt column once that bar closes). A book failure is ignored.
@@ -310,7 +392,15 @@ export function liqHeatmapFromOrderflow(data, { interval = LIQ_HEATMAP_DEFAULTS.
       stored = book.get(data.symbol, interval);
     } catch {}
   }
-  return buildLiquidationHeatmap({
+  const distribution = buildLiquidationDistribution({
+    candles: series,
+    markPrice: data.price?.mark,
+    oiUsd: data.oi?.usd,
+    ratios: data.ratios,
+    source: data.source,
+    interval,
+  });
+  const heatmap = buildLiquidationHeatmap({
     symbol: data.symbol,
     interval,
     source: data.source || null,
@@ -324,4 +414,5 @@ export function liqHeatmapFromOrderflow(data, { interval = LIQ_HEATMAP_DEFAULTS.
     now,
     ...opts,
   });
+  return { ...heatmap, distribution };
 }
