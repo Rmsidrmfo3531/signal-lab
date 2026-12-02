@@ -409,5 +409,27 @@ test('formatCvdSrChangeMessage groups mixed alerts cleanly into 유리 and 주�
   assert.ok(favIdx > 0 && advIdx > favIdx, 'expected 유리 section before 주의 section');
   assert.ok(txt.indexOf('1M ▮▮▮▮') < advIdx, 'all 유리 items should precede 주의 section');
   assert.ok(txt.indexOf('$114.31') > advIdx, '주의 items should appear inside 주의 section');
+
+  // With activeZones provided: renders full post-change resistance/support price ladder around current price
+  const withLadder = formatCvdSrChangeMessage({
+    symbol: 'ANTHROPICUSDT',
+    directions: ['SHORT'],
+    markPrice: 108.13,
+    changes: [
+      { tf: '6M', kind: 'RESISTANCE', event: 'REMOVED', price: 114.31, distPct: 5.7, strength: 80, reason: 'WEAKENED' },
+    ],
+    activeZones: {
+      '1Y': { RESISTANCE: [{ price: 118.4, strength: 90 }], SUPPORT: [] },
+      '6M': { RESISTANCE: [{ price: 118.5, strength: 85 }], SUPPORT: [{ price: 102.0, strength: 82 }] },
+      '1M': { RESISTANCE: [{ price: 112.1, strength: 78 }], SUPPORT: [{ price: 104.2, strength: 76 }] },
+    },
+  });
+  assert.match(withLadder, /━━ 📍 <b>반영 후 전체 유효 가격대<\/b> ━━/);
+  assert.match(withLadder, /🔺 저항 │ <b>\$118\.40<\/b> \(\+9\.5%\) \[1Y·6M\]/);
+  assert.match(withLadder, /🔺 저항 │ <b>\$112\.10<\/b> \(\+3\.7%\) \[1M\]/);
+  assert.match(withLadder, /▸ <b>현재가 \$108\.13<\/b>/);
+  assert.match(withLadder, /🔻 지지 │ <b>\$104\.20<\/b> \(−3\.6%\) \[1M\]/);
+  assert.match(withLadder, /🔻 지지 │ <b>\$102\.00<\/b> \(−5\.7%\) \[6M\]/);
 });
+
 

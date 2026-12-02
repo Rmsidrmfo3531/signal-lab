@@ -409,7 +409,7 @@ function sameZonePrice(a, b, tfKey) {
 }
 
 /** Format a clean, position-aware, timeframe-weighted Telegram alert (NO <pre> / NO <code> / NO <blockquote>). */
-export function formatCvdSrChangeMessage({ symbol, directions = [], markPrice = 0, changes = [] }) {
+export function formatCvdSrChangeMessage({ symbol, directions = [], markPrice = 0, changes = [], activeZones = null }) {
   const sym = displaySymbol(symbol);
   const dirs = [...new Set((Array.isArray(directions) ? directions : [])
     .map(d => String(d || '').toUpperCase())
@@ -500,6 +500,67 @@ export function formatCvdSrChangeMessage({ symbol, directions = [], markPrice = 
     }
   } else {
     for (const ch of enriched) renderItem(ch);
+  }
+
+  // Append full post-change active resistance/support price ladder
+  if (activeZones && typeof activeZones === 'object') {
+    const collectSide = kind => {
+      const raw = [];
+      for (const tf of CVD_SR_TIMEFRAMES) {
+        const list = activeZones?.[tf.key]?.[kind] || [];
+        const tier = (CVD_SR_TF_STYLE[tf.key] || CVD_SR_TF_STYLE.LIVE).tier;
+        for (const z of list) {
+          const px = Number(z?.price ?? z?.centerPrice);
+          if (!(px > 0)) continue;
+          const distPct = markPrice > 0 ? ((px - markPrice) / markPrice) * 100 : Number(z?.distPct);
+          raw.push({ price: px, tf: TF_LABEL[tf.key] || tf.key, tier, distPct, strength: Number(z?.strength) || 0 });
+        }
+      }
+      // Sort by price descending (high -> low), merge near-duplicate levels within 0.35%
+      raw.sort((a, b) => b.price - a.price);
+      const merged = [];
+      for (const item of raw) {
+        const last = merged.at(-1);
+        if (last && Math.abs(last.price - item.price) / Math.max(last.price, 1e-12) <= 0.0035) {
+          if (!last.tfs.some(x => x.tf === item.tf)) last.tfs.push({ tf: item.tf, tier: item.tier });
+          if (item.tier > last.maxTier) {
+            last.maxTier = item.tier;
+            last.price = item.price;
+            last.distPct = item.distPct;
+          }
+        } else {
+          merged.push({ price: item.price, distPct: item.distPct, tfs: [{ tf: item.tf, tier: item.tier }], maxTier: item.tier });
+        }
+      }
+      // Keep closest 6 levels to markPrice (then sort high -> low for clean ladder display)
+      const closest = markPrice > 0
+        ? [...merged].sort((a, b) => Math.abs(a.price - markPrice) - Math.abs(b.price - markPrice)).slice(0, 6)
+        : merged.slice(0, 6);
+      return closest.sort((a, b) => b.price - a.price);
+    };
+
+    const resLevels = collectSide('RESISTANCE');
+    const supLevels = collectSide('SUPPORT');
+    const fmtRow = lv => {
+      const dist = Number.isFinite(lv.distPct)
+        ? `${lv.distPct >= 0 ? '+' : '−'}${Math.abs(lv.distPct).toFixed(1)}%`
+        : '—';
+      const tfTag = escHtml([...lv.tfs].sort((a, b) => b.tier - a.tier).map(x => x.tf).join('·'));
+      return `<b>${escHtml(fmtPrice(lv.price))}</b> (${dist}) [${tfTag}]`;
+    };
+
+    lines.push('', '━━ 📍 <b>반영 후 전체 유효 가격대</b> ━━');
+    if (resLevels.length) {
+      for (const lv of resLevels) lines.push(`🔺 저항 │ ${fmtRow(lv)}`);
+    } else {
+      lines.push('🔺 저항 │ 없음 (상방 매물 공백)');
+    }
+    lines.push(`▸ <b>현재가 ${escHtml(fmtPrice(markPrice))}</b>`);
+    if (supLevels.length) {
+      for (const lv of supLevels) lines.push(`🔻 지지 │ ${fmtRow(lv)}`);
+    } else {
+      lines.push('🔻 지지 │ 없음 (하방 지지 공백)');
+    }
   }
   return lines.join('\n');
 }
@@ -692,7 +753,7 @@ export class CvdSrAlertMonitor {
     if (changes.length) {
       for (const ch of changes) this.store.recentEvents.unshift(ch);
       this.store.recentEvents = this.store.recentEvents.slice(0, MAX_RECENT_EVENTS);
-      const text = formatCvdSrChangeMessage({ symbol: sym, directions, markPrice: mark, changes });
+      const text = formatCvdSrChangeMessage({ symbol: sym, directions, markPrice: mark, changes, activeZones: nextTracked });
       try {
         await this.sendText(text);
         sent = true;
