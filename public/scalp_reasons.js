@@ -211,6 +211,9 @@ const G={
  MANUAL:['position','수동 청산',()=>'화면 버튼으로 직접 청산했습니다.'],
  // 카피식 추매 TRADER_LADDER (user 2026-11-24, scalp_ladder.mjs): exits and the strong-zone add reasons.
  LADDER_TAKE_PROFIT:['position','평단 익절',S=>`평단에서 수수료·비용을 뺀 +${n(S.ladderTpNetPct)}% 자리에 닿아 전량 익절했습니다.`],
+ LADDER_RUNNER_TRAIL:['position','반익절 트레일링 청산',()=>'1차 반익절 뒤 고점(저점) 대비 트레일링 되돌림에 닿아 잔여 물량을 정리했습니다.'],
+ LADDER_RUNNER_BREAKEVEN:['position','반익절 본전 스탑',()=>'1차 반익절 뒤 수수료 포함 본전선에 닿아 잔여 물량을 본전 보호 청산했습니다.'],
+ LADDER_RUNNER_TIME:['position','반익절 러너 시간 만료',()=>'1차 반익절 뒤 러너 최대 보유 시간이 지나 잔여 물량을 정리했습니다.'],
  LADDER_MAX_HOLD:['position','추매 보유 만료',S=>`카피식 추매 포지션을 ${n(S.ladderMaxHoldHours)}시간 넘게 보유해 손익과 관계없이 정리했습니다.`],
  LADDER_FINAL_LINE:['position','마지막 선 정리',S=>`추매 ${Array.isArray(S.ladderSteps)?S.ladderSteps.length:'모든'}단계를 다 채운 뒤에도 밀려 손실이 전체 증거금 기준 −${n(S.ladderFinalLineRoePct)}% ROE에 닿아 정리했습니다.`],
  OVERLAP_4H_1D:['position','4H·1D 매물대 겹침',S=>`4시간·1일 매물대가 ±${n(S.ladderZoneTouchPct)}% 안에서 겹치는 강한 자리라 이 추매를 ${n(S.ladderZoneBoost)}배로 넣었습니다.`],
