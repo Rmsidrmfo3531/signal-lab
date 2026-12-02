@@ -1184,7 +1184,7 @@ async function runRealPanicFlat(confirm){
    await accountAlerts.checkRisk({equityUSD:eq,positions,skipMarginAlert:Boolean(realMarginAlert)});
    await accountAlerts.checkPositions({positions});
    // Manual positions carry what their partial closes already realized (fees and funding included, user 2026-11-30).
-   await accountAlerts.checkPositionSummary({positions:positions.map(p=>{const r=p.origin==='manual'?manualLedger?.store.positions[`${p.venueSymbol}|${p.direction}`]?.realizedOpen:null;return r?{...p,realizedOpen:r}:p})});
+   await accountAlerts.checkPositionSummary({positions:positions.map(p=>{const r=p.origin==='manual'?manualLedger?.store.positions[`${p.venueSymbol}|${p.direction}`]?.realizedOpen:null;return r?{...p,realizedOpen:r}:p}),dailyByDay:dailyPnl?.status()?.byDay??null});
    if(realSafety)await realSafety.evaluateDailyLoss({equityUSD:eq,dailyByDay:dailyPnl?.status()?.byDay??null,positions});
    // Only a fresh, successful venue read; scalp-managed positions run their own trailing + exchange hard stop.
    // Manual first (user 2026-11-25): manual positions are managed only when the lane has no user TP / SL, so the open
@@ -3012,7 +3012,7 @@ const server=http.createServer(async(req,res)=>{
    try{
     const st=await copyLiveStatus();
     const resSum=await accountAlerts.checkPositionSummary({
-     positions:Array.isArray(st.venuePositions)?st.venuePositions:[],force:true,
+     positions:Array.isArray(st.venuePositions)?st.venuePositions:[],dailyByDay:st.daily?.byDay??dailyPnl?.status()?.byDay??null,force:true,
     });
     return response(res,200,{ok:true,...resSum,message:resSum.sent?`포지션 ${resSum.count}건 알림 발송 완료`:'보유 중인 포지션이 없습니다'});
    }catch(e){return response(res,500,{error:e.code||'POSITION_SUMMARY_FAILED',message:e.message})}
