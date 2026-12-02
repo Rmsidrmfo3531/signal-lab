@@ -1,17 +1,10 @@
-// Dashboard: 실계좌·카피 / 테스트넷 / 뉴스 only (user request 2026-11-17; 매매일지 tab removed 2026-11-20).
-// The server still records and serves /api/journal* data; this page no longer renders it.
-// The removed 대시보드·차트 and 알림·시스템 pages' server features (scanner, Telegram notices,
-// notification settings) keep running on the server; this page no longer renders them.
 import {notifyOn} from './notify_settings.js';
-import {NEWS_PER_PAGE,paginateNews,clipNewsText,pageWindow,featureNews} from "/news_pagination.js";
 import {formatUpdateSchedule} from './update_schedule.js';
 const $=id=>document.getElementById(id);
 let gitUpdate=false; // set once /api/update says this server updates from GitHub
-const app={market:[],marketMap:new Map(),status:null,news:[],newsMeta:null,newsPage:1,expandedNewsId:null,stream:null};
-const escapeHtml=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const app={market:[],marketMap:new Map(),status:null,stream:null};
 const fmt=(x)=>{const v=Number(x);if(!Number.isFinite(v)||v<=0)return '—';if(v>=1000)return v.toLocaleString('en-US',{maximumFractionDigits:2});if(v>=1)return v.toLocaleString('en-US',{maximumFractionDigits:4});if(v>=.01)return v.toFixed(5);return v>=.0001?v.toFixed(7):v.toFixed(Math.min(14,Math.max(8,Math.ceil(-Math.log10(v))+5))).replace(/0+$/,'').replace(/\.$/,'')};
 const clock=t=>t?new Date(t).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'}):'—';
-const dateClock=t=>t?new Date(t).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}):'—';
 function toast(message,error=false){const node=document.createElement('div');node.className='toast'+(error?' error':'');node.textContent=message;$('toastHolder').prepend(node);setTimeout(()=>node.remove(),6000)}
 async function json(url,options){const res=await fetch(url,{cache:'no-store',...options});const data=await res.json().catch(()=>({}));if(!res.ok)throw Error(data.error||`HTTP ${res.status}`);return data}
 function banner(title,detail){$('errorTitle').textContent=title;$('errorDetail').textContent=detail;$('connectBanner').classList.remove('hidden')}
@@ -40,7 +33,6 @@ function setStatus(s){app.status=s;
  if(s.storage?.healthy===false)banner('기록 저장 실패 · 확인 필요',s.storage.error||'기록이 디스크에 저장되지 않았습니다. 데이터 경로와 저장 공간을 확인하세요.');
  else if(s.error && (!s.activeCount||s.rest==='offline'))banner('시장 데이터 접속 오류',s.error+' · 서버에서 자동 재시도 중입니다.');
  else if(s.rest==='connected')clearBanner();
- if(s.newsChecked && !app.newsMeta)loadNews();
 }
 // Binance listings (kept for the status refresh check below).
 function applyMarket({markets}){
@@ -49,66 +41,6 @@ function applyMarket({markets}){
  app.market=markets.map(m=>app.marketMap.get(m.symbol));
 }
 // Article body: fetched from the publisher when an item is opened, translated to Korean.
-const newsBodies=new Map();
-function newsBodyHTML(id){
- const b=newsBodies.get(id);
- if(!b)return '<p class="news-body-wait">본문을 불러오는 중입니다…</p>';
- if(!b.ok)return `<p class="news-body-wait">본문을 가져오지 못했습니다.</p><button type="button" class="outline-btn small" data-news-retry="${escapeHtml(id)}">다시 시도</button>`;
- const ko=b.paragraphsKo,en=b.paragraphs||[];
- return (ko&&b.translationProvider==='OPENAI'?'<p class="news-translation-state">한국어 AI 번역</p>':'')+(ko||en).map(p=>`<p>${escapeHtml(p)}</p>`).join('')+(ko?`<details class="news-original"><summary>영문 원문 보기</summary>${en.map(p=>`<p>${escapeHtml(p)}</p>`).join('')}</details>`:'<p class="news-body-wait">번역을 하지 못해 영문으로 표시합니다.</p>');
-}
-async function loadNewsBody(id,{retry=false}={}){
- const cached=newsBodies.get(id);
- if(!id||cached===null||cached?.ok||cached&&!retry)return;
- newsBodies.set(id,null);
- const render=()=>{const host=document.querySelector(`[data-news-body="${CSS.escape(id)}"]`);if(host)host.innerHTML=newsBodyHTML(id)};
- render();
- let b;try{const r=await fetch('/api/news/detail?id='+encodeURIComponent(id),{cache:'no-store',signal:AbortSignal.timeout(25000)});b=await r.json()}catch{b={ok:false,error:'연결 실패'}}
- if(!b||typeof b!=='object')b={ok:false,error:'응답 오류'};
- newsBodies.set(id,b);while(newsBodies.size>60)newsBodies.delete(newsBodies.keys().next().value);
- render();
-}
-if(typeof document!=='undefined')document.addEventListener('toggle',e=>{const d=e.target;if(d?.classList?.contains('news-entry')&&d.open)void loadNewsBody(d.dataset.newsId)},true);
-let audioContext;
-function ping(){try{audioContext??=new(window.AudioContext||window.webkitAudioContext)();const osc=audioContext.createOscillator(),g=audioContext.createGain();osc.frequency.value=880;g.gain.setValueAtTime(.0001,audioContext.currentTime);g.gain.exponentialRampToValueAtTime(.12,audioContext.currentTime+.02);g.gain.exponentialRampToValueAtTime(.0001,audioContext.currentTime+.35);osc.connect(g);g.connect(audioContext.destination);osc.start();osc.stop(audioContext.currentTime+.38)}catch{}}
-function renderNews(){
- const type=$('newsFilter').value,query=$('newsSearch').value.trim().toLowerCase();
- const rows=app.news.filter(n=>{
-  if(type==='market'&&n.impact!=='high')return false;
-  if((type==='risk'||type==='opportunity')&&n.tone!==type)return false;
-  if(query&&!(n.title+' '+n.summary+' '+n.detail+' '+(n.displayTitle??n.titleKo??'')+' '+(n.displaySummary??n.summaryKo??'')+' '+(n.symbols||[]).join(' ')).toLowerCase().includes(query))return false;
-  return true;
- });
- const first=type==='all'&&!query?featureNews(rows):{items:rows,featured:new Map()};
- const p=paginateNews(first.items,app.newsPage,NEWS_PER_PAGE);
- app.newsPage=p.page;
- $('newsList').innerHTML=p.items.length?p.items.map(n=>{
-  const sources=first.featured.get(n.id);
-  const feature=sources?`<span>주요 뉴스</span>${sources.length>1?`<span>${escapeHtml(sources.join(' · '))}</span>`:''}`:'';
-  const safeLink=(()=>{try{const u=new URL(n.link);return ['https:','http:'].includes(u.protocol)?escapeHtml(u.href):''}catch{return ''}})();
-  const toneLabel=n.tone==='risk'?'악재 가능성':n.tone==='opportunity'?'호재 가능성':'방향 미확정';
-  const translationStatus=n.translation?.status??n.translationStatus??'UNAVAILABLE',translated=['COMPLETE','PARTIAL','TRANSLATED','translated'].includes(translationStatus),ai=n.translation?.provider==='OPENAI',translationLabel=translationStatus==='PARTIAL'?(ai?'일부 AI 번역':'일부 한국어 번역'):translated?(ai?'한국어 AI 번역':'한국어 자동번역'):translationStatus==='NOT_REQUIRED'?'원문 한국어':'원문 · 번역 '+translationStatus;
-  const title=n.displayTitle??n.titleKo??n.translatedTitle??n.translation?.title??n.title,summary=n.displaySummary??n.summaryKo??n.translatedSummary??n.translation?.summary??n.summary,providedDetail=n.displayDetail??n.detailKo??n.translatedDetail??n.translation?.detail??n.detail;
-  const short=clipNewsText(summary||providedDetail||'',180);
-  const detail=String(providedDetail||summary||'').trim();
-  const sourceText=detail?escapeHtml(detail):'이 기사에 대해 RSS에서 제공하는 본문 설명이 없습니다. 아래 원문을 확인해주세요.';
-  const summaryText=short?escapeHtml(short):'제공처 요약 없음 · 기사 원문에서 상세 내용을 확인하세요.';
-  const detailLink=safeLink?`<a class="news-detail-link" href="${safeLink}" target="_blank" rel="noopener noreferrer">기사 원문 전체 보기 ↗</a>`:'';
-  return `<details class="news-entry" data-news-id="${escapeHtml(n.id)}" ${app.expandedNewsId===n.id?'open':''}>
-    <summary class="news-entry-head"><span class="news-main"><span class="news-title">${escapeHtml(title)}</span><span class="news-summary">${summaryText}</span><span class="news-meta">${feature}<span class="news-tag ${escapeHtml(n.tone)}">${toneLabel}</span>${sources?.length>1?'':`<span>${escapeHtml(n.source)}</span>`}${translated&&!ai&&translationStatus!=='PARTIAL'?'':`<span class="news-translation-state">${escapeHtml(translationLabel)}</span>`}<span>${dateClock(n.published)} KST</span>${!sources&&n.impact==='high'?'<span>주요 키워드</span>':''}${n.symbols?.length?`<span>${escapeHtml(n.symbols.join(', '))}</span>`:''}</span></span><span class="news-open-hint">상세 보기 <span aria-hidden="true">⌄</span></span></summary>
-    <div class="news-detail"><div class="news-detail-heading">기사 본문 발췌</div><div class="news-body" data-news-body="${escapeHtml(n.id)}">${newsBodyHTML(n.id)}</div><details class="news-original"><summary>RSS 요약</summary><p>${sourceText}</p></details><details class="news-original"><summary>원문 제목·요약·제공 발췌</summary><strong>${escapeHtml(n.original?.title??n.originalTitle??n.title)}</strong><p>${escapeHtml(n.original?.summary??n.originalSummary??n.summary??'')}</p><p>${escapeHtml(n.original?.detail??n.originalDetail??n.detail??'')}</p></details>${n.translation?.errorCode||n.translation?.error?`<p class="news-translation-error">번역 상태: ${escapeHtml(n.translation.errorCode??n.translation.error)}</p>`:''}<div class="news-detail-foot"><span>원문·번역은 제공처 RSS 발췌 범위만 표시합니다. 번역 오류는 원문으로 표시하며 가격 전망이나 사건 원인을 만들지 않습니다.</span>${detailLink}</div></div>
-   </details>`;
- }).join(''):'<div class="empty-small" style="padding:24px">필터에 해당하는 기사가 없거나 RSS 수신이 지연되고 있습니다.</div>';
- const m=app.newsMeta||{};
- $('newsStatus').textContent=`${m.status==='connected'?'RSS 수신 정상':m.status==='partial'?'일부 소스만 연결':m.status==='offline'?'뉴스 조회 실패':'연결 확인 중'} · ${m.sourceCount||0}개 출처 · ${app.news.length}개 기사 · 마지막 확인 ${dateClock(m.checked)} KST${m.translation?.total?` · 한국어 번역 ${m.translation.done}/${m.translation.total}건${m.translation.done<m.translation.total&&m.translation.error?` (번역 실패: ${m.translation.error})`:''}`:''}`;
- $('newsPageCount').textContent=p.total?`${p.start+1}–${p.end} / ${p.total}개 기사 · 한 페이지 5개`:'0개 기사';
- $('newsPrev').disabled=p.page<=1;
- $('newsNext').disabled=p.page>=p.pages;
- $('newsPageNumbers').innerHTML=pageWindow(p.page,p.pages).map(num=>`<button type="button" data-news-page="${num}" class="${num===p.page?'active':''}" aria-label="뉴스 ${num}페이지" ${num===p.page?'aria-current="page"':''}>${num}</button>`).join('');
-}
-function applyNews(data){app.news=Array.isArray(data.articles)?data.articles:[];app.newsMeta=data;renderNews()}
-let newsLoading=false;
-async function loadNews(){if(newsLoading)return;newsLoading=true;try{applyNews(await json('/api/news'))}catch(e){app.newsMeta={status:'offline',error:e.message};renderNews()}finally{newsLoading=false}}
 // Live (testnet) trade notices as Chrome / system notifications and an on-page toast.
 function liveNotice(n){
  if(!n?.text||!notifyOn('liveScreen'))return;
@@ -122,7 +54,6 @@ function liveNotice(n){
 function connectEvents(){let es=new EventSource('/events');app.stream=es;
  es.addEventListener('status',e=>{try{setStatus(JSON.parse(e.data))}catch{}});
  es.addEventListener('market',e=>{try{applyMarket(JSON.parse(e.data))}catch{}});
- es.addEventListener('news',e=>{try{applyNews(JSON.parse(e.data))}catch{}});
  es.addEventListener('live-notice',e=>{try{liveNotice(JSON.parse(e.data))}catch{}});
  es.addEventListener('update',e=>{try{updateStatusText(JSON.parse(e.data))}catch{}});
  es.addEventListener('update-progress',e=>{try{handleUpdateProgressEvent(JSON.parse(e.data))}catch{}});
@@ -135,7 +66,6 @@ async function loadAll(){
  const [st,market]=await Promise.allSettled([json('/api/status'),json('/api/market')]);
  if(st.status==='fulfilled')setStatus(st.value);
  if(market.status==='fulfilled')applyMarket(market.value);
- await Promise.allSettled([loadNews()]);
 }
 $('notificationButton').addEventListener('click',async()=>{
  if(!('Notification' in window)){toast('이 브라우저는 알림 기능을 지원하지 않습니다.',true);return}
@@ -376,16 +306,8 @@ $('updateButton').addEventListener('click',async()=>{if(activeUpdateWatch||manua
  if(gitUpdate){try{await runGitUpdate()}catch(e){setUpdate({title:'업데이트 실패',label:e.message,pct:0,note:'',error:true})}finally{manualUpdate=false;if(!activeUpdateWatch)setUpdateButtonBusy(false);renderUpdateSchedule()}return}
  try{const x=await json('/api/update/check',{method:'POST'});updateStatusText(x);toast(x.message||'업데이트 확인 완료',x.state==='error')}catch(e){toast('업데이트 확인 실패: '+e.message,true)}finally{b.disabled=false}});
 $('dismissError').addEventListener('click',clearBanner);
-$('newsFilter').addEventListener('change',()=>{app.newsPage=1;app.expandedNewsId=null;renderNews()});
-$('newsSearch').addEventListener('input',()=>{app.newsPage=1;app.expandedNewsId=null;renderNews()});
-$('newsRefresh').addEventListener('click',loadNews);
-$('newsPrev').addEventListener('click',()=>{app.newsPage-=1;app.expandedNewsId=null;renderNews()});
-$('newsNext').addEventListener('click',()=>{app.newsPage+=1;app.expandedNewsId=null;renderNews()});
-$('newsPageNumbers').addEventListener('click',e=>{const btn=e.target.closest('button[data-news-page]');if(!btn)return;app.newsPage=Number(btn.dataset.newsPage);app.expandedNewsId=null;renderNews()});
-$('newsList').addEventListener('toggle',e=>{if(!e.target.matches?.('details[data-news-id]')||!e.target.isConnected)return;if(e.target.open)app.expandedNewsId=e.target.dataset.newsId;else if(app.expandedNewsId===e.target.dataset.newsId)app.expandedNewsId=null},true);
-$('newsList').addEventListener('click',e=>{const button=e.target.closest?.('[data-news-retry]');if(button)void loadNewsBody(button.dataset.newsRetry,{retry:true})});
 $('menuButton').addEventListener('click',()=>{$('sidebar').classList.toggle('open')});document.querySelectorAll('.navlink').forEach(a=>a.addEventListener('click',()=>{$('sidebar').classList.remove('open');document.querySelectorAll('.navlink').forEach(x=>x.classList.toggle('active',x===a))}));
 setInterval(()=>{$('clock').textContent=clock(Date.now())+' KST';if(app.status)setStatus(app.status);if(scheduledUpdate)renderUpdateSchedule()},1000);
-setInterval(loadNews,90000);setInterval(async()=>{try{const st=await json('/api/status');const changed=st.lastMarketListings!==app.status?.lastMarketListings;setStatus(st);if(!app.market.length||changed)applyMarket(await json('/api/market'))}catch{}},18000);
+setInterval(async()=>{try{const st=await json('/api/status');const changed=st.lastMarketListings!==app.status?.lastMarketListings;setStatus(st);if(!app.market.length||changed)applyMarket(await json('/api/market'))}catch{}},18000);
 if('Notification' in window&&Notification.permission==='granted')$('notificationButton').textContent='✓ 브라우저 알림 ON';
 connectEvents();loadAll();

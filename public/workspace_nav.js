@@ -1,15 +1,10 @@
-// Client-side section routing: panels remain mounted so live positions, copy state,
-// news data are never reset on navigation.
-// The dashboard shows only these three pages (user request 2026-11-17; 매매일지 removed 2026-11-20);
-// the server keeps running the removed pages' features (scanner, Telegram notices, notification
-// settings, /api/journal records).
+// Keep each panel mounted while navigating the dashboard.
 const workspaceRoutes = Object.freeze({
   real: '실계좌 · 카피 매매',
   live: '테스트넷 · 신호 전략',
   orderflow: '호가·CVD·청산맵', // renamed from '수급 · 청산맵' (user 2026-11-25 09:51); the #orderflow hash stays
-  news: '시황 · 뉴스',
+  calendar: '주요 발표 일정',
   dominance: '도미넌스 · 시장 주도권',
-  calendar: '미국 ★★★ 경제지표',
   signals: '외부 신호 · 수동 매매',
   crime: '크라임 후보'
 });
@@ -24,6 +19,7 @@ const workspaceAliases = Object.freeze({
   liquidation: 'orderflow',
   dom: 'dominance',
   econ: 'calendar',
+  news: 'calendar',
   external: 'signals'
 });
 const workspaceSections = [...document.querySelectorAll('.content > [data-workspace-route]')];

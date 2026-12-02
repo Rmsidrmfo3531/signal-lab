@@ -342,3 +342,18 @@ test('official BIS bulletins distinguish publication, effective and comment date
  const list=await fetchChipNotices({fetcher:async()=>({ok:true,json:async()=>({results:[doc,{...doc,title:'Other notice'}]})})});
  assert.deepEqual(list.map(r=>r.date),['2026-12-01','2026-12-15']);
 });
+
+test('the schedule interleaves official releases and policy events and keeps untimed follow-up separate',()=>{
+ const now=Date.parse('2026-12-02T12:00:00Z');
+ const report=buildEconomicCalendarReport({now,events:[
+  {at:Date.parse('2026-12-02T15:00:00Z'),familyKey:'TEST',titleKo:'동시각 이후 경제지표'},
+ ]});
+ const html=renderEconomicCalendarHTML(report);
+ const adp=html.indexOf('미국 11월 ADP 민간고용');
+ const interview=html.indexOf('팀 테터 후속 면담');
+ const indicator=html.lastIndexOf('동시각 이후 경제지표');
+ assert.ok(adp>=0&&adp<interview&&interview<indicator);
+ assert.match(html,/22:15 KST/);
+ assert.match(html,/발표일 미정[\s\S]*?의회 조사 결과/);
+ assert.match(html,/지난 정책·공식 일정[\s\S]*?젠슨 황/);
+});
