@@ -358,6 +358,8 @@ export function formatOnchainAlert(ev) {
     INSIDER_DEX_BUY: `🟢 [온체인·DEX매집] ${sym} (${chainTag})`,
     INSIDER_DEX_SELL: `🔴 [온체인·DEX매도] ${sym} (${chainTag})`,
     INSIDER_MOVE: `🟡 [온체인·참고지갑] ${sym} (${chainTag})`,
+    COORDINATED_CEX_INFLOW: `🚨 [온체인·쪼개기 입금 합산] ${sym} (${chainTag})`,
+    COORDINATED_CEX_OUTFLOW: `🕵️ [온체인·쪼개기 출금 합산] ${sym} (${chainTag})`,
   };
   const signalMap = {
     INSIDER_CEX_INFLOW: `매도 경보 · 참고지갑 → ${ev.toCex || '거래소'} 대량 입금`,
@@ -369,6 +371,8 @@ export function formatOnchainAlert(ev) {
     TOKEN_MINT: '토큰 발행 · 영 주소에서 수령',
     TOKEN_BURN: '토큰 소각 주소로 전송',
     INSIDER_MOVE: '지갑 이동 · 참고지갑 대량 토큰 전송',
+    COORDINATED_CEX_INFLOW: `분산 매도 주의 · 30분 내 ${ev.splitCount || 2}건 (${ev.uniqueWallets || 1}개 지갑) → ${ev.toCex || '거래소'} 쪼개기 입금 합산`,
+    COORDINATED_CEX_OUTFLOW: `분산 매집 포착 · 30분 내 ${ev.splitCount || 2}건 (${ev.uniqueWallets || 1}개 지갑) ${ev.fromCex || '거래소'} 쪼개기 출금 합산`,
   };
   const hintMap = {
     INSIDER_CEX_INFLOW: '내부자·MM 지갑이 거래소로 대량 입금했습니다. 고점 매도(설거지) 직전일 가능성이 높아 15분~4시간 내 급락을 주의하세요.',
@@ -380,6 +384,8 @@ export function formatOnchainAlert(ev) {
     TOKEN_MINT: '발행된 수량을 수령했습니다.',
     TOKEN_BURN: '소각 주소로 보낸 물량입니다.',
     INSIDER_MOVE: '등록된 참고지갑의 대량 이동입니다. 지갑갈이(분산) 후 거래소 입금 여부를 이어서 주시하세요.',
+    COORDINATED_CEX_INFLOW: '개별 금액은 기준 미만이지만 30분 내 여러 건으로 쪼개 거래소에 대량 입금됐습니다. 눈속임 분산 매도(설거지) 가능성을 주의하세요.',
+    COORDINATED_CEX_OUTFLOW: '개별 금액은 기준 미만이지만 30분 내 여러 건으로 쪼개 거래소에서 대량 출금됐습니다. 은닉 분할 매집 가능성을 주시하세요.',
   };
   const valPart = ev.usdValue != null ? `${fmtUsd(ev.usdValue)} (${fmtQty(ev.amount)} ${sym})` : `${fmtQty(ev.amount)} ${sym} · 달러 가치 미확인`;
   const supPart = ev.supplyPct != null ? ` · 유통량 ${ev.supplyPct.toFixed(2)}%` : '';
@@ -662,6 +668,7 @@ export class OnchainWhaleMonitor {
     this.fetchImpl = fetchImpl;
     this.marketCache = new Map();
     this.receipts = new Map();
+    this.splitClusters = new Map();
     this.priceOf = priceOf;
     this.tickerOf = typeof tickerOf === 'function' ? tickerOf : null;
     this.sendText = sendText;
@@ -1398,7 +1405,43 @@ export class OnchainWhaleMonitor {
       if (ev.kind === 'INSIDER_MOVE' || (ev.usdValue != null && ev.usdValue >= effectiveMin)) {
         await this.#maybeDiscoverWallet(ev, cexWallets, { minSplitUSD: splitMin });
       }
-      if (ev.usdValue != null && ev.usdValue < effectiveMin) continue;
+      if (ev.usdValue != null && ev.usdValue < effectiveMin) {
+        const isInflow = ev.kind === 'CEX_INFLOW' || ev.kind === 'INSIDER_CEX_INFLOW';
+        const isOutflow = ev.kind === 'CEX_OUTFLOW' || ev.kind === 'INSIDER_CEX_OUTFLOW';
+        if (isInflow || isOutflow) {
+          const cDir = isInflow ? 'INFLOW' : 'OUTFLOW';
+          const cKey = `${sym}:${cDir}`;
+          const winMs = 30 * 60_000;
+          const prevList = (this.splitClusters.get(cKey) || []).filter(x => ev.timestamp - x.timestamp <= winMs && x.txHash !== ev.txHash);
+          prevList.push({
+            txHash: ev.txHash,
+            wallet: isInflow ? ev.from : ev.to,
+            usdValue: ev.usdValue,
+            amount: ev.amount,
+            timestamp: ev.timestamp,
+          });
+          const sumUSD = prevList.reduce((s, x) => s + (Number(x.usdValue) || 0), 0);
+          if (prevList.length >= 2 && sumUSD >= effectiveMin) {
+            this.splitClusters.delete(cKey);
+            const sumAmt = prevList.reduce((s, x) => s + (Number(x.amount) || 0), 0);
+            const uniqueWallets = new Set(prevList.map(x => x.wallet).filter(Boolean)).size;
+            const aggEv = {
+              ...ev,
+              kind: isInflow ? 'COORDINATED_CEX_INFLOW' : 'COORDINATED_CEX_OUTFLOW',
+              severity: isInflow ? 'HIGH' : 'MEDIUM',
+              usdValue: Math.round(sumUSD),
+              amount: sumAmt,
+              splitCount: prevList.length,
+              uniqueWallets,
+              volImpactPct: volume > 0 ? Math.round((sumUSD / volume) * 1000) / 10 : ev.volImpactPct,
+            };
+            await emitEvent(aggEv);
+          } else {
+            this.splitClusters.set(cKey, prevList);
+          }
+        }
+        continue;
+      }
       // Only send Telegram for wallet-to-wallet INSIDER_MOVE when truly massive (>= 2x effectiveMin)
       if (ev.kind === 'INSIDER_MOVE' && !(Number(ev.usdValue) >= effectiveMin * 2)) continue;
       await emitEvent(ev);

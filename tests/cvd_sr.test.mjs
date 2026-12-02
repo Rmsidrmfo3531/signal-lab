@@ -390,3 +390,24 @@ test('CvdSrAlertMonitor suppresses Telegram alerts for zones too far from markPr
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('formatCvdSrChangeMessage groups mixed alerts cleanly into 유리 and 주의 sections', () => {
+  const txt = formatCvdSrChangeMessage({
+    symbol: 'ANTHROPICUSDT',
+    directions: ['SHORT'],
+    markPrice: 108.13,
+    changes: [
+      { tf: '1Y', kind: 'SUPPORT', event: 'REMOVED', price: 85.27, distPct: -21.1, strength: 90, reason: 'WEAKENED' },
+      { tf: '1Y', kind: 'RESISTANCE', event: 'REMOVED', price: 114.31, distPct: 5.7, strength: 88, reason: 'WEAKENED' },
+      { tf: '6M', kind: 'SUPPORT', event: 'REMOVED', price: 104.74, distPct: -3.1, strength: 82, reason: 'WEAKENED' },
+      { tf: '6M', kind: 'RESISTANCE', event: 'REMOVED', price: 114.31, distPct: 5.7, strength: 80, reason: 'WEAKENED' },
+      { tf: '1M', kind: 'SUPPORT', event: 'REMOVED', price: 104.83, distPct: -3.0, strength: 76, reason: 'WEAKENED' },
+    ],
+  });
+  const favIdx = txt.indexOf('━━ 🟩 <b>유리 (3건)</b> ━━');
+  const advIdx = txt.indexOf('━━ 🟥 <b>주의 (2건)</b> ━━');
+  assert.ok(favIdx > 0 && advIdx > favIdx, 'expected 유리 section before 주의 section');
+  assert.ok(txt.indexOf('1M ▮▮▮▮') < advIdx, 'all 유리 items should precede 주의 section');
+  assert.ok(txt.indexOf('$114.31') > advIdx, '주의 items should appear inside 주의 section');
+});
+
