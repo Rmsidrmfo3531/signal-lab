@@ -480,6 +480,26 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 .vp-two-row .vp-secondary td>small{display:block;color:var(--dim);font-size:10px;line-height:1.35;white-space:normal}
 .vp-two-row .vp-secondary td>b{display:block;font-size:12px;line-height:1.45;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .vp-two-row .vp-secondary td .vp-roe{font-size:10.5px;white-space:normal}
+.vp-two-row .vp-secondary.has-ladder td{padding-bottom:4px;border-bottom:0}
+.vp-two-row .vp-ladder-row td{padding:3px 7px 9px;background:transparent;border-bottom:1px solid #2a3b50;vertical-align:middle}
+.vp-ladder-strip{display:flex;align-items:center;flex-wrap:wrap;gap:5px 8px;font-size:11px;line-height:1.35}
+.copy-list .vp-ladder-strip{flex-basis:100%;margin-top:4px}
+.vp-ladder-lbl{color:var(--dim);font-size:10.5px;font-weight:600;white-space:nowrap}
+.vp-ladder-chips{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 5px}
+.vp-ladder-chip{display:inline-flex;align-items:baseline;gap:4px;padding:2px 7px;border-radius:6px;background:rgba(180,140,255,.1);border:1px solid rgba(180,140,255,.28);white-space:nowrap;font-variant-numeric:tabular-nums}
+.vp-ladder-chip i{font-style:normal;font-size:10px;font-weight:700;color:#c9b2ff}
+.vp-ladder-chip b{font-size:11.5px;font-weight:700;color:var(--text)}
+.vp-ladder-chip.is-zone{background:rgba(255,190,90,.1);border-color:rgba(255,190,90,.35)}
+.vp-ladder-chip.is-zone i{color:#ffcf85}
+.vp-ladder-chip.is-be{background:rgba(16,185,129,.12);border-color:rgba(16,185,129,.35)}
+.vp-ladder-chip.is-be i{color:#6ee7b7}
+.vp-ladder-arr{color:var(--dim);font-size:10px;user-select:none}
+:root[data-theme="light"] .vp-ladder-chip{background:rgba(119,57,168,.07);border-color:rgba(119,57,168,.24)}
+:root[data-theme="light"] .vp-ladder-chip i{color:#6d35a3}
+:root[data-theme="light"] .vp-ladder-chip.is-zone{background:rgba(180,110,0,.08);border-color:rgba(180,110,0,.28)}
+:root[data-theme="light"] .vp-ladder-chip.is-zone i{color:#9a5b00}
+:root[data-theme="light"] .vp-ladder-chip.is-be{background:rgba(0,110,93,.08);border-color:rgba(0,110,93,.28)}
+:root[data-theme="light"] .vp-ladder-chip.is-be i{color:#006e5d}
 .vp-two-row .vp-primary.vp-manual .vp-symbol-cell{box-shadow:inset 2px 0 rgba(242,196,109,.55)}
 .vp-two-row .vp-secondary.vp-manual td:first-child{box-shadow:none}
 /* Preserve a compact calendar at every desktop width, instead of stretching it to the full panel. */

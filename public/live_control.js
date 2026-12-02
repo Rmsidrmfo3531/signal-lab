@@ -237,39 +237,50 @@ export function venuePositionsHTML(c,copyOpen=[]){
   const sl=p.scalpLadder||sp?.ladderView||null;
   const openedAt=p.openedAt??sp?.openedAt??null;
   if(!sl&&!openedAt)return null;
-  let addLabel='—';
+  let stepLabel='—',stripHTML='';
   if(sl?.runner){
-   addLabel=`반익절 러너${fin(sl.runner.bePrice)?` (본전 ${px(sl.runner.bePrice)})`:''}`;
+   stepLabel='반익절 러너';
+   const beChip=fin(sl.runner.bePrice)?`<span class="vp-ladder-chip is-be"><i>본전스탑</i><b>${px(sl.runner.bePrice)}</b></span>`:'';
+   stripHTML=`<div class="vp-ladder-strip is-runner"><span class="vp-ladder-lbl">반익절 러너 · 추매 종료</span>${beChip}</div>`;
   }else if(Array.isArray(sl?.plannedAdds)&&sl.plannedAdds.length){
-   const lvls=sl.plannedAdds.map(a=>`${a.zone?'⚡':''}${px(a.price)}`).join(' → ');
-   addLabel=`${esc(sl.step)}/${esc(sl.of)} · ${lvls}`;
+   stepLabel=fin(sl.step)&&fin(sl.of)?`${esc(sl.step)}/${esc(sl.of)}단계`:'대기 중';
+   const chips=sl.plannedAdds.map((a,idx)=>{
+    const stepNo=fin(a.step)?`${esc(a.step)}차`:`${idx+2}차`;
+    const zCls=a.zone?' is-zone':'',zTitle=a.zone?' title="강한 매물대 보정"':'';
+    return `<span class="vp-ladder-chip${zCls}"${zTitle}><i>${stepNo}</i><b>${a.zone?'⚡':''}${px(a.price)}</b></span>`;
+   }).join('<span class="vp-ladder-arr">→</span>');
+   stripHTML=`<div class="vp-ladder-strip"><span class="vp-ladder-lbl">추매 예정</span><span class="vp-ladder-chips">${chips}</span></div>`;
   }else if(sl&&fin(sl.step)&&fin(sl.of)&&Number(sl.step)>=Number(sl.of)){
-   addLabel=`${esc(sl.step)}/${esc(sl.of)} · 추매 끝`;
+   stepLabel=`${esc(sl.step)}/${esc(sl.of)} 완료`;
+  }else if(sl&&fin(sl.step)&&fin(sl.of)){
+   stepLabel=`${esc(sl.step)}/${esc(sl.of)}단계`;
   }
-  return {sl,openedAt,addLabel};
+  return {sl,openedAt,stepLabel,stripHTML};
  };
- const row=p=>{const r=info(p),sc=scalpInfo(p),isMan=p.origin!=='copy'&&p.origin!=='scalp';const scTxt=sc?` · ${sc.sl?.runner?'':'추매 예정 '}${sc.addLabel}${sc.openedAt?` · ${heldTxt({openedAt:sc.openedAt})}`:''}`:'';return `<li class="${isMan?'vp-manual':''}">${symTag(p.symbol)}${badge(p)}${stopBadge(p)}${trBadge(p)}${side(p.direction)}<span>${esc(p.leverage??'—')}배 ${mm(p)}</span><span>수량 ${esc(qtyFmt(p.size))} · 평단 ${px(p.avg)}</span><span class="muted">현재 ${px(p.mark)} · 증거금 ${usdv(p.margin)}${p.liquidation?` · 청산 ${px(p.liquidation)}`:''}${r?` · 추매 ${esc(r.adds||0)}회 · 부분청산 ${partialCount(r)} · ${heldTxt(r)}`:scTxt}</span><b class="${cls(p.unrealized)} end">${money(p.unrealized)} <small>${pct(p.roePct)}</small></b>${realizedTxt(p)}${posActions(p)}</li>`};
+ const row=p=>{const r=info(p),sc=scalpInfo(p),isMan=p.origin!=='copy'&&p.origin!=='scalp';const scMeta=sc?` · ${sc.stepLabel}${sc.openedAt?` · ${heldTxt({openedAt:sc.openedAt})}`:''}`:'';return `<li class="${isMan?'vp-manual':''}">${symTag(p.symbol)}${badge(p)}${stopBadge(p)}${trBadge(p)}${side(p.direction)}<span>${esc(p.leverage??'—')}배 ${mm(p)}</span><span>수량 ${esc(qtyFmt(p.size))} · 평단 ${px(p.avg)}</span><span class="muted">현재 ${px(p.mark)} · 증거금 ${usdv(p.margin)}${p.liquidation?` · 청산 ${px(p.liquidation)}`:''}${r?` · 추매 ${esc(r.adds||0)}회 · 부분청산 ${partialCount(r)} · ${heldTxt(r)}`:scMeta}</span><b class="${cls(p.unrealized)} end">${money(p.unrealized)} <small>${pct(p.roePct)}</small></b>${realizedTxt(p)}${sc?.stripHTML||''}${posActions(p)}</li>`};
 
  const table=`<table class="copy-table vp-table vp-two-row only-desk">
   <colgroup><col style="width:26%"><col style="width:12%"><col style="width:12%"><col style="width:17%"><col style="width:18%"><col style="width:15%"></colgroup>
   <thead><tr><th>종목·구분</th><th>방향</th><th>배율</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th></tr></thead>
   <tbody>${list.map(p=>{
    const r=info(p),sc=scalpInfo(p),manual=p.origin!=='copy'&&p.origin!=='scalp'?' vp-manual':'';
-   const addHead=sc?'추매 예정 구간':'추매 · 부분청산';
-   const addVal=sc?sc.addLabel:`${r?esc(r.adds||0)+'회':'—'} · ${partialCount(r)}`;
+   const hasStrip=!!sc?.stripHTML;
+   const addHead=sc?'추매 단계':'추매 · 부분청산';
+   const addVal=sc?sc.stepLabel:`${r?esc(r.adds||0)+'회':'—'} · ${partialCount(r)}`;
    const heldVal=r?heldTxt(r):sc?.openedAt?heldTxt({openedAt:sc.openedAt}):'—';
+   const ladderRow=hasStrip?`<tr class="vp-ladder-row${manual}"><td colspan="5">${sc.stripHTML}</td></tr>`:'';
    return `<tr class="vp-primary${manual}">
-    <td class="vp-symbol-cell" rowspan="2">${symTag(p.symbol,'vp-symbol')} ${badge(p)} ${stopBadge(p)} ${trBadge(p)}${posActions(p)}</td>
+    <td class="vp-symbol-cell" rowspan="${hasStrip?3:2}">${symTag(p.symbol,'vp-symbol')} ${badge(p)} ${stopBadge(p)} ${trBadge(p)}${posActions(p)}</td>
     <td>${side(p.direction)}</td>
     <td>${esc(p.leverage??'—')}배 <small class="muted">${mm(p)}</small></td>
     <td class="num">${esc(qtyFmt(p.size))}</td><td class="num">${px(p.avg)}</td><td class="num">${px(p.mark)}</td>
-   </tr><tr class="vp-secondary${manual}">
+   </tr><tr class="vp-secondary${manual}${hasStrip?' has-ladder':''}">
     <td><small>증거금</small><b>${usdv(p.margin)}</b></td>
-    <td><small title="${sc?'단타 사다리 남은 추매 예정 가격 구간':'부분청산은 실제 수량을 줄인 횟수이며 익절 여부와는 별개입니다.'}">${addHead}</small><b>${addVal}</b></td>
+    <td><small title="${sc?'단타 사다리 현재 단계':'부분청산은 실제 수량을 줄인 횟수이며 익절 여부와는 별개입니다.'}">${addHead}</small><b>${addVal}</b></td>
     <td class="num"><small>보유</small><b>${heldVal}</b></td>
     <td class="num"><small>미실현 · 수익률</small><b class="${cls(p.unrealized)}">${money(p.unrealized)} <span class="vp-roe ${cls(p.roePct)}">(${pct(p.roePct)})</span></b>${realizedTxt(p)}</td>
     <td class="num"><small>청산가</small><b>${px(p.liquidation)}</b></td>
-   </tr>`;
+   </tr>${ladderRow}`;
   }).join('')}</tbody></table>`;
  const body=`<ul class="copy-list only-mob">${list.map(row).join('')}</ul>`+scrollCopyTable(table,'실계좌 보유 포지션'); // fills `seen`
  const pending=copyOpen.filter(r=>!seen.has(r));
