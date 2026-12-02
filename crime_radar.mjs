@@ -76,6 +76,45 @@ export function summarizeBingxWhaleCvd(rawTrades, {
   if (refCvd > 0 && shrimpCvdUSD < 0) divergence = 'ACCUMULATION';
   else if (refCvd < 0 && shrimpCvdUSD > 0) divergence = 'DISTRIBUTION';
 
+  // Detect stealth whale (TWAP / algo order splitting): 15s window of >=5 sub-whale trades
+  // on the same side (>=80% one-sided), aggregated >= purpleMinUSD, with uniform sizing (CV <= 0.45).
+  let stealthWhale = null;
+  const subWhales = merged.filter(tr => tr.notionalUSD >= thresholds.greenMinUSD && tr.notionalUSD < thresholds.purpleMinUSD);
+  if (subWhales.length >= 5) {
+    const winMs = 15_000;
+    const buckets = new Map();
+    for (const tr of subWhales) {
+      const b = Math.floor(tr.at / winMs);
+      let entry = buckets.get(b);
+      if (!entry) {
+        entry = { buy: [], sell: [], buyUSD: 0, sellUSD: 0 };
+        buckets.set(b, entry);
+      }
+      if (String(tr.side || '').toUpperCase() === 'BUY') { entry.buy.push(tr.notionalUSD); entry.buyUSD += tr.notionalUSD; }
+      else { entry.sell.push(tr.notionalUSD); entry.sellUSD += tr.notionalUSD; }
+    }
+    for (const entry of buckets.values()) {
+      const tot = entry.buyUSD + entry.sellUSD;
+      if (!(tot > 0)) continue;
+      for (const [side, arr, sideUSD] of [['BUY', entry.buy, entry.buyUSD], ['SELL', entry.sell, entry.sellUSD]]) {
+        if (arr.length < 5 || sideUSD < thresholds.purpleMinUSD || sideUSD / tot < 0.8) continue;
+        const mean = sideUSD / arr.length;
+        const variance = arr.reduce((s, v) => s + (v - mean) ** 2, 0) / arr.length;
+        const cv = mean > 0 ? Math.sqrt(variance) / mean : 1;
+        if (cv <= 0.45 && (!stealthWhale || sideUSD > stealthWhale.totalUSD)) {
+          stealthWhale = {
+            side,
+            totalUSD: Math.round(sideUSD),
+            count: arr.length,
+            avgTradeUSD: Math.round(mean),
+            cv: +cv.toFixed(2),
+            windowSec: 15,
+          };
+        }
+      }
+    }
+  }
+
   return {
     whaleCvdUSD,
     redCvdUSD,
@@ -88,6 +127,7 @@ export function summarizeBingxWhaleCvd(rawTrades, {
     whaleSharePct,
     bigSharePct,
     divergence,
+    stealthWhale,
     spanMin: Number.isFinite(minAt) && maxAt >= minAt ? Math.round(((maxAt - minAt) / 60000) * 10) / 10 : 0,
     thresholds,
   };
@@ -123,6 +163,8 @@ export function scoreCrimeCandidate({
   whaleCvd = null,
   onchainEvents = [],
   monitorHolding = false,
+  nowMs = Date.now(),
+  inflowMaxAgeMs = 4 * 3600_000,
 } = {}) {
   const sym = String(symbol || '').toUpperCase().replace(/[-_]/g, '');
   if (isExcludedSymbol(sym)) return null;
@@ -198,6 +240,21 @@ export function scoreCrimeCandidate({
       }
     }
 
+    if (whaleCvd.stealthWhale) {
+      const sw = whaleCvd.stealthWhale;
+      if (sw.side === 'BUY') {
+        if (cvdWhaleFlag !== 'WHALE_ACCUMULATION') {
+          score += 10;
+          cvdWhaleFlag = cvdWhaleFlag || 'STEALTH_ACCUMULATION';
+        }
+        reasons.push(`🕵️ 유사 규모 연속 매수 체결( +${fmtUsdSigned(sw.totalUSD).replace(/^\+/, '')}·${sw.count}건)`);
+      } else if (sw.side === 'SELL') {
+        if (chg >= 50) topWarning = true;
+        cvdWhaleFlag = cvdWhaleFlag || 'STEALTH_DISTRIBUTION';
+        reasons.push(`⚠️ 유사 규모 연속 매도 체결( -${fmtUsdSigned(sw.totalUSD).replace(/^\+/, '')}·${sw.count}건)`);
+      }
+    }
+
     cvdWhaleSummary = {
       whaleCvdUSD: Math.round(wUsd),
       bigCvdUSD: Math.round(bUsd),
@@ -206,6 +263,7 @@ export function scoreCrimeCandidate({
       whaleSharePct: wShare,
       bigSharePct: bShare,
       divergence: div,
+      stealthWhale: whaleCvd.stealthWhale || null,
       flag: cvdWhaleFlag,
     };
   }
@@ -213,10 +271,11 @@ export function scoreCrimeCandidate({
   // 5) On-chain bonus / top warning (max 20 pts)
   const baseSym = sym.replace(/USDT$/, '');
   const matched = (onchainEvents || []).filter(e => String(e?.symbol || '').toUpperCase().replace(/USDT$/, '') === baseSym);
+  const freshInflow = e => !e?.timestamp || (Number(nowMs) - Number(e.timestamp)) <= inflowMaxAgeMs;
   const hasInsiderOutflow = matched.some(e => e.kind === 'INSIDER_CEX_OUTFLOW');
-  const hasCexOutflow = matched.some(e => e.kind === 'CEX_OUTFLOW');
-  const hasInsiderInflow = matched.some(e => e.kind === 'INSIDER_CEX_INFLOW');
-  const hasCexInflow = matched.some(e => e.kind === 'CEX_INFLOW');
+  const hasCexOutflow = matched.some(e => e.kind === 'CEX_OUTFLOW' || e.kind === 'COORDINATED_CEX_OUTFLOW');
+  const hasInsiderInflow = matched.some(e => e.kind === 'INSIDER_CEX_INFLOW' && freshInflow(e));
+  const hasCexInflow = matched.some(e => (e.kind === 'CEX_INFLOW' || e.kind === 'COORDINATED_CEX_INFLOW') && freshInflow(e));
 
   let onchainFlag = null;
   if (hasInsiderOutflow) {
@@ -229,9 +288,16 @@ export function scoreCrimeCandidate({
     reasons.push('온체인 거래소 대량 출금');
   }
   if (hasInsiderInflow || hasCexInflow) {
-    topWarning = true;
-    onchainFlag = hasInsiderInflow ? 'INSIDER_INFLOW' : 'CEX_INFLOW';
-    reasons.push(hasInsiderInflow ? '⚠️ 참고지갑 거래소 입금' : '⚠️ 거래소 대량 입금');
+    // Early-stage (< +30%) with active futures whale accumulation -> mixed/conflict (block auto-entry, avoid false TOP_WARNING dump)
+    if (chg < 30 && cvdWhaleSummary?.flag === 'WHALE_ACCUMULATION') {
+      score = Math.max(0, score - 10);
+      onchainFlag = 'INFLOW_CONFLICT';
+      reasons.push('⚠️ 거래소 입금·CVD 순매수 혼조(신규 진입 보류)');
+    } else {
+      topWarning = true;
+      onchainFlag = hasInsiderInflow ? 'INSIDER_INFLOW' : 'CEX_INFLOW';
+      reasons.push(hasInsiderInflow ? '⚠️ 참고지갑 거래소 입금' : '⚠️ 거래소 대량 입금');
+    }
   }
 
   score = Math.min(100, Math.round(score));
@@ -266,7 +332,8 @@ export function scoreCrimeCandidate({
 export function crimeMarketWarning(candidate) {
   if (candidate.topWarning || candidate.stage === 'TOP_WARNING') return 'TOP';
   if (candidate.stage === 'OVERHEATED' || candidate.change24hPct > 150) return 'OVERHEATED';
-  if (candidate.cvdWhale?.flag === 'WHALE_DISTRIBUTION') return 'DISTRIBUTION';
+  if (candidate.cvdWhale?.flag === 'WHALE_DISTRIBUTION' || candidate.cvdWhale?.flag === 'STEALTH_DISTRIBUTION') return 'DISTRIBUTION';
+  if (candidate.onchainFlag === 'INFLOW_CONFLICT') return 'INFLOW_CONFLICT';
   return null;
 }
 
@@ -283,7 +350,7 @@ export function formatCrimeRadarAlert(cand) {
       ? '고래 매도 혼조 (추격 주의)'
       : cand.stage === 'OVERHEATED'
         ? '24시간 급등'
-        : '크라임 후보 점수 기준 충족';
+        : '크라임 후보 관측';
   const meaningText = isTop
     ? '전략의 신규 롱 진입 보류 조건에 해당합니다.'
     : isDist
@@ -307,6 +374,10 @@ export function formatCrimeRadarAlert(cand) {
     const w = cand.cvdWhale;
     const divLabel = w.divergence === 'ACCUMULATION' ? ' · 대형 체결 순매수/소형 체결 순매도' : w.divergence === 'DISTRIBUTION' ? ' · 고래매도/새우매수' : '';
     lines.push(`• 🐋 CVD 고래: 보라+갈색 ${fmtUsdSigned(w.whaleCvdUSD)} (비중 ${w.whaleSharePct}%) · 중대형 ${fmtUsdSigned(w.bigCvdUSD)} · 새우 ${fmtUsdSigned(w.shrimpCvdUSD)}${divLabel}`);
+  }
+  if (cand.cvdWhale?.stealthWhale) {
+    const sw = cand.cvdWhale.stealthWhale;
+    lines.push(`• 🕵️ 유사 규모 연속 체결: ${sw.side === 'BUY' ? '연속 매수 체결' : '연속 매도 체결'} ${sw.side === 'BUY' ? '+' : '-'}$${(sw.totalUSD / 1e3).toFixed(1)}K (${sw.windowSec}초 내 ${sw.count}건 · 건당 약 $${sw.avgTradeUSD})`);
   }
   lines.push(`• 근거: ${cand.reasons.join(' · ')}`);
   lines.push(`• 의미: ${meaningText}`);
@@ -438,6 +509,9 @@ function restoreCards(rows) {
     ...card,
     reasons: (card.reasons || []).map(reason => String(reason)
       .replace(/\((?:매집|품절|고점경보|설거지 주의|고점 설거지 주의)\)/g, '')
+      .replace('거래소 입금·CVD 매집 혼조', '거래소 입금·CVD 순매수 혼조')
+      .replace('은닉 고래(TWAP 쪼개기 매집', '유사 규모 연속 매수 체결(')
+      .replace('은닉 고래(TWAP 쪼개기 매도', '유사 규모 연속 매도 체결(')
       .replace('고점 과열 구간', '24시간 급등').replace('고래 매집', '고래 순매수')),
   }));
 }
@@ -600,6 +674,7 @@ export class CrimePumpRadar {
           whaleCvd: metrics?.whaleCvd || null,
           onchainEvents: onchain,
           monitorHolding: strategyLongs.has(item.sym) || heldSymbols.has(item.sym),
+          nowMs: tNow,
         });
         if (Number(metrics?.oiUSD) > 0) {
           this.state.prevOi[item.sym] = { oiUSD: Number(metrics.oiUSD), at: tNow };

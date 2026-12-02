@@ -23,6 +23,7 @@ export const CVD_SR_ALERT_MAX_DIST = Object.freeze(
 
 export const CVD_SR_STRONG_ENTER = 70;
 export const CVD_SR_STRONG_EXIT = 58;
+export const CVD_SR_CORE_MIN = 80;
 export const CVD_SR_MEDIUM_MIN = 45;
 const SYMBOL_CACHE_TTL_MS = 90_000;
 const ALERT_COOLDOWN_MS = 20 * 60_000;
@@ -409,7 +410,7 @@ function sameZonePrice(a, b, tfKey) {
 }
 
 /** Format a clean, position-aware, timeframe-weighted Telegram alert (NO <pre> / NO <code> / NO <blockquote>). */
-export function formatCvdSrChangeMessage({ symbol, directions = [], markPrice = 0, changes = [] }) {
+export function formatCvdSrChangeMessage({ symbol, directions = [], markPrice = 0, changes = [], activeZones = null }) {
   const sym = displaySymbol(symbol);
   const dirs = [...new Set((Array.isArray(directions) ? directions : [])
     .map(d => String(d || '').toUpperCase())
@@ -444,7 +445,7 @@ export function formatCvdSrChangeMessage({ symbol, directions = [], markPrice = 
     `현재가 <b>${escHtml(fmtPrice(markPrice))}</b>`,
   ];
 
-  for (const ch of enriched) {
+  const renderItem = ch => {
     const { tier, bar } = ch.style;
     const tfLbl = escHtml(TF_LABEL[ch.tf] || ch.tf);
     const kindKo = ch.kind === 'SUPPORT' ? '지지대' : '저항대';
@@ -481,6 +482,89 @@ export function formatCvdSrChangeMessage({ symbol, directions = [], markPrice = 
       lines.push(`<b>${escHtml(fmtPrice(ch.price))}</b> (${dist}) · ${reason}`);
     } else {
       lines.push(`<b>${escHtml(fmtPrice(ch.price))}</b> (${dist}) · 강도 ${ch.strength} (${escHtml(fmtUsdCompact(ch.netDeltaUsd))})`);
+    }
+  };
+
+  const favs = enriched.filter(x => x.sentiment === 'FAVORABLE');
+  const advs = enriched.filter(x => x.sentiment === 'ADVERSE');
+  const neus = enriched.filter(x => x.sentiment !== 'FAVORABLE' && x.sentiment !== 'ADVERSE');
+  const hasBoth = favs.length > 0 && advs.length > 0;
+
+  if (hasBoth) {
+    lines.push('', `━━ 🟩 <b>유리 (${favs.length}건)</b> ━━`);
+    for (const ch of favs) renderItem(ch);
+    lines.push('', `━━ 🟥 <b>주의 (${advs.length}건)</b> ━━`);
+    for (const ch of advs) renderItem(ch);
+    if (neus.length) {
+      lines.push('', `━━ 🟨 <b>기타 (${neus.length}건)</b> ━━`);
+      for (const ch of neus) renderItem(ch);
+    }
+  } else {
+    for (const ch of enriched) renderItem(ch);
+  }
+
+  // Append post-change core bright-white walls only (strength >= CVD_SR_CORE_MIN, excluding weak/medium walls)
+  if (activeZones && typeof activeZones === 'object') {
+    const minStr = CVD_SR_CORE_MIN;
+    const collectSide = kind => {
+      const raw = [];
+      for (const tf of CVD_SR_TIMEFRAMES) {
+        const list = activeZones?.[tf.key]?.[kind] || [];
+        const tier = (CVD_SR_TF_STYLE[tf.key] || CVD_SR_TF_STYLE.LIVE).tier;
+        for (const z of list) {
+          const px = Number(z?.price ?? z?.centerPrice);
+          const str = Number(z?.strength) || 0;
+          if (!(px > 0) || str < minStr) continue;
+          const distPct = markPrice > 0 ? ((px - markPrice) / markPrice) * 100 : Number(z?.distPct);
+          raw.push({ price: px, tf: TF_LABEL[tf.key] || tf.key, tier, distPct, strength: str });
+        }
+      }
+      // Sort by price descending (high -> low), merge near-duplicate levels within 0.35%
+      raw.sort((a, b) => b.price - a.price);
+      const merged = [];
+      for (const item of raw) {
+        const last = merged.at(-1);
+        if (last && Math.abs(last.price - item.price) / Math.max(last.price, 1e-12) <= 0.0035) {
+          if (!last.tfs.some(x => x.tf === item.tf)) last.tfs.push({ tf: item.tf, tier: item.tier });
+          if (item.strength > last.maxStrength) last.maxStrength = item.strength;
+          if (item.tier > last.maxTier) {
+            last.maxTier = item.tier;
+            last.price = item.price;
+            last.distPct = item.distPct;
+          }
+        } else {
+          merged.push({ price: item.price, distPct: item.distPct, tfs: [{ tf: item.tf, tier: item.tier }], maxTier: item.tier, maxStrength: item.strength });
+        }
+      }
+      // Keep closest 4 core walls to markPrice (then sort high -> low for clean ladder display)
+      const closest = markPrice > 0
+        ? [...merged].sort((a, b) => Math.abs(a.price - markPrice) - Math.abs(b.price - markPrice)).slice(0, 4)
+        : merged.slice(0, 4);
+      return closest.sort((a, b) => b.price - a.price);
+    };
+
+    const resLevels = collectSide('RESISTANCE');
+    const supLevels = collectSide('SUPPORT');
+    const fmtRow = lv => {
+      const dist = Number.isFinite(lv.distPct)
+        ? `${lv.distPct >= 0 ? '+' : '−'}${Math.abs(lv.distPct).toFixed(1)}%`
+        : '—';
+      const tfTag = escHtml([...lv.tfs].sort((a, b) => b.tier - a.tier).map(x => x.tf).join('·'));
+      const fire = lv.maxStrength >= 90 ? '🔥 ' : '';
+      return `${fire}<b>${escHtml(fmtPrice(lv.price))}</b> (${dist}) [${tfTag} · 강도 ${lv.maxStrength}]`;
+    };
+
+    lines.push('', `━━ 📍 <b>핵심 매물대 (강도 ${minStr}↑ · 반영 후)</b> ━━`);
+    if (resLevels.length) {
+      for (const lv of resLevels) lines.push(`🔺 저항 │ ${fmtRow(lv)}`);
+    } else {
+      lines.push('🔺 저항 │ 없음 (상방 핵심 매물 공백)');
+    }
+    lines.push(`▸ <b>현재가 ${escHtml(fmtPrice(markPrice))}</b>`);
+    if (supLevels.length) {
+      for (const lv of supLevels) lines.push(`🔻 지지 │ ${fmtRow(lv)}`);
+    } else {
+      lines.push('🔻 지지 │ 없음 (하방 핵심 지지 공백)');
     }
   }
   return lines.join('\n');
@@ -674,7 +758,7 @@ export class CvdSrAlertMonitor {
     if (changes.length) {
       for (const ch of changes) this.store.recentEvents.unshift(ch);
       this.store.recentEvents = this.store.recentEvents.slice(0, MAX_RECENT_EVENTS);
-      const text = formatCvdSrChangeMessage({ symbol: sym, directions, markPrice: mark, changes });
+      const text = formatCvdSrChangeMessage({ symbol: sym, directions, markPrice: mark, changes, activeZones: nextTracked });
       try {
         await this.sendText(text);
         sent = true;

@@ -390,3 +390,46 @@ test('CvdSrAlertMonitor suppresses Telegram alerts for zones too far from markPr
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('formatCvdSrChangeMessage groups mixed alerts cleanly into 유리 and 주의 sections', () => {
+  const txt = formatCvdSrChangeMessage({
+    symbol: 'ANTHROPICUSDT',
+    directions: ['SHORT'],
+    markPrice: 108.13,
+    changes: [
+      { tf: '1Y', kind: 'SUPPORT', event: 'REMOVED', price: 85.27, distPct: -21.1, strength: 90, reason: 'WEAKENED' },
+      { tf: '1Y', kind: 'RESISTANCE', event: 'REMOVED', price: 114.31, distPct: 5.7, strength: 88, reason: 'WEAKENED' },
+      { tf: '6M', kind: 'SUPPORT', event: 'REMOVED', price: 104.74, distPct: -3.1, strength: 82, reason: 'WEAKENED' },
+      { tf: '6M', kind: 'RESISTANCE', event: 'REMOVED', price: 114.31, distPct: 5.7, strength: 80, reason: 'WEAKENED' },
+      { tf: '1M', kind: 'SUPPORT', event: 'REMOVED', price: 104.83, distPct: -3.0, strength: 76, reason: 'WEAKENED' },
+    ],
+  });
+  const favIdx = txt.indexOf('━━ 🟩 <b>유리 (3건)</b> ━━');
+  const advIdx = txt.indexOf('━━ 🟥 <b>주의 (2건)</b> ━━');
+  assert.ok(favIdx > 0 && advIdx > favIdx, 'expected 유리 section before 주의 section');
+  assert.ok(txt.indexOf('1M ▮▮▮▮') < advIdx, 'all 유리 items should precede 주의 section');
+  assert.ok(txt.indexOf('$114.31') > advIdx, '주의 items should appear inside 주의 section');
+
+  // With activeZones provided: renders core bright-white walls (strength >= 80) only, excluding weak (< 80) walls
+  const withLadder = formatCvdSrChangeMessage({
+    symbol: 'ANTHROPICUSDT',
+    directions: ['SHORT'],
+    markPrice: 108.13,
+    changes: [
+      { tf: '6M', kind: 'RESISTANCE', event: 'REMOVED', price: 114.31, distPct: 5.7, strength: 80, reason: 'WEAKENED' },
+    ],
+    activeZones: {
+      '1Y': { RESISTANCE: [{ price: 118.4, strength: 90 }], SUPPORT: [] },
+      '6M': { RESISTANCE: [{ price: 118.5, strength: 85 }], SUPPORT: [{ price: 102.0, strength: 82 }] },
+      '1M': { RESISTANCE: [{ price: 112.1, strength: 78 }], SUPPORT: [{ price: 104.2, strength: 76 }] },
+    },
+  });
+  assert.match(withLadder, /━━ 📍 <b>핵심 매물대 \(강도 80↑ · 반영 후\)<\/b> ━━/);
+  assert.match(withLadder, /🔺 저항 │ 🔥 <b>\$118\.40<\/b> \(\+9\.5%\) \[1Y·6M · 강도 90\]/);
+  assert.doesNotMatch(withLadder, /\$112\.10/, 'weak (<80) resistance should be excluded');
+  assert.match(withLadder, /▸ <b>현재가 \$108\.13<\/b>/);
+  assert.doesNotMatch(withLadder, /\$104\.20/, 'weak (<80) support should be excluded');
+  assert.match(withLadder, /🔻 지지 │ <b>\$102\.00<\/b> \(−5\.7%\) \[6M · 강도 82\]/);
+});
+
+

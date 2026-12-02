@@ -357,6 +357,8 @@ export function formatOnchainAlert(ev) {
     CEX_OUTFLOW: ['거래소 출금', `${ev.fromCex || '거래소'} → 외부 지갑`],
     INSIDER_DEX_BUY: ['DEX매수', '참고지갑의 DEX 매수 스왑 확인'],
     INSIDER_DEX_SELL: ['DEX매도', '참고지갑의 DEX 매도 스왑 확인'],
+    COORDINATED_CEX_INFLOW: ['거래소 입금 합산', `30분 내 ${ev.splitCount}건 입금 · ${ev.uniqueWallets}개 지갑 → ${ev.toCex || '거래소'}`],
+    COORDINATED_CEX_OUTFLOW: ['거래소 출금 합산', `30분 내 ${ev.splitCount}건 출금 · ${ev.fromCex || '거래소'} → ${ev.uniqueWallets}개 지갑`],
     INSIDER_MOVE: ['지갑 이동', '참고지갑 관련 토큰 전송'],
     TOKEN_MINT: ['토큰 발행', '영 주소에서 토큰 수령'],
     TOKEN_BURN: ['소각 주소 전송', '소각 주소로 토큰 전송'],
@@ -636,6 +638,7 @@ export class OnchainWhaleMonitor {
     this.fetchImpl = fetchImpl;
     this.marketCache = new Map();
     this.receipts = new Map();
+    this.splitClusters = new Map();
     this.priceOf = priceOf;
     this.tickerOf = typeof tickerOf === 'function' ? tickerOf : null;
     this.sendText = sendText;
@@ -1376,7 +1379,43 @@ export class OnchainWhaleMonitor {
       if (ev.kind === 'INSIDER_MOVE' || (ev.usdValue != null && ev.usdValue >= effectiveMin)) {
         await this.#maybeDiscoverWallet(ev, cexWallets, { minSplitUSD: splitMin });
       }
-      if (ev.usdValue != null && ev.usdValue < effectiveMin) continue;
+      if (ev.usdValue != null && ev.usdValue < effectiveMin) {
+        const isInflow = ev.kind === 'CEX_INFLOW' || ev.kind === 'INSIDER_CEX_INFLOW';
+        const isOutflow = ev.kind === 'CEX_OUTFLOW' || ev.kind === 'INSIDER_CEX_OUTFLOW';
+        if (isInflow || isOutflow) {
+          const cDir = isInflow ? 'INFLOW' : 'OUTFLOW';
+          const cKey = `${sym}:${cDir}`;
+          const winMs = 30 * 60_000;
+          const prevList = (this.splitClusters.get(cKey) || []).filter(x => ev.timestamp - x.timestamp <= winMs && x.txHash !== ev.txHash);
+          prevList.push({
+            txHash: ev.txHash,
+            wallet: isInflow ? ev.from : ev.to,
+            usdValue: ev.usdValue,
+            amount: ev.amount,
+            timestamp: ev.timestamp,
+          });
+          const sumUSD = prevList.reduce((s, x) => s + (Number(x.usdValue) || 0), 0);
+          if (prevList.length >= 2 && sumUSD >= effectiveMin) {
+            this.splitClusters.delete(cKey);
+            const sumAmt = prevList.reduce((s, x) => s + (Number(x.amount) || 0), 0);
+            const uniqueWallets = new Set(prevList.map(x => x.wallet).filter(Boolean)).size;
+            const aggEv = {
+              ...ev,
+              kind: isInflow ? 'COORDINATED_CEX_INFLOW' : 'COORDINATED_CEX_OUTFLOW',
+              severity: isInflow ? 'HIGH' : 'MEDIUM',
+              usdValue: Math.round(sumUSD),
+              amount: sumAmt,
+              splitCount: prevList.length,
+              uniqueWallets,
+              volImpactPct: volume > 0 ? Math.round((sumUSD / volume) * 1000) / 10 : ev.volImpactPct,
+            };
+            await emitEvent(aggEv);
+          } else {
+            this.splitClusters.set(cKey, prevList);
+          }
+        }
+        continue;
+      }
       // Only send Telegram for wallet-to-wallet INSIDER_MOVE when truly massive (>= 2x effectiveMin)
       if (ev.kind === 'INSIDER_MOVE' && !(Number(ev.usdValue) >= effectiveMin * 2)) continue;
       await emitEvent(ev);
