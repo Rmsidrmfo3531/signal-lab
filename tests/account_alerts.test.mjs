@@ -328,5 +328,24 @@ test('AccountAlerts routes checkPositionSummary through dedicated sendSummaryTex
  assert.match(srvSrc,/sendRealTradeRequest\(\{_botToken:tok,/);
 });
 
+test('checkPositionSummary and /pos include today KST realized PnL and combined total when dailyByDay is provided',async()=>{
+ const now=Date.parse('2026-12-02T01:00:00Z'); // 2026-12-02 10:00 KST
+ const posSent=[];
+ const positions=[{symbol:'BTCUSDT',direction:'LONG',mark:95000,unrealized:12.5,margin:100}];
+ const dailyByDay={'2026-12-02':35.9};
+ const alerts=new AccountAlerts({
+  now:()=>now,
+  allowedChatId:'123456',
+  sendSummaryText:async t=>{posSent.push(t)},
+  getSnapshot:async()=>({positions,dailyByDay}),
+ });
+ const r=await alerts.checkPositionSummary({positions,dailyByDay,now});
+ assert.equal(r.sent,true);
+ assert.match(posSent[0],/📅 오늘 실현 PnL: <b>\+\$35\.90<\/b> · 미실현 포함 <b>\+\$48\.40<\/b>/);
+ const reply=await alerts.handleCommand('/pos','123456',now);
+ assert.match(reply,/📅 오늘 실현 PnL: <b>\+\$35\.90<\/b> · 미실현 포함 <b>\+\$48\.40<\/b>/);
+});
+
+
 
 
