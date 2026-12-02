@@ -113,7 +113,20 @@ export function formatPositionCell(p){
  // Partial closes of a still-open position, after fees and funding (user 2026-11-30, BTW).
  const realized=roNet!=null&&(ro.closes>0||roNet!==0)?` │ 실현 ${escHtml(tabMinus(`${roNet>=0?'+':'-'}$${Math.abs(roNet).toFixed(2)}`))} (수수료 포함)`:'';
  const line2=`   <b>${escHtml(pnl)}</b>${roe?` │ ${escHtml(roe)}`:''}${realized}`;
- return `${line1}\n${line2}`;
+ const sl=p?.origin==='scalp'?p?.scalpLadder:null;
+ let line3='';
+ if(sl){
+  const fmtP=v=>Number.isFinite(Number(v))&&Number(v)>0?`$${+Number(v).toPrecision(5)}`:'—';
+  if(sl.runner){
+   line3=`\n   🏃 단타 반익절 러너 (추매 종료${sl.runner.bePrice?` · 본전스탑 ${escHtml(fmtP(sl.runner.bePrice))}`:''})`;
+  }else if(Array.isArray(sl.plannedAdds)&&sl.plannedAdds.length){
+   const levels=sl.plannedAdds.map(a=>`${a.zone?'⚡':''}${fmtP(a.price)}`).join(' → ');
+   line3=`\n   📍 단타 ${sl.step}/${sl.of}단계 · 추매 예정 ${escHtml(levels)}`;
+  }else if(sl.of>0&&sl.step>=sl.of){
+   line3=`\n   📍 단타 ${sl.step}/${sl.of}단계 · 추매 완료`;
+  }
+ }
+ return `${line1}\n${line2}${line3}`;
 }
 
 export function formatPositionsTable(positions=[]){

@@ -54,7 +54,7 @@ import {vsaStatus} from './scalp_vsa.mjs';
 import {aiLensHigherTimeframe,aiLensRiskMap,aiLensStatus,LENS_HIGHER_INTERVAL_MS} from './scalp_ai_lens.mjs';
 import {zoneBook,zoneTouches,zoneTagFields,zoneSpanMs,ZONE_PROFILES,ZONE_TOUCH_PCT} from './backtest.mjs';
 import {placeMakerThenMarket,makerLimitPrice,makerChildIds} from './maker_order.mjs';
-import {SCALP_MANAGEMENTS,TRADER_LADDER,scalpManagementOf,atrPct,ladderSpacing,planLadder,ladderZoneBoost,ladderReserve,strongZones,ladderNextAdd,ladderTpPrice} from './scalp_ladder.mjs';
+import {SCALP_MANAGEMENTS,TRADER_LADDER,scalpManagementOf,atrPct,ladderSpacing,planLadder,ladderZoneBoost,ladderReserve,strongZones,ladderNextAdd,ladderTpPrice,ladderPlannedAdds} from './scalp_ladder.mjs';
 import {TWO_PCT_DEFAULTS,TWO_PCT_INTERVAL,TWO_PCT_INTERVAL_MS,detectTwoPctSetup} from './two_pct_strategy.mjs';
 
 export const SCALP_EXEC_STRATEGY='SCALP_REVERSAL';
@@ -3226,6 +3226,8 @@ export class ScalpExecutor{
   const opened=p.openedAt??p.createdAt;
   return {step:L.filled,of:L.units.length,units:[...L.units],avg:pos(p.avg),lastFill:pos(L.lastFill),spacingPct:L.spacingPct,atrPct:L.atrPct??null,
    nextAdd:next?{price:pos(next.level),zone:next.zone&&ladderZoneBoost(L.units,L.filled).boost>0?{tf:next.zone.tf,kind:next.zone.kind??'VOLUME',low:next.zone.low,high:next.zone.high,why:[...(next.zone.why||[])],at:next.zone.at}:null,units:next.zone?ladderZoneBoost(L.units,L.filled).units[L.filled]:L.units[L.filled]}:null,
+   plannedAdds:ladderPlannedAdds(p),
+   runner:L.runner?{bePrice:pos(L.runner.bePrice),trailPct:L.runner.trailPct??null,peakPrice:pos(L.runner.peakPrice)}:null,
    tpPrice:pos(L.tpPrice)??this.#ladderTp(p),tpNetPct:L.tpNetPct,finalLineRoePct:L.finalLineRoePct,maxHoldMin:L.maxHoldMin,closeBy:opened>0&&L.maxHoldMin>0?opened+L.maxHoldMin*60000:null,
    state:L.state,lastReason:L.lastReason??null,pending:Boolean(L.pending),unitMarginUSD:L.unitMarginUSD,reserveMarginUSD:L.reserveMarginUSD,reserveRiskUSD:L.reserveRiskUSD,
    fills:(L.fills||[]).map(f=>({step:f.step,units:f.units,qty:f.qty,price:f.price,at:f.at,zone:f.zone?{tf:f.zone.tf,kind:f.zone.kind??'VOLUME',why:[...(f.zone.why||[])]}:null,boost:f.boost||0}))};

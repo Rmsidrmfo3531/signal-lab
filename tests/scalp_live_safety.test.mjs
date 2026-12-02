@@ -386,6 +386,40 @@ test('#real 최근 종료 merges liveScalp.closed with 단타 badge and counts t
  assert.ok(html.includes('전체 3건'),html);
 });
 
+test('scalp planned add levels and partial-TP runner status render in tagOrigins, #real venuePositionsHTML, and Telegram /pos',async()=>{
+ const {formatPositionCell}=await import('../account_alerts.mjs');
+ const {venuePositionsHTML}=await import('../public/live_control.js');
+ const scalpOpen=[
+  {status:'OPEN',symbol:'SOLUSDT',venueSymbol:'SOL-USDT',direction:'SHORT',avg:100,tickSize:'0.01',openedAt:Date.now()-600000,
+   ladder:{units:[2,2,4,8],filled:1,state:'WATCH',lastFill:100,spacingPct:2.5}},
+  {status:'OPEN',symbol:'PIEVERSEUSDT',venueSymbol:'PIEVERSE-USDT',direction:'SHORT',avg:3.1911,tickSize:'0.0001',openedAt:Date.now()-1200000,
+   ladder:{units:[2,2,4,8],filled:1,state:'COMPLETE',lastFill:3.1911,spacingPct:2.5,runner:{bePrice:3.1859,trailPct:0.8,peakPrice:3.17}}},
+ ];
+ const venueRows=[
+  {symbol:'SOLUSDT',venueSymbol:'SOL-USDT',direction:'SHORT',size:5,avg:100,mark:100.5,margin:50,leverage:10,marginMode:'CROSSED',unrealized:-2.5,roePct:-5},
+  {symbol:'PIEVERSEUSDT',venueSymbol:'PIEVERSE-USDT',direction:'SHORT',size:37.08,avg:3.1911,mark:3.1734,margin:16.9,leverage:7,marginMode:'CROSSED',unrealized:0.65,roePct:3.9},
+ ];
+ const tagged=tagOrigins(venueRows,[],scalpOpen);
+ assert.equal(tagged[0].origin,'scalp');
+ assert.equal(tagged[0].scalpLadder.plannedAdds.length,3);
+ assert.equal(tagged[0].scalpLadder.plannedAdds[0].price,102.5);
+ assert.equal(tagged[1].scalpLadder.plannedAdds.length,0);
+ assert.equal(tagged[1].scalpLadder.runner.bePrice,3.1859);
+
+ const html=venuePositionsHTML({mode:'LIVE',venuePositions:tagged},[]);
+ assert.ok(html.includes('추매 예정 구간'),html);
+ assert.ok(html.includes('1/4 · 102.5 →'),html);
+ assert.ok(html.includes('반익절 러너'),html);
+ assert.ok(html.includes('3.1859'),html);
+
+ const tg0=formatPositionCell(tagged[0]);
+ assert.ok(tg0.includes('단타 1/4단계 · 추매 예정 $102.5'),tg0);
+ const tg1=formatPositionCell(tagged[1]);
+ assert.ok(tg1.includes('단타 반익절 러너'),tg1);
+ assert.ok(tg1.includes('3.1859'),tg1);
+});
+
+
 
 
 

@@ -7,6 +7,8 @@
 // BingX rows: one-way rows have positionSide BOTH and a signed positionAmt (negative = short); hedge rows have
 // positionSide LONG / SHORT and a positive amount (bingx_position_mode.mjs).
 
+import {ladderPlannedAdds} from './scalp_ladder.mjs';
+
 const num=v=>v===null||v===undefined||v===''?null:Number.isFinite(Number(v))?Number(v):null;
 const pos=v=>{const n=num(v);return n!==null&&n>0?n:null};
 const truthy=v=>v===true||String(v).trim().toLowerCase()==='true';
@@ -75,7 +77,15 @@ export function tagOrigins(rows,copyPositions=[],scalpPositions=[]){
    const extra=own==null?null:Math.max(0,r.size-own),manualQty=extra==null?null:extra>=(step?step/2:Math.max(1e-10,r.size*1e-8))?Number(extra.toFixed(12)):0;
    return {...r,origin:'copy',...(c.symbol?{symbol:c.symbol}:{}),manualQty,...(c.manualLinked?{manualLinked:true,manualScale:c.manualScale??null}:{})}}
   const s=r.direction?openScalp.find(x=>x.venueSymbol===r.venueSymbol&&x.direction===r.direction):null;
-  if(s)return {...r,origin:'scalp',...(s.symbol?{symbol:s.symbol}:{})};
+  if(s){
+   const L=s.ladder;
+   const scalpLadder=L?{
+    step:L.filled,of:Array.isArray(L.units)?L.units.length:0,state:L.state??null,spacingPct:L.spacingPct??null,
+    runner:L.runner?{bePrice:L.runner.bePrice??null,trailPct:L.runner.trailPct??null,peakPrice:L.runner.peakPrice??null}:null,
+    plannedAdds:ladderPlannedAdds(s),
+   }:null;
+   return {...r,origin:'scalp',...(s.symbol?{symbol:s.symbol}:{}),...(s.openedAt?{openedAt:s.openedAt}:{}),...(scalpLadder?{scalpLadder}:{})};
+  }
   return {...r,origin:'manual'};
  });
 }
