@@ -82,6 +82,7 @@ import {fetchOrderflow,fetchOrderflowWithFirechart,normalizeOrderflowSymbol,scan
 import {configureFirechartPersistence,FIRECHART_RANGES} from './firechart.mjs';
 import {LiqSnapshotBook,liqHeatmapFromOrderflow,LIQ_HEATMAP_INTERVALS,LIQ_HEATMAP_DEFAULTS} from './liq_heatmap.mjs';
 import {CvdSrAlertMonitor,scanCvdSrMatrix} from './cvd_sr.mjs';
+import {LiqAlertMonitor,parseLiqAlertConfig,liqDistributionFor} from './liq_alerts.mjs';
 import {SweepDivAlertMonitor,SWEEP_DIV_DEFAULT_SYMBOLS} from './sweep_div_alerts.mjs';
 import {OnchainWhaleMonitor} from './onchain_whale.mjs';
 import {CrimePumpRadar,summarizeBingxWhaleCvd} from './crime_radar.mjs';
@@ -390,6 +391,7 @@ const venuePositionsReader=realBingxClient?.mode==='LIVE'
 // Manual trades on the real account (manual_ledger.mjs, user 2026-11-17 "수동 매매도 기록은 똑같이"): recorded from the
 // same venue snapshots, settled from BingX income, shown with the copy closes and totals marked 수동.
 let accountAlerts=null,realTrailing=null,realSafety=null,cvdSrMonitor=null,sweepDivMonitor=null,onchainWhaleMonitor=null,crimePumpRadar=null;
+let liqAlertMonitor=null;
 // Real-account margin usage alert (real_margin_alert.mjs, user decision 2026-11-24 17:34 "1번은 교차로 진행할건데"): the
 // last BingX balance read of the real copy client (equity, availableMargin, usedMargin, unrealizedProfit). Alert only.
 // Copy listener liveness (copy_listener_health.mjs, same decision "2번은 그대로 진행"): built below when the copy is on.
@@ -1310,6 +1312,26 @@ async function runRealPanicFlat(confirm){
   setTimeout(()=>{void continuousWhaleHunt()},120_000).unref?.();
  }
  }
+ // 청산 근접 알림 (liq_alerts.mjs; user 2026-12-02 10:25 KST): the 추정 청산맵 TOP 3 clusters (1h) of BTC/ETH/SOL and every
+ // real-account holding, read every 90 s under the public read budget; a message to the CVD Telegram channel when the mark
+ // comes within ±1 %. Alert only (no order, no score). Off with LIQ_ALERTS=off or without the CVD Telegram bot.
+ {
+  const liqCfg=parseLiqAlertConfig(process.env,{telegramConfigured:Boolean(CONFIG.tgCvdToken&&(CONFIG.tgCvdChat||String(CONFIG.tgChat||'').trim()))});
+  liqAlertMonitor=new LiqAlertMonitor({directory:storage.dir,config:liqCfg,sendText:sendCvdTelegram,log:(...a)=>console.warn('[LIQ_ALERT]',...a)});
+  const checkLiqAlerts=async()=>{
+   if(!liqAlertMonitor?.enabled)return;
+   try{
+    const v=venuePositionsReader?await venuePositionsReader.snapshot(realCopyPositions(),realScalpPositions()).catch(()=>null):null;
+    await liqAlertMonitor.checkOnce({heldPositions:Array.isArray(v?.venuePositions)?v.venuePositions:[],budget:publicReadBudget,
+     fetchDistribution:sym=>liqDistributionFor(sym,{interval:liqCfg.interval,budget:publicReadBudget})});
+   }catch(e){console.warn('[LIQ_ALERT]',e?.message||'ERROR')}
+  };
+  if(liqAlertMonitor.enabled){
+   setInterval(()=>{void checkLiqAlerts()},liqCfg.checkMs).unref?.();
+   const firstDelay=/^\d+$/.test(String(process.env.LIQ_ALERT_FIRST_DELAY_MS||'').trim())?Math.min(600000,Number(process.env.LIQ_ALERT_FIRST_DELAY_MS)):60000;
+   setTimeout(()=>{void checkLiqAlerts()},firstDelay).unref?.();
+  }
+ }
  if(COPY.mode==='LIVE'||scalpClient?.mode==='TESTNET'){
  const sendCrimeRadarTelegram=makeTopicTelegramSender(CONFIG.tgCrimeToken,CONFIG.tgCrimeChat,'CRIME_RADAR',sendOnchainTelegram);
  crimePumpRadar=new CrimePumpRadar({
@@ -1867,6 +1889,8 @@ async function uploadReport(force=false){
   try{const st=scalpExec.stats();report.pumpAlerts={...pumpBook.summary(),scalpTrades:st.byTrigger?.PUMP_ALERT??null,quickTrades:st.pumpQuick??null,quick:scalpExec.runtimeSummary().pumpQuick??null}}catch(e){console.warn('[REPORTS] pump',e.message)}
   // 실계좌 준비 점검: every group's criteria, values and the trade window measured (for a re-check on the same trades).
   try{report.liveReadiness=readyNotifier.status(readySummary())}catch(e){console.warn('[REPORTS] readiness',e.message)}
+  // 청산 근접 알림: on/off and why, settings, target symbols, recent alerts (no token or chat id).
+  try{if(liqAlertMonitor)report.liqAlerts=liqAlertMonitor.status()}catch(e){console.warn('[REPORTS] liqAlerts',e.message)}
   const r=await pushReport(REPORTS_DIR,report,{keyFile:fs.existsSync(REPORTS_KEY)?REPORTS_KEY:null,files:scalpExport?.files??{}});
   reportsDay=day;reportsHour=hourKey;reportsDirty=false;if(r.pushed)console.log('[REPORTS] 결과 업로드',r.day);
  }catch(e){console.error('[REPORTS]',e.message)}finally{reportsBusy=false}
@@ -3405,6 +3429,10 @@ const server=http.createServer(async(req,res)=>{
     return response(res,502,{ok:false,error:e?.message||'CVD_SR_FETCH_FAILED'});
    }
   }
+  // 청산 근접 알림 상태 (read-only; no secret values).
+  if(pathname==='/api/liq-alerts'&&req.method==='GET'){
+   return response(res,200,{ok:true,...(liqAlertMonitor?liqAlertMonitor.status():{enabled:false,reason:'NOT_READY',recent:[]})});
+  }
   if(pathname==='/api/sweep-div-alerts'&&req.method==='GET'){
    return response(res,200,{ok:true,monitoring:Boolean(sweepDivMonitor),...(sweepDivMonitor?sweepDivMonitor.status():{enabled:false,lastScanAt:0,lastScanSymbols:0,recentAlerts:[]})});
   }
@@ -3529,6 +3557,7 @@ const server=http.createServer(async(req,res)=>{
    try{
     const data=await fetchOrderflow(symbol,{interval,limit:LIQ_HEATMAP_DEFAULTS.columns+LIQ_HEATMAP_DEFAULTS.lookback,budget:publicReadBudget});
     const body=liqHeatmapFromOrderflow(data,{interval,book:liqSnapshotBook});
+    if(body.ok&&liqAlertMonitor)try{body.liqAlerts=liqAlertMonitor.status()}catch{}
     return response(res,body.ok?200:502,body.ok?body:{...body,symbol,interval});
    }catch(e){
     return response(res,502,{ok:false,symbol,interval,error:e?.message||'LIQ_HEATMAP_FETCH_FAILED'});

@@ -226,3 +226,24 @@ export function liqDistViewHTML(dist, { symbol = '', width = 720, loading = fals
     </div>${empty}
     ${liqDistTopHTML(dist)}`;
 }
+
+const LIQ_ALERT_OFF_KO = { OFF: 'LIQ_ALERTS=off', NO_CVD_TELEGRAM: 'CVD 텔레그램 미설정', NOT_READY: '준비 중' };
+const kstHm = at => {
+  try { return new Date(num(at)).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Seoul' }); } catch { return ''; }
+};
+/**
+ * One line under the 추정 청산맵 card: 청산 근접 알림 (server liq_alerts.mjs, /api/liq-heatmap `liqAlerts`) on/off, target
+ * count, band and the latest alert. Empty when the server sent no status.
+ */
+export function liqAlertLineHTML(st) {
+  if (!st || typeof st !== 'object') return '';
+  if (!st.enabled) {
+    return `<p class="lqd-alert-line off">청산 근접 알림 꺼짐 · ${esc(LIQ_ALERT_OFF_KO[st.reason] || st.reason || '설정 없음')}</p>`;
+  }
+  const last = Array.isArray(st.recent) ? st.recent[0] : null;
+  const lastTxt = last
+    ? `최근 알림 ${esc(String(last.symbol || '').replace(/USDT$/, ''))} ${last.side === 'LONG_LIQ' ? '롱' : '숏'} ${esc(lqdFmtPx(last.price))} 부근 (${esc(kstHm(last.at))})`
+    : '최근 알림 없음';
+  const n = num(st.symbolCount, 0);
+  return `<p class="lqd-alert-line on"><span aria-hidden="true">🔔</span> 청산 근접 알림 켜짐 · 대상 ${esc(n)}종목 · TOP ${esc(st.topN || 3)} 구간 ±${esc(st.proximityPct ?? 1)}% · ${lastTxt}</p>`;
+}
