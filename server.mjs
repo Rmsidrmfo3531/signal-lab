@@ -1877,7 +1877,7 @@ async function uploadReport(force=false){
   if(COPY.mode==='LIVE'){
    report.copyAudit=copyTrader.auditStatus();
    const cs=copyTrader.status();
-   report.copySizing={mode:cs.sizing,balanceBasis:cs.sizing==='MATCH_TRADER'?'TRADER_1X':cs.sizing==='BALANCE_RATIO'?'AVAILABLE_MARGIN':'FIXED_MARGIN',marginUSD:cs.marginUSD,traderBalanceUSD:cs.traderBalanceUSD,
+   report.copySizing={mode:cs.sizing,balanceBasis:cs.sizing==='BALANCE_RATIO'?'AVAILABLE_MARGIN':'FIXED_MARGIN',marginUSD:cs.marginUSD,traderBalanceUSD:cs.traderBalanceUSD,
     equityUSD:cs.funds?.equity??null,availableUSD:cs.funds?.available??null,
     ratioPct:cs.effectiveRatio!=null?+(cs.effectiveRatio*100).toFixed(2):null};
   }

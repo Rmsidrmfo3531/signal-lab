@@ -23,7 +23,7 @@ export const COPY_CONTROLS_DEFAULTS=Object.freeze({
  cooldownDailyLossPct:0,
  cooldownMinutes:120,
 });
-const VALID_SIZINGS=new Set(['MATCH_TRADER','BALANCE_RATIO','MIN_ORDER','FIRST_1USD']);
+const VALID_SIZINGS=new Set(['BALANCE_RATIO','MIN_ORDER','FIRST_1USD']);
 const VALID_EXEC_MODES=new Set(['INSTANT','MAKER_FIRST']);
 
 const KST_MS=9*3600000;
@@ -56,8 +56,8 @@ export class CopyControls{
   const saved=this.file&&fs.existsSync(this.file)?readStore(this.file):null;
   const savedVer=Number(saved?.version)||1;
   const rawSizing=typeof saved?.sizing==='string'&&VALID_SIZINGS.has(saved.sizing.toUpperCase())?saved.sizing.toUpperCase():null;
-  // User 2026-12-02: switch LIVE default to MATCH_TRADER (exact 1:1 trader quantity). One-time migration for v1/v2 live controls.
-  const savedSizing=String(fileName).includes('live')&&savedVer<3&&(rawSizing==='BALANCE_RATIO'||rawSizing==='FIRST_1USD')?null:rawSizing;
+  // User 2026-11-28: switch LIVE default to $1 fixed ladder (1·1·2·4·8). One-time migration for v1 live controls.
+  const savedSizing=String(fileName).includes('live')&&savedVer<2&&rawSizing==='BALANCE_RATIO'?null:rawSizing;
   const savedExec=typeof saved?.executionMode==='string'&&VALID_EXEC_MODES.has(saved.executionMode.toUpperCase())?saved.executionMode.toUpperCase():null;
   this.store={
    sizing:savedSizing,
@@ -88,7 +88,7 @@ export class CopyControls{
  #save(){
   if(!this.file)return;
   fs.mkdirSync(path.dirname(this.file),{recursive:true});
-  atomicWriteStore(this.file,{version:3,...this.store});
+  atomicWriteStore(this.file,{version:2,...this.store});
  }
 
  effectiveSizing(fallback='BALANCE_RATIO'){
@@ -213,7 +213,7 @@ export class CopyControls{
    if(patch.sizing===null||patch.sizing===''||String(patch.sizing).toUpperCase()==='DEFAULT')next.sizing=null;
    else{
     const sz=String(patch.sizing||'').trim().toUpperCase();
-    if(!VALID_SIZINGS.has(sz))throw err('sizing은 MATCH_TRADER, BALANCE_RATIO, MIN_ORDER, FIRST_1USD 중 하나여야 합니다');
+    if(!VALID_SIZINGS.has(sz))throw err('sizing은 BALANCE_RATIO, MIN_ORDER, FIRST_1USD 중 하나여야 합니다');
     next.sizing=sz;
    }
   }
