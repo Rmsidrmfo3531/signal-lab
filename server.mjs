@@ -87,6 +87,7 @@ import {LiqAlertMonitor,parseLiqAlertConfig,liqDistributionFor} from './liq_aler
 import {SweepDivAlertMonitor,SWEEP_DIV_DEFAULT_SYMBOLS} from './sweep_div_alerts.mjs';
 import {OnchainWhaleMonitor} from './onchain_whale.mjs';
 import {CrimePumpRadar,summarizeBingxWhaleCvd} from './crime_radar.mjs';
+import {fetchCrimeCatalyst} from './crime_catalyst.mjs';
 import {buildCopyAnalytics,exportCopyTradesCSV} from './copy_analytics.mjs';
 import {displaySymbol} from './public/symbol_display.js';
 import {readPositionMode,sideParams,positionSideFor} from './bingx_position_mode.mjs';
@@ -146,6 +147,7 @@ const CONFIG={
  crimeRadarEntryMaxLev:Math.max(1,Math.min(20,Math.round(Number(process.env.CRIME_RADAR_ENTRY_MAX_LEV)||3))),
  crimeRadarMaxOpen:Math.max(1,Math.min(10,Math.round(Number(process.env.CRIME_RADAR_MAX_OPEN)||3))),
  crimeRadarEntrySlPct:process.env.CRIME_RADAR_ENTRY_SL_PCT!==undefined?Math.max(0,Math.min(50,Number(process.env.CRIME_RADAR_ENTRY_SL_PCT)||0)):12,
+ crimeRadarAllowListing:/^(on|true|1|yes)$/i.test(String(process.env.CRIME_RADAR_ALLOW_LISTING_ENTRY||'').trim()),
  sweepDivAlerts:!['off','false','0','no'].includes(String(process.env.SWEEP_DIV_ALERTS||'on').trim().toLowerCase()),
  sweepDivSymbols:(process.env.SWEEP_DIV_SYMBOLS||'').split(',').map(s=>s.trim().toUpperCase()).filter(s=>/^[A-Z0-9]{4,25}$/.test(s)),
  // Paper entries / closes to Telegram (opt-in on the paper page; needs the bot token and chat ID above).
@@ -1351,6 +1353,7 @@ async function runRealPanicFlat(confirm){
    slPct:CONFIG.crimeRadarEntrySlPct,
   },
   getStrategyLongs:()=>scalpExec.store.open.filter(p=>p.crime&&p.direction==='LONG'&&p.status==='OPEN').map(p=>p.symbol),
+  checkCatalyst:sym=>fetchCrimeCatalyst(sym,{newsItems:state.news||[],allowListingLong:CONFIG.crimeRadarAllowListing}),
   onTradingScan:scan=>scalpExec.queueCrimeScan(scan,CONFIG.crimeRadarPollSec*1000),
   onCrimeEntry:async(cand,plan)=>{
    const markOf=async vs=>{
