@@ -177,6 +177,57 @@ function notCopiedWhy(e,when,all=[]){
 // Only the table scrolls horizontally; controls, headings and totals stay fixed.
 // tabindex makes the overflow region keyboard-scrollable on desktop.
 const scrollCopyTable=(table,label)=>`<div class="copy-table-scroll" role="region" aria-label="${esc(label)}" tabindex="0">${table}</div>`;
+/** Concise Korean entry reason text for a scalp position or closed record. */
+export function scalpEntrySummaryText(p){
+ if(!p||typeof p!=='object')return '';
+ if(p.scalpMeta?.reason)return String(p.scalpMeta.reason);
+ const sc=p.scalpScore||null,parts=[];
+ const px=v=>fin(v)&&Number(v)>0?String(+Number(v).toPrecision(5)):'';
+ if(p.sweepDiv){
+  const sw=p.sweepDiv;
+  parts.push(`스윕·다이버전스 ${sw.tfLabel||'4H'}${fin(sw.rsiPrev)&&fin(sw.rsiNow)?` RSI ${sw.rsiPrev}→${sw.rsiNow}`:''}`);
+ }else if(p.twoPct){
+  const sh=p.direction==='SHORT',bp=Number(p.twoPct.baseCandle?.bodyPct);
+  parts.push(`15m 2% 매매법${Number.isFinite(bp)?` (${sh?'음봉 −':'양봉 +'}${bp.toFixed(1)}%)`:''}`);
+ }else if(p.trigger==='PUMP_FADE_QUICK'){
+  parts.push(`급등 단타${fin(p.pumpQuick?.holdMin??p.quickHoldMin)?` (${p.pumpQuick?.holdMin??p.quickHoldMin}분)`:''}`);
+ }else if(p.trigger==='CRIME_RADAR'){
+  parts.push(`크라임 레이더${fin(p.crime?.score)?` (${p.crime.score}점)`:''}`);
+ }else if((p.kind==='ZONE_REVERSAL'||p.scalpKind==='ZONE_REVERSAL')&&p.zone?.tf){
+  const z=p.zone;
+  parts.push(`매물대 반전 (${String(z.tf).toUpperCase()} ${px(z.low)}~${px(z.high)})`);
+ }else{
+  const ev=p.evidence||null,sh=p.direction==='SHORT',tf=ev?.interval||p.interval||'5m';
+  if(ev&&fin(ev.movePct)){
+   const rej=ev.rejection==='WICK'?'꼬리':ev.rejection==='CLOSE_BEYOND_PREVIOUS'?'장악':'';
+   const ret=fin(ev.retracedPct)?` 되돌림 ${Math.round(Number(ev.retracedPct))}%${rej?`(${rej})`:''}`:'';
+   parts.push(`${tf} ${sh?'급등 +':'급락 −'}${Math.abs(Number(ev.movePct)).toFixed(1)}%${ret}`);
+  }else if(p.trigger==='PUMP_ALERT'){
+   parts.push('급등락 알림 역매매');
+  }
+  if(p.trend4h==='up'||p.trend4h==='down'||p.trend4h==='range'){
+   parts.push(`4H ${p.trend4h==='up'?'상승':p.trend4h==='down'?'하락':'횡보'}`);
+  }
+  const ofKo=String(sc?.orderflow?.summaryKo||'').trim();
+  if(ofKo)parts.push(ofKo);
+  if(Number(sc?.whaleBonus)>0)parts.push(`고래매물 +${sc.whaleBonus}점`);
+  if(!parts.length&&sc?.shortBreakdown)parts.push(String(sc.shortBreakdown));
+  else if(!parts.length&&sc?.summary){
+   const stripped=String(sc.summary).replace(/^\d+점\([^)]+\)\s*·\s*/,'').trim();
+   if(stripped)parts.push(stripped);
+  }
+ }
+ return parts.filter(Boolean).join(' · ');
+}
+function scalpScoreBadgeHTML(sc,S={}){
+ const score=sc&&fin(sc.score)?Number(sc.score):null;
+ const grade=score!=null?(sc.grade||scoreTier(score,{...(S||{}),minScore:sc.minScore??S?.minScore})||''):(sc?.grade||'');
+ if(score==null&&!grade)return '';
+ const gCls=['S','A+','A','B+','B'].includes(grade)?' grade-'+grade.toLowerCase().replace('+','-plus'):'';
+ const label=score!=null?`${esc(score)}점${grade?` ${esc(grade)}급`:''}`:`${esc(grade)}급`;
+ const title=sc?.summary?` title="${esc(sc.summary)}"`:'';
+ return `<span class="vp-badge tn-scalp-score${gCls}"${title}>${label}</span>`;
+}
 export function venuePositionsHTML(c,copyOpen=[]){
  if(!c||c.mode!=='LIVE'||!('venuePositions' in c||c.venuePositionsError))return '';
  const list=Array.isArray(c.venuePositions)?c.venuePositions:null;
@@ -230,13 +281,21 @@ export function venuePositionsHTML(c,copyOpen=[]){
  // Partial closes already realized on a still-open manual position, after fees (user 2026-11-30, BTW).
  const realizedTxt=p=>p.realizedOpen&&fin(p.realizedOpen.netUSD)&&(Number(p.realizedOpen.closes)>0||Number(p.realizedOpen.netUSD)!==0)
   ?`<small class="vp-realized" data-realized-open title="부분 청산·수수료·펀딩까지 거래소 자금 내역 기준">실현 <b class="${cls(p.realizedOpen.netUSD)}">${money(p.realizedOpen.netUSD)}</b> (수수료 포함${fin(p.realizedOpen.feeUSD)?` · 수수료 ${money(p.realizedOpen.feeUSD)}`:''})</small>`:'';
+ const lsSettings=c.liveScalp?.settings||{};
  const scalpMap=new Map((c.liveScalp?.positions||[]).filter(x=>x&&x.status!=='CLOSED').map(x=>[keyOf(x.symbol,x.direction),x]));
  const scalpInfo=p=>{
   if(p.origin!=='scalp')return null;
   const sp=scalpMap.get(keyOf(p.symbol,p.direction))||null;
   const sl=p.scalpLadder||sp?.ladderView||null;
+  const sm=p.scalpMeta||null;
   const openedAt=p.openedAt??sp?.openedAt??null;
-  if(!sl&&!openedAt)return null;
+  const scObj=sp?.scalpScore||(sm&&(fin(sm.score)||sm.grade)?{score:sm.score,grade:sm.grade,summary:sm.reason||''}:null);
+  const gradeBadgeHTML=scalpScoreBadgeHTML(scObj,lsSettings);
+  const summaryTxt=scalpEntrySummaryText(sp||p);
+  const chipsHTML=sp?.scalpScore?.breakdown?liveScalpReasonHTML(sp,lsSettings):'';
+  const entryWhyHTML=(summaryTxt||chipsHTML)
+   ?`<div class="vp-entry-why"><span class="vp-ladder-lbl">진입 이유</span><span class="vp-entry-why-txt">${summaryTxt?`<b>${esc(summaryTxt)}</b>`:''}${summaryTxt&&chipsHTML?' · ':''}${chipsHTML}</span></div>`:'';
+  if(!sl&&!openedAt&&!gradeBadgeHTML&&!entryWhyHTML)return null;
   let stepLabel='—',stripHTML='';
   if(sl?.runner){
    stepLabel='반익절 러너';
@@ -255,22 +314,23 @@ export function venuePositionsHTML(c,copyOpen=[]){
   }else if(sl&&fin(sl.step)&&fin(sl.of)){
    stepLabel=`${esc(sl.step)}/${esc(sl.of)}단계`;
   }
-  return {sl,openedAt,stepLabel,stripHTML};
+  const footerHTML=`${entryWhyHTML}${stripHTML}`;
+  return {sl,openedAt,stepLabel,stripHTML,gradeBadgeHTML,entryWhyHTML,footerHTML};
  };
- const row=p=>{const r=info(p),sc=scalpInfo(p),isMan=p.origin!=='copy'&&p.origin!=='scalp';const scMeta=sc?` · ${sc.stepLabel}${sc.openedAt?` · ${heldTxt({openedAt:sc.openedAt})}`:''}`:'';return `<li class="${isMan?'vp-manual':''}">${symTag(p.symbol)}${badge(p)}${stopBadge(p)}${trBadge(p)}${side(p.direction)}<span>${esc(p.leverage??'—')}배 ${mm(p)}</span><span>수량 ${esc(qtyFmt(p.size))} · 평단 ${px(p.avg)}</span><span class="muted">현재 ${px(p.mark)} · 증거금 ${usdv(p.margin)}${p.liquidation?` · 청산 ${px(p.liquidation)}`:''}${r?` · 추매 ${esc(r.adds||0)}회 · 부분청산 ${partialCount(r)} · ${heldTxt(r)}`:scMeta}</span><b class="${cls(p.unrealized)} end">${money(p.unrealized)} <small>${pct(p.roePct)}</small></b>${realizedTxt(p)}${sc?.stripHTML||''}${posActions(p)}</li>`};
+ const row=p=>{const r=info(p),sc=scalpInfo(p),isMan=p.origin!=='copy'&&p.origin!=='scalp';const scMeta=sc?` · ${sc.stepLabel}${sc.openedAt?` · ${heldTxt({openedAt:sc.openedAt})}`:''}`:'';return `<li class="${isMan?'vp-manual':''}">${symTag(p.symbol)}${badge(p)}${sc?.gradeBadgeHTML||''}${stopBadge(p)}${trBadge(p)}${side(p.direction)}<span>${esc(p.leverage??'—')}배 ${mm(p)}</span><span>수량 ${esc(qtyFmt(p.size))} · 평단 ${px(p.avg)}</span><span class="muted">현재 ${px(p.mark)} · 증거금 ${usdv(p.margin)}${p.liquidation?` · 청산 ${px(p.liquidation)}`:''}${r?` · 추매 ${esc(r.adds||0)}회 · 부분청산 ${partialCount(r)} · ${heldTxt(r)}`:scMeta}</span><b class="${cls(p.unrealized)} end">${money(p.unrealized)} <small>${pct(p.roePct)}</small></b>${realizedTxt(p)}${sc?.footerHTML||''}${posActions(p)}</li>`};
 
  const table=`<table class="copy-table vp-table vp-two-row only-desk">
   <colgroup><col style="width:26%"><col style="width:12%"><col style="width:12%"><col style="width:17%"><col style="width:18%"><col style="width:15%"></colgroup>
   <thead><tr><th>종목·구분</th><th>방향</th><th>배율</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th></tr></thead>
   <tbody>${list.map(p=>{
    const r=info(p),sc=scalpInfo(p),manual=p.origin!=='copy'&&p.origin!=='scalp'?' vp-manual':'';
-   const hasStrip=!!sc?.stripHTML;
+   const hasStrip=!!sc?.footerHTML;
    const addHead=sc?'추매 단계':'추매 · 부분청산';
    const addVal=sc?sc.stepLabel:`${r?esc(r.adds||0)+'회':'—'} · ${partialCount(r)}`;
    const heldVal=r?heldTxt(r):sc?.openedAt?heldTxt({openedAt:sc.openedAt}):'—';
-   const ladderRow=hasStrip?`<tr class="vp-ladder-row${manual}"><td colspan="5">${sc.stripHTML}</td></tr>`:'';
+   const ladderRow=hasStrip?`<tr class="vp-ladder-row${manual}"><td colspan="5">${sc.footerHTML}</td></tr>`:'';
    return `<tr class="vp-primary${manual}">
-    <td class="vp-symbol-cell" rowspan="${hasStrip?3:2}">${symTag(p.symbol,'vp-symbol')} ${badge(p)} ${stopBadge(p)} ${trBadge(p)}${posActions(p)}</td>
+    <td class="vp-symbol-cell" rowspan="${hasStrip?3:2}">${symTag(p.symbol,'vp-symbol')} ${badge(p)}${sc?.gradeBadgeHTML?` ${sc.gradeBadgeHTML}`:''} ${stopBadge(p)} ${trBadge(p)}${posActions(p)}</td>
     <td>${side(p.direction)}</td>
     <td>${esc(p.leverage??'—')}배 <small class="muted">${mm(p)}</small></td>
     <td class="num">${esc(qtyFmt(p.size))}</td><td class="num">${px(p.avg)}</td><td class="num">${px(p.mark)}</td>
@@ -589,13 +649,14 @@ export function liveScalpOpenHTML(ls,{now=Date.now()}={}){
  const table=`<table class="copy-table only-desk ls-open-table"><thead><tr><th>종목</th><th>배율</th><th>단계 · 추매</th><th>점수</th><th class="num">평단</th><th class="num">증거금 첫 → 지금</th><th class="num">다음 추매</th><th class="num">익절</th><th class="num">마지막 선</th><th>보유 · 정리</th><th class="num">미실현</th></tr></thead><tbody>${views.map(([p,v])=>`<tr><td>${symTag(p.symbol)} ${side(p.direction||'LONG')}${state(p)}</td><td>${v.leverage!=null?esc(v.leverage)+'배':'—'}</td><td>${esc(lsStepText(v))}</td><td>${lsGradeHTML(v)}</td><td class="num">${lsPx(v.avg)}</td><td class="num">${lsUsd(v.firstMarginUSD)} → ${lsUsd(v.marginUSD)}</td><td class="num">${v.lv?lsNextHTML(v,S):'—'}</td><td class="num">${tpText(v)}</td><td class="num">${lineText(v)}</td><td class="muted">${holdText(v)}</td><td class="num">${pnl(v)}</td></tr><tr class="ls-why-row"><td colspan="11" class="ls-why">진입 이유 — ${liveScalpReasonHTML(p,S)}</td></tr>`).join('')}</tbody></table>`;
  return `${head}<ul class="copy-list only-mob ls-open">${views.map(row).join('')}</ul>${scrollCopyTable(table,'실계좌 단타 보유 포지션')}`;
 }
-/** A live scalp close in 최근 종료: adds with the final ladder step, and the close reason in Korean (with its explanation). */
+/** A live scalp close in 최근 종료: adds with the final ladder step, close reason, and concise entry reason. */
 export function liveScalpCloseHTML(x,S={}){
  const L=x?.ladder,step=L&&Array.isArray(L.units)&&fin(L.filled)?`${Number(L.filled)}/${L.units.length} 단계`:'';
  const adds=fin(x?.adds)?Number(x.adds):L&&fin(L.filled)?Math.max(0,Number(L.filled)-1):0;
  const info=x?.closeReason?reasonInfo(x.closeReason,S):null,label=x?.closeReasonKo||info?.label||x?.closeReason||'';
  const why=label?(info?tipHTML(label,info.desc,`rz rz-c-${info.cat}`):esc(label)):'';
- return `<span class="ls-close">추매 ${esc(adds)}회${step?` · 최종 ${esc(step)}`:''}${why?`<span class="ls-close-why"> · ${why}</span>`:''}</span>`;
+ const entryWhy=scalpEntrySummaryText(x);
+ return `<span class="ls-close">추매 ${esc(adds)}회${step?` · 최종 ${esc(step)}`:''}${why?`<span class="ls-close-why"> · ${why}</span>`:''}${entryWhy?`<small class="ls-close-entry">진입 · ${esc(entryWhy)}</small>`:''}</span>`;
 }
 
 export function copyHTML(c){
@@ -787,7 +848,8 @@ export function copyHTML(c){
   return `<div class="trade-memo-line">${chips}${note}${btn}</div>`;
  };
  const lsS=c.liveScalp?.settings||{};
- const done=x=>`<li class="${isMan(x)?'vp-manual':''}"><span class="muted">${when(x.closedAt)}</span>${symTag(x.symbol)}${manBadge(x)}${side(x.direction)}${isScalp(x)?liveScalpCloseHTML(x,lsS):`<span>추매 ${esc(x.adds||0)}회</span>`}<span class="muted">${held(x.openedAt,x.closedAt)}</span>${x.theirPnlUSD!=null?`<small>트레이더 ${money(x.theirPnlUSD)}</small>`:''}${settlement(x)}<b class="${cls(netOf(x))} end">${result(x)}${netDetail(x,money)}</b>${manualMemo(x)}</li>`;
+ const scalpCloseBadge=x=>isScalp(x)?scalpScoreBadgeHTML(x.scalpScore??x.score,lsS):'';
+ const done=x=>`<li class="${isMan(x)?'vp-manual':''}"><span class="muted">${when(x.closedAt)}</span>${symTag(x.symbol)}${manBadge(x)}${scalpCloseBadge(x)}${side(x.direction)}${isScalp(x)?liveScalpCloseHTML(x,lsS):`<span>추매 ${esc(x.adds||0)}회</span>`}<span class="muted">${held(x.openedAt,x.closedAt)}</span>${x.theirPnlUSD!=null?`<small>트레이더 ${money(x.theirPnlUSD)}</small>`:''}${settlement(x)}<b class="${cls(netOf(x))} end">${result(x)}${netDetail(x,money)}</b>${manualMemo(x)}</li>`;
  // Entry failures and skips under the closes (user 2026-11-17 "코인 종목 / 롱,숏 / 진입 실패 이유"), 10 per page.
  const notesAll=(c.events||[]).filter(e=>['SKIPPED','ADD_SKIPPED','ERROR','STOP_NOT_SET','LATE_ENTRY','MANUAL_PROTECT_HOLD','MANUAL_ON_LANE','MANUAL_LINKED','MANUAL_RELEASED'].includes(e.type));
  // Collapsed by default, 5 per page (user 2026-11-18 "진입 실패·건너뜀 부분 너무 차지하는 비율이 크다").
@@ -802,7 +864,7 @@ export function copyHTML(c){
  const hasTheir=shown.some(x=>x.theirPnlUSD!=null);
  // Fits the panel without sideways scrolling (user 2026-12-01 "한눈에 보이도록 해줘 끝부분이 잘려있어"): fixed layout,
  // wrapping cells, no 트레이더 손익 column when no row has one.
- const closedTable=`<table class="copy-table only-desk closed-fit"><thead><tr><th>종료</th><th>종목</th><th>방향</th><th class="num">추매</th><th>보유 시간</th>${hasTheir?'<th class="num">트레이더 손익</th>':''}<th class="num">내 손익 <small>(수수료 포함)</small></th></tr></thead><tbody>${shown.map(x=>`<tr class="${isMan(x)?'vp-manual':''}"><td class="muted">${when(x.closedAt)}</td><td>${symTag(x.symbol)} ${manBadge(x)}${manualMemo(x)}</td><td>${side(x.direction)}</td><td class="num">${isScalp(x)?liveScalpCloseHTML(x,lsS):`${esc(x.adds||0)}회`}</td><td class="muted">${held(x.openedAt,x.closedAt)}</td>${hasTheir?`<td class="num">${x.theirPnlUSD!=null?money(x.theirPnlUSD):'—'}</td>`:''}<td class="num"><b class="${cls(netOf(x))}">${result(x)}</b>${netDetail(x,money)}${settlement(x)?`<br>${settlement(x)}`:''}</td></tr>`).join('')}</tbody></table>`;
+ const closedTable=`<table class="copy-table only-desk closed-fit"><thead><tr><th>종료</th><th>종목</th><th>방향</th><th class="num">추매</th><th>보유 시간</th>${hasTheir?'<th class="num">트레이더 손익</th>':''}<th class="num">내 손익 <small>(수수료 포함)</small></th></tr></thead><tbody>${shown.map(x=>`<tr class="${isMan(x)?'vp-manual':''}"><td class="muted">${when(x.closedAt)}</td><td>${symTag(x.symbol)} ${manBadge(x)}${scalpCloseBadge(x)?` ${scalpCloseBadge(x)}`:''}${manualMemo(x)}</td><td>${side(x.direction)}</td><td class="num">${isScalp(x)?liveScalpCloseHTML(x,lsS):`${esc(x.adds||0)}회`}</td><td class="muted">${held(x.openedAt,x.closedAt)}</td>${hasTheir?`<td class="num">${x.theirPnlUSD!=null?money(x.theirPnlUSD):'—'}</td>`:''}<td class="num"><b class="${cls(netOf(x))}">${result(x)}</b>${netDetail(x,money)}${settlement(x)?`<br>${settlement(x)}`:''}</td></tr>`).join('')}</tbody></table>`;
  // One time stamp per panel: the real-account page's (3 s refresh); the testnet page has its header time.
  const fresh=open.map(p=>p.markAt).filter(Boolean),updated=Math.max(f?.at||0,Number(c.venuePositionsAt)||0,...fresh);
  const deferredNote=c.deferredEntries>0?`<p class="copy-stamp">⏳ 업데이트 대기 중인 카피 신호 ${esc(c.deferredEntries)}건 (재시작 직후 처리)</p>`:'';
@@ -1010,6 +1072,10 @@ export function scalpPositionCardHTML(p,{allowClose=false,budget=null}={}){
  const scoreBadge=p.trigger!=='PUMP_ALERT'&&p.trigger!=='SWEEP_DIV'&&fin(p.scalpScore?.score)?`<span class="vp-badge tn-scalp-score${gradeClass}" title="${esc(p.scalpScore.summary||'')}">${esc(p.scalpScore.score)}점${p.scalpScore.grade?` ${esc(p.scalpScore.grade)}급`:''}${showMult?` · ${esc(p.scalpScore.sizeMult)}x`:''}</span>`:'';
  const ofJump=p.symbol?`<button type="button" class="vp-act-btn" data-open-orderflow="${esc(p.symbol)}" title="이 종목의 호가·CVD·청산맵(FireCharts 호가 히트맵·금액대별 새우~고래 CVD) 보기">수급/CVD</button>`:'';
  const status=p.status&&p.status!=='OPEN'?p.status:null;
+ const hasCustomWhy=Boolean(p.sweepDiv||p.twoPct||(p.kind==='ZONE_REVERSAL'&&p.zone?.tf));
+ const entrySummary=!hasCustomWhy?scalpEntrySummaryText(p):'';
+ const entryChips=!hasCustomWhy&&p.scalpScore?.breakdown?liveScalpReasonHTML(p,{}):'';
+ const entryWhyLine=!hasCustomWhy&&(entrySummary||entryChips)?`<p class="copy-rules tn-zone tn-entry-why">진입 이유 · ${entrySummary?`<b>${esc(entrySummary)}</b>`:''}${entrySummary&&entryChips?' · ':''}${entryChips}</p>`:'';
  return `<article class="paper-trade live-position tn-scalp-card${status?' live-warn':''}">
  <header><b>${esc(p.symbol)}</b>${p.trigger==='CRIME_RADAR'||p.trigger==='PUMP_ALERT'||p.trigger==='PUMP_FADE_QUICK'||p.trigger==='SWEEP_DIV'||p.kind==='ZONE_REVERSAL'||p.kind==='SWEEP_DIV'?scalpBadge(p.kind,p.trigger,p.pumpQuick?.holdMin):''}${side(p.direction||'LONG')}${scoreBadge}${scaleBadge}${ofJump}<span>${fin(p.leverage)?esc(p.leverage)+'배 교차':'배율 —'} · BingX</span>${status?`<span class="live-state s-${esc(status)}">${esc(LIVE_STATUS[status]??status)}</span>`:''}</header>
  <div class="paper-trade-values live-values">
@@ -1018,7 +1084,7 @@ export function scalpPositionCardHTML(p,{allowClose=false,budget=null}={}){
   ${fin(nextAdd)&&Number(nextAdd)>0?`<span>다음 추매<b>${px(nextAdd)}</b></span>`:''}`:`${p.stopLossEnabled===false?'<span>자동 손절<b>없음</b></span>':`<span>손절가<b>${px(p.stop)}</b>${p.breakevenMoved?'<small>1차 목표 뒤 본전</small>':''}</span>`}
   <span class="tp-cell">목표<b>${tgt}</b></span>
   <span>${p.stopLossEnabled===false?'한도 계산 위험':'위험'}<b>${tnUsd(riskVal)}</b></span>`}
- </div>${p.sweepDiv?(()=>{const sw=p.sweepDiv,tierKo=sw.tier==='TOP'?'⭐ 최우수':sw.tier==='STRONG'?'✅ 우수':'✅ 유효',emaKo=sw.belowEma200===true?'EMA200 아래 하락추세':sw.belowEma200===false?'EMA200 위':'';return `<p class="copy-rules tn-zone">스윕·다이버전스 · ${esc(sw.tfLabel||'4H')} ${tierKo}${emaKo?` · ${emaKo}`:''}${fin(sw.rsiPrev)&&fin(sw.rsiNow)?` · RSI ${esc(sw.rsiPrev)}→${esc(sw.rsiNow)}`:''}${fin(sw.sweepLevel)?` · 기준선 ${px(sw.sweepLevel)}`:''}${fin(sw.riskPct)?` · 손절 +${esc(Number(sw.riskPct).toFixed(2))}%`:''} · 2R 고정 익절</p>`})():''}${p.twoPct?(()=>{const sh=p.direction==='SHORT',tpLbl=p.twoPct.tpSource==='ATH_BREAKOUT_RR'?'신고점 돌파 목표':p.twoPct.tpSource==='ATL_BREAKDOWN_RR'?'신저점 이탈 목표':sh?'일봉(1D) 지지':'일봉(1D) 저항';return `<p class="copy-rules tn-zone">15m 2% 매매법 · 기준 ${sh?'음봉':'양봉'} ${fin(p.twoPct.baseCandle?.bodyPct)?`${sh?'−':'+'}${esc(Number(p.twoPct.baseCandle.bodyPct).toFixed(1))}%`:'—'}${fin(p.twoPct.stopDistPct)?` · ${sh?'윗꼬리':'아래꼬리'} 손절 ${sh?'+':'−'}${esc(Number(p.twoPct.stopDistPct).toFixed(2))}%`:''} · ${tpLbl}${fin(p.twoPct.netRR)?` · 손익비 1:${esc(Number(p.twoPct.netRR).toFixed(2))}`:''}</p>`})():''}${p.kind==='ZONE_REVERSAL'&&p.zone?.tf?`<p class="copy-rules tn-zone">매물대 반전 · ${esc(String(p.zone.tf).toUpperCase())} 매물대 ${px(p.zone.low)}~${px(p.zone.high)}${fin(p.zone.sharePct)?` · 거래량 ${esc(Number(p.zone.sharePct).toFixed(1))}% · ${esc(p.zone.rank)}위`:''}${fin(p.zone.distPct)&&p.zone.distPct>0?` · ${esc(Number(p.zone.distPct).toFixed(2))}% 거리`:''}</p>`:''}
+ </div>${p.sweepDiv?(()=>{const sw=p.sweepDiv,tierKo=sw.tier==='TOP'?'⭐ 최우수':sw.tier==='STRONG'?'✅ 우수':'✅ 유효',emaKo=sw.belowEma200===true?'EMA200 아래 하락추세':sw.belowEma200===false?'EMA200 위':'';return `<p class="copy-rules tn-zone">스윕·다이버전스 · ${esc(sw.tfLabel||'4H')} ${tierKo}${emaKo?` · ${emaKo}`:''}${fin(sw.rsiPrev)&&fin(sw.rsiNow)?` · RSI ${esc(sw.rsiPrev)}→${esc(sw.rsiNow)}`:''}${fin(sw.sweepLevel)?` · 기준선 ${px(sw.sweepLevel)}`:''}${fin(sw.riskPct)?` · 손절 +${esc(Number(sw.riskPct).toFixed(2))}%`:''} · 2R 고정 익절</p>`})():''}${p.twoPct?(()=>{const sh=p.direction==='SHORT',tpLbl=p.twoPct.tpSource==='ATH_BREAKOUT_RR'?'신고점 돌파 목표':p.twoPct.tpSource==='ATL_BREAKDOWN_RR'?'신저점 이탈 목표':sh?'일봉(1D) 지지':'일봉(1D) 저항';return `<p class="copy-rules tn-zone">15m 2% 매매법 · 기준 ${sh?'음봉':'양봉'} ${fin(p.twoPct.baseCandle?.bodyPct)?`${sh?'−':'+'}${esc(Number(p.twoPct.baseCandle.bodyPct).toFixed(1))}%`:'—'}${fin(p.twoPct.stopDistPct)?` · ${sh?'윗꼬리':'아래꼬리'} 손절 ${sh?'+':'−'}${esc(Number(p.twoPct.stopDistPct).toFixed(2))}%`:''} · ${tpLbl}${fin(p.twoPct.netRR)?` · 손익비 1:${esc(Number(p.twoPct.netRR).toFixed(2))}`:''}</p>`})():''}${p.kind==='ZONE_REVERSAL'&&p.zone?.tf?`<p class="copy-rules tn-zone">매물대 반전 · ${esc(String(p.zone.tf).toUpperCase())} 매물대 ${px(p.zone.low)}~${px(p.zone.high)}${fin(p.zone.sharePct)?` · 거래량 ${esc(Number(p.zone.sharePct).toFixed(1))}% · ${esc(p.zone.rank)}위`:''}${fin(p.zone.distPct)&&p.zone.distPct>0?` · ${esc(Number(p.zone.distPct).toFixed(2))}% 거리`:''}</p>`:''}${entryWhyLine}
  ${allowClose&&p.status==='OPEN'&&p.size>0&&p.id?testnetCloseButton('scalp',p.id,p):''}
  </article>`;
 }
@@ -1055,6 +1121,7 @@ export function testnetCloses(o){
  const sc=(o?.scalp?.closed||[]).map(x=>{
   const adds=fin(x.adds)?Math.max(0,Number(x.adds)):x.scaleIn?.version===2?Math.max(0,Number(x.scaleIn.count)||0):x.scaleIn?.fillQty>0?1:Array.isArray(x.addTargets)?x.addTargets.length:0;
   return {kind:'scalp',scalpKind:x.kind||'MOVE_REVERSAL',trigger:x.trigger??null,quickHoldMin:x.pumpQuick?.holdMin??null,key:x.id,symbol:x.symbol,direction:x.direction||'LONG',openedAt:x.openedAt||x.createdAt,closedAt:x.closedAt,reason:x.closeReasonKo||x.closeReason,adds,
+   evidence:x.evidence??null,trend4h:x.trend4h??null,interval:x.interval??null,zone:x.zone??null,twoPct:x.twoPct??null,sweepDiv:x.sweepDiv??null,crime:x.crime??null,
    netUSD:x.netUSD??null,source:x.netSource==='EXCHANGE'?'EXCHANGE':'ESTIMATE',r:x.rMultiple??null,leverage:x.leverage,margin:x.margin,scalpScore:x.scalpScore??x.score??null,capitalBasisUSD:x.capitalBasisUSD??null,initialRiskUSD:x.initialRiskUSD??x.riskUSD??null,initialMarginUSD:x.initialMarginUSD??x.margin?.initialUSD??x.marginUSD??null};
  });
  return [...sig,...sc].sort((a,b)=>(Number(b.closedAt)||0)-(Number(a.closedAt)||0));
@@ -1096,10 +1163,11 @@ export function testnetClosedHTML(o){
  const pages=Math.max(1,Math.ceil(all.length/TESTNET_PAGE_SIZE)),page=Math.min(tnPage,pages-1),shown=all.slice(page*TESTNET_PAGE_SIZE,page*TESTNET_PAGE_SIZE+TESTNET_PAGE_SIZE);
  const pager=pages>1?`<div class="copy-pager"><button type="button" class="outline-btn small" data-tn-page="-1"${page===0?' disabled':''}>‹ 이전</button><span class="muted">총 ${all.length}건 · ${page+1} / ${pages}쪽</span><button type="button" class="outline-btn small" data-tn-page="1"${page>=pages-1?' disabled':''}>다음 ›</button></div>`:'';
  const del=x=>x.kind==='signal'&&x.deletable?` <button type="button" class="ghost small" data-live-delete="${esc(x.key)}">삭제</button>`:x.kind==='scalp'&&x.key?` <button type="button" class="ghost small" data-scalp-delete="${esc(x.key)}">삭제</button>`:'';
- const scoreTag=x=>x.trigger!=='PUMP_ALERT'&&x.trigger!=='SWEEP_DIV'&&fin(x.scalpScore?.score)?` <small class="vp-badge" title="${esc(x.scalpScore.summary||'')}">${esc(x.scalpScore.score)}점 ${esc(x.scalpScore.grade||'')}급</small>`:'';
+ const scoreTag=x=>x.trigger!=='PUMP_ALERT'&&x.trigger!=='SWEEP_DIV'&&fin(x.scalpScore?.score)?` ${scalpScoreBadgeHTML(x.scalpScore)}`:'';
  const tag=x=>`${x.kind==='scalp'?scalpBadge(x.scalpKind,x.trigger,x.quickHoldMin):TN_BADGE[x.kind]}${scoreTag(x)}${x.test?' <small class="muted">시험(합계 제외)</small>':''}`;
- const li=x=>`<li class="tn-${x.kind}"><span class="muted">${tnWhen(x.closedAt)}</span><b>${esc(x.symbol)}</b>${tag(x)}${side(x.direction)}<span>${esc(x.reason||'')}</span><span class="muted">${tnHeld(x.openedAt,x.closedAt)}</span>${x.kind==='scalp'?`<span>${tnLeverage(x.leverage)}</span><span>추매 ${esc(x.adds??0)}회</span><small>증거금 ${tnScalpMargin(x.margin)}</small>`:fin(x.adds)?`<span>추매 ${esc(x.adds)}회</span>`:''}<b class="${tnCls(x.netUSD)} end">${tnResult(x)}</b>${del(x)}</li>`;
- const table=`<table class="copy-table only-desk"><thead><tr><th>종료</th><th>구분</th><th>종목</th><th>방향</th><th>보유</th><th>배율</th><th class="num">증거금</th><th class="num">추매</th><th>사유</th><th class="num">손익</th></tr></thead><tbody>${shown.map(x=>`<tr class="tn-${x.kind}"><td class="muted">${tnWhen(x.closedAt)}</td><td>${tag(x)}</td><td><b>${esc(x.symbol)}</b></td><td>${side(x.direction)}</td><td class="muted">${tnHeld(x.openedAt,x.closedAt)}</td><td>${tnLeverage(x.leverage)}</td><td class="num">${tnScalpMargin(x.margin)}</td><td class="num">${tnAdds(x.adds)}</td><td class="tn-reason">${esc(x.reason||'')}</td><td class="num"><b class="${tnCls(x.netUSD)}">${tnResult(x)}</b>${del(x)}</td></tr>`).join('')}</tbody></table>`;
+ const entryNote=x=>{if(x.kind!=='scalp')return '';const t=scalpEntrySummaryText(x);return t?`<small class="ls-close-entry">진입 · ${esc(t)}</small>`:''};
+ const li=x=>`<li class="tn-${x.kind}"><span class="muted">${tnWhen(x.closedAt)}</span><b>${esc(x.symbol)}</b>${tag(x)}${side(x.direction)}<span>${esc(x.reason||'')}</span>${entryNote(x)}<span class="muted">${tnHeld(x.openedAt,x.closedAt)}</span>${x.kind==='scalp'?`<span>${tnLeverage(x.leverage)}</span><span>추매 ${esc(x.adds??0)}회</span><small>증거금 ${tnScalpMargin(x.margin)}</small>`:fin(x.adds)?`<span>추매 ${esc(x.adds)}회</span>`:''}<b class="${tnCls(x.netUSD)} end">${tnResult(x)}</b>${del(x)}</li>`;
+ const table=`<table class="copy-table only-desk"><thead><tr><th>종료</th><th>구분</th><th>종목</th><th>방향</th><th>보유</th><th>배율</th><th class="num">증거금</th><th class="num">추매</th><th>사유</th><th class="num">손익</th></tr></thead><tbody>${shown.map(x=>`<tr class="tn-${x.kind}"><td class="muted">${tnWhen(x.closedAt)}</td><td>${tag(x)}</td><td><b>${esc(x.symbol)}</b></td><td>${side(x.direction)}</td><td class="muted">${tnHeld(x.openedAt,x.closedAt)}</td><td>${tnLeverage(x.leverage)}</td><td class="num">${tnScalpMargin(x.margin)}</td><td class="num">${tnAdds(x.adds)}</td><td class="tn-reason">${esc(x.reason||'')}${entryNote(x)}</td><td class="num"><b class="${tnCls(x.netUSD)}">${tnResult(x)}</b>${del(x)}</td></tr>`).join('')}</tbody></table>`;
  return `<ul class="copy-list only-mob">${shown.map(li).join('')}</ul>${scrollCopyTable(table,'테스트넷 종료 거래')}${pager}`;
 }
 /** Totals over both strategies (server testnetStats) and the 신호 / 단타 / 스윕·다이버전스 breakdown line. */

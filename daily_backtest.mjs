@@ -89,7 +89,7 @@ export function loadRecentScalpSignals(directory, {
   return out.length > maxSignals ? out.slice(-maxSignals) : out;
 }
 
-/** Pure TRADER_LADDER [2,2,4,8] + Strategy E + 3rd/4th adverse delay replay on 5m bars ($100 normalized budget). */
+/** Pure TRADER_LADDER [2,2,4,6] + Strategy E + 3rd/4th adverse delay replay on 5m bars ($100 normalized budget). */
 export function simulateLadderReplay(sig, bars, {
   tpNetPct = 0.8,
   partialPct = 30,
@@ -98,16 +98,19 @@ export function simulateLadderReplay(sig, bars, {
   runnerMaxMin = 120,
   maxHoldMin = 360,
   delay34 = true,
+  units = [2, 2, 4, 6],
+  spacingMinPct = 3.0,
 } = {}) {
   const dir = sig?.direction === 'LONG' ? 1 : sig?.direction === 'SHORT' ? -1 : 0;
   const entry = Number(sig?.plan?.entry);
   if (!dir || !(entry > 0) || !Array.isArray(bars) || !bars.length) return null;
   const lev = Math.min(10, Math.max(5, Number(sig.plan?.leverage) || 10));
-  const spacingPct = Number(sig.plan?.spacingPct) || 2.5;
+  const spacingCap = (0.45 * 75) / lev;
+  const spacingPct = Math.min(spacingCap, Math.max(spacingMinPct, Number(sig.plan?.spacingPct) || 0));
   const sess = sessionOfTs(sig.at);
   const totalBudget = 100 * (sess === 'EUROPE' ? euMult : 1.0);
-  const units = [2, 2, 4, 8];
-  const unitM = totalBudget / 16;
+  const totalU = units.reduce((a, b) => a + b, 0) || 14;
+  const unitM = totalBudget / totalU;
   const fee = 0.0006, reserve = 0.0004;
 
   let filled = 1, margin = units[0] * unitM, qty = (margin * lev) / entry, avg = entry, lastFill = entry;

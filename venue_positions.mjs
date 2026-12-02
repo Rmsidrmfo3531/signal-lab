@@ -64,6 +64,56 @@ export function ledgerOwnQty(p){
  q=Number(q.toFixed(12));return q>=0?q:null;
 }
 
+/** Compact Korean entry metadata (score, grade, human-readable entry reason) for a scalp position. */
+export function scalpEntryMeta(s){
+ if(!s||typeof s!=='object')return null;
+ const sc=s.scalpScore&&typeof s.scalpScore==='object'?s.scalpScore:null;
+ const score=sc&&sc.score!=null&&String(sc.score).trim()!==''&&Number.isFinite(Number(sc.score))?Number(sc.score):null;
+ const grade=sc?.grade?String(sc.grade):null;
+ const effectiveMult=sc&&Number.isFinite(Number(sc.effectiveMult))?Number(sc.effectiveMult):null;
+ const session=sc?.session?.labelKo?String(sc.session.labelKo):null;
+ const parts=[];
+ const px=v=>Number.isFinite(Number(v))&&Number(v)>0?String(+Number(v).toPrecision(5)):'';
+ if(s.sweepDiv){
+  const sw=s.sweepDiv;
+  parts.push(`스윕·다이버전스 ${sw.tfLabel||'4H'}${Number.isFinite(Number(sw.rsiPrev))&&Number.isFinite(Number(sw.rsiNow))?` RSI ${sw.rsiPrev}→${sw.rsiNow}`:''}`);
+ }else if(s.twoPct){
+  const sh=s.direction==='SHORT',bp=Number(s.twoPct.baseCandle?.bodyPct);
+  parts.push(`15m 2% 매매법${Number.isFinite(bp)?` (${sh?'음봉 −':'양봉 +'}${bp.toFixed(1)}%)`:''}`);
+ }else if(s.trigger==='PUMP_FADE_QUICK'){
+  parts.push(`급등 단타${Number.isFinite(Number(s.pumpQuick?.holdMin))?` (${s.pumpQuick.holdMin}분)`:''}`);
+ }else if(s.trigger==='CRIME_RADAR'){
+  parts.push(`크라임 레이더${Number.isFinite(Number(s.crime?.score))?` (${s.crime.score}점)`:''}`);
+ }else if(s.kind==='ZONE_REVERSAL'&&s.zone?.tf){
+  const z=s.zone;
+  parts.push(`매물대 반전 (${String(z.tf).toUpperCase()} ${px(z.low)}~${px(z.high)})`);
+ }else{
+  const ev=s.evidence||null,sh=s.direction==='SHORT';
+  const tf=ev?.interval||s.interval||'5m';
+  if(ev&&Number.isFinite(Number(ev.movePct))){
+   const rej=ev.rejection==='WICK'?'꼬리':ev.rejection==='CLOSE_BEYOND_PREVIOUS'?'장악':'';
+   const ret=Number.isFinite(Number(ev.retracedPct))?` 되돌림 ${Math.round(Number(ev.retracedPct))}%${rej?`(${rej})`:''}`:'';
+   parts.push(`${tf} ${sh?'급등 +':'급락 −'}${Math.abs(Number(ev.movePct)).toFixed(1)}%${ret}`);
+  }else if(s.trigger==='PUMP_ALERT'){
+   parts.push('급등락 알림 역매매');
+  }
+  if(s.trend4h==='up'||s.trend4h==='down'||s.trend4h==='range'){
+   parts.push(`4H ${s.trend4h==='up'?'상승':s.trend4h==='down'?'하락':'횡보'}`);
+  }
+  const ofKo=String(sc?.orderflow?.summaryKo||'').trim();
+  if(ofKo)parts.push(ofKo);
+  if(Number(sc?.whaleBonus)>0)parts.push(`고래매물 +${sc.whaleBonus}점`);
+  if(!parts.length&&sc?.shortBreakdown)parts.push(String(sc.shortBreakdown));
+  else if(!parts.length&&sc?.summary){
+   const stripped=String(sc.summary).replace(/^\d+점\([^)]+\)\s*·\s*/,'').trim();
+   if(stripped)parts.push(stripped);
+  }
+ }
+ const reason=parts.filter(Boolean).join(' · ')||null;
+ if(score==null&&!grade&&!reason)return null;
+ return {score,grade,reason,effectiveMult,session};
+}
+
 /** Marks each venue row copy (an OPEN copy-ledger position), scalp (an OPEN live scalp position),
  * or manual (anything else). A one-way row holding a copy and a manual entry in the same direction counts as copy;
  * such a row carries manualQty (venue size minus the copy ledger's own quantity, at least half a lot step) so the
@@ -84,7 +134,8 @@ export function tagOrigins(rows,copyPositions=[],scalpPositions=[]){
     runner:L.runner?{bePrice:L.runner.bePrice??null,trailPct:L.runner.trailPct??null,peakPrice:L.runner.peakPrice??null}:null,
     plannedAdds:ladderPlannedAdds(s),
    }:null;
-   return {...r,origin:'scalp',...(s.symbol?{symbol:s.symbol}:{}),...(s.openedAt?{openedAt:s.openedAt}:{}),...(scalpLadder?{scalpLadder}:{})};
+   const scalpMeta=scalpEntryMeta(s);
+   return {...r,origin:'scalp',...(s.symbol?{symbol:s.symbol}:{}),...(s.openedAt?{openedAt:s.openedAt}:{}),...(scalpLadder?{scalpLadder}:{}),...(scalpMeta?{scalpMeta}:{})};
   }
   return {...r,origin:'manual'};
  });
