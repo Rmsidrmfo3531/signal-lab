@@ -387,6 +387,7 @@ export function scalpExecConfig(env=process.env){
   maxSpreadPct:n('SCALP_MAX_SPREAD_PCT',0,0,5),
   preFundingWindowMin:n('SCALP_PRE_FUNDING_WINDOW_MIN',0,0,60),
   preFundingExtremePct:n('SCALP_PRE_FUNDING_EXTREME_PCT',0,0,5),
+  catalystGuard:!['off','false','0','no'].includes(String(env.SCALP_CATALYST_GUARD??'on').trim().toLowerCase()),
   scaleInRetrySlippagePct:n('SCALP_SCALE_IN_RETRY_SLIP_PCT',SCALP_REPEAT_SCALE_IN.retrySlippagePct,0.1,3)};
 }
 
@@ -394,10 +395,10 @@ export const SCALP_LIVE_CONFIRM_TOKEN='REAL_MONEY_SCALP';
 // Real-account scalp sizing and management = the testnet's (user 2026-12-01 09:31 / 09:35 "(나) 매매 방식까지 테스트넷과 똑같이:
 // 카피식 추매와 한 코인 20% 한도까지 맞춥니다", "리스크 감수를 할거고 남은 증거금을 실시간으로 계산해서 매매를 하도록 해", "진행해 이제"):
 // TRADER_LADDER by default (SCALP_LIVE_MANAGEMENT=CURRENT goes back), 20 % per coin / 60 % in all (testnet SCALP_MAX_MARGIN_PCT /
-// SCALP_MAX_TOTAL_MARGIN_PCT defaults), sized on the account's available margin read at every entry and add, no $ cap.
-// The live-only rails (double opt-in, 40 % free margin, 3 % day loss, 85 % ROE venue stop, spread / funding guards,
+// SCALP_MAX_TOTAL_MARGIN_PCT defaults), sized on the account's available margin read at every entry and add, capped at $2,500 by default (user 2026-12-03).
+// The live-only rails (double opt-in, 20 % free margin, 10 % day loss, 85 % ROE venue stop, spread / funding guards,
 // no pump trades) are unchanged.
-export const SCALP_LIVE_DEFAULTS=Object.freeze({management:SCALP_MANAGEMENTS.LADDER,capitalBasis:'AVAILABLE',balanceCapUSD:0,maxMarginPct:40,maxTotalMarginPct:90});
+export const SCALP_LIVE_DEFAULTS=Object.freeze({management:SCALP_MANAGEMENTS.LADDER,capitalBasis:'AVAILABLE',balanceCapUSD:2500,maxMarginPct:40,maxTotalMarginPct:90});
 export const SCALP_LIVE_SCORE_TIER_MULTS=Object.freeze({B:0.5,'B+':0.75,A:1.0,'A+':1.25,S:1.4});
 export const SCALP_LIVE_LADDER_STEPS=Object.freeze([2,2,4,6]);
 /** SCALP_LIVE_CAPITAL_BASIS: AVAILABLE (default; the free margin now) or EQUITY (the account equity). Anything else = AVAILABLE,
@@ -423,7 +424,7 @@ export const SCALP_LIVE_SIZING_ENV=Object.freeze(`SCALP_LIVE_MANAGEMENT SCALP_LI
  SCALP_LIVE_MAX_SPREAD_PCT SCALP_LIVE_PRE_FUNDING_WINDOW_MIN SCALP_LIVE_PRE_FUNDING_EXTREME_PCT SCALP_LIVE_SCALE_IN_MARKET_FALLBACK SCALP_LIVE_SCALE_IN_RETRY_SLIP_PCT SCALP_LIVE_PUMP_ALERTS
  SCALP_LIVE_LADDER_STEPS SCALP_LIVE_LADDER_SPACING_MIN_PCT SCALP_LIVE_LADDER_SPACING_ATR_MULT SCALP_LIVE_LADDER_CAP_SHARE SCALP_LIVE_LADDER_TP_PCT SCALP_LIVE_LADDER_PARTIAL_TRAIL SCALP_LIVE_LADDER_PARTIAL_PCT SCALP_LIVE_LADDER_TRAIL_PCT SCALP_LIVE_SESSION_EU_MULT SCALP_LADDER_PARTIAL_PCT SCALP_LADDER_TRAIL_PCT SCALP_LADDER_RUNNER_MAX_HOLD_MIN
  SCALP_STOP_LOSS SCALP_EMERGENCY_STOP_ROE_PCT SCALP_LADDER_SPACING_MIN_PCT SCALP_LADDER_TP_PCT SCALP_LADDER_MAX_HOLD_MIN SCALP_LADDER_MAKER_WAIT_MS SCALP_LEVERAGE SCALP_ADAPTIVE_LEVERAGE
- SCALP_MIN_SCORE SCALP_SCORE_TIERS SCALP_SCORE_TIER_SIZING SCALP_SESSION_WEIGHTING SCALP_SESSION_EU_MULT SCALP_SESSION_US_MULT SCALP_MAKER_ENTRY SCALP_MAKER_EXIT SCALP_RISK_PCT`.split(/\s+/).filter(Boolean));
+ SCALP_MIN_SCORE SCALP_SCORE_TIERS SCALP_SCORE_TIER_SIZING SCALP_SESSION_WEIGHTING SCALP_SESSION_EU_MULT SCALP_SESSION_US_MULT SCALP_MAKER_ENTRY SCALP_MAKER_EXIT SCALP_RISK_PCT SCALP_CATALYST_GUARD`.split(/\s+/).filter(Boolean));
 
 /** Dedicated real-money scalp config (default OFF): requires BOTH SCALP_LIVE_MODE=LIVE AND SCALP_LIVE_CONFIRM=REAL_MONEY_SCALP.
  * Completely independent from testnet SCALP_EXEC_MODE so testnet verification runs undisturbed alongside live pilot rails. */
@@ -442,7 +443,7 @@ export function scalpLiveExecConfig(env=process.env){
   mode,
   refused,
   allowLive:mode==='LIVE',
-  // 0 = no $ cap (user 2026-12-01): the basis below is the whole available margin at that moment.
+  // Default $2,500 cap (user 2026-12-03); set SCALP_LIVE_CAPITAL_CAP_USD=0 for uncapped available margin.
   balanceCapUSD:n('SCALP_LIVE_CAPITAL_CAP_USD',SCALP_LIVE_DEFAULTS.balanceCapUSD,0,1e7),
   capitalBasis:scalpLiveCapitalBasis(env.SCALP_LIVE_CAPITAL_BASIS),
   minScore:n('SCALP_LIVE_MIN_SCORE',base.minScore,0,100),
@@ -798,14 +799,14 @@ function scalpCloseReasonLabel(x){
 }
 
 export class ScalpExecutor{
- constructor({config,client=null,contracts=async()=>new Map(),tickers=async()=>[],tickersFresh=null,candles=async()=>[],trendCandles=null,zoneCandles=null,orderflow=null,whaleZones=null,priceOf=async()=>null,markOf=async()=>null,bookOf=null,
+ constructor({config,client=null,contracts=async()=>new Map(),tickers=async()=>[],tickersFresh=null,candles=async()=>[],trendCandles=null,zoneCandles=null,orderflow=null,whaleZones=null,checkCatalyst=null,priceOf=async()=>null,markOf=async()=>null,bookOf=null,
   balance=async()=>null,isBusy=()=>false,gate=()=>({ok:true}),directory=null,fileName='scalp-store.json',journalFileName=SCALP_JOURNAL_FILE,signalsFileName=SCALP_SIGNALS_FILE,now=()=>Date.now(),log=()=>{},onEvent=()=>{},budget=null}){
   const isLiveAllowed=config?.mode==='LIVE'&&config?.allowLive===true;
   if(!SCALP_EXEC_MODES.includes(config?.mode)&&!isLiveAllowed)throw err('SCALP_TESTNET_ONLY',500);
   const expectedClientMode=isLiveAllowed?'LIVE':'TESTNET';
   if(client&&client.mode!==expectedClientMode)throw err('SCALP_TESTNET_ONLY',500);
   this.execMode=isLiveAllowed?'LIVE':'TESTNET';
-  Object.assign(this,{config,client,contracts,tickers,tickersFresh,candles,orderflow,whaleZones,priceOf,markOf,bookOf,balance,isBusy,gate,now,log,onEvent});
+  Object.assign(this,{config,client,contracts,tickers,tickersFresh,candles,orderflow,whaleZones,checkCatalyst,priceOf,markOf,bookOf,balance,isBusy,gate,now,log,onEvent});
   this.trendCandles=trendCandles??(symbol=>this.candles(symbol,'4h',301));
   // 4H / 1D candles for the volume zones (BingX public market data, the scan's paced queue); cached per symbol and
   // timeframe until the next candle of that timeframe closes.
@@ -828,7 +829,7 @@ export class ScalpExecutor{
   if(this.#management()===SCALP_MANAGEMENTS.LADDER&&!(Number(this.store.managementSince[SCALP_MANAGEMENTS.LADDER])>0))this.store.managementSince[SCALP_MANAGEMENTS.LADDER]=this.now();
   this.armed=false;this.entryRevision=0;this.reserved=new Set();this.reservedDirections=new Map();this.universe=[];this.universeAt=0;this.trendCache=new Map();this.lastScanBucket=null;this.lastScan=null;
   this.reversalWatch=new Map();this.pumpWatch=new Map();this.quickQueue=new Map();this.crimeQueue=[];
-  this.wyckoffCache=new Map();
+  this.wyckoffCache=new Map();this.catalystCache=new Map();
   this.scanning=false;this.reconciling=false;this.lastReconcileAt=0;this.cooldownUntil=0;this.funds=null;
   // Trade journal (scalp_journal.mjs, user 2026-11-16 22:18): every finished trade, never truncated; the stats
   // header is computed over it (the in-store closed list stays capped). Detected signals go to their own file.
@@ -1855,6 +1856,17 @@ export class ScalpExecutor{
      return skip('PRE_FUNDING_EXTREME',`펀딩 ${ratePct>=0?'+':''}${ratePct.toFixed(3)}% · 정산 ${leftMin}분 전`);
     }
    }
+   if(this.config.catalystGuard!==false&&typeof this.checkCatalyst==='function'){
+    const cat=await this.#catalystCheck(u.symbol);
+    if(cat&&this.cur)this.cur.catalyst={kind:cat.kind,labelKo:cat.labelKo??null,headline:cat.headlines?.[0]?.title??null};
+    const head=cat?.headlines?.[0]?.title?` — ${String(cat.headlines[0].title).slice(0,90)}`:'';
+    if(det.direction==='SHORT'&&(cat?.kind==='BULLISH'||cat?.kind==='LISTING')){
+     return skip('CATALYST_BULLISH_NO_SHORT',`${cat.labelKo||'호재/상장'}${head}`);
+    }
+    if(det.direction==='LONG'&&cat?.kind==='BEARISH'){
+     return skip('CATALYST_BEARISH',`${cat.labelKo||'악재'}${head}`);
+    }
+   }
    if(!skipScore&&!againstTrend&&Math.abs(effectiveMult-1)>1e-6){
     const scaled=planScalpOrder({det,price,contract:c,equity:funds.equity,available:funds.available,
      usedMargin:shared?.marginUSD??this.#usedMargin(),totalMarginCapUSD:shared?.marginCapUSD,leverage:lev,
@@ -1882,6 +1894,19 @@ export class ScalpExecutor{
    return await this.#enter(u,det,c,plan,key,{revision,equity:funds.equity});
   }catch(e){return skip(e?.code==='HTTP_429'?'HTTP_429':'ENTRY_SETUP_FAILED',e?.code||e?.message)}
   finally{this.reserved.delete(u.symbol);this.reservedDirections.delete(u.symbol);this.reservedRisk.delete(u.symbol)}
+ }
+ async #catalystCheck(symbol){
+  if(typeof this.checkCatalyst!=='function')return null;
+  const now=this.now(),cached=this.catalystCache?.get(symbol);
+  if(cached&&now-cached.at<15*60000)return cached.res;
+  try{
+   const res=await withTimeout(Promise.resolve().then(()=>this.checkCatalyst(symbol)),3000,null);
+   if(res&&res.checked!==false){
+    if(this.catalystCache.size>300)this.catalystCache.clear();
+    this.catalystCache.set(symbol,{at:now,res});
+   }
+   return res;
+  }catch{return null}
  }
  /** The TRADER_LADDER plan of an entry (scalp_ladder.mjs): 4-step 2·2·4·8 (16 units) on 50% of per-symbol cap (A=1.0x),
   * scaled by grade tier (0.75x..1.4x) and EU session (0.5x), hard-capped under full per-symbol cap, shared room, and 90% free margin. */
@@ -4295,7 +4320,7 @@ export class ScalpExecutor{
     pumpQuickMarginUSD:c.pumpQuickMarginUSD??PUMP_QUICK_DEFAULTS.marginUSD,pumpQuickLeverage:c.pumpQuickLeverage??PUMP_QUICK_DEFAULTS.leverage,pumpQuickMaxDelaySec:c.pumpQuickMaxDelaySec??PUMP_QUICK_DEFAULTS.maxDelaySec,
     twoPctLeverage:c.twoPctLeverage??TWO_PCT_DEFAULTS.leverage,twoPctMinBodyPct:c.twoPctMinBodyPct??TWO_PCT_DEFAULTS.minBodyPct,twoPctMinNetRR:c.twoPctMinNetRR??TWO_PCT_DEFAULTS.minNetRR,twoPctPartialTpRR:c.twoPctPartialTpRR??TWO_PCT_DEFAULTS.partialTpRR,twoPctMaxTpRR:c.twoPctMaxTpRR??TWO_PCT_DEFAULTS.maxTpRR,twoPctMaxTpDistPct:c.twoPctMaxTpDistPct??TWO_PCT_DEFAULTS.maxTpDistPct,twoPctMinStopPct:c.twoPctMinStopPct??TWO_PCT_DEFAULTS.minStopPct,twoPctMaxStopPct:c.twoPctMaxStopPct??TWO_PCT_DEFAULTS.maxStopPct,twoPctMaxStopRoePct:c.twoPctMaxStopRoePct??TWO_PCT_DEFAULTS.maxStopRoePct,twoPctWatchMin:c.twoPctWatchMin??TWO_PCT_DEFAULTS.watchMin,twoPctLossCooldownMin:c.twoPctLossCooldownMin??TWO_PCT_DEFAULTS.lossCooldownMin,twoPctWinCooldownMin:c.twoPctWinCooldownMin??TWO_PCT_DEFAULTS.winCooldownMin,
     minScore:c.minScore??SCALP_SCORE_DEFAULTS.minScore,highScore:c.highScore??SCALP_SCORE_DEFAULTS.highScore,highScoreSizeMult:c.highScoreSizeMult??SCALP_SCORE_DEFAULTS.highSizeMult,scoreTierSizing:c.scoreTierSizing!==false,scoreTiers:{...(c.scoreTiers??SCALP_SCORE_TIERS)},scoreTierMults:{...(c.scoreTierMults??SCALP_SCORE_TIER_MULTS)},scoreUnifiedMove:c.scoreUnifiedMove!==false,maxScaleInAdds:c.maxScaleInAdds??2,
-    emergencyStopRoePct:c.emergencyStopRoePct??75,hardStopRoePct:c.hardStopRoePct??0,minFreeAccountMarginPct:c.minFreeAccountMarginPct??0,maxSpreadPct:c.maxSpreadPct??0,preFundingWindowMin:c.preFundingWindowMin??0,preFundingExtremePct:c.preFundingExtremePct??0,scaleInRetrySlippagePct:c.scaleInRetrySlippagePct??SCALP_REPEAT_SCALE_IN.retrySlippagePct,scaleInMarketFallback:c.scaleInMarketFallback!==false,
+    emergencyStopRoePct:c.emergencyStopRoePct??75,hardStopRoePct:c.hardStopRoePct??0,minFreeAccountMarginPct:c.minFreeAccountMarginPct??0,maxSpreadPct:c.maxSpreadPct??0,preFundingWindowMin:c.preFundingWindowMin??0,preFundingExtremePct:c.preFundingExtremePct??0,catalystGuard:c.catalystGuard!==false,scaleInRetrySlippagePct:c.scaleInRetrySlippagePct??SCALP_REPEAT_SCALE_IN.retrySlippagePct,scaleInMarketFallback:c.scaleInMarketFallback!==false,
     defensiveAddRoePct:c.defensiveAddRoePct??40,defensiveBouncePct:c.defensiveBouncePct??0.4,defensiveForceRoePct:c.defensiveForceRoePct??55,scaleInMinStepPct:c.scaleInMinStepPct??SCALP_REPEAT_SCALE_IN.minStepPct,scaleInMaxStepPct:c.scaleInMaxStepPct??SCALP_REPEAT_SCALE_IN.maxStepPct,scaleInSteps:SCALP_REPEAT_SCALE_IN.stepRs.slice(0,2),scaleInMults:SCALP_REPEAT_SCALE_IN.qtyMultipliers.slice(0,2),
     orderflowBoost:c.orderflowBoost!==false,orderflowOiBonus:c.orderflowOiBonus??5,orderflowCvdBonus:c.orderflowCvdBonus??5,orderflowCvdSizeMult:c.orderflowCvdSizeMult??1.5,
     whaleCvd:c.whaleCvd!==false,whaleCvdBonus:c.whaleCvdBonus??WHALE_CVD_DEFAULTS.bonus,whaleCvdMinSharePct:c.whaleCvdMinSharePct??WHALE_CVD_DEFAULTS.minSharePct,whaleCvdScale:c.whaleCvdScale??'auto',whaleCvdMaxPages:c.whaleCvdMaxPages??WHALE_CVD_DEFAULTS.maxPages,whaleCvdWindowMin:WHALE_CVD_DEFAULTS.maxWindowMs/60000,whaleCvdMinPurpleUSD:WHALE_CVD_DEFAULTS.minPurpleUSD,whaleCvdFixedPurpleUSD:100_000,whaleCvdFixedBrownUSD:1_000_000,

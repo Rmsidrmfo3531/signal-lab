@@ -74,11 +74,11 @@ function makeExec({v,env={},live=true,balance={equity:2000,available:1600},clock
 const addOrders=v=>v.calls.filter(c=>/L\d+n\d+/.test(c.clientOrderId||'')&&String(c.reduceOnly)!=='true');
 const nextAddMark=p=>+(Math.floor(p.ladder.lastFill*(1-p.ladder.spacingPct/100)*100)/100-.02).toFixed(2);
 
-test('defaults: TRADER_LADDER, AVAILABLE basis, no $ cap, 40 % / 90 % / max 3 open (2 when adding); the live-only rails unchanged; OFF without the double opt-in',()=>{
- assert.deepEqual({...SCALP_LIVE_DEFAULTS},{management:'TRADER_LADDER',capitalBasis:'AVAILABLE',balanceCapUSD:0,maxMarginPct:40,maxTotalMarginPct:90});
+test('defaults: TRADER_LADDER, AVAILABLE basis, $2,500 cap, 40 % / 90 % / max 3 open (2 when adding); the live-only rails unchanged; OFF without the double opt-in',()=>{
+ assert.deepEqual({...SCALP_LIVE_DEFAULTS},{management:'TRADER_LADDER',capitalBasis:'AVAILABLE',balanceCapUSD:2500,maxMarginPct:40,maxTotalMarginPct:90});
  const c=scalpLiveExecConfig({SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN});
  const t=scalpExecConfig({});
- assert.equal(c.management,'TRADER_LADDER');assert.equal(c.liveLadder,true);assert.equal(c.capitalBasis,'AVAILABLE');assert.equal(c.balanceCapUSD,0);
+ assert.equal(c.management,'TRADER_LADDER');assert.equal(c.liveLadder,true);assert.equal(c.capitalBasis,'AVAILABLE');assert.equal(c.balanceCapUSD,2500);
  assert.equal(c.maxMarginPct,40);assert.equal(c.maxTotalMarginPct,90);assert.equal(c.ladderCapShare,0.80);
  for(const k of ['ladderMaxHoldMin','ladderMakerWaitMs','emergencyStopRoePct','scoreTierSizing','sessionWeighting','stopLossEnabled'])assert.deepEqual(c[k],t[k],k);
  assert.deepEqual(c.ladderSteps,[2,2,4,6]);assert.equal(c.ladderSpacingMinPct,3.0);assert.equal(c.ladderSpacingAtrMult,1.1);
@@ -256,10 +256,12 @@ test('entry: the testnet ladder through the same code (40 % ceiling, LIVE capSha
  assert.ok(Math.abs(rt.ladderPositions[0].initialMarginUSD-(512*2/14))<.3);
 });
 
-test('the basis is the available margin itself, with no $500 cap any more; an explicit SCALP_LIVE_CAPITAL_CAP_USD still caps it',async()=>{
+test('the basis is the available margin capped at $2,500 by default; SCALP_LIVE_CAPITAL_CAP_USD=0 uncapped and explicit values override it',async()=>{
  const v=fakeVenue(),ex=makeExec({v,env:{SCALP_LIVE_DAILY_LOSS_PCT:'15'},balance:{equity:5000,available:4000}});
  await ex.scan(T0);const p=ex.store.open[0];
- assert.equal(p.capitalBasisUSD,4000,'no $500 cap any more');assert.ok(Math.abs(p.ladder.unitMarginUSD-(4000*.4*.8/14))<1e-4);
+ assert.equal(p.capitalBasisUSD,2500,'default $2,500 cap applies above $2,500 available');assert.ok(Math.abs(p.ladder.unitMarginUSD-(2500*.4*.8/14))<1e-4);
+ const v0=fakeVenue(),ex0=makeExec({v:v0,env:{SCALP_LIVE_DAILY_LOSS_PCT:'15',SCALP_LIVE_CAPITAL_CAP_USD:'0'},balance:{equity:5000,available:4000}});
+ await ex0.scan(T0);assert.equal(ex0.store.open[0].capitalBasisUSD,4000,'0 removes the cap');assert.ok(Math.abs(ex0.store.open[0].ladder.unitMarginUSD-(4000*.4*.8/14))<1e-4);
  const v2=fakeVenue(),ex2=makeExec({v:v2,env:{SCALP_LIVE_DAILY_LOSS_PCT:'15',SCALP_LIVE_CAPITAL_CAP_USD:'500'},balance:{equity:5000,available:4000}});
  await ex2.scan(T0);assert.equal(ex2.store.open[0].capitalBasisUSD,500,'an explicit cap still applies');
 });
@@ -390,7 +392,7 @@ test('day stop: closed trades only (unrealized left out), 10 % of the account eq
 });
 
 test('entry selection = the testnet: the live config differs only in the live-only rails, focused sizing/caps and its day stop, whatever the shared env says',()=>{
- const LIVE_ONLY=new Set(['mode','allowLive','liveLadder','capitalBasis','dailyRealizedLossPct',
+ const LIVE_ONLY=new Set(['mode','allowLive','liveLadder','capitalBasis','balanceCapUSD','dailyRealizedLossPct',
   'maxOpen','maxSameSide','maxOpenWhenAdding','maxMarginPct','maxTotalMarginPct',
   'hardStopRoePct','minFreeAccountMarginPct','maxSpreadPct','preFundingWindowMin','preFundingExtremePct','scaleInMarketFallback','scaleInRetrySlippagePct',
   'ladderSteps','ladderSpacingMinPct','ladderSpacingAtrMult','ladderCapShare','ladderTpNetPct','ladderPartialTrail','ladderPartialPct','ladderTrailPct','sessionEuMult','scoreTierMults','pumpQuick','pumpQuickSides','pumpStrategy','sweepDivTrade']);
@@ -605,5 +607,77 @@ test('scalp positions expose entry reason, score, and grade across venue_positio
  const tnClosed=testnetClosedHTML({closed:[],scalp:{closed:[closedRec]}});
  assert.match(tnClosed,/84점 A급/);assert.match(tnClosed,/진입 · 5m 급락 −13\.6% 되돌림 29%\(꼬리\)/);
 });
+
+test('pre-entry catalyst guard blocks counter-trend SHORT on bullish/listing news and LONG on bearish news, caches 15m, fails open, and respects SCALP_CATALYST_GUARD=off',async()=>{
+ function pump({lastOpen=(BUCKET-1)*I}={}){
+  const rows=[];let p=100;const push=(o,h,l,c,v)=>rows.push([0,o,h,l,c,v]);
+  for(let i=0;i<50;i++){const o=p,c=p+(i%2?.05:-.05);push(o,Math.max(o,c)+.1,Math.min(o,c)-.1,c,100);p=c}
+  for(let i=0;i<4;i++){const o=p,c=p+6/4;push(o,c+.1,o-.05,c,100*10*(i===3?1:.5));p=c}
+  push(p,p+.8,p-.15,p-.1,800);
+  return rows.map((r,i)=>{const t=lastOpen-(rows.length-1-i)*I;return [t,...r.slice(1,6).map(String),t+I-1,String(r[5]*r[4])]});
+ }
+ const PUMP_ENTRY=Number(pump().at(-1)[4]),PUMP_PX=+(PUMP_ENTRY-.02).toFixed(2);
+ const makeShortExec=({v,checkCatalyst,clock={t:T0},env={}})=>{
+  const config=scalpLiveExecConfig({...LIVE_ENV,SCALP_TREND_MODE:'off',...env});
+  const ex=new ScalpExecutor({config,client:v.client,contracts:async()=>new Map([['SOLUSDT',SOL]]),
+   tickers:async()=>[{symbol:'SOL-USDT',lastPrice:String(PUMP_PX),quoteVolume:'50000000'}],
+   candles:async(s,iv)=>iv==='5m'?pump({lastOpen:(Math.floor(clock.t/I)-1)*I}):iv==='1h'?hourly(clock.t):up4h(clock.t),
+   trendCandles:async()=>up4h(clock.t),zoneCandles:async()=>[],checkCatalyst,
+   priceOf:async()=>PUMP_PX,markOf:async()=>PUMP_PX,bookOf:async()=>({ok:true,bid:PUMP_PX-.01,ask:PUMP_PX+.01,mid:PUMP_PX}),
+   balance:async()=>({equity:2000,available:1600}),now:()=>clock.t,log:()=>{}});
+  ex.arm();return ex;
+ };
+ // 1) SHORT blocked on BULLISH (e.g. quantum news) + 15m cache verified
+ {const clock={t:T0},v=fakeVenue();let calls=0;
+  const ex=makeShortExec({v,clock,checkCatalyst:async()=>{calls++;return {checked:true,kind:'BULLISH',labelKo:'호재 확인',headlines:[{title:'SOL unveils post-quantum security upgrade'}]}}});
+  await ex.scan(clock.t);
+  assert.equal(ex.store.open.length,0);
+  assert.equal(ex.store.skips.at(-1).reason,'CATALYST_BULLISH_NO_SHORT');
+  assert.match(ex.store.skips.at(-1).detail,/post-quantum/);
+  assert.equal(calls,1);
+  // 5m later -> cached (no second lookup)
+  clock.t+=I;await ex.scan(clock.t);
+  assert.equal(calls,1,'cached within 15m');
+  assert.equal(ex.store.skips.at(-1).reason,'CATALYST_BULLISH_NO_SHORT');
+  // 16m after first lookup -> cache expires and re-fetches
+  clock.t+=3*I;await ex.scan(clock.t);
+  assert.equal(calls,2,'refreshed after 15m');
+ }
+ // 2) SHORT blocked on LISTING spike
+ {const v=fakeVenue();
+  const ex=makeShortExec({v,checkCatalyst:async()=>({checked:true,kind:'LISTING',labelKo:'거래소 상장 이슈 확인',headlines:[{title:'Upbit lists SOL KRW market'}]})});
+  await ex.scan(T0);
+  assert.equal(ex.store.open.length,0);
+  assert.equal(ex.store.skips.at(-1).reason,'CATALYST_BULLISH_NO_SHORT');
+ }
+ // 3) LONG blocked on BEARISH news, but allowed on BULLISH news
+ {const v=fakeVenue(),ex=makeExec({v});
+  ex.checkCatalyst=async()=>({checked:true,kind:'BEARISH',labelKo:'악재 확인',headlines:[{title:'SOL hack exploit alert'}]});
+  await ex.scan(T0);
+  assert.equal(ex.store.open.length,0);
+  assert.equal(ex.store.skips.at(-1).reason,'CATALYST_BEARISH');
+ }
+ {const v=fakeVenue(),ex=makeExec({v});
+  ex.checkCatalyst=async()=>({checked:true,kind:'BULLISH',labelKo:'호재 확인',headlines:[{title:'SOL partnership announced'}]});
+  await ex.scan(T0);
+  assert.equal(ex.store.open.length,1,'LONG allowed on bullish catalyst');
+ }
+ // 4) Fail-open when checkCatalyst throws
+ {const v=fakeVenue(),ex=makeExec({v});
+  ex.checkCatalyst=async()=>{throw Error('network down')};
+  await ex.scan(T0);
+  assert.equal(ex.store.open.length,1,'fail-open allows entry on catalyst error');
+ }
+ // 5) SCALP_CATALYST_GUARD=off bypasses checkCatalyst
+ {const v=fakeVenue(),ex=makeExec({v,env:{SCALP_CATALYST_GUARD:'off'}});
+  let called=false;
+  ex.checkCatalyst=async()=>{called=true;return {checked:true,kind:'BEARISH',labelKo:'악재 확인',headlines:[]}};
+  await ex.scan(T0);
+  assert.equal(called,false);
+  assert.equal(ex.store.open.length,1,'entry proceeds when catalyst guard is off');
+  assert.equal(ex.status().settings.catalystGuard,false);
+ }
+});
+
 
 

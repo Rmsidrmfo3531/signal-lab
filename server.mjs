@@ -649,6 +649,8 @@ scalpExec=new ScalpExecutor({config:SCALP_EXEC,client:scalpClient,
  orderflow:symbol=>fetchOrderflow(symbol,{interval:'5m',budget:publicReadBudget}),
  // 고래 매물대 (user 2026-11-25 09:51): Binance aggTrades on the shared public read budget, only for candidates a ±5 can move.
  whaleZones:(symbol,o)=>scalpWhaleZones(symbol,o),
+ // Pre-entry news/catalyst guard (user 2026-12-03): block counter-trend SHORT on bullish/listing news and LONG on bearish news.
+ checkCatalyst:symbol=>fetchCrimeCatalyst(symbol,{newsItems:state.news||[]}),
  // Entry price check: the BingX book mid, else a fresh BingX last price.
  priceOf:async(symbol,venueSymbol)=>{try{const b=await scalpMarket.book(symbol);if(b?.ok&&b.mid>0)return b.mid}catch{}return scalpLast(venueSymbol,3000)},
  markOf:venueSymbol=>scalpLast(venueSymbol,20000),
@@ -754,6 +756,7 @@ if(SCALP_LIVE_EXEC.mode==='LIVE'&&realBingxClient?.mode==='LIVE'){
   zoneCandles:(symbol,interval,limit)=>scalpMarket.klines(symbol,interval,limit),
   orderflow:symbol=>fetchOrderflow(symbol,{interval:'5m',budget:publicReadBudget}),
   whaleZones:(symbol,o)=>scalpWhaleZones(symbol,o),
+  checkCatalyst:symbol=>fetchCrimeCatalyst(symbol,{newsItems:state.news||[]}),
   bookOf:symbol=>scalpMarket.book(symbol),
   priceOf:async(symbol,venueSymbol)=>{try{const b=await scalpMarket.book(symbol);if(b?.ok&&b.mid>0)return b.mid}catch{}return scalpLast(venueSymbol,3000)},
   markOf:venueSymbol=>scalpLast(venueSymbol,20000),

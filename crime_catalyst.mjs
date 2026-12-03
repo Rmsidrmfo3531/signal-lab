@@ -7,9 +7,9 @@ const BEARISH_RE = /\b(delist(?:s|ed|ing)?|hack(?:ed|ing)?|exploit(?:ed|s)?|rug\
 
 const LISTING_RE = /(?:upbit|bithumb|coinone|korbit|binance|coinbase|okx|bybit|bitget|kucoin|gate\.io|업비트|빗썸|코인원|코빗|바이낸스|코인베이스)\s*[^.]{0,40}(?:list(?:s|ed|ing)?|perpetual|거래지원|신규\s*상장|원화\s*마켓|상장)|(?:new\s+listing|will\s+list|신규\s*상장|거래지원\s*안내|원화\s*마켓\s*추가|상장\s*공지)/i;
 
-const BULLISH_RE = /\b(partnership|partner(?:s|ed)?|mainnet|upgrade|buyback|token\s*burn|burn(?:s|ed|ing)?|etf|investment|funding\s*round|airdrop|integrat(?:e|ed|es|ion)|adoption|collaborat(?:e|ion)|launch(?:es|ed)?)\b|파트너십|협업|제휴|메인넷|업그레이드|바이백|소각|투자\s*유치|에어드랍|채택|출시/i;
+const BULLISH_RE = /\b(partnership|partner(?:s|ed)?|mainnet|upgrade|buyback|token\s*burn|burn(?:s|ed|ing)?|etf|investment|funding\s*round|airdrop|integrat(?:e|ed|es|ion)|adoption|collaborat(?:e|ion)|launch(?:es|ed)?|post[- ]?quantum|quantum[- ]?(?:resistant|safe|proof|computing|security)|quantum|strategic\s+reserve|treasury|institutional\s+(?:buy|buying|adoption|inflow)|rebrand(?:ing|ed)?|staking\s+(?:launch|live|approval)|rwa)\b|파트너십|협업|제휴|메인넷|업그레이드|바이백|소각|투자\s*유치|에어드랍|채택|출시|양자\s*내성|양자\s*컴|양자\s*보안|양자|전략\s*비축|기관\s*매수|현물\s*etf|리브랜딩|스테이킹\s*승인/i;
 
-const CRYPTO_CONTEXT_RE = /\b(crypto|token|coin|usdt|perp|futures|exchange|binance|upbit|bithumb|coinbase|bybit|okx|defi|blockchain|web3|listing|delist)\b|코인|토큰|가상자산|암호화폐|업비트|빗썸|바이낸스|상장|상폐|거래소|선물/i;
+const CRYPTO_CONTEXT_RE = /\b(crypto|token|coin|usdt|perp|futures|exchange|binance|upbit|bithumb|coinbase|bybit|okx|defi|blockchain|web3|listing|delist|quantum|etf)\b|코인|토큰|가상자산|암호화폐|업비트|빗썸|바이낸스|상장|상폐|거래소|선물|양자/i;
 
 /** Strip quote currency and 1000x/10000x contract prefixes to get the clean base ticker. */
 export function extractBaseTicker(symbol) {
@@ -182,8 +182,8 @@ export async function fetchCrimeCatalyst(symbol, {
   let fetchedAny = false;
 
   if (typeof fetchFn === 'function') {
-    const qEn = encodeURIComponent(`"${ticker}" (crypto OR token OR listing OR delist OR hack OR Binance OR Upbit)`);
-    const qKo = encodeURIComponent(`"${ticker}" (업비트 OR 빗썸 OR 상장 OR 상폐 OR 해킹 OR 호재 OR 악재)`);
+    const qEn = encodeURIComponent(`"${ticker}" (crypto OR token OR listing OR delist OR hack OR quantum OR ETF OR partnership OR upgrade)`);
+    const qKo = encodeURIComponent(`"${ticker}" (업비트 OR 빗썸 OR 상장 OR 상폐 OR 해킹 OR 호재 OR 악재 OR 양자 OR 업그레이드)`);
     const urls = [
       { source: 'GoogleNews-EN', url: `https://news.google.com/rss/search?q=${qEn}&hl=en-US&gl=US&ceid=US:en` },
       { source: 'GoogleNews-KR', url: `https://news.google.com/rss/search?q=${qKo}&hl=ko&gl=KR&ceid=KR:ko` },
