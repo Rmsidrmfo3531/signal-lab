@@ -13,7 +13,7 @@ const SCALP_OPENED = {
 };
 
 const CONFIRMED_OPENED = {
-  type: 'OPENED',
+  type: 'MANUAL_OPEN',
   symbol: 'BLESSUSDT',
   text: [
     '단타 | 신규 진입',
@@ -24,16 +24,43 @@ const CONFIRMED_OPENED = {
   ].join('\n'),
 };
 
-test('canonicalNoticeAction maps strategy and exchange-confirmed trade events to shared action keys', () => {
+const SCALP_PARTIAL_TP = {
+  type: 'SCALP_LIVE_PARTIAL_TAKE_PROFIT',
+  symbol: 'RIVERUSDT',
+  text: [
+    '💰 [단타] RIVERUSDT 숏 30% 부분 익절 확정',
+    '청산 52.521 · 잔여 122.551 (러너 트레일링 중)',
+  ].join('\n'),
+};
+
+const CONFIRMED_REDUCE = {
+  type: 'MANUAL_REDUCE',
+  symbol: 'RIVERUSDT',
+  text: [
+    '단타 | 부분 익절',
+    'RIVERUSDT · 🔴 숏 · 5배',
+    '청산 수량 52.521 · 잔여 122.551',
+    '순손익 +$1.12 (거래소 체결 · 수수료 포함, 펀딩 제외)',
+    '가용 증거금 1,531.2039 USDT',
+    '체결 2026-12-03 11:35:00 KST',
+  ].join('\n'),
+};
+
+test('canonicalNoticeAction maps MANUAL_* and strategy trade events to shared action keys', () => {
+  assert.equal(canonicalNoticeAction('MANUAL_OPEN'), 'OPENED');
   assert.equal(canonicalNoticeAction('SCALP_LIVE_OPENED'), 'OPENED');
   assert.equal(canonicalNoticeAction('COPY_OPENED'), 'OPENED');
+  assert.equal(canonicalNoticeAction('MANUAL_ADD'), 'ADDED');
   assert.equal(canonicalNoticeAction('SCALP_LIVE_SCALE_IN_FILLED'), 'ADDED');
+  assert.equal(canonicalNoticeAction('MANUAL_REDUCE'), 'REDUCED');
   assert.equal(canonicalNoticeAction('SCALP_LIVE_PARTIAL_TAKE_PROFIT'), 'REDUCED');
+  assert.equal(canonicalNoticeAction('PARTIAL_EXIT'), 'REDUCED');
+  assert.equal(canonicalNoticeAction('MANUAL_SETTLED'), 'CLOSED');
   assert.equal(canonicalNoticeAction('SCALP_LIVE_CLOSED'), 'CLOSED');
   assert.equal(canonicalNoticeAction('EXTERNAL_SIGNAL'), 'EXTERNAL_SIGNAL');
 });
 
-test('createLiveNoticeMerger merges SCALP_LIVE_OPENED + OPENED in both arrival orders with one shared tag', () => {
+test('createLiveNoticeMerger merges SCALP_LIVE_OPENED + MANUAL_OPEN in both arrival orders with one shared tag', () => {
   for (const [first, second] of [[SCALP_OPENED, CONFIRMED_OPENED], [CONFIRMED_OPENED, SCALP_OPENED]]) {
     const merger = createLiveNoticeMerger({ windowMs: 90_000 });
     const r1 = merger.merge(first, 1_000_000);
@@ -53,6 +80,26 @@ test('createLiveNoticeMerger merges SCALP_LIVE_OPENED + OPENED in both arrival o
     assert.match(r2.body, /가용 787\.75 USDT/);
     assert.doesNotMatch(r2.body, /BLESSUSDT · 🟢 롱 · 10배/);
     assert.doesNotMatch(r2.body, /평균 진입가/);
+  }
+});
+
+test('createLiveNoticeMerger merges SCALP_LIVE_PARTIAL_TAKE_PROFIT + MANUAL_REDUCE cleanly without duplicating qty', () => {
+  for (const [first, second] of [[SCALP_PARTIAL_TP, CONFIRMED_REDUCE], [CONFIRMED_REDUCE, SCALP_PARTIAL_TP]]) {
+    const merger = createLiveNoticeMerger({ windowMs: 90_000 });
+    const r1 = merger.merge(first, 2_000_000);
+    const r2 = merger.merge(second, 2_004_000);
+
+    assert.equal(r1.tag, 'live-RIVERUSDT-REDUCED');
+    assert.equal(r2.tag, 'live-RIVERUSDT-REDUCED');
+    assert.equal(r2.merged, true);
+    assert.equal(r2.renotify, false);
+    assert.equal(r2.playSound, false);
+
+    assert.equal(r2.title, '💰 [단타] RIVERUSDT 숏 30% 부분 익절 확정');
+    assert.match(r2.body, /청산 52\.521 · 잔여 122\.551 \(러너 트레일링 중\)/);
+    assert.match(r2.body, /순손익 \+\$1\.12 · 가용 1,531\.2 USDT/);
+    assert.doesNotMatch(r2.body, /청산 수량 52\.521/);
+    assert.doesNotMatch(r2.body, /RIVERUSDT · 🔴 숏 · 5배/);
   }
 });
 

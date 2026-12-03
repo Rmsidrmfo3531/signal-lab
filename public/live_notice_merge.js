@@ -1,20 +1,29 @@
-// Coalesces overlapping live Chrome notifications (e.g. SCALP_LIVE_OPENED + exchange-confirmed OPENED
-// for the same symbol & lifecycle action) into a single clean notification using a canonical tag.
+// Coalesces overlapping live Chrome notifications (e.g. SCALP_LIVE_OPENED + MANUAL_OPEN,
+// SCALP_LIVE_PARTIAL_TAKE_PROFIT + MANUAL_REDUCE, SCALP_LIVE_CLOSED + MANUAL_SETTLED)
+// for the same symbol & lifecycle action into a single clean notification using a canonical tag.
 
 const ACTION_MAP = Object.freeze({
   OPENED: 'OPENED',
+  MANUAL_OPEN: 'OPENED',
   SCALP_OPENED: 'OPENED',
   SCALP_LIVE_OPENED: 'OPENED',
   COPY_OPENED: 'OPENED',
   ADDED: 'ADDED',
+  MANUAL_ADD: 'ADDED',
   SCALP_SCALE_IN_FILLED: 'ADDED',
   SCALP_LIVE_SCALE_IN_FILLED: 'ADDED',
   COPY_ADDED: 'ADDED',
   REDUCED: 'REDUCED',
+  MANUAL_REDUCE: 'REDUCED',
+  PARTIAL_EXIT: 'REDUCED',
+  PARTIAL_TAKE_PROFIT: 'REDUCED',
+  SCALP_PARTIAL_EXIT: 'REDUCED',
+  SCALP_LIVE_PARTIAL_EXIT: 'REDUCED',
   SCALP_PARTIAL_TAKE_PROFIT: 'REDUCED',
   SCALP_LIVE_PARTIAL_TAKE_PROFIT: 'REDUCED',
   COPY_REDUCED: 'REDUCED',
   CLOSED: 'CLOSED',
+  MANUAL_SETTLED: 'CLOSED',
   SCALP_CLOSED: 'CLOSED',
   SCALP_LIVE_CLOSED: 'CLOSED',
   SCALP_EMERGENCY_ROE_STOP: 'CLOSED',
@@ -55,20 +64,29 @@ function compactUsdt(str) {
 
 function extractFillSummaryLines(fillLines, strategyBody) {
   const hasAvg = /평단|진입가/.test(strategyBody);
+  const hasQty = /수량\s*[+\d]|청산\s+[\d,]/.test(strategyBody);
   const compactParts = [];
   const extraLines = [];
 
   for (const raw of fillLines) {
     const line = compactUsdt(raw);
-    // Skip redundant symbol/direction/leverage header (already in strategy title)
+    // Skip redundant symbol/direction/leverage header or timestamp
     if (/^[A-Z0-9-]+\s*·\s*[🟢🔴]/.test(line)) continue;
-    // Extract quantity (strip redundant avg entry price if strategy body already shows 평단)
-    if (line.startsWith('수량 ')) {
-      const qtyPart = hasAvg ? line.split('·')[0].trim() : line;
-      compactParts.push(qtyPart);
+    if (/^체결\s+\d{4}-/.test(line)) continue;
+    // Skip redundant close qty if strategy already displays 청산 <qty>
+    if (line.startsWith('청산 수량 ')) {
+      if (!hasQty) compactParts.push(line);
       continue;
     }
-    if (line.startsWith('증거금 ')) {
+    // Extract quantity (strip redundant avg entry price if strategy body already shows 평단)
+    if (line.startsWith('수량 ')) {
+      if (!hasQty) {
+        const qtyPart = hasAvg ? line.split('·')[0].trim() : line;
+        compactParts.push(qtyPart);
+      }
+      continue;
+    }
+    if (line.startsWith('증거금 ') || line.startsWith('이번 증거금 ')) {
       compactParts.push(line);
       continue;
     }
@@ -76,7 +94,12 @@ function extractFillSummaryLines(fillLines, strategyBody) {
       compactParts.push(line.replace(/^가용 증거금 /, '가용 '));
       continue;
     }
-    if (/실현\s*손익|순손익|수수료/.test(line)) {
+    if (/^(순손익|실현\s*손익|손익)\s/.test(line)) {
+      const compactPnl = line.replace(/\s*\(거래소 체결[^)]*\)/, '').trim();
+      compactParts.unshift(compactPnl);
+      continue;
+    }
+    if (/수수료/.test(line)) {
       extraLines.push(line);
     }
   }
@@ -95,7 +118,7 @@ function mergeTwoNotices(strategyPart, fillPart) {
   const strategyBody = strat.lines.join('\n');
   const fillSummary = extractFillSummaryLines(fill.lines, strategyBody);
 
-  // Place the key ladder/step first line, then compact confirmed fill/margin line, then remaining strategy lines
+  // Place the key ladder/step first line, then compact confirmed fill/PnL/margin line, then remaining strategy lines
   const mergedLines = [];
   if (strat.lines.length) mergedLines.push(strat.lines[0]);
   for (const fl of fillSummary) mergedLines.push(fl);
