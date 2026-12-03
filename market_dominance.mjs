@@ -172,6 +172,184 @@ export function computeMarketBreadth(tickers,{eligibleSymbols=null,minQuoteVolum
  };
 }
 
+/** Convert a Map, iterable, or array of ticker/quote objects into a clean array. */
+function toQuoteList(quotesOrTickers){
+ if(!quotesOrTickers)return [];
+ if(quotesOrTickers instanceof Map)return [...quotesOrTickers.values()];
+ if(Array.isArray(quotesOrTickers))return quotesOrTickers;
+ if(typeof quotesOrTickers[Symbol.iterator]==='function')return [...quotesOrTickers];
+ return [];
+}
+
+function livePriceFrom(liveQuotes,symbol){
+ if(!liveQuotes)return null;
+ const q=liveQuotes instanceof Map?liveQuotes.get(symbol):liveQuotes[symbol];
+ const px=num(q?.price??q?.lastPrice??q);
+ return px!=null&&px>0?px:null;
+}
+
+/** Capture anchor prices (BTC, ETH, SOL, and top liquid alt basket) at the moment CoinGecko /global refreshes. */
+export function captureDominanceAnchorPrices(quotesOrTickers,{eligibleSymbols=null,minQuoteVolume=5_000_000,maxAlts=40,weightOf=null,now=Date.now()}={}){
+ const rows=toQuoteList(quotesOrTickers);
+ const allow=eligibleSymbols instanceof Set?eligibleSymbols:(Array.isArray(eligibleSymbols)&&eligibleSymbols.length?new Set(eligibleSymbols):null);
+ let btc=null,eth=null,sol=null;
+ const alts=[];
+ for(const r of rows){
+  const sym=String(r?.symbol||'').toUpperCase();
+  if(!sym.endsWith('USDT'))continue;
+  const price=num(r?.price??r?.lastPrice);
+  if(price==null||price<=0)continue;
+  const qv=num(r?.quoteVolume)??0;
+  if(sym==='BTCUSDT'){btc=price;continue}
+  if(sym==='ETHUSDT'){eth=price;continue}
+  if(sym==='SOLUSDT'){sol=price;continue}
+  if(allow&&!allow.has(sym))continue;
+  if(EXCLUDED_ALT_SYMBOLS.has(sym))continue;
+  if(qv>0&&qv<minQuoteVolume)continue;
+  const customW=typeof weightOf==='function'?num(weightOf(sym,price,qv)):null;
+  const weight=customW!=null&&customW>0?customW:Math.sqrt(Math.max(1,qv||1));
+  alts.push({symbol:sym,price,weight,qv});
+ }
+ if(btc==null)return null;
+ alts.sort((a,b)=>b.weight-a.weight||b.qv-a.qv);
+ return {
+  at:Number(now)||Date.now(),
+  btc,
+  eth,
+  sol,
+  alts:alts.slice(0,maxAlts).map(({symbol,price,weight})=>({symbol,price,weight})),
+ };
+}
+
+/**
+ * Mark-to-market real-time dominance projection from a CoinGecko anchor + live Binance WebSocket quotes.
+ * Scales BTC, ETH, SOL, and the non-major alt basket by their live price ratios since the anchor while holding
+ * stablecoin market caps flat ($1 peg), then re-normalizes shares to 100%. Returns the anchor unchanged if no
+ * live price has moved so static snapshots stay exact.
+ */
+export function projectLiveDominance(anchor,anchorPrices,liveQuotes,{now=Date.now()}={}){
+ if(!anchor||!Number.isFinite(anchor.btcDomPct)||!anchorPrices||!(anchorPrices.btc>0)||!liveQuotes)return anchor;
+ const btcNow=livePriceFrom(liveQuotes,'BTCUSDT');
+ if(btcNow==null)return anchor;
+ const rBtc=clamp(btcNow/anchorPrices.btc,0.5,2.0);
+ const ethNow=livePriceFrom(liveQuotes,'ETHUSDT');
+ const rEth=anchorPrices.eth>0&&ethNow!=null?clamp(ethNow/anchorPrices.eth,0.5,2.0):rBtc;
+ const solNow=livePriceFrom(liveQuotes,'SOLUSDT');
+ const rSol=anchorPrices.sol>0&&solNow!=null?clamp(solNow/anchorPrices.sol,0.5,2.0):rEth;
+
+ let altNum=0,altDen=0;
+ for(const a of Array.isArray(anchorPrices.alts)?anchorPrices.alts:[]){
+  const cur=livePriceFrom(liveQuotes,a.symbol);
+  if(cur==null||!(a.price>0)||!(a.weight>0))continue;
+  altNum+=a.weight*clamp(cur/a.price,0.5,2.0);
+  altDen+=a.weight;
+ }
+ const rOtherAlt=altDen>0?altNum/altDen:rEth;
+
+ if(Math.abs(rBtc-1)<1e-9&&Math.abs(rEth-1)<1e-9&&Math.abs(rSol-1)<1e-9&&Math.abs(rOtherAlt-1)<1e-9){
+  return anchor;
+ }
+
+ const btc0=anchor.btcDomPct;
+ const eth0=anchor.ethDomPct??0;
+ const sol0=anchor.solDomPct??0;
+ const usdt0=anchor.usdtDomPct??0;
+ const stable0=anchor.stableDomPct??usdt0;
+ const otherStable0=anchor.otherStableDomPct??Math.max(0,stable0-usdt0);
+ const alt0=anchor.altDomPct??Math.max(0,100-btc0-eth0-stable0);
+ const otherAlt0=anchor.otherAltDomPct??Math.max(0,alt0-sol0);
+
+ const mBtc=btc0*rBtc;
+ const mEth=eth0*rEth;
+ const mSol=sol0*rSol;
+ const mOtherAlt=otherAlt0*rOtherAlt;
+ const mUsdt=usdt0;
+ const mOtherStable=otherStable0;
+ const total=mBtc+mEth+mSol+mOtherAlt+mUsdt+mOtherStable;
+ if(!(total>0))return anchor;
+
+ const btc=mBtc/total*100;
+ const eth=mEth/total*100;
+ const sol=anchor.solDomPct!=null?mSol/total*100:null;
+ const usdt=anchor.usdtDomPct!=null?mUsdt/total*100:null;
+ const stable=(mUsdt+mOtherStable)/total*100;
+ const otherStable=Math.max(0,stable-(usdt??0));
+ const alt=Math.max(0,100-btc-eth-stable);
+ const otherAlt=Math.max(0,alt-(sol??0));
+ const exBtc=Math.max(0,100-btc-stable);
+ const totalMcapUSD=anchor.totalMcapUSD!=null?Math.round(anchor.totalMcapUSD*(total/100)):null;
+
+ return {
+  ...anchor,
+  at:Number(now)||Date.now(),
+  anchorAt:anchor.at,
+  liveEstimated:true,
+  btcDomPct:r2(btc),
+  ethDomPct:r2(eth),
+  solDomPct:sol!=null?r2(sol):null,
+  usdtDomPct:usdt!=null?r2(usdt):null,
+  stableDomPct:r2(stable),
+  otherStableDomPct:r2(otherStable),
+  altDomPct:r2(alt),
+  otherAltDomPct:r2(otherAlt),
+  exBtcDomPct:r2(exBtc),
+  totalMcapUSD,
+ };
+}
+
+/** Merge live WebSocket quotes onto REST 24h tickers so market breadth reflects sub-second prices & 24h % changes. */
+export function mergeLiveTickers(rawTickers=[],liveQuotes=null){
+ const bySym=new Map();
+ for(const t of Array.isArray(rawTickers)?rawTickers:[]){
+  const sym=String(t?.symbol||'').toUpperCase();
+  if(!sym)continue;
+  bySym.set(sym,{...t,symbol:sym});
+ }
+ for(const q of toQuoteList(liveQuotes)){
+  const sym=String(q?.symbol||'').toUpperCase();
+  const price=num(q?.price??q?.lastPrice);
+  if(!sym||price==null||price<=0)continue;
+  const prev=bySym.get(sym);
+  const open24=num(q?.open24h);
+  let pct=null;
+  if(open24!=null&&open24>0){
+   pct=(price-open24)/open24*100;
+  }else if(num(q?.change)!=null){
+   pct=num(q.change);
+  }else if(prev){
+   const prevPx=num(prev.lastPrice??prev.price),prevPct=num(prev.priceChangePercent);
+   if(prevPx!=null&&prevPx>0&&prevPct!=null&&prevPct>-99){
+    const derivedOpen=prevPx/(1+prevPct/100);
+    if(derivedOpen>0)pct=(price-derivedOpen)/derivedOpen*100;
+   }
+  }
+  const qv=num(q?.quoteVolume)??num(prev?.quoteVolume);
+  if(pct!=null){
+   bySym.set(sym,{
+    ...(prev||{}),
+    symbol:sym,
+    lastPrice:String(price),
+    priceChangePercent:String(r2(pct)),
+    ...(qv!=null?{quoteVolume:String(qv)}:{}),
+   });
+  }
+ }
+ return [...bySym.values()];
+}
+
+/** Compute live cross-ratios (ETH/BTC, SOL/BTC, SOL/ETH) from live USDT quotes for real-time ratio card ticking. */
+export function computeLiveRatios(liveQuotes){
+ const btc=livePriceFrom(liveQuotes,'BTCUSDT');
+ const eth=livePriceFrom(liveQuotes,'ETHUSDT');
+ const sol=livePriceFrom(liveQuotes,'SOLUSDT');
+ const out={};
+ const fmt=v=>+Number(v).toPrecision(8);
+ if(btc>0&&eth>0)out.ETHBTC={price:fmt(eth/btc),inverse:fmt(btc/eth)};
+ if(btc>0&&sol>0)out.SOLBTC={price:fmt(sol/btc),inverse:fmt(btc/sol)};
+ if(eth>0&&sol>0)out.SOLETH={price:fmt(sol/eth),inverse:fmt(eth/sol)};
+ return Object.keys(out).length?out:null;
+}
+
 /** Combine global dominance & live breadth into a clear BTC-vs-Altcoin regime assessment. */
 export function buildMarketDominanceReport({global=null,history=[],tickers=[],eligibleSymbols=null,now=Date.now(),globalError=''}={}){
  const deltas=computeDominanceDeltas(global,history);

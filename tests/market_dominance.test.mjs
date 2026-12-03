@@ -7,10 +7,15 @@ import {
  appendDominanceHistory,
  computeDominanceDeltas,
  computeMarketBreadth,
+ captureDominanceAnchorPrices,
+ projectLiveDominance,
+ mergeLiveTickers,
+ computeLiveRatios,
  buildMarketDominanceReport,
  fetchGlobalDominance,
 } from '../market_dominance.mjs';
 import {renderDominanceHTML} from '../public/dominance_ui.js';
+import {patchLiveRatiosDOM} from '../public/market_ratios_ui.js';
 
 const NOW=1_764_000_000_000;
 
@@ -243,4 +248,98 @@ test('server.mjs, public/index.html, and public/styles.css wire the market domin
  assert.match(cssSrc,/\.dom-bar\{/);
  assert.match(cssSrc,/\.dom-stack\{/);
  assert.match(cssSrc,/\.dom-gauge-track\{/);
+ assert.match(serverSrc,/broadcastDominance/);
+ assert.match(serverSrc,/event: dominance\\ndata:/);
+ const appSrc=fs.readFileSync(path.join(root,'public/app.js'),'utf8');
+ const domUiSrc=fs.readFileSync(path.join(root,'public/dominance_ui.js'),'utf8');
+ const mrUiSrc=fs.readFileSync(path.join(root,'public/market_ratios_ui.js'),'utf8');
+ const hudSrc=fs.readFileSync(path.join(root,'public/mini_hud.js'),'utf8');
+ assert.match(appSrc,/addEventListener\('dominance'/);
+ assert.match(domUiSrc,/signal-lab:dominance/);
+ assert.match(mrUiSrc,/signal-lab:dominance/);
+ assert.match(hudSrc,/addEventListener\('dominance'/);
 });
+
+test('projectLiveDominance marks CoinGecko anchor to live WebSocket quotes in real time while keeping static snapshots exact',()=>{
+ const anchor=sampleGlobal(58.4,12.1,5.2,2.3);
+ const initQuotes=new Map([
+  ['BTCUSDT',{symbol:'BTCUSDT',price:100000,quoteVolume:30e9}],
+  ['ETHUSDT',{symbol:'ETHUSDT',price:3500,quoteVolume:15e9}],
+  ['SOLUSDT',{symbol:'SOLUSDT',price:200,quoteVolume:6e9}],
+  ['XRPUSDT',{symbol:'XRPUSDT',price:2.0,quoteVolume:4e9}],
+  ['DOGEUSDT',{symbol:'DOGEUSDT',price:0.4,quoteVolume:3e9}],
+ ]);
+ const anchorPrices=captureDominanceAnchorPrices(initQuotes,{now:NOW});
+ assert.equal(anchorPrices.btc,100000);
+ assert.equal(anchorPrices.alts.length,2);
+
+ // 1) Identical prices -> returns exact anchor unchanged
+ const unchanged=projectLiveDominance(anchor,anchorPrices,initQuotes,{now:NOW+3000});
+ assert.strictEqual(unchanged,anchor);
+
+ // 2) Crash scenario: BTC -5%, ETH -8%, SOL -10%, Alts -10%, stables stay $1 -> USDT.D & BTC.D rise, Alt.D & totalMcap drop
+ const crashQuotes=new Map([
+  ['BTCUSDT',{symbol:'BTCUSDT',price:95000,open24h:100000,quoteVolume:30e9}],
+  ['ETHUSDT',{symbol:'ETHUSDT',price:3220,open24h:3500,quoteVolume:15e9}],
+  ['SOLUSDT',{symbol:'SOLUSDT',price:180,open24h:200,quoteVolume:6e9}],
+  ['XRPUSDT',{symbol:'XRPUSDT',price:1.8,open24h:2.0,quoteVolume:4e9}],
+  ['DOGEUSDT',{symbol:'DOGEUSDT',price:0.36,open24h:0.4,quoteVolume:3e9}],
+ ]);
+ const crashed=projectLiveDominance(anchor,anchorPrices,crashQuotes,{now:NOW+5000});
+ assert.equal(crashed.liveEstimated,true);
+ assert.equal(crashed.anchorAt,NOW);
+ assert.ok(crashed.usdtDomPct>anchor.usdtDomPct,`USDT.D rises in crash: ${crashed.usdtDomPct} > ${anchor.usdtDomPct}`);
+ assert.ok(crashed.btcDomPct>anchor.btcDomPct,`BTC.D rises when alts fall harder: ${crashed.btcDomPct} > ${anchor.btcDomPct}`);
+ assert.ok(crashed.altDomPct<anchor.altDomPct,`Alt.D drops in crash: ${crashed.altDomPct} < ${anchor.altDomPct}`);
+ assert.ok(crashed.totalMcapUSD<anchor.totalMcapUSD,'Total market cap shrinks proportionally');
+ const sum=+(crashed.btcDomPct+crashed.ethDomPct+crashed.stableDomPct+crashed.altDomPct).toFixed(2);
+ assert.ok(Math.abs(sum-100)<=0.05,`shares sum ~100%, got ${sum}`);
+
+ // HTML renders live-estimated source label
+ const html=renderDominanceHTML(buildMarketDominanceReport({global:crashed,history:[],tickers:mergeLiveTickers([],crashQuotes),now:NOW+5000}));
+ assert.match(html,/CoinGecko 앵커 · 실시간 시세 반영/);
+});
+
+test('mergeLiveTickers, computeLiveRatios, and patchLiveRatiosDOM update live breadth and ratio cards in-place',()=>{
+ const raw=[
+  {symbol:'BTCUSDT',lastPrice:'100000',priceChangePercent:'1.00',quoteVolume:'20000000000'},
+  {symbol:'ETHUSDT',lastPrice:'3500',priceChangePercent:'0.50',quoteVolume:'10000000000'},
+ ];
+ const quotes=new Map([
+  ['BTCUSDT',{symbol:'BTCUSDT',price:95000,open24h:100000,quoteVolume:25e9}],
+  ['ETHUSDT',{symbol:'ETHUSDT',price:3325,quoteVolume:12e9}], // no open24h -> derived from raw
+  ['SOLUSDT',{symbol:'SOLUSDT',price:190,open24h:200,quoteVolume:5e9}],
+ ]);
+ const merged=mergeLiveTickers(raw,quotes);
+ const bySym=Object.fromEntries(merged.map(r=>[r.symbol,r]));
+ assert.equal(Number(bySym.BTCUSDT.priceChangePercent),-5);
+ assert.ok(Number(bySym.ETHUSDT.priceChangePercent)<-4.4);
+ assert.equal(Number(bySym.SOLUSDT.priceChangePercent),-5);
+
+ const lr=computeLiveRatios(quotes);
+ assert.ok(Math.abs(lr.ETHBTC.price-3325/95000)<1e-6);
+ assert.ok(Math.abs(lr.SOLBTC.price-190/95000)<1e-6);
+ assert.ok(Math.abs(lr.SOLETH.price-190/3325)<1e-6);
+
+ // Minimal mock DOM host for patchLiveRatiosDOM
+ const els={
+  btcP:{textContent:''},btcN:{textContent:''},ethD:{textContent:''},
+  ebP:{textContent:''},ebN:{textContent:''},ebI:{textContent:''},
+  up:{textContent:''},
+ };
+ const host={
+  querySelector(sel){
+   if(sel==='[data-mr-key="BTC.D"]')return {querySelector:s=>s==='[data-mr-price]'?els.btcP:s==='[data-mr-now]'?els.btcN:s==='[data-mr-eth]'?els.ethD:null};
+   if(sel==='[data-mr-key="ETHBTC"]')return {querySelector:s=>s==='[data-mr-price]'?els.ebP:s==='[data-mr-now]'?els.ebN:s==='[data-mr-inv]'?els.ebI:null};
+   if(sel==='[data-mr-updated]')return els.up;
+   return null;
+  },
+ };
+ patchLiveRatiosDOM(host,{updatedAt:NOW,global:{btcDomPct:59.12,ethDomPct:11.84},liveRatios:lr});
+ assert.equal(els.btcP.textContent,'59.12%');
+ assert.equal(els.btcN.textContent,'59.12%');
+ assert.equal(els.ethD.textContent,'11.84%');
+ assert.equal(els.ebP.textContent,'0.03500');
+ assert.match(els.up.textContent,/KST$/);
+});
+
