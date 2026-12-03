@@ -421,9 +421,18 @@ assert mod.is_watch_topic_match('제가 고래라면 이런 일정은 안 놓침
 assert mod.is_watch_topic_match('아직까진 이 변동성을 거치고 나면 단기 미니랠리가 올 수 있다라는 긍정적인 생각을 갖고 있긴합니다', has_photo=False) is True
 assert mod.is_watch_topic_match('내려왔는데 말아올릴것인가', has_photo=False) is True
 assert mod.is_watch_topic_match('적어도 60K를 넘겨주어야 기대를 해볼수잇음', has_photo=False) is True
+assert mod.is_watch_topic_match('오늘 밤이 진짜 중요할 것 같네요', has_photo=False) is True
+assert mod.is_watch_topic_match('일단 좀 더 지켜보겠습니다', has_photo=False) is True
+assert mod.is_watch_topic_match('지금 자리는 애매해서 기다리는 중', has_photo=False) is True
 assert mod.is_watch_topic_match('네프콘 적정 구독료 의견 주세요', has_photo=False) is False
 assert mod.is_watch_topic_match('국장은 경쟁력이 없어서 줄였어요', has_photo=False) is False
 assert mod.is_watch_topic_match('둘다하죠', has_photo=False) is False
+assert mod.is_watch_topic_match('ㅋㅋㅋㅋㅋ', has_photo=False) is False
+assert mod.is_watch_topic_match('감사합니다!', has_photo=False) is False
+assert mod.is_watch_topic_match('굿모닝입니다 다들 좋은 하루', has_photo=False) is False
+assert mod.is_watch_topic_match('맛점하세요~', has_photo=False) is False
+assert mod.is_watch_topic_match('네', has_photo=False) is False
+assert mod.is_watch_topic_match('굿모닝 비트코인 90k 체크해보세요', has_photo=False) is True
 `;
  const r=spawnSync(PY,['-c',pyCode],{encoding:'utf8',env:{PATH:process.env.PATH,PYTHONDONTWRITEBYTECODE:'1',TELEGRAM_API_ID:'1',TELEGRAM_API_HASH:'h',COPY_CHANNEL_ID:'-100123',COPY_LISTENER_TOKEN:TOKEN}});
  assert.equal(r.status,0,r.stderr||r.stdout);

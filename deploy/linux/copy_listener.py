@@ -391,31 +391,29 @@ async def on_pump_message(event):
     except Exception as e:
         print(f"[PUMP] 수신 오류: {e}", flush=True)
 
-# ---- 특정 발신자 · 차트/매물대 주제 감시 (user 2026-11-29) ----------------------------------------
+# ---- 특정 발신자 · 잡담/홍보 제외 전체 전달 (user 2026-11-29, broadened 2026-12-04) ------------------
 # Completely isolated from copy & pump paths: own queue, worker, and Telegram Bot API calls.
 WATCH_NOISE_RE = re.compile(r'(네프콘|구독료|구독시스템|에센셜\s*블프|share_your_love|tradingview\.com/pricing|할인|도움이\s*될수도)', re.I)
 WATCH_OFFTOPIC_RE = re.compile(r'(국장|바이오|필수소비재|반도체주|엔비디아랑|정보당국|스캔들|중간선거|민주당|공화당)', re.I)
-WATCH_TOPIC_RE = re.compile(
-    r'(차트|비트코인|이더리움|솔라나|알트코인|알트|코인|크립토|매물대?|지지(?:라인|선|구간)?|저항(?:라인|선|구간)?|'
-    r'박스권|넥라인|이탈|돌파|반등|스윕|유동성|손익비|쌍바닥|쌍고점|다이버전스|타점|저점|고점|'
-    r'말아\s*올[리린릴렸림려]|뚫[어었으기]|못\s*뚫|넘겨|넘기|버텨|버티|지켜|지키|깨[지졌면]|밀[리렸]|털[어고었]|'
-    r'눌림|눌렸|되돌림|리테스트|안착|꼬리|윗꼬리|아래꼬리|양봉|음봉|마감|'
-    r'스탑헌팅|헤드앤숄더|헤숄|역헤숄|삼각수렴|수렴|채널|이평|EMA|RSI|거래량|호가|매수벽|매도벽|'
-    r'증시|나스닥|미장|연준|금리|FOMC|CPI|파월|고래|세력|변동성|랠리|불장|하락장|상승장|장세|매크로|거시|'
-    r'횡보|하락|상승|추세|조정|관점|시나리오|프랙탈|베팅|물량|스퀴징|스퀴즈|컨펌|'
-    r'롱|숏|포지션|익절|손절|스톱|스탑|스위칭|현물|선물|평단|추매|물타기|분할|비중|진입|청산|본절|본전|'
+WATCH_CRYPTO_KEEP_RE = re.compile(
+    r'(비트코인|이더리움|솔라나|알트|코인|크립토|차트|매물|지지|저항|돌파|이탈|반등|스윕|유동성|타점|저점|고점|'
+    r'롱|숏|포지션|익절|손절|스위칭|현물|선물|평단|추매|진입|청산|본절|본전|관망|매수|매도|시황|증시|나스닥|연준|금리|FOMC|CPI|'
     r'(?<![A-Za-z0-9])\d+(?:\.\d+)?\s*[kK](?![A-Za-z0-9])|'
     r'(?<![A-Za-z0-9])(?:BTC|ETH|SOL|TAO|AERO|NEAR|WLD|XRP|BNB|SUI|ARB|OP|DOGE|AVAX|LINK|USDT)(?![A-Za-z0-9]))',
     re.I,
 )
-WATCH_SHORT_ACTION_RE = re.compile(
-    r'(롱\s*(?:모두\s*|일단\s*)?(?:정리|익절|손절|스위칭|재진입|시도|유지)|'
-    r'숏\s*(?:모두\s*|일단\s*)?(?:정리|익절|손절|스위칭|재진입|시도|유지|만\s*있)|'
-    r'(?:익절|손절|본절)\s*(?:완료|마감)|'
-    r'말아\s*올[리린릴렸림려]|뚫[어었으]|못\s*뚫|안착|리테스트|스탑헌팅|'
-    r'(?:반등|돌파|이탈|눌림|꼬리)\s*(?:나오|시작|위치|성공|실패|확인|달았|마감)|'
-    r'(?<![A-Za-z0-9])\d+(?:\.\d+)?\s*[kK](?![A-Za-z0-9])|'
-    r'\d{3,5}\s*(?:는\s*찍|밑으로|위로|돌파|이탈|지지|저항))',
+# Pure chatter / one-word reactions / greetings dropped unless they also mention crypto/trading terms.
+WATCH_CHATTER_EXACT_RE = re.compile(
+    r'^(?:'
+    r'[ㅋㅎㅠㅜㄷㅇㄴㄱㅅ!?.~,\s\U00010000-\U0010ffff]+|'
+    r'(?:네|넵|넹|예|예스|노|노노|아니요|아뇨|맞아요|맞습니다|맞음|그러게요|그쵸|그렇죠|그죠|인정|공감|오케이|ok|okay|굿|good|nice|나이스|'
+    r'좋아요|좋네요|좋습니다|알겠습니다|알겠어요|확인|감사합니다|감사해요|고맙습니다|고마워요|땡큐|ㄳ|ㄱㅅ|'
+    r'수고하셨습니다|수고하세요|고생하셨습니다|고생하세요|화이팅|파이팅|둘다하죠|저도요|ㄹㅇ|ㅇㅈ|ㅎㅇ|ㅂㅂ)'
+    r'[!?.~ㅋㅎㅠㅜ\s]*)$',
+    re.I,
+)
+WATCH_CHATTER_DAILY_RE = re.compile(
+    r'(굿모닝|좋은\s*아침|잘\s*자요|잘자요|굿밤|맛점|맛저|점심\s*뭐|저녁\s*뭐|밥\s*먹|식사\s*하|퇴근|출근|주말\s*잘|커피\s*한\s*잔|날씨\s*좋|감기\s*조심)',
     re.I,
 )
 
@@ -425,13 +423,18 @@ def is_watch_topic_match(text, has_photo=False):
         return not WATCH_NOISE_RE.search(t)
     if not t or WATCH_NOISE_RE.search(t):
         return False
-    if WATCH_OFFTOPIC_RE.search(t) and not re.search(r'(비트코인|이더리움|솔라나|차트|롱|숏|(?<![A-Za-z0-9])\d+(?:\.\d+)?[kK](?![A-Za-z0-9]))', t):
+    has_crypto = bool(WATCH_CRYPTO_KEEP_RE.search(t))
+    if WATCH_OFFTOPIC_RE.search(t) and not has_crypto:
         return False
-    if WATCH_SHORT_ACTION_RE.search(t):
-        return True
-    if WATCH_TOPIC_RE.search(t) and len(t) >= 10:
-        return True
-    return False
+    if WATCH_CHATTER_EXACT_RE.match(t):
+        return False
+    if WATCH_CHATTER_DAILY_RE.search(t) and not has_crypto:
+        return False
+    # Drop ultra-short 1~2 char fillers unless they are trading/crypto cues (e.g. '롱', '숏', '60k').
+    core = re.sub(r'[\s!?.~,ㅋㅎㅠㅜ]+', '', t)
+    if len(core) <= 2 and not has_crypto:
+        return False
+    return True
 
 def matches_watch_sender(sender_name, username, sender_id, filters=None):
     rules = WATCH_SENDERS if filters is None else filters
