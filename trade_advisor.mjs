@@ -2,6 +2,7 @@ import { seededEMA, atrWilder, adx14 } from './indicators.mjs';
 import { summarizeBingxWhaleCvd } from './crime_radar.mjs';
 import { fetchSymbolCvdSr, CVD_SR_TIMEFRAMES, CVD_SR_CORE_MIN, CVD_SR_STRONG_ENTER } from './cvd_sr.mjs';
 
+const BINANCE_BASE = 'https://fapi.binance.com/fapi/v1';
 const BINGX_BASE = 'https://open-api.bingx.com/openApi/swap/v2/quote';
 
 export function normalizeAdvisorSymbol(raw) {
@@ -346,6 +347,7 @@ function summarizeCvdSrForAdvisor(cvdSr, price) {
 export function buildTradeAdvice({
   symbol,
   venueSymbol,
+  source = 'BINGX',
   ticker,
   oiUSD = 0,
   fundingRate = 0,
@@ -594,7 +596,7 @@ export function buildTradeAdvice({
     symbol,
     venueSymbol,
     at: Date.now(),
-    market: { price: fmtPrice(price), chg24hPct, high24h, low24h, vol24hUSD, oiUSD: oi, oiVolRatioPct, fundingPct },
+    market: { source: source || 'BINGX', price: fmtPrice(price), chg24hPct, high24h, low24h, vol24hUSD, oiUSD: oi, oiVolRatioPct, fundingPct },
     timeframes: { m15: tf15, h1: tf1h, h4: tf4h },
     trendStructure,
     volumeProfile: { poc4d: vp15.poc, poc8d: vp1h.poc },
@@ -640,8 +642,53 @@ export async function fetchAndAdviseSymbol({
 } = {}) {
   const norm = normalizeAdvisorSymbol(symbol);
   if (!norm) return { ok: false, error: 'INVALID_SYMBOL', message: '올바른 종목명을 입력하세요 (예: HYPE, HYPEUSDT)' };
-  const q = encodeURIComponent(norm.venueSymbol);
   const getJson = url => fetchImpl(url, { signal: AbortSignal.timeout(9000) }).then(r => (r.ok ? r.json() : null)).catch(() => null);
+  const cvdSrPromise = typeof fetchCvdSrImpl === 'function'
+    ? Promise.resolve(fetchCvdSrImpl(norm.symbol)).catch(() => null)
+    : Promise.resolve(null);
+
+  // 1) Try Binance USDT-M Futures first (deeper liquidity, cleaner klines & aggTrades)
+  const bSym = encodeURIComponent(norm.symbol);
+  const [bt, boi, bprem, bk15m, bk1h, bk4h, btr, bBtcT] = await Promise.all([
+    getJson(`${BINANCE_BASE}/ticker/24hr?symbol=${bSym}`),
+    getJson(`${BINANCE_BASE}/openInterest?symbol=${bSym}`),
+    getJson(`${BINANCE_BASE}/premiumIndex?symbol=${bSym}`),
+    getJson(`${BINANCE_BASE}/klines?symbol=${bSym}&interval=15m&limit=300`),
+    getJson(`${BINANCE_BASE}/klines?symbol=${bSym}&interval=1h&limit=200`),
+    getJson(`${BINANCE_BASE}/klines?symbol=${bSym}&interval=4h&limit=120`),
+    getJson(`${BINANCE_BASE}/aggTrades?symbol=${bSym}&limit=1000`),
+    getJson(`${BINANCE_BASE}/ticker/24hr?symbol=BTCUSDT`),
+  ]);
+
+  if (bt?.lastPrice && Number(bt.lastPrice) > 0 && Array.isArray(bk1h) && bk1h.length > 0) {
+    const lastPrice = Number(bt.lastPrice);
+    const oiCoin = Number(boi?.openInterest) || 0;
+    const tradesNorm = Array.isArray(btr)
+      ? btr.map(x => ({ time: Number(x?.T ?? x?.time), price: Number(x?.p ?? x?.price), qty: Number(x?.q ?? x?.qty), isBuyerMaker: Boolean(x?.m ?? x?.isBuyerMaker) }))
+      : [];
+    const cvdSr = await cvdSrPromise;
+    return buildTradeAdvice({
+      symbol: norm.symbol,
+      venueSymbol: norm.venueSymbol,
+      source: 'BINANCE',
+      ticker: bt,
+      oiUSD: oiCoin * lastPrice,
+      fundingRate: Number(bprem?.lastFundingRate) || 0,
+      klines15m: Array.isArray(bk15m) ? bk15m : [],
+      klines1h: bk1h,
+      klines4h: Array.isArray(bk4h) ? bk4h : [],
+      trades: tradesNorm,
+      cvdSr,
+      btcQuoteVolume24h: Number(bBtcT?.quoteVolume) || 2_000_000_000,
+      leverage,
+      availableUSD,
+      equityUSD,
+      budgetPct,
+    });
+  }
+
+  // 2) Fallback to BingX perpetual futures (for BingX-only listings or Binance geo-restricted hosts)
+  const q = encodeURIComponent(norm.venueSymbol);
   const [t, oi, prem, k15m, k1h, k4h, tr, btcT, cvdSr] = await Promise.all([
     getJson(`${BINGX_BASE}/ticker?symbol=${q}`),
     getJson(`${BINGX_BASE}/openInterest?symbol=${q}`),
@@ -651,14 +698,15 @@ export async function fetchAndAdviseSymbol({
     getJson(`${BINGX_BASE}/klines?symbol=${q}&interval=4h&limit=120`),
     getJson(`${BINGX_BASE}/trades?symbol=${q}&limit=1000`),
     getJson(`${BINGX_BASE}/ticker?symbol=BTC-USDT`),
-    typeof fetchCvdSrImpl === 'function' ? Promise.resolve(fetchCvdSrImpl(norm.symbol)).catch(() => null) : Promise.resolve(null),
+    cvdSrPromise,
   ]);
   if (!t?.data?.lastPrice) {
-    return { ok: false, error: 'SYMBOL_NOT_FOUND', message: `BingX 무기한 선물에서 ${norm.symbol} 시세를 찾지 못했습니다` };
+    return { ok: false, error: 'SYMBOL_NOT_FOUND', message: `Binance·BingX 무기한 선물에서 ${norm.symbol} 시세를 찾지 못했습니다` };
   }
   return buildTradeAdvice({
     symbol: norm.symbol,
     venueSymbol: norm.venueSymbol,
+    source: 'BINGX',
     ticker: t.data,
     oiUSD: Number(oi?.data?.openInterest) || 0,
     fundingRate: Number(prem?.data?.lastFundingRate) || 0,
@@ -702,7 +750,7 @@ export function formatTradeAdviceTelegram(adv) {
     if (parts.length) cvdLines.push(`• CVD 핵심 지지/저항: ${parts.join(' / ')}`);
   }
   const lines = [
-    `${dirIcon} [종목 매매 도우미] ${adv.symbol} · ${adv.stanceLabel}`,
+    `${dirIcon} [종목 매매 도우미] ${adv.symbol}${m.source ? ` (${m.source})` : ''} · ${adv.stanceLabel}`,
     '━━━━━━━━━━━━━━━━━━',
     `• 현재가: $${m.price} (24h ${m.chg24hPct >= 0 ? '+' : ''}${m.chg24hPct}% · 고 $${m.high24h} / 저 $${m.low24h})`,
     `• 선물: OI $${(m.oiUSD / 1e6).toFixed(2)}M (거래대금 대비 ${m.oiVolRatioPct}%) · 펀딩 ${m.fundingPct >= 0 ? '+' : ''}${m.fundingPct}%`,

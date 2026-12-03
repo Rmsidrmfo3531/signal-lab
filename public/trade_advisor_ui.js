@@ -109,6 +109,7 @@ export function renderTradeAdvice(adv) {
     <div class="advisor-result" style="margin-top:12px;padding:12px;border:1px solid rgba(255,255,255,0.12);border-radius:10px;background:rgba(255,255,255,0.03)">
       <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px">
         <strong style="font-size:1.05rem">${esc(adv.symbol)}</strong>
+        ${m.source ? `<span class="muted" style="font-size:0.78rem;padding:1px 6px;border:1px solid rgba(255,255,255,0.14);border-radius:4px">${esc(m.source)}</span>` : ''}
         <span class="badge ${badgeCls}">${esc(adv.stanceLabel)}</span>
         <span class="muted">현재가 <b>$${esc(m.price)}</b> (24h ${m.chg24hPct >= 0 ? '+' : ''}${m.chg24hPct}%) · OI $${(m.oiUSD / 1e6).toFixed(2)}M (${m.oiVolRatioPct}%) · 펀딩 ${m.fundingPct >= 0 ? '+' : ''}${m.fundingPct}%</span>
       </div>

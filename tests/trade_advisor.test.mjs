@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeAdvisorSymbol, detectTrendStructure, buildTradeAdvice, formatTradeAdviceTelegram } from '../trade_advisor.mjs';
+import { normalizeAdvisorSymbol, detectTrendStructure, buildTradeAdvice, fetchAndAdviseSymbol, formatTradeAdviceTelegram } from '../trade_advisor.mjs';
 import { renderTradeAdvice } from '../public/trade_advisor_ui.js';
 import { AccountAlerts } from '../account_alerts.mjs';
 
@@ -282,5 +282,49 @@ test('buildTradeAdvice keeps 20x stop strictly beyond 2차 추매 (p3) and rende
   assert.match(htmlWait, /badge neutral/);
   assert.match(htmlWait, /관망 구간/);
 });
+
+test('fetchAndAdviseSymbol prefers Binance Futures and falls back to BingX when Binance is unavailable', async () => {
+  const klinesArr = makeCandles({ start: 90, end: 100, count: 120, stepMs: 3600_000, spread: 1.0 })
+    .map(c => [c.time, String(c.open), String(c.high), String(c.low), String(c.close), String(c.volume)]);
+
+  // 1) Binance available -> source === 'BINANCE', oiUSD = openInterest * lastPrice
+  const binanceFetch = async url => {
+    const u = String(url);
+    if (!u.includes('fapi.binance.com')) throw new Error('Should not call BingX when Binance succeeds');
+    if (u.includes('/ticker/24hr?symbol=BTCUSDT')) return { ok: true, json: async () => ({ quoteVolume: '5000000000' }) };
+    if (u.includes('/ticker/24hr')) return { ok: true, json: async () => ({ lastPrice: '100', priceChangePercent: '3.5', highPrice: '102', lowPrice: '96', quoteVolume: '90000000' }) };
+    if (u.includes('/openInterest')) return { ok: true, json: async () => ({ openInterest: '250000' }) };
+    if (u.includes('/premiumIndex')) return { ok: true, json: async () => ({ lastFundingRate: '0.0001' }) };
+    if (u.includes('/klines')) return { ok: true, json: async () => klinesArr };
+    if (u.includes('/aggTrades')) return { ok: true, json: async () => [{ T: 1_796_000_000_000, p: '100', q: '500', m: false }] };
+    return { ok: false };
+  };
+
+  const advBin = await fetchAndAdviseSymbol({ symbol: 'SOL', leverage: 3, fetchImpl: binanceFetch, fetchCvdSrImpl: async () => null });
+  assert.equal(advBin.ok, true);
+  assert.equal(advBin.market.source, 'BINANCE');
+  assert.equal(advBin.market.oiUSD, 25_000_000);
+  assert.match(formatTradeAdviceTelegram(advBin), /SOLUSDT \(BINANCE\)/);
+  assert.match(renderTradeAdvice(advBin), />BINANCE</);
+
+  // 2) Binance returns 451 / unavailable -> automatically falls back to BingX
+  const fallbackFetch = async url => {
+    const u = String(url);
+    if (u.includes('fapi.binance.com')) return { ok: false, status: 451 };
+    if (u.includes('/ticker?symbol=BTC-USDT')) return { ok: true, json: async () => ({ data: { quoteVolume: '2000000000' } }) };
+    if (u.includes('/ticker')) return { ok: true, json: async () => ({ data: { lastPrice: '100', priceChangePercent: '2.0', highPrice: '101', lowPrice: '97', quoteVolume: '20000000' } }) };
+    if (u.includes('/openInterest')) return { ok: true, json: async () => ({ data: { openInterest: '8000000' } }) };
+    if (u.includes('/premiumIndex')) return { ok: true, json: async () => ({ data: { lastFundingRate: '0.00005' } }) };
+    if (u.includes('/klines')) return { ok: true, json: async () => ({ data: makeCandles({ start: 92, end: 100, count: 120 }) }) };
+    if (u.includes('/trades')) return { ok: true, json: async () => ({ data: [] }) };
+    return { ok: false };
+  };
+
+  const advBx = await fetchAndAdviseSymbol({ symbol: 'ONLYBX', leverage: 3, fetchImpl: fallbackFetch, fetchCvdSrImpl: async () => null });
+  assert.equal(advBx.ok, true);
+  assert.equal(advBx.market.source, 'BINGX');
+  assert.equal(advBx.market.oiUSD, 8_000_000);
+});
+
 
 
