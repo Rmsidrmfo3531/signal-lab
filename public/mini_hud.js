@@ -329,6 +329,7 @@ export function mountMiniHud(rootEl,{doc=document,win=window,standalone=false}={
  };
  rootEl.addEventListener('click',onClick);
 
+ let lastDomPushAt=0;
  try{
   es=new EventSource(origin+'/events');
   es.addEventListener('quotes',e=>{
@@ -354,6 +355,17 @@ export function mountMiniHud(rootEl,{doc=document,win=window,standalone=false}={
     render();
    }catch{}
   });
+  es.addEventListener('dominance',e=>{
+   if(destroyed)return;
+   try{
+    domRaw=JSON.parse(e.data);
+    lastDomPushAt=Date.now();
+    state.dom=extractMiniDominance(domRaw);
+    state.btc=extractMiniBtc(marketRaw,domRaw,state.btc);
+    state.connected=true;
+    render();
+   }catch{}
+  });
   es.onerror=()=>{
    if(destroyed)return;
    state.connected=false;
@@ -372,8 +384,9 @@ export function mountMiniHud(rootEl,{doc=document,win=window,standalone=false}={
  },30000);
  const domTimer=setInterval(()=>{
   if(standalone&&doc.visibilityState==='hidden')return;
+  if(Date.now()-lastDomPushAt<20000)return;
   void loadDom();
- },60000);
+ },15000);
 
  render();
  void refreshAll();

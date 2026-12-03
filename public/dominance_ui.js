@@ -6,7 +6,7 @@ const fmtPct=(v,sign=true)=>{const n=Number(v);if(v==null||!Number.isFinite(n))r
 const fmtShare=v=>{const n=Number(v);return v==null||!Number.isFinite(n)?'—':`${n.toFixed(1)}%`};
 const fmtDelta=v=>{const n=Number(v);if(v==null||!Number.isFinite(n))return '';return `${n>=0?'+':''}${n.toFixed(2)}%p`};
 const fmtTril=v=>{const n=Number(v);if(v==null||!Number.isFinite(n)||n<=0)return '—';if(n>=1e12)return `$${(n/1e12).toFixed(2)}T`;if(n>=1e9)return `$${(n/1e9).toFixed(1)}B`;return `$${n.toLocaleString('en-US')}`};
-const kstTime=t=>t?new Date(t).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour12:false,hour:'2-digit',minute:'2-digit'}):'—';
+const kstTime=t=>t?new Date(t).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'}):'—';
 const clsPct=v=>{const n=Number(v);if(v==null||!Number.isFinite(n))return '';return n>0?'positive':n<0?'negative':''};
 const shortSym=s=>String(s||'').replace(/USDT$/,'');
 
@@ -35,7 +35,7 @@ export function renderDominanceHTML(d){
  const otherStablePct=g?(g.otherStableDomPct??Math.max(0,g.stableDomPct-(g.usdtDomPct??0))):0;
  const stackBar=g?`
   <div class="dom-stack-wrap">
-   <div class="dom-stack-head"><span>시가총액 도미넌스 비중${g.totalMcapUSD?` · 전체 ${fmtTril(g.totalMcapUSD)}`:''}${g.mcapChange24hPct!=null?` (<span class="${clsPct(g.mcapChange24hPct)}">${fmtPct(g.mcapChange24hPct)}</span>)`:''}</span><small>CoinGecko 글로벌</small></div>
+   <div class="dom-stack-head"><span>시가총액 도미넌스 비중${g.totalMcapUSD?` · 전체 ${fmtTril(g.totalMcapUSD)}`:''}${g.mcapChange24hPct!=null?` (<span class="${clsPct(g.mcapChange24hPct)}">${fmtPct(g.mcapChange24hPct)}</span>)`:''}</span><small>${g.liveEstimated?'CoinGecko 앵커 · 실시간 시세 반영':'CoinGecko 글로벌'}</small></div>
    <div class="dom-stack" role="img" aria-label="BTC ${g.btcDomPct}%, ETH ${g.ethDomPct}%, ${g.solDomPct!=null?`SOL ${g.solDomPct}%, `:''}기타 알트 ${otherAltPct.toFixed(1)}%, ${g.usdtDomPct!=null?`USDT ${g.usdtDomPct}%, `:''}기타 스테이블 ${otherStablePct.toFixed(1)}%">
     <i class="seg-btc" style="width:${g.btcDomPct}%" title="BTC.D ${g.btcDomPct}%"></i>
     <i class="seg-eth" style="width:${g.ethDomPct}%" title="ETH.D ${g.ethDomPct}%"></i>
@@ -120,7 +120,17 @@ export function renderDominanceHTML(d){
 if(typeof document!=='undefined'&&typeof window!=='undefined'){
  const host=document.getElementById('dominanceBar');
  if(host){
-  let busy=false;
+  let busy=false,lastPushAt=0;
+  const apply=data=>{
+   if(!data)return;
+   host.innerHTML=renderDominanceHTML(data);
+   const navBadge=document.getElementById('navDomBadge');
+   if(navBadge){
+    const btcPct=data.global?.btcDomPct;
+    navBadge.textContent=btcPct!=null?`${Number(btcPct).toFixed(2)}%`:(data.tone==='alt'||data.tone==='alt-strong'?'알트↑':data.tone==='btc'||data.tone==='btc-strong'?'BTC↑':'중립');
+    navBadge.className='navright'+(data.tone==='alt'||data.tone==='alt-strong'?' tone-pos':data.tone==='btc'||data.tone==='btc-strong'?' tone-warn':'');
+   }
+  };
   const load=async(force=false)=>{
    if(busy)return;
    busy=true;
@@ -128,15 +138,7 @@ if(typeof document!=='undefined'&&typeof window!=='undefined'){
     const r=await fetch('/api/market-dominance'+(force?'?force=1':''),{cache:'no-store',signal:AbortSignal.timeout(15000)});
     if(!r.ok)return;
     const data=await r.json().catch(()=>null);
-    if(data){
-     host.innerHTML=renderDominanceHTML(data);
-     const navBadge=document.getElementById('navDomBadge');
-     if(navBadge){
-      const btcPct=data.global?.btcDomPct;
-      navBadge.textContent=btcPct!=null?`${Number(btcPct).toFixed(1)}%`:(data.tone==='alt'||data.tone==='alt-strong'?'알트↑':data.tone==='btc'||data.tone==='btc-strong'?'BTC↑':'중립');
-      navBadge.className='navright'+(data.tone==='alt'||data.tone==='alt-strong'?' tone-pos':data.tone==='btc'||data.tone==='btc-strong'?' tone-warn':'');
-     }
-    }
+    if(data)apply(data);
    }catch{}
    finally{
     busy=false;
@@ -151,7 +153,13 @@ if(typeof document!=='undefined'&&typeof window!=='undefined'){
    btn.disabled=true;
    void load(true);
   });
+  window.addEventListener('signal-lab:dominance',e=>{
+   if(!e?.detail)return;
+   lastPushAt=Date.now();
+   apply(e.detail);
+  });
   void load(false);
-  setInterval(()=>{if(!document.hidden)void load(false)},60000);
+  // Fallback poll only when SSE push has been silent for >20s.
+  setInterval(()=>{if(!document.hidden&&Date.now()-lastPushAt>20000)void load(false)},15000);
  }
 }

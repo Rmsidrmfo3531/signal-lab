@@ -62,6 +62,7 @@ function connectEvents(){let es=new EventSource('/events');app.stream=es;
  es.addEventListener('update-schedule',e=>{try{const d=JSON.parse(e.data);scheduledUpdate=d?.scheduled||null;renderUpdateSchedule()}catch{}});
  es.addEventListener('economic-calendar',e=>{try{window.dispatchEvent(new CustomEvent('signal-lab:econ-calendar',{detail:JSON.parse(e.data)}))}catch{}});
  es.addEventListener('external-signal',e=>{try{window.dispatchEvent(new CustomEvent('signal-lab:external-signal',{detail:JSON.parse(e.data)}))}catch{}});
+ es.addEventListener('dominance',e=>{try{window.dispatchEvent(new CustomEvent('signal-lab:dominance',{detail:JSON.parse(e.data)}))}catch{}});
  es.onerror=()=>{if(es.readyState===EventSource.CLOSED)banner('서버 연결 종료','Node.js 서버를 다시 실행하세요.');$('socketStatus').innerHTML='<i class="dot red"></i><span>서버 재접속</span>'};
 }
 async function loadAll(){

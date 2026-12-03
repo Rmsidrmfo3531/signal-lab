@@ -40,7 +40,7 @@ import {finalTelegramMatch} from './telegram_final.mjs';
 import {createTelegramNetworkRecovery,postTelegramIPv4} from './telegram_transport.mjs';
 import {translateNewsArticles,googleTranslate,googleTranslateStatus,createOpenAINewsTranslator} from './news_translation.mjs';
 import {buildMarketCommentary} from './market_commentary.mjs';
-import {appendDominanceHistory,buildMarketDominanceReport,fetchGlobalDominance,computeDominanceDeltas} from './market_dominance.mjs';
+import {appendDominanceHistory,buildMarketDominanceReport,fetchGlobalDominance,computeDominanceDeltas,captureDominanceAnchorPrices,projectLiveDominance,mergeLiveTickers,computeLiveRatios} from './market_dominance.mjs';
 import {MarketRatioReader,appendDominanceCandle,seedDominanceCandles,buildDominanceCard,buildMarketRatiosReport,marketRatiosSummary} from './market_ratios.mjs';
 import {AdpWatch} from './adp_release.mjs';
 import {activeAdpEvent,fetchChipNotices,buildEconomicCalendarReport,fetchEconomicCalendar,isReleaseWatchWindow,findNewlyReleasedEvents} from './economic_calendar.mjs';
@@ -2039,9 +2039,11 @@ async function refreshMarketCaps(){
  }
  return mc.caps&&Date.now()-mc.at<3*86400000?mc.caps:null;
 }
-// CoinGecko /api/v3/global dominance cache + rolling 7d history on disk (read-only market regime indicator).
+// CoinGecko /api/v3/global dominance cache + rolling 7d history on disk (read-only market regime indicator),
+// combined with live Binance WebSocket mark-to-market projection so BTC.D / ETH.D / SOL.D / USDT.D / Alt.D tick in real time.
 const dominanceFile=path.join(storage.dir,'dominance-history.json');
-const dominanceCache={global:null,history:[],at:0,error:'',failedAt:0,loaded:false,inflight:null};
+const dominanceCache={global:null,history:[],at:0,error:'',failedAt:0,loaded:false,inflight:null,anchorPrices:null,lastBroadcastAt:0};
+let dominanceDirty=false;
 function loadDominanceCache(){
  if(dominanceCache.loaded)return;
  dominanceCache.loaded=true;
@@ -2051,10 +2053,50 @@ function loadDominanceCache(){
   if(d?.global&&Number.isFinite(d.global.btcDomPct)){dominanceCache.global=d.global;dominanceCache.at=Number(d.at)||Number(d.global.at)||0}
  }catch{}
 }
+function liveMarketTickers(){
+ return mergeLiveTickers(rawMarketTickers,state.quotes);
+}
+function captureAnchorFromLive(now=Date.now()){
+ const caps=state.marketCaps?.caps||null;
+ const weightOf=caps?(sym,px)=>marketCapFor(sym,px,caps)?.marketCap??null:null;
+ return captureDominanceAnchorPrices(liveMarketTickers(),{eligibleSymbols:state.activeSet?.size?state.activeSet:null,weightOf,now});
+}
+function liveDominanceGlobal(now=Date.now()){
+ loadDominanceCache();
+ const base=dominanceCache.global&&now-dominanceCache.at<86400000?dominanceCache.global:null;
+ if(!base)return null;
+ if(!dominanceCache.anchorPrices&&state.quotes.size>0&&now-dominanceCache.at<15*60000){
+  dominanceCache.anchorPrices=captureAnchorFromLive(dominanceCache.at||now);
+ }
+ return projectLiveDominance(base,dominanceCache.anchorPrices,state.quotes,{now});
+}
+function currentDominanceReport(now=Date.now()){
+ loadDominanceCache();
+ const rep=buildMarketDominanceReport({
+  global:liveDominanceGlobal(now),
+  history:dominanceCache.history,
+  tickers:liveMarketTickers(),
+  eligibleSymbols:state.activeSymbols,
+  now,
+  globalError:dominanceCache.error,
+ });
+ const liveRatios=computeLiveRatios(state.quotes);
+ return liveRatios?{...rep,liveRatios}:rep;
+}
+function broadcastDominance(force=false){
+ if(!state.clients.size)return;
+ const now=Date.now();
+ if(!force&&!dominanceDirty&&now-dominanceCache.lastBroadcastAt<15000)return;
+ if(!dominanceCache.global&&!state.quotes.size)return;
+ dominanceDirty=false;
+ dominanceCache.lastBroadcastAt=now;
+ const rep=currentDominanceReport(now);
+ if(rep?.ok)send('dominance',rep);
+}
 async function refreshGlobalDominance({force=false}={}){
  loadDominanceCache();
  const now=Date.now();
- const ttl=force?30000:10*60000;
+ const ttl=force?30000:5*60000;
  if(dominanceCache.global&&now-dominanceCache.at<ttl)return dominanceCache.global;
  // After a failure wait 5 min (15 min after CoinGecko 429 rate limiting, keyless public API) before asking again.
  if(!force&&dominanceCache.error&&now-(dominanceCache.failedAt||0)<(/HTTP 429/.test(dominanceCache.error)?15:5)*60000)return dominanceCache.global&&now-dominanceCache.at<86400000?dominanceCache.global:null;
@@ -2064,11 +2106,13 @@ async function refreshGlobalDominance({force=false}={}){
    const parsed=await fetchGlobalDominance({apiKey:process.env.COINGECKO_API_KEY||''});
    dominanceCache.global=parsed;
    dominanceCache.at=Date.now();
+   dominanceCache.anchorPrices=captureAnchorFromLive(dominanceCache.at);
    dominanceCache.error='';
    dominanceCache.failedAt=0;
    dominanceCache.history=appendDominanceHistory(dominanceCache.history,parsed);
    try{fs.writeFileSync(dominanceFile+'.tmp',JSON.stringify({at:dominanceCache.at,global:parsed,history:dominanceCache.history}));fs.renameSync(dominanceFile+'.tmp',dominanceFile)}catch{}
    recordDominanceCandle(parsed);
+   broadcastDominance(true);
    return parsed;
   }catch(e){
    dominanceCache.error=String(e.message||e);
@@ -2080,8 +2124,8 @@ async function refreshGlobalDominance({force=false}={}){
  return dominanceCache.inflight;
 }
 // BTC.D / ETH.D own hourly record (market_ratios.mjs, user 2026-12-01 17:54 "도미넌스에 대한 지지대 저항대도 알려주고"):
-// CoinGecko has no free keyless dominance history, so every successful /global read above (at most every 10 min, the
-// 15 min background refresh) folds into one OHLC row per UTC hour, capped at 300 days. First fill: the 7-day
+// CoinGecko has no free keyless dominance history, so every successful /global read above (at most every 5 min, the
+// 5 min background refresh) folds into one OHLC row per UTC hour, capped at 300 days. First fill: the 7-day
 // dominance-history.json points. Read only; nothing here feeds a trade decision.
 const dominanceCandleFile=path.join(storage.dir,'dominance-candles.json');
 const dominanceCandles={rows:[],loaded:false};
@@ -2112,7 +2156,7 @@ async function marketRatiosReport({force=false}={}){
  if(marketRatiosInflight)return marketRatiosInflight;
  marketRatiosInflight=(async()=>{
   await refreshGlobalDominance({force}).catch(()=>null);
-  const now=Date.now(),fresh=dominanceCache.global&&now-dominanceCache.at<86400000?dominanceCache.global:null;
+  const now=Date.now(),fresh=liveDominanceGlobal(now);
   let dominance=null;
   try{dominance=buildDominanceCard({global:fresh,deltas:fresh?computeDominanceDeltas(fresh,dominanceCache.history):null,candles:loadDominanceCandles(),now,error:dominanceCache.error,fetchedAt:dominanceCache.at||null})}
   catch(e){dominance={key:'BTC.D',kind:'DOMINANCE',label:'BTC.D',ok:false,errorKo:'조회 실패',error:String(e.message||e).slice(0,160)}}
@@ -2710,6 +2754,8 @@ function connectWS(){
      if(!q.s||!q.c||Number(q.st||1)!==1||!state.activeSet.has(q.s)&&!state.researchSet.has(q.s)&&!tracked)continue;
      const price=Number(q.c);if(!Number.isFinite(price)||price<=0)continue;
      const p=state.quotes.get(q.s)||{symbol:q.s},previous=p.price;p.price=price;p.priceAt=Date.now();
+     const open24=Number(q.o);
+     if(Number.isFinite(open24)&&open24>0){p.open24h=open24;p.change=+((price-open24)/open24*100).toFixed(4)}
      // Keep Binance's source event clock next to the receipt time.
      p.exchangePriceAt=typeof q.E==='number'&&Number.isFinite(q.E)&&q.E>0?q.E:null;
      if(q.q)p.quoteVolume=Number(q.q);state.quotes.set(q.s,p);changed.set(q.s,[q.s,p.price,p.priceAt]);
@@ -2718,7 +2764,7 @@ function connectWS(){
      const entryAllowed=cryptoEntryAllowed(q.s,p.priceAt);
      if(CONFIG.paperTrading)paper.onPrice('CRYPTO',q.s,p.price,p.priceAt,{venue:'BINANCE',entryAllowed});priceLevelTrigger(q.s,previous,p.price);valid++;
     }
-    if(valid){received=true;state.ws='connected';state.lastTickerAt=Date.now();state.lastTickerCount+=valid;send('status',getStatus())}
+    if(valid){received=true;state.ws='connected';state.lastTickerAt=Date.now();state.lastTickerCount+=valid;dominanceDirty=true;send('status',getStatus())}
     else if(payload.code || payload.error)state.error='바이낸스 시세 스트림 오류: '+JSON.stringify(payload).slice(0,140);
    }catch(e){state.error='WebSocket 시세 응답 파싱 실패: '+e.message}
   });
@@ -2728,6 +2774,7 @@ function connectWS(){
  start();
 }
 setInterval(()=>{if(changed.size){send('quotes',{t:Date.now(),data:[...changed.values()]});changed.clear()}},1300);
+setInterval(()=>{broadcastDominance(false)},3000).unref?.();
 // A live TCP/WebSocket connection can remain open while its market feed has stalled.
 // Reconnect rather than continuing to mark an idle feed as real-time.
 setInterval(()=>{
@@ -2965,7 +3012,7 @@ const server=http.createServer(async(req,res)=>{
    pulse.unref?.();
    res._sseCleanup=()=>clearInterval(pulse);
    state.clients.add(res);
-   try{res.write(`event: status\ndata: ${JSON.stringify(getStatus())}\n\n`);res.write(`event: external-signal\ndata: ${JSON.stringify({inbox:externalSignalsSnapshot()})}\n\n`);if(scheduledAutoUpdate)res.write(`event: update-schedule\ndata: ${JSON.stringify({scheduled:scheduledUpdateSnapshot(),bootId:SERVER_BOOT_ID})}\n\n`)}catch{dropSseClient(res);return}
+   try{res.write(`event: status\ndata: ${JSON.stringify(getStatus())}\n\n`);res.write(`event: external-signal\ndata: ${JSON.stringify({inbox:externalSignalsSnapshot()})}\n\n`);if(scheduledAutoUpdate)res.write(`event: update-schedule\ndata: ${JSON.stringify({scheduled:scheduledUpdateSnapshot(),bootId:SERVER_BOOT_ID})}\n\n`);const domInit=currentDominanceReport();if(domInit?.ok)res.write(`event: dominance\ndata: ${JSON.stringify(domInit)}\n\n`)}catch{dropSseClient(res);return}
    const onClose=()=>dropSseClient(res);
    req.on('close',onClose);res.on('close',onClose);res.on('error',onClose);return;
   }
@@ -3691,14 +3738,7 @@ const server=http.createServer(async(req,res)=>{
    const tasks=[refreshGlobalDominance({force}).catch(()=>null)];
    if(!rawMarketTickers?.length||force)tasks.push(refreshMarketStats().catch(()=>{}));
    await Promise.all(tasks);
-   return response(res,200,buildMarketDominanceReport({
-    global:dominanceCache.global,
-    history:dominanceCache.history,
-    tickers:rawMarketTickers,
-    eligibleSymbols:state.activeSymbols,
-    now:Date.now(),
-    globalError:dominanceCache.error,
-   }));
+   return response(res,200,currentDominanceReport(Date.now()));
   }
   if(pathname==='/api/market-ratios'&&req.method==='GET'){
    try{return response(res,200,await marketRatiosReport({force:url.searchParams.get('force')==='1'}))}
@@ -3905,7 +3945,7 @@ server.listen(CONFIG.port,CONFIG.host,()=>{
  connectWS();setTimeout(runScan,1200);setInterval(()=>void runScan(),CONFIG.scanMs);
  // Market caps for every coin (leverage rule), not only for the venue-only list.
  setTimeout(()=>void refreshMarketCaps().catch(()=>{}),15000);setInterval(()=>void refreshMarketCaps().catch(()=>{}),30*60000);
- setTimeout(()=>void refreshGlobalDominance().catch(()=>{}),25000).unref?.();setInterval(()=>void refreshGlobalDominance().catch(()=>{}),15*60000).unref?.();
+ setTimeout(()=>void refreshGlobalDominance().catch(()=>{}),8000).unref?.();setInterval(()=>void refreshGlobalDominance().catch(()=>{}),5*60000).unref?.();
  setTimeout(()=>void refreshEconomicCalendar().catch(()=>{}),30000).unref?.();setInterval(()=>void refreshEconomicCalendar().catch(()=>{}),30*60000).unref?.();
  tickAdp();setInterval(tickAdp,3000).unref?.();
  setInterval(()=>{if(isReleaseWatchWindow(econCache.events,Date.now()))void refreshEconomicCalendar().catch(()=>{})},15000).unref?.();

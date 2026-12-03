@@ -43,19 +43,19 @@ export function renderRatioCard(card){
  const chg=dom?`<span class="mr-chg ${cls(card.change24hPoint)}" title="${fin(card.changeWindowHours)?`${card.changeWindowHours}시간 전 대비`:''}">${fmtPt(card.change24hPoint)} <small>${fin(card.changeWindowHours)&&Math.abs(card.changeWindowHours-24)>6?`${card.changeWindowHours}h`:'24h'}</small></span>`
   :`<span class="mr-chg ${cls(card.change24hPct)}">${fmtChg(card.change24hPct)} <small>24h</small></span>`;
  const sub=dom
-  ?`<div class="mr-sub">ETH.D <b>${fin(card.eth?.price)?`${Number(card.eth.price).toFixed(2)}%`:'—'}</b> <span class="${cls(card.eth?.change24hPoint)}">${fmtPt(card.eth?.change24hPoint)}</span>${card.ethTvUrl?` · <a href="${esc(card.ethTvUrl)}" target="_blank" rel="noopener noreferrer">ETH.D ↗</a>`:''}</div>`
-  :`<div class="mr-sub">${esc(card.inverseLabel)} <b>${fmtRatio(card.inverse)}</b></div>`;
+  ?`<div class="mr-sub">ETH.D <b data-mr-eth>${fin(card.eth?.price)?`${Number(card.eth.price).toFixed(2)}%`:'—'}</b> <span class="${cls(card.eth?.change24hPoint)}">${fmtPt(card.eth?.change24hPoint)}</span>${card.ethTvUrl?` · <a href="${esc(card.ethTvUrl)}" target="_blank" rel="noopener noreferrer">ETH.D ↗</a>`:''}</div>`
+  :`<div class="mr-sub">${esc(card.inverseLabel)} <b data-mr-inv>${fmtRatio(card.inverse)}</b></div>`;
  const trends=TF.map(([k,lbl])=>{const t=card.trends?.[k]||{};
   return `<li><span class="mr-tf">${lbl}</span><span class="mr-trend ${trendCls(t.trend)}">${esc(t.labelKo||'—')}</span><small>${esc(t.reasonKo||'')}</small></li>`}).join('');
  const inside=card.inside?.length?`<p class="mr-inside">현재 ${card.inside.map(z=>`${esc(z.sourceKo)} ${fmtVal(card,z.low)}~${fmtVal(card,z.high)}`).join(' · ')} 안</p>`:'';
  const levels=`<div class="mr-levels"><ul class="mr-res" aria-label="저항">${levelRows(card,card.resistances,'R')}</ul>
-  <div class="mr-now">현재 <b>${fmtVal(card,card.price)}</b></div>${inside}
+  <div class="mr-now">현재 <b data-mr-now>${fmtVal(card,card.price)}</b></div>${inside}
   <ul class="mr-sup" aria-label="지지">${levelRows(card,card.supports,'S')}</ul></div>`;
  const hist=dom&&card.history?`<p class="mr-hist">${esc(card.history.noteKo)}</p>`:'';
  const stale=card.stale||card.error?`<p class="mr-warn">${card.stale?'최근 조회 실패 · 마지막 값 표시':'일부 조회 실패'}</p>`:'';
  const at=dom?card.valueAt||card.fetchedAt:card.priceAt;
  return `<article class="mr-card" data-mr-key="${esc(card.key)}">${head}
-  <div class="mr-value"><b>${fmtVal(card,card.price)}</b>${chg}</div>${sub}
+  <div class="mr-value"><b data-mr-price>${fmtVal(card,card.price)}</b>${chg}</div>${sub}
   ${sparklineSVG(card.spark)}
   <ul class="mr-trends" aria-label="추세">${trends}</ul>
   ${levels}${hist}${stale}
@@ -65,9 +65,36 @@ export function renderRatioCard(card){
 export function renderMarketRatiosHTML(data){
  const cards=Array.isArray(data?.cards)?data.cards:[];
  if(!cards.length)return `<div class="mr-head-row"><h3>도미넌스 · 비율 차트 지지/저항·추세</h3></div><p class="mr-failmsg">조회 실패</p>`;
- return `<div class="mr-head-row"><h3>도미넌스 · 비율 차트 지지/저항·추세</h3><div class="mr-actions"><small>${kst(data.updatedAt)} KST</small><button type="button" class="outline-btn small" data-mr-refresh="1">↻ 갱신</button></div></div>
+ return `<div class="mr-head-row"><h3>도미넌스 · 비율 차트 지지/저항·추세</h3><div class="mr-actions"><small data-mr-updated>${kst(data.updatedAt)} KST</small><button type="button" class="outline-btn small" data-mr-refresh="1">↻ 갱신</button></div></div>
   <div class="mr-grid">${cards.map(renderRatioCard).join('')}</div>
   <p class="mr-method">${esc(data.sources?.methodKo||'')} · 참고용 정보이며 매매 판단에 쓰지 않습니다. 실시간 차트는 각 카드의 TradingView 링크에서 확인하세요.</p>`;
+}
+
+/** Patch rendered BTC.D / ETH.D / ratio prices in-place on live SSE dominance pushes (keeps S/R & trends flicker-free). */
+export function patchLiveRatiosDOM(host,domData){
+ if(!host||!domData)return;
+ const g=domData.global,lr=domData.liveRatios;
+ const domCard=host.querySelector?.('[data-mr-key="BTC.D"]');
+ if(domCard&&g&&fin(g.btcDomPct)){
+  const txt=`${Number(g.btcDomPct).toFixed(2)}%`;
+  const pEl=domCard.querySelector('[data-mr-price]');if(pEl)pEl.textContent=txt;
+  const nEl=domCard.querySelector('[data-mr-now]');if(nEl)nEl.textContent=txt;
+  if(fin(g.ethDomPct)){const eEl=domCard.querySelector('[data-mr-eth]');if(eEl)eEl.textContent=`${Number(g.ethDomPct).toFixed(2)}%`}
+ }
+ if(lr&&typeof lr==='object'){
+  for(const key of ['ETHBTC','SOLBTC','SOLETH']){
+   const r=lr[key];if(!r||!fin(r.price))continue;
+   const card=host.querySelector?.(`[data-mr-key="${key}"]`);if(!card)continue;
+   const txt=fmtRatio(r.price);
+   const pEl=card.querySelector('[data-mr-price]');if(pEl)pEl.textContent=txt;
+   const nEl=card.querySelector('[data-mr-now]');if(nEl)nEl.textContent=txt;
+   if(fin(r.inverse)){const iEl=card.querySelector('[data-mr-inv]');if(iEl)iEl.textContent=fmtRatio(r.inverse)}
+  }
+ }
+ const upEl=host.querySelector?.('[data-mr-updated]');
+ if(upEl&&domData.updatedAt){
+  upEl.textContent=`${new Date(domData.updatedAt).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'})} KST`;
+ }
 }
 
 if(typeof document!=='undefined'&&typeof window!=='undefined'){
@@ -86,6 +113,7 @@ if(typeof document!=='undefined'&&typeof window!=='undefined'){
   host.addEventListener('click',e=>{const b=e.target.closest?.('[data-mr-refresh]');if(!b)return;e.preventDefault();b.disabled=true;void load(true)});
   // Only while the 도미넌스 page is shown (the section is hidden on other pages).
   const visible=()=>!document.hidden&&!host.closest('[hidden]');
+  window.addEventListener('signal-lab:dominance',e=>{if(visible()&&e?.detail)patchLiveRatiosDOM(host,e.detail)});
   void load(false);
   setInterval(()=>{if(visible())void load(false)},60000);
   window.addEventListener('hashchange',()=>{if(visible())void load(false)});
