@@ -210,36 +210,45 @@ test('open-position PnL summary sends clean blockquote row cells (no code block)
   });
   // No positions -> silent
   assert.equal((await alerts.checkPositionSummary({positions:[],now})).sent,false);
-  // First periodic check with open positions -> sends (default 5m interval)
-  assert.equal(alerts.status().positionSummaryIntervalMin,5);
+  // First periodic check with open positions -> sends (default 1m interval, $0 minDelta)
+  assert.equal(alerts.status().positionSummaryIntervalMin,1);
+  assert.equal(alerts.status().positionSummaryMinDeltaUSD,0);
   const r1=await alerts.checkPositionSummary({positions,now});
   assert.equal(r1.sent,true);assert.equal(r1.count,2);
   assert.equal(sent.length,1);
   assert.equal(sent[0],summary);
-  // Within 5m cooldown -> suppressed
-  now+=3*60000;
+  // Within 1m cooldown -> suppressed
+  now+=30000;
   assert.equal((await alerts.checkPositionSummary({positions,now})).reason,'COOLDOWN');
-  // After 5m cooldown with unchanged PnL (<$2 delta, <30m heartbeat) -> suppressed as UNCHANGED
-  now+=3*60000;
+  // After 1m cooldown -> sends even without $2 PnL movement (default minDelta=0)
+  now+=35000;
+  assert.equal((await alerts.checkPositionSummary({positions,now})).sent,true);
+  assert.equal(sent.length,2);
+  // When minDeltaUSD is explicitly configured (>0), unchanged PnL is suppressed until delta >= minDelta or 30m heartbeat
+  alerts.configure({positionSummaryIntervalMin:5,positionSummaryMinDeltaUSD:2});
+  now+=6*60000;
   assert.equal((await alerts.checkPositionSummary({positions,now})).reason,'UNCHANGED');
-  // Once PnL shifts by >=$2 -> sends immediately
   const moved=[positions[0],{...positions[1],unrealized:103.5}];
   assert.equal((await alerts.checkPositionSummary({positions:moved,now})).sent,true);
-  assert.equal(sent.length,2);
-  // Even without PnL movement, sends again on 30m heartbeat
+  assert.equal(sent.length,3);
   now+=31*60000;
   assert.equal((await alerts.checkPositionSummary({positions:moved,now})).sent,true);
-  assert.equal(sent.length,3);
+  assert.equal(sent.length,4);
   // /pos command returns clean list immediately, and /pos 3 updates interval to 3 min
   const reply=await alerts.handleCommand('/pos','123456',now);
   assert.equal(reply,summary);
   const setRes=await alerts.handleCommand('/pos 3','123456',now);
   assert.match(setRes,/3분/);
   assert.equal(alerts.status().positionSummaryIntervalMin,3);
-  // Legacy uncustomized 30m store auto-migrates to 5m on reload
-  fs.writeFileSync(path.join(dir,'legacy-alerts.json'),JSON.stringify({version:1,positionSummaryAlerts:true,positionSummaryIntervalMin:30}));
-  const migrated=new AccountAlerts({directory:dir,fileName:'legacy-alerts.json',now:()=>now});
-  assert.equal(migrated.status().positionSummaryIntervalMin,5);
+  // Legacy 30m / 5m + $2 stores auto-migrate to 1m / $0 on reload
+  fs.writeFileSync(path.join(dir,'legacy-alerts.json'),JSON.stringify({version:1,positionSummaryAlerts:true,positionSummaryIntervalMin:30,positionSummaryMinDeltaUSD:2}));
+  const migrated30=new AccountAlerts({directory:dir,fileName:'legacy-alerts.json',now:()=>now});
+  assert.equal(migrated30.status().positionSummaryIntervalMin,1);
+  assert.equal(migrated30.status().positionSummaryMinDeltaUSD,0);
+  fs.writeFileSync(path.join(dir,'legacy-5m.json'),JSON.stringify({version:1,positionSummaryAlerts:true,positionSummaryIntervalMin:5,positionSummaryMinDeltaUSD:2}));
+  const migrated5=new AccountAlerts({directory:dir,fileName:'legacy-5m.json',now:()=>now});
+  assert.equal(migrated5.status().positionSummaryIntervalMin,1);
+  assert.equal(migrated5.status().positionSummaryMinDeltaUSD,0);
   // Toggle off suppresses periodic sends (force still works)
   alerts.configure({positionSummaryAlerts:false,positionSummaryIntervalMin:15});
   now+=20*60000;

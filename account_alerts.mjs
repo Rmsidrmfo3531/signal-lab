@@ -25,8 +25,8 @@ export const ACCOUNT_ALERTS_DEFAULTS=Object.freeze({
  profitRoiPcts:[50,100,200],
  lossRoiPcts:[30,50,75],
  positionSummaryAlerts:true,
- positionSummaryIntervalMin:5,
- positionSummaryMinDeltaUSD:2,
+ positionSummaryIntervalMin:1,
+ positionSummaryMinDeltaUSD:0,
  skipAlerts:true,
  remoteCommands:true,
 });
@@ -275,15 +275,18 @@ export class AccountAlerts{
    lossRoiPcts:Array.isArray(saved?.lossRoiPcts)?saved.lossRoiPcts:[...ACCOUNT_ALERTS_DEFAULTS.lossRoiPcts],
    positionSummaryAlerts:saved?.positionSummaryAlerts!==false,
    positionSummaryIntervalCustom:saved?.positionSummaryIntervalCustom===true,
+   positionSummaryDefaultVer:2,
    positionSummaryIntervalMin:(()=>{
     const n=Math.round(Number(saved?.positionSummaryIntervalMin));
     if(!Number.isFinite(n)||n<1||n>1440)return ACCOUNT_ALERTS_DEFAULTS.positionSummaryIntervalMin;
-    if(saved?.positionSummaryIntervalCustom!==true&&n===30)return ACCOUNT_ALERTS_DEFAULTS.positionSummaryIntervalMin;
+    if(!(Number(saved?.positionSummaryDefaultVer)>=2)&&(n===30||n===5))return ACCOUNT_ALERTS_DEFAULTS.positionSummaryIntervalMin;
     return n;
    })(),
    positionSummaryMinDeltaUSD:(()=>{
     const n=Number(saved?.positionSummaryMinDeltaUSD);
-    return saved?.positionSummaryMinDeltaUSD!=null&&Number.isFinite(n)&&n>=0&&n<=1000?+n.toFixed(2):ACCOUNT_ALERTS_DEFAULTS.positionSummaryMinDeltaUSD;
+    if(saved?.positionSummaryMinDeltaUSD==null||!Number.isFinite(n)||n<0||n>1000)return ACCOUNT_ALERTS_DEFAULTS.positionSummaryMinDeltaUSD;
+    if(!(Number(saved?.positionSummaryDefaultVer)>=2)&&n===2)return ACCOUNT_ALERTS_DEFAULTS.positionSummaryMinDeltaUSD;
+    return +n.toFixed(2);
    })(),
    skipAlerts:saved?.skipAlerts!==false,
    remoteCommands:saved?.remoteCommands!==false,
