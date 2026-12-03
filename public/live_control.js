@@ -678,7 +678,7 @@ export function copyHTML(c){
  const on=isLive?Boolean(c.armed&&c.enabled&&!c.killed):Boolean(c.enabled&&c.followArmed&&!c.killed);
  const state=c.killed?'':!c.enabled?'<b class="copy-state off">○ 카피 꺼짐</b>':on?'<b class="copy-state on">● 활성화됨</b>':'<b class="copy-state off">○ 비활성</b>';
  const modeLine=isLive?`<div class="copy-mode live ${on?'on':''}"><span class="copy-chip">실계좌</span>${state}
-  ${c.enabled&&!c.killed?(c.armed?'<button type="button" class="outline-btn small" data-copy-disarm>비활성화하기</button>':'<button type="button" class="outline-btn small danger-btn" data-copy-arm>활성화하기</button>'):''}<span class="copy-msg" data-copy-msg></span></div>`
+  ${c.enabled&&!c.killed?(c.armed?'<button type="button" class="outline-btn small danger-btn" data-copy-disarm title="카피 신규 진입·추매만 중지합니다 (실계좌 단타·수동 매매는 유지, 기존 카피 포지션 청산은 계속 따라감)">⏸ 카피 중지</button>':'<button type="button" class="outline-btn small" data-copy-arm title="실계좌 카피 매매를 다시 시작합니다">▶ 카피 시작</button>'):''}<span class="copy-msg" data-copy-msg></span></div>`
   :!c.enabled?`<div class="copy-mode">${state}</div>`:'';
  const kill=c.killed?`<p class="live-warn-text">카피 손실 한도(잔고 ${esc(c.ledgerLossPct)}%)에 닿아 모두 청산하고 멈췄습니다. <button type="button" class="outline-btn small" data-copy-resume>카피 다시 시작</button></p>`:'';
  const ctrl=c.controls||null;
@@ -1562,8 +1562,8 @@ function bindCopyButtons(el){
   const pg=e.target.closest('[data-copy-page]');
   if(pg){setCopyPage(copyPage+Number(pg.dataset.copyPage));const box=pg.closest('#realCopy,#liveCopy');if(box&&lastCopy)box.innerHTML=copyHTML(lastCopy);pg.blur?.();return}
   if(resume)return call(resume,'/api/copy/resume',{confirm:'COPY_RESUME'},'다시 시작하는 중…');
-  if(disarm)return call(disarm,'/api/copy/disarm',null,'끄는 중…');
-  if(arm&&window.confirm('실계좌(실제 돈)로 카피 매매를 켭니다. 손절 없이 트레이더 청산만 따라가며, 카피 전체 손실이 잔고의 50%에 닿으면 모두 청산합니다. 켤까요?'))return call(arm,'/api/copy/arm',{confirm:'COPY_ARM'},'켜는 중…')})}
+  if(disarm)return call(disarm,'/api/copy/disarm',null,'카피 중지 중…');
+  if(arm&&window.confirm('실계좌(실제 돈)로 카피 매매를 시작합니다. 손절 없이 트레이더 청산만 따라가며, 카피 전체 손실이 잔고의 50%에 닿으면 모두 청산합니다. 시작할까요?'))return call(arm,'/api/copy/arm',{confirm:'COPY_ARM'},'카피 시작 중…')})}
 
 let testnetBudgetAt=0,testnetBudgetPolling=false;
 function renderTestnetBudget(el,t){
