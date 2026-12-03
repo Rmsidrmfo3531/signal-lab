@@ -530,7 +530,7 @@ test('pre-entry catalyst check classifies listing spikes, bearish news, bullish 
   ], { now, allowListingLong: true });
   assert.equal(listAllowed.allowLong, true);
 
-  // 3) Bullish catalyst -> allow LONG, block SHORT flip
+  // 3) Bullish catalyst -> allow LONG, block SHORT flip (including quantum / 양자 호재)
   const bull = classifyCrimeCatalyst('BAZUSDT', [
     { title: 'BAZ token announces major partnership and token burn', source: 'CoinDesk', published: now - 7200_000 },
   ], { now });
@@ -538,6 +538,18 @@ test('pre-entry catalyst check classifies listing spikes, bearish news, bullish 
   assert.equal(bull.allowLong, true);
   assert.equal(bull.allowShort, false);
   assert.equal(bull.shortBlockReason, 'CATALYST_BULLISH_NO_SHORT');
+
+  const quantumEn = classifyCrimeCatalyst('ALGOUSDT', [
+    { title: 'ALGO surges as Algorand unveils post-quantum security milestone', source: 'GoogleNews-EN', published: now - 3600_000 },
+  ], { now });
+  assert.equal(quantumEn.kind, 'BULLISH');
+  assert.equal(quantumEn.shortBlockReason, 'CATALYST_BULLISH_NO_SHORT');
+
+  const quantumKo = classifyCrimeCatalyst('ZECUSDT', [
+    { title: 'ZEC 급등 — 양자내성 보안 업그레이드 기대감 확산', source: 'GoogleNews-KR', published: now - 1800_000 },
+  ], { now });
+  assert.equal(quantumKo.kind, 'BULLISH');
+  assert.equal(quantumKo.shortBlockReason, 'CATALYST_BULLISH_NO_SHORT');
 
   // 4) Stale news (>48h) ignored -> NONE (pure flow allowed)
   const none = classifyCrimeCatalyst('BAZUSDT', [

@@ -94,8 +94,8 @@ test('scalpLiveExecConfig requires double opt-in while testnet scalpExecConfig k
 
  const live=scalpLiveExecConfig({SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN});
  assert.equal(live.mode,'LIVE');assert.equal(live.allowLive,true);
- // No $ cap since 2026-12-01 (was $500): sized on the available margin read at each entry / add.
- assert.equal(live.balanceCapUSD,0);assert.equal(live.capitalBasis,'AVAILABLE');
+ // Default $2,500 cap (user 2026-12-03): sized on available margin up to $2,500 unless overridden.
+ assert.equal(live.balanceCapUSD,2500);assert.equal(live.capitalBasis,'AVAILABLE');
  // The live-only rails below are unchanged by that switch.
  assert.equal(live.dailyLossPct,3);assert.equal(live.pumpQuick,false);
  assert.equal(live.hardStopRoePct,85);
@@ -293,20 +293,19 @@ test('LIVE scalp auto-rearm persists ON across updates & restarts while respecti
  assert.equal(scalpLiveRearmOnBoot({liveEnabled:true,autoRearm:afterPause.store.autoRearm,userPaused:afterPause.store.userPaused}),false);
 });
 
-test('LIVE scalp defaults (2026-12-01): AVAILABLE basis (100% real-time available margin), no $ cap, TRADER_LADDER; EQUITY / cap / CURRENT on request',async()=>{
+test('LIVE scalp defaults (2026-12-03): AVAILABLE basis, $2,500 default cap, TRADER_LADDER; EQUITY / cap=0 / CURRENT on request',async()=>{
  const {copyHTML}=await import('../public/live_control.js');
- // 1) Default (user 2026-12-01 "테스트넷과 똑같이"): AVAILABLE + no cap + TRADER_LADDER, whatever the testnet SCALP_MANAGEMENT says.
- // (Before 2026-12-01 this asserted EQUITY + $500 + CURRENT: the defaults changed by that approval.)
+ // 1) Default (user 2026-12-03): AVAILABLE + $2,500 cap + TRADER_LADDER, whatever the testnet SCALP_MANAGEMENT says.
  const def=scalpLiveExecConfig({SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,SCALP_MANAGEMENT:'CURRENT'});
  assert.equal(def.capitalBasis,'AVAILABLE');
- assert.equal(def.balanceCapUSD,0);
+ assert.equal(def.balanceCapUSD,2500);
  assert.equal(def.liveLadder,true);
  assert.equal(def.management,'TRADER_LADDER');
  // Back to the old ways one env at a time.
  const old=scalpLiveExecConfig({SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,SCALP_LIVE_CAPITAL_BASIS:'EQUITY',SCALP_LIVE_CAPITAL_CAP_USD:'500',SCALP_LIVE_MANAGEMENT:'current'});
  assert.equal(old.capitalBasis,'EQUITY');assert.equal(old.balanceCapUSD,500);assert.equal(old.management,'CURRENT');assert.equal(old.liveLadder,false);
 
- // 2) Explicit AVAILABLE 100% (cap=0) + TRADER_LADDER (the same as the default now)
+ // 2) Explicit AVAILABLE 100% (cap=0) + TRADER_LADDER removes the $2,500 cap
  const cfg=scalpLiveExecConfig({
   SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,
   SCALP_LIVE_CAPITAL_BASIS:'AVAILABLE',SCALP_LIVE_CAPITAL_CAP_USD:'0',SCALP_LIVE_MANAGEMENT:'TRADER_LADDER',

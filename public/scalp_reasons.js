@@ -96,6 +96,8 @@ const G={
  BTC_DUMP_GUARD:['limit','BTC 급변 방어',S=>`BTC가 5분에 ${n(S.btcGuard5mPct)}% 또는 15분에 ${n(S.btcGuard15mPct)}% 넘게 급락(롱 보류)·급등(숏 보류)했습니다(직전 5분봉이 ${n(S.btcGuardRelease5mPct)}% 이상 반전하면 해제).`],
  SHORT_SQUEEZE_GUARD:['limit','스퀴즈 위험 보류',S=>`펀딩비가 ±${n(S.squeezeFundingPct)}% 넘게 쏠리고 30분 미결제약정이 ${n(S.squeezeOiChange30mPct)}% 넘게 늘어 반대로 튈 위험이 큽니다.`],
  PRE_FUNDING_EXTREME:['limit','펀딩 정산 직전',S=>`펀딩 정산 ${n(S.preFundingWindowMin)}분 이내에 불리한 방향 펀딩비가 ±${n(S.preFundingExtremePct)}%를 넘어 보류합니다.`],
+ CATALYST_BULLISH_NO_SHORT:['limit','호재·상장 숏 차단',()=>'최근 48시간 내 호재(양자·ETF·제휴·업그레이드 등) 또는 거래소 상장 뉴스가 확인돼 역추세 숏 진입을 차단합니다.'],
+ CATALYST_BEARISH:['limit','악재 롱 차단',()=>'최근 48시간 내 악재(상장폐지·해킹·유의종목·사기 등) 뉴스가 확인돼 역추세 롱 진입을 차단합니다.'],
  UNRESOLVED_ORDER_STATE:['limit','확인 안 된 주문',()=>'결과를 아직 확인하지 못한 주문이 있어 새 진입을 잠시 멈춥니다.'],
  RATE_LIMIT_COOLDOWN:['limit','요청 과다 휴식',()=>'거래소 요청 한도에 닿아 1분 동안 쉬고 있습니다.'],
  // 급변 알림 — pumpAlert (scalp_executor.mjs) and pump_alert.mjs
