@@ -1,5 +1,6 @@
 import { seededEMA, atrWilder, adx14 } from './indicators.mjs';
 import { summarizeBingxWhaleCvd } from './crime_radar.mjs';
+import { fetchSymbolCvdSr, CVD_SR_TIMEFRAMES, CVD_SR_CORE_MIN, CVD_SR_STRONG_ENTER } from './cvd_sr.mjs';
 
 const BINGX_BASE = 'https://open-api.bingx.com/openApi/swap/v2/quote';
 
@@ -245,9 +246,102 @@ export function detectTrendStructure(candles, tfLabel = '4h') {
   return neutral;
 }
 
+function fmtUsdCompact(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '—';
+  const sign = n > 0 ? '+' : n < 0 ? '-' : '';
+  const a = Math.abs(n);
+  if (a >= 1e9) return `${sign}$${(a / 1e9).toFixed(2)}B`;
+  if (a >= 1e6) return `${sign}$${(a / 1e6).toFixed(1)}M`;
+  if (a >= 1e3) return `${sign}$${(a / 1e3).toFixed(0)}K`;
+  return `${sign}$${Math.round(a)}`;
+}
+
+function summarizeCvdSrForAdvisor(cvdSr, price) {
+  if (!cvdSr || typeof cvdSr !== 'object' || !cvdSr.timeframes) return null;
+  const rows = [];
+  const allSupports = [];
+  const allResistances = [];
+
+  for (const tf of CVD_SR_TIMEFRAMES) {
+    const entry = cvdSr.timeframes[tf.key];
+    if (!entry) continue;
+    const normZone = z => {
+      if (!z || !(Number(z.centerPrice) > 0)) return null;
+      const centerPrice = fmtPrice(z.centerPrice);
+      const distPct = price > 0 ? +(((centerPrice - price) / price) * 100).toFixed(2) : Number(z.distPct || 0);
+      const strength = Math.round(Number(z.strength) || 0);
+      const tier = strength >= CVD_SR_CORE_MIN ? 'CORE' : strength >= CVD_SR_STRONG_ENTER ? 'STRONG' : 'MEDIUM';
+      return {
+        tf: tf.key,
+        tfLabel: tf.labelKo,
+        kind: z.kind,
+        centerPrice,
+        low: fmtPrice(z.low),
+        high: fmtPrice(z.high),
+        distPct,
+        absDistPct: Math.abs(distPct),
+        netDeltaUsd: Math.round(Number(z.netDeltaUsd) || 0),
+        totalUsd: Math.round(Number(z.totalUsd) || 0),
+        strength,
+        tier,
+      };
+    };
+    const bestSupport = normZone(entry.bestSupport);
+    const bestResistance = normZone(entry.bestResistance);
+    const strongSupports = (entry.strongSupports || []).map(normZone).filter(Boolean);
+    const strongResistances = (entry.strongResistances || []).map(normZone).filter(Boolean);
+
+    rows.push({
+      key: tf.key,
+      labelKo: tf.labelKo,
+      bars: Number(entry.bars) || 0,
+      bestSupport,
+      bestResistance,
+      strongSupportCount: strongSupports.length,
+      strongResistanceCount: strongResistances.length,
+    });
+    for (const z of strongSupports) allSupports.push(z);
+    for (const z of strongResistances) allResistances.push(z);
+    if (!strongSupports.length && bestSupport) allSupports.push(bestSupport);
+    if (!strongResistances.length && bestResistance) allResistances.push(bestResistance);
+  }
+
+  const pickBest = (list, minStrength) => {
+    const filtered = list.filter(z => z.strength >= minStrength);
+    if (!filtered.length) return null;
+    return [...filtered].sort((a, b) => {
+      if (a.tier !== b.tier) return a.tier === 'CORE' ? -1 : 1;
+      const sA = a.strength - a.absDistPct * 1.2;
+      const sB = b.strength - b.absDistPct * 1.2;
+      return sB - sA;
+    })[0];
+  };
+
+  const strongSupports = allSupports
+    .filter(z => z.strength >= CVD_SR_STRONG_ENTER && z.distPct < 0)
+    .sort((a, b) => a.absDistPct - b.absDistPct);
+  const strongResistances = allResistances
+    .filter(z => z.strength >= CVD_SR_STRONG_ENTER && z.distPct > 0)
+    .sort((a, b) => a.absDistPct - b.absDistPct);
+
+  return {
+    source: cvdSr.source || null,
+    strongCount: Number(cvdSr.strongCount) || (strongSupports.length + strongResistances.length),
+    nearestCoreSupport: pickBest(strongSupports, CVD_SR_CORE_MIN),
+    nearestCoreResistance: pickBest(strongResistances, CVD_SR_CORE_MIN),
+    nearestStrongSupport: strongSupports[0] || pickBest(allSupports, 45),
+    nearestStrongResistance: strongResistances[0] || pickBest(allResistances, 45),
+    strongSupports: strongSupports.slice(0, 6),
+    strongResistances: strongResistances.slice(0, 6),
+    rows,
+  };
+}
+
 /**
  * Pure trade advisor: analyzes multi-timeframe trend, RSI, ATR, HVN/POC volume zones,
- * funding, OI, and Whale CVD to produce a leverage-aware entry + 2-step DCA + Hard SL + TP1/2/3 plan.
+ * multi-TF CVD S/R walls, funding, OI, and Whale CVD to produce a leverage-aware
+ * entry + 2-step DCA + Hard SL + TP1/2/3 plan.
  */
 export function buildTradeAdvice({
   symbol,
@@ -259,6 +353,7 @@ export function buildTradeAdvice({
   klines1h = [],
   klines4h = [],
   trades = [],
+  cvdSr = null,
   btcQuoteVolume24h = 2_000_000_000,
   leverage = 3,
   availableUSD = null,
@@ -294,6 +389,7 @@ export function buildTradeAdvice({
   const whaleCvd = Array.isArray(trades) && trades.length > 0
     ? summarizeBingxWhaleCvd(trades, { quoteVolume24h: vol24hUSD || 10_000_000, referenceQuoteVolume24h: btcQuoteVolume24h })
     : null;
+  const cvdSummary = summarizeCvdSrForAdvisor(cvdSr, price);
 
   // Score directional bias (-100 .. +100)
   let bias = 0;
@@ -326,6 +422,28 @@ export function buildTradeAdvice({
   if (whaleCvd?.divergence === 'ACCUMULATION') { bias += 15; reasons.push('🐋 대형·소형 체결 CVD 역행'); }
   else if (whaleCvd?.divergence === 'DISTRIBUTION') { bias -= 15; reasons.push('🐋 CVD 고래 매도'); }
 
+  // Multi-TF CVD Support/Resistance proximity confluence & opposing core wall check
+  if (cvdSummary) {
+    const nearSup = cvdSummary.strongSupports.find(z => z.absDistPct <= 3.5);
+    const nearRes = cvdSummary.strongResistances.find(z => z.absDistPct <= 3.5);
+    if (nearSup && bias >= 0) {
+      bias += 8;
+      reasons.push(`🛡️ CVD ${nearSup.tier === 'CORE' ? '핵심' : '강한'} 지지 근접(${nearSup.tfLabel}·$${nearSup.centerPrice})`);
+    }
+    if (nearRes && bias <= 0) {
+      bias -= 8;
+      reasons.push(`🛡️ CVD ${nearRes.tier === 'CORE' ? '핵심' : '강한'} 저항 근접(${nearRes.tfLabel}·$${nearRes.centerPrice})`);
+    }
+    if (nearRes && nearRes.tier === 'CORE' && nearRes.absDistPct <= 2.5 && bias > 0) {
+      bias -= 8;
+      reasons.push(`🧱 직전 CVD 핵심 저항 벽(${nearRes.tfLabel}·$${nearRes.centerPrice}, +${nearRes.distPct}%)`);
+    }
+    if (nearSup && nearSup.tier === 'CORE' && nearSup.absDistPct <= 2.5 && bias < 0) {
+      bias += 8;
+      reasons.push(`🧱 직전 CVD 핵심 지지 벽(${nearSup.tfLabel}·$${nearSup.centerPrice}, ${nearSup.distPct}%)`);
+    }
+  }
+
   const overbought = (tf4h.rsi14 ?? 50) >= 74 && (tf1h.rsi14 ?? 50) >= 72;
   const oversold = (tf4h.rsi14 ?? 50) <= 26 && (tf1h.rsi14 ?? 50) <= 28;
   let recommendation = 'WAIT';
@@ -347,15 +465,23 @@ export function buildTradeAdvice({
   const atr1h = tf1h.atr14 || price * 0.015;
   const atrPct = atr1h / price;
 
-  // Leverage-aware spacing: tighter for high leverage so stop stays well before liquidation
-  // Target max price distance from avg to stop: ~min(5.5%, 27% ROE / lev)
+  // Leverage-aware spacing: tighter for high leverage so all DCA tiers & stop stay well before liquidation
   const maxStopDistPct = Math.max(0.015, Math.min(highLev ? 0.032 : 0.065, 0.27 / lev));
   const step1Dist = Math.min(Math.max(atrPct * 0.45, 0.006), maxStopDistPct * 0.25);
-  const step2Dist = Math.min(Math.max(atrPct * 1.0, 0.014), maxStopDistPct * 0.55);
-  const step3Dist = Math.min(Math.max(atrPct * 2.0, 0.028), maxStopDistPct * 1.05);
+  const step2Dist = Math.min(Math.max(atrPct * 1.0, 0.014), maxStopDistPct * 0.52);
+  const step3Dist = Math.min(Math.max(atrPct * 2.0, 0.028), maxStopDistPct * 0.85);
 
-  // Collect candidate support/resistance anchors (EMAs + Volume Profile HVNs/POCs)
+  // Collect candidate support/resistance anchors (CVD S/R walls + EMAs + Volume Profile HVNs/POCs)
+  const cvdAnchors = cvdSummary
+    ? (direction === 'LONG' ? cvdSummary.strongSupports : cvdSummary.strongResistances).map(z => ({
+        price: z.centerPrice,
+        label: `CVD ${z.tier === 'CORE' ? '핵심' : '강한'} ${direction === 'LONG' ? '지지' : '저항'}(${z.tfLabel}·${z.strength})`,
+        isCvd: true,
+      }))
+    : [];
+
   const anchors = [
+    ...cvdAnchors,
     tf15.ema50 && { price: tf15.ema50, label: '15m EMA50' },
     vp15.poc && { price: vp15.poc, label: '4일 POC' },
     tf1h.ema20 && { price: tf1h.ema20, label: '1h EMA20' },
@@ -372,29 +498,39 @@ export function buildTradeAdvice({
         const d = dir * (price - a.price) / price;
         return d >= minDistPct && d <= maxDistPct;
       })
-      .sort((a, b) => Math.abs(a.price - targetPrice) - Math.abs(b.price - targetPrice));
+      .sort((a, b) => {
+        // Give CVD strong zones a slight proximity preference (0.4% bonus) over generic HVNs
+        const dA = Math.abs(a.price - targetPrice) / price - (a.isCvd ? 0.004 : 0);
+        const dB = Math.abs(b.price - targetPrice) / price - (b.isCvd ? 0.004 : 0);
+        return dA - dB;
+      });
     if (matched.length) return matched[0];
     return { price: fmtPrice(targetPrice), label: fallbackLabel };
   };
 
   const a1 = pickAnchor(price * (1 - dir * step1Dist), 0.002, step2Dist * 0.85, '단기 눌림·1차 지지');
   const a2 = pickAnchor(price * (1 - dir * step2Dist), step1Dist * 1.15, step3Dist * 0.85, '1h 추세 지지(EMA20)');
-  const a3 = pickAnchor(price * (1 - dir * step3Dist), step2Dist * 1.15, maxStopDistPct * 1.35, '핵심 매물대(HVN)');
+  const a3 = pickAnchor(price * (1 - dir * step3Dist), step2Dist * 1.15, maxStopDistPct * 0.90, '핵심 매물대(HVN)');
 
   // Ensure strict monotonic ordering against direction
   const p1 = fmtPrice(a1.price);
-  const p2 = dir * (p1 - a2.price) > price * 0.003 ? fmtPrice(a2.price) : fmtPrice(p1 * (1 - dir * Math.max(0.008, step2Dist - step1Dist)));
-  const p3 = dir * (p2 - a3.price) > price * 0.003 ? fmtPrice(a3.price) : fmtPrice(p2 * (1 - dir * Math.max(0.012, step3Dist - step2Dist)));
+  const p2 = dir * (p1 - a2.price) > price * 0.003 ? fmtPrice(a2.price) : fmtPrice(p1 * (1 - dir * Math.max(0.006, step2Dist - step1Dist)));
+  const p3 = dir * (p2 - a3.price) > price * 0.003 ? fmtPrice(a3.price) : fmtPrice(p2 * (1 - dir * Math.max(0.008, step3Dist - step2Dist)));
 
   const weights = highLev ? [0.25, 0.35, 0.40] : [0.30, 0.30, 0.40];
-  const avgEntry = fmtPrice(p1 * weights[0] + p2 * weights[1] + p3 * weights[2]);
+  // Exact USD-weighted harmonic mean average entry (since each tier allocates USD margin -> qty = notional / price)
+  const harmonicAvg = 1 / (weights[0] / p1 + weights[1] / p2 + weights[2] / p3);
+  const avgEntry = fmtPrice(harmonicAvg);
 
-  // Hard Stop beyond p3, capped so ROE loss at lev stays safe (~26%..32% max)
-  const rawStop = p3 * (1 - dir * Math.max(0.01, atrPct * 0.6));
+  // Hard Stop strictly beyond p3, capped near leverage-safe ROE while NEVER crossing inside p3
+  const rawStop = p3 * (1 - dir * Math.max(0.006, Math.min(atrPct * 0.6, maxStopDistPct * 0.5)));
   const cappedStop = avgEntry * (1 - dir * maxStopDistPct);
-  const stopPrice = fmtPrice(dir === 1 ? Math.max(rawStop, cappedStop) : Math.min(rawStop, cappedStop));
+  const minBeyondP3 = p3 * (1 - dir * 0.004);
+  const stopCandidate = dir === 1 ? Math.max(rawStop, cappedStop) : Math.min(rawStop, cappedStop);
+  const stopPrice = fmtPrice(dir === 1 ? Math.min(stopCandidate, minBeyondP3) : Math.max(stopCandidate, minBeyondP3));
   const stopDistPct = Math.abs(avgEntry - stopPrice) / avgEntry;
   const estStopRoePct = +((stopDistPct * lev + 0.0012 * lev) * 100).toFixed(1);
+  const estLiqPrice = fmtPrice(Math.max(price * 0.001, avgEntry * (1 - dir * Math.min(0.95, 0.9 / lev))));
 
   // Budget allocation based on live available margin
   const pct = Math.max(5, Math.min(50, Number(budgetPct) || 20));
@@ -418,7 +554,7 @@ export function buildTradeAdvice({
   const estStopLossUSD = Math.round(totalNotionalUSD * (stopDistPct + 0.0012));
   const estStopEquityPct = eq ? +((estStopLossUSD / eq) * 100).toFixed(1) : null;
 
-  // Take-profit targets (1.3R, 2.2R, 3.5R from avgEntry, anchored near 24h high/low for TP1/TP2)
+  // Take-profit targets (1.3R, 2.2R, 3.5R from avgEntry) with CVD opposing wall awareness
   const rDist = Math.max(stopDistPct, 0.015);
   const tp1Raw = avgEntry * (1 + dir * rDist * 1.3);
   const tp2Raw = avgEntry * (1 + dir * rDist * 2.2);
@@ -427,6 +563,16 @@ export function buildTradeAdvice({
   const tp2Price = fmtPrice(tp2Raw);
   const tp3Price = fmtPrice(tp3Raw);
 
+  const opposingCvdWalls = cvdSummary
+    ? (direction === 'LONG' ? cvdSummary.strongResistances : cvdSummary.strongSupports)
+    : [];
+  const blockingWallBeforeTp1 = opposingCvdWalls.find(w =>
+    dir === 1 ? (w.centerPrice > price && w.centerPrice < tp1Price) : (w.centerPrice < price && w.centerPrice > tp1Price)
+  ) || null;
+  const tpObstacleWarning = blockingWallBeforeTp1
+    ? `TP1 전방에 CVD ${blockingWallBeforeTp1.tier === 'CORE' ? '핵심' : '강한'} ${direction === 'LONG' ? '저항' : '지지'}(${blockingWallBeforeTp1.tfLabel}·$${blockingWallBeforeTp1.centerPrice}, ${blockingWallBeforeTp1.distPct >= 0 ? '+' : ''}${blockingWallBeforeTp1.distPct}%) 위치 — 분할 익절 권장`
+    : null;
+
   const targets = [
     { label: 'TP1 (50% 익절 + 본전 스탑)', price: tp1Price, sharePct: 50 },
     { label: 'TP2 (30% 익절)', price: tp2Price, sharePct: 30 },
@@ -434,8 +580,13 @@ export function buildTradeAdvice({
   ].map(tp => {
     const movePct = Math.abs(tp.price - avgEntry) / avgEntry;
     const roePct = +(movePct * lev * 100).toFixed(1);
+    const rr = +(movePct / Math.max(stopDistPct, 0.001)).toFixed(2);
     const estProfitUSD = Math.round(totalNotionalUSD * (tp.sharePct / 100) * movePct);
-    return { ...tp, movePct: +(movePct * 100).toFixed(2), roePct, estProfitUSD };
+    const nearWall = opposingCvdWalls.find(w => Math.abs(w.centerPrice - tp.price) / tp.price <= 0.015) || null;
+    const cvdWallNote = nearWall
+      ? `CVD ${nearWall.tier === 'CORE' ? '핵심' : '강한'} ${direction === 'LONG' ? '저항' : '지지'}(${nearWall.tfLabel}·$${nearWall.centerPrice})`
+      : null;
+    return { ...tp, movePct: +(movePct * 100).toFixed(2), roePct, rr, estProfitUSD, cvdWallNote };
   });
 
   return {
@@ -448,6 +599,7 @@ export function buildTradeAdvice({
     trendStructure,
     volumeProfile: { poc4d: vp15.poc, poc8d: vp1h.poc },
     whaleCvd,
+    cvdSr: cvdSummary,
     recommendation,
     direction,
     stanceLabel,
@@ -465,11 +617,13 @@ export function buildTradeAdvice({
       avgEntry,
       tiers,
       stopPrice,
+      estLiqPrice,
       stopDistPct: +(stopDistPct * 100).toFixed(2),
       estStopRoePct,
       estStopLossUSD,
       estStopEquityPct,
       targets,
+      tpObstacleWarning,
       highLeverageWarning: highLev,
     },
   };
@@ -482,12 +636,13 @@ export async function fetchAndAdviseSymbol({
   availableUSD = null,
   equityUSD = null,
   fetchImpl = fetch,
+  fetchCvdSrImpl = fetchSymbolCvdSr,
 } = {}) {
   const norm = normalizeAdvisorSymbol(symbol);
   if (!norm) return { ok: false, error: 'INVALID_SYMBOL', message: '올바른 종목명을 입력하세요 (예: HYPE, HYPEUSDT)' };
   const q = encodeURIComponent(norm.venueSymbol);
   const getJson = url => fetchImpl(url, { signal: AbortSignal.timeout(9000) }).then(r => (r.ok ? r.json() : null)).catch(() => null);
-  const [t, oi, prem, k15m, k1h, k4h, tr, btcT] = await Promise.all([
+  const [t, oi, prem, k15m, k1h, k4h, tr, btcT, cvdSr] = await Promise.all([
     getJson(`${BINGX_BASE}/ticker?symbol=${q}`),
     getJson(`${BINGX_BASE}/openInterest?symbol=${q}`),
     getJson(`${BINGX_BASE}/premiumIndex?symbol=${q}`),
@@ -496,6 +651,7 @@ export async function fetchAndAdviseSymbol({
     getJson(`${BINGX_BASE}/klines?symbol=${q}&interval=4h&limit=120`),
     getJson(`${BINGX_BASE}/trades?symbol=${q}&limit=1000`),
     getJson(`${BINGX_BASE}/ticker?symbol=BTC-USDT`),
+    typeof fetchCvdSrImpl === 'function' ? Promise.resolve(fetchCvdSrImpl(norm.symbol)).catch(() => null) : Promise.resolve(null),
   ]);
   if (!t?.data?.lastPrice) {
     return { ok: false, error: 'SYMBOL_NOT_FOUND', message: `BingX 무기한 선물에서 ${norm.symbol} 시세를 찾지 못했습니다` };
@@ -510,6 +666,7 @@ export async function fetchAndAdviseSymbol({
     klines1h: k1h?.data || [],
     klines4h: k4h?.data || [],
     trades: tr?.data || [],
+    cvdSr,
     btcQuoteVolume24h: Number(btcT?.data?.quoteVolume) || 2_000_000_000,
     leverage,
     availableUSD,
@@ -522,13 +679,28 @@ export function formatTradeAdviceTelegram(adv) {
   if (!adv?.ok) return `⚠️ 종목 분석 실패: ${adv?.message || adv?.error || 'UNKNOWN'}`;
   const m = adv.market;
   const p = adv.plan;
-  const dirIcon = adv.direction === 'LONG' ? '📈' : '📉';
+  const dirIcon = adv.recommendation === 'WAIT' ? '⏸️' : (adv.direction === 'LONG' ? '📈' : '📉');
   const budgetNote = p.availableUSD != null
     ? `가용 $${Math.round(p.availableUSD).toLocaleString()}의 ${p.budgetPct}% = 총 $${p.totalMarginUSD}`
     : `예시 증거금 총 $${p.totalMarginUSD}`;
   const structLines = [adv.trendStructure?.h4, adv.trendStructure?.h1]
     .filter(s => s && s.state !== 'NEUTRAL' && s.detail)
     .map(s => `• 가격구조(${s.tf}): ${s.detail}`);
+  const cvdLines = [];
+  if (adv.whaleCvd) {
+    const wc = adv.whaleCvd;
+    const whaleVal = wc.whaleCount > 0 ? wc.whaleCvdUSD : (wc.bigCvdUSD ?? wc.whaleCvdUSD);
+    const retailVal = wc.shrimpCvdUSD;
+    cvdLines.push(`• 실시간 체결 CVD: 고래 ${fmtUsdCompact(whaleVal)} · 개미 ${fmtUsdCompact(retailVal)}${wc.divergence ? ` (${wc.divergence})` : ''}${wc.stealthWhale ? ` · 🕵️ 분할알고 ${wc.stealthWhale.side} ${fmtUsdCompact(wc.stealthWhale.totalUSD)}` : ''}`);
+  }
+  if (adv.cvdSr) {
+    const sup = adv.cvdSr.nearestCoreSupport || adv.cvdSr.nearestStrongSupport;
+    const res = adv.cvdSr.nearestCoreResistance || adv.cvdSr.nearestStrongResistance;
+    const parts = [];
+    if (sup) parts.push(`지지 $${sup.centerPrice} (${sup.tfLabel}·${sup.distPct}%·강도${sup.strength})`);
+    if (res) parts.push(`저항 $${res.centerPrice} (${res.tfLabel}·+${res.distPct}%·강도${res.strength})`);
+    if (parts.length) cvdLines.push(`• CVD 핵심 지지/저항: ${parts.join(' / ')}`);
+  }
   const lines = [
     `${dirIcon} [종목 매매 도우미] ${adv.symbol} · ${adv.stanceLabel}`,
     '━━━━━━━━━━━━━━━━━━',
@@ -536,6 +708,7 @@ export function formatTradeAdviceTelegram(adv) {
     `• 선물: OI $${(m.oiUSD / 1e6).toFixed(2)}M (거래대금 대비 ${m.oiVolRatioPct}%) · 펀딩 ${m.fundingPct >= 0 ? '+' : ''}${m.fundingPct}%`,
     `• 추세: 15m RSI ${adv.timeframes.m15.rsi14 ?? '-'} · 1h RSI ${adv.timeframes.h1.rsi14 ?? '-'} (ADX ${adv.timeframes.h1.adx14 ?? '-'}) · 4h RSI ${adv.timeframes.h4.rsi14 ?? '-'}`,
     ...structLines,
+    ...cvdLines,
     `• 근거: ${adv.reasons.join(' · ')}`,
     '━━━━━━━━━━━━━━━━━━',
     `🎯 추천 플랜 (${adv.direction} · ${p.leverage}배 교차 · ${budgetNote})`,
@@ -546,10 +719,13 @@ export function formatTradeAdviceTelegram(adv) {
   lines.push(`• 예상 평단: $${p.avgEntry} (총 수량 약 ${p.totalQty} · 명목 $${p.totalNotionalUSD.toLocaleString()})`);
   lines.push(`• 🛑 손절가: $${p.stopPrice} (평단 대비 -${p.stopDistPct}% ≈ -${p.estStopRoePct}% ROE · 약 -$${p.estStopLossUSD}${p.estStopEquityPct != null ? ` / 자산 -${p.estStopEquityPct}%` : ''})`);
   for (const tp of p.targets) {
-    lines.push(`• 💰 ${tp.label}: $${tp.price} (+${tp.roePct}% ROE · 약 +$${tp.estProfitUSD})`);
+    lines.push(`• 💰 ${tp.label}: $${tp.price} (+${tp.roePct}% ROE · ${tp.rr}R · 약 +$${tp.estProfitUSD}${tp.cvdWallNote ? ` · ${tp.cvdWallNote}` : ''})`);
+  }
+  if (p.tpObstacleWarning) {
+    lines.push(`🧱 ${p.tpObstacleWarning}`);
   }
   if (p.highLeverageWarning) {
-    lines.push('⚠️ 고배율(6배↑) 구간이므로 반드시 손절가 STOP_MARKET을 함께 설정하세요.');
+    lines.push(`⚠️ 고배율(6배↑) 구간입니다. 추정 청산가 ~$${p.estLiqPrice} 전에 반드시 손절가 STOP_MARKET을 함께 설정하세요.`);
   }
   return lines.join('\n');
 }

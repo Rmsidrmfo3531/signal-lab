@@ -184,3 +184,103 @@ test('detectTrendStructure identifies BREAKOUT_CONSOLIDATION vs WHIPSAW_FAILED_B
   assert.match(renderTradeAdvice(adv), /횡보 압축/);
 });
 
+test('buildTradeAdvice integrates multi-TF CVD S/R zones into anchors, warnings, Telegram, and UI', () => {
+  const c15 = makeCandles({ start: 96, end: 100, count: 220, stepMs: 900_000, spread: 0.6 });
+  const c1h = makeCandles({ start: 90, end: 100, count: 200, stepMs: 3600_000, spread: 2.2 });
+  const c4h = makeCandles({ start: 82, end: 100, count: 120, stepMs: 14400_000, spread: 3.0 });
+  const ticker = { lastPrice: '100.0', priceChangePercent: '4.2', highPrice: '101.5', lowPrice: '95.0', quoteVolume: '80000000' };
+  const mockCvdSr = {
+    symbol: 'SOLUSDT',
+    markPrice: 100,
+    source: 'gate',
+    strongCount: 3,
+    timeframes: {
+      LIVE: {
+        key: 'LIVE', labelKo: '실시간', bars: 24,
+        bestSupport: { kind: 'SUPPORT', centerPrice: 98.8, low: 98.4, high: 99.1, distPct: -1.2, netDeltaUsd: 1_500_000, totalUsd: 4_000_000, strength: 84, grade: 'STRONG' },
+        bestResistance: { kind: 'RESISTANCE', centerPrice: 100.6, low: 100.4, high: 100.8, distPct: 0.6, netDeltaUsd: -1_800_000, totalUsd: 4_500_000, strength: 86, grade: 'STRONG' },
+        strongSupports: [{ kind: 'SUPPORT', centerPrice: 98.8, low: 98.4, high: 99.1, distPct: -1.2, netDeltaUsd: 1_500_000, totalUsd: 4_000_000, strength: 84, grade: 'STRONG' }],
+        strongResistances: [{ kind: 'RESISTANCE', centerPrice: 100.6, low: 100.4, high: 100.8, distPct: 0.6, netDeltaUsd: -1_800_000, totalUsd: 4_500_000, strength: 86, grade: 'STRONG' }],
+      },
+      '1D': {
+        key: '1D', labelKo: '1D', bars: 96,
+        bestSupport: { kind: 'SUPPORT', centerPrice: 96.8, low: 96.4, high: 97.1, distPct: -3.2, netDeltaUsd: 3_200_000, totalUsd: 9_000_000, strength: 82, grade: 'STRONG' },
+        bestResistance: { kind: 'RESISTANCE', centerPrice: 105.0, low: 104.5, high: 105.4, distPct: 5.0, netDeltaUsd: -2_900_000, totalUsd: 8_200_000, strength: 76, grade: 'STRONG' },
+        strongSupports: [{ kind: 'SUPPORT', centerPrice: 96.8, low: 96.4, high: 97.1, distPct: -3.2, netDeltaUsd: 3_200_000, totalUsd: 9_000_000, strength: 82, grade: 'STRONG' }],
+        strongResistances: [{ kind: 'RESISTANCE', centerPrice: 105.0, low: 104.5, high: 105.4, distPct: 5.0, netDeltaUsd: -2_900_000, totalUsd: 8_200_000, strength: 76, grade: 'STRONG' }],
+      },
+    },
+  };
+
+  const adv = buildTradeAdvice({
+    symbol: 'SOLUSDT',
+    venueSymbol: 'SOL-USDT',
+    ticker,
+    klines15m: c15,
+    klines1h: c1h,
+    klines4h: c4h,
+    cvdSr: mockCvdSr,
+    leverage: 3,
+    availableUSD: 1000,
+  });
+
+  assert.equal(adv.ok, true);
+  assert.ok(adv.cvdSr);
+  assert.equal(adv.cvdSr.nearestCoreSupport.centerPrice, 98.8);
+  assert.equal(adv.cvdSr.nearestCoreResistance.centerPrice, 100.6);
+  assert.ok(adv.plan.tiers.some(t => /CVD 핵심 지지/.test(t.basis)), 'expected at least one DCA tier anchored to CVD core support');
+  assert.match(adv.plan.tpObstacleWarning || '', /100\.6/);
+  assert.ok(adv.plan.targets.every(tp => Number.isFinite(tp.rr) && tp.rr > 0));
+
+  const tg = formatTradeAdviceTelegram(adv);
+  assert.match(tg, /CVD 핵심 지지\/저항:/);
+  assert.match(tg, /98\.8/);
+  assert.match(tg, /100\.6/);
+
+  const html = renderTradeAdvice(adv);
+  assert.match(html, /CVD 핵심 지지 · 저항/);
+  assert.match(html, /핵심 지지 \$98\.8/);
+  assert.match(html, /핵심 저항 \$100\.6/);
+  assert.match(html, /TP1 전방에 CVD 핵심 저항/);
+});
+
+test('buildTradeAdvice keeps 20x stop strictly beyond 2차 추매 (p3) and renders WAIT with neutral badge', () => {
+  const c15 = makeCandles({ start: 98, end: 100, count: 220, stepMs: 900_000, spread: 0.8 });
+  const c1h = makeCandles({ start: 94, end: 100, count: 200, stepMs: 3600_000, spread: 1.5 });
+  const c4h = makeCandles({ start: 88, end: 100, count: 120, stepMs: 14400_000, spread: 2.5 });
+  const ticker = { lastPrice: '100.0', priceChangePercent: '2.0', highPrice: '102.0', lowPrice: '97.0', quoteVolume: '50000000' };
+
+  const adv20 = buildTradeAdvice({
+    symbol: 'BTCUSDT',
+    venueSymbol: 'BTC-USDT',
+    ticker,
+    klines15m: c15,
+    klines1h: c1h,
+    klines4h: c4h,
+    leverage: 20,
+    availableUSD: 1000,
+  });
+  assert.equal(adv20.ok, true);
+  assert.ok(adv20.plan.tiers[2].price > adv20.plan.stopPrice, `20x LONG stop (${adv20.plan.stopPrice}) must be strictly below p3 (${adv20.plan.tiers[2].price})`);
+  assert.ok(adv20.plan.estLiqPrice > 0 && adv20.plan.estLiqPrice < adv20.plan.stopPrice);
+
+  // Mixed timeframes (4h UP +30, 1h DOWN -25, 15m DOWN -15 -> bias -10) -> WAIT with neutral badge in UI
+  const mix15 = makeCandles({ start: 104, end: 100, count: 120, stepMs: 900_000, spread: 0.4 });
+  const mix1h = makeCandles({ start: 108, end: 100, count: 120, stepMs: 3600_000, spread: 0.6 });
+  const mix4h = makeCandles({ start: 85, end: 100, count: 120, stepMs: 14400_000, spread: 1.0 });
+  const advWait = buildTradeAdvice({
+    symbol: 'MIXUSDT',
+    venueSymbol: 'MIX-USDT',
+    ticker: { lastPrice: '100.0', priceChangePercent: '0.1', highPrice: '101.0', lowPrice: '99.0', quoteVolume: '10000000' },
+    klines15m: mix15,
+    klines1h: mix1h,
+    klines4h: mix4h,
+    leverage: 3,
+  });
+  assert.equal(advWait.recommendation, 'WAIT');
+  const htmlWait = renderTradeAdvice(advWait);
+  assert.match(htmlWait, /badge neutral/);
+  assert.match(htmlWait, /관망 구간/);
+});
+
+
