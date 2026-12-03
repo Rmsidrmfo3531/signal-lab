@@ -489,13 +489,15 @@ def _tg_bot_send_photo(bot_token, chat_id, photo_bytes, caption=''):
 watch_queue = None
 watch_ids = {}  # peer_id -> chat_title
 
+def format_watch_message(item):
+    header = f"📌 <b>{html.escape(str(item.get('sender') or ''))}</b>"
+    body = html.escape(str(item.get('text') or '')) if item.get('text') else ''
+    return header, (f"{header}\n{body}" if body else header)
+
 def _send_watch_item(item):
     if not (WATCH_BOT_TOKEN and WATCH_DEST_CHAT_ID):
         return
-    kst = datetime.datetime.fromtimestamp(item['date'] / 1000.0, tz=datetime.timezone(datetime.timedelta(hours=9)))
-    header = f"📌 <b>[{html.escape(item['sender'])}]</b> {html.escape(item['chatTitle'])} · {kst.strftime('%H:%M')} KST"
-    body = html.escape(item['text']) if item['text'] else ''
-    full = f"{header}\n\n{body}" if body else header
+    header, full = format_watch_message(item)
     photo_bytes = item.get('photoBytes')
     if photo_bytes:
         if len(full) <= 1024:

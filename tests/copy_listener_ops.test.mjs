@@ -433,6 +433,9 @@ assert mod.is_watch_topic_match('굿모닝입니다 다들 좋은 하루', has_p
 assert mod.is_watch_topic_match('맛점하세요~', has_photo=False) is False
 assert mod.is_watch_topic_match('네', has_photo=False) is False
 assert mod.is_watch_topic_match('굿모닝 비트코인 90k 체크해보세요', has_photo=False) is True
+hdr, full = mod.format_watch_message({'sender': '수호랑', 'chatTitle': '수호랑이 소통방', 'date': 1796340960000, 'text': '주인이 있는 코인들은 양자내성 대비할 수 있다'})
+assert hdr == '📌 <b>수호랑</b>'
+assert full == '📌 <b>수호랑</b>\\n주인이 있는 코인들은 양자내성 대비할 수 있다'
 `;
  const r=spawnSync(PY,['-c',pyCode],{encoding:'utf8',env:{PATH:process.env.PATH,PYTHONDONTWRITEBYTECODE:'1',TELEGRAM_API_ID:'1',TELEGRAM_API_HASH:'h',COPY_CHANNEL_ID:'-100123',COPY_LISTENER_TOKEN:TOKEN}});
  assert.equal(r.status,0,r.stderr||r.stdout);
