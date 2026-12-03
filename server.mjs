@@ -65,7 +65,7 @@ import {paperTelegramText} from './paper_telegram.mjs';
 import {liveOverview,checkLiveLevels,testnetStats} from './live_overview.mjs';
 import {TestnetBudget,TESTNET_BALANCE_REFRESH_MS,TESTNET_CAPITAL_CAP_DEFAULT,testnetDailyLossPct,testnetMarginCapPct,armTestnet,disarmTestnet,testnetSwitch} from './testnet_budget.mjs';
 import {resetTestnetHistory,resetTestnetPnl,recordManualTestnetPnlReset,latestTestnetReset,withTestnetResetRisk} from './testnet_history_reset.mjs';
-import {createVenuePositionsReader,venueRows,normalizeVenuePosition} from './venue_positions.mjs';
+import {createVenuePositionsReader,venueRows,normalizeVenuePosition,scalpEntryMeta} from './venue_positions.mjs';
 import {ManualLedger,MANUAL_LEDGER_FILE,MANUAL_MAX_CLOSED} from './manual_ledger.mjs';
 import {tradeNet,periodSummary,reconcileMissing,coverageStart} from './pnl_attribution.mjs';
 import {createIncomeCache} from './income_cache.mjs';
@@ -848,7 +848,15 @@ function copyNotice(e){
  if(e.mode==='LIVE')void sendTradeTelegram(text);
 }
 const SCALP_LIVE_TG_EVENTS=new Set(['MANUAL_FIRST','MANUAL_PROTECT_HOLD','ARMED','DISARMED','OPENED','SCALE_IN_FILLED','PARTIAL_TAKE_PROFIT','CLOSED','EMERGENCY_ROE_STOP','MAX_HOLD_EXIT','STOP_FAILED','DAILY_LOSS_LIMIT','EMERGENCY_CLOSE_FAILED','CANCEL_FAILED','CANCEL_PENDING_DROPPED']);
+const SCALP_LIVE_FILL_EVENTS=new Set(['OPENED','SCALE_IN_FILLED','PARTIAL_TAKE_PROFIT','CLOSED']);
 function scalpLiveNotice(e){
+ // When manualLedger is active on the real account, confirmed exchange-fill alerts (단타 | 신규 진입 · 추가 진입 · 부분 익절 · 전량 익절/손절)
+ // already fire once with exact exchange PnL, live available margin, and scalp metadata — mirror copyNotice to avoid duplicate alerts.
+ if(e?.mode==='LIVE'&&manualLedger&&SCALP_LIVE_FILL_EVENTS.has(e.type)){
+  try{reportsDirty=true}catch{}
+  void manualLedger.settle();
+  return;
+ }
  if(e?.type==='CLOSED'||e?.type==='OPENED')try{reportsDirty=true}catch{}
  const text=scalpEventText(e);if(!text)return;
  try{send('live-notice',{type:'SCALP_LIVE_'+e.type,symbol:e.symbol??null,text,at:Date.now()})}catch{}
@@ -858,16 +866,24 @@ const realTradeMessages=new WeakMap();
 function prepareRealTradeMessage(e){
  if(!e?.fromFills)return Promise.resolve(null);
  const pending=realTradeMessages.get(e);if(pending)return pending;
+ const scalpExtra=e.alertOrigin==='SCALP'&&typeof scalpLiveExec!=='undefined'&&scalpLiveExec&&typeof scalpEntryMeta==='function'?(()=>{
+  const pool=[...(scalpLiveExec.store?.open||[]),...(scalpLiveExec.store?.closed||[])];
+  const rec=(e.alertOwnerId&&pool.find(p=>p?.id===e.alertOwnerId))||pool.find(p=>p?.symbol===e.symbol&&p?.direction===e.direction)||null;
+  if(!rec)return {};
+  const meta=scalpEntryMeta(rec);
+  const rn=rec.ladder?.runner?{bePrice:rec.ladder.runner.bePrice??null,trailPct:rec.ladder.runner.trailPct??null}:null;
+  return {...(meta?{scalpMeta:meta}:{}),...(rn?{scalpRunner:rn}:{})};
+ })():{};
  const read=readRealWallet().catch(()=>null);
  // Both transports use one post-confirmation snapshot. A slow wallet read cannot hold an alert indefinitely.
  let timer;
  const deadline=new Promise(resolve=>{timer=setTimeout(resolve,1500);timer.unref()});
  const message=Promise.race([read,deadline]).then(snapshot=>{
-  if(snapshot)return realTradeMessage(e,{availableMargin:snapshot.available});
+  if(snapshot)return realTradeMessage(e,{availableMargin:snapshot.available,...scalpExtra});
   const at=Date.now(),last=realWallet.last,recent=last&&at>=last.at&&at-last.at<=REAL_WALLET_MAX_AGE_MS;
   realWallet.lastAlertIssue={at,reason:snapshot===undefined?'BALANCE_READ_TIMEOUT':realWallet.error??'BALANCE_READ_FAILED',usedRecent:Boolean(recent)};
   if(!recent)realTradeMessages.delete(e);
-  return realTradeMessage(e,recent?{availableMargin:last.available,availableMarginAt:last.at}:{});
+  return realTradeMessage(e,recent?{availableMargin:last.available,availableMarginAt:last.at,...scalpExtra}:scalpExtra);
  }).finally(()=>clearTimeout(timer));
  realTradeMessages.set(e,message);
  return message;
