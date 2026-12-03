@@ -1,5 +1,6 @@
 import {notifyOn} from './notify_settings.js';
 import {formatUpdateSchedule} from './update_schedule.js';
+import {createLiveNoticeMerger} from './live_notice_merge.js';
 const $=id=>document.getElementById(id);
 let gitUpdate=false; // set once /api/update says this server updates from GitHub
 const app={market:[],marketMap:new Map(),status:null,stream:null};
@@ -42,14 +43,15 @@ function applyMarket({markets}){
 }
 // Article body: fetched from the publisher when an item is opened, translated to Korean.
 // Live (testnet) trade notices as Chrome / system notifications and an on-page toast.
+const liveNoticeMerger=createLiveNoticeMerger();
 function liveNotice(n){
  if(!n?.text||!notifyOn('liveScreen'))return;
- const [title,...rest]=String(n.text).split('\n'),body=rest.join('\n');
- toast(title);
+ const {title,body,tag,merged,renotify,playSound}=liveNoticeMerger.merge(n,Date.now());
+ if(!merged)toast(title);
  if('Notification' in window&&Notification.permission==='granted'){
-  try{const x=new Notification(title,{body,tag:'live-'+(n.symbol||'')+'-'+(n.type||''),renotify:true,requireInteraction:/문제|긴급/.test(title)});x.onclick=()=>{window.focus();const targetHash=n.hash||(n.type==='EXTERNAL_SIGNAL'?'#real':'#live');if(n.prefill&&n.prefill.symbol){window.__signalLabPendingRealOrder=n.prefill;if(location.hash!==targetHash)location.hash=targetHash;window.dispatchEvent(new CustomEvent('signal-lab:prefill-real-trade',{detail:n.prefill}))}else{location.hash=targetHash}x.close()}}catch{}
+  try{const x=new Notification(title,{body,tag,renotify,requireInteraction:/문제|긴급/.test(title)});x.onclick=()=>{window.focus();const targetHash=n.hash||(n.type==='EXTERNAL_SIGNAL'?'#real':'#live');if(n.prefill&&n.prefill.symbol){window.__signalLabPendingRealOrder=n.prefill;if(location.hash!==targetHash)location.hash=targetHash;window.dispatchEvent(new CustomEvent('signal-lab:prefill-real-trade',{detail:n.prefill}))}else{location.hash=targetHash}x.close()}}catch{}
  }
- if(notifyOn('sound'))try{ping()}catch{}
+ if(playSound&&notifyOn('sound'))try{ping()}catch{}
 }
 function connectEvents(){let es=new EventSource('/events');app.stream=es;
  es.addEventListener('status',e=>{try{setStatus(JSON.parse(e.data))}catch{}});
