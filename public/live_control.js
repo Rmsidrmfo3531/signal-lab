@@ -1561,6 +1561,8 @@ function bindCopyButtons(el){
   }
   const pg=e.target.closest('[data-copy-page]');
   if(pg){setCopyPage(copyPage+Number(pg.dataset.copyPage));const box=pg.closest('#realCopy,#liveCopy');if(box&&lastCopy)box.innerHTML=copyHTML(lastCopy);pg.blur?.();return}
+  const haltAll=e.target.closest('[data-halt-all-trading]');
+  if(haltAll&&window.confirm('카피·실계좌 단타·테스트넷 단타·신호 전략·자동 트레일링을 모두 정지할까요? (기존 보유 포지션은 강제 청산하지 않습니다)'))return call(haltAll,'/api/trading/halt-all',null,'전체 매매 정지 중…');
   if(resume)return call(resume,'/api/copy/resume',{confirm:'COPY_RESUME'},'다시 시작하는 중…');
   if(disarm)return call(disarm,'/api/copy/disarm',null,'카피 중지 중…');
   if(arm&&window.confirm('실계좌(실제 돈)로 카피 매매를 시작합니다. 손절 없이 트레이더 청산만 따라가며, 카피 전체 손실이 잔고의 50%에 닿으면 모두 청산합니다. 시작할까요?'))return call(arm,'/api/copy/arm',{confirm:'COPY_ARM'},'카피 시작 중…')})}
