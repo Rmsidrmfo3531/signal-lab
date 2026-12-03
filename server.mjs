@@ -957,29 +957,50 @@ async function sendRealTradeTelegram(e){
 }
 // Re-arm after a one-tap update (user request 2026-11-13): only when it was armed when the update
 // started, within 15 minutes, on TESTNET, and with no kill switch. Real-money mode (LIVE) is never
+function haltAllTrading(reason='MANUAL'){
+ const stopped=[];
+ try{if(live.armed)stopped.push('신호 전략');live.disarm()}catch{}
+ try{if(copyTrader.armed)stopped.push(`${COPY.mode==='LIVE'?'실계좌':'테스트넷'} 카피`);copyTrader.disarm({user:true})}catch{}
+ try{if(scalpExec.armed)stopped.push('테스트넷 단타');scalpExec.disarm('MANUAL')}catch{}
+ try{if(scalpLiveExec){if(scalpLiveExec.armed)stopped.push('실계좌 단타');scalpLiveExec.disarm('MANUAL')}}catch{}
+ try{if(realTrailing?.store?.enabled){realTrailing.configure({enabled:false});stopped.push('자동 트레일링')}}catch{}
+ try{fs.rmSync(path.join(storage.dir,'rearm-after-update.json'),{force:true})}catch{}
+ console.log(`[HALT ALL] 모든 자동매매 정지 (${reason})`,stopped.length?stopped.join(', '):'이미 모두 중지됨');
+ return {ok:true,reason,stopped,at:Date.now()};
+}
 // armed by itself; any other restart (reboot, crash) also starts disarmed.
 {
  const marker=path.join(storage.dir,'rearm-after-update.json');
+ const haltMarker=path.join(storage.dir,'halt-all-2026-12-03.done');
  let updateMarker=null,freshMarker=false;
  const restored=[];
- try{
-  const m=JSON.parse(fs.readFileSync(marker,'utf8'));fs.rmSync(marker,{force:true});
-  updateMarker=m;
-  freshMarker=Date.now()-Number(m?.at)<15*60000&&!live.store.killSwitch;
-  if(freshMarker&&m.signalArmed!==false&&m?.mode==='TESTNET'&&LIVE.mode==='TESTNET'&&!TESTNET_SCALP_ONLY){live.arm();restored.push('신호 전략 ●');console.log('[LIVE] 업데이트 후 자동 활성화 (테스트넷)')}
- }catch{}
- // Copy, real account included: restores after both one-tap updates and systemctl restarts when previously armed
- // (respecting user pause, copy loss-limit stop, daily loss breaker, and kill switch).
- if(copyRearmOnBoot({marker:updateMarker,now:Date.now(),copyMode:COPY.mode,copyEnabled:COPY.enabled,autoRearm:copyTrader.store.autoRearm,killSwitch:live.store.killSwitch,killed:copyTrader.store.killed,
-  userPaused:copyTrader.store.userPaused,breakerTripped:COPY.mode==='LIVE'&&Boolean(realSafety?.isTripped())})){
-  copyTrader.arm();restored.push(`${COPY.mode==='LIVE'?'실계좌':'테스트넷'} 카피 ●`);console.log(`[COPY] ${updateMarker?'업데이트':'재시작'} 후 자동 활성화 (${COPY.mode==='LIVE'?'실계좌':'테스트넷'})`);
-  if(copyTrader.store.deferredEntries.length)setTimeout(()=>{void copyTrader.reconcile().catch(()=>{}).then(()=>copyTrader.replayDeferred()).catch(e=>console.warn('[COPY REPLAY]',e.message))},2000).unref?.();
- }
- if((freshMarker&&updateMarker?.scalpArmed===true)||(!updateMarker&&scalpExec.store.autoRearm===true&&!scalpExec.store.userPaused&&!live.store.killSwitch&&(!scalpExec.isDailyStopped()||Boolean(scalpExec.budget)))){
-  try{scalpExec.arm();restored.push('테스트넷 단타 ●');console.log(`[SCALP] ${updateMarker?'업데이트':'재시작'} 후 자동 활성화 (테스트넷)`)}catch(e){console.warn('[SCALP] 복원 안 함:',e.message)}
- }
- if(scalpLiveExec&&SCALP_LIVE_EXEC.mode==='LIVE'&&scalpLiveRearmOnBoot({marker:updateMarker,now:Date.now(),liveEnabled:true,autoRearm:scalpLiveExec.store.autoRearm,userPaused:scalpLiveExec.store.userPaused,dailyStopped:scalpLiveExec.isDailyStopped(),breakerTripped:Boolean(realSafety?.isTripped()),killSwitch:live.store.killSwitch})){
-  try{scalpLiveExec.arm();restored.push('실계좌 단타 ●');console.log(`[SCALP:LIVE] ${updateMarker?'업데이트':'재시작'} 후 자동 활성화 (실계좌)`)}catch(e){console.warn('[SCALP:LIVE] 복원 안 함:',e.message)}
+ const isLiveServer=COPY.mode==='LIVE'||SCALP_LIVE_EXEC.mode==='LIVE'||LIVE.mode==='LIVE';
+ const oneTimeHalt=isLiveServer&&!fs.existsSync(haltMarker);
+ if(oneTimeHalt){
+  try{updateMarker=JSON.parse(fs.readFileSync(marker,'utf8'))}catch{}
+  haltAllTrading('USER_HALT_2026_12_03');
+  try{fs.writeFileSync(haltMarker,JSON.stringify({at:Date.now(),reason:'USER_HALT_2026_12_03'}))}catch{}
+  setTimeout(()=>{void sendTradeTelegram('⛔ 전체 자동매매 정지 완료\n카피 · 실계좌 단타 · 테스트넷 단타 · 신호 전략 · 자동 트레일링이 모두 중지되었습니다.\n(기존 보유 포지션은 강제 청산하지 않았습니다. 재개는 화면에서 직접 켜주세요.)')},3500).unref?.();
+ }else{
+  try{
+   const m=JSON.parse(fs.readFileSync(marker,'utf8'));fs.rmSync(marker,{force:true});
+   updateMarker=m;
+   freshMarker=Date.now()-Number(m?.at)<15*60000&&!live.store.killSwitch;
+   if(freshMarker&&m.signalArmed!==false&&m?.mode==='TESTNET'&&LIVE.mode==='TESTNET'&&!TESTNET_SCALP_ONLY){live.arm();restored.push('신호 전략 ●');console.log('[LIVE] 업데이트 후 자동 활성화 (테스트넷)')}
+  }catch{}
+  // Copy, real account included: restores after both one-tap updates and systemctl restarts when previously armed
+  // (respecting user pause, copy loss-limit stop, daily loss breaker, and kill switch).
+  if(copyRearmOnBoot({marker:updateMarker,now:Date.now(),copyMode:COPY.mode,copyEnabled:COPY.enabled,autoRearm:copyTrader.store.autoRearm,killSwitch:live.store.killSwitch,killed:copyTrader.store.killed,
+   userPaused:copyTrader.store.userPaused,breakerTripped:COPY.mode==='LIVE'&&Boolean(realSafety?.isTripped())})){
+   copyTrader.arm();restored.push(`${COPY.mode==='LIVE'?'실계좌':'테스트넷'} 카피 ●`);console.log(`[COPY] ${updateMarker?'업데이트':'재시작'} 후 자동 활성화 (${COPY.mode==='LIVE'?'실계좌':'테스트넷'})`);
+   if(copyTrader.store.deferredEntries.length)setTimeout(()=>{void copyTrader.reconcile().catch(()=>{}).then(()=>copyTrader.replayDeferred()).catch(e=>console.warn('[COPY REPLAY]',e.message))},2000).unref?.();
+  }
+  if((freshMarker&&updateMarker?.scalpArmed===true)||(!updateMarker&&scalpExec.store.autoRearm===true&&!scalpExec.store.userPaused&&!live.store.killSwitch&&(!scalpExec.isDailyStopped()||Boolean(scalpExec.budget)))){
+   try{scalpExec.arm();restored.push('테스트넷 단타 ●');console.log(`[SCALP] ${updateMarker?'업데이트':'재시작'} 후 자동 활성화 (테스트넷)`)}catch(e){console.warn('[SCALP] 복원 안 함:',e.message)}
+  }
+  if(scalpLiveExec&&SCALP_LIVE_EXEC.mode==='LIVE'&&scalpLiveRearmOnBoot({marker:updateMarker,now:Date.now(),liveEnabled:true,autoRearm:scalpLiveExec.store.autoRearm,userPaused:scalpLiveExec.store.userPaused,dailyStopped:scalpLiveExec.isDailyStopped(),breakerTripped:Boolean(realSafety?.isTripped()),killSwitch:live.store.killSwitch})){
+   try{scalpLiveExec.arm();restored.push('실계좌 단타 ●');console.log(`[SCALP:LIVE] ${updateMarker?'업데이트':'재시작'} 후 자동 활성화 (실계좌)`)}catch(e){console.warn('[SCALP:LIVE] 복원 안 함:',e.message)}
+  }
  }
  try{
   const postUpdateEvent=detectPostUpdateNotice({dir:storage.dir,appVersion,marker:updateMarker,restored});
@@ -3067,6 +3088,7 @@ const server=http.createServer(async(req,res)=>{
   if(pathname==='/api/copy/resume'&&req.method==='POST'){if(COPY.mode==='LIVE'){const body=await bodyJson(req);if(body.confirm!=='COPY_RESUME')return response(res,400,{error:'CONFIRM_REQUIRED'})}return response(res,200,copyTrader.resume())}
   if(pathname==='/api/copy/arm'&&req.method==='POST'){const body=await bodyJson(req);if(body.confirm!=='COPY_ARM')return response(res,400,{error:'CONFIRM_REQUIRED'});if(updateJob.active||live.updating||shuttingDown)return response(res,409,{error:'UPDATE_IN_PROGRESS'});if(COPY.mode==='LIVE'&&realSafety?.isTripped())return response(res,409,{error:'DAILY_LOSS_CIRCUIT_BREAKER',message:'오늘 일일 손실 차단이 발동 중입니다. 계좌 안전 가드에서 차단 해제 후 다시 시도하세요'});try{return response(res,200,copyTrader.arm())}catch(e){return response(res,e.httpStatus||409,{error:e.code||'ARM_REFUSED',message:e.message})}}
   if(pathname==='/api/copy/disarm'&&req.method==='POST')return response(res,200,copyTrader.disarm({user:true}));
+  if(pathname==='/api/trading/halt-all'&&req.method==='POST'){const resHalt=haltAllTrading('MANUAL_UI');void sendTradeTelegram('⛔ 전체 자동매매 정지 (수동 버튼)\n카피 · 실계좌 단타 · 테스트넷 단타 · 신호 전략 · 자동 트레일링이 모두 중지되었습니다.');return response(res,200,resHalt);}
   if(pathname==='/api/copy/controls'&&req.method==='GET')return response(res,200,{controls:copyControls.status(),marginUSD:copyControls.effectiveMarginUSD(COPY.marginUSD),traderBalanceUSD:copyControls.effectiveTraderBalanceUSD(COPY.traderBalanceUSD),maxLeverage:copyControls.effectiveMaxLeverage(COPY.maxLeverage)});
   if(pathname==='/api/copy/controls'&&req.method==='POST'){
    const body=await bodyJson(req);
