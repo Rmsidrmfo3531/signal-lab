@@ -344,13 +344,39 @@ test('LIVE scalp defaults (2026-12-01): AVAILABLE basis (100% real-time availabl
  assert.ok(html.includes('사다리 분할'),html);
 });
 
-test('LIVE scalp Telegram alerts are labeled simply as 단타 ([단타] and 단타 | ...)',async()=>{
+test('LIVE scalp Telegram alerts are labeled simply as 단타 ([단타] and 단타 | ...), include merged runner/score metadata, and suppress duplicate fill notices when manualLedger is active',async()=>{
  const {realTradeMessage}=await import('../live_telegram.mjs');
+ const fs=await import('node:fs');
+ const vm=await import('node:vm');
  assert.equal(SCALP_LIVE_LABEL,'[단타]');
- const open=realTradeMessage({type:'MANUAL_OPEN',fromFills:true,alertOrigin:'SCALP',symbol:'SOLUSDT',direction:'SHORT',leverage:10,size:1,fillPrice:150,at:Date.UTC(2026,10,30,4,0,0)},{availableMargin:1500});
+ const open=realTradeMessage(
+  {type:'MANUAL_OPEN',fromFills:true,alertOrigin:'SCALP',symbol:'SOLUSDT',direction:'SHORT',leverage:10,size:1,fillPrice:150,at:Date.UTC(2026,10,30,4,0,0)},
+  {availableMargin:1500,scalpMeta:{score:84,grade:'A',reason:'5m 급등 +10.2% 되돌림 28%(꼬리) · 4H 하락'}},
+ );
  assert.ok(open.text.startsWith('단타 | 신규 진입'),open.text);
+ assert.ok(open.text.includes('🎯 84점(A급) · 5m 급등 +10.2% 되돌림 28%(꼬리) · 4H 하락'),open.text);
+ const reduce=realTradeMessage(
+  {type:'MANUAL_REDUCE',fromFills:true,alertOrigin:'SCALP',symbol:'USELESSUSDT',direction:'SHORT',leverage:10,size:1417.09,to:3306.56,netUSD:1.41,netSource:'EXCHANGE_FILLS',at:Date.UTC(2026,10,30,4,5,0)},
+  {availableMargin:997.398,scalpRunner:{bePrice:0.0312,trailPct:0.5}},
+ );
+ assert.ok(reduce.text.startsWith('단타 | 부분 익절'),reduce.text);
+ assert.ok(reduce.text.includes('러너 트레일링 중 · 본전스탑 0.0312'),reduce.text);
  const close=realTradeMessage({type:'MANUAL_SETTLED',fromFills:true,alertOrigin:'SCALP',symbol:'SOLUSDT',direction:'SHORT',leverage:10,size:1,netUSD:5.2,netSource:'EXCHANGE_FILLS',at:Date.UTC(2026,10,30,4,10,0)},{availableMargin:1505.2});
  assert.ok(close.text.startsWith('단타 | 전량 익절'),close.text);
+ // Verify server.mjs scalpLiveNotice suppresses duplicate fill events when manualLedger is active, while keeping safety/problem notices.
+ const src=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
+ const start=src.indexOf('const SCALP_LIVE_TG_EVENTS='),end=src.indexOf('const realTradeMessages=');
+ assert.ok(start>0&&end>start);
+ const sse=[],tg=[];let settles=0;
+ const ctx={reportsDirty:false,manualLedger:{settle:()=>{settles++;return Promise.resolve()}},scalpEventText:e=>`TXT:${e.type}`,send:(ch,p)=>sse.push({ch,p}),sendTradeTelegram:t=>tg.push(t)};
+ vm.runInNewContext(src.slice(start,end)+'\nthis.scalpLiveNotice=scalpLiveNotice;',ctx);
+ for(const type of ['OPENED','SCALE_IN_FILLED','PARTIAL_TAKE_PROFIT','CLOSED'])ctx.scalpLiveNotice({mode:'LIVE',type,symbol:'USELESSUSDT'});
+ assert.equal(sse.length,0,'fill events must not fire duplicate browser live-notice');
+ assert.equal(tg.length,0,'fill events must not fire duplicate Telegram notice');
+ assert.equal(settles,4,'each fill event nudges manualLedger.settle()');
+ ctx.scalpLiveNotice({mode:'LIVE',type:'STOP_FAILED',symbol:'USELESSUSDT'});
+ assert.equal(sse.length,1,'safety/problem alerts still broadcast');
+ assert.equal(tg.length,1,'safety/problem alerts still send Telegram');
 });
 
 test('SCALP_LIVE_MIN_SCORE overrides live minScore independently of testnet SCALP_MIN_SCORE',async()=>{

@@ -64,7 +64,7 @@ function copyTradeMessage(e,action,closing,at,available){
 }
 
 /** Message for a confirmed real-account change from the manual ledger. */
-export function realTradeMessage(e,{availableMargin=null,availableMarginAt=null}={}){
+export function realTradeMessage(e,{availableMargin=null,availableMarginAt=null,scalpMeta=null,scalpRunner=null}={}){
  const actionBase=MANUAL_ACTION[e?.type];
  if(!actionBase||!e.symbol||e.fromFills!==true)return null;
  const closing=e.type==='MANUAL_REDUCE'||e.type==='MANUAL_SETTLED';
@@ -88,17 +88,24 @@ export function realTradeMessage(e,{availableMargin=null,availableMarginAt=null}
  else if(closing){
   const size=e.size??(Number(e.from)-Number(e.to));
   const result=net===0?'$0.00':Math.abs(net)<.01?`${net>0?'+':'−'}$${amount(Math.abs(net))}`:usd(net);
-  detail=[`청산 수량 ${amount(size)}${e.type==='MANUAL_REDUCE'?` · 잔여 ${amount(e.to)}`:''}`,
+  const runnerNote=e.alertOrigin==='SCALP'&&e.type==='MANUAL_REDUCE'&&scalpRunner
+   ?` (러너 트레일링 중${Number(scalpRunner.bePrice)>0?` · 본전스탑 ${amount(scalpRunner.bePrice)}`:''})`:'';
+  detail=[`청산 수량 ${amount(size)}${e.type==='MANUAL_REDUCE'?` · 잔여 ${amount(e.to)}`:''}${runnerNote}`,
    `순손익 ${result} (거래소 체결 · 수수료 포함, 펀딩 제외)`].join('\n');
  }else{
   const change=e.size??(Number(e.to)-Number(e.from));
   detail=`수량 +${amount(change)}${e.to!=null?` · 잔여 ${amount(e.to)}`:''}`;
   if(e.type==='MANUAL_ADD'&&e.avg!=null)detail+=`\n추가 체결가 ${amount(e.avg)} USDT`;
  }
+ let scalpNote=null;
+ if(e.alertOrigin==='SCALP'&&scalpMeta&&(e.type==='MANUAL_OPEN'||e.type==='MANUAL_SETTLED')){
+  const scTxt=scalpMeta.score!=null&&Number.isFinite(Number(scalpMeta.score))?`${Number(scalpMeta.score)}점${scalpMeta.grade?`(${scalpMeta.grade}급)`:''}`:(scalpMeta.grade?`${scalpMeta.grade}급`:'');
+  if(scTxt||scalpMeta.reason)scalpNote=`🎯 ${[scTxt,scalpMeta.reason].filter(Boolean).join(' · ')}`;
+ }
  const manualAdd=e.type==='MANUAL_ADD'&&manual;
  const margin=closing?null:fillMarginText(e.fillPrice??e.avg,e.size??(Number(e.to)-Number(e.from)),e.leverage,manualAdd?'이번 증거금':'증거금');
  const total=manualAdd?fillMarginText(e.positionAvg,e.to,e.leverage,'포지션 총 증거금'):null;
- return {text:[...head,detail,margin,total,available,at>0&&Number.isFinite(at)?`체결 ${observedTime.format(at)} KST`:null].filter(Boolean).join('\n'),
+ return {text:[...head,detail,scalpNote,margin,total,available,at>0&&Number.isFinite(at)?`체결 ${observedTime.format(at)} KST`:null].filter(Boolean).join('\n'),
   entities:[{type:'bold',offset:0,length:head[0].length}]};
 }
 export function realTradeText(e){return realTradeMessage(e)?.text??null}
