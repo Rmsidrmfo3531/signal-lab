@@ -975,9 +975,12 @@ function haltAllTrading(reason='MANUAL'){
  let updateMarker=null,freshMarker=false;
  const restored=[];
  const isLiveServer=COPY.mode==='LIVE'||SCALP_LIVE_EXEC.mode==='LIVE'||LIVE.mode==='LIVE';
- const oneTimeHalt=isLiveServer&&!fs.existsSync(haltMarker);
+ let rawMarker=null;
+ try{rawMarker=JSON.parse(fs.readFileSync(marker,'utf8'))}catch{}
+ const hadPriorAuto=Boolean(rawMarker||copyTrader.store.autoRearm||scalpLiveExec?.store.autoRearm||scalpExec?.store.autoRearm||realTrailing?.store?.enabled);
+ const oneTimeHalt=isLiveServer&&hadPriorAuto&&!fs.existsSync(haltMarker);
  if(oneTimeHalt){
-  try{updateMarker=JSON.parse(fs.readFileSync(marker,'utf8'))}catch{}
+  updateMarker=rawMarker;
   haltAllTrading('USER_HALT_2026_12_03');
   try{fs.writeFileSync(haltMarker,JSON.stringify({at:Date.now(),reason:'USER_HALT_2026_12_03'}))}catch{}
   setTimeout(()=>{void sendTradeTelegram('⛔ 전체 자동매매 정지 완료\n카피 · 실계좌 단타 · 테스트넷 단타 · 신호 전략 · 자동 트레일링이 모두 중지되었습니다.\n(기존 보유 포지션은 강제 청산하지 않았습니다. 재개는 화면에서 직접 켜주세요.)')},3500).unref?.();
