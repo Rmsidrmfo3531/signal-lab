@@ -74,10 +74,10 @@ function venue({hedge=false,modeFail=false,failStop=false,maxLev=20,fillAt=PX,fi
  return {client,calls,orders,get size(){return Math.abs(amt)},set size(v){amt=v},get amt(){return amt},set mark(v){mark=v},get avg(){return avg},
   fill(o,price){o.status='FILLED';o.executedQty=o.quantity??String(Math.abs(amt));o.avgPrice=String(price??o.stopPrice);reduce(Number(o.executedQty))}};
 }
-function make(v,{clock={t:T0},price=PX,funds={equity:10000,available:9000},gate=()=>({ok:true}),isBusy=()=>false,dir=null,trend=up4h,contract=SOL,config={},rows=crash,budget=null,zone=null}={}){
+function make(v,{clock={t:T0},price=PX,funds={equity:10000,available:9000},gate=()=>({ok:true}),isBusy=()=>false,dir=null,trend=up4h,contract=SOL,config={},rows=crash,budget=null,zone=null,boxRetestEligible=()=>true}={}){
  return new ScalpExecutor({config:{...scalpExecConfig({}),management:'CURRENT',stopLossEnabled:true,scaleIn:false,minScore:0,highScoreSizeMult:1,riskPct:.5,makerEntry:false,makerExit:false,scaleInMinStepPct:0,profitOnlyTargetMarginPct:0,minProfitRoePct:10,partialTakeFrac:.5,earlyFallbackMin:15,...config},client:v.client,contracts:async()=>new Map([['SOLUSDT',contract]]),tickers:async()=>[{symbol:'SOL-USDT',quoteVolume:'90000000'},{symbol:'NCSKAAPL2USD-USDT',quoteVolume:'1e12'}],
   candles:async(s,iv)=>iv==='5m'?[...rows(),[BUCKET*I,'100','100','100','100','1',BUCKET*I+I-1,'1']]:trend(clock.t),priceOf:async()=>typeof price==='function'?price():price,markOf:async()=>101,
-  balance:async()=>typeof funds==='function'?funds():funds,gate,isBusy,directory:dir,now:()=>clock.t,budget,...(zone?{zoneCandles:zone}:{})});
+  balance:async()=>typeof funds==='function'?funds():funds,gate,isBusy,boxRetestEligible,directory:dir,now:()=>clock.t,budget,...(zone?{zoneCandles:zone}:{})});
 }
 const tmp=()=>fs.mkdtempSync(path.join(os.tmpdir(),'scalp-exec-'));
 const placed=(v,type)=>v.calls.filter(c=>c.op==='order'&&c.type===type);
@@ -2353,4 +2353,16 @@ test('박스 리테스트 skips existing orders and refuses a real client',async
  v.client.mode='LIVE';
  assert.equal((await ex.considerBoxRetestSignal(sig)).reason,'SCALP_TESTNET_ONLY');
  assert.equal(v.calls.length,0);
+});
+
+test('박스 리테스트 rejects a symbol removed during order preparation',async()=>{
+ const barAt=Math.floor(T0/3600000)*3600000;
+ const sig={symbol:'SOLUSDT',direction:'LONG',barAt,entry:PX,stop:PX-1,target:PX+3,atr:1};
+ const v=venue();let eligible=true;
+ v.client.openOrders=async()=>{eligible=false;return []};
+ const ex=make(v,{boxRetestEligible:()=>eligible});
+ ex.arm();
+ assert.equal((await ex.considerBoxRetestSignal(sig)).reason,'BOX_RETEST_NOT_COMMON');
+ assert.equal(placed(v,'MARKET').length,0);
+ assert.equal((await ex.considerBoxRetestSignal(sig)).reason,'BOX_RETEST_NOT_COMMON');
 });

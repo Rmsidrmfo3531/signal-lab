@@ -1,4 +1,4 @@
-import {BOX_RETEST,BOX_SYMBOLS,BOX_SIGNAL_MAX_AGE,BOX_HOLD_HOURS,BOX_HOUR,BOX_RISK_PCT,BOX_LEVERAGE,BOX_MAX_OPEN,BOX_MIN_NET_RR} from './box_retest.mjs';
+import {BOX_RETEST,BOX_SIGNAL_MAX_AGE,BOX_HOLD_HOURS,BOX_HOUR,BOX_RISK_PCT,BOX_LEVERAGE,BOX_MAX_OPEN,BOX_MIN_NET_RR} from './box_retest.mjs';
 // 되돌림 단타 (5m "급락 후 반등" LONG and, user 2026-11-16 16:58, "급등 후 되돌림" SHORT) on the BingX TESTNET only
 // (user 2026-11-14 22:29, start 2026-11-16).
 // Its own ledger (scalp-store.json), strategy tag SCALP_REVERSAL, never mixed into the signal strategy.
@@ -801,13 +801,13 @@ function scalpCloseReasonLabel(x){
 
 export class ScalpExecutor{
  constructor({config,client=null,contracts=async()=>new Map(),tickers=async()=>[],tickersFresh=null,candles=async()=>[],trendCandles=null,zoneCandles=null,orderflow=null,whaleZones=null,checkCatalyst=null,priceOf=async()=>null,markOf=async()=>null,bookOf=null,
-  balance=async()=>null,isBusy=()=>false,gate=()=>({ok:true}),directory=null,fileName='scalp-store.json',journalFileName=SCALP_JOURNAL_FILE,signalsFileName=SCALP_SIGNALS_FILE,now=()=>Date.now(),log=()=>{},onEvent=()=>{},budget=null}){
+  balance=async()=>null,isBusy=()=>false,gate=()=>({ok:true}),boxRetestEligible=()=>false,directory=null,fileName='scalp-store.json',journalFileName=SCALP_JOURNAL_FILE,signalsFileName=SCALP_SIGNALS_FILE,now=()=>Date.now(),log=()=>{},onEvent=()=>{},budget=null}){
   const isLiveAllowed=config?.mode==='LIVE'&&config?.allowLive===true;
   if(!SCALP_EXEC_MODES.includes(config?.mode)&&!isLiveAllowed)throw err('SCALP_TESTNET_ONLY',500);
   const expectedClientMode=isLiveAllowed?'LIVE':'TESTNET';
   if(client&&client.mode!==expectedClientMode)throw err('SCALP_TESTNET_ONLY',500);
   this.execMode=isLiveAllowed?'LIVE':'TESTNET';
-  Object.assign(this,{config,client,contracts,tickers,tickersFresh,candles,orderflow,whaleZones,checkCatalyst,priceOf,markOf,bookOf,balance,isBusy,gate,now,log,onEvent});
+  Object.assign(this,{config,client,contracts,tickers,tickersFresh,candles,orderflow,whaleZones,checkCatalyst,priceOf,markOf,bookOf,balance,isBusy,gate,boxRetestEligible,now,log,onEvent});
   this.trendCandles=trendCandles??(symbol=>this.candles(symbol,'4h',301));
   // 4H / 1D candles for the volume zones (BingX public market data, the scan's paced queue); cached per symbol and
   // timeframe until the next candle of that timeframe closes.
@@ -1578,7 +1578,9 @@ export class ScalpExecutor{
   if(this.execMode!=='TESTNET'||this.config.mode!=='TESTNET'||this.client?.mode!=='TESTNET')
    return {entered:false,reason:'SCALP_TESTNET_ONLY'};
   const now=this.now(),symbol=sig?.symbol,barAt=Number(sig?.barAt);
-  if(!BOX_SYMBOLS.includes(symbol)||!Number.isSafeInteger(barAt)||barAt%BOX_HOUR!==0||
+  if(!/^[A-Z0-9]{1,20}USDT$/.test(symbol??'')||!this.boxRetestEligible(symbol))
+   return {entered:false,reason:'BOX_RETEST_NOT_COMMON'};
+  if(!Number.isSafeInteger(barAt)||barAt%BOX_HOUR!==0||
      now<barAt||now-barAt>BOX_SIGNAL_MAX_AGE)return {entered:false,reason:'BOX_RETEST_STALE'};
   const dir=sig.direction==='LONG'?1:sig.direction==='SHORT'?-1:0;
   const {entry,stop,target,atr}=sig;
@@ -1776,6 +1778,7 @@ export class ScalpExecutor{
    ]);
    const c=contractsMap?.get?.(u.symbol);if(!c?.tradable)return skip('CONTRACT_UNAVAILABLE');
    const price=pos(rawPrice);
+   if(det.boxRetest&&(!levInfo||typeof levInfo!=='object'||!Object.keys(levInfo).length))return skip('CONTRACT_UNAVAILABLE');
    if(!funds)return skip('NO_BALANCE');
    // Real account: the realized day stop on the equity just read, before any venue call of a new entry.
    if(this.execMode==='LIVE'&&this.#liveDayStop(funds))return skip('DAILY_LOSS_LIMIT');
@@ -2191,7 +2194,10 @@ export class ScalpExecutor{
    if(risk>limit&&!liveLadder)return skip('OPEN_RISK_LIMIT',`$${risk.toFixed(2)} > $${limit.toFixed(2)}`);
   }
   const beforeSend=()=>{
-   if(det.boxRetest&&this.now()-det.barAt>BOX_SIGNAL_MAX_AGE)return 'BOX_RETEST_STALE';
+   if(det.boxRetest){
+    if(!this.boxRetestEligible(u.symbol))return 'BOX_RETEST_NOT_COMMON';
+    if(this.now()-det.barAt>BOX_SIGNAL_MAX_AGE)return 'BOX_RETEST_STALE';
+   }
    if(det.crime&&(this.now()>=det.crime.expiresAt||this.crimeScanAt!==det.barAt))return 'CRIME_SCAN_STALE';
    const blocked=this.#blocked()||(revision!==this.entryRevision?'NOT_ARMED':null);
    if(blocked)return blocked;

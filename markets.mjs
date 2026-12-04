@@ -1,9 +1,13 @@
 const KNOWN_TRADFI_BASES=new Set(['XAU','XAG','US100','US500','US30','US400','DXI','UKOIL','USOIL','VXI','SPCX','CL','COPP']);
 // Canonical crypto universe: Binance TRADING USDT perpetuals only.
-export function binancePerpetualMarkets(info,tickers){
- if(!Array.isArray(info?.symbols)||!Array.isArray(tickers))throw Error('Binance market response invalid');
- const listed=info.symbols.filter(x=>x?.contractType==='PERPETUAL'&&x.status==='TRADING'&&x.quoteAsset==='USDT'&&
+export function binancePerpetualContracts(info){
+ if(!Array.isArray(info?.symbols))throw Error('Binance market response invalid');
+ return info.symbols.filter(x=>x?.contractType==='PERPETUAL'&&x.status==='TRADING'&&x.quoteAsset==='USDT'&&
   typeof x.baseAsset==='string'&&/^[A-Z0-9]+$/.test(x.baseAsset)&&x.symbol===x.baseAsset+'USDT'&&!KNOWN_TRADFI_BASES.has(x.baseAsset));
+}
+export function binancePerpetualMarkets(info,tickers){
+ if(!Array.isArray(tickers))throw Error('Binance market response invalid');
+ const listed=binancePerpetualContracts(info);
  const bySymbol=new Map(listed.map(x=>[x.symbol,x]));
  const markets=tickers.filter(x=>bySymbol.has(x?.symbol)).map(x=>{
   const item=bySymbol.get(x.symbol),filters=Object.fromEntries((Array.isArray(item.filters)?item.filters:[]).filter(f=>f&&typeof f.filterType==='string').map(f=>[f.filterType,{...f}]));
