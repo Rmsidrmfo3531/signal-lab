@@ -65,7 +65,16 @@ export function renderRatioCard(card){
 export function renderMarketRatiosHTML(data){
  const cards=Array.isArray(data?.cards)?data.cards:[];
  if(!cards.length)return `<div class="mr-head-row"><h3>도미넌스 · 비율 차트 지지/저항·추세</h3></div><p class="mr-failmsg">조회 실패</p>`;
+ const L=data?.leader;
+ const leaderHtml=L&&Array.isArray(L.ranking)&&L.ranking.length?`<div class="mr-leader" data-mr-leader="${esc(L.best)}">
+  <div class="mr-leader-top">
+   <span class="mr-leader-badge ${L.clear?'clear':'close'}">🏆 ${esc(L.labelKo)}</span>
+   <span class="mr-leader-rank">${L.ranking.map((r,i)=>`<span class="mr-rank-pill${i===0?' top':''}">${i+1}위 <b>${esc(r.coin)}</b></span>`).join(' <span class="mr-rank-sep">›</span> ')}</span>
+  </div>
+  <p class="mr-leader-why">${esc(L.summaryKo||'')}${L.cautionKo?` <span class="mr-leader-caution">⚠️ ${esc(L.cautionKo)}</span>`:''}</p>
+ </div>`:'';
  return `<div class="mr-head-row"><h3>도미넌스 · 비율 차트 지지/저항·추세</h3><div class="mr-actions"><small data-mr-updated>${kst(data.updatedAt)} KST</small><button type="button" class="outline-btn small" data-mr-refresh="1">↻ 갱신</button></div></div>
+  ${leaderHtml}
   <div class="mr-grid">${cards.map(renderRatioCard).join('')}</div>
   <p class="mr-method">${esc(data.sources?.methodKo||'')} · 참고용 정보이며 매매 판단에 쓰지 않습니다. 실시간 차트는 각 카드의 TradingView 링크에서 확인하세요.</p>`;
 }

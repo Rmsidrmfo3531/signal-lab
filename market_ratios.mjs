@@ -201,9 +201,88 @@ export function buildDominanceCard({global=null,deltas=null,candles=[],now=Date.
   supports:sr.supports,resistances:sr.resistances,inside:[]};
 }
 
+const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
+
+/**
+ * Rank BTC / ETH / SOL relative upside favorability from the 3 live ratio pairs (ETH/BTC, SOL/BTC, SOL/ETH)
+ * and BTC.D corroboration, plus near-resistance (R1 <= 0.5%) caution for the #1 coin. Read-only context.
+ */
+export function buildRelativeStrengthLeader({dominance=null,ratios=[]}={}){
+ const okRatios=(Array.isArray(ratios)?ratios:[]).filter(c=>c&&c.ok&&c.kind==='RATIO');
+ if(!okRatios.length)return null;
+ const score={BTC:0,ETH:0,SOL:0};
+ const notes={BTC:[],ETH:[],SOL:[]};
+ const cautions={BTC:[],ETH:[],SOL:[]};
+ const tfW={'1h':6,'4h':10,'1d':14};
+ const pairMeta=Object.fromEntries(RATIO_PAIRS.map(p=>[p.key,p]));
+
+ for(const c of okRatios){
+  const meta=pairMeta[c.key];if(!meta)continue;
+  const {base,quote}=meta;
+  let upTfs=[],downTfs=[];
+  for(const [tf,w] of Object.entries(tfW)){
+   const tr=c.trends?.[tf]?.trend;
+   if(tr==='up'){score[base]+=w;score[quote]-=w;upTfs.push(tf.toUpperCase())}
+   else if(tr==='down'){score[base]-=w;score[quote]+=w;downTfs.push(tf.toUpperCase())}
+  }
+  const chg=num(c.change24hPct);
+  if(chg!=null){
+   const pts=clamp(chg/5,-1,1)*15;
+   score[base]+=pts;score[quote]-=pts;
+  }
+  if(upTfs.length){
+   const chgTxt=chg!=null?` (${chg>=0?'+':''}${chg.toFixed(2)}%)`:'';
+   notes[base].push(`${c.label} ${upTfs.join('·')} 상승${chgTxt}`);
+  }else if(downTfs.length){
+   const chgTxt=chg!=null?` (${chg>=0?'+':''}${chg.toFixed(2)}%)`:'';
+   notes[quote].push(`${c.label} ${downTfs.join('·')} 하락${chgTxt}`);
+  }else if(chg!=null&&Math.abs(chg)>=1){
+   if(chg>0)notes[base].push(`${c.label} +${chg.toFixed(2)}%`);
+   else notes[quote].push(`${c.label} ${chg.toFixed(2)}%`);
+  }
+  const r1=c.resistances?.[0];
+  if(r1&&num(r1.distPct)!=null&&Number(r1.distPct)<=0.5){
+   cautions[base].push(`${c.label} R1(${round(r1.price,5)}, +${Number(r1.distPct).toFixed(2)}%) 근접`);
+  }
+  const s1=c.supports?.[0];
+  if(s1&&num(s1.distPct)!=null&&Number(s1.distPct)<=0.5){
+   cautions[quote].push(`${c.label} S1(${round(s1.price,5)}, -${Number(s1.distPct).toFixed(2)}%) 근접`);
+  }
+ }
+
+ if(dominance?.ok){
+  const tr1h=dominance.trends?.['1h']?.trend;
+  if(tr1h==='up'){score.BTC+=6;score.ETH-=3;score.SOL-=3;notes.BTC.push('BTC.D 1H 상승')}
+  else if(tr1h==='down'){score.BTC-=6;score.ETH+=3;score.SOL+=3}
+  const chgD=num(dominance.change24hPoint);
+  if(chgD!=null){
+   const pts=clamp(chgD/1.5,-1,1)*8;
+   score.BTC+=pts;score.ETH-=pts/2;score.SOL-=pts/2;
+   if(chgD>=0.4)notes.BTC.push(`BTC.D +${chgD.toFixed(2)}%p`);
+  }
+ }
+
+ const ranking=['SOL','ETH','BTC']
+  .map(coin=>({coin,score:+score[coin].toFixed(1),reasons:notes[coin].slice(0,2),cautions:cautions[coin].slice(0,2)}))
+  .sort((a,b)=>b.score-a.score);
+ const top=ranking[0],second=ranking[1];
+ const gap=+(top.score-second.score).toFixed(1);
+ const clear=gap>=8;
+ const labelKo=clear?`${top.coin} 상승 가장 유리`:`${top.coin} 근소 우위 (${second.coin} 경합)`;
+ const reasonParts=[...top.reasons];
+ if(dominance?.ok&&top.coin!=='BTC'&&num(dominance.change24hPoint)!=null&&dominance.change24hPoint<=-0.4){
+  reasonParts.push(`BTC.D ${dominance.change24hPoint.toFixed(2)}%p 하락`);
+ }
+ const summaryKo=reasonParts.length?reasonParts.join(' · '):`${top.coin} 상대강도 우세`;
+ const cautionKo=top.cautions.length?`${top.cautions.join(' · ')} — 돌파 확인 또는 눌림 대응 유의`:'';
+ return {best:top.coin,clear,gap,labelKo,summaryKo,cautionKo,ranking};
+}
+
 export function buildMarketRatiosReport({dominance=null,ratios=[],now=Date.now()}={}){
  const cards=[dominance,...ratios].filter(Boolean);
+ const leader=buildRelativeStrengthLeader({dominance,ratios});
  return {ok:cards.some(c=>c.ok),updatedAt:now,readOnly:true,
+  leader,
   sources:{dominance:DOMINANCE_SOURCE_NOTE,ratios:RATIO_SOURCE_NOTE,
    methodKo:'추세: 1H·4H·1D 각각 EMA100·EMA200과 마감 종가(4H 전략 추세 판정과 같은 기준) · 지지/저항: 4H·1D 매물대 + 1H·4H 스윙 고저'},
   cards};
@@ -214,6 +293,7 @@ export function marketRatiosSummary(report){
  if(!report||!Array.isArray(report.cards))return null;
  const lv=list=>(list||[]).map(l=>l.low===l.high?l.price:[l.low,l.high]);
  return {updatedAt:report.updatedAt?new Date(report.updatedAt).toISOString():null,
+  ...(report.leader?{leader:{best:report.leader.best,clear:report.leader.clear,ranking:report.leader.ranking.map(x=>({coin:x.coin,score:x.score}))}}:{}),
   cards:report.cards.map(c=>c.ok?{key:c.key,label:c.label,value:c.price,...(c.inverse!=null?{inverse:c.inverse,inverseLabel:c.inverseLabel}:{}),
    ...(c.change24hPct!==undefined?{change24hPct:c.change24hPct}:{}),...(c.change24hPoint!==undefined?{change24hPoint:c.change24hPoint}:{}),
    ...(c.eth?{ethD:c.eth.price}:{}),
