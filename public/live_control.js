@@ -623,7 +623,7 @@ export function liveScalpReasonHTML(p,S={}){
  const sc=p?.scalpScore;
  // Items only (the total and grade are the row's badge): score:null leaves the 합계 part out of scoreItemsHTML.
  const items=sc&&sc.breakdown?scoreItemsHTML({...sc,score:null},S):'';
- const kind=p?.kind==='ZONE_REVERSAL'||p?.trigger==='PUMP_ALERT'||p?.trigger==='SWEEP_DIV'?scalpBadge(p.kind,p.trigger):'';
+ const kind=p?.kind==='ZONE_REVERSAL'||p?.trigger==='PUMP_ALERT'||(p?.trigger==='SWEEP_DIV'||p?.trigger==='BOX_RETEST')?scalpBadge(p.kind,p.trigger):'';
  const mult=sc&&fin(sc.effectiveMult)&&Math.abs(Number(sc.effectiveMult)-1)>1e-4?` <small class="muted" title="등급·세션 크기 배수 (첫 진입 증거금에 곱함)">크기 ×${esc(+Number(sc.effectiveMult).toFixed(2))}${sc.session?.labelKo?` · ${esc(sc.session.labelKo)}`:''}</small>`:'';
  const body=[kind,items].filter(Boolean).join(' ');
  return body||mult?`${body}${mult}`:'<span class="muted">기록된 진입 이유 없음</span>';
@@ -973,7 +973,7 @@ export const TN_BADGE={signal:'<span class="vp-badge tn-signal">신호</span>',s
 // 알림 역매매·N분 (PUMP_FADE_QUICK, 2026-12-01): the @ggangalt2_bot alert faded at market, fixed stop / target, closed after N minutes.
 export const scalpQuickBadge=holdMin=>`<span class="vp-badge tn-scalp tn-scalp-quick" title="급변 알림 즉시 반대 진입(시장가) · 고정 소액 증거금 · 추매 없음 · 고정 손절·익절 · ${fin(holdMin)?esc(holdMin):5}분 뒤 시장가 정리 (테스트넷 전용)">알림 역매매·${fin(holdMin)?esc(holdMin):5}분</span>`;
 // Scalp badge by kind/trigger: 스윕·다이버전스 = SWEEP_DIV, 공습·2% = @ggangalt2_bot PUMP_ALERT, 알림 역매매 = PUMP_FADE_QUICK, 단타·매물대 = ZONE_REVERSAL, 단타·급변 = MOVE_REVERSAL.
-export function scalpBadge(kind,trigger=null,holdMin=null){if(trigger==='CRIME_RADAR'||kind==='CRIME_RADAR')return '<span class="vp-badge tn-scalp">크라임</span>';if(trigger==='PUMP_FADE_QUICK')return scalpQuickBadge(holdMin);if(trigger==='SWEEP_DIV'||kind==='SWEEP_DIV')return TN_BADGE.scalpSweep;if(trigger==='PUMP_ALERT')return TN_BADGE.scalpPump;return kind==='ZONE_REVERSAL'?TN_BADGE.scalpZone:TN_BADGE.scalp}
+export function scalpBadge(kind,trigger=null,holdMin=null){if(trigger==='BOX_RETEST'||kind==='BOX_RETEST')return '<span class="vp-badge tn-scalp">박스 리테스트</span>';if(trigger==='CRIME_RADAR'||kind==='CRIME_RADAR')return '<span class="vp-badge tn-scalp">크라임</span>';if(trigger==='PUMP_FADE_QUICK')return scalpQuickBadge(holdMin);if(trigger==='SWEEP_DIV'||kind==='SWEEP_DIV')return TN_BADGE.scalpSweep;if(trigger==='PUMP_ALERT')return TN_BADGE.scalpPump;return kind==='ZONE_REVERSAL'?TN_BADGE.scalpZone:TN_BADGE.scalp}
 
 /** Proportional display scale for legacy uncapped VST items when a testnet capital cap (default $3,000) is active. */
 export function tnScaleOf(item,budget){
@@ -1077,7 +1077,7 @@ export function scalpPositionCardHTML(p,{allowClose=false,budget=null}={}){
  const entryChips=!hasCustomWhy&&p.scalpScore?.breakdown?liveScalpReasonHTML(p,{}):'';
  const entryWhyLine=!hasCustomWhy&&(entrySummary||entryChips)?`<p class="copy-rules tn-zone tn-entry-why">진입 이유 · ${entrySummary?`<b>${esc(entrySummary)}</b>`:''}${entrySummary&&entryChips?' · ':''}${entryChips}</p>`:'';
  return `<article class="paper-trade live-position tn-scalp-card${status?' live-warn':''}">
- <header><b>${esc(p.symbol)}</b>${p.trigger==='CRIME_RADAR'||p.trigger==='PUMP_ALERT'||p.trigger==='PUMP_FADE_QUICK'||p.trigger==='SWEEP_DIV'||p.kind==='ZONE_REVERSAL'||p.kind==='SWEEP_DIV'?scalpBadge(p.kind,p.trigger,p.pumpQuick?.holdMin):''}${side(p.direction||'LONG')}${scoreBadge}${scaleBadge}${ofJump}<span>${fin(p.leverage)?esc(p.leverage)+'배 교차':'배율 —'} · BingX</span>${status?`<span class="live-state s-${esc(status)}">${esc(LIVE_STATUS[status]??status)}</span>`:''}</header>
+ <header><b>${esc(p.symbol)}</b>${p.trigger==='BOX_RETEST'||p.trigger==='CRIME_RADAR'||p.trigger==='PUMP_ALERT'||p.trigger==='PUMP_FADE_QUICK'||p.trigger==='SWEEP_DIV'||p.kind==='ZONE_REVERSAL'||p.kind==='SWEEP_DIV'?scalpBadge(p.kind,p.trigger,p.pumpQuick?.holdMin):''}${side(p.direction||'LONG')}${scoreBadge}${scaleBadge}${ofJump}<span>${fin(p.leverage)?esc(p.leverage)+'배 교차':'배율 —'} · BingX</span>${status?`<span class="live-state s-${esc(status)}">${esc(LIVE_STATUS[status]??status)}</span>`:''}</header>
  <div class="paper-trade-values live-values">
   ${positionMetricsHTML(details)}
   ${lv?`<span class="tp-cell">익절<b>${px(lv.tpPrice)}</b><small>평단 +${esc(lv.tpNetPct)}% (수수료 뺀)</small></span>
