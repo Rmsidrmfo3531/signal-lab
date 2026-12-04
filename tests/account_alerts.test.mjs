@@ -179,8 +179,8 @@ test('copyHTML renders accountAlerts panel on LIVE',()=>{
 test('open-position PnL summary sends clean blockquote row cells (no code block), respects interval cooldown, and supports /pos command',async()=>{
  const {formatPositionPnlLine,formatPositionsSummary}=await import('../account_alerts.mjs');
  const positions=[
-  {symbol:'NCSKSNDK2USDUSDT',direction:'SHORT',mark:41.25,unrealized:-45.2,margin:544.58},
-  {symbol:'BTCUSDT',direction:'LONG',mark:58656.9,unrealized:100.11,roePct:12.5},
+  {symbol:'NCSKSNDK2USDUSDT',direction:'SHORT',mark:41.25,avg:40.1,unrealized:-45.2,margin:544.58},
+  {symbol:'BTCUSDT',direction:'LONG',mark:58656.9,avg:58000,unrealized:100.11,roePct:12.5},
  ];
  assert.equal(formatPositionPnlLine(positions[1]),'🟢 <b>BTCUSDT</b> [롱]   +$100.11 (+12.5%)');
  assert.equal(formatPositionPnlLine(positions[0]),'🔴 <b>SNDKUSDT</b> [숏]   -$45.20 (-8.3%)');
@@ -189,12 +189,12 @@ test('open-position PnL summary sends clean blockquote row cells (no code block)
  assert.equal(
   summary,
   [
-   '💼 <b>진행 중 포지션 (2개)</b> · 합계 <b>+$54.91</b>',
+   '💼 <b>포지션 (2개)</b> · 합계 <b>+$54.91</b>',
    '',
-   '🟢 <b>BTCUSDT</b> · 롱 │ 현재가 $58,656.9',
+   '🟢 <b>BTCUSDT</b> · 롱 │ 현재가 $58,656.9 │ 진입가 $58,000',
    '   <b>+$100.11</b> │ +12.5%',
    '',
-   '🔴 <b>SNDKUSDT</b> · 숏 │ 현재가 $41.25',
+   '🔴 <b>SNDKUSDT</b> · 숏 │ 현재가 $41.25 │ 진입가 $40.1',
    '   <b>−$45.20</b> │ −8.3%',
   ].join('\n')
  );
@@ -331,16 +331,16 @@ test('AccountAlerts routes checkPositionSummary through dedicated sendSummaryTex
  assert.equal(r.sent,true);
  assert.equal(posSent.length,1);
  assert.equal(mainSent.length,0,'position summary should go only to dedicated summary bot');
- assert.match(posSent[0],/💼 <b>진행 중 포지션/);
+ assert.match(posSent[0],/💼 <b>포지션/);
  const srvSrc=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
  assert.doesNotMatch(srvSrc,/\bTELEGRAM_API_BASE\b/,'server.mjs must not reference undefined TELEGRAM_API_BASE');
  assert.match(srvSrc,/sendRealTradeRequest\(\{_botToken:tok,/);
 });
 
-test('checkPositionSummary and /pos include today KST realized PnL and combined total when dailyByDay is provided',async()=>{
+test('checkPositionSummary and /pos include today KST combined total when dailyByDay is provided',async()=>{
  const now=Date.parse('2026-12-02T01:00:00Z'); // 2026-12-02 10:00 KST
  const posSent=[];
- const positions=[{symbol:'BTCUSDT',direction:'LONG',mark:95000,unrealized:12.5,margin:100}];
+ const positions=[{symbol:'BTCUSDT',direction:'LONG',mark:95000,avg:94200,unrealized:12.5,margin:100}];
  const dailyByDay={'2026-12-02':35.9};
  const alerts=new AccountAlerts({
   now:()=>now,
@@ -350,9 +350,10 @@ test('checkPositionSummary and /pos include today KST realized PnL and combined 
  });
  const r=await alerts.checkPositionSummary({positions,dailyByDay,now});
  assert.equal(r.sent,true);
- assert.match(posSent[0],/📅 오늘 실현 PnL: <b>\+\$35\.90<\/b> · 미실현 포함 <b>\+\$48\.40<\/b>/);
+ assert.match(posSent[0],/📅 오늘 미실현 포함 <b>\+\$48\.40<\/b>/);
+ assert.match(posSent[0],/현재가 \$95,000 │ 진입가 \$94,200/);
  const reply=await alerts.handleCommand('/pos','123456',now);
- assert.match(reply,/📅 오늘 실현 PnL: <b>\+\$35\.90<\/b> · 미실현 포함 <b>\+\$48\.40<\/b>/);
+ assert.match(reply,/📅 오늘 미실현 포함 <b>\+\$48\.40<\/b>/);
 });
 
 

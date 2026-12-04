@@ -68,7 +68,8 @@ function positionRowParts(p){
  const roe=Number.isFinite(roeNum)?`${roeNum>=0?'+':'-'}${Math.abs(roeNum).toFixed(1)}%`:null;
  const dot=!hasU?'⚪':u>0?'🟢':u<0?'🔴':'⚪';
  const mark=markPx(p?.mark??p?.markPrice??p?.price);
- return {sym,side,u:hasU?u:null,pnl,roe,dot,mark};
+ const entry=markPx(p?.avg??p?.avgPrice??p?.entryPrice??p?.entry);
+ return {sym,side,u:hasU?u:null,pnl,roe,dot,mark,entry};
 }
 
 export function formatPositionPnlLine(p){
@@ -106,12 +107,13 @@ export function formatPositionCell(p){
  const symRaw=r.sym||'—';
  const sidePart=r.side?` · ${r.side}`:'';
  const markPart=r.mark?` │ 현재가 ${escHtml(r.mark)}`:'';
+ const entryPart=r.entry?` │ 진입가 ${escHtml(r.entry)}`:'';
  const pnl=tabMinus(r.pnl);
  const roe=r.roe?tabMinus(r.roe):null;
- const line1=`${r.dot} <b>${escHtml(symRaw)}</b>${sidePart}${markPart}`;
+ const line1=`${r.dot} <b>${escHtml(symRaw)}</b>${sidePart}${markPart}${entryPart}`;
  const ro=p?.realizedOpen,roNet=ro&&ro.netUSD!=null&&String(ro.netUSD).trim()!==''&&Number.isFinite(Number(ro.netUSD))?Number(ro.netUSD):null;
  // Partial closes of a still-open position, after fees and funding (user 2026-11-30, BTW).
- const realized=roNet!=null&&(ro.closes>0||roNet!==0)?` │ 실현 ${escHtml(tabMinus(`${roNet>=0?'+':'-'}$${Math.abs(roNet).toFixed(2)}`))} (수수료 포함)`:'';
+ const realized=roNet!=null&&(ro.closes>0||roNet!==0)?` │ 실현 ${escHtml(tabMinus(`${roNet>=0?'+':'-'}$${Math.abs(roNet).toFixed(2)}`))}`:'';
  const line2=`   <b>${escHtml(pnl)}</b>${roe?` │ ${escHtml(roe)}`:''}${realized}`;
  const sm=p?.origin==='scalp'?p?.scalpMeta:null;
  let metaLine='';
@@ -146,17 +148,16 @@ export function formatPositionsSummary(positions=[],{dailyPnlUSD=null}={}){
  const fmtSigned=v=>`${v>=0?'+':'−'}$${Math.abs(v).toFixed(2)}`;
  if(!list.length){
   return dayVal!=null
-   ?`보유 중인 포지션이 없습니다.\n📅 오늘 실현 PnL: <b>${fmtSigned(dayVal)}</b> (수수료 포함)`
+   ?`보유 중인 포지션이 없습니다.\n📅 오늘 실현 PnL: <b>${fmtSigned(dayVal)}</b>`
    :'보유 중인 포지션이 없습니다.';
  }
  const sorted=[...list].sort((a,b)=>(Number(b?.unrealized)||0)-(Number(a?.unrealized)||0));
  const hasTotal=sorted.some(p=>p?.unrealized!=null&&Number.isFinite(Number(p.unrealized)));
  const totalVal=hasTotal?sorted.reduce((s,p)=>s+(Number(p?.unrealized)||0),0):null;
  const totalText=hasTotal?` · 합계 <b>${fmtSigned(totalVal)}</b>`:'';
- const lines=[`💼 <b>진행 중 포지션 (${sorted.length}개)</b>${totalText}`];
+ const lines=[`💼 <b>포지션 (${sorted.length}개)</b>${totalText}`];
  if(dayVal!=null){
-  const combined=hasTotal?` · 미실현 포함 <b>${fmtSigned(dayVal+totalVal)}</b>`:'';
-  lines.push(`📅 오늘 실현 PnL: <b>${fmtSigned(dayVal)}</b>${combined}`);
+  lines.push(hasTotal?`📅 오늘 미실현 포함 <b>${fmtSigned(dayVal+totalVal)}</b>`:`📅 오늘 실현 PnL: <b>${fmtSigned(dayVal)}</b>`);
  }
  lines.push('',formatPositionsTable(sorted));
  return lines.join('\n');

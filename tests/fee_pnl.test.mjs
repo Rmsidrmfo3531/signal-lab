@@ -195,7 +195,7 @@ test('UI and Telegram text: net after fees with 총·수수료 detail, 추정 ma
  assert.match(text,/<b>수동<\/b>[^\n]*1건[^\n]*-\$317\.08|<b>수동<\/b>[^\n]*1건[^\n]*−\$317\.08/);
  assert.match(text,/수수료 포함 순손익 · 총 [^\n]*\$234\.50 · 수수료 [^\n]*\$77\.58 \(카피 [^\n]*\$0\.50 · 수동 [^\n]*\$77\.08\)/);
  assert.match(text,/원장 미귀속/);
- assert.match(formatPositionCell({symbol:'BTWUSDT',direction:'SHORT',unrealized:-360,realizedOpen:{netUSD:-1203.24,closes:3}}),/실현 −\$1203\.24 \(수수료 포함\)/);
+ assert.match(formatPositionCell({symbol:'BTWUSDT',direction:'SHORT',unrealized:-360,realizedOpen:{netUSD:-1203.24,closes:3}}),/실현 −\$1203\.24/);
 });
 
 test('open manual realizedOpen: no figure while a copy record (other hedge lane) of the same coin shares the window (review 2026-11-30)',async()=>{
