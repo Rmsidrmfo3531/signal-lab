@@ -157,7 +157,8 @@ export function formatPositionsSummary(positions=[],{dailyPnlUSD=null}={}){
  const totalText=hasTotal?` · 합계 <b>${fmtSigned(totalVal)}</b>`:'';
  const lines=[`💼 <b>포지션 (${sorted.length}개)</b>${totalText}`];
  if(dayVal!=null){
-  lines.push(hasTotal?`📅 오늘 미실현 포함 <b>${fmtSigned(dayVal+totalVal)}</b>`:`📅 오늘 실현 PnL: <b>${fmtSigned(dayVal)}</b>`);
+  const combined=hasTotal?` · 미실현 포함 <b>${fmtSigned(dayVal+totalVal)}</b>`:'';
+  lines.push(`📅 오늘 실현 <b>${fmtSigned(dayVal)}</b>${combined}`);
  }
  lines.push('',formatPositionsTable(sorted));
  return lines.join('\n');

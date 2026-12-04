@@ -350,10 +350,10 @@ test('checkPositionSummary and /pos include today KST combined total when dailyB
  });
  const r=await alerts.checkPositionSummary({positions,dailyByDay,now});
  assert.equal(r.sent,true);
- assert.match(posSent[0],/📅 오늘 미실현 포함 <b>\+\$48\.40<\/b>/);
+ assert.match(posSent[0],/📅 오늘 실현 <b>\+\$35\.90<\/b> · 미실현 포함 <b>\+\$48\.40<\/b>/);
  assert.match(posSent[0],/현재가 \$95,000 │ 진입가 \$94,200/);
  const reply=await alerts.handleCommand('/pos','123456',now);
- assert.match(reply,/📅 오늘 미실현 포함 <b>\+\$48\.40<\/b>/);
+ assert.match(reply,/📅 오늘 실현 <b>\+\$35\.90<\/b> · 미실현 포함 <b>\+\$48\.40<\/b>/);
 });
 
 
