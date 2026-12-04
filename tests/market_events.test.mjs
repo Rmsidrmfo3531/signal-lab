@@ -128,3 +128,14 @@ test('the official RSS watcher follows provider-owned links and ignores a third-
   assert.match(sent[0],/편입 확정/);
  }finally{rmSync(dir,{force:true,recursive:true})}
 });
+
+test('only S&P 500 table entries trigger its constituent announcement',()=>{
+ const sp={key:'SPX',source:'S&P DJI',title:'Bloom Energy Set to Join S&P 500; Others to Join S&P 100',published,
+  link:'https://press.spglobal.com/2026-12-11-example'};
+ const tr=(index,action,ticker,date='Dec. 21, 2026')=>'<tr>'+[date,index,action,'Example',ticker].map(value=>'<td>'+value+'</td>').join('')+'</tr>';
+ const rows=parseIndexNotice(sp,'<p>Changes are effective prior to the open of trading on December 21, 2026.</p><table>'+
+  tr('S&amp;P 500','Addition','BE')+tr('S&amp;P 500','Deletion','TAP')+tr('S&amp;P 100','Addition','DELL')+'</table>',published);
+ assert.equal(rows.length,1);
+ assert.equal(rows[0].at,effective);
+ assert.equal(rows[0].detail,'편입 BE · 편출 TAP');
+});

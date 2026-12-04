@@ -17,8 +17,8 @@ const WATCH_EARNINGS=new Set('ANT NVDA AVGO AMD ORCL ADBE MSFT META GOOGL AMZN T
 const kst=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const marketDate=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'});
 const etOffset=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',timeZoneName:'shortOffset'});
-const month='January|February|March|April|May|June|July|August|September|October|November|December';
-const namedDate=new RegExp('(?:'+month+')\\s+\\d{1,2},\\s+20\\d{2}','i');
+const month='Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?';
+const namedDate=new RegExp('\\b(?:'+month+')\\.?\\s+\\d{1,2},\\s+20\\d{2}','i');
 const dayString=s=>/^20\d\d-\d\d-\d\d$/.test(String(s))&&Number.isFinite(Date.parse(s))&&new Date(Date.parse(s)).toISOString().startsWith(s)?s:null;
 const dayOf=at=>marketDate.format(at);
 const monthKey=now=>dayOf(now).slice(0,7);
@@ -38,7 +38,7 @@ function dateValue(value){
  const m=s.match(/^(\d{1,2})\/(\d{1,2})\/(20\d{2})$/);
  if(m)return dayString([m[3],m[1].padStart(2,'0'),m[2].padStart(2,'0')].join('-'));
  const named=s.match(namedDate)?.[0];
- const t=named?Date.parse(named+' 12:00 GMT'):NaN;
+ const t=named?Date.parse(named.replace('.','')+' 12:00 GMT'):NaN;
  return Number.isFinite(t)?new Date(t).toISOString().slice(0,10):null;
 }
 
@@ -133,25 +133,47 @@ function expectedAdditions(text){
  return Number(declared)||wordCounts[declared]||null;
 }
 
+function spxChanges(html){
+ const groups=new Map();
+ for(const row of html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)){
+  const cells=[...row[1].matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map(m=>textOf(m[1]));
+  const index=cells.findIndex(cell=>/^S\s*&\s*P\s*500[®™]?$/i.test(cell));
+  if(index<0)continue;
+  const action=cells[index+1],ticker=cells[index+3],date=cells.slice(0,index).map(dateValue).find(Boolean)||null;
+  if(!/^(?:Addition|Deletion)$/i.test(action||'')||!/^[A-Z][A-Z0-9.\-]{0,9}$/.test(ticker||''))continue;
+  const group=groups.get(date)||{add:new Set(),remove:new Set()};
+  (/^Addition$/i.test(action)?group.add:group.remove).add(ticker);
+  groups.set(date,group);
+ }
+ return groups;
+}
 export function parseIndexNotice({title,link,source,key,published},html,now){
  if(!(key==='NDX'?ndxTitle(title):spTitle(title)))return [];
  const plain=textOf(html),prefix=plain.match(/\beffective\b.{0,115}/gi)||[];
- const date=prefix.map(x=>dateValue(x)).find(Boolean);
- if(!date)return [];
- const open=/prior to (?:the )?(?:market open|open of trading)|before (?:the )?(?:market open|opening bell)|at (?:the )?(?:market open|open of trading)/i.test(prefix.find(x=>dateValue(x)===date)||'');
- const at=open?nyTime(date,9,30):null;
+ const headlineDate=prefix.map(x=>dateValue(x)).find(Boolean);
  const publishedAt=Number.isFinite(published)?published:postedDate(html,link);
- const earliest=dayOf(now-7*DAY);
- if(date<earliest||date>dayOf(now+60*DAY))return [];
- const added=listBlock(plain,'added'),removed=listBlock(plain,'removed');
- const additions=added?tickers(added):[],deletions=removed?tickers(removed):[];
- const names=[additions.length?'편입 '+additions.join(', '):'',deletions.length?'편출 '+deletions.join(', '):''].filter(Boolean);
+ const earliest=dayOf(now-7*DAY),latest=dayOf(now+60*DAY);
  const annual=key==='NDX'&&/annual|연례/i.test(title);
  const indexLabel=key==='NDX'?'나스닥100':'S&P 500';
- const notice={id:annual?'ndx-annual-'+date:'index-'+digest(key+'|'+date+'|'+title.toLowerCase().replace(/[^a-z0-9]+/g,' ')),
-  category:'지수 변경',date,at,source,url:link,publishedAt,confirmed:true,status:'공식 발표',
-  title:indexLabel+(annual?' 정기 변경':' 구성 종목 변경'),detail:(names.join(' · ')||title).slice(0,380),
-  notify:true,remind:open,revision:digest(date+'|'+(names.join('|')||title))};
+ const build=(date,additions,deletions)=>{
+  if(!date||date<earliest||date>latest)return null;
+  const open=/prior to (?:the )?(?:market open|open of trading)|before (?:the )?(?:market open|opening bell)|at (?:the )?(?:market open|open of trading)/i.test(prefix.find(x=>dateValue(x)===date)||'');
+  const names=[additions.length?'편입 '+additions.join(', '):'',deletions.length?'편출 '+deletions.join(', '):''].filter(Boolean);
+  return {id:annual?'ndx-annual-'+date:'index-'+digest(key+'|'+date+'|'+title.toLowerCase().replace(/[^a-z0-9]+/g,' ')),
+   category:'지수 변경',date,at:open?nyTime(date,9,30):null,source,url:link,publishedAt,confirmed:true,status:'공식 발표',
+   title:indexLabel+(annual?' 정기 변경':' 구성 종목 변경'),detail:(names.join(' · ')||title).slice(0,380),
+   notify:true,remind:open,revision:digest(date+'|'+(names.join('|')||title))};
+ };
+ if(key==='SPX'){
+  const table=spxChanges(html);
+  if(table.size)return [...table].map(([date,g])=>build(date||headlineDate,[...g.add],[...g.remove])).filter(Boolean);
+ }
+ const added=listBlock(plain,'added'),removed=listBlock(plain,'removed');
+ const additions=added?tickers(added):[],deletions=removed?tickers(removed):[];
+ const notice=build(headlineDate,additions,deletions);
+ if(!notice)return [];
+ const {date,at,remind:open}=notice;
+ const names=[additions.length?'편입 '+additions.join(', '):'',deletions.length?'편출 '+deletions.join(', '):''].filter(Boolean);
  if(key!=='NDX')return [notice];
  const inList=Boolean(added&&(/\banthropic\b/i.test(added)||additions.includes('ANT'))||
   /\bAnthropic(?:\s+PBC)?(?:\s*\([^)]{1,30}\))?\s+will be added to the Nasdaq[ -]?100/i.test(plain));
