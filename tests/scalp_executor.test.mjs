@@ -2318,3 +2318,39 @@ test('crime radar never reverses a manual change, partial fill or stale scan',as
   }
  }
 });
+
+test('박스 리테스트 is testnet-only, uses a single fixed exit and never duplicates or adds',async()=>{
+ const barAt=Math.floor(T0/3600000)*3600000;
+ const sig={symbol:'SOLUSDT',direction:'LONG',barAt,entry:PX,stop:PX-1,target:PX+3,atr:1,level:PX-.8,extreme:PX-.85};
+ const v=venue(),ex=make(v,{config:{management:'TRADER_LADDER',stopLossEnabled:false,scaleIn:true}});
+ assert.equal((await ex.considerBoxRetestSignal(sig)).entered,false);
+ ex.arm();
+ const stale=await ex.considerBoxRetestSignal({...sig,barAt:barAt-3600000});
+ assert.equal(stale.reason,'BOX_RETEST_STALE');
+ const result=await ex.considerBoxRetestSignal(sig);
+ assert.equal(result.entered,true,JSON.stringify(result));
+ const [p]=ex.store.open;
+ assert.equal(p.trigger,'BOX_RETEST');
+ assert.equal(p.leverage,2);
+ assert.equal(p.interval,'1h');
+ assert.equal(p.stopLossEnabled,true);
+ assert.equal(p.ladder,undefined);
+ assert.equal(p.scaleIn,undefined);
+ assert.equal(p.targets.length,1);
+ assert.ok(placed(v,'MARKET')[0].stopLoss);
+ assert.match(scalpPositionCardHTML(p),/박스 리테스트/);
+ assert.equal((await ex.considerBoxRetestSignal(sig)).reason,'ALREADY_SENT');
+ assert.equal(placed(v,'MARKET').length,1);
+});
+test('박스 리테스트 skips existing orders and refuses a real client',async()=>{
+ const barAt=Math.floor(T0/3600000)*3600000;
+ const sig={symbol:'SOLUSDT',direction:'LONG',barAt,entry:PX,stop:PX-1,target:PX+3,atr:1};
+ const v=venue(),ex=make(v);
+ ex.arm();
+ v.client.openOrders=async()=>[{orderId:'123'}];
+ assert.equal((await ex.considerBoxRetestSignal(sig)).reason,'VENUE_ORDERS_EXIST');
+ assert.equal(v.calls.length,0);
+ v.client.mode='LIVE';
+ assert.equal((await ex.considerBoxRetestSignal(sig)).reason,'SCALP_TESTNET_ONLY');
+ assert.equal(v.calls.length,0);
+});
