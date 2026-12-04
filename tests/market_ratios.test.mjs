@@ -5,7 +5,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {
  RATIO_PAIRS,RATIO_INTERVALS,DOMINANCE_CANDLE_MAX_ROWS,tradingViewUrl,ratioTickSize,trendOf,supportResistance,buildRatioCard,
- appendDominanceCandle,seedDominanceCandles,dominanceKlines,buildDominanceCard,buildMarketRatiosReport,marketRatiosSummary,MarketRatioReader,
+ appendDominanceCandle,seedDominanceCandles,dominanceKlines,buildDominanceCard,buildRelativeStrengthLeader,buildMarketRatiosReport,marketRatiosSummary,MarketRatioReader,
 } from '../market_ratios.mjs';
 import {fourHourTrend} from '../scalp_reversal.mjs';
 import {buildReport} from '../reports_push.mjs';
@@ -251,3 +251,40 @@ test('server: /api/market-ratios reads Binance spot on its own budget; trading m
  const mod=fs.readFileSync(path.join(root,'market_ratios.mjs'),'utf8');
  assert.doesNotMatch(mod,/\b(fetch|placeOrder|createOrder|signedRequest)\(/,'no network or order calls inside the module');
 });
+
+test('buildRelativeStrengthLeader ranks BTC/ETH/SOL upside favorability and surfaces R1 proximity caution in UI',()=>{
+ // Scenario 1: SOL > ETH > BTC (matches 2026-12-04 screenshot: BTC.D down, SOL/BTC & SOL/ETH up, R1 right ahead)
+ const domDown={key:'BTC.D',kind:'DOMINANCE',ok:true,change24hPoint:-2.26,trends:{'1h':{trend:'down'}}};
+ const ratiosSol=[
+  {key:'ETHBTC',kind:'RATIO',label:'ETH/BTC',ok:true,change24hPct:8.4,trends:{'1h':{trend:'up'},'4h':{trend:'range'},'1d':{trend:'range'}},resistances:[{price:0.0309,distPct:1.88}],supports:[]},
+  {key:'SOLBTC',kind:'RATIO',label:'SOL/BTC',ok:true,change24hPct:8.86,trends:{'1h':{trend:'up'},'4h':{trend:'range'},'1d':{trend:'up'}},resistances:[{price:0.001308,distPct:0.38}],supports:[]},
+  {key:'SOLETH',kind:'RATIO',label:'SOL/ETH',ok:true,change24hPct:0.42,trends:{'1h':{trend:'up'},'4h':{trend:'up'},'1d':{trend:'up'}},resistances:[{price:0.04305,distPct:0.21}],supports:[]},
+ ];
+ const repSol=buildMarketRatiosReport({dominance:domDown,ratios:ratiosSol,now:NOW});
+ assert.equal(repSol.leader.best,'SOL');
+ assert.equal(repSol.leader.clear,true);
+ assert.deepEqual(repSol.leader.ranking.map(x=>x.coin),['SOL','ETH','BTC']);
+ assert.match(repSol.leader.labelKo,/SOL 상승 가장 유리/);
+ assert.match(repSol.leader.cautionKo,/SOL\/BTC R1/);
+ assert.match(repSol.leader.cautionKo,/SOL\/ETH R1/);
+ const html=renderMarketRatiosHTML(repSol);
+ assert.match(html,/data-mr-leader="SOL"/);
+ assert.match(html,/🏆 SOL 상승 가장 유리/);
+ assert.match(html,/1위 <b>SOL<\/b>/);
+ assert.match(html,/mr-leader-caution/);
+ const sum=marketRatiosSummary(repSol);
+ assert.equal(sum.leader.best,'SOL');
+
+ // Scenario 2: BTC dominant (BTC.D up, ETH/BTC & SOL/BTC down)
+ const leaderBtc=buildRelativeStrengthLeader({
+  dominance:{key:'BTC.D',kind:'DOMINANCE',ok:true,change24hPoint:1.1,trends:{'1h':{trend:'up'}}},
+  ratios:[
+   {key:'ETHBTC',kind:'RATIO',label:'ETH/BTC',ok:true,change24hPct:-3.2,trends:{'1h':{trend:'down'},'4h':{trend:'down'},'1d':{trend:'down'}},resistances:[],supports:[]},
+   {key:'SOLBTC',kind:'RATIO',label:'SOL/BTC',ok:true,change24hPct:-4.5,trends:{'1h':{trend:'down'},'4h':{trend:'down'},'1d':{trend:'down'}},resistances:[],supports:[]},
+   {key:'SOLETH',kind:'RATIO',label:'SOL/ETH',ok:true,change24hPct:-1.2,trends:{'1h':{trend:'down'},'4h':{trend:'range'},'1d':{trend:'range'}},resistances:[],supports:[]},
+  ],
+ });
+ assert.equal(leaderBtc.best,'BTC');
+ assert.equal(leaderBtc.ranking.at(-1).coin,'SOL');
+});
+
