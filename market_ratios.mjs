@@ -98,14 +98,21 @@ export function supportResistance({h1=[],h4=[],d1=[],price,symbol='RATIO',now=Da
  return {supports:pick('support'),resistances:pick('resistance'),inside};
 }
 
-/** Latest value, value 24 hours ago and its change, and up to `points` hourly closes for the sparkline. */
+/** Latest value, 1H/4H/24H reference prices & changes, and up to `points` hourly closes for the sparkline. */
 function ratioSnapshot(h1,now,points=48){
  const rows=(Array.isArray(h1)?h1:[]).filter(r=>pos(r?.[4])&&Number(r?.[0])<=now);
  if(!rows.length)return null;
  const last=rows.at(-1),price=Number(last[4]);
+ const ref1h=pos(last[1])??(rows.length>=2?pos(rows.at(-2)[4]):null);
+ const r4=[...rows].reverse().find(r=>Number(r[6])<=now-4*HOUR);
+ const ref4h=r4?pos(r4[4]):(rows.length>=5?pos(rows.at(-5)[4]):null);
  const ref=[...rows].reverse().find(r=>Number(r[6])<=now-DAY);
  const ref24=ref?Number(ref[4]):null;
- return {price,priceAt:Math.min(now,Number(last[6])||now),ref24h:ref24,change24hPct:ref24?round((price/ref24-1)*100,4):null,
+ return {price,priceAt:Math.min(now,Number(last[6])||now),
+  ref1h,ref4h,ref24h:ref24,
+  change1hPct:ref1h?round((price/ref1h-1)*100,4):null,
+  change4hPct:ref4h?round((price/ref4h-1)*100,4):null,
+  change24hPct:ref24?round((price/ref24-1)*100,4):null,
   spark:rows.slice(-points).map(r=>round(Number(r[4])))};
 }
 
@@ -117,7 +124,8 @@ export function buildRatioCard(pair,{h1=null,h4=null,d1=null,now=Date.now(),erro
  if(!snap)return {...base,ok:false,errorKo:'조회 실패',error:String(error||'NO_DATA').slice(0,160),trends:null,supports:[],resistances:[],inside:[],spark:[]};
  const sr=supportResistance({h1,h4,d1,price:snap.price,symbol:pair.symbol,now});
  return {...base,ok:true,error:error?String(error).slice(0,160):'',price:round(snap.price),inverse:round(1/snap.price),priceAt:snap.priceAt,
-  change24hPct:snap.change24hPct,spark:snap.spark,
+  ref1h:round(snap.ref1h),ref4h:round(snap.ref4h),ref24h:round(snap.ref24h),
+  change1hPct:snap.change1hPct,change4hPct:snap.change4hPct,change24hPct:snap.change24hPct,spark:snap.spark,
   trends:{'1h':trendOf(h1,now),'4h':trendOf(h4,now),'1d':trendOf(d1,now)},
   supports:sr.supports,resistances:sr.resistances,inside:sr.inside};
 }
@@ -193,7 +201,15 @@ export function buildDominanceCard({global=null,deltas=null,candles=[],now=Date.
   const ref=[...rows].reverse().find(r=>r[0]+HOUR<=now-DAY&&r[0]+HOUR>=now-DAY-3*HOUR);
   if(ref){chg=round(price-ref[4],4);win=round((now-(ref[0]+HOUR))/HOUR,3);const e=num(global.ethDomPct);ethChg=e!=null&&pos(ref[8])?round(e-ref[8],4):null}
  }
+ const curHourStart=Math.floor(now/HOUR)*HOUR;
+ const curRow=[...rows].reverse().find(r=>r[0]===curHourStart)||rows.at(-1);
+ const ref1hDom=curRow?pos(curRow[1]):null;
+ const r4Dom=[...rows].reverse().find(r=>r[0]+HOUR<=now-4*HOUR&&r[0]+HOUR>=now-6*HOUR)||rows.at(-5);
+ const ref4hDom=r4Dom?pos(r4Dom[4]):null;
  return {...base,ok:true,error:error?String(error).slice(0,160):'',price:round(price,6),valueAt:Number(global.at)||null,
+  ref1h:round(ref1hDom,6),ref4h:round(ref4hDom,6),
+  change1hPoint:ref1hDom!=null?round(price-ref1hDom,4):null,
+  change4hPoint:ref4hDom!=null?round(price-ref4hDom,4):null,
   change24hPoint:chg,changeWindowHours:win,
   eth:{price:num(global.ethDomPct),change24hPoint:ethChg},
   spark:h1.slice(-168).map(r=>round(r[4],6)),
@@ -204,8 +220,57 @@ export function buildDominanceCard({global=null,deltas=null,candles=[],now=Date.
 const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
 
 /**
+ * Real-time short-horizon (1H 65% + 4H 35%) BTC vs ETH vs SOL dominance comparison.
+ * Reacts immediately when BTC.D bounces or ETH/BTC·SOL/BTC pull back, even before 24h / EMA trends flip.
+ */
+export function buildLiveMomentumLeader({dominance=null,ratios=[]}={}){
+ const okRatios=(Array.isArray(ratios)?ratios:[]).filter(c=>c&&c.ok&&c.kind==='RATIO');
+ if(!okRatios.length)return null;
+ const score={BTC:0,ETH:0,SOL:0};
+ const pairMeta=Object.fromEntries(RATIO_PAIRS.map(p=>[p.key,p]));
+ const parts=[];
+ let hasSignal=false;
+
+ for(const c of okRatios){
+  const meta=pairMeta[c.key];if(!meta)continue;
+  const {base,quote}=meta;
+  const c1=num(c.change1hPct),c4=num(c.change4hPct);
+  if(c1!=null){
+   const pts=clamp(c1/1.2,-1,1)*26;
+   score[base]+=pts;score[quote]-=pts;hasSignal=true;
+  }
+  if(c4!=null){
+   const pts=clamp(c4/2.5,-1,1)*14;
+   score[base]+=pts;score[quote]-=pts;hasSignal=true;
+  }
+  if(c1!=null)parts.push(`${c.label} 1H ${c1>=0?'+':''}${c1.toFixed(2)}%`);
+ }
+
+ const d1=num(dominance?.change1hPoint),d4=num(dominance?.change4hPoint);
+ if(d1!=null){
+  const pts=clamp(d1/0.4,-1,1)*22;
+  score.BTC+=pts;score.ETH-=pts/2;score.SOL-=pts/2;hasSignal=true;
+  parts.unshift(`BTC.D 1H ${d1>=0?'+':''}${d1.toFixed(2)}%p`);
+ }
+ if(d4!=null){
+  const pts=clamp(d4/0.8,-1,1)*12;
+  score.BTC+=pts;score.ETH-=pts/2;score.SOL-=pts/2;hasSignal=true;
+ }
+ if(!hasSignal)return null;
+
+ const ranking=['BTC','ETH','SOL']
+  .map(coin=>({coin,score:+score[coin].toFixed(1)}))
+  .sort((a,b)=>b.score-a.score);
+ const top=ranking[0],second=ranking[1];
+ const gap=+(top.score-second.score).toFixed(1);
+ const clear=gap>=6;
+ const labelKo=clear?`실시간 ${top.coin} 강세`:`실시간 ${top.coin}·${second.coin} 경합`;
+ return {best:top.coin,clear,gap,labelKo,summaryKo:parts.join(' · '),ranking};
+}
+
+/**
  * Rank BTC / ETH / SOL relative upside favorability from the 3 live ratio pairs (ETH/BTC, SOL/BTC, SOL/ETH)
- * and BTC.D corroboration, plus near-resistance (R1 <= 0.5%) caution for the #1 coin. Read-only context.
+ * and BTC.D corroboration, plus near-resistance (R1 <= 0.5%) caution for the #1 coin and real-time 1H/4H leader.
  */
 export function buildRelativeStrengthLeader({dominance=null,ratios=[]}={}){
  const okRatios=(Array.isArray(ratios)?ratios:[]).filter(c=>c&&c.ok&&c.kind==='RATIO');
@@ -275,7 +340,8 @@ export function buildRelativeStrengthLeader({dominance=null,ratios=[]}={}){
  }
  const summaryKo=reasonParts.length?reasonParts.join(' · '):`${top.coin} 상대강도 우세`;
  const cautionKo=top.cautions.length?`${top.cautions.join(' · ')} — 돌파 확인 또는 눌림 대응 유의`:'';
- return {best:top.coin,clear,gap,labelKo,summaryKo,cautionKo,ranking};
+ const live=buildLiveMomentumLeader({dominance,ratios});
+ return {best:top.coin,clear,gap,labelKo,summaryKo,cautionKo,ranking,live};
 }
 
 export function buildMarketRatiosReport({dominance=null,ratios=[],now=Date.now()}={}){

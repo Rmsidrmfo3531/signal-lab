@@ -62,16 +62,34 @@ export function renderRatioCard(card){
   <p class="mr-src">${esc(card.sourceKo||'')} · ${kst(at)} KST</p></article>`;
 }
 
+const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
+
+function liveLeaderRowHTML(live,trendBest){
+ if(!live||!Array.isArray(live.ranking)||!live.ranking.length)return '';
+ const flipped=trendBest&&live.best&&live.best!==trendBest;
+ const badgeTxt=flipped?`${live.labelKo} (단기 전환)`:live.labelKo;
+ return `<div class="mr-leader-live" data-mr-live-leader="${esc(live.best)}">
+  <div class="mr-leader-top">
+   <span class="mr-leader-badge ${flipped?'flip':live.clear?'clear':'close'}">⚡ ${esc(badgeTxt)} <small>(1H·4H 실시간)</small></span>
+   <span class="mr-leader-rank">${live.ranking.map((r,i)=>`<span class="mr-rank-pill${i===0?' top':''}">${i+1}위 <b>${esc(r.coin)}</b></span>`).join(' <span class="mr-rank-sep">›</span> ')}</span>
+  </div>
+  <p class="mr-leader-why">${esc(live.summaryKo||'')}</p>
+ </div>`;
+}
+
 export function renderMarketRatiosHTML(data){
  const cards=Array.isArray(data?.cards)?data.cards:[];
  if(!cards.length)return `<div class="mr-head-row"><h3>도미넌스 · 비율 차트 지지/저항·추세</h3></div><p class="mr-failmsg">조회 실패</p>`;
  const L=data?.leader;
  const leaderHtml=L&&Array.isArray(L.ranking)&&L.ranking.length?`<div class="mr-leader" data-mr-leader="${esc(L.best)}">
-  <div class="mr-leader-top">
-   <span class="mr-leader-badge ${L.clear?'clear':'close'}">🏆 ${esc(L.labelKo)}</span>
-   <span class="mr-leader-rank">${L.ranking.map((r,i)=>`<span class="mr-rank-pill${i===0?' top':''}">${i+1}위 <b>${esc(r.coin)}</b></span>`).join(' <span class="mr-rank-sep">›</span> ')}</span>
+  ${liveLeaderRowHTML(L.live,L.best)}
+  <div class="mr-leader-trend">
+   <div class="mr-leader-top">
+    <span class="mr-leader-badge ${L.clear?'clear':'close'}">📊 추세: ${esc(L.labelKo)} <small>(EMA·24h)</small></span>
+    <span class="mr-leader-rank">${L.ranking.map((r,i)=>`<span class="mr-rank-pill${i===0?' top':''}">${i+1}위 <b>${esc(r.coin)}</b></span>`).join(' <span class="mr-rank-sep">›</span> ')}</span>
+   </div>
+   <p class="mr-leader-why">${esc(L.summaryKo||'')}${L.cautionKo?` <span class="mr-leader-caution">⚠️ ${esc(L.cautionKo)}</span>`:''}</p>
   </div>
-  <p class="mr-leader-why">${esc(L.summaryKo||'')}${L.cautionKo?` <span class="mr-leader-caution">⚠️ ${esc(L.cautionKo)}</span>`:''}</p>
  </div>`:'';
  return `<div class="mr-head-row"><h3>도미넌스 · 비율 차트 지지/저항·추세</h3><div class="mr-actions"><small data-mr-updated>${kst(data.updatedAt)} KST</small><button type="button" class="outline-btn small" data-mr-refresh="1">↻ 갱신</button></div></div>
   ${leaderHtml}
@@ -79,8 +97,37 @@ export function renderMarketRatiosHTML(data){
   <p class="mr-method">${esc(data.sources?.methodKo||'')} · 참고용 정보이며 매매 판단에 쓰지 않습니다. 실시간 차트는 각 카드의 TradingView 링크에서 확인하세요.</p>`;
 }
 
-/** Patch rendered BTC.D / ETH.D / ratio prices in-place on live SSE dominance pushes (keeps S/R & trends flicker-free). */
-export function patchLiveRatiosDOM(host,domData){
+/** Recompute real-time 1H/4H dominance comparison directly in the browser from live SSE prices + cached 1H/4H refs. */
+function computeLiveLeaderFromRefs(refs,domData){
+ if(!refs)return null;
+ const score={BTC:0,ETH:0,SOL:0};
+ const parts=[];
+ let hasSignal=false;
+ const g=domData?.global,lr=domData?.liveRatios;
+ const pairs=[['ETHBTC','ETH/BTC','ETH','BTC'],['SOLBTC','SOL/BTC','SOL','BTC'],['SOLETH','SOL/ETH','SOL','ETH']];
+ for(const [key,label,base,quote] of pairs){
+  const ref=refs[key],px=lr?.[key]?.price;
+  if(!ref||!fin(px))continue;
+  const c1=fin(ref.ref1h)&&ref.ref1h>0?(px/ref.ref1h-1)*100:null;
+  const c4=fin(ref.ref4h)&&ref.ref4h>0?(px/ref.ref4h-1)*100:null;
+  if(c1!=null){const pts=clamp(c1/1.2,-1,1)*26;score[base]+=pts;score[quote]-=pts;hasSignal=true;parts.push(`${label} 1H ${c1>=0?'+':''}${c1.toFixed(2)}%`)}
+  if(c4!=null){const pts=clamp(c4/2.5,-1,1)*14;score[base]+=pts;score[quote]-=pts;hasSignal=true}
+ }
+ if(refs['BTC.D']&&g&&fin(g.btcDomPct)){
+  const r=refs['BTC.D'];
+  const d1=fin(r.ref1h)?Number(g.btcDomPct)-r.ref1h:null;
+  const d4=fin(r.ref4h)?Number(g.btcDomPct)-r.ref4h:null;
+  if(d1!=null){const pts=clamp(d1/0.4,-1,1)*22;score.BTC+=pts;score.ETH-=pts/2;score.SOL-=pts/2;hasSignal=true;parts.unshift(`BTC.D 1H ${d1>=0?'+':''}${d1.toFixed(2)}%p`)}
+  if(d4!=null){const pts=clamp(d4/0.8,-1,1)*12;score.BTC+=pts;score.ETH-=pts/2;score.SOL-=pts/2;hasSignal=true}
+ }
+ if(!hasSignal)return null;
+ const ranking=['BTC','ETH','SOL'].map(coin=>({coin,score:+score[coin].toFixed(1)})).sort((a,b)=>b.score-a.score);
+ const top=ranking[0],second=ranking[1],gap=+(top.score-second.score).toFixed(1),clear=gap>=6;
+ return {best:top.coin,clear,gap,labelKo:clear?`실시간 ${top.coin} 강세`:`실시간 ${top.coin}·${second.coin} 경합`,summaryKo:parts.join(' · '),ranking};
+}
+
+/** Patch rendered BTC.D / ETH.D / ratio prices and real-time 1H·4H leader in-place on live SSE dominance pushes. */
+export function patchLiveRatiosDOM(host,domData,refs=null){
  if(!host||!domData)return;
  const g=domData.global,lr=domData.liveRatios;
  const domCard=host.querySelector?.('[data-mr-key="BTC.D"]');
@@ -100,6 +147,21 @@ export function patchLiveRatiosDOM(host,domData){
    if(fin(r.inverse)){const iEl=card.querySelector('[data-mr-inv]');if(iEl)iEl.textContent=fmtRatio(r.inverse)}
   }
  }
+ const liveEl=host.querySelector?.('[data-mr-live-leader]');
+ if(liveEl&&refs){
+  const live=computeLiveLeaderFromRefs(refs,domData);
+  const trendBest=host.querySelector?.('[data-mr-leader]')?.getAttribute?.('data-mr-leader')||null;
+  if(live){
+   liveEl.setAttribute?.('data-mr-live-leader',live.best);
+   const flipped=trendBest&&live.best!==trendBest;
+   const badgeTxt=flipped?`${live.labelKo} (단기 전환)`:live.labelKo;
+   liveEl.innerHTML=`<div class="mr-leader-top">
+    <span class="mr-leader-badge ${flipped?'flip':live.clear?'clear':'close'}">⚡ ${esc(badgeTxt)} <small>(1H·4H 실시간)</small></span>
+    <span class="mr-leader-rank">${live.ranking.map((r,i)=>`<span class="mr-rank-pill${i===0?' top':''}">${i+1}위 <b>${esc(r.coin)}</b></span>`).join(' <span class="mr-rank-sep">›</span> ')}</span>
+   </div>
+   <p class="mr-leader-why">${esc(live.summaryKo||'')}</p>`;
+  }
+ }
  const upEl=host.querySelector?.('[data-mr-updated]');
  if(upEl&&domData.updatedAt){
   upEl.textContent=`${new Date(domData.updatedAt).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'})} KST`;
@@ -109,12 +171,19 @@ export function patchLiveRatiosDOM(host,domData){
 if(typeof document!=='undefined'&&typeof window!=='undefined'){
  const host=document.getElementById('marketRatios');
  if(host){
-  let busy=false;
+  let busy=false,lastRefs=null;
+  const extractRefs=data=>{
+   if(!Array.isArray(data?.cards))return null;
+   const out={};
+   for(const c of data.cards)if(c?.ok&&c.key)out[c.key]={ref1h:c.ref1h??null,ref4h:c.ref4h??null};
+   return Object.keys(out).length?out:null;
+  };
   const load=async(force=false)=>{
    if(busy)return;busy=true;
    try{
     const r=await fetch('/api/market-ratios'+(force?'?force=1':''),{cache:'no-store',signal:AbortSignal.timeout(30000)});
     const data=r.ok?await r.json().catch(()=>null):null;
+    lastRefs=extractRefs(data);
     host.innerHTML=renderMarketRatiosHTML(data);
    }catch{host.innerHTML=renderMarketRatiosHTML(null)}
    finally{busy=false}
@@ -122,7 +191,7 @@ if(typeof document!=='undefined'&&typeof window!=='undefined'){
   host.addEventListener('click',e=>{const b=e.target.closest?.('[data-mr-refresh]');if(!b)return;e.preventDefault();b.disabled=true;void load(true)});
   // Only while the 도미넌스 page is shown (the section is hidden on other pages).
   const visible=()=>!document.hidden&&!host.closest('[hidden]');
-  window.addEventListener('signal-lab:dominance',e=>{if(visible()&&e?.detail)patchLiveRatiosDOM(host,e.detail)});
+  window.addEventListener('signal-lab:dominance',e=>{if(visible()&&e?.detail)patchLiveRatiosDOM(host,e.detail,lastRefs)});
   void load(false);
   setInterval(()=>{if(visible())void load(false)},60000);
   window.addEventListener('hashchange',()=>{if(visible())void load(false)});
