@@ -1,3 +1,4 @@
+import {binancePerpetualContracts} from './markets.mjs';
 // Price-structure breakout and retest. Both execution and replay use only completed hourly candles.
 export const BOX_RETEST='BOX_RETEST';
 export const BOX_RETEST_LABEL='박스 리테스트';
@@ -9,7 +10,24 @@ export const BOX_RISK_PCT=0.25;
 export const BOX_LEVERAGE=2;
 export const BOX_MAX_OPEN=3;
 export const BOX_MIN_NET_RR=1.5;
-export const BOX_SYMBOLS=Object.freeze('BTC ETH SOL BNB XRP DOGE ADA AVAX LINK SUI PONS USELESS DEXE MARSCOIN FIGHT EVAA CLO SIREN'.split(' ').map(s=>s+'USDT'));
+export const BOX_CANDLE_COUNT=BOX_LOOKBACK+10;
+const CATALOG_MS=5*60_000;
+const NEW_CANDLES=96;
+const MIN_HISTORY=180;
+const WARMUP_BATCH=18;
+const SCAN_BATCH=120;
+const CONCURRENCY=12;
+
+/** Exact same base/unit on both venues. Display aliases and multiplier variants cannot be substituted for one another. */
+export function boxRetestUniverse(binanceInfo,bingxContracts){
+ if(!(bingxContracts instanceof Map))throw Error('BingX contract response invalid');
+ const symbols=binancePerpetualContracts(binanceInfo).filter(c=>{
+  const bingx=bingxContracts.get(c.symbol);
+  return (!c.underlyingType||c.underlyingType==='COIN')&&!c.baseAsset.startsWith('NC')&&
+   bingx?.tradable===true&&bingx.venueSymbol===c.baseAsset+'-USDT';
+ }).map(c=>c.symbol);
+ return [...new Set(symbols)].sort();
+}
 const RETEST_HOURS=8;
 
 function candle(r){
@@ -84,7 +102,7 @@ function retest(setup,bar){
 
 export function boxRetestSignal(rows,now){
  const bars=rows.slice(-(BOX_LOOKBACK+RETEST_HOURS+1)).map(candle).filter(b=>b.end<=now);
- if(bars.length<180)return null;
+ if(bars.length<MIN_HISTORY)return null;
  if(bars.some((b,i)=>![b.at,b.open,b.high,b.low,b.close].every(Number.isFinite)||b.low<=0||
    b.low>Math.min(b.open,b.close)||b.high<Math.max(b.open,b.close)||(i>0&&b.at!==bars[i-1].end)))return null;
  const current=bars.at(-1);
@@ -102,31 +120,120 @@ export function boxRetestSignal(rows,now){
  return null;
 }
 
-// One scanner per testnet executor. An overlapping ordinary scan can retry until this hour's signal expires.
-export function createBoxRetestScanner({candles,submit,isActive,now=Date.now,onError=()=>{}}){
- let hour=null,pending=[],seen=new Set(),running=false;
- return async function scan(){
-  const time=now(),close=Math.floor(time/BOX_HOUR)*BOX_HOUR;
-  if(running||!isActive()||time-close>BOX_SIGNAL_MAX_AGE)return;
-  running=true;
+function contiguous(rows){
+ return rows.every((r,i)=>i===0||Number(r[0])===Number(rows[i-1][0])+BOX_HOUR);
+}
+
+async function scanBatch(symbols,visit){
+ let next=0;
+ await Promise.all(Array.from({length:Math.min(CONCURRENCY,symbols.length)},async()=>{
+  while(next<symbols.length)await visit(symbols[next++]);
+ }));
+}
+
+/** Warm the whole universe in small batches between closes; reuse history so hourly refreshes use weight-1 reads. */
+export function createBoxRetestScanner({universe,candles,submit,isActive,now=Date.now,onError=()=>{}}){
+ const history=new Map(),warmRetry=new Map();
+ let eligible=new Set(),catalogAt=null,catalogError=null,lastCatalogTry=-Infinity;
+ let hour=null,pending=[],seen=new Set(),failedAt=new Map(),running=false;
+ let lastWarm=-Infinity;
+ const inWindow=close=>Math.floor(now()/BOX_HOUR)*BOX_HOUR===close&&now()-close<=BOX_SIGNAL_MAX_AGE;
+ const hasFreshCatalog=()=>catalogAt!==null&&now()-catalogAt<CATALOG_MS;
+ const allowed=symbol=>hasFreshCatalog()&&eligible.has(symbol);
+ const currentBar=(symbol,close)=>{
+  const rows=history.get(symbol);
+  return Number(rows?.at(-1)?.[0])===close-BOX_HOUR;
+ };
+ async function refreshCatalog(){
+  const time=now();
+  if(hasFreshCatalog()||time-lastCatalogTry<30_000)return;
+  lastCatalogTry=time;
   try{
-   if(hour!==close){hour=close;pending=[];seen=new Set()}
-   const symbols=BOX_SYMBOLS.filter(s=>!seen.has(s));
-   for(const symbol of symbols){
-    if(!isActive()||now()-close>BOX_SIGNAL_MAX_AGE)break;
-    try{
-     const rows=await candles(symbol);
-     if(!rows.some(r=>Number(r[0])===close-BOX_HOUR))continue;
-     const signal=boxRetestSignal(rows,now());
-     if(signal?.barAt===close)pending.push({...signal,symbol});
-     seen.add(symbol);
-    }catch(e){onError(symbol,e)}
-   }
-   while(pending.length&&isActive()&&now()-close<=BOX_SIGNAL_MAX_AGE){
-    const result=await submit(pending[0]);
+   eligible=new Set(await universe());
+   catalogAt=now();
+   catalogError=null;
+   for(const map of [history,warmRetry,failedAt])for(const symbol of map.keys())if(!eligible.has(symbol))map.delete(symbol);
+   for(const symbol of seen)if(!eligible.has(symbol))seen.delete(symbol);
+   pending=pending.filter(signal=>eligible.has(signal.symbol));
+  }catch(e){
+   catalogError=String(e?.code||e?.message||e);
+   onError('UNIVERSE',e);
+  }
+ }
+ async function read(symbol,close,full){
+  const latest=Number(history.get(symbol)?.at(-1)?.[0]);
+  const limit=full?BOX_CANDLE_COUNT:Math.max(3,Math.min(NEW_CANDLES,Math.round((close-latest)/BOX_HOUR)+2));
+  const fetched=await candles(symbol,limit);
+  if(!Array.isArray(fetched))throw Error('BOX_RETEST_CANDLES_INVALID');
+  const fresh=fetched.filter(r=>Array.isArray(r)&&r.length>=5&&Number(r[0])+BOX_HOUR<=close)
+   .map(row=>row.slice(0,5).map(Number)).sort((a,b)=>Number(a[0])-Number(b[0]));
+  if(!fresh.length||!contiguous(fresh))throw Error('BOX_RETEST_CANDLES_GAP');
+  const previous=full?[]:history.get(symbol)||[];
+  const recent=[...previous.filter(r=>Number(r[0])<Number(fresh[0][0])),...fresh].slice(-BOX_CANDLE_COUNT);
+  if(!contiguous(recent)){
+   history.delete(symbol);
+   return;
+  }
+  history.set(symbol,recent);
+ }
+ function consider(symbol,close){
+  if(!currentBar(symbol,close))return;
+  const signal=boxRetestSignal(history.get(symbol),close);
+  if(signal?.barAt===close)pending.push({...signal,symbol});
+  seen.add(symbol);
+ }
+ async function warm(close){
+  if(!hasFreshCatalog()||now()-lastWarm<15_000)return;
+  lastWarm=now();
+  const candidates=[...eligible].filter(symbol=>{
+   const latest=Number(history.get(symbol)?.at(-1)?.[0]);
+   return (!Number.isFinite(latest)||close-latest>=(NEW_CANDLES-1)*BOX_HOUR)&&now()>=(warmRetry.get(symbol)??0);
+  }).slice(0,WARMUP_BATCH);
+  await scanBatch(candidates,async symbol=>{
+   try{
+    await read(symbol,close,true);
+    warmRetry.delete(symbol);
+    if(isActive()&&inWindow(close)&&allowed(symbol)&&!seen.has(symbol))consider(symbol,close);
+   }catch(e){warmRetry.set(symbol,now()+60_000);onError(symbol,e)}
+  });
+ }
+ async function drain(close){
+  while(pending.length&&isActive()&&inWindow(close)&&hasFreshCatalog()){
+   const signal=pending[0];
+   if(allowed(signal.symbol)){
+    const result=await submit(signal);
     if(result?.reason==='SCAN_BUSY')break;
-    pending.shift();
    }
-  }finally{running=false}
+   pending.shift();
+  }
+ }
+ return {
+  allowed,
+  status:()=>({symbols:hasFreshCatalog()?[...eligible]:[],universeAt:catalogAt,universeError:catalogError,warmSymbols:hasFreshCatalog()?[...history.values()].filter(rows=>rows.length>=MIN_HISTORY).length:0,
+   hour,scannedSymbols:seen.size,pendingSignals:pending.length}),
+  async tick(){
+   if(running)return;
+   running=true;
+   try{
+    const close=Math.floor(now()/BOX_HOUR)*BOX_HOUR;
+    if(hour!==close){hour=close;pending=[];seen=new Set();failedAt=new Map()}
+    await refreshCatalog();
+    if(!hasFreshCatalog())return;
+    if(!isActive()||!inWindow(close)){await warm(close);return}
+    await drain(close);
+    const symbols=[...eligible].filter(s=>!seen.has(s)&&history.has(s)&&now()>=(failedAt.get(s)??0)).slice(0,SCAN_BATCH);
+    await scanBatch(symbols,async symbol=>{
+     if(!isActive()||!inWindow(close))return;
+     try{
+      if(!currentBar(symbol,close))await read(symbol,close,false);
+      if(inWindow(close))consider(symbol,close);
+      if(!seen.has(symbol))failedAt.set(symbol,now()+30_000);
+     }catch(e){failedAt.set(symbol,now()+30_000);onError(symbol,e)}
+    });
+    await drain(close);
+    await warm(close);
+    await drain(close);
+   }finally{running=false}
+  },
  };
 }

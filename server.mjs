@@ -1,4 +1,4 @@
-import {BOX_LOOKBACK,BOX_RETEST_LABEL,BOX_SYMBOLS,createBoxRetestScanner} from './box_retest.mjs';
+import {BOX_RETEST_LABEL,boxRetestUniverse,createBoxRetestScanner} from './box_retest.mjs';
 import http from 'node:http';
 import {exec,execFile} from 'node:child_process';
 import {gitUpdateAvailable,gitCheck,gitApply,checkTree,displayVersionOf,headDisplayVersionSync,detectPostUpdateNotice,localizeUpdateChanges,formatUpdateCompletedNotice,formatUpdateErrorNotice} from './git_update.mjs';
@@ -639,6 +639,7 @@ const scalpTickerRows=async(maxAgeMs=20000)=>{if(scalpTickers.at&&Date.now()-sca
  return scalpTickersInFlight};
 const scalpLast=async(venueSymbol,maxAgeMs)=>Number((await scalpTickerRows(maxAgeMs)).find(x=>x.symbol===venueSymbol)?.lastPrice)||null;
 scalpExec=new ScalpExecutor({config:SCALP_EXEC,client:scalpClient,
+ boxRetestEligible:symbol=>boxRetestScanner.allowed(symbol),
  contracts:symbol=>venueQuotes.clients.BINGX.contractsFor(symbol),tickers:()=>scalpTickerRows(60000),tickersFresh:()=>scalpTickerRows(5000),
  candles:(symbol,interval,limit)=>scalpMarket.klines(symbol,interval,limit),
  // 4H trend: Binance for Binance-listed symbols (as the backtest and the paper scalps), else BingX.
@@ -1661,14 +1662,20 @@ const market24=()=>binance('/fapi/v1/ticker/24hr',75000);
 const klines=(symbol,interval,limit=150)=>binance(`/fapi/v1/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}`,interval==='4h'?170000:interval==='1h'?54000:20000);
 const boxRetestEnabled=!['off','false','0','no'].includes(String(process.env.SCALP_BOX_RETEST??'on').trim().toLowerCase());
 const boxRetestActive=()=>boxRetestEnabled&&scalpClient?.mode==='TESTNET'&&scalpExec.armed&&!live.store.killSwitch&&!live.paused&&!live.updating;
-const scanBoxRetest=createBoxRetestScanner({
- candles:symbol=>klines(symbol,'1h',BOX_LOOKBACK+10),
+const boxRetestScanner=createBoxRetestScanner({
+ universe:async()=>{
+  const [binanceInfo,bingxContracts]=await Promise.all([exchangeInfo(),venueQuotes.clients.BINGX.loadContracts()]);
+  return boxRetestUniverse(binanceInfo,bingxContracts);
+ },
+ candles:(symbol,limit)=>budgetedPublicRead(`/fapi/v1/klines?symbol=${encodeURIComponent(symbol)}&interval=1h&limit=${limit}`,{budget:publicReadBudget}),
  submit:signal=>scalpExec.considerBoxRetestSignal(signal),
  isActive:boxRetestActive,
  onError:(symbol,e)=>console.warn('[BOX_RETEST]',symbol,e?.code||e?.message),
 });
 if(boxRetestEnabled&&scalpClient?.mode==='TESTNET'){
- setInterval(()=>{void scanBoxRetest().catch(e=>console.warn('[BOX_RETEST]',e?.message))},20_000).unref?.();
+ const scanBoxRetest=()=>void boxRetestScanner.tick().catch(e=>console.warn('[BOX_RETEST]',e?.message));
+ scanBoxRetest();
+ setInterval(scanBoxRetest,15_000).unref?.();
 }
 
 // Binance alone defines crypto listings, prices and analysis. TradFi collection is disabled.
@@ -3096,7 +3103,7 @@ const server=http.createServer(async(req,res)=>{
    return res.end(paperCSV(paper.store.closed));
   }
   // Paper scalp scanner state, plus the testnet reversal-scalp executor (scalp_executor.mjs) under `testnet`.
-  if(pathname==='/api/scalp'&&req.method==='GET')return response(res,200,{...scalpState,boxRetest:{name:BOX_RETEST_LABEL,enabled:boxRetestEnabled&&scalpClient?.mode==='TESTNET',active:boxRetestActive(),symbols:BOX_SYMBOLS},testnet:await scalpExec.liveStatus()});
+  if(pathname==='/api/scalp'&&req.method==='GET')return response(res,200,{...scalpState,boxRetest:{name:BOX_RETEST_LABEL,enabled:boxRetestEnabled&&scalpClient?.mode==='TESTNET',active:boxRetestActive(),...boxRetestScanner.status()},testnet:await scalpExec.liveStatus()});
   // Trade journal (newest lines, oldest first): ?limit=N (default 200, max 2000); ?kind=signals for detected signals.
   if(pathname==='/api/scalp/journal'&&req.method==='GET'){const n=Math.max(1,Math.min(2000,Math.floor(Number(url.searchParams.get('limit')))||200));
    const kind=url.searchParams.get('kind')==='signals'?'signals':'trades',lines=kind==='signals'?scalpExec.signals(n):scalpExec.journal(n);return response(res,200,{kind,limit:n,count:lines.length,lines})}
