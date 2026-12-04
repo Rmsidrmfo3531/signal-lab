@@ -710,7 +710,7 @@ export function findNewlyReleasedEvents(prevEvents,nextEvents){
 }
 
 /** Build the dashboard/API economic calendar payload relative to `now`. */
-export function buildEconomicCalendarReport({events=[],now=Date.now(),updatedAt=null,error='',source='',chipNotices=[],chipCheckedAt=null,chipError=false,officialAdp=null}={}){
+export function buildEconomicCalendarReport({events=[],now=Date.now(),updatedAt=null,error='',source='',chipNotices=[],chipCheckedAt=null,chipError=false,officialAdp=null,scheduledMarketEvents=[],marketEventSourcesDelayed=[]}={}){
  const t=Number(now)||Date.now();
  const todayKey=formatKstEventTime(t).dateKey;
  const list=(Array.isArray(events)?events:[]).map(e=>({...e,subEvents:Array.isArray(e?.subEvents)?e.subEvents:[]}));
@@ -777,7 +777,7 @@ export function buildEconomicCalendarReport({events=[],now=Date.now(),updatedAt=
   updatedAt:Number(updatedAt)||t,
   serverNow:t,
   source:detectedSource,
-  marketEvents:marketCalendar(t,[...upcoming,...recent],chipNotices),congressionalFollowup:congressionalFollowup(t),chipCheckedAt,chipError,
+  marketEvents:marketCalendar(t,[...upcoming,...recent],[...chipNotices,...scheduledMarketEvents]),congressionalFollowup:congressionalFollowup(t),chipCheckedAt,chipError,marketEventSourcesDelayed,
   baseline:ECON_IMPACT_STATS?.baseline||null,
   error:error||'',
   releaseWatch,
@@ -875,11 +875,17 @@ const dayMs=86400000;
 const usDate=at=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(at);
 export function marketCalendar(now,indicators=[],bulletins=[]){
  const earliest=usDate(now-7*dayMs),last=usDate(now+60*dayMs);
+ const seen=new Set();
  return [...schedule,...bulletins].flatMap(row=>{
-  const at=row.time?Date.parse(row.time):null,date=row.date||usDate(at);
+  const at=row.time?Date.parse(row.time):Number.isFinite(row.at)?row.at:null,date=row.date||(at!==null?usDate(at):'');
   if(date<earliest||date>last)return [];
   if(row.family&&indicators.some(e=>e.at===at&&e.familyKey===row.family))return [];
-  return [{...row,at,date}];
+  const key=row.id||[row.url,date,row.title].join('|');
+  // One advisory can also be present as a curated calendar row.
+  const hearingKey=/foreignaffairs\.house\.gov\/news\/press-releases\//.test(row.url||'')?date+'|'+row.url.replace(/\/$/,'').toLowerCase():null;
+  if(seen.has(key)||hearingKey&&seen.has(hearingKey))return [];
+  seen.add(key);if(hearingKey)seen.add(hearingKey);
+  return [{...row,at,date,...(!row.family?{category:row.category||'청문회·정책'}:{})}];
  }).sort((a,b)=>a.date.localeCompare(b.date)||(a.at??Infinity)-(b.at??Infinity));
 }
 
@@ -905,7 +911,9 @@ export async function fetchChipNotices({now=Date.now(),fetcher=fetch}={}){
    const date=doc[key];
    if(!/^\d{4}-\d{2}-\d{2}$/.test(date))return [];
    if(doc.document_number==='2026-23529'&&key==='comments_close_on'&&date==='2027-01-19')return [];
-   return [{date,title:'반도체 수출 규정 '+label,detail:doc.title,source:'미 연방관보',url:doc.html_url}];
+   return [{id:'bis-'+(doc.document_number||doc.html_url)+'-'+key,date,title:'반도체 수출 규정 '+label,
+    category:'수출 규제',detail:doc.title,source:'미 연방관보',url:doc.html_url,confirmed:true,status:'공식 '+label,
+    publishedAt:key==='publication_date'?Date.parse(date+'T05:00:00Z'):null,notify:key==='publication_date'}];
   });
  });
 }

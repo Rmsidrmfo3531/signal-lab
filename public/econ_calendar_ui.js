@@ -125,10 +125,12 @@ const marketTime=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',month:'l
 const usDay=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'});
 
 function renderMarketRow(event){
- const when=event.status||(event.at?marketTime.format(event.at)+' KST':event.date+' 미국 현지일');
+ const when=event.at?marketTime.format(event.at)+' KST'+(event.after?' 이후':''):event.date?event.date+' 미국 현지일':'';
+ const category=event.category?`<span class="econ-tier watch">시장 이벤트 · ${esc(event.category)}</span>`:'';
+ const status=event.status?`<span class="econ-tier ${event.confirmed?'high':'watch'}">${esc(event.status)}</span>`:'';
  const href=/^https:\/\//i.test(event.url||'')?event.url:null;
  return `<div class="econ-row">
-  <div class="econ-title"><b>${esc(event.title)}</b> · ${esc(when)}</div>
+  <div class="econ-title">${category} <b>${esc(event.title)}</b>${when?` · ${esc(when)}`:''} ${status}</div>
   <div class="econ-hint">${esc(event.detail||'')}${href?`${event.detail?' · ':''}<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(event.source)} 원문</a>`:''}</div>
  </div>`;
 }
@@ -208,6 +210,8 @@ export function renderEconomicCalendarHTML(d){
   `<h3 class="econ-subhead">발표일 미정</h3><div class="econ-list">${renderMarketRow(d.congressionalFollowup)}</div>`:'';
  const pastMarketHtml=pastMarket.length?
   `<details class="econ-detail-fold"><summary>지난 정책·공식 일정 (${pastMarket.length}건)</summary><div class="econ-list">${scheduleEntries([],pastMarket).reverse().join('')}</div></details>`:'';
+ const delayedSources={nasdaq:'나스닥100',sp500:'S&P 500',hearings:'미 하원',earnings:'실적 일정',ipo:'IPO',avgo:'브로드컴 IR',orcl:'오라클 IR'};
+ const marketNote=d.marketEventSourcesDelayed?.length?`<p class="econ-err">시장 이벤트 갱신 지연 · ${esc(d.marketEventSourcesDelayed.map(key=>delayedSources[key]||key).join(', '))}</p>`:'';
  const chipNote=d.chipError?'<p class="econ-err">미 연방관보 후속 공고 갱신 지연</p>':'';
 
  const olderRecent=recent.filter(ev=>!ev.isJustReleased);
@@ -237,6 +241,7 @@ export function renderEconomicCalendarHTML(d){
    ${recentHtml}
    ${pastMarketHtml}
    ${chipNote}
+   ${marketNote}
   </div>`;
 }
 
