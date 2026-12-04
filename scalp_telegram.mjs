@@ -57,6 +57,7 @@ export function scalpEventText(e){
     :`목표 ${fmt(e.targets?.[0])} (${tpLbl}${capTag} · 손익비 ${rrTxt})`;
    return `🟢 ${head} ${side(e)} ${e.leverage}배 진입 · 공습·2% (15m 2% 매매법)\n진입 ${fmt(e.entry)} · ${slLbl} ${fmt(e.stop)}${slPct} · 위험 $${e.riskUSD}\n${tpLine}\n15m 기준 ${isShort?'음봉':'양봉'} ${basePct}${wickPct}${execPart}`;
   }
+  if(e.trigger==='BOX_RETEST')return `🟢 ${head} ${side(e)} ${e.leverage}배 · 박스 리테스트\n진입 ${fmt(e.entry)} · 손절 ${fmt(e.stop)} · 익절 ${fmt(e.targets?.[0])}`;
   if(e.trigger==='SWEEP_DIV'&&e.sweepDiv){
    const sw=e.sweepDiv;
    const tierKo=sw.tier==='TOP'?'⭐ 최우수':sw.tier==='STRONG'?'✅ 우수':'✅ 유효';
