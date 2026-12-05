@@ -63,6 +63,16 @@ function copyTradeMessage(e,action,closing,at,available){
  return {text:lines.join('\n'),entities};
 }
 
+// Entry / add fee line (user 2026-12-05 "여기에 수수료 비용도 적어줘"): the exchange fee from the fills when every fill carried one,
+// otherwise an estimate at the taker rate (0.05%) marked 추정.
+const TAKER_FEE_RATE=0.0005,feeAmount=new Intl.NumberFormat('en-US',{minimumFractionDigits:2,maximumFractionDigits:4});
+export function entryFeeText(e){
+ const fee=Number(e?.feeUSD);
+ if(e?.feeUSD!==null&&e?.feeUSD!==undefined&&Number.isFinite(fee))return `수수료 ${feeAmount.format(Math.abs(fee))} USDT (거래소 체결)`;
+ const price=Number(e?.fillPrice??e?.avg),qty=Number(e?.size??(Number(e?.to)-Number(e?.from)));
+ if(!(price>0)||!(qty>0))return null;
+ return `수수료 약 ${feeAmount.format(price*qty*TAKER_FEE_RATE)} USDT (추정 · 시장가 0.05%)`;
+}
 /** Message for a confirmed real-account change from the manual ledger. */
 export function realTradeMessage(e,{availableMargin=null,availableMarginAt=null,scalpMeta=null,scalpRunner=null}={}){
  const actionBase=MANUAL_ACTION[e?.type];
@@ -105,7 +115,8 @@ export function realTradeMessage(e,{availableMargin=null,availableMarginAt=null,
  const manualAdd=e.type==='MANUAL_ADD'&&manual;
  const margin=closing?null:fillMarginText(e.fillPrice??e.avg,e.size??(Number(e.to)-Number(e.from)),e.leverage,manualAdd?'이번 증거금':'증거금');
  const total=manualAdd?fillMarginText(e.positionAvg,e.to,e.leverage,'포지션 총 증거금'):null;
- return {text:[...head,detail,scalpNote,margin,total,available,at>0&&Number.isFinite(at)?`체결 ${observedTime.format(at)} KST`:null].filter(Boolean).join('\n'),
+ const fee=closing?null:entryFeeText(e);
+ return {text:[...head,detail,scalpNote,margin,total,fee,available,at>0&&Number.isFinite(at)?`체결 ${observedTime.format(at)} KST`:null].filter(Boolean).join('\n'),
   entities:[{type:'bold',offset:0,length:head[0].length}]};
 }
 export function realTradeText(e){return realTradeMessage(e)?.text??null}
