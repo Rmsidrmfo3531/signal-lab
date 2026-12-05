@@ -147,7 +147,8 @@ const CONFIG={
  crimeRadarMinScore:Math.max(50,Math.min(95,Number(process.env.CRIME_RADAR_MIN_SCORE)||75)),
  crimeRadarPollSec:Math.max(180,Math.min(3600,Number(process.env.CRIME_RADAR_POLL_SEC)||900)),
  crimeRadarAutoExit:!['off','false','0','no'].includes(String(process.env.CRIME_RADAR_AUTO_EXIT||'on').trim().toLowerCase()),
- crimeRadarAutoEntry:!['off','false','0','no'].includes(String(process.env.CRIME_RADAR_AUTO_ENTRY||'on').trim().toLowerCase()),
+ // Live auto-entry on crime-radar HIGH_ALERT is OFF by default (user 2026-12-06 05:37 "크라임 자동 매매 ... 정지시켜줘"); CRIME_RADAR_AUTO_ENTRY=on re-enables. Auto-exit of already-open positions stays on.
+ crimeRadarAutoEntry:!['off','false','0','no'].includes(String(process.env.CRIME_RADAR_AUTO_ENTRY||'off').trim().toLowerCase()),
  crimeRadarEntryMinUSD:Math.max(10,Number(process.env.CRIME_RADAR_ENTRY_MIN_USD)||200),
  crimeRadarEntryMaxUSD:Math.max(10,Number(process.env.CRIME_RADAR_ENTRY_MAX_USD)||300),
  crimeRadarEntryMinLev:Math.max(1,Math.min(20,Math.round(Number(process.env.CRIME_RADAR_ENTRY_MIN_LEV)||2))),
