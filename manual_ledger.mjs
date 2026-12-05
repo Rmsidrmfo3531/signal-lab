@@ -39,6 +39,9 @@ const ownerOf=p=>p?.alertOrigin&&p.alertOwnerId?`${p.alertOrigin}|${p.alertOwner
 const nonEmpty=v=>v!==null&&v!==undefined&&String(v).trim()!==''?String(v).trim():null;
 const incomeKey=x=>nonEmpty(x?.tranId)??nonEmpty(x?.tradeId)??[x?.incomeType,x?.symbol,x?.time,x?.income].join('|');
 const FILL_DELAY_MS=1500;
+const MAX_LATENCY=100,STREAM_FILL_TTL_MS=10*60000,MAX_STREAM_FILLS=500;
+const median=list=>{if(!list.length)return null;const a=[...list].sort((x,y)=>x-y),m=a.length>>1;return a.length%2?a[m]:(a[m-1]+a[m])/2};
+const sec=ms=>ms==null||!Number.isFinite(ms)?null:Math.round(Math.max(0,ms)/100)/10;
 const qtyTolerance=qty=>Math.max(1e-12,Math.abs(qty)*1e-8);
 const alertOrderKey=(symbol,orderId)=>createHash('sha256').update(`${symbol}|${orderId}`).digest('hex').slice(0,32);
 function fillActions(fills,{symbol,direction,leverage,alertOrigin='MANUAL',initialSize=0,initialAvg=null,finalAvg=null}){
@@ -124,6 +127,8 @@ export class ManualLedger{
    telegramQueue:Array.isArray(saved?.telegramQueue)?saved.telegramQueue:[],telegramSent:saved?.telegramSent??0,telegramByOrigin:saved?.telegramByOrigin??{},
    telegramLastAt:saved?.telegramLastAt??null,telegramChatType:saved?.telegramChatType??null,telegramError:saved?.telegramError??null,
    telegramTransport:saved?.telegramTransport??null,
+   // Fill -> Telegram delay of the last alerts sent (user 2026-12-05 "1분 전 상황을 알려주면 안되지").
+   alertLatency:Array.isArray(saved?.alertLatency)?saved.alertLatency.slice(-MAX_LATENCY):[],
    // When this ledger started watching (income before it cannot be told apart; older files: the first record).
    since:Number.isFinite(saved?.since)?saved.since:earliestOf(saved)??now()};
   if(Array.isArray(saved?.reductions))for(const note of saved.reductions)this.#queueAlert(note,note,note.fromAt);
@@ -136,11 +141,15 @@ export class ManualLedger{
   this.lastPositionKeys=new Set();
   this.lastReadAt=0;this.started=false;this.candidates=new Map();this.settling=null;this.notices=[];
   this.lastFillSnapshot=null;this.fillWindows=[];this.scanningFills=null;this.lastFillScanAt=0;
+  // Finished orders from the real account's user data stream (bingx_user_stream.mjs), by orderId, kept 10 minutes in
+  // memory: they confirm a pending alert at once instead of waiting for the fill history. Never written to disk.
+  this.streamFills=new Map();this.fastAlerting=null;this.fastAgain=false;
  }
  #save(){
   if(this.file){
    this.store.closed=this.store.closed.slice(-MAX_CLOSED);this.store.events=this.store.events.slice(-MAX_EVENTS);this.store.claimed=this.store.claimed.slice(-MAX_CLAIMED);
    this.store.managedFast=this.store.managedFast.slice(-MAX_CLAIMED);this.store.alertOrders=this.store.alertOrders.slice(-MAX_CLAIMED);
+   this.store.alertLatency=this.store.alertLatency.slice(-MAX_LATENCY);
    fs.mkdirSync(path.dirname(this.file),{recursive:true});atomicWriteStore(this.file,{version:1,...this.store});
   }
   for(const event of this.notices.splice(0))try{this.onEvent(event)}catch{this.log('[MANUAL] notice failed')}
@@ -354,11 +363,13 @@ export class ManualLedger{
   const confirmed=[];
   for(const note of notes){
    let matched=null;
+   if(!this.store.pendingAlerts.includes(note))continue; // confirmed meanwhile by the stream
    if(this.#unmixedAlert(note)){
-    matched=await this.#matchedAlert(note,bulk);
+    matched=await this.#streamMatch(note);
+    if(!matched)matched=this.#via(await this.#matchedAlert(note,bulk),'POLL',note.observedAt);
     if(!matched&&typeof this.client?.fillHistory==='function')try{
      const receipts=await this.client.fillHistory({symbol:note.venueSymbol,startTs:note.fromAt,endTs:note.observedAt});
-     matched=await this.#matchedAlert(note,await confirmedBingxFills(this.client,receipts,{symbol:note.venueSymbol}));
+     matched=this.#via(await this.#matchedAlert(note,await confirmedBingxFills(this.client,receipts,{symbol:note.venueSymbol})),'POLL',note.observedAt);
     }catch(e){this.log(`[MANUAL] symbol receipts ${e?.code||e?.message||'FAILED'}`)}
    }
    if(matched){done.add(note);confirmed.push(...matched)}
@@ -367,6 +378,63 @@ export class ManualLedger{
   for(const e of confirmed.sort((a,b)=>a.detail.observedAt-b.detail.observedAt))this.#event(e.type,e.detail,true);
   if(done.size)this.store.pendingAlerts=this.store.pendingAlerts.filter(note=>!done.has(note));
   return true;
+ }
+ /** Marks confirmed actions with the path that confirmed them and when the change was first known (latency report). */
+ #via(actions,via,detectedAt){
+  return actions?actions.map(e=>({...e,detail:{...e.detail,via,detectedAt:Number.isFinite(detectedAt)?detectedAt:null}})):null;
+ }
+ #streamRows(venueSymbol,from,to){
+  return [...this.streamFills.values()].filter(f=>f.symbol===venueSymbol&&f.time>from&&f.time<=to);
+ }
+ /** A pending alert confirmed by the stream's finished orders alone (no fill-history read). A fill without P&L / fee
+  * goes through confirmedBingxFills, which reads that one order (GET order) as for REST fills. null: not covered.
+  * A closing fill never keeps the stream's rp / n (their meaning is not confirmed, review 2026-12-05): its realized P&L
+  * and commission always come from that order read (whole order). An opening fill keeps the stream's n as its fee
+  * (entry / add alert only; also unconfirmed, see bingx_user_stream.mjs). */
+ async #streamMatch(note){
+  // Hedge: the other lane's orders (position side known from the stream) are not read for this one.
+  const raw=this.#streamRows(note.venueSymbol,note.fromAt,note.observedAt).filter(f=>!note.hedge||!f.positionSide||f.positionSide===note.direction);
+  if(!raw.length)return null;
+  const opening=note.direction==='SHORT'?'SELL':'BUY';
+  const rows=raw.map(({receivedAt,...f})=>f.side===opening?f:{...f,realizedPnl:null,fee:null});
+  let fills;
+  try{fills=await confirmedBingxFills(this.client,rows,{symbol:note.venueSymbol})}catch{return null}
+  if(!this.store.pendingAlerts.includes(note))return null;
+  const matched=await this.#matchedAlert(note,fills);
+  return this.#via(matched,'STREAM',Math.min(...raw.map(f=>f.receivedAt)));
+ }
+ /** Pending alerts covered by stream fills, at once (not waiting for FILL_DELAY_MS or a retry); the rest are left as
+  * they are for the polling path. */
+ async #settleStreamAlerts(){
+  if(!this.streamFills.size||!this.store.pendingAlerts.length)return false;
+  const notes=this.store.pendingAlerts.filter(n=>this.#streamRows(n.venueSymbol,n.fromAt,n.observedAt).length&&this.#unmixedAlert(n))
+   .sort((a,b)=>a.observedAt-b.observedAt).slice(0,12);
+  const done=new Set(),confirmed=[];
+  for(const note of notes){
+   const matched=await this.#streamMatch(note);
+   if(matched&&this.store.pendingAlerts.includes(note)){done.add(note);confirmed.push(...matched)}
+  }
+  for(const e of confirmed.sort((a,b)=>a.detail.observedAt-b.detail.observedAt))this.#event(e.type,e.detail,true);
+  if(done.size)this.store.pendingAlerts=this.store.pendingAlerts.filter(note=>!done.has(note));
+  return done.size>0;
+ }
+ /** One finished order from the user data stream. Kept in memory for the alert paths; never a ledger record by itself. */
+ ingestStreamFill(f){
+  const orderId=f?.orderId==null?'':String(f.orderId),symbol=typeof f?.symbol==='string'?f.symbol:'',side=String(f?.side??'');
+  const qty=num(f?.qty),price=num(f?.price),at=num(f?.at),receivedAt=num(f?.receivedAt)??this.now();
+  if(!orderId||!symbol||!['BUY','SELL'].includes(side)||!(qty>0)||!(price>0)||!(at>0))return false;
+  const ps=['LONG','SHORT','BOTH'].includes(f.positionSide)?f.positionSide:undefined;
+  // The fill is never later than the moment it was heard of (venue and local clocks differ a little), so it falls
+  // inside the window of the position read that the stream triggers.
+  this.streamFills.set(orderId,{orderId,symbol,side,...(ps?{positionSide:ps}:{}),qty,price,time:Math.min(at,receivedAt),
+   realizedPnl:num(f.pnl),fee:num(f.fee),status:String(f.status??'FILLED'),receivedAt});
+  const cutoff=this.now()-STREAM_FILL_TTL_MS;
+  for(const [id,x] of this.streamFills)if(x.receivedAt<cutoff||this.streamFills.size>MAX_STREAM_FILLS)this.streamFills.delete(id);else break;
+  return true;
+ }
+ /** A confirming position read is still needed (a new manual lane seen once, or a position missing once). */
+ awaitingConfirmRead(){
+  return this.candidates.size>0||Object.values(this.store.positions).some(p=>p.missing>0)||Object.values(this.store.managedPositions).some(p=>p.missing>0);
  }
  async #settleCopyAlerts(now){
   if(!this.copyOrderAlerts||typeof this.client?.getOrder!=='function')return false;
@@ -401,7 +469,12 @@ export class ManualLedger{
   const symbol=p.venueSymbol,orderId=String(o.id);
   const opening=o.side===(p.direction==='SHORT'?'SELL':'BUY'),receipt=stage.receipt;
   const complete=receipt?.updateTime&&(opening||num(receipt.profit)!==null&&num(receipt.commission)!==null);
-  const response=complete?receipt:await this.client.getOrder(symbol,{orderId}),order=response?.order??response;
+  // The stream's finished order stands in for the receipt of an opening order only (its fee: the stream's n, meaning
+  // unconfirmed). A close's P&L and commission always come from the order read (review 2026-12-05).
+  const s=this.streamFills.get(orderId);
+  const streamed=!complete&&opening&&s&&s.symbol===symbol&&s.side===o.side
+   ?{orderId,symbol,side:s.side,status:s.status,executedQty:s.qty,avgPrice:s.price,positionSide:s.positionSide,updateTime:s.time,profit:s.realizedPnl,commission:s.fee}:null;
+  const response=complete?receipt:streamed??await this.client.getOrder(symbol,{orderId}),order=response?.order??response;
   if(String(order?.orderId??order?.orderID)!==orderId||order?.symbol!==symbol||String(order?.side).toUpperCase()!==o.side)return null;
   if(!['FILLED','CANCELED','CANCELLED','EXPIRED'].includes(String(order.status).toUpperCase()))return null;
   const size=num(order.executedQty),avg=num(order.avgPrice);
@@ -426,7 +499,8 @@ export class ManualLedger{
   if(observedAt>=1e9&&observedAt<1e11)observedAt*=1000;
   if(observedAt>now+10000)return null;
   const detail={symbol:p.symbol??symbol.replace(/-/g,''),direction:p.direction,leverage:p.leverage,alertOrigin:'COPY',
-   fromFills:true,alertKey:key,observedAt,size,fillPrice:avg,feeUSD:fee===null?null:r6(fee)};
+   fromFills:true,alertKey:key,observedAt,size,fillPrice:avg,feeUSD:fee===null?null:r6(fee),
+   via:streamed?'STREAM':'COPY_RECEIPT',detectedAt:streamed?s.receivedAt:null};
   const from=num(stage.from);
   if(opening){
    const entry=/^open(?:\.|$)/.test(stage.tag??'')||stage.kind==='OPEN';
@@ -455,7 +529,13 @@ export class ManualLedger{
   })().catch(()=>this.log('[MANUAL] copy order receipt failed')).finally(()=>this.copyOrderTasks.delete(orderId));
   this.copyOrderTasks.set(orderId,run);return run;
  }
- settleNotifications(){
+ settleNotifications({fast=false}={}){
+  if(fast){
+   if(this.fastAlerting){this.fastAgain=true;return this.fastAlerting}
+   this.fastAlerting=this.#settleStreamAlerts().then(changed=>{if(changed){this.#save();void this.deliverAlerts()}})
+    .catch(()=>this.log('[MANUAL] stream alerts failed')).finally(()=>{this.fastAlerting=null;if(this.fastAgain){this.fastAgain=false;void this.settleNotifications({fast:true})}});
+   return this.fastAlerting;
+  }
   if(!this.alerting)this.alerting=this.#settleAlerts(this.now()).then(changed=>{
    if(changed)this.#save();void this.deliverAlerts();
   }).catch(()=>this.log('[MANUAL] alert receipts failed')).finally(()=>{this.alerting=null});
@@ -474,6 +554,7 @@ export class ManualLedger{
    if(outcome?.paused){this.store.telegramError=outcome.error;this.#save();return}
    if(outcome?.ok){
     this.store.telegramQueue=this.store.telegramQueue.filter(x=>x!==item);this.store.telegramSent++;
+    this.#noteLatency(item.event,this.now());
     const origin=item.event.alertOrigin??'MANUAL';this.store.telegramByOrigin[origin]=(this.store.telegramByOrigin[origin]??0)+1;
     this.store.telegramLastAt=this.now();this.store.telegramChatType=['channel','supergroup','group','private'].includes(outcome.chatType)?outcome.chatType:null;this.store.telegramError=null;
    }else{
@@ -751,6 +832,27 @@ export class ManualLedger{
   return {ok:true,id:target.id,note:target.note,tags:target.tags};
  }
 
+ #noteLatency(e,sentAt){
+  const fillAt=num(e?.observedAt);
+  if(!(fillAt>0)||e?.fromFills!==true)return;
+  this.store.alertLatency.push({type:e.type,origin:e.alertOrigin??'MANUAL',via:['STREAM','POLL','COPY_RECEIPT'].includes(e.via)?e.via:'OTHER',
+   fillAt,detectedAt:num(e.detectedAt),confirmedAt:num(e.at),sentAt});
+  if(this.store.alertLatency.length>MAX_LATENCY)this.store.alertLatency=this.store.alertLatency.slice(-MAX_LATENCY);
+ }
+ /** Fill -> Telegram delay of the last n alerts sent, in seconds: total (fill time -> sent), and by stage: detect (fill ->
+  * first known: the stream message or the position read), confirm (-> exchange fill confirmed), send (-> Telegram ok). */
+ latencyStatus(n=20){
+  const recent=this.store.alertLatency.slice(-n).map(x=>{
+   const detect=x.detectedAt>0?x.detectedAt-x.fillAt:null,confirm=x.detectedAt>0&&x.confirmedAt>0?x.confirmedAt-x.detectedAt:null;
+   return {type:x.type,origin:x.origin,via:x.via,at:x.sentAt,totalSec:sec(x.sentAt-x.fillAt),detectSec:sec(detect),confirmSec:sec(confirm),
+    sendSec:x.confirmedAt>0?sec(x.sentAt-x.confirmedAt):null};
+  });
+  const pick=k=>recent.map(x=>x[k]).filter(v=>v!=null),byVia={};
+  for(const x of recent)byVia[x.via]=(byVia[x.via]??0)+1;
+  const total=pick('totalSec');
+  return {count:recent.length,medianSec:median(total),maxSec:total.length?Math.max(...total):null,
+   stageMedianSec:{detect:median(pick('detectSec')),confirm:median(pick('confirmSec')),send:median(pick('sendSec'))},byVia,recent};
+ }
  alertStatus(){
   const confirmed=this.store.events.filter(e=>e.fromFills===true),byOrigin={};
   for(const e of confirmed){const key=e.alertOrigin??'MANUAL';byOrigin[key]=(byOrigin[key]??0)+1}

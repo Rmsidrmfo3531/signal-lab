@@ -228,6 +228,15 @@ function scalpScoreBadgeHTML(sc,S={}){
  const title=sc?.summary?` title="${esc(sc.summary)}"`:'';
  return `<span class="vp-badge tn-scalp-score${gCls}"${title}>${label}</span>`;
 }
+// Real-account user data stream (alerts only): connected / reconnecting / off, last message time, reconnect count.
+export function realTradeStreamHTML(st){
+ if(!st||typeof st!=='object')return '';
+ const t=v=>Number(v)>0?new Date(Number(v)).toLocaleTimeString('ko-KR',{hour12:false}):'—';
+ if(st.enabled===false)return `<small class="vp-stream off" title="실시간 체결 알림 스트림을 쓰지 않습니다. 3초 조회로 알립니다.">실시간 체결 ${st.state==='SWITCH_OFF'?'꺼짐':'없음'}</small>`;
+ const label=st.state==='OPEN'?'연결됨':st.state==='DISABLED'?'사용 불가':st.state==='OFF'?'꺼짐':'재연결 중';
+ const title=`마지막 메시지 ${t(st.lastMessageAt)} · 재연결 ${Number(st.reconnects)||0}회${st.lastError?` · 최근 오류 ${st.lastError}`:''} · 끊기면 3초 조회로 알립니다`;
+ return `<small class="vp-stream ${st.state==='OPEN'?'on':'off'}" title="${esc(title)}">실시간 체결 ${label} · ${t(st.lastMessageAt)} · 재연결 ${Number(st.reconnects)||0}회</small>`;
+}
 export function venuePositionsHTML(c,copyOpen=[]){
  if(!c||c.mode!=='LIVE'||!('venuePositions' in c||c.venuePositionsError))return '';
  const list=Array.isArray(c.venuePositions)?c.venuePositions:null;
@@ -245,7 +254,7 @@ export function venuePositionsHTML(c,copyOpen=[]){
  const info=p=>{if(p.origin!=='copy')return null;const r=rec.get(keyOf(p.symbol,p.direction));if(r)seen.add(r);return r};
  const partialCount=r=>r?.reduces!=null&&Number.isSafeInteger(Number(r.reduces))&&Number(r.reduces)>=0?esc(r.reduces)+'회':'—';
  const heldTxt=r=>{if(!r?.openedAt)return '—';const m=Math.max(0,Math.round((Date.now()-r.openedAt)/60000));return m<60?`${m}분`:m<1440?`${Math.floor(m/60)}시간 ${m%60}분`:`${Math.floor(m/1440)}일 ${Math.floor(m%1440/60)}시간`};
- const head=`<h5 class="copy-sub">보유 중 <small>${list?`${list.length}개 · 카피 ${copyCount}개${scalpCount>0?` · 단타 ${scalpCount}개`:''} · 수동 ${manual.length}개`:'조회 전'}</small>${fail}</h5>`;
+ const head=`<h5 class="copy-sub">보유 중 <small>${list?`${list.length}개 · 카피 ${copyCount}개${scalpCount>0?` · 단타 ${scalpCount}개`:''} · 수동 ${manual.length}개`:'조회 전'}</small>${fail}${realTradeStreamHTML(c.realTradeStream)}</h5>`;
  if(!list)return head+'<p class="empty-small">거래소 포지션을 아직 읽지 못했습니다.</p>';
  if(!list.length&&!copyOpen.length)return head+'<p class="empty-small">보유 중인 포지션이 없습니다. 채널에 새 진입 알림이 오면 따라 들어갑니다.</p>';
  const totals=`<p class="copy-stamp vp-total">미실현 합계 <b class="${cls(sum(list))}">${money(sum(list))}</b> · 수동만 <b class="${cls(sum(manual))}">${manual.length?money(sum(manual)):'—'}</b></p>`;

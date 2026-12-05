@@ -69,7 +69,8 @@ export class BingXTradeClient{
    (priority?highQ:lowQ).push({maxPause,resolve});
    void pump();
   });
-  this.request=async(method,path,params={},retried=false,beforeSend)=>{
+  // opts.raw: an answer that is not wrapped in {code:0,data} (listenKey endpoints answer {listenKey} or an empty body).
+  this.request=async(method,path,params={},retried=false,beforeSend,opts={})=>{
    if(method==='GET')while(cooldownUntil>mono())await sleep(cooldownUntil-mono());
    await slot(method==='GET'?0:3000,method!=='GET');
    checkOrderDispatch(beforeSend);
@@ -80,14 +81,15 @@ export class BingXTradeClient{
    catch(error){throw new VenueHttpError('NETWORK_UNREACHABLE',clean(error?.message))}
    if(response.status===429){ // checked before the body: a 429 page is often not JSON
     const after=Number(response.headers?.get?.('retry-after'));cooldownUntil=mono()+(after>0&&after<120?after*1000:10000);
-    if(method==='GET'&&!retried)return this.request(method,path,params,true);
+    if(method==='GET'&&!retried)return this.request(method,path,params,true,beforeSend,opts);
     // A 429 means the venue did not take the order, so an order (often a stop or an emergency
     // close) is sent again up to twice, each time after the pause (at most 10 s of it).
     const tries=Number(retried)||0;
-    if(method!=='GET'&&tries<2){await sleep(Math.min(cooldownUntil-mono(),10000));return this.request(method,path,params,tries+1,beforeSend)}
+    if(method!=='GET'&&tries<2){await sleep(Math.min(cooldownUntil-mono(),10000));return this.request(method,path,params,tries+1,beforeSend,opts)}
     let msg='';try{msg=(await readLimitedJSON(response,200_000))?.msg}catch{}
     throw new VenueHttpError('HTTP_429',clean(msg));
    }
+   if(opts.raw)return rawAnswer(response);
    const body=await readLimitedJSON(response,2_000_000,{bigIds:true});
    if(!response.ok)throw new VenueHttpError('HTTP_'+response.status,clean(body?.msg));
    if(body?.code!==0)throw new VenueHttpError('VENUE_ERROR_'+String(body?.code??'UNKNOWN').slice(0,12),clean(body?.msg));
@@ -120,6 +122,16 @@ export class BingXTradeClient{
  fillOrders({startTs,endTs,orderId}){
   return this.request('GET','/openApi/swap/v2/trade/allFillOrders',defined({tradingUnit:'COIN',currency:'USDT',startTs,endTs,orderId}));
  }
+ // User data stream key (official: POST / PUT / DELETE /openApi/user/auth/userDataStream, valid 60 min, extend every
+ // 30 min). The key opens the account's private stream: bingx_user_stream.mjs keeps it in memory only, never logs it.
+ async createListenKey(){
+  const data=await this.request('POST','/openApi/user/auth/userDataStream',{},false,undefined,{raw:true});
+  const key=data?.listenKey;
+  if(typeof key!=='string'||!/^[A-Za-z0-9_-]{16,200}$/.test(key))throw new VenueHttpError('LISTEN_KEY_INVALID');
+  return key;
+ }
+ extendListenKey(listenKey){return this.request('PUT','/openApi/user/auth/userDataStream',{listenKey},false,undefined,{raw:true})}
+ deleteListenKey(listenKey){return this.request('DELETE','/openApi/user/auth/userDataStream',{listenKey},false,undefined,{raw:true})}
  async fillHistory({symbol,startTs,endTs}){
   const rows=[],pageSize=100;
   for(let pageIndex=1;pageIndex<=4;pageIndex++){
@@ -132,6 +144,18 @@ export class BingXTradeClient{
   }
   throw Error('INCOMPLETE_FILL_HISTORY');
  }
+}
+/** A body that may be {listenKey}, {code,msg,data} or empty (HTTP 200 with nothing: success). */
+async function rawAnswer(response){
+ const chunks=[];let size=0;
+ for await(const chunk of response.body??[]){size+=chunk.byteLength;if(size>200_000)throw new VenueHttpError('RESPONSE_TOO_LARGE');chunks.push(Buffer.from(chunk))}
+ const text=Buffer.concat(chunks).toString('utf8').trim();
+ let body=null;
+ if(text){try{body=JSON.parse(text)}catch{if(response.ok)throw new VenueHttpError('RESPONSE_NOT_JSON')}}
+ if(!response.ok)throw new VenueHttpError('HTTP_'+response.status,clean(body?.msg));
+ if(body&&typeof body==='object'&&body.code!==undefined&&body.code!==null&&Number(body.code)!==0)
+  throw new VenueHttpError('VENUE_ERROR_'+String(body.code).slice(0,12),clean(body.msg));
+ return body&&typeof body==='object'&&body.data&&typeof body.data==='object'?body.data:body;
 }
 const defined=o=>Object.fromEntries(Object.entries(o).filter(([,v])=>v!==undefined&&v!==null&&v!==''));
 
