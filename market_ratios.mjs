@@ -14,6 +14,7 @@ import {fourHourTrend} from './scalp_reversal.mjs';
 import {zoneBook,ZONE_TOUCH_PCT} from './backtest.mjs';
 import {levels,normalizedKlines} from './engine.mjs';
 import {seededEMA} from './indicators.mjs';
+import {liveLeaderFromCards} from './public/live_leader.js';
 
 const HOUR=3600000,DAY=24*HOUR;
 export const RATIO_INTERVALS=Object.freeze({
@@ -224,50 +225,11 @@ const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
 /**
  * Real-time short-horizon (1H 65% + 4H 35%) BTC vs ETH vs SOL dominance comparison.
  * Reacts immediately when BTC.D bounces or ETH/BTC·SOL/BTC pull back, even before 24h / EMA trends flip.
+ * The scoring lives in public/live_leader.js (one definition for this card, the page's live SSE recompute and the
+ * 주도권 Telegram alert); the result also carries per-timeframe rankings in `tf`.
  */
 export function buildLiveMomentumLeader({dominance=null,ratios=[]}={}){
- const okRatios=(Array.isArray(ratios)?ratios:[]).filter(c=>c&&c.ok&&c.kind==='RATIO');
- if(!okRatios.length)return null;
- const score={BTC:0,ETH:0,SOL:0};
- const pairMeta=Object.fromEntries(RATIO_PAIRS.map(p=>[p.key,p]));
- const parts=[];
- let hasSignal=false;
-
- for(const c of okRatios){
-  const meta=pairMeta[c.key];if(!meta)continue;
-  const {base,quote}=meta;
-  const c1=num(c.change1hPct),c4=num(c.change4hPct);
-  if(c1!=null){
-   const pts=clamp(c1/1.2,-1,1)*26;
-   score[base]+=pts;score[quote]-=pts;hasSignal=true;
-  }
-  if(c4!=null){
-   const pts=clamp(c4/2.5,-1,1)*14;
-   score[base]+=pts;score[quote]-=pts;hasSignal=true;
-  }
-  if(c1!=null)parts.push(`${c.label} 1H ${c1>=0?'+':''}${c1.toFixed(2)}%`);
- }
-
- const d1=num(dominance?.change1hPoint),d4=num(dominance?.change4hPoint);
- if(d1!=null){
-  const pts=clamp(d1/0.4,-1,1)*22;
-  score.BTC+=pts;score.ETH-=pts/2;score.SOL-=pts/2;hasSignal=true;
-  parts.unshift(`BTC.D 1H ${d1>=0?'+':''}${d1.toFixed(2)}%p`);
- }
- if(d4!=null){
-  const pts=clamp(d4/0.8,-1,1)*12;
-  score.BTC+=pts;score.ETH-=pts/2;score.SOL-=pts/2;hasSignal=true;
- }
- if(!hasSignal)return null;
-
- const ranking=['BTC','ETH','SOL']
-  .map(coin=>({coin,score:+score[coin].toFixed(1)}))
-  .sort((a,b)=>b.score-a.score);
- const top=ranking[0],second=ranking[1];
- const gap=+(top.score-second.score).toFixed(1);
- const clear=gap>=6;
- const labelKo=clear?`실시간 ${top.coin} 강세`:`실시간 ${top.coin}·${second.coin} 경합`;
- return {best:top.coin,clear,gap,labelKo,summaryKo:parts.join(' · '),ranking};
+ return liveLeaderFromCards({dominance,ratios});
 }
 
 /**

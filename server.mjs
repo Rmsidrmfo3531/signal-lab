@@ -87,6 +87,7 @@ import {LiqSnapshotBook,liqHeatmapFromOrderflow,LIQ_HEATMAP_INTERVALS,LIQ_HEATMA
 import {CvdSrAlertMonitor,scanCvdSrMatrix} from './cvd_sr.mjs';
 import {LiqAlertMonitor,parseLiqAlertConfig,liqDistributionFor} from './liq_alerts.mjs';
 import {DomAlertMonitor,parseDomAlertConfig} from './dom_alerts.mjs';
+import {LeadAlertMonitor,parseLeadAlertConfig} from './lead_alerts.mjs';
 import {SweepDivAlertMonitor,SWEEP_DIV_DEFAULT_SYMBOLS} from './sweep_div_alerts.mjs';
 import {OnchainWhaleMonitor} from './onchain_whale.mjs';
 import {CrimePumpRadar,summarizeBingxWhaleCvd} from './crime_radar.mjs';
@@ -401,6 +402,7 @@ const venuePositionsReader=realBingxClient?.mode==='LIVE'
 let accountAlerts=null,realTrailing=null,realSafety=null,cvdSrMonitor=null,sweepDivMonitor=null,onchainWhaleMonitor=null,crimePumpRadar=null,dailyBacktest=null;
 let liqAlertMonitor=null;
 let domAlertMonitor=null;
+let leadAlertMonitor=null;
 // Real-account margin usage alert (real_margin_alert.mjs, user decision 2026-11-24 17:34 "1번은 교차로 진행할건데"): the
 // last BingX balance read of the real copy client (equity, availableMargin, usedMargin, unrealizedProfit). Alert only.
 // Copy listener liveness (copy_listener_health.mjs, same decision "2번은 그대로 진행"): built below when the copy is on.
@@ -1410,6 +1412,26 @@ async function runRealPanicFlat(confirm){
    setTimeout(()=>{void domTick()},firstDelay).unref?.();
   }
  }
+ // 주도권 변경 알림 (lead_alerts.mjs; user 2026-12-05 17:19 KST "실시간으로 도미넌스가 우세한 거를 알려주면 좋겠어 btc eth sol 과
+ // 비교를 해서"): the 도미넌스 page's real-time 1H·4H BTC·ETH·SOL comparison (#470, public/live_leader.js) ranked per
+ // timeframe every 30 s from the cached market-ratios 1H/4H references and the live quotes the page gets; a message to the
+ // CVD Telegram channel when a timeframe's confirmed #1 changes (gap + hold, cooldown, daily cap). Alert only (no order,
+ // no score). Off with LEAD_ALERTS=off or without the CVD Telegram bot.
+ {
+  const leadCfg=parseLeadAlertConfig(process.env,{telegramConfigured:Boolean(CONFIG.tgCvdToken&&(CONFIG.tgCvdChat||String(CONFIG.tgChat||'').trim()))});
+  leadAlertMonitor=new LeadAlertMonitor({directory:storage.dir,config:leadCfg,sendText:sendCvdTelegram,log:(...a)=>console.warn('[LEAD_ALERT]',...a)});
+  const leadTick=async()=>{
+   if(!leadAlertMonitor?.enabled)return;
+   try{
+    await leadAlertMonitor.tick({budget:spotReadBudget,peekReport:()=>marketRatiosLast,fetchReport:()=>marketRatiosReport(),getLive:()=>leadLiveInputs()});
+   }catch(e){console.warn('[LEAD_ALERT]',e?.message||'ERROR')}
+  };
+  if(leadAlertMonitor.enabled){
+   setInterval(()=>{void leadTick()},leadCfg.checkMs).unref?.();
+   const firstDelay=/^\d+$/.test(String(process.env.LEAD_ALERT_FIRST_DELAY_MS||'').trim())?Math.min(600000,Number(process.env.LEAD_ALERT_FIRST_DELAY_MS)):60000;
+   setTimeout(()=>{void leadTick()},firstDelay).unref?.();
+  }
+ }
  if(COPY.mode==='LIVE'||scalpClient?.mode==='TESTNET'){
  const sendCrimeRadarTelegram=makeTopicTelegramSender(CONFIG.tgCrimeToken,CONFIG.tgCrimeChat,'CRIME_RADAR',sendOnchainTelegram);
  crimePumpRadar=new CrimePumpRadar({
@@ -2008,6 +2030,7 @@ async function uploadReport(force=false){
   try{if(liqAlertMonitor)report.liqAlerts=liqAlertMonitor.status()}catch(e){console.warn('[REPORTS] liqAlerts',e.message)}
   // 도미넌스·비율 알림: on/off and why, schedule, recent alerts as short lines (no token or chat id).
   try{if(domAlertMonitor)report.domAlerts=domAlertMonitor.status()}catch(e){console.warn('[REPORTS] domAlerts',e.message)}
+  try{if(leadAlertMonitor){const st=leadAlertMonitor.status();report.leadAlerts={...st,recent:st.recent.slice(0,5)}}}catch(e){console.warn('[REPORTS] leadAlerts',e.message)}
   const r=await pushReport(REPORTS_DIR,report,{keyFile:fs.existsSync(REPORTS_KEY)?REPORTS_KEY:null,files:scalpExport?.files??{}});
   reportsDay=day;reportsHour=hourKey;reportsDirty=false;if(r.pushed)console.log('[REPORTS] 결과 업로드',r.day);
  }catch(e){console.error('[REPORTS]',e.message)}finally{reportsBusy=false}
@@ -2132,6 +2155,11 @@ function currentDominanceReport(now=Date.now()){
  });
  const liveRatios=computeLiveRatios(state.quotes);
  return liveRatios?{...rep,liveRatios}:rep;
+}
+/** Live inputs of the 주도권 alert: the same values the 도미넌스 page gets on its SSE push (live BTC.D, futures ratios). */
+function leadLiveInputs(now=Date.now()){
+ const at=['BTCUSDT','ETHUSDT','SOLUSDT'].map(s=>Number(state.quotes.get(s)?.priceAt)||0);
+ return {global:liveDominanceGlobal(now),liveRatios:computeLiveRatios(state.quotes),pricesAt:at.every(x=>x>0)?Math.min(...at):null};
 }
 function broadcastDominance(force=false){
  if(!state.clients.size)return;
@@ -3635,6 +3663,9 @@ const server=http.createServer(async(req,res)=>{
    return response(res,200,{ok:true,...(liqAlertMonitor?liqAlertMonitor.status():{enabled:false,reason:'NOT_READY',recent:[]})});
   }
   // 도미넌스·비율 알림 상태 (read-only; no secret values).
+  if(pathname==='/api/lead-alerts'&&req.method==='GET'){
+   return response(res,200,{ok:true,...(leadAlertMonitor?leadAlertMonitor.status():{enabled:false,reason:'NOT_READY',recent:[]})});
+  }
   if(pathname==='/api/dom-alerts'&&req.method==='GET'){
    return response(res,200,{ok:true,...(domAlertMonitor?domAlertMonitor.status():{enabled:false,reason:'NOT_READY',recent:[]})});
   }
@@ -3807,8 +3838,9 @@ const server=http.createServer(async(req,res)=>{
    return response(res,200,currentDominanceReport(Date.now()));
   }
   if(pathname==='/api/market-ratios'&&req.method==='GET'){
-   try{const body=await marketRatiosReport({force:url.searchParams.get('force')==='1'});let domAlerts=null;try{domAlerts=domAlertMonitor?domAlertMonitor.status():null}catch{}
-    return response(res,200,domAlerts?{...body,domAlerts}:body)}
+   try{const body=await marketRatiosReport({force:url.searchParams.get('force')==='1'});let domAlerts=null,leadAlerts=null;try{domAlerts=domAlertMonitor?domAlertMonitor.status():null}catch{}
+    try{leadAlerts=leadAlertMonitor?leadAlertMonitor.status():null}catch{}
+    return response(res,200,{...body,...(domAlerts?{domAlerts}:{}),...(leadAlerts?{leadAlerts}:{})})}
    catch(e){return response(res,200,{ok:false,updatedAt:Date.now(),readOnly:true,cards:[],error:'조회 실패'})}
   }
   if(pathname==='/api/economic-calendar'&&req.method==='GET'){
