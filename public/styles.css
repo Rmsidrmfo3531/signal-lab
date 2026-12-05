@@ -1405,6 +1405,7 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 .mr-actions{display:flex;align-items:center;gap:8px}
 .mr-actions small,.mr-loading,.mr-method{color:var(--dim);font-size:11px}
 .mr-method{margin:0;line-height:1.55}
+.mr-domalert{margin:0 0 8px;font-size:12px;color:var(--dim);line-height:1.5}.mr-domalert.on{color:var(--text,inherit)}.mr-domalert small{color:var(--dim)}
 .mr-leader{display:grid;gap:8px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel-deep,#0d1520)}
 .mr-leader-live,.mr-leader-trend{display:grid;gap:4px}
 .mr-leader-trend{padding-top:7px;border-top:1px dashed var(--line)}

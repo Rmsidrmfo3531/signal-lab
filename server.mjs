@@ -86,6 +86,7 @@ import {configureFirechartPersistence,FIRECHART_RANGES} from './firechart.mjs';
 import {LiqSnapshotBook,liqHeatmapFromOrderflow,LIQ_HEATMAP_INTERVALS,LIQ_HEATMAP_DEFAULTS} from './liq_heatmap.mjs';
 import {CvdSrAlertMonitor,scanCvdSrMatrix} from './cvd_sr.mjs';
 import {LiqAlertMonitor,parseLiqAlertConfig,liqDistributionFor} from './liq_alerts.mjs';
+import {DomAlertMonitor,parseDomAlertConfig} from './dom_alerts.mjs';
 import {SweepDivAlertMonitor,SWEEP_DIV_DEFAULT_SYMBOLS} from './sweep_div_alerts.mjs';
 import {OnchainWhaleMonitor} from './onchain_whale.mjs';
 import {CrimePumpRadar,summarizeBingxWhaleCvd} from './crime_radar.mjs';
@@ -399,6 +400,7 @@ const venuePositionsReader=realBingxClient?.mode==='LIVE'
 // same venue snapshots, settled from BingX income, shown with the copy closes and totals marked 수동.
 let accountAlerts=null,realTrailing=null,realSafety=null,cvdSrMonitor=null,sweepDivMonitor=null,onchainWhaleMonitor=null,crimePumpRadar=null,dailyBacktest=null;
 let liqAlertMonitor=null;
+let domAlertMonitor=null;
 // Real-account margin usage alert (real_margin_alert.mjs, user decision 2026-11-24 17:34 "1번은 교차로 진행할건데"): the
 // last BingX balance read of the real copy client (equity, availableMargin, usedMargin, unrealizedProfit). Alert only.
 // Copy listener liveness (copy_listener_health.mjs, same decision "2번은 그대로 진행"): built below when the copy is on.
@@ -1383,6 +1385,31 @@ async function runRealPanicFlat(confirm){
    setTimeout(()=>{void checkLiqAlerts()},firstDelay).unref?.();
   }
  }
+ // 도미넌스·비율 알림 (dom_alerts.mjs; user 2026-12-05 16:40 KST "텔레그램 알림으로 도미넌스 다양한 거 알려줬으면 좋겠다"):
+ // scheduled summary at KST 09/17/23 (DOM_REPORT_HOURS) + events (ratio 4H trend change, nearest level crossed on a
+ // closed 4H candle, BTC.D / USDT.D 24h >= 1 %p) to the CVD Telegram channel. Reads the same cached CoinGecko /global and
+ // Binance spot ratio cards as the 도미넌스 page (marketRatiosReport). Alert only (no order, no score). Off with
+ // DOM_ALERTS=off (DOM_REPORT=off: summaries only) or without the CVD Telegram bot.
+ {
+  const domCfg=parseDomAlertConfig(process.env,{telegramConfigured:Boolean(CONFIG.tgCvdToken&&(CONFIG.tgCvdChat||String(CONFIG.tgChat||'').trim()))});
+  domAlertMonitor=new DomAlertMonitor({directory:storage.dir,config:domCfg,sendText:sendCvdTelegram,log:(...a)=>console.warn('[DOM_ALERT]',...a)});
+  const domTick=async()=>{
+   if(!domAlertMonitor?.enabled)return;
+   try{
+    await domAlertMonitor.tick({budget:spotReadBudget,fetchSnapshot:async()=>{
+     const ratios=await marketRatiosReport();
+     loadDominanceCache();
+     const g=dominanceCache.global;
+     return {ratios,global:g,globalAt:dominanceCache.at||null,deltas:g?computeDominanceDeltas(g,dominanceCache.history):null};
+    }});
+   }catch(e){console.warn('[DOM_ALERT]',e?.message||'ERROR')}
+  };
+  if(domAlertMonitor.enabled){
+   setInterval(()=>{void domTick()},60000).unref?.();
+   const firstDelay=/^\d+$/.test(String(process.env.DOM_ALERT_FIRST_DELAY_MS||'').trim())?Math.min(600000,Number(process.env.DOM_ALERT_FIRST_DELAY_MS)):90000;
+   setTimeout(()=>{void domTick()},firstDelay).unref?.();
+  }
+ }
  if(COPY.mode==='LIVE'||scalpClient?.mode==='TESTNET'){
  const sendCrimeRadarTelegram=makeTopicTelegramSender(CONFIG.tgCrimeToken,CONFIG.tgCrimeChat,'CRIME_RADAR',sendOnchainTelegram);
  crimePumpRadar=new CrimePumpRadar({
@@ -1979,6 +2006,8 @@ async function uploadReport(force=false){
   try{report.liveReadiness=readyNotifier.status(readySummary())}catch(e){console.warn('[REPORTS] readiness',e.message)}
   // 청산 근접 알림: on/off and why, settings, target symbols, recent alerts (no token or chat id).
   try{if(liqAlertMonitor)report.liqAlerts=liqAlertMonitor.status()}catch(e){console.warn('[REPORTS] liqAlerts',e.message)}
+  // 도미넌스·비율 알림: on/off and why, schedule, recent alerts as short lines (no token or chat id).
+  try{if(domAlertMonitor)report.domAlerts=domAlertMonitor.status()}catch(e){console.warn('[REPORTS] domAlerts',e.message)}
   const r=await pushReport(REPORTS_DIR,report,{keyFile:fs.existsSync(REPORTS_KEY)?REPORTS_KEY:null,files:scalpExport?.files??{}});
   reportsDay=day;reportsHour=hourKey;reportsDirty=false;if(r.pushed)console.log('[REPORTS] 결과 업로드',r.day);
  }catch(e){console.error('[REPORTS]',e.message)}finally{reportsBusy=false}
@@ -3605,6 +3634,10 @@ const server=http.createServer(async(req,res)=>{
   if(pathname==='/api/liq-alerts'&&req.method==='GET'){
    return response(res,200,{ok:true,...(liqAlertMonitor?liqAlertMonitor.status():{enabled:false,reason:'NOT_READY',recent:[]})});
   }
+  // 도미넌스·비율 알림 상태 (read-only; no secret values).
+  if(pathname==='/api/dom-alerts'&&req.method==='GET'){
+   return response(res,200,{ok:true,...(domAlertMonitor?domAlertMonitor.status():{enabled:false,reason:'NOT_READY',recent:[]})});
+  }
   if(pathname==='/api/sweep-div-alerts'&&req.method==='GET'){
    return response(res,200,{ok:true,monitoring:Boolean(sweepDivMonitor),...(sweepDivMonitor?sweepDivMonitor.status():{enabled:false,lastScanAt:0,lastScanSymbols:0,recentAlerts:[]})});
   }
@@ -3774,7 +3807,8 @@ const server=http.createServer(async(req,res)=>{
    return response(res,200,currentDominanceReport(Date.now()));
   }
   if(pathname==='/api/market-ratios'&&req.method==='GET'){
-   try{return response(res,200,await marketRatiosReport({force:url.searchParams.get('force')==='1'}))}
+   try{const body=await marketRatiosReport({force:url.searchParams.get('force')==='1'});let domAlerts=null;try{domAlerts=domAlertMonitor?domAlertMonitor.status():null}catch{}
+    return response(res,200,domAlerts?{...body,domAlerts}:body)}
    catch(e){return response(res,200,{ok:false,updatedAt:Date.now(),readOnly:true,cards:[],error:'조회 실패'})}
   }
   if(pathname==='/api/economic-calendar'&&req.method==='GET'){
