@@ -77,6 +77,18 @@ function liveLeaderRowHTML(live,trendBest){
  </div>`;
 }
 
+const DOM_ALERT_OFF_KO={OFF:'DOM_ALERTS=off',NO_CVD_TELEGRAM:'CVD 텔레그램 채널 미설정',NOT_READY:'서버 준비 중'};
+const hm=t=>t?new Date(t).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',hour12:false,month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
+/** One line about the 도미넌스·비율 Telegram alerts (dom_alerts.mjs status): on / off, next summary, most recent alert. */
+export function domAlertLineHTML(st){
+ if(!st||typeof st!=='object')return '';
+ if(!st.enabled)return `<p class="mr-domalert off" data-mr-domalert="off">📨 도미넌스 텔레그램 알림 꺼짐 <small>(${esc(DOM_ALERT_OFF_KO[st.reason]||st.reason||'')})</small></p>`;
+ const next=st.reportEnabled?(st.nextReportAt?`다음 요약 ${esc(hm(st.nextReportAt))} KST`:'다음 요약 —'):'정기 요약 꺼짐';
+ const r=Array.isArray(st.recent)?st.recent[0]:null;
+ const last=r?`최근 ${esc(hm(r.at))} ${r.kind==='REPORT'?'요약':'알림'}${r.sent===false?(r.skipped==='DAILY_CAP'?' (하루 상한으로 생략)':' (전송 실패)'):''}${r.kind==='EVENT'&&r.summaryKo?`: ${esc(String(r.summaryKo).slice(0,80))}`:''}`:'최근 알림 없음';
+ return `<p class="mr-domalert on" data-mr-domalert="on">📨 도미넌스 텔레그램 알림 켜짐 <small>(CVD 채널)</small> · ${next} · ${last}</p>`;
+}
+
 export function renderMarketRatiosHTML(data){
  const cards=Array.isArray(data?.cards)?data.cards:[];
  if(!cards.length)return `<div class="mr-head-row"><h3>도미넌스 · 비율 차트 지지/저항·추세</h3></div><p class="mr-failmsg">조회 실패</p>`;
@@ -92,7 +104,7 @@ export function renderMarketRatiosHTML(data){
   </div>
  </div>`:'';
  return `<div class="mr-head-row"><h3>도미넌스 · 비율 차트 지지/저항·추세</h3><div class="mr-actions"><small data-mr-updated>${kst(data.updatedAt)} KST</small><button type="button" class="outline-btn small" data-mr-refresh="1">↻ 갱신</button></div></div>
-  ${leaderHtml}
+  ${domAlertLineHTML(data?.domAlerts)}${leaderHtml}
   <div class="mr-grid">${cards.map(renderRatioCard).join('')}</div>
   <p class="mr-method">${esc(data.sources?.methodKo||'')} · 참고용 정보이며 매매 판단에 쓰지 않습니다. 실시간 차트는 각 카드의 TradingView 링크에서 확인하세요.</p>`;
 }

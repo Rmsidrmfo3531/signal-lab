@@ -30,13 +30,16 @@ export function parseGlobalDominance(raw,at=Date.now()){
  const sol=num(pct.sol);
  const usdt=num(pct.usdt);
  if(btc==null||btc<=0||btc>=100)return null;
- let stable=0;
+ let stable=0,listedSum=0,listedCount=0;
  for(const [k,v] of Object.entries(pct)){
+  const n=num(v);
+  if(n!=null&&n>0){listedSum+=n;listedCount++}
   if(STABLE_KEYS.has(String(k).toLowerCase())){
-   const n=num(v);
    if(n!=null&&n>0)stable+=n;
   }
  }
+ // OTHERS (TradingView OTHERS.D style): 100 - the coins CoinGecko lists in market_cap_percentage (its top 10 by cap).
+ const others=listedCount>=3&&listedSum<100?100-listedSum:null;
  const ethSafe=eth!=null&&eth>=0?eth:0;
  const solSafe=sol!=null&&sol>=0?sol:null;
  const usdtSafe=usdt!=null&&usdt>=0?usdt:null;
@@ -58,6 +61,8 @@ export function parseGlobalDominance(raw,at=Date.now()){
   altDomPct:r2(alt),
   otherAltDomPct:r2(otherAlt),
   exBtcDomPct:r2(exBtc),
+  othersDomPct:others!=null?r2(others):null,
+  othersTopCount:others!=null?listedCount:null,
   totalMcapUSD:totalMcapUSD!=null?Math.round(totalMcapUSD):null,
   totalVol24hUSD:totalVol24hUSD!=null?Math.round(totalVol24hUSD):null,
   mcapChange24hPct:r2(mcapChange24hPct),
@@ -78,6 +83,7 @@ export function appendDominanceHistory(history,point){
   usdtDomPct:point.usdtDomPct??null,
   stableDomPct:point.stableDomPct,
   altDomPct:point.altDomPct,
+  ...(Number.isFinite(point.othersDomPct)?{othersDomPct:point.othersDomPct}:{}),
  };
  const last=kept.at(-1);
  if(!last||point.at-last.at>=HISTORY_MIN_GAP_MS)kept.push(entry);
@@ -113,6 +119,7 @@ export function computeDominanceDeltas(current,history){
   usdtDomDelta:current.usdtDomPct!=null&&best.usdtDomPct!=null?r2(current.usdtDomPct-best.usdtDomPct):null,
   altDomDelta:r2(current.altDomPct-best.altDomPct),
   stableDomDelta:r2(current.stableDomPct-best.stableDomPct),
+  othersDomDelta:Number.isFinite(current.othersDomPct)&&Number.isFinite(best.othersDomPct)?r2(current.othersDomPct-best.othersDomPct):null,
  };
 }
 

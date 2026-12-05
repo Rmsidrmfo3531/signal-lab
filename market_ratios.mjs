@@ -51,11 +51,13 @@ export function ratioTickSize(price){
 export function trendOf(rows,now=Date.now()){
  const closed=(Array.isArray(rows)?rows:[]).filter(r=>Number(r?.[6])<now);
  const trend=fourHourTrend(closed,now);
- if(!trend)return {trend:null,labelKo:'자료 부족',reasonKo:`마감 봉 ${closed.length}/${TREND_MIN_BARS}개`,closedBars:closed.length};
+ // barAt: open time of the last closed candle (dom_alerts.mjs keys its 4H-close events on it).
+ const barAt=closed.length&&Number.isFinite(Number(closed.at(-1)[0]))?Number(closed.at(-1)[0]):null;
+ if(!trend)return {trend:null,labelKo:'자료 부족',reasonKo:`마감 봉 ${closed.length}/${TREND_MIN_BARS}개`,closedBars:closed.length,barAt};
  const closes=closed.map(r=>Number(r[4])),e100=seededEMA(closes,100).at(-1),e200=seededEMA(closes,200).at(-1),c=closes.at(-1);
  const labelKo=trend==='up'?'상승':trend==='down'?'하락':'횡보';
  const reasonKo=`EMA100${e100>e200?'>':e100<e200?'<':'='}EMA200 · 종가 EMA200 ${c>e200?'위':c<e200?'아래':'동일'}`;
- return {trend,labelKo,reasonKo,closedBars:closed.length,close:round(c),ema100:round(e100),ema200:round(e200)};
+ return {trend,labelKo,reasonKo,closedBars:closed.length,barAt,close:round(c),ema100:round(e100),ema200:round(e200)};
 }
 
 const sideOf=(lvl,price)=>lvl.high<price?'support':lvl.low>price?'resistance':'inside';
