@@ -2,6 +2,8 @@
 // Each card: current value and 24h change, 1H / 4H / 1D trend with its reason, supports / resistances, a sparkline,
 // and a TradingView link for the live chart. A failed source shows 조회 실패 only.
 
+import {computeLiveLeaderFromRefs,refsFromMarketRatios} from './live_leader.js';
+
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fin=v=>v!=null&&Number.isFinite(Number(v));
 export const fmtRatio=v=>{if(!fin(v))return '—';const n=Number(v);return n>=1000?n.toLocaleString('en-US',{maximumFractionDigits:1}):n>=1?n.toPrecision(5):n.toPrecision(4)};
@@ -62,8 +64,6 @@ export function renderRatioCard(card){
   <p class="mr-src">${esc(card.sourceKo||'')} · ${kst(at)} KST</p></article>`;
 }
 
-const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
-
 function liveLeaderRowHTML(live,trendBest){
  if(!live||!Array.isArray(live.ranking)||!live.ranking.length)return '';
  const flipped=trendBest&&live.best&&live.best!==trendBest;
@@ -89,6 +89,18 @@ export function domAlertLineHTML(st){
  return `<p class="mr-domalert on" data-mr-domalert="on">📨 도미넌스 텔레그램 알림 켜짐 <small>(CVD 채널)</small> · ${next} · ${last}</p>`;
 }
 
+const LEAD_ALERT_OFF_KO={OFF:'LEAD_ALERTS=off',NO_CVD_TELEGRAM:'CVD 텔레그램 채널 미설정',NOT_READY:'서버 준비 중'};
+/** One line about the 주도권 변경 Telegram alert (lead_alerts.mjs status): on / off, announced 1H·4H #1, most recent alert. */
+export function leadAlertLineHTML(st){
+ if(!st||typeof st!=='object')return '';
+ if(!st.enabled)return `<p class="mr-domalert mr-leadalert off" data-mr-leadalert="off">⚡ 텔레그램 주도권 알림 꺼짐 <small>(${esc(LEAD_ALERT_OFF_KO[st.reason]||st.reason||'')})</small></p>`;
+ const tfs=Array.isArray(st.tfs)?st.tfs:[];
+ const now=tfs.map(tf=>`${tf.toUpperCase()} ${esc(st.leaders?.[tf]?.coin||'—')}`).join(' · ');
+ const r=Array.isArray(st.recent)?st.recent[0]:null;
+ const last=r?`최근 ${esc(hm(r.at))} ${esc(String(r.summaryKo||'').slice(0,60))}${r.sent===false?(r.skipped==='DAILY_CAP'?' (하루 상한으로 생략)':' (전송 실패)'):''}`:'최근 알림 없음';
+ return `<p class="mr-domalert mr-leadalert on" data-mr-leadalert="on">⚡ 텔레그램 주도권 알림 켜짐 <small>(CVD 채널 · 차이 ${esc(st.minGapPct)}%p·${esc(st.holdMin)}분 유지)</small> · 확정 1위 ${now||'—'} · ${last}</p>`;
+}
+
 export function renderMarketRatiosHTML(data){
  const cards=Array.isArray(data?.cards)?data.cards:[];
  if(!cards.length)return `<div class="mr-head-row"><h3>도미넌스 · 비율 차트 지지/저항·추세</h3></div><p class="mr-failmsg">조회 실패</p>`;
@@ -104,39 +116,14 @@ export function renderMarketRatiosHTML(data){
   </div>
  </div>`:'';
  return `<div class="mr-head-row"><h3>도미넌스 · 비율 차트 지지/저항·추세</h3><div class="mr-actions"><small data-mr-updated>${kst(data.updatedAt)} KST</small><button type="button" class="outline-btn small" data-mr-refresh="1">↻ 갱신</button></div></div>
-  ${domAlertLineHTML(data?.domAlerts)}${leaderHtml}
+  ${domAlertLineHTML(data?.domAlerts)}${leadAlertLineHTML(data?.leadAlerts)}${leaderHtml}
   <div class="mr-grid">${cards.map(renderRatioCard).join('')}</div>
   <p class="mr-method">${esc(data.sources?.methodKo||'')} · 참고용 정보이며 매매 판단에 쓰지 않습니다. 실시간 차트는 각 카드의 TradingView 링크에서 확인하세요.</p>`;
 }
 
-/** Recompute real-time 1H/4H dominance comparison directly in the browser from live SSE prices + cached 1H/4H refs. */
-function computeLiveLeaderFromRefs(refs,domData){
- if(!refs)return null;
- const score={BTC:0,ETH:0,SOL:0};
- const parts=[];
- let hasSignal=false;
- const g=domData?.global,lr=domData?.liveRatios;
- const pairs=[['ETHBTC','ETH/BTC','ETH','BTC'],['SOLBTC','SOL/BTC','SOL','BTC'],['SOLETH','SOL/ETH','SOL','ETH']];
- for(const [key,label,base,quote] of pairs){
-  const ref=refs[key],px=lr?.[key]?.price;
-  if(!ref||!fin(px))continue;
-  const c1=fin(ref.ref1h)&&ref.ref1h>0?(px/ref.ref1h-1)*100:null;
-  const c4=fin(ref.ref4h)&&ref.ref4h>0?(px/ref.ref4h-1)*100:null;
-  if(c1!=null){const pts=clamp(c1/1.2,-1,1)*26;score[base]+=pts;score[quote]-=pts;hasSignal=true;parts.push(`${label} 1H ${c1>=0?'+':''}${c1.toFixed(2)}%`)}
-  if(c4!=null){const pts=clamp(c4/2.5,-1,1)*14;score[base]+=pts;score[quote]-=pts;hasSignal=true}
- }
- if(refs['BTC.D']&&g&&fin(g.btcDomPct)){
-  const r=refs['BTC.D'];
-  const d1=fin(r.ref1h)?Number(g.btcDomPct)-r.ref1h:null;
-  const d4=fin(r.ref4h)?Number(g.btcDomPct)-r.ref4h:null;
-  if(d1!=null){const pts=clamp(d1/0.4,-1,1)*22;score.BTC+=pts;score.ETH-=pts/2;score.SOL-=pts/2;hasSignal=true;parts.unshift(`BTC.D 1H ${d1>=0?'+':''}${d1.toFixed(2)}%p`)}
-  if(d4!=null){const pts=clamp(d4/0.8,-1,1)*12;score.BTC+=pts;score.ETH-=pts/2;score.SOL-=pts/2;hasSignal=true}
- }
- if(!hasSignal)return null;
- const ranking=['BTC','ETH','SOL'].map(coin=>({coin,score:+score[coin].toFixed(1)})).sort((a,b)=>b.score-a.score);
- const top=ranking[0],second=ranking[1],gap=+(top.score-second.score).toFixed(1),clear=gap>=6;
- return {best:top.coin,clear,gap,labelKo:clear?`실시간 ${top.coin} 강세`:`실시간 ${top.coin}·${second.coin} 경합`,summaryKo:parts.join(' · '),ranking};
-}
+/** Real-time 1H/4H dominance comparison recomputed in the browser from live SSE prices + cached 1H/4H refs
+ * (public/live_leader.js: the same scoring as the server card and the 주도권 Telegram alert). */
+export {computeLiveLeaderFromRefs};
 
 /** Patch rendered BTC.D / ETH.D / ratio prices and real-time 1H·4H leader in-place on live SSE dominance pushes. */
 export function patchLiveRatiosDOM(host,domData,refs=null){
@@ -184,12 +171,7 @@ if(typeof document!=='undefined'&&typeof window!=='undefined'){
  const host=document.getElementById('marketRatios');
  if(host){
   let busy=false,lastRefs=null;
-  const extractRefs=data=>{
-   if(!Array.isArray(data?.cards))return null;
-   const out={};
-   for(const c of data.cards)if(c?.ok&&c.key)out[c.key]={ref1h:c.ref1h??null,ref4h:c.ref4h??null};
-   return Object.keys(out).length?out:null;
-  };
+  const extractRefs=refsFromMarketRatios;
   const load=async(force=false)=>{
    if(busy)return;busy=true;
    try{
