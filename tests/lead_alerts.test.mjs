@@ -99,7 +99,8 @@ const ETH_LEAD = {eth: [0.6, 0.2], sol: [0.1, 0.1], dom: [0, 0]};
 const SOL_LEAD = {eth: [0.1, 0.2], sol: [0.6, 0.1], dom: [0, 0]};
 
 function monitor(extra = {}, {dir = null, sent = []} = {}) {
-  const config = {...parseLeadAlertConfig({}, {telegramConfigured: true}), ...extra};
+  // Scenario tests keep the original 0.15%p · 3 min · 20 min thresholds; defaults are checked separately below.
+  const config = {...parseLeadAlertConfig({}, {telegramConfigured: true}), minGapPct: 0.15, holdMs: 3 * MIN, cooldownMs: 20 * MIN, ...extra};
   const mon = new LeadAlertMonitor({directory: dir, config, sendText: async t => { sent.push(t); }});
   return {mon, sent};
 }
@@ -180,8 +181,8 @@ test('page and alert use the same value: patchLiveRatiosDOM shows the leader the
 test('config: defaults, env overrides (clamped), LEAD_ALERTS=off, no CVD bot', () => {
   const d = parseLeadAlertConfig({}, {telegramConfigured: true});
   assert.equal(d.enabled, true); assert.equal(d.reason, 'ON');
-  assert.deepEqual(d.tfs, ['1h', '4h']); assert.equal(d.minGapPct, 0.15); assert.equal(d.holdMs, 3 * MIN);
-  assert.equal(d.cooldownMs, 20 * MIN); assert.equal(d.maxPerDay, 12); assert.equal(d.checkMs, 30_000);
+  assert.deepEqual(d.tfs, ['1h', '4h']); assert.equal(d.minGapPct, 0.5); assert.equal(d.holdMs, 10 * MIN);
+  assert.equal(d.cooldownMs, 60 * MIN); assert.equal(d.maxPerDay, 12); assert.equal(d.checkMs, 30_000);
   assert.equal(parseLeadAlertConfig({LEAD_ALERTS: 'off'}, {telegramConfigured: true}).enabled, false);
   assert.equal(parseLeadAlertConfig({LEAD_ALERTS: 'off'}, {telegramConfigured: true}).reason, 'OFF');
   assert.equal(parseLeadAlertConfig({}, {telegramConfigured: false}).reason, 'NO_CVD_TELEGRAM');
@@ -382,7 +383,7 @@ test('stale references are re-read at most once a minute, not while the spot bud
   // Telegram failure: recorded as not sent, leader still taken (no retry storm).
   const sent = [];
   const logs = [];
-  const m2 = new LeadAlertMonitor({config: {...parseLeadAlertConfig({}, {telegramConfigured: true}), tfs: ['1h']}, sendText: async () => { throw Error('HTTP 502'); }, log: (...a) => logs.push(a.join(' '))});
+  const m2 = new LeadAlertMonitor({config: {...parseLeadAlertConfig({}, {telegramConfigured: true}), minGapPct: 0.15, holdMs: 3 * MIN, cooldownMs: 20 * MIN, tfs: ['1h']}, sendText: async () => { throw Error('HTTP 502'); }, log: (...a) => logs.push(a.join(' '))});
   await run(m2, T0, T0 + 4 * MIN, () => ETH_LEAD);
   await run(m2, T0 + 4 * MIN, T0 + 8 * MIN, () => SOL_LEAD);
   await run(m2, T0 + 8 * MIN, T0 + 20 * MIN, () => SOL_LEAD);

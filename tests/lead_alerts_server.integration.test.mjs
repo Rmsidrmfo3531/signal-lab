@@ -40,8 +40,8 @@ test('주도권 알림: on with the fake CVD bot, status on /api/lead-alerts and
   for(let n=0;n<160;n++){st=await(await s.request(s.base+'/api/lead-alerts')).json();if(st.lastCheckAt)break;await nap(150)}
   assert.equal(st.ok,true);assert.equal(st.enabled,true,JSON.stringify(st)+' logs='+s.logs().slice(-800));assert.equal(st.reason,'ON');
   assert.equal(st.channel,'CVD');assert.ok(st.lastCheckAt>0,JSON.stringify(st));
-  assert.deepEqual(st.tfs,['1h','4h']);assert.equal(st.holdMin,5);assert.equal(st.minGapPct,0.15);assert.equal(st.cooldownMin,20);assert.equal(st.maxPerDay,12);
-  assert.deepEqual(st.minGapPoints,{'1h':9.75,'4h':2.52});
+  assert.deepEqual(st.tfs,['1h','4h']);assert.equal(st.holdMin,5);assert.equal(st.minGapPct,0.5);assert.equal(st.cooldownMin,60);assert.equal(st.maxPerDay,12);
+  assert.deepEqual(st.minGapPoints,{'1h':32.5,'4h':8.4});
   assert.equal(st.alertsToday,0,'first run only sets a baseline');
   const mr=await(await s.request(s.base+'/api/market-ratios')).json();
   assert.equal(mr.leadAlerts.enabled,true);assert.ok(Array.isArray(mr.leadAlerts.recent));

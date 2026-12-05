@@ -24,9 +24,10 @@ const MIN = 60_000, HOUR = 3_600_000, DAY = 86_400_000, KST_OFFSET = 9 * HOUR;
 export const LEAD_ALERT_TFS = Object.freeze(['1h', '4h']);
 export const LEAD_ALERT_DEFAULTS = Object.freeze({
   tfs: LEAD_ALERT_TFS,
-  minGapPct: 0.15, // %p of relative performance between #1 and #2 (1H: x65 pts, 4H: x16.8 pts)
-  holdMs: 3 * MIN,
-  cooldownMs: 20 * MIN, // per timeframe
+  // 0.5%p · 10 min · 60 min (simulated ~5-6 messages a day); 0.15%p · 3 min · 20 min hit the 12/day cap every morning.
+  minGapPct: 0.5, // %p of relative performance between #1 and #2 (1H: x65 pts, 4H: x16.8 pts)
+  holdMs: 10 * MIN,
+  cooldownMs: 60 * MIN, // per timeframe
   maxPerDay: 12, // messages per KST day
   checkMs: 30_000,
   priceMaxAgeMs: 2 * MIN, // live BTC/ETH/SOL quotes older than this: no check
