@@ -164,9 +164,13 @@ export function createVenuePositionsReader({read,markOf=()=>null,now=()=>Date.no
   .finally(()=>{pending=null});return pending};
  return {
   cachedRows(){return Array.isArray(rows)?rows:[]},
-  async snapshot(copyPositions=[],scalpPositions=[]){
-   try{if(!pending&&(tried===null||!(now()-tried<ttlMs)))refresh();
-    if(pending){let t;await Promise.race([pending,new Promise(r=>{t=setTimeout(r,waitMs)})]);clearTimeout(t)}}catch{}
+  // freshAfter (a time): the list must come from a read started at or after it (a stream fill just arrived), past the cache.
+  async snapshot(copyPositions=[],scalpPositions=[],{freshAfter=null}={}){
+   const wait=async()=>{let t;await Promise.race([pending,new Promise(r=>{t=setTimeout(r,waitMs)})]);clearTimeout(t)};
+   try{
+    if(freshAfter!=null&&pending&&tried<freshAfter)await wait();
+    if(!pending&&(tried===null||!(now()-tried<ttlMs)||freshAfter!=null&&tried<freshAfter))refresh();
+    if(pending)await wait()}catch{}
    // The cached last price may have moved since the read: fill a missing mark (and its PnL) again.
    const list=rows?tagOrigins(rows,copyPositions,scalpPositions).map(r=>{if(r.mark)return r;const m=pos((()=>{try{return markOf(r.venueSymbol)}catch{return null}})());
     if(!m||!r.avg||!r.direction)return r;const u=r.unrealized??(r.direction==='LONG'?1:-1)*(m-r.avg)*r.size;return {...r,mark:m,unrealized:u,roePct:r.initialMargin?u/r.initialMargin*100:r.roePct}}):null;

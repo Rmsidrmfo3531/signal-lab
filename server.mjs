@@ -69,6 +69,7 @@ import {TestnetBudget,TESTNET_BALANCE_REFRESH_MS,TESTNET_CAPITAL_CAP_DEFAULT,tes
 import {resetTestnetHistory,resetTestnetPnl,recordManualTestnetPnlReset,latestTestnetReset,withTestnetResetRisk} from './testnet_history_reset.mjs';
 import {createVenuePositionsReader,venueRows,normalizeVenuePosition,scalpEntryMeta} from './venue_positions.mjs';
 import {ManualLedger,MANUAL_LEDGER_FILE,MANUAL_MAX_CLOSED} from './manual_ledger.mjs';
+import {BingxUserStream} from './bingx_user_stream.mjs';
 import {tradeNet,periodSummary,reconcileMissing,coverageStart} from './pnl_attribution.mjs';
 import {createIncomeCache} from './income_cache.mjs';
 import {CopyControls} from './copy_controls.mjs';
@@ -443,11 +444,15 @@ async function readRealOpenStops(positions){
  return realOpenStops;
 }
 const realScalpPositions=()=>SCALP_LIVE_EXEC.mode==='LIVE'&&scalpLiveExec?scalpLiveExec.store.open:[];
+// Real-account user data stream (alerts only, set below when the manual ledger runs on the real account).
+let realTradeStream=null;
+const REAL_TRADE_STREAM_SWITCH=String(process.env.REAL_TRADE_STREAM??'on').trim().toLowerCase()==='off'?'off':'on';
+const realTradeStreamStatus=()=>realTradeStream?realTradeStream.status():{enabled:false,state:REAL_TRADE_STREAM_SWITCH==='off'?'SWITCH_OFF':'UNAVAILABLE'};
 const realScalpClosed=()=>SCALP_LIVE_EXEC.mode==='LIVE'&&scalpLiveExec?scalpLiveExec.store.closed:[];
 async function copyLiveStatus(){const s0=await copyTrader.liveStatus(),s=dailyPnl?{...s0,daily:dailyPnl.status(),settlementRefreshing:Boolean(historyRefresh)}:s0;
  const analytics=buildCopyAnalytics({copyClosed:copyTrader.store.closed,manualClosed:manualLedger?.store.closed??[],scalpClosed:realScalpClosed(),dailyByDay:dailyPnl?.status()?.byDay??null,equityUSD:s0.funds?.equity??null,confirmedOnly:COPY.mode==='LIVE',exchangeCosts:dailyPnl?.costSummary?.()??null});
  const liveScalp=scalpLiveExec&&SCALP_LIVE_EXEC.mode==='LIVE'?await scalpLiveExec.liveStatus():null;
- const extra={analytics,...(accountAlerts?{accountAlerts:accountAlerts.status()}:{}),...(realMarginAlert?{marginAlert:realMarginAlert.status()}:{}),...(copyListenerHealth?{listener:copyListenerHealth.status()}:{}),...(realTrailing?{trailing:realTrailing.status()}:{}),...(realSafety?{safety:realSafety.status()}:{}),...(liveScalp?{liveScalp}:{})};
+ const extra={analytics,...(manualLedger?{realTradeStream:realTradeStreamStatus()}:{}),...(accountAlerts?{accountAlerts:accountAlerts.status()}:{}),...(realMarginAlert?{marginAlert:realMarginAlert.status()}:{}),...(copyListenerHealth?{listener:copyListenerHealth.status()}:{}),...(realTrailing?{trailing:realTrailing.status()}:{}),...(realSafety?{safety:realSafety.status()}:{}),...(liveScalp?{liveScalp}:{})};
  if(!venuePositionsReader)return {...s,closed:withPnlView(s.closed),...extra};
  const v0=await venuePositionsReader.snapshot(realCopyPositions(),realScalpPositions());
  const stStops=await readRealOpenStops(v0.venuePositions);
@@ -553,6 +558,45 @@ function refreshRealTradeNotices(){
  realTradePoll=venuePositionsReader.snapshot(realCopyPositions(),realScalpPositions()).then(s=>manualLedger.observe(s))
   .catch(e=>console.warn('[MANUAL]',e.message)).finally(()=>{realTradePoll=null});
  void realTradePoll.then(()=>{void manualLedger.settleNotifications();void manualLedger.recoverFastTrades()});
+}
+// Real-time trade alerts (user 2026-12-05 17:22 "텔레그램에서 매매 실시간으로 알림오는 거 더 실시간으로 오면 좋겠어", 17:53
+// "진행"; bingx_user_stream.mjs): the real account's user data stream reports a finished order within a second. That
+// triggers a fresh position read (a second one ~0.3 s later when a new lane or a gone position needs its confirming
+// read) and confirms the pending alert from the stream fill, so the Telegram alert goes out 1-2 s after the fill. Alerts
+// only: the ledgers, settlements and every trading decision keep their sources; the 3 s polling above still sends every
+// alert when the stream is down. Off with REAL_TRADE_STREAM=off. Real account only (never testnet or paper).
+let realTradeFast=null,realTradeFastAgain=null,lastPositionTriggerAt=0;
+function fastRealTradeCycle(since){
+ if(!manualLedger)return Promise.resolve();
+ if(realTradeFast){realTradeFastAgain=Math.max(realTradeFastAgain??0,since);return realTradeFast}
+ realTradeFast=(async()=>{
+  let from=since;
+  for(let round=0;round<4&&from!=null;round++){
+   realTradeFastAgain=null;
+   const s=await venuePositionsReader.snapshot(realCopyPositions(),realScalpPositions(),{freshAfter:from});manualLedger.observe(s);
+   if(manualLedger.awaitingConfirmRead()){
+    await new Promise(r=>setTimeout(r,300));
+    const again=await venuePositionsReader.snapshot(realCopyPositions(),realScalpPositions(),{freshAfter:Date.now()});manualLedger.observe(again);
+   }
+   await manualLedger.settleNotifications({fast:true});
+   from=realTradeFastAgain;
+  }
+ })().catch(e=>console.warn('[REAL STREAM] cycle',e?.code||e?.message)).finally(()=>{realTradeFast=null});
+ return realTradeFast;
+}
+if(manualLedger&&REAL_TRADE_STREAM_SWITCH==='on'&&realBingxClient?.mode==='LIVE'&&typeof realBingxClient.createListenKey==='function'){
+ realTradeStream=new BingxUserStream({client:realBingxClient,log:(...a)=>console.warn(...a),
+  onFill:f=>{
+   if(!manualLedger.ingestStreamFill(f))return;
+   reportsDirty=true;
+   // The alert text waits (at most 1.5 s) for a post-fill available-margin read: start it now, alongside the position reads.
+   void readRealWallet().catch(()=>{});
+   void manualLedger.confirmCopyOrder(String(f.orderId));
+   void fastRealTradeCycle(f.receivedAt);
+  },
+  // A position change without an order event yet (a liquidation, an order event still on its way): at most every 2 s.
+  onPositionChange:({at})=>{if(at-lastPositionTriggerAt<2000)return;lastPositionTriggerAt=at;void fastRealTradeCycle(at)}});
+ realTradeStream.start();
 }
 if(manualLedger){
  const refreshWallet=()=>{void readRealWallet().catch(()=>{})};
@@ -2006,7 +2050,8 @@ async function uploadReport(force=false){
    availableMargin:{lastReadAt:realWallet.last?.at??null,lastAlertIssue:realWallet.lastAlertIssue},
    telegram:{...manualLedger.telegramStatus(),
     enabled:true,configured:Boolean(CONFIG.tgToken&&(CONFIG.tgScannerChat||CONFIG.tgChat.trim())),
-    destination:CONFIG.tgScannerChat?'SCANNER_CHANNEL':'CONFIGURED_CHAT'}};
+    destination:CONFIG.tgScannerChat?'SCANNER_CHANNEL':'CONFIGURED_CHAT'},
+   latency:manualLedger.latencyStatus(),stream:realTradeStreamStatus()};
   if(hasTestnetBingx){const b=testnetBudget.status();report.testnetBudget={equityUSD:b.equityUSD,accountEquityUSD:b.accountEquityUSD,balanceAt:b.balanceAt,
    balanceAsset:b.balanceAsset,balanceRefreshMs:TESTNET_BALANCE_REFRESH_MS,balanceError:b.balanceError,dailyLossPct:b.dailyLossPct,limitUSD:b.limitUSD,marginCapPct:b.marginCapPct,marginCapUSD:b.marginCapUSD}}
   if(COPY.mode==='LIVE'){
@@ -4067,5 +4112,6 @@ const gracefulShutdown=async()=>{
  if(shuttingDown)return;shuttingDown=true;
  // No new venue work, then wait (max 15 s) for an order, cancel or position check in progress.
  try{live.updating=true;live.paused=true;live.disarm();for(let i=0;i<30&&!allIdle();i++)await new Promise(r=>setTimeout(r,500))}catch{}
+ try{realTradeStream?.stop()}catch{}
  try{save()}catch(e){console.error('[SHUTDOWN STORE]',e.message)}try{liqSnapshotBook.flush({force:true})}catch{}server.close(()=>process.exit(0));setTimeout(()=>process.exit(0),2000)};
 process.on('SIGINT',gracefulShutdown);process.on('SIGTERM',gracefulShutdown);
