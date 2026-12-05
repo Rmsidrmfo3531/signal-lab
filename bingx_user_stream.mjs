@@ -40,23 +40,29 @@ export function decodeStreamFrame(data){
 
 /** Order events -> one fill per finished order (FILLED, or CANCELED / EXPIRED after a partial fill). Partial fills of
  * one order are merged: quantity z (cumulative), price ap (average). P&L / fee only when the order filled in one step
- * and its first event was seen (a NEW event, or a MARKET order), else null. */
+ * and its first event was seen (a NEW event, or a MARKET order), else null.
+ * session: the connection the event came on. Events of an order seen on two connections may have a gap (fills while
+ * the socket was down), and a quantity increase on an event that is not a trade execution (x other than TRADE) means
+ * trade events were missed: in both cases the one observed step is not the whole order, so its n / rp (which may be
+ * the last execution only) are not used (review 2026-12-05). */
 export function createOrderFillTracker({max=2000}={}){
  const orders=new Map();
  return {
   size:()=>orders.size,
-  ingest(o,{eventAt=null,receivedAt}){
+  ingest(o,{eventAt=null,receivedAt,session=0}){
    if(!o||typeof o!=='object')return {ignored:'BAD_ORDER'};
    const symbol=typeof o.s==='string'?o.s.trim().toUpperCase():'',orderId=o.i==null?'':String(o.i).trim();
    const side=String(o.S??'').toUpperCase(),status=String(o.X??'').toUpperCase(),z=num(o.z);
    if(!/^[A-Z0-9]{1,30}-[A-Z0-9]{1,12}$/.test(symbol)||!/^[0-9A-Za-z_-]{1,40}$/.test(orderId)||!['BUY','SELL'].includes(side)||!status||z===null||z<0)return {ignored:'BAD_ORDER'};
    let st=orders.get(orderId);
-   if(!st){st={symbol,side,lastZ:0,steps:0,sawStart:false,emitted:false,rp:null,n:null,positionSide:null,clientOrderId:null,type:null};orders.set(orderId,st);
+   if(!st){st={symbol,side,lastZ:0,steps:0,sawStart:false,emitted:false,rp:null,n:null,positionSide:null,clientOrderId:null,type:null,session,gap:false};orders.set(orderId,st);
     while(orders.size>max)orders.delete(orders.keys().next().value)}
    if(st.symbol!==symbol||st.side!==side)return {ignored:'ORDER_MISMATCH'};
+   if(st.session!==session)st.gap=true;
    if(z===0&&!TERMINAL.has(status))st.sawStart=true;
    const tol=Math.max(1e-12,z*1e-9);
-   if(z>st.lastZ+tol){st.steps++;st.lastZ=z;st.rp=num(o.rp);st.n=num(o.n)}
+   if(z>st.lastZ+tol){st.steps++;st.lastZ=z;st.rp=num(o.rp);st.n=num(o.n);
+    const x=typeof o.x==='string'?o.x.trim().toUpperCase():'';if(x&&x!=='TRADE')st.gap=true}
    const ps=String(o.ps??'').toUpperCase();if(['LONG','SHORT','BOTH'].includes(ps))st.positionSide=ps;
    if(typeof o.c==='string'&&o.c.trim())st.clientOrderId=o.c.trim().slice(0,64);
    if(typeof o.o==='string')st.type=o.o.toUpperCase();
@@ -66,7 +72,7 @@ export function createOrderFillTracker({max=2000}={}){
    if(!TERMINAL.has(status)||st.emitted||!(st.lastZ>0))return {fill:null};
    if(!(st.ap>0))return {ignored:'NO_AVERAGE_PRICE'};
    st.emitted=true;
-   const single=st.steps===1&&(st.sawStart||st.type==='MARKET');
+   const single=st.steps===1&&!st.gap&&(st.sawStart||st.type==='MARKET');
    // A positive commission would be a rebate or a different sign convention: not trusted, the ledger reads the order.
    const fee=single&&st.n!==null&&st.n<=0?st.n:null,pnl=single&&fee!==null?st.rp:null;
    return {fill:{orderId,clientOrderId:st.clientOrderId,symbol,side,positionSide:st.positionSide,status,qty:st.lastZ,price:st.ap,
@@ -129,7 +135,9 @@ export class BingxUserStream{
    this.st.state='OPEN';this.st.connectedAt=this.now();
    this.#timer('stable',()=>{this.attempts=0},this.stableMs);
    this.#watch(gen);
-   this.#timer('keepalive',()=>void this.#keepalive(gen),this.keepaliveMs);
+   // Counted from the key's issue / last renewal, not from this connection: a key kept across a reconnect (up to
+   // keyMaxAgeMs old) is renewed before its 60 min validity ends (review 2026-12-05).
+   this.#timer('keepalive',()=>void this.#keepalive(gen),Math.max(1000,this.keepaliveMs-Math.max(0,this.now()-this.keyAt)));
   };
   ws.onmessage=ev=>{if(gen===this.generation)void this.#message(ev?.data,gen)};
   ws.onerror=()=>{if(gen===this.generation)this.#fail('SOCKET_ERROR')};
@@ -177,7 +185,7 @@ export class BingxUserStream{
   const type=String(msg.e??'');
   if(type==='listenKeyExpired')return this.#fail('LISTEN_KEY_EXPIRED');
   if(type==='ORDER_TRADE_UPDATE'||type==='TRADE_UPDATE'){
-   const r=this.tracker.ingest(msg.o,{eventAt:msg.E,receivedAt});
+   const r=this.tracker.ingest(msg.o,{eventAt:msg.E,receivedAt,session:gen});
    if(r.ignored){this.st.ignored++;return}
    if(r.fill){this.st.fills++;this.st.lastFillAt=receivedAt;try{this.onFill(r.fill)}catch{this.log('[REAL STREAM] fill handler failed')}}
    return;

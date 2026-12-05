@@ -275,3 +275,47 @@ test('server: the stream is real-account only, switch REAL_TRADE_STREAM=off, ale
  assert.doesNotMatch(block,/placeOrder|cancelOrder|setLeverage|setMarginType|\.close\(|disarm|arm\(/,'no order or trading switch in the stream path');
  const upd=fs.readFileSync(new URL('../updater.mjs',import.meta.url),'utf8');assert.match(upd,/'bingx_user_stream\.mjs'/);
 });
+
+// ---- review 2026-12-05: per-event n / rp are not trusted across a reconnect gap; the key is renewed on its own age ----
+test('reconnect gap: an order seen before a drop and finished after it carries no stream P&L / fee (the ledger reads the order)',async()=>{
+ const tm=timers(),ws=fakeSockets(),c=keyClient(),fills=[];
+ const s=new BingxUserStream({client:c,WebSocketImpl:ws.FakeWS,now:tm.now,setTimer:tm.set,clearTimer:tm.clear,onFill:f=>fills.push(f)});
+ s.start();await flush();ws.last().open();
+ const ev=o=>ws.last().push(gz({e:'ORDER_TRADE_UPDATE',E:tm.now(),o:{s:'ETH-USDT',S:'SELL',o:'LIMIT',ps:'LONG',...o}}));
+ // Control, one connection: NEW then one trade that fills the whole order -> n / rp used.
+ ev({i:'1711312357852147801',x:'NEW',X:'NEW',z:'0'});ev({i:'1711312357852147801',x:'TRADE',X:'FILLED',z:'1',ap:'3000',n:'-0.1',rp:'5',T:tm.now()});await flush();
+ assert.deepEqual([fills[0].single,fills[0].pnl,fills[0].fee],[true,5,-0.1]);
+ // NEW seen, then the socket drops; two partial fills happen while it is down; the last one arrives after the reconnect.
+ ev({i:'1711312357852147802',x:'NEW',X:'NEW',z:'0'});await flush();
+ ws.last().drop();await tm.advance(s.status().nextRetryAt-tm.now());await flush();ws.last().open();
+ ev({i:'1711312357852147802',x:'TRADE',X:'FILLED',z:'3',ap:'3000',n:'-0.1',rp:'5',T:tm.now()});await flush();
+ const f=fills[1];
+ assert.deepEqual([f.qty,f.single,f.pnl,f.fee],[3,false,null,null],'the last execution\'s n / rp are not the whole order');
+ // A quantity increase on a non-trade event (trade events missed) is not trusted either.
+ ev({i:'1711312357852147803',x:'NEW',X:'NEW',z:'0'});ev({i:'1711312357852147803',x:'CANCELED',X:'CANCELED',z:'0.4',ap:'2990',n:'0',rp:'0',T:tm.now()});await flush();
+ assert.deepEqual([fills[2].qty,fills[2].single,fills[2].pnl,fills[2].fee],[0.4,false,null,null]);
+ s.stop();
+ // In the ledger the close is then confirmed from the order (whole-order profit and commission), not from the stream.
+ const {m,clock,events,rest}=ledger({getOrder:async(symbol,{orderId})=>({order:{orderId,symbol,side:'SELL',positionSide:'LONG',status:'FILLED',executedQty:'3',profit:'15',commission:'-0.3'}})});
+ const hedge=o=>row({symbol:'ETHUSDT',venueSymbol:'ETH-USDT',positionSide:'LONG',direction:'LONG',...o});
+ m.observe(snap(clock.now(),[hedge({size:3,avg:2995})]));
+ const at=clock.add(5000);
+ assert.equal(m.ingestStreamFill({...f,at,receivedAt:at+100}),true);
+ m.observe(snap(clock.add(300),[]));m.observe(snap(clock.add(300),[]));
+ await m.settleNotifications({fast:true});
+ const close=events.find(e=>e.type==='MANUAL_SETTLED');
+ assert.equal(close.netUSD,14.7,'whole-order profit + commission from the order read');assert.equal(close.via,'STREAM');assert.equal(rest.getOrder,1);
+});
+
+test('listenKey: a key kept across a reconnect is renewed 30 min after its issue, not 30 min after the new connection',async()=>{
+ const tm=timers(),ws=fakeSockets(),c=keyClient();
+ const s=new BingxUserStream({client:c,WebSocketImpl:ws.FakeWS,now:tm.now,setTimer:tm.set,clearTimer:tm.clear,idleMs:60*60000});
+ s.start();await flush();ws.last().open();
+ await tm.advance(25*60000);
+ ws.last().drop();await tm.advance(s.status().nextRetryAt-tm.now());await flush();
+ assert.equal(ws.all.length,2);assert.ok(ws.last().url.endsWith(KEY+'1'),'same key (25 min old)');ws.last().open();
+ await tm.advance(5*60000);await flush();
+ assert.deepEqual(c.extended,[KEY+'1'],'renewed at 30 min of key age');
+ await tm.advance(30*60000);await flush();assert.equal(c.extended.length,2,'then every 30 min');
+ s.stop();assert.equal(tm.pending(),0);
+});
