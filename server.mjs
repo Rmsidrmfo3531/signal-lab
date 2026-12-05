@@ -69,7 +69,7 @@ import {TestnetBudget,TESTNET_BALANCE_REFRESH_MS,TESTNET_CAPITAL_CAP_DEFAULT,tes
 import {resetTestnetHistory,resetTestnetPnl,recordManualTestnetPnlReset,latestTestnetReset,withTestnetResetRisk} from './testnet_history_reset.mjs';
 import {createVenuePositionsReader,venueRows,normalizeVenuePosition,scalpEntryMeta} from './venue_positions.mjs';
 import {ManualLedger,MANUAL_LEDGER_FILE,MANUAL_MAX_CLOSED} from './manual_ledger.mjs';
-import {BingxUserStream} from './bingx_user_stream.mjs';
+import {BingxUserStream,createFastTradeCycle} from './bingx_user_stream.mjs';
 import {tradeNet,periodSummary,reconcileMissing,coverageStart} from './pnl_attribution.mjs';
 import {createIncomeCache} from './income_cache.mjs';
 import {CopyControls} from './copy_controls.mjs';
@@ -560,42 +560,26 @@ function refreshRealTradeNotices(){
  void realTradePoll.then(()=>{void manualLedger.settleNotifications();void manualLedger.recoverFastTrades()});
 }
 // Real-time trade alerts (user 2026-12-05 17:22 "텔레그램에서 매매 실시간으로 알림오는 거 더 실시간으로 오면 좋겠어", 17:53
-// "진행"; bingx_user_stream.mjs): the real account's user data stream reports a finished order within a second. That
-// triggers a fresh position read (a second one ~0.3 s later when a new lane or a gone position needs its confirming
-// read) and confirms the pending alert from the stream fill, so the Telegram alert goes out 1-2 s after the fill. Alerts
-// only: the ledgers, settlements and every trading decision keep their sources; the 3 s polling above still sends every
-// alert when the stream is down. Off with REAL_TRADE_STREAM=off. Real account only (never testnet or paper).
-let realTradeFast=null,realTradeFastAgain=null,lastPositionTriggerAt=0;
-function fastRealTradeCycle(since){
- if(!manualLedger)return Promise.resolve();
- if(realTradeFast){realTradeFastAgain=Math.max(realTradeFastAgain??0,since);return realTradeFast}
- realTradeFast=(async()=>{
-  let from=since;
-  for(let round=0;round<4&&from!=null;round++){
-   realTradeFastAgain=null;
-   const s=await venuePositionsReader.snapshot(realCopyPositions(),realScalpPositions(),{freshAfter:from});manualLedger.observe(s);
-   if(manualLedger.awaitingConfirmRead()){
-    await new Promise(r=>setTimeout(r,300));
-    const again=await venuePositionsReader.snapshot(realCopyPositions(),realScalpPositions(),{freshAfter:Date.now()});manualLedger.observe(again);
-   }
-   await manualLedger.settleNotifications({fast:true});
-   from=realTradeFastAgain;
-  }
- })().catch(e=>console.warn('[REAL STREAM] cycle',e?.code||e?.message)).finally(()=>{realTradeFast=null});
- return realTradeFast;
-}
+// "진행"; bingx_user_stream.mjs): the real account's user data stream reports a finished order within a second. It only
+// decides when the positions are read (createFastTradeCycle), at the 3 s polling's safety margins (review 2026-12-05,
+// coordinator decision): the first read at fill time + 1.05 s, a confirming read (a new lane, a gone position) at least
+// 1 s after the previous one; the pending alert is then confirmed from the stream fill (a close's P&L and fee always from
+// the order read), so the Telegram alert goes out about 1.5-2.5 s after the fill. Alerts only: the ledgers, settlements
+// and every trading decision keep their sources; the 3 s polling above still sends every alert when the stream is down.
+// Off with REAL_TRADE_STREAM=off. Real account only (never testnet or paper).
+let lastPositionTriggerAt=0;
+const realTradeFastCycle=manualLedger?createFastTradeCycle({ledger:manualLedger,log:(...a)=>console.warn(...a),
+ snapshot:freshAfter=>venuePositionsReader.snapshot(realCopyPositions(),realScalpPositions(),{freshAfter})}):null;
 if(manualLedger&&REAL_TRADE_STREAM_SWITCH==='on'&&realBingxClient?.mode==='LIVE'&&typeof realBingxClient.createListenKey==='function'){
  realTradeStream=new BingxUserStream({client:realBingxClient,log:(...a)=>console.warn(...a),
   onFill:f=>{
    if(!manualLedger.ingestStreamFill(f))return;
    reportsDirty=true;
-   // The alert text waits (at most 1.5 s) for a post-fill available-margin read: start it now, alongside the position reads.
-   void readRealWallet().catch(()=>{});
    void manualLedger.confirmCopyOrder(String(f.orderId));
-   void fastRealTradeCycle(f.receivedAt);
+   void realTradeFastCycle.trigger({fillAt:f.at,receivedAt:f.receivedAt});
   },
   // A position change without an order event yet (a liquidation, an order event still on its way): at most every 2 s.
-  onPositionChange:({at})=>{if(at-lastPositionTriggerAt<2000)return;lastPositionTriggerAt=at;void fastRealTradeCycle(at)}});
+  onPositionChange:({at,eventAt})=>{if(at-lastPositionTriggerAt<2000)return;lastPositionTriggerAt=at;void realTradeFastCycle.trigger({fillAt:eventAt,receivedAt:at})}});
  realTradeStream.start();
 }
 if(manualLedger){

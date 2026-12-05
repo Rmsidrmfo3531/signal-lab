@@ -14,9 +14,16 @@
 //  - Events: listenKeyExpired, ACCOUNT_UPDATE (a.B balances, a.P positions), ORDER_TRADE_UPDATE (order in o: s symbol,
 //    c clientOrderId, i orderId, S side, o type, q quantity, ap average price, x execution type, X status, n commission,
 //    T time, ps position side, rp realized profit, z cumulative filled quantity), ACCOUNT_CONFIG_UPDATE.
-// The exact meaning of n / rp over several partial fills of one order is not documented clearly, so they are used only
-// when the order filled in one step; otherwise the fill carries no P&L / fee and the ledger reads the order (GET order)
-// as it does for REST fills. Every field is checked; a malformed message is counted and ignored.
+// The exact meaning of n / rp (per execution or cumulative, rp with or without the fee) is not confirmed from the official
+// documents (review 2026-12-05). So a close's realized P&L and commission never come from the stream: the ledger always
+// reads the order (GET order, whole-order profit and commission) for them, as for REST fills. n is used only as the fee of
+// an opening fill (entry / add alert), read as BingX's signed commission (negative = paid) and only when the order filled
+// in one observed step on one connection; that meaning is unconfirmed too. Every field is checked; a malformed message
+// is counted and ignored.
+//
+// Timing (review 2026-12-05, coordinator decision): the stream only decides WHEN the positions are read
+// (createFastTradeCycle), never earlier than the 3 s polling's safety margins: the first read starts at fill time + 1.05 s,
+// and a confirming second read at least 1 s after the previous read. Alerts go out about 1.5-2.5 s after the fill.
 import {gunzipSync} from 'node:zlib';
 
 export const BINGX_USER_STREAM_URL='wss://open-api-swap.bingx.com/swap-market';
@@ -192,9 +199,59 @@ export class BingxUserStream{
   }
   if(type==='ACCOUNT_UPDATE'){
    const P=msg.a?.P;
-   if(Array.isArray(P)&&P.length){this.st.positionUpdates++;try{this.onPositionChange({at:receivedAt})}catch{}}
+   if(Array.isArray(P)&&P.length){this.st.positionUpdates++;try{this.onPositionChange({at:receivedAt,eventAt:msTime(msg.E)})}catch{}}
    return;
   }
   // ACCOUNT_CONFIG_UPDATE and anything else: only the heartbeat counts.
  }
+}
+
+/** Stream-triggered position reads for the real-account trade alerts (server.mjs), at the same safety margins as the
+ * 3 s polling (review 2026-12-05, coordinator decision; the settlement rules in manual_ledger.mjs stay as they are):
+ *  - the first fresh read starts no earlier than fill time + firstReadDelayMs (1.05 s), the fill time being the venue's T
+ *    never later than the local receipt. A partial close read sooner puts the manual record's sizeSinceAt within the
+ *    settlement's 1 s margin (manual_ledger #settleOne `closing`), and that reduction's REALIZED_PNL would then pass for
+ *    the final close's income; a read right after a fill may also still show the position before it;
+ *  - a confirming read (a new manual lane seen once, a position missing once) starts at least confirmGapMs (1 s) after
+ *    the previous read completed, so a brief venue glitch is not taken for a new or a closed position.
+ * trigger({fillAt, receivedAt}): fillAt the fill (or ACCOUNT_UPDATE event) time, receivedAt when it was heard of. One
+ * cycle at a time; a trigger during a cycle is covered by a read that starts at or after its own earliest read time,
+ * else it adds a round (at most maxRounds per cycle). snapshot(freshAfter) must give a read started at or after
+ * freshAfter (venue_positions.mjs). Never throws. */
+export function createFastTradeCycle({snapshot,ledger,now=()=>Date.now(),sleep=ms=>new Promise(r=>setTimeout(r,ms)),
+ firstReadDelayMs=1050,confirmGapMs=1000,maxRounds=4,log=()=>{}}){
+ let running=null,again=null;
+ const until=async t=>{const ms=t-now();if(ms>0)await sleep(ms)};
+ const earliest=({fillAt,receivedAt})=>{
+  const heard=Number.isFinite(receivedAt)&&receivedAt>0?receivedAt:now(),fill=Number.isFinite(fillAt)&&fillAt>0?Math.min(fillAt,heard):heard;
+  return Math.max(fill+firstReadDelayMs,heard);
+ };
+ const read=async()=>{
+  const start=now();if(again!=null&&again<=start)again=null; // a trigger whose earliest read time has come: covered
+  const s=await snapshot(start);ledger.observe(s);return s;
+ };
+ const run=()=>{
+  running=(async()=>{
+   for(let round=0;round<maxRounds&&again!=null;round++){
+    await until(again);
+    const s=await read();
+    if(ledger.awaitingConfirmRead()){
+     // The read that left the lane unconfirmed is the ledger's last distinct read (or this one).
+     const last=Math.max(Number(s?.venuePositionsAt)||0,Number(ledger.lastReadAt)||0);
+     await until((last>0?last:now())+confirmGapMs);
+     await read();
+    }
+    await ledger.settleNotifications({fast:true});
+   }
+  })().catch(e=>log('[REAL STREAM] cycle',e?.code||e?.message)).finally(()=>{running=null;if(again!=null)run()});
+  return running;
+ };
+ return {
+  busy:()=>running!==null,
+  trigger(t={}){
+   const at=earliest(t);
+   again=again==null?at:Math.max(again,at);
+   return running??run();
+  },
+ };
 }

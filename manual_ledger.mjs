@@ -387,13 +387,18 @@ export class ManualLedger{
   return [...this.streamFills.values()].filter(f=>f.symbol===venueSymbol&&f.time>from&&f.time<=to);
  }
  /** A pending alert confirmed by the stream's finished orders alone (no fill-history read). A fill without P&L / fee
-  * goes through confirmedBingxFills, which reads that one order (GET order) as for REST fills. null: not covered. */
+  * goes through confirmedBingxFills, which reads that one order (GET order) as for REST fills. null: not covered.
+  * A closing fill never keeps the stream's rp / n (their meaning is not confirmed, review 2026-12-05): its realized P&L
+  * and commission always come from that order read (whole order). An opening fill keeps the stream's n as its fee
+  * (entry / add alert only; also unconfirmed, see bingx_user_stream.mjs). */
  async #streamMatch(note){
   // Hedge: the other lane's orders (position side known from the stream) are not read for this one.
   const raw=this.#streamRows(note.venueSymbol,note.fromAt,note.observedAt).filter(f=>!note.hedge||!f.positionSide||f.positionSide===note.direction);
   if(!raw.length)return null;
+  const opening=note.direction==='SHORT'?'SELL':'BUY';
+  const rows=raw.map(({receivedAt,...f})=>f.side===opening?f:{...f,realizedPnl:null,fee:null});
   let fills;
-  try{fills=await confirmedBingxFills(this.client,raw.map(({receivedAt,...f})=>f),{symbol:note.venueSymbol})}catch{return null}
+  try{fills=await confirmedBingxFills(this.client,rows,{symbol:note.venueSymbol})}catch{return null}
   if(!this.store.pendingAlerts.includes(note))return null;
   const matched=await this.#matchedAlert(note,fills);
   return this.#via(matched,'STREAM',Math.min(...raw.map(f=>f.receivedAt)));
@@ -464,9 +469,10 @@ export class ManualLedger{
   const symbol=p.venueSymbol,orderId=String(o.id);
   const opening=o.side===(p.direction==='SHORT'?'SELL':'BUY'),receipt=stage.receipt;
   const complete=receipt?.updateTime&&(opening||num(receipt.profit)!==null&&num(receipt.commission)!==null);
-  // The stream's finished order, when it carries what a receipt would (a close: P&L and fee): no order read.
+  // The stream's finished order stands in for the receipt of an opening order only (its fee: the stream's n, meaning
+  // unconfirmed). A close's P&L and commission always come from the order read (review 2026-12-05).
   const s=this.streamFills.get(orderId);
-  const streamed=!complete&&s&&s.symbol===symbol&&s.side===o.side&&(opening||s.realizedPnl!==null&&s.fee!==null)
+  const streamed=!complete&&opening&&s&&s.symbol===symbol&&s.side===o.side
    ?{orderId,symbol,side:s.side,status:s.status,executedQty:s.qty,avgPrice:s.price,positionSide:s.positionSide,updateTime:s.time,profit:s.realizedPnl,commission:s.fee}:null;
   const response=complete?receipt:streamed??await this.client.getOrder(symbol,{orderId}),order=response?.order??response;
   if(String(order?.orderId??order?.orderID)!==orderId||order?.symbol!==symbol||String(order?.side).toUpperCase()!==o.side)return null;

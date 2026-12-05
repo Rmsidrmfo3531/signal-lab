@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {gzipSync} from 'node:zlib';
-import {BingxUserStream,createOrderFillTracker,decodeStreamFrame,BINGX_USER_STREAM_URL} from '../bingx_user_stream.mjs';
+import {BingxUserStream,createOrderFillTracker,decodeStreamFrame,BINGX_USER_STREAM_URL,createFastTradeCycle} from '../bingx_user_stream.mjs';
 import {ManualLedger} from '../manual_ledger.mjs';
 import {manualTradeText} from '../live_telegram.mjs';
 import {tagOrigins,createVenuePositionsReader} from '../venue_positions.mjs';
@@ -149,7 +149,7 @@ test('position reader: freshAfter forces a read started after the stream fill, p
 // ---- manual ledger: stream fills confirm alerts at once ------------------------------------------------------------
 const row=(o={})=>({symbol:'BTCUSDT',venueSymbol:'BTC-USDT',positionSide:'BOTH',direction:'LONG',size:0.01,avg:50000,mark:50000,unrealized:0,leverage:10,marginMode:'CROSSED',...o});
 const snap=(at,rows,copy=[],scalp=[])=>({venuePositions:tagOrigins(rows,copy,scalp),venuePositionsAt:at,venuePositionsError:null});
-function ledger({copy=[],fills=null,getOrder=null}={}){
+function ledger({copy=[],fills=null,getOrder=null,sendMs=0}={}){
  let t=1_800_000_000_000;const clock={now:()=>t,add:ms=>(t+=ms)};
  const events=[],sent=[],rest={fillOrders:0,fillHistory:0,getOrder:0};
  const client={income:async()=>[],
@@ -157,43 +157,56 @@ function ledger({copy=[],fills=null,getOrder=null}={}){
   fillHistory:async q=>{rest.fillHistory++;return (fills??[]).filter(f=>f.symbol===q.symbol&&f.time>q.startTs&&f.time<=q.endTs)},
   getOrder:async(...a)=>{rest.getOrder++;if(getOrder)return getOrder(...a);throw Error('no order read expected')}};
  const m=new ManualLedger({now:clock.now,client,copyRecords:()=>copy,onEvent:e=>events.push(e),copyOrderAlerts:true,
-  sendTelegram:async e=>{sent.push({e,at:clock.now()});return {ok:true,chatType:'channel'}}});
+  sendTelegram:async e=>{clock.add(sendMs);sent.push({e,at:clock.now()});return {ok:true,chatType:'channel'}}});
  return {m,clock,events,sent,rest};
 }
 const sfill=(o={})=>({orderId:'501',symbol:'BTC-USDT',side:'BUY',positionSide:'BOTH',status:'FILLED',qty:0.01,price:50000,fee:-0.25,pnl:0,single:true,...o});
 
-test('manual open, add and full close are confirmed from the stream within the second, with no fill-history read',async()=>{
- const {m,clock,events,sent,rest}=ledger();
- const t0=clock.now();m.observe(snap(t0,[]));
- // Fill at t0+3000, heard 150 ms later; two fresh reads 300 ms apart (stream-triggered).
- const fillAt=clock.add(3000);clock.add(150);
- assert.equal(m.ingestStreamFill(sfill({at:fillAt,receivedAt:clock.now()})),true);
- m.observe(snap(clock.add(200),[row()]));assert.equal(m.awaitingConfirmRead(),true,'a new lane needs its second read');
- m.observe(snap(clock.add(300),[row()]));assert.equal(m.awaitingConfirmRead(),false);
- await m.settleNotifications({fast:true});await m.deliverAlerts();
+// The server's stream path (createFastTradeCycle) on a fake clock: a position read takes 100 ms, Telegram 200 ms.
+function fastPath(L,{readMs=100}={}){
+ const state={rows:[],copy:[],scalp:[],starts:[]};
+ const cycle=createFastTradeCycle({ledger:L.m,now:L.clock.now,sleep:async ms=>{L.clock.add(ms)},
+  snapshot:async freshAfter=>{state.starts.push({start:L.clock.now(),freshAfter});L.clock.add(readMs);return snap(L.clock.now(),state.rows,state.copy,state.scalp)}});
+ return {state,cycle,fill:async(f,rows)=>{state.rows=rows;L.m.ingestStreamFill(f);await cycle.trigger({fillAt:f.at,receivedAt:f.receivedAt});await L.m.deliverAlerts()}};
+}
+
+test('manual open, add and full close via the stream path: about 1.5-2.5 s after the fill (polling: 4.5 s or more), the close from the order read',async()=>{
+ const L=ledger({sendMs:200,getOrder:async(symbol,{orderId})=>({order:{orderId,symbol,side:'SELL',positionSide:'BOTH',status:'FILLED',executedQty:'0.03',avgPrice:'52000',profit:'40',commission:'-0.78'}})});
+ const {m,clock,events,sent,rest}=L,F=fastPath(L);
+ m.observe(snap(clock.now(),[]));
+ // Open: fill heard 150 ms later; first read at fill + 1.05 s, the confirming read 1 s after it.
+ const fillAt=clock.add(3000);
+ await F.fill(sfill({at:fillAt,receivedAt:clock.add(150)}),[row()]);
+ assert.equal(F.state.starts.length,2);assert.equal(F.state.starts[0].start,fillAt+1050,'first read at fill + 1.05 s');
+ assert.equal(F.state.starts[0].freshAfter,F.state.starts[0].start,'a read started then, past the cache');
+ assert.equal(F.state.starts[1].start-(F.state.starts[0].start+100),1000,'confirming read 1 s after the first one completed');
  assert.equal(events.length,1);assert.equal(events[0].type,'MANUAL_OPEN');assert.equal(events[0].via,'STREAM');
  assert.match(manualTradeText(events[0]),/수동 \| 신규 진입[\s\S]*수량 0\.01 · 진입 체결가 50,000 USDT[\s\S]*수수료 0\.25 USDT \(거래소 체결\)/);
- assert.equal(sent.length,1);assert.ok(sent[0].at-fillAt<=1000,`sent ${sent[0].at-fillAt} ms after the fill`);
- assert.deepEqual(rest,{fillOrders:0,fillHistory:0,getOrder:0});
- // Add: one read (existing lane).
- const addAt=clock.add(10000);m.ingestStreamFill(sfill({orderId:'502',qty:0.02,price:51000,fee:-0.5,at:addAt,receivedAt:clock.add(100)}));
- m.observe(snap(clock.add(200),[row({size:0.03,avg:50666.67})]));
- await m.settleNotifications({fast:true});await m.deliverAlerts();
+ const open=sent[0].at-fillAt;assert.ok(open>=2150&&open<=2500,`open alert ${open} ms after the fill`);
+ // Add: an existing lane needs one read.
+ const addAt=clock.add(10000);
+ await F.fill(sfill({orderId:'502',qty:0.02,price:51000,fee:-0.5,at:addAt,receivedAt:clock.add(100)}),[row({size:0.03,avg:50666.67})]);
  assert.equal(events.at(-1).type,'MANUAL_ADD');assert.equal(events.at(-1).size,0.02);
- // Full close: two empty reads, realized P&L and fee from the stream.
- const closeAt=clock.add(10000);m.ingestStreamFill(sfill({orderId:'503',side:'SELL',qty:0.03,price:52000,fee:-0.78,pnl:40,at:closeAt,receivedAt:clock.add(120)}));
- m.observe(snap(clock.add(200),[]));m.observe(snap(clock.add(300),[]));
- await m.settleNotifications({fast:true});await m.deliverAlerts();
- const close=events.at(-1);assert.equal(close.type,'MANUAL_SETTLED');assert.equal(close.netUSD,39.22);
+ const add=sent[1].at-addAt;assert.ok(add>=1050&&add<=2500,`add alert ${add} ms after the fill`);
+ // Full close: two empty reads 1 s apart; the stream's rp / n (999 / -9) are not used: the order read gives 40 - 0.78.
+ const closeAt=clock.add(10000);
+ await F.fill(sfill({orderId:'503',side:'SELL',qty:0.03,price:52000,fee:-9,pnl:999,at:closeAt,receivedAt:clock.add(120)}),[]);
+ const close=events.at(-1);assert.equal(close.type,'MANUAL_SETTLED');assert.equal(close.netUSD,39.22);assert.equal(close.via,'STREAM');
  assert.match(manualTradeText(close),/전량 익절[\s\S]*순손익 \+\$39\.22 \(거래소 체결/);
- assert.equal(sent.length,3);assert.ok(sent[2].at-closeAt<=1000);
+ assert.equal(sent.length,3);const closed=sent[2].at-closeAt;assert.ok(closed>=2150&&closed<=2500,`close alert ${closed} ms after the fill`);
+ assert.deepEqual(rest,{fillOrders:0,fillHistory:0,getOrder:1},'one order read, for the close only');
  // The polling path later finds nothing left to send: no duplicate.
  clock.add(60000);await m.settle();await m.recoverFastTrades();await m.deliverAlerts();
  assert.equal(sent.length,3);assert.equal(m.alertStatus().pending,0);
  // Latency report.
- const L=m.latencyStatus();assert.equal(L.count,3);assert.deepEqual(L.byVia,{STREAM:3});
- assert.ok(L.medianSec<=1&&L.maxSec<=1);assert.ok(L.stageMedianSec.detect<=0.2);
- assert.deepEqual(Object.keys(L.recent[0]).sort(),['at','confirmSec','detectSec','origin','sendSec','totalSec','type','via']);
+ const Lt=m.latencyStatus();assert.equal(Lt.count,3);assert.deepEqual(Lt.byVia,{STREAM:3});
+ assert.ok(Lt.medianSec<=2.5&&Lt.maxSec<=2.5);assert.ok(Lt.stageMedianSec.detect<=0.2);
+ assert.deepEqual(Object.keys(Lt.recent[0]).sort(),['at','confirmSec','detectSec','origin','sendSec','totalSec','type','via']);
+ // The same open on the 3 s polling alone (two reads 3 s apart, then FILL_DELAY_MS 1.5 s) takes 4.5 s or more.
+ const fillsList=[];const Q=ledger({sendMs:200,fills:fillsList});Q.m.observe(snap(Q.clock.now(),[]));
+ const qf=Q.clock.add(2900);fillsList.push({orderId:'1001',symbol:'BTC-USDT',side:'BUY',positionSide:'BOTH',qty:0.01,price:50000,time:qf,realizedPnl:0,fee:-0.25});Q.clock.add(100);Q.m.observe(snap(Q.clock.now(),[row()]));Q.clock.add(3000);Q.m.observe(snap(Q.clock.now(),[row()]));
+ Q.clock.add(1500);await Q.m.settleNotifications();await Q.m.deliverAlerts();
+ assert.equal(Q.sent.length,1);const polled=Q.sent[0].at-qf;assert.ok(polled>=4500&&polled>open+1500,`polling ${polled} ms vs stream ${open} ms`);
 });
 
 test('the polling path and the stream never alert the same order twice, whichever comes first',async()=>{
@@ -270,7 +283,9 @@ test('server: the stream is real-account only, switch REAL_TRADE_STREAM=off, ale
  assert.match(src,/REAL_TRADE_STREAM_SWITCH=String\(process\.env\.REAL_TRADE_STREAM\?\?'on'\)\.trim\(\)\.toLowerCase\(\)==='off'\?'off':'on'/);
  assert.match(src,/if\(manualLedger&&REAL_TRADE_STREAM_SWITCH==='on'&&realBingxClient\?\.mode==='LIVE'&&/);
  assert.match(src,/latency:manualLedger\.latencyStatus\(\),stream:realTradeStreamStatus\(\)/);
- const block=src.slice(src.indexOf('function fastRealTradeCycle'),src.indexOf('realTradeStream.start()'));
+ assert.match(src,/createFastTradeCycle\(\{ledger:manualLedger,/);
+ assert.doesNotMatch(src,/firstReadDelayMs|confirmGapMs/,'the server keeps the stream path\'s safety margins (1.05 s, 1 s)');
+ const block=src.slice(src.indexOf('const realTradeFastCycle='),src.indexOf('realTradeStream.start()'));
  assert.ok(block.length>200);
  assert.doesNotMatch(block,/placeOrder|cancelOrder|setLeverage|setMarginType|\.close\(|disarm|arm\(/,'no order or trading switch in the stream path');
  const upd=fs.readFileSync(new URL('../updater.mjs',import.meta.url),'utf8');assert.match(upd,/'bingx_user_stream\.mjs'/);
@@ -318,4 +333,69 @@ test('listenKey: a key kept across a reconnect is renewed 30 min after its issue
  assert.deepEqual(c.extended,[KEY+'1'],'renewed at 30 min of key age');
  await tm.advance(30*60000);await flush();assert.equal(c.extended.length,2,'then every 30 min');
  s.stop();assert.equal(tm.pending(),0);
+});
+
+// ---- coordinator decision 2026-12-05: the stream path at the polling's safety margins; closes from the order read ----
+test('fast cycle: first read at fill time + 1.05 s (venue T clamped to the receipt), confirming read 1 s after the previous one, triggers merged',async()=>{
+ let t=1_000_000,confirm=0;const reads=[],logs=[];
+ const later=ms=>new Promise(r=>setImmediate(()=>{t+=ms;r()}));
+ const led={lastReadAt:0,observe(s){this.lastReadAt=s.venuePositionsAt},awaitingConfirmRead:()=>confirm-->0,settleNotifications:async()=>{}};
+ const cyc=createFastTradeCycle({ledger:led,now:()=>t,sleep:later,log:(...a)=>logs.push(a.join(' ')),
+  snapshot:async freshAfter=>{reads.push({start:t,freshAfter});await later(120);return {venuePositions:[],venuePositionsAt:t}}});
+ // Venue clock 200 ms ahead: the fill time is taken as the local receipt.
+ const t0=t;await cyc.trigger({fillAt:t0+200,receivedAt:t0});
+ assert.deepEqual(reads,[{start:t0+1050,freshAfter:t0+1050}]);
+ // A delivery later than 1.05 s: the read waits for the receipt only.
+ const t1=t;await cyc.trigger({fillAt:t1-5000,receivedAt:t1});assert.equal(reads.at(-1).start,t1);
+ // A new lane: the confirming read starts 1 s after the first one completed.
+ confirm=1;const t2=t;await cyc.trigger({fillAt:t2-100,receivedAt:t2});
+ assert.equal(reads.at(-2).start,t2+950);assert.equal(reads.at(-1).start-(reads.at(-2).start+120),1000);
+ // Two fills heard together: one read covers both when both may be read by then; a later fill adds one round.
+ let n=reads.length;const t3=t;
+ const a=cyc.trigger({fillAt:t3,receivedAt:t3}),b=cyc.trigger({fillAt:t3-50,receivedAt:t3});assert.equal(a,b,'one cycle');await a;
+ assert.equal(reads.length,n+1);assert.equal(reads.at(-1).start,t3+1050);
+ n=reads.length;const t4=t;const c=cyc.trigger({fillAt:t4,receivedAt:t4});
+ await new Promise(r=>setImmediate(r));cyc.trigger({fillAt:t4+400,receivedAt:t4+400});await c;
+ assert.equal(reads.length,n+2);assert.deepEqual(reads.slice(-2).map(x=>x.start),[t4+1050,t4+1450]);
+ // A failing read never throws out of the cycle.
+ const bad=createFastTradeCycle({ledger:led,now:()=>t,sleep:later,log:(...a)=>logs.push(a.join(' ')),snapshot:async()=>{throw Object.assign(Error('x'),{code:'READ_FAILED'})}});
+ await bad.trigger({fillAt:t,receivedAt:t});assert.equal(bad.busy(),false);assert.match(logs.at(-1),/READ_FAILED/);
+});
+
+test('settlement margin kept: a partial close read at fill + 1.05 s leaves the final close PENDING until its own income shows (first version: EXCHANGE with the partial alone)',async()=>{
+ const run=async({firstReadDelayMs,confirmGapMs})=>{
+  let t=1_800_000_000_000,rows=[];const income=[];
+  const m=new ManualLedger({now:()=>t,client:{income:async q=>income.filter(r=>r.time>=q.startTime&&r.time<=q.endTime)}});
+  const R=o=>row({size:2,...o});
+  m.observe(snap(t,[]));t+=3000;m.observe(snap(t,[R()]));t+=3000;m.observe(snap(t,[R()]));
+  assert.equal(m.status().open.length,1);
+  const cyc=createFastTradeCycle({ledger:m,now:()=>t,sleep:async ms=>{t+=ms},firstReadDelayMs,confirmGapMs,
+   snapshot:async()=>{t+=100;return snap(t,rows)}});
+  // Partial close (its REALIZED_PNL at the fill time), heard 150 ms later.
+  t+=60000;const reduceAt=t;income.push({incomeType:'REALIZED_PNL',symbol:'BTC-USDT',time:reduceAt,income:'10',tranId:'r1'});
+  rows=[R({size:1})];t+=150;await cyc.trigger({fillAt:reduceAt,receivedAt:t});
+  t+=3000;m.observe(snap(t,rows));
+  // Final close: its income has not reached BingX's income history at the first settlement (closedAt + 20 s).
+  t+=60000;const closeAt=t;rows=[];t+=150;await cyc.trigger({fillAt:closeAt,receivedAt:t});
+  assert.equal(m.status().open.length,0);
+  t+=20001;await m.settle();
+  return m.store.closed.at(-1);
+ };
+ const kept=await run({firstReadDelayMs:1050,confirmGapMs:1000});
+ assert.equal(kept.netSource,'PENDING','waits for the final close income');assert.equal(kept.netUSD,null);
+ const first=await run({firstReadDelayMs:0,confirmGapMs:300}); // the stream path as first written (read at once, 0.3 s confirm)
+ assert.equal(first.netSource,'EXCHANGE');assert.equal(first.netUSD,10,'the partial close taken for the final one');
+});
+
+test('copy close: the stream\'s rp / n are never the alert\'s result; the order read is',async()=>{
+ const t0=1_800_000_000_000,id='1711312357852147901';
+ const copyRec={id:'cp2',alertOrigin:'COPY',alertOwnerId:'cp2',symbol:'BTCUSDT',venueSymbol:'BTC-USDT',direction:'LONG',status:'OPEN',leverage:10,openedAt:t0-60000,
+  fillOrders:[{id,side:'SELL',notice:{tag:'close.1',from:0.01,at:t0+2000}}]};
+ const {m,clock,events,rest}=ledger({copy:[copyRec],getOrder:async(symbol,{orderId})=>({order:{orderId,symbol,side:'SELL',positionSide:'BOTH',status:'FILLED',
+  executedQty:'0.01',avgPrice:'51000',updateTime:t0+2000,profit:'10',commission:'-0.26'}})});
+ clock.add(3000);
+ assert.equal(m.ingestStreamFill(sfill({orderId:id,side:'SELL',qty:0.01,price:51000,pnl:999,fee:-9,at:t0+2000,receivedAt:t0+2100})),true);
+ await m.confirmCopyOrder(id);
+ const e=events.find(x=>x.alertOrigin==='COPY');
+ assert.equal(e.type,'MANUAL_SETTLED');assert.equal(e.netUSD,9.74);assert.equal(e.feeUSD,-0.26);assert.equal(e.via,'COPY_RECEIPT');assert.equal(rest.getOrder,1);
 });
