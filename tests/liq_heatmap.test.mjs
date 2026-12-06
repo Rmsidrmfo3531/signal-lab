@@ -350,6 +350,7 @@ test('#orderflow screen: 추정 청산맵 card (분포 default / 히트맵 view)
 test('auto-update bundle lists the new server module and the screen file', () => {
   assert.equal(allowedFile('liq_heatmap.mjs'), true);
   assert.equal(allowedFile('public/liq_heatmap_ui.js'), true);
+  assert.equal(allowedFile('public/liq_heatmap_ranges.js'), true);
   assert.equal(allowedFile('public/liq_dist_ui.js'), true);
   assert.equal(allowedFile('tests/mock_liq_heatmap.mjs'), true);
 });
