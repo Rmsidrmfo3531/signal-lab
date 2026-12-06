@@ -87,6 +87,7 @@ import {atrPct as ladderAtrPct} from './scalp_ladder.mjs';
 import {fetchOrderflow,fetchOrderflowWithFirechart,normalizeOrderflowSymbol,scanOrderflowAnomalies,ORDERFLOW_RADAR_DEFAULTS} from './orderflow.mjs';
 import {configureFirechartPersistence,FIRECHART_RANGES} from './firechart.mjs';
 import {LiqSnapshotBook,liqHeatmapFromOrderflow,LIQ_HEATMAP_INTERVALS,LIQ_HEATMAP_DEFAULTS} from './liq_heatmap.mjs';
+import {resolveLiqHeatmapRange} from './public/liq_heatmap_ranges.js';
 import {CvdSrAlertMonitor,scanCvdSrMatrix} from './cvd_sr.mjs';
 import {LiqAlertMonitor,parseLiqAlertConfig,liqDistributionFor} from './liq_alerts.mjs';
 import {DomAlertMonitor,parseDomAlertConfig} from './dom_alerts.mjs';
@@ -3932,7 +3933,7 @@ const server=http.createServer(async(req,res)=>{
     return response(res,502,{ok:false,symbol,interval,error:e?.message||'ORDERFLOW_FETCH_FAILED'});
    }
   }
-  // 추정 청산 히트맵 (read-only, display only; liq_heatmap.mjs): the orderflow snapshot of 15m/1h/4h (30 s cache, public
+  // 추정 청산 히트맵 (read-only, display only; liq_heatmap.mjs): orderflow candles from 5m to 1d (30 s cache, public
   // read budget) → per-bar estimate columns (stored live snapshot or estimateLiquidationMap rebuilt) + Gate.io per-bar
   // real liquidation totals. No order, no account data; a failed read is a 502 for this screen only.
   if(pathname==='/api/liq-heatmap'&&req.method==='GET'){
@@ -3940,9 +3941,13 @@ const server=http.createServer(async(req,res)=>{
    const interval=url.searchParams.get('interval')||LIQ_HEATMAP_DEFAULTS.interval;
    if(!/^[A-Z0-9]{4,25}$/.test(symbol))return response(res,400,{ok:false,error:'INVALID_SYMBOL'});
    if(!Object.hasOwn(LIQ_HEATMAP_INTERVALS,interval))return response(res,400,{ok:false,error:'INVALID_INTERVAL'});
+   const window=resolveLiqHeatmapRange(interval,url.searchParams.get('range'));
+   if(!window)return response(res,400,{ok:false,error:'INVALID_RANGE'});
    try{
-    const data=await fetchOrderflow(symbol,{interval,limit:LIQ_HEATMAP_DEFAULTS.columns+LIQ_HEATMAP_DEFAULTS.lookback,budget:publicReadBudget});
-    const body=liqHeatmapFromOrderflow(data,{interval,book:liqSnapshotBook});
+    // Markets may include the open candle. Fetch one extra and keep enough candles for the live distribution.
+    const limit=Math.max(window.columns,LIQ_HEATMAP_DEFAULTS.columns)+LIQ_HEATMAP_DEFAULTS.lookback+1;
+    const data=await fetchOrderflow(symbol,{interval,limit,budget:publicReadBudget});
+    const body=liqHeatmapFromOrderflow(data,{interval,...window,book:liqSnapshotBook});
     if(body.ok&&liqAlertMonitor)try{body.liqAlerts=liqAlertMonitor.status()}catch{}
     return response(res,body.ok?200:502,body.ok?body:{...body,symbol,interval});
    }catch(e){

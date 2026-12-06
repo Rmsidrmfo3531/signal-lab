@@ -6,7 +6,7 @@
 //  - 'stored': the live estimate the server saw during that bar (current mark + then L/S ratio), kept in a small file
 //    (liq-heatmap-snapshots.json, per symbol/interval ring buffer + file-size cap), or
 //  - 'rebuilt': orderflow.mjs estimateLiquidationMap run again on the candles up to that bar (its close as the mark,
-//    that bar's OI, the latest L/S ratio — per-bar L/S history is not in the series).
+//    that bar's OI (volume proxy when missing), the latest L/S ratio — per-bar L/S history is not in the series).
 // The estimate formula itself is orderflow.mjs estimateLiquidationMap, unchanged. `distribution` (bar chart + TOP 5 of
 // the 추정 청산맵 card) is the same estimate at the current mark split into 25 bands per side.
 // Real liquidations: Gate.io contract_stats long_liq_usd / short_liq_usd per bar (orderflow series longLiqUsd /
@@ -16,10 +16,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { estimateLiquidationMap } from './orderflow.mjs';
+import { LIQ_HM_DEFAULT_INTERVAL, LIQ_HEATMAP_INTERVALS } from './public/liq_heatmap_ranges.js';
 
-export const LIQ_HEATMAP_INTERVALS = Object.freeze({ '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000 });
+export { LIQ_HEATMAP_INTERVALS };
 export const LIQ_HEATMAP_DEFAULTS = Object.freeze({
-  interval: '1h',
+  interval: LIQ_HM_DEFAULT_INTERVAL,
   columns: 72, // bars shown (1h → 3 days, 15m → 18 h, 4h → 12 days)
   lookback: 72, // candles each column's estimate sees (estimateLiquidationMap itself reads at most the last 72)
   priceBins: 60,
@@ -160,14 +161,16 @@ export class LiqSnapshotBook {
 }
 
 /** Estimate for one closed bar j, re-using estimateLiquidationMap on the candles up to j (close = mark). */
-export function rebuildColumnMap(series, j, { lookback = LIQ_HEATMAP_DEFAULTS.lookback, lsrRatio = 1, oiFallback = 0 } = {}) {
+const hasHistoricalOi = bar => num(bar.oiUsd) > 0 && bar.hasHistoricalOi !== false;
+
+export function rebuildColumnMap(series, j, { lookback = LIQ_HEATMAP_DEFAULTS.lookback, lsrRatio = 1 } = {}) {
   const bar = series[j];
   if (!bar) return null;
   const candles = series.slice(Math.max(0, j - lookback + 1), j + 1);
   return estimateLiquidationMap({
     candles,
     markPrice: num(bar.c),
-    oiUsd: num(bar.oiUsd) > 0 ? num(bar.oiUsd) : num(oiFallback),
+    oiUsd: hasHistoricalOi(bar) ? num(bar.oiUsd) : 0,
     lsrRatio,
   });
 }
@@ -213,9 +216,10 @@ export function buildLiquidationHeatmap({
   liquidationMap = null,
   markPrice = 0,
   lsrRatio = 1,
-  oiUsd = 0,
   stored = [],
   hasActualLiq = false,
+  range = null,
+  currentBarT = null,
   columns = LIQ_HEATMAP_DEFAULTS.columns,
   lookback = LIQ_HEATMAP_DEFAULTS.lookback,
   priceBins = LIQ_HEATMAP_DEFAULTS.priceBins,
@@ -223,31 +227,48 @@ export function buildLiquidationHeatmap({
 } = {}) {
   const intervalMs = LIQ_HEATMAP_INTERVALS[interval] || 3_600_000;
   const sorted = (Array.isArray(series) ? series : []).filter(b => num(b?.t) > 0 && num(b?.c) > 0).sort((a, b) => a.t - b.t);
+  const liveT = currentBarT ?? (num(sorted.at(-1)?.t) + intervalMs);
   const base = {
-    ok: true, isEstimated: true, symbol, interval, intervalMs, source, at: now,
+    ok: true, isEstimated: true, symbol, interval, intervalMs, range, source, at: now,
     markPrice: num(markPrice) || num(liquidationMap?.markPrice) || num(sorted.at(-1)?.c),
     columns: [], shortUsd: [], longUsd: [], minPrice: 0, maxPrice: 0, priceBins, maxCellUsd: 0,
     liquidationMap: liquidationMap || null,
-    realLiquidations: { available: false, source: hasActualLiq ? 'GATEIO_CONTRACT_STATS' : null, granularity: 'BAR_TOTAL', dots: [] },
+    realLiquidations: { available: false, coveredColumns: 0, source: hasActualLiq ? 'GATEIO_CONTRACT_STATS' : null, granularity: 'BAR_TOTAL', dots: [] },
     snapshots: { stored: 0, rebuilt: 0 },
+    history: { requestedColumns: columns, availableColumns: 0, volumeProxyColumns: 0 },
   };
   if (sorted.length < 4) return { ...base, empty: true };
 
   const startIdx = Math.max(0, sorted.length - columns);
   const storedByT = new Map((Array.isArray(stored) ? stored : []).filter(validSnapshot).map(s => [s.t, s]));
   const cols = [];
+  const cutoff = range ? liveT - columns * intervalMs : -Infinity;
+  let availableColumns = 0, volumeProxyColumns = 0, coveredColumns = 0;
   for (let j = startIdx; j < sorted.length; j++) {
     const bar = sorted[j];
+    if (bar.t < cutoff || bar.t >= liveT) continue;
+    appendGaps(bar.t);
     let snap = storedByT.get(bar.t);
     let src = 'stored';
+    let oiBasis = null;
     if (!snap) {
-      snap = compactLiqMap(rebuildColumnMap(sorted, j, { lookback, lsrRatio, oiFallback: oiUsd }), bar.t);
+      snap = compactLiqMap(rebuildColumnMap(sorted, j, { lookback, lsrRatio }), bar.t);
       src = 'rebuilt';
+      oiBasis = hasHistoricalOi(bar) ? 'HISTORICAL_OI' : 'VOLUME_PROXY';
+      if (oiBasis === 'VOLUME_PROXY') volumeProxyColumns++;
     }
-    cols.push({ t: bar.t, o: num(bar.o), h: num(bar.h), l: num(bar.l), c: num(bar.c), src, snap });
+    cols.push({ t: bar.t, o: num(bar.o), h: num(bar.h), l: num(bar.l), c: num(bar.c), src, oiBasis, snap });
+    availableColumns++;
+    if (bar.hasActualLiq ?? (num(bar.longLiqUsd) > 0 || num(bar.shortLiqUsd) > 0)) coveredColumns++;
   }
+  if (!availableColumns) return { ...base, empty: true };
+  function appendGaps(until) {
+    if (!range || !cols.length) return;
+    for (let t = cols.at(-1).t + intervalMs; t < until; t += intervalMs) cols.push({ t, src: 'missing' });
+  }
+  appendGaps(liveT);
   // "now" column: the live estimate for the bar in progress (no candle yet).
-  const liveSnap = liquidationMap ? compactLiqMap(liquidationMap, sorted.at(-1).t + intervalMs, now) : null;
+  const liveSnap = liquidationMap ? compactLiqMap(liquidationMap, liveT, now) : null;
   if (liveSnap) cols.push({ t: liveSnap.t, o: null, h: null, l: null, c: null, src: 'live', snap: liveSnap });
 
   // Price grid: candle range of the shown bars ∪ the live estimate's span, 0.5 % padding.
@@ -280,18 +301,19 @@ export function buildLiquidationHeatmap({
   }
 
   const firstT = cols[0].t;
-  const dots = hasActualLiq ? realLiquidationDots(sorted, { intervalMs, fromT: firstT }) : [];
+  const dots = hasActualLiq ? realLiquidationDots(sorted.filter(bar => bar.t < liveT), { intervalMs, fromT: firstT }) : [];
   return {
     ...base,
-    columns: cols.map(({ t, o, h, l, c, src }) => ({ t, o, h, l, c, src })),
+    columns: cols.map(({ t, o, h, l, c, src, oiBasis }) => ({ t, o, h, l, c, src, oiBasis })),
     shortUsd,
     longUsd,
     minPrice: sig(lo),
     maxPrice: sig(hi),
     priceStep: sig(step),
     maxCellUsd: maxCell,
-    realLiquidations: { ...base.realLiquidations, available: hasActualLiq, dots },
+    realLiquidations: { ...base.realLiquidations, available: hasActualLiq && coveredColumns > 0, coveredColumns: hasActualLiq ? coveredColumns : 0, dots },
     snapshots: { stored: nStored, rebuilt: nRebuilt },
+    history: { requestedColumns: columns, availableColumns, volumeProxyColumns },
   };
 }
 
@@ -382,18 +404,25 @@ export function buildLiquidationDistribution({
  */
 export function liqHeatmapFromOrderflow(data, { interval = LIQ_HEATMAP_DEFAULTS.interval, book = null, now = Date.now(), ...opts } = {}) {
   if (!data?.ok) return { ok: false, error: 'NO_ORDERFLOW' };
-  const series = Array.isArray(data.series) ? data.series : [];
   const intervalMs = LIQ_HEATMAP_INTERVALS[interval] || 3_600_000;
+  const currentBarT = opts.range ? Math.floor(now / intervalMs) * intervalMs : null;
+  const series = (Array.isArray(data.series) ? data.series : []).filter(bar => currentBarT == null || bar.t < currentBarT);
+  const liveCandles = series.slice(-(LIQ_HEATMAP_DEFAULTS.columns + LIQ_HEATMAP_DEFAULTS.lookback));
+  const lsrRatio = data.ratios?.topTrader?.ratio ?? data.ratios?.account?.ratio ?? 1;
+  const liquidationMap = opts.range ? estimateLiquidationMap({ candles: liveCandles, markPrice: data.price?.mark, oiUsd: data.oi?.usd, lsrRatio }) : data.liquidationMap;
   let stored = [];
   if (book) {
     try {
       const last = series.at(-1);
-      if (last && data.liquidationMap) book.record(data.symbol, interval, compactLiqMap(data.liquidationMap, num(last.t) + intervalMs, now));
+      const nextBar = num(last?.t) + intervalMs;
+      if (last && liquidationMap && (currentBarT == null || nextBar === currentBarT)) {
+        book.record(data.symbol, interval, compactLiqMap(liquidationMap, nextBar, now));
+      }
       stored = book.get(data.symbol, interval);
     } catch {}
   }
   const distribution = buildLiquidationDistribution({
-    candles: series,
+    candles: liveCandles,
     markPrice: data.price?.mark,
     oiUsd: data.oi?.usd,
     ratios: data.ratios,
@@ -405,13 +434,13 @@ export function liqHeatmapFromOrderflow(data, { interval = LIQ_HEATMAP_DEFAULTS.
     interval,
     source: data.source || null,
     series,
-    liquidationMap: data.liquidationMap || null,
+    liquidationMap: liquidationMap || null,
     markPrice: data.price?.mark,
-    lsrRatio: data.ratios?.topTrader?.ratio ?? data.ratios?.account?.ratio ?? 1,
-    oiUsd: data.oi?.usd,
+    lsrRatio,
     stored,
     hasActualLiq: Boolean(data.liquidations?.hasActualData),
     now,
+    currentBarT,
     ...opts,
   });
   return { ...heatmap, distribution };

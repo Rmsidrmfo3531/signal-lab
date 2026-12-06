@@ -8,7 +8,7 @@
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = (v, fb = 0) => { const n = Number(v); return Number.isFinite(n) ? n : fb; };
 
-export const LIQ_HM_INTERVALS = Object.freeze([['15m', '15분봉'], ['1h', '1시간봉'], ['4h', '4시간봉']]);
+export { LIQ_HM_INTERVALS } from './liq_heatmap_ranges.js';
 export const LIQ_HM_NOTE = '추정치이며 거래소 실제 포지션 자료가 아닙니다';
 
 export function lhmFmtPx(v) {
@@ -35,9 +35,9 @@ function kstParts(ts) {
   } catch { return null; }
 }
 /** "12.01 14:00" (KST). */
-export function lhmFmtTime(ts) {
+export function lhmFmtTime(ts, dateOnly = false) {
   const p = num(ts) > 0 ? kstParts(ts) : null;
-  return p ? `${p.month}.${p.day} ${p.hour}:${p.minute}` : '—';
+  return p ? `${p.month}.${p.day}${dateOnly ? '' : ` ${p.hour}:${p.minute}`}` : '—';
 }
 
 /** Canvas box: right axis for prices, bottom row for times; shorter on a phone. */
@@ -131,6 +131,7 @@ export function liqHeatmapHitTest(hm, layout, x, y) {
     kind: 'cell',
     t: col.t,
     src: col.src,
+    oiBasis: col.oiBasis,
     price,
     priceLow: g.lo + b * step,
     priceHigh: g.lo + (b + 1) * step,
@@ -141,6 +142,7 @@ export function liqHeatmapHitTest(hm, layout, x, y) {
 }
 
 const SRC_KO = { stored: '서버 저장 스냅샷', rebuilt: '봉 기준 재계산', live: '현재(진행 중 봉)' };
+const OI_BASIS_KO = { HISTORICAL_OI: '해당 봉 OI 반영', VOLUME_PROXY: 'OI 미확인 · 거래량 기반' };
 export function liqHeatmapTooltipHTML(hit, hm) {
   if (!hit) return '';
   const ivMs = num(hm?.intervalMs, 3_600_000);
@@ -152,20 +154,24 @@ export function liqHeatmapTooltipHTML(hit, hm) {
       <small>표시 가격 ${esc(lhmFmtPx(d.price))} = 봉 ${isLong ? '저가' : '고가'} 근사</small>`;
   }
   const head = hit.src === 'live' ? '현재 추정' : `${lhmFmtTime(hit.t)} KST`;
+  if (hit.src === 'missing') return `<b>${esc(head)}</b><small>이 봉의 시세 데이터 없음</small>`;
   return `<b>${esc(head)}</b>
     <span>${esc(lhmFmtPx(hit.priceLow))} ~ ${esc(lhmFmtPx(hit.priceHigh))}</span>
     <span class="lhm-short">숏 청산 추정 ${esc(lhmFmtUsd(hit.shortUsd))}</span>
     <span class="lhm-long">롱 청산 추정 ${esc(lhmFmtUsd(hit.longUsd))}</span>
-    <small>${esc(SRC_KO[hit.src] || '')}${num(hit.close) > 0 ? ` · 종가 ${esc(lhmFmtPx(hit.close))}` : ''}</small>`;
+    <small>${esc(SRC_KO[hit.src] || '')}${num(hit.close) > 0 ? ` · 종가 ${esc(lhmFmtPx(hit.close))}` : ''}</small>
+    ${hit.oiBasis ? `<small>${esc(OI_BASIS_KO[hit.oiBasis] || '')}</small>` : ''}`;
 }
 
 /** Text under the chart: scale, real-liquidation status, column sources. */
 export function liqHeatmapLegendHTML(hm) {
-  const dots = hm?.realLiquidations?.dots || [];
-  const realTxt = dots.length
-    ? `실제 청산 ${dots.length}건 (Gate.io 봉 단위 합계)`
-    : '청산 기록 없음';
+  const real = hm?.realLiquidations || {};
+  const dotsN = real.dots?.length || 0;
   const s = hm?.snapshots || {};
+  const { availableColumns, requestedColumns, volumeProxyColumns } = hm?.history || {};
+  const realTxt = real.available
+    ? `Gate.io 청산 집계 ${num(real.coveredColumns)}/${num(availableColumns)}봉 · ${dotsN ? `실제 청산 ${dotsN}점` : '집계 구간 청산 0'}`
+    : '실제 청산 집계 미제공';
   return `<div class="of-lhm-legend">
     <span class="of-lhm-sw short"><i></i>숏 청산 추정 밀집 (현재가 위)</span>
     <span class="of-lhm-sw long"><i></i>롱 청산 추정 밀집 (현재가 아래)</span>
@@ -173,7 +179,8 @@ export function liqHeatmapLegendHTML(hm) {
     <span class="of-lhm-dot long"><i></i>실제 롱 청산</span>
     <span class="of-lhm-meta" data-of-lhm-real>${esc(realTxt)}</span>
     <span class="of-lhm-meta">최대 칸 ${esc(lhmFmtUsd(hm?.maxCellUsd ?? 0))} · 점 크기 = 금액(로그)</span>
-    <span class="of-lhm-meta">열: 저장 ${num(s.stored)} · 재계산 ${num(s.rebuilt)}</span>
+    <span class="of-lhm-meta">${availableColumns < requestedColumns ? `시세 ${num(availableColumns)}/${num(requestedColumns)}봉 · ` : ''}저장 ${num(s.stored)}봉 · 재계산 ${num(s.rebuilt)}봉</span>
+    ${volumeProxyColumns > 0 ? `<span class="of-lhm-oi-proxy"><i></i>OI 미확인 · 거래량 기반 ${num(volumeProxyColumns)}봉</span>` : ''}
   </div>`;
 }
 
@@ -185,7 +192,7 @@ export function liqHeatmapChartHTML(hm, { loading = false, error = '' } = {}) {
   }
   const dotsN = hm.realLiquidations?.dots?.length || 0;
   return `<div class="of-lhm-plot" data-of-lhm-plot>
-      <canvas class="of-lhm-canvas" data-of-lhm-canvas role="img" aria-label="${esc(`${hm.symbol || ''} 추정 청산 히트맵 ${hm.columns.length}개 봉, 실제 청산 ${dotsN}건`)}"></canvas>
+      <canvas class="of-lhm-canvas" data-of-lhm-canvas role="img" aria-label="${esc(`${hm.symbol || ''} 추정 청산 히트맵 ${hm.history?.availableColumns ?? hm.columns.length}개 봉, 실제 청산 ${dotsN}점`)}"></canvas>
       <div class="of-lhm-tip" data-of-lhm-tip hidden></div>
     </div>
     ${liqHeatmapLegendHTML(hm)}`;
@@ -216,6 +223,7 @@ export function drawLiqHeatmap(canvas, hm, { width = 720, dpr = (typeof window !
     down: cssVar(canvas, '--lhm-candle-down', '#64748b'),
     mark: cssVar(canvas, '--lhm-mark', '#f8fafc'),
     labelBg: cssVar(canvas, '--lhm-label-bg', 'rgba(5,8,15,.82)'),
+    oiProxy: cssVar(canvas, '--lhm-oi-proxy', '#a5b3c3'),
   };
   const g = liqHeatmapGeometry(hm, layout);
   ctx.clearRect(0, 0, W, H);
@@ -238,6 +246,11 @@ export function drawLiqHeatmap(canvas, hm, { width = 720, dpr = (typeof window !
       }
     }
   }
+  // A time-axis strip marks the candles whose amounts were estimated using volume instead of bar OI.
+  ctx.fillStyle = col.oiProxy;
+  for (let i = 0; i < g.n; i++) {
+    if (hm.columns[i].oiBasis === 'VOLUME_PROXY') ctx.fillRect(g.xOfCol(i), PT + PH - 3, g.colW, 3);
+  }
 
   // Grid + price axis
   ctx.font = `${layout.mobile ? 9.5 : 10.5}px system-ui, sans-serif`;
@@ -259,7 +272,7 @@ export function drawLiqHeatmap(canvas, hm, { width = 720, dpr = (typeof window !
   for (let k = 0; k <= tTicks; k++) {
     const i = Math.min(g.n - 1, Math.round(((g.n - 1) * k) / tTicks));
     const c = hm.columns[i];
-    const label = c.src === 'live' ? '현재' : lhmFmtTime(c.t);
+    const label = c.src === 'live' ? '현재' : lhmFmtTime(c.t, hm.interval === '1d');
     const tw = ctx.measureText(label).width;
     const x = Math.max(PL, Math.min(PL + PW - tw, g.xCenter(i) - tw / 2));
     if (x < lastRight + 8) continue;
@@ -337,7 +350,7 @@ export function drawLiqHeatmap(canvas, hm, { width = 720, dpr = (typeof window !
   if (!(hm.realLiquidations?.dots?.length)) {
     ctx.font = `${layout.mobile ? 9.5 : 10.5}px system-ui, sans-serif`;
     ctx.textBaseline = 'top';
-    const t = '청산 기록 없음';
+    const t = hm.realLiquidations?.available ? '집계 구간 청산 0' : '실제 청산 집계 미제공';
     const tw = ctx.measureText(t).width;
     ctx.fillStyle = col.labelBg;
     ctx.fillRect(PL + 6, PT + 6, tw + 12, 18);

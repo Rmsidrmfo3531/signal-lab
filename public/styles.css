@@ -1488,6 +1488,8 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 .of-lhm-dot.short i{background:var(--lhm-short)}
 .of-lhm-dot.long i{background:var(--lhm-long)}
 .of-lhm-meta{color:var(--fc-muted)}
+.of-lhm-oi-proxy{display:inline-flex;align-items:center;gap:5px;color:var(--fc-text)}
+.of-lhm-oi-proxy i{width:18px;height:3px;background:var(--lhm-oi-proxy,#a5b3c3);border-radius:1px}
 .of-lhm-note{padding:0 12px 10px}
 .of-liq-details{border:1px solid #1e354f;border-radius:7px;padding:4px 8px}
 .of-liq-details>summary{cursor:pointer;font-size:11.5px;color:#a9c4de;padding:4px 0;min-height:24px}

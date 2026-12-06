@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWriteStore, readStore } from './persistence.mjs';
 import { fetchOrderflow, normalizeOrderflowSymbol } from './orderflow.mjs';
-import { buildLiquidationDistribution, LIQ_HEATMAP_DEFAULTS, LIQ_HEATMAP_INTERVALS } from './liq_heatmap.mjs';
+import { buildLiquidationDistribution, LIQ_HEATMAP_DEFAULTS } from './liq_heatmap.mjs';
 
 export const LIQ_ALERT_FILE = 'liq-alerts.json';
 export const LIQ_ALERT_DEFAULTS = Object.freeze({
@@ -65,7 +65,8 @@ export function parseLiqAlertConfig(env = {}, { telegramConfigured = false } = {
   const d = LIQ_ALERT_DEFAULTS;
   const off = OFF_RE.test(String(env.LIQ_ALERTS ?? '').trim());
   const list = String(env.LIQ_ALERT_SYMBOLS ?? '').split(/[\s,]+/).filter(s => /^[A-Za-z0-9]{2,25}(?:[-_]?USDT)?$/i.test(s)).map(s => normalizeOrderflowSymbol(s)).filter(s => /^[A-Z0-9]{4,25}$/.test(s));
-  const interval = Object.hasOwn(LIQ_HEATMAP_INTERVALS, String(env.LIQ_ALERT_TF ?? '').trim()) ? String(env.LIQ_ALERT_TF).trim() : d.interval;
+  const configuredInterval = String(env.LIQ_ALERT_TF ?? '').trim();
+  const interval = ['15m', '1h', '4h'].includes(configuredInterval) ? configuredInterval : d.interval;
   const proximityPct = clamp(env.LIQ_ALERT_PROXIMITY_PCT, 0.2, 3, d.proximityPct);
   const rearmPct = clamp(env.LIQ_ALERT_REARM_PCT, proximityPct + d.armExtraPct, 10, Math.max(d.rearmPct, proximityPct + d.armExtraPct));
   const cfg = {

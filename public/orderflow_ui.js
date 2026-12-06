@@ -4,7 +4,8 @@
 // liquidation map and the market-wide anomaly radar. Display only: nothing here places or changes an order.
 // Pure rendering helpers are exported for unit tests; DOM bindings initialize automatically in browser.
 
-import { LIQ_HM_INTERVALS, LIQ_HM_NOTE, liqHeatmapChartHTML, liqHeatmapTooltipHTML, liqHeatmapHitTest, drawLiqHeatmap } from './liq_heatmap_ui.js';
+import { LIQ_HM_NOTE, liqHeatmapChartHTML, liqHeatmapTooltipHTML, liqHeatmapHitTest, drawLiqHeatmap } from './liq_heatmap_ui.js';
+import { LIQ_HM_DEFAULT_INTERVAL, LIQ_HM_INTERVALS, liqHeatmapRanges, liqHeatmapRangeLabel, resolveLiqHeatmapRange } from './liq_heatmap_ranges.js';
 import { LIQ_VIEWS, liqDistViewHTML, liqDistSvg, liqDistTooltipHTML, liqAlertLineHTML } from './liq_dist_ui.js';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -663,9 +664,9 @@ export function orderflowLiqMagnetsHTML(liqMap) {
 /**
  * 추정 청산맵 card: '분포' (default; KPI cards, price-bucket bars, TOP 5 tables — liq_dist_ui.js, user 2026-12-02 09:59)
  * or '히트맵' (Coinglass-style time × price, real liquidation dots — liq_heatmap_ui.js). Both read GET /api/liq-heatmap of
- * the screen's symbol and the card's bar interval (15m/1h/4h). Display only.
+ * the screen's symbol and the card's bar interval. The heatmap also selects a history range. Display only.
  */
-export function orderflowLiqHeatmapCardHTML({ liqHm = null, interval = '1h', loading = false, error = '', view = 'dist', symbol = '', distWidth = 720 } = {}) {
+export function orderflowLiqHeatmapCardHTML({ liqHm = null, interval = LIQ_HM_DEFAULT_INTERVAL, range = null, loading = false, error = '', view = 'dist', symbol = '', distWidth = 720 } = {}) {
   const v = view === 'heatmap' ? 'heatmap' : 'dist';
   const ivBtns = LIQ_HM_INTERVALS.map(([k, lbl]) =>
     `<button type="button" class="of-fc-tab${interval === k ? ' active' : ''}" data-of-lhm-iv="${k}" aria-pressed="${interval === k}">${lbl}</button>`
@@ -673,7 +674,10 @@ export function orderflowLiqHeatmapCardHTML({ liqHm = null, interval = '1h', loa
   const viewBtns = LIQ_VIEWS.map(([k, lbl]) =>
     `<button type="button" class="of-fc-tab${v === k ? ' active' : ''}" data-of-lhm-view="${k}" aria-pressed="${v === k}">${lbl}</button>`
   ).join('');
-  const cols = liqHm?.columns?.length || 0;
+  const activeRange = range ?? liqHeatmapRanges(interval)[0];
+  const rangeBtns = v === 'heatmap' ? liqHeatmapRanges(interval).map(k =>
+    `<button type="button" class="of-fc-tab${activeRange === k ? ' active' : ''}" data-of-lhm-range="${k}" aria-pressed="${activeRange === k}">${liqHeatmapRangeLabel(k)}</button>`
+  ).join('') : '';
   const ivLabel = (LIQ_HM_INTERVALS.find(([k]) => k === (liqHm?.interval || interval)) || [])[1] || '';
   const dist = liqHm?.distribution || null;
   const sub = v === 'dist'
@@ -684,13 +688,14 @@ export function orderflowLiqHeatmapCardHTML({ liqHm = null, interval = '1h', loa
     : liqHeatmapChartHTML(liqHm, { loading, error });
   const note = v === 'dist'
     ? `※ ${LIQ_HM_NOTE}. 최근 ${esc(dist?.lookbackBars || 72)}봉(${esc(ivLabel)}) 거래량·미결제약정·롱/숏 비율로 100x·50x·25x·10x·5x 레버리지 청산가를 추정하고, 그 뒤 가격이 이미 지나간 청산가는 12%만 남깁니다${dist?.spanPct ? ` (현재가 ±${esc(dist.spanPct)}% · ${esc((dist.bins || []).length)}칸)` : ''}.`
-    : `※ ${LIQ_HM_NOTE}. 공개 OHLCV·거래량·OI·롱/숏 기울기로 봉마다 그 시점까지의 청산가 밀집을 추정합니다${cols ? ` (최근 ${cols - (liqHm.columns.at(-1)?.src === 'live' ? 1 : 0)}봉 + 현재)` : ''}. 점은 Gate.io 봉 단위 실제 강제청산 합계이며 가격 위치는 봉 저가(롱)·고가(숏) 근사입니다.`;
+    : `※ ${LIQ_HM_NOTE}. 재계산한 봉은 최신 롱·숏 비율을 사용합니다. 점은 Gate.io의 봉별 강제청산 합계이며 위치는 봉 저가(롱)·고가(숏)에 표시합니다.`;
   return `<section class="of-lhm-card" aria-label="추정 청산맵">
     <div class="of-card-head">
       <h4>추정 청산맵 <small>${sub}</small></h4>
       <div class="of-lhm-toggles">
         <div class="of-fc-span-toggle" role="group" aria-label="청산맵 보기">${viewBtns}</div>
         <div class="of-fc-span-toggle" role="group" aria-label="청산맵 봉 단위">${ivBtns}</div>
+        ${rangeBtns ? `<div class="of-fc-span-toggle" role="group" aria-label="청산맵 조회 기간">${rangeBtns}</div>` : ''}
       </div>
     </div>
     <div class="of-lhm-body${v === 'dist' ? ' lqd-body' : ''}" data-of-lhm-wrap>${body}</div>
@@ -970,6 +975,7 @@ export function orderflowHTML(data, {
   whaleZones = [],
   liqHm = null,
   liqHmInterval = '1h',
+  liqHmRange = null,
   liqHmLoading = false,
   liqHmError = '',
   liqHmView = 'dist',
@@ -1134,7 +1140,7 @@ export function orderflowHTML(data, {
     </div>
   </div>`;
   const hmForSym = liqHm?.symbol === activeSym ? liqHm : null;
-  const liqHeatmapCard = `<div class="of-lhm-section">${orderflowLiqHeatmapCardHTML({ liqHm: hmForSym, interval: liqHmInterval, loading: liqHmLoading, error: hmForSym ? '' : liqHmError, view: liqHmView, symbol: activeSym, distWidth: lqdWidth })}</div>`;
+  const liqHeatmapCard = `<div class="of-lhm-section">${orderflowLiqHeatmapCardHTML({ liqHm: hmForSym, interval: liqHmInterval, range: liqHmRange, loading: liqHmLoading, error: hmForSym ? '' : liqHmError, view: liqHmView, symbol: activeSym, distWidth: lqdWidth })}</div>`;
 
   return `${controls}${error ? `<div class="venues-status warn" style="margin:8px 18px">${esc(error)}</div>` : ''}${firechartCard}${verdictBanner}${kpis}${liqHeatmapCard}${mainGrid}${radarBox}`;
 }
@@ -1144,6 +1150,9 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
   const host = document.getElementById('orderflowRoot');
   if (host) {
     const readLS = (k, fb) => { try { return localStorage.getItem(k) || fb; } catch { return fb; } };
+    const savedInterval = readLS('sl_of_lhm_iv', LIQ_HM_DEFAULT_INTERVAL);
+    const initialInterval = liqHeatmapRanges(savedInterval).length ? savedInterval : LIQ_HM_DEFAULT_INTERVAL;
+    const readLiqHmRange = interval => (resolveLiqHeatmapRange(interval, readLS(`sl_of_lhm_range_${interval}`, null)) ?? resolveLiqHeatmapRange(interval)).range;
     const state = {
       symbol: readLS('sl_of_symbol', 'BTCUSDT'),
       range: readLS('sl_of_range', 'LIVE'),
@@ -1167,7 +1176,8 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
       whaleZonesSymbol: '',
       whaleZonesMissingUntil: 0,
       liqHm: null,
-      liqHmInterval: (() => { const v = readLS('sl_of_lhm_iv', '1h'); return LIQ_HM_INTERVALS.some(([k]) => k === v) ? v : '1h'; })(),
+      liqHmInterval: initialInterval,
+      liqHmRange: readLiqHmRange(initialInterval),
       liqHmLoading: false,
       liqHmError: '',
       liqHmLayout: null,
@@ -1297,19 +1307,24 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
       void loadLiqHeatmap();
     }
 
-    // 추정 청산 히트맵 (GET /api/liq-heatmap): same symbol as the screen, its own bar interval; read on every screen load.
+    // 추정 청산 히트맵 uses the current symbol, with its own bar interval and history range.
     async function loadLiqHeatmap() {
       const sym = state.data?.symbol || state.symbol;
       const iv = state.liqHmInterval;
+      const range = state.liqHmRange;
       if (!sym) return;
       const req = (state.liqHmReq = (state.liqHmReq || 0) + 1);
       state.liqHmLoading = true;
       try {
-        const res = await fetch(`/api/liq-heatmap?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(iv)}`, { cache: 'no-store' });
+        const params = new URLSearchParams({ symbol: sym, interval: iv, range });
+        const res = await fetch(`/api/liq-heatmap?${params}`, { cache: 'no-store' });
         const body = await res.json().catch(() => ({}));
         if (!res.ok || !body.ok) throw new Error(body.error || `HTTP ${res.status}`);
         if (req !== state.liqHmReq) return;
-        if ((state.data?.symbol || state.symbol) === body.symbol && state.liqHmInterval === iv) { state.liqHm = body; state.liqHmError = ''; }
+        if ((state.data?.symbol || state.symbol) === body.symbol && state.liqHmInterval === iv && state.liqHmRange === range) {
+          state.liqHm = body;
+          state.liqHmError = '';
+        }
       } catch (e) {
         if (req !== state.liqHmReq) return;
         state.liqHmError = e?.message || '청산 히트맵 조회 실패';
@@ -1422,9 +1437,17 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
         return;
       }
       const lhmIv = e.target.closest('[data-of-lhm-iv]');
-      if (lhmIv) {
-        state.liqHmInterval = lhmIv.dataset.ofLhmIv;
-        try { localStorage.setItem('sl_of_lhm_iv', state.liqHmInterval); } catch {}
+      const lhmRange = e.target.closest('[data-of-lhm-range]');
+      if (lhmIv || lhmRange) {
+        const interval = lhmIv?.dataset.ofLhmIv || state.liqHmInterval;
+        const range = lhmRange?.dataset.ofLhmRange || readLiqHmRange(interval);
+        if (state.liqHmInterval === interval && state.liqHmRange === range && state.liqHm) return;
+        state.liqHmInterval = interval;
+        state.liqHmRange = range;
+        try {
+          localStorage.setItem('sl_of_lhm_iv', interval);
+          localStorage.setItem(`sl_of_lhm_range_${interval}`, range);
+        } catch {}
         state.liqHm = null;
         state.liqHmError = '';
         render();

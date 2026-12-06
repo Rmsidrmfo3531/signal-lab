@@ -278,9 +278,11 @@ export function analyzeOrderflowSeries({
     const delta = buyVol - sellVol;
     const deltaNorm = tot > 0 ? delta / tot : 0;
     cvd += delta;
-    const oi = oiMap.get(c.t) ?? oiMap.get(Math.floor(c.t / intervalMs) * intervalMs) ?? lastOi;
+    const barT = Math.floor(c.t / intervalMs) * intervalMs;
+    const historicalOi = oiMap.get(c.t) ?? oiMap.get(barT);
+    const oi = historicalOi ?? lastOi;
     if (oi != null && oi > 0) lastOi = oi;
-    const liq = liqMap.get(c.t) ?? liqMap.get(Math.floor(c.t / intervalMs) * intervalMs) ?? { longUsd: 0, shortUsd: 0 };
+    const liq = liqMap.get(c.t) ?? liqMap.get(barT);
     return {
       t: c.t,
       o: num(c.o),
@@ -296,8 +298,10 @@ export function analyzeOrderflowSeries({
       deltaNorm: round(deltaNorm, 4) ?? 0,
       cvd: Math.round(cvd),
       oiUsd: lastOi != null ? Math.round(lastOi) : null,
-      longLiqUsd: Math.round(num(liq.longUsd)),
-      shortLiqUsd: Math.round(num(liq.shortUsd)),
+      hasHistoricalOi: historicalOi > 0,
+      hasActualLiq: liq != null,
+      longLiqUsd: Math.round(num(liq?.longUsd)),
+      shortLiqUsd: Math.round(num(liq?.shortUsd)),
     };
   });
 
@@ -559,7 +563,9 @@ async function fetchGateLiquidations(symbol, interval, limit, { fetcher, gateBas
     if (Array.isArray(arr)) {
       for (const r of arr) {
         const t = num(r.time) * 1000;
-        if (t > 0) liqMap.set(t, { longUsd: num(r.long_liq_usd), shortUsd: num(r.short_liq_usd) });
+        if (t > 0 && (r.long_liq_usd != null || r.short_liq_usd != null)) {
+          liqMap.set(t, { longUsd: num(r.long_liq_usd), shortUsd: num(r.short_liq_usd) });
+        }
       }
     }
   } catch {}
@@ -666,7 +672,9 @@ async function fetchFromGate(symbol, interval, limit, { fetcher, gateBase }) {
       if (num(r.open_interest_usd) > 0) oiMap.set(t, num(r.open_interest_usd));
       if (num(r.lsr_account) > 0) lsrMap.set(t, num(r.lsr_account));
       if (num(r.top_lsr_size) > 0) topLsrMap.set(t, num(r.top_lsr_size));
-      liqMap.set(t, { longUsd: num(r.long_liq_usd), shortUsd: num(r.short_liq_usd) });
+      if (r.long_liq_usd != null || r.short_liq_usd != null) {
+        liqMap.set(t, { longUsd: num(r.long_liq_usd), shortUsd: num(r.short_liq_usd) });
+      }
       if (r.last_funding_rate != null) latestFunding = num(r.last_funding_rate);
     }
   }

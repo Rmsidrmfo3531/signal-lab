@@ -80,7 +80,7 @@ test('rebuilt heatmap column = estimateLiquidationMap (unchanged formula) on the
   assert.equal(hm.liquidationMap, live, 'labels come from the live estimate');
 });
 
-test('real liquidation dots: per-bar totals at bar low (long) / high (short); none → empty list and 청산 기록 없음', () => {
+test('real liquidation dots: per-bar totals at bar low (long) / high (short); missing source → no coverage', () => {
   const series = fakeSeries();
   const dots = realLiquidationDots(series, { intervalMs: H });
   assert.ok(dots.length > 0);
@@ -100,8 +100,30 @@ test('real liquidation dots: per-bar totals at bar low (long) / high (short); no
   assert.ok(hm.realLiquidations.dots.every(d => d.t >= hm.columns[0].t), 'only bars inside the shown window');
   const noSource = buildLiquidationHeatmap({ series, interval: '1h', hasActualLiq: false });
   assert.deepEqual(noSource.realLiquidations.dots, []);
-  assert.match(liqHeatmapLegendHTML(noSource), /청산 기록 없음/);
-  assert.match(liqHeatmapLegendHTML(hm), new RegExp(`실제 청산 ${hm.realLiquidations.dots.length}건`));
+  assert.match(liqHeatmapLegendHTML(noSource), /실제 청산 집계 미제공/);
+  assert.match(liqHeatmapLegendHTML(hm), new RegExp(`실제 청산 ${hm.realLiquidations.dots.length}점`));
+});
+
+test('range keeps missing candle slots blank and marks volume proxies without using carried or current OI', () => {
+  const series = fakeSeries(80, { liq: false });
+  const last = series.at(-1);
+  last.oiUsd = 9e12;
+  last.hasHistoricalOi = false;
+  series.at(-3).hasActualLiq = true; // a reported zero, distinct from a missing record
+  const gap = series.splice(-2, 1)[0];
+  const expected = estimateLiquidationMap({ candles: series.slice(-72), markPrice: last.c, oiUsd: 0 });
+  assert.deepEqual(rebuildColumnMap(series, series.length - 1), expected);
+  const hm = buildLiquidationHeatmap({ series, range: '3d', currentBarT: last.t + H, hasActualLiq: true });
+  const slot = hm.columns.findIndex(c => c.t === gap.t);
+  assert.equal(hm.columns[slot].src, 'missing');
+  assert.ok(hm.shortUsd[slot].every(usd => usd === 0));
+  assert.equal(hm.columns.at(-1).oiBasis, 'VOLUME_PROXY');
+  assert.deepEqual(hm.history, { requestedColumns: 72, availableColumns: 71, volumeProxyColumns: 1 });
+  assert.equal(hm.realLiquidations.coveredColumns, 1);
+  assert.equal(hm.realLiquidations.dots.length, 0);
+  assert.match(liqHeatmapLegendHTML(hm), /집계 구간 청산 0[\s\S]*시세 71\/72봉[\s\S]*OI 미확인/);
+  assert.match(liqHeatmapTooltipHTML({ src: 'missing', t: gap.t }, hm), /시세 데이터 없음/);
+  assert.match(liqHeatmapTooltipHTML({ ...hm.columns.at(-1), kind: 'cell' }, hm), /OI 미확인 · 거래량 기반/);
 });
 
 test('empty / too short data: heatmap says so and the screen shows no chart (no throw)', () => {
@@ -278,7 +300,7 @@ test('drawLiqHeatmap paints cells, candles, the mark, both labels and every dot 
   // No real data: the canvas says so.
   calls.text = [];
   drawLiqHeatmap(canvas, buildLiquidationHeatmap({ series, interval: '1h', liquidationMap: live, hasActualLiq: false }), { width: 700, dpr: 1 });
-  assert.ok(calls.text.includes('청산 기록 없음'));
+  assert.ok(calls.text.includes('실제 청산 집계 미제공'));
 });
 
 test('#orderflow screen: 추정 청산맵 card (분포 default / 히트맵 view), summary list only as a fallback, estimate note kept', () => {
@@ -304,6 +326,10 @@ test('#orderflow screen: 추정 청산맵 card (분포 default / 히트맵 view)
   assert.match(heat, /data-of-lhm-canvas/);
   assert.match(heat, /실제 숏 청산/);
   assert.match(heat, /data-of-lhm-iv="4h"/);
+  assert.match(heat, /data-of-lhm-range="3d" aria-pressed="true"/);
+  const daily = orderflowHTML(data, { liqHmInterval: '1d', liqHmRange: '180d', liqHmView: 'heatmap' });
+  assert.match(daily, /data-of-lhm-iv="5m"[\s\S]*data-of-lhm-iv="1d" aria-pressed="true"/);
+  assert.match(daily, /data-of-lhm-range="30d"[\s\S]*data-of-lhm-range="90d"[\s\S]*data-of-lhm-range="180d" aria-pressed="true"/);
   assert.doesNotMatch(heat, /data-lqd-svg/);
   assert.match(heat, /추정치이며 거래소 실제 포지션 자료가 아닙니다/);
   // Heatmap of another symbol (switching) is not shown; summary falls back to the screen's estimate and its 9-row list.

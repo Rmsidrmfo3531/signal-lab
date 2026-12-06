@@ -48,7 +48,7 @@ globalThis.fetch = async (input, options) => {
   }
   if (isBinanceFut && u.pathname === '/futures/data/openInterestHist') {
     const ms = IV[u.searchParams.get('period')] || 3_600_000;
-    const limit = Number(u.searchParams.get('limit')) || 30;
+    const limit = Math.min(Number(u.searchParams.get('limit')) || 30, 30 * IV['1d'] / ms);
     return respond(liqFixtureBars(ms, limit).map((b, i) => ({ timestamp: b.t, sumOpenInterestValue: String(7.5e9 + i * 1.2e7) })));
   }
   if (isBinanceFut && /LongShort/.test(u.pathname)) {
@@ -60,7 +60,7 @@ globalThis.fetch = async (input, options) => {
   }
   if (isGateStats) {
     const ms = IV[u.searchParams.get('interval')] || 3_600_000;
-    const limit = Number(u.searchParams.get('limit')) || 100;
+    const limit = Math.min(Number(u.searchParams.get('limit')) || 100, ms === IV['1d'] ? 40 : 400);
     const none = process.env.MOCK_LIQ_NO_LIQ === '1';
     return respond(liqFixtureBars(ms, limit).map(b => ({ time: b.t / 1000, long_liq_usd: none ? 0 : b.longLiq, short_liq_usd: none ? 0 : b.shortLiq, open_interest_usd: 7.5e9 })));
   }
