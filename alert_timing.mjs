@@ -23,9 +23,12 @@ export function scheduleAligned(fn,{periodMs,offsetMs=2000,enabled=true,now=()=>
  setTimer=(f,ms)=>{const t=setTimeout(f,ms);t.unref?.();return t},clearTimer=t=>clearTimeout(t),
  setRepeat=(f,ms)=>{const t=setInterval(f,ms);t.unref?.();return t},clearRepeat=t=>clearInterval(t)}={}){
  if(!enabled){const t=setRepeat(()=>{try{void fn()}catch{}},periodMs);return {stop:()=>clearRepeat(t),nextAt:()=>null,aligned:false}}
- let timer=null,stopped=false,at=nextAlignedAt(now(),periodMs,offsetMs);
- const arm=()=>{if(stopped)return;at=nextAlignedAt(now(),periodMs,offsetMs);timer=setTimer(run,Math.max(0,at-now()))};
- const run=()=>{if(stopped)return;arm();try{const r=fn();if(r&&typeof r.catch==='function')r.catch(()=>{})}catch{}};
+ const p=Math.max(1,Math.round(periodMs));
+ let timer=null,stopped=false,at=nextAlignedAt(now(),periodMs,offsetMs),last=null;
+ // A timer that fires before its wall-clock time (the system clock was set back after it was armed) would find the slot
+ // it is running still ahead and run it again: the slot just run is never scheduled twice (review 2026-12-06).
+ const arm=()=>{if(stopped)return;let next=nextAlignedAt(now(),periodMs,offsetMs);if(next===last)next+=p;at=next;timer=setTimer(run,Math.max(0,at-now()))};
+ const run=()=>{if(stopped)return;last=at;arm();try{const r=fn();if(r&&typeof r.catch==='function')r.catch(()=>{})}catch{}};
  timer=setTimer(run,Math.max(0,at-now()));
  return {stop:()=>{stopped=true;if(timer)clearTimer(timer)},nextAt:()=>at,aligned:true};
 }

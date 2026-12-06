@@ -258,3 +258,71 @@ test('server wiring: cache-first readers, live 1H/4H closes into the cache, alig
  // The scalp decision source stays BingX REST unless switched.
  assert.match(server,/SCALP_KLINE_SOURCE=String\(process\.env\.SCALP_KLINE_SOURCE\|\|'BINGX_REST'\)/);
 });
+
+// ---- 검수 반영 (review 2026-12-06) ----
+test('review: a REST copy read before the close is not stored as a closed candle and the final stream candle is served',async()=>{
+ // server.mjs binance() hands out a kline copy for 54 s (1h) / 170 s (4h) / 20 s (5m) and a pending read to later callers:
+ // read at 07:59:30, used at 08:00:02, its last row (the 07:00 candle as of 07:59:30) looks closed by the clock.
+ const close=Date.parse('2026-12-06T08:00:00Z'),now=close+2000;
+ const stale=restRows(H1,close-30000,200);
+ const final07=[...stale.at(-1)];final07[2]=(Number(final07[2])+5).toFixed(4);final07[4]=(Number(final07[4])+4).toFixed(4);final07[5]='9999.000';
+ const cache=new KlineCache({now:()=>now});
+ const first=await closedCandlesFirst({cache,symbol:'ETHUSDT',interval:'1h',limit:200,now,rest:async()=>stale});
+ assert.equal(first.source,'REST');assert.deepEqual([...first],stale,'the REST rows themselves are returned unchanged');
+ assert.equal(cache.closed('ETHUSDT','1h',199,now),null,'the partial 07:00 candle is not served from the cache');
+ assert.equal(cache.lastClosed('ETHUSDT','1h')[0],stale.at(-2)[0]);
+ const s=new BinanceKlineStream({cache,WebSocketImpl:FakeWS,now:()=>now});
+ assert.equal(s.ingestEvent(streamEvent('ETHUSDT','1h',final07)),true,'the final stream candle is taken');
+ const hit=cache.closed('ETHUSDT','1h',199,now);
+ assert.equal(hit.length,199);assert.deepEqual(hit.at(-1),klineRowFromStream(streamEvent('ETHUSDT','1h',final07).k));
+ // A fresh read after the close (in-progress 08:00 candle last) still seeds every closed candle.
+ const fresh=new KlineCache({now:()=>now});fresh.seed('ETHUSDT','1h',restRows(H1,now,200),now);
+ assert.equal(fresh.closed('ETHUSDT','1h',199,now).length,199);
+});
+
+test('review: a timer that fires before its wall-clock time (clock set back) does not run the same slot twice',async()=>{
+ const c=clockTimers(Date.parse('2026-12-06T07:42:30Z')),runs=[];let setBack=true;
+ const job=scheduleAligned(()=>{runs.push(c.t)},{periodMs:60000,offsetMs:2000,now:c.now,
+  // The system clock goes back 1.5 s once while the first timer is armed: it fires when Date.now() reads 07:43:00.500.
+  setTimer:(fn,ms)=>{const back=setBack?1500:0;setBack=false;return c.set(fn,Math.max(0,ms-back))},clearTimer:c.clear});
+ await c.advance(60000);
+ job.stop();
+ // Before: 07:43:00.500 (early) and again 07:43:02 for the same slot. Now: the next run is the next minute's slot.
+ assert.ok(runs.length>=1);
+ for(let i=1;i<runs.length;i++)assert.ok(runs[i]-runs[i-1]>=50000,`the same slot ran twice: ${runs.map(t=>new Date(t).toISOString()).join(', ')}`);
+ // A large step back (more than one period) keeps following the wall-clock grid instead of pausing.
+ const d=clockTimers(Date.parse('2026-12-06T07:42:30Z')),runs2=[];let stepped=false;
+ const job2=scheduleAligned(()=>{runs2.push(d.t);if(!stepped){stepped=true;d.t-=10*60000}},{periodMs:60000,offsetMs:2000,now:d.now,setTimer:d.set,clearTimer:d.clear});
+ await d.advance(3*60000);job2.stop();
+ assert.ok(runs2.length>=3,'still runs every minute after the clock went back 10 minutes');
+});
+
+test('review: checkDaily runs one at a time (the daily report waits in the Telegram lane longer than its 60 s period)',async()=>{
+ const server=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
+ const start=server.indexOf(' let dailyBusy=false;'),end=server.indexOf(' cvdSrMonitor=new CvdSrAlertMonitor(');
+ assert.ok(start>0&&end>start);
+ let calls=0,release;
+ const ctx={console,venuePositionsReader:null,realCopyPositions:()=>[],realScalpPositions:()=>[],copyTrader:{store:{closed:[]},funds:null},manualLedger:null,dailyPnl:null,
+  accountAlerts:{checkDailyReport:()=>{calls++;return new Promise(r=>{release=r})}}};
+ const vm=await import('node:vm');vm.runInNewContext(server.slice(start,end)+'\nthis.checkDaily=checkDaily;',ctx);
+ const first=ctx.checkDaily();await new Promise(r=>setImmediate(r));
+ await ctx.checkDaily();assert.equal(calls,1,'the next minute does not start a second report while the first is being sent');
+ release({sent:true});await first;
+ const again=ctx.checkDaily();await new Promise(r=>setImmediate(r));assert.equal(calls,2,'runs again once the first finished');release({sent:false});await again;
+});
+
+test('review: every trade-ledger notice uses the trade lane, so an entry notice is not overtaken by its own exit',async()=>{
+ const server=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
+ const line=server.match(/const tradeAlertPriority=[^\n]*/)?.[0];assert.ok(line);
+ const tradeAlertPriority=new Function('TELEGRAM_PRIORITY',line+';return tradeAlertPriority')(TELEGRAM_PRIORITY);
+ // Signal strategy (live_telegram.mjs), copy and real-account scalp event types, including the safety notices.
+ for(const type of ['PROTECTED','PROTECTION_RECOVERED','STOP_TO_BREAKEVEN','PARTIAL_EXIT','SETTLED','KILL_SWITCH','CUT_PENDING','CLOSED','OPENED','DAILY_LOSS_LIMIT','CANCEL_FAILED','ARMED'])
+  assert.equal(tradeAlertPriority(type),TELEGRAM_PRIORITY.TRADE,type);
+ const c=clockTimers(1_000_000),sent=[];
+ const q=new TelegramPriorityQueue({gapMs:1050,now:c.now,sleep:ms=>new Promise(r=>c.set(r,ms))});
+ const send=name=>()=>{sent.push(name);return {ok:true}};
+ const p=[q.enqueue(send('info1'),{key:'1|chat'}),q.enqueue(send('info2'),{key:'1|chat'}),
+  q.enqueue(send('PROTECTED'),{key:'1|chat',priority:tradeAlertPriority('PROTECTED')}),q.enqueue(send('SETTLED'),{key:'1|chat',priority:tradeAlertPriority('SETTLED')})];
+ await Promise.resolve();await c.advance(10000);await Promise.all(p);
+ assert.ok(sent.indexOf('PROTECTED')<sent.indexOf('SETTLED'),sent.join(','));
+});

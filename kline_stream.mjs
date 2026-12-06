@@ -103,11 +103,15 @@ export class KlineCache{
   e.ws.set(t,row);if(e.ws.size>8)e.ws.delete(e.ws.keys().next().value);
   this.wsBars++;this.#recount(e,interval);return true;
  }
- /** REST rows (as /fapi/v1/klines returns them, the in-progress candle included): the closed ones are merged in.
-  * A candle the stream already gave is compared (verification) and the REST value is kept. */
+ /** REST rows (as /fapi/v1/klines without endTime returns them, the in-progress candle included): the closed ones are
+  * merged in. A candle the stream already gave is compared (verification) and the REST value is kept.
+  * The last row is never stored: it is the candle that was in progress when the read was made, and `closeTime < now`
+  * cannot tell, because the rows can be older than `now` (server.mjs binance() hands out a kline copy for 20-170 s and
+  * a pending read to later callers; a read at the boundary may not have rolled over). Stored, such a partial candle
+  * would be served as closed and would push the final stream candle aside (review 2026-12-06). */
  seed(symbol,interval,rows,now=this.now()){
   const I=intervalMs(interval);if(!I||!Array.isArray(rows)||this.disabled)return 0;
-  const closed=rows.filter(r=>Array.isArray(r)&&Number.isSafeInteger(Number(r[0]))&&Number(r[6])<now);
+  const closed=rows.slice(0,-1).filter(r=>Array.isArray(r)&&Number.isSafeInteger(Number(r[0]))&&Number(r[6])<now);
   if(!closed.length)return 0;
   const e=this.#entry(symbol,interval,true),byTime=new Map(e.rows.map(r=>[Number(r[0]),r]));
   for(const r of closed){

@@ -315,7 +315,13 @@ const klineStream=new BinanceKlineStream({cache:klineCache,enabled:KLINE_STREAM_
 const telegramQueue=telegramPriorityEnabled(process.env)?new TelegramPriorityQueue({gapMs:1050}):null;
 const telegramBotIds=new Map();
 const telegramLane=(token,chat)=>{let id=telegramBotIds.get(token);if(id==null){id=telegramBotIds.size+1;telegramBotIds.set(token,id)}return id+'|'+String(chat??'')};
-const tradeAlertPriority=type=>/OPEN|FILL|CLOS|EXIT|STOP|TAKE_PROFIT|LIQUID|ADDED|REDUCED|SETTLED|ENTRY/.test(String(type||''))?TELEGRAM_PRIORITY.TRADE:TELEGRAM_PRIORITY.NORMAL;
+// Every event of the trade ledgers (copyNotice, scalpLiveNotice, liveTelegramNotice) goes in the trade lane, so one
+// position's messages keep their order (FIFO within a priority): by type name, the signal strategy's entry notice
+// PROTECTED, the copy's CUT_PENDING and the safety notices KILL_SWITCH / DAILY_LOSS_LIMIT / CANCEL_FAILED were information
+// messages while the exits that follow them (SETTLED, PARTIAL_EXIT, CLOSED, ...) were trade messages and could be sent
+// first (review 2026-12-06). The type is kept as the argument for the callers; information messages (account alerts,
+// calendar, CVD fallback, external signals) still use the default NORMAL.
+const tradeAlertPriority=_type=>TELEGRAM_PRIORITY.TRADE;
 let rawMarketTickers=[];
 let marketStatsReceivedAt=0,marketStatsPending=null;
 const profiles=new VolumeProfileCollector({request:url=>binance(url,0)});
@@ -1324,8 +1330,13 @@ async function runRealPanicFlat(confirm){
   }catch(e){console.warn('[ALERTS]',e.message)}
   finally{riskAndRoiBusy=false}
  };
+ // One run at a time (review 2026-12-06): checkDailyReport marks the day only after its send returns, and with the
+ // Telegram lane that send can wait longer than the 60 s period (or the startup run lands next to the aligned one),
+ // so a second run would send the same daily report again.
+ let dailyBusy=false;
  const checkDaily=async()=>{
-  if(!accountAlerts)return;
+  if(!accountAlerts||dailyBusy)return;
+  dailyBusy=true;
   try{
    const v=venuePositionsReader?await venuePositionsReader.snapshot(realCopyPositions(),realScalpPositions()):null;
    await accountAlerts.checkDailyReport({
@@ -1334,6 +1345,7 @@ async function runRealPanicFlat(confirm){
     openCount:Array.isArray(v?.venuePositions)?v.venuePositions.length:0,
    });
   }catch(e){console.warn('[ALERTS DAILY]',e.message)}
+  finally{dailyBusy=false}
  };
  cvdSrMonitor=new CvdSrAlertMonitor({
   directory:storage.dir,
