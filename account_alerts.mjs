@@ -484,7 +484,9 @@ export class AccountAlerts{
   const list=Array.isArray(positions)?positions:[];
   if(!list.length)return {sent:false,reason:'NO_POSITIONS'};
   const intervalMs=(this.store.positionSummaryIntervalMin||ACCOUNT_ALERTS_DEFAULTS.positionSummaryIntervalMin)*60000;
-  if(!force&&this.store.lastPositionSummaryAt!=null&&now-this.store.lastPositionSummaryAt<intervalMs)
+  // One summary per clock slot (user 2026-12-06 "4시 42분 00초에 갱신되어야하는데 거의 4시 42분 50초"): due once a new
+  // interval slot (KST-aligned minute / n minutes) has started, so it never drifts through the minute.
+  if(!force&&this.store.lastPositionSummaryAt!=null&&Math.floor(now/intervalMs)<=Math.floor(this.store.lastPositionSummaryAt/intervalMs))
    return {sent:false,reason:'COOLDOWN'};
   const sig=list.map(p=>`${displaySymbol(p?.symbol||p?.venueSymbol||'')}|${String(p?.direction||p?.side||'').toUpperCase()}`).sort().join(',');
   const hasTotal=list.some(p=>p?.unrealized!=null&&Number.isFinite(Number(p.unrealized)));

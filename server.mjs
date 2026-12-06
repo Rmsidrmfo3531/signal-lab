@@ -1305,6 +1305,20 @@ async function runRealPanicFlat(confirm){
   sendText:sendTradeTelegram,
   log:(...a)=>console.log('[REAL_TRAIL]',...a),
  });
+ // Manual positions carry what their partial closes already realized (fees and funding included, user 2026-11-30).
+ const summaryPositions=positions=>positions.map(p=>{const r=p.origin==='manual'?manualLedger?.store.positions[`${p.venueSymbol}|${p.direction}`]?.realizedOpen:null;return r?{...p,realizedOpen:r}:p});
+ // 💼 포지션 summary right after each minute (user 2026-12-06): a fresh venue read at :00 + 1 s, then the send.
+ let summaryBusy=false;
+ const checkSummaryOnTheMinute=async()=>{
+  if(summaryBusy||!venuePositionsReader||!accountAlerts)return;
+  summaryBusy=true;
+  try{
+   const v=await venuePositionsReader.snapshot(realCopyPositions(),realScalpPositions(),{freshAfter:Date.now()-500});
+   const positions=Array.isArray(v?.venuePositions)&&!v.venuePositionsError?v.venuePositions:null;
+   if(positions)await accountAlerts.checkPositionSummary({positions:summaryPositions(positions),dailyByDay:dailyPnl?.status()?.byDay??null});
+  }catch(e){console.warn('[ALERTS] summary',e.message)}
+  finally{summaryBusy=false}
+ };
  let riskAndRoiBusy=false;
  const checkRiskAndRoi=async()=>{
   if(riskAndRoiBusy||!venuePositionsReader||!accountAlerts)return;
@@ -1319,7 +1333,8 @@ async function runRealPanicFlat(confirm){
    await accountAlerts.checkRisk({equityUSD:eq,positions,skipMarginAlert:Boolean(realMarginAlert)});
    await accountAlerts.checkPositions({positions});
    // Manual positions carry what their partial closes already realized (fees and funding included, user 2026-11-30).
-   await accountAlerts.checkPositionSummary({positions:positions.map(p=>{const r=p.origin==='manual'?manualLedger?.store.positions[`${p.venueSymbol}|${p.direction}`]?.realizedOpen:null;return r?{...p,realizedOpen:r}:p}),dailyByDay:dailyPnl?.status()?.byDay??null});
+   // The position summary runs on its own clock-aligned timer below (:00 + 1 s); this 15 s loop only covers ALIGNED_SCHEDULE=off.
+   if(!ALIGNED_SCHEDULE)await accountAlerts.checkPositionSummary({positions:summaryPositions(positions),dailyByDay:dailyPnl?.status()?.byDay??null});
    if(realSafety)await realSafety.evaluateDailyLoss({equityUSD:eq,dailyByDay:dailyPnl?.status()?.byDay??null,positions});
    // Only a fresh, successful venue read; scalp-managed positions run their own trailing + exchange hard stop.
    // Manual first (user 2026-11-25): manual positions are managed only when the lane has no user TP / SL, so the open
@@ -1391,6 +1406,7 @@ async function runRealPanicFlat(confirm){
   finally{sweepDivBusy=false}
  };
  setInterval(()=>{void checkRiskAndRoi()},15000).unref?.();
+ if(ALIGNED_SCHEDULE)scheduleAligned(()=>checkSummaryOnTheMinute(),{periodMs:60000,offsetMs:1000});
  scheduleAligned(()=>checkDaily(),{periodMs:60000,offsetMs:2500,enabled:ALIGNED_SCHEDULE});
  setTimeout(()=>{void checkDaily()},25000).unref?.();
  scheduleAligned(()=>checkHeldCvdSr(),{periodMs:180000,offsetMs:5000,enabled:ALIGNED_SCHEDULE});

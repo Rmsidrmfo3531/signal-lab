@@ -67,7 +67,9 @@ test('real manual entry and add reach Telegram only after matching exchange fill
   COPY_MODE:'LIVE',COPY_LIVE_CONFIRM:'REAL_MONEY_COPY',PAPER_TRADING:'off',
   TELEGRAM_BOT_TOKEN:'mock-bot-token',TELEGRAM_SCANNER_CHAT_ID:'@scanner_fixture',
  }});
- const notices=async()=>(await fs.readFile(app.requests,'utf8')).trim().split('\n').map(JSON.parse).filter(r=>r.host==='api.telegram.org'&&r.path==='/sendMessage');
+ const notices=async()=>(await fs.readFile(app.requests,'utf8')).trim().split('\n').map(JSON.parse).filter(r=>r.host==='api.telegram.org'&&r.path==='/sendMessage')
+  // The minute-aligned 💼 position summary (2026-12-06) can land inside this window; it is not a trade notice.
+  .filter(r=>!String(r.body?.text??r.text??JSON.stringify(r.body??'')).includes('💼'));
  try{
   await app.start();
   const before=await until(()=>app.get('/api/copy'),c=>c.venuePositionsAt!=null);
