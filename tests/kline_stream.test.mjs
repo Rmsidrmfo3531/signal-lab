@@ -326,3 +326,8 @@ test('review: every trade-ledger notice uses the trade lane, so an entry notice 
  await Promise.resolve();await c.advance(10000);await Promise.all(p);
  assert.ok(sent.indexOf('PROTECTED')<sent.indexOf('SETTLED'),sent.join(','));
 });
+
+test('scalp scan priority is opt-in (SCALP_SCAN_PRIORITY=on), so the default scan order and entries are unchanged (review 2026-12-06 H1)',async()=>{
+ const src=(await import('node:fs')).readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
+ assert.match(src,/scanPriority:KLINE_STREAM_ON&&String\(process\.env\.SCALP_SCAN_PRIORITY\|\|'off'\)\.trim\(\)\.toLowerCase\(\)==='on'\?/);
+});

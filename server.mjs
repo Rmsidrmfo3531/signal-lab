@@ -670,7 +670,9 @@ const scalpMarket=new BingXMarketData({minIntervalMs:SCALP_EXEC.klineGapMs});
 // The BingX 5m read is compared with the Binance candle of the same open time (report only, crossVenue).
 function scalpKlineHooks(){
  return {
-  scanPriority:KLINE_STREAM_ON?symbol=>state.activeSet.has(symbol)?klineCache.recentRangePct(symbol,'5m',SCALP_DEFAULTS.moveWindow+1,Date.now()):null:null,
+  // Reading likely movers first changes which coin takes a limited slot when signals cluster (review 2026-12-06 H1),
+  // so it is opt-in: SCALP_SCAN_PRIORITY=on. Off = the scan order is exactly as before.
+  scanPriority:KLINE_STREAM_ON&&String(process.env.SCALP_SCAN_PRIORITY||'off').trim().toLowerCase()==='on'?symbol=>state.activeSet.has(symbol)?klineCache.recentRangePct(symbol,'5m',SCALP_DEFAULTS.moveWindow+1,Date.now()):null:null,
   closedCandles:KLINE_STREAM_ON&&SCALP_KLINE_SOURCE==='BINANCE_WS'?(symbol,interval,count)=>state.activeSet.has(symbol)?klineCache.closed(symbol,interval,count,Date.now()):null:null,
   onBarAlert:row=>barLatency.record(row)};
 }
