@@ -201,7 +201,7 @@ test('open-position PnL summary sends clean blockquote row cells (no code block)
 
  const dir=tmp();
  try{
-  let now=1795000000000;
+  let now=1795000000000-35000; // :05 of a minute (summary slots are clock minutes since 2026-12-06)
   const sent=[];
   const alerts=new AccountAlerts({
    directory:dir,now:()=>now,allowedChatId:'123456',
@@ -359,3 +359,20 @@ test('checkPositionSummary and /pos include today KST combined total when dailyB
 
 
 
+
+test('position summary goes once per clock minute and never drifts through the minute (user 2026-12-06)',async()=>{
+ const sent=[];let now=Date.UTC(2026,11,6,7,41,50);
+ const alerts=new AccountAlerts({now:()=>now,sendText:async t=>{sent.push(t);return {ok:true}}});
+ const positions=[{symbol:'BTCUSDT',direction:'SHORT',unrealized:10,margin:100,entryPrice:43913,markPrice:43667}];
+ assert.equal((await alerts.checkPositionSummary({positions,now})).sent,true); // 16:41:50 KST
+ now=Date.UTC(2026,11,6,7,41,59);assert.equal((await alerts.checkPositionSummary({positions,now})).reason,'COOLDOWN');
+ now=Date.UTC(2026,11,6,7,42,1); // 16:42:01 — a new minute: due at once, not at 16:42:50
+ assert.equal((await alerts.checkPositionSummary({positions,now})).sent,true);
+ now=Date.UTC(2026,11,6,7,42,40);assert.equal((await alerts.checkPositionSummary({positions,now})).reason,'COOLDOWN');
+ assert.equal(sent.length,2);
+});
+test('server sends the position summary on a minute-aligned timer (:00 + 1 s) with a fresh venue read',async()=>{
+ const src=(await import('node:fs')).readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
+ assert.match(src,/scheduleAligned\(\(\)=>checkSummaryOnTheMinute\(\),\{periodMs:60000,offsetMs:1000\}\)/);
+ assert.match(src,/snapshot\(realCopyPositions\(\),realScalpPositions\(\),\{freshAfter:Date\.now\(\)-500\}\)/);
+});
