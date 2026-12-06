@@ -2366,3 +2366,68 @@ test('박스 리테스트 rejects a symbol removed during order preparation',asy
  assert.equal(placed(v,'MARKET').length,0);
  assert.equal((await ex.considerBoxRetestSignal(sig)).reason,'BOX_RETEST_NOT_COMMON');
 });
+
+// ---- 알림 지연 개선 (user 2026-12-06 16:43): closed-candle cache, scan order, timing (kline_stream.mjs) ----
+function makeHooked(v,{clock={t:T0},rows=crash,symbols=null,watchlist=[],hooks={},candles=null}={}){
+ const list=symbols||['SOLUSDT'];
+ return new ScalpExecutor({config:{...scalpExecConfig({}),management:'CURRENT',stopLossEnabled:true,scaleIn:false,minScore:0,highScoreSizeMult:1,riskPct:.5,makerEntry:false,makerExit:false,scaleInMinStepPct:0,profitOnlyTargetMarginPct:0,minProfitRoePct:10,partialTakeFrac:.5,earlyFallbackMin:15,watchlist},
+  client:v.client,contracts:async()=>new Map(list.map(s=>[s,s==='SOLUSDT'?SOL:{...SOL,symbol:s,venueSymbol:s.replace('USDT','-USDT')}])),
+  tickers:async()=>list.map((s,i)=>({symbol:s.replace('USDT','-USDT'),quoteVolume:String(9e7-i)})),
+  candles:candles||(async(s,iv)=>iv==='5m'?[...rows(),[BUCKET*I,'100','100','100','100','1',BUCKET*I+I-1,'1']]:up4h(clock.t)),
+  priceOf:async()=>PX,markOf:async()=>101,balance:async()=>({equity:10000,available:9000}),boxRetestEligible:()=>true,now:()=>clock.t,...hooks});
+}
+const scalpOutcome=ex=>({open:ex.store.open.map(p=>({symbol:p.symbol,direction:p.direction,score:p.scalpScore?.score??null,grade:p.scalpScore?.grade??null,avg:p.avg,stop:p.stop,targets:p.targets,size:p.size,parts:p.parts})),
+ signals:ex.signals().map(({at,scan,...x})=>x)});
+
+// 60 closed candles (the cache serves exactly the 60 a 61-candle REST read holds): 5 quiet candles before crash().
+const crash60=()=>{const r=crash(),t0=r[0][0];return [...Array.from({length:5},(_,i)=>{const t=t0-(5-i)*I;return [t,'100','100.1','99.9','100','100',t+I-1,'10000']}),...r]};
+test('scalp scan: the same candles give the same signal, score and orders via the closed-candle cache and via REST',async()=>{
+ assert.equal(crash60().length,60);
+ const vr=venue(),viaRest=makeHooked(vr,{rows:crash60});viaRest.arm();const a=await viaRest.scan();
+ let rest5m=0;
+ const restRead=async(s,iv,limit)=>iv==='5m'?[...crash60(),[BUCKET*I,'100','100','100','100','1',BUCKET*I+I-1,'1']]:up4h(T0);
+ // The scan's 61-candle read is the one the cache replaces; other reads (BTC guard, entry checks) stay as they are.
+ const vw=venue(),viaWs=makeHooked(vw,{candles:async(s,iv,limit)=>{if(iv==='5m'&&limit===61)rest5m++;return restRead(s,iv,limit)},
+  hooks:{closedCandles:async(s,iv,count)=>iv==='5m'?crash60().slice(-count):null}});
+ viaWs.arm();const b=await viaWs.scan();
+ assert.equal(rest5m,0,'no paced REST read when the cache has the candles');
+ assert.equal(a.entered,1);assert.equal(b.entered,a.entered);assert.equal(b.signals,a.signals);
+ assert.deepEqual(scalpOutcome(viaWs),scalpOutcome(viaRest));
+ assert.deepEqual(vw.calls.map(({clientOrderId,...c})=>c),vr.calls.map(({clientOrderId,...c})=>c),'the same venue calls');
+ assert.deepEqual([a.wsBars,a.restBars,b.wsBars,b.restBars],[0,1,1,0]);
+ assert.ok(scalpOutcome(viaRest).open[0].score!=null||scalpOutcome(viaRest).open.length===1);
+});
+
+test('scalp scan: a cache miss reads REST as before; scan timing and candle-close latency are recorded',async()=>{
+ let rest5m=0;const alerts=[];
+ const ex=makeHooked(venue(),{candles:async(s,iv,limit)=>{if(iv==='5m'){if(limit===61)rest5m++;return [...crash(),[BUCKET*I,'100','100','100','100','1',BUCKET*I+I-1,'1']]}return up4h(T0)},
+  hooks:{closedCandles:async()=>null,onBarAlert:r=>alerts.push(r)}});
+ ex.arm();const st=await ex.scan();
+ assert.equal(rest5m,1);assert.deepEqual([st.wsBars,st.restBars,st.entered],[0,1,1]);
+ assert.equal(st.barCloseAt,BUCKET*I);assert.equal(st.startLagMs,5000);assert.equal(st.durationMs,st.finishedAt-st.startedAt);assert.equal(st.firstSignalLagMs,5000);
+ const rt=ex.runtimeSummary().lastScan;
+ for(const k of ['barCloseAt','startedAt','finishedAt','startLagMs','durationMs','firstSignalLagMs','wsBars','restBars'])assert.ok(k in rt,k);
+ assert.deepEqual(alerts.map(r=>[r.kind,r.symbol,r.path,r.barCloseAt,r.sentAt-r.barCloseAt]),[['SCALP_ENTRY','SOLUSDT','REST',BUCKET*I,5000]]);
+});
+
+test('scalp scan order: watchlist first, then coins whose closed 5m candles moved; same coins; no hook = order as before',async()=>{
+ const syms=['AAAUSDT','BBBUSDT','CCCUSDT','DDDUSDT'],order=[];
+ const flatRows=()=>crash().map(r=>[r[0],'100','100.1','99.9','100','100',r[6],'10000']);
+ const candles=async(s,iv,limit)=>{if(iv==='5m'&&limit===61)order.push(s);return iv==='5m'?flatRows():up4h(T0)};
+ const plain=makeHooked(venue(),{symbols:syms,watchlist:['BBBUSDT'],candles});plain.arm();await plain.scan();
+ const before=order.splice(0);
+ assert.deepEqual(before,['BBBUSDT','AAAUSDT','CCCUSDT','DDDUSDT'],'watchlist then volume order (unchanged)');
+ const moved={DDDUSDT:3,CCCUSDT:1.5,AAAUSDT:.2};
+ const hooked=makeHooked(venue(),{symbols:syms,watchlist:['BBBUSDT'],candles,hooks:{scanPriority:s=>moved[s]??null}});hooked.arm();await hooked.scan();
+ // DDD 3 % and CCC 1.5 % (>= half of the 2.5 % floor) by move, then the rest in the given order.
+ assert.deepEqual(order.splice(0),['BBBUSDT','DDDUSDT','CCCUSDT','AAAUSDT']);
+});
+
+test('scanDue: the 5m scan once per bucket, after scanDelayMs',async()=>{
+ const clock={t:BUCKET*I+1000};let reads=0;
+ const ex=makeHooked(venue(),{clock,candles:async(s,iv,limit)=>{if(iv==='5m'&&limit===61)reads++;return iv==='5m'?crash().map(r=>[r[0],'100','100.1','99.9','100','100',r[6],'1']):up4h(clock.t)}});
+ ex.arm();
+ assert.equal(await ex.scanDue(),null,'before the 3 s delay');
+ clock.t=BUCKET*I+3150;assert.equal((await ex.scanDue()).bucket,BUCKET);assert.equal(reads,1);
+ assert.equal(await ex.scanDue(),null,'once per bucket');
+});

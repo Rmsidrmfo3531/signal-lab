@@ -367,7 +367,7 @@ test('LIVE scalp Telegram alerts are labeled simply as 단타 ([단타] and 단�
  const start=src.indexOf('const SCALP_LIVE_TG_EVENTS='),end=src.indexOf('const realTradeMessages=');
  assert.ok(start>0&&end>start);
  const sse=[],tg=[];let settles=0;
- const ctx={reportsDirty:false,manualLedger:{settle:()=>{settles++;return Promise.resolve()}},scalpEventText:e=>`TXT:${e.type}`,send:(ch,p)=>sse.push({ch,p}),sendTradeTelegram:t=>tg.push(t)};
+ const ctx={tradeAlertPriority:()=>0,reportsDirty:false,manualLedger:{settle:()=>{settles++;return Promise.resolve()}},scalpEventText:e=>`TXT:${e.type}`,send:(ch,p)=>sse.push({ch,p}),sendTradeTelegram:t=>tg.push(t)};
  vm.runInNewContext(src.slice(start,end)+'\nthis.scalpLiveNotice=scalpLiveNotice;',ctx);
  for(const type of ['OPENED','SCALE_IN_FILLED','PARTIAL_TAKE_PROFIT','CLOSED'])ctx.scalpLiveNotice({mode:'LIVE',type,symbol:'USELESSUSDT'});
  assert.equal(sse.length,0,'fill events must not fire duplicate browser live-notice');

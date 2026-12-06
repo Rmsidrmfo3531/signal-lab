@@ -50,6 +50,8 @@ import {fetchAndAdviseSymbol,formatTradeAdviceTelegram} from './trade_advisor.mj
 import {ExternalSignalInbox,parseExternalSignalText,verifyWebhookSecret,formatExternalSignalNotice,formatExternalSignalTelegram} from './external_signal_inbox.mjs';
 import {TelegramChannelWatcher,parseChannelHandles,formatChannelAlertNotice,formatChannelAlertTelegram,channelPostPrefill} from './telegram_channel_watch.mjs';
 import {PublicReadBudget,budgetedPublicRead} from './public_read_budget.mjs';
+import {BinanceKlineStream,KlineCache,klineStreamEnabled,closedCandlesFirst} from './kline_stream.mjs';
+import {scheduleAligned,alignedScheduleEnabled,telegramPriorityEnabled,TelegramPriorityQueue,TELEGRAM_PRIORITY,BarLatencyLog} from './alert_timing.mjs';
 import {FEEDS,prepareNews,shouldNotifyArticle} from './news.mjs';
 import {VenueQuoteService,parseVenueSymbols} from './venue_service.mjs';
 import {liveConfig} from './live_orders.mjs';
@@ -293,6 +295,33 @@ const state={ws:'offline',rest:'connecting',lastMarketListings:0,executionRefres
  lastTickerAt:0,lastTickerCount:0,lastLiveDataAt:0,lastLiveCandleClose:0,liveSubscribeAcks:0,liveSubscribeErrors:0,liveLastError:'',lastScanAttempt:0,scanStartedAt:0,scanFailedAt:0,marketRetryCount:0,marketError:'',marketLastRetry:0,news:[],newsStatus:'connecting',newsChecked:0,newsSources:[],newsError:'',update:{state:'unconfigured',lastCheck:0,message:'업데이트 서버 미설정'},scanSuccess:0,scanFailed:0,lastScanFailures:[],lastScanSuccessAt:0};
 const apiCache=new Map();
 const publicReadBudget=new PublicReadBudget();
+// 알림 지연 개선 (user 2026-12-06 16:43 KST "전부 알림이 늦게 와 … 4시 42분 00초에 갱신되어야하는데 거의 4시 42분 50초?", 16:44
+// "진행해줘"; kline_stream.mjs, alert_timing.mjs): closed candles from Binance's public kline WebSocket go into a cache the
+// readers try first (REST when it is missing, stale, has a gap or failed verification); periodic candle jobs run on the
+// clock grid; trade-fill Telegram messages go first. Data path and timing only: no score, entry, exit, order, sizing or
+// threshold changes. KLINE_STREAM=off / ALIGNED_SCHEDULE=off / TELEGRAM_PRIORITY=off: each part as before.
+const KLINE_STREAM_ON=klineStreamEnabled(process.env),ALIGNED_SCHEDULE=alignedScheduleEnabled(process.env);
+// The testnet / real-account scalp decides on BingX 5m candles. The Binance cache stands in for them only when this is
+// set to BINANCE_WS (a data-source change: review and approval first); by default it only orders the scan.
+const SCALP_KLINE_SOURCE=String(process.env.SCALP_KLINE_SOURCE||'BINGX_REST').trim().toUpperCase()==='BINANCE_WS'?'BINANCE_WS':'BINGX_REST';
+const klineCache=new KlineCache(),barLatency=new BarLatencyLog();
+const klineStream=new BinanceKlineStream({cache:klineCache,enabled:KLINE_STREAM_ON,
+ intervals:[...new Set(['5m',...(CONFIG.scalpMode&&CONFIG.paperTrading?CONFIG.scalpIntervals:[])])],log:(...a)=>console.warn(...a),
+ // Verification: one REST re-read (weight 1, shared public budget) per interval and close, compared field by field.
+ verify:(symbol,interval,openTime)=>budgetedPublicRead(`/fapi/v1/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&startTime=${openTime}&limit=1`,{budget:publicReadBudget,timeoutMs:5000})});
+// One send lane per bot + chat (alert_timing.mjs): the ~1.05 s spacing of the trade alerts now holds for every message of
+// that chat, and trade fills (payload._priority = TELEGRAM_PRIORITY.TRADE) go before queued information messages.
+// TELEGRAM_PRIORITY=off: no lane, as before. Lane keys hold a number per bot, never the token.
+const telegramQueue=telegramPriorityEnabled(process.env)?new TelegramPriorityQueue({gapMs:1050}):null;
+const telegramBotIds=new Map();
+const telegramLane=(token,chat)=>{let id=telegramBotIds.get(token);if(id==null){id=telegramBotIds.size+1;telegramBotIds.set(token,id)}return id+'|'+String(chat??'')};
+// Every event of the trade ledgers (copyNotice, scalpLiveNotice, liveTelegramNotice) goes in the trade lane, so one
+// position's messages keep their order (FIFO within a priority): by type name, the signal strategy's entry notice
+// PROTECTED, the copy's CUT_PENDING and the safety notices KILL_SWITCH / DAILY_LOSS_LIMIT / CANCEL_FAILED were information
+// messages while the exits that follow them (SETTLED, PARTIAL_EXIT, CLOSED, ...) were trade messages and could be sent
+// first (review 2026-12-06). The type is kept as the argument for the callers; information messages (account alerts,
+// calendar, CVD fallback, external signals) still use the default NORMAL.
+const tradeAlertPriority=_type=>TELEGRAM_PRIORITY.TRADE;
 let rawMarketTickers=[];
 let marketStatsReceivedAt=0,marketStatsPending=null;
 const profiles=new VolumeProfileCollector({request:url=>binance(url,0)});
@@ -636,6 +665,20 @@ const withPnlView=list=>(Array.isArray(list)?list:[]).map(x=>({...x,pnl:tradeNet
 if(SCALP_EXEC.refused)console.warn('[SCALP] SCALP_EXEC_MODE refused:',SCALP_EXEC.refused,'— scalps stay OFF (testnet only)');
 // Its own public BingX queue for the 5m candles (~80 symbols per 5 min, SCALP_KLINE_GAP_MS apart).
 const scalpMarket=new BingXMarketData({minIntervalMs:SCALP_EXEC.klineGapMs});
+// Scalp scan hooks (kline_stream.mjs): the scan order uses the Binance 5m cache (held / watchlist first, then coins whose
+// last closed 5m candles already moved); the decision candles stay BingX REST unless SCALP_KLINE_SOURCE=BINANCE_WS.
+// The BingX 5m read is compared with the Binance candle of the same open time (report only, crossVenue).
+function scalpKlineHooks(){
+ return {
+  // Reading likely movers first changes which coin takes a limited slot when signals cluster (review 2026-12-06 H1),
+  // so it is opt-in: SCALP_SCAN_PRIORITY=on. Off = the scan order is exactly as before.
+  scanPriority:KLINE_STREAM_ON&&String(process.env.SCALP_SCAN_PRIORITY||'off').trim().toLowerCase()==='on'?symbol=>state.activeSet.has(symbol)?klineCache.recentRangePct(symbol,'5m',SCALP_DEFAULTS.moveWindow+1,Date.now()):null:null,
+  closedCandles:KLINE_STREAM_ON&&SCALP_KLINE_SOURCE==='BINANCE_WS'?(symbol,interval,count)=>state.activeSet.has(symbol)?klineCache.closed(symbol,interval,count,Date.now()):null:null,
+  onBarAlert:row=>barLatency.record(row)};
+}
+const scalpCandles=(symbol,interval,limit)=>scalpMarket.klines(symbol,interval,limit).then(rows=>{
+ if(KLINE_STREAM_ON&&interval==='5m')try{klineCache.compareExternal('BINGX_REST_VS_BINANCE_WS',symbol,interval,rows)}catch{}
+ return rows});
 // The testnet signed client: the signal strategy's when it runs on the testnet (one request queue), else a
 // TESTNET-only client of its own. Never a LIVE client (the executor refuses one).
 const scalpClient=SCALP_EXEC.mode!=='TESTNET'?null:LIVE.mode==='TESTNET'&&live.clients.BINGX?live.clients.BINGX
@@ -675,7 +718,7 @@ const scalpLast=async(venueSymbol,maxAgeMs)=>Number((await scalpTickerRows(maxAg
 scalpExec=new ScalpExecutor({config:SCALP_EXEC,client:scalpClient,
  boxRetestEligible:symbol=>boxRetestScanner.allowed(symbol),
  contracts:symbol=>venueQuotes.clients.BINGX.contractsFor(symbol),tickers:()=>scalpTickerRows(60000),tickersFresh:()=>scalpTickerRows(5000),
- candles:(symbol,interval,limit)=>scalpMarket.klines(symbol,interval,limit),
+ candles:scalpCandles,
  // 4H trend: Binance for Binance-listed symbols (as the backtest and the paper scalps), else BingX.
  trendCandles:symbol=>state.activeSet.has(symbol)?klines(symbol,'4h',301):scalpMarket.klines(symbol,'4h',301),
  // 매물대 반전 zones (4H 542 / 1D 182 candles): BingX public klines on the same paced queue (SCALP_KLINE_GAP_MS), read only
@@ -701,13 +744,17 @@ scalpExec=new ScalpExecutor({config:SCALP_EXEC,client:scalpClient,
  isBusy:(symbol,venueSymbol)=>LIVE.mode==='TESTNET'&&(live.busy.has(symbol)||live.store.records.some(r=>['SUBMITTING','OPEN','UNKNOWN'].includes(r.status)&&(r.symbol===symbol||r.venueSymbol===venueSymbol)))
   ||COPY.mode==='TESTNET'&&(copyTrader.heldSymbols().has(symbol)||Object.values(copyTrader.store.positions).some(p=>p.status==='OPEN'&&p.venueSymbol===venueSymbol)),
  gate:()=>live.store.killSwitch?{ok:false,reason:'KILL_SWITCH'}:live.updating||live.paused?{ok:false,reason:'UPDATING'}:{ok:true},
- directory:storage.dir,log:(...a)=>console.log(...a),onEvent:scalpNotice,
+ directory:storage.dir,log:(...a)=>console.log(...a),onEvent:scalpNotice,...scalpKlineHooks(),
  // The shared testnet budget (never with a LIVE signal strategy: then the scalp keeps its own 3 % rules).
  budget:LIVE.mode==='LIVE'?null:testnetBudget});
 if(LIVE.mode==='TESTNET')testnetBudget.register('signal',withTestnetResetRisk(live.budgetSource(),testnetHistoryReset,'signal'));
 if(LIVE.mode!=='LIVE')testnetBudget.register('scalp',withTestnetResetRisk(scalpExec.budgetSource(),testnetHistoryReset,'scalp'));
 if(hasTestnetBingx)setInterval(()=>{void testnetAccountFunds().catch(()=>{})},TESTNET_BALANCE_REFRESH_MS).unref?.();
-if(SCALP_EXEC.mode==='TESTNET'&&scalpClient)setInterval(()=>{void scalpExec.tick().catch(e=>console.error('[SCALP]',e.message))},5000).unref?.();
+if(SCALP_EXEC.mode==='TESTNET'&&scalpClient){
+ setInterval(()=>{void scalpExec.tick().catch(e=>console.error('[SCALP]',e.message))},5000).unref?.();
+ // The 5m scan right at close + scanDelayMs (3 s) instead of at the next 5 s tick (0~5 s later).
+ if(ALIGNED_SCHEDULE)scheduleAligned(()=>scalpExec.scanDue().catch(e=>console.error('[SCALP]',e.message)),{periodMs:5*60000,offsetMs:SCALP_EXEC.scanDelayMs+150});
+}
 // Testnet venue position mirror: compares actual BingX Demo positions against server ledgers so orphaned/manual
 // positions (e.g. after a transient bulk-read miss or manual Demo trade) are always visible and closeable on #live.
 const testnetBingxClient=LIVE.mode!=='LIVE'?(scalpClient?.mode==='TESTNET'?scalpClient:signalClients.BINGX?.mode==='TESTNET'?signalClients.BINGX:null):null;
@@ -787,7 +834,7 @@ if(SCALP_LIVE_EXEC.mode==='LIVE'&&realBingxClient?.mode==='LIVE'){
  scalpLiveExec=new ScalpExecutor({config:SCALP_LIVE_EXEC,client:realBingxClient,
   fileName:'scalp-store-live.json',journalFileName:'scalp-journal-live.jsonl',signalsFileName:'scalp-signals-live.jsonl',
   contracts:symbol=>venueQuotes.clients.BINGX.contractsFor(symbol),tickers:()=>scalpTickerRows(60000),tickersFresh:()=>scalpTickerRows(5000),
-  candles:(symbol,interval,limit)=>scalpMarket.klines(symbol,interval,limit),
+  candles:scalpCandles,
   trendCandles:symbol=>state.activeSet.has(symbol)?klines(symbol,'4h',301):scalpMarket.klines(symbol,'4h',301),
   zoneCandles:(symbol,interval,limit)=>scalpMarket.klines(symbol,interval,limit),
   orderflow:symbol=>fetchOrderflow(symbol,{interval:'5m',budget:publicReadBudget}),
@@ -807,8 +854,9 @@ if(SCALP_LIVE_EXEC.mode==='LIVE'&&realBingxClient?.mode==='LIVE'){
    ||LIVE.mode==='LIVE'&&(live.busy.has(symbol)||live.store.records.some(r=>['SUBMITTING','OPEN','UNKNOWN'].includes(r.status)&&(r.symbol===symbol||r.venueSymbol===venueSymbol)))
    ||Boolean(venuePositionsReader?.cachedRows?.().some(r=>(r.symbol===symbol||r.venueSymbol===venueSymbol)&&!scalpLiveExec?.heldSymbols().has(symbol))),
   gate:()=>live.store.killSwitch?{ok:false,reason:'KILL_SWITCH'}:live.updating||live.paused?{ok:false,reason:'UPDATING'}:realSafety?.isTripped()?{ok:false,reason:'DAILY_LOSS_CIRCUIT_BREAKER'}:{ok:true},
-  directory:storage.dir,log:(...a)=>console.log(...a),onEvent:scalpLiveNotice,budget:null});
+  directory:storage.dir,log:(...a)=>console.log(...a),onEvent:scalpLiveNotice,budget:null,...scalpKlineHooks()});
  setInterval(()=>{void scalpLiveExec.tick().catch(e=>console.error('[SCALP:LIVE]',e.message))},5000).unref?.();
+ if(ALIGNED_SCHEDULE)scheduleAligned(()=>scalpLiveExec.scanDue().catch(e=>console.error('[SCALP:LIVE]',e.message)),{periodMs:5*60000,offsetMs:SCALP_LIVE_EXEC.scanDelayMs+150});
 }
 // 급변 알림 (crimepump 공습경보 via @ggangalt2_bot, user 2026-11-24): every alert in pump-alerts.json with its outcome at
 // +1/+5/+15/+60 min from public 1m klines (BingX first; Binance only for coins Binance lists, so an unknown symbol never
@@ -819,7 +867,7 @@ const pumpBook=new PumpAlertBook({directory:storage.dir,log:(...a)=>console.warn
   {name:'BINANCE',lists:symbol=>state.activeSet?.size?state.activeSet.has(symbol):null,klines:(symbol,limit)=>{if(!state.activeSet.has(symbol))throw Object.assign(Error('NOT_ON_BINANCE'),{code:'NOT_ON_BINANCE'});return klines(symbol,'1m',Math.min(1500,limit))}}],
  listed:async symbol=>{const c=(await venueQuotes.clients.BINGX.contractsFor(symbol))?.get?.(symbol);return c?c.tradable===true:false}});
 scalpExec.onPumpResult=(key,result)=>{if(key)pumpBook.attachScalp(key,result)};
-setInterval(()=>{void pumpBook.track().catch(e=>console.warn('[PUMP]',e.message))},60000).unref?.();
+scheduleAligned(()=>pumpBook.track().catch(e=>console.warn('[PUMP]',e.message)),{periodMs:60000,offsetMs:3000,enabled:ALIGNED_SCHEDULE});
 // 실계좌 준비 점검 (ready_check.mjs, user 2026-11-24 13:35 "조건이 완료되면 알림으로 알려줄 수 있나 실계좌에 쓸 상황이
 // 되었다고", 13:37 "2주는 너무 멀어 100건으로 잡고 다시 한 번 검증해보자고"): hourly, read only. One message to the allowed
 // chat per group when it first meets the criteria (live-readiness.json). Never changes a setting, never arms, no orders.
@@ -884,7 +932,7 @@ function copyNotice(e){
  const text=copyEventText(e);if(!text)return;
  if(e.mode==='LIVE'||CONFIG.testnetAlerts)try{send('live-notice',{type:'COPY_'+e.type,symbol:e.symbol??null,text,at:Date.now()})}catch{}
  if(e.mode==='LIVE'&&['SKIPPED','ADD_SKIPPED'].includes(e.type)&&accountAlerts&&!accountAlerts.shouldSendSkip(e))return;
- if(e.mode==='LIVE')void sendTradeTelegram(text);
+ if(e.mode==='LIVE')void sendTradeTelegram(text,tradeAlertPriority(e.type));
 }
 const SCALP_LIVE_TG_EVENTS=new Set(['MANUAL_FIRST','MANUAL_PROTECT_HOLD','ARMED','DISARMED','OPENED','SCALE_IN_FILLED','PARTIAL_TAKE_PROFIT','CLOSED','EMERGENCY_ROE_STOP','MAX_HOLD_EXIT','STOP_FAILED','DAILY_LOSS_LIMIT','EMERGENCY_CLOSE_FAILED','CANCEL_FAILED','CANCEL_PENDING_DROPPED']);
 const SCALP_LIVE_FILL_EVENTS=new Set(['OPENED','SCALE_IN_FILLED','PARTIAL_TAKE_PROFIT','CLOSED']);
@@ -899,7 +947,7 @@ function scalpLiveNotice(e){
  if(e?.type==='CLOSED'||e?.type==='OPENED')try{reportsDirty=true}catch{}
  const text=scalpEventText(e);if(!text)return;
  try{send('live-notice',{type:'SCALP_LIVE_'+e.type,symbol:e.symbol??null,text,at:Date.now()})}catch{}
- if(e?.mode==='LIVE'&&SCALP_LIVE_TG_EVENTS.has(e?.type))void sendTradeTelegram(text);
+ if(e?.mode==='LIVE'&&SCALP_LIVE_TG_EVENTS.has(e?.type))void sendTradeTelegram(text,tradeAlertPriority(e.type));
 }
 const realTradeMessages=new WeakMap();
 function prepareRealTradeMessage(e){
@@ -960,11 +1008,11 @@ async function resolveTradeTelegramDestination(){
  })().finally(()=>{scannerChannelCheck=null});
  return scannerChannelCheck;
 }
-async function sendTradeTelegram(text){
+async function sendTradeTelegram(text,priority=TELEGRAM_PRIORITY.NORMAL){
  if(persisted.notifySettings?.telegramLive===false)return;
  const {chatId:chat_id,paused,error:destErr}=await resolveTradeTelegramDestination();
  if(!chat_id||persisted.notifySettings?.telegramLive===false){if(!chat_id&&!paused)console.warn('[TRADE TELEGRAM]',destErr);return}
- let {response,error}=await sendRealTradeRequest({chat_id,text});
+ let {response,error}=await sendRealTradeRequest({chat_id,text,_priority:priority});
  if(!response||response.status===429){
   let retrySeconds=Number(response?.headers?.get?.('retry-after'));
   if(response?.status===429&&!(retrySeconds>0)){
@@ -974,7 +1022,7 @@ async function sendTradeTelegram(text){
   const waitMs=Math.min(60000,Math.max(3000,(Number.isFinite(retrySeconds)&&retrySeconds>0?retrySeconds:0)*1000));
   await new Promise(resolve=>setTimeout(resolve,waitMs));
   if(persisted.notifySettings?.telegramLive===false)return;
-  ({response,error}=await sendRealTradeRequest({chat_id,text}));
+  ({response,error}=await sendRealTradeRequest({chat_id,text,_priority:priority}));
  }
  if(!response?.ok)console.warn('[TRADE TELEGRAM]',error??`HTTP_${response?.status}`);
 }
@@ -983,9 +1031,10 @@ async function sendRealTradeTelegram(e){
  const destination=await resolveTradeTelegramDestination();reportsDirty=true;
  if(!destination.chatId)return destination;
  const chat_id=destination.chatId;
- const delay=lastRealTradeTelegramAt+1050-Date.now();if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));
+ // With the lane (telegramQueue) the 1.05 s spacing is kept there, and these fills go before queued information messages.
+ if(!telegramQueue){const delay=lastRealTradeTelegramAt+1050-Date.now();if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay))}
  lastRealTradeTelegramAt=Date.now();
- const {response:r,error:networkError,transport}=await sendRealTradeRequest({chat_id,...message});
+ const {response:r,error:networkError,transport}=await sendRealTradeRequest({chat_id,...message,_priority:TELEGRAM_PRIORITY.TRADE});
  if(!r)return {error:networkError,transport};
  const body=await r.json().catch(()=>null);
  const chat=body?.result?.chat;
@@ -1283,8 +1332,13 @@ async function runRealPanicFlat(confirm){
   }catch(e){console.warn('[ALERTS]',e.message)}
   finally{riskAndRoiBusy=false}
  };
+ // One run at a time (review 2026-12-06): checkDailyReport marks the day only after its send returns, and with the
+ // Telegram lane that send can wait longer than the 60 s period (or the startup run lands next to the aligned one),
+ // so a second run would send the same daily report again.
+ let dailyBusy=false;
  const checkDaily=async()=>{
-  if(!accountAlerts)return;
+  if(!accountAlerts||dailyBusy)return;
+  dailyBusy=true;
   try{
    const v=venuePositionsReader?await venuePositionsReader.snapshot(realCopyPositions(),realScalpPositions()):null;
    await accountAlerts.checkDailyReport({
@@ -1293,6 +1347,7 @@ async function runRealPanicFlat(confirm){
     openCount:Array.isArray(v?.venuePositions)?v.venuePositions.length:0,
    });
   }catch(e){console.warn('[ALERTS DAILY]',e.message)}
+  finally{dailyBusy=false}
  };
  cvdSrMonitor=new CvdSrAlertMonitor({
   directory:storage.dir,
@@ -1336,12 +1391,12 @@ async function runRealPanicFlat(confirm){
   finally{sweepDivBusy=false}
  };
  setInterval(()=>{void checkRiskAndRoi()},15000).unref?.();
- setInterval(()=>{void checkDaily()},60000).unref?.();
+ scheduleAligned(()=>checkDaily(),{periodMs:60000,offsetMs:2500,enabled:ALIGNED_SCHEDULE});
  setTimeout(()=>{void checkDaily()},25000).unref?.();
- setInterval(()=>{void checkHeldCvdSr()},180000).unref?.();
+ scheduleAligned(()=>checkHeldCvdSr(),{periodMs:180000,offsetMs:5000,enabled:ALIGNED_SCHEDULE});
  setTimeout(()=>{void checkHeldCvdSr()},45000).unref?.();
  if(CONFIG.sweepDivAlerts){
-  setInterval(()=>{void checkSweepDivAlerts()},15*60000).unref?.();
+  scheduleAligned(()=>checkSweepDivAlerts(),{periodMs:15*60000,offsetMs:3000,enabled:ALIGNED_SCHEDULE});
   setTimeout(()=>{void checkSweepDivAlerts()},75000).unref?.();
  }
  if(CONFIG.tgToken&&CONFIG.tgChat)setInterval(()=>{void accountAlerts.pollCommands()},10000).unref?.();
@@ -1436,7 +1491,7 @@ async function runRealPanicFlat(confirm){
    }catch(e){console.warn('[DOM_ALERT]',e?.message||'ERROR')}
   };
   if(domAlertMonitor.enabled){
-   setInterval(()=>{void domTick()},60000).unref?.();
+   scheduleAligned(()=>domTick(),{periodMs:60000,offsetMs:4000,enabled:ALIGNED_SCHEDULE});
    const firstDelay=/^\d+$/.test(String(process.env.DOM_ALERT_FIRST_DELAY_MS||'').trim())?Math.min(600000,Number(process.env.DOM_ALERT_FIRST_DELAY_MS)):90000;
    setTimeout(()=>{void domTick()},firstDelay).unref?.();
   }
@@ -1456,7 +1511,7 @@ async function runRealPanicFlat(confirm){
    }catch(e){console.warn('[LEAD_ALERT]',e?.message||'ERROR')}
   };
   if(leadAlertMonitor.enabled){
-   setInterval(()=>{void leadTick()},leadCfg.checkMs).unref?.();
+   scheduleAligned(()=>leadTick(),{periodMs:leadCfg.checkMs,offsetMs:2000,enabled:ALIGNED_SCHEDULE});
    const firstDelay=/^\d+$/.test(String(process.env.LEAD_ALERT_FIRST_DELAY_MS||'').trim())?Math.min(600000,Number(process.env.LEAD_ALERT_FIRST_DELAY_MS)):60000;
    setTimeout(()=>{void leadTick()},firstDelay).unref?.();
   }
@@ -1696,7 +1751,7 @@ async function binance(url,ttl=30000){
   const ctrl=new AbortController();const timeout=setTimeout(()=>ctrl.abort(),12000);
   try {
    const r=await fetch('https://fapi.binance.com'+url,{signal:ctrl.signal,headers:{'User-Agent':'SignalLab/1.0','Accept':'application/json'}});
-   if(!r.ok){publicReadBudget.rateLimited(r.status,r.headers?.get?.('retry-after'));throw Error(`Binance HTTP ${r.status}: 공개 조회 일시 보류`);}
+   if(!r.ok){publicReadBudget.rateLimited(r.status,r.headers?.get?.('retry-after'));if(r.status===451||r.status===403)klineStream.noteHttpStatus(r.status);throw Error(`Binance HTTP ${r.status}: 공개 조회 일시 보류`);}
    const data=await r.json();apiCache.set(url,{data,until:Date.now()+ttl});state.rest='connected';return data;
   } finally{clearTimeout(timeout)}
  })();
@@ -1739,6 +1794,8 @@ async function whaleZoneAtr(symbol){
 }
 const market24=()=>binance('/fapi/v1/ticker/24hr',75000);
 const klines=(symbol,interval,limit=150)=>binance(`/fapi/v1/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}`,interval==='4h'?170000:interval==='1h'?54000:20000);
+// Closed-candle readers (callers that drop the in-progress candle themselves): the WebSocket cache first, else klines().
+const closedKlines=(symbol,interval,limit)=>closedCandlesFirst({cache:KLINE_STREAM_ON?klineCache:null,symbol,interval,limit,now:Date.now(),rest:klines});
 const boxRetestEnabled=!['off','false','0','no'].includes(String(process.env.SCALP_BOX_RETEST??'on').trim().toLowerCase());
 const boxRetestActive=()=>boxRetestEnabled&&scalpClient?.mode==='TESTNET'&&scalpExec.armed&&!live.store.killSwitch&&!live.paused&&!live.updating;
 const boxRetestScanner=createBoxRetestScanner({
@@ -1798,12 +1855,15 @@ async function tgNotify(s){
  const payload={chat_id,...telegramMessage(matched,urls,{paperPosition})};
   const r=await telegramPost(payload);
   if(!r.ok)console.error('Telegram HTTP',r.status);
+  // Candle close (patternConfirmedAt = the 1H close time, ms .999) -> final signal sent.
+  else barLatency.record({kind:'SIGNAL',symbol:matched.symbol,interval:'1h',barCloseAt:Math.ceil((Number(matched.patternConfirmedAt)+1)/1000)*1000,path:state.analyses.get(matched.symbol)?.candleSource});
  }catch{console.error('Telegram delivery unconfirmed')}
 }
 // Shared Bot API transport for chat verification and posting notices (with IPv4 fallback & safe HTML truncation).
 function telegramPost(payload,{ipv4=false,method='sendMessage'}={}){
  const botToken=payload?._botToken||CONFIG.tgToken;
- let body=payload&&Object.hasOwn(payload,'_botToken')?(()=>{const {_botToken:_,...rest}=payload;return rest})():payload;
+ const priority=Number.isFinite(payload?._priority)?payload._priority:TELEGRAM_PRIORITY.NORMAL;
+ let body=payload&&(Object.hasOwn(payload,'_botToken')||Object.hasOwn(payload,'_priority'))?(()=>{const {_botToken:_,_priority:__,...rest}=payload;return rest})():payload;
  if(typeof body?.text==='string'&&body.text.length>4096){
   let txt=body.text.slice(0,4080);
   if(String(body.parse_mode||'').toUpperCase()==='HTML'){
@@ -1823,12 +1883,17 @@ function telegramPost(payload,{ipv4=false,method='sendMessage'}={}){
    ?postTelegramIPv4(u,p)
    :fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(p),signal:AbortSignal.timeout(10000)});
  };
- if(ipv4||method!=='sendMessage'||arguments.length>=2||typeof createTelegramNetworkRecovery!=='function'||typeof postTelegramIPv4!=='function')return rawPost(body,{ipv4,method});
- if(!telegramPost._shared)telegramPost._shared=createTelegramNetworkRecovery((p,o)=>rawPost(p,o));
- return telegramPost._shared(body).then(({response,error})=>{
-  if(response)return response;
-  throw Object.assign(Error(error||'TELEGRAM_SEND_FAILED'),{code:error||'TELEGRAM_SEND_FAILED'});
- });
+ const direct=arguments.length>=2;
+ const run=()=>{
+  if(ipv4||method!=='sendMessage'||direct||typeof createTelegramNetworkRecovery!=='function'||typeof postTelegramIPv4!=='function')return rawPost(body,{ipv4,method});
+  if(!telegramPost._shared)telegramPost._shared=createTelegramNetworkRecovery((p,o)=>rawPost(p,o));
+  return telegramPost._shared(body).then(({response,error})=>{
+   if(response)return response;
+   throw Object.assign(Error(error||'TELEGRAM_SEND_FAILED'),{code:error||'TELEGRAM_SEND_FAILED'});
+  });
+ };
+ if(!telegramQueue||method!=='sendMessage')return run();
+ return telegramQueue.enqueue(run,{key:telegramLane(botToken,body?.chat_id),priority});
 }
 
 
@@ -2061,6 +2126,10 @@ async function uploadReport(force=false){
   // 도미넌스·비율 알림: on/off and why, schedule, recent alerts as short lines (no token or chat id).
   try{if(domAlertMonitor)report.domAlerts=domAlertMonitor.status()}catch(e){console.warn('[REPORTS] domAlerts',e.message)}
   try{if(leadAlertMonitor){const st=leadAlertMonitor.status();report.leadAlerts={...st,recent:st.recent.slice(0,5)}}}catch(e){console.warn('[REPORTS] leadAlerts',e.message)}
+  // 알림 지연: candle close -> alert (recent, median, max, by WS / REST path), the Telegram lanes, the candle stream.
+  try{report.alertLatency={bar:barLatency.summary(),alignedSchedule:ALIGNED_SCHEDULE,telegram:telegramQueue?telegramQueue.status():{enabled:false},
+   mainScan:{lastScanAt:state.lastScan||null,lastScanAttempt:state.lastScanAttempt||null}};
+   report.klineStream={...klineStream.status(),scalpDecisionSource:SCALP_KLINE_SOURCE}}catch(e){console.warn('[REPORTS] alertLatency',e.message)}
   const r=await pushReport(REPORTS_DIR,report,{keyFile:fs.existsSync(REPORTS_KEY)?REPORTS_KEY:null,files:scalpExport?.files??{}});
   reportsDay=day;reportsHour=hourKey;reportsDirty=false;if(r.pushed)console.log('[REPORTS] 결과 업로드',r.day);
  }catch(e){console.error('[REPORTS]',e.message)}finally{reportsBusy=false}
@@ -2072,7 +2141,7 @@ function liveTelegramNotice(record,type,detail){
  const text=liveEventText(record,type,detail);if(!text)return;
  // Open dashboards show it as a Chrome/system notification (public/app.js 'live-notice').
  if(record?.mode==='LIVE'||CONFIG.testnetAlerts)try{send('live-notice',{type,symbol:record?.symbol??null,text,at:Date.now()})}catch{}
- if(record?.mode==='LIVE'&&record.test!==true)void sendTradeTelegram(text);
+ if(record?.mode==='LIVE'&&record.test!==true)void sendTradeTelegram(text,tradeAlertPriority(type));
 }
 async function checkSoftwareUpdate(){
  if(updateCheckPromise)return updateCheckPromise;
@@ -2487,11 +2556,13 @@ async function checkSymbolInternal(symbol, force=false){
  const venueOnly=venueOnlySymbol(symbol),chartVenue=venueOnly?chartVenueFor(symbol):'BINANCE';
  if(venueOnly&&force)invalidateVenueCandles(symbol);
  const meta=venueOnly?{...state.venueOnly.get(symbol),filters:{PRICE_FILTER:{tickSize:venueEntry(chartVenue,symbol).contract?.tickSize}}}:state.quotes.get(symbol)||{};
- const bars=venueOnly?(interval,limit)=>venueKlines(symbol,interval,limit):(interval,limit)=>klines(symbol,interval,limit);
- const [h1,h4,btcH4]=await Promise.all([bars('1h',200),bars('4h',301),symbol==='BTCUSDT'?Promise.resolve(null):klines('BTCUSDT','4h',301)]);
+ const bars=venueOnly?(interval,limit)=>venueKlines(symbol,interval,limit):(interval,limit)=>closedKlines(symbol,interval,limit);
+ const [h1,h4,btcH4]=await Promise.all([bars('1h',200),bars('4h',301),symbol==='BTCUSDT'?Promise.resolve(null):closedKlines('BTCUSDT','4h',301)]);
  if(venueOnly){const last=h1?.at(-1);if(last)meta.price=Number(last[4])}
  const out=analyze(symbol,h1,h4,[],meta.price,{quoteVolume:meta.quoteVolume,priceChangePercent:meta.change,btcH4Rows:btcH4??h4});
  out.analysisVenue=chartVenue;out.venueOnly=venueOnly;out.tradeApproval=false;out.scorePolicy=getSignalScorePolicy();
+ // Where the closed candles came from (report only): every list from the WebSocket cache, else REST.
+ out.candleSource=!venueOnly&&h1?.source==='WS'&&h4?.source==='WS'&&(symbol==='BTCUSDT'||btcH4?.source==='WS')?'WS':'REST';
  // Market cap (CoinGecko) feeds the leverage rule: bigger coins get more leverage.
  {const caps=state.marketCaps.caps,cap=Number(meta.marketCap)>0?Number(meta.marketCap):caps?marketCapFor(symbol,meta.price,caps)?.marketCap:null;if(cap>0)out.marketCap=cap}
  if(out.pattern&&out.technicalQualified===true){
@@ -2684,10 +2755,12 @@ async function drainLive(){
   liveWorkers++;(async()=>{
    try{while(liveQueue.length){const item=liveQueue.shift();queued.delete(item.symbol);
     if(!state.activeSet.has(item.symbol)&&!state.researchSet.has(item.symbol))continue;
-    try{const output=await checkSymbol(item.symbol,item.reason.includes('close'));if(output){state.liveAnalyzed++;state.lastLiveTrigger=Date.now()}else{state.liveLastError=item.symbol+': 분석 결과 없음'};
+    let fromCache=false;
+    try{const output=await checkSymbol(item.symbol,item.reason.includes('close'));fromCache=output?.candleSource==='WS';if(output){state.liveAnalyzed++;state.lastLiveTrigger=Date.now()}else{state.liveLastError=item.symbol+': 분석 결과 없음'};
       send('live',{symbol:item.symbol,reason:item.reason,at:state.lastLiveTrigger,signals:relevantSignals(),patterns:[],watch:[]});
     }catch(e){console.warn('[LIVE]',item.symbol,item.reason,e.message)}
-    await new Promise(r=>setTimeout(r,180));state.livePending=liveQueue.length;
+    // The 180 ms gap paces REST reads; an analysis served from the candle cache made none.
+    if(!fromCache)await new Promise(r=>setTimeout(r,180));state.livePending=liveQueue.length;
    }}finally{liveWorkers--;if(liveQueue.length)void drainLive()}
   })();
  }
@@ -2704,6 +2777,7 @@ function refreshLiveSubscriptions(){
  const monitored=state.activeSymbols;
  if(!monitored.length){for(const ws of liveSockets){try{ws.close()}catch{}}liveSockets.length=0;liveSubscriptionKey='';liveSocketsStartedAt=0;state.liveWS='offline';state.liveWatched=0;return}
  const streams=[...monitored.map(s=>s.toLowerCase()+'@kline_1h'),...monitored.map(s=>s.toLowerCase()+'@kline_4h')];
+ klineStream.keepAlso(monitored);
  const key=streams.join('|');if(key===liveSubscriptionKey&&liveSockets.some(ws=>ws.readyState===WebSocket.OPEN))return;
  liveSubscriptionKey=key;for(const ws of liveSockets){try{ws.close()}catch{}}liveSockets.length=0;liveSocketsStartedAt=Date.now();
  state.liveWS='connecting';state.liveWatched=streams.length;state.liveSubscribeAcks=0;state.liveSubscribeErrors=0;state.lastLiveDataAt=0;
@@ -2729,6 +2803,8 @@ function refreshLiveSubscriptions(){
    state.lastLiveDataAt=Date.now();state.liveWS='connected';
    if(!k.x)return;
    state.lastLiveCandleClose=Date.now();
+   // The closed 1H / 4H candle into the cache before the analysis below reads it.
+   if(KLINE_STREAM_ON)klineStream.ingestEvent(msg);
    const interval=k.i;if(interval==='1h'||interval==='4h')queueLive(msg.s,interval+'-close');
    send('status',getStatus());
   }catch(err){state.liveLastError='실시간 봉 수신 오류: '+err.message}});
@@ -2795,7 +2871,7 @@ async function runScalpCheck(now=Date.now()){
   for(const {symbol,interval,minMovePct,bucket} of candidates){
    if(busySymbol(symbol))continue;
    scalpChecked.set(symbol+':'+interval,bucket);scalpState.checks++;
-   let rows;try{rows=await binance(`/fapi/v1/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=60`,20000)}catch(e){scalpState.error=e.message;continue}
+   let rows;try{rows=await closedCandlesFirst({cache:KLINE_STREAM_ON?klineCache:null,symbol,interval,limit:60,now:Date.now(),rest:(s,i,l)=>binance(`/fapi/v1/klines?symbol=${encodeURIComponent(s)}&interval=${i}&limit=${l}`,20000)})}catch(e){scalpState.error=e.message;continue}
    const det=detectScalpReversal(rows,{symbol,now:Date.now(),interval,settings:{minMovePct}});
    const reject=(reasons,extra={})=>{scalpState.recentRejects=[{at:Date.now(),symbol,interval,direction:det.direction??null,reasons,...extra},...scalpState.recentRejects].slice(0,20)};
    if(!det.ok){reject(det.reasons,{evidence:det.evidence});continue}
@@ -2838,14 +2914,30 @@ async function runScalpCheck(now=Date.now()){
    const item={at:Date.now(),symbol,interval,direction:det.direction,pattern:det.pattern,venue:chosen.venue,entry:row.entry,stop:row.stop,targets:plan.targets,
     netRR:Number(quality.estimatedNetRR.toFixed(2)),evidence:det.evidence,paperAccepted:accepted,...(dca?{dca:{adds:dca.adds.map(a=>({price:a.price,units:a.units})),stop:dca.stop,maxLossUSD:dca.full.maxLossUSD,maxLossPct:dca.full.maxLossPct,liquidationPrice:dca.full.liquidationPrice,leverage:dca.leverage}}:{})};
    scalpState.signals=[item,...scalpState.signals].slice(0,30);
-   if(accepted){send('scalp',item);console.log('[SCALP]',interval,symbol,det.direction,det.evidence.movePct+'%')}
+   if(accepted){send('scalp',item);barLatency.record({kind:'PAPER_SCALP',symbol,interval,barCloseAt:det.barAt,path:rows?.source});console.log('[SCALP]',interval,symbol,det.direction,det.evidence.movePct+'%')}
    else reject(['PAPER_REJECTED:'+(paper.store.skipped.at(-1)?.reason||'unknown')]);
   }
  }catch(e){scalpState.error=e.message}
  finally{scalpActive=false}
 }
 // Scalps are paper-only: they run only with paper trading on.
-if(scalpState.enabled)setInterval(()=>void runScalpCheck(),CONFIG.scalpIntervalMs).unref?.();
+if(scalpState.enabled)scheduleAligned(()=>runScalpCheck(),{periodMs:CONFIG.scalpIntervalMs,offsetMs:1500,enabled:ALIGNED_SCHEDULE});
+// The 5m (and paper-scalp) candle streams: both scalp universes, their watchlists and held coins, and the 60 most liquid
+// Binance coins, Binance-listed only. Added coins join at once; coins drop out at most every 30 minutes (fewer rebuilds).
+let klineSymbolsAt=0;
+function refreshKlineStreamSymbols(){
+ if(!KLINE_STREAM_ON)return;
+ try{
+  const next=new Set(),execs=[scalpExec,typeof scalpLiveExec!=='undefined'?scalpLiveExec:null].filter(Boolean);
+  for(const ex of execs){for(const u of ex.universe||[])next.add(u.symbol);for(const s of ex.config?.watchlist||[])next.add(s);for(const p of ex.store?.open||[])next.add(p.symbol)}
+  for(const r of (state.ranked||[]).slice(0,60))next.add(r.symbol);
+  const listed=[...next].filter(s=>state.activeSet.has(s));
+  const now=Date.now(),keepOld=now-klineSymbolsAt<30*60000;
+  const list=keepOld?[...new Set([...listed,...klineStream.symbols.filter(s=>state.activeSet.has(s))])]:listed;
+  if(klineStream.setSymbols(list)&&!keepOld)klineSymbolsAt=now;
+  if(!klineSymbolsAt)klineSymbolsAt=now;
+ }catch(e){console.warn('[KLINE_STREAM]',e.message)}
+}
 function connectWS(){
  let endpoint=0;let retryTimer=null;
  const urls=['wss://fstream.binance.com/market/ws/!miniTicker@arr','wss://fstream.binance.com/market/stream?streams=!miniTicker@arr'];
@@ -4072,7 +4164,7 @@ server.listen(CONFIG.port,CONFIG.host,()=>{
  }
  console.log(`Binance USDT perpetual live ticks + confirmed 1H/4H event scans; background ${Math.round(CONFIG.scanMs/60000)} min / news ${Math.round(CONFIG.newsMs/1000)} sec. Telegram ${CONFIG.tgChat?'enabled':'disabled'}.`);
  if(CONFIG.autoUpdate){setTimeout(()=>checkSoftwareUpdate().catch(()=>{}),8000);setInterval(()=>checkSoftwareUpdate().catch(()=>{}),6*3600000)}
- connectWS();setTimeout(runScan,1200);setInterval(()=>void runScan(),CONFIG.scanMs);
+ connectWS();setTimeout(runScan,1200);setTimeout(refreshKlineStreamSymbols,5000).unref?.();setInterval(refreshKlineStreamSymbols,30000).unref?.();scheduleAligned(()=>runScan(),{periodMs:CONFIG.scanMs,offsetMs:2000,enabled:ALIGNED_SCHEDULE,setTimer:(f,ms)=>setTimeout(f,ms),setRepeat:(f,ms)=>setInterval(f,ms)});
  // Market caps for every coin (leverage rule), not only for the venue-only list.
  setTimeout(()=>void refreshMarketCaps().catch(()=>{}),15000);setInterval(()=>void refreshMarketCaps().catch(()=>{}),30*60000);
  setTimeout(()=>void refreshGlobalDominance().catch(()=>{}),8000).unref?.();setInterval(()=>void refreshGlobalDominance().catch(()=>{}),5*60000).unref?.();
@@ -4080,7 +4172,7 @@ server.listen(CONFIG.port,CONFIG.host,()=>{
  tickAdp();setInterval(tickAdp,3000).unref?.();
  tickMarketEvents();setInterval(tickMarketEvents,30000).unref?.();
  setInterval(()=>{if(isReleaseWatchWindow(econCache.events,Date.now()))void refreshEconomicCalendar().catch(()=>{})},15000).unref?.();
- setTimeout(()=>void runVenueOnlyScan(),CONFIG.venueOnly.startDelayMs);setInterval(()=>void runVenueOnlyScan(),CONFIG.venueOnly.intervalMs);
+ setTimeout(()=>void runVenueOnlyScan(),CONFIG.venueOnly.startDelayMs);scheduleAligned(()=>runVenueOnlyScan(),{periodMs:CONFIG.venueOnly.intervalMs,offsetMs:6000,enabled:ALIGNED_SCHEDULE,setTimer:(f,ms)=>setTimeout(f,ms),setRepeat:(f,ms)=>setInterval(f,ms)});
  // Retry market discovery quickly after an API failure rather than staying empty for 4 minutes.
  setInterval(()=>{if(!state.activeSymbols.length&&!state.researchSymbols.length&&!state.scanActive){state.marketLastRetry=Date.now();void runScan()}},20000);
  setInterval(()=>{try{if(!storageHealth.healthy)save();if(CONFIG.paperTrading)paper.expirePending()}catch(e){console.warn('[PAPER STORAGE]',e.message)}},15000);

@@ -24,7 +24,7 @@ test('confirmed real trades use the configured Telegram chat when no dedicated s
  const tradeCode=section('let lastRealTradeTelegramAt=0;','// Re-arm after a one-tap update')+
   section('function telegramPost(payload,','const SERVER_BOOT_ID');
  const requests=[];
- const sandbox={CONFIG:{tgToken:'offline-test-token',tgChat:'123456',tgScannerChat:''},
+ const sandbox={telegramQueue:null,TELEGRAM_PRIORITY:{TRADE:0,NORMAL:1},telegramLane:(t,c)=>'1|'+c,barLatency:{record(){}},CONFIG:{tgToken:'offline-test-token',tgChat:'123456',tgScannerChat:''},
   createTelegramNetworkRecovery,realTradeMessage:()=>({text:'confirmed trade'}),
   prepareRealTradeMessage:async e=>sandbox.realTradeMessage(e),reportsDirty:false,AbortSignal,
   fetch:async(url,options)=>{
@@ -37,6 +37,23 @@ test('confirmed real trades use the configured Telegram chat when no dedicated s
  assert.equal(outcome.chatType,'private');
  assert.deepEqual(requests,[['sendMessage',{chat_id:'123456',text:'confirmed trade'}]]);
 });
+test('with the Telegram lane on, a confirmed trade is sent through it at trade priority and _priority never reaches Telegram',async()=>{
+ const {TelegramPriorityQueue,TELEGRAM_PRIORITY}=await import('../alert_timing.mjs');
+ const tradeCode=section('let lastRealTradeTelegramAt=0;','// Re-arm after a one-tap update')+
+  section('function telegramPost(payload,','const SERVER_BOOT_ID');
+ const requests=[],queue=new TelegramPriorityQueue({gapMs:1050}),seen=[];
+ const enqueue=queue.enqueue.bind(queue);queue.enqueue=(fn,o)=>{seen.push(o);return enqueue(fn,o)};
+ const sandbox={telegramQueue:queue,TELEGRAM_PRIORITY,telegramLane:(t,c)=>'1|'+c,barLatency:{record(){}},
+  CONFIG:{tgToken:'offline-test-token',tgChat:'123456',tgScannerChat:''},
+  createTelegramNetworkRecovery,realTradeMessage:()=>({text:'confirmed trade'}),
+  prepareRealTradeMessage:async e=>sandbox.realTradeMessage(e),reportsDirty:false,AbortSignal,
+  fetch:async(url,options)=>{requests.push(JSON.parse(options.body));return {ok:true,json:async()=>({ok:true,result:{message_id:81,chat:{id:123456,type:'private'}}})}}};
+ vm.createContext(sandbox);vm.runInContext(tradeCode,sandbox);
+ const outcome=await sandbox.sendRealTradeTelegram({alertOrigin:'COPY'});
+ assert.equal(outcome.ok,true);
+ assert.deepEqual(JSON.parse(JSON.stringify(requests)),[{chat_id:'123456',text:'confirmed trade'}]);
+ assert.deepEqual(JSON.parse(JSON.stringify(seen)),[{key:'1|123456',priority:TELEGRAM_PRIORITY.TRADE}]);
+});
 test('real trades stay in the queue without a destination or when the explicit scanner is private',async()=>{
  const tradeCode=section('let lastRealTradeTelegramAt=0;','// Re-arm after a one-tap update')+
   section('function telegramPost(payload,','const SERVER_BOOT_ID');
@@ -45,7 +62,7 @@ test('real trades stay in the queue without a destination or when the explicit s
   ['123456', '123456', 'SCANNER_CHAT_NOT_CHANNEL', ['getChat']],
  ]){
   const methods=[];
-  const sandbox={CONFIG:{tgToken:'offline-test-token',tgChat:chat,tgScannerChat:scanner},
+  const sandbox={telegramQueue:null,TELEGRAM_PRIORITY:{TRADE:0,NORMAL:1},telegramLane:(t,c)=>'1|'+c,barLatency:{record(){}},CONFIG:{tgToken:'offline-test-token',tgChat:chat,tgScannerChat:scanner},
    createTelegramNetworkRecovery,realTradeMessage:()=>({text:'confirmed trade'}),
    prepareRealTradeMessage:async e=>sandbox.realTradeMessage(e),reportsDirty:false,AbortSignal,
    fetch:async(url)=>{
@@ -86,7 +103,7 @@ function harness(){
  const deliveries=[],logs=[],events=[],observations=[],registrations=[];
  let transport='ok',formatFailure=false,saveFailure=false;
  class Clock extends Date{static now(){return now}}
- const sandbox={Date:Clock,AbortSignal,console:{log(){},warn:(...args)=>logs.push(args.join(' ')),error:(...args)=>logs.push(args.join(' '))},
+ const sandbox={telegramQueue:null,TELEGRAM_PRIORITY:{TRADE:0,NORMAL:1},telegramLane:(t,c)=>'1|'+c,barLatency:{record(){}},Date:Clock,AbortSignal,console:{log(){},warn:(...args)=>logs.push(args.join(' ')),error:(...args)=>logs.push(args.join(' '))},
   CONFIG:{tgToken:'offline-test-token',tgChat:'offline-test-chat',maxRiskUSD:6,limits:{},paperVenues:['BINGX'],paperTrading:true},
   // The execution venue view is derived from the same synthetic book, so a stale book stays stale.
   venueEntry:(_venue,symbol)=>{const book=sandbox.books.get(symbol),f=marketContext.market.filters;return {contract:{symbol,tradable:true,tickSize:f.PRICE_FILTER.tickSize,quantityStep:f.LOT_SIZE.stepSize,
