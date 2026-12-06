@@ -36,6 +36,7 @@ test('GET /api/liq-heatmap: estimate columns + Gate.io real liquidation dots fro
   assert.equal(r.status,200,JSON.stringify(body).slice(0,300)+' logs='+s.logs().slice(-600));
   assert.equal(body.ok,true);assert.equal(body.symbol,'BTCUSDT');assert.equal(body.interval,'1h');assert.equal(body.isEstimated,true);
   assert.equal(body.source,'BINANCE');
+  assert.equal(body.range,'3d');
   assert.equal(body.columns.length,73);assert.equal(body.columns.at(-1).src,'live');
   assert.equal(body.shortUsd.length,73);assert.equal(body.longUsd[0].length,60);
   assert.ok(body.maxCellUsd>0);
@@ -53,8 +54,25 @@ test('GET /api/liq-heatmap: estimate columns + Gate.io real liquidation dots fro
   // The live estimate is saved (first write is immediate) under the data folder, keyed at the bar in progress.
   const saved=JSON.parse(await fs.readFile(path.join(s.data,'liq-heatmap-snapshots.json'),'utf8'));
   assert.equal(saved.keys['BTCUSDT|1h'].list.at(-1).t,body.columns.at(-1).t);
-  for(const [q,err] of [['symbol=BTCUSDT&interval=5m','INVALID_INTERVAL'],['symbol='+'A'.repeat(30)+'&interval=1h','INVALID_SYMBOL']]){
+  for(const [q,err] of [['symbol=BTCUSDT&interval=1m','INVALID_INTERVAL'],['interval=5m&range=180d','INVALID_RANGE'],['interval=1d&range=','INVALID_RANGE'],['symbol='+'A'.repeat(30)+'&interval=1h','INVALID_SYMBOL']]){
    const bad=await s.request(s.base+'/api/liq-heatmap?'+q);assert.equal(bad.status,400);assert.equal((await bad.json()).error,err);
+  }
+  for (const [interval, range, count] of [['5m','24h',288],['15m','3d',288],['1h','12d',288],['4h','30d',180],['1d','180d',180]]) {
+   const extended=await s.request(`${s.base}/api/liq-heatmap?symbol=BTCUSDT&interval=${interval}&range=${range}`);
+   assert.equal(extended.status,200);
+   const heat=await extended.json();
+   assert.equal(heat.range,range);
+   assert.equal(heat.history.requestedColumns,count);
+   assert.equal(heat.history.availableColumns,count);
+   assert.equal(heat.columns.length,count+1);
+   assert.equal(heat.columns.at(-1).t-heat.columns[0].t,count*heat.intervalMs);
+   if(interval==='1d'){
+    assert.equal(heat.history.volumeProxyColumns,150);
+    assert.equal(heat.columns[149].oiBasis,'VOLUME_PROXY');
+    assert.equal(heat.columns[150].oiBasis,'HISTORICAL_OI');
+    assert.equal(heat.realLiquidations.coveredColumns,40);
+    assert.ok(heat.realLiquidations.dots.every(dot=>dot.t>=heat.columns[140].t));
+   }
   }
   const js=await s.request(s.base+'/liq_heatmap_ui.js');assert.equal(js.status,200);assert.match(await js.text(),/export function drawLiqHeatmap/);
   const status=await(await s.request(s.base+'/api/status')).json();
@@ -74,6 +92,7 @@ test('GET /api/liq-heatmap: every public read failing → 502 for this screen on
  try{
   const body=await(await s2.request(s2.base+'/api/liq-heatmap?symbol=BTCUSDT&interval=15m')).json();
   assert.equal(body.ok,true);assert.deepEqual(body.realLiquidations.dots,[]);assert.ok(body.columns.length>1);
+  assert.equal(body.realLiquidations.coveredColumns,72);
  }finally{await stopChild(s2.child);await fs.rm(s2.sandbox,{recursive:true,force:true,maxRetries:8,retryDelay:100})}
 });
 
