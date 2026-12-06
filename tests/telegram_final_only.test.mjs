@@ -39,11 +39,11 @@ test('server contains a single Telegram delivery path guarded by live final resu
  // A one-time warning when the copy mode changed with open copies on the other ledger.
  assert.match(server,/카피 모드가 \$\{COPY\.mode==='LIVE'\?'실계좌':'테스트넷'\}로 바뀌었습니다/);
  // The copy-trading notice (copy_telegram.mjs text only, guarded by the live-notice setting).
- assert.match(server,/const text=copyEventText\(e\);if\(!text\)return;[\s\S]{0,400}?if\(e\.mode==='LIVE'\)void sendTradeTelegram\(text\)/);
- assert.match(server,/const text=liveEventText\(record,type,detail\);if\(!text\)return;[\s\S]{0,400}?if\(record\?\.mode==='LIVE'&&record\.test!==true\)void sendTradeTelegram\(text\)/);
- assert.match(server,/async function sendTradeTelegram\(text\)\{[\s\S]{0,260}?telegramLive===false[\s\S]{0,200}?sendRealTradeRequest\(\{chat_id,text\}\)/);
+ assert.match(server,/const text=copyEventText\(e\);if\(!text\)return;[\s\S]{0,400}?if\(e\.mode==='LIVE'\)void sendTradeTelegram\(text,tradeAlertPriority\(e\.type\)\)/);
+ assert.match(server,/const text=liveEventText\(record,type,detail\);if\(!text\)return;[\s\S]{0,400}?if\(record\?\.mode==='LIVE'&&record\.test!==true\)void sendTradeTelegram\(text,tradeAlertPriority\(type\)\)/);
+ assert.match(server,/async function sendTradeTelegram\(text,priority=TELEGRAM_PRIORITY\.NORMAL\)\{[\s\S]{0,260}?telegramLive===false[\s\S]{0,200}?sendRealTradeRequest\(\{chat_id,text,_priority:priority\}\)/);
  assert.match(server,/onEvent:confirmedRealTradeNotice/);
- assert.match(server,/async function sendRealTradeTelegram\(e\)\{[\s\S]{0,250}?await resolveTradeTelegramDestination\(\);[\s\S]{0,700}?sendRealTradeRequest\(\{chat_id,\.\.\.message\}\)/);
+ assert.match(server,/async function sendRealTradeTelegram\(e\)\{[\s\S]{0,250}?await resolveTradeTelegramDestination\(\);[\s\S]{0,900}?sendRealTradeRequest\(\{chat_id,\.\.\.message,_priority:TELEGRAM_PRIORITY\.TRADE\}\)/);
  assert.match(server,/createTelegramNetworkRecovery\(telegramPost\)/);
  assert.match(server,/manualLedger&&\['OPENED','ADDED','REDUCED','CLOSED'\]\.includes\(e\.type\)\)\{[\s\S]{0,100}?manualLedger\.settle\(\);return;/);
  assert.match(server,/sendTelegram:sendRealTradeTelegram/);

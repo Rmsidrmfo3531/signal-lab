@@ -801,13 +801,19 @@ function scalpCloseReasonLabel(x){
 
 export class ScalpExecutor{
  constructor({config,client=null,contracts=async()=>new Map(),tickers=async()=>[],tickersFresh=null,candles=async()=>[],trendCandles=null,zoneCandles=null,orderflow=null,whaleZones=null,checkCatalyst=null,priceOf=async()=>null,markOf=async()=>null,bookOf=null,
-  balance=async()=>null,isBusy=()=>false,gate=()=>({ok:true}),boxRetestEligible=()=>false,directory=null,fileName='scalp-store.json',journalFileName=SCALP_JOURNAL_FILE,signalsFileName=SCALP_SIGNALS_FILE,now=()=>Date.now(),log=()=>{},onEvent=()=>{},budget=null}){
+  balance=async()=>null,isBusy=()=>false,gate=()=>({ok:true}),boxRetestEligible=()=>false,directory=null,fileName='scalp-store.json',journalFileName=SCALP_JOURNAL_FILE,signalsFileName=SCALP_SIGNALS_FILE,now=()=>Date.now(),log=()=>{},onEvent=()=>{},budget=null,
+  closedCandles=null,scanPriority=null,onBarAlert=null}){
   const isLiveAllowed=config?.mode==='LIVE'&&config?.allowLive===true;
   if(!SCALP_EXEC_MODES.includes(config?.mode)&&!isLiveAllowed)throw err('SCALP_TESTNET_ONLY',500);
   const expectedClientMode=isLiveAllowed?'LIVE':'TESTNET';
   if(client&&client.mode!==expectedClientMode)throw err('SCALP_TESTNET_ONLY',500);
   this.execMode=isLiveAllowed?'LIVE':'TESTNET';
   Object.assign(this,{config,client,contracts,tickers,tickersFresh,candles,orderflow,whaleZones,checkCatalyst,priceOf,markOf,bookOf,balance,isBusy,gate,boxRetestEligible,now,log,onEvent});
+  // 알림 지연 개선 (user 2026-12-06 16:43): data path and order only, no decision rule.
+  // closedCandles(symbol, interval, count): the `count` closed candles (REST row form) from a closed-candle cache, or
+  // null -> the paced REST read as before. scanPriority(symbol): a recent range % used only to read likely movers
+  // first. onBarAlert(row): candle close -> signal / entry time. All three absent: the scan is exactly as before.
+  this.closedCandles=typeof closedCandles==='function'?closedCandles:null;this.scanPriority=typeof scanPriority==='function'?scanPriority:null;this.onBarAlert=typeof onBarAlert==='function'?onBarAlert:null;
   this.trendCandles=trendCandles??(symbol=>this.candles(symbol,'4h',301));
   // 4H / 1D candles for the volume zones (BingX public market data, the scan's paced queue); cached per symbol and
   // timeframe until the next candle of that timeframe closes.
@@ -994,7 +1000,7 @@ export class ScalpExecutor{
   // The bulk ticker read for the scan order starts right at the close, during the scan delay, not awaited here.
   if(this.armed&&this.lastScanBucket!==bucket&&this.prefetch?.bucket!==bucket&&(this.tickersFresh||this.tickers))
    this.prefetch={bucket,rows:withTimeout((this.tickersFresh||this.tickers)(),8000)};
-  if(this.armed&&!this.scanning&&this.lastScanBucket!==bucket&&now-bucket*I5>=this.config.scanDelayMs)await this.scan(now);
+  await this.scanDue(now);
   // 알림 역매매·단기 alerts that came during a scan (or an alert evaluation): evaluated as soon as the lock is free.
   if(this.crimeQueue.length&&!this.scanning)await this.processCrimeScan();
   if(this.quickQueue.size&&!this.scanning)await this.#pumpQuickTick();
@@ -1005,6 +1011,29 @@ export class ScalpExecutor{
   // 취소 대기 keeps the check running while disarmed with nothing open, until every kept id is confirmed gone.
   if(!this.reconciling&&this.client&&now-this.lastReconcileAt>=every&&(this.store.open.length||this.armed||hasRecoverableExternal||this.store.closed.some(x=>!x.journaled)||this.store.pendingCancels.length))await this.reconcile();
  }
+ /** Only the 5m scan part of tick(): run it when the candle closed scanDelayMs ago and this bucket was not scanned.
+  * The server also calls this on the 5-minute grid + scanDelayMs, so the scan does not wait for the next 5 s tick. */
+ async scanDue(now=this.now()){
+  const bucket=Math.floor(now/I5);
+  if(this.armed&&!this.scanning&&this.lastScanBucket!==bucket&&now-bucket*I5>=this.config.scanDelayMs)return this.scan(now);
+  return null;
+ }
+ /** Held / watchlist / recheck coins first, then (with scanPriority) coins whose last closed 5m candles already moved,
+  * then the rest in the order given. The set of coins is not changed, only the order. */
+ #prioritized(order){
+  if(!this.scanPriority||order.length<2)return order;
+  const held=new Set(this.store.open.map(p=>p.symbol));
+  const floor=Math.min(Number(this.config.settings?.minMovePct)||3.5,this.config.zoneSignals?(Number(this.config.zoneMinMovePct)||2.5):3.5);
+  const rank=new Map();
+  for(const [i,u] of order.entries()){
+   let tier=2,move=null;
+   if(held.has(u.symbol)||u.watch===true||this.reversalWatch.has(u.symbol))tier=0;
+   else{try{move=Number(this.scanPriority(u.symbol))}catch{move=null}if(Number.isFinite(move)&&move>=floor*.5)tier=1}
+   rank.set(u,{tier,move:Number.isFinite(move)?move:-1,i});
+  }
+  return [...order].sort((a,b)=>{const x=rank.get(a),y=rank.get(b);return x.tier-y.tier||(x.tier===1?y.move-x.move:0)||x.i-y.i});
+ }
+ #barAlert(row){try{this.onBarAlert?.(row)}catch{}}
  async #refreshUniverse(now){
   if(this.universe.length&&now-this.universeAt<this.config.universeRefreshMs)return;
   const [tickers,contracts]=await Promise.all([this.tickers(),this.contracts()]);
@@ -1057,6 +1086,8 @@ export class ScalpExecutor{
  async scan(now=this.now()){
   if(this.scanning)return this.lastScan;this.scanning=true;
   const revision=this.entryRevision,bucket=Math.floor(now/I5),st={at:now,bucket,checked:0,signals:0,entered:0,error:null};this.lastScanBucket=bucket;
+  // Timing (report only): candle close, scan start / end, candles from the closed-candle cache vs REST.
+  st.barCloseAt=bucket*I5;st.startedAt=this.now();st.startLagMs=st.startedAt-st.barCloseAt;st.wsBars=0;st.restBars=0;
   const observations=[];
   try{
    let why=this.#blocked();
@@ -1067,7 +1098,7 @@ export class ScalpExecutor{
    await this.#refreshUniverse(now);
    // Coins that moved most over the last ~35 minutes are read first (user 2026-11-17: by the 60th coin the
    // signal was ~50 s old and big movers drifted past the price check). One bulk ticker read per scan.
-   const order=await this.#byRecentMove(bucket);st.firstSymbols=order.slice(0,5).map(u=>u.symbol);st.prefiltered=order.length;st.universeTotal=this.universe.length;
+   const order=this.#prioritized(await this.#byRecentMove(bucket));st.firstSymbols=order.slice(0,5).map(u=>u.symbol);st.prefiltered=order.length;st.universeTotal=this.universe.length;
    for(const [seq,u] of order.entries()){const ix=this.universe.indexOf(u);
     if(revision!==this.entryRevision)break;
     let loopWhy=this.#blocked();
@@ -1075,9 +1106,17 @@ export class ScalpExecutor{
     if(loopWhy)break;
     // BingX answers 100410 when the shared public request rate is exceeded (2026-11-16: 10 of 80 coins per
     // scan): wait a little and read that coin once more instead of skipping it.
-    let rows;try{rows=await this.#paced(()=>this.candles(u.symbol,'5m',61),st)}
+    // The 60 closed candles a 61-candle REST read gives after the close: from the closed-candle cache when it has them
+    // all (no paced REST read), else REST as before.
+    let rows=null,src='REST';
+    if(this.closedCandles){try{const hit=await this.closedCandles(u.symbol,'5m',60);if(Array.isArray(hit)&&hit.length===60){rows=hit;src='WS'}}catch{}}
+    if(src==='WS')st.wsBars++;
+    else{
+    try{rows=await this.#paced(()=>this.candles(u.symbol,'5m',61),st)}
     // Other read failures are counted and shown (2026-11-16: a missing 5m interval failed every read silently).
     catch(e){if(e?.code==='HTTP_429'){st.error='HTTP_429';this.cooldownUntil=this.now()+60000;break}st.failed=(st.failed||0)+1;st.lastFailure=e?.code||e?.message||'READ_FAILED';continue}
+    st.restBars++;
+    }
     st.checked++;
     const t=this.now(),closed=(Array.isArray(rows)?rows:[]).filter(r=>Number(r?.[6])<t).slice(-60);
     // Only the candle that has just closed (a late or missing candle is not traded later).
@@ -1114,6 +1153,8 @@ export class ScalpExecutor{
     if(revision===this.entryRevision&&!r?.entered&&RECHECK_REASONS.has(r?.reason))this.reversalWatch.set(u.symbol,{det,kind,candle:ctx.candle});
     else this.reversalWatch.delete(u.symbol);
     if(r?.entered){st.entered++;if(kind===SCALP_KINDS.ZONE)st.zoneEntered=(st.zoneEntered||0)+1}
+    // Candle close -> this signal / entry (a recheck of an older candle is not a delivery delay).
+    if(!watched){const at=this.now();st.firstSignalLagMs??=at-st.barCloseAt;this.#barAlert({kind:r?.entered?'SCALP_ENTRY':'SCALP_SIGNAL',symbol:u.symbol,interval:'5m',barCloseAt:det.barAt,sentAt:at,path:src})}
     if(r?.reason!=='ALREADY_SENT'){
      if(this.config.wyckoffRecord&&this.signalsFile)observations.push({ctx,result:r});
      else this.#logSignal(ctx,r);
@@ -1124,7 +1165,7 @@ export class ScalpExecutor{
    if(!st.error&&st.failed&&!st.checked)st.error=`CANDLES_FAILED_${st.failed}:${st.lastFailure}`;
   }catch(e){st.error=e?.code||e?.message||'SCAN_FAILED'}
   finally{
-   try{await this.#recordWyckoff(observations,st)}finally{this.scanning=false;this.lastScan=st;this.#save()}
+   try{await this.#recordWyckoff(observations,st)}finally{st.finishedAt=this.now();st.durationMs=st.finishedAt-(st.startedAt??st.at);this.scanning=false;this.lastScan=st;this.#save()}
   }
   if(this.quickQueue.size&&!this.scanning)await this.#pumpQuickTick();
   if(this.pumpWatch.size&&this.armed&&!this.scanning)await this.#pumpTick();
@@ -4432,7 +4473,9 @@ export class ScalpExecutor{
    universeCount:this.universe.length,universeRefreshedAt:this.universeAt||null,
    lastScan:ls?{at:ls.at??null,bucket:ls.bucket??null,checked:ls.checked??0,failed:ls.failed??0,
     lastFailure:short(ls.lastFailure),rateLimited:ls.rateLimited??0,signals:ls.signals??0,
-    zoneSignals:ls.zoneSignals??0,rechecked:ls.rechecked??0,entered:ls.entered??0,error:short(ls.error)}:null,
+    zoneSignals:ls.zoneSignals??0,rechecked:ls.rechecked??0,entered:ls.entered??0,error:short(ls.error),
+    barCloseAt:ls.barCloseAt??null,startedAt:ls.startedAt??null,finishedAt:ls.finishedAt??null,startLagMs:ls.startLagMs??null,durationMs:ls.durationMs??null,
+    firstSignalLagMs:ls.firstSignalLagMs??null,wsBars:ls.wsBars??0,restBars:ls.restBars??0}:null,
    skipCounts,
   };
  }
