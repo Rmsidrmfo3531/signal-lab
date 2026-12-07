@@ -305,6 +305,9 @@ const KLINE_STREAM_ON=klineStreamEnabled(process.env),ALIGNED_SCHEDULE=alignedSc
 // The testnet / real-account scalp decides on BingX 5m candles. The Binance cache stands in for them only when this is
 // set to BINANCE_WS (a data-source change: review and approval first); by default it only orders the scan.
 const SCALP_KLINE_SOURCE=String(process.env.SCALP_KLINE_SOURCE||'BINGX_REST').trim().toUpperCase()==='BINANCE_WS'?'BINANCE_WS':'BINGX_REST';
+// Testnet defaults to BINANCE_WS (user 2026-12-07: eliminate 64-170s BingX REST scan bottleneck & 32.5s median entry delay);
+// set SCALP_TESTNET_KLINE_SOURCE=BINGX_REST to revert testnet to BingX REST. LIVE stays on SCALP_KLINE_SOURCE (BINGX_REST default).
+const SCALP_TESTNET_KLINE_SOURCE=String(process.env.SCALP_TESTNET_KLINE_SOURCE??process.env.SCALP_KLINE_SOURCE??'BINANCE_WS').trim().toUpperCase()==='BINGX_REST'?'BINGX_REST':'BINANCE_WS';
 const klineCache=new KlineCache(),barLatency=new BarLatencyLog();
 const klineStream=new BinanceKlineStream({cache:klineCache,enabled:KLINE_STREAM_ON,
  intervals:[...new Set(['5m',...(CONFIG.scalpMode&&CONFIG.paperTrading?CONFIG.scalpIntervals:[])])],log:(...a)=>console.warn(...a),
@@ -669,12 +672,28 @@ const scalpMarket=new BingXMarketData({minIntervalMs:SCALP_EXEC.klineGapMs});
 // Scalp scan hooks (kline_stream.mjs): the scan order uses the Binance 5m cache (held / watchlist first, then coins whose
 // last closed 5m candles already moved); the decision candles stay BingX REST unless SCALP_KLINE_SOURCE=BINANCE_WS.
 // The BingX 5m read is compared with the Binance candle of the same open time (report only, crossVenue).
-function scalpKlineHooks(){
+async function scalpWsClosedCandles(symbol,interval,count){
+ if(!state.activeSet.has(symbol)||klineCache.degraded())return null;
+ const now=Date.now();
+ const hit=klineCache.closed(symbol,interval,count,now);
+ if(hit)return hit;
+ // Cold cache right after boot (SHORT/EMPTY): seed once from Binance public klines so subsequent 5m scans hit WS in 0ms.
+ try{
+  const rows=await klines(symbol,interval,count+1);
+  klineCache.seed(symbol,interval,rows,Date.now());
+  const seeded=klineCache.closed(symbol,interval,count,Date.now());
+  if(seeded)return seeded;
+  const closed=(Array.isArray(rows)?rows:[]).filter(r=>Array.isArray(r)&&Number(r[6])<Date.now()).slice(-count);
+  return closed.length===count?closed:null;
+ }catch{return null}
+}
+function scalpKlineHooks({testnet=false}={}){
+ const src=testnet?SCALP_TESTNET_KLINE_SOURCE:SCALP_KLINE_SOURCE;
  return {
   // Reading likely movers first changes which coin takes a limited slot when signals cluster (review 2026-12-06 H1),
   // so it is opt-in: SCALP_SCAN_PRIORITY=on. Off = the scan order is exactly as before.
   scanPriority:KLINE_STREAM_ON&&String(process.env.SCALP_SCAN_PRIORITY||'off').trim().toLowerCase()==='on'?symbol=>state.activeSet.has(symbol)?klineCache.recentRangePct(symbol,'5m',SCALP_DEFAULTS.moveWindow+1,Date.now()):null:null,
-  closedCandles:KLINE_STREAM_ON&&SCALP_KLINE_SOURCE==='BINANCE_WS'?(symbol,interval,count)=>state.activeSet.has(symbol)?klineCache.closed(symbol,interval,count,Date.now()):null:null,
+  closedCandles:KLINE_STREAM_ON&&src==='BINANCE_WS'?(symbol,interval,count)=>scalpWsClosedCandles(symbol,interval,count):null,
   onBarAlert:row=>barLatency.record(row)};
 }
 const scalpCandles=(symbol,interval,limit)=>scalpMarket.klines(symbol,interval,limit).then(rows=>{
@@ -745,7 +764,7 @@ scalpExec=new ScalpExecutor({config:SCALP_EXEC,client:scalpClient,
  isBusy:(symbol,venueSymbol)=>LIVE.mode==='TESTNET'&&(live.busy.has(symbol)||live.store.records.some(r=>['SUBMITTING','OPEN','UNKNOWN'].includes(r.status)&&(r.symbol===symbol||r.venueSymbol===venueSymbol)))
   ||COPY.mode==='TESTNET'&&(copyTrader.heldSymbols().has(symbol)||Object.values(copyTrader.store.positions).some(p=>p.status==='OPEN'&&p.venueSymbol===venueSymbol)),
  gate:()=>live.store.killSwitch?{ok:false,reason:'KILL_SWITCH'}:live.updating||live.paused?{ok:false,reason:'UPDATING'}:{ok:true},
- directory:storage.dir,log:(...a)=>console.log(...a),onEvent:scalpNotice,...scalpKlineHooks(),
+ directory:storage.dir,log:(...a)=>console.log(...a),onEvent:scalpNotice,...scalpKlineHooks({testnet:true}),
  // The shared testnet budget (never with a LIVE signal strategy: then the scalp keeps its own 3 % rules).
  budget:LIVE.mode==='LIVE'?null:testnetBudget});
 if(LIVE.mode==='TESTNET')testnetBudget.register('signal',withTestnetResetRisk(live.budgetSource(),testnetHistoryReset,'signal'));
@@ -2160,7 +2179,7 @@ async function uploadReport(force=false){
   // 알림 지연: candle close -> alert (recent, median, max, by WS / REST path), the Telegram lanes, the candle stream.
   try{report.alertLatency={bar:barLatency.summary(),alignedSchedule:ALIGNED_SCHEDULE,telegram:telegramQueue?telegramQueue.status():{enabled:false},
    mainScan:{lastScanAt:state.lastScan||null,lastScanAttempt:state.lastScanAttempt||null}};
-   report.klineStream={...klineStream.status(),scalpDecisionSource:SCALP_KLINE_SOURCE}}catch(e){console.warn('[REPORTS] alertLatency',e.message)}
+   report.klineStream={...klineStream.status(),scalpDecisionSource:SCALP_KLINE_SOURCE,scalpTestnetDecisionSource:SCALP_TESTNET_KLINE_SOURCE}}catch(e){console.warn('[REPORTS] alertLatency',e.message)}
   const r=await pushReport(REPORTS_DIR,report,{keyFile:fs.existsSync(REPORTS_KEY)?REPORTS_KEY:null,files:scalpExport?.files??{}});
   reportsDay=day;reportsHour=hourKey;reportsDirty=false;if(r.pushed)console.log('[REPORTS] 결과 업로드',r.day);
  }catch(e){console.error('[REPORTS]',e.message)}finally{reportsBusy=false}
