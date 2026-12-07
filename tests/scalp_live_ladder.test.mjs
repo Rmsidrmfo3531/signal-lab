@@ -9,6 +9,8 @@ import {ScalpExecutor,scalpExecConfig,scalpLiveExecConfig,scalpLiveConfigSummary
 import {TRADER_LADDER} from '../scalp_ladder.mjs';
 import {placeMakerThenMarket} from '../maker_order.mjs';
 import {ledgerSummary} from '../reports_push.mjs';
+import {KlineCache,withCandleSource} from '../kline_stream.mjs';
+import {bingxKlineRows} from '../venue_charts.mjs';
 
 const I=300000,H=3600000,BUCKET=Math.floor(Date.parse('2026-11-16T03:00:00Z')/I),T0=BUCKET*I+5000;
 function crash({lastOpen=(BUCKET-1)*I}={}){
@@ -679,5 +681,57 @@ test('pre-entry catalyst guard blocks counter-trend SHORT on bullish/listing new
  }
 });
 
-
-
+// BingX 확정 5분봉 WebSocket (user 2026-12-07 08:34 "진행", 선택지 A; independent review 2026-12-07): the real-account
+// executor reads the same BingX stream cache as the testnet one (server.mjs scalpKlineHooks). The same BingX candles from
+// that cache and from the paced BingX REST read give the same entry, ladder plan and venue calls; an unverified or degraded
+// cache answers null and the real-account scan reads REST exactly as before. A cache candidate is read again over REST and
+// only the REST judgement is used, so wrong cache candles never decide a real-money entry.
+test('real-account scalp: BingX stream-cache candles = BingX REST candles -> same entry, ladder and venue calls; unverified / degraded cache -> REST',async()=>{
+ const base=crash(),pad=Array.from({length:5},(_,i)=>{const t=base[0][0]-(5-i)*I;return [t,'100','100.1','99.9','100','100']});
+ const objs=[...pad,...base].map(r=>({time:r[0],open:r[1],high:r[2],low:r[3],close:r[4],volume:r[5]}));
+ const bx=bingxKlineRows(objs,'5m'),inProgress=bingxKlineRows([{time:BUCKET*I,open:'100',high:'100',low:'100',close:'100',volume:'1'}],'5m')[0];
+ assert.equal(bx.length,60);assert.equal(bx.at(-1)[0],(BUCKET-1)*I);
+ // The stream cache as the BingX stream leaves it (requireRecentMatches 3; rows committed from pushes).
+ const cache=new KlineCache({now:()=>T0,requireRecentMatches:3});for(const r of bx)cache.ingest('SOLUSDT','5m',r.slice());
+ const hook=(symbol,interval,count)=>{const rows=cache.closed(symbol,interval,count,T0);return rows?withCandleSource(rows,'BINGX_WS'):null};
+ const run=async(closedCandles,restRows=bx)=>{
+  const v=fakeVenue(),ex=makeExec({v}),judged=[];let rest=0;
+  ex.candles=async(s,iv,limit)=>{if(iv==='5m'){if(limit===61)rest++;return [...restRows,inProgress]}return iv==='1h'?hourly(T0):up4h(T0)};
+  ex.closedCandles=closedCandles;ex.onCacheJudge=ev=>judged.push(ev);
+  const st=await ex.scan(T0);
+  return {st,ex,v,rest,judged};
+ };
+ const view=({ex,v})=>({open:ex.store.open.map(p=>({symbol:p.symbol,direction:p.direction,score:p.scalpScore?.score??null,grade:p.scalpScore?.grade??null,avg:p.avg,size:p.size,
+  management:p.management,ladder:p.ladder?{steps:p.ladder.steps,spacingPct:p.ladder.spacingPct,unitQty:p.ladder.unitQty,reserveRiskUSD:p.ladder.reserveRiskUSD,lastFill:p.ladder.lastFill}:null})),
+  calls:v.calls.map(({clientOrderId,...c})=>c)});
+ const viaRest=await run(null);
+ assert.equal(viaRest.st.entered,1,JSON.stringify(viaRest.ex.store.skips));assert.equal(viaRest.rest,1);
+ // Not yet compared with REST: no cache answer, the scan reads REST.
+ const unverified=await run(hook);
+ assert.equal(unverified.rest,1);assert.equal(cache.misses.UNVERIFIED,1);assert.deepEqual([unverified.st.wsBars,unverified.st.restBars],[0,1]);
+ assert.deepEqual(view(unverified),view(viaRest));
+ // Three matching comparisons: the cache answers; the candidate is read once more over REST; the same decision and orders.
+ for(const r of bx.slice(-3))cache.noteCheck({symbol:'SOLUSDT',interval:'5m',openTime:r[0],equal:true});
+ const viaWs=await run(hook);
+ assert.equal(viaWs.rest,1,'the candidate re-read');assert.deepEqual([viaWs.st.wsBars,viaWs.st.restBars,viaWs.st.wsSource,viaWs.st.confirmReads],[1,0,'BINGX_WS',1]);
+ assert.deepEqual(viaWs.judged.map(e=>[e.type,e.equal]),[['CONFIRM',true]]);
+ assert.equal(viaWs.st.entered,viaRest.st.entered);assert.equal(viaWs.st.signals,viaRest.st.signals);
+ assert.deepEqual(view(viaWs),view(viaRest));
+ assert.ok(view(viaRest).calls.length>0);
+ // Wrong cache candles (the reversal candle's close missing its last trades): the REST judgement decides; the entry, score
+ // and orders are the REST ones, although the cache candles alone would have scored the entry differently.
+ const partial=bx.map((r,i)=>i===59?[r[0],r[1],r[2],r[3],+(r[1]+.01).toFixed(4),r[5],r[6],r[5]*+(r[1]+.01).toFixed(4)]:r);
+ const wrongHook=()=>withCandleSource(partial,'BINGX_WS');
+ const restPartial=await run(null,partial);assert.notDeepEqual(view(restPartial),view(viaRest),'decided on the wrong candles, the entry would differ');
+ const wrong=await run(wrongHook);
+ assert.equal(wrong.rest,1);assert.deepEqual(view(wrong),view(viaRest));
+ assert.deepEqual(wrong.judged.map(e=>[e.type,e.equal,e.fields]),[['CONFIRM',false,['close','quoteVolume']]]);
+ // Cache shows the setup, REST does not: no real-money order.
+ const flat=bingxKlineRows(objs.map(o=>({...o,open:'100',high:'100.1',low:'99.9',close:'100',volume:'100'})),'5m');
+ const noSetup=await run(()=>withCandleSource(bx,'BINGX_WS'),flat);
+ assert.equal(noSetup.st.entered,0);assert.equal(noSetup.v.calls.length,0);assert.equal(noSetup.judged[0].decisionChanged,true);
+ // Degraded (repeated differences): REST again.
+ cache.degradedUntil=T0+1;
+ const degraded=await run(hook);
+ assert.equal(degraded.rest,1);assert.equal(cache.misses.DEGRADED,1);assert.deepEqual(view(degraded),view(viaRest));
+});

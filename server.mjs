@@ -50,7 +50,8 @@ import {fetchAndAdviseSymbol,formatTradeAdviceTelegram} from './trade_advisor.mj
 import {ExternalSignalInbox,parseExternalSignalText,verifyWebhookSecret,formatExternalSignalNotice,formatExternalSignalTelegram} from './external_signal_inbox.mjs';
 import {TelegramChannelWatcher,parseChannelHandles,formatChannelAlertNotice,formatChannelAlertTelegram,channelPostPrefill} from './telegram_channel_watch.mjs';
 import {PublicReadBudget,budgetedPublicRead} from './public_read_budget.mjs';
-import {BinanceKlineStream,KlineCache,klineStreamEnabled,closedCandlesFirst} from './kline_stream.mjs';
+import {BinanceKlineStream,KlineCache,klineStreamEnabled,closedCandlesFirst,withCandleSource} from './kline_stream.mjs';
+import {BingXKlineStream,scalpCandleRouting} from './bingx_kline_stream.mjs';
 import {scheduleAligned,alignedScheduleEnabled,telegramPriorityEnabled,TelegramPriorityQueue,TELEGRAM_PRIORITY,BarLatencyLog} from './alert_timing.mjs';
 import {FEEDS,prepareNews,shouldNotifyArticle} from './news.mjs';
 import {VenueQuoteService,parseVenueSymbols} from './venue_service.mjs';
@@ -676,8 +677,22 @@ const withPnlView=list=>(Array.isArray(list)?list:[]).map(x=>({...x,pnl:tradeNet
 if(SCALP_EXEC.refused)console.warn('[SCALP] SCALP_EXEC_MODE refused:',SCALP_EXEC.refused,'— scalps stay OFF (testnet only)');
 // Its own public BingX queue for the 5m candles (~80 symbols per 5 min, SCALP_KLINE_GAP_MS apart).
 const scalpMarket=new BingXMarketData({minIntervalMs:SCALP_EXEC.klineGapMs});
+// BingX 확정 5분봉 WebSocket (bingx_kline_stream.mjs, user 2026-12-07 08:34 "진행", 선택지 A): the scalp scan's BingX 5m
+// candles from the BingX public market WebSocket, closed candles only, in the BingX REST row form. Every scalp executor that
+// decides on BingX candles reads the same cache (public data); a missing, stale, gapped or degraded cache reads REST
+// as before, and every BingX 5m REST read seeds it (and is compared with the stream candles of the same open time).
+// Verification: 3 REST re-reads per close, 45 s after it (after the scan). SCALP_BINGX_KLINE_STREAM=off: REST only.
+// A coin that is a signal / entry candidate on the cache candles is read again over BingX REST and judged again before any
+// record, notice or order (scalp_executor.mjs; review 2026-12-07). Used by each executor whose decision source is BingX
+// (real account SCALP_KLINE_SOURCE, default BINGX_REST; testnet SCALP_TESTNET_KLINE_SOURCE, default BINANCE_WS since #482).
+// Not run when both decide on the Binance cache (BINANCE_WS with KLINE_STREAM on): its candles would not be used (L2).
+const SCALP_CANDLES=scalpCandleRouting({env:process.env,klineStreamOn:KLINE_STREAM_ON,liveSource:SCALP_KLINE_SOURCE,testnetSource:SCALP_TESTNET_KLINE_SOURCE});
+const SCALP_BINGX_KLINE_ON=SCALP_CANDLES.stream;
+const bingxKlineCache=new KlineCache();
+const bingxKlineStream=new BingXKlineStream({cache:bingxKlineCache,enabled:SCALP_BINGX_KLINE_ON,intervals:['5m'],log:(...a)=>console.warn(...a),
+ verify:(symbol,interval)=>scalpMarket.klines(symbol,interval,3)});
 // Scalp scan hooks (kline_stream.mjs): the scan order uses the Binance 5m cache (held / watchlist first, then coins whose
-// last closed 5m candles already moved); the decision candles stay BingX REST unless SCALP_KLINE_SOURCE=BINANCE_WS.
+// last closed 5m candles already moved); the decision candles per executor: SCALP_CANDLES (scalpCandleRouting).
 // The BingX 5m read is compared with the Binance candle of the same open time (report only, crossVenue).
 async function scalpWsClosedCandles(symbol,interval,count){
  if(!state.activeSet.has(symbol)||klineCache.degraded())return null;
@@ -695,17 +710,25 @@ async function scalpWsClosedCandles(symbol,interval,count){
  }catch{return null}
 }
 function scalpKlineHooks({testnet=false}={}){
- const src=testnet?SCALP_TESTNET_KLINE_SOURCE:SCALP_KLINE_SOURCE;
+ const src=testnet?SCALP_TESTNET_KLINE_SOURCE:SCALP_KLINE_SOURCE,route=testnet?SCALP_CANDLES.testnet:SCALP_CANDLES.live;
  return {
   // Reading likely movers first changes which coin takes a limited slot when signals cluster (review 2026-12-06 H1),
   // so it is opt-in: SCALP_SCAN_PRIORITY=on. Off = the scan order is exactly as before.
   scanPriority:KLINE_STREAM_ON&&String(process.env.SCALP_SCAN_PRIORITY||'off').trim().toLowerCase()==='on'?symbol=>state.activeSet.has(symbol)?klineCache.recentRangePct(symbol,'5m',SCALP_DEFAULTS.moveWindow+1,Date.now()):null:null,
-  closedCandles:KLINE_STREAM_ON&&src==='BINANCE_WS'?(symbol,interval,count)=>scalpWsClosedCandles(symbol,interval,count):null,
+  // The decision candles of this executor (its source: SCALP_TESTNET_KLINE_SOURCE for the testnet, SCALP_KLINE_SOURCE for
+  // the real account): BINANCE_WS -> the Binance cache (#482, unchanged); BINGX_REST -> the BingX stream cache, whose
+  // candidates are judged again on BingX REST before use (scalp_executor.mjs); null -> the paced BingX REST read.
+  closedCandles:KLINE_STREAM_ON&&src==='BINANCE_WS'?(symbol,interval,count)=>scalpWsClosedCandles(symbol,interval,count)
+   :SCALP_BINGX_KLINE_ON?(symbol,interval,count)=>{const rows=bingxKlineCache.closed(symbol,interval,count,Date.now());return rows?withCandleSource(rows,'BINGX_WS'):null}:null,
+  // Candidate re-check results (counts, a differing coin's cache dropped): report only.
+  onCacheJudge:route==='BINGX_WS_CANDIDATES_REST'?ev=>bingxKlineStream.noteJudge(ev):null,
   onBarAlert:row=>barLatency.record(row)};
 }
-const scalpCandles=(symbol,interval,limit)=>scalpMarket.klines(symbol,interval,limit).then(rows=>{
+const scalpCandles=(symbol,interval,limit)=>{const readAt=Date.now();return scalpMarket.klines(symbol,interval,limit).then(rows=>{
  if(KLINE_STREAM_ON&&interval==='5m')try{klineCache.compareExternal('BINGX_REST_VS_BINANCE_WS',symbol,interval,rows)}catch{}
- return rows});
+ // The closed candles of this read (its last row, in progress when it was read, is never stored) seed the BingX cache.
+ if(SCALP_BINGX_KLINE_ON&&interval==='5m')try{bingxKlineCache.seed(symbol,interval,rows,readAt)}catch{}
+ return rows})};
 // The testnet signed client: the signal strategy's when it runs on the testnet (one request queue), else a
 // TESTNET-only client of its own. Never a LIVE client (the executor refuses one).
 const scalpClient=SCALP_EXEC.mode!=='TESTNET'?null:LIVE.mode==='TESTNET'&&live.clients.BINGX?live.clients.BINGX
@@ -2186,7 +2209,8 @@ async function uploadReport(force=false){
   // 알림 지연: candle close -> alert (recent, median, max, by WS / REST path), the Telegram lanes, the candle stream.
   try{report.alertLatency={bar:barLatency.summary(),alignedSchedule:ALIGNED_SCHEDULE,telegram:telegramQueue?telegramQueue.status():{enabled:false},
    mainScan:{lastScanAt:state.lastScan||null,lastScanAttempt:state.lastScanAttempt||null}};
-   report.klineStream={...klineStream.status(),scalpDecisionSource:SCALP_KLINE_SOURCE,scalpTestnetDecisionSource:SCALP_TESTNET_KLINE_SOURCE}}catch(e){console.warn('[REPORTS] alertLatency',e.message)}
+   report.klineStream={...klineStream.status(),scalpDecisionSource:SCALP_KLINE_SOURCE,scalpTestnetDecisionSource:SCALP_TESTNET_KLINE_SOURCE};
+   report.bingxKlineStream={...bingxKlineStream.status(),scalpDecisionSource:SCALP_CANDLES.live,scalpTestnetDecisionSource:SCALP_CANDLES.testnet}}catch(e){console.warn('[REPORTS] alertLatency',e.message)}
   const r=await pushReport(REPORTS_DIR,report,{keyFile:fs.existsSync(REPORTS_KEY)?REPORTS_KEY:null,files:scalpExport?.files??{}});
   reportsDay=day;reportsHour=hourKey;reportsDirty=false;if(r.pushed)console.log('[REPORTS] 결과 업로드',r.day);
  }catch(e){console.error('[REPORTS]',e.message)}finally{reportsBusy=false}
@@ -2994,6 +3018,19 @@ function refreshKlineStreamSymbols(){
   if(klineStream.setSymbols(list)&&!keepOld)klineSymbolsAt=now;
   if(!klineSymbolsAt)klineSymbolsAt=now;
  }catch(e){console.warn('[KLINE_STREAM]',e.message)}
+}
+// The BingX 5m stream: the universes (BingX symbols), watchlists and held coins of the scalp executors that decide on BingX
+// candles. Added coins are subscribed at
+// once, removed ones unsubscribed (no rebuild of the other topics).
+function refreshBingxKlineSymbols(){
+ if(!SCALP_BINGX_KLINE_ON)return;
+ try{
+  // Only the executors that decide on BingX candles (a testnet on BINANCE_WS does not need them).
+  const next=new Set(),execs=[[scalpExec,SCALP_CANDLES.testnet],[typeof scalpLiveExec!=='undefined'?scalpLiveExec:null,SCALP_CANDLES.live]]
+   .filter(([ex,route])=>ex&&route!=='BINANCE_WS').map(([ex])=>ex);
+  for(const ex of execs){for(const u of ex.universe||[])next.add(u.symbol);for(const s of ex.config?.watchlist||[])next.add(s);for(const p of ex.store?.open||[])next.add(p.symbol)}
+  bingxKlineStream.setSymbols([...next]);
+ }catch(e){console.warn('[BINGX_KLINE]',e.message)}
 }
 function connectWS(){
  let endpoint=0;let retryTimer=null;
@@ -4236,7 +4273,7 @@ server.listen(CONFIG.port,CONFIG.host,()=>{
  }
  console.log(`Binance USDT perpetual live ticks + confirmed 1H/4H event scans; background ${Math.round(CONFIG.scanMs/60000)} min / news ${Math.round(CONFIG.newsMs/1000)} sec. Telegram ${CONFIG.tgChat?'enabled':'disabled'}.`);
  if(CONFIG.autoUpdate){setTimeout(()=>checkSoftwareUpdate().catch(()=>{}),8000);setInterval(()=>checkSoftwareUpdate().catch(()=>{}),6*3600000)}
- connectWS();setTimeout(runScan,1200);setTimeout(refreshKlineStreamSymbols,5000).unref?.();setInterval(refreshKlineStreamSymbols,30000).unref?.();scheduleAligned(()=>runScan(),{periodMs:CONFIG.scanMs,offsetMs:2000,enabled:ALIGNED_SCHEDULE,setTimer:(f,ms)=>setTimeout(f,ms),setRepeat:(f,ms)=>setInterval(f,ms)});
+ connectWS();setTimeout(runScan,1200);setTimeout(refreshKlineStreamSymbols,5000).unref?.();setInterval(refreshKlineStreamSymbols,30000).unref?.();setTimeout(refreshBingxKlineSymbols,5000).unref?.();setInterval(refreshBingxKlineSymbols,20000).unref?.();scheduleAligned(()=>runScan(),{periodMs:CONFIG.scanMs,offsetMs:2000,enabled:ALIGNED_SCHEDULE,setTimer:(f,ms)=>setTimeout(f,ms),setRepeat:(f,ms)=>setInterval(f,ms)});
  // Market caps for every coin (leverage rule), not only for the venue-only list.
  setTimeout(()=>void refreshMarketCaps().catch(()=>{}),15000);setInterval(()=>void refreshMarketCaps().catch(()=>{}),30*60000);
  setTimeout(()=>void refreshGlobalDominance().catch(()=>{}),8000).unref?.();setInterval(()=>void refreshGlobalDominance().catch(()=>{}),5*60000).unref?.();
