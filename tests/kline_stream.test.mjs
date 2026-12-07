@@ -247,7 +247,7 @@ test('server wiring: cache-first readers, live 1H/4H closes into the cache, alig
  assert.match(server,/const bars=venueOnly\?\(interval,limit\)=>venueKlines\(symbol,interval,limit\):\(interval,limit\)=>closedKlines\(symbol,interval,limit\)/);
  assert.match(server,/if\(!k\.x\)return;[\s\S]{0,200}if\(KLINE_STREAM_ON\)klineStream\.ingestEvent\(msg\)/);
  assert.match(server,/rows=await closedCandlesFirst\(\{cache:KLINE_STREAM_ON\?klineCache:null,symbol,interval,limit:60/);
- assert.match(server,/closedCandles:KLINE_STREAM_ON&&SCALP_KLINE_SOURCE==='BINANCE_WS'/);
+ assert.match(server,/closedCandles:KLINE_STREAM_ON&&src==='BINANCE_WS'/);
  assert.match(server,/scheduleAligned\(\(\)=>runScan\(\),\{periodMs:CONFIG\.scanMs,offsetMs:2000/);
  assert.match(server,/scheduleAligned\(\(\)=>checkDaily\(\),\{periodMs:60000/);
  assert.match(server,/scheduleAligned\(\(\)=>domTick\(\),\{periodMs:60000/);
@@ -255,8 +255,10 @@ test('server wiring: cache-first readers, live 1H/4H closes into the cache, alig
  assert.match(server,/sendRealTradeRequest\(\{chat_id,\.\.\.message,_priority:TELEGRAM_PRIORITY\.TRADE\}\)/);
  assert.match(server,/report\.alertLatency=\{bar:barLatency\.summary\(\)/);
  assert.match(server,/if\(r\.status===451\|\|r\.status===403\)klineStream\.noteHttpStatus\(r\.status\)/);
- // The scalp decision source stays BingX REST unless switched.
+ // LIVE scalp decision source stays BingX REST unless switched; TESTNET defaults to BINANCE_WS to eliminate REST scan lag.
  assert.match(server,/SCALP_KLINE_SOURCE=String\(process\.env\.SCALP_KLINE_SOURCE\|\|'BINGX_REST'\)/);
+ assert.match(server,/SCALP_TESTNET_KLINE_SOURCE=String\(process\.env\.SCALP_TESTNET_KLINE_SOURCE\?\?process\.env\.SCALP_KLINE_SOURCE\?\?'BINANCE_WS'\)/);
+ assert.match(server,/\.\.\.scalpKlineHooks\(\{testnet:true\}\)/);
 });
 
 // ---- 검수 반영 (review 2026-12-06) ----
