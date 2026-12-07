@@ -458,9 +458,12 @@ test('maker helper: an IOC bound replaces the market remainder only when asked; 
  assert.equal(calls.at(-1).type,'MARKET');assert.equal(m.filledQty,2,'unchanged without the bound');
 });
 
-test('the testnet ladder add keeps its market remainder and has none of the live rails',async()=>{
- const clock={t:T0},v=fakeVenue({mode:'TESTNET'});
- const ex=makeExec({v,live:false,env:{SCALP_DAILY_LOSS_PCT:'10'},clock,balance:{equity:1600,available:600},book:{bid:PX*.99,ask:PX*1.01}});
+test('the testnet ladder blocks 2% wide spread by default (0.25% rail) and keeps its market remainder when spread rail is off',async()=>{
+ const clock={t:T0},v0=fakeVenue({mode:'TESTNET'});
+ const ex0=makeExec({v:v0,live:false,env:{SCALP_DAILY_LOSS_PCT:'10'},clock,balance:{equity:1600,available:600},book:{bid:PX*.99,ask:PX*1.01}});
+ await ex0.scan(T0);assert.equal(ex0.store.open.length,0);assert.equal(ex0.store.skips.at(-1)?.reason,'SPREAD_TOO_WIDE');
+ const v=fakeVenue({mode:'TESTNET'});
+ const ex=makeExec({v,live:false,env:{SCALP_DAILY_LOSS_PCT:'10',SCALP_MAX_SPREAD_PCT:'0'},clock,balance:{equity:1600,available:600},book:{bid:PX*.99,ask:PX*1.01}});
  await ex.scan(T0);const p=ex.store.open[0];assert.ok(p,JSON.stringify(ex.store.skips));
  v.setMark(nextAddMark(p));clock.t+=10000;await ex.reconcile();
  assert.equal(p.ladder.filled,2,JSON.stringify(p.ladder.lastReason));

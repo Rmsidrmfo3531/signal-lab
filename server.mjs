@@ -782,7 +782,8 @@ scalpExec=new ScalpExecutor({config:SCALP_EXEC,client:scalpClient,
  whaleZones:(symbol,o)=>scalpWhaleZones(symbol,o),
  // Pre-entry news/catalyst guard (user 2026-12-03): block counter-trend SHORT on bullish/listing news and LONG on bearish news.
  checkCatalyst:symbol=>fetchCrimeCatalyst(symbol,{newsItems:state.news||[]}),
- // Entry price check: the BingX book mid, else a fresh BingX last price.
+ // Entry price & spread check: the BingX book mid/spread, else a fresh BingX last price.
+ bookOf:symbol=>scalpMarket.book(symbol),
  priceOf:async(symbol,venueSymbol)=>{try{const b=await scalpMarket.book(symbol);if(b?.ok&&b.mid>0)return b.mid}catch{}return scalpLast(venueSymbol,3000)},
  markOf:venueSymbol=>scalpLast(venueSymbol,20000),
  // Apply live testnet capitalCapUSD (default $3,000) with proportional free margin so huge legacy VST positions don't collapse available to 0.
