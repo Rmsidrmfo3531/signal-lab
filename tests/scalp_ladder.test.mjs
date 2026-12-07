@@ -741,7 +741,7 @@ test('partialSplit: computes partial TP vs runner vs total PnL from exitFills or
  assert.equal(sp.totalUSD,19.9);
  assert.equal(sp.runnerUSD,17.2);
  assert.equal(+(sp.partialUSD+sp.runnerUSD).toFixed(2),sp.totalUSD);
- assert.equal(sp.runnerKind,'TRAIL');
+ assert.equal(sp.runnerKind,'trail');
 
  // 2) Fallback to runner.partialNetUSD when exitFills is absent (e.g. breakeven exit)
  const beRow={...closedRow,closeReason:'LADDER_RUNNER_BREAKEVEN',exitFills:[],netUSD:3.15,ladder:{units:[2,2,4,6],filled:1,runner:{partialQty:300,takePct:30,partialNetUSD:3.05}}};
@@ -749,7 +749,7 @@ test('partialSplit: computes partial TP vs runner vs total PnL from exitFills or
  assert.equal(spBe.partialUSD,3.05);
  assert.equal(spBe.runnerUSD,0.1);
  assert.equal(spBe.totalUSD,3.15);
- assert.equal(spBe.runnerKind,'BREAKEVEN');
+ assert.equal(spBe.runnerKind,'breakeven');
 
  // 3) Non-runner trade returns null
  assert.equal(scalpPartialSplit({symbol:'SOLUSDT',direction:'LONG',netUSD:10,closeReason:'LADDER_TAKE_PROFIT'}),null);

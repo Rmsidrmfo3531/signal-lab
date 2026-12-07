@@ -922,7 +922,7 @@ export function scalpPartialSplit(x){
  const runnerUSD=+(totalUSD-partialUSD).toFixed(2);
  const takePct=pos(r.takePct)?Math.round(Number(r.takePct)):null;
  const cr=String(x?.closeReason||'');
- const runnerKind=cr==='LADDER_RUNNER_TRAIL'?'TRAIL':cr==='LADDER_RUNNER_BREAKEVEN'?'BREAKEVEN':cr==='LADDER_RUNNER_TIME'?'TIME':'REMAINDER';
+ const runnerKind=cr==='LADDER_RUNNER_TRAIL'?'trail':cr==='LADDER_RUNNER_BREAKEVEN'?'breakeven':cr==='LADDER_RUNNER_TIME'?'time':'remainder';
  return {partialUSD,runnerUSD,totalUSD,takePct,runnerKind};
 }
 

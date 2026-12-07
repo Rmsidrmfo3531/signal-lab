@@ -658,7 +658,7 @@ export function liveScalpOpenHTML(ls,{now=Date.now()}={}){
  const table=`<table class="copy-table only-desk ls-open-table"><thead><tr><th>종목</th><th>배율</th><th>단계 · 추매</th><th>점수</th><th class="num">평단</th><th class="num">증거금 첫 → 지금</th><th class="num">다음 추매</th><th class="num">익절</th><th class="num">마지막 선</th><th>보유 · 정리</th><th class="num">미실현</th></tr></thead><tbody>${views.map(([p,v])=>`<tr><td>${symTag(p.symbol)} ${side(p.direction||'LONG')}${state(p)}</td><td>${v.leverage!=null?esc(v.leverage)+'배':'—'}</td><td>${esc(lsStepText(v))}</td><td>${lsGradeHTML(v)}</td><td class="num">${lsPx(v.avg)}</td><td class="num">${lsUsd(v.firstMarginUSD)} → ${lsUsd(v.marginUSD)}</td><td class="num">${v.lv?lsNextHTML(v,S):'—'}</td><td class="num">${tpText(v)}</td><td class="num">${lineText(v)}</td><td class="muted">${holdText(v)}</td><td class="num">${pnl(v)}</td></tr><tr class="ls-why-row"><td colspan="11" class="ls-why">진입 이유 — ${liveScalpReasonHTML(p,S)}</td></tr>`).join('')}</tbody></table>`;
  return `${head}<ul class="copy-list only-mob ls-open">${views.map(row).join('')}</ul>${scrollCopyTable(table,'실계좌 단타 보유 포지션')}`;
 }
-const RUNNER_SPLIT_LABEL={TRAIL:'트레일링',BREAKEVEN:'본전청산',TIME:'시간청산',REMAINDER:'잔여청산'};
+const RUNNER_SPLIT_LABEL={trail:'트레일링',breakeven:'본전청산',time:'시간청산',remainder:'잔여청산'};
 /** Partial-TP vs runner vs total realized PnL line shown under close reason when partial TP1 triggered. */
 export function scalpPartialSplitHTML(x){
  const ps=x?.partialSplit;
