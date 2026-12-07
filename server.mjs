@@ -315,7 +315,9 @@ const KLINE_STREAM_ON=klineStreamEnabled(process.env),ALIGNED_SCHEDULE=alignedSc
 const SCALP_KLINE_SOURCE=String(process.env.SCALP_KLINE_SOURCE||'BINGX_REST').trim().toUpperCase()==='BINANCE_WS'?'BINANCE_WS':'BINGX_REST';
 // Testnet defaults to BINANCE_WS (user 2026-12-07: eliminate 64-170s BingX REST scan bottleneck & 32.5s median entry delay);
 // set SCALP_TESTNET_KLINE_SOURCE=BINGX_REST to revert testnet to BingX REST. LIVE stays on SCALP_KLINE_SOURCE (BINGX_REST default).
-const SCALP_TESTNET_KLINE_SOURCE=String(process.env.SCALP_TESTNET_KLINE_SOURCE??process.env.SCALP_KLINE_SOURCE??'BINANCE_WS').trim().toUpperCase()==='BINGX_REST'?'BINGX_REST':'BINANCE_WS';
+// Testnet judges on the same BingX candles as the real account again (user 2026-12-08: testnet results must be comparable;
+// BingX closed-candle stream + candidate REST re-judge keeps it fast). SCALP_TESTNET_KLINE_SOURCE=BINANCE_WS opts back in.
+const SCALP_TESTNET_KLINE_SOURCE=String(process.env.SCALP_TESTNET_KLINE_SOURCE??process.env.SCALP_KLINE_SOURCE??'BINGX_REST').trim().toUpperCase()==='BINANCE_WS'?'BINANCE_WS':'BINGX_REST';
 const klineCache=new KlineCache(),barLatency=new BarLatencyLog();
 const klineStream=new BinanceKlineStream({cache:klineCache,enabled:KLINE_STREAM_ON,
  intervals:[...new Set(['5m',...(CONFIG.scalpMode&&CONFIG.paperTrading?CONFIG.scalpIntervals:[])])],log:(...a)=>console.warn(...a),

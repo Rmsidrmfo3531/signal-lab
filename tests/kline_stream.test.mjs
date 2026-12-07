@@ -255,9 +255,9 @@ test('server wiring: cache-first readers, live 1H/4H closes into the cache, alig
  assert.match(server,/sendRealTradeRequest\(\{chat_id,\.\.\.message,_priority:TELEGRAM_PRIORITY\.TRADE\}\)/);
  assert.match(server,/report\.alertLatency=\{bar:barLatency\.summary\(\)/);
  assert.match(server,/if\(r\.status===451\|\|r\.status===403\)klineStream\.noteHttpStatus\(r\.status\)/);
- // LIVE scalp decision source stays BingX REST unless switched; TESTNET defaults to BINANCE_WS to eliminate REST scan lag.
+ // LIVE and TESTNET scalp both judge on BingX by default (user 2026-12-08); BINANCE_WS is opt-in for the testnet.
  assert.match(server,/SCALP_KLINE_SOURCE=String\(process\.env\.SCALP_KLINE_SOURCE\|\|'BINGX_REST'\)/);
- assert.match(server,/SCALP_TESTNET_KLINE_SOURCE=String\(process\.env\.SCALP_TESTNET_KLINE_SOURCE\?\?process\.env\.SCALP_KLINE_SOURCE\?\?'BINANCE_WS'\)/);
+ assert.match(server,/SCALP_TESTNET_KLINE_SOURCE=String\(process\.env\.SCALP_TESTNET_KLINE_SOURCE\?\?process\.env\.SCALP_KLINE_SOURCE\?\?'BINGX_REST'\)/);
  assert.match(server,/\.\.\.scalpKlineHooks\(\{testnet:true\}\)/);
 });
 
