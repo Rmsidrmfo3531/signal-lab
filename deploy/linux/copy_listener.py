@@ -490,9 +490,8 @@ watch_queue = None
 watch_ids = {}  # peer_id -> chat_title
 
 def format_watch_message(item):
-    header = f"📌 <b>{html.escape(str(item.get('sender') or ''))}</b>"
     body = html.escape(str(item.get('text') or '')) if item.get('text') else ''
-    return header, (f"{header}\n{body}" if body else header)
+    return '', body
 
 def _send_watch_item(item):
     if not (WATCH_BOT_TOKEN and WATCH_DEST_CHAT_ID):
@@ -507,7 +506,7 @@ def _send_watch_item(item):
             _tg_bot_post_json(WATCH_BOT_TOKEN, 'sendMessage', {
                 'chat_id': WATCH_DEST_CHAT_ID, 'text': full[:4096], 'parse_mode': 'HTML', 'disable_web_page_preview': True,
             })
-    else:
+    elif full:
         _tg_bot_post_json(WATCH_BOT_TOKEN, 'sendMessage', {
             'chat_id': WATCH_DEST_CHAT_ID, 'text': full[:4096], 'parse_mode': 'HTML', 'disable_web_page_preview': True,
         })
