@@ -88,6 +88,8 @@
       </section>
       <section id="orderflow" class="panel orderflow-panel" data-workspace-route="orderflow" hidden>
         <h3 class="sr-only">호가·CVD·청산맵</h3>
+        <div id="hyperliquidBookRoot" class="hl-book-wrap"></div>
+        <div id="btcFundingRoot" class="btcf-wrap"></div>
         <div id="orderflowRoot" role="status" aria-live="polite"><p class="empty-small" style="padding:24px">호가·CVD·청산맵 데이터를 불러오는 중입니다…</p></div>
       </section>
       <section id="calendar" class="panel workspace-widget-panel" data-workspace-route="calendar" hidden>
@@ -149,6 +151,7 @@
 <script type="module" src="/app.js"></script>
 <script type="module" src="/live_control.js"></script>
 <script type="module" src="/orderflow_ui.js"></script>
+<script type="module" src="/hyperliquid_book_ui.js"></script>
 <script type="module" src="/dominance_ui.js"></script>
 <script type="module" src="/market_ratios_ui.js"></script>
 <script type="module" src="/econ_calendar_ui.js"></script>

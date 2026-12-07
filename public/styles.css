@@ -1560,3 +1560,33 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 .lqd-top td.none{color:var(--fc-muted);text-align:center}
 @media(max-width:900px){.lqd-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:640px){.lqd-body{padding:10px 8px 4px;gap:10px}.lqd-tops{grid-template-columns:1fr}.lqd-kpi{padding:10px 11px}.lqd-kpi>b{font-size:18px}.lqd-top{padding:10px 11px}.lqd-top table{font-size:12px}}
+
+/* Hyperliquid BTC L2 Orderbook Heatmap & Multi-exchange BTC Funding Table */
+.hl-book-wrap,.btcf-wrap{background:var(--panel-deep,#0a1220);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:14px}
+.hl-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.hl-title-group{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.hl-title-group h4{margin:0;font-size:13.5px;color:var(--text)}
+.hl-pill{font-size:11px;padding:2px 8px;border-radius:999px;background:rgba(148,163,184,.12);color:var(--muted);font-variant-numeric:tabular-nums}
+.hl-pill.mark{background:rgba(251,191,36,.16);color:#fde68a;font-weight:700}
+.hl-pill.up{background:rgba(34,197,94,.16);color:#86efac}
+.hl-pill.down{background:rgba(239,68,68,.16);color:#fca5a5}
+.hl-controls{display:flex;align-items:center;gap:4px}
+.hl-tab{border:1px solid var(--line);background:transparent;color:var(--muted);font-size:11px;padding:4px 8px;border-radius:6px;cursor:pointer}
+.hl-tab.active,.hl-tab:hover{background:rgba(56,189,248,.16);border-color:rgba(56,189,248,.45);color:#e0f2fe}
+.hl-canvas-wrap{position:relative;width:100%;border-radius:8px;overflow:hidden;border:1px solid rgba(56,189,248,.18);background:#040b18}
+.hl-canvas-wrap canvas{display:block;width:100%;cursor:crosshair}
+.hl-tooltip{position:absolute;pointer-events:none;background:rgba(10,18,32,.94);border:1px solid rgba(148,163,184,.35);border-radius:7px;padding:6px 9px;font-size:11px;color:#f1f5f9;line-height:1.45;white-space:nowrap;z-index:5}
+.hl-foot{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;font-size:11px;color:var(--dim)}
+.hl-walls{display:flex;flex-wrap:wrap;gap:6px}
+.hl-wall{padding:2px 7px;border-radius:5px;font-variant-numeric:tabular-nums}
+.hl-wall.ask{background:rgba(234,88,12,.14);color:#fdba74}
+.hl-wall.bid{background:rgba(56,189,248,.14);color:#bae6fd}
+.btcf-table-wrap{overflow-x:auto}
+.btcf-table{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}
+.btcf-table th,.btcf-table td{padding:7px 8px;border-bottom:1px solid rgba(148,163,184,.1);text-align:left;white-space:nowrap}
+.btcf-table th{font-size:11px;color:var(--dim);font-weight:600}
+.btcf-table .num{text-align:right}
+.btcf-table td small{color:var(--dim);font-size:10.5px}
+.btcf-table td.up{color:#86efac}
+.btcf-table td.down{color:#fca5a5}
+.btcf-hl-row{background:rgba(56,189,248,.07)}
