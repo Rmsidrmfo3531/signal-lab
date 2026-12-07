@@ -1747,7 +1747,7 @@ test('pump alert (legacy SCALP_PUMP_STRATEGY=IMMEDIATE, TESTNET): enters reverse
  assert.equal(scalpExecConfig({SCALP_PUMP_STRATEGY:'IMMEDIATE'}).pumpImmediate,true);
  assert.equal(scalpExecConfig({SCALP_PUMP_IMMEDIATE:'off'}).pumpStrategy,'REVERSAL');
  assert.equal(scalpExecConfig({}).pumpLadderTpNetPct,2,'legacy IMMEDIATE PUMP_ALERT keeps 2% net TP');
- assert.equal(scalpExecConfig({}).ladderTpNetPct,0.6,'normal SCAN keeps 0.6% net TP');
+ assert.equal(scalpExecConfig({}).ladderTpNetPct,0.8,'normal SCAN uses synced 0.8% net TP');
  const r=await ex.pumpAlert(ALERT_DOWN);
  assert.equal(r.entered,true,JSON.stringify(r));
  assert.equal(placed(v,'MARKET').length,1);
@@ -1756,7 +1756,7 @@ test('pump alert (legacy SCALP_PUMP_STRATEGY=IMMEDIATE, TESTNET): enters reverse
  assert.equal(ex.store.open[0].management,'TRADER_LADDER');
  assert.equal(ex.store.open[0].ladder.tpNetPct,2,'PUMP_ALERT entry uses 2% ladder TP');
  assert.equal(ex.store.open[0].scalpScore??null,null,'immediate PUMP_ALERT entry does not attach reversal score/grade');
- assert.deepEqual(ex.store.open[0].ladder.units,[2,2,4,8]);
+ assert.deepEqual(ex.store.open[0].ladder.units,[2,2,4,6]);
  assert.equal(ex.pumpWatch.size,0,'immediate entry clears watch immediately');
  // UP alert enters SHORT immediately with zero reversal candle and 2% TP
  const {v:v2,ex:ex2}=pumpMake({clock:{t:BUCKET*I+1000},direction:'LONG',config:{minScore:100,stopLossEnabled:false,management:'TRADER_LADDER',dailyLossPct:20,pumpStrategy:'IMMEDIATE'}});
@@ -2272,9 +2272,10 @@ test('P0-2: reconcile clears earlyTakeProfit on VENUE_ERROR_109421 and backs off
 
 
 test('crime radar sizes testnet longs by score and flips its fully filled long at the same margin basis',async()=>{
+ assert.equal(scalpExecConfig({}).crimeRadarTrade,false,'CRIME_RADAR testnet auto-trading defaults to OFF');
  for(const [score,lev] of [[75,5],[85,7],[100,10]]){
   let quote=PX;
-  const v=venue(),clock={t:T0},ex=make(v,{clock,price:()=>quote});ex.arm();
+  const v=venue(),clock={t:T0},ex=make(v,{clock,price:()=>quote,config:{crimeRadarTrade:true}});ex.arm();
   const row={score,symbol:'SOLUSDT',lastPrice:PX};
   ex.queueCrimeScan({at:clock.t,entries:[row],tops:[]},60000);
   assert.deepEqual(await ex.processCrimeScan(),{entered:true});
@@ -2294,7 +2295,7 @@ test('crime radar sizes testnet longs by score and flips its fully filled long a
 
 test('crime radar never reverses a manual change, partial fill or stale scan',async()=>{
  for(const scenario of ['manual','partial','expired','live','partialExit']){
-  const v=venue(),clock={t:T0},ex=make(v,{clock});ex.arm();
+  const v=venue(),clock={t:T0},ex=make(v,{clock,config:{crimeRadarTrade:true}});ex.arm();
   const row={score:90,symbol:'SOLUSDT',lastPrice:PX};
   ex.queueCrimeScan({at:clock.t,entries:[row],tops:[]},60000);
   await ex.processCrimeScan();

@@ -356,22 +356,28 @@ export function scalpExecConfig(env=process.env){
   twoPctWatchMin:n('SCALP_TWO_PCT_WATCH_MIN',TWO_PCT_DEFAULTS.watchMin,15,180),
   twoPctPollMs:n('SCALP_TWO_PCT_POLL_MS',TWO_PCT_DEFAULTS.pollMs,5000,60000),
   twoPctMaxHoldMs:n('SCALP_TWO_PCT_MAX_HOLD_MIN',TWO_PCT_DEFAULTS.maxHoldMs/60000,60,4320)*60000,
-  // Position management (user 2026-11-24, tuned 2026-11-27): TRADER_LADDER (default; 4-step 2·2·4·8 ladder, 50% capShare,
-  // 2.5% min spacing, take profit on average, 24 h, final line) or CURRENT. The real account has its own switch
-  // (scalpLiveExecConfig SCALP_LIVE_MANAGEMENT, TRADER_LADDER by default since 2026-12-01) and never reads this one.
+  // Position management (synced 2026-12-07 with validated LIVE package): TRADER_LADDER (default; 4-step 2·2·4·6 ladder,
+  // 50% capShare, 3.0% / 1.1x ATR spacing, 0.8% TP1 + 30% partial / 0.5% trailing runner, 24 h hold, 8 h full-step cap).
   management:scalpManagementOf(env),
+  ladderSteps:parseLadderSteps(env.SCALP_LADDER_STEPS,TRADER_LADDER.steps),
   ladderSpacingMinPct:n('SCALP_LADDER_SPACING_MIN_PCT',TRADER_LADDER.spacingMinPct,.3,10),
+  ladderSpacingAtrMult:n('SCALP_LADDER_SPACING_ATR_MULT',TRADER_LADDER.spacingAtrMult,0.5,3),
   ladderTpNetPct:n('SCALP_LADDER_TP_PCT',TRADER_LADDER.tpNetPct,.1,5),
-  // Pump-alert specific ladder take-profit target (legacy IMMEDIATE mode): 2% price move net of fees, keeping normal scan at 0.6%.
+  // Pump-alert specific ladder take-profit target (legacy IMMEDIATE mode): 2% price move net of fees, keeping normal scan at 0.8%.
   pumpLadderTpNetPct:n('SCALP_PUMP_TP_PCT',2,.1,10),
   ladderMaxHoldMin:n('SCALP_LADDER_MAX_HOLD_MIN',TRADER_LADDER.maxHoldMin,60,4320),
+  ladderFullStepMaxHoldMin:n('SCALP_LADDER_FULL_STEP_MAX_HOLD_MIN',TRADER_LADDER.fullStepMaxHoldMin,60,4320),
   ladderMakerWaitMs:n('SCALP_LADDER_MAKER_WAIT_MS',5000,200,15000),
   ladderCapShare:n('SCALP_LADDER_CAP_SHARE',TRADER_LADDER.capShare,0.2,1.0),
-  // Strategy E (50% partial TP1 + fee-net breakeven stop + 0.8% trailing stop, max 2h hold): opt-in on TESTNET, default ON on LIVE.
-  ladderPartialTrail:['on','true','1','yes'].includes(String(env.SCALP_LADDER_PARTIAL_TRAIL??'').trim().toLowerCase()),
-  ladderPartialPct:n('SCALP_LADDER_PARTIAL_PCT',50,20,80),
-  ladderTrailPct:n('SCALP_LADDER_TRAIL_PCT',0.8,0.2,5),
+  // Validated profit-maximization package (30% partial TP1 + fee-net breakeven + 0.5% trailing runner, max 2h hold): default ON on both TESTNET & LIVE.
+  ladderPartialTrail:!['off','false','0','no'].includes(String(env.SCALP_LADDER_PARTIAL_TRAIL??'on').trim().toLowerCase()),
+  ladderPartialPct:n('SCALP_LADDER_PARTIAL_PCT',30,20,80),
+  ladderTrailPct:n('SCALP_LADDER_TRAIL_PCT',0.5,0.2,5),
   ladderRunnerMaxHoldMin:n('SCALP_LADDER_RUNNER_MAX_HOLD_MIN',120,15,720),
+  // EU session (08-14 UTC) short entry floor: testnet PF was 0.21 on EU shorts, so require grade A (80+) during EU session.
+  euShortMinScore:n('SCALP_EU_SHORT_MIN_SCORE',80,0,100),
+  // CRIME_RADAR testnet auto-trading: default OFF (alert/observe only after 0W/6L -$43.59); set SCALP_CRIME_RADAR_TRADE=on to re-enable.
+  crimeRadarTrade:['on','true','1','yes'].includes(String(env.SCALP_CRIME_RADAR_TRADE??'').trim().toLowerCase()),
   // Delay 3rd/4th ladder adds by 30s when 5m candle is an adverse marubozu (>65% body) or real-time CVD explodes against us.
   ladderDelayAdverse:!['off','false','0','no'].includes(String(env.SCALP_LADDER_DELAY_ADVERSE??'on').trim().toLowerCase()),
   ladderDelayMinStep:n('SCALP_LADDER_DELAY_MIN_STEP',3,2,4),
@@ -1477,7 +1483,7 @@ export class ScalpExecutor{
  }
  queueCrimeScan({at,entries,tops},maxAgeMs){
   this.crimeQueue=[];this.crimeScanAt=at;
-  if(this.config.mode!=='TESTNET'||this.client?.mode!=='TESTNET'||!this.armed)return;
+  if(!this.config.crimeRadarTrade||this.config.mode!=='TESTNET'||this.client?.mode!=='TESTNET'||!this.armed)return;
   const expiresAt=at+maxAgeMs;
   const topSymbols=new Set(tops.map(row=>row.symbol));
   this.crimeQueue=[
@@ -1488,7 +1494,7 @@ export class ScalpExecutor{
  async processCrimeScan(){
   if(this.scanning||!this.crimeQueue.length)return;
   const {row,direction,at,expiresAt}=this.crimeQueue.shift();
-  if(this.config.mode!=='TESTNET'||this.client?.mode!=='TESTNET'||this.now()>=expiresAt||this.#blocked())return;
+  if(!this.config.crimeRadarTrade||this.config.mode!=='TESTNET'||this.client?.mode!=='TESTNET'||this.now()>=expiresAt||this.#blocked())return;
   const revision=this.entryRevision,symbol=row.symbol;
   const venueSymbol=symbol.replace(/USDT$/,'-USDT');
   const trigger='CRIME_RADAR';
@@ -1880,6 +1886,10 @@ export class ScalpExecutor{
    if(!skipScore&&minSc>0&&!scalpScore.pass){
     return skip('SCORE_BELOW_MINIMUM',`${scalpScore.score}점/${this.config.minScore}점 (${scalpScore.grade}급 · ${scalpScore.shortBreakdown}${whaleBonus?` · 고래매물대${whaleBonus>0?'+':''}${whaleBonus}`:''})`);
    }
+   const euShortMin=Number(this.config.euShortMinScore)||0;
+   if(!skipScore&&!fixedExit(det)&&minSc>0&&det.direction==='SHORT'&&rawSess.session==='EUROPE'&&euShortMin>minSc&&scalpScore.score<euShortMin){
+    return skip('EU_SESSION_SHORT_MIN_SCORE',`유럽장 숏 ${scalpScore.score}점/${euShortMin}점 미만 (${scalpScore.grade}급)`);
+   }
    if(wantSqueezeGuard&&ofSnap){
     const sq=evaluateScalpSqueezeGuard(ofSnap,det.direction,{fundingPct:this.config.squeezeFundingPct,oiChange30mPct:this.config.squeezeOiChange30mPct});
     if(sq.blocked)return skip(sq.reason,sq.detail);
@@ -1966,7 +1976,7 @@ export class ScalpExecutor{
   const ladder={v:TRADER_LADDER.version,units:[...lad.units],plannedUnits:[...lad.units],unitMarginUSD:lad.unitMarginUSD,symbolCapUSD:+symbolCapUSD.toFixed(4),capUSD:lad.capUSD,
    sizeMult:lad.sizeMult,capped:lad.capped,raised:lad.raised,shortened:lad.shortened,minQty:lad.minQty,
    spacingPct:sp.spacingPct,spacingBasePct:sp.basePct,spacingCapPct:sp.capPct,spacingCapped:sp.capped,atrPct:sp.atrPct,
-   tpNetPct,maxHoldMin:this.config.ladderMaxHoldMin,finalLineRoePct:finalLine,reservePct,
+   tpNetPct,maxHoldMin:this.config.ladderMaxHoldMin,fullStepMaxHoldMin:this.config.ladderFullStepMaxHoldMin,finalLineRoePct:finalLine,reservePct,
    reserveMarginUSD:reserve.marginUSD,reserveRiskUSD:reserve.riskUSD,filled:0,fills:[],attempt:0,lastFill:null,size:0,state:'WATCH',source:{...TRADER_LADDER.source}};
   const qty=lad.qty0;
   return {ok:true,plan:{...plan,qty,parts:[qty,0,0],targetCount:1,merged:false,marginUSD:qty*plan.entry/lev,riskUSD:reserve.riskUSD,scaleIn:null,ladder}};
@@ -3401,12 +3411,15 @@ export class ScalpExecutor{
   // The final line runs whatever else is unresolved (review 2026-11-24: it used to wait for the take-profit lookup).
   if(await this.#ladderFinalLine(p,{size,mark,avg:p.avg}))return;
   const lev=Math.max(1,Number(p.leverage)||10),roePct=mark>0&&p.avg>0?dir*(mark-p.avg)/p.avg*lev*100:null;
-  const opened=p.openedAt??p.createdAt,maxHoldMin=Number(L.maxHoldMin)||0;
+  const opened=p.openedAt??p.createdAt,baseMaxHoldMin=Number(L.maxHoldMin)||0;
+  const fullStepCap=L.filled>=L.units.length?(Number(L.fullStepMaxHoldMin??this.config.ladderFullStepMaxHoldMin)||0):0;
+  const maxHoldMin=fullStepCap>0?(baseMaxHoldMin>0?Math.min(baseMaxHoldMin,fullStepCap):fullStepCap):baseMaxHoldMin;
   if(maxHoldMin>0&&opened>0&&this.now()-opened>=maxHoldMin*60000){
    p.exitTries=(p.exitTries||0)+1;const r=await this.#market(p,'mh'+p.exitTries);
    const holdMin=Math.round((this.now()-opened)/60000);
-   p.exitReason='LADDER_MAX_HOLD';p.closeMeta={holdMin,maxHoldMin,roePct:roePct===null?null:+roePct.toFixed(1),step:L.filled,of:L.units.length};
-   this.#event('LADDER_MAX_HOLD',{symbol:p.symbol,direction:p.direction,holdMin,maxHoldMin,roePct:p.closeMeta.roePct,step:L.filled,of:L.units.length});
+   const fullStepCapped=Boolean(fullStepCap>0&&maxHoldMin===fullStepCap);
+   p.exitReason='LADDER_MAX_HOLD';p.closeMeta={holdMin,maxHoldMin,roePct:roePct===null?null:+roePct.toFixed(1),step:L.filled,of:L.units.length,...(fullStepCapped?{fullStepCapped:true}:{})};
+   this.#event('LADDER_MAX_HOLD',{symbol:p.symbol,direction:p.direction,holdMin,maxHoldMin,roePct:p.closeMeta.roePct,step:L.filled,of:L.units.length,...(fullStepCapped?{fullStepCapped:true}:{})});
    if(!(r.size>0))await this.#finish(p,'LADDER_MAX_HOLD');
    return;
   }

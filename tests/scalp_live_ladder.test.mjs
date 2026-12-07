@@ -236,8 +236,8 @@ test('entry: the testnet ladder through the same code (40 % ceiling, LIVE capSha
  assert.ok(Math.abs(p.initialMarginUSD-(512*2/14))<.3,`first entry 2/14 units = $73.14, got ${p.initialMarginUSD}`);
  assert.equal(p.ladder.finalLineRoePct,75);assert.equal(p.ladder.maxHoldMin,1440);assert.equal(p.ladder.tpNetPct,0.8);
  assert.ok(p.ladder.spacingPct>=3.0,`LIVE min spacing >= 3.0%, got ${p.ladder.spacingPct}`);
- // The testnet executor with the same basis & capShare (0.5) & maxMarginPct (20%) & steps & spacing & tpPct plans the identical ladder as LIVE with matching overrides.
- const lv5=fakeVenue(),lx5=makeExec({v:lv5,env:{SCALP_LIVE_MAX_MARGIN_PCT:'20',SCALP_LIVE_LADDER_CAP_SHARE:'0.5',SCALP_LIVE_LADDER_TP_PCT:'0.6',SCALP_LIVE_LADDER_STEPS:'2,2,4,8',SCALP_LIVE_LADDER_SPACING_MIN_PCT:'2.5',SCALP_LIVE_LADDER_SPACING_ATR_MULT:'1.0'}});
+ // The testnet executor with the same basis & capShare (0.5) & maxMarginPct (20%) plans the identical ladder as LIVE with matching cap overrides.
+ const lv5=fakeVenue(),lx5=makeExec({v:lv5,env:{SCALP_LIVE_MAX_MARGIN_PCT:'20',SCALP_LIVE_LADDER_CAP_SHARE:'0.5'}});
  await lx5.scan(T0);const p5=lx5.store.open[0];assert.ok(p5);
  const tv=fakeVenue({mode:'TESTNET'}),tx=makeExec({v:tv,live:false,env:{SCALP_DAILY_LOSS_PCT:'10'},balance:{equity:1600,available:1600}});
  await tx.scan(T0);const q=tx.store.open[0];assert.ok(q,JSON.stringify(tx.store.skips));
