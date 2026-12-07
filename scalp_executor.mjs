@@ -890,6 +890,42 @@ function scalpCloseReasonLabel(x){
  return base;
 }
 
+/** Breakdown of partial TP1 vs runner exit vs total realized net PnL for ladder runner trades. */
+export function scalpPartialSplit(x){
+ const r=x?.ladder?.runner;
+ if(!r)return null;
+ const totalNet=num(x?.netUSD);
+ if(totalNet===null)return null;
+ let partialEst=null;
+ const partialQty=pos(r.partialQty),avg=pos(x?.avg);
+ if(Array.isArray(x?.exitFills)&&x.exitFills.length&&partialQty&&avg){
+  let rem=partialQty,q1=0,not1=0;
+  for(const f of x.exitFills){
+   const fq=pos(f?.qty),fp=pos(f?.price);
+   if(!(fq>0&&fp>0)||!(rem>1e-12))continue;
+   const take=Math.min(fq,rem);
+   q1+=take;not1+=take*fp;rem-=take;
+  }
+  if(q1>0&&(x.exitFills.length>=2||(q1>=partialQty*0.9&&pos(x.filled)>q1))){
+   const dir=dirOf(x.direction),feeRate=Number(x.takerRate)||SCALP_EXEC_COSTS.takerRate,avg1=not1/q1;
+   partialEst=dir*(avg1-avg)*q1-(avg+avg1)*q1*feeRate;
+  }
+ }
+ if(partialEst===null&&num(r.partialNetUSD)!==null)partialEst=Number(r.partialNetUSD);
+ if(partialEst===null&&partialQty&&avg&&pos(r.partialPrice)){
+  const dir=dirOf(x.direction),feeRate=Number(x.takerRate)||SCALP_EXEC_COSTS.takerRate,px1=pos(r.partialPrice);
+  partialEst=dir*(px1-avg)*partialQty-(avg+px1)*partialQty*feeRate;
+ }
+ if(partialEst===null||!Number.isFinite(partialEst))return null;
+ const totalUSD=+totalNet.toFixed(2);
+ const partialUSD=+partialEst.toFixed(2);
+ const runnerUSD=+(totalUSD-partialUSD).toFixed(2);
+ const takePct=pos(r.takePct)?Math.round(Number(r.takePct)):null;
+ const cr=String(x?.closeReason||'');
+ const runnerKind=cr==='LADDER_RUNNER_TRAIL'?'TRAIL':cr==='LADDER_RUNNER_BREAKEVEN'?'BREAKEVEN':cr==='LADDER_RUNNER_TIME'?'TIME':'REMAINDER';
+ return {partialUSD,runnerUSD,totalUSD,takePct,runnerKind};
+}
+
 export class ScalpExecutor{
  constructor({config,client=null,contracts=async()=>new Map(),tickers=async()=>[],tickersFresh=null,candles=async()=>[],trendCandles=null,zoneCandles=null,orderflow=null,whaleZones=null,checkCatalyst=null,priceOf=async()=>null,markOf=async()=>null,bookOf=null,
   balance=async()=>null,isBusy=()=>false,gate=()=>({ok:true}),boxRetestEligible=()=>false,directory=null,fileName='scalp-store.json',journalFileName=SCALP_JOURNAL_FILE,signalsFileName=SCALP_SIGNALS_FILE,now=()=>Date.now(),log=()=>{},onEvent=()=>{},budget=null,
@@ -3683,7 +3719,7 @@ export class ScalpExecutor{
      delete L.exit;
      if(!(remQty>0)){
       if(isPartial){
-       await this.#activateLadderRunner(p,mark,makerFilled,takePct);
+       await this.#activateLadderRunner(p,mark,makerFilled,takePct,pos(latest?.avgPrice));
        return true;
       }
       p.exitReason='LADDER_TAKE_PROFIT';
@@ -3720,7 +3756,7 @@ export class ScalpExecutor{
   this.#save();
   if(isPartial&&!L.exit&&totalFilled>0){
    if(L.size>step/2){
-    await this.#activateLadderRunner(p,pos(x?.mark)??pos(o?.avgPrice)??pos(p.avg),totalFilled,Number(x?.partialPct)||50);
+    await this.#activateLadderRunner(p,pos(x?.mark)??pos(o?.avgPrice)??pos(p.avg),totalFilled,Number(x?.partialPct)||50,pos(o?.avgPrice)??pos(x?.mark));
     return true;
    }
    p.exitReason='LADDER_TAKE_PROFIT';
@@ -3733,7 +3769,7 @@ export class ScalpExecutor{
   return true;
  }
  /** Activate the post-TP1 runner on the remaining 50%: lock exchange stop at fee-net breakeven and trail by ladderTrailPct. */
- async #activateLadderRunner(p,mark,filledQty,takePct){
+ async #activateLadderRunner(p,mark,filledQty,takePct,fillPrice=null){
   const L=p.ladder,dir=dirOf(p.direction),avg=pos(p.avg)??pos(p.entry);
   const fee=Math.max(Number(p.takerRate)||0,SCALP_EXEC_COSTS.takerRate);
   const reserve=Number(L.reservePct)||0;
@@ -3742,7 +3778,9 @@ export class ScalpExecutor{
   const trailPct=Number(this.config.ladderTrailPct)||0.8;
   const maxHoldMin=Number(this.config.ladderRunnerMaxHoldMin)||120;
   const peakPrice=mark>0?mark:avg;
-  L.runner={at:this.now(),peakPrice,bePrice,trailPct,maxHoldMin,partialQty:filledQty,takePct};
+  const partialPrice=pos(fillPrice)??(peakPrice>0?peakPrice:null);
+  const partialNetUSD=avg>0&&partialPrice>0&&filledQty>0?+(filledQty*(dir*(partialPrice-avg)-(avg+partialPrice)*fee)).toFixed(4):null;
+  L.runner={at:this.now(),peakPrice,bePrice,trailPct,maxHoldMin,partialQty:filledQty,takePct,partialPrice,partialNetUSD};
   L.state='COMPLETE';
   p.everReduced=true;
   p.size=L.size;
@@ -4433,11 +4471,13 @@ export class ScalpExecutor{
   const row={...p,estimate:{source:'ESTIMATE',pnlUSD:r(gross),feeUSD:r(-fee),netUSD:r(gross-fee)},netUSD:r(gross-fee),netSource:p.otherSideSeen?'ESTIMATE_OTHER_SIDE':'ESTIMATE',holdMs:p.closedAt-(p.openedAt||p.createdAt)};
   // R multiple on the actual entry and the initial stop (replaced by the settled result when the journal line is written).
   {const risk=p.scaleIn?.version===SCALP_REPEAT_SCALE_IN.version?dir*(p.scaleIn.initialEntry-p.initialStop)*p.scaleIn.initialQty:dir*(p.avg-p.initialStop)*p.filled;row.rMultiple=risk>0?r((gross-fee)/risk):null}
+  const partialSplit=scalpPartialSplit(row);
+  if(partialSplit)row.partialSplit=partialSplit;
   this.store.closed.push(row);this.store.open=this.store.open.filter(x=>x!==p);
   const marginBase=p.avg>0&&p.filled>0?(p.avg*p.filled/(p.leverage||1)):0;
   const roePct=marginBase>0?+(row.netUSD/marginBase*100).toFixed(2):null;
   const adds=scalpAddCount(p);
-  this.#event('CLOSED',{symbol:p.symbol,direction:p.direction,reason,netUSD:row.netUSD,tp:tpFilled,adds,...(p.pumpQuick?{trigger:p.trigger,pumpQuick:{holdMin:p.pumpQuick.holdMin}}:{}),...(isLadder(p)?{management:p.management,step:p.ladder.filled,of:p.ladder.units.length}:{}),holdMs:row.holdMs,entry:p.avg,roePct,peakRoePct:pos(p.trailPeakRoePct)??null,...(p.scalpScore?{score:p.scalpScore.score,grade:p.scalpScore.grade}:{})});
+  this.#event('CLOSED',{symbol:p.symbol,direction:p.direction,reason,netUSD:row.netUSD,tp:tpFilled,adds,...(partialSplit?{partialSplit}:{}),...(p.pumpQuick?{trigger:p.trigger,pumpQuick:{holdMin:p.pumpQuick.holdMin}}:{}),...(isLadder(p)?{management:p.management,step:p.ladder.filled,of:p.ladder.units.length}:{}),holdMs:row.holdMs,entry:p.avg,roePct,peakRoePct:pos(p.trailPeakRoePct)??null,...(p.scalpScore?{score:p.scalpScore.score,grade:p.scalpScore.grade}:{})});
   // 취소 대기: the ids whose cancel failed are kept and their coin read at once (the venue may already have removed them:
   // a filled stop, or BingX cancelling a closed position's TP / SL itself). Told when one may still be live (read failed
   // or the cancel refused again); a cancel sent again is confirmed by the next check before the id is dropped.
@@ -4466,6 +4506,7 @@ export class ScalpExecutor{
   const sum=t=>rows.filter(y=>y.incomeType===t).reduce((s,y)=>s+(Number(y.income)||0),0),r=v=>Math.round(v*1e4)/1e4;
   x.realized={source:'EXCHANGE',pnlUSD:r(sum('REALIZED_PNL')),feeUSD:r(sum('TRADING_FEE')),fundingUSD:r(sum('FUNDING_FEE'))};x.realized.netUSD=r(x.realized.pnlUSD+x.realized.feeUSD+x.realized.fundingUSD);
   x.netUSD=x.realized.netUSD;x.netSource='EXCHANGE';
+  const ps=scalpPartialSplit(x);if(ps)x.partialSplit=ps;
  }
  /** Win rate / PF / net over all closed scalps, and per side (bySide.LONG / bySide.SHORT). */
  // Over every trade: the journal plus the closed trades not yet written to it (the store keeps only the last 300).
@@ -4549,7 +4590,7 @@ export class ScalpExecutor{
    pendingCancels:[...this.store.pendingCancels.reduce((m,x)=>{const k=x.symbol||x.venueSymbol,g=m.get(k)||{symbol:k,count:0,since:x.at};g.count++;g.since=Math.min(g.since,x.at);m.set(k,g);return m},new Map()).values()],
    universe:{count:this.universe.length,watchlist:this.config.watchlist,refreshedAt:this.universeAt||null,top:this.universe.slice(0,12).map(u=>u.symbol)},lastScan:this.lastScan,funds:this.funds,dailyStop:this.store.dailyStop,dayStopPaused:this.store.dayStopPaused===true,
    blockedKo:scalpReasonKo(this.#blocked()),positions:this.store.open.map(({steps,exchangePosition,...p})=>({...p,details:scalpPositionDetails({...p,steps,exchangePosition},this.now()),...(isLadder(p)?{ladderView:this.#ladderView(p)}:{})})),
-   closed:this.store.closed.slice(-SCREEN_CLOSED).reverse().map(({steps,exchangePosition,...x})=>({...x,adds:scalpAddCount({steps,...x}),margin:scalpMargin(x),closeReasonKo:scalpCloseReasonLabel(x)})),stats:this.stats(),
+   closed:this.store.closed.slice(-SCREEN_CLOSED).reverse().map(({steps,exchangePosition,...x})=>{const partialSplit=x.partialSplit??scalpPartialSplit(x);return {...x,adds:scalpAddCount({steps,...x}),margin:scalpMargin(x),closeReasonKo:scalpCloseReasonLabel(x),...(partialSplit?{partialSplit}:{})}}),stats:this.stats(),
    scoreSummary:this.#scoreSummary(),
    // The thresholds the last 고래 매물대 read used (alt-scaled purple edge, floor, bin, K, coverage), for the rule line.
    whaleZoneLast:this.whaleZoneLast??null,

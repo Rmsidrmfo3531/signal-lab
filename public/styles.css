@@ -488,8 +488,10 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 .vp-entry-why{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 8px;font-size:11px;line-height:1.45;color:var(--muted)}
 .vp-entry-why + .vp-ladder-strip{margin-top:4px}
 .vp-entry-why-txt{overflow-wrap:anywhere}.vp-entry-why-txt b{color:var(--text);font-weight:600}
+.ls-close-split{display:block;margin-top:2px;font-size:11px;line-height:1.35;color:var(--muted);font-weight:400;white-space:normal;font-variant-numeric:tabular-nums}
+.ls-close-split b{font-weight:700}
 .ls-close-entry{display:block;margin-top:2px;font-size:10.5px;line-height:1.35;color:var(--dim);font-weight:400;white-space:normal;overflow-wrap:anywhere}
-.copy-list .ls-close-entry{flex-basis:100%}
+.copy-list .ls-close-split,.copy-list .ls-close-entry{flex-basis:100%}
 .vp-ladder-lbl{color:var(--dim);font-size:10.5px;font-weight:600;white-space:nowrap}
 .vp-ladder-chips{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 5px}
 .vp-ladder-chip{display:inline-flex;align-items:baseline;gap:4px;padding:2px 7px;border-radius:6px;background:rgba(180,140,255,.1);border:1px solid rgba(180,140,255,.28);white-space:nowrap;font-variant-numeric:tabular-nums}
