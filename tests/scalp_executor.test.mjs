@@ -2542,3 +2542,43 @@ test('scanDue: the 5m scan once per bucket, after scanDelayMs',async()=>{
  clock.t=BUCKET*I+3150;assert.equal((await ex.scanDue()).bucket,BUCKET);assert.equal(reads,1);
  assert.equal(await ex.scanDue(),null,'once per bucket');
 });
+
+test('BTC shock guard: blocks real directional 5m/15m/live shocks while bypassing whipsaw candles (long rejection wick or low body ratio)',async()=>{
+ const {analyzeBtcShockBars,evaluateBtcShockGuard}=await import('../scalp_executor.mjs');
+ const t=(BUCKET-1)*I;
+ const bar=(at,o,h,l,c,closed=true)=>[at,o,h,l,c,1000,closed?at+I-1:at+I+60000,0];
+
+ // 1) True 5m solid dump (-2.0%, thick body, tiny wick) -> blocks LONG
+ const solidDump=analyzeBtcShockBars([bar(t-2*I,50000,50050,49950,50000),bar(t-I,50000,50050,49950,50000),bar(t,50000,50020,48950,49000)],T0);
+ assert.equal(solidDump.whipsaw5m,false);
+ assert.equal(evaluateBtcShockGuard(solidDump,'LONG').blocked,true);
+ assert.equal(evaluateBtcShockGuard(solidDump,'LONG').reason,'BTC_DUMP_GUARD');
+ assert.equal(evaluateBtcShockGuard(solidDump,'SHORT').blocked,false);
+
+ // 2) Whipsaw 5m dump (-1.8% close, but huge lower wick recovering >50% of range) -> NOT blocked
+ const whipsawDump=analyzeBtcShockBars([bar(t-2*I,50000,50050,49950,50000),bar(t-I,50000,50050,49950,50000),bar(t,50000,50100,47500,49100)],T0);
+ assert.equal(whipsawDump.whipsaw5m,true);
+ const rDump=evaluateBtcShockGuard(whipsawDump,'LONG');
+ assert.equal(rDump.blocked,false,'whipsaw dump must not block LONG');
+ assert.equal(rDump.whipsawBypassed,true);
+
+ // 3) Whipsaw 5m pump (+1.8% close, huge upper wick rejecting >50% of range) -> NOT blocked
+ const whipsawPump=analyzeBtcShockBars([bar(t-2*I,50000,50050,49950,50000),bar(t-I,50000,50050,49950,50000),bar(t,50000,52500,49900,50900)],T0);
+ assert.equal(whipsawPump.whipsaw5m,true);
+ const rPump=evaluateBtcShockGuard(whipsawPump,'SHORT');
+ assert.equal(rPump.blocked,false,'whipsaw pump must not block SHORT');
+ assert.equal(rPump.whipsawBypassed,true);
+
+ // 4) Real-time in-progress 5m solid pump (+1.4%, not whipsaw) -> immediately blocks SHORT
+ const livePump=analyzeBtcShockBars([bar(t,50000,50050,49950,50000,true),bar(t+I,50000,50750,49980,50700,false)],T0);
+ assert.equal(livePump.liveWhipsaw,false);
+ const rLive=evaluateBtcShockGuard(livePump,'SHORT');
+ assert.equal(rLive.blocked,true);
+ assert.equal(rLive.reason,'BTC_PUMP_GUARD');
+ assert.match(rLive.detail,/실시간 5m/);
+
+ // 5) Real-time in-progress 5m whipsaw pump (+1.4% close but huge upper wick) -> NOT blocked
+ const liveWhipsaw=analyzeBtcShockBars([bar(t,50000,50050,49950,50000,true),bar(t+I,50000,52000,49950,50700,false)],T0);
+ assert.equal(liveWhipsaw.liveWhipsaw,true);
+ assert.equal(evaluateBtcShockGuard(liveWhipsaw,'SHORT').blocked,false);
+});

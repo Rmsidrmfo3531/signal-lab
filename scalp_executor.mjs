@@ -115,7 +115,78 @@ export const SCALP_STALE_ROTATE_MIN_ADDS=3;
 export const SCALP_STALE_ROTATE_ROE_PCT=2.5;
 export const SCALP_BTC_GUARD_5M_PCT=1.5;
 export const SCALP_BTC_GUARD_15M_PCT=2.5;
+export const SCALP_BTC_GUARD_LIVE_5M_PCT=1.2;
 export const SCALP_BTC_GUARD_RELEASE_5M_PCT=0.15;
+export const SCALP_BTC_WHIPSAW_MIN_BODY=0.40;
+export const SCALP_BTC_WHIPSAW_MAX_WICK=0.50;
+export const SCALP_BTC_WHIPSAW_15M_EFF=0.40;
+/** Classify whether a single BTC OHLCV bar is a whipsaw (thin body or long rejection wick against the move). */
+function isBarWhipsaw(bar){
+ const o=Number(bar?.[1]),h=Number(bar?.[2]),l=Number(bar?.[3]),c=Number(bar?.[4]);
+ const range=h-l;
+ if(!(o>0&&c>0&&range>0))return false;
+ const bodyRatio=Math.abs(c-o)/range;
+ const rejWick=(c>=o?(h-c):(c-l))/range;
+ return bodyRatio<SCALP_BTC_WHIPSAW_MIN_BODY||rejWick>=SCALP_BTC_WHIPSAW_MAX_WICK;
+}
+/** Analyze BTC 5m/15m closed candles + optional in-progress 5m bar for directional shock vs whipsaw. */
+export function analyzeBtcShockBars(rows,now=Date.now()){
+ const list=Array.isArray(rows)?rows:[];
+ const closed=list.filter(r=>Number(r?.[6])<now);
+ const live=list.findLast(r=>Number(r?.[6])>=now&&Number(r?.[1])>0&&Number(r?.[4])>0)||null;
+ const last=closed.at(-1)||null;
+ if(!last&&!live)return null;
+ const o1=Number(last?.[1]),c1=Number(last?.[4]);
+ const pct5m=o1>0&&c1>0?(c1/o1-1)*100:0;
+ const whipsaw5m=last?isBarWhipsaw(last):false;
+ const last3=closed.length>=3?closed.slice(-3):[];
+ const o3=Number(last3[0]?.[1]);
+ const pct15m=o3>0&&c1>0?(c1/o3-1)*100:0;
+ let whipsaw15m=false;
+ if(last3.length===3&&o3>0&&c1>0){
+  const hi15=Math.max(...last3.map(r=>Number(r?.[2])||0));
+  const lo15=Math.min(...last3.map(r=>Number(r?.[3])||Infinity));
+  const span15=hi15-lo15;
+  if(span15>0&&Math.abs(c1-o3)/span15<SCALP_BTC_WHIPSAW_15M_EFF)whipsaw15m=true;
+ }
+ const lo=Number(live?.[1]),lc=Number(live?.[4]);
+ const livePct5m=lo>0&&lc>0?(lc/lo-1)*100:0;
+ const liveWhipsaw=live?isBarWhipsaw(live):false;
+ return {
+  pct5m:+pct5m.toFixed(2),pct15m:+pct15m.toFixed(2),livePct5m:+livePct5m.toFixed(2),
+  whipsaw5m,whipsaw15m,liveWhipsaw,
+ };
+}
+/** Evaluate whether an altcoin entry should be blocked by a real (non-whipsaw) BTC dump/pump. */
+export function evaluateBtcShockGuard(shock,direction,{
+ pct5mLim=SCALP_BTC_GUARD_5M_PCT,pct15mLim=SCALP_BTC_GUARD_15M_PCT,
+ live5mLim=SCALP_BTC_GUARD_LIVE_5M_PCT,release=SCALP_BTC_GUARD_RELEASE_5M_PCT,
+}={}){
+ if(!shock)return {blocked:false};
+ if(direction==='LONG'){
+  const dump5m=shock.pct5m<=-pct5mLim&&!shock.whipsaw5m;
+  const dump15m=shock.pct15m<=-pct15mLim&&!shock.whipsaw15m&&!(release>0&&shock.pct5m>=release);
+  const dumpLive=live5mLim>0&&shock.livePct5m<=-live5mLim&&!shock.liveWhipsaw;
+  if(dump5m||dump15m||dumpLive){
+   const liveTag=dumpLive?` · 실시간 5m ${shock.livePct5m}%`:'';
+   return {blocked:true,reason:'BTC_DUMP_GUARD',detail:`BTC 5m ${shock.pct5m}% · 15m ${shock.pct15m}%${liveTag}`};
+  }
+  const whipsawBypassed=(shock.pct5m<=-pct5mLim&&shock.whipsaw5m)||(shock.pct15m<=-pct15mLim&&shock.whipsaw15m)||(live5mLim>0&&shock.livePct5m<=-live5mLim&&shock.liveWhipsaw);
+  return {blocked:false,whipsawBypassed};
+ }
+ if(direction==='SHORT'){
+  const pump5m=shock.pct5m>=pct5mLim&&!shock.whipsaw5m;
+  const pump15m=shock.pct15m>=pct15mLim&&!shock.whipsaw15m&&!(release>0&&shock.pct5m<=-release);
+  const pumpLive=live5mLim>0&&shock.livePct5m>=live5mLim&&!shock.liveWhipsaw;
+  if(pump5m||pump15m||pumpLive){
+   const liveTag=pumpLive?` · 실시간 5m +${shock.livePct5m}%`:'';
+   return {blocked:true,reason:'BTC_PUMP_GUARD',detail:`BTC 5m +${shock.pct5m}% · 15m +${shock.pct15m}%${liveTag}`};
+  }
+  const whipsawBypassed=(shock.pct5m>=pct5mLim&&shock.whipsaw5m)||(shock.pct15m>=pct15mLim&&shock.whipsaw15m)||(live5mLim>0&&shock.livePct5m>=live5mLim&&shock.liveWhipsaw);
+  return {blocked:false,whipsawBypassed};
+ }
+ return {blocked:false};
+}
 const REVERSAL_RECHECK_MS=30*60000;
 export const SCALP_TRIGGERS=Object.freeze({SCAN:'SCAN',PUMP:'PUMP_ALERT',SWEEP:'SWEEP_DIV',PUMP_QUICK:'PUMP_FADE_QUICK'});
 // 알림 역매매·단기 (2026-12-01): 209 recorded alerts (200 tracked, 165 on BingX), per-alert fade net at 1 / 5 / 15 / 60 min
@@ -2062,21 +2133,15 @@ export class ScalpExecutor{
   const qty=lad.qty0;
   return {ok:true,plan:{...plan,qty,parts:[qty,0,0],targetCount:1,merged:false,marginUSD:qty*plan.entry/lev,riskUSD:reserve.riskUSD,scaleIn:null,ladder}};
  }
- /** BTC 5m/15m shock check (cached once per 5m bucket) to avoid catching simultaneous altcoin knives during BTC dumps/pumps. */
+ /** BTC 5m/15m shock + whipsaw check (15s cache per 5m bucket) to avoid catching simultaneous altcoin knives during real BTC dumps/pumps while bypassing whipsaws. */
  async #btcShock(bucket){
-  if(this.btcShockCache?.b===bucket)return this.btcShockCache.v;
+  const now=this.now();
+  if(this.btcShockCache?.b===bucket&&now-(this.btcShockCache.at||0)<15_000)return this.btcShockCache.v;
   if(!this.universe.some(x=>x.symbol==='BTCUSDT')||typeof this.candles!=='function')return null;
   const rows=await withTimeout(this.candles('BTCUSDT','5m',5),2500);
-  const closed=(Array.isArray(rows)?rows:[]).filter(r=>Number(r?.[6])<this.now());
-  const last=closed.at(-1);
-  if(!last)return null;
-  const o1=Number(last[1]),c1=Number(last[4]);
-  const pct5m=o1>0&&c1>0?(c1/o1-1)*100:0;
-  const bar3=closed.length>=3?closed.at(-3):null;
-  const o3=Number(bar3?.[1]);
-  const pct15m=o3>0&&c1>0?(c1/o3-1)*100:0;
-  const v={pct5m:+pct5m.toFixed(2),pct15m:+pct15m.toFixed(2)};
-  this.btcShockCache={b:bucket,v};
+  const v=analyzeBtcShockBars(rows,now);
+  if(!v)return null;
+  this.btcShockCache={b:bucket,at:now,v};
   return v;
  }
  /** Per-symbol loss cooldown: rest after a recent losing close or after N same-KST-day losses on the same coin. */
@@ -2137,10 +2202,8 @@ export class ScalpExecutor{
    const shock=await this.#btcShock(Math.floor(this.now()/I5));
    if(shock){
     const release=Number(this.config.btcGuardRelease5mPct??SCALP_BTC_GUARD_RELEASE_5M_PCT);
-    if(det.direction==='LONG'&&(shock.pct5m<=-SCALP_BTC_GUARD_5M_PCT||(shock.pct15m<=-SCALP_BTC_GUARD_15M_PCT&&!(release>0&&shock.pct5m>=release))))
-     return skip('BTC_DUMP_GUARD')(`BTC 5m ${shock.pct5m}% · 15m ${shock.pct15m}%`);
-    if(det.direction==='SHORT'&&(shock.pct5m>=SCALP_BTC_GUARD_5M_PCT||(shock.pct15m>=SCALP_BTC_GUARD_15M_PCT&&!(release>0&&shock.pct5m<=-release))))
-     return skip('BTC_PUMP_GUARD')(`BTC 5m +${shock.pct5m}% · 15m +${shock.pct15m}%`);
+    const guard=evaluateBtcShockGuard(shock,det.direction,{release});
+    if(guard.blocked)return skip(guard.reason)(guard.detail);
    }
   }
   const activeOpen=this.store.open.filter(p=>!isLadderRunner(p));
