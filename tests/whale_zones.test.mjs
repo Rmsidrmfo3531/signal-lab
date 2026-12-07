@@ -382,10 +382,10 @@ test('SHORT mirrored: a whale SELL zone over the entry +5; a BUY zone right unde
  const rows=mirror(crash()),det=detectScalpReversal(rows,{symbol:'SOLUSDT',now:T0});
  assert.equal(det.ok,true);assert.equal(det.direction,'SHORT');
  const px=+(det.entry-.02).toFixed(2);
- let {ex}=scalp({minScore:1,rows,px,whaleZones:async()=>zonesAt([[60,500_000,'SELL',+(px*1.0005).toFixed(4)]])});
+ let {ex}=scalp({minScore:1,rows,px,config:{blockBShort:false},whaleZones:async()=>zonesAt([[60,500_000,'SELL',+(px*1.0005).toFixed(4)]])});
  assert.equal((await ex.scan()).entered,1,JSON.stringify(ex.store.skips.at(-1)));
  let sc=ex.store.open[0].scalpScore;assert.equal(ex.store.open[0].direction,'SHORT');assert.equal(sc.whaleBonus,5);assert.equal(sc.whaleCvd.support.side,'SELL');
- ({ex}=scalp({minScore:1,rows,px,whaleZones:async()=>zonesAt([[60,500_000,'BUY',+(px*.999).toFixed(4)]])}));
+ ({ex}=scalp({minScore:1,rows,px,config:{blockBShort:false},whaleZones:async()=>zonesAt([[60,500_000,'BUY',+(px*.999).toFixed(4)]])}));
  assert.equal((await ex.scan()).entered,1);sc=ex.store.open[0].scalpScore;assert.equal(sc.whaleBonus,-5);assert.equal(sc.whaleCvd.code,C.RESISTANCE);assert.equal(sc.whaleCvd.resistance.side,'BUY');
 });
 
