@@ -131,7 +131,7 @@ json('/api/update').then(u=>{
 // (SSE update-progress + /api/update/git/progress); while the server restarts the bar keeps moving until it is back.
 function updateModal(){
  let m=document.getElementById('updateModal');
- if(!m){m=document.createElement('div');m.id='updateModal';m.className='update-modal';m.setAttribute('role','dialog');m.setAttribute('aria-modal','true');
+ if(!m){m=document.createElement('div');m.id='updateModal';m.className='update-modal';m.setAttribute('role','status');m.setAttribute('aria-live','polite');
   m.innerHTML='<div class="update-card"><b class="update-title"></b><p class="update-version" hidden></p><div class="update-bar"><i></i></div><div class="update-row"><span class="update-label"></span><strong class="update-pct"></strong></div><p class="update-note"></p><button type="button" class="outline-btn update-close" hidden>확인</button></div>';
   document.body.appendChild(m);m.querySelector('.update-close').addEventListener('click',()=>m.remove())}
  return m;
@@ -150,7 +150,7 @@ function handleUpdateProgressEvent(p){
  if(pushUpdateProgress)pushUpdateProgress(p);
  else if(p.active&&!manualUpdate&&!activeUpdateWatch)void trackRunningUpdate(p);
 }
-// Track an already-running auto (or other-tab) update with live progress bar and locked manual button.
+// Track an already-running auto (or other-tab) update with non-blocking progress banner and locked manual button.
 async function trackRunningUpdate(initial={}){
  if(activeUpdateWatch||manualUpdate)return;
  activeUpdateWatch=true;
@@ -164,7 +164,7 @@ async function trackRunningUpdate(initial={}){
  let down=false,finished=false,restartAt=0,terminalJob=null;
  const versionText=()=>[from,to&&to!==from?to:''].filter(Boolean).join(' → ');
  const title=source==='auto'?'자동 업데이트 중':'업데이트 중';
- const note='업데이트가 진행 중입니다. 중복 실행 방지를 위해 수동 업데이트가 잠기며, 완료 후 화면이 자동으로 새로고침됩니다.';
+ const note='업데이트 준비 중에도 모든 화면과 기능을 그대로 사용할 수 있습니다.';
  setUpdateButtonBusy(true,{source,pct:shown});
  setUpdate({title,version:versionText(),label,pct:shown,note});
  const applySnap=p=>{
@@ -204,7 +204,18 @@ async function trackRunningUpdate(initial={}){
     if(!p.active&&!down){
      const ended=terminalJob||p;
      finished=true;clearInterval(anim);
-     if(ended.state==='postponed'){
+     if(ended.state==='applied'&&ended.noRestart){
+      const running=ended.toDisplayVersion||appVersionText(p)||to;
+      if(running&&$('appVersion'))$('appVersion').textContent=running;
+      if(ended.uiChanged){
+       setUpdate({pct:100,label:'화면 갱신 중 (무중단)',done:true});
+       try{sessionStorage.setItem('updateDone',JSON.stringify({fromDisplayVersion:from||null,toDisplayVersion:running||null,appliedAt:p.bootId||null,auto:source==='auto'}))}catch{}
+       setTimeout(()=>location.reload(),400);
+      }else{
+       document.getElementById('updateModal')?.remove();
+       toast(`✅ 무중단 업데이트 완료 (서버 재시작 없음)${running?' · '+running:''}`);
+      }
+     }else if(ended.state==='postponed'){
       document.getElementById('updateModal')?.remove();
       toast('⏳ 진행 중인 주문이 끝나는 대로 새 버전으로 자동 재시작됩니다.');
      }else if(ended.error||(ended.state&&!['current','applied'].includes(ended.state))){
@@ -253,12 +264,12 @@ async function runGitUpdate(){
  if(check.state!=='available'){setUpdate({title:'업데이트를 확인하지 못했습니다',version:from||'',label:'',pct:0,note:check.message||'',error:true});return}
  const list=check.changes.map(c=>'· '+c.subject).join('\n');
  const versionLine=[from,to].filter(Boolean).join(' → ');
- if(!confirm(`새 버전을 적용하고 서버를 재시작합니다.\n${versionLine?versionLine+'\n':''}\n${list}\n\n재시작 후 카피(실계좌 포함)·신호 전략(테스트넷)·되돌림 단타가 모두 자동으로 켜집니다.`))return;
+ if(!confirm(`새 버전을 적용합니다.\n${versionLine?versionLine+'\n':''}\n${list}\n\n준비 중에는 모든 기능을 그대로 사용할 수 있으며, 백엔드 변경이 있을 때만 마지막 2~3초 재시작됩니다.`))return;
  manualUpdate=true;
  renderUpdateSchedule();
  let shown=0,target=1,label='업데이트 시작',down=false,applied=null,finished=false,restartAt=0,joinedExisting=false;
  setUpdateButtonBusy(true,{source:'button',pct:0});
- setUpdate({title:'업데이트 중',version:versionLine,label,pct:0,note:'창을 닫지 말고 잠시 기다려 주세요. 보통 30초~1분 걸립니다.'});
+ setUpdate({title:'업데이트 중',version:versionLine,label,pct:0,note:'업데이트 준비 중에도 모든 화면과 기능을 그대로 사용할 수 있습니다.'});
  const feedSnap=p=>{if(p?.active){target=Math.max(target,Number(p.pct)||0);if(p.label)label=p.label}};
  pushUpdateProgress=feedSnap;
  // Smooth 0.1 % steps toward the latest known progress.
@@ -276,6 +287,20 @@ async function runGitUpdate(){
   for(let i=0;i<1200&&!finished;i++){
    await new Promise(r=>setTimeout(r,250));
    try{
+    if(applied?.noRestart){
+     finished=true;clearInterval(anim);
+     const running=applied.toDisplayVersion||to;
+     if(running&&$('appVersion'))$('appVersion').textContent=running;
+     if(applied.uiChanged){
+      setUpdate({pct:100,label:'화면 갱신 중 (무중단)',done:true});
+      try{sessionStorage.setItem('updateDone',JSON.stringify({fromDisplayVersion:applied.fromDisplayVersion||from,toDisplayVersion:running||to,appliedAt:check.bootId||null}))}catch{}
+      setTimeout(()=>location.reload(),400);
+     }else{
+      document.getElementById('updateModal')?.remove();
+      toast(`✅ 무중단 업데이트 완료 (서버 재시작 없음)${running?' · '+running:''}`);
+     }
+     return;
+    }
     const r=await fetch('/api/update/git/progress',{cache:'no-store'});
     if(!r.ok)throw Error('down');
     const p=await r.json();

@@ -47,15 +47,49 @@ export async function gitCheck(root,{git=run}={}){
  return {state:'available',...head,changes};
 }
 
-/** Fast-forward to origin/main; roll back if the new server.mjs does not parse. Caller restarts. */
+const NO_RESTART_FILE_PATTERNS=[
+ /^public\//,
+ /^deploy\/linux\/copy_listener\.py$/,
+ /^tests\//,
+ /^docs\//,
+ /^\.github\//,
+ /\.md$/i,
+];
+function isNoRestartFile(file){
+ const norm=String(file||'').replace(/\\/g,'/').trim();
+ return Boolean(norm)&&NO_RESTART_FILE_PATTERNS.some(re=>re.test(norm));
+}
+/** True when any changed file requires restarting the Node.js server process. Empty/unknown list fails safe to true. */
+export function needsServerRestart(changedFiles){
+ if(!Array.isArray(changedFiles)||!changedFiles.length)return true;
+ return changedFiles.some(f=>!isNoRestartFile(f));
+}
+export function classifyUpdateFiles(changedFiles){
+ const list=Array.isArray(changedFiles)?changedFiles.map(f=>String(f||'').replace(/\\/g,'/').trim()).filter(Boolean):[];
+ return {
+  restartRequired:needsServerRestart(list),
+  uiChanged:list.some(f=>/^public\//.test(f)),
+  listenerChanged:list.some(f=>/^deploy\/linux\/copy_listener\.py$/.test(f)),
+ };
+}
+
+/** Fast-forward to origin/main; roll back if the new server.mjs does not parse. Caller restarts only if restartRequired. */
 export async function gitApply(root,{git=run,checkSyntax,onStep=()=>{}}={}){
  const before=await gitCheck(root,{git});onStep('fetched',before);
  if(before.state!=='available')return {ok:before.state==='current',...before};
  await git(root,['merge','--ff-only','origin/main']);onStep('merged');
  const after=await git(root,['rev-parse','--short','HEAD']);
+ let changedFiles=null;
+ try{
+  const diffOut=await git(root,['diff','--name-only',`${before.current}..${after}`]);
+  const parsed=String(diffOut||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+  if(parsed.length)changedFiles=parsed;
+ }catch{}
  try{await checkSyntax(root)}
  catch(error){await git(root,['reset','--hard',before.current]);return {ok:false,state:'rolled-back',current:before.current,latest:before.latest,message:'새 버전 검사 실패로 되돌렸습니다: '+error.message}}
+ const cls=classifyUpdateFiles(changedFiles);
  return {ok:true,state:'applied',from:before.current,to:after,changes:before.changes,
+  changedFiles:changedFiles||[],restartRequired:cls.restartRequired,uiChanged:cls.uiChanged,listenerChanged:cls.listenerChanged,
   fromDisplayVersion:before.currentDisplayVersion,toDisplayVersion:after===before.latest?before.latestDisplayVersion:await versionAt(root,git,after)};
 }
 

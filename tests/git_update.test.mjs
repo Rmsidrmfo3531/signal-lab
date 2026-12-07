@@ -267,3 +267,40 @@ test('scheduled update banner formats remaining minutes/seconds and wires SSE + 
  assert.match(appJs,/formatUpdateSchedule\(scheduledUpdate/);
 });
 
+test('smart no-restart classification and non-blocking update UX (1+2)',async()=>{
+ const {needsServerRestart,classifyUpdateFiles}=await import('../git_update.mjs');
+ assert.equal(needsServerRestart(null),true,'null fails safe to restart');
+ assert.equal(needsServerRestart([]),true,'empty list fails safe to restart');
+ assert.deepEqual(classifyUpdateFiles(['public/app.js','public/styles.css']),{restartRequired:false,uiChanged:true,listenerChanged:false});
+ assert.deepEqual(classifyUpdateFiles(['deploy/linux/copy_listener.py','tests/copy_listener_ops.test.mjs']),{restartRequired:false,uiChanged:false,listenerChanged:true});
+ assert.deepEqual(classifyUpdateFiles(['README.md','docs/notes.md','.github/workflows/ci.yml']),{restartRequired:false,uiChanged:false,listenerChanged:false});
+ assert.deepEqual(classifyUpdateFiles(['public/app.js','server.mjs']),{restartRequired:true,uiChanged:true,listenerChanged:false});
+ assert.deepEqual(classifyUpdateFiles(['scalp_executor.mjs']),{restartRequired:true,uiChanged:false,listenerChanged:false});
+
+ // gitApply classifies UI-only diff as restartRequired=false
+ const uiGit=async(root,args)=>{
+  if(args[0]==='fetch'||args[0]==='merge')return '';
+  if(args[0]==='rev-parse')return args[2]==='HEAD'?'aaa1111':'bbb2222';
+  if(args[0]==='show')return JSON.stringify({version:'1.0.0'});
+  if(args[0]==='log')return 'bbb2222 feat(ui): tweak card';
+  if(args[0]==='diff'&&args[1]==='--name-only')return 'public/app.js\npublic/styles.css\n';
+  throw Error('unexpected '+args.join(' '));
+ };
+ const applied=await gitApply('/app',{git:uiGit,checkSyntax:async()=>{}});
+ assert.equal(applied.state,'applied');
+ assert.equal(applied.restartRequired,false);
+ assert.equal(applied.uiChanged,true);
+ assert.deepEqual(applied.changedFiles,['public/app.js','public/styles.css']);
+
+ // Non-blocking banner CSS & deferred live.updating in server.mjs
+ const css=fs.readFileSync(new URL('../public/styles.css',import.meta.url),'utf8');
+ const appJs=fs.readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+ const server=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
+ assert.match(css,/\.update-modal\{[^}]*pointer-events:none/);
+ assert.doesNotMatch(css,/\.update-modal\{[^}]*inset:0/);
+ assert.doesNotMatch(appJs,/aria-modal/);
+ assert.match(appJs,/ended\.state==='applied'&&ended\.noRestart/);
+ const fn=server.slice(server.indexOf('async function runGitUpdate('),server.indexOf('function updateNotice('));
+ assert.ok(fn.indexOf('result.restartRequired===false')<fn.indexOf('live.updating=true'),'live.updating pause is deferred until after no-restart check');
+});
+
