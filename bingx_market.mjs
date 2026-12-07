@@ -85,6 +85,15 @@ export class BingXMarketData{
   const rows=bingxKlineRows(await this.#get(PATHS.klines,{symbol:venueSymbol('BINGX',symbol),interval,limit:String(Math.min(1440,limit))}),interval);
   if(!rows)throw new VenueHttpError('KLINES_SCHEMA');return rows;
  }
+ /** Candles between startTime and endTime (ms, inclusive), at most `limit` (<= 1000), on the same paced queue: the daily
+  * backtest's history read (daily_backtest.mjs). Rows [openTime,o,h,l,c,v,closeTime,quote]. */
+ async klinesRange(symbol,interval,{startTime,endTime,limit=1000}={}){
+  const q={symbol:venueSymbol('BINGX',symbol),interval,limit:String(Math.max(1,Math.min(1000,Math.floor(Number(limit))||1000)))};
+  if(Number.isFinite(Number(startTime)))q.startTime=String(Math.floor(Number(startTime)));
+  if(Number.isFinite(Number(endTime)))q.endTime=String(Math.floor(Number(endTime)));
+  const rows=bingxKlineRows(await this.#get(PATHS.klines,q),interval);
+  if(!rows)throw new VenueHttpError('KLINES_SCHEMA');return rows;
+ }
  async book(symbol){
   const data=await this.#get(PATHS.depth,{symbol:venueSymbol('BINGX',symbol),limit:'5'});
   return normalizeBook('BINGX',data,{receivedAt:this.now(),now:this.now(),clockOffsetMs:this.clockOffsetMs});

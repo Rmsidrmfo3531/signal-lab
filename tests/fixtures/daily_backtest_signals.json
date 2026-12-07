@@ -1,0 +1,678 @@
+{
+ "source": "signal-lab-reports scalp/signals-2026-12-06.jsonl, signals-2026-12-07.jsonl (copied 2026-12-08; replay-irrelevant observation fields removed)",
+ "signals": [
+  {
+   "v": 1,
+   "at": 1796594121382,
+   "symbol": "BTWUSDT",
+   "kind": "MOVE_REVERSAL",
+   "direction": "LONG",
+   "barAt": 1796594100000,
+   "entered": true,
+   "reason": null,
+   "detail": null,
+   "evidence": {
+    "symbol": "BTWUSDT",
+    "origin": 2.7284,
+    "extreme": 2.5712,
+    "movePct": 5.762,
+    "moveAtr": 7.1,
+    "climaxVolumeRatio": 16.18,
+    "rsiPeak": 20,
+    "retracedPct": 28.6,
+    "rejection": "WICK",
+    "candleCloseAt": 1796594100000,
+    "originAt": 1796592000000,
+    "interval": "5m"
+   },
+   "candle": {
+    "open": 2.5937,
+    "high": 2.6274,
+    "low": 2.5712,
+    "close": 2.6162,
+    "volume": 22790,
+    "wickShare": 0.4004,
+    "bodyShare": 0.4004
+   },
+   "atr": 0.022146666666666686,
+   "trend4h": "up",
+   "btcTrend4h": "down",
+   "withTrend": true,
+   "score": {
+    "score": 82,
+    "maxScore": 100,
+    "grade": "A",
+    "pass": true,
+    "minScore": 70,
+    "highScore": 80,
+    "scoreTiers": {
+     "B+": 75,
+     "A": 80,
+     "A+": 85,
+     "S": 90
+    },
+    "sizeMult": 1.5,
+    "breakdown": {
+     "movePct": 25,
+     "trend4h": 20,
+     "btcTrend4h": 0,
+     "moveAtr": 8,
+     "retracedPct": 10,
+     "climaxVolume": 5,
+     "netRR": 0,
+     "rsiExtreme": 4
+    },
+    "shortBreakdown": "급변25·4H20·BTC0·ATR8·반등10·거래량5·RR0·RSI4",
+    "summary": "72점(B급) · 급변25·4H20·BTC0·ATR8·반등10·거래량5·RR0·RSI4",
+    "bounce": {
+     "active": true,
+     "confirmed": true,
+     "mult": 1.35,
+     "retracedPct": 28.6
+    },
+    "oiBonus": 5,
+    "cvdBonus": 5,
+    "orderflow": {
+     "available": true,
+     "oiBonus": 5,
+     "cvdBonus": 5
+    },
+    "whaleBonus": 0,
+    "whaleCvd": {
+     "rule": "ZONES",
+     "bonus": 0,
+     "code": "WHALE_ZONE_PARTIAL"
+    },
+    "scoreTier": {
+     "active": true,
+     "tier": "A",
+     "mult": 1
+    },
+    "session": {
+     "session": "US",
+     "labelKo": "미국·야간장",
+     "mult": 1.15
+    },
+    "effectiveMult": 1.725
+   },
+   "plan": {
+    "price": 2.6154,
+    "ok": true,
+    "entry": 2.6154,
+    "stop": 2.5656,
+    "targets": [
+     2.6312,
+     2.6498,
+     2.6683
+    ],
+    "netRR": 0.20349924744604944,
+    "driftPct": 0.031,
+    "qty": 132,
+    "riskUSD": 211.707118,
+    "leverage": 10,
+    "sizeMult": 1.725,
+    "management": "TRADER_LADDER",
+    "ladderUnits": [
+     2,
+     2,
+     4,
+     8
+    ],
+    "unitMarginUSD": 17.273753,
+    "reserveMarginUSD": 276.38005,
+    "spacingPct": 3.375,
+    "requestedQty": 132,
+    "venueAvailableQty": 9943,
+    "openRiskUSD": 1052.79
+   }
+  },
+  {
+   "v": 1,
+   "at": 1796490616377,
+   "symbol": "ZENUSDT",
+   "kind": "MOVE_REVERSAL",
+   "direction": "SHORT",
+   "barAt": 1796490600000,
+   "entered": true,
+   "reason": null,
+   "detail": null,
+   "evidence": {
+    "symbol": "ZENUSDT",
+    "origin": 2.944,
+    "extreme": 3.099,
+    "movePct": 5.265,
+    "moveAtr": 7.15,
+    "climaxVolumeRatio": 54.69,
+    "rsiPeak": 75.5,
+    "retracedPct": 16.1,
+    "rejection": "CLOSE_BEYOND_PREVIOUS",
+    "candleCloseAt": 1796490600000,
+    "originAt": 1796488500000,
+    "interval": "5m"
+   },
+   "candle": {
+    "open": 3.092,
+    "high": 3.092,
+    "low": 3.074,
+    "close": 3.074,
+    "volume": 226,
+    "wickShare": 0,
+    "bodyShare": 1
+   },
+   "atr": 0.02166666666666665,
+   "trend4h": "down",
+   "btcTrend4h": "down",
+   "withTrend": true,
+   "score": {
+    "score": 91,
+    "maxScore": 100,
+    "grade": "S",
+    "pass": true,
+    "minScore": 70,
+    "highScore": 80,
+    "scoreTiers": {
+     "B+": 75,
+     "A": 80,
+     "A+": 85,
+     "S": 90
+    },
+    "sizeMult": 1.5,
+    "breakdown": {
+     "movePct": 25,
+     "trend4h": 20,
+     "btcTrend4h": 15,
+     "moveAtr": 8,
+     "retracedPct": 10,
+     "climaxVolume": 5,
+     "netRR": 1,
+     "rsiExtreme": 2
+    },
+    "shortBreakdown": "급변25·4H20·BTC15·ATR8·반등10·거래량5·RR1·RSI2",
+    "summary": "86점(A+급) · 급변25·4H20·BTC15·ATR8·반등10·거래량5·RR1·RSI2",
+    "bounce": {
+     "active": true,
+     "confirmed": false,
+     "mult": 0.8,
+     "retracedPct": 16.1
+    },
+    "oiBonus": 0,
+    "cvdBonus": 5,
+    "orderflow": {
+     "available": true,
+     "oiBonus": 0,
+     "cvdBonus": 5
+    },
+    "whaleBonus": 0,
+    "whaleCvd": {
+     "rule": "ZONES",
+     "bonus": 0,
+     "code": "WHALE_ZONE_PARTIAL"
+    },
+    "scoreTier": {
+     "active": true,
+     "tier": "S",
+     "mult": 1.4
+    },
+    "session": {
+     "session": "US",
+     "labelKo": "미국·야간장",
+     "mult": 1.15
+    },
+    "effectiveMult": 2.415
+   },
+   "plan": {
+    "price": 3.077,
+    "ok": true,
+    "entry": 3.077,
+    "stop": 3.105,
+    "targets": [
+     3.04,
+     3.022,
+     3.004
+    ],
+    "netRR": 0.9380653933080064,
+    "driftPct": 0.098,
+    "qty": 170.6,
+    "riskUSD": 321.72,
+    "leverage": 10,
+    "sizeMult": 2.415,
+    "management": "TRADER_LADDER",
+    "ladderUnits": [
+     2,
+     2,
+     4,
+     8
+    ],
+    "unitMarginUSD": 26.25,
+    "reserveMarginUSD": 420,
+    "spacingPct": 3.375,
+    "requestedQty": 170.6,
+    "venueAvailableQty": 9375.8,
+    "openRiskUSD": 1034.1
+   }
+  },
+  {
+   "v": 1,
+   "at": 1796631617670,
+   "symbol": "GRASSUSDT",
+   "kind": "MOVE_REVERSAL",
+   "direction": "SHORT",
+   "barAt": 1796631600000,
+   "entered": false,
+   "reason": "EU_SESSION_SHORT_MIN_SCORE",
+   "detail": "유럽장 숏 75점/80점 미만 (B+급)",
+   "evidence": {
+    "symbol": "GRASSUSDT",
+    "origin": 0.2608,
+    "extreme": 0.2682,
+    "movePct": 2.837,
+    "moveAtr": 4.57,
+    "climaxVolumeRatio": 17.23,
+    "rsiPeak": 75.9,
+    "retracedPct": 25.7,
+    "rejection": "WICK",
+    "candleCloseAt": 1796631600000,
+    "originAt": 1796629500000,
+    "interval": "5m"
+   },
+   "candle": {
+    "open": 0.2654,
+    "high": 0.2682,
+    "low": 0.2654,
+    "close": 0.2663,
+    "volume": 8912,
+    "wickShare": 0.6786,
+    "bodyShare": 0.3214
+   },
+   "atr": 0.0016199999999999993,
+   "trend4h": "down",
+   "btcTrend4h": "down",
+   "withTrend": true,
+   "score": {
+    "score": 75,
+    "maxScore": 100,
+    "grade": "B+",
+    "pass": true,
+    "minScore": 70,
+    "highScore": 80,
+    "scoreTiers": {
+     "B+": 75,
+     "A": 80,
+     "A+": 85,
+     "S": 90
+    },
+    "sizeMult": 1.35,
+    "breakdown": {
+     "movePct": 8,
+     "trend4h": 20,
+     "btcTrend4h": 15,
+     "moveAtr": 15,
+     "retracedPct": 10,
+     "climaxVolume": 5,
+     "netRR": 0,
+     "rsiExtreme": 2
+    },
+    "shortBreakdown": "급변8·4H20·BTC15·ATR15·반등10·거래량5·RR0·RSI2",
+    "summary": "75점(B+급) · 급변8·4H20·BTC15·ATR15·반등10·거래량5·RR0·RSI2",
+    "bounce": {
+     "active": true,
+     "confirmed": true,
+     "mult": 1.35,
+     "retracedPct": 25.7
+    },
+    "oiBonus": 0,
+    "cvdBonus": 0,
+    "orderflow": {
+     "available": true,
+     "oiBonus": 0,
+     "cvdBonus": 0
+    },
+    "whaleBonus": 0,
+    "whaleCvd": {
+     "rule": "ZONES",
+     "bonus": 0,
+     "code": "WHALE_ZONE_NO_ZONES"
+    },
+    "scoreTier": {
+     "active": true,
+     "tier": "B+",
+     "mult": 0.9
+    },
+    "session": {
+     "session": "EUROPE",
+     "labelKo": "유럽장",
+     "mult": 0.5
+    },
+    "effectiveMult": 0.6075
+   },
+   "plan": {
+    "price": 0.2659,
+    "ok": true,
+    "entry": 0.2659,
+    "stop": 0.2687,
+    "targets": [
+     0.2654,
+     0.2645,
+     0.2637
+    ],
+    "netRR": 0.006521036289658644,
+    "driftPct": 0.15,
+    "qty": 3268.39,
+    "riskUSD": 10.636207242180772,
+    "leverage": 10
+   }
+  },
+  {
+   "v": 1,
+   "at": 1796487906873,
+   "symbol": "CKBUSDT",
+   "kind": "MOVE_REVERSAL",
+   "direction": "SHORT",
+   "barAt": 1796487900000,
+   "entered": false,
+   "reason": "SHORT_SQUEEZE_GUARD",
+   "detail": "펀딩 -1.0213% (≤ -0.1%) · 30분 OI +32.60% (≥ +2%)",
+   "evidence": {
+    "symbol": "CKBUSDT",
+    "origin": 0.0012569,
+    "extreme": 0.0015357,
+    "movePct": 22.182,
+    "moveAtr": 8.37,
+    "climaxVolumeRatio": 13.61,
+    "rsiPeak": 90.3,
+    "retracedPct": 17.1,
+    "rejection": "WICK",
+    "candleCloseAt": 1796487900000,
+    "originAt": 1796485800000,
+    "interval": "5m"
+   },
+   "candle": {
+    "open": 0.00147,
+    "high": 0.0015357,
+    "low": 0.0014683,
+    "close": 0.0014879,
+    "volume": 45094166,
+    "wickShare": 0.7092,
+    "bodyShare": 0.2656
+   },
+   "atr": 0.00003331333333333335,
+   "trend4h": "range",
+   "btcTrend4h": "down",
+   "withTrend": null,
+   "score": {
+    "score": 81,
+    "maxScore": 100,
+    "grade": "A",
+    "pass": true,
+    "minScore": 70,
+    "highScore": 80,
+    "scoreTiers": {
+     "B+": 75,
+     "A": 80,
+     "A+": 85,
+     "S": 90
+    },
+    "sizeMult": 0.8,
+    "breakdown": {
+     "movePct": 25,
+     "trend4h": 10,
+     "btcTrend4h": 15,
+     "moveAtr": 6,
+     "retracedPct": 10,
+     "climaxVolume": 5,
+     "netRR": 5,
+     "rsiExtreme": 5
+    },
+    "shortBreakdown": "급변25·4H10·BTC15·ATR6·반등10·거래량5·RR5·RSI5",
+    "summary": "81점(A급) · 급변25·4H10·BTC15·ATR6·반등10·거래량5·RR5·RSI5",
+    "bounce": {
+     "active": true,
+     "confirmed": false,
+     "mult": 0.8,
+     "retracedPct": 17.1
+    },
+    "oiBonus": 0,
+    "cvdBonus": 0,
+    "orderflow": {
+     "available": true,
+     "oiBonus": 0,
+     "cvdBonus": 0
+    },
+    "whaleBonus": 0,
+    "whaleCvd": {
+     "rule": "ZONES",
+     "bonus": 0,
+     "code": "WHALE_ZONE_PARTIAL"
+    },
+    "scoreTier": {
+     "active": true,
+     "tier": "A",
+     "mult": 1
+    },
+    "session": {
+     "session": "US",
+     "labelKo": "미국·야간장",
+     "mult": 1.15
+    },
+    "effectiveMult": 0.92
+   },
+   "plan": {
+    "price": 0.0015071,
+    "ok": true,
+    "entry": 0.0015071,
+    "stop": 0.0015441,
+    "targets": [
+     0.0014292,
+     0.0013963,
+     0.0013635
+    ],
+    "netRR": 1.8932751623029067,
+    "driftPct": 1.29,
+    "qty": 298586,
+    "riskUSD": 11.82151070436266,
+    "leverage": 5
+   }
+  },
+  {
+   "v": 1,
+   "at": 1796490626266,
+   "symbol": "DASHUSDT",
+   "kind": "MOVE_REVERSAL",
+   "direction": "SHORT",
+   "barAt": 1796490600000,
+   "entered": false,
+   "reason": "MAX_SAME_SIDE",
+   "detail": "숏 4/4종목",
+   "evidence": {
+    "symbol": "DASHUSDT",
+    "origin": 26.06,
+    "extreme": 27.45,
+    "movePct": 5.334,
+    "moveAtr": 7.61,
+    "climaxVolumeRatio": 10.78,
+    "rsiPeak": 73,
+    "retracedPct": 11.5,
+    "rejection": "WICK",
+    "candleCloseAt": 1796490600000,
+    "originAt": 1796488500000,
+    "interval": "5m"
+   },
+   "candle": {
+    "open": 27.35,
+    "high": 27.45,
+    "low": 27.26,
+    "close": 27.29,
+    "volume": 14.42,
+    "wickShare": 0.5263,
+    "bodyShare": 0.3158
+   },
+   "atr": 0.18266666666666656,
+   "trend4h": "down",
+   "btcTrend4h": null,
+   "withTrend": true,
+   "plan": null
+  },
+  {
+   "v": 1,
+   "at": 1796485239972,
+   "symbol": "XPLUSDT",
+   "kind": "MOVE_REVERSAL",
+   "direction": "LONG",
+   "barAt": 1796485200000,
+   "entered": false,
+   "reason": "SCORE_BELOW_MINIMUM",
+   "detail": "45점/70점 (D급 · 급변13·4H0·BTC0·ATR15·반등10·거래량5·RR0·RSI2)",
+   "evidence": {
+    "symbol": "XPLUSDT",
+    "origin": 0.02625,
+    "extreme": 0.02538,
+    "movePct": 3.314,
+    "moveAtr": 3.3,
+    "climaxVolumeRatio": 5.18,
+    "rsiPeak": 25.6,
+    "retracedPct": 27.6,
+    "rejection": "WICK",
+    "candleCloseAt": 1796485200000,
+    "originAt": 1796483700000,
+    "interval": "5m"
+   },
+   "candle": {
+    "open": 0.02564,
+    "high": 0.02564,
+    "low": 0.02538,
+    "close": 0.02562,
+    "volume": 160501.43,
+    "wickShare": 0.9231,
+    "bodyShare": 0.0769
+   },
+   "atr": 0.00026333333333333254,
+   "trend4h": "down",
+   "btcTrend4h": "down",
+   "withTrend": false,
+   "score": {
+    "score": 45,
+    "maxScore": 100,
+    "grade": "D",
+    "pass": false,
+    "minScore": 70,
+    "highScore": 80,
+    "scoreTiers": {
+     "B+": 75,
+     "A": 80,
+     "A+": 85,
+     "S": 90
+    },
+    "sizeMult": 0,
+    "breakdown": {
+     "movePct": 13,
+     "trend4h": 0,
+     "btcTrend4h": 0,
+     "moveAtr": 15,
+     "retracedPct": 10,
+     "climaxVolume": 5,
+     "netRR": 0,
+     "rsiExtreme": 2
+    },
+    "shortBreakdown": "급변13·4H0·BTC0·ATR15·반등10·거래량5·RR0·RSI2",
+    "summary": "45점(D급) · 급변13·4H0·BTC0·ATR15·반등10·거래량5·RR0·RSI2",
+    "scoreTier": {
+     "active": true,
+     "tier": "B",
+     "mult": 0.75
+    },
+    "session": {
+     "session": "US",
+     "labelKo": "미국·야간장",
+     "mult": 1.15
+    },
+    "effectiveMult": 0.8625
+   },
+   "plan": {
+    "price": 0.02559,
+    "ok": true,
+    "entry": 0.02559,
+    "stop": 0.02531,
+    "targets": [
+     0.02571,
+     0.02581,
+     0.02591
+    ],
+    "netRR": 0.22676055474111678,
+    "driftPct": 0.117,
+    "qty": 35169.98,
+    "riskUSD": 11.369735146127127,
+    "leverage": 10
+   }
+  },
+  {
+   "v": 1,
+   "at": 1796482992868,
+   "symbol": "TAGUSDT",
+   "kind": "BOX_RETEST",
+   "trigger": "BOX_RETEST",
+   "pumpAlert": null,
+   "direction": "SHORT",
+   "barAt": 1796482800000,
+   "entered": false,
+   "reason": "TP1_NET_RR_BELOW_MINIMUM",
+   "detail": "RR 1.11",
+   "evidence": {
+    "level": 0.0005008,
+    "upper": {
+     "price": 0.0006126,
+     "anchors": [
+      {
+       "price": 0.0006118,
+       "at": 1796054400000,
+       "type": "high"
+      },
+      {
+       "price": 0.0006126,
+       "at": 1796198400000,
+       "type": "high"
+      }
+     ]
+    },
+    "lower": {
+     "price": 0.0005008,
+     "anchors": [
+      {
+       "price": 0.0005035,
+       "at": 1795910400000,
+       "type": "low"
+      },
+      {
+       "price": 0.0005008,
+       "at": 1796040000000,
+       "type": "low"
+      }
+     ]
+    },
+    "targetSource": {
+     "price": 0.0004476,
+     "at": 1795838400000,
+     "type": "low"
+    },
+    "breakoutAt": 1796475600000,
+    "extreme": 0.0005036,
+    "candleCloseAt": 1796482800000,
+    "interval": "1h"
+   },
+   "trend4h": "down",
+   "btcTrend4h": null,
+   "withTrend": true,
+   "plan": {
+    "price": 0.00048114999999999996,
+    "ok": false,
+    "entry": null,
+    "stop": null,
+    "targets": null,
+    "netRR": 1.1112865976207829,
+    "driftPct": null,
+    "qty": null,
+    "riskUSD": null,
+    "leverage": 2
+   }
+  }
+ ]
+}

@@ -1222,6 +1222,47 @@ export function scalpSimResultHTML(d){
  return summary+presets;
 }
 
+// 일일 자동 백테스트 (daily_backtest.mjs, /api/live/overview dailyBacktest): the last replay of the logged scan signals with the
+// settings both executors run with now, on BingX 5m candles ($100 per trade normalized). Read only: no setting changes here.
+let dailyBtOpen=false;
+export function setDailyBacktestOpen(v){dailyBtOpen=!!v}
+const DBT_TRIGGER={SCHEDULE:'매일 03:30',STARTUP_CATCHUP:'시작 후 재실행',MANUAL:'수동 실행'};
+const DBT_REASON={TP:'익절',RUNNER_TRAIL:'러너 트레일',RUNNER_BREAKEVEN:'러너 본전',RUNNER_TIME:'러너 시간',RUNNER_MAX_HOLD:'러너 보유 상한',MAX_HOLD:'보유 상한',FINAL_LINE:'마지막 선',EMERGENCY_ROE_STOP:'비상 −75%'};
+export function dailyBacktestHTML(d){
+ if(!d)return '';
+ const r=d.lastReport,pfTxt=x=>!x?.trades?'—':Number(x.profitFactor)>=99?'∞':esc(Number(x.profitFactor).toFixed(2));
+ const wr=x=>x?.trades?esc(x.winRatePct)+'%':'—',fl=x=>x?.trades?`${esc((x.finalLines??0)+(x.emergencyStops??0))}건 <i class="${tnCls(x.finalLineLossUSD)}">${tnMoney(x.finalLineLossUSD)}</i>`:'—';
+ const running=d.running?`<p class="copy-rules">실행 중${d.progress?` · ${esc(d.progress.phase||'')}${fin(d.progress.windows)?` · 봉 구간 ${esc(d.progress.windowsDone??0)}/${esc(d.progress.windows)}`:''}${fin(d.progress.requests)?` · BingX 조회 ${esc(d.progress.requests)}회`:''}`:''}</p>`:'';
+ if(!r)return `<details class="copy-analytics-fold daily-bt-fold"${dailyBtOpen?' open':''}><summary data-daily-bt-toggle><b>일일 자동 백테스트</b> <small>아직 결과 없음 · ${esc(d.scheduleKst||'03:30 KST')}</small></summary><div class="an-body">${running}</div></details>`;
+ const P=r.packages||{},live=P.live||{},tn=P.testnet||{};
+ const sumRow=(label,x)=>`<tr><td>${label}</td><td class="num">${esc(x?.trades??0)}건</td><td class="num">${wr(x)}</td><td class="num">${pfTxt(x)}</td><td class="num">${fl(x)}</td><td class="num paper-loss">${x?.trades?tnMoney(-Math.abs(Number(x.feeUSD)||0)):'—'}</td><td class="num"><b class="${tnCls(x?.netUSD)}">${x?.trades?tnMoney(x.netUSD):'—'}</b></td></tr>`;
+ const head=`<thead><tr><th>구분</th><th class="num">거래</th><th class="num">승률</th><th class="num">PF</th><th class="num">마지막 선</th><th class="num">수수료</th><th class="num">순손익</th></tr></thead>`;
+ const allLbl=`전체 ${esc(r.allDays??'')}일`;
+ const pkgTable=`<div class="copy-table-scroll an-scroll" role="region" aria-label="설정별 백테스트" tabindex="0"><table class="copy-table analytics-table">${head}<tbody>
+  ${sumRow('<b>실계좌 설정</b> 7일',live.window7d??r.window7d)}${sumRow('실계좌 설정 14일',live.current??r.current)}${sumRow('실계좌 설정 '+allLbl,live.windowAll??r.windowAll)}
+  ${sumRow('<b>테스트넷 설정</b> 7일',tn.window7d)}${sumRow('테스트넷 설정 14일',tn.current)}${sumRow('테스트넷 설정 '+allLbl,tn.windowAll)}
+  ${live.independent?sumRow('실계좌 설정 · 동시 보유 제한 없이 14일',live.independent.current)+sumRow('실계좌 설정 · 동시 보유 제한 없이 '+allLbl,live.independent.windowAll):''}</tbody></table></div>`;
+ const b=r.breakdown14d||{},row=(label,x)=>x?sumRow(label,x):'';
+ const SK={LONG:'롱',SHORT:'숏'},SS={ASIA:'아시아(09~17시)',EUROPE:'유럽(17~23시)',US:'미국·야간(23~09시)'};
+ const split=`<div class="copy-table-scroll an-scroll" role="region" aria-label="14일 세분" tabindex="0"><table class="copy-table analytics-table">${head}<tbody>
+  ${['LONG','SHORT'].map(k=>row(SK[k],b.bySide?.[k])).join('')}${['ASIA','EUROPE','US'].map(k=>row(SS[k],b.bySession?.[k])).join('')}
+  ${['LONG','SHORT'].flatMap(dk=>['ASIA','EUROPE','US'].map(sk=>row(`${SK[dk]}·${SS[sk].replace(/\(.*\)/,'')}`,b.bySideSession?.[`${dk}_${sk}`]))).join('')}
+  ${['S','A+','A','B+','B'].map(k=>row(`${esc(k)}급`,b.byGrade?.[k])).join('')}${Object.keys(b.bySteps||{}).sort().map(k=>row(`${esc(k)}단계까지 체결`,b.bySteps[k])).join('')}
+  ${Object.keys(b.byReason||{}).map(k=>row(`종료: ${esc(DBT_REASON[k]||k)}`,b.byReason[k])).join('')}
+  ${b.fullStepCapRightAfterLastFill?.trades?row('마지막 단계 체결 직후 8시간 상한 청산(진입 기준 계산)',b.fullStepCapRightAfterLastFill):''}</tbody></table></div>`;
+ const alts=Array.isArray(r.alternatives)&&r.alternatives.length?`<div class="copy-table-scroll an-scroll" role="region" aria-label="대안 비교" tabindex="0"><table class="copy-table analytics-table"><thead><tr><th>대안 (실계좌 설정 기준)</th><th class="num">14일 거래</th><th class="num">승률</th><th class="num">PF</th><th class="num">마지막 선</th><th class="num">14일 순손익</th><th class="num">${allLbl} 순손익</th><th class="num">제한 없이 14일</th></tr></thead><tbody>
+  ${sumAltRow('현행',r.current,r.windowAll,r.independent?.current)}${r.alternatives.map(a=>sumAltRow(esc(a.label),a,a.all,a.independent14d)).join('')}</tbody></table></div>`:'';
+ function sumAltRow(label,x,all,ind){return `<tr><td>${label}</td><td class="num">${esc(x?.trades??0)}건</td><td class="num">${wr(x)}</td><td class="num">${pfTxt(x)}</td><td class="num">${fl(x)}</td><td class="num"><b class="${tnCls(x?.netUSD)}">${x?.trades?tnMoney(x.netUSD):'—'}</b></td><td class="num ${tnCls(all?.netUSD)}">${all?.trades?tnMoney(all.netUSD):'—'}</td><td class="num ${tnCls(ind?.netUSD)}">${ind?.trades?`${tnMoney(ind.netUSD)} <small>PF ${pfTxt(ind)}</small>`:'—'}</td></tr>`}
+ const warns=Array.isArray(r.warnings)&&r.warnings.length?`<p class="live-warn-text">점검 경보: ${r.warnings.map(esc).join(' / ')}</p>`:'';
+ const cfg=r.liveConfig||{},steps=Array.isArray(cfg.steps)?cfg.steps.join('·'):'—';
+ const fetch=r.fetch||{};
+ const info=`<p class="copy-rules">${esc(DBT_TRIGGER[r.trigger]||r.trigger||'')} ${tnWhen(r.at)} · v${esc(r.version??1)} · 신호 파일 ${esc(r.loader?.files??0)}개에서 신호 ${esc(r.signalsLoaded??0)}건 → 실계좌 설정 재생 ${esc(live.replayed??r.replayed??0)}건 · BingX 5분봉 조회 ${esc(fetch.requests??0)}회${fetch.failed?` (실패 ${esc(fetch.failed)})`:''}${fetch.truncated?` · 한도로 ${esc(fetch.truncated)}구간 생략`:''} · 재생 설정: ${esc(steps)} · 간격 ≥${esc(cfg.spacingMinPct)}%(1H ATR×${esc(cfg.spacingAtrMult)}) · TP ${esc(cfg.tpNetPct)}%${cfg.partialTrail?` · ${esc(cfg.partialPct)}% 반익절+${esc(cfg.trailPct)}% 트레일 러너(${esc(cfg.runnerMaxHoldMin)}분)`:''} · 보유 ${esc(Math.round((cfg.maxHoldMin||0)/60))}시간(4단계 ${esc(Math.round((cfg.fullStepMaxHoldMin||0)/60))}시간) · 마지막 선 −${esc(cfg.finalLineRoePct)}% ROE · 유럽 숏 ${esc(cfg.euShortMinScore)}점 · 건당 $100 정규화(A급·유럽 외 사다리 전체 증거금, 등급·세션 배수 적용) · 테이커 0.06% 양방향 · 펀딩 8시간 0.01% 비용 가정</p>`;
+ const unsim=Array.isArray(r.unsimulated)&&r.unsimulated.length?`<details class="copy-analytics-fold"><summary><small>재생하지 못하는 실행기 동작 ${esc(r.unsimulated.length)}가지</small></summary><ul class="copy-rules">${r.unsimulated.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></details>`:'';
+ const c14=r.current||{};
+ return `<details class="copy-analytics-fold daily-bt-fold"${dailyBtOpen?' open':''}><summary data-daily-bt-toggle><b>일일 자동 백테스트 (최신 설정 재생)</b> <small>${tnWhen(r.at)} · 14일 ${esc(c14.trades??0)}건 · PF ${pfTxt(c14)} · <i class="${tnCls(c14.netUSD)}">${c14.trades?tnMoney(c14.netUSD):'—'}</i>${r.warnings?.length?' · ⚠ 경보 '+esc(r.warnings.length):''}</small></summary>
+  <div class="an-body">${running}${warns}${info}${pkgTable}<p class="copy-rules"><b>실계좌 설정 14일 세분</b></p>${split}${alts}${unsim}</div></details>`;
+}
+
 /** The scalp's own details, collapsed under "단타 신호·건너뜀": rules, 롱 / 숏 totals, last scan, skip reasons, journal. */
 function scalpExitRule(S){
  if(S.management==='TRADER_LADDER'){
@@ -1245,7 +1286,7 @@ function scalpExitRule(S){
   fallbackMin>0?` · ${esc(fallbackMin)}분 경과 후 예상 비용을 충당하는 가격에 지정가 익절`:'');
 }
 
-export function scalpDetailsHTML(s){
+export function scalpDetailsHTML(s,{dailyBacktest=null}={}){
  if(!s)return '';
  const st=s.stats||{},S=s.settings||{},SK={LONG:'롱',SHORT:'숏'},sides=S.sides||['LONG','SHORT'],stat=(k,v,extra='')=>`<span>${k}<b ${extra}>${v}</b></span>`;
  const mode=s.mode!=='TESTNET'?(s.refused==='LIVE_REFUSED'?'실계좌 모드는 거부됨 — 테스트넷 전용':'SCALP_EXEC_MODE=OFF'):!s.credentials?'BingX API 키 없음':s.armed&&s.blocked?`지금 진입 안 함: ${esc(s.blockedKo||s.blocked)}`:''; // on / off: the testnet switch
@@ -1306,7 +1347,7 @@ export function scalpDetailsHTML(s){
    </form>
    <div data-scalp-sim-out>${lastScalpSim?scalpSimResultHTML(lastScalpSim):'<p class="empty-small">시뮬레이션 실행 버튼을 누르면 최근 신호와 종료 거래로 조건별 차이를 계산합니다.</p>'}</div>
   </div></details>`;
- return byManagement+byKind+bySide+byGrade+byWhale+rules.replace('</p>',`${recheck}</p>`)+experiment+skipBox+simBox+journal;
+ return byManagement+byKind+bySide+byGrade+byWhale+rules.replace('</p>',`${recheck}</p>`)+experiment+skipBox+simBox+dailyBacktestHTML(dailyBacktest)+journal;
 }
 /** 급변 알림 (user 2026-11-24): alert count, testnet trades it triggered, and fade / follow averages after costs by horizon. */
 export function pumpAlertsHTML(p){
@@ -1666,7 +1707,7 @@ function render(o,{skipCopy=false}={}){
  // Signal strategy not on the testnet (LIVE): the scalp keeps its own panel and buttons as before (review M3).
  if($('livePumpSection')){$('livePumpSection').hidden=!(tn&&o.pumpAlerts);if(tn&&o.pumpAlerts&&$('livePump'))$('livePump').innerHTML=pumpAlertsHTML(o.pumpAlerts)}
  if($('liveReadySection')){const h=tn?liveReadinessHTML(o.liveReadiness):'';$('liveReadySection').hidden=!h;if(h&&$('liveReady'))$('liveReady').innerHTML=h}
- if($('liveScalpSection')){$('liveScalpSection').hidden=!(tn&&o.scalp);if(tn&&o.scalp&&$('liveScalp')&&!$('liveScalp').contains(document.activeElement))$('liveScalp').innerHTML=scalpDetailsHTML(o.scalp)}
+ if($('liveScalpSection')){$('liveScalpSection').hidden=!(tn&&o.scalp);if(tn&&o.scalp&&$('liveScalp')&&!$('liveScalp').contains(document.activeElement))$('liveScalp').innerHTML=scalpDetailsHTML(o.scalp,{dailyBacktest:o.dailyBacktest})}
  // 사유 설명 보기 (user 2026-11-24): a static fold, rewritten only when the thresholds change so it stays open.
  if($('liveReasonSection')){$('liveReasonSection').hidden=!(tn&&o.scalp);const g=tn&&o.scalp?reasonGlossaryHTML(o.scalp.settings):'';if(g&&$('liveReasons')&&$('liveReasons').dataset.html!==g){$('liveReasons').innerHTML=g;$('liveReasons').dataset.html=g}bindReasonTips(document)}
  bindScalpButtons($('liveScalpOwn'));
@@ -1798,6 +1839,7 @@ if(typeof document!=='undefined'&&document.getElementById('liveControl')){
 const DELETE_REASONS={JOURNAL_READ_FAILED:'거래일지를 읽을 수 없어 기록을 보존했습니다',AMBIGUOUS_JOURNAL_MATCH:'일치하는 거래가 여러 건이어서 기록을 보존했습니다',ACTIVE:'보유 중이거나 확인이 필요한 거래는 삭제할 수 없습니다',TODAY_COUNTS_FOR_DAILY_RISK:'오늘 종료된 거래는 하루 손실 한도 계산에 쓰여 내일부터 삭제할 수 있습니다',NOT_FOUND:'이미 삭제된 기록입니다',POSITION_NOT_FOUND:'이미 삭제된 기록입니다',SCALP_TESTNET_ONLY:'테스트넷 단타 기록만 삭제할 수 있습니다',SAFETY_RECORD:'긴급 정지를 일으킨 기록이라 남겨 둡니다'};
  document.addEventListener('click',async e=>{
   if(e.target.closest?.('[data-scalp-sim-toggle]')){scalpSimOpen=!e.target.closest('details')?.open;return}
+  if(e.target.closest?.('[data-daily-bt-toggle]')){dailyBtOpen=!e.target.closest('details')?.open;return}
   const b=e.target.closest?.('[data-live-delete],[data-scalp-delete]');if(!b)return;
   const isScalp=Boolean(b.dataset.scalpDelete);
   const key=isScalp?b.dataset.scalpDelete:b.dataset.liveDelete,strategy=isScalp?'scalp':'signal';if(!key||liveDeleteBusy.has(key))return;
