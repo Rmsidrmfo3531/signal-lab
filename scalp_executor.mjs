@@ -45,6 +45,7 @@ import {evaluateScalpOrderflowBoost,evaluateScalpSqueezeGuard} from './orderflow
 import {evaluateWhaleCvdBonus,whaleCvdRecord,whaleCvdSummaryKo,whaleScaleMode,WHALE_CVD_DEFAULTS} from './whale_cvd.mjs';
 import {buildWhaleZones,evaluateWhaleZoneBonus,whaleZoneRecord,whaleZoneSummaryKo,whaleWindowSnapshot,whaleLadderZones,whaleSplitOf,whaleSnapshotUsable,whaleZoneLookbackMs,whaleZoneBinPct,whaleZoneNearPct,WHALE_SPLIT_KEYS,WHALE_ZONE_DEFAULTS,WHALE_ZONE_RULE} from './whale_zones.mjs';
 import {waitForFlat} from './live_orders.mjs';
+import {compareKlineRows} from './kline_stream.mjs';
 import {venueRows,normalizeVenuePosition} from './venue_positions.mjs';
 import {appendJsonl,readJsonl,tailJsonl,candleShape,trackExcursion,journalLine,scalpMargin,signalsPath,SCALP_JOURNAL_FILE,SCALP_SIGNALS_FILE,SIGNALS_MAX_BYTES} from './scalp_journal.mjs';
 import {readPositionMode,leverageSideFor,positionSideFor,forMode,positionRow,orderOnSide,otherSideAmount} from './bingx_position_mode.mjs';
@@ -173,6 +174,16 @@ const whaleKey=s=>s&&typeof s==='object'&&s.whaleCvd?Number(s.whaleBonus)||0:nul
 export const WHALE_STATS_KEYS=WHALE_SPLIT_KEYS;
 export const whaleStatsKey=whaleSplitOf;
 const dirOf=d=>d==='SHORT'?-1:1;
+/** Two closed-candle lists (REST row form) hold the same candles, field by field: {equal, fields, openTime of the first
+ * difference}. Used for the BingX stream-cache candidate re-check (report only). */
+function sameClosedCandles(a,b){
+ const x=Array.isArray(a)?a:[],y=Array.isArray(b)?b:[];
+ if(x.length!==y.length)return {equal:false,fields:['count'],openTime:Number((x.at(-1)||y.at(-1))?.[0])||null};
+ for(let i=0;i<x.length;i++){const c=compareKlineRows(x[i],y[i]);if(!c.equal)return {equal:false,fields:c.fields,openTime:Number(x[i]?.[0])||null}}
+ return {equal:true,fields:[],openTime:null};
+}
+/** The detection outcome that matters for a decision (candidate, kind, side, candle, recheck). */
+const judgeKey=j=>j?.det?.ok?[j.kind,j.det.direction,j.det.barAt,j.watched?'R':'',j.zone?'Z':''].join('|'):'NONE';
 const POSITION_LIMIT_ERROR='VENUE_ERROR_101429';
 // TRADER_LADDER positions hold their whole ladder budget from the entry on (user 2026-11-24, budget): margin = the larger of
 // the margin in use and the reserved ladder margin, risk = the reserved worst case (every step filled, closed at the final
@@ -808,7 +819,7 @@ function scalpCloseReasonLabel(x){
 export class ScalpExecutor{
  constructor({config,client=null,contracts=async()=>new Map(),tickers=async()=>[],tickersFresh=null,candles=async()=>[],trendCandles=null,zoneCandles=null,orderflow=null,whaleZones=null,checkCatalyst=null,priceOf=async()=>null,markOf=async()=>null,bookOf=null,
   balance=async()=>null,isBusy=()=>false,gate=()=>({ok:true}),boxRetestEligible=()=>false,directory=null,fileName='scalp-store.json',journalFileName=SCALP_JOURNAL_FILE,signalsFileName=SCALP_SIGNALS_FILE,now=()=>Date.now(),log=()=>{},onEvent=()=>{},budget=null,
-  closedCandles=null,scanPriority=null,onBarAlert=null}){
+  closedCandles=null,scanPriority=null,onBarAlert=null,onCacheJudge=null}){
   const isLiveAllowed=config?.mode==='LIVE'&&config?.allowLive===true;
   if(!SCALP_EXEC_MODES.includes(config?.mode)&&!isLiveAllowed)throw err('SCALP_TESTNET_ONLY',500);
   const expectedClientMode=isLiveAllowed?'LIVE':'TESTNET';
@@ -820,6 +831,8 @@ export class ScalpExecutor{
   // null -> the paced REST read as before. scanPriority(symbol): a recent range % used only to read likely movers
   // first. onBarAlert(row): candle close -> signal / entry time. All three absent: the scan is exactly as before.
   this.closedCandles=typeof closedCandles==='function'?closedCandles:null;this.scanPriority=typeof scanPriority==='function'?scanPriority:null;this.onBarAlert=typeof onBarAlert==='function'?onBarAlert:null;
+  // onCacheJudge(event): report hook for the BingX stream-cache candidate re-check (counts, cache invalidation); no decision.
+  this.onCacheJudge=typeof onCacheJudge==='function'?onCacheJudge:null;
   this.trendCandles=trendCandles??(symbol=>this.candles(symbol,'4h',301));
   // 4H / 1D candles for the volume zones (BingX public market data, the scan's paced queue); cached per symbol and
   // timeframe until the next candle of that timeframe closes.
@@ -1115,8 +1128,9 @@ export class ScalpExecutor{
     // The 60 closed candles a 61-candle REST read gives after the close: from the closed-candle cache when it has them
     // all (no paced REST read), else REST as before.
     let rows=null,src='REST';
-    if(this.closedCandles){try{const hit=await this.closedCandles(u.symbol,'5m',60);if(Array.isArray(hit)&&hit.length===60){rows=hit;src='WS'}}catch{}}
-    if(src==='WS')st.wsBars++;
+    if(this.closedCandles){try{const hit=await this.closedCandles(u.symbol,'5m',60);if(Array.isArray(hit)&&hit.length===60){rows=hit;src=hit.source==='BINGX_WS'?'BINGX_WS':'WS'}}catch{}}
+    // The cache's venue (BINGX_WS: the same BingX candles from the BingX market WebSocket) is a report label only.
+    if(src!=='REST'){st.wsBars++;st.wsSource=src}
     else{
     try{rows=await this.#paced(()=>this.candles(u.symbol,'5m',61),st)}
     // Other read failures are counted and shown (2026-11-16: a missing 5m interval failed every read silently).
@@ -1124,22 +1138,47 @@ export class ScalpExecutor{
     st.restBars++;
     }
     st.checked++;
-    const t=this.now(),closed=(Array.isArray(rows)?rows:[]).filter(r=>Number(r?.[6])<t).slice(-60);
-    // Only the candle that has just closed (a late or missing candle is not traded later).
-    if(!closed.length||Number(closed.at(-1)[0])!==(bucket-1)*I5)continue;
-    let det=detectScalpReversal(closed,{symbol:u.symbol,now:t,interval:'5m',settings:this.config.settings}),kind=SCALP_KINDS.MOVE;
     // Unified 2.5%+ score gate (40-coin backtest: 2.5~3.5% setups scoring >=65 achieved 100% WR without 4H/1D zone gating).
     // Respects explicit SCALP_ZONE_SIGNALS=off; falls back to legacy ZONE_REVERSAL + 4H/1D zone check when minScore===0 or scoreUnifiedMove===false.
     const unifiedScoreMove=Number(this.config.minScore)>0&&this.config.scoreUnifiedMove!==false;
-    if(!det.ok&&this.config.zoneSignals&&(this.config.settings.minMovePct??SCALP_TIMEFRAMES['5m'].minMovePct)>this.config.zoneMinMovePct){
-     const alt=detectScalpReversal(closed,{symbol:u.symbol,now:t,interval:'5m',settings:{...this.config.settings,minMovePct:this.config.zoneMinMovePct}});
-     if(alt.ok){
-      det=alt;
-      if(!unifiedScoreMove){kind=SCALP_KINDS.ZONE;st.zoneSignals=(st.zoneSignals||0)+1}
+    // The detection on one set of 5m rows, unchanged (counters are added below from the result that is used).
+    const judge=list=>{
+     const t=this.now(),closed=(Array.isArray(list)?list:[]).filter(r=>Number(r?.[6])<t).slice(-60);
+     // Only the candle that has just closed (a late or missing candle is not traded later).
+     if(!closed.length||Number(closed.at(-1)[0])!==(bucket-1)*I5)return {t,closed,det:null,kind:null,watched:null,zone:false};
+     let det=detectScalpReversal(closed,{symbol:u.symbol,now:t,interval:'5m',settings:this.config.settings}),kind=SCALP_KINDS.MOVE,zone=false;
+     if(!det.ok&&this.config.zoneSignals&&(this.config.settings.minMovePct??SCALP_TIMEFRAMES['5m'].minMovePct)>this.config.zoneMinMovePct){
+      const alt=detectScalpReversal(closed,{symbol:u.symbol,now:t,interval:'5m',settings:{...this.config.settings,minMovePct:this.config.zoneMinMovePct}});
+      if(alt.ok){det=alt;if(!unifiedScoreMove){kind=SCALP_KINDS.ZONE;zone=true}}
+     }
+     const watched=!det.ok?this.#recheckReversal(u.symbol,closed,t):null;
+     if(watched){det=watched.det;kind=watched.kind}
+     return {t,closed,det,kind,watched,zone};
+    };
+    let jd=judge(rows);
+    // BingX stream-cache candles (review 2026-12-07; user approval 2026-12-07 "같은 BingX 데이터, 판단 무변경"): a coin that is a
+    // signal / entry candidate on the cache candles is read again over BingX REST (the same paced 61-candle read as before)
+    // and judged again with the same functions BEFORE any record, notice or order; only that REST result is used, so every
+    // signal and entry equals the REST path. Different candles are counted and that coin's cache is dropped (onCacheJudge).
+    // A coin that is not a candidate on the cache candles is not read again (possible misses: the sampled re-reads).
+    if(src==='BINGX_WS'){
+     if(!jd.det?.ok){st.cacheNonCandidates=(st.cacheNonCandidates||0)+1;this.#cacheJudge({type:'NON_CANDIDATE',symbol:u.symbol,interval:'5m'})}
+     else{
+      let rest;
+      try{rest=await this.#paced(()=>this.candles(u.symbol,'5m',61),st)}
+      catch(e){st.confirmFailed=(st.confirmFailed||0)+1;if(e?.code==='HTTP_429'){st.error='HTTP_429';this.cooldownUntil=this.now()+60000;break}st.failed=(st.failed||0)+1;st.lastFailure=e?.code||e?.message||'READ_FAILED';continue}
+      st.confirmReads=(st.confirmReads||0)+1;
+      const jr=judge(rest),cmp=sameClosedCandles(jd.closed,jr.closed),changed=judgeKey(jd)!==judgeKey(jr);
+      if(!cmp.equal)st.confirmMismatched=(st.confirmMismatched||0)+1;
+      if(changed)st.confirmChanged=(st.confirmChanged||0)+1;
+      this.#cacheJudge({type:'CONFIRM',symbol:u.symbol,interval:'5m',equal:cmp.equal,fields:cmp.fields,openTime:cmp.openTime,decisionChanged:changed});
+      jd=jr;
      }
     }
-    const watched=!det.ok?this.#recheckReversal(u.symbol,closed,t):null;
-    if(watched){det=watched.det;kind=watched.kind;st.rechecked=(st.rechecked||0)+1}
+    const {t,closed,watched}=jd;let {det,kind}=jd;
+    if(!det)continue;
+    if(jd.zone)st.zoneSignals=(st.zoneSignals||0)+1;
+    if(watched)st.rechecked=(st.rechecked||0)+1;
     if(!det.ok)continue;if(!watched&&kind===SCALP_KINDS.MOVE)st.signals++;
     // A candle already sent (any kind: same client id) is not looked at again.
     if(kind===SCALP_KINDS.ZONE&&this.store.sent.includes(scalpClientId(u.symbol,det.barAt,det.direction)))continue;
@@ -1670,6 +1709,7 @@ export class ScalpExecutor{
   const bar=bars.at(-1),open=pos(bar[1]),close=pos(bar[4]);
   return open&&close&&dir*(close-open)>0?candidate:null;
  }
+ #cacheJudge(event){try{this.onCacheJudge?.(event)}catch{}}
  /** A public read with adaptive rate-limit pacing: gentle base gap across large universes (>10 coins) so
   * 80-coin 5m scans avoid BingX 100410, plus two retries (1.5 s, 3.5 s) and escalating pacing if hit. */
  async #paced(read,st){
@@ -4488,7 +4528,8 @@ export class ScalpExecutor{
     lastFailure:short(ls.lastFailure),rateLimited:ls.rateLimited??0,signals:ls.signals??0,
     zoneSignals:ls.zoneSignals??0,rechecked:ls.rechecked??0,entered:ls.entered??0,error:short(ls.error),
     barCloseAt:ls.barCloseAt??null,startedAt:ls.startedAt??null,finishedAt:ls.finishedAt??null,startLagMs:ls.startLagMs??null,durationMs:ls.durationMs??null,
-    firstSignalLagMs:ls.firstSignalLagMs??null,wsBars:ls.wsBars??0,restBars:ls.restBars??0}:null,
+    firstSignalLagMs:ls.firstSignalLagMs??null,wsBars:ls.wsBars??0,restBars:ls.restBars??0,wsSource:ls.wsSource??null,
+    confirmReads:ls.confirmReads??0,confirmMismatched:ls.confirmMismatched??0,confirmChanged:ls.confirmChanged??0,confirmFailed:ls.confirmFailed??0,cacheNonCandidates:ls.cacheNonCandidates??0}:null,
    skipCounts,
   };
  }

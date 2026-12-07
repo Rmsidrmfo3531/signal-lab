@@ -86,7 +86,7 @@ export class BarLatencyLog{
   const lagMs=sent-close;
   // A recheck of an older candle or a clock error says nothing about delivery delay.
   if(lagMs<0||lagMs>15*60000)return null;
-  const row={kind:String(kind||'ALERT'),symbol,interval,barCloseAt:close,sentAt:sent,lagSec:sec(lagMs),path:path==='WS'?'WS':'REST'};
+  const row={kind:String(kind||'ALERT'),symbol,interval,barCloseAt:close,sentAt:sent,lagSec:sec(lagMs),path:path==='WS'||path==='BINGX_WS'?path:'REST'};
   this.rows.push(row);if(this.rows.length>this.keep)this.rows.shift();this.count++;return row;
  }
  summary(){

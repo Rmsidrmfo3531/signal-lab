@@ -7,6 +7,10 @@ import {detectScalpReversal,SCALP_TIMEFRAMES} from '../scalp_reversal.mjs';
 import {BACKTEST_COSTS} from '../backtest.mjs';
 import {scalpDetailsHTML,scalpPositionCardHTML} from '../public/live_control.js';
 import {TestnetBudget} from '../testnet_budget.mjs';
+import {gzipSync} from 'node:zlib';
+import {BingXKlineStream} from '../bingx_kline_stream.mjs';
+import {KlineCache,withCandleSource} from '../kline_stream.mjs';
+import {bingxKlineRows} from '../venue_charts.mjs';
 
 const I=300000,BUCKET=Math.floor(Date.parse('2026-11-16T03:00:00Z')/I),T0=BUCKET*I+5000;
 // 50 quiet 5m candles near 100, a fast ~6.6 % drop on heavy volume, then a hammer (the candle that just closed).
@@ -2397,6 +2401,112 @@ test('scalp scan: the same candles give the same signal, score and orders via th
  assert.deepEqual(vw.calls.map(({clientOrderId,...c})=>c),vr.calls.map(({clientOrderId,...c})=>c),'the same venue calls');
  assert.deepEqual([a.wsBars,a.restBars,b.wsBars,b.restBars],[0,1,1,0]);
  assert.ok(scalpOutcome(viaRest).open[0].score!=null||scalpOutcome(viaRest).open.length===1);
+});
+
+// BingX 확정 5분봉 WebSocket (user 2026-12-07 08:34 "진행", 선택지 A): the same BingX candles from the BingX market
+// WebSocket (fake gzip frames) give the same signal, score, entry and orders as the paced BingX REST read; switched off,
+// every read is REST and the result is the same again. The cache candidate is read again over REST before it is used
+// (review 2026-12-07): one REST read for the one candidate, none for the rest.
+test('scalp scan: BingX WebSocket closed candles = BingX REST candles -> same signal, score, entry and venue calls; off = REST',async()=>{
+ const objs=crash60().map(r=>({time:r[0],open:r[1],high:r[2],low:r[3],close:r[4],volume:r[5]}));
+ const bx=bingxKlineRows(objs,'5m'),inProgress=bingxKlineRows([{time:BUCKET*I,open:'100',high:'100',low:'100',close:'100',volume:'1'}],'5m')[0];
+ assert.equal(bx.length,60);
+ const restRead=async(s,iv)=>iv==='5m'?[...bx,inProgress]:up4h(T0);
+ // A stream fed through a fake BingX socket: every candle pushed in progress, then final, then rolled by the next one.
+ const sockets=[];
+ class WS{constructor(){this.l={};this.sent=[];sockets.push(this)}addEventListener(k,f){(this.l[k]||=[]).push(f)}send(x){this.sent.push(x)}
+  emit(k,e){for(const f of this.l[k]||[])f(e)}push(o){const b=gzipSync(Buffer.from(JSON.stringify({code:0,dataType:'SOL-USDT@kline_5m',s:'SOL-USDT',data:[{o:o.open,h:o.high,l:o.low,c:o.close,v:o.volume,T:o.time}]})));this.emit('message',{data:b})}}
+ const makeStream=async enabled=>{
+  const clock={t:objs[0].time+500},cache=new KlineCache({now:()=>clock.t});
+  const st=new BingXKlineStream({cache,WebSocketImpl:WS,enabled,now:()=>clock.t,setTimer:()=>0,clearTimer:()=>{},idleMs:864e5,verify:async()=>bx});
+  st.setSymbols(['SOLUSDT']);const ws=sockets.at(-1);
+  if(enabled){
+   ws.emit('open');
+   for(const o of objs){clock.t=o.time+1000;ws.push({...o,close:o.open,high:o.open,low:o.open,volume:'1'});clock.t=o.time+I-400;ws.push(o)}
+   clock.t=BUCKET*I+30;ws.push({time:BUCKET*I,open:'100',high:'100',low:'100',close:'100',volume:'1'});
+   clock.t=BUCKET*I+2100;st.commitDue();
+   // Nothing is served before stream candles were compared with REST (review 2026-12-07): the sampled re-reads agree.
+   assert.equal(cache.closed('SOLUSDT','5m',60,T0),null,'unverified: the scan reads REST');assert.equal(cache.misses.UNVERIFIED,1);
+   for(const r of bx.slice(-3))await st.verifyNow('5m',r[0]);
+   assert.equal(cache.verify.matched,3);
+  }
+  return {st,cache};
+ };
+ const judged=[];
+ const hook=cache=>({closedCandles:(s,iv,count)=>{const rows=cache.closed(s,iv,count,T0);return rows?withCandleSource(rows,'BINGX_WS'):null},onCacheJudge:ev=>judged.push(ev)});
+ let restA=0,restB=0,restC=0;
+ const count=n=>async(s,iv,limit)=>{if(iv==='5m'&&limit===61)n();return restRead(s,iv,limit)};
+ const vr=venue(),viaRest=makeHooked(vr,{candles:count(()=>restA++)});viaRest.arm();const a=await viaRest.scan();
+ const on=await makeStream(true);
+ assert.deepEqual(on.cache.closed('SOLUSDT','5m',60,T0),bx,'the cache holds exactly the REST rows');
+ const alerts=[];
+ const vw=venue(),viaWs=makeHooked(vw,{candles:count(()=>restB++),hooks:{...hook(on.cache),onBarAlert:r=>alerts.push(r)}});viaWs.arm();const b=await viaWs.scan();
+ const off=await makeStream(false);
+ assert.equal(sockets.length,1,'off: no socket');
+ const vo=venue(),viaOff=makeHooked(vo,{candles:count(()=>restC++),hooks:hook(off.cache)});viaOff.arm();const c=await viaOff.scan();
+ assert.equal(a.entered,1,'the fixture enters');
+ assert.deepEqual([restA,restB,restC],[1,1,1],'WS: only the candidate is read over REST (re-check); off: REST as before');
+ for(const [x,ex,v] of [[b,viaWs,vw],[c,viaOff,vo]]){
+  assert.deepEqual([x.entered,x.signals,x.checked],[a.entered,a.signals,a.checked]);
+  assert.deepEqual(scalpOutcome(ex),scalpOutcome(viaRest));
+  assert.deepEqual(v.calls.map(({clientOrderId,...k})=>k),vr.calls.map(({clientOrderId,...k})=>k),'the same venue calls');
+ }
+ assert.deepEqual([b.wsBars,b.restBars,b.wsSource],[1,0,'BINGX_WS']);assert.deepEqual([c.wsBars,c.restBars,c.wsSource??null],[0,1,null]);
+ assert.equal(viaWs.runtimeSummary().lastScan.wsSource,'BINGX_WS');
+ const ls=viaWs.runtimeSummary().lastScan;assert.deepEqual([ls.confirmReads,ls.confirmMismatched,ls.confirmChanged,ls.cacheNonCandidates],[1,0,0,0]);
+ assert.deepEqual(judged.map(e=>[e.type,e.symbol,e.equal,e.decisionChanged]),[['CONFIRM','SOLUSDT',true,false]]);
+ assert.deepEqual(alerts.map(r=>[r.kind,r.path]),[['SCALP_ENTRY','BINGX_WS']]);
+});
+
+// Review 2026-12-07 (user approval "같은 BingX 데이터, 판단 무변경"): BingX stream-cache candles never decide on their own. A
+// coin that is a candidate on them is read again over BingX REST (the same 61-candle read) and judged again; only the REST
+// result is recorded, notified and ordered, so it equals the REST path even when the cache candles were wrong.
+test('scalp scan: a BingX cache candidate is judged again on REST before any record or order; wrong cache candles never decide',async()=>{
+ const objs=crash60().map(r=>({time:r[0],open:r[1],high:r[2],low:r[3],close:r[4],volume:r[5]}));
+ const bx=bingxKlineRows(objs,'5m'),inProgress=bingxKlineRows([{time:BUCKET*I,open:'100',high:'100',low:'100',close:'100',volume:'1'}],'5m')[0];
+ // A flat market (no candidate) on the same grid.
+ const flat=bingxKlineRows(objs.map(o=>({...o,open:'100',high:'100.1',low:'99.9',close:'100',volume:'100'})),'5m');
+ // The crash with the reversal candle's volume tripled: still a candidate, other numbers.
+ const louder=bx.map((r,i)=>i===59?[r[0],r[1],r[2],r[3],r[4],r[5]*3,r[6],r[5]*3*r[4]]:r);
+ const run=async({rest,cache})=>{
+  const n={rest:0},judged=[],v=venue();
+  const ex=makeHooked(v,{candles:async(s,iv,limit)=>{if(iv==='5m'){if(limit===61)n.rest++;return [...rest,inProgress]}return up4h(T0)},
+   hooks:cache?{closedCandles:async()=>withCandleSource(cache,'BINGX_WS'),onCacheJudge:ev=>judged.push(ev)}:{}});
+  ex.arm();const st=await ex.scan();
+  return {st,ex,v,n,judged,ls:ex.runtimeSummary().lastScan};
+ };
+ const same=(x,ref)=>{
+  assert.deepEqual([x.st.entered,x.st.signals,x.st.checked],[ref.st.entered,ref.st.signals,ref.st.checked]);
+  assert.deepEqual(scalpOutcome(x.ex),scalpOutcome(ref.ex));
+  assert.deepEqual(x.v.calls.map(({clientOrderId,...k})=>k),ref.v.calls.map(({clientOrderId,...k})=>k));
+ };
+ // (a) The cache shows a crash and a hammer, REST shows a flat market: no signal, no record, no order (as REST).
+ const restFlat=await run({rest:flat});assert.equal(restFlat.st.signals,0);assert.equal(restFlat.ex.signals().length,0);
+ const a=await run({rest:flat,cache:bx});
+ same(a,restFlat);assert.equal(a.n.rest,1,'the candidate is read once over REST');assert.equal(a.ex.signals().length,0,'no signal recorded');
+ assert.deepEqual([a.ls.confirmReads,a.ls.confirmMismatched,a.ls.confirmChanged],[1,1,1]);
+ const firstDiff=bx.find((r,i)=>r.some((x,k)=>x!==flat[i][k]))[0];
+ assert.deepEqual(a.judged.map(e=>[e.type,e.equal,e.decisionChanged,e.openTime]),[['CONFIRM',false,true,firstDiff]]);
+ // (b) Both show a candidate but the cache's reversal candle volume is wrong: the entry, its score and its orders are the
+ // REST ones.
+ const restCrash=await run({rest:bx});assert.equal(restCrash.st.entered,1);
+ const restLoud=await run({rest:louder});
+ assert.notDeepEqual(scalpOutcome(restLoud.ex),scalpOutcome(restCrash.ex),'decided on the wrong candles, the entry would differ');
+ const b=await run({rest:bx,cache:louder});
+ same(b,restCrash);assert.equal(b.n.rest,1);
+ assert.deepEqual(b.judged.map(e=>[e.type,e.equal,e.decisionChanged,e.openTime,e.fields]),[['CONFIRM',false,false,bx[59][0],['volume','quoteVolume']]]);
+ // (c) The cache agrees: the same, with the one REST re-read.
+ const c=await run({rest:bx,cache:bx});same(c,restCrash);assert.equal(c.judged[0].equal,true);
+ // (d) Not a candidate on the cache candles: not read again (a possible miss is counted, never traded on cache data).
+ const d=await run({rest:bx,cache:flat});
+ assert.equal(d.n.rest,0);assert.equal(d.st.entered,0);assert.equal(d.ls.cacheNonCandidates,1);
+ assert.deepEqual(d.judged.map(e=>e.type),['NON_CANDIDATE']);
+ // A failed re-read: nothing decided on the cache candles (counted as a failed read, as on the REST path).
+ const v=venue(),ex=makeHooked(v,{candles:async(s,iv)=>{if(iv==='5m')throw Object.assign(Error('down'),{code:'NETWORK_UNREACHABLE'});return up4h(T0)},
+  hooks:{closedCandles:async()=>withCandleSource(bx,'BINGX_WS')}});
+ ex.arm();const st=await ex.scan();
+ assert.equal(st.entered,0);assert.equal(st.signals,0);assert.equal(ex.signals().length,0);assert.equal(st.confirmFailed,1);assert.equal(st.failed,1);
+ assert.equal(v.calls.length,0);
 });
 
 test('scalp scan: a cache miss reads REST as before; scan timing and candle-close latency are recorded',async()=>{

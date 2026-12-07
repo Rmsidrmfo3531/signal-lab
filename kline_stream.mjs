@@ -60,8 +60,11 @@ export function withCandleSource(rows,source){
 
 /** Closed candles per symbol and interval, in REST row form. */
 export class KlineCache{
- constructor({maxRows=KLINE_STREAM_DEFAULTS.maxRows,now=()=>Date.now()}={}){
+ constructor({maxRows=KLINE_STREAM_DEFAULTS.maxRows,now=()=>Date.now(),requireRecentMatches=0}={}){
   this.maxRows=maxRows;this.now=now;this.map=new Map();
+  // > 0: nothing is served until the last N cache-vs-REST comparisons all matched (a stream without a closed flag; the
+  // BingX stream sets 3). 0 (Binance, k.x closed flag): unchanged.
+  this.requireRecentMatches=requireRecentMatches;
   this.hits=0;this.misses={};this.seeded=0;this.wsBars=0;
   // Cache vs REST checks (overlap on a REST seed, and the sampled re-read after a close).
   this.verify={checked:0,matched:0,mismatched:0,failed:0,lastMismatch:null,lastCheckedAt:null,recent:[]};
@@ -89,6 +92,8 @@ export class KlineCache{
  }
  noteCheckFailed(){this.verify.failed++}
  degraded(now=this.now()){return now<this.degradedUntil}
+ /** requireRecentMatches: the last N comparisons were all equal (always true when N is 0). */
+ trusted(){const n=Math.round(Number(this.requireRecentMatches)||0);if(!(n>0))return true;const r=this.verify.recent;return r.length>=n&&r.slice(-n).every(x=>x===0)}
  /** A closed candle from the stream. Returns false for a duplicate or an older candle already held. */
  ingest(symbol,interval,row){
   const I=intervalMs(interval);if(!I||!Array.isArray(row)||!Number.isSafeInteger(Number(row[0])))return false;
@@ -128,6 +133,7 @@ export class KlineCache{
   const I=intervalMs(interval);if(!I)return {reason:'INTERVAL'};
   if(this.disabled)return {reason:'OFF'};
   if(this.degraded(now))return {reason:'DEGRADED'};
+  if(!this.trusted())return {reason:'UNVERIFIED'};
   const e=this.#entry(symbol,interval);if(!e?.rows.length)return {reason:'EMPTY'};
   const expected=Math.floor(now/I)*I-I,last=e.rows.at(-1);
   if(Number(last[0])!==expected)return {reason:Number(last[0])<expected?'STALE':'AHEAD'};
@@ -164,10 +170,13 @@ export class KlineCache{
   this.external.set(label,s);return bps;
  }
  drop(symbol){for(const k of [...this.map.keys()])if(k.startsWith(symbol+'|'))this.map.delete(k)}
+ /** Forget one symbol x interval (a stored candle changed after the fact): the next read goes to REST and reseeds. */
+ invalidate(symbol,interval){this.map.delete(symbol+'|'+interval)}
  keep(symbols){const live=new Set(symbols);for(const k of [...this.map.keys()]){const s=k.slice(0,k.indexOf('|'));if(!live.has(s))this.map.delete(k)}}
  status(){
   const v=this.verify;
   return {keys:this.map.size,hits:this.hits,misses:{...this.misses},seeded:this.seeded,wsBars:this.wsBars,degraded:this.degraded(),degradedUntil:this.degradedUntil||null,
+   ...(this.requireRecentMatches>0?{trusted:this.trusted(),requireRecentMatches:this.requireRecentMatches}:{}),
    verify:{checked:v.checked,matched:v.matched,mismatched:v.mismatched,failed:v.failed,lastMismatch:v.lastMismatch,lastCheckedAt:v.lastCheckedAt},
    crossVenue:Object.fromEntries([...this.external].map(([k,s])=>[k,{n:s.n,meanCloseBps:s.n?+(s.sumCloseBps/s.n).toFixed(2):null,maxCloseBps:+s.maxCloseBps.toFixed(2),
     sameDirectionPct:s.n?+(s.sameDirection/s.n*100).toFixed(1):null,lastVolumeRatio:s.lastVolumeRatio??null,lastAt:s.lastAt}]))};
