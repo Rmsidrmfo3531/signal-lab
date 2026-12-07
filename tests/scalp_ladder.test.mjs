@@ -698,3 +698,29 @@ test('EU session short entry requires euShortMinScore (80+); blocks <80 short in
 
 
 
+
+test('backtest-validated testnet guards: maxSpreadPct=0.25, preFunding=15m/0.30%, maxOpenWhenAdding=2, and B_GRADE_SHORT_BLOCKED (keeps B LONG)',async()=>{
+ const cfg=scalpExecConfig({});
+ assert.equal(cfg.maxSpreadPct,0.25);
+ assert.equal(cfg.preFundingWindowMin,15);
+ assert.equal(cfg.preFundingExtremePct,0.30);
+ assert.equal(cfg.maxOpenWhenAdding,2);
+ assert.equal(cfg.blockBShort,true);
+
+ // Force B-grade (score < B+ edge 95) for SHORT -> blocked by B_GRADE_SHORT_BLOCKED
+ {
+  const v=venue(),clock={t:T0};setMark(v,'SOLUSDT',PX_S);
+  const ex=make(v,{clock,rows:rise,trend:down4h,px:PX_S,config:{minScore:50,scoreTiers:{'B+':95,A:96,'A+':98,S:99},trendMode:'record'}});
+  ex.arm();await ex.scan();
+  assert.equal(ex.store.open.length,0);
+  assert.ok(ex.store.skips.some(s=>s.reason==='B_GRADE_SHORT_BLOCKED'),JSON.stringify(ex.store.skips));
+ }
+ // Same B-grade for LONG -> allowed!
+ {
+  const v=venue(),clock={t:T0};
+  const ex=make(v,{clock,rows:crash,trend:up4h,px:PX,config:{minScore:50,scoreTiers:{'B+':95,A:96,'A+':98,S:99},trendMode:'record'}});
+  ex.arm();await ex.scan();
+  assert.equal(ex.store.open.length,1);
+  assert.equal(ex.store.open[0].direction,'LONG');
+ }
+});

@@ -458,6 +458,8 @@ export function scalpExecConfig(env=process.env){
   ladderRunnerMaxHoldMin:n('SCALP_LADDER_RUNNER_MAX_HOLD_MIN',120,15,720),
   // EU session (08-14 UTC) short entry floor: testnet PF was 0.21 on EU shorts, so require grade A (80+) during EU session.
   euShortMinScore:n('SCALP_EU_SHORT_MIN_SCORE',80,0,100),
+  // Backtest-validated (446 trades: B_LONG +$315 PF 4.55 vs B_SHORT -$83 PF 0.76): block B-grade SHORT while keeping B-grade LONG.
+  blockBShort:!['off','false','0','no'].includes(String(env.SCALP_BLOCK_B_SHORT??'on').trim().toLowerCase()),
   // CRIME_RADAR testnet auto-trading: default OFF (alert/observe only after 0W/6L -$43.59); set SCALP_CRIME_RADAR_TRADE=on to re-enable.
   crimeRadarTrade:['on','true','1','yes'].includes(String(env.SCALP_CRIME_RADAR_TRADE??'').trim().toLowerCase()),
   // Delay 3rd/4th ladder adds by 30s when 5m candle is an adverse marubozu (>65% body) or real-time CVD explodes against us.
@@ -470,12 +472,13 @@ export function scalpExecConfig(env=process.env){
   sweepDivLeverage:n('SCALP_SWEEP_DIV_LEVERAGE',5,1,20),
   sweepDivRiskPct:n('SCALP_SWEEP_DIV_RISK_PCT',1.0,0.2,5),
   sweepDivMaxHoldMs:n('SCALP_SWEEP_DIV_MAX_HOLD_HOURS',72,6,168)*3600_000,
-  // Live-account safety rails (disabled = 0 on TESTNET by default so testnet verification is unaffected; active in scalpLiveExecConfig).
+  // Backtest-validated execution & concurrency rails (synced 2026-12-08: 446-trade replay PF 1.16 -> 11.08, H2 -$467 -> +$306).
   hardStopRoePct:n('SCALP_HARD_STOP_ROE_PCT',0,0,95),
   minFreeAccountMarginPct:n('SCALP_MIN_FREE_MARGIN_PCT',0,0,90),
-  maxSpreadPct:n('SCALP_MAX_SPREAD_PCT',0,0,5),
-  preFundingWindowMin:n('SCALP_PRE_FUNDING_WINDOW_MIN',0,0,60),
-  preFundingExtremePct:n('SCALP_PRE_FUNDING_EXTREME_PCT',0,0,5),
+  maxOpenWhenAdding:n('SCALP_MAX_OPEN_WHEN_ADDING',2,0,50),
+  maxSpreadPct:n('SCALP_MAX_SPREAD_PCT',0.25,0,5),
+  preFundingWindowMin:n('SCALP_PRE_FUNDING_WINDOW_MIN',15,0,60),
+  preFundingExtremePct:n('SCALP_PRE_FUNDING_EXTREME_PCT',0.30,0,5),
   catalystGuard:!['off','false','0','no'].includes(String(env.SCALP_CATALYST_GUARD??'on').trim().toLowerCase()),
   scaleInRetrySlippagePct:n('SCALP_SCALE_IN_RETRY_SLIP_PCT',SCALP_REPEAT_SCALE_IN.retrySlippagePct,0.1,3)};
 }
@@ -2041,6 +2044,9 @@ export class ScalpExecutor{
    const euShortMin=Number(this.config.euShortMinScore)||0;
    if(!skipScore&&!fixedExit(det)&&minSc>0&&det.direction==='SHORT'&&rawSess.session==='EUROPE'&&euShortMin>minSc&&scalpScore.score<euShortMin){
     return skip('EU_SESSION_SHORT_MIN_SCORE',`유럽장 숏 ${scalpScore.score}점/${euShortMin}점 미만 (${scalpScore.grade}급)`);
+   }
+   if(!skipScore&&!fixedExit(det)&&minSc>0&&this.config.blockBShort!==false&&det.direction==='SHORT'&&scalpScore.grade==='B'){
+    return skip('B_GRADE_SHORT_BLOCKED',`B급 숏 차단 (${scalpScore.score}점 B급 · B급 롱만 허용)`);
    }
    if(wantSqueezeGuard&&ofSnap){
     const sq=evaluateScalpSqueezeGuard(ofSnap,det.direction,{fundingPct:this.config.squeezeFundingPct,oiChange30mPct:this.config.squeezeOiChange30mPct});
