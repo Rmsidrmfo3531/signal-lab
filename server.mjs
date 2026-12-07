@@ -1926,9 +1926,7 @@ function emitUpdateProgress(){
 // every executor is idle (no order, cancel or position check running), at most 10 minutes.
 async function runGitUpdate(source='button'){
  if(updateJob.active)return {status:409,body:{error:'UPDATE_IN_PROGRESS',message:'업데이트가 이미 진행 중입니다.'}};
- if(!allIdle())return {status:409,body:{error:'ORDER_IN_PROGRESS',message:'주문 처리 중입니다. 잠시 뒤 다시 누르세요.'}};
  clearScheduledAutoUpdate();
- const wasArmed=live.armed;live.updating=true;live.disarm();
  const step=(pct,label)=>{updateJob={...updateJob,active:true,pct:Math.max(updateJob.pct||0,Math.round(pct*10)/10),label,at:Date.now()};emitUpdateProgress()};
  updateJob={active:true,pct:0,label:source==='auto'?'자동 업데이트 시작':'업데이트 시작',source,fromDisplayVersion:appVersion.displayVersion,startedAt:Date.now()};step(2,'GitHub에서 새 버전 확인');
  try{
@@ -1941,7 +1939,23 @@ async function runGitUpdate(source='button'){
    else step(25,'새 버전 적용 · 파일 검사 시작');
   },
    checkSyntax:async root=>{await checkTree(root,{nodeCheck,onFile:(i,n)=>step(25+55*i/n,`파일 검사 ${i}/${n}`)});step(82,'모듈 연결 검사');await linkCheck(root);step(86,'검사 통과')}});
-  if(result.state!=='applied'){updateJob={active:false,pct:100,label:result.state==='current'?'이미 최신 버전':'업데이트 중단',state:result.state,source,at:Date.now()};emitUpdateProgress();live.updating=false;if(wasArmed)live.arm();if(source==='auto'&&result.state!=='current')updateNotice({text:formatUpdateErrorNotice({kind:'aborted',source,state:result.state,message:result.message,html:true}),parse_mode:'HTML'});return {status:result.ok?200:409,body:result}}
+  if(result.state!=='applied'){updateJob={active:false,pct:100,label:result.state==='current'?'이미 최신 버전':'업데이트 중단',state:result.state,source,at:Date.now()};emitUpdateProgress();if(source==='auto'&&result.state!=='current')updateNotice({text:formatUpdateErrorNotice({kind:'aborted',source,state:result.state,message:result.message,html:true}),parse_mode:'HTML'});return {status:result.ok?200:409,body:result}}
+  // Smart no-restart path: when only UI (public/*), self-restarting copy_listener.py, docs, or tests changed,
+  // apply on disk without restarting server.mjs or pausing live/testnet trading for even 1 second.
+  if(result.restartRequired===false){
+   const prevVer=result.fromDisplayVersion||appVersion.displayVersion;
+   appVersion.displayVersion=result.toDisplayVersion||headDisplayVersionSync(__dirname)||appVersion.displayVersion;
+   updateJob={active:false,pct:100,label:'완료 (무중단 적용)',state:'applied',noRestart:true,uiChanged:result.uiChanged===true,listenerChanged:result.listenerChanged===true,fromDisplayVersion:prevVer,toDisplayVersion:appVersion.displayVersion,source,at:Date.now()};
+   emitUpdateProgress();
+   console.log('[UPDATE]',source,result.from,'→',result.to,'applied without server restart',(result.changedFiles||[]).join(', '));
+   try{
+    const ev=detectPostUpdateNotice({dir:storage.dir,appVersion,marker:{at:Date.now(),from:result.from,to:result.to,fromDisplayVersion:prevVer,toDisplayVersion:appVersion.displayVersion,changes:(result.changes||[]).slice(0,8).map(c=>c.subject),source},restored:['무중단 적용 (서버 재시작 없음)']});
+    if(ev)void (async()=>{try{const changes=await localizeUpdateChanges(ev.changes,{translate:googleTranslate});updateNotice({text:formatUpdateCompletedNotice({...ev,changes,html:true}),parse_mode:'HTML'})}catch(e){console.warn('[UPDATE NOTICE]',e.message)}})();
+   }catch(e){console.warn('[UPDATE NOTICE]',e.message)}
+   return {status:200,body:{...result,noRestart:true}};
+  }
+  // Backend code changed: pause new entries only right before the brief restart window (88% -> 100%).
+  const wasArmed=live.armed;live.updating=true;live.disarm();
   // User 2026-11-16 "업데이트 후 항상 전부 켜기": after an update everything is switched on, whatever it
   // was before (the guards at start-up still apply: kill switch, loss limit, mode, 15 min). Written just
   // before the restart, so a crash or manual restart before that finds no marker (review 2026-11-16).
@@ -1957,7 +1971,7 @@ async function runGitUpdate(source='button'){
    // Paused only once idle; if never idle in 10 minutes the restart waits for the next try.
    if(allIdle()){writeMarker();step(92,'서버 재시작');process.kill(process.pid,'SIGTERM')}else{live.paused=false;live.updating=false;updateJob={...updateJob,active:false,state:'postponed',label:'주문 완료 후 자동 재시작 예정',at:Date.now()};emitUpdateProgress();pendingRestart={writeMarker,from:result.from,to:result.to,toDisplayVersion:result.toDisplayVersion||null,source};if(wasArmed)live.arm();try{fs.rmSync(path.join(storage.dir,'rearm-after-update.json'),{force:true})}catch{}console.warn('[UPDATE] not idle for 10 min, restart postponed (code is on disk, applied at the next restart)')}})();
   return {status:200,body:{...result,rearm:LIVE.mode==='TESTNET',rearmCopy:copyRearmable(),rearmScalp:!!scalpExec,rearmScalpLive:scalpLiveRearmable()}};
- }catch(e){updateJob={active:false,pct:100,label:'업데이트 실패',error:e.message,source,at:Date.now()};emitUpdateProgress();live.updating=false;if(wasArmed)live.arm();if(source==='auto')updateNotice({text:formatUpdateErrorNotice({kind:'failed',source,state:'failed',message:e.message,html:true}),parse_mode:'HTML'});return {status:502,body:{error:e.message}}}
+ }catch(e){updateJob={active:false,pct:100,label:'업데이트 실패',error:e.message,source,at:Date.now()};emitUpdateProgress();live.updating=false;if(source==='auto')updateNotice({text:formatUpdateErrorNotice({kind:'failed',source,state:'failed',message:e.message,html:true}),parse_mode:'HTML'});return {status:502,body:{error:e.message}}}
 }
 function updateNotice(text){try{if(CONFIG.tgToken&&CONFIG.tgChat)telegramPost({chat_id:CONFIG.tgChat,...(typeof text==='object'&&text?text:{text}),disable_web_page_preview:true}).catch(()=>{})}catch{}}
 // Automatic update (AUTO_UPDATE=off disables): GitHub is checked every AUTO_UPDATE_EVERY_MS; a new version is
@@ -3337,7 +3351,7 @@ const server=http.createServer(async(req,res)=>{
    }));
   }
   if(pathname==='/api/scalp/arm'&&req.method==='POST'){const body=await bodyJson(req);if(body.confirm!=='SCALP_ARM')return response(res,400,{error:'CONFIRM_REQUIRED'});
-   if(updateJob.active||live.updating||shuttingDown)return response(res,409,{error:'UPDATE_IN_PROGRESS'});
+   if(live.updating||shuttingDown)return response(res,409,{error:'UPDATE_IN_PROGRESS'});
    try{return response(res,200,scalpExec.arm())}catch(e){return response(res,e.httpStatus||409,{error:e.code||e.message})}}
   if(pathname==='/api/scalp/disarm'&&req.method==='POST')return response(res,200,scalpExec.disarm());
   if(pathname==='/api/scalp/live'&&req.method==='GET'){
@@ -3347,7 +3361,7 @@ const server=http.createServer(async(req,res)=>{
   if(pathname==='/api/scalp/live/arm'&&req.method==='POST'){
    const body=await bodyJson(req);
    if(body.confirm!=='SCALP_LIVE_ARM')return response(res,400,{error:'CONFIRM_REQUIRED'});
-   if(updateJob.active||live.updating||shuttingDown)return response(res,409,{error:'UPDATE_IN_PROGRESS'});
+   if(live.updating||shuttingDown)return response(res,409,{error:'UPDATE_IN_PROGRESS'});
    if(!scalpLiveExec||SCALP_LIVE_EXEC.mode!=='LIVE')return response(res,409,{error:SCALP_LIVE_EXEC.refused||'SCALP_MODE_OFF'});
    if(realSafety?.isTripped())return response(res,409,{error:'DAILY_LOSS_CIRCUIT_BREAKER',message:'오늘 일일 손실 차단이 발동 중입니다. 계좌 안전 가드에서 차단 해제 후 다시 시도하세요'});
    try{return response(res,200,scalpLiveExec.arm())}catch(e){return response(res,e.httpStatus||409,{error:e.code||e.message})}
@@ -3368,7 +3382,7 @@ const server=http.createServer(async(req,res)=>{
    const running=Boolean(historyRefresh);void refreshTradeHistory({recheck:true});return response(res,202,{running:true,started:!running});
   }
   if(pathname==='/api/copy/resume'&&req.method==='POST'){if(COPY.mode==='LIVE'){const body=await bodyJson(req);if(body.confirm!=='COPY_RESUME')return response(res,400,{error:'CONFIRM_REQUIRED'})}return response(res,200,copyTrader.resume())}
-  if(pathname==='/api/copy/arm'&&req.method==='POST'){const body=await bodyJson(req);if(body.confirm!=='COPY_ARM')return response(res,400,{error:'CONFIRM_REQUIRED'});if(updateJob.active||live.updating||shuttingDown)return response(res,409,{error:'UPDATE_IN_PROGRESS'});if(COPY.mode==='LIVE'&&realSafety?.isTripped())return response(res,409,{error:'DAILY_LOSS_CIRCUIT_BREAKER',message:'오늘 일일 손실 차단이 발동 중입니다. 계좌 안전 가드에서 차단 해제 후 다시 시도하세요'});try{return response(res,200,copyTrader.arm())}catch(e){return response(res,e.httpStatus||409,{error:e.code||'ARM_REFUSED',message:e.message})}}
+  if(pathname==='/api/copy/arm'&&req.method==='POST'){const body=await bodyJson(req);if(body.confirm!=='COPY_ARM')return response(res,400,{error:'CONFIRM_REQUIRED'});if(live.updating||shuttingDown)return response(res,409,{error:'UPDATE_IN_PROGRESS'});if(COPY.mode==='LIVE'&&realSafety?.isTripped())return response(res,409,{error:'DAILY_LOSS_CIRCUIT_BREAKER',message:'오늘 일일 손실 차단이 발동 중입니다. 계좌 안전 가드에서 차단 해제 후 다시 시도하세요'});try{return response(res,200,copyTrader.arm())}catch(e){return response(res,e.httpStatus||409,{error:e.code||'ARM_REFUSED',message:e.message})}}
   if(pathname==='/api/copy/disarm'&&req.method==='POST')return response(res,200,copyTrader.disarm({user:true}));
   if(pathname==='/api/trading/halt-all'&&req.method==='POST'){const resHalt=haltAllTrading('MANUAL_UI');void sendTradeTelegram('⛔ 전체 자동매매 정지 (수동 버튼)\n카피 · 실계좌 단타 · 테스트넷 단타 · 신호 전략 · 자동 트레일링이 모두 중지되었습니다.');return response(res,200,resHalt);}
   if(pathname==='/api/copy/controls'&&req.method==='GET')return response(res,200,{controls:copyControls.status(),marginUSD:copyControls.effectiveMarginUSD(COPY.marginUSD),traderBalanceUSD:copyControls.effectiveTraderBalanceUSD(COPY.traderBalanceUSD),maxLeverage:copyControls.effectiveMaxLeverage(COPY.maxLeverage)});
@@ -3653,7 +3667,7 @@ const server=http.createServer(async(req,res)=>{
    const body=await bodyJson(req);
    if(pathname==='/api/live/testnet-close'){
     if(body?.confirm!=='CLOSE_TESTNET')return response(res,400,{error:'CONFIRM_REQUIRED'});
-    if(updateJob.active||live.updating||shuttingDown)return response(res,409,{error:'UPDATING'});
+    if(live.updating||shuttingDown)return response(res,409,{error:'UPDATING'});
     if(LIVE.mode==='LIVE'||LIVE.mode!=='TESTNET'&&SCALP_EXEC.mode!=='TESTNET')return response(res,409,{error:'TESTNET_CLOSE_ONLY'});
     if(body.strategy==='venue'){
      const {status,...result}=await closeUntrackedTestnetPosition(body.key);
@@ -3673,7 +3687,7 @@ const server=http.createServer(async(req,res)=>{
    }
    if(pathname==='/api/live/testnet-reset-pnl'){
     if(body?.confirm!=='RESET_TESTNET_PNL')return response(res,400,{error:'CONFIRM_REQUIRED'});
-    if(updateJob.active||live.updating||shuttingDown)return response(res,409,{error:'UPDATING'});
+    if(live.updating||shuttingDown)return response(res,409,{error:'UPDATING'});
     if(LIVE.mode==='LIVE'||LIVE.mode!=='TESTNET'&&SCALP_EXEC.mode!=='TESTNET')return response(res,409,{error:'NOT_TESTNET'});
     try{
      const sigRes=live.resetTestnetHistory?.()||{removed:0};
@@ -3692,7 +3706,7 @@ const server=http.createServer(async(req,res)=>{
    }
    if(pathname==='/api/live/arm'){if(body.confirm!=='ARM')return response(res,400,{error:'CONFIRM_REQUIRED'});
     if(body.mode&&body.mode!==LIVE.mode)return response(res,409,{error:'MODE_MISMATCH'});
-    if(updateJob.active||live.updating||shuttingDown)return response(res,409,{error:'UPDATE_IN_PROGRESS'});
+    if(live.updating||shuttingDown)return response(res,409,{error:'UPDATE_IN_PROGRESS'});
     // TESTNET / OFF: one switch for the signal strategy and the reversal scalp (user 2026-11-17). LIVE: unchanged.
     let status;
     if(LIVE.mode==='LIVE')status=live.arm();
@@ -3716,7 +3730,7 @@ const server=http.createServer(async(req,res)=>{
     // TESTNET only: a small DOGE long through the real order path, closed after a few seconds
     // (DOGE: fine lot steps, so a small unit still splits into three targets and adds).
     if(body.confirm!=='TEST')return response(res,400,{error:'CONFIRM_REQUIRED'});
-    if(updateJob.active||live.updating||shuttingDown)return response(res,409,{error:'UPDATE_IN_PROGRESS'});
+    if(live.updating||shuttingDown)return response(res,409,{error:'UPDATE_IN_PROGRESS'});
     if(LIVE.mode!=='TESTNET')return response(res,409,{error:'TEST_TESTNET_ONLY'});
     if(TESTNET_SCALP_ONLY)return response(res,409,{error:'TESTNET_SIGNAL_DISABLED'});
     // BingX only: its demo (VST) trades on the live price feed; Gate.io's testnet prices can drift from the public book.
