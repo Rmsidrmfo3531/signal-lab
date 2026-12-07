@@ -15,17 +15,17 @@ import {roundDecimalToStep} from './decimal_grid.mjs';
 export const SCALP_MANAGEMENTS=Object.freeze({LADDER:'TRADER_LADDER',CURRENT:'CURRENT'});
 export const TRADER_LADDER=Object.freeze({
  version:1,
- // User 2026-11-27 testnet data review: 1~4 steps were 101W/1L (+$384.83) while 5th step (16u) lost -$569.24
- // (TIA -$468.74, EVAA -$302.52). Capped to 4 steps [2,2,4,8] (16 units) with capShare 0.5 so step 1..4 sizing stays
- // identical while worst-case per-symbol margin/tail loss is halved, and spacingMinPct raised 1.5% -> 2.5%.
- steps:Object.freeze([2,2,4,8]),
- totalUnits:16,
+ // Synced with validated LIVE ladder package (2026-12-07 testnet review: adds=0..2 were +$552 PF 3.73 while adds=3 on
+ // [2,2,4,8] lost -$861 PF 0.14): [2,2,4,6] (14u), spacing >= 3.0% / 1.1x ATR(1H), TP 0.8%, full-step hold cap 8h.
+ steps:Object.freeze([2,2,4,6]),
+ totalUnits:14,
  capShare:.5,
- spacingMinPct:2.5,spacingAtrMult:1,
+ spacingMinPct:3.0,spacingAtrMult:1.1,
  // A strong zone counts as the add level when it lies at least this share of the spacing away from the last fill.
  zoneMinFrac:.5,zoneTouchPct:.3,zoneMinRejections:3,zoneBoost:2,
- tpNetPct:.6,
+ tpNetPct:.8,
  maxHoldMin:1440, // 24 h (user 2026-11-26: reduced from 48 h to 24 h; measured trader 99.1 % ≤ 24 h)
+ fullStepMaxHoldMin:480, // 8 h cap once the final step is filled (cuts 19h~24h stuck full-step bleed)
  // Spacing cap so the next add comes before the emergency line: the price distance from the average to the next add
  // is at most ~1.88 spacings on this ladder, kept under 90 % of the final line: spacing <= 0.45 x line / leverage.
  spacingCapShare:.45,

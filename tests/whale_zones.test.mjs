@@ -467,14 +467,14 @@ test('ladder: whale zones on our side count as strong zones for the ×2 step (ki
   priceOf:async()=>PX,markOf:async()=>PX,balance:async()=>({equity:10000,available:9000}),gate:()=>({ok:true}),isBusy:()=>false,now:()=>clock.t});
  ex.arm();await ex.scan();
  const p=ex.store.open[0];assert.ok(p?.ladder,'a TRADER_LADDER position');assert.equal(whaleReads,0,'no whale read at the entry with the score gate off');
- const f=p.ladder.lastFill,sp=p.ladder.spacingPct;assert.equal(sp,2.5);
- // A whale BUY zone between half a spacing and the spacing level (0.9875 f .. 0.975 f), and a SELL zone (ignored for a LONG).
+ const f=p.ladder.lastFill,sp=p.ladder.spacingPct;assert.equal(sp,3);
+ // A whale BUY zone between half a spacing and the spacing level (0.985 f .. 0.970 f), and a SELL zone (ignored for a LONG).
  const zp=+(f*.982).toFixed(4);
  snap=await snapOf([[T0-H,800_000,'BUY',zp],[T0-H+1,800_000,'SELL',+(f*.980).toFixed(4)]],{end:T0});
  // Partial read first: no whale zone, add at the spacing level only.
  const partial={...snap,coveragePct:50};const keep=snap;snap=partial;
- v.setMark(+(f*.985).toFixed(2));clock.t+=10_000;await ex.reconcile();
- assert.equal(whaleReads,1);assert.deepEqual(p.ladder.whaleZones.list,[]);assert.equal(p.ladder.whaleZones.code,'WHALE_ZONE_PARTIAL');assert.equal(p.ladder.filled,1,'0.985 f is above the 2.5% spacing level');
+ v.setMark(+(f*.984).toFixed(2));clock.t+=10_000;await ex.reconcile();
+ assert.equal(whaleReads,1);assert.deepEqual(p.ladder.whaleZones.list,[]);assert.equal(p.ladder.whaleZones.code,'WHALE_ZONE_PARTIAL');assert.equal(p.ladder.filled,1,'0.984 f is above the 3.0% spacing level');
  // A full-coverage read whose newest pages failed (stops 2 min before its end): stale, no whale zone either (review 2026-11-25).
  snap={...keep,coveredToMs:keep.endMs-120_000};clock.t+=6*60_000;await ex.reconcile();
  assert.equal(whaleReads,2);assert.deepEqual(p.ladder.whaleZones.list,[]);assert.equal(p.ladder.whaleZones.code,'WHALE_ZONE_PARTIAL');assert.match(p.ladder.whaleZones.detail,/^STALE 120s/);
