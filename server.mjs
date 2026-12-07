@@ -96,6 +96,8 @@ import {SweepDivAlertMonitor,SWEEP_DIV_DEFAULT_SYMBOLS} from './sweep_div_alerts
 import {OnchainWhaleMonitor} from './onchain_whale.mjs';
 import {CrimePumpRadar,summarizeBingxWhaleCvd} from './crime_radar.mjs';
 import {fetchCrimeCatalyst} from './crime_catalyst.mjs';
+import {HyperliquidBookTracker,HL_BOOK_DEFAULTS} from './hyperliquid_book.mjs';
+import {fetchBtcFundingByExchange} from './btc_funding.mjs';
 import {DailyBacktestScheduler} from './daily_backtest.mjs';
 import {buildCopyAnalytics,exportCopyTradesCSV} from './copy_analytics.mjs';
 import {displaySymbol} from './public/symbol_display.js';
@@ -108,6 +110,11 @@ const appPackage=JSON.parse(fs.readFileSync(path.join(__dirname,'package.json'),
 const appVersion={version:appPackage.version,displayVersion:headDisplayVersionSync(__dirname)||displayVersionOf(appPackage)};
 const storage=prepareData(__dirname);
 configureFirechartPersistence(storage.dir);
+const hlBookTracker=new HyperliquidBookTracker({dir:storage.dir});
+if(process.env.HL_BOOK_COLLECT!=='off'&&process.env.NODE_ENV!=='test'){
+ void hlBookTracker.tick().catch(()=>{});
+ setInterval(()=>{void hlBookTracker.tick().catch(()=>{})},HL_BOOK_DEFAULTS.pollMs).unref?.();
+}
 // 추정 청산 히트맵 snapshots (display only; per symbol/interval ring buffer + file-size cap, liq_heatmap.mjs).
 const liqSnapshotBook=new LiqSnapshotBook({directory:storage.dir,log:(...a)=>console.warn(...a)});
 const releaseDataLock=acquireDataLock(storage.dir);
@@ -4001,6 +4008,17 @@ const server=http.createServer(async(req,res)=>{
    const zr=buildWhaleZones(snap,{price:last,atrPct:atr});
    const body=whaleZonesPayload(snap,zr,{atrPct:atr});
    return response(res,body.ok?200:502,body.ok?body:{...body,symbol});
+  }
+  if(pathname==='/api/hyperliquid-book'&&req.method==='GET'){
+   const hours=Math.max(1,Math.min(48,Number(url.searchParams.get('hours'))||4));
+   const force=url.searchParams.get('force')==='1';
+   try{return response(res,200,await hlBookTracker.getView({hours,force}))}
+   catch(e){return response(res,502,{ok:false,error:e?.message||'HL_BOOK_FAILED'})}
+  }
+  if(pathname==='/api/btc-funding'&&req.method==='GET'){
+   const force=url.searchParams.get('force')==='1';
+   try{return response(res,200,await fetchBtcFundingByExchange({force}))}
+   catch(e){return response(res,502,{ok:false,error:e?.message||'BTC_FUNDING_FAILED'})}
   }
   if(pathname==='/api/market-commentary'){
    try{await refreshMarketStats()}catch{}
