@@ -22,9 +22,13 @@ import {
   replaySizing,
   shortLastStepUnits,
   SHORT_HIGH_TIER_1X,
+  RISK_ALT_KEYS,
+  replayCapitalUSD,
+  maxDrawdownUSD,
 } from '../daily_backtest.mjs';
+import crypto from 'node:crypto';
 import {scalpExecConfig, scalpLiveExecConfig, SCALP_LIVE_LADDER_STEPS, SCALP_LIVE_SCORE_TIER_MULTS} from '../scalp_executor.mjs';
-import {TRADER_LADDER} from '../scalp_ladder.mjs';
+import {TRADER_LADDER, planLadder} from '../scalp_ladder.mjs';
 import {SCALP_SCORE_TIER_MULTS} from '../scalp_reversal.mjs';
 import {signalsPath} from '../scalp_journal.mjs';
 import {dailyBacktestHTML} from '../public/live_control.js';
@@ -610,7 +614,8 @@ test('v4 report: the package results and the existing alternatives are those of 
   };
   const got = Object.fromEntries(rep.alternatives.map(a => [a.key, [a.trades, a.netUSD, a.all.netUSD, a.independent14d.netUSD]]));
   for (const [k, v] of Object.entries(v3)) assert.deepEqual(got[k], v, k);
-  assert.deepEqual(rep.alternatives.map(a => a.key).slice(-3), ['shortLastStep4', 'shortHighTier1x', 'shortRiskCombo']);
+  // v5 appends the four risk-reduction alternatives after the v4 three.
+  assert.deepEqual(rep.alternatives.map(a => a.key).slice(-7), ['shortLastStep4', 'shortHighTier1x', 'shortRiskCombo', 'finalLine60', 'finalLine50', 'size07', 'size07FinalLine60']);
   const ref = rep.alternatives.find(a => a.key === 'shortSteps3');
   for (const key of ['shortLastStep4', 'shortHighTier1x', 'shortRiskCombo']) {
     const a = rep.alternatives.find(x => x.key === key);
@@ -629,22 +634,290 @@ test('v4 report: the package results and the existing alternatives are those of 
   assert.doesNotMatch(sent[0], /undefined|NaN/);
 });
 
-test('v4: a v3 report is replaced once, 3 minutes after a start (catch-up), with the new alternatives', async () => {
+test('v5: a v4 report is replaced once, 3 minutes after a start (catch-up), with the new alternatives', async () => {
   const dir = tmp();
   try {
     writeDayFixture(dir);
-    fs.writeFileSync(path.join(dir, DAILY_BACKTEST_FILE), JSON.stringify({lastRunDayKst: '2026-12-08', lastReport: {ok: true, version: 3, dayKst: '2026-12-08', signalsLoaded: 6, replayed: 4, alternatives: []}}));
+    // The server's report today: v4, run at 03:30 KST with signals (the scheduled run of the day is done).
+    fs.writeFileSync(path.join(dir, DAILY_BACKTEST_FILE), JSON.stringify({lastRunDayKst: '2026-12-08', lastReport: {ok: true, version: 4, dayKst: '2026-12-08', signalsLoaded: 6, replayed: 4, alternatives: []}}));
     let clock = Date.parse('2026-12-08T01:00:00Z');
     const sched = new DailyBacktestScheduler({directory: dir, fetchBars: async (sym, s, e) => barsFor(sym, s, e), now: () => clock, sleep: async ms => { clock += ms; }});
-    assert.equal(DAILY_BACKTEST_VERSION, 4);
+    assert.equal(DAILY_BACKTEST_VERSION, 5);
     assert.equal(sched.opts.catchUpDelayMs, 180_000);
+    assert.equal(sched.shouldRunNow(), false, 'not the scheduled run');
     assert.equal(sched.needsCatchUp(), true);
     const rep = await sched.catchUp();
     assert.equal(sched.status().catchUp.reason, 'VERSION');
-    assert.equal(rep.version, 4);
+    assert.equal(rep.version, 5);
     assert.ok(rep.alternatives.some(a => a.key === 'shortRiskCombo'));
+    for (const k of ['finalLine60', 'finalLine50', 'size07', 'size07FinalLine60']) assert.ok(rep.alternatives.some(a => a.key === k), k);
     assert.equal(await sched.catchUp(), null, 'once');
+    assert.equal(new DailyBacktestScheduler({directory: dir, fetchBars: async () => [], now: () => clock}).needsCatchUp(), false, 'not again after a restart');
   } finally {
     fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+// ---- Risk-reduction alternatives (v5, 2026-12-08): replay comparison only, the executor and the packages unchanged -------
+// After the real-account INITUSDT SHORT (B+ 76) filled all four steps and closed at the final line −75 % ROE (−$149, ~$642).
+/** 30 bars through every add level (3 % spacing), then one bar from the walk's end to `to` (no gap), then flat at `to`. */
+function stallAt(direction, to, flatBars = 12 * 12) {
+  const walk = deepWalk(direction, T0).slice(0, 30), last = walk.at(-1).c;
+  const bar = direction === 'SHORT' ? {t: T0 + 30 * B, o: last, h: to, l: last - 0.01, c: to} : {t: T0 + 30 * B, o: last, h: last + 0.01, l: to, c: to};
+  return [...walk, bar, ...flat(T0 + 31 * B, flatBars, to)];
+}
+/** The average of the four 3 % fills (2·2·4·6) of deepWalk: LONG 100, 97, 94.09, 91.2673 (SHORT mirrored). */
+const avg4 = direction => { const d = direction === 'SHORT' ? 1 : -1, px = [0, 1, 2, 3].map(i => 100 * (1 + d * 0.03) ** i); return (2 * px[0] + 2 * px[1] + 4 * px[2] + 6 * px[3]) / 14; };
+/** The executor's #ladderFinalLine ROE: direction x (mark − average) / average x leverage x 100 (no fees). */
+const execRoe = (direction, mark, avg, lev = 10) => (direction === 'SHORT' ? -1 : 1) * (mark - avg) / avg * lev * 100;
+
+test('alternatives finalLine60 / finalLine50: after the 4th step the line is −60 / −50 % ROE on the average and the whole margin (both sides); before it, the spacing and the 8 h / 24 h caps stay the package\'s', () => {
+  const live = defaultReplayPackages().live;
+  assert.equal(live.finalLineRoePct, 75, 'the package line today');
+  const alt = pct => ({...live, fullStepFinalLineRoePct: pct});
+  for (const direction of ['LONG', 'SHORT']) {
+    const d = direction === 'SHORT' ? -1 : 1, avg = avg4(direction);
+    const sig = ladderSig(direction, {sizeMult: 1, score: 82, grade: 'A'});
+    // (1) A bar through every line after the 4th fill: closed at that line, at that ROE of the whole margin.
+    const crashBars = deepWalk(direction, T0);
+    const base = simulateLadderReplay(sig, crashBars, live);
+    assert.equal(base.reason, 'FINAL_LINE');
+    near(base.net + base.feeUSD + base.fundingUSD, -0.75 * base.marginUSD, `${direction} package −75 %`);
+    for (const pct of [60, 50]) {
+      const r = simulateLadderReplay(sig, crashBars, alt(pct));
+      assert.equal(r.filled, 4, `${direction} −${pct}: all four steps`);
+      assert.equal(r.reason, 'FINAL_LINE');
+      assert.deepEqual(r.fillTimes, base.fillTimes, 'same adds');
+      assert.equal(r.spacingPct, base.spacingPct);
+      assert.equal(r.marginUSD, base.marginUSD, 'same size');
+      assert.equal(r.fundingUSD, 0);
+      // Gross = −pct % of the position margin (Σ step margins = average x quantity / leverage), the executor's definition.
+      near(r.net + r.feeUSD, -pct / 100 * r.marginUSD, `${direction} −${pct} % of the whole margin`);
+      assert.ok(r.net > base.net, 'an earlier line loses less on the same crash');
+    }
+    // (2) Stalled between −50 and −75 % (ROE −63 %): −60 and −50 close at their line, the package waits for its 8 h cap.
+    const mid = avg * (1 - d * 0.063);
+    near(execRoe(direction, mid, avg), -63, 'the stall level');
+    const stall = stallAt(direction, mid);
+    const p = simulateLadderReplay(sig, stall, live);
+    assert.equal(p.filled, 4);
+    assert.equal(p.reason, 'MAX_HOLD');
+    assert.equal(p.fullStepCapped, true, 'package: 8 h after the last fill');
+    for (const pct of [60, 50]) {
+      const r = simulateLadderReplay(sig, stall, alt(pct));
+      assert.equal(r.reason, 'FINAL_LINE', `${direction} −${pct}`);
+      assert.equal(r.exitAt, T0 + 30 * B, 'in the bar that crossed it');
+      near(r.net + r.feeUSD, -pct / 100 * r.marginUSD, `${direction} −${pct}`);
+    }
+    // (3) Stalled at −55 %: −50 closes, −60 and the package keep the same 8 h cap from the last fill (caps unchanged).
+    const s55 = stallAt(direction, avg * (1 - d * 0.055));
+    const p55 = simulateLadderReplay(sig, s55, live), a55 = simulateLadderReplay(sig, s55, alt(60));
+    assert.equal(p55.reason, 'MAX_HOLD');
+    assert.deepEqual(a55, p55, `${direction} −60: identical to the package above its line`);
+    assert.equal(simulateLadderReplay(sig, s55, alt(50)).reason, 'FINAL_LINE');
+  }
+  // (4) Before the 4th step the line stays the package's −75 % (EMERGENCY_ROE_STOP): a crash with the 3rd add held back.
+  const at = Date.parse('2026-12-07T01:00:30Z'), t0 = Math.floor(at / B) * B;
+  const crash = [{t: t0, o: 100, h: 100.1, l: 99.5, c: 99.6}, {t: t0 + B, o: 99.6, h: 99.6, l: 80, c: 80}];
+  const s2 = {symbol: 'AAAUSDT', direction: 'LONG', at, entry: 100, leverage: 10, sizeMult: 1, score: 80, grade: 'A', spacingPct: 3, spacingSource: 'TEST'};
+  const e75 = simulateLadderReplay(s2, crash, live);
+  assert.equal(e75.reason, 'EMERGENCY_ROE_STOP');
+  assert.equal(e75.filled, 2);
+  for (const pct of [60, 50]) assert.deepEqual(simulateLadderReplay(s2, crash, alt(pct)), e75, `−${pct}: the 2-step emergency line is still −75 %`);
+  near(e75.net + e75.feeUSD, -0.75 * e75.marginUSD, 'at −75 % of the 2-step margin');
+  // (5) The spacing cap keeps the package line (0.45 x 75 / leverage), not the alternative's: at 20x it binds (3 % > 1.6875 %).
+  const live20 = {...live, leverage: 20};
+  const s20 = ladderSig('SHORT', {sizeMult: 1, score: 82, leverage: 20, spacingPct: undefined, spacingSource: undefined});
+  const bars20 = [...flat(T0 - 20 * H, 240, 100), ...flat(T0, 3, 100)];
+  const r20 = simulateLadderReplay(s20, bars20, live20);
+  assert.equal(r20.leverage, 20);
+  near(r20.spacingPct, 0.45 * 75 / 20, 'package cap at 20x');
+  for (const pct of [60, 50]) assert.equal(simulateLadderReplay(s20, bars20, {...live20, fullStepFinalLineRoePct: pct}).spacingPct, r20.spacingPct, `−${pct}: not 0.45 x ${pct} / 20`);
+});
+
+test('alternative size07: the ladder budget x 0.7 under the unchanged per-symbol cap — margin, quantity (fees at the same prices) and net 0.7x for B..A+; S, clipped today at 1 / capShare, becomes 0.98 / 1.25; the executor planLadder with capShare 0.8 -> 0.56 sizes the same', () => {
+  const live = defaultReplayPackages().live, alt = {...live, budgetMult: 0.7};
+  assert.equal(live.capShare, 0.8);
+  assert.equal(live.maxMarginPct, 40);
+  const scores = {B: 72, 'B+': 77, A: 82, 'A+': 87, S: 92};
+  const ratioOf = grade => { const m = live.scoreTierMults[grade], cap = 1 / live.capShare; return Math.min(m * 0.7, cap) / Math.min(m, cap); };
+  for (const grade of ['B', 'B+', 'A', 'A+']) near(ratioOf(grade), 0.7, `${grade} plain 0.7`);
+  near(ratioOf('S'), 0.98 / 1.25, 'S: 1.4 was clipped to 1.25; 1.4 x 0.7 = 0.98 fits');
+  for (const direction of ['LONG', 'SHORT']) {
+    for (const bars of [deepWalk(direction, T0), stallAt(direction, avg4(direction) * (1 - (direction === 'SHORT' ? -1 : 1) * 0.063))]) {
+      for (const [grade, score] of Object.entries(scores)) {
+        const sig = ladderSig(direction, {score}); // 10:00 KST (ASIA): the size multiplier is the grade's
+        const b = simulateLadderReplay(sig, bars, live), r = simulateLadderReplay(sig, bars, alt), k = ratioOf(grade);
+        assert.equal(r.grade ?? grade, b.grade ?? grade);
+        assert.equal(r.reason, b.reason, `${direction} ${grade}: same exit`);
+        assert.equal(r.exitAt, b.exitAt);
+        assert.deepEqual(r.fillTimes, b.fillTimes, 'same adds');
+        assert.equal(r.filled, b.filled);
+        assert.equal(r.spacingPct, b.spacingPct, 'same spacing');
+        assert.equal(r.stepsPlanned, b.stepsPlanned, 'same steps');
+        near(r.budgetUSD / b.budgetUSD, k, `${direction} ${grade} budget`);
+        near(r.marginUSD / b.marginUSD, k, `${direction} ${grade} margin`);
+        near(r.feeUSD / b.feeUSD, k, `${direction} ${grade} quantity (fees at the same prices)`);
+        near(r.net / b.net, k, `${direction} ${grade} net`);
+      }
+    }
+  }
+  // The executor's sizing (planLadder, scalp_executor #ladderPlan): budget = basis x 40 % x capShare, hard cap basis x 40 %.
+  // capShare x 0.7 gives the replay's ratio for every grade: quantity and margin, the same steps.
+  const basis = 642;
+  for (const [grade, m] of Object.entries(live.scoreTierMults)) {
+    const plan = share => planLadder({symbolCapUSD: basis * live.maxMarginPct / 100 * share, maxCapUSD: basis * live.maxMarginPct / 100, leverage: 10, price: 100,
+      quantityStep: '0.0001', minQty: 0.0001, minNotional: 2, sizeMult: m, steps: live.steps});
+    const p0 = plan(live.capShare), p1 = plan(live.capShare * 0.7);
+    assert.equal(p0.ok && p1.ok, true);
+    assert.deepEqual(p1.units, p0.units, `${grade} steps`);
+    near(p1.totalMarginUSD / p0.totalMarginUSD, ratioOf(grade), `${grade} executor margin`);
+    near(p1.qty0 / p0.qty0, ratioOf(grade), `${grade} executor first quantity`);
+  }
+});
+
+test('risk: the replay capital is $100 / (per-symbol cap x capShare); the drawdown is the cumulative net in exit order from 0; % of the capital', () => {
+  const pk = defaultReplayPackages();
+  assert.equal(replayCapitalUSD(pk.live), 312.5, 'real account: the A ladder ($100) is 40 % x 0.8 of the available margin');
+  assert.equal(replayCapitalUSD(pk.testnet), 1000, 'testnet: 20 % x 0.5');
+  assert.equal(replayCapitalUSD({capShare: 0.8}), null);
+  assert.equal(replayCapitalUSD(null), null);
+  const row = (exitAt, net, extra = {}) => ({at: exitAt - H, exitAt, net, reason: 'TP', ...extra});
+  // Exit order (+10, −30, +5, −20, +50; the −20 entered first): peak 10, trough −35.
+  const rows = [row(5 * H, -20, {at: 0}), row(H, 10), row(2 * H, -30), row(3 * H, 5), row(9 * H, 50), row(10 * H, -999, {open: true, reason: 'OPEN'})];
+  assert.equal(maxDrawdownUSD(rows), -45, 'open rows left out');
+  assert.equal(maxDrawdownUSD([row(H, -5), row(2 * H, 3)]), -5, 'a first loss counts from 0');
+  assert.equal(maxDrawdownUSD([row(H, 5), row(2 * H, 6)]), 0);
+  assert.equal(maxDrawdownUSD([]), 0);
+  assert.equal(maxDrawdownUSD([row(H, NaN), row(2 * H, -4)]), -4, 'a NaN net is skipped');
+  const s = summarizeReplay(rows, {capitalUSD: 312.5});
+  assert.deepEqual([s.maxLossUSD, s.maxLossPctOfCapital, s.maxDrawdownUSD, s.maxDrawdownPctOfCapital, s.capitalUSD], [-30, -9.6, -45, -14.4, 312.5]);
+  const n = summarizeReplay(rows);
+  assert.equal(n.maxDrawdownUSD, -45);
+  assert.ok(!('maxLossPctOfCapital' in n) && !('capitalUSD' in n), 'no capital, no %');
+  const e = summarizeReplay([], {capitalUSD: 312.5});
+  assert.deepEqual([e.trades, e.maxLossUSD, e.maxDrawdownUSD, e.maxLossPctOfCapital, e.maxDrawdownPctOfCapital], [0, 0, 0, 0, 0]);
+});
+
+// Made by the code of main 9386850 (DAILY_BACKTEST_VERSION 4) with the steps of the test below: runNow on
+// syntheticReplayInput(seed, opts), the report without its run-time fields (packages.live without the summaries it repeats,
+// packages.testnet without its splits), and the sha256 of every base replay row of both packages.
+const GOLDEN = JSON.parse(fs.readFileSync(new URL('./fixtures/daily_backtest_v4_golden.json', import.meta.url), 'utf8'));
+/** Every value of the v4 output kept in the golden equals the v5 one (keys v5 added are allowed): alternatives matched by
+ * key, the v4 warnings first in the same order. */
+function assertSuperset(old, cur, at, extra) {
+  if (old && typeof old === 'object') {
+    if (Array.isArray(old)) {
+      assert.ok(Array.isArray(cur), `${at}: array`);
+      if (at.endsWith('.alternatives')) {
+        for (const a of old) assertSuperset(a, cur.find(x => x.key === a.key), `${at}[${a.key}]`, extra);
+        extra.push(...cur.filter(x => !old.some(o => o.key === x.key)).map(x => x.key));
+        return;
+      }
+      if (at.endsWith('.warnings')) { assert.deepEqual(cur.slice(0, old.length), old, at); return; }
+      assert.equal(cur.length, old.length, `${at}: length`);
+      old.forEach((x, i) => assertSuperset(x, cur[i], `${at}[${i}]`, extra));
+      return;
+    }
+    assert.ok(cur && typeof cur === 'object', `${at}: object`);
+    for (const k of Object.keys(old)) assertSuperset(old[k], cur[k], `${at}.${k}`, extra);
+    return;
+  }
+  assert.ok(Object.is(old, cur), `${at}: v4 ${JSON.stringify(old)} vs v5 ${JSON.stringify(cur)}`);
+}
+
+test('v5 report: every v4 value (package summaries, splits, testnet, the 13 existing alternatives, warnings) and every base replay row are unchanged on two seeded multi-step replays; the four risk alternatives report 14 d / all / independent with the worst trade and the drawdown', async () => {
+  assert.match(GOLDEN.madeBy, /DAILY_BACKTEST_VERSION 4/);
+  assert.deepEqual(Object.keys(GOLDEN.cases).sort(), ['20261208', '777']);
+  const H16 = 16 * H, H30 = 30 * H;
+  for (const [seed, c] of Object.entries(GOLDEN.cases)) {
+    const inp = syntheticReplayInput(Number(seed), c.opts);
+    let clock = inp.now;
+    const sent = [];
+    const sched = new DailyBacktestScheduler({directory: null, fetchBars: inp.fetchBars, sendText: async t => sent.push(t), now: () => clock, sleep: async ms => { clock += ms; }});
+    const rep = await sched.runNow({notify: true, signals: inp.signals});
+    const added = [];
+    assertSuperset(c.report, rep, `seed ${seed}`, added);
+    assert.deepEqual(added, [...RISK_ALT_KEYS], 'only the four new alternatives are new');
+    assert.equal(c.report.alternatives.length, 13);
+    // Every replay row of both packages (no portfolio rules), byte for byte.
+    const pk = defaultReplayPackages();
+    const recs = inp.signals.map(s => ({kind: 'MOVE_REVERSAL', venue: 'TESTNET', ...s}));
+    for (const name of ['live', 'testnet']) {
+      const rows = [];
+      for (const s of selectReplaySignals(recs, pk[name]).signals) rows.push(simulateLadderReplay(s, await inp.fetchBars(s.symbol, s.at - H16, s.at + H30), pk[name]));
+      assert.equal(rows.filter(Boolean).length, c.rowsSha[name].n, `${seed} ${name} rows`);
+      assert.equal(crypto.createHash('sha256').update(JSON.stringify(rows)).digest('hex'), c.rowsSha[name].sha256, `${seed} ${name} rows unchanged`);
+    }
+
+    // The new alternatives: the same keys as the others, every window with the worst trade and the drawdown.
+    const cap = rep.riskCapital.usd;
+    assert.equal(cap, 312.5);
+    assert.deepEqual(rep.riskCapital, {usd: 312.5, maxMarginPct: 40, capShare: 0.8});
+    const ref = rep.alternatives.find(a => a.key === 'shortSteps3');
+    const A = Object.fromEntries(rep.alternatives.map(a => [a.key, a]));
+    assert.equal(A.finalLine60.label, '최종선 −60% ROE');
+    assert.equal(A.finalLine50.label, '최종선 −50% ROE');
+    assert.equal(A.size07.label, '1건 크기 0.7배');
+    assert.equal(A.size07FinalLine60.label, '0.7배 + 최종선 −60%');
+    for (const key of RISK_ALT_KEYS) {
+      const a = A[key];
+      assert.deepEqual(Object.keys(a).sort(), Object.keys(ref).sort(), key);
+      for (const [w, part] of [['14d', a], ['all', a.all], ['ind14', a.independent14d], ['indAll', a.independentAll]]) {
+        for (const f of ['trades', 'winRatePct', 'profitFactor', 'netUSD', 'finalLines', 'finalLineLossUSD', 'maxLossUSD', 'maxDrawdownUSD', 'maxLossPctOfCapital', 'maxDrawdownPctOfCapital']) assert.ok(Number.isFinite(part[f]), `${key} ${w} ${f}`);
+        assert.ok(part.maxLossUSD <= 0 && part.maxDrawdownUSD <= part.maxLossUSD + 1e-9, `${key} ${w}: drawdown at least the worst trade`);
+        assert.equal(part.maxLossPctOfCapital, +(part.maxLossUSD / cap * 100).toFixed(2));
+        assert.equal(part.maxDrawdownPctOfCapital, +(part.maxDrawdownUSD / cap * 100).toFixed(2));
+      }
+    }
+    // The package's own summaries carry the same risk fields (the 현행 row).
+    for (const s of [rep.current, rep.windowAll, rep.independent.current, rep.independent.windowAll]) {
+      assert.equal(s.capitalUSD, cap);
+      assert.equal(s.maxLossPctOfCapital, +(s.maxLossUSD / cap * 100).toFixed(2));
+      assert.equal(s.maxDrawdownPctOfCapital, +(s.maxDrawdownUSD / cap * 100).toFixed(2));
+    }
+    assert.equal(rep.packages.testnet.current.capitalUSD, 1000, 'testnet package on its own capital');
+    // The worst trade shrinks with the earlier line / the smaller size (deep S ladders at the line in these inputs).
+    assert.ok(rep.current.maxLossUSD < A.finalLine60.maxLossUSD && A.finalLine60.maxLossUSD < A.finalLine50.maxLossUSD, `${seed} worst trade −75 < −60 < −50`);
+    assert.ok(A.size07FinalLine60.maxLossUSD > A.size07.maxLossUSD && A.size07FinalLine60.maxLossUSD > A.finalLine60.maxLossUSD);
+    // A full S ladder at the line: package 125 x 75 %, −60: 125 x 60 %, −50: 125 x 50 %, 0.7x: 98 x 75 %, both: 98 x 60 % (+ fees).
+    for (const [x, want] of [[rep.windowAll, 125 * 0.75], [A.finalLine60.all, 125 * 0.6], [A.finalLine50.all, 125 * 0.5], [A.size07.all, 98 * 0.75], [A.size07FinalLine60.all, 98 * 0.6]]) {
+      assert.ok(-x.maxLossUSD >= want && -x.maxLossUSD < want + 3, `${seed} worst ${x.maxLossUSD} vs ${want}`);
+    }
+    // 0.7x keeps the package's trades (count-based portfolio rules), the size changes only.
+    for (const [a, p] of [[A.size07, rep.current], [A.size07.all, rep.windowAll], [A.size07.independent14d, rep.independent.current], [A.size07.independentAll, rep.independent.windowAll]]) {
+      assert.equal(a.trades, p.trades);
+      assert.equal(a.winRatePct, p.winRatePct);
+      assert.equal(a.finalLines, p.finalLines + (p.emergencyStops ?? 0));
+      const k = a.netUSD / p.netUSD;
+      assert.ok(k >= 0.7 - 1e-3 && k <= 0.784 + 1e-3, `${seed} 0.7x net ratio ${k} (S 0.784)`);
+    }
+
+    // Telegram: listed like the other alternatives, then the risk comparison.
+    assert.equal(sent.length, 1);
+    const tg = sent[0];
+    for (const key of RISK_ALT_KEYS) assert.ok(tg.includes(`  - ${A[key].label}: ${A[key].trades}건 · 승률 `), key);
+    assert.match(tg, /• 위험 비교 \(자본 대비, 자본 \$312\.50 = A급 사다리 \$100 ÷ 종목당 40%×0\.8 · 최종선 대안은 4단계 체결 후 선만 변경\):/);
+    const pct = v => `${v < 0 ? '−' : ''}${Math.abs(v).toFixed(1)}%`;
+    assert.ok(tg.includes(`  - 현행: 최대 1건 ${pct(rep.current.maxLossPctOfCapital)} · MDD ${pct(rep.current.maxDrawdownPctOfCapital)} (14일) / ${pct(rep.windowAll.maxLossPctOfCapital)} · ${pct(rep.windowAll.maxDrawdownPctOfCapital)} (전체)`));
+    for (const key of RISK_ALT_KEYS) assert.ok(tg.includes(`  - ${A[key].label}: 최대 1건 ${pct(A[key].maxLossPctOfCapital)} · MDD ${pct(A[key].maxDrawdownPctOfCapital)} (14일) / ${pct(A[key].all.maxLossPctOfCapital)}`), key);
+    assert.doesNotMatch(tg, /undefined|NaN|null/);
+    assert.ok(tg.length < 4096, `one Telegram message (${tg.length})`);
+    // The #live screen: the rows with the worst trade (14 d) and the drawdown (14 d · all) as % of the capital.
+    const html = dailyBacktestHTML(dailyBacktestView(sched.status()));
+    for (const key of RISK_ALT_KEYS) assert.ok(html.includes(`<tr><td>${A[key].label}</td>`), key);
+    assert.match(html, /최대 1건 14일<\/th><th class="num">MDD 14일 · 전체<\/th>/);
+    assert.match(html, /자본 \$312\.50 대비 %/);
+    assert.ok(html.includes(`${pct(A.finalLine60.maxDrawdownPctOfCapital)} · ${pct(A.finalLine60.all.maxDrawdownPctOfCapital)}`));
+    assert.doesNotMatch(html, /undefined|NaN/);
+    // The v4 report stored on the server until the catch-up replaces it (no riskCapital, no drawdown, no %): no broken cells.
+    const V5_ONLY = new Set(['riskCapital', 'maxDrawdownUSD', 'capitalUSD', 'maxLossPctOfCapital', 'maxDrawdownPctOfCapital', 'maxMarginPct']);
+    const asV4 = x => Array.isArray(x) ? x.map(asV4) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).filter(([k]) => !V5_ONLY.has(k)).map(([k, v]) => [k, asV4(v)])) : x;
+    const v4 = asV4({...sched.status(), version: 4, lastReport: {...sched.status().lastReport, version: 4, alternatives: sched.status().lastReport.alternatives.filter(a => !RISK_ALT_KEYS.includes(a.key))}});
+    assert.ok(!JSON.stringify(v4).includes('maxDrawdown'));
+    const h4 = dailyBacktestHTML(dailyBacktestView(v4));
+    assert.match(h4, /숏 비중 0\.5x/);
+    assert.doesNotMatch(h4, /undefined|NaN|자본 \$/);
+    assert.doesNotMatch(formatDailyBacktestTelegram(v4.lastReport), /undefined|NaN|위험 비교/);
   }
 });
