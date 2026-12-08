@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {ScalpExecutor,scalpExecConfig,scalpLiveExecConfig,SCALP_LIVE_CONFIRM_TOKEN,scalpPartialSplit} from '../scalp_executor.mjs';
-import {TRADER_LADDER,SCALP_MANAGEMENTS,scalpManagementOf,planLadder,ladderZoneBoost,ladderNextAdd,ladderSpacing,ladderTpPrice,ladderNetPct,ladderReserve,strongZones,zoneRejections,atrPct} from '../scalp_ladder.mjs';
+import {TRADER_LADDER,SCALP_MANAGEMENTS,scalpManagementOf,planLadder,ladderZoneBoost,ladderNextAdd,ladderSpacing,ladderTpPrice,ladderNetPct,ladderReserve,strongZones,zoneRejections,atrPct,ladderHoldDeadline} from '../scalp_ladder.mjs';
 import {TestnetBudget} from '../testnet_budget.mjs';
 import {scalpEventText} from '../scalp_telegram.mjs';
 import {journalLine,scalpMargin,summarizeJournal} from '../scalp_journal.mjs';
@@ -647,51 +647,141 @@ test('shouldDelayLadderAdd delays 3rd/4th adds on adverse 5m marubozu or adverse
  assert.equal(shouldDelayLadderAdd({direction:'LONG',filled:3,bar:null,orderflow:null}).delay,false);
 });
 
-test('full-step (4/4) max hold caps at 8h (fullStepMaxHoldMin=480) while step 1 keeps 24h; testnet defaults sync partial-trail ON',async()=>{
+/** Steps 2 and 3 at once, then (at `at`) the 4th step; the mark parks between the next add level and the take profit. */
+async function fullLadderAt(at,{dir=null}={}){
+ const {v,clock,ex,p}=await opened({dir});
+ for(let i=0;i<2;i++){setMark(v,'SOLUSDT',below(p.ladder.lastFill*.97));clock.t+=10000;await ex.reconcile()}
+ assert.equal(p.ladder.filled,3);
+ setMark(v,'SOLUSDT',+(p.ladder.lastFill*.99).toFixed(2));
+ clock.t=p.openedAt+at-60000;await ex.reconcile();
+ assert.equal(ex.store.open.length,1);assert.equal(p.ladder.filled,3);
+ clock.t=p.openedAt+at;setMark(v,'SOLUSDT',below(p.ladder.lastFill*.97));await ex.reconcile();
+ assert.equal(p.ladder.filled,4);assert.equal(p.ladder.fills.at(-1).at,p.openedAt+at);
+ setMark(v,'SOLUSDT',+(p.avg*.99).toFixed(2));
+ return {v,clock,ex,p,lastFillAt:p.openedAt+at};
+}
+
+test('full-step 8 h cap counts from the LAST fill (2026-12-08; #479 counted it from the entry), 24 h from the entry stays',async()=>{
  const cfg=scalpExecConfig({});
  assert.equal(cfg.ladderPartialTrail,true);
  assert.equal(cfg.ladderPartialPct,30);
  assert.equal(cfg.ladderTrailPct,0.5);
  assert.equal(cfg.ladderFullStepMaxHoldMin,480);
- assert.equal(cfg.euShortMinScore,80);
+ assert.equal(cfg.ladderMaxHoldMin,1440);
 
- const {v,clock,ex,p}=await opened();
- // Fill steps 2, 3, 4
- for(let i=0;i<3;i++){setMark(v,'SOLUSDT',below(p.ladder.lastFill*.97));clock.t+=10000;await ex.reconcile()}
- assert.equal(p.ladder.filled,4);
- // At 7h59m still open
- setMark(v,'SOLUSDT',+(p.avg*.99).toFixed(2));
- clock.t=p.openedAt+(480-1)*60000;await ex.reconcile();
- assert.equal(ex.store.open.length,1);
- // At 8h01m closed by LADDER_MAX_HOLD with fullStepCapped: true
- clock.t=p.openedAt+(480+1)*60000;await ex.reconcile();
- assert.equal(ex.store.open.length,0);
- assert.equal(ex.store.closed[0].closeReason,'LADDER_MAX_HOLD');
- assert.equal(ex.store.closed[0].closeMeta.fullStepCapped,true);
- assert.equal(ex.store.closed[0].closeMeta.maxHoldMin,480);
+ // (a) 4th step filled 7 h after the entry: still open 1 h after that fill (the #479 rule closed it there), closed 8 h after it.
+ {const {clock,ex,p,lastFillAt}=await fullLadderAt(7*H);
+  assert.equal(ex.status().positions[0].ladderView.closeBy,lastFillAt+8*H,'screen: 8 h after the last fill');
+  assert.equal(ex.status().positions[0].ladderView.closeByFullStep,true);
+  for(const t of [lastFillAt+H,lastFillAt+8*H-60000]){clock.t=t;await ex.reconcile();assert.equal(ex.store.open.length,1,`open at ${(t-p.openedAt)/60000} min`)}
+  clock.t=lastFillAt+8*H;await ex.reconcile();
+  assert.equal(ex.store.open.length,0);
+  const x=ex.store.closed[0];
+  assert.equal(x.closeReason,'LADDER_MAX_HOLD');
+  assert.equal(x.closeMeta.fullStepCapped,true);assert.equal(x.closeMeta.maxHoldMin,480);
+  assert.equal(x.closeMeta.sinceLastFillMin,480);assert.equal(x.closeMeta.holdMin,15*60);assert.equal(x.closeMeta.step,4);
+  const ev=ex.store.events.find(e=>e.type==='LADDER_MAX_HOLD');assert.equal(ev.fullStepCapped,true);assert.equal(ev.sinceLastFillMin,480);}
+
+ // (b) 4th step filled 20 h after the entry: the 24 h cap from the entry comes first (not flagged as the 8 h cap).
+ {const {clock,ex,p}=await fullLadderAt(20*H);
+  assert.equal(ex.status().positions[0].ladderView.closeBy,p.openedAt+24*H);
+  assert.equal(ex.status().positions[0].ladderView.closeByFullStep,undefined);
+  clock.t=p.openedAt+24*H-60000;await ex.reconcile();assert.equal(ex.store.open.length,1);
+  clock.t=p.openedAt+24*H;await ex.reconcile();
+  assert.equal(ex.store.open.length,0);
+  const x=ex.store.closed[0];
+  assert.equal(x.closeReason,'LADDER_MAX_HOLD');assert.equal(x.closeMeta.maxHoldMin,1440);
+  assert.equal(x.closeMeta.fullStepCapped,undefined);assert.equal(x.closeMeta.sinceLastFillMin,undefined);
+  assert.equal(ex.store.events.find(e=>e.type==='LADDER_MAX_HOLD').fullStepCapped,undefined);}
+
+ // (c) Ladder not full (3 of 4 steps): 24 h, no 8 h cap.
+ {const {v,clock,ex,p}=await opened();
+  for(let i=0;i<2;i++){setMark(v,'SOLUSDT',below(p.ladder.lastFill*.97));clock.t+=10000;await ex.reconcile()}
+  assert.equal(p.ladder.filled,3);
+  setMark(v,'SOLUSDT',+(p.ladder.lastFill*.99).toFixed(2));
+  assert.equal(ex.status().positions[0].ladderView.closeBy,p.openedAt+24*H);
+  clock.t=p.openedAt+24*H-60000;await ex.reconcile();assert.equal(ex.store.open.length,1);
+  clock.t=p.openedAt+24*H+60000;await ex.reconcile();
+  assert.equal(ex.store.closed[0].closeReason,'LADDER_MAX_HOLD');assert.equal(ex.store.closed[0].closeMeta.maxHoldMin,1440);
+  assert.equal(ex.store.closed[0].closeMeta.fullStepCapped,undefined);}
 });
 
-test('EU session short entry requires euShortMinScore (80+); blocks <80 short in EU while allowing >=80 short in EU',async()=>{
+test('full-step cap after a restart: a ladder restored from disk keeps its last fill time; a last fill without a time falls back to the entry',async()=>{
+ // Restored: the 4th step filled 7 h after the entry, the server restarts 2 h later -> closed 8 h after that fill, not before.
+ {const dir=tmp();
+  try{
+   const {v,clock,p,lastFillAt}=await fullLadderAt(7*H,{dir});
+   clock.t=lastFillAt+2*H;
+   const again=make(v,{clock,dir});
+   const q=again.store.open[0];
+   assert.equal(q.ladder.filled,4);assert.equal(q.ladder.fills.at(-1).at,lastFillAt);assert.equal(q.ladder.fullStepMaxHoldMin,480);
+   await again.reconcile();assert.equal(again.store.open.length,1,'9 h after the entry, 2 h after the last fill: kept');
+   clock.t=lastFillAt+8*H-60000;await again.reconcile();assert.equal(again.store.open.length,1);
+   clock.t=lastFillAt+8*H;await again.reconcile();
+   assert.equal(again.store.open.length,0);assert.equal(again.store.closed.at(-1).closeMeta.fullStepCapped,true);
+   assert.equal(again.store.closed.at(-1).closeMeta.holdMin,Math.round((lastFillAt+8*H-p.openedAt)/60000));
+  }finally{fs.rmSync(dir,{recursive:true,force:true})}}
+ // No usable time on the last fill (hand-edited / partial data): the 8 h counts from the entry, as #479 did (never later).
+ {const {clock,ex,p}=await fullLadderAt(3*H);
+  delete p.ladder.fills.at(-1).at;
+  assert.equal(ex.status().positions[0].ladderView.closeBy,p.openedAt+8*H);
+  clock.t=p.openedAt+8*H-60000;await ex.reconcile();assert.equal(ex.store.open.length,1);
+  clock.t=p.openedAt+8*H;await ex.reconcile();
+  assert.equal(ex.store.open.length,0);assert.equal(ex.store.closed[0].closeMeta.fullStepCapped,true);assert.equal(ex.store.closed[0].closeMeta.sinceLastFillMin,480);}
+});
+
+test('ladderHoldDeadline: 24 h from the entry, 8 h from the last fill once full, the earlier one; ms in, minutes for the caps',()=>{
+ const T=Date.parse('2026-12-08T00:00:00Z'),c={openedAt:T,maxHoldMin:1440,fullStepMaxHoldMin:480};
+ const a=ladderHoldDeadline({...c,full:true,lastFillAt:T+7*H});assert.equal(a.at,T+15*H);assert.equal(a.fullStepCapped,true);assert.equal(a.fullStepFrom,T+7*H);
+ const b=ladderHoldDeadline({...c,full:true,lastFillAt:T+20*H});assert.equal(b.at,T+24*H);assert.equal(b.fullStepCapped,false);
+ const tie=ladderHoldDeadline({...c,full:true,lastFillAt:T+16*H});assert.equal(tie.at,T+24*H);assert.equal(tie.fullStepCapped,false,'a tie is the 24 h cap');
+ const notFull=ladderHoldDeadline({...c,full:false,lastFillAt:T+20*H});assert.equal(notFull.at,T+24*H);assert.equal(notFull.fullStepCapped,false);assert.equal(notFull.fullStepMaxHoldMin,0);
+ for(const bad of [null,undefined,0,NaN,'x',-5])assert.equal(ladderHoldDeadline({...c,full:true,lastFillAt:bad}).at,T+8*H,`fallback to the entry for ${bad}`);
+ assert.equal(ladderHoldDeadline({openedAt:null,maxHoldMin:1440,fullStepMaxHoldMin:480,full:false}).at,Infinity);
+ assert.equal(ladderHoldDeadline({openedAt:T,maxHoldMin:0,fullStepMaxHoldMin:0,full:true,lastFillAt:T}).at,Infinity);
+ assert.equal(ladderHoldDeadline({openedAt:T,maxHoldMin:1440,fullStepMaxHoldMin:null,full:true,lastFillAt:T+H}).at,T+24*H);
+});
+
+test('EU session short floor: off by default (0, the rule before #479), SCALP_EU_SHORT_MIN_SCORE turns it back on',async()=>{
+ assert.equal(scalpExecConfig({}).euShortMinScore,0,'default off (2026-12-08)');
+ assert.equal(scalpLiveExecConfig({}).euShortMinScore,0,'the real-account scalp inherits it');
+ assert.equal(scalpExecConfig({SCALP_EU_SHORT_MIN_SCORE:'80'}).euShortMinScore,80);
+ assert.equal(scalpLiveExecConfig({SCALP_EU_SHORT_MIN_SCORE:'80'}).euShortMinScore,80);
+ // The other EU / short rules are unchanged.
+ const c=scalpExecConfig({});assert.equal(c.euBlockCounterTrend,true);assert.equal(c.blockBShort,true);assert.equal(c.minScore,70);assert.equal(c.sessionEuMult,0.5);
  const euBucket=Math.floor(Date.parse('2026-11-16T10:00:00Z')/I);
  const euNow=euBucket*I+5000;
  const euRise=()=>rise({lastOpen:(euBucket-1)*I});
+ const run=async config=>{const v=venue(),clock={t:euNow};setMark(v,'SOLUSDT',PX_S);
+  const ex=make(v,{clock,rows:euRise,trend:down4h,px:PX_S,config:{minScore:50,trendMode:'record',...config}});ex.arm();await ex.scan();return ex};
 
- // 1) EU SHORT with score < 85 (using euShortMinScore=95 to guarantee score < floor while score >= minScore=50) -> blocked
- {
-  const v=venue(),clock={t:euNow};setMark(v,'SOLUSDT',PX_S);
-  const ex=make(v,{clock,rows:euRise,trend:down4h,px:PX_S,config:{minScore:50,euShortMinScore:95,trendMode:'record'}});
-  ex.arm();await ex.scan();
-  assert.equal(ex.store.open.length,0);
+ // 0) Default (no floor): the EU SHORT enters whatever its score above the minimum.
+ const d=await run({});
+ assert.equal(d.store.open.length,1);assert.equal(d.store.open[0].direction,'SHORT');
+ assert.ok(!d.store.skips.some(s=>s.reason==='EU_SESSION_SHORT_MIN_SCORE'));
+ const score=d.store.open[0].scalpScore.score;assert.ok(score>=50&&score<100,String(score));
+ // 1) A floor above the score, set explicitly: blocked (so SCALP_EU_SHORT_MIN_SCORE=80 still blocks EU shorts under 80).
+ for(const floor of [score+1,95]){
+  const ex=await run({euShortMinScore:floor});
+  assert.equal(ex.store.open.length,0,`floor ${floor}`);
   assert.ok(ex.store.skips.some(s=>s.reason==='EU_SESSION_SHORT_MIN_SCORE'),JSON.stringify(ex.store.skips));
  }
- // 2) EU SHORT with score >= euShortMinScore -> allowed
- {
-  const v=venue(),clock={t:euNow};setMark(v,'SOLUSDT',PX_S);
-  const ex=make(v,{clock,rows:euRise,trend:down4h,px:PX_S,config:{minScore:50,euShortMinScore:60,trendMode:'record'}});
-  ex.arm();await ex.scan();
-  assert.equal(ex.store.open.length,1);
-  assert.equal(ex.store.open[0].direction,'SHORT');
- }
+ // An EU SHORT under 80 (4H up: counter-trend; that block and the B-short block set aside here to reach the floor): enters
+ // with the default, SCALP_EU_SHORT_MIN_SCORE=80 blocks it.
+ {const runLow=async config=>{const v=venue(),clock={t:euNow};setMark(v,'SOLUSDT',PX_S);
+   const ex=make(v,{clock,rows:euRise,trend:up4h,px:PX_S,config:{minScore:50,trendMode:'record',euBlockCounterTrend:false,blockBShort:false,...config}});ex.arm();await ex.scan();return ex};
+  const off=await runLow({});
+  assert.equal(off.store.open.length,1);const s=off.store.open[0].scalpScore.score;assert.ok(s>=50&&s<80,String(s));
+  const on=await runLow({euShortMinScore:scalpExecConfig({SCALP_EU_SHORT_MIN_SCORE:'80'}).euShortMinScore});
+  assert.equal(on.store.open.length,0);
+  assert.ok(on.store.skips.some(x=>x.reason==='EU_SESSION_SHORT_MIN_SCORE'&&/80점 미만/.test(x.detail)),JSON.stringify(on.store.skips));}
+ // 2) A floor at or under the score: allowed.
+ {const ex=await run({euShortMinScore:Math.min(score,60)});assert.equal(ex.store.open.length,1);assert.equal(ex.store.open[0].direction,'SHORT')}
+ // The glossary text follows the setting: off by default, the floor when it is on.
+ const S0=d.status().settings;assert.equal(S0.euShortMinScore,0);assert.match(reasonInfo('EU_SESSION_SHORT_MIN_SCORE',S0).desc,/기본은 꺼짐/);
+ const S80=new ScalpExecutor({config:scalpExecConfig({SCALP_EU_SHORT_MIN_SCORE:'80'})}).status().settings;
+ assert.match(reasonInfo('EU_SESSION_SHORT_MIN_SCORE',S80).desc,/80점/);
+ assert.match(reasonInfo('LADDER_MAX_HOLD',S0).desc,/24시간.*마지막 추매 체결부터 8시간/);
 });
 
 

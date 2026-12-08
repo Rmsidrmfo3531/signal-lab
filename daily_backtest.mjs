@@ -10,17 +10,19 @@
 // read only scalp-signals.jsonl / scalp-signals-live.jsonl, found no signal at all (lastReport signalsLoaded 0 every day).
 // The replay values come from the executor configs (no copy of them here), and the report is split by side / session /
 // grade / ladder step with the final-line count and loss, fees and funding, 7d / 14d / all, and the short-side variants.
+// v3 (2026-12-08): the 8 h full-step cap counts from the last fill (scalp_ladder ladderHoldDeadline, as the executor), and
+// the EU short floor follows the executor default (0 = off); the alternative compares the floor the other way round.
 import fs from 'node:fs';
 import path from 'node:path';
 import {scoreScalpSetup,scalpScoreGrade,SCALP_SCORE_DEFAULTS,SCALP_SCORE_TIERS,SCALP_SCORE_TIER_MULTS} from './scalp_reversal.mjs';
 import {WHALE_ZONE_RULE} from './whale_zones.mjs';
-import {TRADER_LADDER,SCALP_MANAGEMENTS,atrPct,ladderSpacing,ladderTpPrice,shouldDelayLadderAdd} from './scalp_ladder.mjs';
+import {TRADER_LADDER,SCALP_MANAGEMENTS,atrPct,ladderSpacing,ladderTpPrice,shouldDelayLadderAdd,ladderHoldDeadline} from './scalp_ladder.mjs';
 import {SCALP_EXEC_COSTS,scalpExecConfig,scalpLiveExecConfig,scalpAdaptiveLeverage,scalpScoreTierMultiplier} from './scalp_executor.mjs';
 
 const KST_MS=9*3600_000,MIN=60_000,HOUR=3600_000,DAY=86400_000,BAR_MS=5*MIN,FUNDING_MS=8*HOUR;
 export const DAILY_BACKTEST_FILE='daily-backtest-state.json';
 /** Bumped when the loader or the replay changes: a report made by another version is replaced once after a start. */
-export const DAILY_BACKTEST_VERSION=2;
+export const DAILY_BACKTEST_VERSION=3;
 /** Normalized budget: the whole ladder of an A-grade entry outside the EU session = $100 margin. */
 export const REPLAY_BASE_BUDGET_USD=100;
 export const DAILY_BACKTEST_DEFAULTS=Object.freeze({
@@ -125,7 +127,7 @@ export function ladderReplayConfig(c={},{name=null}={}){
   sessionWeighting:sessionOn,sessionEuMult:sessionOn?n(c.sessionEuMult,0.5):1,
   scoreTierSizing:c.scoreTierSizing!==false,scoreTierMults:{...(c.scoreTierMults??SCALP_SCORE_TIER_MULTS)},scoreTiers:{...(c.scoreTiers??SCALP_SCORE_TIERS)},
   minScore:n(c.minScore,SCALP_SCORE_DEFAULTS.minScore),
-  euShortMinScore:n(c.euShortMinScore,80),euBlockCounterTrend:sessionOn&&c.euBlockCounterTrend!==false,
+  euShortMinScore:n(c.euShortMinScore,0),euBlockCounterTrend:sessionOn&&c.euBlockCounterTrend!==false,
   blockBShort:c.blockBShort===true, // #487 (2026-12-08): B-grade SHORT blocked, B-grade LONG kept
   sides:Array.isArray(c.sides)?[...c.sides]:['LONG','SHORT'],
   maxOpen:n(c.maxOpen,0),maxSameSide:n(c.maxSameSide,0),maxOpenWhenAdding:n(c.maxOpenWhenAdding,0),
@@ -289,7 +291,8 @@ const fundingCrossed=t=>t%FUNDING_MS===0;
  * 1000x contract, a relisting) and the trade is not replayed. */
 export const entryMatchesBar=(entry,bar)=>Boolean(bar)&&entry>=bar.l*0.97&&entry<=bar.h*1.03;
 /** One signal through the ladder on 5m bars, normalized to REPLAY_BASE_BUDGET_USD x the ladder size multiplier.
- * Per bar: hold caps at the open (24 h; 8 h once every step is filled, both from the entry), adds at the spacing levels
+ * Per bar: hold caps at the open (24 h from the entry; once every step is filled also 8 h from the last fill, the bar it
+ * filled in; scalp_ladder ladderHoldDeadline, as the executor), adds at the spacing levels
  * (3rd / 4th held back on a strong adverse candle), the final line (-finalLineRoePct % ROE; before every step it is the
  * executor's EMERGENCY_ROE_STOP), then TP at average + tpNetPct % net (with an add in the same bar only when the close
  * is beyond it), a partial TP (partialPct %) leaves a runner on a fee-net breakeven stop trailing trailPct % from the peak.
@@ -321,14 +324,16 @@ export function simulateLadderReplay(sig,bars,opts={}){
    budgetUSD:+budget.toFixed(4),marginUSD:+margin.toFixed(4),leverage:lev,spacingPct:sp.pct,spacingSource:sp.source,
    holdMin:Math.round((exitAt-at)/MIN),fillTimes:fills.map(f=>f.t),runnerAt:runner?.at??null,partial:Boolean(runner),delays,...extra};
  };
- const capTime=()=>{const full=filled>=steps.length&&cfg.fullStepMaxHoldMin>0?cfg.fullStepMaxHoldMin:Infinity;const cap=Math.min(cfg.maxHoldMin>0?cfg.maxHoldMin:Infinity,full);return Number.isFinite(cap)?at+cap*MIN:Infinity};
+ // 24 h from the entry, 8 h from the last fill once every step is filled: the earlier one (the executor's #ladderHold).
+ const holdCap=()=>ladderHoldDeadline({openedAt:at,maxHoldMin:cfg.maxHoldMin,fullStepMaxHoldMin:cfg.fullStepMaxHoldMin,full:filled>=steps.length,lastFillAt:fills.at(-1).t});
  let last=null;
  for(let i=startIdx;i<bars.length;i++){
   const b=bars[i];last=b;
   const q=runner?runner.qty:qty;
   if(fundingCrossed(b.t)&&b.t>at)fundingUSD+=cfg.fundingRate*q*b.o;
   // Hold caps (scalp_executor #manageLadder runs them before the runner): at the first bar open past the cap.
-  if(b.t>=capTime())return row(runner?'RUNNER_MAX_HOLD':'MAX_HOLD',b.o,b.t,q,{fullStepCapped:filled>=steps.length});
+  const cap=holdCap();
+  if(b.t>=cap.at)return row(runner?'RUNNER_MAX_HOLD':'MAX_HOLD',b.o,b.t,q,{fullStepCapped:cap.fullStepCapped});
   if(runner){
    if(cfg.runnerMaxHoldMin>0&&b.t>=runner.at+cfg.runnerMaxHoldMin*MIN)return row('RUNNER_TIME',b.o,b.t,q);
    const stopOf=peak=>{const tr=dir>0?peak*(1-cfg.trailPct/100):peak*(1+cfg.trailPct/100);return dir>0?Math.max(runner.be,tr):Math.min(runner.be,tr)};
@@ -410,6 +415,10 @@ export function independentRows(rows,cfg){return applyPortfolioRules(rows,{...cf
 
 // ---- Summaries -----------------------------------------------------------------------------------------------------
 const isFinalLine=r=>r.reason==='FINAL_LINE'||r.reason==='EMERGENCY_ROE_STOP'||r.reason==='FINAL_LINE_GAP';
+/** The EU short floor blocks only above the minimum score (scalp_executor #enter, prepareReplaySignal). */
+export const euShortFloorOn=cfg=>Number(cfg?.minScore)>0&&Number(cfg?.euShortMinScore)>Number(cfg?.minScore);
+/** "유럽숏 80점" while the floor is on, "유럽숏 하한 없음" when it is off (the default since 2026-12-08). */
+export const euShortFloorText=cfg=>euShortFloorOn(cfg)?`유럽숏 ${Number(cfg.euShortMinScore)}점`:'유럽숏 하한 없음';
 export function summarizeReplay(rows=[]){
  const closed=rows.filter(r=>!r.open&&r.reason!=='OPEN');
  const open=rows.length-closed.length;
@@ -450,9 +459,6 @@ export function breakdownReplay(rows=[]){
   bySideSession:groupBy(closed,r=>`${r.direction}_${r.session}`,['LONG_ASIA','LONG_EUROPE','LONG_US','SHORT_ASIA','SHORT_EUROPE','SHORT_US']),
   bySource:groupBy(closed,r=>r.source,['EVALUATED','PRE_SCORE_SKIP']),
   spacingSource:Object.fromEntries(Object.entries(closed.reduce((m,r)=>{m[r.spacingSource]=(m[r.spacingSource]||0)+1;return m},{}))),
-  // scalp_executor #manageLadder counts the 8 h full-step cap from the entry: a last step filled after it is closed at the
-  // next check (here: within 15 min of that fill).
-  fullStepCapRightAfterLastFill:small(closed.filter(r=>r.reason==='MAX_HOLD'&&r.fullStepCapped&&Array.isArray(r.fillTimes)&&r.exitAt-r.fillTimes.at(-1)<=15*MIN)),
  };
 }
 
@@ -468,7 +474,7 @@ export function formatDailyBacktestTelegram(report){
  const lines=[
   `${headIcon} [일일 자동 백테스트] ${report.dayKst||''}${report.trigger==='STARTUP_CATCHUP'?' (시작 후 재실행)':''}`,
   '━━━━━━━━━━━━━━━━━━',
-  `• 실계좌 설정 재생: ${Array.isArray(cfg.steps)?cfg.steps.join('·'):'—'} · 간격 ≥${cfg.spacingMinPct ?? '—'}% · TP ${cfg.tpNetPct ?? '—'}% · ${cfg.partialTrail?`${cfg.partialPct}% 반익절 · ${cfg.trailPct}% 트레일`:'전량 익절'} · 보유 ${Math.round((cfg.maxHoldMin||0)/60)}h(4단계 ${Math.round((cfg.fullStepMaxHoldMin||0)/60)}h) · 유럽 ${cfg.sessionEuMult ?? '—'}x · 유럽숏 ${cfg.euShortMinScore ?? '—'}점`,
+  `• 실계좌 설정 재생: ${Array.isArray(cfg.steps)?cfg.steps.join('·'):'—'} · 간격 ≥${cfg.spacingMinPct ?? '—'}% · TP ${cfg.tpNetPct ?? '—'}% · ${cfg.partialTrail?`${cfg.partialPct}% 반익절 · ${cfg.trailPct}% 트레일`:'전량 익절'} · 보유 ${Math.round((cfg.maxHoldMin||0)/60)}h(4단계 체결 후 ${Math.round((cfg.fullStepMaxHoldMin||0)/60)}h) · 유럽 ${cfg.sessionEuMult ?? '—'}x · ${euShortFloorText(cfg)}`,
   `• 신호 ${report.signalsLoaded ?? 0}건 → 재생 ${report.replayed ?? 0}건 ($100/건 정규화)`,
   line('최근 14일',cur),
   line('최근 7일',w7),
@@ -651,10 +657,14 @@ export class DailyBacktestScheduler{
    const raw=this.getConfigs?.()||{};
    const pk={live:ladderReplayConfig(raw.live??scalpLiveExecConfig({}),{name:'live'}),testnet:ladderReplayConfig(raw.testnet??scalpExecConfig({}),{name:'testnet'})};
    const loaded=Array.isArray(signals)?{signals:signals.map(s=>({kind:'MOVE_REVERSAL',venue:'TESTNET',...s})),stats:{files:0,provided:signals.length}}:collectScalpSignals(this.directory,{now:tNow,lookbackDays:O.maxLookbackDays,minSignalAgeMs:O.minSignalAgeMs});
+   // The EU short floor the other way round from the real-account package: #479's 80 when it is off (the default since
+   // 2026-12-08), off when SCALP_EU_SHORT_MIN_SCORE turned it on. Its own signal selection (the per-symbol cooldown can let
+   // other signals through), whose candles are read too.
+   const euFloorAlt=euShortFloorOn(pk.live)?{key:'euShortFloorOff',label:`유럽 숏 ${pk.live.euShortMinScore}점 하한 해제`,euShortMinScore:0}
+    :{key:'euShortFloor80',label:'유럽 숏 80점 하한 (#479, SCALP_EU_SHORT_MIN_SCORE=80)',euShortMinScore:80};
    const sel={live:selectReplaySignals(loaded.signals,pk.live,O),testnet:selectReplaySignals(loaded.signals,pk.testnet,O),
-    // For the alternative without the EU short floor (#479): its extra signals need candles too.
-    liveNoEuFloor:selectReplaySignals(loaded.signals,{...pk.live,euShortMinScore:0},O)};
-   const union=new Map();for(const s of [...sel.live.signals,...sel.testnet.signals,...sel.liveNoEuFloor.signals])if(!union.has(s.key))union.set(s.key,s);
+    liveEuFloorAlt:selectReplaySignals(loaded.signals,{...pk.live,euShortMinScore:euFloorAlt.euShortMinScore},O)};
+   const union=new Map();for(const s of [...sel.live.signals,...sel.testnet.signals,...sel.liveEuFloorAlt.signals])if(!union.has(s.key))union.set(s.key,s);
    const postMs=Math.max(pk.live.maxHoldMin,pk.testnet.maxHoldMin)*MIN+15*MIN;
    const windows=barWindows([...union.values()],{now:tNow,preWindowMs:O.preWindowMs,postMs});
    const fetchState={requests:0,failed:0,truncated:0,windows:windows.length,windowsDone:0,symbols:new Set(windows.map(w=>w.symbol)).size,aborted:false,gapMs:O.requestGapMs,maxRequests:O.maxRequests};
@@ -697,8 +707,9 @@ export class DailyBacktestScheduler{
     {key:'shortHalf',label:'숏 비중 0.5x',cfg:{...base,sideMult:{SHORT:0.5}}},
     {key:'longOnly',label:'롱만 (참고)',cfg:base,filter:s=>s.direction!=='SHORT'},
     // From the testnet trades 11-25~12-08 (2026-12-08 review): EU shorts >= 80 lost while < 80 gained; shorts with the coin and
-    // BTC 4H both down held 7 of 8 final lines; shorts on 2.5~3.5 % moves lost. Compared here on the replay, never applied.
-    {key:'euShortFloorOff',label:'유럽 숏 80점 하한 해제 (#479 이전)',cfg:{...base,euShortMinScore:0},list:sel.liveNoEuFloor.signals},
+    // BTC 4H both down held 7 of 8 final lines; shorts on 2.5~3.5 % moves lost. Compared here on the replay, never applied
+    // (the EU short floor itself was lifted by default on 2026-12-08 with the user's approval; the row shows the other way).
+    {key:euFloorAlt.key,label:euFloorAlt.label,cfg:{...base,euShortMinScore:euFloorAlt.euShortMinScore},list:sel.liveEuFloorAlt.signals},
     {key:'shortNoDoubleDown',label:'숏: 코인·BTC 4H 모두 하락이면 금지',cfg:base,filter:s=>!(s.direction==='SHORT'&&s.trend4h==='down'&&s.btcTrend4h==='down')},
     {key:'shortMinMove35',label:'숏 급변 3.5% 미만 금지',cfg:base,filter:s=>!(s.direction==='SHORT'&&Number(s.movePct)<3.5)},
    ];
