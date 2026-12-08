@@ -497,7 +497,7 @@ export const SCALP_LIVE_CONFIRM_TOKEN='REAL_MONEY_SCALP';
 // SCALP_MAX_TOTAL_MARGIN_PCT defaults), sized on the account's available margin read at every entry and add, capped at $2,500 by default (user 2026-12-03).
 // The live-only rails (double opt-in, 20 % free margin, 10 % day loss, 85 % ROE venue stop, spread / funding guards,
 // no pump trades) are unchanged.
-export const SCALP_LIVE_DEFAULTS=Object.freeze({management:SCALP_MANAGEMENTS.LADDER,capitalBasis:'AVAILABLE',balanceCapUSD:2500,maxMarginPct:40,maxTotalMarginPct:90});
+export const SCALP_LIVE_DEFAULTS=Object.freeze({management:SCALP_MANAGEMENTS.LADDER,capitalBasis:'AVAILABLE',balanceCapUSD:0,maxMarginPct:20,maxTotalMarginPct:60});
 export const SCALP_LIVE_SCORE_TIER_MULTS=Object.freeze({B:0.5,'B+':0.75,A:1.0,'A+':1.25,S:1.4});
 export const SCALP_LIVE_LADDER_STEPS=Object.freeze([2,2,4,6]);
 /** SCALP_LIVE_CAPITAL_BASIS: AVAILABLE (default; the free margin now) or EQUITY (the account equity). Anything else = AVAILABLE,
@@ -576,8 +576,7 @@ export function scalpLiveExecConfig(env=process.env){
   pumpStrategy:SCALP_PUMP_STRATEGIES.REVERSAL,
   pumpImmediate:false,
   sweepDivTrade:false,
-  // 0.80 capShare on 40% ceiling (base A=32%): lets B(28.8%)/B+(32%)/A(32%)/A+(40%)/S(40%) differentiate without clamping A+/S,
-  // and lets 3 step-1 coins fit cleanly under the 90% total margin cap.
+  // 0.80 capShare on 20% ceiling (base A=16%): safe per-coin sizing for larger balances ($15k+) while preserving tier cap ratio.
   ladderCapShare:n('SCALP_LIVE_LADDER_CAP_SHARE',0.80,0.2,1.0),
   scoreTierMults:{...SCALP_LIVE_SCORE_TIER_MULTS},
   // Chronological 349-signal portfolio backtest (10d, H1/H2/leave-one-out verified):
