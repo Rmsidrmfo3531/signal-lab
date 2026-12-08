@@ -126,6 +126,7 @@ export function ladderReplayConfig(c={},{name=null}={}){
   scoreTierSizing:c.scoreTierSizing!==false,scoreTierMults:{...(c.scoreTierMults??SCALP_SCORE_TIER_MULTS)},scoreTiers:{...(c.scoreTiers??SCALP_SCORE_TIERS)},
   minScore:n(c.minScore,SCALP_SCORE_DEFAULTS.minScore),
   euShortMinScore:n(c.euShortMinScore,80),euBlockCounterTrend:sessionOn&&c.euBlockCounterTrend!==false,
+  blockBShort:c.blockBShort===true, // #487 (2026-12-08): B-grade SHORT blocked, B-grade LONG kept
   sides:Array.isArray(c.sides)?[...c.sides]:['LONG','SHORT'],
   maxOpen:n(c.maxOpen,0),maxSameSide:n(c.maxSameSide,0),maxOpenWhenAdding:n(c.maxOpenWhenAdding,0),
   symbolLossCooldownMin:n(c.symbolLossCooldownMin,120),symbolDailyMaxLosses:n(c.symbolDailyMaxLosses,2),
@@ -224,6 +225,8 @@ export function prepareReplaySignal(rec,cfg){
  // scalp_executor: EU 4H counter-trend block, then the EU short floor (both need the session weighting and the score gate).
  if(cfg.minScore>0&&cfg.euBlockCounterTrend&&session==='EUROPE'&&rec.withTrend===false)return {ok:false,reason:'EU_SESSION_AGAINST_TREND'};
  if(cfg.minScore>0&&cfg.sessionWeighting!==false&&direction==='SHORT'&&session==='EUROPE'&&cfg.euShortMinScore>cfg.minScore&&score<cfg.euShortMinScore)return {ok:false,reason:'EU_SESSION_SHORT_MIN_SCORE'};
+ // scalp_executor #487: a B-grade SHORT (score below the B+ tier) is skipped while B-grade LONG stays.
+ if(cfg.minScore>0&&cfg.blockBShort&&direction==='SHORT'&&score<(Number(cfg.scoreTiers?.['B+'])||75))return {ok:false,reason:'B_GRADE_SHORT_BLOCKED'};
  const planned=pos(rec.plan?.entry),entry=planned??pos(rec.candle?.close)??pos(rec.evidence?.close);
  if(!entry)return {ok:false,reason:'NO_ENTRY_PRICE'};
  // scalp_executor scalpAdaptiveLeverage on the recorded 5m ATR, never above the recorded leverage (the venue maximum).
@@ -797,6 +800,6 @@ const stripRows=(r,drop=[])=>{const out={...r};delete out.rows;for(const k of dr
 function publicConfig(c){
  const keys=['name','management','steps','capShare','spacingMinPct','spacingAtrMult','finalLineRoePct','tpNetPct','partialTrail','partialPct','trailPct','runnerMaxHoldMin',
   'maxHoldMin','fullStepMaxHoldMin','delayAdverse','delayMinStep','leverage','adaptiveLeverage','sessionEuMult','scoreTierSizing','scoreTierMults','scoreTiers','minScore',
-  'euShortMinScore','euBlockCounterTrend','sides','maxOpen','maxSameSide','maxOpenWhenAdding','symbolLossCooldownMin','symbolDailyMaxLosses','takerRate','reservePct','fundingRate'];
+  'euShortMinScore','euBlockCounterTrend','blockBShort','sides','maxOpen','maxSameSide','maxOpenWhenAdding','symbolLossCooldownMin','symbolDailyMaxLosses','takerRate','reservePct','fundingRate'];
  return Object.fromEntries(keys.map(k=>[k,c[k]]));
 }

@@ -214,9 +214,10 @@ test('portfolio rules: one position per coin, same-side cap with the deep-ladder
   assert.equal(skipped.SYMBOL_ALREADY_HELD, 1);
   assert.equal(skipped.MAX_OPEN_POSITIONS, 2, 'B is at step 2: C and D wait');
   assert.equal(skipped.SYMBOL_LOSS_COOLDOWN, 1);
-  // Testnet: no open cap, same side 4, the same loss cooldown.
+  // Testnet (#487 maxOpenWhenAdding 2, like scalp_executor): with no total cap (maxOpen 0) the deep-ladder limit only
+  // tightens the same side to 2, so short C waits and long D enters.
   const tn = applyPortfolioRules(rows, defaultReplayPackages().testnet);
-  assert.deepEqual(tn.rows.map(r => r.symbol), ['A', 'B', 'C', 'D']);
+  assert.deepEqual(tn.rows.map(r => r.symbol), ['A', 'B', 'D']);
   assert.equal(tn.skipped.SYMBOL_LOSS_COOLDOWN, 1);
   const side = applyPortfolioRules([0, 1, 2, 3, 4].map(i => row('S' + i, 'SHORT', t + i * M, t + H, 1)), defaultReplayPackages().testnet);
   assert.equal(side.rows.length, 4);
@@ -389,4 +390,10 @@ test('v1 call shape still works: simulateLadderReplay(sig with plan, bars, {tpNe
   assert.equal(s.finalLines + s.emergencyStops, 1);
   assert.ok(s.finalLineLossUSD < 0);
   assert.equal(kstParts(tSig).day, '2026-12-03');
+});
+
+test('replay follows #487: B-grade SHORT blocked when the config blocks it, B-grade LONG kept',()=>{
+ const src=fs.readFileSync(new URL('../daily_backtest.mjs',import.meta.url),'utf8');
+ assert.match(src,/cfg\.blockBShort&&direction==='SHORT'&&score<\(Number\(cfg\.scoreTiers\?\.\['B\+'\]\)\|\|75\)\)return \{ok:false,reason:'B_GRADE_SHORT_BLOCKED'\}/);
+ assert.equal(defaultReplayPackages().testnet.blockBShort,true);
 });
