@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {ScalpExecutor,scalpExecConfig,scalpSplits,planScalpOrder,scalpUniverse,scalpClientId,scalpSides,signedAmount,scalpAdaptiveLeverage,SCALP_EXEC_COSTS,SCALP_EXEC_SETTINGS} from '../scalp_executor.mjs';
 import {scalpEventText,scalpReasonKo} from '../scalp_telegram.mjs';
+import {journalLine} from '../scalp_journal.mjs';
 import {detectScalpReversal,SCALP_TIMEFRAMES} from '../scalp_reversal.mjs';
 import {BACKTEST_COSTS} from '../backtest.mjs';
 import {scalpDetailsHTML,scalpPositionCardHTML} from '../public/live_control.js';
@@ -2117,6 +2118,81 @@ test('Pillar 4: PostOnly-first profit exits (full fill, timeout->IOC, partial->I
   clock.t+=10000;v.mark=+(p.avg*1.0331).toFixed(2);
   await ex.reconcile();
   assert.equal(v.size,0,'high-profit runner exited on tightened 18% pullback at +31.5% Net ROE');
+ }
+});
+
+test('exit fill kind (2026-12-08): the PostOnly profit exit is journaled MAKER, its IOC rest IOC (no order changes)',async()=>{
+ const cfg={stopLossEnabled:false,scaleIn:false,makerExit:true,minProfitRoePct:16,partialTakeFrac:0,earlyFallbackMin:0};
+ const closeAll=async(ex,clock)=>{for(let i=0;i<4&&ex.store.open.length;i++){clock.t+=10000;await ex.reconcile()}};
+ // 1) The whole profit exit filled by the PostOnly order: MAKER (it was written MARKET before), no IOC order.
+ {
+  const v=venue(),clock={t:T0};
+  const basePlace=v.client.placeOrder;
+  v.client.placeOrder=async(p,opt)=>{
+   if(p.type==='LIMIT'&&p.timeInForce==='PostOnly'&&p.reduceOnly){
+    const q=Number(p.quantity);v.size=+(Math.max(0,v.size-q)).toFixed(8);
+    const o={orderId:'po-full',...p,status:'FILLED',executedQty:String(q),avgPrice:String(p.price)};
+    v.orders.set(o.orderId,o);v.calls.push({op:'order',...p});return {order:o};
+   }
+   return basePlace(p,opt);
+  };
+  const ex=make(v,{clock,config:{...cfg,makerExitWaitMs:50}});
+  ex.arm();assert.equal((await ex.scan()).entered,1);
+  const p=ex.store.open[0],qty=p.size;
+  clock.t+=10000;v.mark=+(p.avg*1.0185).toFixed(2); // >= +16 % net ROE
+  await ex.reconcile();
+  const exits=v.calls.filter(c=>c.op==='order'&&c.reduceOnly&&c.type==='LIMIT'); // the TAKE_PROFIT targets rest unfilled
+  assert.deepEqual(exits.map(c=>[c.type,c.timeInForce??null,Number(c.quantity)]),[['LIMIT','PostOnly',qty]],'one PostOnly order for the whole size');
+  await closeAll(ex,clock);
+  const row=ex.store.closed[0];
+  assert.equal(row.closeReason,'EARLY_TAKE_PROFIT');
+  assert.deepEqual(row.exitFills.map(f=>[f.kind,f.qty]),[['MAKER',qty]]);
+  assert.deepEqual(journalLine(row).exit.fills.map(f=>f.kind),['MAKER'],'trades.jsonl exit.fills.kind');
+  assert.equal(v.calls.filter(c=>c.op==='order'&&c.reduceOnly&&c.type!=='TAKE_PROFIT').length,1,'no other exit order');
+ }
+ // 2) PostOnly 40 % filled, cancelled after the wait, the rest by IOC: MAKER and IOC fills, each its own qty.
+ {
+  const v=venue(),clock={t:T0};
+  const basePlace=v.client.placeOrder,baseCancel=v.client.cancelOrder;
+  let part=0;
+  v.client.placeOrder=async(p,opt)=>{
+   if(p.type==='LIMIT'&&p.timeInForce==='PostOnly'&&p.reduceOnly){
+    part=+(Math.floor(Number(p.quantity)*0.4*100)/100).toFixed(2);v.size=+(Math.max(0,v.size-part)).toFixed(8);
+    const o={orderId:'po-part',...p,status:'PARTIALLY_FILLED',executedQty:String(part),avgPrice:String(p.price)};
+    v.orders.set(o.orderId,o);v.calls.push({op:'order',...p});return {order:o};
+   }
+   return basePlace(p,opt);
+  };
+  v.client.cancelOrder=async(s,oid,opt)=>{const o=v.orders.get(oid)||[...v.orders.values()].find(x=>x.clientOrderId===opt?.clientOrderId);if(o&&o.status==='PARTIALLY_FILLED')o.status='CANCELED';return baseCancel(s,oid)};
+  const ex=make(v,{clock,config:{...cfg,makerExitWaitMs:30}});
+  ex.arm();assert.equal((await ex.scan()).entered,1);
+  const p=ex.store.open[0],qty=p.size;
+  clock.t+=10000;v.mark=+(p.avg*1.0185).toFixed(2);
+  await ex.reconcile();
+  const exits=v.calls.filter(c=>c.op==='order'&&c.reduceOnly&&c.type==='LIMIT'); // the TAKE_PROFIT targets rest unfilled
+  const rest=+(qty-part).toFixed(2);
+  assert.deepEqual(exits.map(c=>[c.type,c.timeInForce??null,Number(c.quantity)]),[['LIMIT','PostOnly',qty],['LIMIT','IOC',rest]],'PostOnly first, then only the rest by IOC');
+  await closeAll(ex,clock);
+  const row=ex.store.closed[0];
+  assert.equal(row.closeReason,'EARLY_TAKE_PROFIT');
+  assert.deepEqual(row.exitFills.map(f=>[f.kind,f.qty]),[['MAKER',part],['IOC',rest]]);
+  const iocId=[...v.orders.values()].find(o=>o.timeInForce==='IOC').orderId;
+  assert.deepEqual(row.exitKinds,{'po-part':'MAKER',[iocId]:'IOC'});
+  assert.deepEqual(journalLine(row).exit.fills.map(f=>f.kind),['MAKER','IOC']);
+ }
+ // 3) makerExit off: the IOC profit exit alone, recorded IOC (a market close stays MARKET).
+ {
+  const v=venue(),clock={t:T0};
+  const ex=make(v,{clock,config:{...cfg,makerExit:false}});
+  ex.arm();assert.equal((await ex.scan()).entered,1);
+  const p=ex.store.open[0],qty=p.size;
+  clock.t+=10000;v.mark=+(p.avg*1.0185).toFixed(2);
+  await ex.reconcile();await closeAll(ex,clock);
+  assert.deepEqual(ex.store.closed[0].exitFills.map(f=>[f.kind,f.qty]),[['IOC',qty]]);
+  const v2=venue(),clock2={t:T0},ex2=make(v2,{clock:clock2,config:cfg});
+  ex2.arm();await ex2.scan();ex2.disarm();
+  assert.equal((await ex2.closeTestnetPosition(ex2.store.open[0].id,{sleep:async()=>{}})).ok,true);
+  assert.deepEqual(ex2.store.closed[0].exitFills.map(f=>f.kind),['MARKET'],'manual close: market order');
  }
 });
 

@@ -19,12 +19,16 @@ import {
   loadRecentScalpSignals,
   summarizeReplay,
   dailyBacktestView,
+  replaySizing,
+  shortLastStepUnits,
+  SHORT_HIGH_TIER_1X,
 } from '../daily_backtest.mjs';
 import {scalpExecConfig, scalpLiveExecConfig, SCALP_LIVE_LADDER_STEPS, SCALP_LIVE_SCORE_TIER_MULTS} from '../scalp_executor.mjs';
 import {TRADER_LADDER} from '../scalp_ladder.mjs';
 import {SCALP_SCORE_TIER_MULTS} from '../scalp_reversal.mjs';
 import {signalsPath} from '../scalp_journal.mjs';
 import {dailyBacktestHTML} from '../public/live_control.js';
+import {syntheticReplayInput} from './fixtures/daily_backtest_synthetic.mjs';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'daily-bt-'));
 const M = 60_000, H = 3600_000, B = 5 * M;
@@ -291,7 +295,7 @@ test('scheduler: 03:30 KST once a day on the day files, report split by side / s
     assert.equal(rep.packages.testnet.config.sessionEuMult, 0.5);
     assert.deepEqual(rep.liveConfig.steps, [...SCALP_LIVE_LADDER_STEPS]);
     const keys = rep.alternatives.map(a => a.key);
-    for (const k of ['conservative', 'extended', 'euHalf', 'shortSteps3', 'shortNo4hUp', 'shortHalf', 'euShortFloor80', 'shortNoDoubleDown', 'shortMinMove35']) assert.ok(keys.includes(k), k);
+    for (const k of ['conservative', 'extended', 'euHalf', 'shortSteps3', 'shortNo4hUp', 'shortHalf', 'euShortFloor80', 'shortNoDoubleDown', 'shortMinMove35', 'shortLastStep4', 'shortHighTier1x', 'shortRiskCombo']) assert.ok(keys.includes(k), k);
     assert.ok(!keys.includes('euShortFloorOff'), 'no alternative equal to the package itself');
     const floor80 = rep.alternatives.find(a => a.key === 'euShortFloor80');
     assert.equal(floor80.trades, 3, 'the #479 floor would leave GRASS out');
@@ -302,6 +306,9 @@ test('scheduler: 03:30 KST once a day on the day files, report split by side / s
     assert.match(sent[0], /2026-12-08/);
     assert.match(formatDailyBacktestTelegram(rep), /대안 비교/);
     assert.match(formatDailyBacktestTelegram(rep), /숏 2·2·4까지만/);
+    assert.match(sent[0], /- 숏 4단계 4단위 \(2·2·4·4\): 4건/);
+    assert.match(sent[0], /- 숏 S·A\+ 1\.0배: 4건/);
+    assert.match(sent[0], /- 숏 4단계 4단위 \+ S·A\+ 1\.0배 \(함께\): 4건/);
     assert.match(sent[0], /보유 24h\(4단계 체결 후 8h\)/);
     assert.match(sent[0], /유럽숏 하한 없음/);
     assert.doesNotMatch(sent[0], /유럽숏 0점/);
@@ -314,6 +321,8 @@ test('scheduler: 03:30 KST once a day on the day files, report split by side / s
     assert.match(html, /테스트넷 설정/);
     assert.match(html, /숏/);
     assert.match(html, /4H 상승 중 숏 금지/);
+    assert.match(html, /숏 4단계 4단위 \(2·2·4·4\)/);
+    assert.match(html, /숏 S·A\+ 1\.0배/);
     assert.match(html, /재생하지 못하는 실행기 동작/);
     assert.match(html, /보유 24시간\(4단계 체결 후 8시간\)/);
     assert.match(html, /유럽 숏 점수 하한 없음/);
@@ -457,4 +466,185 @@ test('replay follows #487: B-grade SHORT blocked when the config blocks it, B-gr
  const src=fs.readFileSync(new URL('../daily_backtest.mjs',import.meta.url),'utf8');
  assert.match(src,/cfg\.blockBShort&&direction==='SHORT'&&score<\(Number\(cfg\.scoreTiers\?\.\['B\+'\]\)\|\|75\)\)return \{ok:false,reason:'B_GRADE_SHORT_BLOCKED'\}/);
  assert.equal(defaultReplayPackages().testnet.blockBShort,true);
+});
+
+// ---- Short-risk alternatives (v4, 2026-12-08): replay comparison only, the executor and the packages unchanged -------------
+/** A walk through all three add levels (3 % spacing) against the trade, then a bar through the final line. */
+function deepWalk(direction, t0) {
+  const d = direction === 'SHORT' ? -1 : 1, out = [];
+  let px = 100;
+  for (let i = 0; i < 30; i++) {
+    const o = px;
+    px = d > 0 ? Math.max(91.0, px - 0.35) : Math.min(109.5, px + 0.35);
+    out.push(d > 0 ? {t: t0 + i * B, o, h: o + 0.05, l: px - 0.02, c: px} : {t: t0 + i * B, o, h: px + 0.02, l: o - 0.05, c: px});
+  }
+  out.push(d > 0 ? {t: t0 + 30 * B, o: px, h: px + 0.1, l: 80, c: 81} : {t: t0 + 30 * B, o: px, h: 125, l: px - 0.1, c: 124});
+  return out;
+}
+const AT = Date.parse('2026-12-07T01:00:30Z'), T0 = Math.floor(AT / B) * B; // no funding time inside the walk
+const ladderSig = (direction, extra = {}) => ({symbol: 'AAAUSDT', direction, at: AT, entry: 100, leverage: 10, spacingPct: 3, spacingSource: 'TEST', ...extra});
+const near = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-3, `${msg}: ${a} vs ${b}`);
+
+test('alternative shortLastStep4: the SHORT 4th step is 4 units of the package unit (2·2·4·4), LONG keeps 6; spacing and final line as the package', () => {
+  const live = defaultReplayPackages().live;
+  assert.deepEqual(live.steps, [2, 2, 4, 6], 'real-account steps today');
+  assert.deepEqual(shortLastStepUnits(live.steps, 4), [2, 2, 4, 4]);
+  assert.deepEqual(shortLastStepUnits([2, 2, 4], 4), [2, 2, 4], 'a last step of 4 or less stays');
+  assert.deepEqual(live.steps, [2, 2, 4, 6], 'the package steps are not changed');
+  const alt = {...live, stepsBySide: {SHORT: shortLastStepUnits(live.steps, 4)}};
+  const unit = 100 / 14; // A grade, outside the EU session: $100 for the whole 2·2·4·6 ladder
+  for (const direction of ['LONG', 'SHORT']) {
+    const sig = ladderSig(direction, {sizeMult: 1, score: 82, grade: 'A'});
+    const bars = deepWalk(direction, T0);
+    const base = simulateLadderReplay(sig, bars, live), r = simulateLadderReplay(sig, bars, alt);
+    for (const x of [base, r]) {
+      assert.equal(x.filled, 4, `${direction} all four steps filled`);
+      assert.equal(x.stepsPlanned, 4);
+      assert.equal(x.reason, 'FINAL_LINE', 'the line after the last step');
+      assert.equal(x.fundingUSD, 0);
+      // The final line is finalLineRoePct (75 %) of ROE on the average whatever the steps: gross loss = 0.75 x margin.
+      near(x.net + x.feeUSD + x.fundingUSD, -0.75 * x.marginUSD, `${direction} final line at -75 % ROE`);
+    }
+    assert.equal(r.budgetUSD, base.budgetUSD, 'same budget: the unit stays budget / 14');
+    assert.equal(r.spacingPct, base.spacingPct);
+    assert.deepEqual(r.fillTimes, base.fillTimes, 'same add levels and times');
+    near(base.marginUSD, 14 * unit, `${direction} package: 2+2+4+6 units`);
+    if (direction === 'LONG') assert.deepEqual(r, base, 'LONG: unchanged (6 units)');
+    else {
+      near(r.marginUSD, 12 * unit, 'SHORT: 2+2+4+4 units');
+      near(r.marginUSD - 8 * unit, 4 * unit, 'SHORT 4th step = 4 units');
+      near(base.marginUSD - 8 * unit, 6 * unit, 'package SHORT 4th step = 6 units');
+      assert.ok(r.net > base.net, 'a smaller last step loses less at the line');
+    }
+  }
+  // The ladder replay of the alternative with a spacing read from the bars: the same spacing as the package.
+  const sig = ladderSig('SHORT', {sizeMult: 1, score: 82, spacingPct: undefined, spacingSource: undefined});
+  const bars = [...flat(T0 - 20 * H, 240, 100), ...deepWalk('SHORT', T0)];
+  assert.equal(simulateLadderReplay(sig, bars, alt).spacingPct, simulateLadderReplay(sig, bars, live).spacingPct);
+});
+
+test('alternative shortHighTier1x: SHORT A+ / S at 1.0x, LONG S keeps 1.4x, every other grade and the packages unchanged', () => {
+  const pk = defaultReplayPackages(), live = pk.live;
+  assert.deepEqual(live.scoreTierMults, {B: 0.5, 'B+': 0.75, A: 1, 'A+': 1.25, S: 1.4}, 'real-account grade weights today');
+  const alt = {...live, tierMultsBySide: SHORT_HIGH_TIER_1X};
+  const scores = {B: 72, 'B+': 77, A: 82, 'A+': 87, S: 92};
+  for (const cfg of [live, pk.testnet]) {
+    const altCfg = {...cfg, tierMultsBySide: SHORT_HIGH_TIER_1X};
+    for (const [grade, score] of Object.entries(scores)) for (const session of ['ASIA', 'EUROPE', 'US']) {
+      const eu = session === 'EUROPE' ? cfg.sessionEuMult : 1;
+      // Without the alternative setting: grade weight x EU weight on both sides, as before (and as the executor).
+      for (const direction of ['LONG', 'SHORT', null]) {
+        const s = replaySizing(score, session, cfg, direction);
+        assert.deepEqual(s, replaySizing(score, session, cfg), 'the side does not matter without tierMultsBySide');
+        assert.equal(s.grade, grade);
+        assert.equal(s.tierMult, cfg.scoreTierMults[grade]);
+        assert.equal(s.sizeMult, +(cfg.scoreTierMults[grade] * eu).toFixed(4));
+      }
+      const L = replaySizing(score, session, altCfg, 'LONG'), S = replaySizing(score, session, altCfg, 'SHORT');
+      assert.deepEqual(L, replaySizing(score, session, cfg, 'LONG'), `LONG ${grade} unchanged`);
+      const want = grade === 'A+' || grade === 'S' ? 1 : cfg.scoreTierMults[grade];
+      assert.equal(S.tierMult, want, `SHORT ${grade}`);
+      assert.equal(S.sizeMult, +(want * eu).toFixed(4), `SHORT ${grade} ${session}: the EU weight still applies`);
+    }
+  }
+  assert.equal(replaySizing(92, 'ASIA', alt, 'LONG').tierMult, 1.4, 'LONG S 1.4x');
+  assert.equal(replaySizing(92, 'ASIA', alt, 'SHORT').tierMult, 1, 'SHORT S 1.0x');
+  assert.equal(replaySizing(87, 'ASIA', alt, 'SHORT').tierMult, 1, 'SHORT A+ 1.0x');
+  // Scoring off: no grade weight, nothing to replace.
+  assert.equal(replaySizing(92, 'ASIA', {...alt, scoreTierSizing: false}, 'SHORT').sizeMult, 1);
+  // Replay budget with the size worked out again (the scheduler drops the package's sizeMult for this alternative): the
+  // ladder is capped at 1 / capShare (1.25 on the real account), so LONG S 1.4x replays as $125, as the executor's planLadder.
+  const bars = flat(T0, 3, 100);
+  const budget = (direction, score, cfg) => simulateLadderReplay(ladderSig(direction, {score}), bars, cfg).budgetUSD;
+  assert.equal(budget('SHORT', 92, alt), 100);
+  assert.equal(budget('SHORT', 87, alt), 100);
+  assert.equal(budget('SHORT', 82, alt), 100);
+  assert.equal(budget('SHORT', 77, alt), 75);
+  assert.equal(budget('LONG', 92, alt), 125);
+  assert.equal(budget('LONG', 87, alt), 125);
+  assert.equal(budget('SHORT', 92, live), 125, 'package: SHORT S at the cap');
+  assert.equal(budget('SHORT', 87, live), 125, 'package: SHORT A+ 1.25x');
+});
+
+test('alternative shortRiskCombo: 2·2·4·4 and SHORT A+ / S 1.0x together; LONG unchanged', () => {
+  const live = defaultReplayPackages().live;
+  const combo = {...live, stepsBySide: {SHORT: shortLastStepUnits(live.steps, 4)}, tierMultsBySide: SHORT_HIGH_TIER_1X};
+  const S = ladderSig('SHORT', {score: 92}), L = ladderSig('LONG', {score: 92}), A = ladderSig('SHORT', {score: 82});
+  const sBars = deepWalk('SHORT', T0), lBars = deepWalk('LONG', T0);
+  const s0 = simulateLadderReplay(S, sBars, live), s1 = simulateLadderReplay(S, sBars, combo);
+  assert.equal(s0.budgetUSD, 125);
+  near(s0.marginUSD, 125, 'package SHORT S: 14 units of 125 / 14');
+  assert.equal(s1.budgetUSD, 100, 'S at 1.0x');
+  near(s1.marginUSD, 12 * 100 / 14, 'and the 4th step at 4 units');
+  near(s1.marginUSD - 8 * 100 / 14, 4 * 100 / 14, '4th step 4 units of 100 / 14');
+  assert.ok(s1.net > s0.net);
+  // Each part alone sits in between.
+  const onlySteps = simulateLadderReplay(S, sBars, {...live, stepsBySide: combo.stepsBySide});
+  const onlyTier = simulateLadderReplay(S, sBars, {...live, tierMultsBySide: SHORT_HIGH_TIER_1X});
+  near(onlySteps.marginUSD, 12 * 125 / 14, 'steps only');
+  near(onlyTier.marginUSD, 100, 'grade only');
+  assert.deepEqual(simulateLadderReplay(L, lBars, combo), simulateLadderReplay(L, lBars, live), 'LONG S unchanged (1.4x capped at 1.25, 6 units)');
+  const a0 = simulateLadderReplay(A, sBars, live), a1 = simulateLadderReplay(A, sBars, combo);
+  assert.equal(a1.budgetUSD, a0.budgetUSD, 'SHORT A: only the steps change');
+  near(a1.marginUSD, 12 * 100 / 14, 'SHORT A 2·2·4·4');
+});
+
+test('v4 report: the package results and the existing alternatives are those of v3 (seeded multi-step replay), the new three are reported like them', async () => {
+  const inp = syntheticReplayInput(20261208);
+  let clock = inp.now;
+  const sent = [];
+  const sched = new DailyBacktestScheduler({directory: null, fetchBars: inp.fetchBars, sendText: async t => sent.push(t), now: () => clock, sleep: async ms => { clock += ms; }});
+  const rep = await sched.runNow({notify: true, signals: inp.signals});
+  // Values made by the v3 code (main 9abe65d) on the same input: deep ladders and final lines included.
+  assert.deepEqual([rep.current.trades, rep.current.netUSD, rep.current.finalLines + rep.current.emergencyStops], [47, -999.51, 13]);
+  assert.deepEqual([rep.windowAll.trades, rep.windowAll.netUSD], [108, -2332.41]);
+  assert.deepEqual([rep.independent.current.trades, rep.independent.current.netUSD], [52, -1049.02]);
+  assert.deepEqual([rep.packages.testnet.current.trades, rep.packages.testnet.current.netUSD], [49, -939.82]);
+  assert.deepEqual(Object.fromEntries(Object.entries(rep.breakdownAll.bySteps).map(([k, v]) => [k, v.trades])), {1: 65, 2: 7, 3: 3, 4: 33});
+  assert.deepEqual(Object.fromEntries(Object.entries(rep.breakdownAll.byGrade).map(([k, v]) => [k, v.trades])), {S: 21, 'A+': 22, A: 30, 'B+': 24, B: 11});
+  const v3 = {
+    conservative: [47, -901.16, -2013.89, -951.65], extended: [47, -979.99, -2394.6, -1027.02], euHalf: [47, -928.71, -2099.07, -978.22],
+    shortSteps3: [47, -736.92, -1734.22, -786.43], shortNo4hUp: [44, -770.55, -1918.36, -820.06], shortHalf: [47, -735.59, -1716.44, -787.07],
+    longOnly: [27, -567.27, -1256.36, -621.26], euShortFloor80: [47, -999.51, -2278.46, -1049.02], shortNoDoubleDown: [43, -927.05, -1906.21, -976.56],
+    shortMinMove35: [27, -567.27, -1256.36, -621.26],
+  };
+  const got = Object.fromEntries(rep.alternatives.map(a => [a.key, [a.trades, a.netUSD, a.all.netUSD, a.independent14d.netUSD]]));
+  for (const [k, v] of Object.entries(v3)) assert.deepEqual(got[k], v, k);
+  assert.deepEqual(rep.alternatives.map(a => a.key).slice(-3), ['shortLastStep4', 'shortHighTier1x', 'shortRiskCombo']);
+  const ref = rep.alternatives.find(a => a.key === 'shortSteps3');
+  for (const key of ['shortLastStep4', 'shortHighTier1x', 'shortRiskCombo']) {
+    const a = rep.alternatives.find(x => x.key === key);
+    assert.deepEqual(Object.keys(a).sort(), Object.keys(ref).sort(), `${key}: 14 d, all, independent like the others`);
+    for (const part of [a.all, a.independent14d, a.independentAll]) assert.deepEqual(Object.keys(part).sort(), Object.keys(ref.all).sort());
+    assert.ok(a.trades > 0 && Number.isFinite(a.netUSD) && Number.isFinite(a.all.netUSD) && Number.isFinite(a.independentAll.netUSD));
+    assert.notEqual(a.all.netUSD, rep.windowAll.netUSD, `${key} differs from the package on deep shorts / high grades`);
+  }
+  assert.equal(got.shortLastStep4[0] + got.shortHighTier1x[0] + got.shortRiskCombo[0], 3 * 47);
+  // Telegram and the #live screen list them as the others.
+  assert.equal(sent.length, 1);
+  for (const label of ['숏 4단계 4단위 (2·2·4·4)', '숏 S·A+ 1.0배', '숏 4단계 4단위 + S·A+ 1.0배 (함께)']) {
+    assert.ok(sent[0].includes(`  - ${label}: `), label);
+    assert.ok(dailyBacktestHTML(dailyBacktestView(sched.status())).includes(label), label);
+  }
+  assert.doesNotMatch(sent[0], /undefined|NaN/);
+});
+
+test('v4: a v3 report is replaced once, 3 minutes after a start (catch-up), with the new alternatives', async () => {
+  const dir = tmp();
+  try {
+    writeDayFixture(dir);
+    fs.writeFileSync(path.join(dir, DAILY_BACKTEST_FILE), JSON.stringify({lastRunDayKst: '2026-12-08', lastReport: {ok: true, version: 3, dayKst: '2026-12-08', signalsLoaded: 6, replayed: 4, alternatives: []}}));
+    let clock = Date.parse('2026-12-08T01:00:00Z');
+    const sched = new DailyBacktestScheduler({directory: dir, fetchBars: async (sym, s, e) => barsFor(sym, s, e), now: () => clock, sleep: async ms => { clock += ms; }});
+    assert.equal(DAILY_BACKTEST_VERSION, 4);
+    assert.equal(sched.opts.catchUpDelayMs, 180_000);
+    assert.equal(sched.needsCatchUp(), true);
+    const rep = await sched.catchUp();
+    assert.equal(sched.status().catchUp.reason, 'VERSION');
+    assert.equal(rep.version, 4);
+    assert.ok(rep.alternatives.some(a => a.key === 'shortRiskCombo'));
+    assert.equal(await sched.catchUp(), null, 'once');
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
 });

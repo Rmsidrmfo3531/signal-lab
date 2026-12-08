@@ -12,6 +12,8 @@
 // grade / ladder step with the final-line count and loss, fees and funding, 7d / 14d / all, and the short-side variants.
 // v3 (2026-12-08): the 8 h full-step cap counts from the last fill (scalp_ladder ladderHoldDeadline, as the executor), and
 // the EU short floor follows the executor default (0 = off); the alternative compares the floor the other way round.
+// v4 (2026-12-08): three short-risk alternatives (shortLastStep4 2·2·4·4, shortHighTier1x SHORT A+/S at 1.0x, and both);
+// the package results do not change (the version makes the server run the replay once again after a start).
 import fs from 'node:fs';
 import path from 'node:path';
 import {scoreScalpSetup,scalpScoreGrade,SCALP_SCORE_DEFAULTS,SCALP_SCORE_TIERS,SCALP_SCORE_TIER_MULTS} from './scalp_reversal.mjs';
@@ -22,7 +24,7 @@ import {SCALP_EXEC_COSTS,scalpExecConfig,scalpLiveExecConfig,scalpAdaptiveLevera
 const KST_MS=9*3600_000,MIN=60_000,HOUR=3600_000,DAY=86400_000,BAR_MS=5*MIN,FUNDING_MS=8*HOUR;
 export const DAILY_BACKTEST_FILE='daily-backtest-state.json';
 /** Bumped when the loader or the replay changes: a report made by another version is replaced once after a start. */
-export const DAILY_BACKTEST_VERSION=3;
+export const DAILY_BACKTEST_VERSION=4;
 /** Normalized budget: the whole ladder of an A-grade entry outside the EU session = $100 margin. */
 export const REPLAY_BASE_BUDGET_USD=100;
 export const DAILY_BACKTEST_DEFAULTS=Object.freeze({
@@ -155,13 +157,25 @@ export function replayParams(opts={}){
  if(opts?.partialPct!=null&&opts.partialTrail==null)base.partialTrail=Number(opts.partialPct)>0&&Number(opts.partialPct)<100;
  return base;
 }
-/** Grade, tier multiplier and the ladder size multiplier (grade x EU session) of a signal, as scalp_executor #ladderPlan. */
-export function replaySizing(score,session,cfg){
+/** Alternative shortHighTier1x / shortRiskCombo (replay only): SHORT A+ and S at the A multiplier 1.0. */
+export const SHORT_HIGH_TIER_1X=Object.freeze({SHORT:Object.freeze({'A+':1,S:1})});
+/** The ladder steps with the last one at most `units` (alternative shortLastStep4: 2·2·4·6 -> 2·2·4·4). */
+export function shortLastStepUnits(steps,units=4){
+ const s=(Array.isArray(steps)?steps:[]).map(Number);
+ return s.length?[...s.slice(0,-1),Math.min(s.at(-1),units)]:s;
+}
+/** Grade, tier multiplier and the ladder size multiplier (grade x EU session) of a signal, as scalp_executor #ladderPlan.
+ * cfg.tierMultsBySide (replay alternatives only, no executor setting) replaces the grade multiplier of one side's grades,
+ * e.g. {SHORT:{'A+':1,S:1}}; without it (every executor package) the result is the executor's. */
+export function replaySizing(score,session,cfg,direction=null){
  const grade=Number.isFinite(Number(score))?scalpScoreGrade(score,{minScore:cfg.minScore,scoreTiers:cfg.scoreTiers}):null;
  const tier=scalpScoreTierMultiplier(score,{scoreTierSizing:cfg.scoreTierSizing,scoreTierMults:cfg.scoreTierMults,minScore:cfg.minScore,scoreTiers:cfg.scoreTiers});
+ const sideOver=direction?cfg.tierMultsBySide?.[direction]:null;
+ const over=tier.active&&sideOver?pos(sideOver[tier.tier]):null;
+ const tierMult=tier.active?(over??tier.mult):1;
  const euMult=session==='EUROPE'&&cfg.sessionWeighting!==false?Number(cfg.sessionEuMult)||1:1;
- const sizeMult=+((tier.active?tier.mult:1)*euMult).toFixed(4);
- return {grade,tierMult:tier.active?tier.mult:1,euMult,sizeMult};
+ const sizeMult=+(tierMult*euMult).toFixed(4);
+ return {grade,tierMult,euMult,sizeMult};
 }
 
 // ---- Signal files ----------------------------------------------------------------------------------------------------
@@ -234,7 +248,7 @@ export function prepareReplaySignal(rec,cfg){
  // scalp_executor scalpAdaptiveLeverage on the recorded 5m ATR, never above the recorded leverage (the venue maximum).
  let leverage=scalpAdaptiveLeverage({atr:pos(rec.atr),price:entry,baseLeverage:cfg.leverage,config:{adaptiveLeverage:cfg.adaptiveLeverage}});
  if(pos(rec.plan?.leverage))leverage=Math.min(leverage,Math.floor(Number(rec.plan.leverage)));
- const sizing=replaySizing(score,session,cfg);
+ const sizing=replaySizing(score,session,cfg,direction);
  const trend4h=rec.trend4h??(rec.withTrend===true?(direction==='LONG'?'up':'down'):rec.withTrend===false?(direction==='LONG'?'down':'up'):null);
  return {ok:true,sig:{key:sigKey(rec),symbol:rec.symbol,direction,at,barAt:num(rec.barAt),entry,leverage:Math.max(1,leverage),score,grade:sizing.grade,
   tierMult:sizing.tierMult,euMult:sizing.euMult,sizeMult:sizing.sizeMult,session,trend4h,btcTrend4h:rec.btcTrend4h??null,movePct:num(rec.evidence?.movePct),withTrend:rec.withTrend??null,kind:rec.kind,venue:rec.venue,
@@ -296,7 +310,9 @@ export const entryMatchesBar=(entry,bar)=>Boolean(bar)&&entry>=bar.l*0.97&&entry
  * (3rd / 4th held back on a strong adverse candle), the final line (-finalLineRoePct % ROE; before every step it is the
  * executor's EMERGENCY_ROE_STOP), then TP at average + tpNetPct % net (with an add in the same bar only when the close
  * is beyond it), a partial TP (partialPct %) leaves a runner on a fee-net breakeven stop trailing trailPct % from the peak.
- * Fees: taker on every fill, funding every 8 h on the open notional. reason OPEN = still open when the bars end at now. */
+ * Fees: taker on every fill, funding every 8 h on the open notional. reason OPEN = still open when the bars end at now.
+ * Alternatives only: cfg.stepsBySide[side] replaces that side's steps on the same unit (budget / all units of cfg.steps),
+ * cfg.sideMult[side] scales that side's budget, cfg.tierMultsBySide (replaySizing) its grade multipliers. */
 export function simulateLadderReplay(sig,bars,opts={}){
  const cfg=replayParams(opts);
  const dir=dirOf(sig?.direction);
@@ -305,7 +321,7 @@ export function simulateLadderReplay(sig,bars,opts={}){
  const at=Number(sig.at)||0,session=sig.session??sessionOfTs(at);
  const lev=Math.max(1,Math.min(cfg.leverage,pos(sig.leverage)??pos(sig.plan?.leverage)??cfg.leverage));
  const sp=pos(sig.spacingPct)&&sig.spacingSource?{pct:Number(sig.spacingPct),source:sig.spacingSource}:replaySpacing(sig,bars,cfg,lev);
- const sizeMult=num(sig.sizeMult)??replaySizing(num(sig.score)??num(sig.score?.score),session,cfg).sizeMult;
+ const sizeMult=num(sig.sizeMult)??replaySizing(num(sig.score)??num(sig.score?.score),session,cfg,sig.direction).sizeMult;
  const sideMult=num(cfg.sideMult?.[sig.direction])??1;
  const budget=REPLAY_BASE_BUDGET_USD*Math.min(sizeMult*sideMult,cfg.capShare>0?1/cfg.capShare:Infinity);
  const baseSteps=cfg.steps,steps=Array.isArray(cfg.stepsBySide?.[sig.direction])?cfg.stepsBySide[sig.direction]:baseSteps;
@@ -698,10 +714,11 @@ export class DailyBacktestScheduler{
 
    // Alternatives on the real-account package (same signals, same portfolio rules): v1's three and the short limits.
    const base=pk.live;
+   const shortLast4=shortLastStepUnits(base.steps,4);
    const altSpecs=[
     {key:'conservative',label:'보수형 (TP 0.6% · 50% · 0.8%)',cfg:{...base,tpNetPct:0.6,partialPct:50,trailPct:0.8,partialTrail:true}},
     {key:'extended',label:'확장형 (TP 1.0% · 30% · 0.5%)',cfg:{...base,tpNetPct:1.0,partialPct:30,trailPct:0.5,partialTrail:true}},
-    {key:'euHalf',label:'유럽축소 (유럽 0.5x)',cfg:{...base,sessionEuMult:0.5}},
+    {key:'euHalf',label:'유럽축소 (유럽 0.5x)',cfg:{...base,sessionEuMult:0.5},resize:true},
     {key:'shortSteps3',label:`숏 ${base.steps.slice(0,3).join('·')}까지만 (4단계 없음)`,cfg:{...base,stepsBySide:{SHORT:base.steps.slice(0,3)}}},
     {key:'shortNo4hUp',label:'4H 상승 중 숏 금지',cfg:base,filter:s=>!(s.direction==='SHORT'&&s.trend4h==='up')},
     {key:'shortHalf',label:'숏 비중 0.5x',cfg:{...base,sideMult:{SHORT:0.5}}},
@@ -712,10 +729,18 @@ export class DailyBacktestScheduler{
     {key:euFloorAlt.key,label:euFloorAlt.label,cfg:{...base,euShortMinScore:euFloorAlt.euShortMinScore},list:sel.liveEuFloorAlt.signals},
     {key:'shortNoDoubleDown',label:'숏: 코인·BTC 4H 모두 하락이면 금지',cfg:base,filter:s=>!(s.direction==='SHORT'&&s.trend4h==='down'&&s.btcTrend4h==='down')},
     {key:'shortMinMove35',label:'숏 급변 3.5% 미만 금지',cfg:base,filter:s=>!(s.direction==='SHORT'&&Number(s.movePct)<3.5)},
+    // Short risk (2026-12-08, testnet trades since 11-28: 4-step shorts 7 wins +$144 / 7 losses −$1,175; shorts with the
+    // largest trend bonus 157 trades PF 0.96; 35 of the 36 S-grade trades were shorts). Replay comparison only, never applied.
+    // The short ladder keeps the package's unit (budget / all units of base.steps), as shortSteps3: only the last step's
+    // units change; the spacing and the final line (finalLineRoePct on the average) do not depend on the steps.
+    {key:'shortLastStep4',label:`숏 ${shortLast4.length}단계 4단위 (${shortLast4.join('·')})`,cfg:{...base,stepsBySide:{SHORT:shortLast4}}},
+    {key:'shortHighTier1x',label:'숏 S·A+ 1.0배',cfg:{...base,tierMultsBySide:SHORT_HIGH_TIER_1X},resize:true},
+    {key:'shortRiskCombo',label:`숏 ${shortLast4.length}단계 4단위 + S·A+ 1.0배 (함께)`,cfg:{...base,stepsBySide:{SHORT:shortLast4},tierMultsBySide:SHORT_HIGH_TIER_1X},resize:true},
    ];
    const altRows=[];
    const alternatives=altSpecs.map(spec=>{
-    const list=(spec.list||sel.live.signals).filter(spec.filter||(()=>true)).map(s=>spec.key==='euHalf'?{...s,sizeMult:undefined}:s);
+    // resize: the size multiplier is worked out again with the alternative's settings (else the package's is kept).
+    const list=(spec.list||sel.live.signals).filter(spec.filter||(()=>true)).map(s=>spec.resize?{...s,sizeMult:undefined}:s);
     const {rows}=replay(list,spec.cfg);
     const taken=applyPortfolioRules(rows,spec.cfg).rows;
     const s14=summarizeReplay(taken.filter(r=>r.at>=cut.d14)),sAll=summarizeReplay(taken);

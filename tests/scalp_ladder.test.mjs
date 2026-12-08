@@ -580,6 +580,86 @@ test('#ladderTakeProfit tries PostOnly maker first when makerExit !== false and 
  }
 });
 
+test('exit fill kind (2026-12-08): a PostOnly take-profit fill is journaled MAKER, its IOC remainder IOC, a market close MARKET; the orders are the same',async()=>{
+ const tpOf=p=>ladderTpPrice({direction:'LONG',avg:p.avg,takerRate:.0006,tpNetPct:.8,reservePct:p.ladder.reservePct,tickSize:'0.01'});
+ // 1) The whole take-profit filled by the PostOnly order: one MAKER fill (it was written MARKET before).
+ {
+  const {v,clock,ex,p}=await opened({config:{makerExit:true,makerExitWaitMs:40}});
+  const qty=p.size,origPlace=v.client.placeOrder,exits=[];
+  v.client.placeOrder=async(o,opt)=>{
+   if(o.reduceOnly){exits.push({type:o.type,tif:o.timeInForce??null,qty:o.quantity,cid:o.clientOrderId});
+    if(o.timeInForce==='PostOnly'){const cur=v.st('SOL-USDT');cur.amt=0;const mk={orderId:'mk1',...o,status:'FILLED',executedQty:o.quantity,avgPrice:o.price};v.orders.set(mk.orderId,mk);return {order:mk}}}
+   return origPlace(o,opt);
+  };
+  setMark(v,'SOLUSDT',tpOf(p));
+  clock.t+=10000;await ex.reconcile();
+  assert.deepEqual(exits.map(x=>[x.type,x.tif]),[['LIMIT','PostOnly']],'one PostOnly order, no IOC, no market order');
+  const row=ex.store.closed[0];
+  assert.equal(row.closeReason,'LADDER_TAKE_PROFIT');
+  assert.deepEqual(row.exitFills.map(f=>[f.kind,f.qty]),[['MAKER',qty]]);
+  assert.deepEqual(row.exitKinds,{mk1:'MAKER'});
+  assert.deepEqual(journalLine(row).exit.fills.map(f=>f.kind),['MAKER'],'trades.jsonl exit.fills.kind');
+ }
+ // 2) PostOnly partly filled, cancelled after the wait, the rest by IOC: one MAKER fill and one IOC fill, each its own qty.
+ {
+  const {v,clock,ex,p}=await opened({config:{makerExit:true,makerExitWaitMs:30}});
+  const total=p.size,part=+(Math.floor(total*40)/100).toFixed(2),rest=+(total-part).toFixed(2);
+  const origPlace=v.client.placeOrder,exits=[];let resting=null;
+  v.client.placeOrder=async(o,opt)=>{
+   if(o.reduceOnly){exits.push({type:o.type,tif:o.timeInForce??null,qty:Number(o.quantity)});
+    if(o.timeInForce==='PostOnly'){const cur=v.st('SOL-USDT');cur.amt=+(cur.amt-part).toFixed(8);resting={orderId:'mk2',...o,status:'PARTIALLY_FILLED',executedQty:String(part),avgPrice:o.price};v.orders.set('mk2',resting);return {order:resting}}}
+   return origPlace(o,opt);
+  };
+  v.client.cancelOrder=async()=>{if(resting)resting.status='CANCELED';return {order:resting}};
+  setMark(v,'SOLUSDT',tpOf(p));
+  clock.t+=10000;await ex.reconcile();
+  assert.deepEqual(exits.map(x=>[x.type,x.tif,x.qty]),[['LIMIT','PostOnly',total],['LIMIT','IOC',rest]],'PostOnly first, then the unfilled rest by IOC');
+  const row=ex.store.closed[0];
+  assert.equal(row.closeReason,'LADDER_TAKE_PROFIT');
+  assert.deepEqual(row.exitFills.map(f=>[f.kind,f.qty]),[['MAKER',part],['IOC',rest]]);
+  const iocId=[...v.orders.values()].find(o=>o.timeInForce==='IOC').orderId;
+  assert.deepEqual(row.exitKinds,{mk2:'MAKER',[iocId]:'IOC'});
+  assert.deepEqual(journalLine(row).exit.fills.map(f=>f.kind),['MAKER','IOC']);
+ }
+ // 3) PostOnly refused by the venue: the IOC order alone, recorded IOC.
+ {
+  const {v,clock,ex,p}=await opened({config:{makerExit:true,makerExitWaitMs:30}});
+  const origPlace=v.client.placeOrder;
+  v.client.placeOrder=async(o,opt)=>{if(o.reduceOnly&&o.timeInForce==='PostOnly')throw Object.assign(Error('PostOnly would cross book'),{code:'VENUE_ERROR_101415'});return origPlace(o,opt)};
+  setMark(v,'SOLUSDT',tpOf(p));
+  clock.t+=10000;await ex.reconcile();
+  assert.deepEqual(ex.store.closed[0].exitFills.map(f=>[f.kind,f.qty]),[['IOC',p.filled]]);
+ }
+ // 4) A PostOnly order left without a final state (its cancel lost) fills later: still MAKER when the trade is finished.
+ {
+  const {v,clock,ex,p}=await opened({config:{makerExit:true,makerExitWaitMs:20}});
+  const qty=p.size,origPlace=v.client.placeOrder;let resting=null;
+  v.client.placeOrder=async(o,opt)=>{if(o.reduceOnly&&o.timeInForce==='PostOnly'){resting={orderId:'mk4',...o,status:'NEW',executedQty:'0'};v.orders.set('mk4',resting);return {order:resting}}return origPlace(o,opt)};
+  v.client.getOrder=async(s,{orderId,clientOrderId})=>({order:[...v.orders.values()].find(o=>orderId?o.orderId===orderId:o.clientOrderId===clientOrderId)??null});
+  v.client.cancelOrder=async()=>{throw Object.assign(Error('timeout'),{code:'NETWORK_UNREACHABLE'})}; // cancel lost: state stays NEW
+  setMark(v,'SOLUSDT',tpOf(p));
+  clock.t+=10000;await ex.reconcile();
+  assert.ok(p.ladder.exit?.maker,'the PostOnly order is still tracked');
+  assert.deepEqual(p.exitKinds,{mk4:'MAKER'},'noted when its first answer was read');
+  // It filled meanwhile; the position is flat at the next two checks and the trade is finished.
+  resting.status='FILLED';resting.executedQty=String(qty);resting.avgPrice=resting.price;v.st('SOL-USDT').amt=0;
+  for(let i=0;i<3&&ex.store.open.length;i++){clock.t+=10000;await ex.reconcile()}
+  assert.equal(ex.store.open.length,0);
+  assert.deepEqual(ex.store.closed[0].exitFills.map(f=>[f.kind,f.qty]),[['MAKER',qty]]);
+ }
+ // 5) The final line closes by a market order: MARKET, as before.
+ {
+  const {v,clock,ex,p}=await opened({config:{makerExit:true,makerExitWaitMs:20}});
+  const line=p.avg*(1-.75/p.leverage);
+  setMark(v,'SOLUSDT',below(line));
+  clock.t+=10000;await ex.reconcile();
+  const row=ex.store.closed[0];
+  assert.ok(['EMERGENCY_ROE_STOP','LADDER_FINAL_LINE'].includes(row.closeReason),row.closeReason);
+  assert.deepEqual(row.exitFills.map(f=>f.kind),['MARKET']);
+  assert.equal(row.exitKinds,undefined,'nothing noted for a market close');
+ }
+});
+
 test('TRADER_LADDER grade-tier sizing (Option 1): B 0.75x / B+ 0.9x / A 1.0x / A+ 1.2x / S 1.4x scales initial margin under maxCapUSD',async()=>{
  const base={symbolCapUSD:1000,maxCapUSD:2000,leverage:10,price:100,quantityStep:'0.01',minQty:0.01,minNotional:2};
  const byMult=Object.fromEntries([0.75,0.9,1,1.2,1.4].map(m=>[m,planLadder({...base,sizeMult:m})]));
