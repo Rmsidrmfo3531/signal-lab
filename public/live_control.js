@@ -1227,8 +1227,12 @@ export function testnetSummaryHTML(st,{scalpOnly=false,open=[],budget=null}={}){
   :`<p class="copy-split tn-split">신호 <b class="${tnCls(s.netUSD)}">${tnMoney(s.netUSD??0)}</b> (${esc(s.trades??0)}건) · 단타 <b class="${tnCls(c.netUSD)}">${tnMoney(c.netUSD??0)}</b> (${esc(c.trades??0)}건)${sweepPart}</p>`;
  const todayTrades=Number(a.todayTrades)||0,todayWins=Number(a.todayWins)||0,todayLosses=Math.max(0,todayTrades-todayWins);
  const todayNetPart=todayTrades&&fin(a.todayNetUSD)?` · <b class="${tnCls(a.todayNetUSD)}">${tnMoney(a.todayNetUSD)}</b>`:'';
+ const realizedVal=a.trades&&fin(a.netUSD)?Number(a.netUSD):0;
+ const totalPnl=unrealized!==null&&(a.trades>0||open.length>0)?+(realizedVal+unrealized).toFixed(2):null;
+ const totalSub=unrealized===null?'미실현 확인 중':`실현 ${a.trades&&fin(a.netUSD)?tnMoney(a.netUSD):'$0.00'} + 미실현 ${unrealized===0?'$0.00':tnMoney(unrealized)}${priced.length<open.length?' · 일부 미확인':''}`;
  return `<div><span>누적 실현 손익 (수수료 반영)</span><strong class="${tnCls(a.netUSD)}">${a.trades?tnMoney(a.netUSD):'—'}</strong>${scaledCap}</div>
  <div><span>미실현 손익 합계</span><strong class="${tnCls(unrealized)}">${unrealized===0?'$0.00':tnMoney(unrealized)}</strong><small>${coverage}${profitSource}</small></div>
+ <div><span>총 손익 (실현+미실현)</span><strong class="${tnCls(totalPnl)}">${totalPnl===null?'—':totalPnl===0?'$0.00':tnMoney(totalPnl)}</strong><small>${totalSub}</small></div>
  <div><span>오늘 매매 (KST 00~24시)</span><strong>${esc(todayTrades)}건</strong><small>${esc(todayWins)}승 ${esc(todayLosses)}패${todayNetPart}</small></div>
  <div><span>거래</span><strong>${esc(a.trades??0)}건</strong><small>${esc(a.wins??0)}승 ${esc((a.trades??0)-(a.wins??0))}패</small></div>
  <div><span>승률</span><strong>${fin(a.winRatePct)?Number(a.winRatePct).toFixed(1)+'%':'—'}</strong></div>
