@@ -101,7 +101,7 @@ test('#real 패널: 보유 중 목록·진입·건너뜀 이유가 패널 안에
 
 test('최근 종료 단타 행: 추매 횟수(최종 단계)와 종료 사유 한국어 라벨; 카피 행은 그대로',()=>{
  const sc={symbol:'ARIAUSDT',direction:'LONG',openedAt:NOW-7200e3,closedAt:NOW-1000,adds:2,ladder:{filled:3,units:[2,2,4,8]},closeReason:'LADDER_TAKE_PROFIT',closeReasonKo:'사다리 익절',netUSD:0.5,netSource:'EXCHANGE'};
- assert.ok(liveScalpCloseHTML(sc,SETTINGS).includes('추매 2회 · 최종 3/4 단계<span class="ls-close-why"> · '));
+ assert.ok(liveScalpCloseHTML(sc,SETTINGS).includes('<span class="ls-close-step">추매 2회 · 최종 3/4 단계</span><span class="ls-close-why">'));
  assert.ok(liveScalpCloseHTML(sc,SETTINGS).includes('>사다리 익절</span>'));
  // Without closeReasonKo the glossary label is used; without adds the ladder's filled − 1.
  const fl=liveScalpCloseHTML({closeReason:'LADDER_FINAL_LINE',ladder:{filled:4,units:[2,2,4,8]}},SETTINGS);
