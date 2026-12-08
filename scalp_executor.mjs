@@ -4569,8 +4569,10 @@ export class ScalpExecutor{
   const n=list.length,scaled=list.map(x=>({x,net:(Number(x.netUSD)||0)*this.#displayScaleFor(x)}));
   const wins=scaled.filter(r=>r.net>0),gross=wins.reduce((t,r)=>t+r.net,0),loss=-scaled.filter(r=>r.net<0).reduce((t,r)=>t+r.net,0);
   const today=kstDay(this.now()),reasons={};for(const x of list)reasons[x.closeReason]=(reasons[x.closeReason]||0)+1;
+  const todayRows=scaled.filter(r=>kstDay(r.x.closedAt)===today);
   return {trades:n,wins:wins.length,grossProfitUSD:+gross.toFixed(2),grossLossUSD:+loss.toFixed(2),winRatePct:n?+(wins.length/n*100).toFixed(1):null,profitFactor:loss>0?+(gross/loss).toFixed(2):null,netUSD:+scaled.reduce((t,r)=>t+r.net,0).toFixed(2),
-   todayNetUSD:+scaled.filter(r=>kstDay(r.x.closedAt)===today).reduce((t,r)=>t+r.net,0).toFixed(2),closeReasons:reasons};
+   todayTrades:todayRows.length,todayWins:todayRows.filter(r=>r.net>0).length,
+   todayNetUSD:+todayRows.reduce((t,r)=>t+r.net,0).toFixed(2),closeReasons:reasons};
  }
  #scoreSummary(){
   const minScore=Number(this.config.minScore??SCALP_SCORE_DEFAULTS.minScore)||SCALP_SCORE_DEFAULTS.minScore;
