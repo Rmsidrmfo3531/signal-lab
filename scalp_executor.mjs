@@ -4449,7 +4449,8 @@ export class ScalpExecutor{
   // position on this coin). Kept below, once the position has left the open list (#sweepPendingCancels).
   const failedExits=[];
   for(const id of exits){try{await cl.cancelOrder(vs,id)}catch(e){failedExits.push({id:String(id),kind:p.stopIds.includes(id)?'SL':'TP',error:String(e?.code||e?.message||e)})}}
-  for(const id of ids){try{const o=orderOf(await cl.getOrder(vs,{orderId:id})),q=pos(o?.executedQty),price=pos(o?.avgPrice);if(q&&price)fills.push({id,qty:q,price,status:o?.status})}catch{}}
+  let stopOrderFilled=false;const tpOrderFilledIds=new Set();
+  for(const id of ids){try{const o=orderOf(await cl.getOrder(vs,{orderId:id})),st=String(o?.status||'').toUpperCase(),q=pos(o?.executedQty),price=pos(o?.avgPrice);if(st==='FILLED'){if(p.stopIds.includes(id))stopOrderFilled=true;if(targets.has(id))tpOrderFilledIds.add(targets.get(id))}if(q&&price)fills.push({id,qty:q,price,status:o?.status})}catch{}}
   // Journal: fill prices count as excursions; target fills replace the price seen on the reconcile.
   p.tpFills??=[null,null,null];
   const byTarget=new Map();
@@ -4458,13 +4459,33 @@ export class ScalpExecutor{
   }}
   for(const [i,g] of byTarget)p.tpFills[i]={...(p.tpFills[i]||{}),at:p.tpFills[i]?.at??this.now(),price:Number((g.notional/g.qty).toPrecision(12)),qty:g.qty,seen:'ORDER'};
   p.exitFills=fills.map(f=>({kind:p.stopIds.includes(f.id)?'STOP':targets.has(f.id)?'TP'+(targets.get(f.id)+1):'MARKET',price:f.price,qty:f.qty}));
-  const stopFilled=fills.some(f=>p.stopIds.includes(f.id)),tpFilled=byTarget.size,placed=p.parts.filter(q=>q>0).length;
-  const allTargets=p.addTargets?.length?[...byTarget.values()].reduce((n,g)=>n+g.qty,0)>=p.filled-Number(p.quantityStep)/2:tpFilled>=placed;
-  const reason=forced||p.exitReason||(stopFilled?(p.breakevenMoved?'BREAKEVEN_STOP':'STOP'):allTargets?'ALL_TARGETS':'EXTERNAL');
-  // Estimate: the fills read back, any rest at the last price seen (or the stop); taker fee both ways.
   const dir=dirOf(p.direction);
   let out=fills.reduce((t,f)=>t+f.qty,0),gross=fills.reduce((t,f)=>t+dir*(f.price-p.avg)*f.qty,0),exitNotional=fills.reduce((t,f)=>t+f.price*f.qty,0);
-  const rest=Math.max(0,p.filled-out);if(rest>1e-12){const px=pos(await withTimeout(this.priceOf(p.symbol,vs),3000))??p.mark??p.stop;gross+=dir*(px-p.avg)*rest;exitNotional+=px*rest;out+=rest}
+  const rest=Math.max(0,p.filled-out);
+  const fallbackPx=rest>1e-12?(pos(await withTimeout(this.priceOf(p.symbol,vs),3000))??p.mark??p.stop):null;
+  if(rest>1e-12){const px=fallbackPx;gross+=dir*(px-p.avg)*rest;exitNotional+=px*rest;out+=rest}
+  const stopFilled=fills.some(f=>p.stopIds.includes(f.id))||stopOrderFilled,tpFilled=byTarget.size,placed=p.parts.filter(q=>q>0).length;
+  const allTargets=p.addTargets?.length?[...byTarget.values()].reduce((n,g)=>n+g.qty,0)>=p.filled-Number(p.quantityStep)/2:(placed>0&&(tpFilled>=placed||tpOrderFilledIds.size>=placed));
+  // BingX testnet often returns empty executedQty/avgPrice on triggered STOP_MARKET / TP orders; infer STOP or ALL_TARGETS
+  // when fills are empty and an active exchange stop/TP order was reached so it is not mislabeled as EXTERNAL (manual close).
+  let stopInferred=false,tpInferred=false;
+  if(!forced&&!p.exitReason&&!stopFilled&&!allTargets&&!fills.length&&pos(p.avg)){
+   const px=fallbackPx??p.mark;
+   if(p.stopIds.length>0&&pos(p.stop)){
+    const stopDist=Math.abs(p.avg-p.stop),tol=Math.max(stopDist*0.25,p.stop*0.005);
+    const worstPx=dir>0?pos(p.excursion?.minPrice):pos(p.excursion?.maxPrice);
+    const onStopSide=!px||p.breakevenMoved||dir*(px-p.avg)<=0;
+    if(onStopSide&&((px&&dir*(px-p.stop)<=tol)||(worstPx&&dir*(worstPx-p.stop)<=tol)))stopInferred=true;
+   }
+   if(!stopInferred&&placed===1&&targets.size>0&&pos(p.targets?.[0])){
+    const tp0=pos(p.targets[0]),tpDist=Math.abs(tp0-p.avg),tol=Math.max(tpDist*0.15,tp0*0.005);
+    const bestPx=dir>0?pos(p.excursion?.maxPrice):pos(p.excursion?.minPrice);
+    const onTpSide=!px||dir*(px-p.avg)>0;
+    if(onTpSide&&((px&&dir*(px-tp0)>=-tol)||(bestPx&&dir*(bestPx-tp0)>=-tol)))tpInferred=true;
+   }
+  }
+  const reason=forced||p.exitReason||((stopFilled||stopInferred)?(p.breakevenMoved?'BREAKEVEN_STOP':'STOP'):(allTargets||tpInferred)?'ALL_TARGETS':'EXTERNAL');
+  // Estimate: the fills read back, any rest at the last price seen (or the stop); taker fee both ways.
   const fee=(p.avg*p.filled+exitNotional)*(p.takerRate||SCALP_EXEC_COSTS.takerRate),r=x=>Math.round(x*1e4)/1e4;
   p.status='CLOSED';p.closedAt=this.now();p.closeReason=reason;p.tpHits=tpFilled;
   if(p.scaleIn?.state==='WATCH')Object.assign(p.scaleIn,{state:'SKIPPED',reason:p.scaleIn.lastReason||reason});

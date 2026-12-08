@@ -2582,3 +2582,37 @@ test('BTC shock guard: blocks real directional 5m/15m/live shocks while bypassin
  assert.equal(liveWhipsaw.liveWhipsaw,true);
  assert.equal(evaluateBtcShockGuard(liveWhipsaw,'SHORT').blocked,false);
 });
+
+test('finish infers STOP instead of EXTERNAL when venue stop triggered but getOrder returns empty fills; mid-range manual close stays EXTERNAL',async()=>{
+ // 1) Stop-triggered position where BingX getOrder returns empty executedQty/avgPrice (like CGPTUSDT BOX_RETEST)
+ {
+  let closePx=0.01034;
+  const v=venue();
+  const ex=make(v,{clock:{t:T0},price:()=>closePx,config:{management:'CURRENT',stopLossEnabled:true}});
+  const p={id:'box1',symbol:'CGPTUSDT',venueSymbol:'CGPT-USDT',direction:'LONG',status:'OPEN',size:206715.75,filled:206715.75,avg:0.01051,entry:0.01051,stop:0.0103,initialStop:0.0103,targets:[0.012],parts:[206715.75,0,0],stopIds:['sl-1'],tpOrderIds:['tp-1',null,null],exitIds:[],leverage:2,takerRate:0.0005,openedAt:T0,createdAt:T0,mark:0.01034,excursion:{minPrice:0.01033,maxPrice:0.01052}};
+  ex.store.open.push(p);
+  v.client.positions=async()=>[];
+  v.client.getOrder=async()=>({status:'CANCELED',executedQty:'0',avgPrice:'0'});
+  v.client.cancelOrder=async()=>({ok:true});
+  await ex.reconcile();
+  await ex.reconcile();
+  assert.equal(ex.store.open.length,0);
+  assert.equal(ex.store.closed.at(-1).closeReason,'STOP','empty-fill stop hit should be classified as STOP, not EXTERNAL');
+ }
+ // 2) Mid-range manual close far from stop (0.0103) and target (0.012) stays EXTERNAL
+ {
+  let closePx=0.01085;
+  const v=venue();
+  const ex=make(v,{clock:{t:T0},price:()=>closePx,config:{management:'CURRENT',stopLossEnabled:true}});
+  const p={id:'box2',symbol:'CGPTUSDT',venueSymbol:'CGPT-USDT',direction:'LONG',status:'OPEN',size:206715.75,filled:206715.75,avg:0.01051,entry:0.01051,stop:0.0103,initialStop:0.0103,targets:[0.012],parts:[206715.75,0,0],stopIds:['sl-2'],tpOrderIds:['tp-2',null,null],exitIds:[],leverage:2,takerRate:0.0005,openedAt:T0,createdAt:T0,mark:0.01085,excursion:{minPrice:0.01048,maxPrice:0.0109}};
+  ex.store.open.push(p);
+  v.client.positions=async()=>[];
+  v.client.getOrder=async()=>({status:'CANCELED',executedQty:'0',avgPrice:'0'});
+  v.client.cancelOrder=async()=>({ok:true});
+  await ex.reconcile();
+  await ex.reconcile();
+  assert.equal(ex.store.open.length,0);
+  assert.equal(ex.store.closed.at(-1).closeReason,'EXTERNAL','mid-range manual close must remain EXTERNAL');
+ }
+});
+
