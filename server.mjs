@@ -99,7 +99,7 @@ import {CrimePumpRadar,summarizeBingxWhaleCvd} from './crime_radar.mjs';
 import {fetchCrimeCatalyst} from './crime_catalyst.mjs';
 import {HyperliquidBookTracker,HL_BOOK_DEFAULTS} from './hyperliquid_book.mjs';
 import {fetchBtcFundingByExchange} from './btc_funding.mjs';
-import {DailyBacktestScheduler} from './daily_backtest.mjs';
+import {DailyBacktestScheduler,dailyBacktestView} from './daily_backtest.mjs';
 import {buildCopyAnalytics,exportCopyTradesCSV} from './copy_analytics.mjs';
 import {displaySymbol} from './public/symbol_display.js';
 import {readPositionMode,sideParams,positionSideFor} from './bingx_position_mode.mjs';
@@ -1696,15 +1696,15 @@ async function runRealPanicFlat(confirm){
  setInterval(()=>{void scanCrimeRadar()},CONFIG.crimeRadarPollSec*1000).unref?.();
  setTimeout(()=>{void scanCrimeRadar()},90_000).unref?.();
 
+ // Replays the logged scan signals with the settings both executors run with now (.env applied), on BingX public 5m
+ // candles read through the scalp scan's paced queue (scalpMarket, SCALP_KLINE_GAP_MS), one read at a time at least
+ // 1.1 s apart and never while a scalp scan runs (daily_backtest.mjs). Report: latest.json dailyBacktest and #live.
  dailyBacktest=new DailyBacktestScheduler({
   directory:storage.dir,
-  getLiveConfig:()=>({
-   tpNetPct:SCALP_LIVE_EXEC.ladderTpNetPct??0.8,
-   partialPct:SCALP_LIVE_EXEC.ladderPartialPct??30,
-   trailPct:SCALP_LIVE_EXEC.ladderTrailPct??0.5,
-   euMult:SCALP_LIVE_EXEC.sessionEuMult??1.0,
-   delay34:SCALP_LIVE_EXEC.ladderDelayAdverse!==false,
-  }),
+  getConfigs:()=>({live:SCALP_LIVE_EXEC,testnet:SCALP_EXEC}),
+  fetchBars:(symbol,startMs,endMs,{limit}={})=>scalpMarket.klinesRange(symbol,'5m',{startTime:startMs,endTime:endMs,limit}),
+  isBusy:()=>Boolean(scalpExec?.scanning||scalpLiveExec?.scanning),
+  onReport:()=>{try{reportsDirty=true}catch{}},
   sendText:sendCrimeRadarTelegram,
   runHourKst:3,
   runMinuteKst:30,
@@ -1712,6 +1712,9 @@ async function runRealPanicFlat(confirm){
  });
  setInterval(()=>{void dailyBacktest.tick().catch(e=>console.warn('[DAILY_BACKTEST]',e?.message||'ERROR'))},10*60_000).unref?.();
  setTimeout(()=>{void dailyBacktest.tick().catch(e=>console.warn('[DAILY_BACKTEST]',e?.message||'ERROR'))},120_000).unref?.();
+ // Once after a start (3 min, after the 2 min tick): when the last report found no signal or came from an older replay
+ // version, it is replaced now instead of at the next 03:30 (at most once per version and KST day, kept on disk).
+ setTimeout(()=>{void dailyBacktest.catchUp().catch(e=>console.warn('[DAILY_BACKTEST] catch-up',e?.message||'ERROR'))},dailyBacktest.opts.catchUpDelayMs).unref?.();
 
 }
 }
@@ -3727,7 +3730,9 @@ const server=http.createServer(async(req,res)=>{
    const b=testnet?.budget,balance=hasTestnetBingx&&rawBalance?.venue==='BINGX'&&b?{...rawBalance,usd:b.balanceError?null:b.accountEquityUSD,at:b.balanceAt,error:b.balanceError}:rawBalance;
    const pumpAlerts=testnet?{...pumpBook.summary(),scalpTrades:scalp?.stats?.byTrigger?.PUMP_ALERT??null,quickTrades:scalp?.stats?.pumpQuick??null,quick:scalp?.settings?{on:scalp.settings.pumpQuick===true,sides:scalp.settings.pumpQuickSides,holdMin:scalp.settings.pumpQuickHoldMin,tpPct:scalp.settings.pumpQuickTpPct,slPct:scalp.settings.pumpQuickSlPct,marginUSD:scalp.settings.pumpQuickMarginUSD,leverage:scalp.settings.pumpQuickLeverage}:null}:null;
    let liveReadiness=null;if(testnet)try{liveReadiness=readyNotifier.status(readySummary())}catch{}
-   return response(res,200,{readiness:readiness(),copy:COPY.enabled||copyTrader.store.closed.length?await copyLiveStatus():null,scalp,testnet,pumpAlerts,liveReadiness,...liveOverview({status:live.status(),records:live.store.records.map(r=>({...r,deletable:live.deleteBlock(r)===null})),
+   // 일일 자동 백테스트 (daily_backtest.mjs): the last report's summaries (no per-trade rows) for the #live scalp details.
+   let dailyBacktestScreen=null;if(testnet&&dailyBacktest)try{dailyBacktestScreen=dailyBacktestView(dailyBacktest.status())}catch{}
+   return response(res,200,{readiness:readiness(),copy:COPY.enabled||copyTrader.store.closed.length?await copyLiveStatus():null,scalp,testnet,pumpAlerts,liveReadiness,dailyBacktest:dailyBacktestScreen,...liveOverview({status:live.status(),records:live.store.records.map(r=>({...r,deletable:live.deleteBlock(r)===null})),
    priceOf:liveRecordPrice,balance,paperTrading:CONFIG.paperTrading})})}
   if(pathname.startsWith('/api/live/')&&req.method==='POST'){
    const body=await bodyJson(req);
