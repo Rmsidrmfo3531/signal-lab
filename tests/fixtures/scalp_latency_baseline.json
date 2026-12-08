@@ -1,0 +1,733 @@
+{
+ "testnetCurrentMarket": {
+  "calls": [
+   [
+    "leverage",
+    "SOL-USDT"
+   ],
+   [
+    "positionMode"
+   ],
+   [
+    "positions",
+    "SOL-USDT"
+   ],
+   [
+    "marginType",
+    "SOL-USDT"
+   ],
+   [
+    "setLeverage",
+    "SOL-USDT",
+    "BOTH",
+    10
+   ],
+   [
+    "leverage",
+    "SOL-USDT"
+   ],
+   [
+    "placeOrder",
+    {
+     "symbol": "SOL-USDT",
+     "side": "BUY",
+     "positionSide": "BOTH",
+     "type": "MARKET",
+     "quantity": "10.1",
+     "clientOrderId": "scb8b30e88d1586cc4a99f63",
+     "stopLoss": "{\"type\":\"STOP_MARKET\",\"stopPrice\":93.13,\"workingType\":\"MARK_PRICE\"}"
+    },
+    {}
+   ],
+   [
+    "positions",
+    "SOL-USDT"
+   ],
+   [
+    "openOrders",
+    "SOL-USDT"
+   ],
+   [
+    "placeOrder",
+    {
+     "symbol": "SOL-USDT",
+     "side": "SELL",
+     "positionSide": "BOTH",
+     "type": "TAKE_PROFIT_MARKET",
+     "quantity": "4.04",
+     "stopPrice": "95.83",
+     "workingType": "MARK_PRICE",
+     "reduceOnly": "true",
+     "clientOrderId": "scb8b30e88d1586cc4a99f63t1"
+    }
+   ],
+   [
+    "placeOrder",
+    {
+     "symbol": "SOL-USDT",
+     "side": "SELL",
+     "positionSide": "BOTH",
+     "type": "TAKE_PROFIT_MARKET",
+     "quantity": "3.53",
+     "stopPrice": "96.65",
+     "workingType": "MARK_PRICE",
+     "reduceOnly": "true",
+     "clientOrderId": "scb8b30e88d1586cc4a99f63t2"
+    }
+   ],
+   [
+    "placeOrder",
+    {
+     "symbol": "SOL-USDT",
+     "side": "SELL",
+     "positionSide": "BOTH",
+     "type": "TAKE_PROFIT_MARKET",
+     "quantity": "2.53",
+     "stopPrice": "97.46",
+     "workingType": "MARK_PRICE",
+     "reduceOnly": "true",
+     "clientOrderId": "scb8b30e88d1586cc4a99f63t3"
+    }
+   ]
+  ],
+  "sent": [
+   "scb8b30e88d1586cc4a99f63"
+  ],
+  "open": [
+   {
+    "id": "scb8b30e88d1586cc4a99f63",
+    "symbol": "SOLUSDT",
+    "venueSymbol": "SOL-USDT",
+    "direction": "LONG",
+    "status": "OPEN",
+    "mode": "TESTNET",
+    "management": "CURRENT",
+    "trigger": "SCAN",
+    "hedge": false,
+    "leverage": 10,
+    "entry": 94.12,
+    "checkedPrice": 94.12,
+    "plannedEntry": 94.1,
+    "stop": 93.13,
+    "initialStop": 93.13,
+    "targets": [
+     95.83,
+     96.65,
+     97.46
+    ],
+    "parts": [
+     4.04,
+     3.53,
+     2.53
+    ],
+    "qty": 10.1,
+    "initialQty": 10.1,
+    "filled": 10.1,
+    "size": 10.1,
+    "avg": 94.12,
+    "riskUSD": 9.999000000000091,
+    "marginUSD": 95.0612,
+    "capitalBasisUSD": 2000,
+    "executionMode": "MARKET",
+    "entryOrderId": "1",
+    "createdAt": 1794798005630,
+    "openedAt": 1794798005750,
+    "deadline": 1794805200000,
+    "stopOrderId": "2",
+    "tpOrderIds": [
+     "3",
+     "4",
+     "5"
+    ],
+    "stopLossEnabled": true,
+    "ladder": null
+   }
+  ],
+  "skips": [],
+  "signals": [
+   {
+    "at": 1794798003870,
+    "symbol": "SOLUSDT",
+    "kind": "MOVE_REVERSAL",
+    "direction": "LONG",
+    "barAt": 1794798000000,
+    "entered": true,
+    "reason": null,
+    "detail": null,
+    "plan": {
+     "price": 94.12,
+     "ok": true,
+     "entry": 94.12,
+     "stop": 93.13,
+     "targets": [
+      95.83,
+      96.65,
+      97.46
+     ],
+     "netRR": 1.3287586164068648,
+     "driftPct": 0.021,
+     "qty": 10.1,
+     "riskUSD": 9.999000000000091,
+     "leverage": 10,
+     "requestedQty": 10.1,
+     "venueAvailableQty": null,
+     "openRiskUSD": 10
+    },
+    "score": 83
+   }
+  ],
+  "lastScan": {
+   "at": 1794798003150,
+   "bucket": 5982660,
+   "checked": 1,
+   "signals": 1,
+   "entered": 1,
+   "error": null,
+   "barCloseAt": 1794798000000,
+   "startedAt": 1794798003150,
+   "finishedAt": 1794798007050,
+   "durationMs": 3900,
+   "firstSignalLagMs": 7050,
+   "wsBars": 0,
+   "restBars": 1,
+   "prefiltered": 1
+  },
+  "events": [
+   {
+    "type": "ARMED"
+   },
+   {
+    "type": "OPENED",
+    "symbol": "SOLUSDT",
+    "direction": "LONG",
+    "entry": 94.12,
+    "qty": 10.1,
+    "leverage": 10,
+    "executionMode": "MARKET",
+    "stop": 93.13,
+    "targets": [
+     95.83,
+     96.65,
+     97.46
+    ]
+   }
+  ],
+  "alerts": [
+   {
+    "kind": "SCALP_ENTRY",
+    "symbol": "SOLUSDT",
+    "interval": "5m",
+    "barCloseAt": 1794798000000,
+    "sentAt": 1794798007050,
+    "path": "REST"
+   }
+  ],
+  "judged": [],
+  "clock": 1794798007050
+ },
+ "testnetLadderMaker": {
+  "calls": [
+   [
+    "leverage",
+    "SOL-USDT"
+   ],
+   [
+    "positionMode"
+   ],
+   [
+    "positions",
+    "SOL-USDT"
+   ],
+   [
+    "marginType",
+    "SOL-USDT"
+   ],
+   [
+    "setLeverage",
+    "SOL-USDT",
+    "BOTH",
+    10
+   ],
+   [
+    "leverage",
+    "SOL-USDT"
+   ],
+   [
+    "placeOrder",
+    {
+     "symbol": "SOL-USDT",
+     "side": "BUY",
+     "positionSide": "BOTH",
+     "type": "LIMIT",
+     "timeInForce": "PostOnly",
+     "price": "94.11",
+     "quantity": "2.42",
+     "clientOrderId": "scb8b30e88d1586cc4a99f63p"
+    },
+    {}
+   ],
+   [
+    "positions",
+    "SOL-USDT"
+   ]
+  ],
+  "sent": [
+   "scb8b30e88d1586cc4a99f63"
+  ],
+  "open": [
+   {
+    "id": "scb8b30e88d1586cc4a99f63",
+    "symbol": "SOLUSDT",
+    "venueSymbol": "SOL-USDT",
+    "direction": "LONG",
+    "status": "OPEN",
+    "mode": "TESTNET",
+    "management": "TRADER_LADDER",
+    "trigger": "SCAN",
+    "hedge": false,
+    "leverage": 10,
+    "entry": 94.12,
+    "checkedPrice": 94.12,
+    "plannedEntry": 94.1,
+    "stop": 93.13,
+    "initialStop": 93.13,
+    "targets": [
+     95.83,
+     96.65,
+     97.46
+    ],
+    "parts": [
+     2.42,
+     0,
+     0
+    ],
+    "qty": 2.42,
+    "initialQty": 2.42,
+    "filled": 2.42,
+    "size": 2.42,
+    "avg": 94.11,
+    "riskUSD": 122.56,
+    "marginUSD": 22.77704,
+    "capitalBasisUSD": 1600,
+    "executionMode": "MAKER",
+    "entryOrderId": "1",
+    "createdAt": 1794798005930,
+    "openedAt": 1794798006050,
+    "deadline": 1794805200000,
+    "stopOrderId": null,
+    "tpOrderIds": [
+     null,
+     null,
+     null
+    ],
+    "stopLossEnabled": false,
+    "ladder": {
+     "units": [
+      2,
+      2,
+      4,
+      6
+     ],
+     "plannedUnits": [
+      2,
+      2,
+      4,
+      6
+     ],
+     "unitMarginUSD": 11.428571,
+     "symbolCapUSD": 160,
+     "capUSD": 320,
+     "spacingPct": 3,
+     "tpNetPct": 0.8,
+     "reserveMarginUSD": 160,
+     "reserveRiskUSD": 122.56,
+     "filled": 1,
+     "fills": [
+      {
+       "step": 1,
+       "units": 2,
+       "qty": 2.42,
+       "price": 94.11,
+       "at": 1794798006170,
+       "zone": null,
+       "boost": 0,
+       "executionMode": "MAKER"
+      }
+     ],
+     "lastFill": 94.11,
+     "state": "WATCH"
+    }
+   }
+  ],
+  "skips": [],
+  "signals": [
+   {
+    "at": 1794798003870,
+    "symbol": "SOLUSDT",
+    "kind": "MOVE_REVERSAL",
+    "direction": "LONG",
+    "barAt": 1794798000000,
+    "entered": true,
+    "reason": null,
+    "detail": null,
+    "plan": {
+     "price": 94.12,
+     "ok": true,
+     "entry": 94.12,
+     "stop": 93.13,
+     "targets": [
+      95.83,
+      96.65,
+      97.46
+     ],
+     "netRR": 1.3287586164068648,
+     "driftPct": 0.021,
+     "qty": 2.42,
+     "riskUSD": 122.56,
+     "leverage": 10,
+     "sizeMult": 1.25,
+     "management": "TRADER_LADDER",
+     "ladderUnits": [
+      2,
+      2,
+      4,
+      6
+     ],
+     "unitMarginUSD": 11.428571,
+     "reserveMarginUSD": 160,
+     "spacingPct": 3,
+     "requestedQty": 2.42,
+     "venueAvailableQty": null,
+     "openRiskUSD": 122.56
+    },
+    "score": 83
+   }
+  ],
+  "lastScan": {
+   "at": 1794798003150,
+   "bucket": 5982660,
+   "checked": 1,
+   "signals": 1,
+   "entered": 1,
+   "error": null,
+   "barCloseAt": 1794798000000,
+   "startedAt": 1794798003150,
+   "finishedAt": 1794798006870,
+   "durationMs": 3720,
+   "firstSignalLagMs": 6870,
+   "wsBars": 0,
+   "restBars": 1,
+   "prefiltered": 1
+  },
+  "events": [
+   {
+    "type": "ARMED"
+   },
+   {
+    "type": "OPENED",
+    "symbol": "SOLUSDT",
+    "direction": "LONG",
+    "entry": 94.11,
+    "qty": 2.42,
+    "leverage": 10,
+    "executionMode": "MAKER",
+    "stop": 93.13,
+    "targets": [
+     95.83,
+     96.65,
+     97.46
+    ]
+   }
+  ],
+  "alerts": [
+   {
+    "kind": "SCALP_ENTRY",
+    "symbol": "SOLUSDT",
+    "interval": "5m",
+    "barCloseAt": 1794798000000,
+    "sentAt": 1794798006870,
+    "path": "REST"
+   }
+  ],
+  "judged": [],
+  "clock": 1794798006870
+ },
+ "liveLadderCacheConfirm": {
+  "calls": [
+   [
+    "leverage",
+    "SOL-USDT"
+   ],
+   [
+    "positionMode"
+   ],
+   [
+    "positions",
+    "SOL-USDT"
+   ],
+   [
+    "openOrders",
+    "SOL-USDT"
+   ],
+   [
+    "marginType",
+    "SOL-USDT"
+   ],
+   [
+    "setLeverage",
+    "SOL-USDT",
+    "BOTH",
+    10
+   ],
+   [
+    "leverage",
+    "SOL-USDT"
+   ],
+   [
+    "placeOrder",
+    {
+     "symbol": "SOL-USDT",
+     "side": "BUY",
+     "positionSide": "BOTH",
+     "type": "LIMIT",
+     "timeInForce": "PostOnly",
+     "price": "94.11",
+     "quantity": "7.77",
+     "clientOrderId": "scb8b30e88d1586cc4a99f63p"
+    },
+    {}
+   ],
+   [
+    "placeOrder",
+    {
+     "symbol": "SOL-USDT",
+     "side": "BUY",
+     "positionSide": "BOTH",
+     "type": "MARKET",
+     "quantity": "7.77",
+     "clientOrderId": "scb8b30e88d1586cc4a99f63m"
+    },
+    {}
+   ],
+   [
+    "positions",
+    "SOL-USDT"
+   ],
+   [
+    "openOrders",
+    "SOL-USDT"
+   ],
+   [
+    "placeOrder",
+    {
+     "symbol": "SOL-USDT",
+     "side": "SELL",
+     "positionSide": "BOTH",
+     "type": "STOP_MARKET",
+     "quantity": "7.77",
+     "stopPrice": "86.11",
+     "closePosition": "true",
+     "workingType": "MARK_PRICE",
+     "clientOrderId": "scb8b30e88d1586cc4a99f63hs1"
+    }
+   ]
+  ],
+  "sent": [
+   "scb8b30e88d1586cc4a99f63"
+  ],
+  "open": [
+   {
+    "id": "scb8b30e88d1586cc4a99f63",
+    "symbol": "SOLUSDT",
+    "venueSymbol": "SOL-USDT",
+    "direction": "LONG",
+    "status": "OPEN",
+    "mode": "LIVE",
+    "management": "TRADER_LADDER",
+    "trigger": "SCAN",
+    "hedge": false,
+    "leverage": 10,
+    "entry": 94.12,
+    "checkedPrice": 94.12,
+    "plannedEntry": 94.1,
+    "stop": 93.13,
+    "initialStop": 93.13,
+    "targets": [
+     95.83,
+     96.65,
+     97.46
+    ],
+    "parts": [
+     7.77,
+     0,
+     0
+    ],
+    "qty": 7.77,
+    "initialQty": 7.77,
+    "filled": 7.77,
+    "size": 7.77,
+    "avg": 94.12,
+    "riskUSD": 392.192,
+    "marginUSD": 73.13124,
+    "capitalBasisUSD": 1600,
+    "executionMode": "MARKET",
+    "entryOrderId": "2",
+    "createdAt": 1794798006050,
+    "openedAt": 1794798006290,
+    "deadline": 1794805200000,
+    "hardStopPrice": 86.11,
+    "stopOrderId": "3",
+    "tpOrderIds": [
+     null,
+     null,
+     null
+    ],
+    "stopLossEnabled": false,
+    "ladder": {
+     "units": [
+      2,
+      2,
+      4,
+      6
+     ],
+     "plannedUnits": [
+      2,
+      2,
+      4,
+      6
+     ],
+     "unitMarginUSD": 36.571429,
+     "symbolCapUSD": 512,
+     "capUSD": 640,
+     "spacingPct": 3,
+     "tpNetPct": 0.8,
+     "reserveMarginUSD": 512,
+     "reserveRiskUSD": 392.192,
+     "filled": 1,
+     "fills": [
+      {
+       "step": 1,
+       "units": 2,
+       "qty": 7.77,
+       "price": 94.12,
+       "at": 1794798006410,
+       "zone": null,
+       "boost": 0,
+       "executionMode": "MARKET"
+      }
+     ],
+     "lastFill": 94.12,
+     "state": "WATCH"
+    }
+   }
+  ],
+  "skips": [],
+  "signals": [
+   {
+    "at": 1794798003870,
+    "symbol": "SOLUSDT",
+    "kind": "MOVE_REVERSAL",
+    "direction": "LONG",
+    "barAt": 1794798000000,
+    "entered": true,
+    "reason": null,
+    "detail": null,
+    "plan": {
+     "price": 94.12,
+     "ok": true,
+     "entry": 94.12,
+     "stop": 93.13,
+     "targets": [
+      95.83,
+      96.65,
+      97.46
+     ],
+     "netRR": 1.3287586164068648,
+     "driftPct": 0.021,
+     "qty": 7.77,
+     "riskUSD": 392.192,
+     "leverage": 10,
+     "sizeMult": 1.25,
+     "management": "TRADER_LADDER",
+     "ladderUnits": [
+      2,
+      2,
+      4,
+      6
+     ],
+     "unitMarginUSD": 36.571429,
+     "reserveMarginUSD": 512,
+     "spacingPct": 3,
+     "requestedQty": 7.77,
+     "venueAvailableQty": null,
+     "openRiskUSD": 392.19
+    },
+    "score": 83
+   }
+  ],
+  "lastScan": {
+   "at": 1794798003150,
+   "bucket": 5982660,
+   "checked": 1,
+   "signals": 1,
+   "entered": 1,
+   "error": null,
+   "barCloseAt": 1794798000000,
+   "startedAt": 1794798003150,
+   "finishedAt": 1794798007350,
+   "durationMs": 4200,
+   "firstSignalLagMs": 7350,
+   "wsBars": 1,
+   "restBars": 0,
+   "confirmReads": 1,
+   "prefiltered": 1
+  },
+  "events": [
+   {
+    "type": "ARMED"
+   },
+   {
+    "type": "HARD_STOP_PLACED",
+    "symbol": "SOLUSDT",
+    "direction": "LONG"
+   },
+   {
+    "type": "OPENED",
+    "symbol": "SOLUSDT",
+    "direction": "LONG",
+    "entry": 94.12,
+    "qty": 7.77,
+    "leverage": 10,
+    "executionMode": "MARKET",
+    "stop": 93.13,
+    "targets": [
+     95.83,
+     96.65,
+     97.46
+    ]
+   }
+  ],
+  "alerts": [
+   {
+    "kind": "SCALP_ENTRY",
+    "symbol": "SOLUSDT",
+    "interval": "5m",
+    "barCloseAt": 1794798000000,
+    "sentAt": 1794798007350,
+    "path": "BINGX_WS"
+   }
+  ],
+  "judged": [
+   {
+    "type": "CONFIRM",
+    "symbol": "SOLUSDT",
+    "interval": "5m",
+    "equal": true,
+    "fields": [],
+    "openTime": null,
+    "decisionChanged": false
+   }
+  ],
+  "clock": 1794798007350
+ }
+}

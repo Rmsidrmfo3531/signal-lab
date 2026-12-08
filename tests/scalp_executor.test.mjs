@@ -2458,7 +2458,8 @@ function makeHooked(v,{clock={t:T0},rows=crash,symbols=null,watchlist=[],hooks={
   priceOf:async()=>PX,markOf:async()=>101,balance:async()=>({equity:10000,available:9000}),boxRetestEligible:()=>true,now:()=>clock.t,...hooks});
 }
 const scalpOutcome=ex=>({open:ex.store.open.map(p=>({symbol:p.symbol,direction:p.direction,score:p.scalpScore?.score??null,grade:p.scalpScore?.grade??null,avg:p.avg,stop:p.stop,targets:p.targets,size:p.size,parts:p.parts})),
- signals:ex.signals().map(({at,scan,...x})=>x)});
+ // at / scan / latency: when and over which path the candles came (timing record only, user 2026-12-08), not the decision.
+ signals:ex.signals().map(({at,scan,latency,...x})=>x)});
 
 // 60 closed candles (the cache serves exactly the 60 a 61-candle REST read holds): 5 quiet candles before crash().
 const crash60=()=>{const r=crash(),t0=r[0][0];return [...Array.from({length:5},(_,i)=>{const t=t0-(5-i)*I;return [t,'100','100.1','99.9','100','100',t+I-1,'10000']}),...r]};
