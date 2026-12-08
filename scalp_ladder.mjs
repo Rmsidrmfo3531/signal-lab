@@ -25,7 +25,9 @@ export const TRADER_LADDER=Object.freeze({
  zoneMinFrac:.5,zoneTouchPct:.3,zoneMinRejections:3,zoneBoost:2,
  tpNetPct:.8,
  maxHoldMin:1440, // 24 h (user 2026-11-26: reduced from 48 h to 24 h; measured trader 99.1 % ≤ 24 h)
- fullStepMaxHoldMin:480, // 8 h cap once the final step is filled (cuts 19h~24h stuck full-step bleed)
+ // 8 h cap once the final step is filled (cuts 19h~24h stuck full-step bleed), counted from that last fill (2026-12-08:
+ // #479 counted it from the entry, so a last step filled after 8 h was closed right after its fill); ladderHoldDeadline.
+ fullStepMaxHoldMin:480,
  // Spacing cap so the next add comes before the emergency line: the price distance from the average to the next add
  // is at most ~1.88 spacings on this ladder, kept under 90 % of the final line: spacing <= 0.45 x line / leverage.
  spacingCapShare:.45,
@@ -159,6 +161,19 @@ export function ladderTpPrice({direction,avg,takerRate=.0006,tpNetPct=TRADER_LAD
  const fee=Math.max(0,Number(takerRate)||0),raw=a*(1+d*(fee+reservePct+tpNetPct/100))/(1-d*fee);
  if(!(raw>0))return null;
  return pos(tickSize)?grid(raw,tickSize,d>0?'UP':'DOWN'):raw;
+}
+
+/** When a ladder is closed by its hold caps (scalp_executor #manageLadder and the daily_backtest replay): maxHoldMin
+ * (24 h) from the entry and, once every step is filled (`full`), fullStepMaxHoldMin (8 h) from the LAST fill, whichever
+ * comes first. Times in ms, caps in minutes. A full ladder without a usable last-fill time counts the 8 h from the entry
+ * (the #479 rule: never later than that). {at: ms (Infinity = no cap), fullStepCapped: the 8 h cap is the earlier one
+ * (a tie is the 24 h cap's), baseAt, fullStepAt, fullStepFrom, maxHoldMin, fullStepMaxHoldMin}. */
+export function ladderHoldDeadline({openedAt=null,maxHoldMin=0,fullStepMaxHoldMin=0,full=false,lastFillAt=null}={}){
+ const o=pos(openedAt),baseMin=pos(maxHoldMin),fullMin=pos(fullStepMaxHoldMin);
+ const baseAt=o&&baseMin?o+baseMin*60000:Infinity;
+ const fullStepFrom=full&&fullMin?pos(lastFillAt)??o:null;
+ const fullStepAt=fullStepFrom?fullStepFrom+fullMin*60000:Infinity;
+ return {at:Math.min(baseAt,fullStepAt),fullStepCapped:fullStepAt<baseAt,baseAt,fullStepAt,fullStepFrom,maxHoldMin:baseMin??0,fullStepMaxHoldMin:full?fullMin??0:0};
 }
 
 /** Net result of closing `qty` at `exit` from `avg`, after a taker fee on entry and exit (for the records). */

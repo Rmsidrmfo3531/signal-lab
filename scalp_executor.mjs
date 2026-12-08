@@ -56,7 +56,7 @@ import {vsaStatus} from './scalp_vsa.mjs';
 import {aiLensHigherTimeframe,aiLensRiskMap,aiLensStatus,LENS_HIGHER_INTERVAL_MS} from './scalp_ai_lens.mjs';
 import {zoneBook,zoneTouches,zoneTagFields,zoneSpanMs,ZONE_PROFILES,ZONE_TOUCH_PCT} from './backtest.mjs';
 import {placeMakerThenMarket,makerLimitPrice,makerChildIds} from './maker_order.mjs';
-import {SCALP_MANAGEMENTS,TRADER_LADDER,scalpManagementOf,atrPct,ladderSpacing,planLadder,ladderZoneBoost,ladderReserve,strongZones,ladderNextAdd,ladderTpPrice,ladderPlannedAdds,shouldDelayLadderAdd} from './scalp_ladder.mjs';
+import {SCALP_MANAGEMENTS,TRADER_LADDER,scalpManagementOf,atrPct,ladderSpacing,planLadder,ladderZoneBoost,ladderReserve,strongZones,ladderNextAdd,ladderTpPrice,ladderPlannedAdds,shouldDelayLadderAdd,ladderHoldDeadline} from './scalp_ladder.mjs';
 import {TWO_PCT_DEFAULTS,TWO_PCT_INTERVAL,TWO_PCT_INTERVAL_MS,detectTwoPctSetup} from './two_pct_strategy.mjs';
 
 export const SCALP_EXEC_STRATEGY='SCALP_REVERSAL';
@@ -456,8 +456,10 @@ export function scalpExecConfig(env=process.env){
   ladderPartialPct:n('SCALP_LADDER_PARTIAL_PCT',30,20,80),
   ladderTrailPct:n('SCALP_LADDER_TRAIL_PCT',0.5,0.2,5),
   ladderRunnerMaxHoldMin:n('SCALP_LADDER_RUNNER_MAX_HOLD_MIN',120,15,720),
-  // EU session (08-14 UTC) short entry floor: testnet PF was 0.21 on EU shorts, so require grade A (80+) during EU session.
-  euShortMinScore:n('SCALP_EU_SHORT_MIN_SCORE',80,0,100),
+  // EU session (KST 17-23) short entry floor (#479, 80). Default 0 = off since 2026-12-08 (user-approved, after the 14-day
+  // server replay of the daily backtest; the behaviour before #479). SCALP_EU_SHORT_MIN_SCORE=80 turns it back on (a floor
+  // at or below minScore does nothing). The real-account scalp inherits this value.
+  euShortMinScore:n('SCALP_EU_SHORT_MIN_SCORE',0,0,100),
   // Backtest-validated (446 trades: B_LONG +$315 PF 4.55 vs B_SHORT -$83 PF 0.76): block B-grade SHORT while keeping B-grade LONG.
   blockBShort:!['off','false','0','no'].includes(String(env.SCALP_BLOCK_B_SHORT??'on').trim().toLowerCase()),
   // CRIME_RADAR testnet auto-trading: default OFF (alert/observe only after 0W/6L -$43.59); set SCALP_CRIME_RADAR_TRADE=on to re-enable.
@@ -515,8 +517,8 @@ export const SCALP_LIVE_SIZING_ENV=Object.freeze(`SCALP_LIVE_MANAGEMENT SCALP_LI
  SCALP_LIVE_TARGET_MARGIN_PCT SCALP_LIVE_MIN_SCORE SCALP_LIVE_MAX_OPEN SCALP_LIVE_MAX_SAME_SIDE SCALP_LIVE_MAX_OPEN_WHEN_ADDING SCALP_LIVE_DAILY_REALIZED_LOSS_PCT SCALP_LIVE_DAILY_LOSS_PCT SCALP_LIVE_HARD_STOP_ROE_PCT SCALP_LIVE_MIN_FREE_MARGIN_PCT
  SCALP_LIVE_MAX_SPREAD_PCT SCALP_LIVE_PRE_FUNDING_WINDOW_MIN SCALP_LIVE_PRE_FUNDING_EXTREME_PCT SCALP_LIVE_SCALE_IN_MARKET_FALLBACK SCALP_LIVE_SCALE_IN_RETRY_SLIP_PCT SCALP_LIVE_PUMP_ALERTS
  SCALP_LIVE_LADDER_STEPS SCALP_LIVE_LADDER_SPACING_MIN_PCT SCALP_LIVE_LADDER_SPACING_ATR_MULT SCALP_LIVE_LADDER_CAP_SHARE SCALP_LIVE_LADDER_TP_PCT SCALP_LIVE_LADDER_PARTIAL_TRAIL SCALP_LIVE_LADDER_PARTIAL_PCT SCALP_LIVE_LADDER_TRAIL_PCT SCALP_LIVE_SESSION_EU_MULT SCALP_LADDER_PARTIAL_PCT SCALP_LADDER_TRAIL_PCT SCALP_LADDER_RUNNER_MAX_HOLD_MIN
- SCALP_STOP_LOSS SCALP_EMERGENCY_STOP_ROE_PCT SCALP_LADDER_SPACING_MIN_PCT SCALP_LADDER_TP_PCT SCALP_LADDER_MAX_HOLD_MIN SCALP_LADDER_MAKER_WAIT_MS SCALP_LEVERAGE SCALP_ADAPTIVE_LEVERAGE
- SCALP_MIN_SCORE SCALP_SCORE_TIERS SCALP_SCORE_TIER_SIZING SCALP_SESSION_WEIGHTING SCALP_SESSION_EU_MULT SCALP_SESSION_US_MULT SCALP_MAKER_ENTRY SCALP_MAKER_EXIT SCALP_RISK_PCT SCALP_CATALYST_GUARD`.split(/\s+/).filter(Boolean));
+ SCALP_STOP_LOSS SCALP_EMERGENCY_STOP_ROE_PCT SCALP_LADDER_SPACING_MIN_PCT SCALP_LADDER_TP_PCT SCALP_LADDER_MAX_HOLD_MIN SCALP_LADDER_FULL_STEP_MAX_HOLD_MIN SCALP_LADDER_MAKER_WAIT_MS SCALP_LEVERAGE SCALP_ADAPTIVE_LEVERAGE
+ SCALP_MIN_SCORE SCALP_EU_SHORT_MIN_SCORE SCALP_SCORE_TIERS SCALP_SCORE_TIER_SIZING SCALP_SESSION_WEIGHTING SCALP_SESSION_EU_MULT SCALP_SESSION_US_MULT SCALP_MAKER_ENTRY SCALP_MAKER_EXIT SCALP_RISK_PCT SCALP_CATALYST_GUARD`.split(/\s+/).filter(Boolean));
 
 /** Dedicated real-money scalp config (default OFF): requires BOTH SCALP_LIVE_MODE=LIVE AND SCALP_LIVE_CONFIRM=REAL_MONEY_SCALP.
  * Completely independent from testnet SCALP_EXEC_MODE so testnet verification runs undisturbed alongside live pilot rails. */
@@ -3521,16 +3523,23 @@ export class ScalpExecutor{
   const L=p.ladder;
   return ladderTpPrice({direction:p.direction,avg:p.avg,takerRate:Math.max(Number(p.takerRate)||0,SCALP_EXEC_COSTS.takerRate),tpNetPct:L.tpNetPct,reservePct:L.reservePct??.0004,tickSize:p.tickSize});
  }
+ /** The ladder's hold caps (scalp_ladder ladderHoldDeadline): 24 h from the entry, and once every step is filled 8 h from
+  * the last fill (L.fills[-1].at; none usable: from the entry), whichever comes first. */
+ #ladderHold(p){
+  const L=p.ladder,last=Array.isArray(L?.fills)?L.fills.at(-1):null;
+  return ladderHoldDeadline({openedAt:p.openedAt??p.createdAt,maxHoldMin:L?.maxHoldMin,fullStepMaxHoldMin:L?.fullStepMaxHoldMin??this.config.ladderFullStepMaxHoldMin,
+   full:Boolean(L)&&L.filled>=L.units.length,lastFillAt:last?.at});
+ }
  /** What the screen and the Telegram notices show: "3/6 단계 · 평단 … · 다음 추매 …". */
  #ladderView(p){
   const L=p.ladder;if(!L)return null;
   const next=L.state==='WATCH'&&L.filled<L.units.length?(L.next??ladderNextAdd({direction:p.direction,lastFill:L.lastFill,spacingPct:L.spacingPct,zones:[...(L.zones?.list||[]),...(L.whaleZones?.list||[])]})):null;
-  const opened=p.openedAt??p.createdAt;
+  const hold=this.#ladderHold(p);
   return {step:L.filled,of:L.units.length,units:[...L.units],avg:pos(p.avg),lastFill:pos(L.lastFill),spacingPct:L.spacingPct,atrPct:L.atrPct??null,
    nextAdd:next?{price:pos(next.level),zone:next.zone&&ladderZoneBoost(L.units,L.filled).boost>0?{tf:next.zone.tf,kind:next.zone.kind??'VOLUME',low:next.zone.low,high:next.zone.high,why:[...(next.zone.why||[])],at:next.zone.at}:null,units:next.zone?ladderZoneBoost(L.units,L.filled).units[L.filled]:L.units[L.filled]}:null,
    plannedAdds:ladderPlannedAdds(p),
    runner:L.runner?{bePrice:pos(L.runner.bePrice),trailPct:L.runner.trailPct??null,peakPrice:pos(L.runner.peakPrice)}:null,
-   tpPrice:pos(L.tpPrice)??this.#ladderTp(p),tpNetPct:L.tpNetPct,finalLineRoePct:L.finalLineRoePct,maxHoldMin:L.maxHoldMin,closeBy:opened>0&&L.maxHoldMin>0?opened+L.maxHoldMin*60000:null,
+   tpPrice:pos(L.tpPrice)??this.#ladderTp(p),tpNetPct:L.tpNetPct,finalLineRoePct:L.finalLineRoePct,maxHoldMin:L.maxHoldMin,closeBy:Number.isFinite(hold.at)?hold.at:null,...(hold.fullStepCapped?{closeByFullStep:true}:{}),
    state:L.state,lastReason:L.lastReason??null,pending:Boolean(L.pending),unitMarginUSD:L.unitMarginUSD,reserveMarginUSD:L.reserveMarginUSD,reserveRiskUSD:L.reserveRiskUSD,
    fills:(L.fills||[]).map(f=>({step:f.step,units:f.units,qty:f.qty,price:f.price,at:f.at,zone:f.zone?{tf:f.zone.tf,kind:f.zone.kind??'VOLUME',why:[...(f.zone.why||[])]}:null,boost:f.boost||0}))};
  }
@@ -3597,15 +3606,16 @@ export class ScalpExecutor{
   // The final line runs whatever else is unresolved (review 2026-11-24: it used to wait for the take-profit lookup).
   if(await this.#ladderFinalLine(p,{size,mark,avg:p.avg}))return;
   const lev=Math.max(1,Number(p.leverage)||10),roePct=mark>0&&p.avg>0?dir*(mark-p.avg)/p.avg*lev*100:null;
-  const opened=p.openedAt??p.createdAt,baseMaxHoldMin=Number(L.maxHoldMin)||0;
-  const fullStepCap=L.filled>=L.units.length?(Number(L.fullStepMaxHoldMin??this.config.ladderFullStepMaxHoldMin)||0):0;
-  const maxHoldMin=fullStepCap>0?(baseMaxHoldMin>0?Math.min(baseMaxHoldMin,fullStepCap):fullStepCap):baseMaxHoldMin;
-  if(maxHoldMin>0&&opened>0&&this.now()-opened>=maxHoldMin*60000){
+  // Hold caps: 24 h from the entry; once every step is filled, 8 h from the last fill (#479 counted the 8 h from the entry,
+  // so a last step filled after 8 h was closed at once). fullStepCapped only when the 8 h cap is the one that closes it.
+  const opened=p.openedAt??p.createdAt,hold=this.#ladderHold(p);
+  if(this.now()>=hold.at){
    p.exitTries=(p.exitTries||0)+1;const r=await this.#market(p,'mh'+p.exitTries);
-   const holdMin=Math.round((this.now()-opened)/60000);
-   const fullStepCapped=Boolean(fullStepCap>0&&maxHoldMin===fullStepCap);
-   p.exitReason='LADDER_MAX_HOLD';p.closeMeta={holdMin,maxHoldMin,roePct:roePct===null?null:+roePct.toFixed(1),step:L.filled,of:L.units.length,...(fullStepCapped?{fullStepCapped:true}:{})};
-   this.#event('LADDER_MAX_HOLD',{symbol:p.symbol,direction:p.direction,holdMin,maxHoldMin,roePct:p.closeMeta.roePct,step:L.filled,of:L.units.length,...(fullStepCapped?{fullStepCapped:true}:{})});
+   const holdMin=Math.round((this.now()-(Number(opened)||hold.fullStepFrom))/60000);
+   const fullStepCapped=hold.fullStepCapped,maxHoldMin=fullStepCapped?hold.fullStepMaxHoldMin:hold.maxHoldMin;
+   const full=fullStepCapped?{fullStepCapped:true,sinceLastFillMin:Math.round((this.now()-hold.fullStepFrom)/60000)}:{};
+   p.exitReason='LADDER_MAX_HOLD';p.closeMeta={holdMin,maxHoldMin,roePct:roePct===null?null:+roePct.toFixed(1),step:L.filled,of:L.units.length,...full};
+   this.#event('LADDER_MAX_HOLD',{symbol:p.symbol,direction:p.direction,holdMin,maxHoldMin,roePct:p.closeMeta.roePct,step:L.filled,of:L.units.length,...full});
    if(!(r.size>0))await this.#finish(p,'LADDER_MAX_HOLD');
    return;
   }
@@ -4604,6 +4614,7 @@ export class ScalpExecutor{
     management:this.#management(),managementConfigured:c.management??SCALP_MANAGEMENTS.LADDER,managementSince:this.managementScope().since,
     ladderSteps:[...(c.ladderSteps??TRADER_LADDER.steps)],ladderTotalUnits:(c.ladderSteps??TRADER_LADDER.steps).reduce((s,v)=>s+Number(v||0),0),ladderCapShare:c.ladderCapShare??TRADER_LADDER.capShare??1,ladderSpacingMinPct:c.ladderSpacingMinPct??TRADER_LADDER.spacingMinPct,ladderSpacingAtrMult:c.ladderSpacingAtrMult??TRADER_LADDER.spacingAtrMult,
     ladderTpNetPct:c.ladderTpNetPct??TRADER_LADDER.tpNetPct,pumpLadderTpNetPct:c.pumpLadderTpNetPct??2,ladderMaxHoldMin:c.ladderMaxHoldMin??TRADER_LADDER.maxHoldMin,ladderMaxHoldHours:+((c.ladderMaxHoldMin??TRADER_LADDER.maxHoldMin)/60).toFixed(1),
+    ladderFullStepMaxHoldHours:+((c.ladderFullStepMaxHoldMin??TRADER_LADDER.fullStepMaxHoldMin)/60).toFixed(1),euShortMinScore:Number(c.euShortMinScore)||0,
     ladderFinalLineRoePct:c.emergencyStopRoePct??75,ladderZoneTouchPct:TRADER_LADDER.zoneTouchPct,ladderZoneMinRejections:TRADER_LADDER.zoneMinRejections,ladderZoneBoost:TRADER_LADDER.zoneBoost,ladderSource:{...TRADER_LADDER.source}},
    pumpWatch:[...this.pumpWatch.values()].map(w=>({symbol:w.symbol,direction:w.direction,until:w.until,tries:w.tries,lastReason:w.lastReason??null})),
    pumpQuickQueue:[...this.quickQueue.values()].map(q=>({symbol:q.symbol,direction:q.direction,alertAt:q.alertAt})),
