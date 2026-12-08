@@ -285,6 +285,32 @@ test('final line: after the 4th step -75 % ROE closes as LADDER_FINAL_LINE; befo
  assert.equal(x.closeReason,'LADDER_FINAL_LINE');assert.ok(x.closeMeta.roePct<=-75);assert.equal(x.closeMeta.step,4);
 });
 
+test('final line definition shared with the daily replay (finalLine60 / 50): -line % ROE on the ledger average x leverage, i.e. -line % of the whole position margin',async()=>{
+ // The executor has one value for the line (SCALP_EMERGENCY_STOP_ROE_PCT); here it is set to 60 / 50 only to check where
+ // the full-step line fires: daily_backtest simulateLadderReplay closes a full ladder at average x (1 - line / 100 / leverage).
+ for(const line of [60,50]){
+  const {v,clock,ex,p}=await opened({config:{emergencyStopRoePct:line}});
+  assert.equal(p.ladder.finalLineRoePct,line);
+  for(let i=0;i<3;i++){setMark(v,'SOLUSDT',below(p.ladder.lastFill*(1-p.ladder.spacingPct/100)));clock.t+=10000;await ex.reconcile()}
+  assert.equal(p.ladder.filled,4,`${line}: all four steps`);assert.equal(ex.store.open.length,1);
+  const lev=Number(p.leverage),qty=p.ladder.fills.reduce((t,f)=>t+f.qty,0),notional=p.ladder.fills.reduce((t,f)=>t+f.qty*f.price,0);
+  const avg=notional/qty,margin=notional/lev;
+  assert.ok(Math.abs(p.avg-avg)/avg<1e-9,`ledger average ${p.avg} = fill-weighted ${avg}`);
+  const linePx=avg*(1-line/100/lev); // the replay's full-step line for a LONG
+  setMark(v,'SOLUSDT',+(Math.ceil(linePx*1.001*100)/100).toFixed(2));clock.t+=10000;await ex.reconcile();
+  assert.equal(ex.store.open.length,1,`${line}: just above the line stays open`);
+  const mark=+(Math.floor(linePx*100)/100).toFixed(2);
+  setMark(v,'SOLUSDT',mark);clock.t+=10000;await ex.reconcile();
+  assert.equal(ex.store.open.length,0,`${line}: at the line it closes`);
+  const x=ex.store.closed[0];
+  assert.equal(x.closeReason,'LADDER_FINAL_LINE');assert.equal(x.closeMeta.limitPct,line);assert.equal(x.closeMeta.step,4);
+  // The executor's ROE at the mark = the loss at that mark over the whole margin (fees aside): the replay's definition.
+  const roe=(mark-avg)/avg*lev*100,lossShare=(mark-avg)*qty/margin*100;
+  assert.ok(Math.abs(roe-lossShare)<1e-9);
+  assert.ok(Math.abs(x.closeMeta.roePct-+roe.toFixed(1))<1e-9&&roe<=-line&&roe>-line-0.2,`${x.closeMeta.roePct} vs ${roe}`);
+ }
+});
+
 test('budget: every open ladder holds its whole margin and worst-case risk, so concurrent first entries cannot over-commit',async()=>{
  // Daily loss 15 % of 10,000 = 1,500; one 4-step ladder reserves 766 (1,000 margin at -75 % + fees): only one fits.
  {const v=venue(),clock={t:T0},budget=new TestnetBudget({dailyLossPct:15,marginCapPct:100,now:()=>clock.t});
