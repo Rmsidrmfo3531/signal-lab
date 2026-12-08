@@ -114,12 +114,18 @@ test('real-account page shows each fact once (user 2026-11-18 "활성화됨 부�
  const c={mode:'LIVE',enabled:true,armed:true,killed:false,funds:{equity:100,available:80,at:now},positions:[{symbol:'BTCUSDT',direction:'LONG',qty:1,avg:1,leverage:10,openedAt:now}],closed:[],events:[],
   venuePositions:vp,venuePositionsAt:now,venuePositionsError:null,daily:{at:now,since:now-86400000,byDay:{}}};
  const h=copyHTML(c),text=h.replace(/<[^>]+>/g,' ');
- assert.equal(text.split('활성화됨').length-1,1,'활성화됨 once');assert.match(h,/● 활성화됨<\/b>\s*<button[^>]*data-copy-disarm/,'next to its button');
+ assert.match(h,/copy-sw-lbl">카피<\/span><b class="copy-state on">● ON<\/b><button[^>]*data-copy-disarm/,'카피 ON next to its stop button');
  assert.equal(text.split('실계좌').length-1,1,'the mode once');assert.doesNotMatch(text,/실제 돈으로 주문합니다/);
  assert.equal((text.match(/3초마다 갱신/g)||[]).length,1);assert.doesNotMatch(text,/거래소 기준 · 조회 전용|잔고 \S+ \S+ \S+ 확인/,'one stamp per panel');
  assert.match(h,/<details class="copy-rules-fold"><summary>규칙 보기<\/summary><p class="copy-rules">/);
- const off=copyHTML({...c,armed:false}).replace(/<[^>]+>/g,' ');assert.equal(off.split('비활성').length-1,1,'off: ○ 비활성 once, next to the 활성화하기 button');
- assert.match(copyHTML({...c,armed:false}),/data-copy-arm/);
+ const offHtml=copyHTML({...c,armed:false});
+ assert.match(offHtml,/copy-sw-lbl">카피<\/span><b class="copy-state off">○ OFF<\/b><button[^>]*data-copy-arm/);
+ // Per-strategy switches: 카피 OFF + 단타 ON + 트레일링 OFF keeps the bar green (on) and shows each style's toggle clearly.
+ const mixed=copyHTML({...c,armed:false,liveScalp:{mode:'LIVE',armed:true,positions:[],closed:[],stats:{},settings:{}},trailing:{enabled:false,partialLockRoePct:16}});
+ assert.match(mixed,/class="copy-mode live on"/,'bar stays active when live scalp is ON even if copy is OFF');
+ assert.match(mixed,/copy-sw-lbl">카피<\/span><b class="copy-state off">○ OFF<\/b><button[^>]*data-copy-arm/);
+ assert.match(mixed,/copy-sw-lbl">단타<\/span><b class="copy-state on">● ON<\/b><button[^>]*data-live-scalp-disarm/);
+ assert.match(mixed,/copy-sw-lbl">트레일링<\/span><b class="copy-state off">○ OFF<\/b><button[^>]*data-real-trailing-toggle="on"/);
  const killed=copyHTML({...c,killed:true,ledgerLossPct:50});assert.doesNotMatch(killed,/copy-state/,'stopped: the 정지 line (with 다시 시작) says it once');assert.match(killed,/data-copy-resume/);
  // Testnet copy follows the testnet switch: no state, chip, balance or stamp of its own.
  const tn=copyHTML({...c,mode:'TESTNET',followArmed:true});assert.doesNotMatch(tn,/copy-state|copy-chip|>잔고<|3초마다/);assert.match(tn,/사용 가능/);

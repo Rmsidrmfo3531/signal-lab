@@ -693,10 +693,17 @@ export function copyHTML(c){
  // One place per fact (user 2026-11-18 "실계좌 카피 부분에 활성화됨 부분이 2개"): the real account shows its mode chip,
  // the on/off state and the switch on one line; a stop by the loss limit is the 정지 line below (with its button).
  // A testnet copy follows the testnet switch above it, so it shows no state of its own (only 카피 꺼짐).
+ const lsTop=isLive&&c.liveScalp?.mode==='LIVE'?c.liveScalp:null;
+ const trTop=isLive&&c.trailing?c.trailing:null;
  const on=isLive?Boolean(c.armed&&c.enabled&&!c.killed):Boolean(c.enabled&&c.followArmed&&!c.killed);
+ const anyOn=isLive?Boolean(on||lsTop?.armed||trTop?.enabled):on;
  const state=c.killed?'':!c.enabled?'<b class="copy-state off">○ 카피 꺼짐</b>':on?'<b class="copy-state on">● 활성화됨</b>':'<b class="copy-state off">○ 비활성</b>';
- const modeLine=isLive?`<div class="copy-mode live ${on?'on':''}"><span class="copy-chip">실계좌</span>${state}
-  ${c.enabled&&!c.killed?(c.armed?'<button type="button" class="outline-btn small danger-btn" data-copy-disarm title="카피 신규 진입·추매만 중지합니다 (실계좌 단타·수동 매매는 유지, 기존 카피 포지션 청산은 계속 따라감)">⏸ 카피 중지</button>':'<button type="button" class="outline-btn small" data-copy-arm title="실계좌 카피 매매를 다시 시작합니다">▶ 카피 시작</button>'):''}<span class="copy-msg" data-copy-msg></span></div>`
+ const liveSwitches=isLive?[
+  c.killed?'':`<span class="copy-switch"><span class="copy-sw-lbl">카피</span>${!c.enabled?'<b class="copy-state off">○ 꺼짐</b>':on?'<b class="copy-state on">● ON</b>':'<b class="copy-state off">○ OFF</b>'}${c.enabled?(c.armed?'<button type="button" class="outline-btn small danger-btn" data-copy-disarm title="카피 신규 진입·추매만 중지합니다 (실계좌 단타·수동 매매는 유지, 기존 카피 포지션 청산은 계속 따라감)">중지</button>':'<button type="button" class="outline-btn small" data-copy-arm title="실계좌 카피 매매를 시작합니다">시작</button>'):''}</span>`,
+  lsTop?`<span class="copy-switch"><span class="copy-sw-lbl">단타</span>${lsTop.armed?'<b class="copy-state on">● ON</b>':'<b class="copy-state off">○ OFF</b>'}${lsTop.armed?'<button type="button" class="outline-btn small danger-btn" data-live-scalp-disarm title="실계좌 되돌림 단타만 중지합니다 (카피·수동 매매는 유지)">중지</button>':'<button type="button" class="outline-btn small" data-live-scalp-arm title="실계좌 되돌림 단타를 시작합니다">시작</button>'}</span>`:'',
+  trTop?`<span class="copy-switch"><span class="copy-sw-lbl">트레일링</span>${trTop.enabled?'<b class="copy-state on">● ON</b>':'<b class="copy-state off">○ OFF</b>'}${trTop.enabled?'<button type="button" class="outline-btn small danger-btn" data-real-trailing-toggle="off" title="실계좌 자동 트레일링만 끕니다">중지</button>':'<button type="button" class="outline-btn small" data-real-trailing-toggle="on" title="실계좌 자동 트레일링을 켭니다">시작</button>'}</span>`:'',
+ ].filter(Boolean):[];
+ const modeLine=isLive?`<div class="copy-mode live ${anyOn?'on':''}${c.killed?' is-killed':''}"><span class="copy-chip">실계좌</span>${liveSwitches.length?`<div class="copy-switches">${liveSwitches.join('')}</div>`:''}<span class="copy-msg" data-copy-msg></span></div>`
   :!c.enabled?`<div class="copy-mode">${state}</div>`:'';
  const kill=c.killed?`<p class="live-warn-text">카피 손실 한도(잔고 ${esc(c.ledgerLossPct)}%)에 닿아 모두 청산하고 멈췄습니다. <button type="button" class="outline-btn small" data-copy-resume>카피 다시 시작</button></p>`:'';
  const ctrl=c.controls||null;
@@ -1556,6 +1563,11 @@ function bindCopyButtons(el){
   if(trailPreset){
    if(!window.confirm('실계좌 트레일링에 백테스트 최적 프리셋을 적용할까요?\n· 부분 익절 시작: 순 ROE +16%\n· 부분 청산 비율: 25% (잔여 75% 러너 유지)\n· 고점 대비 되돌림: 28%\n· 최소 확정 순 ROE: +5% · 잔여 본전 스탑 ON\n(활성화 ON/OFF 상태는 현재 설정을 그대로 유지합니다)'))return;
    return call(trailPreset,'/api/real/trailing',{applyPreset:true},'프리셋 적용 중…','[data-real-trailing-msg]');
+  }
+  const trailTopToggle=e.target.closest('[data-real-trailing-toggle]');
+  if(trailTopToggle){
+   const on=trailTopToggle.dataset.realTrailingToggle==='on';
+   return call(trailTopToggle,'/api/real/trailing',{enabled:on},on?'트레일링 켜는 중…':'트레일링 끄는 중…');
   }
   const trailBtn=e.target.closest('[data-trail-toggle]');
   if(trailBtn){
