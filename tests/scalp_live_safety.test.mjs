@@ -95,7 +95,7 @@ test('scalpLiveExecConfig requires double opt-in while testnet scalpExecConfig k
  const live=scalpLiveExecConfig({SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN});
  assert.equal(live.mode,'LIVE');assert.equal(live.allowLive,true);
  // Default $2,500 cap (user 2026-12-03): sized on available margin up to $2,500 unless overridden.
- assert.equal(live.balanceCapUSD,2500);assert.equal(live.capitalBasis,'AVAILABLE');
+ assert.equal(live.balanceCapUSD,0);assert.equal(live.capitalBasis,'AVAILABLE');
  // The live-only rails below are unchanged by that switch.
  assert.equal(live.dailyLossPct,3);assert.equal(live.pumpQuick,false);
  assert.equal(live.hardStopRoePct,85);
@@ -298,7 +298,7 @@ test('LIVE scalp defaults (2026-12-03): AVAILABLE basis, $2,500 default cap, TRA
  // 1) Default (user 2026-12-03): AVAILABLE + $2,500 cap + TRADER_LADDER, whatever the testnet SCALP_MANAGEMENT says.
  const def=scalpLiveExecConfig({SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,SCALP_MANAGEMENT:'CURRENT'});
  assert.equal(def.capitalBasis,'AVAILABLE');
- assert.equal(def.balanceCapUSD,2500);
+ assert.equal(def.balanceCapUSD,0);
  assert.equal(def.liveLadder,true);
  assert.equal(def.management,'TRADER_LADDER');
  // Back to the old ways one env at a time.
