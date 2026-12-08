@@ -4,13 +4,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
-import {ScalpExecutor,scalpExecConfig,scalpLiveExecConfig,SCALP_LIVE_CONFIRM_TOKEN} from '../scalp_executor.mjs';
+import {ScalpExecutor,scalpExecConfig,scalpLiveExecConfig,SCALP_LIVE_CONFIRM_TOKEN,scalpPartialSplit} from '../scalp_executor.mjs';
 import {TRADER_LADDER,SCALP_MANAGEMENTS,scalpManagementOf,planLadder,ladderZoneBoost,ladderNextAdd,ladderSpacing,ladderTpPrice,ladderNetPct,ladderReserve,strongZones,zoneRejections,atrPct} from '../scalp_ladder.mjs';
 import {TestnetBudget} from '../testnet_budget.mjs';
 import {scalpEventText} from '../scalp_telegram.mjs';
 import {journalLine,scalpMargin,summarizeJournal} from '../scalp_journal.mjs';
 import {evaluateReadiness,readyReplyText} from '../ready_check.mjs';
-import {scalpPositionCardHTML,liveReadinessHTML} from '../public/live_control.js';
+import {scalpPositionCardHTML,liveReadinessHTML,testnetClosedHTML,liveScalpCloseHTML,scalpPartialSplitHTML} from '../public/live_control.js';
 import {ladderStepText,reasonInfo} from '../public/scalp_reasons.js';
 
 const I=300000,H=3600000,BUCKET=Math.floor(Date.parse('2026-11-16T03:00:00Z')/I),T0=BUCKET*I+5000;
@@ -724,3 +724,45 @@ test('backtest-validated testnet guards: maxSpreadPct=0.25, preFunding=15m/0.30%
   assert.equal(ex.store.open[0].direction,'LONG');
  }
 });
+
+test('partialSplit: computes partial TP vs runner vs total PnL from exitFills or runner metadata, renders in UI and Telegram',()=>{
+ // 1) Already-closed SHORT trade with exitFills (no saved partialNetUSD): 30% partial TP1 + 70% trailing close
+ const closedRow={
+  id:'p1',symbol:'KAITOUSDT',direction:'SHORT',avg:1.0,filled:1000,takerRate:0.0005,
+  closeReason:'LADDER_RUNNER_TRAIL',closeReasonKo:'반익절 트레일링 청산',
+  netUSD:19.90,openedAt:T0,closedAt:T0+28*60000,leverage:10,
+  ladder:{units:[2,2,4,6],filled:1,runner:{partialQty:300,takePct:30,peakPrice:0.97,bePrice:0.998}},
+  exitFills:[{kind:'MARKET',price:0.99,qty:300},{kind:'MARKET',price:0.974,qty:700}],
+ };
+ const sp=scalpPartialSplit(closedRow);
+ assert.ok(sp);
+ // partial: 300 * (1.0 - 0.99) - 300 * (1.0 + 0.99) * 0.0005 = 3.00 - 0.2985 = 2.7015 -> +2.70
+ assert.equal(sp.partialUSD,2.7);
+ assert.equal(sp.totalUSD,19.9);
+ assert.equal(sp.runnerUSD,17.2);
+ assert.equal(+(sp.partialUSD+sp.runnerUSD).toFixed(2),sp.totalUSD);
+ assert.equal(sp.runnerKind,'trail');
+
+ // 2) Fallback to runner.partialNetUSD when exitFills is absent (e.g. breakeven exit)
+ const beRow={...closedRow,closeReason:'LADDER_RUNNER_BREAKEVEN',exitFills:[],netUSD:3.15,ladder:{units:[2,2,4,6],filled:1,runner:{partialQty:300,takePct:30,partialNetUSD:3.05}}};
+ const spBe=scalpPartialSplit(beRow);
+ assert.equal(spBe.partialUSD,3.05);
+ assert.equal(spBe.runnerUSD,0.1);
+ assert.equal(spBe.totalUSD,3.15);
+ assert.equal(spBe.runnerKind,'breakeven');
+
+ // 3) Non-runner trade returns null
+ assert.equal(scalpPartialSplit({symbol:'SOLUSDT',direction:'LONG',netUSD:10,closeReason:'LADDER_TAKE_PROFIT'}),null);
+
+ // 4) UI rendering: testnetClosedHTML (desktop + mobile) and liveScalpCloseHTML
+ const html=testnetClosedHTML({scalp:{closed:[{...closedRow,partialSplit:sp}]}});
+ assert.match(html,/반익절 <b class="paper-profit">\+\$2\.70<\/b> · 트레일링 <b class="paper-profit">\+\$17\.20<\/b> · 총 <b class="paper-profit">\+\$19\.90<\/b>/);
+ const liveHtml=liveScalpCloseHTML({...closedRow,partialSplit:sp});
+ assert.match(liveHtml,/반익절 <b class="paper-profit">\+\$2\.70<\/b> · 트레일링 <b class="paper-profit">\+\$17\.20<\/b> · 총 <b class="paper-profit">\+\$19\.90<\/b>/);
+ assert.match(scalpPartialSplitHTML({partialSplit:spBe}),/본전청산/);
+
+ // 5) Telegram CLOSED message includes breakdown line
+ const tg=scalpEventText({type:'CLOSED',symbol:'KAITOUSDT',direction:'SHORT',reason:'LADDER_RUNNER_TRAIL',netUSD:19.9,tp:0,adds:0,holdMs:28*60000,partialSplit:sp});
+ assert.match(tg,/내역: 반익절 \+\$2\.70 · 트레일링 \+\$17\.20 · 총 \+\$19\.90/);
+});
+

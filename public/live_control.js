@@ -658,14 +658,23 @@ export function liveScalpOpenHTML(ls,{now=Date.now()}={}){
  const table=`<table class="copy-table only-desk ls-open-table"><thead><tr><th>종목</th><th>배율</th><th>단계 · 추매</th><th>점수</th><th class="num">평단</th><th class="num">증거금 첫 → 지금</th><th class="num">다음 추매</th><th class="num">익절</th><th class="num">마지막 선</th><th>보유 · 정리</th><th class="num">미실현</th></tr></thead><tbody>${views.map(([p,v])=>`<tr><td>${symTag(p.symbol)} ${side(p.direction||'LONG')}${state(p)}</td><td>${v.leverage!=null?esc(v.leverage)+'배':'—'}</td><td>${esc(lsStepText(v))}</td><td>${lsGradeHTML(v)}</td><td class="num">${lsPx(v.avg)}</td><td class="num">${lsUsd(v.firstMarginUSD)} → ${lsUsd(v.marginUSD)}</td><td class="num">${v.lv?lsNextHTML(v,S):'—'}</td><td class="num">${tpText(v)}</td><td class="num">${lineText(v)}</td><td class="muted">${holdText(v)}</td><td class="num">${pnl(v)}</td></tr><tr class="ls-why-row"><td colspan="11" class="ls-why">진입 이유 — ${liveScalpReasonHTML(p,S)}</td></tr>`).join('')}</tbody></table>`;
  return `${head}<ul class="copy-list only-mob ls-open">${views.map(row).join('')}</ul>${scrollCopyTable(table,'실계좌 단타 보유 포지션')}`;
 }
-/** A live scalp close in 최근 종료: adds with the final ladder step, close reason, and concise entry reason. */
+const RUNNER_SPLIT_LABEL={trail:'트레일링',breakeven:'본전청산',time:'시간청산',remainder:'잔여청산'};
+/** Partial-TP vs runner vs total realized PnL line shown under close reason when partial TP1 triggered. */
+export function scalpPartialSplitHTML(x){
+ const ps=x?.partialSplit;
+ if(!ps||!fin(ps.partialUSD)||!fin(ps.runnerUSD)||!fin(ps.totalUSD))return '';
+ const runnerLbl=RUNNER_SPLIT_LABEL[ps.runnerKind]||'트레일링';
+ return `<small class="ls-close-split">반익절 <b class="${tnCls(ps.partialUSD)}">${tnMoney(ps.partialUSD)}</b> · ${runnerLbl} <b class="${tnCls(ps.runnerUSD)}">${tnMoney(ps.runnerUSD)}</b> · 총 <b class="${tnCls(ps.totalUSD)}">${tnMoney(ps.totalUSD)}</b></small>`;
+}
+/** A live scalp close in 최근 종료: adds with the final ladder step, close reason, partial/runner split, and concise entry reason. */
 export function liveScalpCloseHTML(x,S={}){
  const L=x?.ladder,step=L&&Array.isArray(L.units)&&fin(L.filled)?`${Number(L.filled)}/${L.units.length} 단계`:'';
  const adds=fin(x?.adds)?Number(x.adds):L&&fin(L.filled)?Math.max(0,Number(L.filled)-1):0;
  const info=x?.closeReason?reasonInfo(x.closeReason,S):null,label=x?.closeReasonKo||info?.label||x?.closeReason||'';
  const why=label?(info?tipHTML(label,info.desc,`rz rz-c-${info.cat}`):esc(label)):'';
+ const splitNote=scalpPartialSplitHTML(x);
  const entryWhy=scalpEntrySummaryText(x);
- return `<span class="ls-close">추매 ${esc(adds)}회${step?` · 최종 ${esc(step)}`:''}${why?`<span class="ls-close-why"> · ${why}</span>`:''}${entryWhy?`<small class="ls-close-entry">진입 · ${esc(entryWhy)}</small>`:''}</span>`;
+ return `<span class="ls-close">추매 ${esc(adds)}회${step?` · 최종 ${esc(step)}`:''}${why?`<span class="ls-close-why"> · ${why}</span>`:''}${splitNote}${entryWhy?`<small class="ls-close-entry">진입 · ${esc(entryWhy)}</small>`:''}</span>`;
 }
 
 export function copyHTML(c){
@@ -1131,6 +1140,7 @@ export function testnetCloses(o){
   const adds=fin(x.adds)?Math.max(0,Number(x.adds)):x.scaleIn?.version===2?Math.max(0,Number(x.scaleIn.count)||0):x.scaleIn?.fillQty>0?1:Array.isArray(x.addTargets)?x.addTargets.length:0;
   return {kind:'scalp',scalpKind:x.kind||'MOVE_REVERSAL',trigger:x.trigger??null,quickHoldMin:x.pumpQuick?.holdMin??null,key:x.id,symbol:x.symbol,direction:x.direction||'LONG',openedAt:x.openedAt||x.createdAt,closedAt:x.closedAt,reason:x.closeReasonKo||x.closeReason,adds,
    evidence:x.evidence??null,trend4h:x.trend4h??null,interval:x.interval??null,zone:x.zone??null,twoPct:x.twoPct??null,sweepDiv:x.sweepDiv??null,crime:x.crime??null,
+   partialSplit:x.partialSplit??null,
    netUSD:x.netUSD??null,source:x.netSource==='EXCHANGE'?'EXCHANGE':'ESTIMATE',r:x.rMultiple??null,leverage:x.leverage,margin:x.margin,scalpScore:x.scalpScore??x.score??null,capitalBasisUSD:x.capitalBasisUSD??null,initialRiskUSD:x.initialRiskUSD??x.riskUSD??null,initialMarginUSD:x.initialMarginUSD??x.margin?.initialUSD??x.marginUSD??null};
  });
  return [...sig,...sc].sort((a,b)=>(Number(b.closedAt)||0)-(Number(a.closedAt)||0));
@@ -1166,7 +1176,12 @@ export function testnetClosedHTML(o){
    addedUSD:fin(x.margin.addedUSD)?Number(x.margin.addedUSD)*sc:x.margin.addedUSD,
    totalUSD:fin(x.margin.totalUSD)?Number(x.margin.totalUSD)*sc:x.margin.totalUSD,
   }:x.margin;
-  return {...x,netUSD:fin(x.netUSD)?Number(x.netUSD)*sc:x.netUSD,margin:m};
+  const ps=x.partialSplit&&fin(x.partialSplit.partialUSD)&&fin(x.partialSplit.totalUSD)?(()=>{
+   const totalUSD=+(Number(x.partialSplit.totalUSD)*sc).toFixed(2);
+   const partialUSD=+(Number(x.partialSplit.partialUSD)*sc).toFixed(2);
+   return {...x.partialSplit,partialUSD,runnerUSD:+(totalUSD-partialUSD).toFixed(2),totalUSD};
+  })():x.partialSplit;
+  return {...x,netUSD:fin(x.netUSD)?Number(x.netUSD)*sc:x.netUSD,margin:m,partialSplit:ps};
  });
  if(!all.length)return '<p class="empty-small">아직 종료된 테스트넷 거래가 없습니다.</p>';
  const pages=Math.max(1,Math.ceil(all.length/TESTNET_PAGE_SIZE)),page=Math.min(tnPage,pages-1),shown=all.slice(page*TESTNET_PAGE_SIZE,page*TESTNET_PAGE_SIZE+TESTNET_PAGE_SIZE);
@@ -1174,9 +1189,10 @@ export function testnetClosedHTML(o){
  const del=x=>x.kind==='signal'&&x.deletable?` <button type="button" class="ghost small" data-live-delete="${esc(x.key)}">삭제</button>`:x.kind==='scalp'&&x.key?` <button type="button" class="ghost small" data-scalp-delete="${esc(x.key)}">삭제</button>`:'';
  const scoreTag=x=>x.trigger!=='PUMP_ALERT'&&x.trigger!=='SWEEP_DIV'&&fin(x.scalpScore?.score)?` ${scalpScoreBadgeHTML(x.scalpScore)}`:'';
  const tag=x=>`${x.kind==='scalp'?scalpBadge(x.scalpKind,x.trigger,x.quickHoldMin):TN_BADGE[x.kind]}${scoreTag(x)}${x.test?' <small class="muted">시험(합계 제외)</small>':''}`;
+ const splitNote=x=>x.kind==='scalp'?scalpPartialSplitHTML(x):'';
  const entryNote=x=>{if(x.kind!=='scalp')return '';const t=scalpEntrySummaryText(x);return t?`<small class="ls-close-entry">진입 · ${esc(t)}</small>`:''};
- const li=x=>`<li class="tn-${x.kind}"><span class="muted">${tnWhen(x.closedAt)}</span><b>${esc(x.symbol)}</b>${tag(x)}${side(x.direction)}<span>${esc(x.reason||'')}</span>${entryNote(x)}<span class="muted">${tnHeld(x.openedAt,x.closedAt)}</span>${x.kind==='scalp'?`<span>${tnLeverage(x.leverage)}</span><span>추매 ${esc(x.adds??0)}회</span><small>증거금 ${tnScalpMargin(x.margin)}</small>`:fin(x.adds)?`<span>추매 ${esc(x.adds)}회</span>`:''}<b class="${tnCls(x.netUSD)} end">${tnResult(x)}</b>${del(x)}</li>`;
- const table=`<table class="copy-table only-desk"><thead><tr><th>종료</th><th>구분</th><th>종목</th><th>방향</th><th>보유</th><th>배율</th><th class="num">증거금</th><th class="num">추매</th><th>사유</th><th class="num">손익</th></tr></thead><tbody>${shown.map(x=>`<tr class="tn-${x.kind}"><td class="muted">${tnWhen(x.closedAt)}</td><td>${tag(x)}</td><td><b>${esc(x.symbol)}</b></td><td>${side(x.direction)}</td><td class="muted">${tnHeld(x.openedAt,x.closedAt)}</td><td>${tnLeverage(x.leverage)}</td><td class="num">${tnScalpMargin(x.margin)}</td><td class="num">${tnAdds(x.adds)}</td><td class="tn-reason">${esc(x.reason||'')}${entryNote(x)}</td><td class="num"><b class="${tnCls(x.netUSD)}">${tnResult(x)}</b>${del(x)}</td></tr>`).join('')}</tbody></table>`;
+ const li=x=>`<li class="tn-${x.kind}"><span class="muted">${tnWhen(x.closedAt)}</span><b>${esc(x.symbol)}</b>${tag(x)}${side(x.direction)}<span>${esc(x.reason||'')}</span>${splitNote(x)}${entryNote(x)}<span class="muted">${tnHeld(x.openedAt,x.closedAt)}</span>${x.kind==='scalp'?`<span>${tnLeverage(x.leverage)}</span><span>추매 ${esc(x.adds??0)}회</span><small>증거금 ${tnScalpMargin(x.margin)}</small>`:fin(x.adds)?`<span>추매 ${esc(x.adds)}회</span>`:''}<b class="${tnCls(x.netUSD)} end">${tnResult(x)}</b>${del(x)}</li>`;
+ const table=`<table class="copy-table only-desk"><thead><tr><th>종료</th><th>구분</th><th>종목</th><th>방향</th><th>보유</th><th>배율</th><th class="num">증거금</th><th class="num">추매</th><th>사유</th><th class="num">손익</th></tr></thead><tbody>${shown.map(x=>`<tr class="tn-${x.kind}"><td class="muted">${tnWhen(x.closedAt)}</td><td>${tag(x)}</td><td><b>${esc(x.symbol)}</b></td><td>${side(x.direction)}</td><td class="muted">${tnHeld(x.openedAt,x.closedAt)}</td><td>${tnLeverage(x.leverage)}</td><td class="num">${tnScalpMargin(x.margin)}</td><td class="num">${tnAdds(x.adds)}</td><td class="tn-reason">${esc(x.reason||'')}${splitNote(x)}${entryNote(x)}</td><td class="num"><b class="${tnCls(x.netUSD)}">${tnResult(x)}</b>${del(x)}</td></tr>`).join('')}</tbody></table>`;
  return `<ul class="copy-list only-mob">${shown.map(li).join('')}</ul>${scrollCopyTable(table,'테스트넷 종료 거래')}${pager}`;
 }
 /** Totals over both strategies (server testnetStats) and the 신호 / 단타 / 스윕·다이버전스 breakdown line. */
