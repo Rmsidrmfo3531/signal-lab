@@ -1159,7 +1159,9 @@ export function closedCountText(o,{tn=false}={}){
  if(tn){
   const shown=testnetCloses(o).length;
   const total=Math.max(shown,Number(o?.testnet?.stats?.all?.trades)||0);
-  return total>shown?`총 ${total}건 (최근 ${shown}건 표시) · 시험 주문 제외`:`총 ${total}건 · 시험 주문 제외`;
+  const todayN=fin(o?.testnet?.stats?.all?.todayTrades)?Number(o.testnet.stats.all.todayTrades):null;
+  const todayPart=todayN!==null?`오늘 ${todayN}건(KST) · `:'';
+  return total>shown?`${todayPart}총 ${total}건 (최근 ${shown}건 표시) · 시험 주문 제외`:`${todayPart}총 ${total}건 · 시험 주문 제외`;
  }
  const total=(o?.closed||[]).filter(c=>c?.test!==true).length;
  return `총 ${total}건 · 시험 주문 제외`;
@@ -1191,8 +1193,8 @@ export function testnetClosedHTML(o){
  const tag=x=>`${x.kind==='scalp'?scalpBadge(x.scalpKind,x.trigger,x.quickHoldMin):TN_BADGE[x.kind]}${scoreTag(x)}${x.test?' <small class="muted">시험(합계 제외)</small>':''}`;
  const splitNote=x=>x.kind==='scalp'?scalpPartialSplitHTML(x):'';
  const entryNote=x=>{if(x.kind!=='scalp')return '';const t=scalpEntrySummaryText(x);return t?`<small class="ls-close-entry">진입 · ${esc(t)}</small>`:''};
- const li=x=>`<li class="tn-${x.kind}"><span class="muted">${tnWhen(x.closedAt)}</span><b>${esc(x.symbol)}</b>${tag(x)}${side(x.direction)}<span>${esc(x.reason||'')}</span>${splitNote(x)}${entryNote(x)}<span class="muted">${tnHeld(x.openedAt,x.closedAt)}</span>${x.kind==='scalp'?`<span>${tnLeverage(x.leverage)}</span><span>추매 ${esc(x.adds??0)}회</span><small>증거금 ${tnScalpMargin(x.margin)}</small>`:fin(x.adds)?`<span>추매 ${esc(x.adds)}회</span>`:''}<b class="${tnCls(x.netUSD)} end">${tnResult(x)}</b>${del(x)}</li>`;
- const table=`<table class="copy-table only-desk"><thead><tr><th>종료</th><th>구분</th><th>종목</th><th>방향</th><th>보유</th><th>배율</th><th class="num">증거금</th><th class="num">추매</th><th>사유</th><th class="num">손익</th></tr></thead><tbody>${shown.map(x=>`<tr class="tn-${x.kind}"><td class="muted">${tnWhen(x.closedAt)}</td><td>${tag(x)}</td><td><b>${esc(x.symbol)}</b></td><td>${side(x.direction)}</td><td class="muted">${tnHeld(x.openedAt,x.closedAt)}</td><td>${tnLeverage(x.leverage)}</td><td class="num">${tnScalpMargin(x.margin)}</td><td class="num">${tnAdds(x.adds)}</td><td class="tn-reason">${esc(x.reason||'')}${splitNote(x)}${entryNote(x)}</td><td class="num"><b class="${tnCls(x.netUSD)}">${tnResult(x)}</b>${del(x)}</td></tr>`).join('')}</tbody></table>`;
+ const li=x=>`<li class="tn-${x.kind}"><span class="muted">${x.openedAt?`${tnWhen(x.openedAt)} → `:''}${tnWhen(x.closedAt)}</span><b>${esc(x.symbol)}</b>${tag(x)}${side(x.direction)}<span>${esc(x.reason||'')}</span>${splitNote(x)}${entryNote(x)}<span class="muted">${tnHeld(x.openedAt,x.closedAt)}</span>${x.kind==='scalp'?`<span>${tnLeverage(x.leverage)}</span><span>추매 ${esc(x.adds??0)}회</span><small>증거금 ${tnScalpMargin(x.margin)}</small>`:fin(x.adds)?`<span>추매 ${esc(x.adds)}회</span>`:''}<b class="${tnCls(x.netUSD)} end">${tnResult(x)}</b>${del(x)}</li>`;
+ const table=`<table class="copy-table only-desk"><thead><tr><th>시작</th><th>종료</th><th>구분</th><th>종목</th><th>방향</th><th>보유</th><th>배율</th><th class="num">증거금</th><th class="num">추매</th><th>사유</th><th class="num">손익</th></tr></thead><tbody>${shown.map(x=>`<tr class="tn-${x.kind}"><td class="muted">${tnWhen(x.openedAt)||'—'}</td><td class="muted">${tnWhen(x.closedAt)||'—'}</td><td>${tag(x)}</td><td><b>${esc(x.symbol)}</b></td><td>${side(x.direction)}</td><td class="muted">${tnHeld(x.openedAt,x.closedAt)}</td><td>${tnLeverage(x.leverage)}</td><td class="num">${tnScalpMargin(x.margin)}</td><td class="num">${tnAdds(x.adds)}</td><td class="tn-reason">${esc(x.reason||'')}${splitNote(x)}${entryNote(x)}</td><td class="num"><b class="${tnCls(x.netUSD)}">${tnResult(x)}</b>${del(x)}</td></tr>`).join('')}</tbody></table>`;
  return `<ul class="copy-list only-mob">${shown.map(li).join('')}</ul>${scrollCopyTable(table,'테스트넷 종료 거래')}${pager}`;
 }
 /** Totals over both strategies (server testnetStats) and the 신호 / 단타 / 스윕·다이버전스 breakdown line. */
@@ -1210,8 +1212,11 @@ export function testnetSummaryHTML(st,{scalpOnly=false,open=[],budget=null}={}){
  const splitLine=scalpOnly
   ?(sweepPart?`<p class="copy-split tn-split">단타·급변 <b class="${tnCls(sc.netUSD)}">${tnMoney(sc.netUSD??0)}</b> (${esc(sc.trades??0)}건)${sweepPart}</p>`:'')
   :`<p class="copy-split tn-split">신호 <b class="${tnCls(s.netUSD)}">${tnMoney(s.netUSD??0)}</b> (${esc(s.trades??0)}건) · 단타 <b class="${tnCls(c.netUSD)}">${tnMoney(c.netUSD??0)}</b> (${esc(c.trades??0)}건)${sweepPart}</p>`;
+ const todayTrades=Number(a.todayTrades)||0,todayWins=Number(a.todayWins)||0,todayLosses=Math.max(0,todayTrades-todayWins);
+ const todayNetPart=todayTrades&&fin(a.todayNetUSD)?` · <b class="${tnCls(a.todayNetUSD)}">${tnMoney(a.todayNetUSD)}</b>`:'';
  return `<div><span>누적 실현 손익 (수수료 반영)</span><strong class="${tnCls(a.netUSD)}">${a.trades?tnMoney(a.netUSD):'—'}</strong>${scaledCap}</div>
  <div><span>미실현 손익 합계</span><strong class="${tnCls(unrealized)}">${unrealized===0?'$0.00':tnMoney(unrealized)}</strong><small>${coverage}${profitSource}</small></div>
+ <div><span>오늘 매매 (KST 00~24시)</span><strong>${esc(todayTrades)}건</strong><small>${esc(todayWins)}승 ${esc(todayLosses)}패${todayNetPart}</small></div>
  <div><span>거래</span><strong>${esc(a.trades??0)}건</strong><small>${esc(a.wins??0)}승 ${esc((a.trades??0)-(a.wins??0))}패</small></div>
  <div><span>승률</span><strong>${fin(a.winRatePct)?Number(a.winRatePct).toFixed(1)+'%':'—'}</strong></div>
  <div><span>PF</span><strong>${fin(a.profitFactor)?Number(a.profitFactor).toFixed(2):a.trades?'∞':'—'}</strong></div>

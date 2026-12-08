@@ -104,15 +104,22 @@ export function liveSummary(records=[],mode=null,now=Date.now()){
 /** Totals of the one testnet screen (user 2026-11-17 "합쳐서"): the signal strategy's closed trades of `mode` with a
  * known result and every scalp trade (ScalpExecutor.stats(), journal included). {all, signal, scalp}: trades, wins,
  * winRatePct, profitFactor (null without a loss), netUSD. mode null = no signal trades (signal strategy not on the testnet). */
-export function testnetStats({records=[],mode='TESTNET',scalpStats=null}={}){
- const sig=mode?records.filter(r=>r.status==='CLOSED'&&r.test!==true&&r.mode===mode&&r.realized&&r.realized.source!=='UNKNOWN'&&num(r.realized.netUSD)!==null).map(r=>Number(r.realized.netUSD)):[];
- const signal={trades:sig.length,wins:sig.filter(x=>x>0).length,grossProfitUSD:sig.filter(x=>x>0).reduce((a,b)=>a+b,0),grossLossUSD:-sig.filter(x=>x<0).reduce((a,b)=>a+b,0),netUSD:sig.reduce((a,b)=>a+b,0)};
- const s=scalpStats||{},scalp={trades:Number(s.trades)||0,wins:Number(s.wins)||0,grossProfitUSD:Number(s.grossProfitUSD)||0,grossLossUSD:Number(s.grossLossUSD)||0,netUSD:Number(s.netUSD)||0};
- const pick=x=>({trades:Number(x?.trades)||0,wins:Number(x?.wins)||0,grossProfitUSD:Number(x?.grossProfitUSD)||0,grossLossUSD:Number(x?.grossLossUSD)||0,netUSD:Number(x?.netUSD)||0});
- const done=x=>({trades:x.trades,wins:x.wins,winRatePct:x.trades?round(x.wins/x.trades*100,1):null,profitFactor:x.grossLossUSD>0?round(x.grossProfitUSD/x.grossLossUSD,2):null,netUSD:round(x.netUSD,2)});
+export function testnetStats({records=[],mode='TESTNET',scalpStats=null,now=Date.now()}={}){
+ const kstDay=ts=>Number.isFinite(Number(ts))&&Number(ts)>0?new Date(Number(ts)+9*3600000).toISOString().slice(0,10):'';
+ const today=kstDay(now);
+ const sigRows=mode?records.filter(r=>r.status==='CLOSED'&&r.test!==true&&r.mode===mode&&r.realized&&r.realized.source!=='UNKNOWN'&&num(r.realized.netUSD)!==null).map(r=>({net:Number(r.realized.netUSD),closedAt:r.closedAt??r.createdAt})):[];
+ const sigToday=sigRows.filter(r=>kstDay(r.closedAt)===today);
+ const signal={trades:sigRows.length,wins:sigRows.filter(x=>x.net>0).length,grossProfitUSD:sigRows.filter(x=>x.net>0).reduce((a,b)=>a+b.net,0),grossLossUSD:-sigRows.filter(x=>x.net<0).reduce((a,b)=>a+b.net,0),netUSD:sigRows.reduce((a,b)=>a+b.net,0),
+  todayTrades:sigToday.length,todayWins:sigToday.filter(x=>x.net>0).length,todayNetUSD:sigToday.reduce((a,b)=>a+b.net,0)};
+ const pick=x=>({trades:Number(x?.trades)||0,wins:Number(x?.wins)||0,grossProfitUSD:Number(x?.grossProfitUSD)||0,grossLossUSD:Number(x?.grossLossUSD)||0,netUSD:Number(x?.netUSD)||0,
+  todayTrades:Number(x?.todayTrades)||0,todayWins:Number(x?.todayWins)||0,todayNetUSD:Number(x?.todayNetUSD)||0});
+ const s=scalpStats||{},scalp=pick(s);
+ const done=x=>({trades:x.trades,wins:x.wins,winRatePct:x.trades?round(x.wins/x.trades*100,1):null,profitFactor:x.grossLossUSD>0?round(x.grossProfitUSD/x.grossLossUSD,2):null,netUSD:round(x.netUSD,2),
+  todayTrades:x.todayTrades,todayWins:x.todayWins,todayNetUSD:round(x.todayNetUSD,2)});
  // 알림 역매매·단기 (scalp stats().pumpQuick): kept out of the scalp figures, added to the testnet total on its own.
  const quick=pick(s.pumpQuick);
- const all={trades:signal.trades+scalp.trades+quick.trades,wins:signal.wins+scalp.wins+quick.wins,grossProfitUSD:signal.grossProfitUSD+scalp.grossProfitUSD+quick.grossProfitUSD,grossLossUSD:signal.grossLossUSD+scalp.grossLossUSD+quick.grossLossUSD,netUSD:signal.netUSD+scalp.netUSD+quick.netUSD};
+ const all={trades:signal.trades+scalp.trades+quick.trades,wins:signal.wins+scalp.wins+quick.wins,grossProfitUSD:signal.grossProfitUSD+scalp.grossProfitUSD+quick.grossProfitUSD,grossLossUSD:signal.grossLossUSD+scalp.grossLossUSD+quick.grossLossUSD,netUSD:signal.netUSD+scalp.netUSD+quick.netUSD,
+  todayTrades:signal.todayTrades+scalp.todayTrades+quick.todayTrades,todayWins:signal.todayWins+scalp.todayWins+quick.todayWins,todayNetUSD:signal.todayNetUSD+scalp.todayNetUSD+quick.todayNetUSD};
  const sweepDiv=done(pick(s.byTrigger?.SWEEP_DIV));
  const scalpScan=done(pick(s.byTrigger?.SCAN));
  return {all:done(all),signal:done(signal),scalp:done(scalp),sweepDiv,scalpScan,pumpQuick:done(quick)};

@@ -161,8 +161,8 @@ test('totals over both strategies and the 신호 / 단타 breakdown line; budget
  const records=[{status:'CLOSED',mode:'TESTNET',realized:{source:'EXCHANGE',netUSD:10}},{status:'CLOSED',mode:'TESTNET',realized:{source:'ESTIMATE',netUSD:-4}},
   {status:'CLOSED',mode:'TESTNET',test:true,realized:{source:'EXCHANGE',netUSD:99}},{status:'CLOSED',mode:'TESTNET'},{status:'CLOSED',mode:'LIVE',realized:{source:'EXCHANGE',netUSD:50}}];
  const st=testnetStats({records,mode:'TESTNET',scalpStats:{trades:3,wins:2,grossProfitUSD:3,grossLossUSD:1,netUSD:2}});
- assert.deepEqual(st.signal,{trades:2,wins:1,winRatePct:50,profitFactor:2.5,netUSD:6});
- assert.deepEqual(st.all,{trades:5,wins:3,winRatePct:60,profitFactor:2.6,netUSD:8});
+ assert.deepEqual(st.signal,{trades:2,wins:1,winRatePct:50,profitFactor:2.5,netUSD:6,todayTrades:0,todayWins:0,todayNetUSD:0});
+ assert.deepEqual(st.all,{trades:5,wins:3,winRatePct:60,profitFactor:2.6,netUSD:8,todayTrades:0,todayWins:0,todayNetUSD:0});
  const h=testnetSummaryHTML(st);assert.match(h,/5건/);assert.match(h,/60\.0%/);assert.match(h,/2\.60/);assert.match(h,/\+\$8\.00/);
  assert.ok(h.indexOf('누적 실현 손익')<h.indexOf('미실현 손익 합계'));
  assert.ok(h.indexOf('미실현 손익 합계')<h.indexOf('<span>거래</span>'));
@@ -624,4 +624,34 @@ test('when VST equity rises slightly above $3,000 cap (e.g. $3,002.06 -> display
   assert.equal(budget.status().lossUSD,0);
  }finally{fs.rmSync(dir,{recursive:true,force:true})}
 });
+
+test('testnet UI shows both 시작 and 종료 times and KST 00:00~23:59 daily trade count',()=>{
+ const kstStart=Date.parse('2026-12-07T15:00:00Z'); // 2026-12-08 00:00:00 KST
+ const prevSec=kstStart-1000;                        // 2026-12-07 23:59:59 KST
+ const kstEnd=Date.parse('2026-12-08T14:59:59Z');   // 2026-12-08 23:59:59 KST
+ const now=Date.parse('2026-12-08T06:00:00Z');      // 2026-12-08 15:00:00 KST
+ const records=[
+  {status:'CLOSED',mode:'TESTNET',closedAt:prevSec,realized:{source:'EXCHANGE',netUSD:10}},
+  {status:'CLOSED',mode:'TESTNET',closedAt:kstStart,realized:{source:'EXCHANGE',netUSD:5}},
+  {status:'CLOSED',mode:'TESTNET',closedAt:kstEnd,realized:{source:'EXCHANGE',netUSD:-2}},
+ ];
+ const st=testnetStats({records,mode:'TESTNET',scalpStats:{trades:10,wins:8,grossProfitUSD:100,grossLossUSD:20,netUSD:80,todayTrades:4,todayWins:3,todayNetUSD:15.5},now});
+ assert.equal(st.signal.todayTrades,2,'signal todayTrades includes KST 00:00:00 and 23:59:59, excludes 23:59:59 previous day');
+ assert.equal(st.signal.todayWins,1);
+ assert.equal(st.signal.todayNetUSD,3);
+ assert.equal(st.all.todayTrades,6);
+ assert.equal(st.all.todayWins,4);
+ assert.equal(st.all.todayNetUSD,18.5);
+
+ const sumHtml=testnetSummaryHTML(st);
+ assert.match(sumHtml,/오늘 매매 \(KST 00~24시\)<\/span><strong>6건<\/strong><small>4승 2패 · <b class="paper-profit">\+\$18\.50<\/b><\/small>/);
+ assert.equal(closedCountText({closed:[],scalp:{closed:[]},testnet:{stats:st}},{tn:true}),'오늘 6건(KST) · 총 13건 (최근 0건 표시) · 시험 주문 제외');
+
+ setTestnetPage(0);
+ const closedHtml=testnetClosedHTML({scalp:{closed:[{id:'t1',symbol:'KAITOUSDT',direction:'SHORT',openedAt:kstStart+30*60000,closedAt:kstStart+90*60000,closeReasonKo:'익절',netUSD:12.34,netSource:'EXCHANGE',leverage:10}]}});
+ assert.match(closedHtml,/<thead><tr><th>시작<\/th><th>종료<\/th>/);
+ assert.match(closedHtml,/00:30<\/td><td class="muted">[^<]*01:30<\/td>/);
+ assert.match(closedHtml,/00:30 → [^<]*01:30/);
+});
+
 
