@@ -128,7 +128,7 @@ export function journalLine(x){
   entry:{at:x.openedAt??null,price:firstAvg||null,qty:firstQty||x.filled||x.qty,leverage:x.leverage,delayMs:x.openedAt&&x.barAt?x.openedAt-x.barAt:null,
    slippageBpsVsPlan:bps(firstAvg,plan),slippageBpsVsSignal:bps(firstAvg,signal)},
   margin:scalpMargin(x),
-  universe:x.universe??null,scan:x.scan??null,btc:x.btc??null,
+  universe:x.universe??null,scan:x.scan??null,...(x.latency&&typeof x.latency==='object'?{latency:x.latency}:{}),btc:x.btc??null,
   tpFills:(x.tpFills||[]).map((f,i)=>f?{tp:i+1,at:f.at??null,price:f.price??null,qty:f.qty??null}:null).filter(Boolean),tpHits:x.tpHits??0,
   breakeven:{moved:x.breakevenMoved===true,at:x.breakevenAt??null,price:x.breakevenMoved?x.stop:null},
   exit:{reason:x.closeReason,at:x.closedAt,holdMin:x.closedAt&&x.openedAt?r2((x.closedAt-x.openedAt)/60000):null,fills:x.exitFills??null},
@@ -174,6 +174,87 @@ export function summarizeJournal(lines,{now=Date.now()}={}){
   byMoveBucket:by(list,move),byHourKst:by(list,hour),byUniverseRank:by(list,rank),byTrend4h:by(list,x=>x.trend4h??'unknown'),byWithTrend:by(list,x=>x.trend4h==='range'?'range':x.withTrend==null?'unknown':x.withTrend?'with':'against'),
   last:list.slice(-5).map(x=>({symbol:x.symbol,kind:x.kind||'MOVE_REVERSAL',direction:x.direction,exitAt:x.exit?.at,reason:x.exit?.reason,r:x.pnl?.r,netUSD:x.pnl?.netUSD}))};
 }
+// ---- 단타 지연 계측 (user 2026-12-08: 스캔 개선 전 1단계 "측정"만 승인) ------------------------------------
+// Record only: these times are written on the signal line (scalp-signals*.jsonl `latency`), the ledger row and the trade
+// journal, and summarized for latest.json (scalpLatency). Nothing reads them back for a decision, a wait, an order or the
+// scan order. Stages in the order one coin is handled (a stage that did not run for that candidate is absent):
+export const SCALP_LATENCY_STAGES=Object.freeze([
+ 'barCloseAt',           // the 5m candle's close (det.barAt)
+ 'scanStartAt',          // this scan's start (close + scanDelayMs when on time)
+ 'candleReqAt',          // this coin's turn in the scan: its candle read started
+ 'candleSeenAt',         // its closed candles in hand (stream cache or paced REST read)
+ 'confirmReqAt',         // stream-cache candidate: the REST re-read started
+ 'confirmDoneAt',        // ... and answered (the decision is taken on it)
+ 'detectedAt',           // judged on the candles used (= the signal line `at`)
+ 'precheckDoneAt',       // 4H trend, BTC shock guard, caps, held / other strategy, cooldowns
+ 'marketDoneAt',         // contract, price, book (spread), balance, leverage info, BTC 4H (read side by side)
+ 'enrichDoneAt',         // orderflow (OI / CVD / funding) and whale zones (+1H ATR), side by side
+ 'catalystDoneAt',       // news catalyst guard (only when it runs)
+ 'planDoneAt',           // order plan and ladder plan done, entry starts
+ 'preOrderChecksDoneAt', // position mode, venue position, (real account) open orders, margin / leverage set-up, venue room, budget
+ 'orderSentAt',          // the order function is called (PostOnly first with makerEntry)
+ 'orderDoneAt',          // the order function answered with the fill (= ledger openedAt)
+ 'fillConfirmedAt',      // the venue position read after the fill
+ 'protectedAt',          // venue stop / targets placed (the OPENED notice follows)
+ 'doneAt',               // the scan moves on to the next coin
+]);
+// Summary spans [from, to]; `from` as a list = the first stage present.
+export const SCALP_LATENCY_SPANS=Object.freeze({
+ scanStart:['barCloseAt','scanStartAt'],candleTurn:['scanStartAt','candleReqAt'],candleRead:['candleReqAt','candleSeenAt'],
+ confirmRead:['confirmReqAt','confirmDoneAt'],detect:['barCloseAt','detectedAt'],
+ precheck:['detectedAt','precheckDoneAt'],market:['precheckDoneAt','marketDoneAt'],enrich:['marketDoneAt','enrichDoneAt'],
+ catalyst:['enrichDoneAt','catalystDoneAt'],plan:[['catalystDoneAt','enrichDoneAt'],'planDoneAt'],preOrder:['planDoneAt','preOrderChecksDoneAt'],
+ dispatch:['preOrderChecksDoneAt','orderSentAt'],fill:['orderSentAt','orderDoneAt'],fillCheck:['orderDoneAt','fillConfirmedAt'],protect:['fillConfirmedAt','protectedAt'],
+ decide:['detectedAt','orderSentAt'],closeToOrder:['barCloseAt','orderSentAt'],closeToFill:['barCloseAt','orderDoneAt'],
+});
+export const SCALP_LATENCY_LABELS_KO=Object.freeze({
+ scanStart:'봉 마감→스캔 시작',candleTurn:'스캔 시작→이 종목 차례',candleRead:'이 종목 5분봉 읽기',confirmRead:'캐시 후보 REST 재판정 읽기',
+ detect:'봉 마감→감지(합계)',precheck:'4H 추세·BTC 급변·한도 점검',market:'가격·호가·잔고·레버리지 조회',enrich:'수급(OI·CVD·펀딩)·고래매물대·1H ATR',
+ catalyst:'뉴스 촉매 점검',plan:'주문·사다리 계획',preOrder:'주문 전 점검(포지션 모드·포지션·미체결·마진·레버리지·가용 수량·한도)',
+ dispatch:'주문 직전',fill:'주문→체결 응답(메이커 대기 포함)',fillCheck:'체결 뒤 포지션 확인',protect:'거래소 손절·목표 주문',
+ decide:'감지→주문(판정·부가 계산·주문 전 점검 합계)',closeToOrder:'봉 마감→주문',closeToFill:'봉 마감→체결(합계)',
+});
+/** A new trace: the given stage times (finite numbers only) plus who / how. Never throws. */
+export function scalpLatencyTrace({mode=null,trigger=null,path=null,confirmed=false,recheck=false,...times}={}){
+ const t={v:1,mode:mode??null,trigger:trigger??null,path:path??null};
+ if(confirmed)t.confirmed=true;if(recheck)t.recheck=true;
+ for(const k of SCALP_LATENCY_STAGES)if(times[k]!=null&&Number.isFinite(Number(times[k])))t[k]=Number(times[k]);
+ return t;
+}
+/** One span of a trace in ms, or null (a stage missing, or a clock that went back). */
+export function scalpLatencySpanMs(trace,[from,to]){
+ if(!trace||typeof trace!=='object')return null;
+ const a=(Array.isArray(from)?from:[from]).map(k=>trace[k]).find(v=>Number.isFinite(v)),b=trace[to];
+ return Number.isFinite(a)&&Number.isFinite(b)&&b>=a?b-a:null;
+}
+const latencyStat=ms=>{
+ if(!ms.length)return {n:0};
+ const s=[...ms].sort((a,b)=>a-b),m=s.length>>1,sec=v=>+(v/1000).toFixed(2);
+ return {n:s.length,medianSec:sec(s.length%2?s[m]:(s[m-1]+s[m])/2),p90Sec:sec(s[Math.min(s.length-1,Math.ceil(.9*s.length)-1)]),maxSec:sec(s.at(-1))};
+};
+const spanStats=(list,names=Object.keys(SCALP_LATENCY_SPANS))=>Object.fromEntries(names.map(k=>[k,latencyStat(list.map(x=>scalpLatencySpanMs(x.latency,SCALP_LATENCY_SPANS[k])).filter(v=>v!=null))]));
+/** Median / p90 / max (seconds) per span over the last `limit` 5m-scan signal lines that carry a trace (rechecks of an
+ * older candle and other triggers left out: their candle close is not this scan's), all candidates and entries apart. */
+export function summarizeScalpLatency(rows,{limit=200}={}){
+ const all=(Array.isArray(rows)?rows:[]).filter(x=>x&&x.latency&&typeof x.latency==='object');
+ const scan=x=>x.latency.trigger==='SCAN'&&!x.latency.recheck,list=all.filter(scan).slice(-Math.max(1,limit));
+ const entered=list.filter(x=>x.entered===true);
+ const paths=[...new Set(list.map(x=>x.latency.path??'UNKNOWN'))];
+ const sec=ms=>ms==null?null:+(ms/1000).toFixed(2);
+ return {n:list.length,otherTriggersOrRechecks:all.length-all.filter(scan).length,
+  from:list[0]?.at??null,to:list.at(-1)?.at??null,spans:spanStats(list),
+  entered:{n:entered.length,spans:spanStats(entered)},
+  byPath:Object.fromEntries(paths.map(p=>{const g=list.filter(x=>(x.latency.path??'UNKNOWN')===p);return [p,{n:g.length,confirmed:g.filter(x=>x.latency.confirmed).length,...spanStats(g,['detect','candleTurn','candleRead','confirmRead'])}]})),
+  recent:entered.slice(-10).reverse().map(x=>{const L=x.latency,s=k=>sec(scalpLatencySpanMs(L,SCALP_LATENCY_SPANS[k]));
+   return {symbol:x.symbol,direction:x.direction,barCloseAt:L.barCloseAt??x.barAt??null,path:L.path??null,confirmed:L.confirmed===true,position:x.scan?.position??null,
+    detectSec:s('detect'),decideSec:s('decide'),fillSec:s('fill'),closeToFillSec:s('closeToFill'),executionMode:L.executionMode??null}})};
+}
+/** latest.json scalpLatency: the testnet and the real-account scalp apart (null = that executor does not run). */
+export function scalpLatencyReport({testnet=null,live=null,limit=200}={}){
+ return {v:1,unit:'sec',stat:'median / p90 (상위 10%) / max',labelsKo:SCALP_LATENCY_LABELS_KO,
+  testnet:testnet?summarizeScalpLatency(testnet,{limit}):null,live:live?summarizeScalpLatency(live,{limit}):null};
+}
+
 /** A journal line for the reports repository: no client order id (a trade key instead). */
 export function exportLine(x){const {id,venueSymbol,...rest}=x;return {...rest,margin:x.margin??scalpMargin(x),tradeKey:`${x.symbol}|${x.direction}|${x.barAt}`}}
 /** Signals of one KST day (YYYY-MM-DD). */

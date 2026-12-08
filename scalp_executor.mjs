@@ -47,7 +47,7 @@ import {buildWhaleZones,evaluateWhaleZoneBonus,whaleZoneRecord,whaleZoneSummaryK
 import {waitForFlat} from './live_orders.mjs';
 import {compareKlineRows} from './kline_stream.mjs';
 import {venueRows,normalizeVenuePosition} from './venue_positions.mjs';
-import {appendJsonl,readJsonl,tailJsonl,candleShape,trackExcursion,journalLine,scalpMargin,signalsPath,SCALP_JOURNAL_FILE,SCALP_SIGNALS_FILE,SIGNALS_MAX_BYTES} from './scalp_journal.mjs';
+import {appendJsonl,readJsonl,tailJsonl,candleShape,trackExcursion,journalLine,scalpMargin,signalsPath,SCALP_JOURNAL_FILE,SCALP_SIGNALS_FILE,SIGNALS_MAX_BYTES,scalpLatencyTrace} from './scalp_journal.mjs';
 import {readPositionMode,leverageSideFor,positionSideFor,forMode,positionRow,orderOnSide,otherSideAmount} from './bingx_position_mode.mjs';
 import {detectScalpReversal,buildScalpPlan,SCALP_DEFAULTS,SCALP_TIMEFRAMES,fourHourTrend,trendAllows,scoreScalpSetup,scalpScoreGrade,parseScalpScoreTiers,SCALP_SCORE_DEFAULTS,SCALP_SCORE_TIERS,SCALP_SCORE_TIER_MULTS,SCALP_GRADES} from './scalp_reversal.mjs';
 export {SCALP_SCORE_TIERS,SCALP_SCORE_TIER_MULTS,parseScalpScoreTiers} from './scalp_reversal.mjs';
@@ -1245,6 +1245,8 @@ export class ScalpExecutor{
     // The 60 closed candles a 61-candle REST read gives after the close: from the closed-candle cache when it has them
     // all (no paced REST read), else REST as before.
     let rows=null,src='REST';
+    // 단타 지연 계측 (user 2026-12-08, 측정만): this coin's turn, record only (never read for a decision or a wait).
+    const candleReqAt=this.now();
     if(this.closedCandles){try{const hit=await this.closedCandles(u.symbol,'5m',60);if(Array.isArray(hit)&&hit.length===60){rows=hit;src=hit.source==='BINGX_WS'?'BINGX_WS':'WS'}}catch{}}
     // The cache's venue (BINGX_WS: the same BingX candles from the BingX market WebSocket) is a report label only.
     if(src!=='REST'){st.wsBars++;st.wsSource=src}
@@ -1254,6 +1256,7 @@ export class ScalpExecutor{
     catch(e){if(e?.code==='HTTP_429'){st.error='HTTP_429';this.cooldownUntil=this.now()+60000;break}st.failed=(st.failed||0)+1;st.lastFailure=e?.code||e?.message||'READ_FAILED';continue}
     st.restBars++;
     }
+    const candleSeenAt=this.now();st.readMs=(st.readMs||0)+(candleSeenAt-candleReqAt);let confirmReqAt=null,confirmDoneAt=null;
     st.checked++;
     // Unified 2.5%+ score gate (40-coin backtest: 2.5~3.5% setups scoring >=65 achieved 100% WR without 4H/1D zone gating).
     // Respects explicit SCALP_ZONE_SIGNALS=off; falls back to legacy ZONE_REVERSAL + 4H/1D zone check when minScore===0 or scoreUnifiedMove===false.
@@ -1281,9 +1284,10 @@ export class ScalpExecutor{
     if(src==='BINGX_WS'){
      if(!jd.det?.ok){st.cacheNonCandidates=(st.cacheNonCandidates||0)+1;this.#cacheJudge({type:'NON_CANDIDATE',symbol:u.symbol,interval:'5m'})}
      else{
-      let rest;
+      let rest;confirmReqAt=this.now();
       try{rest=await this.#paced(()=>this.candles(u.symbol,'5m',61),st)}
       catch(e){st.confirmFailed=(st.confirmFailed||0)+1;if(e?.code==='HTTP_429'){st.error='HTTP_429';this.cooldownUntil=this.now()+60000;break}st.failed=(st.failed||0)+1;st.lastFailure=e?.code||e?.message||'READ_FAILED';continue}
+      confirmDoneAt=this.now();
       st.confirmReads=(st.confirmReads||0)+1;
       const jr=judge(rest),cmp=sameClosedCandles(jd.closed,jr.closed),changed=judgeKey(jd)!==judgeKey(jr);
       if(!cmp.equal)st.confirmMismatched=(st.confirmMismatched||0)+1;
@@ -1303,6 +1307,10 @@ export class ScalpExecutor{
     const ctx={at:t,symbol:u.symbol,venueSymbol:u.venueSymbol,kind,direction:det.direction,barAt:det.barAt,evidence:det.evidence,atr:det.atr,lensEntry:det.entry,
      candle:watched?.candle??candleShape(closed.at(-1),det.direction),...(watched?{recheckedAt:Number(closed.at(-1)[6])}:{}),
      universe:{rank:ix+1,size:this.universe.length,quoteVolume:u.quoteVolume},scan:{startedAt:st.at,bucket,position:seq+1,of:this.universe.length,elapsedMs:t-st.at},reason:null,detail:null};
+    // 지연 계측 (record only): candle close -> scan -> this coin's candles -> (REST re-judge) -> detection; the stages after
+    // it are stamped by #consider / #enter on this same object (also kept on the position as p.latency).
+    ctx.latency=scalpLatencyTrace({mode:this.execMode,trigger:SCALP_TRIGGERS.SCAN,path:src,confirmed:confirmDoneAt!=null,recheck:Boolean(watched),
+     barCloseAt:det.barAt,scanStartAt:st.startedAt,candleReqAt,candleSeenAt,confirmReqAt,confirmDoneAt,detectedAt:t});
     this.cur=ctx;let r;
     try{
      if(!this.config.sides.includes(det.direction)){this.#skip(u.symbol,'SIDE_OFF',det.direction);r={entered:false,reason:'SIDE_OFF'}}
@@ -1312,6 +1320,7 @@ export class ScalpExecutor{
       r=z.ok?await this.#consider(u,det,revision):z;
      }
     }finally{this.cur=null}
+    {const done=this.now();ctx.latency.doneAt=done;st.considerMs=(st.considerMs||0)+(done-t);st.candidates=(st.candidates||0)+1}
     if(revision===this.entryRevision&&!r?.entered&&RECHECK_REASONS.has(r?.reason))this.reversalWatch.set(u.symbol,{det,kind,candle:ctx.candle});
     else this.reversalWatch.delete(u.symbol);
     if(r?.entered){st.entered++;if(kind===SCALP_KINDS.ZONE)st.zoneEntered=(st.zoneEntered||0)+1}
@@ -1827,6 +1836,27 @@ export class ScalpExecutor{
   return open&&close&&dir*(close-open)>0?candidate:null;
  }
  #cacheJudge(event){try{this.onCacheJudge?.(event)}catch{}}
+ /** 지연 계측 (user 2026-12-08, 측정만): the stage times of the candidate in hand (this.cur.latency; the 5m scan starts it,
+  * here it is started for a trigger whose context has none: alerts, box retest, crime scan). Record only: never throws,
+  * and nothing reads it back for a decision, a wait, an order or the scan order. */
+ #trace(){
+  try{
+   const c=this.cur;if(!c||typeof c!=='object')return null;
+   if(!c.latency||typeof c.latency!=='object')c.latency=scalpLatencyTrace({mode:this.execMode,trigger:c.trigger??null,path:null,barCloseAt:c.barAt,detectedAt:c.at});
+   return c.latency;
+  }catch{return null}
+ }
+ #stamp(trace,stage){try{if(trace&&typeof trace==='object')trace[stage]=this.now()}catch{}}
+ /** The fill on the trace: orderDoneAt = the ledger openedAt, the execution mode, and the venue's own order update time when
+  * the answer has one (venue clock; record only). */
+ #stampFill(trace,p,fill){
+  try{
+   if(!trace||typeof trace!=='object')return;
+   trace.orderDoneAt=p.openedAt;trace.executionMode=p.executionMode??null;
+   const o=orderOf(fill),v=Number(o?.updateTime??o?.time);
+   if(Number.isFinite(v)&&v>0&&Math.abs(v-p.openedAt)<86400000)trace.venueOrderUpdateAt=v;
+  }catch{}
+ }
  /** A public read with adaptive rate-limit pacing: gentle base gap across large universes (>10 coins) so
   * 80-coin 5m scans avoid BingX 100410, plus two retries (1.5 s, 3.5 s) and escalating pacing if hit. */
  async #paced(read,st){
@@ -1961,10 +1991,11 @@ export class ScalpExecutor{
  }
  async #consider(u,det,revision){
   const key=scalpClientId(det.boxRetest?BOX_RETEST+'|'+u.symbol:u.symbol,det.barAt,det.direction),skip=(reason,detail)=>{this.#skip(u.symbol,reason,detail);return {entered:false,reason}};
+  const tr=this.#trace(); // 지연 계측: record only
   if(this.store.sent.includes(key))return {entered:false,reason:'ALREADY_SENT'};
   // Blocked since the scan loop looked (kill switch, disarm, cooldown during the candle / zone reads): no order (review L2).
   {const why=this.#blocked()||(revision!==this.entryRevision?'NOT_ARMED':null);if(why)return skip(why)}
-  const pre=await this.#precheck(u,det);if(pre)return pre;
+  const pre=await this.#precheck(u,det);this.#stamp(tr,'precheckDoneAt');if(pre)return pre;
   // Reserved right after the check, before any await: the signal strategy sees it through heldSymbols and
   // cannot enter the same coin in between (review 2026-11-16).
   this.reserved.add(u.symbol);this.reservedDirections.set(u.symbol,det.direction);
@@ -1980,6 +2011,7 @@ export class ScalpExecutor{
      ?Promise.resolve().then(()=>this.client.leverage(u.venueSymbol)).catch(()=>null):null,
     this.config.trendMode==='off'?null:this.#btcTrend4h(u.symbol).catch(()=>null),
    ]);
+   this.#stamp(tr,'marketDoneAt');
    const c=contractsMap?.get?.(u.symbol);if(!c?.tradable)return skip('CONTRACT_UNAVAILABLE');
    const price=pos(rawPrice);
    if(det.boxRetest&&(!levInfo||typeof levInfo!=='object'||!Object.keys(levInfo).length))return skip('CONTRACT_UNAVAILABLE');
@@ -2056,6 +2088,7 @@ export class ScalpExecutor{
     (wantOrderflowBoost||wantSqueezeGuard||wantPreFunding)&&typeof this.orderflow==='function'
      ?withTimeout(Promise.resolve().then(()=>this.orderflow(u.symbol)),3500).catch(()=>null):null,
     wantWhale?this.#whaleZoneFor(u,det,plan.entry??price??det.entry):null]);
+   this.#stamp(tr,'enrichDoneAt');
    let ofBoost=null;
    if(wantOrderflowBoost&&ofSnap){
     const boost=evaluateScalpOrderflowBoost(ofSnap,det.direction,{oiBonus:oiBonusCfg,cvdBonus:cvdBonusCfg,cvdSizeMult:Number(this.config.orderflowCvdSizeMult??1.5)});
@@ -2106,7 +2139,7 @@ export class ScalpExecutor{
     }
    }
    if(this.config.catalystGuard!==false&&typeof this.checkCatalyst==='function'){
-    const cat=await this.#catalystCheck(u.symbol);
+    const cat=await this.#catalystCheck(u.symbol);this.#stamp(tr,'catalystDoneAt');
     if(cat&&this.cur)this.cur.catalyst={kind:cat.kind,labelKo:cat.labelKo??null,headline:cat.headlines?.[0]?.title??null};
     const head=cat?.headlines?.[0]?.title?` — ${String(cat.headlines[0].title).slice(0,90)}`:'';
     if(det.direction==='SHORT'&&(cat?.kind==='BULLISH'||cat?.kind==='LISTING')){
@@ -2140,6 +2173,7 @@ export class ScalpExecutor{
    const holdRisk=plan.ladder?.reserveRiskUSD??plan.riskUSD,holdMargin=plan.ladder?.reserveMarginUSD??plan.marginUSD;
    if(this.budget?.check({equity:funds.equity,newRiskUSD:holdRisk,newMarginUSD:holdMargin,who:'scalp'}).ok)
     this.reservedRisk.set(u.symbol,{riskUSD:holdRisk,marginUSD:holdMargin});
+   this.#stamp(tr,'planDoneAt');
    return await this.#enter(u,det,c,plan,key,{revision,equity:funds.equity});
   }catch(e){return skip(e?.code==='HTTP_429'?'HTTP_429':'ENTRY_SETUP_FAILED',e?.code||e?.message)}
   finally{this.reserved.delete(u.symbol);this.reservedDirections.delete(u.symbol);this.reservedRisk.delete(u.symbol)}
@@ -2325,6 +2359,7 @@ export class ScalpExecutor{
  }
  async #enter(u,det,c,initialPlan,id,{revision,equity}){
   const cl=this.client,vs=u.venueSymbol,d=det.direction,skip=(reason,detail)=>{this.#skip(u.symbol,reason,detail);return {entered:false,reason}};
+  const tr=this.#trace(); // 지연 계측: record only (kept on the position as p.latency)
   // 알림 역매매·단기: TESTNET only, checked again right before any venue call (never a real-account order).
   if(det.boxRetest&&(this.execMode!=='TESTNET'||cl?.mode!=='TESTNET'))return skip('SCALP_TESTNET_ONLY');
   if(det.pumpQuick&&!this.#pumpQuickOn())return skip('PUMP_QUICK_TESTNET_ONLY');
@@ -2409,6 +2444,7 @@ export class ScalpExecutor{
    return shared&&!shared.ok?shared.reason:null;
   };
   const blocked=beforeSend();if(blocked)return skip(blocked);
+  this.#stamp(tr,'preOrderChecksDoneAt');
   const tick=c.tickSize,px=v=>grid(v,tick,awayMode(d))??String(v);
   const kind=this.cur?.kind||SCALP_KINDS.MOVE;
   const trigger=det.boxRetest?BOX_RETEST:det.crime?'CRIME_RADAR':det.pumpQuick?SCALP_TRIGGERS.PUMP_QUICK:this.cur?.trigger===SCALP_TRIGGERS.PUMP?SCALP_TRIGGERS.PUMP:this.cur?.trigger===SCALP_TRIGGERS.SWEEP?SCALP_TRIGGERS.SWEEP:SCALP_TRIGGERS.SCAN;
@@ -2431,8 +2467,10 @@ export class ScalpExecutor{
    atr:det.atr,detectedAt:this.cur?.at??null,candle:this.cur?.candle??null,trend4h:this.cur?.trend4h??null,btcTrend4h:this.cur?.btcTrend4h??null,withTrend:this.cur?.withTrend??null,
    ...(this.cur?.score?{scalpScore:{score:this.cur.score.score,grade:this.cur.score.grade,minScore:this.cur.score.minScore,sizeMult:this.cur.score.sizeMult,breakdown:this.cur.score.breakdown,summary:this.cur.score.summary,...(this.cur.score.oiBonus?{oiBonus:this.cur.score.oiBonus}:{}),...(this.cur.score.cvdBonus?{cvdBonus:this.cur.score.cvdBonus}:{}),...(this.cur.score.orderflow?{orderflow:this.cur.score.orderflow}:{}),...(this.cur.score.whaleCvd?{whaleBonus:this.cur.score.whaleBonus||0,whaleCvd:this.cur.score.whaleCvd}:{}),...(this.cur.score.scoreTier?{scoreTier:this.cur.score.scoreTier}:{}),...(this.cur.score.session?{session:this.cur.score.session}:{}),...(Number.isFinite(Number(this.cur.score.effectiveMult))?{effectiveMult:this.cur.score.effectiveMult}:{})}}:{}),
    universe:this.cur?.universe??null,scan:this.cur?.scan?{...this.cur.scan}:null,tpFills:[null,null,null],journalV:1};
+  if(tr)p.latency=tr;
   this.store.open.push(p);this.store.sent.push(id);this.#save();
   let fill,executionMode='MARKET',makerSent=false;
+  this.#stamp(tr,'orderSentAt');
   try{
    // The quick fade enters at market at once (its edge was measured from the next minute's open at taker cost).
    if(this.config.makerEntry!==false&&!det.crime&&!det.pumpQuick&&!det.boxRetest&&typeof cl.getOrder==='function'&&typeof cl.cancelOrder==='function'){
@@ -2475,7 +2513,9 @@ export class ScalpExecutor{
    fill=found;
   }
   p.entryOrderId=orderId(fill);p.executionMode=executionMode;p.status='OPEN';p.openedAt=this.now();
+  this.#stampFill(tr,p,fill);
   const now=await this.#position(vs,d,hedge).catch(()=>({size:0}));
+  this.#stamp(tr,'fillConfirmedAt');
   const confirmedQty=pos(now.size)??pos(orderOf(fill)?.executedQty),confirmedPrice=pos(now.avg)??pos(orderOf(fill)?.avgPrice);
   if(!p.stopLossEnabled&&(!confirmedQty||!confirmedPrice)){
    p.status='UNKNOWN';this.#event('ENTRY_OUTCOME_UNKNOWN',{symbol:p.symbol,reason:'ENTRY_FILL_UNCONFIRMED'});this.#save();return {entered:false,reason:'UNKNOWN'};
@@ -2502,6 +2542,7 @@ export class ScalpExecutor{
   p.steps.push({kind:'OPEN',at:this.now(),qty:p.filled,avg:p.avg});this.#save();
   if(!await this.#protect(p))return {entered:false,reason:p.closeReason||'NO_STOP'};
   await this.#placeTargets(p);
+  this.#stamp(tr,'protectedAt');
   trackExcursion(p,p.avg,this.now());
   // BTC 5m / 1h change around the entry: read after the orders are in, never awaited (journal only).
   void withTimeout(this.#btc(),5000).then(b=>{if(b)p.btc=b});
@@ -2520,7 +2561,9 @@ export class ScalpExecutor{
  #logSignal(ctx,r){
   const line={v:1,at:ctx.at,symbol:ctx.symbol,venueSymbol:ctx.venueSymbol,kind:ctx.kind||SCALP_KINDS.MOVE,...(ctx.trigger?{trigger:ctx.trigger,pumpAlert:ctx.pumpAlert??null}:{}),...(ctx.zone?{zone:ctx.zone}:{}),direction:ctx.direction,barAt:ctx.barAt,entered:r?.entered===true,reason:r?.entered?null:ctx.reason||r?.reason||null,
    detail:ctx.detail,evidence:ctx.evidence,candle:ctx.candle,atr:ctx.atr,trend4h:ctx.trend4h??null,btcTrend4h:ctx.btcTrend4h??null,withTrend:ctx.withTrend??null,...(ctx.score?{score:ctx.score}:{}),plan:ctx.plan??null,universe:ctx.universe,scan:ctx.scan,
-   ...(ctx.recheckedAt?{recheckedAt:ctx.recheckedAt}:{}),...(ctx.wyckoff?{wyckoff:ctx.wyckoff,vsa:ctx.vsa,aiLens:ctx.aiLens}:{})};
+   ...(ctx.recheckedAt?{recheckedAt:ctx.recheckedAt}:{}),...(ctx.wyckoff?{wyckoff:ctx.wyckoff,vsa:ctx.vsa,aiLens:ctx.aiLens}:{}),
+   // 지연 계측 (user 2026-12-08, record only): stage times of this candidate (scalp_journal.mjs SCALP_LATENCY_STAGES).
+   ...(ctx.latency&&typeof ctx.latency==='object'?{latency:ctx.latency}:{})};
   if(this.signalsFile)appendJsonl(signalsPath(this.signalsFile,ctx.at||this.now()),line,{maxBytes:SIGNALS_MAX_BYTES});else this.signalsMem=[...(this.signalsMem||[]),line].slice(-500);
  }
  /** Closed trades whose result is final (settled by the venue, or no more settle tries) go to the journal. */
@@ -4681,7 +4724,10 @@ export class ScalpExecutor{
     zoneSignals:ls.zoneSignals??0,rechecked:ls.rechecked??0,entered:ls.entered??0,error:short(ls.error),
     barCloseAt:ls.barCloseAt??null,startedAt:ls.startedAt??null,finishedAt:ls.finishedAt??null,startLagMs:ls.startLagMs??null,durationMs:ls.durationMs??null,
     firstSignalLagMs:ls.firstSignalLagMs??null,wsBars:ls.wsBars??0,restBars:ls.restBars??0,wsSource:ls.wsSource??null,
-    confirmReads:ls.confirmReads??0,confirmMismatched:ls.confirmMismatched??0,confirmChanged:ls.confirmChanged??0,confirmFailed:ls.confirmFailed??0,cacheNonCandidates:ls.cacheNonCandidates??0}:null,
+    confirmReads:ls.confirmReads??0,confirmMismatched:ls.confirmMismatched??0,confirmChanged:ls.confirmChanged??0,confirmFailed:ls.confirmFailed??0,cacheNonCandidates:ls.cacheNonCandidates??0,
+    // 지연 계측 (record only): coins kept after the prefilter, time in candle reads (paced gaps included) and in candidates
+    // (detection -> the scan moves on: checks, reads, entry), the number of candidates.
+    prefiltered:ls.prefiltered??null,readMs:ls.readMs??0,considerMs:ls.considerMs??0,candidates:ls.candidates??0}:null,
    skipCounts,
   };
  }

@@ -13,7 +13,7 @@ import {lookupRealTradeSymbol,executeRealManualOrder,listRealOpenOrders,cancelRe
 import {copyEventText} from './copy_telegram.mjs';
 import {ScalpExecutor,scalpExecConfig,scalpLiveExecConfig,scalpLiveConfigSummary,SCALP_MAX_CLOSED} from './scalp_executor.mjs';
 import {scalpEventText} from './scalp_telegram.mjs';
-import {scalpReportFiles} from './scalp_journal.mjs';
+import {scalpReportFiles,scalpLatencyReport} from './scalp_journal.mjs';
 import {PumpAlertBook,pumpAlertEndpoint} from './pump_alert.mjs';
 import {simulateScalpSignals} from './scalp_simulator.mjs';
 import {BingXMarketData} from './bingx_market.mjs';
@@ -2217,6 +2217,9 @@ async function uploadReport(force=false){
    mainScan:{lastScanAt:state.lastScan||null,lastScanAttempt:state.lastScanAttempt||null}};
    report.klineStream={...klineStream.status(),scalpDecisionSource:SCALP_KLINE_SOURCE,scalpTestnetDecisionSource:SCALP_TESTNET_KLINE_SOURCE};
    report.bingxKlineStream={...bingxKlineStream.status(),scalpDecisionSource:SCALP_CANDLES.live,scalpTestnetDecisionSource:SCALP_CANDLES.testnet}}catch(e){console.warn('[REPORTS] alertLatency',e.message)}
+  // 단타 지연 계측 (user 2026-12-08, 1단계 측정만): candle close -> detection -> checks / reads -> order -> fill per stage, from
+  // each executor's own signal lines (testnet scalp-signals, real account scalp-signals-live); read only, nothing decided on it.
+  try{report.scalpLatency=scalpLatencyReport({testnet:scalpExec?scalpExec.signals(500):null,live:scalpLiveExec?scalpLiveExec.signals(500):null})}catch(e){console.warn('[REPORTS] scalpLatency',e.message)}
   const r=await pushReport(REPORTS_DIR,report,{keyFile:fs.existsSync(REPORTS_KEY)?REPORTS_KEY:null,files:scalpExport?.files??{}});
   reportsDay=day;reportsHour=hourKey;reportsDirty=false;if(r.pushed)console.log('[REPORTS] 결과 업로드',r.day);
  }catch(e){console.error('[REPORTS]',e.message)}finally{reportsBusy=false}
