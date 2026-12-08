@@ -40,7 +40,9 @@ const scalpSizing=x=>{
  if(L&&typeof L==='object'&&Array.isArray(L.units)){
   const f0=Array.isArray(L.fills)?L.fills[0]:null,lev=Number(x.leverage)||null;
   out.ladder={units:L.units.filter(u=>Number.isFinite(Number(u))).map(Number),filled:Number(L.filled)||0,unitMarginUSD:num(L.unitMarginUSD),reserveMarginUSD:num(L.reserveMarginUSD),reserveRiskUSD:num(L.reserveRiskUSD),
-   firstFillMarginUSD:f0&&lev&&num(f0.qty)!==null&&num(f0.price)!==null?num(f0.qty*f0.price/lev):null,sizeMult:num(L.sizeMult)};
+   firstFillMarginUSD:f0&&lev&&num(f0.qty)!==null&&num(f0.price)!==null?num(f0.qty*f0.price/lev):null,sizeMult:num(L.sizeMult),
+   // The real-account SHORT cut in that sizeMult (2026-12-08), only on ladders planned with one.
+   ...(num(L.sideMult)!==null?{sideMult:num(L.sideMult)}:{})};
  }
  return out;
 };

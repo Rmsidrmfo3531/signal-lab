@@ -77,7 +77,8 @@ const addOrders=v=>v.calls.filter(c=>/L\d+n\d+/.test(c.clientOrderId||'')&&Strin
 const nextAddMark=p=>+(Math.floor(p.ladder.lastFill*(1-p.ladder.spacingPct/100)*100)/100-.02).toFixed(2);
 
 test('defaults: TRADER_LADDER, AVAILABLE basis, $2,500 cap, 40 % / 90 % / max 3 open (2 when adding); the live-only rails unchanged; OFF without the double opt-in',()=>{
- assert.deepEqual({...SCALP_LIVE_DEFAULTS},{management:'TRADER_LADDER',capitalBasis:'AVAILABLE',balanceCapUSD:2500,maxMarginPct:40,maxTotalMarginPct:90});
+ // shortSizeMult: the real-account SHORT ladder x 0.5 (user 2026-12-08 23:45, tests/scalp_live_short_size.test.mjs).
+ assert.deepEqual({...SCALP_LIVE_DEFAULTS},{management:'TRADER_LADDER',capitalBasis:'AVAILABLE',balanceCapUSD:2500,maxMarginPct:40,maxTotalMarginPct:90,shortSizeMult:0.5});
  const c=scalpLiveExecConfig({SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN});
  const t=scalpExecConfig({});
  assert.equal(c.management,'TRADER_LADDER');assert.equal(c.liveLadder,true);assert.equal(c.capitalBasis,'AVAILABLE');assert.equal(c.balanceCapUSD,2500);
@@ -397,7 +398,7 @@ test('entry selection = the testnet: the live config differs only in the live-on
  const LIVE_ONLY=new Set(['mode','allowLive','liveLadder','capitalBasis','balanceCapUSD','dailyRealizedLossPct',
   'maxOpen','maxSameSide','maxOpenWhenAdding','maxMarginPct','maxTotalMarginPct',
   'hardStopRoePct','minFreeAccountMarginPct','maxSpreadPct','preFundingWindowMin','preFundingExtremePct','scaleInMarketFallback','scaleInRetrySlippagePct',
-  'ladderSteps','ladderSpacingMinPct','ladderSpacingAtrMult','ladderCapShare','ladderTpNetPct','ladderPartialTrail','ladderPartialPct','ladderTrailPct','sessionEuMult','scoreTierMults','pumpQuick','pumpQuickSides','pumpStrategy','sweepDivTrade']);
+  'ladderSteps','ladderSpacingMinPct','ladderSpacingAtrMult','ladderCapShare','ladderShortSizeMult','ladderTpNetPct','ladderPartialTrail','ladderPartialPct','ladderTrailPct','sessionEuMult','scoreTierMults','pumpQuick','pumpQuickSides','pumpStrategy','sweepDivTrade']);
  for(const env of [{},{SCALP_MIN_SCORE:'75',SCALP_SCORE_TIERS:'78,83,88,93',SCALP_MAX_OPEN:'6',SCALP_MAX_SAME_SIDE:'3',SCALP_EXEC_TREND_FILTER:'on',SCALP_ZONE_SIGNALS:'off',SCALP_UNIVERSE_SIZE:'80',
   SCALP_SYMBOL_LOSS_COOLDOWN_MIN:'60',SCALP_SYMBOL_DAILY_MAX_LOSSES:'3',SCALP_SESSION_EU_MULT:'0.6',SCALP_WATCHLIST:'XRPUSDT',SCALP_WHALE_ZONE_HOURS:'6',SCALP_EXEC_SIDES:'LONG',SCALP_LEVERAGE:'8'}]){
   const t=scalpExecConfig(env),l=scalpLiveExecConfig({...env,SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN});

@@ -456,6 +456,9 @@ export function scalpExecConfig(env=process.env){
   ladderFullStepMaxHoldMin:n('SCALP_LADDER_FULL_STEP_MAX_HOLD_MIN',TRADER_LADDER.fullStepMaxHoldMin,60,4320),
   ladderMakerWaitMs:n('SCALP_LADDER_MAKER_WAIT_MS',5000,200,15000),
   ladderCapShare:n('SCALP_LADDER_CAP_SHARE',TRADER_LADDER.capShare,0.2,1.0),
+  // SHORT ladder budget multiplier: the real account only (scalpLiveExecConfig SCALP_LIVE_SHORT_SIZE_MULT, user 2026-12-08
+  // 23:45); the testnet keeps 1 (no env reads it here) so its shorts stay the comparison.
+  ladderShortSizeMult:1,
   // Validated profit-maximization package (30% partial TP1 + fee-net breakeven + 0.5% trailing runner, max 2h hold): default ON on both TESTNET & LIVE.
   ladderPartialTrail:!['off','false','0','no'].includes(String(env.SCALP_LADDER_PARTIAL_TRAIL??'on').trim().toLowerCase()),
   ladderPartialPct:n('SCALP_LADDER_PARTIAL_PCT',30,20,80),
@@ -497,7 +500,9 @@ export const SCALP_LIVE_CONFIRM_TOKEN='REAL_MONEY_SCALP';
 // SCALP_MAX_TOTAL_MARGIN_PCT defaults), sized on the account's available margin read at every entry and add, capped at $2,500 by default (user 2026-12-03).
 // The live-only rails (double opt-in, 20 % free margin, 10 % day loss, 85 % ROE venue stop, spread / funding guards,
 // no pump trades) are unchanged.
-export const SCALP_LIVE_DEFAULTS=Object.freeze({management:SCALP_MANAGEMENTS.LADDER,capitalBasis:'AVAILABLE',balanceCapUSD:2500,maxMarginPct:40,maxTotalMarginPct:90});
+// shortSizeMult (user 2026-12-08 23:45 "1번(실계좌만 숏 0.5배)으로 진행", daily backtest v5 shortHalf: net 289.5 -> 220.2,
+// PF 1.68 -> 1.88, worst trade −54.2 -> −32.6, MDD −62.2 -> −36.6): a real-account SHORT ladder's budget x 0.5 (every step).
+export const SCALP_LIVE_DEFAULTS=Object.freeze({management:SCALP_MANAGEMENTS.LADDER,capitalBasis:'AVAILABLE',balanceCapUSD:2500,maxMarginPct:40,maxTotalMarginPct:90,shortSizeMult:0.5});
 export const SCALP_LIVE_SCORE_TIER_MULTS=Object.freeze({B:0.5,'B+':0.75,A:1.0,'A+':1.25,S:1.4});
 export const SCALP_LIVE_LADDER_STEPS=Object.freeze([2,2,4,6]);
 /** SCALP_LIVE_CAPITAL_BASIS: AVAILABLE (default; the free margin now) or EQUITY (the account equity). Anything else = AVAILABLE,
@@ -509,6 +514,22 @@ export function scalpLiveCapitalBasis(value){
 export function scalpLiveManagementOf(value){
  return String(value??'').trim().toUpperCase()===SCALP_MANAGEMENTS.CURRENT?SCALP_MANAGEMENTS.CURRENT:SCALP_MANAGEMENTS.LADDER;
 }
+/** The ladder budget multiplier of one side: SHORT x config.ladderShortSizeMult (0 < x <= 1; the real account's
+ * SCALP_LIVE_SHORT_SIZE_MULT, default 0.5), LONG and a config without it 1. Never above 1. It goes on the grade x session
+ * multiplier BEFORE the per-symbol cap (planLadder; the replay's sideMult in daily_backtest simulateLadderReplay). */
+export function scalpLadderSideMult(config,direction){
+ if(direction!=='SHORT')return 1;
+ const m=Number(config?.ladderShortSizeMult);
+ return Number.isFinite(m)&&m>0?Math.min(1,m):1;
+}
+/** The TRADER_LADDER size multiplier of a new entry (#ladderPlan sizeMult): grade x EU session (4 decimals, as before), then
+ * on the real account (live) x the side multiplier (scalpLadderSideMult); planLadder caps the result at 1 / capShare
+ * (maxCapUSD), so the order is daily_backtest simulateLadderReplay's: min(grade x session x side, 1 / capShare). */
+export function scalpLadderSizeMult({euMult=1,tierMult=1,direction=null,config=null,live=false}={}){
+ const sideMult=live===true?scalpLadderSideMult(config,direction):1;
+ const baseMult=+(Number(euMult)*Number(tierMult)).toFixed(4);
+ return {sideMult,baseMult,sizeMult:sideMult<1?+(baseMult*sideMult).toFixed(6):baseMult};
+}
 function parseLadderSteps(raw,fallback){
  if(raw==null||String(raw).trim()==='')return [...fallback];
  const arr=String(raw).split(',').map(v=>Number(v.trim())).filter(v=>Number.isFinite(v)&&v>0);
@@ -518,7 +539,7 @@ function parseLadderSteps(raw,fallback){
 // (report: names only, never values of anything else).
 // The live-only names first, then the ones shared with the testnet that the live config inherits (the ladder, its final line,
 // the stop switch, leverage, score sizing, maker orders). One string: env names are not reason codes (tests/scalp_reasons).
-export const SCALP_LIVE_SIZING_ENV=Object.freeze(`SCALP_LIVE_MANAGEMENT SCALP_LIVE_CAPITAL_BASIS SCALP_LIVE_CAPITAL_CAP_USD SCALP_LIVE_MAX_MARGIN_PCT SCALP_LIVE_MAX_TOTAL_MARGIN_PCT
+export const SCALP_LIVE_SIZING_ENV=Object.freeze(`SCALP_LIVE_MANAGEMENT SCALP_LIVE_CAPITAL_BASIS SCALP_LIVE_CAPITAL_CAP_USD SCALP_LIVE_MAX_MARGIN_PCT SCALP_LIVE_MAX_TOTAL_MARGIN_PCT SCALP_LIVE_SHORT_SIZE_MULT
  SCALP_LIVE_TARGET_MARGIN_PCT SCALP_LIVE_MIN_SCORE SCALP_LIVE_MAX_OPEN SCALP_LIVE_MAX_SAME_SIDE SCALP_LIVE_MAX_OPEN_WHEN_ADDING SCALP_LIVE_DAILY_REALIZED_LOSS_PCT SCALP_LIVE_DAILY_LOSS_PCT SCALP_LIVE_HARD_STOP_ROE_PCT SCALP_LIVE_MIN_FREE_MARGIN_PCT
  SCALP_LIVE_MAX_SPREAD_PCT SCALP_LIVE_PRE_FUNDING_WINDOW_MIN SCALP_LIVE_PRE_FUNDING_EXTREME_PCT SCALP_LIVE_SCALE_IN_MARKET_FALLBACK SCALP_LIVE_SCALE_IN_RETRY_SLIP_PCT SCALP_LIVE_PUMP_ALERTS
  SCALP_LIVE_LADDER_STEPS SCALP_LIVE_LADDER_SPACING_MIN_PCT SCALP_LIVE_LADDER_SPACING_ATR_MULT SCALP_LIVE_LADDER_CAP_SHARE SCALP_LIVE_LADDER_TP_PCT SCALP_LIVE_LADDER_PARTIAL_TRAIL SCALP_LIVE_LADDER_PARTIAL_PCT SCALP_LIVE_LADDER_TRAIL_PCT SCALP_LIVE_SESSION_EU_MULT SCALP_LADDER_PARTIAL_PCT SCALP_LADDER_TRAIL_PCT SCALP_LADDER_RUNNER_MAX_HOLD_MIN
@@ -579,6 +600,9 @@ export function scalpLiveExecConfig(env=process.env){
   // 0.80 capShare on 40% ceiling (base A=32%): lets B(28.8%)/B+(32%)/A(32%)/A+(40%)/S(40%) differentiate without clamping A+/S,
   // and lets 3 step-1 coins fit cleanly under the 90% total margin cap.
   ladderCapShare:n('SCALP_LIVE_LADDER_CAP_SHARE',0.80,0.2,1.0),
+  // SHORT ladder budget x 0.5 by default (SCALP_LIVE_DEFAULTS.shortSizeMult); 0.1~1, out of range or not a number = 0.5,
+  // so a typo never makes it larger. On new entries only: an open ladder keeps the unit it was planned with.
+  ladderShortSizeMult:n('SCALP_LIVE_SHORT_SIZE_MULT',SCALP_LIVE_DEFAULTS.shortSizeMult,0.1,1),
   scoreTierMults:{...SCALP_LIVE_SCORE_TIER_MULTS},
   // Chronological 349-signal portfolio backtest (10d, H1/H2/leave-one-out verified):
   // steps [2,2,4,6] (1:1:2:3, 14u) + spacing >= 3.0% / 1.1x ATR(1H) cuts MDD 44.5% -> 21.1% and lifts PF 2.48 -> 3.95.
@@ -604,7 +628,7 @@ export function scalpLiveConfigSummary(c,env=process.env){
  return {mode:c?.mode??'OFF',refused:c?.refused??null,management:c?.management??null,capitalBasis:c?.capitalBasis??null,balanceCapUSD:Number(c?.balanceCapUSD)>0?Number(c.balanceCapUSD):null,
   maxMarginPct:c?.maxMarginPct??null,maxTotalMarginPct:c?.maxTotalMarginPct??null,minScore:c?.minScore??null,dailyRealizedLossPct:c?.dailyRealizedLossPct??null,dailyLossPct:c?.dailyLossPct??null,maxOpen:c?.maxOpen??null,maxSameSide:c?.maxSameSide??null,maxOpenWhenAdding:c?.maxOpenWhenAdding??null,
   hardStopRoePct:c?.hardStopRoePct??null,minFreeAccountMarginPct:c?.minFreeAccountMarginPct??null,maxSpreadPct:c?.maxSpreadPct??null,stopLossEnabled:c?.stopLossEnabled!==false,
-  finalLineRoePct:c?.emergencyStopRoePct??null,ladderSteps:[...(c?.ladderSteps??TRADER_LADDER.steps)],ladderCapShare:c?.ladderCapShare??TRADER_LADDER.capShare??1,ladderSpacingMinPct:c?.ladderSpacingMinPct??null,ladderSpacingAtrMult:c?.ladderSpacingAtrMult??TRADER_LADDER.spacingAtrMult,ladderTpNetPct:c?.ladderTpNetPct??null,ladderMaxHoldMin:c?.ladderMaxHoldMin??null,
+  finalLineRoePct:c?.emergencyStopRoePct??null,ladderSteps:[...(c?.ladderSteps??TRADER_LADDER.steps)],ladderCapShare:c?.ladderCapShare??TRADER_LADDER.capShare??1,ladderShortSizeMult:scalpLadderSideMult(c,'SHORT'),ladderSpacingMinPct:c?.ladderSpacingMinPct??null,ladderSpacingAtrMult:c?.ladderSpacingAtrMult??TRADER_LADDER.spacingAtrMult,ladderTpNetPct:c?.ladderTpNetPct??null,ladderMaxHoldMin:c?.ladderMaxHoldMin??null,
   ladderPartialTrail:c?.ladderPartialTrail===true,ladderPartialPct:c?.ladderPartialPct??null,ladderTrailPct:c?.ladderTrailPct??null,ladderRunnerMaxHoldMin:c?.ladderRunnerMaxHoldMin??null,
   scoreTierMults:c?.scoreTierMults?{...c.scoreTierMults}:null,
   pumpAlerts:c?.pumpAlerts===true,pumpQuick:c?.pumpQuick===true,scaleInMarketFallback:c?.scaleInMarketFallback!==false,scaleInRetrySlippagePct:c?.scaleInRetrySlippagePct??null,
@@ -2163,8 +2187,10 @@ export class ScalpExecutor{
    // TWO_PCT and SWEEP_DIV use fixed SL + TP (never TRADER_LADDER).
    if(!fixedStrat&&this.#management()===SCALP_MANAGEMENTS.LADDER){
     const tierMult=!skipScore&&scoreTier.active?scoreTier.mult:1;
-    const ladderSizeMult=+(euMult*tierMult).toFixed(4);
-    const lad=await this.#ladderPlan({u,c,plan,funds,shared,lev,sizeMult:ladderSizeMult,trigger:this.cur?.trigger??null});
+    // Real-account SHORT x SCALP_LIVE_SHORT_SIZE_MULT (default 0.5, user 2026-12-08 23:45 "1번(실계좌만 숏 0.5배)으로 진행"):
+    // scalpLadderSizeMult. A new entry only: an open ladder keeps the unit it was planned with (p.ladder.unitMarginUSD).
+    const {sideMult,sizeMult:ladderSizeMult}=scalpLadderSizeMult({euMult,tierMult,direction:det.direction,config:this.config,live:this.execMode==='LIVE'});
+    const lad=await this.#ladderPlan({u,c,plan,funds,shared,lev,sizeMult:ladderSizeMult,sideMult,trigger:this.cur?.trigger??null});
     if(!lad.ok)return skip(lad.reason,lad.detail);
     plan=lad.plan;
     if(this.cur?.plan)Object.assign(this.cur.plan,{qty:plan.qty,riskUSD:plan.riskUSD,management:SCALP_MANAGEMENTS.LADDER,ladderUnits:plan.ladder.units,unitMarginUSD:plan.ladder.unitMarginUSD,reserveMarginUSD:plan.ladder.reserveMarginUSD,spacingPct:plan.ladder.spacingPct});
@@ -2193,7 +2219,7 @@ export class ScalpExecutor{
  }
  /** The TRADER_LADDER plan of an entry (scalp_ladder.mjs): 4-step 2·2·4·8 (16 units) on 50% of per-symbol cap (A=1.0x),
   * scaled by grade tier (0.75x..1.4x) and EU session (0.5x), hard-capped under full per-symbol cap, shared room, and 90% free margin. */
- async #ladderPlan({u,c,plan,funds,shared,lev,sizeMult,trigger=null}){
+ async #ladderPlan({u,c,plan,funds,shared,lev,sizeMult,sideMult=1,trigger=null}){
   const finalLine=Number(this.config.emergencyStopRoePct)||0;
   // Without the final line a full ladder would have no loss exit: no entry.
   if(!(finalLine>0))return {ok:false,reason:'LADDER_FINAL_LINE_OFF'};
@@ -2202,14 +2228,17 @@ export class ScalpExecutor{
   const symbolCapUSD=fullSymbolCapUSD*capShare;
   const roomUSD=Math.min((shared?.marginCapUSD??funds.equity*this.config.maxTotalMarginPct/100)-(shared?.marginUSD??this.#usedMargin()),funds.available!=null?funds.available*.9:Infinity);
   const steps=Array.isArray(this.config.ladderSteps)&&this.config.ladderSteps.length>=2?this.config.ladderSteps:TRADER_LADDER.steps;
-  const lad=planLadder({symbolCapUSD,maxCapUSD:fullSymbolCapUSD,roomUSD,leverage:lev,price:plan.entry,quantityStep:c.quantityStep,minQty:c.minQuantityBase,minNotional:c.minNotionalUSDT,sizeMult,steps});
+  // A cut SHORT is never raised back to the venue minimum (that would undo the cut without a trace): skipped with a reason.
+  const cut=sideMult<1;
+  const lad=planLadder({symbolCapUSD,maxCapUSD:fullSymbolCapUSD,roomUSD,leverage:lev,price:plan.entry,quantityStep:c.quantityStep,minQty:c.minQuantityBase,minNotional:c.minNotionalUSDT,sizeMult,steps,allowRaise:!cut});
+  if(!lad.ok&&lad.noRaise)return {ok:false,reason:'LADDER_SHORT_BELOW_MINIMUM',detail:`숏 ${sideMult}x · 가장 작은 단계 $${lad.stepMarginUSD} < 거래소 최소 $${lad.minUnitMarginUSD} (크기를 키우지 않음)`};
   if(!lad.ok)return {ok:false,reason:lad.reason,detail:lad.reason==='LADDER_BELOW_MINIMUM'?`첫 진입 최소 $${lad.minUnitMarginUSD} · 한도 $${lad.capUSD}`:null};
   const sp=ladderSpacing({atrPct:await this.#atr1h(u.symbol),leverage:lev,finalLineRoePct:finalLine,minPct:this.config.ladderSpacingMinPct,atrMult:this.config.ladderSpacingAtrMult??TRADER_LADDER.spacingAtrMult});
   const reservePct=(SCALP_EXEC_COSTS.spreadBps+SCALP_EXEC_COSTS.slippageBps)/1e4+SCALP_EXEC_COSTS.fundingRate;
   const reserve=ladderReserve({totalMarginUSD:lad.totalMarginUSD,leverage:lev,finalLineRoePct:finalLine,takerRate:plan.takerRate,reservePct});
   const tpNetPct=trigger===SCALP_TRIGGERS.PUMP?(this.config.pumpLadderTpNetPct??2):this.config.ladderTpNetPct;
   const ladder={v:TRADER_LADDER.version,units:[...lad.units],plannedUnits:[...lad.units],unitMarginUSD:lad.unitMarginUSD,symbolCapUSD:+symbolCapUSD.toFixed(4),capUSD:lad.capUSD,
-   sizeMult:lad.sizeMult,capped:lad.capped,raised:lad.raised,shortened:lad.shortened,minQty:lad.minQty,
+   sizeMult:lad.sizeMult,...(cut?{sideMult}:{}),capped:lad.capped,raised:lad.raised,shortened:lad.shortened,minQty:lad.minQty,
    spacingPct:sp.spacingPct,spacingBasePct:sp.basePct,spacingCapPct:sp.capPct,spacingCapped:sp.capped,atrPct:sp.atrPct,
    tpNetPct,maxHoldMin:this.config.ladderMaxHoldMin,fullStepMaxHoldMin:this.config.ladderFullStepMaxHoldMin,finalLineRoePct:finalLine,reservePct,
    reserveMarginUSD:reserve.marginUSD,reserveRiskUSD:reserve.riskUSD,filled:0,fills:[],attempt:0,lastFill:null,size:0,state:'WATCH',source:{...TRADER_LADDER.source}};
@@ -3590,6 +3619,8 @@ export class ScalpExecutor{
    runner:L.runner?{bePrice:pos(L.runner.bePrice),trailPct:L.runner.trailPct??null,peakPrice:pos(L.runner.peakPrice)}:null,
    tpPrice:pos(L.tpPrice)??this.#ladderTp(p),tpNetPct:L.tpNetPct,finalLineRoePct:L.finalLineRoePct,maxHoldMin:L.maxHoldMin,closeBy:Number.isFinite(hold.at)?hold.at:null,...(hold.fullStepCapped?{closeByFullStep:true}:{}),
    state:L.state,lastReason:L.lastReason??null,pending:Boolean(L.pending),unitMarginUSD:L.unitMarginUSD,reserveMarginUSD:L.reserveMarginUSD,reserveRiskUSD:L.reserveRiskUSD,
+   // The real-account SHORT cut this ladder was planned with (absent on ladders planned without one, e.g. before 2026-12-08).
+   ...(pos(L.sideMult)&&L.sideMult<1?{sideMult:L.sideMult}:{}),
    fills:(L.fills||[]).map(f=>({step:f.step,units:f.units,qty:f.qty,price:f.price,at:f.at,zone:f.zone?{tf:f.zone.tf,kind:f.zone.kind??'VOLUME',why:[...(f.zone.why||[])]}:null,boost:f.boost||0}))};
  }
  /** Strong zones of the ladder's ×2 step: the 4H / 1D volume zones (kind VOLUME, below) and, since 2026-11-25 09:51, the
@@ -4665,7 +4696,8 @@ export class ScalpExecutor{
     scaleIn:c.scaleIn===true,scaleInMarginRatio:c.stopLossEnabled===false?null:1,stopLossEnabled:c.stopLossEnabled!==false,repeatedScaleIn:c.scaleIn===true&&c.stopLossEnabled===false&&this.#management()!==SCALP_MANAGEMENTS.LADDER,
     // TRADER_LADDER (scalp_ladder.mjs): the settings the screen and the reason glossary show.
     management:this.#management(),managementConfigured:c.management??SCALP_MANAGEMENTS.LADDER,managementSince:this.managementScope().since,
-    ladderSteps:[...(c.ladderSteps??TRADER_LADDER.steps)],ladderTotalUnits:(c.ladderSteps??TRADER_LADDER.steps).reduce((s,v)=>s+Number(v||0),0),ladderCapShare:c.ladderCapShare??TRADER_LADDER.capShare??1,ladderSpacingMinPct:c.ladderSpacingMinPct??TRADER_LADDER.spacingMinPct,ladderSpacingAtrMult:c.ladderSpacingAtrMult??TRADER_LADDER.spacingAtrMult,
+    ladderSteps:[...(c.ladderSteps??TRADER_LADDER.steps)],ladderTotalUnits:(c.ladderSteps??TRADER_LADDER.steps).reduce((s,v)=>s+Number(v||0),0),ladderCapShare:c.ladderCapShare??TRADER_LADDER.capShare??1,
+    ladderShortSizeMult:this.execMode==='LIVE'?scalpLadderSideMult(c,'SHORT'):1,ladderSpacingMinPct:c.ladderSpacingMinPct??TRADER_LADDER.spacingMinPct,ladderSpacingAtrMult:c.ladderSpacingAtrMult??TRADER_LADDER.spacingAtrMult,
     ladderTpNetPct:c.ladderTpNetPct??TRADER_LADDER.tpNetPct,pumpLadderTpNetPct:c.pumpLadderTpNetPct??2,ladderMaxHoldMin:c.ladderMaxHoldMin??TRADER_LADDER.maxHoldMin,ladderMaxHoldHours:+((c.ladderMaxHoldMin??TRADER_LADDER.maxHoldMin)/60).toFixed(1),
     ladderFullStepMaxHoldHours:+((c.ladderFullStepMaxHoldMin??TRADER_LADDER.fullStepMaxHoldMin)/60).toFixed(1),euShortMinScore:Number(c.euShortMinScore)||0,
     ladderFinalLineRoePct:c.emergencyStopRoePct??75,ladderZoneTouchPct:TRADER_LADDER.zoneTouchPct,ladderZoneMinRejections:TRADER_LADDER.zoneMinRejections,ladderZoneBoost:TRADER_LADDER.zoneBoost,ladderSource:{...TRADER_LADDER.source}},
