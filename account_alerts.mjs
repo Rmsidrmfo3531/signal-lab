@@ -142,13 +142,17 @@ export function formatPositionsTable(positions=[]){
  return list.map(p=>formatPositionCell(p)).join('\n\n');
 }
 
-export function formatPositionsSummary(positions=[],{dailyPnlUSD=null}={}){
+// dailySettling (daily_pnl.mjs status().settling): a close was just seen and the exchange income has not moved yet, so
+// today's figure may not include it (user 2026-12-08). The figure itself is never estimated.
+export const DAILY_SETTLING_NOTE=' (방금 청산분 정산 대기)';
+export function formatPositionsSummary(positions=[],{dailyPnlUSD=null,dailySettling=false}={}){
  const list=Array.isArray(positions)?positions:[];
  const dayVal=dailyPnlUSD!=null&&String(dailyPnlUSD).trim()!==''&&Number.isFinite(Number(dailyPnlUSD))?Number(dailyPnlUSD):null;
  const fmtSigned=v=>`${v>=0?'+':'−'}$${Math.abs(v).toFixed(2)}`;
+ const note=dailySettling===true?DAILY_SETTLING_NOTE:'';
  if(!list.length){
   return dayVal!=null
-   ?`보유 중인 포지션이 없습니다.\n📅 오늘 실현 PnL: <b>${fmtSigned(dayVal)}</b>`
+   ?`보유 중인 포지션이 없습니다.\n📅 오늘 실현 PnL: <b>${fmtSigned(dayVal)}</b>${note}`
    :'보유 중인 포지션이 없습니다.';
  }
  const sorted=[...list].sort((a,b)=>(Number(b?.unrealized)||0)-(Number(a?.unrealized)||0));
@@ -158,7 +162,7 @@ export function formatPositionsSummary(positions=[],{dailyPnlUSD=null}={}){
  const lines=[`💼 <b>포지션 (${sorted.length}개)</b>${totalText}`];
  if(dayVal!=null){
   const combined=hasTotal?` · 미실현 포함 <b>${fmtSigned(dayVal+totalVal)}</b>`:'';
-  lines.push(`📅 오늘 실현 <b>${fmtSigned(dayVal)}</b>${combined}`);
+  lines.push(`📅 오늘 실현 <b>${fmtSigned(dayVal)}</b>${note}${combined}`);
  }
  lines.push('',formatPositionsTable(sorted));
  return lines.join('\n');
@@ -479,7 +483,7 @@ export class AccountAlerts{
  }
 
  /** Periodic open-position PnL summary alert (one compact line per open position). */
- async checkPositionSummary({positions=[],dailyByDay=null,dailyPnlUSD=null,now=this.now(),force=false}={}){
+ async checkPositionSummary({positions=[],dailyByDay=null,dailyPnlUSD=null,dailySettling=false,now=this.now(),force=false}={}){
   if(!force&&!this.store.positionSummaryAlerts)return {sent:false,reason:'DISABLED'};
   const list=Array.isArray(positions)?positions:[];
   if(!list.length)return {sent:false,reason:'NO_POSITIONS'};
@@ -502,7 +506,7 @@ export class AccountAlerts{
   const resolvedDayPnl=dailyPnlUSD!=null&&Number.isFinite(Number(dailyPnlUSD))
    ?Number(dailyPnlUSD)
    :(dailyByDay&&Number.isFinite(Number(dailyByDay[dayKey]))?Number(dailyByDay[dayKey]):null);
-  const text=formatPositionsSummary(list,{dailyPnlUSD:resolvedDayPnl});
+  const text=formatPositionsSummary(list,{dailyPnlUSD:resolvedDayPnl,dailySettling:resolvedDayPnl!=null&&dailySettling===true});
   await this.sendSummaryText(text);
   this.store.lastPositionSummaryAt=now;
   this.store.lastPositionSummarySig=sig;
@@ -573,7 +577,7 @@ export class AccountAlerts{
    if(!snap)return '⚠️ 현재 포지션을 조회하지 못했습니다.';
    const dayKey=kstDay(now);
    const dayPnl=snap.dailyByDay&&Number.isFinite(Number(snap.dailyByDay[dayKey]))?Number(snap.dailyByDay[dayKey]):null;
-   return formatPositionsSummary(snap.positions||[],{dailyPnlUSD:dayPnl});
+   return formatPositionsSummary(snap.positions||[],{dailyPnlUSD:dayPnl,dailySettling:dayPnl!=null&&snap.dailySettling===true});
   }
 
   if(cmd==='/status'||cmd==='/상태'){

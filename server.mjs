@@ -7,7 +7,7 @@ import {articleDetail} from './news_article.mjs';
 import {journalEntryFor,patternInsights} from './live_review.mjs';
 import {buildReport,pushReport} from './reports_push.mjs';
 import {exchangePnl,bingxBalanceRows,balanceOf} from './exchange_pnl.mjs';
-import {createDailyPnl,PNL_CALENDAR_RESET_AT} from './daily_pnl.mjs';
+import {createDailyPnl,createPositionCloseWatcher,PNL_CALENDAR_RESET_AT} from './daily_pnl.mjs';
 import {CopyExecutor,copyConfig,resolveCopyContract,COPY_MAX_CLOSED} from './copy_executor.mjs';
 import {lookupRealTradeSymbol,executeRealManualOrder,listRealOpenOrders,cancelRealOpenOrder,buildBingxMarketList,REAL_CHART_INTERVALS,executeRealPanicFlat,REAL_PANIC_CONFIRM_TOKEN} from './real_manual_trade.mjs';
 import {copyEventText} from './copy_telegram.mjs';
@@ -596,10 +596,20 @@ const manualLedger=venuePositionsReader?new ManualLedger({directory:storage.dir,
   ...(SCALP_LIVE_EXEC.mode==='LIVE'&&scalpLiveExec?[...scalpLiveExec.store.open,...scalpLiveExec.store.closed].map(p=>({...p,alertOrigin:'SCALP',alertOwnerId:p.id})):[]),
   ...(LIVE.mode==='LIVE'?live.store.records.filter(p=>p.mode==='LIVE'&&p.venue==='BINGX'&&!p.test).map(p=>({...p,alertOrigin:'SIGNAL',alertOwnerId:p.signalKey})):[])],
  log:(...a)=>console.log(...a),onEvent:confirmedRealTradeNotice,copyOrderAlerts:COPY.mode==='LIVE',sendTelegram:sendRealTradeTelegram}):null;
+// Daily results of the real account for the page calendar (daily_pnl.mjs, user 2026-11-18): BingX income per KST day,
+// copy and manual together, read in the background at most every 5 min; the page gets the cached value (daily).
+const dailyPnl=COPY.mode==='LIVE'
+ ?createDailyPnl({client:copyClient?.mode==='LIVE'?copyClient:null,resetAt:PNL_CALENDAR_RESET_AT,log:(...a)=>console.warn(...a)}):null;
+dailyPnl?.start();
+// A lane of the real account gone or smaller (scalp, copy or manual close; user 2026-12-08 22:09 INITUSDT close still
+// showed the old "오늘 실현" until the 5-minute read): re-read the recent income at once and while it settles
+// (daily_pnl.mjs afterClose). Read only: it only watches the position snapshots the alerts already take.
+const realCloseWatch=dailyPnl?createPositionCloseWatcher({onClose:at=>{dailyPnl.afterClose(at)}}):null;
+const observeRealClose=s=>{realCloseWatch?.observe(s);return s};
 let realTradePoll=null;
 function refreshRealTradeNotices(){
  if(!manualLedger||realTradePoll)return;
- realTradePoll=venuePositionsReader.snapshot(realCopyPositions(),realScalpPositions()).then(s=>manualLedger.observe(s))
+ realTradePoll=venuePositionsReader.snapshot(realCopyPositions(),realScalpPositions()).then(s=>manualLedger.observe(observeRealClose(s)))
   .catch(e=>console.warn('[MANUAL]',e.message)).finally(()=>{realTradePoll=null});
  void realTradePoll.then(()=>{void manualLedger.settleNotifications();void manualLedger.recoverFastTrades()});
 }
@@ -613,7 +623,7 @@ function refreshRealTradeNotices(){
 // Off with REAL_TRADE_STREAM=off. Real account only (never testnet or paper).
 let lastPositionTriggerAt=0;
 const realTradeFastCycle=manualLedger?createFastTradeCycle({ledger:manualLedger,log:(...a)=>console.warn(...a),
- snapshot:freshAfter=>venuePositionsReader.snapshot(realCopyPositions(),realScalpPositions(),{freshAfter})}):null;
+ snapshot:freshAfter=>venuePositionsReader.snapshot(realCopyPositions(),realScalpPositions(),{freshAfter}).then(observeRealClose)}):null;
 if(manualLedger&&REAL_TRADE_STREAM_SWITCH==='on'&&realBingxClient?.mode==='LIVE'&&typeof realBingxClient.createListenKey==='function'){
  realTradeStream=new BingxUserStream({client:realBingxClient,log:(...a)=>console.warn(...a),
   onFill:f=>{
@@ -631,11 +641,6 @@ if(manualLedger){
  refreshWallet();setInterval(refreshWallet,REAL_WALLET_REFRESH_MS).unref?.();
  setInterval(refreshRealTradeNotices,3000).unref?.();
  setInterval(()=>{void manualLedger.settle()},15000).unref?.()}
-// Daily results of the real account for the page calendar (daily_pnl.mjs, user 2026-11-18): BingX income per KST day,
-// copy and manual together, read in the background at most every 5 min; the page gets the cached value (daily).
-const dailyPnl=COPY.mode==='LIVE'
- ?createDailyPnl({client:copyClient?.mode==='LIVE'?copyClient:null,resetAt:PNL_CALENDAR_RESET_AT,log:(...a)=>console.warn(...a)}):null;
-dailyPnl?.start();
 // Results after fees, by owner (user 2026-11-30 16:53 "직접 거래 했고 진행", "진행"; pnl_attribution.mjs): the real
 // account's income rows since EXCHANGE_PNL_LIVE_SINCE (read-only GET income, every 5 min, the whole range hourly) feed
 // the page's period card (copy / manual / mixed / unattributed, adding up to BingX's own total) and rebuild manual
@@ -1326,7 +1331,7 @@ async function runRealPanicFlat(confirm){
     equityUSD:st.funds?.equity??null,availableUSD:st.funds?.available??null,
     positions:st.venuePositions??[],copy:st,marginUsage:realMarginAlert?.status()??null,
     copyClosed:copyTrader.store.closed,manualClosed:manualLedger?.store.closed??[],
-    dailyByDay:dailyPnl?.status()?.byDay??null,
+    dailyByDay:dailyPnl?.status()?.byDay??null,dailySettling:dailyPnl?.status()?.settling===true,
    };
   },
   getScalpStatus:async()=>scalpExec?.runtimeSummary?.()??null,
@@ -1366,9 +1371,10 @@ async function runRealPanicFlat(confirm){
   if(summaryBusy||!venuePositionsReader||!accountAlerts)return;
   summaryBusy=true;
   try{
-   const v=await venuePositionsReader.snapshot(realCopyPositions(),realScalpPositions(),{freshAfter:Date.now()-500});
+   const v=observeRealClose(await venuePositionsReader.snapshot(realCopyPositions(),realScalpPositions(),{freshAfter:Date.now()-500}));
    const positions=Array.isArray(v?.venuePositions)&&!v.venuePositionsError?v.venuePositions:null;
-   if(positions)await accountAlerts.checkPositionSummary({positions:summaryPositions(positions),dailyByDay:dailyPnl?.status()?.byDay??null});
+   const daily=dailyPnl?.status();
+   if(positions)await accountAlerts.checkPositionSummary({positions:summaryPositions(positions),dailyByDay:daily?.byDay??null,dailySettling:daily?.settling===true});
   }catch(e){console.warn('[ALERTS] summary',e.message)}
   finally{summaryBusy=false}
  };
@@ -1387,7 +1393,7 @@ async function runRealPanicFlat(confirm){
    await accountAlerts.checkPositions({positions});
    // Manual positions carry what their partial closes already realized (fees and funding included, user 2026-11-30).
    // The position summary runs on its own clock-aligned timer below (:00 + 1 s); this 15 s loop only covers ALIGNED_SCHEDULE=off.
-   if(!ALIGNED_SCHEDULE)await accountAlerts.checkPositionSummary({positions:summaryPositions(positions),dailyByDay:dailyPnl?.status()?.byDay??null});
+   if(!ALIGNED_SCHEDULE)await accountAlerts.checkPositionSummary({positions:summaryPositions(positions),dailyByDay:dailyPnl?.status()?.byDay??null,dailySettling:dailyPnl?.status()?.settling===true});
    if(realSafety)await realSafety.evaluateDailyLoss({equityUSD:eq,dailyByDay:dailyPnl?.status()?.byDay??null,positions});
    // Only a fresh, successful venue read; scalp-managed positions run their own trailing + exchange hard stop.
    // Manual first (user 2026-11-25): manual positions are managed only when the lane has no user TP / SL, so the open
