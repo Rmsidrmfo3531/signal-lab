@@ -20,17 +20,22 @@
 // size07 (the ladder budget x 0.7 under the unchanged per-symbol cap) and size07FinalLine60 — and, for every summary of the
 // package and the alternatives, the worst trade and the drawdown of the cumulative net as % of the replay capital
 // (replayCapitalUSD). The package results and the existing alternatives do not change (pinned on the v4 output).
+// v6 (2026-12-08 23:45, user "1번(실계좌만 숏 0.5배)으로 진행"): the real-account executor cuts a SHORT ladder's budget to
+// SCALP_LIVE_SHORT_SIZE_MULT (default 0.5), so its package reads that cut (sideMult.SHORT, the v5 shortHalf definition: on the
+// grade x session multiplier, before the 1 / capShare cap) and the package result is now v5's shortHalf. The alternative is
+// the other way round so it never compounds (0.25x): "숏 1.0배 (이전)" while the package cuts, "숏 비중 0.5x" when it does
+// not (SCALP_LIVE_SHORT_SIZE_MULT=1). The testnet package keeps 1 (its executor has no cut).
 import fs from 'node:fs';
 import path from 'node:path';
 import {scoreScalpSetup,scalpScoreGrade,SCALP_SCORE_DEFAULTS,SCALP_SCORE_TIERS,SCALP_SCORE_TIER_MULTS} from './scalp_reversal.mjs';
 import {WHALE_ZONE_RULE} from './whale_zones.mjs';
 import {TRADER_LADDER,SCALP_MANAGEMENTS,atrPct,ladderSpacing,ladderTpPrice,shouldDelayLadderAdd,ladderHoldDeadline} from './scalp_ladder.mjs';
-import {SCALP_EXEC_COSTS,scalpExecConfig,scalpLiveExecConfig,scalpAdaptiveLeverage,scalpScoreTierMultiplier} from './scalp_executor.mjs';
+import {SCALP_EXEC_COSTS,scalpExecConfig,scalpLiveExecConfig,scalpAdaptiveLeverage,scalpScoreTierMultiplier,scalpLadderSideMult} from './scalp_executor.mjs';
 
 const KST_MS=9*3600_000,MIN=60_000,HOUR=3600_000,DAY=86400_000,BAR_MS=5*MIN,FUNDING_MS=8*HOUR;
 export const DAILY_BACKTEST_FILE='daily-backtest-state.json';
 /** Bumped when the loader or the replay changes: a report made by another version is replaced once after a start. */
-export const DAILY_BACKTEST_VERSION=5;
+export const DAILY_BACKTEST_VERSION=6;
 /** Normalized budget: the whole ladder of an A-grade entry outside the EU session = $100 margin. */
 export const REPLAY_BASE_BUDGET_USD=100;
 export const DAILY_BACKTEST_DEFAULTS=Object.freeze({
@@ -63,6 +68,7 @@ export const REPLAY_UNSIMULATED=Object.freeze([
  '펀딩은 8시간마다 0.01%를 방향과 무관하게 비용으로 가정(실제 부호·크기 미반영)',
  '스캔 전에 막힌 신호(동시 같은 방향·보유 종목)는 기록된 신호봉 종가로 진입, 그 뒤 가드(스퀴즈·호재·가격 이탈)는 모름',
  '1시간 ATR은 BingX 5분봉을 묶어 계산(실행기는 Binance 1시간봉)',
+ '거래소 최소 주문 수량·명목가 — 재생은 $100 정규화라 최소 주문이 없음(실계좌 숏 축소 사다리가 최소 미만이면 실행기는 크기를 키우지 않고 건너뜀)',
 ]);
 
 export function kstParts(ts=Date.now()){
@@ -135,6 +141,9 @@ export function ladderReplayConfig(c={},{name=null}={}){
   delayAdverse:c.ladderDelayAdverse!==false,delayMinStep:n(c.ladderDelayMinStep,3),
   leverage:n(c.leverage,10),adaptiveLeverage:c.adaptiveLeverage!==false,
   sessionWeighting:sessionOn,sessionEuMult:sessionOn?n(c.sessionEuMult,0.5):1,
+  // The side budget multiplier the executor applies (scalp_executor scalpLadderSideMult; the real account's SHORT cut, the
+  // testnet 1): simulateLadderReplay puts it on the grade x session multiplier before the 1 / capShare cap, as planLadder.
+  sideMult:{SHORT:scalpLadderSideMult(c,'SHORT')},
   scoreTierSizing:c.scoreTierSizing!==false,scoreTierMults:{...(c.scoreTierMults??SCALP_SCORE_TIER_MULTS)},scoreTiers:{...(c.scoreTiers??SCALP_SCORE_TIERS)},
   minScore:n(c.minScore,SCALP_SCORE_DEFAULTS.minScore),
   euShortMinScore:n(c.euShortMinScore,0),euBlockCounterTrend:sessionOn&&c.euBlockCounterTrend!==false,
@@ -177,6 +186,15 @@ export function replayCapitalUSD(cfg){
 export const RISK_ALT_KEYS=Object.freeze(['finalLine60','finalLine50','size07','size07FinalLine60']);
 /** Alternative shortHighTier1x / shortRiskCombo (replay only): SHORT A+ and S at the A multiplier 1.0. */
 export const SHORT_HIGH_TIER_1X=Object.freeze({SHORT:Object.freeze({'A+':1,S:1})});
+/** The package's SHORT budget multiplier (sideMult.SHORT; 1 when none). */
+export const packageShortMult=cfg=>{const m=num(cfg?.sideMult?.SHORT);return m!==null&&m>0?Math.min(1,m):1};
+/** The SHORT-size alternative to a package (v6): the package cuts SHORT (the real account since 2026-12-08) -> "숏 1.0배 (이전)"
+ * at 1.0; it does not -> v5's "숏 비중 0.5x" at 0.5. The side multiplier is replaced, never multiplied (no 0.25x). */
+export function shortSideAlt(base){
+ const cut=packageShortMult(base)<1;
+ return cut?{key:'shortFull',label:'숏 1.0배 (이전)',cfg:{...base,sideMult:{...(base?.sideMult||{}),SHORT:1}}}
+  :{key:'shortHalf',label:'숏 비중 0.5x',cfg:{...base,sideMult:{...(base?.sideMult||{}),SHORT:0.5}}};
+}
 /** The ladder steps with the last one at most `units` (alternative shortLastStep4: 2·2·4·6 -> 2·2·4·4). */
 export function shortLastStepUnits(steps,units=4){
  const s=(Array.isArray(steps)?steps:[]).map(Number);
@@ -329,8 +347,10 @@ export const entryMatchesBar=(entry,bar)=>Boolean(bar)&&entry>=bar.l*0.97&&entry
  * executor's EMERGENCY_ROE_STOP), then TP at average + tpNetPct % net (with an add in the same bar only when the close
  * is beyond it), a partial TP (partialPct %) leaves a runner on a fee-net breakeven stop trailing trailPct % from the peak.
  * Fees: taker on every fill, funding every 8 h on the open notional. reason OPEN = still open when the bars end at now.
+ * cfg.sideMult[side] scales that side's budget on the grade x session multiplier, before the 1 / capShare cap (since v6 the
+ * real-account package's SHORT cut, ladderReplayConfig; the executor's planLadder sizeMult in the same order).
  * Alternatives only: cfg.stepsBySide[side] replaces that side's steps on the same unit (budget / all units of cfg.steps),
- * cfg.sideMult[side] scales that side's budget, cfg.tierMultsBySide (replaySizing) its grade multipliers,
+ * cfg.tierMultsBySide (replaySizing) its grade multipliers,
  * cfg.budgetMult (size07) scales the ladder budget of both sides before the per-symbol cap (the executor's capShare x it,
  * maxMarginPct unchanged: SCALP_LIVE_LADDER_CAP_SHARE 0.8 -> 0.56), cfg.fullStepFinalLineRoePct (finalLine60 / 50) is the
  * line once every step is filled (the line before it, the spacing cap and the hold caps keep cfg.finalLineRoePct). */
@@ -530,7 +550,7 @@ export function formatDailyBacktestTelegram(report){
  const lines=[
   `${headIcon} [일일 자동 백테스트] ${report.dayKst||''}${report.trigger==='STARTUP_CATCHUP'?' (시작 후 재실행)':''}`,
   '━━━━━━━━━━━━━━━━━━',
-  `• 실계좌 설정 재생: ${Array.isArray(cfg.steps)?cfg.steps.join('·'):'—'} · 간격 ≥${cfg.spacingMinPct ?? '—'}% · TP ${cfg.tpNetPct ?? '—'}% · ${cfg.partialTrail?`${cfg.partialPct}% 반익절 · ${cfg.trailPct}% 트레일`:'전량 익절'} · 보유 ${Math.round((cfg.maxHoldMin||0)/60)}h(4단계 체결 후 ${Math.round((cfg.fullStepMaxHoldMin||0)/60)}h) · 유럽 ${cfg.sessionEuMult ?? '—'}x · ${euShortFloorText(cfg)}`,
+  `• 실계좌 설정 재생: ${Array.isArray(cfg.steps)?cfg.steps.join('·'):'—'} · 간격 ≥${cfg.spacingMinPct ?? '—'}% · TP ${cfg.tpNetPct ?? '—'}% · ${cfg.partialTrail?`${cfg.partialPct}% 반익절 · ${cfg.trailPct}% 트레일`:'전량 익절'} · 보유 ${Math.round((cfg.maxHoldMin||0)/60)}h(4단계 체결 후 ${Math.round((cfg.fullStepMaxHoldMin||0)/60)}h) · 유럽 ${cfg.sessionEuMult ?? '—'}x${packageShortMult(cfg)<1?` · 숏 ${packageShortMult(cfg)}x`:''} · ${euShortFloorText(cfg)}`,
   `• 신호 ${report.signalsLoaded ?? 0}건 → 재생 ${report.replayed ?? 0}건 ($100/건 정규화)`,
   line('최근 14일',cur),
   line('최근 7일',w7),
@@ -773,7 +793,9 @@ export class DailyBacktestScheduler{
     {key:'euHalf',label:'유럽축소 (유럽 0.5x)',cfg:{...base,sessionEuMult:0.5},resize:true},
     {key:'shortSteps3',label:`숏 ${base.steps.slice(0,3).join('·')}까지만 (4단계 없음)`,cfg:{...base,stepsBySide:{SHORT:base.steps.slice(0,3)}}},
     {key:'shortNo4hUp',label:'4H 상승 중 숏 금지',cfg:base,filter:s=>!(s.direction==='SHORT'&&s.trend4h==='up')},
-    {key:'shortHalf',label:'숏 비중 0.5x',cfg:{...base,sideMult:{SHORT:0.5}}},
+    // v6: the package already holds the executor's SHORT cut (SCALP_LIVE_SHORT_SIZE_MULT, default 0.5), so the alternative is
+    // the other way round and replaces the side multiplier (never x it: no 0.25x): 1.0 while the package cuts, 0.5 when not.
+    shortSideAlt(base),
     {key:'longOnly',label:'롱만 (참고)',cfg:base,filter:s=>s.direction!=='SHORT'},
     // From the testnet trades 11-25~12-08 (2026-12-08 review): EU shorts >= 80 lost while < 80 gained; shorts with the coin and
     // BTC 4H both down held 7 of 8 final lines; shorts on 2.5~3.5 % moves lost. Compared here on the replay, never applied
@@ -906,7 +928,7 @@ const stripRows=(r,drop=[])=>{const out={...r};delete out.rows;for(const k of dr
 /** The replay settings shown in the report (what the executors run with). */
 function publicConfig(c){
  const keys=['name','management','steps','capShare','maxMarginPct','spacingMinPct','spacingAtrMult','finalLineRoePct','tpNetPct','partialTrail','partialPct','trailPct','runnerMaxHoldMin',
-  'maxHoldMin','fullStepMaxHoldMin','delayAdverse','delayMinStep','leverage','adaptiveLeverage','sessionEuMult','scoreTierSizing','scoreTierMults','scoreTiers','minScore',
+  'maxHoldMin','fullStepMaxHoldMin','delayAdverse','delayMinStep','leverage','adaptiveLeverage','sessionEuMult','sideMult','scoreTierSizing','scoreTierMults','scoreTiers','minScore',
   'euShortMinScore','euBlockCounterTrend','blockBShort','sides','maxOpen','maxSameSide','maxOpenWhenAdding','symbolLossCooldownMin','symbolDailyMaxLosses','takerRate','reservePct','fundingRate'];
  return Object.fromEntries(keys.map(k=>[k,c[k]]));
 }

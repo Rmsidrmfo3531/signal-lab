@@ -36,7 +36,9 @@ export function scalpEventText(e){
   // 카피식 추매 (TRADER_LADDER, user 2026-11-24): the ladder instead of stop / targets.
   if(e.management==='TRADER_LADDER'&&e.ladder){
    const L=e.ladder;
-   return `🟢 ${head} ${side(e)} ${e.leverage}배 진입 · 카피식 추매${e.trigger==='PUMP_ALERT'?' · 공습·2% (급변 알림)':''}${e.kind==='ZONE_REVERSAL'?` · 매물대 반전(4H/1D)${zoneText(e.zone)}`:''}\n${ladderStepText(L,{fmt})}\n사다리 ${(L.units||[]).join('·')}단위 · 1단위 $${Number(L.unitMarginUSD||0).toFixed(2)} · 간격 ${L.spacingPct}% · 예약 증거금 $${Number(L.reserveMarginUSD||0).toFixed(2)}\n익절 ${fmt(L.tpPrice)} (평단 +${L.tpNetPct}% 수수료 뺀) · 마지막 선 −${L.finalLineRoePct}% ROE · 최대 ${Math.round((Number(L.maxHoldMin)||0)/60)}시간\n${e.direction==='SHORT'?'급등':'급락'} ${e.movePct??'—'}% · 거래량 ${e.volumeX??'—'}배${scorePart}${sessPart}${ofPart}${execPart}`;
+   // The real-account SHORT cut (SCALP_LIVE_SHORT_SIZE_MULT, user 2026-12-08 23:45): next to the grade / session sizing.
+   const sidePart=Number(L.sideMult)>0&&Number(L.sideMult)<1?` · 숏 ${+Number(L.sideMult).toFixed(4)}x`:'';
+   return `🟢 ${head} ${side(e)} ${e.leverage}배 진입 · 카피식 추매${e.trigger==='PUMP_ALERT'?' · 공습·2% (급변 알림)':''}${e.kind==='ZONE_REVERSAL'?` · 매물대 반전(4H/1D)${zoneText(e.zone)}`:''}\n${ladderStepText(L,{fmt})}\n사다리 ${(L.units||[]).join('·')}단위 · 1단위 $${Number(L.unitMarginUSD||0).toFixed(2)} · 간격 ${L.spacingPct}% · 예약 증거금 $${Number(L.reserveMarginUSD||0).toFixed(2)}\n익절 ${fmt(L.tpPrice)} (평단 +${L.tpNetPct}% 수수료 뺀) · 마지막 선 −${L.finalLineRoePct}% ROE · 최대 ${Math.round((Number(L.maxHoldMin)||0)/60)}시간\n${e.direction==='SHORT'?'급등':'급락'} ${e.movePct??'—'}% · 거래량 ${e.volumeX??'—'}배${scorePart}${sessPart}${sidePart}${ofPart}${execPart}`;
   }
   if(e.trigger==='PUMP_FADE_QUICK'&&e.pumpQuick){
    const q=e.pumpQuick,alertKo=q.alertDir==='UP'?'급등':'급락',delay=Number(q.delayMs)>=0?` · 알림 뒤 ${Math.round(Number(q.delayMs)/1000)}초`:'';

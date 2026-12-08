@@ -82,6 +82,7 @@ const G={
  TESTNET_MARGIN_CAP:['limit','공동 증거금 한도',S=>`신호 전략과 단타의 증거금 합계가 잔고의 ${n(S.maxTotalMarginPct)}%를 넘게 됩니다.`],
  MARGIN_CAP:['limit','증거금 한도',S=>`포지션당 잔고의 ${n(S.maxMarginPct)}%·전체 ${n(S.maxTotalMarginPct)}%·여유 증거금 90% 안에서 주문할 여유가 없습니다.`],
  LADDER_BELOW_MINIMUM:['limit','추매 사다리 불가',S=>`거래소 최소 주문 때문에 첫 진입과 1회 추매(1·1단위)조차 종목당 증거금 한도(잔고의 ${n(S.maxMarginPct)}%) 안에 넣을 수 없습니다.`],
+ LADDER_SHORT_BELOW_MINIMUM:['limit','숏 축소 후 최소 미달',S=>`실계좌 숏은 사다리 크기를 ${fin(S?.ladderShortSizeMult)&&Number(S.ladderShortSizeMult)>0&&Number(S.ladderShortSizeMult)<1?`${n(S.ladderShortSizeMult)}배로 줄이는데`:'줄이는데(기본 0.5배)'}, 줄인 단계가 거래소 최소 주문보다 작아 크기를 다시 키우지 않고 건너뜁니다.`],
  LADDER_FINAL_LINE_OFF:['limit','마지막 선 꺼짐',()=>'카피식 추매에는 마지막 정리선(비상 손절 ROE)이 있어야 하는데 설정이 0이라 진입하지 않습니다.'],
  ACCOUNT_MARGIN_RESERVE:['limit','실계좌 마진 보호',S=>`실계좌 여유 증거금이 잔고의 ${n(S.minFreeAccountMarginPct)}% 미만이라 카피·수동 여력을 지키려 보류합니다.`],
  TESTNET_BUDGET_UNAVAILABLE:['limit','한도 계산 실패',()=>'공동 위험 한도를 계산할 자료(잔고·손익)를 읽지 못해 안전하게 건너뜁니다.'],

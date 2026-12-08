@@ -64,8 +64,9 @@ export function ladderSpacing({atrPct:atr=null,leverage=10,finalLineRoePct=75,mi
 
 /** The ladder for a new entry. unit = symbolCapUSD / sum(steps) x sizeMult, held so the whole ladder fits min(maxCapUSD, room).
  * A first step under the venue minimum is raised to it and the ladder shortened from the END to stay within the cap;
- * fewer than two steps (entry + one add) cannot be placed: LADDER_BELOW_MINIMUM. */
-export function planLadder({symbolCapUSD,maxCapUSD=null,roomUSD=Infinity,leverage,price,quantityStep,minQty=0,minNotional=0,sizeMult=1,steps=TRADER_LADDER.steps}){
+ * fewer than two steps (entry + one add) cannot be placed: LADDER_BELOW_MINIMUM. allowRaise:false (the real-account SHORT
+ * cut, user 2026-12-08 23:45) never raises: a smallest step under the venue minimum is LADDER_BELOW_MINIMUM with noRaise. */
+export function planLadder({symbolCapUSD,maxCapUSD=null,roomUSD=Infinity,leverage,price,quantityStep,minQty=0,minNotional=0,sizeMult=1,steps=TRADER_LADDER.steps,allowRaise=true}){
  const fail=(reason,extra={})=>({ok:false,reason,...extra});
  const lev=pos(leverage),px=pos(price),step=pos(quantityStep),symCap=pos(symbolCapUSD);
  if(!lev||!px||!step)return fail('CONTRACT_GRID_INVALID');
@@ -79,6 +80,7 @@ export function planLadder({symbolCapUSD,maxCapUSD=null,roomUSD=Infinity,leverag
  const minStepUnits=Math.max(1,Math.min(...units));
  const minOrderMargin=minQ*px/lev*TRADER_LADDER.minQtyHeadroom;
  const minUnit=minOrderMargin/minStepUnits;
+ if(unit<minUnit&&allowRaise===false)return fail('LADDER_BELOW_MINIMUM',{minUnitMarginUSD:+minOrderMargin.toFixed(4),capUSD:+capUSD.toFixed(4),stepMarginUSD:+(minStepUnits*unit).toFixed(4),noRaise:true});
  if(unit<minUnit){unit=minUnit;raised=true;while(units.length&&unit*sum(units)>capUSD+1e-9)units.pop()}
  if(units.length<2)return fail('LADDER_BELOW_MINIMUM',{minUnitMarginUSD:+minOrderMargin.toFixed(4),capUSD:+capUSD.toFixed(4)});
  const qty0=Math.max(minQ,grid(units[0]*unit*lev/px*(1+1e-9),quantityStep,'DOWN')||0);
