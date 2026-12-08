@@ -226,6 +226,11 @@ export function zoneRecord(touches){
  return {...(best||{tf:null,low:null,high:null,price:null,sharePct:null,rank:null,distPct:null}),atZone:zoneTagFields(touches||{}).atZone===true,zone4h:a,zone1d:b};
 }
 const orderId=d=>{const o=orderOf(d),id=o?.orderId??o?.orderID;return id===undefined||id===null?null:String(id)};
+/** The kind of a profit-exit order for the journal (trades.jsonl exit.fills.kind, 2026-12-08: every exit fill was written
+ * MARKET, maker fills included): 'MAKER' (reduce-only PostOnly) or 'IOC', kept by order id when the order's answer is read;
+ * #finish writes STOP / TP<n> first and MARKET for any other id. Record only: no order depends on it. */
+const noteExitKind=(p,id,kind)=>{if(p&&id&&(kind==='MAKER'||kind==='IOC'))(p.exitKinds??={})[String(id)]=kind};
+const exitKindOf=(p,id)=>{const k=p?.exitKinds?.[String(id)];return k==='MAKER'||k==='IOC'?k:'MARKET'};
 const orderAbsent=e=>/80016/.test(String(e?.code||''))||/not exist/i.test(String(e?.message||''));
 // An open-orders answer read strictly (취소 대기): an array or {orders: array | null}, every row with an id. Any other
 // shape -> null, and no order is taken as gone from it (copy_executor rowsOf, review 2026-11-17).
@@ -3313,6 +3318,7 @@ export class ScalpExecutor{
  #recordEarlyTakeProfit(p,response,{alreadyFilled=0,suppressPartialEvent=false}={}){
   const o=orderOf(response),id=orderId(o),filled=Number(o?.executedQty)||0,totalFilled=filled+alreadyFilled;
   if(id&&!p.exitIds.includes(id))p.exitIds.push(id);
+  noteExitKind(p,id,p.earlyTakeProfit?.exitKind);
   if(totalFilled>0){
    p.everReduced=true;
    if(p.earlyTakeProfit?.partial){
@@ -3460,7 +3466,7 @@ export class ScalpExecutor{
    const makerPxStr=safeMakerPx>0?(grid(safeMakerPx,p.tickSize,beMode(p.direction))??String(safeMakerPx)):null;
    if(makerPxStr){
     const makerCid=(clientOrderId.slice(0,31)+'p');
-    p.earlyTakeProfit={clientOrderId:makerCid,...meta};p.earlyTakeProfitAt=now;this.#save();
+    p.earlyTakeProfit={clientOrderId:makerCid,...meta,exitKind:'MAKER'};p.earlyTakeProfitAt=now;this.#save();
     let makerRes=null,makerRejected=false;
     try{
      makerRes=orderOf(await this.client.placeOrder(forMode({symbol:p.venueSymbol,side,positionSide:posSide,
@@ -3505,7 +3511,7 @@ export class ScalpExecutor{
     }
    }
   }
-  p.earlyTakeProfit={clientOrderId,...meta,qty:remQty};p.earlyTakeProfitAt=now;this.#save();
+  p.earlyTakeProfit={clientOrderId,...meta,qty:remQty,exitKind:'IOC'};p.earlyTakeProfitAt=now;this.#save();
   const response=await this.client.placeOrder(forMode({symbol:p.venueSymbol,side,
    positionSide:posSide,type:'LIMIT',
    timeInForce:'IOC',price:limit,quantity:String(remQty),reduceOnly:'true',clientOrderId},p.hedge===true));
@@ -3722,6 +3728,7 @@ export class ScalpExecutor{
      }
      const mid=orderId(latest);
      if(mid&&!p.exitIds.includes(mid))p.exitIds.push(mid);
+     noteExitKind(p,mid,'MAKER');
      const makerFilled=pos(latest?.executedQty)??0;
      makerFilledTotal=makerFilled;
      if(makerFilled>0){L.size=Math.max(0,+(L.size-makerFilled).toFixed(12));this.#ladderOwnSize(p)}
@@ -3761,6 +3768,7 @@ export class ScalpExecutor{
   const L=p.ladder,x=L.exit,step=Number(p.quantityStep)||0,id=orderId(o),filled=pos(o?.executedQty)??0,status=String(o?.status||'').toUpperCase();
   const isPartial=x?.partial===true,totalFilled=(Number(x?.priorFilled)||0)+filled;
   if(id&&!p.exitIds.includes(id))p.exitIds.push(id);
+  if(x)noteExitKind(p,id,x.maker?'MAKER':'IOC'); // L.exit is the PostOnly order (maker) or the IOC one, nothing else
   if(filled>0&&!x?.booked){L.size=Math.max(0,+(L.size-filled).toFixed(12));if(x)x.booked=true;if(!isPartial&&filled>=(x?.qty??0)-step/2)p.exitReason='LADDER_TAKE_PROFIT';else p.everReduced=true;this.#ladderOwnSize(p)}
   if(['FILLED','CANCELED','CANCELLED','EXPIRED','REJECTED','FAILED'].includes(status)||filled>=(x?.qty??Infinity)-step/2)delete L.exit;
   this.#save();
@@ -4468,7 +4476,7 @@ export class ScalpExecutor{
    const i=targets.get(f.id),g=byTarget.get(i)??{qty:0,notional:0};g.qty+=f.qty;g.notional+=f.price*f.qty;byTarget.set(i,g);
   }}
   for(const [i,g] of byTarget)p.tpFills[i]={...(p.tpFills[i]||{}),at:p.tpFills[i]?.at??this.now(),price:Number((g.notional/g.qty).toPrecision(12)),qty:g.qty,seen:'ORDER'};
-  p.exitFills=fills.map(f=>({kind:p.stopIds.includes(f.id)?'STOP':targets.has(f.id)?'TP'+(targets.get(f.id)+1):'MARKET',price:f.price,qty:f.qty}));
+  p.exitFills=fills.map(f=>({kind:p.stopIds.includes(f.id)?'STOP':targets.has(f.id)?'TP'+(targets.get(f.id)+1):exitKindOf(p,f.id),price:f.price,qty:f.qty}));
   const dir=dirOf(p.direction);
   let out=fills.reduce((t,f)=>t+f.qty,0),gross=fills.reduce((t,f)=>t+dir*(f.price-p.avg)*f.qty,0),exitNotional=fills.reduce((t,f)=>t+f.price*f.qty,0);
   const rest=Math.max(0,p.filled-out);
