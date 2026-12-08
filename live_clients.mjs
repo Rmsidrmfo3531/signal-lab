@@ -188,14 +188,19 @@ export class GateTradeClient{
   this.mode=mode;this.venue='GATEIO';
  }
  account(){return this.request('GET','/futures/usdt/accounts')}
+ positions(){return this.request('GET','/futures/usdt/positions')}
  position(contract){return this.request('GET','/futures/usdt/positions/'+encodeURIComponent(contract))}
  /** Cross margin: leverage=0 with cross_leverage_limit = the cross leverage. */
  setCrossLeverage(contract,leverage){return this.request('POST','/futures/usdt/positions/'+encodeURIComponent(contract)+'/leverage',{query:{leverage:'0',cross_leverage_limit:String(leverage)}})}
  placeOrder(order,{beforeSend}={}){return this.request('POST','/futures/usdt/orders',{body:order,beforeSend})}
  getOrder(id){return this.request('GET','/futures/usdt/orders/'+encodeURIComponent(id))}
  cancelOrder(id){return this.request('DELETE','/futures/usdt/orders/'+encodeURIComponent(id))}
+ openOrders(contract){return this.request('GET','/futures/usdt/orders',{query:{...(contract?{contract}:{}),status:'open'}})}
  placeTrigger(order){return this.request('POST','/futures/usdt/price_orders',{body:order})}
+ getTrigger(id){return this.request('GET','/futures/usdt/price_orders/'+encodeURIComponent(id))}
  cancelTrigger(id){return this.request('DELETE','/futures/usdt/price_orders/'+encodeURIComponent(id))}
+ openTriggers(contract){return this.request('GET','/futures/usdt/price_orders',{query:{...(contract?{contract}:{}),status:'open'}})}
+ accountBook(query={}){return this.request('GET','/futures/usdt/account_book',{query})}
 }
 
 // BingX read-only execution receipts. Missing quantity or costs never become zero.
