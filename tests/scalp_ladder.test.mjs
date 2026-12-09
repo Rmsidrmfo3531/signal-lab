@@ -80,16 +80,16 @@ async function opened({config={},...opt}={}){
  return {v,clock,ex,p:ex.store.open[0]};
 }
 
-test('ladder sizing: unit = cap / 14 (2·2·4·6), multipliers never break the cap, the min-order shrink from the end, and the refusal',()=>{
+test('ladder sizing: unit = cap / 12 (1·2·3·6), multipliers never break the cap, the min-order shrink from the end, and the refusal',()=>{
  const base={symbolCapUSD:1000,leverage:10,price:100,quantityStep:'0.01',minQty:0.01,minNotional:2};
  const a=planLadder(base);
- assert.equal(a.ok,true);assert.deepEqual(a.units,[2,2,4,6]);assert.ok(Math.abs(a.unitMarginUSD-1000/14)<1e-4);assert.ok(Math.abs(a.firstMarginUSD-2000/14)<1e-4);assert.equal(a.totalMarginUSD,1000);assert.equal(a.qty0,14.28);
+ assert.equal(a.ok,true);assert.deepEqual(a.units,[1,2,3,6]);assert.ok(Math.abs(a.unitMarginUSD-1000/12)<1e-4);assert.ok(Math.abs(a.firstMarginUSD-1000/12)<1e-4);assert.equal(a.totalMarginUSD,1000);assert.equal(a.qty0,8.33);
  const big=planLadder({...base,sizeMult:1.4});assert.equal(big.capped,true);assert.ok(big.totalMarginUSD<=1000+1e-9);
- const half=planLadder({...base,sizeMult:.5});assert.ok(Math.abs(half.unitMarginUSD-500/14)<1e-4);assert.equal(half.totalMarginUSD,500);
- const room=planLadder({...base,roomUSD:320});assert.ok(room.totalMarginUSD<=320+1e-9);assert.deepEqual(room.units,[2,2,4,6]);
- // First step (2 units) below the venue minimum (4 coins at 100 / 10 = $40 margin, +10 % headroom = $44 -> unit $22): raised & shortened.
+ const half=planLadder({...base,sizeMult:.5});assert.ok(Math.abs(half.unitMarginUSD-500/12)<1e-4);assert.equal(half.totalMarginUSD,500);
+ const room=planLadder({...base,roomUSD:320});assert.ok(room.totalMarginUSD<=320+1e-9);assert.deepEqual(room.units,[1,2,3,6]);
+ // First step (1 unit) below the venue minimum (4 coins at 100 / 10 = $40 margin, +10 % headroom = $44 -> unit $44): raised & shortened.
  const short=planLadder({...base,symbolCapUSD:300,minQty:4});
- assert.equal(short.raised,true);assert.equal(short.unitMarginUSD,22);assert.equal(short.firstMarginUSD,44);assert.deepEqual(short.units,[2,2,4]);assert.ok(short.totalMarginUSD<=300);assert.equal(short.qty0,4.4);
+ assert.equal(short.raised,true);assert.equal(short.unitMarginUSD,44);assert.equal(short.firstMarginUSD,44);assert.deepEqual(short.units,[1,2,3]);assert.ok(short.totalMarginUSD<=300);assert.equal(short.qty0,4.4);
  assert.deepEqual(planLadder({...base,symbolCapUSD:300,minQty:20}),{ok:false,reason:'LADDER_BELOW_MINIMUM',minUnitMarginUSD:220,capUSD:300});
  assert.equal(planLadder({...base,roomUSD:0}).reason,'MARGIN_CAP');
  // The cap is never exceeded, whatever the multiplier, minimum and room.
@@ -178,12 +178,12 @@ test('management: TRADER_LADDER by default on the testnet and (since 2026-12-01)
  assert.equal(tn.status().settings.management,'TRADER_LADDER');assert.equal(tn.managementScope().since,T0);
 });
 
-test('entry: same gates, first ladder step (2/14 units = ~$142.86), 50% capShare reserves $1,000; the card shows the next add',async()=>{
+test('entry: same gates, first ladder step (1/12 units = ~$83.33), 50% capShare reserves $1,000; the card shows the next add',async()=>{
  const {v,ex,p}=await opened();
  assert.equal(p.management,'TRADER_LADDER');assert.equal(p.scaleIn,undefined);
- assert.deepEqual(p.ladder.units,[2,2,4,6]);assert.ok(Math.abs(p.ladder.unitMarginUSD-1000/14)<1e-4);assert.equal(p.ladder.filled,1);
+ assert.deepEqual(p.ladder.units,[1,2,3,6]);assert.ok(Math.abs(p.ladder.unitMarginUSD-1000/12)<1e-4);assert.equal(p.ladder.filled,1);
  assert.equal(p.ladder.spacingPct,3);assert.equal(p.leverage,10);
- assert.ok(Math.abs(p.size*p.avg/10-2000/14)<.3);
+ assert.ok(Math.abs(p.size*p.avg/10-1000/12)<.3);
  assert.equal(p.ladder.reserveMarginUSD,1000);assert.equal(p.ladder.reserveRiskUSD,766);assert.equal(p.riskUSD,766);
  // No take-profit / stop orders on the venue: the ladder exits itself.
  assert.equal(v.calls.filter(c=>c.reduceOnly||c.type==='STOP_MARKET').length,0);
@@ -198,8 +198,8 @@ test('entry: same gates, first ladder step (2/14 units = ~$142.86), 50% capShare
  assert.doesNotMatch(card,/자동 손절|마지막 선|예약 위험|보유\s*중|<span>보유<|급변|카피식 추매|1\/4 단계/);
  const opened_=ex.store.events.find(e=>e.type==='OPENED');
  const text=scalpEventText(opened_);
- assert.match(text,/카피식 추매/);assert.match(text,/1\/4 단계 · 평단/);assert.match(text,/마지막 선 −75% ROE/);assert.match(text,/최대 24시간/);
- assert.equal(s.settings.management,'TRADER_LADDER');assert.equal(s.settings.ladderTpNetPct,.8);assert.equal(s.settings.ladderMaxHoldMin,1440);assert.equal(s.settings.ladderCapShare,.5);
+ assert.match(text,/카피식 추매/);assert.match(text,/1\/4 단계 · 평단/);assert.match(text,/마지막 선 −75% ROE/);assert.match(text,/최대 16시간/);
+ assert.equal(s.settings.management,'TRADER_LADDER');assert.equal(s.settings.ladderTpNetPct,.8);assert.equal(s.settings.ladderMaxHoldMin,960);assert.equal(s.settings.ladderCapShare,.5);
 });
 
 test('adds: at 3.0% spacing from the LAST fill, one per step, unique client ids; no 240-min cut, no -40 % defensive add',async()=>{
@@ -221,8 +221,8 @@ test('adds: at 3.0% spacing from the LAST fill, one per step, unique client ids;
  const lvl=p.ladder.lastFill*.97;
  setMark(v,'SOLUSDT',+(lvl+.05).toFixed(2));clock.t+=10000;await ex.reconcile();assert.equal(adds(v).length,1);
  setMark(v,'SOLUSDT',+(lvl-.01).toFixed(2));clock.t+=10000;await ex.reconcile();
- assert.equal(adds(v).length,2);assert.equal(p.ladder.fills[2].units,4);
- assert.ok(Math.abs(p.ladder.fills[2].qty*p.ladder.fills[2].price/10-4000/14)<2);
+ assert.equal(adds(v).length,2);assert.equal(p.ladder.fills[2].units,3);
+ assert.ok(Math.abs(p.ladder.fills[2].qty*p.ladder.fills[2].price/10-3000/12)<2);
  const ids=adds(v).map(c=>c.clientOrderId);assert.equal(new Set(ids).size,ids.length);assert.match(ids[0],/L2n1$/);assert.match(ids[1],/L3n2$/);
  // Same price again: no second order for the same step.
  clock.t+=10000;await ex.reconcile();assert.equal(adds(v).length,2);
@@ -237,9 +237,9 @@ test('a strong zone between the last fill and the spacing level: the add comes t
  p.ladder.zones={bucket:Math.floor(clock.t/(4*H)),at:clock.t,list:[zone]};
  setMark(v,'SOLUSDT',zone.high);clock.t+=10000;await ex.reconcile();
  assert.equal(adds(v).length,1);
- assert.deepEqual(p.ladder.units,[2,4,4,4]);assert.equal(p.ladder.fills[1].units,4);assert.equal(p.ladder.fills[1].boost,2);
+ assert.deepEqual(p.ladder.units,[1,4,3,4]);assert.equal(p.ladder.fills[1].units,4);assert.equal(p.ladder.fills[1].boost,2);
  assert.deepEqual(p.ladder.fills[1].zone.why,['OVERLAP_4H_1D','TOP_VOLUME_NODE']);
- assert.ok(Math.abs(p.ladder.fills[1].qty*p.ladder.fills[1].price/10-4000/14)<2);
+ assert.ok(Math.abs(p.ladder.fills[1].qty*p.ladder.fills[1].price/10-4000/12)<2);
  const e=ex.store.events.find(x=>x.type==='LADDER_ADD');assert.match(scalpEventText(e),/강한 매물대 2배 \(4H·1D 매물대 겹침·최대 거래량 매물대\)/);
 });
 
@@ -256,22 +256,22 @@ test('take profit: the whole position at the average + 0.8 % net of fees, booked
  const notional=x.avg*x.filled;assert.ok(x.netUSD/notional*100>=.75,`${x.netUSD/notional*100}`);
  assert.match(scalpEventText(ex.store.events.find(e=>e.type==='CLOSED')),/평단 익절.*\n.*카피식 추매 2\/4단계/);
  const line=journalLine(x);assert.equal(line.management,'TRADER_LADDER');assert.equal(line.ladder.filled,2);
- const m=scalpMargin(x);assert.ok(Math.abs(m.initialUSD-2000/14)<.4);assert.ok(Math.abs(m.addedUSD-2000/14)<1.5);
+ const m=scalpMargin(x);assert.ok(Math.abs(m.initialUSD-1000/12)<.4);assert.ok(Math.abs(m.addedUSD-2000/12)<1.5);
  const st=ex.stats();assert.equal(st.byManagement.TRADER_LADDER.trades,1);assert.equal(st.byManagement.CURRENT.trades,0);
  assert.equal(summarizeJournal([line]).byManagement.TRADER_LADDER.trades,1);
 });
 
-test('max hold: closed after 24 hours whatever the result (user 2026-11-26)',async()=>{
+test('max hold: closed after 16 hours whatever the result',async()=>{
  const {v,clock,ex,p}=await opened();
- setMark(v,'SOLUSDT',+(p.avg*1.001).toFixed(2));clock.t+=(24*60-1)*60000;await ex.reconcile();assert.equal(ex.store.open.length,1);
+ setMark(v,'SOLUSDT',+(p.avg*1.001).toFixed(2));clock.t+=(16*60-1)*60000;await ex.reconcile();assert.equal(ex.store.open.length,1);
  clock.t+=2*60000;await ex.reconcile();
  assert.equal(ex.store.open.length,0);assert.equal(ex.store.closed[0].closeReason,'LADDER_MAX_HOLD');
- assert.ok(reasonInfo('LADDER_MAX_HOLD',ex.status().settings).desc.includes('24시간'));
+ assert.ok(reasonInfo('LADDER_MAX_HOLD',ex.status().settings).desc.includes('16시간'));
 });
 
-test('final line: after the 4th step -75 % ROE closes as LADDER_FINAL_LINE; before it the emergency line still protects',async()=>{
+test('final line: after the 4th step -60 % ROE closes as LADDER_FINAL_LINE; before it the -75 % emergency line still protects',async()=>{
  {const {v,clock,ex,p}=await opened();
-  // Ladder not full: the existing emergency line (no position ever runs unprotected).
+  // Ladder not full: the existing -75% emergency line (no position ever runs unprotected).
   setMark(v,'SOLUSDT',+(p.avg*(1-.076)).toFixed(2));p.ladder.retryAfterAt=clock.t+H;clock.t+=10000;await ex.reconcile();
   assert.equal(ex.store.closed[0].closeReason,'EMERGENCY_ROE_STOP');}
  const {v,clock,ex,p}=await opened();
@@ -279,10 +279,10 @@ test('final line: after the 4th step -75 % ROE closes as LADDER_FINAL_LINE; befo
  assert.equal(p.ladder.filled,4);assert.equal(p.ladder.state,'COMPLETE');assert.equal(adds(v).length,3);
  const used=p.ladder.fills.reduce((t,f)=>t+f.qty*f.price/10,0);assert.ok(used<=p.ladder.capUSD+1e-6,`${used}`);
  assert.doesNotMatch(scalpPositionCardHTML(ex.status().positions[0]),/다음 추매|마지막 선|4\/4 단계/);
- setMark(v,'SOLUSDT',+(p.avg*(1-.07)).toFixed(2));clock.t+=10000;await ex.reconcile();assert.equal(ex.store.open.length,1);assert.equal(adds(v).length,3);
- setMark(v,'SOLUSDT',+(p.avg*(1-.0751)).toFixed(2));clock.t+=10000;await ex.reconcile();
+ setMark(v,'SOLUSDT',+(p.avg*(1-.055)).toFixed(2));clock.t+=10000;await ex.reconcile();assert.equal(ex.store.open.length,1);assert.equal(adds(v).length,3);
+ setMark(v,'SOLUSDT',+(p.avg*(1-.0601)).toFixed(2));clock.t+=10000;await ex.reconcile();
  assert.equal(ex.store.open.length,0);const x=ex.store.closed[0];
- assert.equal(x.closeReason,'LADDER_FINAL_LINE');assert.ok(x.closeMeta.roePct<=-75);assert.equal(x.closeMeta.step,4);
+ assert.equal(x.closeReason,'LADDER_FINAL_LINE');assert.ok(x.closeMeta.roePct<=-60);assert.equal(x.closeMeta.step,4);
 });
 
 test('final line definition shared with the daily replay (finalLine60 / 50): -line % ROE on the ledger average x leverage, i.e. -line % of the whole position margin',async()=>{
@@ -364,8 +364,8 @@ test('glossary and texts: the ladder line, the new exit reasons',()=>{
  assert.equal(ladderStepText({step:3,of:4,avg:98,nextAdd:{price:95.5,zone:null}}),'3/4 단계 · 평단 98 · 다음 추매 95.5');
  const S=new ScalpExecutor({config:scalpExecConfig({})}).status().settings;
  for(const c of ['LADDER_TAKE_PROFIT','LADDER_MAX_HOLD','LADDER_FINAL_LINE','LADDER_BELOW_MINIMUM','LADDER_FINAL_LINE_OFF','EU_SESSION_AGAINST_TREND','EU_SESSION_SHORT_MIN_SCORE'])assert.ok(reasonInfo(c,S)?.label,c);
- assert.match(reasonInfo('LADDER_TAKE_PROFIT',S).desc,/\+0\.8%/);assert.match(reasonInfo('LADDER_FINAL_LINE',S).desc,/4단계.*−75% ROE/);
- assert.deepEqual([...TRADER_LADDER.steps],[2,2,4,6]);assert.equal(SCALP_MANAGEMENTS.LADDER,'TRADER_LADDER');
+ assert.match(reasonInfo('LADDER_TAKE_PROFIT',S).desc,/\+0\.8%/);assert.match(reasonInfo('LADDER_FINAL_LINE',S).desc,/4단계.*−60% ROE/);
+ assert.deepEqual([...TRADER_LADDER.steps],[1,2,3,6]);assert.equal(SCALP_MANAGEMENTS.LADDER,'TRADER_LADDER');
 });
 
 test('SHORT: adds above the last fill, take profit below the average, all net of fees',async()=>{
@@ -445,7 +445,7 @@ test('P1-1/P1-2: STOPPED ladder releases unspent tail budget, journalLine uses l
  assert.ok(iocCalls[1]<iocCalls[0],'LONG TP retry steps down 1 tick while staying profitable');
 });
 
-test('Priority 4 (EU session protection): EU 4H counter-trend blocked (EU_SESSION_AGAINST_TREND), EU with-trend halved to 0.5x; non-EU keeps full 2/14 (~$142.86)',async()=>{
+test('Priority 4 (EU session protection): EU 4H counter-trend blocked (EU_SESSION_AGAINST_TREND), EU with-trend halved to 0.5x; non-EU keeps full 1/12 (~$83.33)',async()=>{
  // LIVE real-money scalp: 40% per coin / 90% in all.
  const liveCfg=scalpLiveExecConfig({});
  assert.equal(liveCfg.maxMarginPct,40);
@@ -464,7 +464,7 @@ test('Priority 4 (EU session protection): EU 4H counter-trend blocked (EU_SESSIO
   assert.ok(ex.store.skips.some(s=>s.reason==='EU_SESSION_AGAINST_TREND'),JSON.stringify(ex.store.skips));
  }
 
- // 2) EU session + 4H uptrend (WITH trend) -> enters at 0.5x sizing ($71.43 first step, $500 reserve)
+ // 2) EU session + 4H uptrend (WITH trend) -> enters at 0.5x sizing ($41.67 first step, $500 reserve)
  {
   const v=venue(),clock={t:euNow};
   const ex=make(v,{clock,rows:euRows,trend:up4h,config:{minScore:50,scoreTierSizing:true,sessionWeighting:true,sessionEuMult:0.5,bounceSizing:true,bounceLowMult:0.8,trendMode:'record'}});
@@ -472,12 +472,12 @@ test('Priority 4 (EU session protection): EU 4H counter-trend blocked (EU_SESSIO
   const p=ex.store.open[0];
   assert.ok(p,'EU with-trend TRADER_LADDER entered');
   assert.equal(p.ladder.sizeMult,0.5);
-  assert.ok(Math.abs(p.ladder.unitMarginUSD-500/14)<1e-4);
-  assert.ok(Math.abs(p.size*p.avg/p.leverage-1000/14)<.4,`expected EU 0.5x ($71.43) first step, got ${(p.size*p.avg/p.leverage).toFixed(2)}`);
+  assert.ok(Math.abs(p.ladder.unitMarginUSD-500/12)<1e-4);
+  assert.ok(Math.abs(p.size*p.avg/p.leverage-500/12)<.4,`expected EU 0.5x ($41.67) first step, got ${(p.size*p.avg/p.leverage).toFixed(2)}`);
   assert.equal(p.ladder.reserveMarginUSD,500);
  }
 
- // 3) Non-EU session (03:00 UTC) keeps full 2/14 (~$142.86 first step, $1,000 reserve) even with B-grade/low bounce
+ // 3) Non-EU session (03:00 UTC) keeps full 1/12 (~$83.33 first step, $1,000 reserve) even with B-grade/low bounce
  {
   const v=venue(),clock={t:T0};
   const ex=make(v,{clock,trend:up4h,config:{minScore:50,scoreTierSizing:true,sessionWeighting:true,sessionEuMult:0.5,bounceSizing:true,bounceLowMult:0.8,trendMode:'record'}});
@@ -485,8 +485,8 @@ test('Priority 4 (EU session protection): EU 4H counter-trend blocked (EU_SESSIO
   const p=ex.store.open[0];
   assert.ok(p,'non-EU TRADER_LADDER entered');
   assert.equal(p.ladder.sizeMult,1);
-  assert.ok(Math.abs(p.ladder.unitMarginUSD-1000/14)<1e-4);
-  assert.ok(Math.abs(p.size*p.avg/p.leverage-2000/14)<.4);
+  assert.ok(Math.abs(p.ladder.unitMarginUSD-1000/12)<1e-4);
+  assert.ok(Math.abs(p.size*p.avg/p.leverage-1000/12)<.4);
   assert.equal(p.ladder.reserveMarginUSD,1000);
  }
 });
@@ -689,11 +689,11 @@ test('exit fill kind (2026-12-08): a PostOnly take-profit fill is journaled MAKE
 test('TRADER_LADDER grade-tier sizing (Option 1): B 0.75x / B+ 0.9x / A 1.0x / A+ 1.2x / S 1.4x scales initial margin under maxCapUSD',async()=>{
  const base={symbolCapUSD:1000,maxCapUSD:2000,leverage:10,price:100,quantityStep:'0.01',minQty:0.01,minNotional:2};
  const byMult=Object.fromEntries([0.75,0.9,1,1.2,1.4].map(m=>[m,planLadder({...base,sizeMult:m})]));
- assert.ok(Math.abs(byMult[0.75].firstMarginUSD-1500/14)<1e-3);
- assert.ok(Math.abs(byMult[0.9].firstMarginUSD-1800/14)<1e-3);
- assert.ok(Math.abs(byMult[1].firstMarginUSD-2000/14)<1e-3);
- assert.ok(Math.abs(byMult[1.2].firstMarginUSD-2400/14)<1e-3);
- assert.ok(Math.abs(byMult[1.4].firstMarginUSD-2800/14)<1e-3);
+ assert.ok(Math.abs(byMult[0.75].firstMarginUSD-750/12)<1e-3);
+ assert.ok(Math.abs(byMult[0.9].firstMarginUSD-900/12)<1e-3);
+ assert.ok(Math.abs(byMult[1].firstMarginUSD-1000/12)<1e-3);
+ assert.ok(Math.abs(byMult[1.2].firstMarginUSD-1200/12)<1e-3);
+ assert.ok(Math.abs(byMult[1.4].firstMarginUSD-1400/12)<1e-3);
  assert.equal(byMult[1.4].capped,false);
  assert.equal(byMult[1.4].totalMarginUSD,1400);
  // Hard ceiling still enforces full per-symbol maxCapUSD (2000)
@@ -716,9 +716,9 @@ test('TRADER_LADDER grade-tier sizing (Option 1): B 0.75x / B+ 0.9x / A 1.0x / A
  assert.equal(pS.ladder.sizeMult,1.4);assert.equal(pS.ladder.reserveMarginUSD,1400);
  const mOf=p=>p.size*p.avg/p.leverage;
  assert.ok(mOf(pB)<mOf(pA)&&mOf(pA)<mOf(pS),`expected B < A < S margins, got B=${mOf(pB).toFixed(2)} A=${mOf(pA).toFixed(2)} S=${mOf(pS).toFixed(2)}`);
- assert.ok(Math.abs(mOf(pB)-1500/14)<0.5);
- assert.ok(Math.abs(mOf(pA)-2000/14)<0.5);
- assert.ok(Math.abs(mOf(pS)-2800/14)<0.5);
+ assert.ok(Math.abs(mOf(pB)-750/12)<0.5);
+ assert.ok(Math.abs(mOf(pA)-1000/12)<0.5);
+ assert.ok(Math.abs(mOf(pS)-1400/12)<0.5);
 });
 
 test('shouldDelayLadderAdd delays 3rd/4th adds on adverse 5m marubozu or adverse CVD explosion, never delays 2nd add, and fails open',async()=>{
@@ -767,73 +767,73 @@ async function fullLadderAt(at,{dir=null}={}){
  return {v,clock,ex,p,lastFillAt:p.openedAt+at};
 }
 
-test('full-step 8 h cap counts from the LAST fill (2026-12-08; #479 counted it from the entry), 24 h from the entry stays',async()=>{
+test('full-step 4 h cap counts from the LAST fill (2026-12-09), 16 h from the entry stays',async()=>{
  const cfg=scalpExecConfig({});
  assert.equal(cfg.ladderPartialTrail,true);
- assert.equal(cfg.ladderPartialPct,30);
- assert.equal(cfg.ladderTrailPct,0.5);
- assert.equal(cfg.ladderFullStepMaxHoldMin,480);
- assert.equal(cfg.ladderMaxHoldMin,1440);
+ assert.equal(cfg.ladderPartialPct,20);
+ assert.equal(cfg.ladderTrailPct,0.4);
+ assert.equal(cfg.ladderFullStepMaxHoldMin,240);
+ assert.equal(cfg.ladderMaxHoldMin,960);
 
- // (a) 4th step filled 7 h after the entry: still open 1 h after that fill (the #479 rule closed it there), closed 8 h after it.
+ // (a) 4th step filled 7 h after the entry: still open 1 h after that fill, closed 4 h after it.
  {const {clock,ex,p,lastFillAt}=await fullLadderAt(7*H);
-  assert.equal(ex.status().positions[0].ladderView.closeBy,lastFillAt+8*H,'screen: 8 h after the last fill');
+  assert.equal(ex.status().positions[0].ladderView.closeBy,lastFillAt+4*H,'screen: 4 h after the last fill');
   assert.equal(ex.status().positions[0].ladderView.closeByFullStep,true);
-  for(const t of [lastFillAt+H,lastFillAt+8*H-60000]){clock.t=t;await ex.reconcile();assert.equal(ex.store.open.length,1,`open at ${(t-p.openedAt)/60000} min`)}
-  clock.t=lastFillAt+8*H;await ex.reconcile();
+  for(const t of [lastFillAt+H,lastFillAt+4*H-60000]){clock.t=t;await ex.reconcile();assert.equal(ex.store.open.length,1,`open at ${(t-p.openedAt)/60000} min`)}
+  clock.t=lastFillAt+4*H;await ex.reconcile();
   assert.equal(ex.store.open.length,0);
   const x=ex.store.closed[0];
   assert.equal(x.closeReason,'LADDER_MAX_HOLD');
-  assert.equal(x.closeMeta.fullStepCapped,true);assert.equal(x.closeMeta.maxHoldMin,480);
-  assert.equal(x.closeMeta.sinceLastFillMin,480);assert.equal(x.closeMeta.holdMin,15*60);assert.equal(x.closeMeta.step,4);
-  const ev=ex.store.events.find(e=>e.type==='LADDER_MAX_HOLD');assert.equal(ev.fullStepCapped,true);assert.equal(ev.sinceLastFillMin,480);}
+  assert.equal(x.closeMeta.fullStepCapped,true);assert.equal(x.closeMeta.maxHoldMin,240);
+  assert.equal(x.closeMeta.sinceLastFillMin,240);assert.equal(x.closeMeta.holdMin,11*60);assert.equal(x.closeMeta.step,4);
+  const ev=ex.store.events.find(e=>e.type==='LADDER_MAX_HOLD');assert.equal(ev.fullStepCapped,true);assert.equal(ev.sinceLastFillMin,240);}
 
- // (b) 4th step filled 20 h after the entry: the 24 h cap from the entry comes first (not flagged as the 8 h cap).
- {const {clock,ex,p}=await fullLadderAt(20*H);
-  assert.equal(ex.status().positions[0].ladderView.closeBy,p.openedAt+24*H);
+ // (b) 4th step filled 14 h after the entry: the 16 h cap from the entry comes first (not flagged as the 4 h cap).
+ {const {clock,ex,p}=await fullLadderAt(14*H);
+  assert.equal(ex.status().positions[0].ladderView.closeBy,p.openedAt+16*H);
   assert.equal(ex.status().positions[0].ladderView.closeByFullStep,undefined);
-  clock.t=p.openedAt+24*H-60000;await ex.reconcile();assert.equal(ex.store.open.length,1);
-  clock.t=p.openedAt+24*H;await ex.reconcile();
+  clock.t=p.openedAt+16*H-60000;await ex.reconcile();assert.equal(ex.store.open.length,1);
+  clock.t=p.openedAt+16*H;await ex.reconcile();
   assert.equal(ex.store.open.length,0);
   const x=ex.store.closed[0];
-  assert.equal(x.closeReason,'LADDER_MAX_HOLD');assert.equal(x.closeMeta.maxHoldMin,1440);
+  assert.equal(x.closeReason,'LADDER_MAX_HOLD');assert.equal(x.closeMeta.maxHoldMin,960);
   assert.equal(x.closeMeta.fullStepCapped,undefined);assert.equal(x.closeMeta.sinceLastFillMin,undefined);
   assert.equal(ex.store.events.find(e=>e.type==='LADDER_MAX_HOLD').fullStepCapped,undefined);}
 
- // (c) Ladder not full (3 of 4 steps): 24 h, no 8 h cap.
+ // (c) Ladder not full (3 of 4 steps): 16 h, no 4 h cap.
  {const {v,clock,ex,p}=await opened();
   for(let i=0;i<2;i++){setMark(v,'SOLUSDT',below(p.ladder.lastFill*.97));clock.t+=10000;await ex.reconcile()}
   assert.equal(p.ladder.filled,3);
   setMark(v,'SOLUSDT',+(p.ladder.lastFill*.99).toFixed(2));
-  assert.equal(ex.status().positions[0].ladderView.closeBy,p.openedAt+24*H);
-  clock.t=p.openedAt+24*H-60000;await ex.reconcile();assert.equal(ex.store.open.length,1);
-  clock.t=p.openedAt+24*H+60000;await ex.reconcile();
-  assert.equal(ex.store.closed[0].closeReason,'LADDER_MAX_HOLD');assert.equal(ex.store.closed[0].closeMeta.maxHoldMin,1440);
+  assert.equal(ex.status().positions[0].ladderView.closeBy,p.openedAt+16*H);
+  clock.t=p.openedAt+16*H-60000;await ex.reconcile();assert.equal(ex.store.open.length,1);
+  clock.t=p.openedAt+16*H+60000;await ex.reconcile();
+  assert.equal(ex.store.closed[0].closeReason,'LADDER_MAX_HOLD');assert.equal(ex.store.closed[0].closeMeta.maxHoldMin,960);
   assert.equal(ex.store.closed[0].closeMeta.fullStepCapped,undefined);}
 });
 
 test('full-step cap after a restart: a ladder restored from disk keeps its last fill time; a last fill without a time falls back to the entry',async()=>{
- // Restored: the 4th step filled 7 h after the entry, the server restarts 2 h later -> closed 8 h after that fill, not before.
+ // Restored: the 4th step filled 7 h after the entry, the server restarts 2 h later -> closed 4 h after that fill, not before.
  {const dir=tmp();
   try{
    const {v,clock,p,lastFillAt}=await fullLadderAt(7*H,{dir});
    clock.t=lastFillAt+2*H;
    const again=make(v,{clock,dir});
    const q=again.store.open[0];
-   assert.equal(q.ladder.filled,4);assert.equal(q.ladder.fills.at(-1).at,lastFillAt);assert.equal(q.ladder.fullStepMaxHoldMin,480);
+   assert.equal(q.ladder.filled,4);assert.equal(q.ladder.fills.at(-1).at,lastFillAt);assert.equal(q.ladder.fullStepMaxHoldMin,240);
    await again.reconcile();assert.equal(again.store.open.length,1,'9 h after the entry, 2 h after the last fill: kept');
-   clock.t=lastFillAt+8*H-60000;await again.reconcile();assert.equal(again.store.open.length,1);
-   clock.t=lastFillAt+8*H;await again.reconcile();
+   clock.t=lastFillAt+4*H-60000;await again.reconcile();assert.equal(again.store.open.length,1);
+   clock.t=lastFillAt+4*H;await again.reconcile();
    assert.equal(again.store.open.length,0);assert.equal(again.store.closed.at(-1).closeMeta.fullStepCapped,true);
-   assert.equal(again.store.closed.at(-1).closeMeta.holdMin,Math.round((lastFillAt+8*H-p.openedAt)/60000));
+   assert.equal(again.store.closed.at(-1).closeMeta.holdMin,Math.round((lastFillAt+4*H-p.openedAt)/60000));
   }finally{fs.rmSync(dir,{recursive:true,force:true})}}
- // No usable time on the last fill (hand-edited / partial data): the 8 h counts from the entry, as #479 did (never later).
- {const {clock,ex,p}=await fullLadderAt(3*H);
+ // No usable time on the last fill (hand-edited / partial data): the 4 h counts from the entry (never later).
+ {const {clock,ex,p}=await fullLadderAt(2*H);
   delete p.ladder.fills.at(-1).at;
-  assert.equal(ex.status().positions[0].ladderView.closeBy,p.openedAt+8*H);
-  clock.t=p.openedAt+8*H-60000;await ex.reconcile();assert.equal(ex.store.open.length,1);
-  clock.t=p.openedAt+8*H;await ex.reconcile();
-  assert.equal(ex.store.open.length,0);assert.equal(ex.store.closed[0].closeMeta.fullStepCapped,true);assert.equal(ex.store.closed[0].closeMeta.sinceLastFillMin,480);}
+  assert.equal(ex.status().positions[0].ladderView.closeBy,p.openedAt+4*H);
+  clock.t=p.openedAt+4*H-60000;await ex.reconcile();assert.equal(ex.store.open.length,1);
+  clock.t=p.openedAt+4*H;await ex.reconcile();
+  assert.equal(ex.store.open.length,0);assert.equal(ex.store.closed[0].closeMeta.fullStepCapped,true);assert.equal(ex.store.closed[0].closeMeta.sinceLastFillMin,240);}
 });
 
 test('ladderHoldDeadline: 24 h from the entry, 8 h from the last fill once full, the earlier one; ms in, minutes for the caps',()=>{
@@ -887,7 +887,7 @@ test('EU session short floor: off by default (0, the rule before #479), SCALP_EU
  const S0=d.status().settings;assert.equal(S0.euShortMinScore,0);assert.match(reasonInfo('EU_SESSION_SHORT_MIN_SCORE',S0).desc,/기본은 꺼짐/);
  const S80=new ScalpExecutor({config:scalpExecConfig({SCALP_EU_SHORT_MIN_SCORE:'80'})}).status().settings;
  assert.match(reasonInfo('EU_SESSION_SHORT_MIN_SCORE',S80).desc,/80점/);
- assert.match(reasonInfo('LADDER_MAX_HOLD',S0).desc,/24시간.*마지막 추매 체결부터 8시간/);
+ assert.match(reasonInfo('LADDER_MAX_HOLD',S0).desc,/16시간.*마지막 추매 체결부터 4시간/);
 });
 
 

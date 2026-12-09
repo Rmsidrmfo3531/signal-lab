@@ -81,8 +81,8 @@ const addOrders=v=>v.calls.filter(c=>/L\d+n\d+/.test(c.clientOrderId||'')&&Strin
 const entryQty=v=>v.calls.filter(c=>!/L\d+n\d+/.test(c.clientOrderId||'')&&String(c.reduceOnly)!=='true'&&!/STOP|TAKE_PROFIT/.test(c.type)&&c.timeInForce!=='PostOnly').reduce((s,c)=>s+Number(c.quantity),0);
 /** The mark at a SHORT ladder's next add level (above the last fill by the spacing). */
 const shortAddMark=p=>+(Math.ceil(p.ladder.lastFill*(1+p.ladder.spacingPct/100)*100)/100+.02).toFixed(2);
-// $1,600 available x 40 % per coin x 0.80 capShare = $512 for an A ladder (2·2·4·6 = 14 units).
-const BUDGET=512,UNITS=14;
+// $1,600 available x 40 % per coin x 0.80 capShare = $512 for an A ladder (1·2·3·6 = 12 units).
+const BUDGET=512,UNITS=12;
 
 test('config: real account SHORT 0.5x by default (0.1~1, a bad value = 0.5, never above 1), testnet 1 whatever the env; listed with the live sizing names',()=>{
  assert.equal(SCALP_LIVE_DEFAULTS.shortSizeMult,0.5);
@@ -120,25 +120,25 @@ test('real-account SHORT: unit, every step, first quantity, reserved margin and 
  assert.ok(p,JSON.stringify(ex.store.skips));assert.equal(p.direction,'SHORT');assert.equal(p.management,'TRADER_LADDER');
  const {p:p1,v:v1}=await opened({side:'SHORT',env:{SCALP_LIVE_SHORT_SIZE_MULT:'1'}});
  assert.ok(p1);
- // 1.0x: $512 / 14 per unit; 0.5x: $256 / 14.
+ // 1.0x: $512 / 12 per unit; 0.5x: $256 / 12.
  near(p1.ladder.unitMarginUSD,BUDGET/UNITS,'1.0x unit');near(p.ladder.unitMarginUSD,BUDGET*.5/UNITS,'0.5x unit');
- assert.deepEqual(p.ladder.units,[2,2,4,6]);assert.deepEqual(p.ladder.units,p1.ladder.units,'steps unchanged');
+ assert.deepEqual(p.ladder.units,[1,2,3,6]);assert.deepEqual(p.ladder.units,p1.ladder.units,'steps unchanged');
  near(p.ladder.reserveMarginUSD,BUDGET*.5,'whole ladder margin');near(p.ladder.reserveMarginUSD/p1.ladder.reserveMarginUSD,.5,'reserved margin 0.5x');
  near(p.ladder.reserveRiskUSD/p1.ladder.reserveRiskUSD,.5,'worst case (every step at the final line + fees) 0.5x',1e-3);
  assert.equal(p.ladder.symbolCapUSD,p1.ladder.symbolCapUSD,'the per-coin cap is not changed');assert.equal(p.ladder.capUSD,p1.ladder.capUSD);
  for(const k of ['spacingPct','tpNetPct','finalLineRoePct','maxHoldMin','fullStepMaxHoldMin','reservePct'])assert.deepEqual(p.ladder[k],p1.ladder[k],k);
  assert.equal(p.leverage,p1.leverage);
  assert.equal(p.ladder.sizeMult,.5);assert.equal(p.ladder.sideMult,.5);assert.equal(p1.ladder.sizeMult,1);assert.ok(!('sideMult' in p1.ladder),'no field without a cut');
- // The first order (step 1 = 2 units): half the quantity (grid 0.01, rounded down both times).
+ // The first order (step 1 = 1 unit): half the quantity (grid 0.01, rounded down both times).
  const q=entryQty(v),q1=entryQty(v1);
  assert.ok(q>0&&q1>0);assert.ok(Math.abs(q-q1/2)<=.011,`first quantity ${q} vs ${q1}/2`);
  near(p.filled,q,'filled = the entry order',1e-9);
- assert.ok(q*p.avg/p.leverage<=2*BUDGET*.5/UNITS+1e-6,'first margin within 2 units of the cut budget');
+ assert.ok(q*p.avg/p.leverage<=1*BUDGET*.5/UNITS+1e-6,'first margin within 1 unit of the cut budget');
  // The venue stop still sits at −85 % ROE of the average (only the size is cut).
  assert.equal(v.calls.filter(c=>c.type==='STOP_MARKET').length,1);
  // Telegram entry notice: "숏 0.5x" with the sizing; none without the cut.
  const opened0=events.find(e=>e.type==='OPENED');assert.ok(opened0);
- const tg=scalpEventText(opened0);assert.match(tg,/ · 숏 0\.5x/,tg);assert.match(tg,/1단위 \$18\.29/);
+ const tg=scalpEventText(opened0);assert.match(tg,/ · 숏 0\.5x/,tg);assert.match(tg,/1단위 \$21\.33/);
  const tg1=scalpEventText({...opened0,ladder:{...opened0.ladder,sideMult:undefined}});assert.doesNotMatch(tg1,/숏 0\.5x|숏 1x/);
  // The panel: the setting next to the per-coin / total caps, and the open row's size note.
  const st=await ex.liveStatus();
