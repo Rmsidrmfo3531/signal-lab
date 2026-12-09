@@ -165,7 +165,12 @@ export function importLegacy(sourcePath,dir,{replace=false,env=process.env}={}){
 // A lock written on another PC (shared OneDrive/Drive folder) cannot be checked by PID: it
 // counts as held while its heartbeat is newer than LOCK_STALE_MS. The holder rewrites it every 30 s.
 export const LOCK_STALE_MS=3*60000;
-export function isLocked(dir,{host=os.hostname(),now=Date.now()}={}){
+// A lock written before this machine last booted is left over from a reboot or power loss: its PID
+// may now belong to an unrelated process (2026-12-09: a Vultr plan-change reboot left one and every
+// restart failed until it was removed by hand). Slack absorbs clock and uptime rounding.
+export const LOCK_BOOT_SLACK_MS=60000;
+export function bootTimeMs(now=Date.now()){const up=os.uptime();return Number.isFinite(up)&&up>0?now-up*1000:null}
+export function isLocked(dir,{host=os.hostname(),now=Date.now(),bootAt=bootTimeMs(now)}={}){
  const file=path.join(dir,'server.lock');
  if(!fs.existsSync(file))return false;
  let data;try{data=JSON.parse(fs.readFileSync(file,'utf8'))}catch{return true}
@@ -173,6 +178,8 @@ export function isLocked(dir,{host=os.hostname(),now=Date.now()}={}){
   const beat=Date.parse(data.heartbeatAt||data.startedAt);
   return !Number.isFinite(beat)||now-beat<LOCK_STALE_MS;
  }
+ const last=Math.max(...[data.heartbeatAt,data.startedAt].map(Date.parse).filter(Number.isFinite));
+ if(Number.isFinite(bootAt)&&Number.isFinite(last)&&last<bootAt-LOCK_BOOT_SLACK_MS)return false;
  if(!Number.isSafeInteger(data.pid)||data.pid<=0)return true;
  try{process.kill(data.pid,0);return true}catch(e){return e.code!=='ESRCH'}
 }

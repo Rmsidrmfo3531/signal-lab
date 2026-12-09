@@ -179,6 +179,25 @@ test('a lock from another PC (shared OneDrive folder) holds while its heartbeat 
  }finally{fs.rmSync(sandbox,{recursive:true,force:true})}
 });
 
+test('a same-host lock written before the last boot is stale even if its PID now belongs to another process (2026-12-09 reboot)',()=>{
+ const sandbox=work();try{
+  const lock=path.join(sandbox,'server.lock'),now=Date.now(),host=os.hostname();
+  // process.pid is alive — the PID-reuse case after a reboot.
+  const write=(beatAgoMs)=>fs.writeFileSync(lock,JSON.stringify({pid:process.pid,host,startedAt:new Date(now-beatAgoMs-3600000).toISOString(),heartbeatAt:new Date(now-beatAgoMs).toISOString(),nonce:'x'}));
+  write(30*60000);
+  assert.equal(isLocked(sandbox,{host,now,bootAt:now-10*60000}),false,'last heartbeat 30 min ago, machine booted 10 min ago');
+  assert.equal(isLocked(sandbox,{host,now,bootAt:now-60*60000}),true,'no reboot since → the live PID holds');
+  write(20000);
+  assert.equal(isLocked(sandbox,{host,now,bootAt:now-10*60000}),true,'heartbeat after boot → held');
+  write(30*60000);
+  assert.equal(isLocked(sandbox,{host,now,bootAt:null}),true,'boot time unknown → previous PID rule');
+  // No heartbeat field (older lock): startedAt is used.
+  fs.writeFileSync(lock,JSON.stringify({pid:process.pid,host,startedAt:new Date(now-30*60000).toISOString(),nonce:'x'}));
+  assert.equal(isLocked(sandbox,{host,now,bootAt:now-10*60000}),false);
+  assert.equal(isLocked(sandbox,{host,now,bootAt:now-29*60000-1000}),true,'inside the 60 s slack → not treated as stale');
+ }finally{fs.rmSync(sandbox,{recursive:true,force:true})}
+});
+
 test('settings (.env) can stay on this PC while records are shared; the shared copy seeds it once',async()=>{
  const {resolveEnvPath,prepareData}=await import('../persistence.mjs');
  const root=work(),shared=work(),local=work();
