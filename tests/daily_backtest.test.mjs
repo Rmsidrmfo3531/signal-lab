@@ -7,6 +7,7 @@ import {
   DailyBacktestScheduler,
   DAILY_BACKTEST_VERSION,
   DAILY_BACKTEST_FILE,
+  CATCH_UP_MAX_ATTEMPTS,
   simulateLadderReplay,
   formatDailyBacktestTelegram,
   kstParts,
@@ -385,6 +386,46 @@ test('EU short floor turned back on (SCALP_EU_SHORT_MIN_SCORE=80): the package k
     assert.equal(off.trades, 4);
     assert.match(sent[0], /유럽숏 80점/);
     assert.match(dailyBacktestHTML(dailyBacktestView(sched.status())), /유럽 숏 80점 이상/);
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('catch-up: a run cut short by a restart (no done mark) is tried again, at most CATCH_UP_MAX_ATTEMPTS a day', async () => {
+  const dir = tmp();
+  try {
+    writeDayFixture(dir);
+    const day = '2026-12-08';
+    let clock = Date.parse('2026-12-08T01:00:00Z'); // 10:00 KST
+    // The server on 2026-12-09: the v-current catch-up started (key saved), then an auto-update restart killed it.
+    fs.writeFileSync(path.join(dir, DAILY_BACKTEST_FILE), JSON.stringify({lastRunDayKst: day, lastReport: {ok: true, at: 1796668374736, dayKst: day, signalsLoaded: 5, replayed: 1, version: DAILY_BACKTEST_VERSION - 1}, catchUp: {key: `${DAILY_BACKTEST_VERSION}|${day}`, at: clock - 30 * M, reason: 'VERSION'}}));
+    const mk = (fetchBars) => new DailyBacktestScheduler({directory: dir, fetchBars, sendText: async () => {}, now: () => clock, sleep: async ms => { clock += ms; }});
+    const a = mk(async (sym, s, e) => barsFor(sym, s, e));
+    assert.equal(a.needsCatchUp(), true, 'interrupted (no done mark) → retried');
+    const rep = await a.catchUp();
+    assert.equal(rep.trigger, 'STARTUP_CATCHUP');
+    assert.equal(rep.version, DAILY_BACKTEST_VERSION);
+    assert.equal(a.status().catchUp.done, true);
+    assert.equal(a.status().catchUp.attempts, 2);
+    assert.equal(mk(async () => []).needsCatchUp(), false, 'finished → not again');
+
+    // A run that keeps failing (throws every time) stops after CATCH_UP_MAX_ATTEMPTS that day.
+    fs.writeFileSync(path.join(dir, DAILY_BACKTEST_FILE), JSON.stringify({lastRunDayKst: day, lastReport: {ok: true, at: 1796668374736, dayKst: day, signalsLoaded: 5, replayed: 1, version: DAILY_BACKTEST_VERSION - 1}}));
+    let tries = 0;
+    for (let i = 0; i < CATCH_UP_MAX_ATTEMPTS + 2; i++) {
+      const b = mk(async () => { throw new Error('boom'); });
+      b.getConfigs = () => { throw new Error('boom'); };
+      if (!b.needsCatchUp()) break;
+      tries++;
+      await b.catchUp().catch(() => {});
+    }
+    assert.equal(tries, CATCH_UP_MAX_ATTEMPTS);
+    const st = JSON.parse(fs.readFileSync(path.join(dir, DAILY_BACKTEST_FILE), 'utf8'));
+    assert.equal(st.catchUp.attempts, CATCH_UP_MAX_ATTEMPTS);
+    assert.equal(st.catchUp.done, false);
+    // The next KST day it is due again.
+    clock += 24 * 60 * M;
+    assert.equal(mk(async () => []).needsCatchUp(), true);
   } finally {
     fs.rmSync(dir, {recursive: true, force: true});
   }

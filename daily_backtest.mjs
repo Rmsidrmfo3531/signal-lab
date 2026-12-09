@@ -49,6 +49,8 @@ export const isShortMoveMissing=s=>s?.direction==='SHORT'&&finiteMove(s.movePct)
 export const DAILY_BACKTEST_FILE='daily-backtest-state.json';
 /** Bumped when the loader or the replay changes: a report made by another version is replaced once after a start. */
 export const DAILY_BACKTEST_VERSION=7;
+/** Catch-up runs cut short by a restart are tried again on the next start, at most this many times a KST day. */
+export const CATCH_UP_MAX_ATTEMPTS=3;
 /** Normalized budget: the whole ladder of an A-grade entry outside the EU session = $100 margin. */
 export const REPLAY_BASE_BUDGET_USD=100;
 export const DAILY_BACKTEST_DEFAULTS=Object.freeze({
@@ -1058,16 +1060,25 @@ export class DailyBacktestScheduler{
  needsCatchUp(ts=this.now()){
   const rep=this.state.lastReport;
   const stale=!rep||!(Number(rep.signalsLoaded)>0)||Number(rep.version||1)!==DAILY_BACKTEST_VERSION;
-  return stale&&this.state.catchUp?.key!==`${DAILY_BACKTEST_VERSION}|${kstDay(ts)}`;
+  if(!stale)return false;
+  const c=this.state.catchUp;
+  if(c?.key!==`${DAILY_BACKTEST_VERSION}|${kstDay(ts)}`)return true;
+  // A run that finished (even with no signal) is not repeated that day. One cut short by a restart (an auto-update
+  // restart killed the 2026-12-09 10:45 v7 run) never marked done: it is tried again, at most CATCH_UP_MAX_ATTEMPTS
+  // times a day so a run that itself takes the process down does not loop.
+  return !c.done&&(Number(c.attempts)||1)<CATCH_UP_MAX_ATTEMPTS;
  }
  async catchUp(){
   if(this.running||!this.needsCatchUp())return null;
-  const t=this.now();
-  this.state.catchUp={key:`${DAILY_BACKTEST_VERSION}|${kstDay(t)}`,at:t,reason:!this.state.lastReport?'NO_REPORT':!(Number(this.state.lastReport.signalsLoaded)>0)?'NO_SIGNALS':'VERSION'};
+  const t=this.now(),key=`${DAILY_BACKTEST_VERSION}|${kstDay(t)}`;
+  const attempts=this.state.catchUp?.key===key?(Number(this.state.catchUp.attempts)||1)+1:1;
+  this.state.catchUp={key,at:t,attempts,done:false,reason:!this.state.lastReport?'NO_REPORT':!(Number(this.state.lastReport.signalsLoaded)>0)?'NO_SIGNALS':'VERSION'};
   this.#save();
   const p=kstParts(t),due=p.hour*60+p.minute>=this.runHourKst*60+this.runMinuteKst;
   // Before today's scheduled time the scheduled run still comes; after it, this run is today's.
-  return this.runNow({notify:true,trigger:'STARTUP_CATCHUP',markDay:due});
+  const r=await this.runNow({notify:true,trigger:'STARTUP_CATCHUP',markDay:due});
+  if(r&&r.ok!==false&&this.state.catchUp?.key===key){this.state.catchUp={...this.state.catchUp,done:true};this.#save()}
+  return r;
  }
 
  async #waitIdle(){
