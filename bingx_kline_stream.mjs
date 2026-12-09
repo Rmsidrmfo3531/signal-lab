@@ -31,6 +31,15 @@
 // [openTime, open, high, low, close, volume, openTime + interval - 1, volume x close], numbers.
 // Data path only: no score, entry, exit, order, sizing or threshold is read or changed here.
 // SCALP_BINGX_KLINE_STREAM=off: no socket, the scan reads REST exactly as before.
+//
+// Verification policy (user approval 2026-12-09 08:50 KST; report 2026-12-09: degraded most of the time, DEGRADED 11000
+// misses vs 4283 hits). The differing checks were of two kinds: (1) prices differing with the volume equal, on five coins
+// only, again and again (ESPORTS, RIVER, CP, H, AGT); (2) only the volume differing, spread over many coins (BTC, ETH, ...).
+// Under the old rule (any 20 % of the last 20 checks, 1 h, re-armed by every check) the REST reads of a degraded scan kept
+// re-arming it. Now (KlineCache.setPolicy): prices are compared exactly as before and a coin whose prices differ is
+// quarantined (REST only for it, at least 30 min and until 3 checks in a row match, longer on a repeat); a volume-only
+// difference of at most volumeTolerance (relative) counts as a match and the REST value replaces the cached one; the whole
+// cache degrades (15 min) only when the differences come from at least 3 coins that were being served.
 import {decodeStreamFrame} from './bingx_user_stream.mjs';
 import {bingxKlineRows} from './venue_charts.mjs';
 import {compareKlineRows} from './kline_stream.mjs';
@@ -57,8 +66,19 @@ export const BINGX_KLINE_STREAM_DEFAULTS=Object.freeze({
  // Fail to open this many times in a row: REST only, retry after blockedRetryMs.
  maxOpenFailures:5,blockedRetryMs:30*60000,
  // Verification: verifySamples REST re-reads per interval and close, verifyDelayMs after the close (after the scan).
+ // One of them goes to a coin that was quarantined before and is served again (when there is one).
  verifyDelayMs:45000,verifySamples:3,
+ // KlineCache.setPolicy (see above). volumeTolerance 5 %: the scan re-judges on REST every coin that misses only the
+ // volume-climax rule by up to (1 - 5 %)^2 on the cache candles (scalp_executor.mjs cacheVolumeTolerance), so a volume
+ // difference within it never hides a candidate.
+ volumeTolerance:.05,symbolQuarantineMs:30*60000,symbolReleaseMatches:3,quarantineMaxMs:6*3600000,quarantineResetMs:24*3600000,
+ minMismatchSymbols:3,degradeMs:15*60000,
 });
+/** The KlineCache policy the BingX stream sets (KlineCache.setPolicy). */
+export function bingxCachePolicy(o=BINGX_KLINE_STREAM_DEFAULTS){
+ return {volumeTolerance:o.volumeTolerance,symbolQuarantineMs:o.symbolQuarantineMs,symbolReleaseMatches:o.symbolReleaseMatches,
+  quarantineMaxMs:o.quarantineMaxMs,quarantineResetMs:o.quarantineResetMs,minMismatchSymbols:o.minMismatchSymbols,degradeMs:o.degradeMs};
+}
 
 const intervalMs=interval=>BINGX_KLINE_INTERVAL_MS[interval]??null;
 const SYMBOL=/^[A-Z0-9]{1,24}USDT$/;
@@ -128,15 +148,19 @@ export class BingXKlineStream{
   // Per symbol|interval: open (not yet stored) candles by open time, and the last stored one (late-update check).
   this.live=new Map();this.stored=new Map();
   this.state=enabled?'IDLE':'OFF';this.reason=enabled?null:'SCALP_BINGX_KLINE_STREAM_OFF';
-  this.c={frames:0,pushes:0,pings:0,subAcked:0,subErrors:0,closedBars:0,quietCommits:0,discarded:0,lateRevisions:0,badFrames:0,reconnects:0,openFailures:0,
-   sampleChecked:0,sampleMismatched:0};
+  this.c={frames:0,pushes:0,pings:0,subAcked:0,subErrors:0,closedBars:0,quietCommits:0,discarded:0,lateRevisions:0,lateVolumeRevisions:0,badFrames:0,reconnects:0,openFailures:0,
+   sampleChecked:0,sampleMismatched:0,sampleTolerated:0};
   // The scan's candidate re-check (scalp_executor onCacheJudge): cache candidates read again over REST, and cache reads
-  // that were not candidates (never re-read: a possible miss when their candles differ).
-  this.judge={checked:0,matched:0,mismatched:0,decisionChanged:0,nonCandidates:0,lastMismatch:null};
+  // that were not candidates (never re-read: a possible miss when their candles differ). nearMiss: re-read because only the
+  // volume-climax rule failed, within the volume tolerance.
+  this.judge={checked:0,matched:0,mismatched:0,tolerated:0,decisionChanged:0,nonCandidates:0,nearMiss:0,nearMissCandidates:0,lastMismatch:null};
   this.lastError=null;this.lastErrorAt=null;this.lastClosedAt=null;this.blockedUntil=0;this.retryTimer=null;this.watchdog=null;this.tickTimer=null;
-  this.verifyPlan=new Map();this.verifyRound=0;
+  this.verifyPlan=new Map();this.verifyRound=0;this.verifyWatchRound=0;
   if(!enabled)cache.disabled=true;
-  else cache.requireRecentMatches=Math.max(Number(cache.requireRecentMatches)||0,Math.max(0,Math.round(Number(o.trustMatches)||0)));
+  else{
+   cache.requireRecentMatches=Math.max(Number(cache.requireRecentMatches)||0,Math.max(0,Math.round(Number(o.trustMatches)||0)));
+   cache.setPolicy?.(bingxCachePolicy(o));
+  }
   if(enabled&&typeof WebSocketImpl!=='function'){this.state='OFF';this.reason='NO_WEBSOCKET';cache.disabled=true}
  }
  #err(text){this.lastError=String(text||'ERROR').slice(0,160);this.lastErrorAt=this.now()}
@@ -279,10 +303,18 @@ export class BingXKlineStream{
  #update(c,{symbol,interval,openTime,row}){
   if(!this.symbols.includes(symbol))return;
   const key=symbol+'|'+interval,now=this.now(),I=intervalMs(interval);
-  // A candle already stored: a different value is counted as a mismatch and the cached series is dropped (REST refills).
+  // A candle already stored that changes afterwards: a price change is counted as a mismatch (that coin quarantined) and
+  // the cached series is dropped (REST refills); a volume-only change within the tolerance replaces the stored row.
   const st=this.stored.get(key);
   if(st&&openTime<=st.t){
-   if(openTime===st.t){const cmp=compareKlineRows(st.row,row);if(!cmp.equal){this.c.lateRevisions++;this.cache.noteCheck({symbol,interval,openTime,equal:false,fields:cmp.fields});this.cache.invalidate?.(symbol,interval);this.stored.delete(key)}}
+   if(openTime===st.t){
+    const cmp=this.cache.classify?this.cache.classify(st.row,row):compareKlineRows(st.row,row);
+    if(!cmp.equal){
+     this.c.lateRevisions++;
+     if(cmp.priceEqual===true&&cmp.volumeOk===true&&this.cache.replaceRow?.(symbol,interval,row,{fromStream:true})){this.c.lateVolumeRevisions++;st.row=row}
+     else{this.cache.noteCheck({symbol,interval,openTime,...cmp,source:'LATE_PUSH'});this.cache.invalidate?.(symbol,interval);this.stored.delete(key)}
+    }
+   }
    return;
   }
   // A push of a candle that has not started yet (clock skew or a malformed time) is ignored.
@@ -336,12 +368,16 @@ export class BingXKlineStream{
   const due=openTime+intervalMs(interval)+this.o.verifyDelayMs-this.now();
   this.setTimer(()=>void this.verifyNow(interval,openTime).catch(()=>{}),Math.max(0,due));
  }
- /** Re-read verifySamples symbols that have this candle from the stream over REST and compare every field. */
+ /** Re-read verifySamples symbols that have this candle from the stream over REST and compare every field (prices exactly,
+  * volume within the tolerance). Quarantined coins are not sampled (every scan reads and compares them over REST); one
+  * sample goes to a coin that was quarantined before and is served again, when there is one. */
  async verifyNow(interval,openTime){
-  const have=[];for(const [k,e] of this.cache.map){const [s,i]=k.split('|');if(i===interval&&e.ws.has(openTime))have.push(s)}
+  const now=this.now(),have=[];
+  for(const [k,e] of this.cache.map){const [s,i]=k.split('|');if(i===interval&&e.ws.has(openTime)&&!this.cache.isQuarantined?.(s,i,now))have.push(s)}
   if(!have.length)return 0;have.sort();
-  const picks=[],n=Math.min(this.o.verifySamples,have.length);
-  for(let j=0;j<n;j++)picks.push(have[(this.verifyRound+j)%have.length]);
+  const picks=[],n=Math.min(this.o.verifySamples,have.length),watch=have.filter(s=>this.cache.wasQuarantined?.(s,interval));
+  if(watch.length&&n>1)picks.push(watch[this.verifyWatchRound++%watch.length]);
+  for(let j=0;picks.length<n&&j<have.length;j++){const s=have[(this.verifyRound+j)%have.length];if(!picks.includes(s))picks.push(s)}
   this.verifyRound+=n;
   let done=0;
   for(const symbol of picks){
@@ -350,33 +386,43 @@ export class BingXKlineStream{
     const rows=await this.verify(symbol,interval,openTime);
     const ref=(Array.isArray(rows)?rows:[]).find(r=>Number(r?.[0])===openTime);
     if(!ref){this.cache.noteCheckFailed();continue}
-    const cmp=compareKlineRows(own,ref);this.cache.noteCheck({symbol,interval,openTime,equal:cmp.equal,fields:cmp.fields});done++;
-    this.c.sampleChecked++;if(!cmp.equal)this.c.sampleMismatched++;
+    const cmp=this.cache.classify?this.cache.classify(own,ref):compareKlineRows(own,ref);
+    this.cache.noteCheck({symbol,interval,openTime,...cmp,source:'SAMPLE'});done++;
+    this.c.sampleChecked++;
+    if(cmp.equal)continue;
+    // Volume only, within the tolerance: the REST row takes the place of the stream row.
+    if(cmp.priceEqual===true&&cmp.volumeOk===true){this.c.sampleTolerated++;this.cache.replaceRow?.(symbol,interval,ref);continue}
     // A differing candle is not left in the series the next scans read (60 candles = 5 h): that coin goes back to REST.
-    if(!cmp.equal){this.cache.invalidate?.(symbol,interval);this.log(`[BINGX_KLINE] verify mismatch ${symbol} ${interval} ${openTime}: ${cmp.fields.join(',')}`)}
+    this.c.sampleMismatched++;
+    this.cache.invalidate?.(symbol,interval);this.log(`[BINGX_KLINE] verify mismatch ${symbol} ${interval} ${openTime}: ${cmp.fields.join(',')}`);
    }catch{this.cache.noteCheckFailed()}
   }
   return done;
  }
- /** A scan's use of the cache (scalp_executor onCacheJudge). CONFIRM: a cache candidate read again over REST; equal = the
-  * same 60 candles. A difference is counted as a mismatch on the cache (stops serving until 3 comparisons match again;
-  * a match is not counted again, the REST read's seed already compared the stream candles) and drops that coin's
-  * series. NON_CANDIDATE: a cache read that led to no candidate (not re-read). */
+ /** A scan's use of the cache (scalp_executor onCacheJudge). CONFIRM: a cache candidate (or a volume near-miss, ev.nearMiss)
+  * read again over REST; equal = the same 60 candles. Prices differing, or a volume beyond the tolerance, is counted as a
+  * mismatch on the cache (that coin quarantined; a match is not counted again, the REST read's seed already compared the
+  * stream candles) and drops that coin's series. A volume-only difference within the tolerance is counted as tolerated (the
+  * REST read's seed already put the REST rows in the cache). NON_CANDIDATE: a cache read that led to no candidate (not
+  * re-read). */
  noteJudge(ev){
   if(ev?.type==='NON_CANDIDATE'){this.judge.nonCandidates++;return}
   if(ev?.type!=='CONFIRM')return;
   const j=this.judge;j.checked++;if(ev.decisionChanged)j.decisionChanged++;
+  if(ev.nearMiss){j.nearMiss++;if(ev.decisionChanged)j.nearMissCandidates++}
   if(ev.equal){j.matched++;return}
+  if(ev.priceEqual===true&&ev.volumeOk===true){j.tolerated++;return}
   j.mismatched++;j.lastMismatch={at:this.now(),symbol:ev.symbol,interval:ev.interval,openTime:ev.openTime??null,fields:(ev.fields||[]).slice(0,6),decisionChanged:Boolean(ev.decisionChanged)};
-  this.cache.noteCheck({symbol:ev.symbol,interval:ev.interval,openTime:ev.openTime??null,equal:false,fields:ev.fields||[]});
+  this.cache.noteCheck({symbol:ev.symbol,interval:ev.interval,openTime:ev.openTime??null,equal:false,fields:ev.fields||[],priceEqual:ev.priceEqual,volumeOk:ev.volumeOk,
+   volumeRel:ev.volumeRel,detail:ev.detail??null,source:'CONFIRM'});
   this.cache.invalidate?.(ev.symbol,ev.interval);
   this.log(`[BINGX_KLINE] candidate re-check differs ${ev.symbol} ${ev.interval} ${ev.openTime}: ${(ev.fields||[]).join(',')}${ev.decisionChanged?' (decision changed; REST used)':''}`);
  }
  /** Possible misses: cache reads that were no candidate x the share of sampled re-reads that differed (an upper bound:
   * a differing candle need not change the decision). */
  missedEstimate(){
-  const {sampleChecked:n,sampleMismatched:m}=this.c,share=n?m/n:null;
-  return {nonCandidateReads:this.judge.nonCandidates,sampleChecked:n,sampleMismatched:m,sampleMismatchPct:share==null?null:+(share*100).toFixed(2),
+  const {sampleChecked:n,sampleMismatched:m,sampleTolerated:tol}=this.c,share=n?m/n:null;
+  return {nonCandidateReads:this.judge.nonCandidates,sampleChecked:n,sampleMismatched:m,sampleTolerated:tol,sampleMismatchPct:share==null?null:+(share*100).toFixed(2),
    upperBound:share==null?null:+(this.judge.nonCandidates*share).toFixed(1)};
  }
  stop(){
@@ -390,11 +436,14 @@ export class BingXKlineStream{
   return {enabled:this.enabled,state:this.state,reason:this.reason,url:this.url,intervals:this.intervals,symbols:this.symbols.length,
    topics:this.topics,connections:this.conns.length,openConnections:this.conns.filter(c=>c.openedAt&&!c.closing).length,topicsPerConnection:this.o.topicsPerConnection,
    subscribed:this.c.subAcked,subErrors:this.c.subErrors,frames:this.c.frames,pushes:this.c.pushes,pings:this.c.pings,badFrames:this.c.badFrames,
-   closedBars:this.c.closedBars,quietCommits:this.c.quietCommits,discarded:this.c.discarded,lateRevisions:this.c.lateRevisions,lastClosedAt:this.lastClosedAt,
+   closedBars:this.c.closedBars,quietCommits:this.c.quietCommits,discarded:this.c.discarded,lateRevisions:this.c.lateRevisions,lateVolumeRevisions:this.c.lateVolumeRevisions,lastClosedAt:this.lastClosedAt,
    reconnects:this.c.reconnects,openFailures:this.c.openFailures,blockedUntil:this.blockedUntil||null,lastError:this.lastError,lastErrorAt:this.lastErrorAt,
-   verify:{checked:cache.verify.checked,matched:cache.verify.matched,mismatched:cache.verify.mismatched,failed:cache.verify.failed,lastMismatch:cache.verify.lastMismatch,lastCheckedAt:cache.verify.lastCheckedAt},
+   // verify: mismatched = differences that count (prices, or volume beyond the tolerance); tolerated = volume-only within it.
+   verify:{...cache.verify},
    degraded:cache.degraded,degradedUntil:cache.degradedUntil,trusted:cache.trusted??true,
-   candidateConfirm:{checked:this.judge.checked,matched:this.judge.matched,mismatched:this.judge.mismatched,decisionChanged:this.judge.decisionChanged,lastMismatch:this.judge.lastMismatch},
+   ...(cache.policy?{policy:cache.policy,quarantine:cache.quarantine}:{}),
+   candidateConfirm:{checked:this.judge.checked,matched:this.judge.matched,mismatched:this.judge.mismatched,tolerated:this.judge.tolerated,decisionChanged:this.judge.decisionChanged,
+    nearMiss:this.judge.nearMiss,nearMissCandidates:this.judge.nearMissCandidates,lastMismatch:this.judge.lastMismatch},
    missedEstimate:this.missedEstimate(),
    cache:{keys:cache.keys,hits:cache.hits,misses:cache.misses,seeded:cache.seeded,wsBars:cache.wsBars}};
  }

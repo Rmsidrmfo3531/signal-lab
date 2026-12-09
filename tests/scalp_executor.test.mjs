@@ -2586,6 +2586,51 @@ test('scalp scan: a BingX cache candidate is judged again on REST before any rec
  assert.equal(v.calls.length,0);
 });
 
+// BingX 5분봉 WS 캐시 열화 수정 (user approval 2026-12-09 08:50 KST): the cache's volumes may differ from REST by up to the
+// tolerance (5 %), and the only rule of the scan's candidate gate that reads volume is the volume climax (largest move-window
+// volume >= 2 x the median before it). A coin that fails only that rule on the cache candles, within (1 - 5 %)^2, is read
+// again over REST and judged there like a candidate: a REST candidate is not missed because of a cache volume difference.
+test('scalp scan: a BingX cache volume near-miss is re-judged on REST (no missed REST candidate); far below or no tolerance -> not re-read',async()=>{
+ const pad=rows=>{const t0=rows[0][0];return [...Array.from({length:5},(_,i)=>{const t=t0-(5-i)*I;return [t,'100','100.1','99.9','100','100',t+I-1,'10000']}),...rows]};
+ // REST: the climax candle (the last drop candle) is 2.04 x the median volume (rule: 2 x) -> a candidate.
+ const rest=pad(crash({volume:2.04})),inProgress=[BUCKET*I,'100','100','100','100','1',BUCKET*I+I-1,'1'];
+ assert.equal(rest.length,60);
+ const at=rest.length-2,scaled=(rows,f,i=at)=>rows.map((r,k)=>k===i?[r[0],r[1],r[2],r[3],r[4],String(Number(r[5])*f),r[6],String(Number(r[5])*f*Number(r[4]))]:r);
+ const ev=rows=>detectScalpReversal(rows,{symbol:'SOLUSDT',now:T0,interval:'5m',settings:SCALP_EXEC_SETTINGS});
+ assert.equal(ev(rest).ok,true);assert.equal(ev(rest).evidence.climaxVolumeRatio,2.04);
+ const near=scaled(rest,.97),far=scaled(rest,.85);
+ assert.deepEqual(ev(near).reasons,['NO_VOLUME_CLIMAX'],'cache 3 % short: 1.98 x, only the volume rule fails');assert.deepEqual(ev(far).reasons,['NO_VOLUME_CLIMAX']);
+ const run=async({cache,tolerance})=>{
+  const n={rest:0},judged=[],v=venue();
+  const ex=makeHooked(v,{candles:async(s,iv,limit)=>{if(iv==='5m'){if(limit===61)n.rest++;return [...rest,inProgress]}return up4h(T0)},
+   hooks:cache?{closedCandles:async()=>withCandleSource(cache,'BINGX_WS'),onCacheJudge:e=>judged.push(e),...(tolerance!=null?{cacheVolumeTolerance:tolerance}:{})}:{}});
+  ex.arm();const st=await ex.scan();
+  return {st,ex,v,n,judged,ls:ex.runtimeSummary().lastScan};
+ };
+ const viaRest=await run({});assert.equal(viaRest.st.entered,1);
+ // Near-miss (cache 1.98 x, REST 2.04 x): read again over REST, the REST candidate enters exactly as on the REST path.
+ const a=await run({cache:near,tolerance:.05});
+ assert.equal(a.n.rest,1,'one REST re-read');assert.equal(a.st.entered,1);
+ assert.deepEqual(scalpOutcome(a.ex),scalpOutcome(viaRest.ex));
+ assert.deepEqual(a.v.calls.map(({clientOrderId,...k})=>k),viaRest.v.calls.map(({clientOrderId,...k})=>k));
+ assert.deepEqual(a.judged.map(e=>[e.type,e.equal,e.decisionChanged,e.nearMiss,e.priceEqual,e.volumeOk]),[['CONFIRM',false,true,true,true,true]]);
+ assert.deepEqual([a.ls.cacheNearMiss,a.ls.cacheNonCandidates,a.ls.confirmReads],[1,0,1]);
+ // Not wired (tolerance 0, the default): as before, not a candidate on the cache candles -> not re-read.
+ const b=await run({cache:near});
+ assert.deepEqual([b.n.rest,b.st.entered,b.ls.cacheNearMiss],[0,0,0]);assert.deepEqual(b.judged.map(e=>e.type),['NON_CANDIDATE']);
+ // Beyond the tolerance (cache 15 % short, 1.73 x): not re-read (such a difference quarantines the coin when a check sees it).
+ const c=await run({cache:far,tolerance:.05});
+ assert.deepEqual([c.n.rest,c.st.entered,c.ls.cacheNearMiss,c.ls.cacheNonCandidates],[0,0,0,1]);
+ // A cache candidate whose volume is 2 % off: re-judged on REST as always; reported as a tolerated volume-only difference.
+ const d=await run({cache:scaled(rest,1.02),tolerance:.05});
+ assert.equal(d.n.rest,1);assert.deepEqual(scalpOutcome(d.ex),scalpOutcome(viaRest.ex));
+ assert.deepEqual(d.judged.map(e=>[e.type,e.equal,e.priceEqual,e.volumeOk,e.nearMiss??false]),[['CONFIRM',false,true,true,false]]);
+ // Prices that differ are never tolerated: the CONFIRM says so (the stream then quarantines that coin).
+ const px=rest.map((r,k)=>k===at?[r[0],r[1],r[2],String(Number(r[3])-.01),r[4],r[5],r[6],r[7]]:r);
+ const e=await run({cache:px,tolerance:.2});
+ assert.deepEqual(e.judged.map(x=>[x.type,x.equal,x.priceEqual]),[['CONFIRM',false,false]]);assert.deepEqual(scalpOutcome(e.ex),scalpOutcome(viaRest.ex));
+});
+
 test('scalp scan: a cache miss reads REST as before; scan timing and candle-close latency are recorded',async()=>{
  let rest5m=0;const alerts=[];
  const ex=makeHooked(venue(),{candles:async(s,iv,limit)=>{if(iv==='5m'){if(limit===61)rest5m++;return [...crash(),[BUCKET*I,'100','100','100','100','1',BUCKET*I+I-1,'1']]}return up4h(T0)},
