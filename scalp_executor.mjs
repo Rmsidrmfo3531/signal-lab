@@ -1122,7 +1122,7 @@ export class ScalpExecutor{
   if(this.#todayStopped()&&!dayStopOnly)return 'DAILY_LOSS_LIMIT';
   // Shared budget: the signal strategy's and the scalp's realized loss today reached the shared limit.
   if(this.budget?.stopped(this.funds?.equity))return 'DAILY_LOSS_LIMIT';
-  if(this.store.open.some(p=>p.status==='UNKNOWN'||p.id!==ignoreAddId&&(p.scaleIn?.state==='PENDING'&&this.now()-(p.scaleIn.attemptedAt||0)<5*60000||p.ladder?.pending&&this.now()-(p.ladder.pending.attemptedAt||0)<5*60000)))return 'UNRESOLVED_ORDER_STATE';
+  if(this.store.open.some(p=>p.marketExit||p.status==='UNKNOWN'||p.id!==ignoreAddId&&(p.scaleIn?.state==='PENDING'&&this.now()-(p.scaleIn.attemptedAt||0)<5*60000||p.ladder?.pending&&this.now()-(p.ladder.pending.attemptedAt||0)<5*60000)))return 'UNRESOLVED_ORDER_STATE';
   if(this.cooldownUntil>this.now())return 'RATE_LIMIT_COOLDOWN';
   return null;
  }
@@ -2665,7 +2665,7 @@ export class ScalpExecutor{
   const found=(list||[]).find(o=>String(o.type).startsWith('STOP')&&orderOnSide(o,{hedge:p.hedge===true,direction:p.direction})&&(!pos(o.stopPrice)||Math.abs(Number(o.stopPrice)-p.stop)<=Number(p.tickSize)*1.01));
   if(found){p.stopOrderId=orderId(found);p.stopIds.push(p.stopOrderId);return true}
   try{const s=await this.client.placeOrder(this.#stopParams(p,p.stop,'s'));p.stopOrderId=orderId(s);p.stopIds.push(p.stopOrderId);this.#event('STOP_PLACED',{symbol:p.symbol});return true}
-  catch(e){this.#event('STOP_FAILED',{symbol:p.symbol,reason:e?.code||e?.message});await this.#emergency(p,'NO_STOP');this.disarm('NO_PROTECTIVE_STOP');return false}
+  catch(e){this.#event('STOP_FAILED',{symbol:p.symbol,reason:e?.code||e?.message});await this.#emergency(p,'NO_STOP');return false}
  }
  /** Exchange-side catastrophic hard stop price at -hardStopRoePct% ROE from current avg entry (or runner breakeven when active). */
  #hardStopPrice(p){
@@ -2720,19 +2720,19 @@ export class ScalpExecutor{
     try{placed=await this.client.placeOrder(this.#stopParams(p,target,tag+'b'))}
     catch(e2){
      this.#event('STOP_FAILED',{symbol:p.symbol,reason:e2?.code||e2?.message});
-     if(critical){await this.#emergency(p,'NO_STOP');this.disarm('NO_PROTECTIVE_STOP')}
+     if(critical)await this.#emergency(p,'NO_STOP');
      return false;
     }
    }else{
     this.#event('STOP_FAILED',{symbol:p.symbol,reason:e?.code||e?.message});
-    if(critical){await this.#emergency(p,'NO_STOP');this.disarm('NO_PROTECTIVE_STOP')}
+    if(critical)await this.#emergency(p,'NO_STOP');
     return false;
    }
   }
   const id=orderId(placed);
   if(!id){
    this.#event('STOP_FAILED',{symbol:p.symbol,reason:'NO_STOP'});
-   if(critical){await this.#emergency(p,'NO_STOP');this.disarm('NO_PROTECTIVE_STOP')}
+   if(critical)await this.#emergency(p,'NO_STOP');
    return false;
   }
   p.hardStopOrderId=p.stopOrderId=id;
@@ -3179,7 +3179,7 @@ export class ScalpExecutor{
   }
   if(!(await this.#openOrders(vs)).some(o=>orderId(o)===p.stopOrderId)){
    this.#addDecision(p,'FILLED','NO_WHOLE_POSITION_STOP');
-   await this.#emergency(p,'NO_STOP');this.disarm('NO_PROTECTIVE_STOP');return;
+   await this.#emergency(p,'NO_STOP');return;
   }
   for(const [i,id] of p.tpOrderIds.entries()){
    if(!id)continue;
@@ -3324,8 +3324,12 @@ export class ScalpExecutor{
   if(this.config.mode==='LIVE'||p.crime){const own=pos(p.size);
    if(!own){this.#event('MANUAL_PROTECT_HOLD',{symbol:p.symbol,direction:p.direction,reason:'OWN_QTY_UNKNOWN'});throw err('OWN_QTY_UNKNOWN')}
    qty=Math.min(now.size,own)}
-  const o=await this.client.placeOrder(forMode({symbol:p.venueSymbol,side:closeSide(p.direction),positionSide:positionSideFor({hedge:p.hedge===true,direction:p.direction}),type:'MARKET',quantity:String(qty),reduceOnly:'true',clientOrderId:(p.id+tag).slice(0,40)},p.hedge===true));
+  const o=await this.#placeMarketClose(p,(p.id+tag).slice(0,40),qty);
   const id=orderId(o);if(id)p.exitIds.push(id);return {...now,size:0,exitAvg:pos(orderOf(o)?.avgPrice)};
+ }
+ #placeMarketClose(p,clientOrderId,qty){
+  return this.client.placeOrder(forMode({symbol:p.venueSymbol,side:closeSide(p.direction),positionSide:positionSideFor({hedge:p.hedge===true,direction:p.direction}),
+   type:'MARKET',quantity:String(qty),reduceOnly:'true',clientOrderId},p.hedge===true));
  }
  /** User-initiated exit for one tracked scalp position (testnet or opt-in live). */
  async closePosition(id,{sleep,crimeFlip}={}){
@@ -3334,7 +3338,7 @@ export class ScalpExecutor{
   if(!activeMode||this.client?.mode!==activeMode)return refuse(activeMode==='LIVE'?'SCALP_MODE_OFF':'TESTNET_CLOSE_ONLY');
   const p=this.store.open.find(p=>p.id===id&&p.mode===activeMode&&p.status==='OPEN');
   if(!p)return refuse('POSITION_NOT_FOUND',404);
-  if(this.reserved.has(p.symbol)||this.reconcilingSymbol===p.symbol||['PENDING','RESIZE'].includes(p.scaleIn?.state)||p.ladder?.pending||p.ladder?.exit)return refuse('SYMBOL_BUSY');
+  if(this.reserved.has(p.symbol)||this.reconcilingSymbol===p.symbol||p.marketExit||['PENDING','RESIZE'].includes(p.scaleIn?.state)||p.ladder?.pending||p.ladder?.exit)return refuse('SYMBOL_BUSY');
   this.reserved.add(p.symbol);
   try{
    const mode=await readPositionMode(this.client);
@@ -3690,13 +3694,12 @@ export class ScalpExecutor{
   // so a last step filled after 8 h was closed at once). fullStepCapped only when the 8 h cap is the one that closes it.
   const opened=p.openedAt??p.createdAt,hold=this.#ladderHold(p);
   if(this.now()>=hold.at){
-   p.exitTries=(p.exitTries||0)+1;const r=await this.#market(p,'mh'+p.exitTries);
    const holdMin=Math.round((this.now()-(Number(opened)||hold.fullStepFrom))/60000);
    const fullStepCapped=hold.fullStepCapped,maxHoldMin=fullStepCapped?hold.fullStepMaxHoldMin:hold.maxHoldMin;
    const full=fullStepCapped?{fullStepCapped:true,sinceLastFillMin:Math.round((this.now()-hold.fullStepFrom)/60000)}:{};
    p.exitReason='LADDER_MAX_HOLD';p.closeMeta={holdMin,maxHoldMin,roePct:roePct===null?null:+roePct.toFixed(1),step:L.filled,of:L.units.length,...full};
    this.#event('LADDER_MAX_HOLD',{symbol:p.symbol,direction:p.direction,holdMin,maxHoldMin,roePct:p.closeMeta.roePct,step:L.filled,of:L.units.length,...full});
-   if(!(r.size>0))await this.#finish(p,'LADDER_MAX_HOLD');
+   await this.#emergency(p,'LADDER_MAX_HOLD');
    return;
   }
   // The take-profit order's outcome still unknown: no new order on this position until it is known.
@@ -3717,11 +3720,9 @@ export class ScalpExecutor{
   const pending=L.pending||null;
   if(pending)await this.#ladderCancelAttempt(p,pending);
   const reason=L.filled>=L.units.length?'LADDER_FINAL_LINE':'EMERGENCY_ROE_STOP';
-  p.exitTries=(p.exitTries||0)+1;const r=await this.#market(p,'em'+p.exitTries);
   p.exitReason=reason;p.closeMeta={roePct:+roePct.toFixed(1),limitPct:line,step:L.filled,of:L.units.length,...(pending?{pendingStep:pending.step}:{})};
   this.#event(reason,{symbol:p.symbol,direction:p.direction,roePct:+roePct.toFixed(1),limitPct:line,step:L.filled,of:L.units.length});
-  if(!pending&&!(r.size>0))await this.#finish(p,reason);
-  else this.#save();
+  await this.#emergency(p,reason);
   return true;
  }
  /** Whole position (or 50% partial TP1 when ladderPartialTrail is enabled and splittable) at the average + tpNetPct % net of fees:
@@ -3898,16 +3899,12 @@ export class ScalpExecutor{
   if(dir*(mark-trailStop)<=0)reason=isTrailHigher?'LADDER_RUNNER_TRAIL':'LADDER_RUNNER_BREAKEVEN';
   else if(r.maxHoldMin>0&&this.now()-r.at>=r.maxHoldMin*60000)reason='LADDER_RUNNER_TIME';
   if(!reason)return;
-  p.exitTries=(p.exitTries||0)+1;
-  const res=await this.#market(p,'rn'+p.exitTries);
   const lev=Math.max(1,Number(p.leverage)||10);
   const peakRoePct=p.avg>0?+(dir*(r.peakPrice-p.avg)/p.avg*lev*100).toFixed(1):null;
   p.exitReason=reason;
   p.closeMeta={trailStop,peakPrice:r.peakPrice,bePrice:r.bePrice,peakRoePct,step:L.filled,of:L.units.length};
   if(peakRoePct>0)p.peakRoePct=peakRoePct;
-  L.size=0;this.#ladderOwnSize(p);
-  this.#save();
-  if(!(res.size>0))await this.#finish(p,reason);
+  await this.#emergency(p,reason);
  }
  // Manual first with a ladder on the real account (2026-12-01, found when the ladder became the live default): the ladder's
  // own size is what its own fills and exits booked (L.size). After its own take-profit (part or all) with a manual quantity
@@ -4089,7 +4086,7 @@ export class ScalpExecutor{
   const cl=this.client;
   if(typeof cl.getOrder!=='function')return {ok:true,filledQty:0};
   const kids=a.maker===false?[]:[a.makerClientOrderId||makerChildIds(a.clientOrderId).limit,makerChildIds(a.clientOrderId).market];
-  let filledQty=0;
+  let filledQty=0,pricedQty=0,notional=0;
   for(const cid of new Set([a.clientOrderId,...kids])){
    let o;
    try{o=ladderOrderOf(await cl.getOrder(p.venueSymbol,{clientOrderId:cid}))}
@@ -4099,12 +4096,14 @@ export class ScalpExecutor{
     if(typeof cl.cancelOrder==='function')try{await cl.cancelOrder(p.venueSymbol,undefined,{clientOrderId:cid})}catch{}
     return {ok:false};
    }
-   filledQty+=num(o.executedQty)||0;
+   const qty=pos(o.executedQty)??0,price=pos(o.avgPrice);
+   filledQty+=qty;
+   if(price){pricedQty+=qty;notional+=qty*price}
   }
-  return {ok:true,filledQty};
+  return {ok:true,filledQty,avgPrice:filledQty>0&&filledQty===pricedQty?notional/filledQty:null};
  }
  /** Books one ladder fill (from a pending add, or adopted from the position). */
- #ladderBook(p,{qty,size,avg,prevAvg=null,prevSize=0,pending=null,adopted=false}){
+ #ladderBook(p,{qty,size,avg,prevAvg=null,prevSize=0,pending=null,adopted=false,refreshStop=true}){
   const L=p.ladder;
   // The fill price from the venue average before and after (the order answer's price when that cannot be worked out).
   const price=avg&&prevAvg&&prevSize>0?(avg*size-prevAvg*prevSize)/qty:avg;
@@ -4121,11 +4120,118 @@ export class ScalpExecutor{
   const view=this.#ladderView(p);
   this.#event('LADDER_ADD',{symbol:p.symbol,direction:p.direction,step:L.filled,of:L.units.length,units:L.fills.at(-1).units,qty,price:fill,prevAvg,avg:p.avg,left:size,
    zone:L.fills.at(-1).zone,boost:L.fills.at(-1).boost,adopted,nextAdd:view?.nextAdd?.price??null,tpPrice:view?.tpPrice??null,finalLineRoePct:L.finalLineRoePct});
-  if(Number(this.config.hardStopRoePct)>0)void this.#ensureHardStop(p,{forceReplace:true}).catch(()=>{});
+  if(refreshStop&&Number(this.config.hardStopRoePct)>0)void this.#ensureHardStop(p,{forceReplace:true}).catch(()=>{});
  }
  async #emergency(p,reason){
-  try{p.exitTries=(p.exitTries||0)+1;await this.#market(p,'e'+p.exitTries);p.exitReason=reason;await this.#finish(p,reason)}
-  catch(e){p.status='UNKNOWN';this.#event('EMERGENCY_CLOSE_FAILED',{symbol:p.symbol,reason:e?.code||e?.message})}
+  if(!p.marketExit){
+   p.marketExit={reason,at:this.now()};
+   if(reason==='NO_STOP')this.disarm('NO_PROTECTIVE_STOP');else this.#save();
+  }
+  await this.#advanceMarketExit(p);
+ }
+ #marketExitPending(p,reason){
+  const x=p.marketExit;
+  x.lastReason=reason;
+  if(!x.warned){x.warned=true;this.#event('EMERGENCY_CLOSE_FAILED',{symbol:p.symbol,direction:p.direction,reason})}
+  this.#save();
+ }
+ #recordMarketExitOrder(p,order){
+  if(!order)return;
+  const a=p.marketExit.attempt,id=orderId(order),cid=order.clientOrderId??order.clientOrderID;
+  if((a.orderId&&id&&a.orderId!==id)||(cid&&String(cid).toLowerCase()!==a.clientOrderId.toLowerCase())||(order.symbol&&order.symbol!==p.venueSymbol))return;
+  if(id){a.orderId=id;if(!p.exitIds.includes(id))p.exitIds.push(id)}
+  const status=String(order.status||'').toUpperCase();
+  if(status)a.status=status;
+  const qty=order.executedQty,filled=qty==null||String(qty).trim()===''?null:num(qty);
+  if(filled!==null&&filled>=0)a.filled=Math.max(a.filled??0,filled);
+  this.#save();
+ }
+ /** The add must be terminal before the close is booked or retried. Credit a late fill only from its own order ids. */
+ async #resolveMarketExitAdd(p){
+  const pending=p.ladder?.pending;if(!pending)return true;
+  await this.#ladderCancelAttempt(p,pending);
+  if(this.now()-(pending.attemptedAt||0)<120000)return false;
+  const done=await this.#ladderAttemptDone(p,pending);
+  if(!done.ok)return false;
+  if(done.filledQty>0){
+   const x=p.marketExit,qty=done.filledQty,oldSize=x.remaining??0;
+   const fill=done.avgPrice??pos(pending.reportedPrice)??p.avg;
+   x.remaining=+(oldSize+qty).toFixed(12);
+   const avg=(p.avg*oldSize+fill*qty)/x.remaining;
+   this.#ladderBook(p,{qty,size:x.remaining,avg,prevAvg:p.avg,prevSize:oldSize,pending,refreshStop:false});
+  }else{delete p.ladder.pending;this.#save()}
+  return true;
+ }
+ async #advanceMarketExit(p){
+  const x=p.marketExit;
+  const read=()=>this.#position(p.venueSymbol,p.direction,p.hedge===true,{strict:true});
+  const tolerance=Math.max(Number(p.quantityStep)||0,1e-10)/2;
+  try{
+   if(!x.attempt){
+    const current=await read();
+    if(x.remaining==null){
+     const ownedOnly=this.config.mode==='LIVE'||p.crime;
+     const booked=pos(p.size);
+     if(current.size>0&&(ownedOnly||p.ladder?.pending)&&!booked)return this.#marketExitPending(p,'OWN_QTY_UNKNOWN');
+     x.manualFloor=ownedOnly?Math.max(pos(p.manualQty)??0,current.size-(booked??0)):0;
+     if(x.manualFloor>tolerance){p.manualSeen=true;p.manualQty=x.manualFloor}
+     x.remaining=+(Math.max(0,Math.min(ownedOnly||p.ladder?.pending?(booked??0):current.size,current.size-x.manualFloor))).toFixed(12);
+    }
+    if(current.size===0){
+     if(!p.ladder?.pending)return this.#confirmFlatMarketExit(p);
+     if(!await this.#resolveMarketExitAdd(p))return;
+     // Resolving an add may reveal a late fill. The strict read must follow the add lookup.
+     if((await read()).size===0)return this.#confirmFlatMarketExit(p);
+     return this.#marketExitPending(p,'CLOSE_POSITION_MISMATCH');
+    }
+    delete x.flatSeen;
+    const pendingTestnetAdd=p.ladder?.pending&&!x.manualFloor&&this.config.mode==='TESTNET'&&current.size>x.remaining;
+    if(!(x.remaining>tolerance)||(Math.abs(current.size-x.manualFloor-x.remaining)>tolerance&&!pendingTestnetAdd))
+     return this.#marketExitPending(p,'CLOSE_POSITION_MISMATCH');
+    const seq=p.exitTries=(p.exitTries||0)+1;
+    x.attempt={clientOrderId:p.id.slice(0,40-('e'+seq).length)+'e'+seq,qty:x.remaining};
+    try{this.#save()}catch(e){delete x.attempt;throw e}
+    this.#recordMarketExitOrder(p,orderOf(await this.#placeMarketClose(p,x.attempt.clientOrderId,x.attempt.qty)));
+   }else if(!LADDER_TERMINAL.has(x.attempt.status)||x.attempt.filled==null){
+    const a=x.attempt;
+    this.#recordMarketExitOrder(p,orderOf(await this.client.getOrder(p.venueSymbol,{clientOrderId:a.clientOrderId,...(a.orderId?{orderId:a.orderId}:{})})));
+   }
+
+   const a=x.attempt;
+   if(!LADDER_TERMINAL.has(a.status))return this.#marketExitPending(p,'CLOSE_UNCONFIRMED');
+   if(!await this.#resolveMarketExitAdd(p))return this.#marketExitPending(p,'CLOSE_UNCONFIRMED');
+   const current=await read();
+   if(current.size===0){
+    // A complete reported fill and a flat position corroborate each other. For an inconsistent or incomplete receipt,
+    // require a second symbol-specific flat snapshot on the next check before changing the ledger.
+    const filledAll=a.filled!=null&&Math.abs(a.filled-x.remaining)<=tolerance&&a.filled<=a.qty+tolerance;
+    return filledAll?this.#finishMarketExit(p):this.#confirmFlatMarketExit(p);
+   }
+   delete x.flatSeen;
+   if(a.filled==null||a.filled>a.qty+tolerance||a.status==='FILLED'&&a.filled<a.qty-tolerance)return this.#marketExitPending(p,'CLOSE_UNCONFIRMED');
+   const remaining=+(Math.max(0,x.remaining-a.filled)).toFixed(12);
+   if(Math.abs(current.size-x.manualFloor-remaining)>tolerance)return this.#marketExitPending(p,'CLOSE_POSITION_MISMATCH');
+   if(remaining<=tolerance)return this.#finishMarketExit(p);
+
+   // Only a terminal order plus the matching position snapshot permits a fresh id for the remainder.
+   x.remaining=p.size=remaining;
+   if(p.ladder)p.ladder.size=remaining;
+   if(a.filled>0)p.everReduced=true;
+   delete x.attempt;
+   this.#marketExitPending(p,'CLOSE_UNCONFIRMED');
+  }catch(e){this.#marketExitPending(p,e?.code||e?.message||'CLOSE_UNCONFIRMED')}
+ }
+ #confirmFlatMarketExit(p){
+  if(p.marketExit.flatSeen)return this.#finishMarketExit(p);
+  p.marketExit.flatSeen=true;
+  this.#marketExitPending(p,'CLOSE_UNCONFIRMED');
+ }
+ async #finishMarketExit(p){
+  p.exitReason=p.marketExit.reason;
+  if(p.ladder){p.ladder.size=0;this.#ladderOwnSize(p)}
+  await this.#finish(p,p.exitReason);
+  delete p.marketExit;
+  this.#save();
  }
  /** Stop to the entry price after TP1 (backtest: from the next candle on). The new stop goes in
   * first; BingX refusing a second stop (110406) -> swap; nothing placed -> closed at market. */
@@ -4135,7 +4241,7 @@ export class ScalpExecutor{
   const dir=dirOf(p.direction),be=Number(grid(p.avg,p.tickSize,beMode(p.direction)))||p.avg;
   if(!(dir*(be-p.stop)>0)){p.breakevenMoved=true;return}
   // Price already back at the entry (the backtest's next candle would stop out at its open): close now.
-  if(mark&&dir*(mark-be)<=0){const r=await this.#market(p,'b'+n);p.exitReason='BREAKEVEN_STOP';p.breakevenMoved=true;p.breakevenAt=this.now();if(!(r.size>0))await this.#finish(p);return}
+  if(mark&&dir*(mark-be)<=0){p.breakevenMoved=true;p.breakevenAt=this.now();return this.#emergency(p,'BREAKEVEN_STOP')}
   const params=this.#stopParams(p,be,'b'+n,beMode(p.direction)),old=p.stopOrderId;
   let placed=null;
   try{placed=orderId(await this.client.placeOrder(params))}
@@ -4158,6 +4264,11 @@ export class ScalpExecutor{
    // told once per distinct reason.
    try{await this.#sweepPendingCancels();this.pendingSweepError=null}
    catch(e){const why=String(e?.code||e?.message||e).slice(0,120);if(this.pendingSweepError!==why){this.pendingSweepError=why;this.#event('RECONCILE_ERROR',{reason:why,stage:'pendingCancels'})}}
+   // A pending market close is checked by symbol even when the bulk positions endpoint is unavailable.
+   for(const p of [...this.store.open])if(p.marketExit&&!this.reserved.has(p.symbol)){
+    this.reconcilingSymbol=p.symbol;
+    try{await this.#advanceMarketExit(p)}finally{this.reconcilingSymbol=null}
+   }
    let list=null;
    const hasRecoverableExternal=this.config.mode==='TESTNET'&&this.store.closed.some(x=>x.closeReason==='EXTERNAL'&&!x.realized&&this.now()-(x.closedAt||0)<7*86400000);
    if(this.store.open.length||hasRecoverableExternal){
@@ -4170,7 +4281,7 @@ export class ScalpExecutor{
    let unrealized=0;
    for(const p of [...this.store.open]){
     // An entry still being placed (its stop / targets not yet sent) is left to the entry path.
-     if(p.status==='SUBMITTING'||p.status==='CLOSED'||this.reserved.has(p.symbol))continue;
+     if(p.marketExit||p.status==='SUBMITTING'||p.status==='CLOSED'||this.reserved.has(p.symbol))continue;
      this.reconcilingSymbol=p.symbol;
     try{
      // A ladder add sent but not booked (also after a restart): settled from the venue position first, never sent again.
@@ -4305,12 +4416,10 @@ export class ScalpExecutor{
       let roePct=mark>0&&p.avg>0?dirOf(p.direction)*(mark-p.avg)/p.avg*lev*100:null;
       const emLimit=Number(this.config.emergencyStopRoePct)||0;
       if(emLimit>0&&roePct!==null&&roePct<=-emLimit){
-       p.exitTries=(p.exitTries||0)+1;
-       const r=await this.#market(p,'em'+p.exitTries);
        p.exitReason='EMERGENCY_ROE_STOP';
        p.closeMeta={roePct:+roePct.toFixed(1),limitPct:emLimit};
        this.#event('EMERGENCY_ROE_STOP',{symbol:p.symbol,direction:p.direction,roePct:+roePct.toFixed(1),limitPct:emLimit});
-       if(!(r.size>0))await this.#finish(p,'EMERGENCY_ROE_STOP');
+       await this.#emergency(p,'EMERGENCY_ROE_STOP');
        continue;
       }
       const defAddLimit=Number(this.config.defensiveAddRoePct)||0;
@@ -4341,13 +4450,11 @@ export class ScalpExecutor{
       const maxHoldMin=Number(this.config.profitOnlyMaxHoldMin)||0;
       const opened=p.openedAt??p.createdAt;
       if(maxHoldMin>0&&opened>0&&this.now()-opened>=maxHoldMin*60000&&roePct!==null&&roePct<0){
-       p.exitTries=(p.exitTries||0)+1;
-       const r=await this.#market(p,'mh'+p.exitTries);
        const holdMin=Math.round((this.now()-opened)/60000);
        p.exitReason='MAX_HOLD_EXIT';
        p.closeMeta={holdMin,maxHoldMin,roePct:+roePct.toFixed(1)};
        this.#event('MAX_HOLD_EXIT',{symbol:p.symbol,direction:p.direction,holdMin,maxHoldMin,roePct:+roePct.toFixed(1)});
-       if(!(r.size>0))await this.#finish(p,'MAX_HOLD_EXIT');
+       await this.#emergency(p,'MAX_HOLD_EXIT');
        continue;
       }
      }else{
@@ -4361,7 +4468,7 @@ export class ScalpExecutor{
        if(left&&!(left.size>0))await this.#finish(p);else this.#save();
        continue;
       }
-      if(this.now()>=p.deadline){p.exitTries=(p.exitTries||0)+1;const r=await this.#market(p,'x'+p.exitTries);p.exitReason='TIME_STOP';if(!(r.size>0))await this.#finish(p);continue}
+      if(this.now()>=p.deadline){await this.#emergency(p,'TIME_STOP');continue}
       if(p.tpDone[0]&&!p.breakevenMoved)await this.#breakeven(p,mark);
      }
      if(p.status==='OPEN'&&await this.#tryEarlyTakeProfit(p,mark))continue;
@@ -4582,6 +4689,7 @@ export class ScalpExecutor{
   p.status='CLOSED';p.closedAt=this.now();p.closeReason=reason;p.tpHits=tpFilled;
   if(p.scaleIn?.state==='WATCH')Object.assign(p.scaleIn,{state:'SKIPPED',reason:p.scaleIn.lastReason||reason});
   const row={...p,estimate:{source:'ESTIMATE',pnlUSD:r(gross),feeUSD:r(-fee),netUSD:r(gross-fee)},netUSD:r(gross-fee),netSource:p.otherSideSeen?'ESTIMATE_OTHER_SIDE':'ESTIMATE',holdMs:p.closedAt-(p.openedAt||p.createdAt)};
+  delete row.marketExit;
   // R multiple on the actual entry and the initial stop (replaced by the settled result when the journal line is written).
   {const risk=p.scaleIn?.version===SCALP_REPEAT_SCALE_IN.version?dir*(p.scaleIn.initialEntry-p.initialStop)*p.scaleIn.initialQty:dir*(p.avg-p.initialStop)*p.filled;row.rMultiple=risk>0?r((gross-fee)/risk):null}
   const partialSplit=scalpPartialSplit(row);
@@ -4706,7 +4814,7 @@ export class ScalpExecutor{
    // 취소 대기 per coin (no order ids): new entries on these coins wait until the venue no longer lists the orders.
    pendingCancels:[...this.store.pendingCancels.reduce((m,x)=>{const k=x.symbol||x.venueSymbol,g=m.get(k)||{symbol:k,count:0,since:x.at};g.count++;g.since=Math.min(g.since,x.at);m.set(k,g);return m},new Map()).values()],
    universe:{count:this.universe.length,watchlist:this.config.watchlist,refreshedAt:this.universeAt||null,top:this.universe.slice(0,12).map(u=>u.symbol)},lastScan:this.lastScan,funds:this.funds,dailyStop:this.store.dailyStop,dayStopPaused:this.store.dayStopPaused===true,
-   blockedKo:scalpReasonKo(this.#blocked()),positions:this.store.open.map(({steps,exchangePosition,...p})=>({...p,details:scalpPositionDetails({...p,steps,exchangePosition},this.now()),...(isLadder(p)?{ladderView:this.#ladderView(p)}:{})})),
+   blockedKo:scalpReasonKo(this.#blocked()),positions:this.store.open.map(({steps,exchangePosition,marketExit,...p})=>({...p,...(marketExit?{marketExitPending:true}:{}),details:scalpPositionDetails({...p,steps,exchangePosition},this.now()),...(isLadder(p)?{ladderView:this.#ladderView(p)}:{})})),
    closed:this.store.closed.slice(-SCREEN_CLOSED).reverse().map(({steps,exchangePosition,...x})=>{const partialSplit=x.partialSplit??scalpPartialSplit(x);return {...x,adds:scalpAddCount({steps,...x}),margin:scalpMargin(x),closeReasonKo:scalpCloseReasonLabel(x),...(partialSplit?{partialSplit}:{})}}),stats:this.stats(),
    scoreSummary:this.#scoreSummary(),
    // The thresholds the last 고래 매물대 read used (alt-scaled purple edge, floor, bin, K, coverage), for the rule line.
