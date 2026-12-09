@@ -100,6 +100,7 @@ import {fetchCrimeCatalyst} from './crime_catalyst.mjs';
 import {HyperliquidBookTracker,HL_BOOK_DEFAULTS} from './hyperliquid_book.mjs';
 import {fetchBtcFundingByExchange} from './btc_funding.mjs';
 import {DailyBacktestScheduler,dailyBacktestView} from './daily_backtest.mjs';
+import {MemoryMonitor,approxJsonBytes,sweepExpiredEntries} from './memory_monitor.mjs';
 import {buildCopyAnalytics,exportCopyTradesCSV} from './copy_analytics.mjs';
 import {displaySymbol} from './public/symbol_display.js';
 import {readPositionMode,sideParams,positionSideFor} from './bingx_position_mode.mjs';
@@ -2159,11 +2160,58 @@ setInterval(syncLiveJournal,5*60000).unref?.();setTimeout(syncLiveJournal,30000)
 const REPORTS_DIR=process.env.SIGNAL_LAB_REPORTS_DIR||path.join(path.dirname(storage.dir),'reports');
 const REPORTS_KEY=path.join(path.dirname(storage.dir),'.ssh','reports_ed25519');
 let reportsDay=null,reportsDirty=false,reportsBusy=false;
+
+// ---- Process memory (user 2026-12-09 11:39 KST "본체 메모리 줄이기"; memory_monitor.mjs) ----------------------------------
+// Record only: process.memoryUsage() every minute (the last hour's maximum, the maximum since the start), the size of the
+// main caches and arrays (count, approximate bytes = sampled JSON length x count) and the daily backtest's run peak, in
+// latest.json `memory`. Reading these never changes a cache, a candle, a book or a decision.
+const memoryMonitor=new MemoryMonitor().start();
+const cacheSweeps={apiCache:{runs:0,dropped:0,last:0},venueKlineCache:{runs:0,dropped:0,last:0}};
+// Rows of a kline cache (kline_stream.mjs KlineCache): symbol x interval entries, closed rows, bytes from a sample row.
+const klineCacheSize=c=>{let rows=0,sample=null;for(const e of c.map.values()){rows+=e.rows.length;if(!sample&&e.rows.length)sample=e.rows.at(-1)}
+ return {entries:c.map.size,rows,maxRowsPerEntry:c.maxRows,approxBytes:sample?approxJsonBytes([sample],{count:rows}):0}};
+// A TTL cache map {until, data|rows, pending}: entries, how many are past their time (never served again), bytes.
+const ttlCacheSize=(map,pick)=>{const now=Date.now();let expired=0,pending=0,bytes=0,rows=0;
+ for(const v of map.values()){if(v?.pending)pending++;else if(!(Number(v?.until)>now))expired++;const d=pick(v);if(Array.isArray(d)){rows+=d.length;bytes+=approxJsonBytes(d,{sample:3})||0}else if(d!=null)bytes+=approxJsonBytes([d],{sample:1})||0}
+ return {count:map.size,expired,pending,rows,approxBytes:bytes}};
+const listSize=(list,sample=5)=>list?{count:list.length??list.size??0,approxBytes:approxJsonBytes(list,{sample})}:null;
+const execCaches=x=>x?{zoneCache:x.zoneCache?.size??null,dailyCache:x.dailyCache?.size??null,trendCache:x.trendCache?.size??null,wyckoffCache:x.wyckoffCache?.size??null,
+ catalystCache:x.catalystCache?.size??null,journalRows:x.journalRows?.length??null,storeClosed:x.store?.closed?.length??null,storeEvents:x.store?.events?.length??null,
+ approxBytes:(approxJsonBytes(x.zoneCache??[],{sample:2})||0)+(approxJsonBytes(x.dailyCache??[],{sample:2})||0)+(approxJsonBytes(x.journalRows??[])||0)+(approxJsonBytes(x.store?.closed??[])||0)+(approxJsonBytes(x.store?.events??[])||0)}:null;
+memoryMonitor
+ .registerProbe('binanceKlineCache',()=>klineCacheSize(klineCache))
+ .registerProbe('bingxKlineCache',()=>klineCacheSize(bingxKlineCache))
+ .registerProbe('binanceRestCache',()=>ttlCacheSize(apiCache,v=>v?.data))
+ .registerProbe('venueKlineCache',()=>ttlCacheSize(venueKlineCache,v=>v?.rows))
+ .registerProbe('venueBooks',()=>listSize(venueBooks,3))
+ .registerProbe('analyses',()=>listSize(state.analyses,3))
+ .registerProbe('quotes',()=>listSize(state.quotes,5))
+ .registerProbe('news',()=>listSize(state.news||[]))
+ .registerProbe('whaleTrades',()=>{let trades=0,minutes=0;for(const e of whaleTradeStore.entries.values()){trades+=e.whale?.length||0;minutes+=e.minutes?.size||0}
+  const one=[...whaleTradeStore.entries.values()].find(e=>e.whale?.length)?.whale;return {symbols:whaleTradeStore.entries.size,count:trades,minutes,approxBytes:one?approxJsonBytes(one,{count:trades}):0}})
+ .registerProbe('scalpTestnet',()=>execCaches(scalpExec))
+ .registerProbe('scalpLive',()=>execCaches(scalpLiveExec))
+ .registerProbe('journal',()=>listSize(persisted.journal))
+ .registerProbe('liveRecords',()=>listSize([...live.store.records,...(live.store.archived||[])]))
+ .registerProbe('paperAlerts',()=>listSize(persisted.alerts||[]))
+ .registerProbe('sseClients',()=>({count:state.clients.size}))
+ .registerProbe('dailyBacktestReport',()=>{const r=dailyBacktest?.state?.lastReport;return r?{count:1,approxBytes:approxJsonBytes([r],{sample:1})}:null});
+memoryMonitor.registerSection('dailyBacktest',()=>dailyBacktest?dailyBacktest.memoryStatus():null);
+memoryMonitor.registerSection('sweeps',()=>cacheSweeps);
+// Expired entries of the two REST TTL caches are dropped every minute instead of at the size cap (1,200 / 600): binance()
+// and venueKlines() return an entry only while `until` is ahead (or its pending read), so what they return is unchanged.
+setInterval(()=>{
+ for(const [name,map] of [['apiCache',apiCache],['venueKlineCache',venueKlineCache]]){
+  try{const n=sweepExpiredEntries(map,{now:Date.now()}),c=cacheSweeps[name];c.runs++;c.dropped+=n;c.last=n}catch{}
+ }
+},60_000).unref?.();
 function reportLedgers(){
  const read=f=>{try{const file=path.join(storage.dir,f);return fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):null}catch{return null}};
  const equity=mode=>COPY.mode===mode?copyTrader?.funds?.equity??null:null;
- const pack=(f,mode)=>{const store=read(f);return store?{store,equityUSD:mode?equity(mode):null,
-  ...(mode&&mode===COPY.mode&&f!==MANUAL_LEDGER_FILE?{settlementOf:p=>copyTrader.settlementStatus(p)}:{})}:null};
+ // The store is read when buildReport summarizes it (a getter), so the five parsed stores are not all held at once (memory,
+ // 2026-12-09); a missing file is null as before.
+ const pack=(f,mode)=>{if(!fs.existsSync(path.join(storage.dir,f)))return null;return {get store(){return read(f)},equityUSD:mode?equity(mode):null,
+  ...(mode&&mode===COPY.mode&&f!==MANUAL_LEDGER_FILE?{settlementOf:p=>copyTrader.settlementStatus(p)}:{})}};
  // scalpLive: the real-account scalp ledger (scalp-store-live.json, 2026-12-01: first-entry margin per trade for the remote check).
  return {copyLive:pack('copy-store-live.json','LIVE'),manualLive:pack(MANUAL_LEDGER_FILE,'LIVE'),copyTestnet:pack('copy-store.json','TESTNET'),scalp:pack('scalp-store.json',null),scalpLive:pack('scalp-store-live.json',null)};
 }
@@ -2217,6 +2265,8 @@ async function uploadReport(force=false){
   // and the last available-margin basis read; reported while OFF too so a wrong setting shows from outside.
   try{report.scalpLive={...scalpLiveConfigSummary(SCALP_LIVE_EXEC,process.env),configured:Boolean(scalpLiveExec),armed:scalpLiveExec?.armed===true,runtime:scalpLiveExec?scalpLiveExec.runtimeSummary():null}}catch(e){console.warn('[REPORTS] scalpLive',e.message)}
   if(dailyBacktest)report.dailyBacktest=dailyBacktest.status();
+  // 메모리 (2026-12-09): process memory, the last hour's peak, the main caches' sizes, the daily backtest's run peak.
+  try{report.memory=memoryMonitor.status()}catch(e){console.warn('[REPORTS] memory',e.message)}
   // 급변 알림: count, fade / follow averages after costs by horizon, and the testnet scalp trades it triggered.
   try{const st=scalpExec.stats();report.pumpAlerts={...pumpBook.summary(),scalpTrades:st.byTrigger?.PUMP_ALERT??null,quickTrades:st.pumpQuick??null,quick:scalpExec.runtimeSummary().pumpQuick??null}}catch(e){console.warn('[REPORTS] pump',e.message)}
   // 실계좌 준비 점검: every group's criteria, values and the trade window measured (for a re-check on the same trades).
