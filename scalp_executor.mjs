@@ -45,7 +45,7 @@ import {evaluateScalpOrderflowBoost,evaluateScalpSqueezeGuard} from './orderflow
 import {evaluateWhaleCvdBonus,whaleCvdRecord,whaleCvdSummaryKo,whaleScaleMode,WHALE_CVD_DEFAULTS} from './whale_cvd.mjs';
 import {buildWhaleZones,evaluateWhaleZoneBonus,whaleZoneRecord,whaleZoneSummaryKo,whaleWindowSnapshot,whaleLadderZones,whaleSplitOf,whaleSnapshotUsable,whaleZoneLookbackMs,whaleZoneBinPct,whaleZoneNearPct,WHALE_SPLIT_KEYS,WHALE_ZONE_DEFAULTS,WHALE_ZONE_RULE} from './whale_zones.mjs';
 import {waitForFlat} from './live_orders.mjs';
-import {compareKlineRows} from './kline_stream.mjs';
+import {classifyKlineRows} from './kline_stream.mjs';
 import {venueRows,normalizeVenuePosition} from './venue_positions.mjs';
 import {appendJsonl,readJsonl,tailJsonl,candleShape,trackExcursion,journalLine,scalpMargin,signalsPath,SCALP_JOURNAL_FILE,SCALP_SIGNALS_FILE,SIGNALS_MAX_BYTES,scalpLatencyTrace} from './scalp_journal.mjs';
 import {readPositionMode,leverageSideFor,positionSideFor,forMode,positionRow,orderOnSide,otherSideAmount} from './bingx_position_mode.mjs';
@@ -251,12 +251,19 @@ export const WHALE_STATS_KEYS=WHALE_SPLIT_KEYS;
 export const whaleStatsKey=whaleSplitOf;
 const dirOf=d=>d==='SHORT'?-1:1;
 /** Two closed-candle lists (REST row form) hold the same candles, field by field: {equal, fields, openTime of the first
- * difference}. Used for the BingX stream-cache candidate re-check (report only). */
-function sameClosedCandles(a,b){
+ * difference}, and over all candles priceEqual (every price / time field equal) and volumeOk (every volume within
+ * volumeTolerance, relative). Used for the BingX stream-cache candidate re-check (report only). */
+function sameClosedCandles(a,b,volumeTolerance=0){
  const x=Array.isArray(a)?a:[],y=Array.isArray(b)?b:[];
- if(x.length!==y.length)return {equal:false,fields:['count'],openTime:Number((x.at(-1)||y.at(-1))?.[0])||null};
- for(let i=0;i<x.length;i++){const c=compareKlineRows(x[i],y[i]);if(!c.equal)return {equal:false,fields:c.fields,openTime:Number(x[i]?.[0])||null}}
- return {equal:true,fields:[],openTime:null};
+ if(x.length!==y.length)return {equal:false,fields:['count'],openTime:Number((x.at(-1)||y.at(-1))?.[0])||null,priceEqual:false,volumeOk:false,volumeRel:null,detail:null};
+ let first=null,priceEqual=true,volumeOk=true,volumeRel=0;
+ for(let i=0;i<x.length;i++){
+  const c=classifyKlineRows(x[i],y[i],{volumeTolerance});if(c.equal)continue;
+  if(!first)first={fields:c.fields,openTime:Number(x[i]?.[0])||null,detail:c.detail};
+  if(!c.priceEqual)priceEqual=false;if(!c.volumeOk)volumeOk=false;volumeRel=c.volumeRel==null?Infinity:Math.max(volumeRel,c.volumeRel);
+ }
+ if(!first)return {equal:true,fields:[],openTime:null,priceEqual:true,volumeOk:true,volumeRel:0,detail:null};
+ return {equal:false,fields:first.fields,openTime:first.openTime,priceEqual,volumeOk,volumeRel:Number.isFinite(volumeRel)?volumeRel:null,detail:first.detail};
 }
 /** The detection outcome that matters for a decision (candidate, kind, side, candle, recheck). */
 const judgeKey=j=>j?.det?.ok?[j.kind,j.det.direction,j.det.barAt,j.watched?'R':'',j.zone?'Z':''].join('|'):'NONE';
@@ -960,7 +967,7 @@ export function scalpPartialSplit(x){
 export class ScalpExecutor{
  constructor({config,client=null,contracts=async()=>new Map(),tickers=async()=>[],tickersFresh=null,candles=async()=>[],trendCandles=null,zoneCandles=null,orderflow=null,whaleZones=null,checkCatalyst=null,priceOf=async()=>null,markOf=async()=>null,bookOf=null,
   balance=async()=>null,isBusy=()=>false,gate=()=>({ok:true}),boxRetestEligible=()=>false,directory=null,fileName='scalp-store.json',journalFileName=SCALP_JOURNAL_FILE,signalsFileName=SCALP_SIGNALS_FILE,now=()=>Date.now(),log=()=>{},onEvent=()=>{},budget=null,
-  closedCandles=null,scanPriority=null,onBarAlert=null,onCacheJudge=null}){
+  closedCandles=null,scanPriority=null,onBarAlert=null,onCacheJudge=null,cacheVolumeTolerance=0}){
   const isLiveAllowed=config?.mode==='LIVE'&&config?.allowLive===true;
   if(!SCALP_EXEC_MODES.includes(config?.mode)&&!isLiveAllowed)throw err('SCALP_TESTNET_ONLY',500);
   const expectedClientMode=isLiveAllowed?'LIVE':'TESTNET';
@@ -974,6 +981,10 @@ export class ScalpExecutor{
   this.closedCandles=typeof closedCandles==='function'?closedCandles:null;this.scanPriority=typeof scanPriority==='function'?scanPriority:null;this.onBarAlert=typeof onBarAlert==='function'?onBarAlert:null;
   // onCacheJudge(event): report hook for the BingX stream-cache candidate re-check (counts, cache invalidation); no decision.
   this.onCacheJudge=typeof onCacheJudge==='function'?onCacheJudge:null;
+  // cacheVolumeTolerance (BingX stream cache, 2026-12-09): the cache's volumes may differ from REST by up to this share. A
+  // coin whose cache candles fail only the volume-climax rule, and pass it with the rule lowered by (1 - tolerance)^2, is
+  // re-judged on REST like a candidate (the rule itself is unchanged: only the REST judgement decides). 0: as before.
+  {const t=Number(cacheVolumeTolerance);this.cacheVolumeTolerance=Number.isFinite(t)&&t>0?Math.min(.2,t):0}
   this.trendCandles=trendCandles??(symbol=>this.candles(symbol,'4h',301));
   // 4H / 1D candles for the volume zones (BingX public market data, the scan's paced queue); cached per symbol and
   // timeframe until the next candle of that timeframe closes.
@@ -1304,19 +1315,24 @@ export class ScalpExecutor{
     // signal / entry candidate on the cache candles is read again over BingX REST (the same paced 61-candle read as before)
     // and judged again with the same functions BEFORE any record, notice or order; only that REST result is used, so every
     // signal and entry equals the REST path. Different candles are counted and that coin's cache is dropped (onCacheJudge).
-    // A coin that is not a candidate on the cache candles is not read again (possible misses: the sampled re-reads).
+    // A coin that is not a candidate on the cache candles is not read again (possible misses: the sampled re-reads), except a
+    // volume near-miss (2026-12-09): only the volume-climax rule failed and the cache volumes may be short by up to
+    // cacheVolumeTolerance, so it is read again over REST and judged there like a candidate.
     if(src==='BINGX_WS'){
-     if(!jd.det?.ok){st.cacheNonCandidates=(st.cacheNonCandidates||0)+1;this.#cacheJudge({type:'NON_CANDIDATE',symbol:u.symbol,interval:'5m'})}
+     const nearMiss=!jd.det?.ok&&this.#volumeNearMiss(u.symbol,jd);
+     if(!jd.det?.ok&&!nearMiss){st.cacheNonCandidates=(st.cacheNonCandidates||0)+1;this.#cacheJudge({type:'NON_CANDIDATE',symbol:u.symbol,interval:'5m'})}
      else{
+      if(nearMiss)st.cacheNearMiss=(st.cacheNearMiss||0)+1;
       let rest;confirmReqAt=this.now();
       try{rest=await this.#paced(()=>this.candles(u.symbol,'5m',61),st)}
       catch(e){st.confirmFailed=(st.confirmFailed||0)+1;if(e?.code==='HTTP_429'){st.error='HTTP_429';this.cooldownUntil=this.now()+60000;break}st.failed=(st.failed||0)+1;st.lastFailure=e?.code||e?.message||'READ_FAILED';continue}
       confirmDoneAt=this.now();
       st.confirmReads=(st.confirmReads||0)+1;
-      const jr=judge(rest),cmp=sameClosedCandles(jd.closed,jr.closed),changed=judgeKey(jd)!==judgeKey(jr);
+      const jr=judge(rest),cmp=sameClosedCandles(jd.closed,jr.closed,this.cacheVolumeTolerance),changed=judgeKey(jd)!==judgeKey(jr);
       if(!cmp.equal)st.confirmMismatched=(st.confirmMismatched||0)+1;
       if(changed)st.confirmChanged=(st.confirmChanged||0)+1;
-      this.#cacheJudge({type:'CONFIRM',symbol:u.symbol,interval:'5m',equal:cmp.equal,fields:cmp.fields,openTime:cmp.openTime,decisionChanged:changed});
+      this.#cacheJudge({type:'CONFIRM',symbol:u.symbol,interval:'5m',equal:cmp.equal,fields:cmp.fields,openTime:cmp.openTime,decisionChanged:changed,
+       priceEqual:cmp.priceEqual,volumeOk:cmp.volumeOk,volumeRel:cmp.volumeRel,detail:cmp.detail,...(nearMiss?{nearMiss:true}:{})});
       jd=jr;
      }
     }
@@ -1860,6 +1876,22 @@ export class ScalpExecutor{
   return open&&close&&dir*(close-open)>0?candidate:null;
  }
  #cacheJudge(event){try{this.onCacheJudge?.(event)}catch{}}
+ /** BingX cache volume near-miss (2026-12-09): the cache judgement failed on the volume-climax rule (the rule reads the same
+  * candles for both sides) and the same detection passes with only climaxVolume lowered by (1 - cacheVolumeTolerance)^2
+  * (each cached volume may be up to the tolerance short or long, so the climax / median ratio up to that much low). Only
+  * decides whether the coin is read again over REST; the REST judgement with the unchanged rules decides the rest. */
+ #volumeNearMiss(symbol,jd){
+  const tol=this.cacheVolumeTolerance;
+  if(!(tol>0)||!jd?.det||jd.det.ok||!Array.isArray(jd.closed)||!jd.closed.length||!(jd.det.reasons||[]).includes('NO_VOLUME_CLIMAX'))return false;
+  try{
+   const s=this.config.settings||{},k=Number(s.climaxVolume??SCALP_DEFAULTS.climaxVolume);if(!(k>0))return false;
+   const relaxed={...s,climaxVolume:k*(1-tol)**2};
+   let d=detectScalpReversal(jd.closed,{symbol,now:jd.t,interval:'5m',settings:relaxed});
+   if(!d.ok&&this.config.zoneSignals&&(s.minMovePct??SCALP_TIMEFRAMES['5m'].minMovePct)>this.config.zoneMinMovePct)
+    d=detectScalpReversal(jd.closed,{symbol,now:jd.t,interval:'5m',settings:{...relaxed,minMovePct:this.config.zoneMinMovePct}});
+   return d.ok===true;
+  }catch{return false}
+ }
  /** 지연 계측 (user 2026-12-08, 측정만): the stage times of the candidate in hand (this.cur.latency; the 5m scan starts it,
   * here it is started for a trigger whose context has none: alerts, box retest, crime scan). Record only: never throws,
   * and nothing reads it back for a decision, a wait, an order or the scan order. */
@@ -4756,7 +4788,7 @@ export class ScalpExecutor{
     zoneSignals:ls.zoneSignals??0,rechecked:ls.rechecked??0,entered:ls.entered??0,error:short(ls.error),
     barCloseAt:ls.barCloseAt??null,startedAt:ls.startedAt??null,finishedAt:ls.finishedAt??null,startLagMs:ls.startLagMs??null,durationMs:ls.durationMs??null,
     firstSignalLagMs:ls.firstSignalLagMs??null,wsBars:ls.wsBars??0,restBars:ls.restBars??0,wsSource:ls.wsSource??null,
-    confirmReads:ls.confirmReads??0,confirmMismatched:ls.confirmMismatched??0,confirmChanged:ls.confirmChanged??0,confirmFailed:ls.confirmFailed??0,cacheNonCandidates:ls.cacheNonCandidates??0,
+    confirmReads:ls.confirmReads??0,confirmMismatched:ls.confirmMismatched??0,confirmChanged:ls.confirmChanged??0,confirmFailed:ls.confirmFailed??0,cacheNonCandidates:ls.cacheNonCandidates??0,cacheNearMiss:ls.cacheNearMiss??0,
     // 지연 계측 (record only): coins kept after the prefilter, time in candle reads (paced gaps included) and in candidates
     // (detection -> the scan moves on: checks, reads, entry), the number of candidates.
     prefiltered:ls.prefiltered??null,readMs:ls.readMs??0,considerMs:ls.considerMs??0,candidates:ls.candidates??0}:null,

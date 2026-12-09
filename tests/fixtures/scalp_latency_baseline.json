@@ -725,7 +725,11 @@
     "equal": true,
     "fields": [],
     "openTime": null,
-    "decisionChanged": false
+    "decisionChanged": false,
+    "priceEqual": true,
+    "volumeOk": true,
+    "volumeRel": 0,
+    "detail": null
    }
   ],
   "clock": 1794798007350

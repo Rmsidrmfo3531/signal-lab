@@ -689,6 +689,9 @@ const scalpMarket=new BingXMarketData({minIntervalMs:SCALP_EXEC.klineGapMs});
 // decides on BingX candles reads the same cache (public data); a missing, stale, gapped or degraded cache reads REST
 // as before, and every BingX 5m REST read seeds it (and is compared with the stream candles of the same open time).
 // Verification: 3 REST re-reads per close, 45 s after it (after the scan). SCALP_BINGX_KLINE_STREAM=off: REST only.
+// Verification policy (user approval 2026-12-09 08:50 KST, bingx_kline_stream.mjs BINGX_KLINE_STREAM_DEFAULTS): prices exact,
+// a coin whose prices differ quarantined (REST only for it), volume-only differences up to 5 % tolerated (REST value kept),
+// the whole cache degraded for 15 min only when 3+ served coins differ.
 // A coin that is a signal / entry candidate on the cache candles is read again over BingX REST and judged again before any
 // record, notice or order (scalp_executor.mjs; review 2026-12-07). Used by each executor whose decision source is BingX
 // (real account SCALP_KLINE_SOURCE, default BINGX_REST; testnet SCALP_TESTNET_KLINE_SOURCE, default BINANCE_WS since #482).
@@ -729,6 +732,9 @@ function scalpKlineHooks({testnet=false}={}){
    :SCALP_BINGX_KLINE_ON?(symbol,interval,count)=>{const rows=bingxKlineCache.closed(symbol,interval,count,Date.now());return rows?withCandleSource(rows,'BINGX_WS'):null}:null,
   // Candidate re-check results (counts, a differing coin's cache dropped): report only.
   onCacheJudge:route==='BINGX_WS_CANDIDATES_REST'?ev=>bingxKlineStream.noteJudge(ev):null,
+  // The BingX cache's volume tolerance: a coin that misses only the volume-climax rule by that much on the cache candles is
+  // re-judged on REST like a candidate (scalp_executor.mjs #volumeNearMiss). 0 for the other routes.
+  cacheVolumeTolerance:route==='BINGX_WS_CANDIDATES_REST'?bingxKlineCache.volumeTolerance:0,
   onBarAlert:row=>barLatency.record(row)};
 }
 const scalpCandles=(symbol,interval,limit)=>{const readAt=Date.now();return scalpMarket.klines(symbol,interval,limit).then(rows=>{

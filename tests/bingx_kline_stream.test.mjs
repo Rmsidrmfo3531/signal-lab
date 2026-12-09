@@ -289,7 +289,8 @@ test('review: a stalled line or a fast local clock does not store the partial ca
 // differed only counted, leaving the wrong candle in that coin's series for the next 60 candles.
 test('review: nothing is served before 3 matching stream-vs-REST comparisons; a difference stops serving until 3 more match and drops that series', async()=>{
  const objs=restObjects(62,T_BASE+61*M5),rest=restRowsOf(objs);
- let wrong=false;const verify=async(symbol)=>wrong&&symbol==='AAAUSDT'?rest.map(r=>{const x=r.slice();x[5]=x[5]+1;x[7]=x[5]*x[4];return x}):rest;
+ // A volume 1.5 x the stream's: beyond the 5 % volume tolerance (2026-12-09), so it is a difference.
+ let wrong=false;const verify=async(symbol)=>wrong&&symbol==='AAAUSDT'?rest.map(r=>{const x=r.slice();x[5]=x[5]*1.5;x[7]=x[5]*x[4];return x}):rest;
  const {s,cache,clock}=makeStream({start:objs[59].time+500,verify,opts:{verifySamples:3}});
  assert.equal(cache.requireRecentMatches,BINGX_KLINE_STREAM_DEFAULTS.trustMatches);
  s.setSymbols(['AAAUSDT','BBBUSDT','CCCUSDT']);const ws=FakeWS.all[0];ws.open();
@@ -372,7 +373,7 @@ test('review R1-a: candidate re-check counts, invalidation and the missed-candid
  s.noteJudge({type:'CONFIRM',symbol:'BBBUSDT',interval:'5m',equal:true,fields:[],decisionChanged:false});
  let st=s.status();
  assert.deepEqual([st.candidateConfirm.checked,st.candidateConfirm.matched,st.candidateConfirm.mismatched],[1,1,0]);
- assert.deepEqual(st.missedEstimate,{nonCandidateReads:2,sampleChecked:4,sampleMismatched:0,sampleMismatchPct:0,upperBound:0});
+ assert.deepEqual(st.missedEstimate,{nonCandidateReads:2,sampleChecked:4,sampleMismatched:0,sampleTolerated:0,sampleMismatchPct:0,upperBound:0});
  assert.ok(cache.lastClosed('AAAUSDT','5m'));assert.equal(st.trusted,true);
  s.noteJudge({type:'CONFIRM',symbol:'AAAUSDT',interval:'5m',equal:false,fields:['close'],openTime:objs[1].time,decisionChanged:true});
  st=s.status();
