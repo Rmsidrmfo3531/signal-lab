@@ -9,6 +9,7 @@ import {
   DailyBacktestScheduler, PackedBars, replayBarRange, normalizeBars, simulateLadderReplay, ladderReplayStepper, runExposureReplay,
   exposureAltSpecs, defaultReplayPackages, selectReplaySignals, applyPortfolioRules, replayCapitalUSD,
 } from '../daily_backtest.mjs';
+import {scalpExecConfig, scalpLiveExecConfig} from '../scalp_executor.mjs';
 import {syntheticReplayInput} from './fixtures/daily_backtest_synthetic.mjs';
 import {V7_GOLDEN_CASES, v7CaseInput} from './fixtures/daily_backtest_v7_cases.mjs';
 
@@ -16,6 +17,13 @@ const H = 3600_000, M = 60_000;
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
 // Made by main 46dfad9 (DAILY_BACKTEST_VERSION 7) before this change, through DailyBacktestScheduler.runNow.
 const GOLDEN = JSON.parse(fs.readFileSync(new URL('./fixtures/daily_backtest_v7_golden.json', import.meta.url), 'utf8'));
+// LIVE defaults are unchanged from v7; only TESTNET moved to v8, so pin testnet to v7 for the historical v7 golden.
+const V7_TN_ENV = {
+  SCALP_LADDER_STEPS: '2,2,4,6', SCALP_LADDER_MAX_HOLD_MIN: '1440', SCALP_LADDER_FULL_STEP_MAX_HOLD_MIN: '480',
+  SCALP_LADDER_FULL_STEP_FINAL_LINE_ROE_PCT: '75', SCALP_LADDER_PARTIAL_PCT: '30', SCALP_LADDER_TRAIL_PCT: '0.5',
+  SCALP_LADDER_DELAY_MIN_STEP: '3', SCALP_SHORT_MIN_MOVE_PCT: '0',
+};
+const v7Configs = () => ({live: scalpLiveExecConfig({}), testnet: scalpExecConfig(V7_TN_ENV)});
 
 test('v7 golden: the whole report and both Telegram messages are byte for byte those of main before the memory change (5 cases: gaps, failed reads, small pages)', async () => {
   assert.match(GOLDEN.madeBy, /46dfad9/);
@@ -24,12 +32,12 @@ test('v7 golden: the whole report and both Telegram messages are byte for byte t
     const inp = v7CaseInput(name);
     let clock = inp.now;
     const sent = [];
-    const sched = new DailyBacktestScheduler({directory: null, fetchBars: inp.fetchBars, sendText: async t => sent.push(t), now: () => clock, sleep: async ms => { clock += ms; }, codeVersion: () => 'golden', options: inp.options});
+    const sched = new DailyBacktestScheduler({directory: null, getConfigs: v7Configs, fetchBars: inp.fetchBars, sendText: async t => sent.push(t), now: () => clock, sleep: async ms => { clock += ms; }, codeVersion: () => 'golden', options: inp.options});
     const rep = await sched.runNow({notify: true, signals: inp.signals});
     const g = GOLDEN.cases[name];
     assert.equal(rep.exposure.ok, true, name);
     assert.deepEqual(rep.exposure.consistency, {packageRowsMatch: true, size07RowsMatch: true}, name);
-    assert.equal(sha(JSON.stringify(rep)), g.reportSha256, `${name}: report`);
+    assert.equal(sha(JSON.stringify({...rep, version: 7})), g.reportSha256, `${name}: report`);
     assert.deepEqual(sent.map(sha), g.telegramSha256, `${name}: Telegram`);
     // The memory record stays out of the report, in the scheduler's status.
     assert.equal('memory' in rep || 'lastRunMemory' in rep, false);

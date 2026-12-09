@@ -95,7 +95,7 @@ import {DomAlertMonitor,parseDomAlertConfig} from './dom_alerts.mjs';
 import {LeadAlertMonitor,parseLeadAlertConfig} from './lead_alerts.mjs';
 import {SweepDivAlertMonitor,SWEEP_DIV_DEFAULT_SYMBOLS} from './sweep_div_alerts.mjs';
 import {OnchainWhaleMonitor} from './onchain_whale.mjs';
-import {CrimePumpRadar,summarizeBingxWhaleCvd} from './crime_radar.mjs';
+import {CrimePumpRadar,lookupCrimeRadarCandidate,summarizeBingxWhaleCvd} from './crime_radar.mjs';
 import {fetchCrimeCatalyst} from './crime_catalyst.mjs';
 import {HyperliquidBookTracker,HL_BOOK_DEFAULTS} from './hyperliquid_book.mjs';
 import {fetchBtcFundingByExchange} from './btc_funding.mjs';
@@ -779,6 +779,10 @@ const scalpTickerRows=async(maxAgeMs=20000)=>{if(scalpTickers.at&&Date.now()-sca
  if(!scalpTickersInFlight)scalpTickersInFlight=scalpMarket.tickers().then(rows=>{scalpTickers={at:Date.now(),rows};return rows}).finally(()=>{scalpTickersInFlight=null});
  return scalpTickersInFlight};
 const scalpLast=async(venueSymbol,maxAgeMs)=>Number((await scalpTickerRows(maxAgeMs)).find(x=>x.symbol===venueSymbol)?.lastPrice)||null;
+// Cached Crime Radar lookup for defensive scalp entry & step 3-4 add guard (0 extra API calls; requires fresh lastScanAt <= 30m).
+const crimeRadarForSymbol=symbol=>{
+ try{return lookupCrimeRadarCandidate(crimePumpRadar?.status?.(),symbol)}catch{return null}
+};
 scalpExec=new ScalpExecutor({config:SCALP_EXEC,client:scalpClient,
  boxRetestEligible:symbol=>boxRetestScanner.allowed(symbol),
  contracts:symbol=>venueQuotes.clients.BINGX.contractsFor(symbol),tickers:()=>scalpTickerRows(60000),tickersFresh:()=>scalpTickerRows(5000),
@@ -794,6 +798,7 @@ scalpExec=new ScalpExecutor({config:SCALP_EXEC,client:scalpClient,
  whaleZones:(symbol,o)=>scalpWhaleZones(symbol,o),
  // Pre-entry news/catalyst guard (user 2026-12-03): block counter-trend SHORT on bullish/listing news and LONG on bearish news.
  checkCatalyst:symbol=>fetchCrimeCatalyst(symbol,{newsItems:state.news||[]}),
+ crimeRadarOf:crimeRadarForSymbol,
  // Entry price & spread check: the BingX book mid/spread, else a fresh BingX last price.
  bookOf:symbol=>scalpMarket.book(symbol),
  priceOf:async(symbol,venueSymbol)=>{try{const b=await scalpMarket.book(symbol);if(b?.ok&&b.mid>0)return b.mid}catch{}return scalpLast(venueSymbol,3000)},
@@ -905,6 +910,7 @@ if(SCALP_LIVE_EXEC.mode==='LIVE'&&realBingxClient?.mode==='LIVE'){
   orderflow:symbol=>fetchOrderflow(symbol,{interval:'5m',budget:publicReadBudget}),
   whaleZones:(symbol,o)=>scalpWhaleZones(symbol,o),
   checkCatalyst:symbol=>fetchCrimeCatalyst(symbol,{newsItems:state.news||[]}),
+  crimeRadarOf:crimeRadarForSymbol,
   bookOf:symbol=>scalpMarket.book(symbol),
   priceOf:async(symbol,venueSymbol)=>{try{const b=await scalpMarket.book(symbol);if(b?.ok&&b.mid>0)return b.mid}catch{}return scalpLast(venueSymbol,3000)},
   markOf:venueSymbol=>scalpLast(venueSymbol,20000),

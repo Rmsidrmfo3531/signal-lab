@@ -960,3 +960,15 @@ export class CrimePumpRadar {
     };
   }
 }
+
+/** Look up an active Crime Radar candidate from CrimePumpRadar.status() (requires valid lastScanAt within maxAgeMs). */
+export function lookupCrimeRadarCandidate(status, symbol, {now = Date.now(), maxAgeMs = 30 * 60_000} = {}) {
+  if (!status || !Array.isArray(status.candidates) || !status.candidates.length) return null;
+  const scanAt = Number(status.lastScanAt);
+  if (!Number.isFinite(scanAt) || scanAt <= 0) return null;
+  if (Number(now) - scanAt > maxAgeMs) return null;
+  const key = String(symbol || '').toUpperCase().replace(/-/g, '');
+  if (!key) return null;
+  return status.candidates.find(c => String(c?.symbol || '').toUpperCase().replace(/-/g, '') === key) || null;
+}
+

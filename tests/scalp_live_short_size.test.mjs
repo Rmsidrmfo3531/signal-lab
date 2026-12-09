@@ -162,11 +162,11 @@ test('real-account LONG and testnet SHORT keep their size (no cut, no field, no 
  // A LONG with SCALP_LIVE_SHORT_SIZE_MULT=0.3 is the same.
  const L3=await opened({side:'LONG',env:{SCALP_LIVE_SHORT_SIZE_MULT:'0.3'}});
  assert.equal(L3.p.ladder.unitMarginUSD,L.p.ladder.unitMarginUSD);assert.equal(entryQty(L3.v),entryQty(L.v));
- // Testnet SHORT (equity $1,600, 20 % x 0.5 = $160): cap / 14, whatever the env says; status shows 1.
+ // Testnet SHORT (equity $1,600, 20 % x 0.5 = $160): cap / 12 (v8 testnet [1,2,3,6]), whatever the env says; status shows 1.
  for(const env of [{},{SCALP_LIVE_SHORT_SIZE_MULT:'0.3'}]){
   const T=await opened({side:'SHORT',live:false,env,balance:{equity:1600,available:1600}});
   assert.ok(T.p,JSON.stringify(T.ex.store.skips));assert.equal(T.p.direction,'SHORT');assert.equal(T.p.mode,'TESTNET');
-  near(T.p.ladder.unitMarginUSD,T.p.ladder.symbolCapUSD/UNITS,'testnet SHORT unit');assert.equal(T.p.ladder.sizeMult,1);assert.ok(!('sideMult' in T.p.ladder));
+  near(T.p.ladder.unitMarginUSD,T.p.ladder.symbolCapUSD/12,'testnet SHORT unit');assert.equal(T.p.ladder.sizeMult,1);assert.ok(!('sideMult' in T.p.ladder));
   assert.equal(T.ex.status().settings.ladderShortSizeMult,1);
   assert.doesNotMatch(scalpEventText(T.events.find(e=>e.type==='OPENED')),/숏 0\.\d+x/);
  }

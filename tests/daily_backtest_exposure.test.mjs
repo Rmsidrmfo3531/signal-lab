@@ -327,17 +327,26 @@ test('Telegram: messages cut at line ends under 4096 characters', () => {
 const GOLDEN = JSON.parse(fs.readFileSync(new URL('./fixtures/daily_backtest_v6_golden.json', import.meta.url), 'utf8'));
 
 test('v7 report: every v6 value, the Telegram digest (byte for byte) and every replay row are unchanged; only codeVersion, exposure and the appended unsimulated lines are new; the comparison is self-consistent', async () => {
-  assert.equal(DAILY_BACKTEST_VERSION, 7);
+  assert.equal(DAILY_BACKTEST_VERSION, 8);
   assert.match(GOLDEN.madeBy, /435edf73b66744e12c0a36e87e2879edbbc08936 \(DAILY_BACKTEST_VERSION 6\)/);
   assert.deepEqual(Object.keys(GOLDEN.cases).sort(), ['20261208', '4242', '777']);
+  const {scalpExecConfig, scalpLiveExecConfig} = await import('../scalp_executor.mjs');
+  const {ladderReplayConfig} = await import('../daily_backtest.mjs');
+  const V7_TN_ENV = {
+    SCALP_LADDER_STEPS: '2,2,4,6', SCALP_LADDER_MAX_HOLD_MIN: '1440', SCALP_LADDER_FULL_STEP_MAX_HOLD_MIN: '480',
+    SCALP_LADDER_FULL_STEP_FINAL_LINE_ROE_PCT: '75', SCALP_LADDER_PARTIAL_PCT: '30', SCALP_LADDER_TRAIL_PCT: '0.5',
+    SCALP_LADDER_DELAY_MIN_STEP: '3', SCALP_SHORT_MIN_MOVE_PCT: '0',
+  };
+  const v7Configs = () => ({live: scalpLiveExecConfig({}), testnet: scalpExecConfig(V7_TN_ENV)});
+  const v7Pk = () => { const c = v7Configs(); return {live: ladderReplayConfig(c.live, {name: 'live'}), testnet: ladderReplayConfig(c.testnet, {name: 'testnet'})}; };
   for (const [seed, c] of Object.entries(GOLDEN.cases)) {
     const inp = syntheticReplayInput(Number(seed), c.opts);
     let clock = inp.now;
     const sent = [];
-    const sched = new DailyBacktestScheduler({directory: null, fetchBars: inp.fetchBars, sendText: async t => sent.push(t), now: () => clock, sleep: async ms => { clock += ms; }, codeVersion: () => '2026-12-09 test'});
+    const sched = new DailyBacktestScheduler({directory: null, getConfigs: v7Configs, fetchBars: inp.fetchBars, sendText: async t => sent.push(t), now: () => clock, sleep: async ms => { clock += ms; }, codeVersion: () => '2026-12-09 test'});
     const rep = await sched.runNow({notify: true, signals: inp.signals});
     const cur = JSON.parse(JSON.stringify(rep));
-    assert.equal(cur.version, 7);
+    assert.equal(cur.version, 8);
     delete cur.version;
     const old = c.report;
     assert.deepEqual(Object.keys(cur).filter(k => !(k in old)).sort(), ['codeVersion', 'exposure', 'shortMoveStats'], `${seed}: new keys`);
@@ -360,7 +369,7 @@ test('v7 report: every v6 value, the Telegram digest (byte for byte) and every r
     assert.ok(sent[1].length <= 4096, `${seed}: ${sent[1].length}`);
     assert.doesNotMatch(sent[1], /undefined|NaN|null/);
     // Every base replay row of both packages, byte for byte.
-    const pk = defaultReplayPackages(), recs = inp.signals.map(s => ({kind: 'MOVE_REVERSAL', venue: 'TESTNET', ...s}));
+    const pk = v7Pk(), recs = inp.signals.map(s => ({kind: 'MOVE_REVERSAL', venue: 'TESTNET', ...s}));
     for (const name of ['live', 'testnet']) {
       const rows = [];
       for (const s of selectReplaySignals(recs, pk[name]).signals) rows.push(simulateLadderReplay(s, await inp.fetchBars(s.symbol, s.at - 16 * H, s.at + 30 * H), pk[name]));

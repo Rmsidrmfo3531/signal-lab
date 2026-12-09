@@ -42,6 +42,11 @@ const G={
  ALREADY_SENT:['entry','이미 주문한 신호',()=>'같은 종목·같은 5분봉·같은 방향 신호는 한 번만 주문합니다.'],
  SPREAD_TOO_WIDE:['entry','호가 스프레드 큼',S=>`매수·매도 호가 차이가 기준 ${n(S.maxSpreadPct)}%보다 넓어 실거래 슬리피지 위험이 큽니다.`],
  BOOK_UNAVAILABLE:['entry','호가 미확인',()=>'매수·매도 호가를 재조회까지 확인하지 못해 슬리피지 위험을 피해 보류합니다.'],
+ SHORT_MOVE_TOO_SMALL:['entry','숏 급변 폭 부족',S=>`숏 진입의 5분봉 급등 폭이 기준 ${n(S.shortMinMovePct||3.5)}% 미만이라 초기 상승 숏 위험을 피해 보류합니다.`],
+ CRIME_PUMP_NO_SHORT:['entry','크라임 펌핑 숏 보류',S=>`크라임 레이더 세력 펌핑·스퀴즈 경보(${n(S.crimeGuardMinScore||75)}점 이상)가 감지돼 숏 진입·후반 추매를 보류합니다.`],
+ CRIME_TOP_NO_LONG:['entry','크라임 고점 롱 보류',()=>'크라임 레이더 거래소 대량입금·고래 매도 경보(고점 경고)가 감지돼 롱 진입·후반 추매를 보류합니다.'],
+ CRIME_GUARD_OBSERVE:['entry','크라임 경보 관찰',()=>'실계좌 관찰 모드에서 크라임 레이더 역방향 경보가 감지된 진입을 기록했습니다(매매 차단 없음).'],
+ CRIME_ADD_OBSERVE:['entry','크라임 추매 관찰',()=>'실계좌 관찰 모드에서 3·4단계 추매 시점 크라임·뉴스 역방향 경보를 기록했습니다(추매 차단 없음).'],
  // 점수 항목 — scoreScalpSetup (items are in SCORE_ITEMS below)
  SCORE_BELOW_MINIMUM:['score','점수 미달',S=>`8개 항목 100점 만점 점수가 기준 ${n(S.minScore)}점(B급)보다 낮아 진입하지 않았습니다(등급별 비중 ${scoreTierRangesText(S)}).`],
  // 고래 CVD (user 2026-11-25 09:05 "갈색 고래, 보라 고래, 빨강 고래", 09:12 "(나) 진행", 09:20 FireCharts 범례; whale_cvd.mjs):
@@ -227,8 +232,8 @@ const G={
  LADDER_RUNNER_BREAKEVEN:['position','반익절 본전 스탑',()=>'1차 반익절 뒤 수수료 포함 본전선에 닿아 잔여 물량을 본전 보호 청산했습니다.'],
  LADDER_RUNNER_TIME:['position','반익절 러너 시간 만료',()=>'1차 반익절 뒤 러너 최대 보유 시간이 지나 잔여 물량을 정리했습니다.'],
  LADDER_MAX_HOLD:['position','추매 보유 만료',S=>`카피식 추매 포지션을 ${n(S.ladderMaxHoldHours)}시간 넘게 보유했거나, 마지막 단계까지 다 찬 뒤 마지막 추매 체결부터 ${n(S.ladderFullStepMaxHoldHours)}시간이 지나 손익과 관계없이 정리했습니다.`],
- LADDER_FINAL_LINE:['position','마지막 선 정리',S=>`추매 ${Array.isArray(S.ladderSteps)?S.ladderSteps.length:'모든'}단계를 다 채운 뒤에도 밀려 손실이 전체 증거금 기준 −${n(S.ladderFinalLineRoePct)}% ROE에 닿아 정리했습니다.`],
- LADDER_ADD_DELAYED:['position','역방향 급변으로 추매 대기',()=>'3·4차 추매 시점에 5분봉 역방향 장대봉 또는 실시간 CVD 폭발이 감지되어 30초 뒤 재확인합니다.'],
+ LADDER_FINAL_LINE:['position','마지막 선 정리',S=>`추매 ${Array.isArray(S.ladderSteps)?S.ladderSteps.length:'모든'}단계를 다 채운 뒤에도 밀려 손실이 전체 증거금 기준 −${n(S.ladderFullStepFinalLineRoePct??S.ladderFinalLineRoePct)}% ROE에 닿아 정리했습니다.`],
+ LADDER_ADD_DELAYED:['position','역방향 급변으로 추매 대기',S=>`${S.ladderDelayMinStep?`${S.ladderDelayMinStep}단계 이상`:'2~4차'} 추매 시점에 5분봉 역방향 장대봉 또는 실시간 CVD 폭발이 감지되어 30초 뒤 재확인합니다.`],
  OVERLAP_4H_1D:['position','4H·1D 매물대 겹침',S=>`4시간·1일 매물대가 ±${n(S.ladderZoneTouchPct)}% 안에서 겹치는 강한 자리라 이 추매를 ${n(S.ladderZoneBoost)}배로 넣었습니다.`],
  TOP_VOLUME_NODE:['position','최대 거래량 매물대',S=>`4시간 또는 1일 거래량 분포에서 가장 큰 매물대(1위)라 이 추매를 ${n(S.ladderZoneBoost)}배로 넣었습니다.`],
  WHALE_BUY_ZONE:['position','고래 매수 매물대 추매',S=>`롱 사다리의 추매 자리가 최근 ${n(S.whaleZoneHours)}시간 고래 매수 매물대(지지)라 4H·1D 강한 매물대처럼 이 추매를 ${n(S.ladderZoneBoost)}배로 넣었습니다.`],

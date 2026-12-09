@@ -70,7 +70,12 @@ export function withoutLatency(x){
 async function run({live=false,management,postOnlyFill=false,cache=false,env:extra={},balance={equity:2000,available:1600}}){
  const clock={t:T0},calls=[],events=[],alerts=[],judged=[];
  const v=fakeVenue({mode:live?'LIVE':'TESTNET',postOnlyFill,clock});
- const env={SCALP_ZONE_SIGNALS:'off',SCALP_MIN_SCORE:'0',SCALP_BTC_GUARD:'off',...extra};
+ const env={SCALP_ZONE_SIGNALS:'off',SCALP_MIN_SCORE:'0',SCALP_BTC_GUARD:'off',
+  SCALP_LADDER_STEPS:'2,2,4,6',SCALP_LIVE_LADDER_STEPS:'2,2,4,6',
+  SCALP_LADDER_MAX_HOLD_MIN:'1440',SCALP_LADDER_FULL_STEP_MAX_HOLD_MIN:'480',
+  SCALP_LADDER_FULL_STEP_FINAL_LINE_ROE_PCT:'75',SCALP_LIVE_FULL_STEP_FINAL_LINE_ROE_PCT:'75',
+  SCALP_LADDER_PARTIAL_PCT:'30',SCALP_LIVE_LADDER_PARTIAL_PCT:'30',
+  SCALP_LADDER_TRAIL_PCT:'0.5',SCALP_LIVE_LADDER_TRAIL_PCT:'0.5',...extra};
  const config=live?scalpLiveExecConfig({...env,SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,SCALP_STOP_LOSS:'off'})
   :management==='CURRENT'?{...scalpExecConfig(env),management:'CURRENT',stopLossEnabled:true,scaleIn:false,highScoreSizeMult:1,riskPct:.5,makerEntry:false,makerExit:false,scaleInMinStepPct:0,profitOnlyTargetMarginPct:0,minProfitRoePct:10,partialTakeFrac:.5,earlyFallbackMin:15}
   :scalpExecConfig({...env,SCALP_STOP_LOSS:'off'});

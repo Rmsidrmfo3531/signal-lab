@@ -49,7 +49,7 @@ export const isShortMoveConfirmedBelow=(s,minPct=3.5)=>{if(s?.direction!=='SHORT
 export const isShortMoveMissing=s=>s?.direction==='SHORT'&&finiteMove(s.movePct)===null;
 export const DAILY_BACKTEST_FILE='daily-backtest-state.json';
 /** Bumped when the loader or the replay changes: a report made by another version is replaced once after a start. */
-export const DAILY_BACKTEST_VERSION=7;
+export const DAILY_BACKTEST_VERSION=8;
 /** Catch-up runs cut short by a restart are tried again on the next start, at most this many times a KST day. */
 export const CATCH_UP_MAX_ATTEMPTS=3;
 /** Normalized budget: the whole ladder of an A-grade entry outside the EU session = $100 margin. */
@@ -185,10 +185,11 @@ export function ladderReplayConfig(c={},{name=null}={}){
   maxMarginPct:n(c.maxMarginPct,null),
   spacingMinPct:n(c.ladderSpacingMinPct,TRADER_LADDER.spacingMinPct),spacingAtrMult:n(c.ladderSpacingAtrMult,TRADER_LADDER.spacingAtrMult),
   finalLineRoePct:n(c.emergencyStopRoePct,75),
+  ...(pos(c.ladderFullStepFinalLineRoePct)&&Number(c.ladderFullStepFinalLineRoePct)<n(c.emergencyStopRoePct,75)?{fullStepFinalLineRoePct:Number(c.ladderFullStepFinalLineRoePct)}:{}),
   tpNetPct:n(c.ladderTpNetPct,TRADER_LADDER.tpNetPct),
-  partialTrail:c.ladderPartialTrail===true,partialPct:n(c.ladderPartialPct,30),trailPct:n(c.ladderTrailPct,0.5),runnerMaxHoldMin:n(c.ladderRunnerMaxHoldMin,120),
+  partialTrail:c.ladderPartialTrail===true,partialPct:n(c.ladderPartialPct,20),trailPct:n(c.ladderTrailPct,0.4),runnerMaxHoldMin:n(c.ladderRunnerMaxHoldMin,120),
   maxHoldMin:n(c.ladderMaxHoldMin,TRADER_LADDER.maxHoldMin),fullStepMaxHoldMin:n(c.ladderFullStepMaxHoldMin,TRADER_LADDER.fullStepMaxHoldMin),
-  delayAdverse:c.ladderDelayAdverse!==false,delayMinStep:n(c.ladderDelayMinStep,3),
+  delayAdverse:c.ladderDelayAdverse!==false,delayMinStep:n(c.ladderDelayMinStep,2),
   leverage:n(c.leverage,10),adaptiveLeverage:c.adaptiveLeverage!==false,
   sessionWeighting:sessionOn,sessionEuMult:sessionOn?n(c.sessionEuMult,0.5):1,
   // The side budget multiplier the executor applies (scalp_executor scalpLadderSideMult; the real account's SHORT cut, the
@@ -198,6 +199,7 @@ export function ladderReplayConfig(c={},{name=null}={}){
   minScore:n(c.minScore,SCALP_SCORE_DEFAULTS.minScore),
   euShortMinScore:n(c.euShortMinScore,0),euBlockCounterTrend:sessionOn&&c.euBlockCounterTrend!==false,
   blockBShort:c.blockBShort===true, // #487 (2026-12-08): B-grade SHORT blocked, B-grade LONG kept
+  shortMinMovePct:n(c.shortMinMovePct,0),
   sides:Array.isArray(c.sides)?[...c.sides]:['LONG','SHORT'],
   maxOpen:n(c.maxOpen,0),maxSameSide:n(c.maxSameSide,0),maxOpenWhenAdding:n(c.maxOpenWhenAdding,0),
   symbolLossCooldownMin:n(c.symbolLossCooldownMin,120),symbolDailyMaxLosses:n(c.symbolDailyMaxLosses,2),
@@ -329,6 +331,8 @@ export function prepareReplaySignal(rec,cfg){
  if(cfg.minScore>0&&cfg.sessionWeighting!==false&&direction==='SHORT'&&session==='EUROPE'&&cfg.euShortMinScore>cfg.minScore&&score<cfg.euShortMinScore)return {ok:false,reason:'EU_SESSION_SHORT_MIN_SCORE'};
  // scalp_executor #487: a B-grade SHORT (score below the B+ tier) is skipped while B-grade LONG stays.
  if(cfg.minScore>0&&cfg.blockBShort&&direction==='SHORT'&&score<(Number(cfg.scoreTiers?.['B+'])||75))return {ok:false,reason:'B_GRADE_SHORT_BLOCKED'};
+ // scalp_executor: skip confirmed SHORT moves strictly below shortMinMovePct (missing movePct stays allowed).
+ if(Number(cfg.shortMinMovePct)>0&&isShortMoveConfirmedBelow({direction,movePct:rec.evidence?.movePct},Number(cfg.shortMinMovePct)))return {ok:false,reason:'SHORT_MOVE_TOO_SMALL'};
  const planned=pos(rec.plan?.entry),entry=planned??pos(rec.candle?.close)??pos(rec.evidence?.close);
  if(!entry)return {ok:false,reason:'NO_ENTRY_PRICE'};
  // scalp_executor scalpAdaptiveLeverage on the recorded 5m ATR, never above the recorded leverage (the venue maximum).
@@ -1415,5 +1419,9 @@ function publicConfig(c){
  const keys=['name','management','steps','capShare','maxMarginPct','spacingMinPct','spacingAtrMult','finalLineRoePct','tpNetPct','partialTrail','partialPct','trailPct','runnerMaxHoldMin',
   'maxHoldMin','fullStepMaxHoldMin','delayAdverse','delayMinStep','leverage','adaptiveLeverage','sessionEuMult','sideMult','scoreTierSizing','scoreTierMults','scoreTiers','minScore',
   'euShortMinScore','euBlockCounterTrend','blockBShort','sides','maxOpen','maxSameSide','maxOpenWhenAdding','symbolLossCooldownMin','symbolDailyMaxLosses','takerRate','reservePct','fundingRate'];
- return Object.fromEntries(keys.map(k=>[k,c[k]]));
+ return {
+  ...Object.fromEntries(keys.map(k=>[k,c[k]])),
+  ...(c.fullStepFinalLineRoePct?{fullStepFinalLineRoePct:c.fullStepFinalLineRoePct}:{}),
+  ...(c.shortMinMovePct>0?{shortMinMovePct:c.shortMinMovePct}:{}),
+ };
 }

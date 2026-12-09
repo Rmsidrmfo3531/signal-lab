@@ -52,8 +52,14 @@ const flat = (from, n, px) => Array.from({length: n}, (_, i) => ({t: from + i * 
 // alternatives and goldens below were defined on the package before it (SHORT 1.0x), so they run on that package
 // (SCALP_LIVE_SHORT_SIZE_MULT=1, the user's way back); the v6 tests at the end check the default against them.
 const V5_LIVE_ENV = {SCALP_LIVE_SHORT_SIZE_MULT: '1'};
-const v5Packages = () => ({live: ladderReplayConfig(scalpLiveExecConfig(V5_LIVE_ENV), {name: 'live'}), testnet: ladderReplayConfig(scalpExecConfig({}), {name: 'testnet'})});
-const v5Configs = () => ({live: scalpLiveExecConfig(V5_LIVE_ENV), testnet: scalpExecConfig({})});
+const V7_TN_ENV = {
+  SCALP_LADDER_STEPS: '2,2,4,6', SCALP_LADDER_MAX_HOLD_MIN: '1440', SCALP_LADDER_FULL_STEP_MAX_HOLD_MIN: '480',
+  SCALP_LADDER_FULL_STEP_FINAL_LINE_ROE_PCT: '75', SCALP_LADDER_PARTIAL_PCT: '30', SCALP_LADDER_TRAIL_PCT: '0.5',
+  SCALP_LADDER_DELAY_MIN_STEP: '3', SCALP_SHORT_MIN_MOVE_PCT: '0',
+};
+const v5Packages = () => ({live: ladderReplayConfig(scalpLiveExecConfig(V5_LIVE_ENV), {name: 'live'}), testnet: ladderReplayConfig(scalpExecConfig(V7_TN_ENV), {name: 'testnet'})});
+const v5Configs = () => ({live: scalpLiveExecConfig(V5_LIVE_ENV), testnet: scalpExecConfig(V7_TN_ENV)});
+const v6Configs = () => ({live: scalpLiveExecConfig({}), testnet: scalpExecConfig(V7_TN_ENV)});
 
 test('loader reads the KST day files (testnet, real account, rotated) that scalp_journal writes; v1 names alone found nothing', () => {
   const dir = tmp();
@@ -119,13 +125,9 @@ test('replay settings are read from the executor configs (no copies): real accou
   for (const c of [live, tn]) {
     assert.equal(c.management, 'TRADER_LADDER');
     assert.equal(c.tpNetPct, TRADER_LADDER.tpNetPct);
-    assert.equal(c.maxHoldMin, TRADER_LADDER.maxHoldMin);
-    assert.equal(c.fullStepMaxHoldMin, TRADER_LADDER.fullStepMaxHoldMin, '#479: 8 h once every step is filled');
     assert.equal(c.spacingMinPct, 3.0);
     assert.equal(c.spacingAtrMult, TRADER_LADDER.spacingAtrMult);
     assert.equal(c.partialTrail, true);
-    assert.equal(c.partialPct, 30);
-    assert.equal(c.trailPct, 0.5);
     assert.equal(c.runnerMaxHoldMin, 120);
     assert.equal(c.finalLineRoePct, 75);
     assert.equal(c.euShortMinScore, 0, 'EU short floor off by default (2026-12-08; #479 had 80)');
@@ -133,6 +135,10 @@ test('replay settings are read from the executor configs (no copies): real accou
     assert.equal(c.delayAdverse, true);
     assert.equal(c.minScore, 70);
   }
+  // LIVE stays on v7 defaults; TESTNET runs v8 optimal defaults.
+  assert.deepEqual([live.maxHoldMin, live.fullStepMaxHoldMin, live.partialPct, live.trailPct, live.delayMinStep, live.shortMinMovePct], [1440, 480, 30, 0.5, 3, 0]);
+  assert.equal(live.fullStepFinalLineRoePct, undefined);
+  assert.deepEqual([tn.maxHoldMin, tn.fullStepMaxHoldMin, tn.partialPct, tn.trailPct, tn.delayMinStep, tn.shortMinMovePct, tn.fullStepFinalLineRoePct], [960, 240, 20, 0.4, 2, 3.5, 60]);
   assert.equal(live.sessionEuMult, 1.0);
   assert.equal(tn.sessionEuMult, 0.5);
   assert.deepEqual(live.scoreTierMults, {...SCALP_LIVE_SCORE_TIER_MULTS});
@@ -691,22 +697,22 @@ test('v4 report: the package results and the existing alternatives are those of 
   assert.doesNotMatch(sent[0], /undefined|NaN/);
 });
 
-test('v6/v7: a v6 (v5, v4) report is replaced once, 3 minutes after a start (catch-up), with the package SHORT 0.5x and the 숏 1.0배 (이전) alternative', async () => {
-  for (const stored of [6, 5, 4]) {
+test('v6/v7/v8: a v7 (v6, v5, v4) report is replaced once, 3 minutes after a start (catch-up), with the package SHORT 0.5x and the 숏 1.0배 (이전) alternative', async () => {
+  for (const stored of [7, 6, 5, 4]) {
   const dir = tmp();
   try {
     writeDayFixture(dir);
-    // The server's report today: v5 (v4), run at 03:30 KST with signals (the scheduled run of the day is done).
+    // The server's report today: older version, run at 03:30 KST with signals (the scheduled run of the day is done).
     fs.writeFileSync(path.join(dir, DAILY_BACKTEST_FILE), JSON.stringify({lastRunDayKst: '2026-12-08', lastReport: {ok: true, version: stored, dayKst: '2026-12-08', signalsLoaded: 6, replayed: 4, alternatives: []}}));
     let clock = Date.parse('2026-12-08T01:00:00Z');
     const sched = new DailyBacktestScheduler({directory: dir, fetchBars: async (sym, s, e) => barsFor(sym, s, e), now: () => clock, sleep: async ms => { clock += ms; }});
-    assert.equal(DAILY_BACKTEST_VERSION, 7);
+    assert.equal(DAILY_BACKTEST_VERSION, 8);
     assert.equal(sched.opts.catchUpDelayMs, 180_000);
     assert.equal(sched.shouldRunNow(), false, 'not the scheduled run');
     assert.equal(sched.needsCatchUp(), true);
     const rep = await sched.catchUp();
     assert.equal(sched.status().catchUp.reason, 'VERSION');
-    assert.equal(rep.version, 7);
+    assert.equal(rep.version, 8);
     assert.deepEqual(rep.liveConfig.sideMult, {SHORT: 0.5}, 'the real-account package with the executor SHORT cut');
     assert.deepEqual(rep.packages.testnet.config.sideMult, {SHORT: 1}, 'the testnet package without it');
     assert.ok(rep.alternatives.some(a => a.key === 'shortFull' && a.label === '숏 1.0배 (이전)'));
@@ -994,7 +1000,7 @@ test('v6: on both golden replays the default package (SHORT 0.5x from the execut
     const inp = syntheticReplayInput(Number(seed), c.opts);
     let clock = inp.now;
     const sent = [];
-    const sched = new DailyBacktestScheduler({directory: null, fetchBars: inp.fetchBars, sendText: async t => sent.push(t), now: () => clock, sleep: async ms => { clock += ms; }});
+    const sched = new DailyBacktestScheduler({directory: null, getConfigs: v6Configs, fetchBars: inp.fetchBars, sendText: async t => sent.push(t), now: () => clock, sleep: async ms => { clock += ms; }});
     const rep = await sched.runNow({notify: true, signals: inp.signals});
     const old = c.report, oldHalf = old.alternatives.find(a => a.key === 'shortHalf');
     assert.deepEqual(rep.liveConfig.sideMult, {SHORT: 0.5}, seed);
