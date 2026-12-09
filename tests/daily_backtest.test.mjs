@@ -630,8 +630,8 @@ test('v4 report: the package results and the existing alternatives are those of 
   };
   const got = Object.fromEntries(rep.alternatives.map(a => [a.key, [a.trades, a.netUSD, a.all.netUSD, a.independent14d.netUSD]]));
   for (const [k, v] of Object.entries(v3)) assert.deepEqual(got[k], v, k);
-  // v5 appends the four risk-reduction alternatives after the v4 three.
-  assert.deepEqual(rep.alternatives.map(a => a.key).slice(-7), ['shortLastStep4', 'shortHighTier1x', 'shortRiskCombo', 'finalLine60', 'finalLine50', 'size07', 'size07FinalLine60']);
+  // v5 appends the four risk-reduction alternatives after the v4 three, plus two separated short-move audit alternatives.
+  assert.deepEqual(rep.alternatives.map(a => a.key).slice(-9), ['shortLastStep4', 'shortHighTier1x', 'shortRiskCombo', 'finalLine60', 'finalLine50', 'size07', 'size07FinalLine60', 'shortMinMove35Confirmed', 'shortMissingMoveOnly']);
   const ref = rep.alternatives.find(a => a.key === 'shortSteps3');
   for (const key of ['shortLastStep4', 'shortHighTier1x', 'shortRiskCombo']) {
     const a = rep.alternatives.find(x => x.key === key);
@@ -860,7 +860,7 @@ test('v5 report: every v4 value (package summaries, splits, testnet, the 13 exis
     const rep = await sched.runNow({notify: true, signals: inp.signals});
     const added = [];
     assertSuperset(c.report, rep, `seed ${seed}`, added);
-    assert.deepEqual(added, [...RISK_ALT_KEYS], 'only the four new alternatives are new');
+    assert.deepEqual(added, [...RISK_ALT_KEYS, 'shortMinMove35Confirmed', 'shortMissingMoveOnly'], 'only the four risk and two short-move audit alternatives are new');
     assert.equal(c.report.alternatives.length, 13);
     // Every replay row of both packages (no portfolio rules), byte for byte.
     const pk = v5Packages();

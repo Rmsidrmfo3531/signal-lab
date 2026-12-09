@@ -41,6 +41,11 @@ import {TRADER_LADDER,SCALP_MANAGEMENTS,atrPct,ladderSpacing,ladderTpPrice,shoul
 import {SCALP_EXEC_COSTS,scalpExecConfig,scalpLiveExecConfig,scalpAdaptiveLeverage,scalpScoreTierMultiplier,scalpLadderSideMult} from './scalp_executor.mjs';
 
 const KST_MS=9*3600_000,MIN=60_000,HOUR=3600_000,DAY=86400_000,BAR_MS=5*MIN,FUNDING_MS=8*HOUR;
+const finiteMove=v=>v!==null&&v!==undefined&&!(typeof v==='string'&&v.trim()==='')&&Number.isFinite(Number(v))?Number(v):null;
+/** True only when direction is SHORT and movePct is a confirmed finite number strictly below minPct (null/missing is false). */
+export const isShortMoveConfirmedBelow=(s,minPct=3.5)=>{if(s?.direction!=='SHORT')return false;const m=finiteMove(s.movePct);return m!==null&&m<minPct};
+/** True only when direction is SHORT and movePct is missing / non-finite. */
+export const isShortMoveMissing=s=>s?.direction==='SHORT'&&finiteMove(s.movePct)===null;
 export const DAILY_BACKTEST_FILE='daily-backtest-state.json';
 /** Bumped when the loader or the replay changes: a report made by another version is replaced once after a start. */
 export const DAILY_BACKTEST_VERSION=7;
@@ -1169,7 +1174,7 @@ export class DailyBacktestScheduler{
     // (the EU short floor itself was lifted by default on 2026-12-08 with the user's approval; the row shows the other way).
     {key:euFloorAlt.key,label:euFloorAlt.label,cfg:{...base,euShortMinScore:euFloorAlt.euShortMinScore},list:sel.liveEuFloorAlt.signals},
     {key:'shortNoDoubleDown',label:'숏: 코인·BTC 4H 모두 하락이면 금지',cfg:base,filter:s=>!(s.direction==='SHORT'&&s.trend4h==='down'&&s.btcTrend4h==='down')},
-    {key:'shortMinMove35',label:'숏 급변 3.5% 미만 금지',cfg:base,filter:s=>!(s.direction==='SHORT'&&Number(s.movePct)<3.5)},
+    {key:'shortMinMove35',label:'숏 급변 3.5% 미만 금지',cfg:base,filter:s=>!(isShortMoveConfirmedBelow(s,3.5)||isShortMoveMissing(s))},
     // Short risk (2026-12-08, testnet trades since 11-28: 4-step shorts 7 wins +$144 / 7 losses −$1,175; shorts with the
     // largest trend bonus 157 trades PF 0.96; 35 of the 36 S-grade trades were shorts). Replay comparison only, never applied.
     // The short ladder keeps the package's unit (budget / all units of base.steps), as shortSteps3: only the last step's
@@ -1188,6 +1193,9 @@ export class DailyBacktestScheduler{
     {key:'finalLine50',label:'최종선 −50% ROE',cfg:{...base,fullStepFinalLineRoePct:50}},
     {key:'size07',label:'1건 크기 0.7배',cfg:{...base,budgetMult:0.7}},
     {key:'size07FinalLine60',label:'0.7배 + 최종선 −60%',cfg:{...base,budgetMult:0.7,fullStepFinalLineRoePct:60}},
+    // Separated short 3.5% move audit: isolate confirmed <3.5% shorts vs missing-movePct shorts (legacy shortMinMove35 excludes both).
+    {key:'shortMinMove35Confirmed',label:'숏 급변 확인 3.5% 미만 금지',cfg:base,filter:s=>!isShortMoveConfirmedBelow(s,3.5)},
+    {key:'shortMissingMoveOnly',label:'숏 급변 폭 누락만 금지',cfg:base,filter:s=>!isShortMoveMissing(s)},
    ];
    // Every alternative is measured against the package's capital (the budget of $100 is the package's A-grade ladder).
    const capitalUSD=replayCapitalUSD(base);
@@ -1241,6 +1249,13 @@ export class DailyBacktestScheduler{
    }catch(e){exposure={ok:false,reason:'ERROR',error:String(e?.message||e).slice(0,200)};this.log(`EXPOSURE_FAILED ${exposure.error}`)}
    let codeVersion=null;try{codeVersion=this.codeVersion?.()??null}catch{}
 
+   const liveSigs14=sel.live.signals.filter(s=>s.at>=cut.d14);
+   const countShortMoves=sigs=>({
+    totalShorts:sigs.filter(s=>s.direction==='SHORT').length,
+    below35Shorts:sigs.filter(s=>isShortMoveConfirmedBelow(s,3.5)).length,
+    missingMoveShorts:sigs.filter(s=>isShortMoveMissing(s)).length,
+   });
+   const shortMoveStats={d14:countShortMoves(liveSigs14),all:countShortMoves(sel.live.signals)};
    const report={
     ok:true,
     version:DAILY_BACKTEST_VERSION,
@@ -1257,6 +1272,7 @@ export class DailyBacktestScheduler{
     liveConfig:{...publicConfig(pk.live),euMult:pk.live.sessionEuMult,delay34:pk.live.delayAdverse},
     // The base of maxLossPctOfCapital / maxDrawdownPctOfCapital of the package and every alternative (replayCapitalUSD).
     riskCapital:{usd:capitalUSD,maxMarginPct:pk.live.maxMarginPct??null,capShare:pk.live.capShare},
+    shortMoveStats,
     current,window7d,windowAll,
     independent:live.report.independent,
     breakdown14d:live.report.breakdown14d,
@@ -1296,12 +1312,12 @@ export function dailyBacktestView(status){
   independent:p.independent?{current:sum(p.independent.current),windowAll:sum(p.independent.windowAll)}:null}:null;
  return {running:status.running,version:status.version,scheduleKst:status.scheduleKst,lastRunDayKst:status.lastRunDayKst,catchUp:status.catchUp,progress:status.progress,
   lastReport:r?{ok:r.ok,version:r.version,trigger:r.trigger,at:r.at,dayKst:r.dayKst,allDays:r.allDays,windows:r.windows,loader:r.loader?{files:r.loader.files,signals:r.loader.signals}:null,
-   signalsLoaded:r.signalsLoaded,replayed:r.replayed,fetch:r.fetch,liveConfig:r.liveConfig,riskCapital:r.riskCapital??null,current:r.current,window7d:r.window7d,windowAll:r.windowAll,independent:r.independent?{current:r.independent.current,windowAll:r.independent.windowAll}:null,
+   signalsLoaded:r.signalsLoaded,replayed:r.replayed,fetch:r.fetch,liveConfig:r.liveConfig,riskCapital:r.riskCapital??null,shortMoveStats:r.shortMoveStats??null,current:r.current,window7d:r.window7d,windowAll:r.windowAll,independent:r.independent?{current:r.independent.current,windowAll:r.independent.windowAll}:null,
    breakdown14d:r.breakdown14d,packages:{live:pkg(r.packages?.live),testnet:pkg(r.packages?.testnet)},
    alternatives:Array.isArray(r.alternatives)?r.alternatives.map(a=>({key:a.key,label:a.label,trades:a.trades,winRatePct:a.winRatePct,profitFactor:a.profitFactor,netUSD:a.netUSD,
     finalLines:a.finalLines,emergencyStops:a.emergencyStops,finalLineLossUSD:a.finalLineLossUSD,
     maxLossUSD:a.maxLossUSD,maxLossPctOfCapital:a.maxLossPctOfCapital,maxDrawdownUSD:a.maxDrawdownUSD,maxDrawdownPctOfCapital:a.maxDrawdownPctOfCapital,
-    all:a.all?{trades:a.all.trades,netUSD:a.all.netUSD,maxLossPctOfCapital:a.all.maxLossPctOfCapital,maxDrawdownUSD:a.all.maxDrawdownUSD,maxDrawdownPctOfCapital:a.all.maxDrawdownPctOfCapital}:null,
+    all:a.all?{trades:a.all.trades,netUSD:a.all.netUSD,maxLossUSD:a.all.maxLossUSD,maxLossPctOfCapital:a.all.maxLossPctOfCapital,maxDrawdownUSD:a.all.maxDrawdownUSD,maxDrawdownPctOfCapital:a.all.maxDrawdownPctOfCapital}:null,
     independent14d:a.independent14d?{trades:a.independent14d.trades,profitFactor:a.independent14d.profitFactor,netUSD:a.independent14d.netUSD}:null})):[],
    warnings:r.warnings,unsimulated:r.unsimulated}:null};
 }
