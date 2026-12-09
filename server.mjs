@@ -1721,6 +1721,8 @@ async function runRealPanicFlat(confirm){
   runHourKst:3,
   runMinuteKst:30,
   log:(...a)=>console.log('[DAILY_BACKTEST]',...a),
+  // v7: the running commit (header version "YYYY-MM-DD HH:MM KST · sha") kept in the report as its baseline.
+  codeVersion:()=>appVersion.displayVersion,
  });
  setInterval(()=>{void dailyBacktest.tick().catch(e=>console.warn('[DAILY_BACKTEST]',e?.message||'ERROR'))},10*60_000).unref?.();
  setTimeout(()=>{void dailyBacktest.tick().catch(e=>console.warn('[DAILY_BACKTEST]',e?.message||'ERROR'))},120_000).unref?.();
