@@ -108,6 +108,6 @@ export function scalpEventText(e){
  // 취소 대기 (review 2026-12-01): a closed position's stop / take-profit not confirmed cancelled (count only, never ids).
  if(e.type==='CANCEL_FAILED')return `⚠️ ${head} ${side(e)} 청산 뒤 손절·익절 주문${Number(e.count)>0?` ${e.count}건`:''} 취소 확인 안 됨 — 확인 때마다 다시 취소하고, 사라질 때까지 이 종목은 새로 진입하지 않습니다.`;
  if(e.type==='CANCEL_PENDING_DROPPED')return `⚠️ ${head} ${side(e)} 청산 뒤 남은 손절·익절 주문${Number(e.count)>0?` ${e.count}건`:''}을 ${e.reason==='CAP'?'보관 한도를 넘어':'7일 동안 취소 확인하지 못해'} 취소 대기에서 뺐습니다 — 거래소에서 직접 확인해 주세요.`;
- if(['STOP_FAILED','EMERGENCY_CLOSE_FAILED','ENTRY_OUTCOME_UNKNOWN'].includes(e.type))return `⚠️ ${head} ${e.type==='STOP_FAILED'?'손절 주문 실패 — 긴급 청산':e.type==='ENTRY_OUTCOME_UNKNOWN'?'진입 결과 확인 안 됨 — 새 진입 멈춤':'긴급 청산 실패 — 즉시 확인 필요'}${e.reason?` (${scalpReasonKo(e.reason)})`:''}`;
+ if(['STOP_FAILED','EMERGENCY_CLOSE_FAILED','ENTRY_OUTCOME_UNKNOWN'].includes(e.type))return `⚠️ ${head} ${e.type==='STOP_FAILED'?'손절 주문 실패 — 보호 상태 확인 필요':e.type==='ENTRY_OUTCOME_UNKNOWN'?'진입 결과 확인 안 됨 — 새 진입 멈춤':'자동 청산 확인 중 — 거래소 잔량 확인 필요'}${e.reason?` (${scalpReasonKo(e.reason)})`:''}`;
  return null;
 }
