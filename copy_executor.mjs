@@ -211,6 +211,7 @@ export class CopyExecutor{
  #maxLevCache=new Map();
  #marginSetCache=new Map();
  #levSetCache=new Map();
+ #liveFundsPending=null;
  constructor({fileName='copy-store.json',config,client,contractOf,markOf=async()=>null,manualPositions=()=>[],zonesOf=async()=>[],candlesOf=async()=>[],gate=()=>({ok:true}),breaker=()=>null,entryGateRevision=()=>null,isBusy=()=>false,balance=async()=>null,controls=null,directory=null,now=()=>Date.now(),log=()=>{},onEvent=()=>{},auditOrders=false,retryDelaysMs=[2000,5000],retryBudgetMs=30000,goneRecheckMs=1000,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
   Object.assign(this,{config,client,contractOf,markOf,manualPositions,zonesOf,candlesOf,gate,breaker,entryGateRevision,isBusy,balance,controls,now,log,onEvent,retryDelaysMs,retryBudgetMs,goneRecheckMs,sleep});
   this.file=directory?path.join(directory,fileName):null;
@@ -333,11 +334,16 @@ export class CopyExecutor{
  /** status() with fresh numbers for the screen (user 2026-11-14: the real-account page did not update):
   * open positions' PnL from the venue's last price (cached tickers, ~20 s), the balance re-read when
   * older than 15 s. The reconcile (60 s) still owns the quantities and the loss limit. */
- async liveStatus(){
+ async liveStatus({fundsTimeoutMs=2000}={}){
   const open=Object.values(this.store.positions).filter(p=>p.status==='OPEN'&&p.qty>0&&p.avg>0);
-  await Promise.all(open.map(async p=>{try{const m=Number(await Promise.race([this.markOf(p.venueSymbol),new Promise(r=>setTimeout(()=>r(null),3000).unref?.())]));
+  const marks=Promise.all(open.map(async p=>{try{const m=Number(await Promise.race([this.markOf(p.venueSymbol),new Promise(r=>setTimeout(()=>r(null),3000).unref?.())]));
    if(m>0){p.mark=m;p.unrealized=(p.direction==='LONG'?1:-1)*(m-p.avg)*p.qty;p.markAt=this.now()}}catch{}}));
-  if(!this.funds||!(this.now()-(this.funds.at||0)<15000))await this.#readFunds({cache:true});
+  let fundsWait=null;
+  if(!this.funds||!(this.now()-(this.funds.at||0)<15000)){
+   if(!this.#liveFundsPending)this.#liveFundsPending=this.#readFunds({cache:true}).catch(()=>null).finally(()=>{this.#liveFundsPending=null});
+   fundsWait=Promise.race([this.#liveFundsPending,new Promise(r=>setTimeout(()=>r(null),fundsTimeoutMs).unref?.())]);
+  }
+  await Promise.all([marks,fundsWait]);
   return this.status();
  }
  /** One channel message ({id, date (ms), text}); processed one at a time, each id once. */
