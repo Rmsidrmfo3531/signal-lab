@@ -493,9 +493,9 @@ let realTradeStream=null;
 const REAL_TRADE_STREAM_SWITCH=String(process.env.REAL_TRADE_STREAM??'on').trim().toLowerCase()==='off'?'off':'on';
 const realTradeStreamStatus=()=>realTradeStream?realTradeStream.status():{enabled:false,state:REAL_TRADE_STREAM_SWITCH==='off'?'SWITCH_OFF':'UNAVAILABLE'};
 const realScalpClosed=()=>SCALP_LIVE_EXEC.mode==='LIVE'&&scalpLiveExec?scalpLiveExec.store.closed:[];
-async function copyLiveStatus(){const s0=await copyTrader.liveStatus(),s=dailyPnl?{...s0,daily:dailyPnl.status(),settlementRefreshing:Boolean(historyRefresh)}:s0;
+async function copyLiveStatus(){const [s0,liveScalp]=await Promise.all([copyTrader.liveStatus(),scalpLiveExec&&SCALP_LIVE_EXEC.mode==='LIVE'?scalpLiveExec.liveStatus():null]);
+ const s=dailyPnl?{...s0,daily:dailyPnl.status(),settlementRefreshing:Boolean(historyRefresh)}:s0;
  const analytics=buildCopyAnalytics({copyClosed:copyTrader.store.closed,manualClosed:manualLedger?.store.closed??[],scalpClosed:realScalpClosed(),dailyByDay:dailyPnl?.status()?.byDay??null,equityUSD:s0.funds?.equity??null,confirmedOnly:COPY.mode==='LIVE',exchangeCosts:dailyPnl?.costSummary?.()??null});
- const liveScalp=scalpLiveExec&&SCALP_LIVE_EXEC.mode==='LIVE'?await scalpLiveExec.liveStatus():null;
  const extra={analytics,...(manualLedger?{realTradeStream:realTradeStreamStatus()}:{}),...(accountAlerts?{accountAlerts:accountAlerts.status()}:{}),...(realMarginAlert?{marginAlert:realMarginAlert.status()}:{}),...(copyListenerHealth?{listener:copyListenerHealth.status()}:{}),...(realTrailing?{trailing:realTrailing.status()}:{}),...(realSafety?{safety:realSafety.status()}:{}),...(liveScalp?{liveScalp}:{})};
  if(!venuePositionsReader)return {...s,closed:withPnlView(s.closed),...extra};
  const v0=await venuePositionsReader.snapshot(realCopyPositions(),realScalpPositions());
@@ -3727,11 +3727,12 @@ const server=http.createServer(async(req,res)=>{
   }
   // 실매매 screen (read only): positions with prices, closed trades with realized results, summary.
   if(pathname==='/api/live/overview'&&req.method==='GET'){
-   if(hasTestnetBingx)await refreshTestnetBudgetBalance();
-   const [scalp,rawBalance,tnVenue]=await Promise.all([
+   const [,scalp,rawBalance,tnVenue,copy]=await Promise.all([
+    hasTestnetBingx?refreshTestnetBudgetBalance():null,
     SCALP_EXEC.mode==='TESTNET'||scalpExec.store.closed.length||scalpExec.store.open.length?scalpExec.liveStatus():null,
     liveBalanceSnapshot(),
     LIVE.mode!=='LIVE'?readTestnetVenuePositions():null,
+    COPY.enabled||copyTrader.store.closed.length?copyLiveStatus():null,
    ]);
    // One testnet screen (user 2026-11-17): one switch, the shared budget, totals over both strategies. Not for LIVE.
    const testnet=LIVE.mode==='LIVE'?null:(()=>{const eq=Number(scalp?.funds?.equity)>0?Number(scalp.funds.equity):Number(rawBalance?.usd)>0?Math.min(Number(rawBalance.usd),LIVE.balanceCapUSD>0?LIVE.balanceCapUSD:Infinity):null;
@@ -3741,7 +3742,7 @@ const server=http.createServer(async(req,res)=>{
    let liveReadiness=null;if(testnet)try{liveReadiness=readyNotifier.status(readySummary())}catch{}
    // 일일 자동 백테스트 (daily_backtest.mjs): the last report's summaries (no per-trade rows) for the #live scalp details.
    let dailyBacktestScreen=null;if(testnet&&dailyBacktest)try{dailyBacktestScreen=dailyBacktestView(dailyBacktest.status())}catch{}
-   return response(res,200,{readiness:readiness(),copy:COPY.enabled||copyTrader.store.closed.length?await copyLiveStatus():null,scalp,testnet,pumpAlerts,liveReadiness,dailyBacktest:dailyBacktestScreen,...liveOverview({status:live.status(),records:live.store.records.map(r=>({...r,deletable:live.deleteBlock(r)===null})),
+   return response(res,200,{readiness:readiness(),copy,scalp,testnet,pumpAlerts,liveReadiness,dailyBacktest:dailyBacktestScreen,...liveOverview({status:live.status(),records:live.store.records.map(r=>({...r,deletable:live.deleteBlock(r)===null})),
    priceOf:liveRecordPrice,balance,paperTrading:CONFIG.paperTrading})})}
   if(pathname.startsWith('/api/live/')&&req.method==='POST'){
    const body=await bodyJson(req);

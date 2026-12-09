@@ -958,6 +958,7 @@ export function scalpPartialSplit(x){
 }
 
 export class ScalpExecutor{
+ #liveFundsPending=null;
  constructor({config,client=null,contracts=async()=>new Map(),tickers=async()=>[],tickersFresh=null,candles=async()=>[],trendCandles=null,zoneCandles=null,orderflow=null,whaleZones=null,checkCatalyst=null,priceOf=async()=>null,markOf=async()=>null,bookOf=null,
   balance=async()=>null,isBusy=()=>false,gate=()=>({ok:true}),boxRetestEligible=()=>false,directory=null,fileName='scalp-store.json',journalFileName=SCALP_JOURNAL_FILE,signalsFileName=SCALP_SIGNALS_FILE,now=()=>Date.now(),log=()=>{},onEvent=()=>{},budget=null,
   closedCandles=null,scanPriority=null,onBarAlert=null,onCacheJudge=null}){
@@ -4763,10 +4764,15 @@ export class ScalpExecutor{
    skipCounts,
   };
  }
- /** status() with fresh marks for open positions (public BingX price, cached) and a recent balance. */
- async liveStatus(){
-  await Promise.all(this.store.open.filter(p=>p.size>0&&p.avg>0).map(async p=>{const m=pos(await withTimeout(this.markOf(p.venueSymbol),3000));if(m){p.mark=p.tickerPrice=m;p.unrealized=dirOf(p.direction)*(m-p.avg)*p.size;p.markAt=this.now();trackExcursion(p,m,this.now())}}));
-  if(this.client&&!(this.now()-(this.funds?.at||0)<15000))await this.#funds().catch(()=>null);
+ /** status() with fresh marks for open positions (public BingX price, cached) and a recent balance (bounded wait so slow/429 venue reads never stall /api/live/overview). */
+ async liveStatus({fundsTimeoutMs=2000}={}){
+  const marks=Promise.all(this.store.open.filter(p=>p.size>0&&p.avg>0).map(async p=>{const m=pos(await withTimeout(this.markOf(p.venueSymbol),3000));if(m){p.mark=p.tickerPrice=m;p.unrealized=dirOf(p.direction)*(m-p.avg)*p.size;p.markAt=this.now();trackExcursion(p,m,this.now())}}));
+  let fundsWait=null;
+  if(this.client&&!(this.now()-(this.funds?.at||0)<15000)){
+   if(!this.#liveFundsPending)this.#liveFundsPending=this.#funds().catch(()=>null).finally(()=>{this.#liveFundsPending=null});
+   fundsWait=withTimeout(this.#liveFundsPending,fundsTimeoutMs);
+  }
+  await Promise.all([marks,fundsWait]);
   return this.status();
  }
 }
