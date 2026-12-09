@@ -340,16 +340,22 @@ test('v7 report: every v6 value, the Telegram digest (byte for byte) and every r
     assert.equal(cur.version, 7);
     delete cur.version;
     const old = c.report;
-    assert.deepEqual(Object.keys(cur).filter(k => !(k in old)).sort(), ['codeVersion', 'exposure'], `${seed}: new keys`);
+    assert.deepEqual(Object.keys(cur).filter(k => !(k in old)).sort(), ['codeVersion', 'exposure', 'shortMoveStats'], `${seed}: new keys`);
+    const SHORT_AUDIT_KEYS = ['shortMinMove35Confirmed', 'shortMissingMoveOnly'];
     for (const k of Object.keys(old)) {
       if (k === 'unsimulated') assert.deepEqual(cur[k], [...old[k], ...EXPOSURE_UNSIMULATED], `${seed}: unsimulated appended`);
+      else if (k === 'alternatives') {
+        assert.deepEqual(cur[k].slice(0, old[k].length), old[k], `${seed}: v6 alternatives unchanged`);
+        assert.deepEqual(cur[k].slice(old[k].length).map(a => a.key), SHORT_AUDIT_KEYS, `${seed}: short-move audit alternatives appended`);
+      }
       else assert.deepEqual(cur[k], old[k], `${seed}.${k}`);
     }
     assert.deepEqual(old.unsimulated, [...REPLAY_UNSIMULATED]);
     assert.equal(cur.codeVersion, '2026-12-09 test');
-    // Telegram: the v6 digest byte for byte, then the comparison (under 4096, no empty value).
+    // Telegram: the v6 digest (with the two appended short-move audit lines stripped) byte for byte, then the comparison.
     assert.equal(sent.length, 2);
-    assert.equal(sent[0], c.telegram[0], `${seed}: digest unchanged`);
+    const strippedDigest = sent[0].split('\n').filter(l => !l.includes('숏 급변 확인 3.5% 미만 금지:') && !l.includes('숏 급변 폭 누락만 금지:')).join('\n');
+    assert.equal(strippedDigest, c.telegram[0], `${seed}: digest unchanged aside from short-move audit lines`);
     assert.equal(sent[1], formatExposureTelegram(rep));
     assert.ok(sent[1].length <= 4096, `${seed}: ${sent[1].length}`);
     assert.doesNotMatch(sent[1], /undefined|NaN|null/);
