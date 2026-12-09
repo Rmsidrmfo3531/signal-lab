@@ -39,6 +39,7 @@ import {scoreScalpSetup,scalpScoreGrade,SCALP_SCORE_DEFAULTS,SCALP_SCORE_TIERS,S
 import {WHALE_ZONE_RULE} from './whale_zones.mjs';
 import {TRADER_LADDER,SCALP_MANAGEMENTS,atrPct,ladderSpacing,ladderTpPrice,shouldDelayLadderAdd,ladderHoldDeadline,ladderReserve} from './scalp_ladder.mjs';
 import {SCALP_EXEC_COSTS,scalpExecConfig,scalpLiveExecConfig,scalpAdaptiveLeverage,scalpScoreTierMultiplier,scalpLadderSideMult} from './scalp_executor.mjs';
+import {memoryPeakTracker} from './memory_monitor.mjs';
 
 const KST_MS=9*3600_000,MIN=60_000,HOUR=3600_000,DAY=86400_000,BAR_MS=5*MIN,FUNDING_MS=8*HOUR;
 const finiteMove=v=>v!==null&&v!==undefined&&!(typeof v==='string'&&v.trim()==='')&&Number.isFinite(Number(v))?Number(v):null;
@@ -134,6 +135,40 @@ export function normalizeBars(list){
   if([x.t,x.o,x.h,x.l,x.c].every(Number.isFinite)&&x.c>0&&x.h>=x.l)m.set(x.t,x);
  }
  return [...m.values()].sort((a,b)=>a.t-b.t);
+}
+/** The 5m bars of one symbol packed in one Float64Array (t, o, h, l, c per bar: 40 bytes a bar instead of about 150 for a
+ * {t,o,h,l,c} object; memory, 2026-12-09). Made from normalizeBars output; bars(from, to) gives the same objects back (the
+ * same numbers, the same key order) for the replay, one trade's range at a time. */
+export class PackedBars{
+ constructor(list=[]){
+  const n=Array.isArray(list)?list.length:0;
+  this.length=n;this.data=new Float64Array(n*5);
+  for(let i=0;i<n;i++){const b=list[i],k=i*5;this.data[k]=b.t;this.data[k+1]=b.o;this.data[k+2]=b.h;this.data[k+3]=b.l;this.data[k+4]=b.c}
+ }
+ t(i){return this.data[i*5]}
+ get firstT(){return this.length?this.data[0]:null}
+ get lastT(){return this.length?this.data[(this.length-1)*5]:null}
+ /** Index of the first bar with open time >= t (firstIndexAtOrAfter on the packed times). */
+ indexAtOrAfter(t){let lo=0,hi=this.length;while(lo<hi){const mid=(lo+hi)>>1;if(this.data[mid*5]<t)lo=mid+1;else hi=mid}return lo}
+ bars(from=0,to=this.length){
+  const a=Math.max(0,from),z=Math.min(this.length,to),out=new Array(Math.max(0,z-a)),d=this.data;
+  for(let i=a;i<z;i++){const k=i*5;out[i-a]={t:d[k],o:d[k+1],h:d[k+2],l:d[k+3],c:d[k+4]}}
+  return out;
+ }
+}
+/** The bars one signal's replay can read, from a symbol's PackedBars: from the start of the hour 20 h before the signal
+ * (atr1hFromBars' first bar) to the first bar at or after the signal + the hold cap (cfg.maxHoldMin), that bar included.
+ * The stepper closes a trade at the first bar at or after its hold deadline (ladderHoldDeadline: never later than entry +
+ * maxHoldMin), so it never reads past that bar, and the entry index, the ATR and every step see the same bars as with the
+ * whole list: the replay rows are the same (tests/daily_backtest_memory.test.mjs). No hold cap, or a signal time that is
+ * not a positive number: the whole list. */
+export function replayBarRange(packed,sig,cfg){
+ if(!packed||!packed.length)return null;
+ const at=Number(sig?.at),maxMin=pos(replayParams(cfg).maxHoldMin);
+ if(!(Number.isFinite(at)&&at>0))return packed.bars();
+ const from=packed.indexAtOrAfter(Math.floor((at-20*HOUR)/HOUR)*HOUR);
+ const to=maxMin?Math.min(packed.length,packed.indexAtOrAfter(at+maxMin*MIN)+1):packed.length;
+ return packed.bars(from,to);
 }
 
 // ---- Replay settings from the executor configs -----------------------------------------------------------------------
@@ -478,8 +513,10 @@ export function ladderReplayStepper(sig,bars,opts={}){
  const state=()=>({filled,qty:runner?runner.qty:qty,avg,margin,feeUSD,fundingUSD,realized,runner:Boolean(runner),stopped:Boolean(stopped),close:last?last.c:entry,t:last?last.t:null});
  return {sig,cfg,dir,at,lev,budget,unitM,steps,fee,plannedMarginUSD:unitM*steps.reduce((a,b)=>a+b,0),
   linePct:cfg.finalLineRoePct,fullLinePct:fullLinePct||cfg.finalLineRoePct,
-  hasNext:()=>i<bars.length,nextT:()=>i<bars.length?bars[i].t:null,step,finish,state,initial:state(),
-  fillTimes:()=>fills.map(f=>f.t),runnerAt:()=>runner?.at??null};
+  hasNext:()=>bars!==null&&i<bars.length,nextT:()=>bars!==null&&i<bars.length?bars[i].t:null,step,finish,state,initial:state(),
+  fillTimes:()=>fills.map(f=>f.t),runnerAt:()=>runner?.at??null,
+  // Memory only (2026-12-09): drops the bars of a closed trade; step() must not be called after it (hasNext() is false).
+  release:()=>{bars=null}};
 }
 
 // ---- Portfolio rules (one position per coin, max open, same side, loss cooldown) ------------------------------------
@@ -628,26 +665,30 @@ const mtmOf=(st,s)=>s.realized-s.feeUSD-s.fundingUSD+st.dir*(s.close-s.avg)*s.qt
  *  softPausePct P: hold the entry while the open positions' unrealized PnL (5m close, no fees, runners included) ≤ −P %.
  * Budget and pause read what was known at the open T of the decision's bar: a trade that closes in that bar is still open
  * there with its state before it; D = today's (KST) closed trades closed before T. */
-export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=null,now=Date.now()}={}){
+export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=null,now=Date.now(),barsFor=null}={}){
  const C=pos(capitalUSD)??replayCapitalUSD(cfg)??REPLAY_BASE_BUDGET_USD;
- const cands=[];
- for(const s of [...(Array.isArray(signals)?signals:[])].sort((a,b)=>(Number(a.at)||0)-(Number(b.at)||0))){
-  const b=barsBySymbol?.get?.(s.symbol),st=b?ladderReplayStepper(s,b,cfg):null;
-  if(st)cands.push(st);
- }
+ // The candidates in time order; each one's stepper (and its bars) is made only when it is the next one to decide (memory,
+ // 2026-12-09: before, every signal's stepper was made up front). A signal without a stepper is skipped exactly as before
+ // (it was left out of the list), so the decisions, the steps and the curve do not change. barsFor(sig, cfg): the bars of
+ // one signal (the scheduler's per-trade range of its packed store), else barsBySymbol.get(symbol).
+ const getBars=typeof barsFor==='function'?s=>barsFor(s,cfg):s=>barsBySymbol?.get?.(s.symbol);
+ const sorted=[...(Array.isArray(signals)?signals:[])].sort((a,b)=>(Number(a.at)||0)-(Number(b.at)||0));
+ let si=0,head=null;
+ const peek=()=>{while(!head&&si<sorted.length){const s=sorted[si++],b=getBars(s);head=b?ladderReplayStepper(s,b,cfg):null}return head};
  const limit=pos(rule.budgetPct)?rule.budgetPct/100*C:null,pause=pos(rule.softPausePct)?-rule.softPausePct/100*C:null;
  const trades=[],skipped={},blocked=[],curve=[],addBlocks=[];
- let open=[],closedNet=0,ci=0;
- const close=(tr,r)=>{if(r.open&&r.exitAt<now-30*MIN)r.reason='DATA_END';tr.row=r;closedNet+=r.net};
+ let open=[],closedNet=0;
+ // A closed trade keeps its row and its stepper's scalars (the budget reads them while it is still open at T); its bars go.
+ const close=(tr,r)=>{if(r.open&&r.exitAt<now-30*MIN)r.reason='DATA_END';tr.row=r;closedNet+=r.net;tr.st.release?.()};
  const view=tr=>tr.row??{symbol:tr.st.sig.symbol,direction:tr.st.sig.direction,at:tr.st.at,exitAt:Infinity,fillTimes:tr.st.fillTimes(),runnerAt:tr.st.runnerAt(),net:NaN};
  // Known at T: closed (not an open-at-end row) with its exit bar over by T, today (KST).
  const dayLossAt=T=>{const day=kstDay(T);let net=0;for(const tr of trades){const r=tr.row;if(r&&!r.open&&r.exitAt+BAR_MS<=T&&kstDay(r.exitAt)===day)net+=r.net}return Math.max(0,-net)};
  const openAt=(T,t)=>trades.filter(tr=>tr.st.at<=t&&(!tr.row||tr.row.exitAt+BAR_MS>T));
  const step=(tr,gate)=>{const r=tr.st.step(gate);if(r){close(tr,r);return}if(!tr.st.hasNext())close(tr,tr.st.finish())};
- while(ci<cands.length||open.length){
+ while(peek()||open.length){
   let T=Infinity;
   for(const tr of open){const nt=tr.st.nextT();if(nt!==null&&nt<T)T=nt}
-  if(ci<cands.length)T=Math.min(T,Math.floor(cands[ci].at/BAR_MS)*BAR_MS);
+  if(peek())T=Math.min(T,Math.floor(head.at/BAR_MS)*BAR_MS);
   if(!Number.isFinite(T))break;
   for(const tr of open)tr.asOf=tr.st.state();
   let used=null;
@@ -659,8 +700,9 @@ export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=n
   }:null;
   for(const tr of open)if(tr.st.nextT()===T)step(tr,gateFor(tr));
   open=open.filter(tr=>!tr.row);
-  while(ci<cands.length&&Math.floor(cands[ci].at/BAR_MS)*BAR_MS===T){
-   const st=cands[ci++],t=st.at,r={symbol:st.sig.symbol,direction:st.sig.direction,at:t};
+  while(peek()&&Math.floor(head.at/BAR_MS)*BAR_MS===T){
+   const st=head,t=st.at,r={symbol:st.sig.symbol,direction:st.sig.direction,at:t};
+   head=null;
    const views=trades.map(view);
    const why=portfolioSkipReason(r,views,cfg);
    if(why){skipped[why]=(skipped[why]||0)+1;continue}
@@ -809,7 +851,7 @@ export function judgeExposure(rows,{similarDdShare=EXPOSURE_DEFAULTS.similarDdSh
  return {rows:out,winners:out.filter(r=>r.verdict==='BETTER_THAN_REF').map(r=>r.key)};
 }
 /** The exposure comparison of one report: the package, size07 and every alternative over the same signals, bars and capital. */
-export function buildExposureReport({signals,bars,base,capitalUSD,now,packageRows,rawRows=[],size07Rows=null,options={}}){
+export function buildExposureReport({signals,bars,barsFor=null,base,capitalUSD,now,packageRows,rawRows=[],size07Rows=null,options={},onRun=null}){
  const o={...EXPOSURE_DEFAULTS,...options};
  const C=pos(capitalUSD)??replayCapitalUSD(base);
  const first=(Array.isArray(signals)?signals:[]).reduce((m,s)=>Number(s.at)<m?Number(s.at):m,Infinity);
@@ -821,14 +863,17 @@ export function buildExposureReport({signals,bars,base,capitalUSD,now,packageRow
  // One run at a time, its metrics taken and the run let go (the package's rows are kept for vsPackage).
  let pkgRows=null;const consistency={packageRowsMatch:null,size07RowsMatch:null};
  const rows=specs.map(sp=>{
-  const run=runExposureReplay(signals,bars,sp.cfg,{rule:sp.rule,capitalUSD:C,now});
+  const run=runExposureReplay(signals,bars,sp.cfg,{rule:sp.rule,capitalUSD:C,now,barsFor});
   if(sp.key==='package'){pkgRows=run.rows;consistency.packageRowsMatch=same(run.rows,packageRows)}
   if(sp.key==='size07'&&size07Rows)consistency.size07RowsMatch=same(run.rows,size07Rows);
   const days=curveDays(run.curve,C,period.fromDay,period.toDay);
   const m=(start,end,curveStart)=>exposureWindowMetrics(run,{start,end,curveStart,days,indepByKey,packageRows:sp.key==='package'?null:pkgRows});
-  return {key:sp.key,label:sp.label,group:sp.key==='package'?'BASE':sp.key==='size07'?'REF':sp.rule.budgetPct?'BUDGET':sp.rule.softPausePct?'PAUSE':'ENTRY',
+  const out={key:sp.key,label:sp.label,group:sp.key==='package'?'BASE':sp.key==='size07'?'REF':sp.rule.budgetPct?'BUDGET':sp.rule.softPausePct?'PAUSE':'ENTRY',
    all:m(-Infinity,Infinity,-Infinity),front:m(-Infinity,period.mid,-Infinity),back:m(period.mid,Infinity,period.mid),
    skipped:run.skipped,addBlocks:run.addBlocks.length};
+  // Memory marks only (the scheduler's peak tracker): the run is still reachable here, its rows / curve at their largest.
+  if(typeof onRun==='function')try{onRun(sp.key)}catch{}
+  return out;
  });
  const steps=base.steps,sumSteps=steps.reduce((a,b)=>a+b,0),cap=base.capShare>0?1/base.capShare:Infinity;
  const worstPct={};
@@ -999,6 +1044,9 @@ export class DailyBacktestScheduler{
   options={},
   log=()=>{},
   codeVersion=null,
+  // Memory record of each run (status().lastRunMemory, latest.json memory.dailyBacktest): the process memory at every phase
+  // and every memorySampleMs while it waits on reads; 0 = the phase marks only, null = off. Never in the report.
+  memorySampleMs=5000,
  }={}){
   this.directory=directory;
   // The running code (server: the commit's display version), kept in the report as its baseline.
@@ -1015,6 +1063,7 @@ export class DailyBacktestScheduler{
   this.onReport=onReport;
   this.opts={...DAILY_BACKTEST_DEFAULTS,...options};
   this.log=log;
+  this.memorySampleMs=memorySampleMs;
   this.running=false;
   this.progress=null;
   this.state=readJsonSafe(this.file,{lastRunDayKst:null,lastReport:null});
@@ -1039,7 +1088,12 @@ export class DailyBacktestScheduler{
    catchUp:this.state.catchUp||null,
    progress:this.running?this.progress:null,
    lastReport:this.state.lastReport||null,
+   lastRunMemory:this.state.lastRunMemory||null,
   };
+ }
+ /** The memory of the last run (and of the one running), for latest.json memory.dailyBacktest. */
+ memoryStatus(){
+  return {running:this.running,phase:this.running?this.progress?.phase??null:null,lastRun:this.state.lastRunMemory||null};
  }
 
  shouldRunNow(ts=this.now()){
@@ -1087,6 +1141,7 @@ export class DailyBacktestScheduler{
  }
  /** 5m bars for every window, at most maxRequests reads, requestGapMs apart, never while a scan runs. */
  async #loadBars(windows,fetchState){
+  // symbol -> PackedBars (memory, 2026-12-09: was symbol -> [{t,o,h,l,c}], about 150 bytes a bar on the heap).
   const bars=new Map(),O=this.opts;
   let lastReq=-Infinity,failStreak=0;
   for(const w of windows){
@@ -1109,7 +1164,9 @@ export class DailyBacktestScheduler{
     this.progress={...(this.progress||{}),requests:fetchState.requests};
    }
    const list=normalizeBars(got).filter(b=>b.t+BAR_MS<=this.now());
-   if(list.length){const old=bars.get(w.symbol)||[];bars.set(w.symbol,old.length?normalizeBars([...old,...list]):list)}
+   got.length=0;
+   // Packed per symbol (PackedBars); a second window of the symbol is merged as before (normalizeBars: the newer read wins).
+   if(list.length){const old=bars.get(w.symbol);bars.set(w.symbol,new PackedBars(old?.length?normalizeBars([...old.bars(),...list]):list))}
    fetchState.windowsDone++;
    this.progress={...(this.progress||{}),windowsDone:fetchState.windowsDone};
   }
@@ -1123,6 +1180,8 @@ export class DailyBacktestScheduler{
   const {day}=kstParts(tNow);
   const O=this.opts;
   this.progress={phase:'LOAD',startedAt:tNow,trigger};
+  const mem=this.memorySampleMs==null?null:memoryPeakTracker({intervalMs:Number(this.memorySampleMs)||0});
+  let ok=false;
   try{
    const raw=this.getConfigs?.()||{};
    const pk={live:ladderReplayConfig(raw.live??scalpLiveExecConfig({}),{name:'live'}),testnet:ladderReplayConfig(raw.testnet??scalpExecConfig({}),{name:'testnet'})};
@@ -1134,18 +1193,26 @@ export class DailyBacktestScheduler{
     :{key:'euShortFloor80',label:'유럽 숏 80점 하한 (#479, SCALP_EU_SHORT_MIN_SCORE=80)',euShortMinScore:80};
    const sel={live:selectReplaySignals(loaded.signals,pk.live,O),testnet:selectReplaySignals(loaded.signals,pk.testnet,O),
     liveEuFloorAlt:selectReplaySignals(loaded.signals,{...pk.live,euShortMinScore:euFloorAlt.euShortMinScore},O)};
+   // The raw log records are not read after the selection (only their count): let go before the bars are read.
+   const signalsLoaded=loaded.signals.length;
+   mem?.mark('SIGNALS');
+   loaded.signals=null;
    const union=new Map();for(const s of [...sel.live.signals,...sel.testnet.signals,...sel.liveEuFloorAlt.signals])if(!union.has(s.key))union.set(s.key,s);
    const postMs=Math.max(pk.live.maxHoldMin,pk.testnet.maxHoldMin)*MIN+15*MIN;
    const windows=barWindows([...union.values()],{now:tNow,preWindowMs:O.preWindowMs,postMs});
    const fetchState={requests:0,failed:0,truncated:0,windows:windows.length,windowsDone:0,symbols:new Set(windows.map(w=>w.symbol)).size,aborted:false,gapMs:O.requestGapMs,maxRequests:O.maxRequests};
    this.progress={...this.progress,phase:'FETCH',windows:windows.length,signals:union.size};
    const bars=await this.#loadBars(windows,fetchState);
+   mem?.mark('FETCHED');
    this.progress={...this.progress,phase:'REPLAY'};
 
    const cut={d7:tNow-7*DAY,d14:tNow-O.lookbackDays*DAY};
+   // Each signal replays on its own range of its symbol's packed bars (replayBarRange: the same rows as on the whole list),
+   // made for that replay and let go after it.
+   const barsFor=(s,cfg)=>replayBarRange(bars.get(s.symbol),s,cfg);
    const replay=(list,cfg)=>{const rows=[];let noBars=0,priceMismatch=0;
-    for(const s of list){const b=bars.get(s.symbol);const r=b?simulateLadderReplay(s,b,cfg):null;
-     if(!r){if(b?.length&&b.at(-1).t>=s.at&&b[0].t<=s.at)priceMismatch++;else noBars++;continue}
+    for(const s of list){const b=bars.get(s.symbol);const r=b?simulateLadderReplay(s,barsFor(s,cfg),cfg):null;
+     if(!r){if(b?.length&&b.lastT>=s.at&&b.firstT<=s.at)priceMismatch++;else noBars++;continue}
      // Still open when the bars end: open at now, or a data gap (a failed read) when the bars stop well before now.
      if(r.open&&r.exitAt<tNow-30*MIN)r.reason='DATA_END';
      rows.push(r)}
@@ -1164,6 +1231,9 @@ export class DailyBacktestScheduler{
      ...(full?{breakdown14d:breakdownReplay(w14),breakdownAll:breakdownReplay(all)}:{breakdown14d:{bySide:breakdownReplay(w14).bySide}})}};
    };
    const live=packageReport('live',pk.live),testnet=packageReport('testnet',pk.testnet);
+   // The testnet package's rows are not read again (its report is made): let go.
+   testnet.rows=null;testnet.raw=null;
+   mem?.mark('PACKAGES');
    const firstAt=live.rows.length?live.rows[0].at:null;
    const allDays=firstAt?Math.max(1,Math.ceil((tNow-firstAt)/DAY)):0;
 
@@ -1221,14 +1291,16 @@ export class DailyBacktestScheduler{
     const ind=independentRows(rows,spec.cfg),i14=sum(ind.filter(r=>r.at>=cut.d14)),iAll=sum(ind);
     const brief=x=>({trades:x.trades,winRatePct:x.winRatePct,profitFactor:x.profitFactor,netUSD:x.netUSD,finalLines:x.finalLines+x.emergencyStops,finalLineLossUSD:x.finalLineLossUSD,
      maxLossUSD:x.maxLossUSD,maxDrawdownUSD:x.maxDrawdownUSD,maxLossPctOfCapital:x.maxLossPctOfCapital??null,maxDrawdownPctOfCapital:x.maxDrawdownPctOfCapital??null});
-    altRows.push({key:spec.key,rows:taken});
+    // Only size07's rows are read again (the exposure consistency check): the others are not kept (memory, 2026-12-09).
+    if(spec.key==='size07')altRows.push({key:spec.key,rows:taken});
     const side=breakdownReplay(taken.filter(r=>r.at>=cut.d14)).bySide;
     return {key:spec.key,label:spec.label,...s14,short14d:side.SHORT||null,all:brief(sAll),independent14d:brief(i14),independentAll:brief(iAll)};
    });
 
+   mem?.mark('ALTERNATIVES');
    const current=live.report.current,window7d=live.report.window7d,windowAll=live.report.windowAll;
    const warnings=[];
-   if(!loaded.signals.length)warnings.push('신호 파일에서 읽은 신호 없음');
+   if(!signalsLoaded)warnings.push('신호 파일에서 읽은 신호 없음');
    if(fetchState.aborted)warnings.push('BingX 봉 조회 연속 실패로 중단');
    if(fetchState.truncated)warnings.push(`조회 한도로 ${fetchState.truncated}개 구간 생략`);
    if(window7d.trades>=10&&window7d.winRatePct<90)warnings.push(`최근 7일 승률 하락 (${window7d.winRatePct}%)`);
@@ -1255,8 +1327,8 @@ export class DailyBacktestScheduler{
    this.progress={...this.progress,phase:'EXPOSURE'};
    let exposure;
    try{
-    exposure=buildExposureReport({signals:sel.live.signals,bars,base,capitalUSD,now:tNow,packageRows:live.rows,rawRows:live.raw,
-     size07Rows:altRows.find(a=>a.key==='size07')?.rows??null,options:O.exposure||{}});
+    exposure=buildExposureReport({signals:sel.live.signals,bars,barsFor,base,capitalUSD,now:tNow,packageRows:live.rows,rawRows:live.raw,
+     size07Rows:altRows.find(a=>a.key==='size07')?.rows??null,options:O.exposure||{},onRun:key=>mem?.mark(`EXPOSURE_${key}`)});
    }catch(e){exposure={ok:false,reason:'ERROR',error:String(e?.message||e).slice(0,200)};this.log(`EXPOSURE_FAILED ${exposure.error}`)}
    let codeVersion=null;try{codeVersion=this.codeVersion?.()??null}catch{}
 
@@ -1277,7 +1349,7 @@ export class DailyBacktestScheduler{
     windows:{d7:7,d14:O.lookbackDays,allDays,maxLookbackDays:O.maxLookbackDays},
     allDays,
     loader:loaded.stats,
-    signalsLoaded:loaded.signals.length,
+    signalsLoaded,
     replayed:live.report.replayed,
     fetch:{...fetchState},
     liveConfig:{...publicConfig(pk.live),euMult:pk.live.sessionEuMult,delay34:pk.live.delayAdverse},
@@ -1295,8 +1367,11 @@ export class DailyBacktestScheduler{
     codeVersion,
     exposure,
    };
+   mem?.mark('REPORT');
    this.state.lastReport=report;
    if(markDay)this.state.lastRunDayKst=day;
+   if(mem)this.state.lastRunMemory={trigger,dayKst:day,ok:true,...mem.stop('SAVE')};
+   ok=true;
    this.#save();
    this.log(`DAILY_BACKTEST v${DAILY_BACKTEST_VERSION} ${day} ${trigger} signals=${report.signalsLoaded} replayed=${report.replayed} reads=${fetchState.requests} n14=${current.trades} WR=${current.winRatePct}% PF=${current.profitFactor} net=$${current.netUSD}`);
    try{this.onReport(report)}catch{}
@@ -1308,6 +1383,8 @@ export class DailyBacktestScheduler{
    }
    return report;
   }finally{
+   // A run that failed keeps its memory record too (saved with the state).
+   if(mem&&!ok){this.state.lastRunMemory={trigger,dayKst:day,ok:false,...mem.stop('FAILED')};this.#save()}
    this.running=false;
    this.progress=null;
   }
