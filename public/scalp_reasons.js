@@ -41,6 +41,7 @@ const G={
  ZONE_DATA_UNAVAILABLE:['entry','매물대 확인 불가',()=>'4H 또는 1D 캔들을 받지 못해 매물대를 계산하지 못했습니다.'],
  ALREADY_SENT:['entry','이미 주문한 신호',()=>'같은 종목·같은 5분봉·같은 방향 신호는 한 번만 주문합니다.'],
  SPREAD_TOO_WIDE:['entry','호가 스프레드 큼',S=>`매수·매도 호가 차이가 기준 ${n(S.maxSpreadPct)}%보다 넓어 실거래 슬리피지 위험이 큽니다.`],
+ BOOK_UNAVAILABLE:['entry','호가 미확인',()=>'매수·매도 호가를 재조회까지 확인하지 못해 슬리피지 위험을 피해 보류합니다.'],
  // 점수 항목 — scoreScalpSetup (items are in SCORE_ITEMS below)
  SCORE_BELOW_MINIMUM:['score','점수 미달',S=>`8개 항목 100점 만점 점수가 기준 ${n(S.minScore)}점(B급)보다 낮아 진입하지 않았습니다(등급별 비중 ${scoreTierRangesText(S)}).`],
  // 고래 CVD (user 2026-11-25 09:05 "갈색 고래, 보라 고래, 빨강 고래", 09:12 "(나) 진행", 09:20 FireCharts 범례; whale_cvd.mjs):

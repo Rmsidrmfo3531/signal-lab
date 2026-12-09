@@ -214,6 +214,7 @@ const WYCKOFF_SCAN_BUDGET_MS=12_000;
 const RECHECK_REASONS=new Set(['PRICE_DRIFT','TP1_NET_RR_BELOW_MINIMUM']);
 const num=v=>{const n=Number(v);return Number.isFinite(n)?n:null};
 const pos=v=>{const n=Number(v);return Number.isFinite(n)&&n>0?n:null};
+const spreadFromBook=bk=>{const bid=pos(bk?.bid),ask=pos(bk?.ask),mid=bid&&ask?(bid+ask)/2:0;return mid>0&&ask>=bid?(ask-bid)/mid*100:null};
 const posNoStop=(p,cfg)=>fixedExit(p)?false:cfg?.stopLossEnabled===false;
 const orderOf=d=>d?.order??d;
 const r4=x=>Number.isFinite(x)?Math.round(x*1e4)/1e4:null;
@@ -1971,6 +1972,21 @@ export class ScalpExecutor{
   if(trend!==null||higher)this.trendCache.set(symbol,{b,trend,higher});
   return trend;
  }
+ /** Fail-closed book/spread guard for position-increasing orders (new entries & ladder adds; never stops/closes).
+  * Retries once on failure or invalid bid/ask; blocks LIVE if bookOf itself is missing. */
+ async #checkSpread(symbol,venueSymbol,{preBook=null,hasPreBook=false}={}){
+  const maxSpread=Number(this.config.maxSpreadPct)||0;
+  if(!(maxSpread>0))return {ok:true};
+  if(typeof this.bookOf!=='function'){
+   return this.execMode==='LIVE'?{ok:false,reason:'BOOK_UNAVAILABLE',detail:'호가 조회기 미연결'}:{ok:true};
+  }
+  const read=()=>withTimeout(Promise.resolve().then(()=>this.bookOf(symbol,venueSymbol)),2500).catch(()=>null);
+  let spPct=hasPreBook?spreadFromBook(preBook):spreadFromBook(await read());
+  if(spPct===null)spPct=spreadFromBook(await read());
+  if(spPct===null)return {ok:false,reason:'BOOK_UNAVAILABLE',detail:'유효 호가 미확인'};
+  if(spPct>maxSpread)return {ok:false,reason:'SPREAD_TOO_WIDE',detail:`${spPct.toFixed(2)}% > ${maxSpread}%`};
+  return {ok:true,spPct};
+ }
  /** Loss to the stops of the open positions (0 once a stop sits at breakeven or better). */
  #openRisk(){return this.store.open.reduce((t,p)=>{
   if(isLadder(p))return t+ladderHeldRisk(p);
@@ -2077,13 +2093,8 @@ export class ScalpExecutor{
    if(this.execMode==='LIVE'&&this.#liveDayStop(funds))return skip('DAILY_LOSS_LIMIT');
    const lowMargin=this.#accountMarginLow(funds);
    if(lowMargin)return skip('ACCOUNT_MARGIN_RESERVE',lowMargin);
-   if(maxSpread>0&&bk){
-    const bid=pos(bk?.bid),ask=pos(bk?.ask),mid=bid&&ask?(bid+ask)/2:0;
-    if(mid>0&&ask>=bid){
-     const spPct=(ask-bid)/mid*100;
-     if(spPct>maxSpread)return skip('SPREAD_TOO_WIDE',`${spPct.toFixed(2)}% > ${maxSpread}%`);
-    }
-   }
+   const sp=await this.#checkSpread(u.symbol,u.venueSymbol,{preBook:bk,hasPreBook:true});
+   if(!sp.ok)return skip(sp.reason,sp.detail);
    let maxVenueLev=null;
    {const max=Number((det.direction==='SHORT'?levInfo?.maxShortLeverage:levInfo?.maxLongLeverage)??levInfo?.maxLeverage);if(max>0)maxVenueLev=Math.floor(max)}
    if(det.immediatePump&&price>0){
@@ -4030,12 +4041,7 @@ export class ScalpExecutor{
   // the add waits 60 s and is checked again (the final line and the venue stop keep running meanwhile).
   {const low=this.#accountMarginLow(funds);if(low){L.lastReason='ACCOUNT_MARGIN_RESERVE';L.lastDetail=low;L.retryAfterAt=nowTs+60000;return}}
   {const why=this.#ladderRealtimeCap(p,{funds,used,addMargin:qty*price/p.leverage});if(why){L.lastReason='RISK_OR_MARGIN_CAP';L.lastDetail=why;L.retryAfterAt=nowTs+60000;return}}
-  const maxSpread=Number(this.config.maxSpreadPct)||0;
-  if(maxSpread>0&&typeof this.bookOf==='function'){
-   const bk=await withTimeout(Promise.resolve().then(()=>this.bookOf(p.symbol,vs)),2500);
-   const bid=pos(bk?.bid),ask=pos(bk?.ask),mid=bid&&ask?(bid+ask)/2:0,spPct=mid>0&&ask>=bid?(ask-bid)/mid*100:null;
-   if(spPct!==null&&spPct>maxSpread){L.lastReason='SPREAD_TOO_WIDE';L.lastDetail=`${spPct.toFixed(2)}% > ${maxSpread}%`;L.retryAfterAt=nowTs+60000;return}
-  }
+  {const sp=await this.#checkSpread(p.symbol,vs);if(!sp.ok){L.lastReason=sp.reason;L.lastDetail=sp.detail;L.retryAfterAt=nowTs+60000;return}}
   const rawRoom=p.direction==='SHORT'?levInfo?.availableShortVol:levInfo?.availableLongVol;
   const room=typeof rawRoom==='number'||(typeof rawRoom==='string'&&rawRoom.trim()!=='')?num(rawRoom):null;
   if(room!==null&&room>=0&&room<qty){L.lastReason='VENUE_POSITION_LIMIT';L.retryAfterAt=nowTs+60000;return}
