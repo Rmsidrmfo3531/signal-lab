@@ -645,6 +645,9 @@ test('testnet UI shows both 시작 and 종료 times and KST 00:00~23:59 daily tr
 
  const sumHtml=testnetSummaryHTML(st);
  assert.match(sumHtml,/오늘 매매 \(KST 00~24시\)<\/span><strong>6건<\/strong><small>4승 2패 · <b class="paper-profit">\+\$18\.50<\/b><\/small>/);
+ assert.match(sumHtml,/총 손익 \(실현\+미실현\)<\/span><strong class="paper-profit">\+\$93\.00<\/strong>/);
+ const withOpenHtml=testnetSummaryHTML(st,{open:[{usd:-12.5,source:'EXCHANGE'},{usd:2.5,source:'EXCHANGE'}]});
+ assert.match(withOpenHtml,/총 손익 \(실현\+미실현\)<\/span><strong class="paper-profit">\+\$83\.00<\/strong><small>실현 \+\$93\.00 \+ 미실현 −\$10\.00<\/small>/);
  assert.equal(closedCountText({closed:[],scalp:{closed:[]},testnet:{stats:st}},{tn:true}),'오늘 6건(KST) · 총 13건 (최근 0건 표시) · 시험 주문 제외');
 
  setTestnetPage(0);
