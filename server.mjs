@@ -1883,7 +1883,9 @@ const market24=()=>binance('/fapi/v1/ticker/24hr',75000);
 const klines=(symbol,interval,limit=150)=>binance(`/fapi/v1/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}`,interval==='4h'?170000:interval==='1h'?54000:20000);
 // Closed-candle readers (callers that drop the in-progress candle themselves): the WebSocket cache first, else klines().
 const closedKlines=(symbol,interval,limit)=>closedCandlesFirst({cache:KLINE_STREAM_ON?klineCache:null,symbol,interval,limit,now:Date.now(),rest:klines});
-const boxRetestEnabled=!['off','false','0','no'].includes(String(process.env.SCALP_BOX_RETEST??'on').trim().toLowerCase());
+// Box retest is off by default (user 2026-12-10 06:49 "리테스트 박스 … 삭제해줘 잃기만 하는 것 같아": testnet 2 trades, both stops, −$98.7).
+// Only new signals stop; an open box-retest position keeps its stop/target/deadline management. SCALP_BOX_RETEST=on restores it.
+const boxRetestEnabled=['on','true','1','yes'].includes(String(process.env.SCALP_BOX_RETEST??'off').trim().toLowerCase());
 const boxRetestActive=()=>boxRetestEnabled&&scalpClient?.mode==='TESTNET'&&scalpExec.armed&&!live.store.killSwitch&&!live.paused&&!live.updating;
 const boxRetestScanner=createBoxRetestScanner({
  universe:async()=>{
