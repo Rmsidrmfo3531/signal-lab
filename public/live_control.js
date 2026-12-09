@@ -1096,7 +1096,11 @@ export function scalpPositionCardHTML(p,{allowClose=false,budget=null}={}){
  const riskVal=fin(p.riskUSD)?Number(p.riskUSD)*sc:p.riskUSD;
  const scaleBadge=sc<1?`<span class="vp-badge" title="기존 VST 포지션을 기준 자본(${tnUsd(budget?.capitalCapUSD)})에 비례 환산해 표시 (신규 매매는 1:1)">비례환산</span>`:'';
  const lv=p.management==='TRADER_LADDER'?p.ladderView??null:null;
- const nextAdd=p.marketExitPending?null:lv?.nextAdd?.price;
+ const runner=lv?.runner??null;
+ const runnerBadge=runner?`<span class="vp-badge is-runner" title="1차 부분 익절 완료 · 나머지 물량은 본전 스탑 + 트레일링 러너로 진행 중">반익절 러너</span>`:'';
+ const isShort=p.direction==='SHORT';
+ const trailPx=runner&&fin(runner.peakPrice)&&fin(runner.trailPct)?Number(runner.peakPrice)*(isShort?1+Number(runner.trailPct)/100:1-Number(runner.trailPct)/100):null;
+ const nextAdd=p.marketExitPending||runner?null:lv?.nextAdd?.price;
  const showMult=!lv&&Number.isFinite(Number(p.scalpScore?.sizeMult))&&Math.abs(Number(p.scalpScore.sizeMult)-1)>1e-4;
  const grade=p.scalpScore?.grade;
  const gradeClass=['S','A+','A','B+','B'].includes(grade)?' grade-'+grade.toLowerCase().replace('+','-plus'):'';
@@ -1108,11 +1112,12 @@ export function scalpPositionCardHTML(p,{allowClose=false,budget=null}={}){
  const entryChips=!hasCustomWhy&&p.scalpScore?.breakdown?liveScalpReasonHTML(p,{}):'';
  const entryWhyLine=!hasCustomWhy&&(entrySummary||entryChips)?`<p class="copy-rules tn-zone tn-entry-why">진입 이유 · ${entrySummary?`<b>${esc(entrySummary)}</b>`:''}${entrySummary&&entryChips?' · ':''}${entryChips}</p>`:'';
  return `<article class="paper-trade live-position tn-scalp-card${status?' live-warn':''}">
- <header><b>${esc(p.symbol)}</b>${p.trigger==='BOX_RETEST'||p.trigger==='CRIME_RADAR'||p.trigger==='PUMP_ALERT'||p.trigger==='PUMP_FADE_QUICK'||p.trigger==='SWEEP_DIV'||p.kind==='ZONE_REVERSAL'||p.kind==='SWEEP_DIV'?scalpBadge(p.kind,p.trigger,p.pumpQuick?.holdMin):''}${side(p.direction||'LONG')}${scoreBadge}${scaleBadge}${ofJump}<span>${fin(p.leverage)?esc(p.leverage)+'배 교차':'배율 —'} · BingX</span>${status?`<span class="live-state s-${esc(status)}">${esc(LIVE_STATUS[status]??status)}</span>`:''}</header>
+ <header><b>${esc(p.symbol)}</b>${p.trigger==='BOX_RETEST'||p.trigger==='CRIME_RADAR'||p.trigger==='PUMP_ALERT'||p.trigger==='PUMP_FADE_QUICK'||p.trigger==='SWEEP_DIV'||p.kind==='ZONE_REVERSAL'||p.kind==='SWEEP_DIV'?scalpBadge(p.kind,p.trigger,p.pumpQuick?.holdMin):''}${side(p.direction||'LONG')}${runnerBadge}${scoreBadge}${scaleBadge}${ofJump}<span>${fin(p.leverage)?esc(p.leverage)+'배 교차':'배율 —'} · BingX</span>${status?`<span class="live-state s-${esc(status)}">${esc(LIVE_STATUS[status]??status)}</span>`:''}</header>
  <div class="paper-trade-values live-values">
   ${positionMetricsHTML(details)}
-  ${lv?`<span class="tp-cell">익절<b>${px(lv.tpPrice)}</b><small>평단 +${esc(lv.tpNetPct)}% (수수료 뺀)</small></span>
-  ${fin(nextAdd)&&Number(nextAdd)>0?`<span>다음 추매<b>${px(nextAdd)}</b></span>`:''}`:`${p.stopLossEnabled===false?'<span>자동 손절<b>없음</b></span>':`<span>손절가<b>${px(p.stop)}</b>${p.breakevenMoved?'<small>1차 목표 뒤 본전</small>':''}</span>`}
+  ${lv?(runner?`<span>본전 스탑<b>${px(runner.bePrice)}</b><small>반익절 완료 · 추매 종료</small></span>
+  <span class="tp-cell">트레일링 청산<b>${fin(trailPx)?px(trailPx):'—'}</b><small>${fin(runner.peakPrice)?`${isShort?'저점':'고점'} ${px(runner.peakPrice)} 대비 ${esc(runner.trailPct)}%`:`${esc(runner.trailPct)}% 추적`}</small></span>`:`<span class="tp-cell">익절<b>${px(lv.tpPrice)}</b><small>평단 +${esc(lv.tpNetPct)}% (수수료 뺀)</small></span>
+  ${fin(nextAdd)&&Number(nextAdd)>0?`<span>다음 추매<b>${px(nextAdd)}</b></span>`:''}`):`${p.stopLossEnabled===false?'<span>자동 손절<b>없음</b></span>':`<span>손절가<b>${px(p.stop)}</b>${p.breakevenMoved?'<small>1차 목표 뒤 본전</small>':''}</span>`}
   <span class="tp-cell">목표<b>${tgt}</b></span>
   <span>${p.stopLossEnabled===false?'한도 계산 위험':'위험'}<b>${tnUsd(riskVal)}</b></span>`}
  </div>${p.sweepDiv?(()=>{const sw=p.sweepDiv,tierKo=sw.tier==='TOP'?'⭐ 최우수':sw.tier==='STRONG'?'✅ 우수':'✅ 유효',emaKo=sw.belowEma200===true?'EMA200 아래 하락추세':sw.belowEma200===false?'EMA200 위':'';return `<p class="copy-rules tn-zone">스윕·다이버전스 · ${esc(sw.tfLabel||'4H')} ${tierKo}${emaKo?` · ${emaKo}`:''}${fin(sw.rsiPrev)&&fin(sw.rsiNow)?` · RSI ${esc(sw.rsiPrev)}→${esc(sw.rsiNow)}`:''}${fin(sw.sweepLevel)?` · 기준선 ${px(sw.sweepLevel)}`:''}${fin(sw.riskPct)?` · 손절 +${esc(Number(sw.riskPct).toFixed(2))}%`:''} · 2R 고정 익절</p>`})():''}${p.twoPct?(()=>{const sh=p.direction==='SHORT',tpLbl=p.twoPct.tpSource==='ATH_BREAKOUT_RR'?'신고점 돌파 목표':p.twoPct.tpSource==='ATL_BREAKDOWN_RR'?'신저점 이탈 목표':sh?'일봉(1D) 지지':'일봉(1D) 저항';return `<p class="copy-rules tn-zone">15m 2% 매매법 · 기준 ${sh?'음봉':'양봉'} ${fin(p.twoPct.baseCandle?.bodyPct)?`${sh?'−':'+'}${esc(Number(p.twoPct.baseCandle.bodyPct).toFixed(1))}%`:'—'}${fin(p.twoPct.stopDistPct)?` · ${sh?'윗꼬리':'아래꼬리'} 손절 ${sh?'+':'−'}${esc(Number(p.twoPct.stopDistPct).toFixed(2))}%`:''} · ${tpLbl}${fin(p.twoPct.netRR)?` · 손익비 1:${esc(Number(p.twoPct.netRR).toFixed(2))}`:''}</p>`})():''}${p.kind==='ZONE_REVERSAL'&&p.zone?.tf?`<p class="copy-rules tn-zone">매물대 반전 · ${esc(String(p.zone.tf).toUpperCase())} 매물대 ${px(p.zone.low)}~${px(p.zone.high)}${fin(p.zone.sharePct)?` · 거래량 ${esc(Number(p.zone.sharePct).toFixed(1))}% · ${esc(p.zone.rank)}위`:''}${fin(p.zone.distPct)&&p.zone.distPct>0?` · ${esc(Number(p.zone.distPct).toFixed(2))}% 거리`:''}</p>`:''}${entryWhyLine}
