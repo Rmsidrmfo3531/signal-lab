@@ -524,8 +524,8 @@ export const SCALP_LIVE_CONFIRM_TOKEN='REAL_MONEY_SCALP';
 // shortSizeMult (user 2026-12-08 23:45 "1번(실계좌만 숏 0.5배)으로 진행", daily backtest v5 shortHalf: net 289.5 -> 220.2,
 // PF 1.68 -> 1.88, worst trade −54.2 -> −32.6, MDD −62.2 -> −36.6): a real-account SHORT ladder's budget x 0.5 (every step).
 export const SCALP_LIVE_DEFAULTS=Object.freeze({management:SCALP_MANAGEMENTS.LADDER,capitalBasis:'AVAILABLE',balanceCapUSD:2500,maxMarginPct:40,maxTotalMarginPct:90,shortSizeMult:0.5});
-export const SCALP_LIVE_SCORE_TIER_MULTS=Object.freeze({B:0.5,'B+':0.75,A:1.0,'A+':1.25,S:1.0});
-export const SCALP_LIVE_LADDER_STEPS=Object.freeze([1,2,3,6]);
+export const SCALP_LIVE_SCORE_TIER_MULTS=Object.freeze({B:0.5,'B+':0.75,A:1.0,'A+':1.25,S:1.4});
+export const SCALP_LIVE_LADDER_STEPS=Object.freeze([2,2,4,6]);
 /** SCALP_LIVE_CAPITAL_BASIS: AVAILABLE (default; the free margin now) or EQUITY (the account equity). Anything else = AVAILABLE,
  * never more than the equity basis. */
 export function scalpLiveCapitalBasis(value){
@@ -563,7 +563,7 @@ function parseLadderSteps(raw,fallback){
 export const SCALP_LIVE_SIZING_ENV=Object.freeze(`SCALP_LIVE_MANAGEMENT SCALP_LIVE_CAPITAL_BASIS SCALP_LIVE_CAPITAL_CAP_USD SCALP_LIVE_MAX_MARGIN_PCT SCALP_LIVE_MAX_TOTAL_MARGIN_PCT SCALP_LIVE_SHORT_SIZE_MULT
  SCALP_LIVE_TARGET_MARGIN_PCT SCALP_LIVE_MIN_SCORE SCALP_LIVE_MAX_OPEN SCALP_LIVE_MAX_SAME_SIDE SCALP_LIVE_MAX_OPEN_WHEN_ADDING SCALP_LIVE_DAILY_REALIZED_LOSS_PCT SCALP_LIVE_DAILY_LOSS_PCT SCALP_LIVE_HARD_STOP_ROE_PCT SCALP_LIVE_MIN_FREE_MARGIN_PCT
  SCALP_LIVE_MAX_SPREAD_PCT SCALP_LIVE_PRE_FUNDING_WINDOW_MIN SCALP_LIVE_PRE_FUNDING_EXTREME_PCT SCALP_LIVE_SCALE_IN_MARKET_FALLBACK SCALP_LIVE_SCALE_IN_RETRY_SLIP_PCT SCALP_LIVE_PUMP_ALERTS
- SCALP_LIVE_LADDER_STEPS SCALP_LIVE_LADDER_SPACING_MIN_PCT SCALP_LIVE_LADDER_SPACING_ATR_MULT SCALP_LIVE_LADDER_CAP_SHARE SCALP_LIVE_LADDER_TP_PCT SCALP_LIVE_LADDER_PARTIAL_TRAIL SCALP_LIVE_LADDER_PARTIAL_PCT SCALP_LIVE_LADDER_TRAIL_PCT SCALP_LIVE_FULL_STEP_FINAL_LINE_ROE_PCT SCALP_LIVE_SHORT_MIN_MOVE_PCT SCALP_LIVE_CRIME_GUARD SCALP_LIVE_SESSION_EU_MULT SCALP_LADDER_PARTIAL_PCT SCALP_LADDER_TRAIL_PCT SCALP_LADDER_RUNNER_MAX_HOLD_MIN
+ SCALP_LIVE_LADDER_STEPS SCALP_LIVE_LADDER_SPACING_MIN_PCT SCALP_LIVE_LADDER_SPACING_ATR_MULT SCALP_LIVE_LADDER_CAP_SHARE SCALP_LIVE_LADDER_TP_PCT SCALP_LIVE_LADDER_PARTIAL_TRAIL SCALP_LIVE_LADDER_PARTIAL_PCT SCALP_LIVE_LADDER_TRAIL_PCT SCALP_LIVE_LADDER_MAX_HOLD_MIN SCALP_LIVE_LADDER_FULL_STEP_MAX_HOLD_MIN SCALP_LIVE_LADDER_DELAY_MIN_STEP SCALP_LIVE_FULL_STEP_FINAL_LINE_ROE_PCT SCALP_LIVE_SHORT_MIN_MOVE_PCT SCALP_LIVE_CRIME_GUARD SCALP_LIVE_SESSION_EU_MULT SCALP_LADDER_PARTIAL_PCT SCALP_LADDER_TRAIL_PCT SCALP_LADDER_RUNNER_MAX_HOLD_MIN
  SCALP_STOP_LOSS SCALP_EMERGENCY_STOP_ROE_PCT SCALP_LADDER_FULL_STEP_FINAL_LINE_ROE_PCT SCALP_LADDER_SPACING_MIN_PCT SCALP_LADDER_TP_PCT SCALP_LADDER_MAX_HOLD_MIN SCALP_LADDER_FULL_STEP_MAX_HOLD_MIN SCALP_LADDER_DELAY_MIN_STEP SCALP_LADDER_MAKER_WAIT_MS SCALP_LEVERAGE SCALP_ADAPTIVE_LEVERAGE
  SCALP_MIN_SCORE SCALP_EU_SHORT_MIN_SCORE SCALP_SHORT_MIN_MOVE_PCT SCALP_CRIME_GUARD SCALP_SCORE_TIERS SCALP_SCORE_TIER_SIZING SCALP_SESSION_WEIGHTING SCALP_SESSION_EU_MULT SCALP_SESSION_US_MULT SCALP_MAKER_ENTRY SCALP_MAKER_EXIT SCALP_RISK_PCT SCALP_CATALYST_GUARD`.split(/\s+/).filter(Boolean));
 
@@ -572,13 +572,14 @@ export const SCALP_LIVE_SIZING_ENV=Object.freeze(`SCALP_LIVE_MANAGEMENT SCALP_LI
 export function scalpLiveExecConfig(env=process.env){
  const base=scalpExecConfig({...env,SCALP_EXEC_MODE:'TESTNET'});
  const n=(k,d,lo,hi)=>{const v=Number(env[k]);return env[k]!==undefined&&env[k]!==''&&Number.isFinite(v)&&v>=lo&&v<=hi?v:d};
+ const hasEnv=k=>env[k]!==undefined&&String(env[k]).trim()!=='';
  const raw=String(env.SCALP_LIVE_MODE??'').trim().toUpperCase();
  const confirmed=String(env.SCALP_LIVE_CONFIRM??'').trim()===SCALP_LIVE_CONFIRM_TOKEN;
  const wantLive=raw==='LIVE';
  const mode=wantLive&&confirmed?'LIVE':'OFF';
  const refused=wantLive&&!confirmed?'LIVE_CONFIRM_REQUIRED':(raw===''||raw==='OFF'||raw==='LIVE'?null:'MODE_INVALID');
  const management=scalpLiveManagementOf(env.SCALP_LIVE_MANAGEMENT);
- const hasBaseSpacing=env.SCALP_LADDER_SPACING_MIN_PCT!==undefined&&String(env.SCALP_LADDER_SPACING_MIN_PCT).trim()!=='';
+ const hasBaseSpacing=hasEnv('SCALP_LADDER_SPACING_MIN_PCT');
  return {
   ...base,
   mode,
@@ -625,23 +626,22 @@ export function scalpLiveExecConfig(env=process.env){
   // so a typo never makes it larger. On new entries only: an open ladder keeps the unit it was planned with.
   ladderShortSizeMult:n('SCALP_LIVE_SHORT_SIZE_MULT',SCALP_LIVE_DEFAULTS.shortSizeMult,0.1,1),
   scoreTierMults:{...SCALP_LIVE_SCORE_TIER_MULTS},
-  // Chronological 349-signal portfolio backtest (10d, H1/H2/leave-one-out verified):
-  // steps [2,2,4,6] (1:1:2:3, 14u) + spacing >= 3.0% / 1.1x ATR(1H) cuts MDD 44.5% -> 21.1% and lifts PF 2.48 -> 3.95.
+  // LIVE defaults stay pinned to the proven [2,2,4,6] · 24h/8h · 30%/0.5% · FL-75% · D3 · SM0 package while TESTNET verifies v8.
   ladderSteps:parseLadderSteps(env.SCALP_LIVE_LADDER_STEPS,SCALP_LIVE_LADDER_STEPS),
   ladderSpacingMinPct:n('SCALP_LIVE_LADDER_SPACING_MIN_PCT',hasBaseSpacing?base.ladderSpacingMinPct:3.0,.3,10),
   ladderSpacingAtrMult:n('SCALP_LIVE_LADDER_SPACING_ATR_MULT',1.1,0.5,3),
-  // Backtest-validated LIVE profit-maximization package (296-signal 5m replay: +120% net, PF 3.59 -> 5.6+, identical FL=2 & maxLoss):
-  // TP1 0.8%, 30% partial TP1 + 70% fee-net breakeven runner with 0.5% trailing stop, and EU session 1.0x (97.5% WR, FL=0).
   ladderTpNetPct:n('SCALP_LIVE_LADDER_TP_PCT',0.8,0.1,5),
   ladderPartialTrail:!['off','false','0','no'].includes(String(env.SCALP_LIVE_LADDER_PARTIAL_TRAIL??'on').trim().toLowerCase()),
-  ladderPartialPct:n('SCALP_LIVE_LADDER_PARTIAL_PCT',20,10,80),
-  ladderTrailPct:n('SCALP_LIVE_LADDER_TRAIL_PCT',0.4,0.2,5),
-  ladderFullStepFinalLineRoePct:n('SCALP_LIVE_FULL_STEP_FINAL_LINE_ROE_PCT',base.ladderFullStepFinalLineRoePct,20,95),
-  shortMinMovePct:n('SCALP_LIVE_SHORT_MIN_MOVE_PCT',base.shortMinMovePct,0,20),
+  ladderPartialPct:n('SCALP_LIVE_LADDER_PARTIAL_PCT',30,10,80),
+  ladderTrailPct:n('SCALP_LIVE_LADDER_TRAIL_PCT',0.5,0.2,5),
+  ladderMaxHoldMin:n('SCALP_LIVE_LADDER_MAX_HOLD_MIN',hasEnv('SCALP_LADDER_MAX_HOLD_MIN')?base.ladderMaxHoldMin:1440,60,10080),
+  ladderFullStepMaxHoldMin:n('SCALP_LIVE_LADDER_FULL_STEP_MAX_HOLD_MIN',hasEnv('SCALP_LADDER_FULL_STEP_MAX_HOLD_MIN')?base.ladderFullStepMaxHoldMin:480,0,10080),
+  ladderDelayMinStep:n('SCALP_LIVE_LADDER_DELAY_MIN_STEP',3,2,4),
+  ladderFullStepFinalLineRoePct:n('SCALP_LIVE_FULL_STEP_FINAL_LINE_ROE_PCT',base.emergencyStopRoePct,20,95),
+  shortMinMovePct:n('SCALP_LIVE_SHORT_MIN_MOVE_PCT',0,0,20),
   crimeGuardMode:crimeGuardModeOf(env.SCALP_LIVE_CRIME_GUARD,'observe'),
   sessionEuMult:n('SCALP_LIVE_SESSION_EU_MULT',1.0,0.25,1.5),
-  // TRADER_LADDER by default since 2026-12-01 (the testnet's ladder, final line, 16 h hold, the same parameters through the
-  // same code); SCALP_LIVE_MANAGEMENT=CURRENT goes back. liveLadder is set here only, so a hand-built config never ladders live.
+  // TRADER_LADDER by default since 2026-12-01; SCALP_LIVE_MANAGEMENT=CURRENT goes back. liveLadder is set here only.
   liveLadder:management===SCALP_MANAGEMENTS.LADDER,
   management,
  };
@@ -4073,7 +4073,7 @@ export class ScalpExecutor{
   if(!fresh.avg||Math.abs(fresh.size-L.size)>stepQ/2){L.lastReason='POSITION_CHANGED';return}
   const price=pos(fresh.mark)??mark;
   if(dir*(price-next.level)>0){L.lastReason='PRICE_OUTSIDE_BAND';return}
-  const delayMinStep=Number(this.config.ladderDelayMinStep??2);
+  const delayMinStep=Number(this.config.ladderDelayMinStep??(this.execMode==='LIVE'?3:2));
   if(this.config.ladderDelayAdverse!==false&&L.filled+1>=delayMinStep){
    const [bars5m,ofSnap]=await Promise.all([
     typeof this.candles==='function'?withTimeout(Promise.resolve().then(()=>this.candles(p.symbol,'5m',2)),2000).catch(()=>null):null,
@@ -4929,8 +4929,8 @@ export class ScalpExecutor{
     ladderShortSizeMult:this.execMode==='LIVE'?scalpLadderSideMult(c,'SHORT'):1,ladderSpacingMinPct:c.ladderSpacingMinPct??TRADER_LADDER.spacingMinPct,ladderSpacingAtrMult:c.ladderSpacingAtrMult??TRADER_LADDER.spacingAtrMult,
     ladderTpNetPct:c.ladderTpNetPct??TRADER_LADDER.tpNetPct,pumpLadderTpNetPct:c.pumpLadderTpNetPct??2,ladderMaxHoldMin:c.ladderMaxHoldMin??TRADER_LADDER.maxHoldMin,ladderMaxHoldHours:+((c.ladderMaxHoldMin??TRADER_LADDER.maxHoldMin)/60).toFixed(1),
     ladderFullStepMaxHoldHours:+((c.ladderFullStepMaxHoldMin??TRADER_LADDER.fullStepMaxHoldMin)/60).toFixed(1),euShortMinScore:Number(c.euShortMinScore)||0,
-    shortMinMovePct:Number(c.shortMinMovePct)||0,crimeGuardMode:c.crimeGuardMode??'off',crimeGuardMinScore:Number(c.crimeGuardMinScore)||75,ladderDelayMinStep:Number(c.ladderDelayMinStep??2),
-    ladderFinalLineRoePct:c.emergencyStopRoePct??75,ladderFullStepFinalLineRoePct:c.ladderFullStepFinalLineRoePct??TRADER_LADDER.fullStepFinalLineRoePct,ladderZoneTouchPct:TRADER_LADDER.zoneTouchPct,ladderZoneMinRejections:TRADER_LADDER.zoneMinRejections,ladderZoneBoost:TRADER_LADDER.zoneBoost,ladderSource:{...TRADER_LADDER.source}},
+    shortMinMovePct:Number(c.shortMinMovePct)||0,crimeGuardMode:c.crimeGuardMode??'off',crimeGuardMinScore:Number(c.crimeGuardMinScore)||75,ladderDelayMinStep:Number(c.ladderDelayMinStep??(this.execMode==='LIVE'?3:2)),
+    ladderFinalLineRoePct:c.emergencyStopRoePct??75,ladderFullStepFinalLineRoePct:c.ladderFullStepFinalLineRoePct??(this.execMode==='LIVE'?(c.emergencyStopRoePct??75):TRADER_LADDER.fullStepFinalLineRoePct),ladderZoneTouchPct:TRADER_LADDER.zoneTouchPct,ladderZoneMinRejections:TRADER_LADDER.zoneMinRejections,ladderZoneBoost:TRADER_LADDER.zoneBoost,ladderSource:{...TRADER_LADDER.source}},
    pumpWatch:[...this.pumpWatch.values()].map(w=>({symbol:w.symbol,direction:w.direction,until:w.until,tries:w.tries,lastReason:w.lastReason??null})),
    pumpQuickQueue:[...this.quickQueue.values()].map(q=>({symbol:q.symbol,direction:q.direction,alertAt:q.alertAt})),
    // 취소 대기 per coin (no order ids): new entries on these coins wait until the venue no longer lists the orders.

@@ -17,20 +17,13 @@ const H = 3600_000, M = 60_000;
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
 // Made by main 46dfad9 (DAILY_BACKTEST_VERSION 7) before this change, through DailyBacktestScheduler.runNow.
 const GOLDEN = JSON.parse(fs.readFileSync(new URL('./fixtures/daily_backtest_v7_golden.json', import.meta.url), 'utf8'));
-const V7_LIVE_ENV = {
-  SCALP_LIVE_LADDER_STEPS: '2,2,4,6', SCALP_LADDER_MAX_HOLD_MIN: '1440', SCALP_LADDER_FULL_STEP_MAX_HOLD_MIN: '480',
-  SCALP_LIVE_FULL_STEP_FINAL_LINE_ROE_PCT: '75', SCALP_LIVE_LADDER_PARTIAL_PCT: '30', SCALP_LIVE_LADDER_TRAIL_PCT: '0.5',
-  SCALP_LADDER_DELAY_MIN_STEP: '3', SCALP_LIVE_SHORT_MIN_MOVE_PCT: '0',
-};
+// LIVE defaults are unchanged from v7; only TESTNET moved to v8, so pin testnet to v7 for the historical v7 golden.
 const V7_TN_ENV = {
   SCALP_LADDER_STEPS: '2,2,4,6', SCALP_LADDER_MAX_HOLD_MIN: '1440', SCALP_LADDER_FULL_STEP_MAX_HOLD_MIN: '480',
   SCALP_LADDER_FULL_STEP_FINAL_LINE_ROE_PCT: '75', SCALP_LADDER_PARTIAL_PCT: '30', SCALP_LADDER_TRAIL_PCT: '0.5',
   SCALP_LADDER_DELAY_MIN_STEP: '3', SCALP_SHORT_MIN_MOVE_PCT: '0',
 };
-const v7Configs = () => ({
-  live: {...scalpLiveExecConfig(V7_LIVE_ENV), scoreTierMults: {B: 0.5, 'B+': 0.75, A: 1.0, 'A+': 1.25, S: 1.4}},
-  testnet: scalpExecConfig(V7_TN_ENV),
-});
+const v7Configs = () => ({live: scalpLiveExecConfig({}), testnet: scalpExecConfig(V7_TN_ENV)});
 
 test('v7 golden: the whole report and both Telegram messages are byte for byte those of main before the memory change (5 cases: gaps, failed reads, small pages)', async () => {
   assert.match(GOLDEN.madeBy, /46dfad9/);

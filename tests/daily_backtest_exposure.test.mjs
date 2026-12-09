@@ -10,7 +10,6 @@ import {
   EXPOSURE_UNSIMULATED,
   EXPOSURE_DEFAULTS,
   defaultReplayPackages,
-  ladderReplayConfig,
   selectReplaySignals,
   simulateLadderReplay,
   ladderReplayStepper,
@@ -27,7 +26,6 @@ import {
   splitTelegramText,
   kstParts,
 } from '../daily_backtest.mjs';
-import {scalpExecConfig, scalpLiveExecConfig} from '../scalp_executor.mjs';
 import {ladderReserve, planLadder, ladderTpPrice} from '../scalp_ladder.mjs';
 import {syntheticReplayInput} from './fixtures/daily_backtest_synthetic.mjs';
 
@@ -36,22 +34,7 @@ const T0 = Date.parse('2026-12-07T01:00:00Z'); // 10:00 KST (ASIA); KST midnight
 const NOW = T0 + 40 * H;
 const C = 312.5, TAKER = 0.0006, RES = 0.0004, UNIT = 100 / 14; // A ladder 2·2·4·6 = $100
 const near = (a, b, msg, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps, `${msg}: ${a} vs ${b}`);
-const V7_LIVE_ENV = {
-  SCALP_LIVE_LADDER_STEPS: '2,2,4,6', SCALP_LADDER_MAX_HOLD_MIN: '1440', SCALP_LADDER_FULL_STEP_MAX_HOLD_MIN: '480',
-  SCALP_LIVE_FULL_STEP_FINAL_LINE_ROE_PCT: '75', SCALP_LIVE_LADDER_PARTIAL_PCT: '30', SCALP_LIVE_LADDER_TRAIL_PCT: '0.5',
-  SCALP_LADDER_DELAY_MIN_STEP: '3', SCALP_LIVE_SHORT_MIN_MOVE_PCT: '0',
-};
-const V7_TN_ENV = {
-  SCALP_LADDER_STEPS: '2,2,4,6', SCALP_LADDER_MAX_HOLD_MIN: '1440', SCALP_LADDER_FULL_STEP_MAX_HOLD_MIN: '480',
-  SCALP_LADDER_FULL_STEP_FINAL_LINE_ROE_PCT: '75', SCALP_LADDER_PARTIAL_PCT: '30', SCALP_LADDER_TRAIL_PCT: '0.5',
-  SCALP_LADDER_DELAY_MIN_STEP: '3', SCALP_SHORT_MIN_MOVE_PCT: '0',
-};
-const v7Configs = () => ({
-  live: {...scalpLiveExecConfig(V7_LIVE_ENV), scoreTierMults: {B: 0.5, 'B+': 0.75, A: 1.0, 'A+': 1.25, S: 1.4}},
-  testnet: scalpExecConfig(V7_TN_ENV),
-});
-const v7Packages = () => { const c = v7Configs(); return {live: ladderReplayConfig(c.live, {name: 'live'}), testnet: ladderReplayConfig(c.testnet, {name: 'testnet'})}; };
-const live = () => v7Packages().live;
+const live = () => defaultReplayPackages().live;
 /** A prepared signal (selectReplaySignals shape): entry 100, leverage 10, spacing 3 %, A grade (LONG $100, SHORT 0.5x $50). */
 const sig = (symbol, direction, at, extra = {}) => ({symbol, direction, at, entry: 100, leverage: 10, spacingPct: 3, spacingSource: 'TEST', sizeMult: 1, score: 82, grade: 'A', ...extra});
 const bar = (t, o, h, l, c) => ({t, o, h, l, c});
@@ -347,6 +330,15 @@ test('v7 report: every v6 value, the Telegram digest (byte for byte) and every r
   assert.equal(DAILY_BACKTEST_VERSION, 8);
   assert.match(GOLDEN.madeBy, /435edf73b66744e12c0a36e87e2879edbbc08936 \(DAILY_BACKTEST_VERSION 6\)/);
   assert.deepEqual(Object.keys(GOLDEN.cases).sort(), ['20261208', '4242', '777']);
+  const {scalpExecConfig, scalpLiveExecConfig} = await import('../scalp_executor.mjs');
+  const {ladderReplayConfig} = await import('../daily_backtest.mjs');
+  const V7_TN_ENV = {
+    SCALP_LADDER_STEPS: '2,2,4,6', SCALP_LADDER_MAX_HOLD_MIN: '1440', SCALP_LADDER_FULL_STEP_MAX_HOLD_MIN: '480',
+    SCALP_LADDER_FULL_STEP_FINAL_LINE_ROE_PCT: '75', SCALP_LADDER_PARTIAL_PCT: '30', SCALP_LADDER_TRAIL_PCT: '0.5',
+    SCALP_LADDER_DELAY_MIN_STEP: '3', SCALP_SHORT_MIN_MOVE_PCT: '0',
+  };
+  const v7Configs = () => ({live: scalpLiveExecConfig({}), testnet: scalpExecConfig(V7_TN_ENV)});
+  const v7Pk = () => { const c = v7Configs(); return {live: ladderReplayConfig(c.live, {name: 'live'}), testnet: ladderReplayConfig(c.testnet, {name: 'testnet'})}; };
   for (const [seed, c] of Object.entries(GOLDEN.cases)) {
     const inp = syntheticReplayInput(Number(seed), c.opts);
     let clock = inp.now;
@@ -377,7 +369,7 @@ test('v7 report: every v6 value, the Telegram digest (byte for byte) and every r
     assert.ok(sent[1].length <= 4096, `${seed}: ${sent[1].length}`);
     assert.doesNotMatch(sent[1], /undefined|NaN|null/);
     // Every base replay row of both packages, byte for byte.
-    const pk = v7Packages(), recs = inp.signals.map(s => ({kind: 'MOVE_REVERSAL', venue: 'TESTNET', ...s}));
+    const pk = v7Pk(), recs = inp.signals.map(s => ({kind: 'MOVE_REVERSAL', venue: 'TESTNET', ...s}));
     for (const name of ['live', 'testnet']) {
       const rows = [];
       for (const s of selectReplaySignals(recs, pk[name]).signals) rows.push(simulateLadderReplay(s, await inp.fetchBars(s.symbol, s.at - 16 * H, s.at + 30 * H), pk[name]));
@@ -387,7 +379,7 @@ test('v7 report: every v6 value, the Telegram digest (byte for byte) and every r
     const x = rep.exposure;
     assert.equal(x.ok, true);
     assert.deepEqual(x.consistency, {packageRowsMatch: true, size07RowsMatch: true});
-    assert.deepEqual(x.rows.map(r => r.key), ['package', ...exposureAltSpecs(v7Packages().live).map(s => s.key)]);
+    assert.deepEqual(x.rows.map(r => r.key), ['package', ...exposureAltSpecs(defaultReplayPackages().live).map(s => s.key)]);
     const P = x.rows[0], R = x.rows[1], s07 = rep.alternatives.find(a => a.key === 'size07');
     assert.deepEqual([P.all.trades, P.all.netUSD, P.all.maxLossUSD, P.all.closedMddUSD, P.all.profitFactor], [rep.windowAll.trades, rep.windowAll.netUSD, rep.windowAll.maxLossUSD, rep.windowAll.maxDrawdownUSD, rep.windowAll.profitFactor]);
     assert.deepEqual([R.all.trades, R.all.netUSD, R.all.maxLossUSD], [s07.all.trades, s07.all.netUSD, s07.all.maxLossUSD]);

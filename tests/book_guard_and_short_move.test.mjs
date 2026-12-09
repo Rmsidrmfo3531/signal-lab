@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ScalpExecutor, scalpExecConfig, scalpLiveExecConfig, SCALP_LIVE_CONFIRM_TOKEN} from '../scalp_executor.mjs';
+import {ScalpExecutor, scalpLiveExecConfig, SCALP_LIVE_CONFIRM_TOKEN} from '../scalp_executor.mjs';
 import {DailyBacktestScheduler, isShortMoveConfirmedBelow, isShortMoveMissing} from '../daily_backtest.mjs';
 
 const I = 300_000;
@@ -263,10 +263,6 @@ test('DailyBacktestScheduler separates ① current, ② confirmed <3.5% short, �
  };
  const sched = new DailyBacktestScheduler({
   directory: null,
-  getConfigs: () => ({
-   live: scalpLiveExecConfig({SCALP_LIVE_SHORT_MIN_MOVE_PCT: '0'}),
-   testnet: scalpExecConfig({SCALP_SHORT_MIN_MOVE_PCT: '0'}),
-  }),
   fetchBars,
   sendText: async () => {},
   now: () => now,

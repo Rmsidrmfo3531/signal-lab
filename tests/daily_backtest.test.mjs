@@ -48,24 +48,18 @@ const bySym = s => FIXTURE.find(x => x.symbol === s);
 const writeLines = (file, rows) => fs.writeFileSync(file, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
 /** Flat 5m bars around a price from `from` for `n` bars. */
 const flat = (from, n, px) => Array.from({length: n}, (_, i) => ({t: from + i * B, o: px, h: px * 1.0005, l: px * 0.9995, c: px}));
-// v6 (2026-12-08 23:45) and v8 (2026-12-09): historical v4 / v5 / v6 golden tests pin the executor config of that version.
-const V5_BASE_LIVE = {
-  SCALP_LIVE_LADDER_STEPS: '2,2,4,6', SCALP_LADDER_MAX_HOLD_MIN: '1440', SCALP_LADDER_FULL_STEP_MAX_HOLD_MIN: '480',
-  SCALP_LIVE_FULL_STEP_FINAL_LINE_ROE_PCT: '75', SCALP_LIVE_LADDER_PARTIAL_PCT: '30', SCALP_LIVE_LADDER_TRAIL_PCT: '0.5',
-  SCALP_LADDER_DELAY_MIN_STEP: '3', SCALP_LIVE_SHORT_MIN_MOVE_PCT: '0',
-};
-const V5_TN_ENV = {
+// v6 (2026-12-08 23:45): the real-account package cuts SHORT to 0.5x (SCALP_LIVE_SHORT_SIZE_MULT, default 0.5). The v4 / v5
+// alternatives and goldens below were defined on the package before it (SHORT 1.0x), so they run on that package
+// (SCALP_LIVE_SHORT_SIZE_MULT=1, the user's way back); the v6 tests at the end check the default against them.
+const V5_LIVE_ENV = {SCALP_LIVE_SHORT_SIZE_MULT: '1'};
+const V7_TN_ENV = {
   SCALP_LADDER_STEPS: '2,2,4,6', SCALP_LADDER_MAX_HOLD_MIN: '1440', SCALP_LADDER_FULL_STEP_MAX_HOLD_MIN: '480',
   SCALP_LADDER_FULL_STEP_FINAL_LINE_ROE_PCT: '75', SCALP_LADDER_PARTIAL_PCT: '30', SCALP_LADDER_TRAIL_PCT: '0.5',
   SCALP_LADDER_DELAY_MIN_STEP: '3', SCALP_SHORT_MIN_MOVE_PCT: '0',
 };
-const V5_LIVE_ENV = {...V5_BASE_LIVE, SCALP_LIVE_SHORT_SIZE_MULT: '1'};
-const V6_LIVE_ENV = {...V5_BASE_LIVE, SCALP_LIVE_SHORT_SIZE_MULT: '0.5'};
-const V5_TIERS = {B: 0.5, 'B+': 0.75, A: 1.0, 'A+': 1.25, S: 1.4};
-const v5Configs = () => ({live: {...scalpLiveExecConfig(V5_LIVE_ENV), scoreTierMults: {...V5_TIERS}}, testnet: scalpExecConfig(V5_TN_ENV)});
-const v6Configs = () => ({live: {...scalpLiveExecConfig(V6_LIVE_ENV), scoreTierMults: {...V5_TIERS}}, testnet: scalpExecConfig(V5_TN_ENV)});
-const v5Packages = () => { const c = v5Configs(); return {live: ladderReplayConfig(c.live, {name: 'live'}), testnet: ladderReplayConfig(c.testnet, {name: 'testnet'})}; };
-const v6Packages = () => { const c = v6Configs(); return {live: ladderReplayConfig(c.live, {name: 'live'}), testnet: ladderReplayConfig(c.testnet, {name: 'testnet'})}; };
+const v5Packages = () => ({live: ladderReplayConfig(scalpLiveExecConfig(V5_LIVE_ENV), {name: 'live'}), testnet: ladderReplayConfig(scalpExecConfig(V7_TN_ENV), {name: 'testnet'})});
+const v5Configs = () => ({live: scalpLiveExecConfig(V5_LIVE_ENV), testnet: scalpExecConfig(V7_TN_ENV)});
+const v6Configs = () => ({live: scalpLiveExecConfig({}), testnet: scalpExecConfig(V7_TN_ENV)});
 
 test('loader reads the KST day files (testnet, real account, rotated) that scalp_journal writes; v1 names alone found nothing', () => {
   const dir = tmp();
@@ -102,13 +96,10 @@ test('loader reads the KST day files (testnet, real account, rotated) that scalp
     const pk = defaultReplayPackages();
     const sel = selectReplaySignals(signals, pk.live);
     const syms = sel.signals.map(s => s.symbol).sort();
-    assert.deepEqual(syms, ['BTWUSDT', 'DASHUSDT', 'ZENROTUSDT', 'ZENUSDT'], 'GRASS short 2.84% < 3.5% filtered by SHORT_MOVE_TOO_SMALL');
-    assert.equal(sel.excluded.SHORT_MOVE_TOO_SMALL, 1);
+    assert.deepEqual(syms, ['BTWUSDT', 'DASHUSDT', 'GRASSUSDT', 'ZENROTUSDT', 'ZENUSDT'], 'GRASS EU short 75 replayed: no EU short floor by default');
     assert.equal(sel.excluded.EU_SESSION_SHORT_MIN_SCORE, undefined);
-    // With shortMinMovePct=0, GRASS EU short 75 is kept by default and blocked when SCALP_EU_SHORT_MIN_SCORE=80.
-    const sel0 = selectReplaySignals(signals, ladderReplayConfig(scalpLiveExecConfig({SCALP_LIVE_SHORT_MIN_MOVE_PCT: '0'})));
-    assert.deepEqual(sel0.signals.map(s => s.symbol).sort(), ['BTWUSDT', 'DASHUSDT', 'GRASSUSDT', 'ZENROTUSDT', 'ZENUSDT']);
-    const sel80 = selectReplaySignals(signals, ladderReplayConfig(scalpLiveExecConfig({SCALP_LIVE_SHORT_MIN_MOVE_PCT: '0', SCALP_EU_SHORT_MIN_SCORE: '80'})));
+    // SCALP_EU_SHORT_MIN_SCORE=80 (the #479 floor) still keeps it out.
+    const sel80 = selectReplaySignals(signals, ladderReplayConfig(scalpLiveExecConfig({SCALP_EU_SHORT_MIN_SCORE: '80'})));
     assert.deepEqual(sel80.signals.map(s => s.symbol).sort(), ['BTWUSDT', 'DASHUSDT', 'ZENROTUSDT', 'ZENUSDT']);
     assert.equal(sel80.excluded.EU_SESSION_SHORT_MIN_SCORE, 1, 'GRASS short 75 in the EU session < 80');
     assert.equal(sel.excluded.SHORT_SQUEEZE_GUARD, 1, 'recorded market guard stays');
@@ -120,7 +111,7 @@ test('loader reads the KST day files (testnet, real account, rotated) that scalp
     assert.equal(zenSel.grade, 'S');
     assert.equal(zenSel.sizeMult, SCALP_LIVE_SCORE_TIER_MULTS.S);
     // The v1 entry point returns the same signals.
-    assert.equal(loadRecentScalpSignals(dir, {now, lookbackDays: 35}).length, 4);
+    assert.equal(loadRecentScalpSignals(dir, {now, lookbackDays: 35}).length, 5);
   } finally {
     fs.rmSync(dir, {recursive: true, force: true});
   }
@@ -134,23 +125,20 @@ test('replay settings are read from the executor configs (no copies): real accou
   for (const c of [live, tn]) {
     assert.equal(c.management, 'TRADER_LADDER');
     assert.equal(c.tpNetPct, TRADER_LADDER.tpNetPct);
-    assert.equal(c.maxHoldMin, TRADER_LADDER.maxHoldMin);
-    assert.equal(c.fullStepMaxHoldMin, TRADER_LADDER.fullStepMaxHoldMin, 'v8: 4 h once every step is filled');
     assert.equal(c.spacingMinPct, 3.0);
     assert.equal(c.spacingAtrMult, TRADER_LADDER.spacingAtrMult);
     assert.equal(c.partialTrail, true);
-    assert.equal(c.partialPct, 20);
-    assert.equal(c.trailPct, 0.4);
     assert.equal(c.runnerMaxHoldMin, 120);
     assert.equal(c.finalLineRoePct, 75);
-    assert.equal(c.fullStepFinalLineRoePct, 60);
-    assert.equal(c.delayMinStep, 2);
-    assert.equal(c.shortMinMovePct, 3.5);
     assert.equal(c.euShortMinScore, 0, 'EU short floor off by default (2026-12-08; #479 had 80)');
     assert.equal(c.euBlockCounterTrend, true, 'the EU counter-trend block stays');
     assert.equal(c.delayAdverse, true);
     assert.equal(c.minScore, 70);
   }
+  // LIVE stays on v7 defaults; TESTNET runs v8 optimal defaults.
+  assert.deepEqual([live.maxHoldMin, live.fullStepMaxHoldMin, live.partialPct, live.trailPct, live.delayMinStep, live.shortMinMovePct], [1440, 480, 30, 0.5, 3, 0]);
+  assert.equal(live.fullStepFinalLineRoePct, undefined);
+  assert.deepEqual([tn.maxHoldMin, tn.fullStepMaxHoldMin, tn.partialPct, tn.trailPct, tn.delayMinStep, tn.shortMinMovePct, tn.fullStepFinalLineRoePct], [960, 240, 20, 0.4, 2, 3.5, 60]);
   assert.equal(live.sessionEuMult, 1.0);
   assert.equal(tn.sessionEuMult, 0.5);
   assert.deepEqual(live.scoreTierMults, {...SCALP_LIVE_SCORE_TIER_MULTS});
@@ -170,7 +158,7 @@ test('replay settings are read from the executor configs (no copies): real accou
   assert.equal(ladderReplayConfig(scalpExecConfig({SCALP_STOP_LOSS: 'on'})).management, 'CURRENT');
 });
 
-test('replay: 4 h cap from the last fill once every step is filled, 16 h from the entry, final line vs emergency stop, adverse-candle delay, funding', () => {
+test('replay: 8 h cap from the last fill once every step is filled, 24 h from the entry, final line vs emergency stop, adverse-candle delay, funding', () => {
   const live = defaultReplayPackages().live;
   const at = Date.parse('2026-12-07T01:00:30Z');
   const t0 = Math.floor(at / B) * B;
@@ -185,29 +173,28 @@ test('replay: 4 h cap from the last fill once every step is filled, 16 h from th
   assert.equal(r1.reason, 'MAX_HOLD');
   assert.equal(r1.fullStepCapped, true);
   const sinceLast1 = (r1.exitAt - r1.fillTimes.at(-1)) / M;
-  assert.ok(sinceLast1 >= 4 * 60 && sinceLast1 < 4 * 60 + 10, `closed 4 h after the last fill (${sinceLast1} min)`);
-  assert.ok(r1.fillTimes.at(-1) - at > H, 'the 4th step filled about 2 h in, so it is not 4 h from the entry');
-  assert.ok(r1.fundingUSD === 0, 'closed before 08:00 UTC funding');
+  assert.ok(sinceLast1 >= 8 * 60 && sinceLast1 < 8 * 60 + 10, `closed 8 h after the last fill (${sinceLast1} min)`);
+  assert.ok(r1.fillTimes.at(-1) - at > H, 'the 4th step filled about 2 h in, so it is not 8 h from the entry');
+  assert.ok(r1.fundingUSD > 0, 'funding charged at 08:00 UTC');
   // The same walk starting `startH` hours after the entry, flat for long after it.
   const walkAt = startH => [...flat(t0, 12 * startH, 100), ...walk.map((b, i) => ({...b, t: t0 + (12 * startH + i) * B})), ...flat(t0 + (12 * startH + 30) * B, 12 * 30, px)];
-  // (a) 4th step about 7 h after the entry: closed 4 h after it (with funding at 08:00 UTC).
+  // (a) 4th step about 7 h after the entry: not closed right after it (#479 closed it at 8 h from the entry), closed 8 h after it.
   const r5 = simulateLadderReplay(sig, walkAt(5), live);
   assert.equal(r5.filled, 4);
   const fill5 = r5.fillTimes.at(-1);
   assert.ok(fill5 - at >= 6.5 * H && fill5 - at < 8 * H, `4th fill ${(fill5 - at) / M} min after the entry`);
   assert.equal(r5.reason, 'MAX_HOLD');
   assert.equal(r5.fullStepCapped, true);
-  assert.ok(r5.fundingUSD > 0, 'funding charged at 08:00 UTC');
-  assert.ok(r5.exitAt >= fill5 + 4 * H && r5.exitAt < fill5 + 4 * H + 10 * M, `closed 4 h after the 4th fill (${(r5.exitAt - fill5) / M} min)`);
-  // (b) 4th step about 13.5 h after the entry: the 16 h cap from the entry comes first, not flagged as the 4 h cap.
-  const r6 = simulateLadderReplay(sig, walkAt(12), live);
+  assert.ok(r5.exitAt >= fill5 + 8 * H && r5.exitAt < fill5 + 8 * H + 10 * M, `closed 8 h after the 4th fill (${(r5.exitAt - fill5) / M} min)`);
+  // (b) 4th step about 20 h after the entry: the 24 h cap from the entry comes first, not flagged as the 8 h cap.
+  const r6 = simulateLadderReplay(sig, walkAt(18), live);
   assert.equal(r6.filled, 4);
-  assert.ok(r6.fillTimes.at(-1) - at >= 13.5 * H && r6.fillTimes.at(-1) - at < 15 * H);
+  assert.ok(r6.fillTimes.at(-1) - at >= 19.5 * H && r6.fillTimes.at(-1) - at < 21 * H);
   assert.equal(r6.reason, 'MAX_HOLD');
   assert.equal(r6.fullStepCapped, false);
-  assert.ok(r6.exitAt >= at + 16 * H && r6.exitAt < at + 16 * H + 10 * M, `closed at 16 h from the entry (${r6.holdMin} min)`);
+  assert.ok(r6.exitAt >= at + 24 * H && r6.exitAt < at + 24 * H + 10 * M, `closed at 24 h from the entry (${r6.holdMin} min)`);
 
-  // Three steps only (price stops above the 4th level): no 4 h cap, the 16 h cap closes it.
+  // Three steps only (price stops above the 4th level): no 8 h cap, the 24 h cap closes it.
   const walk3 = [];
   px = 100;
   for (let i = 0; i < 20; i++) { const o = px; px = Math.max(93.5, px - 0.35); walk3.push({t: t0 + i * B, o, h: o + 0.05, l: px - 0.02, c: px}); }
@@ -216,20 +203,17 @@ test('replay: 4 h cap from the last fill once every step is filled, 16 h from th
   assert.equal(r2.filled, 3);
   assert.equal(r2.reason, 'MAX_HOLD');
   assert.equal(r2.fullStepCapped, false);
-  assert.ok(r2.holdMin >= 16 * 60 && r2.holdMin < 16 * 60 + 10, `held to 16 h (${r2.holdMin} min)`);
+  assert.ok(r2.holdMin >= 24 * 60, `held to 24 h (${r2.holdMin} min)`);
 
   // A crash through the line before the ladder is full: the executor's EMERGENCY_ROE_STOP; after it: LADDER_FINAL_LINE.
   const crash = [{t: t0, o: 100, h: 100.1, l: 99.5, c: 99.6}, {t: t0 + B, o: 99.6, h: 99.6, l: 80, c: 80}];
   const r3 = simulateLadderReplay({...sig, delay: true}, crash, {...live, delayAdverse: false});
   assert.equal(r3.reason, 'FINAL_LINE', 'all adds filled in the crash bar, then the line');
   const r4 = simulateLadderReplay(sig, crash, live);
-  assert.equal(r4.reason, 'EMERGENCY_ROE_STOP', 'the 2nd add is held back on the adverse marubozu (delayMinStep=2), the line closes the 1-step position');
-  assert.equal(r4.filled, 1);
+  assert.equal(r4.reason, 'EMERGENCY_ROE_STOP', 'the 3rd add is held back on the adverse marubozu, the line closes the 2-step position');
+  assert.equal(r4.filled, 2);
   assert.equal(r4.delays, 1);
   assert.ok(r4.net < 0);
-  const r4d3 = simulateLadderReplay(sig, crash, {...live, delayMinStep: 3});
-  assert.equal(r4d3.reason, 'EMERGENCY_ROE_STOP', 'delayMinStep=3 holds back the 3rd add');
-  assert.equal(r4d3.filled, 2);
 });
 
 test('replay: TP 0.8 % net with a 30 % partial and a 0.5 % trailing runner; a TP in an add bar needs the close', () => {
@@ -319,13 +303,12 @@ test('scheduler: 03:30 KST once a day on the day files, report split by side / s
     assert.equal(rep.ok, true);
     assert.equal(rep.version, DAILY_BACKTEST_VERSION);
     assert.equal(rep.signalsLoaded, 6, 'six scan signals in the day files (box retest left out)');
-    assert.equal(rep.packages.live.signals, 3, 'GRASS short 2.84% < 3.5% filtered by SHORT_MOVE_TOO_SMALL');
-    assert.equal(rep.packages.live.excluded.SHORT_MOVE_TOO_SMALL, 1);
-    assert.equal(rep.windowAll.trades, 3);
-    assert.equal(rep.windowAll.wins, 3);
-    assert.ok(rep.breakdownAll.bySide.LONG.trades === 1 && rep.breakdownAll.bySide.SHORT.trades === 2);
+    assert.equal(rep.packages.live.signals, 4, 'GRASS EU short 75 is replayed: no EU short floor by default');
+    assert.equal(rep.windowAll.trades, 4);
+    assert.equal(rep.windowAll.wins, 4);
+    assert.ok(rep.breakdownAll.bySide.LONG.trades === 1 && rep.breakdownAll.bySide.SHORT.trades === 3);
     assert.ok(rep.breakdownAll.byGrade.S.trades === 1);
-    assert.ok(rep.breakdownAll.bySteps['1'].trades === 3);
+    assert.ok(rep.breakdownAll.bySteps['1'].trades === 4);
     assert.equal(rep.liveConfig.euShortMinScore, 0);
     assert.ok(rep.windowAll.feeUSD > 0);
     assert.equal(rep.packages.testnet.config.sessionEuMult, 0.5);
@@ -336,7 +319,7 @@ test('scheduler: 03:30 KST once a day on the day files, report split by side / s
     assert.ok(!keys.includes('euShortFloorOff'), 'no alternative equal to the package itself');
     assert.ok(!keys.includes('shortHalf'), 'no alternative equal to the package itself (0.5x) nor 0.25x');
     const floor80 = rep.alternatives.find(a => a.key === 'euShortFloor80');
-    assert.equal(floor80.trades, 3);
+    assert.equal(floor80.trades, 3, 'the #479 floor would leave GRASS out');
     assert.match(floor80.label, /유럽 숏 80점 하한/);
     assert.ok(rep.unsimulated.length >= 5);
     // v7: the digest, then the exposure comparison as a second message (the digest itself unchanged).
@@ -345,15 +328,15 @@ test('scheduler: 03:30 KST once a day on the day files, report split by side / s
     assert.match(sent[0], /일일 자동 백테스트/);
     assert.match(sent[0], /2026-12-08/);
     assert.match(formatDailyBacktestTelegram(rep), /대안 비교/);
-    assert.match(formatDailyBacktestTelegram(rep), /숏 1·2·3까지만/);
-    assert.match(sent[0], /- 숏 4단계 4단위 \(1·2·3·4\): 3건/);
-    assert.match(sent[0], /- 숏 S·A\+ 1\.0배: 3건/);
-    assert.match(sent[0], /- 숏 4단계 4단위 \+ S·A\+ 1\.0배 \(함께\): 3건/);
-    assert.match(sent[0], /보유 16h\(4단계 체결 후 4h\)/);
+    assert.match(formatDailyBacktestTelegram(rep), /숏 2·2·4까지만/);
+    assert.match(sent[0], /- 숏 4단계 4단위 \(2·2·4·4\): 4건/);
+    assert.match(sent[0], /- 숏 S·A\+ 1\.0배: 4건/);
+    assert.match(sent[0], /- 숏 4단계 4단위 \+ S·A\+ 1\.0배 \(함께\): 4건/);
+    assert.match(sent[0], /보유 24h\(4단계 체결 후 8h\)/);
     assert.match(sent[0], /유럽숏 하한 없음/);
     assert.doesNotMatch(sent[0], /유럽숏 0점/);
     assert.match(sent[0], /유럽 1x · 숏 0\.5x · /, 'the package line shows the SHORT cut');
-    assert.match(sent[0], /- 숏 1\.0배 \(이전\): 3건/);
+    assert.match(sent[0], /- 숏 1\.0배 \(이전\): 4건/);
     // The #live scalp details show it (testnet page; /api/live/overview dailyBacktest = status()).
     const view = dailyBacktestView(sched.status());
     assert.ok(JSON.stringify(view).length < JSON.stringify(sched.status()).length, 'the screen gets a trimmed view');
@@ -363,10 +346,10 @@ test('scheduler: 03:30 KST once a day on the day files, report split by side / s
     assert.match(html, /테스트넷 설정/);
     assert.match(html, /숏/);
     assert.match(html, /4H 상승 중 숏 금지/);
-    assert.match(html, /숏 4단계 4단위 \(1·2·3·4\)/);
+    assert.match(html, /숏 4단계 4단위 \(2·2·4·4\)/);
     assert.match(html, /숏 S·A\+ 1\.0배/);
     assert.match(html, /재생하지 못하는 실행기 동작/);
-    assert.match(html, /보유 16시간\(4단계 체결 후 4시간\)/);
+    assert.match(html, /보유 24시간\(4단계 체결 후 8시간\)/);
     assert.match(html, /유럽 숏 점수 하한 없음/);
     assert.match(html, /등급·세션 배수 적용 · 숏 0\.5x\)/);
     assert.match(html, /<tr><td>숏 1\.0배 \(이전\)<\/td>/);
@@ -389,7 +372,7 @@ test('EU short floor turned back on (SCALP_EU_SHORT_MIN_SCORE=80): the package k
     writeDayFixture(dir);
     let clock = Date.parse('2026-12-07T18:30:00Z');
     const sent = [];
-    const env = {SCALP_EU_SHORT_MIN_SCORE: '80', SCALP_LIVE_SHORT_MIN_MOVE_PCT: '0', SCALP_SHORT_MIN_MOVE_PCT: '0'};
+    const env = {SCALP_EU_SHORT_MIN_SCORE: '80'};
     const sched = new DailyBacktestScheduler({
       directory: dir,
       getConfigs: () => ({live: scalpLiveExecConfig(env), testnet: scalpExecConfig(env)}),
@@ -508,7 +491,6 @@ test('BingX reads: spaced by requestGapMs, never while a scan runs, capped at ma
     let busyUntil = clock + 30_000;
     const sched = new DailyBacktestScheduler({
       directory: dir,
-      getConfigs: v6Configs,
       fetchBars: async (sym, s, e, o) => { times.push(clock); assert.ok(clock >= busyUntil, 'no read during the scan'); assert.ok(o.limit <= 1000); return barsFor(sym, s, e); },
       now: () => clock,
       sleep: async ms => { clock += ms; },
@@ -759,7 +741,7 @@ const avg4 = direction => { const d = direction === 'SHORT' ? 1 : -1, px = [0, 1
 const execRoe = (direction, mark, avg, lev = 10) => (direction === 'SHORT' ? -1 : 1) * (mark - avg) / avg * lev * 100;
 
 test('alternatives finalLine60 / finalLine50: after the 4th step the line is −60 / −50 % ROE on the average and the whole margin (both sides); before it, the spacing and the 8 h / 24 h caps stay the package\'s', () => {
-  const live = v6Packages().live;
+  const live = defaultReplayPackages().live;
   assert.equal(live.finalLineRoePct, 75, 'the package line today');
   const alt = pct => ({...live, fullStepFinalLineRoePct: pct});
   for (const direction of ['LONG', 'SHORT']) {
@@ -1080,18 +1062,18 @@ test('v6: the executor (scalpLadderSizeMult + planLadder) and the replay size ev
     }
   }
   const d = JSON.stringify({});
-  // v8 LIVE default: S=1.0x, A+=1.25x, A=1.0x, B+=0.75x, B=0.5x; SHORT x 0.5 before the 1/capShare cap.
-  assert.deepEqual(['S', 'A+', 'A', 'B+', 'B'].map(g => budgetOf[`${d}|${g}|SHORT`]), [50, 62.5, 50, 37.5, 25]);
-  assert.deepEqual(['S', 'A+', 'A', 'B+', 'B'].map(g => budgetOf[`${d}|${g}|LONG`]), [100, 125, 100, 75, 50]);
-  assert.equal(budgetOf[`${JSON.stringify({SCALP_LIVE_SHORT_SIZE_MULT: '0.9'})}|S|SHORT`], 90);
-  assert.equal(budgetOf[`${JSON.stringify({SCALP_LIVE_SHORT_SIZE_MULT: '1'})}|S|SHORT`], 100);
-  assert.equal(budgetOf[`${JSON.stringify({SCALP_LIVE_SHORT_SIZE_MULT: '1'})}|A+|SHORT`], 125);
+  // Default: S SHORT 1.4 x 0.5 = 0.7 (the cut goes before the cap, not 1.25 x 0.5), A+ 0.625, A 0.5, B+ 0.375, B 0.25; LONG as before.
+  assert.deepEqual(['S', 'A+', 'A', 'B+', 'B'].map(g => budgetOf[`${d}|${g}|SHORT`]), [70, 62.5, 50, 37.5, 25]);
+  assert.deepEqual(['S', 'A+', 'A', 'B+', 'B'].map(g => budgetOf[`${d}|${g}|LONG`]), [125, 125, 100, 75, 50]);
+  // 0.9: S SHORT 1.26 is clipped at 1.25 after the cut (the order matters there).
+  assert.equal(budgetOf[`${JSON.stringify({SCALP_LIVE_SHORT_SIZE_MULT: '0.9'})}|S|SHORT`], 125);
+  assert.equal(budgetOf[`${JSON.stringify({SCALP_LIVE_SHORT_SIZE_MULT: '1'})}|S|SHORT`], 125);
   assert.equal(budgetOf[`testnet|A|SHORT`], 100);
   assert.equal(budgetOf[`testnet|S|SHORT`], 140, 'testnet capShare 0.5: 1.4 fits under 2.0, no cut');
 });
 
 test('v6: the SHORT-size alternative replaces the package\'s side multiplier, never multiplies it (no 0.25x)', () => {
-  const cut = ladderReplayConfig(scalpLiveExecConfig({})), none = ladderReplayConfig(scalpLiveExecConfig({SCALP_LIVE_SHORT_SIZE_MULT: '1'})), c3 = ladderReplayConfig(scalpLiveExecConfig({SCALP_LIVE_SHORT_SIZE_MULT: '0.3'}));
+  const cut = ladderReplayConfig(scalpLiveExecConfig({})), none = ladderReplayConfig(scalpLiveExecConfig(V5_LIVE_ENV)), c3 = ladderReplayConfig(scalpLiveExecConfig({SCALP_LIVE_SHORT_SIZE_MULT: '0.3'}));
   assert.deepEqual(cut.sideMult, {SHORT: 0.5});
   assert.deepEqual(none.sideMult, {SHORT: 1});
   assert.deepEqual(defaultReplayPackages().live.sideMult, {SHORT: 0.5});

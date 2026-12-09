@@ -95,7 +95,7 @@ import {DomAlertMonitor,parseDomAlertConfig} from './dom_alerts.mjs';
 import {LeadAlertMonitor,parseLeadAlertConfig} from './lead_alerts.mjs';
 import {SweepDivAlertMonitor,SWEEP_DIV_DEFAULT_SYMBOLS} from './sweep_div_alerts.mjs';
 import {OnchainWhaleMonitor} from './onchain_whale.mjs';
-import {CrimePumpRadar,summarizeBingxWhaleCvd} from './crime_radar.mjs';
+import {CrimePumpRadar,lookupCrimeRadarCandidate,summarizeBingxWhaleCvd} from './crime_radar.mjs';
 import {fetchCrimeCatalyst} from './crime_catalyst.mjs';
 import {HyperliquidBookTracker,HL_BOOK_DEFAULTS} from './hyperliquid_book.mjs';
 import {fetchBtcFundingByExchange} from './btc_funding.mjs';
@@ -779,15 +779,9 @@ const scalpTickerRows=async(maxAgeMs=20000)=>{if(scalpTickers.at&&Date.now()-sca
  if(!scalpTickersInFlight)scalpTickersInFlight=scalpMarket.tickers().then(rows=>{scalpTickers={at:Date.now(),rows};return rows}).finally(()=>{scalpTickersInFlight=null});
  return scalpTickersInFlight};
 const scalpLast=async(venueSymbol,maxAgeMs)=>Number((await scalpTickerRows(maxAgeMs)).find(x=>x.symbol===venueSymbol)?.lastPrice)||null;
-// Cached Crime Radar lookup for defensive scalp entry & step 3-4 add guard (0 extra API calls; fails open when stale > 30m).
+// Cached Crime Radar lookup for defensive scalp entry & step 3-4 add guard (0 extra API calls; requires fresh lastScanAt <= 30m).
 const crimeRadarForSymbol=symbol=>{
- try{
-  const st=crimePumpRadar?.status?.();
-  if(!st||!Array.isArray(st.candidates)||!st.candidates.length)return null;
-  if(st.scannedAt&&Date.now()-Number(st.scannedAt)>30*60_000)return null;
-  const key=String(symbol||'').toUpperCase().replace(/-/g,'');
-  return st.candidates.find(c=>String(c?.symbol||'').toUpperCase().replace(/-/g,'')===key)||null;
- }catch{return null}
+ try{return lookupCrimeRadarCandidate(crimePumpRadar?.status?.(),symbol)}catch{return null}
 };
 scalpExec=new ScalpExecutor({config:SCALP_EXEC,client:scalpClient,
  boxRetestEligible:symbol=>boxRetestScanner.allowed(symbol),
