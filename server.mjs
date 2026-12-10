@@ -11,6 +11,8 @@ import {createDailyPnl,createPositionCloseWatcher,PNL_CALENDAR_RESET_AT} from '.
 import {CopyExecutor,copyConfig,resolveCopyContract,COPY_MAX_CLOSED} from './copy_executor.mjs';
 import {lookupRealTradeSymbol,executeRealManualOrder,listRealOpenOrders,cancelRealOpenOrder,buildBingxMarketList,REAL_CHART_INTERVALS,executeRealPanicFlat,REAL_PANIC_CONFIRM_TOKEN} from './real_manual_trade.mjs';
 import {copyEventText} from './copy_telegram.mjs';
+import {compareTradfi} from './scalp_tradfi_replay.mjs';
+import {testnetTradfiUniverse} from './scalp_tradfi.mjs';
 import {ScalpExecutor,scalpExecConfig,scalpLiveExecConfig,scalpLiveConfigSummary,SCALP_MAX_CLOSED} from './scalp_executor.mjs';
 import {scalpEventText} from './scalp_telegram.mjs';
 import {scalpReportFiles,scalpLatencyReport} from './scalp_journal.mjs';
@@ -784,12 +786,37 @@ const scalpLast=async(venueSymbol,maxAgeMs)=>Number((await scalpTickerRows(maxAg
 const crimeRadarForSymbol=symbol=>{
  try{return lookupCrimeRadarCandidate(crimePumpRadar?.status?.(),symbol)}catch{return null}
 };
+const scalpVstMarket=new BingXMarketData({testnet:true});
+let tradfiSignals=new Map(),tradfiReplay=null,tradfiReplayDay=null;
+const tradfiHistory=new BingXMarketData({testnet:true});
+function refreshTradfiReplay(eligible){
+ const day=new Date().toISOString().slice(0,10);
+ if(!eligible.length||tradfiReplayDay===day)return;
+ tradfiReplayDay=day;
+ void compareTradfi({eligible,config:SCALP_EXEC,
+  readSignal:(sym,start,end)=>binance('/fapi/v1/klines?'+new URLSearchParams({symbol:sym,interval:'5m',startTime:start,endTime:end-1,limit:1000}),60000),
+  readVenue:(sym,start,end)=>tradfiHistory.klinesRange(sym,'5m',{startTime:start,endTime:end-1,limit:1000})
+ }).then(r=>{tradfiReplay=r;if(!r.covered)tradfiReplayDay=null}).catch(e=>{tradfiReplayDay=null;console.warn('[TRADFI REPLAY]',e.message)});
+}
+async function testnetSignalBars(symbol,interval,count){
+ if(!symbol.startsWith('NC'))return scalpCandles(symbol,interval,count);
+ const reference=tradfiSignals.get(symbol);
+ if(!reference)throw Error('REFERENCE_UNVERIFIED');
+ return klines(reference,interval,count);
+}
 scalpExec=new ScalpExecutor({config:SCALP_EXEC,client:scalpClient,
+ tradfiUniverse:async(contracts,tickers)=>{
+  const [vst,info]=await Promise.all([scalpVstMarket.loadContracts().catch(()=>null),exchangeInfo().catch(()=>null)]);
+  const result=testnetTradfiUniverse(contracts,vst,info,tickers);
+  tradfiSignals=new Map(result.eligible.map(t=>[t.symbol,t.signalSymbol]));
+  refreshTradfiReplay(result.eligible);
+  return result;
+ },
  boxRetestEligible:symbol=>boxRetestScanner.allowed(symbol),
- contracts:symbol=>venueQuotes.clients.BINGX.contractsFor(symbol),tickers:()=>scalpTickerRows(60000),tickersFresh:()=>scalpTickerRows(5000),
- candles:scalpCandles,
+ contracts:symbol=>symbol?.startsWith('NC')?scalpVstMarket.contractsFor(symbol):venueQuotes.clients.BINGX.contractsFor(symbol),tickers:()=>scalpTickerRows(60000),tickersFresh:()=>scalpTickerRows(5000),
+ candles:testnetSignalBars,
  // 4H trend: Binance for Binance-listed symbols (as the backtest and the paper scalps), else BingX.
- trendCandles:symbol=>state.activeSet.has(symbol)?klines(symbol,'4h',301):scalpMarket.klines(symbol,'4h',301),
+ trendCandles:symbol=>symbol.startsWith('NC')?testnetSignalBars(symbol,'4h',301):state.activeSet.has(symbol)?klines(symbol,'4h',301):scalpMarket.klines(symbol,'4h',301),
  // 매물대 반전 zones (4H 542 / 1D 182 candles): BingX public klines on the same paced queue (SCALP_KLINE_GAP_MS), read only
  // for coins whose 2.5 % detection fired, cached per coin until the next 4H / 1D candle closes.
  zoneCandles:(symbol,interval,limit)=>scalpMarket.klines(symbol,interval,limit),
@@ -801,9 +828,12 @@ scalpExec=new ScalpExecutor({config:SCALP_EXEC,client:scalpClient,
  checkCatalyst:symbol=>fetchCrimeCatalyst(symbol,{newsItems:state.news||[]}),
  crimeRadarOf:crimeRadarForSymbol,
  // Entry price & spread check: the BingX book mid/spread, else a fresh BingX last price.
- bookOf:symbol=>scalpMarket.book(symbol),
- priceOf:async(symbol,venueSymbol)=>{try{const b=await scalpMarket.book(symbol);if(b?.ok&&b.mid>0)return b.mid}catch{}return scalpLast(venueSymbol,3000)},
- markOf:venueSymbol=>scalpLast(venueSymbol,20000),
+ bookOf:symbol=>(symbol.startsWith('NC')?scalpVstMarket:scalpMarket).book(symbol),
+ priceOf:async(symbol,venueSymbol)=>{if(symbol.startsWith('NC')){const b=await scalpVstMarket.book(symbol);return b?.ok?b.mid:null}try{const b=await scalpMarket.book(symbol);if(b?.ok&&b.mid>0)return b.mid}catch{}return scalpLast(venueSymbol,3000)},
+ markOf:async venueSymbol=>{
+  if(!venueSymbol.startsWith('NC'))return scalpLast(venueSymbol,20000);
+  const book=await scalpVstMarket.book(venueSymbol.replace('-',''));return book?.ok?book.mid:null;
+ },
  // Apply live testnet capitalCapUSD (default $3,000) with proportional free margin so huge legacy VST positions don't collapse available to 0.
  balance:async()=>{const f=hasTestnetBingx?await testnetAccountFunds():bingxFunds(await scalpClient.balance());
   const budgetCap=Number(testnetBudget?.capitalCapUSD)>0?Number(testnetBudget.capitalCapUSD):Infinity;
@@ -2269,7 +2299,7 @@ async function uploadReport(force=false){
     ratioPct:cs.effectiveRatio!=null?+(cs.effectiveRatio*100).toFixed(2):null};
   }
   report.newsTranslation={provider:NEWS_PROVIDER.providerId,translated:state.newsTranslation?.done??null,total:state.newsTranslation?.total??null};
-  if(report.scalp)report.scalp.runtime=scalpExec.runtimeSummary();
+  if(report.scalp){report.scalp.runtime=scalpExec.runtimeSummary();if(tradfiReplay)report.scalp.tradfiReplay=tradfiReplay;}
   // 실계좌 단타 (2026-12-01): the values in force (env names that replaced a default, never their other values), on / off,
   // and the last available-margin basis read; reported while OFF too so a wrong setting shows from outside.
   try{report.scalpLive={...scalpLiveConfigSummary(SCALP_LIVE_EXEC,process.env),configured:Boolean(scalpLiveExec),armed:scalpLiveExec?.armed===true,runtime:scalpLiveExec?scalpLiveExec.runtimeSummary():null}}catch(e){console.warn('[REPORTS] scalpLive',e.message)}
