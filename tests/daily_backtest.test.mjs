@@ -322,9 +322,10 @@ test('scheduler: 03:30 KST once a day on the day files, report split by side / s
     assert.equal(floor80.trades, 3, 'the #479 floor would leave GRASS out');
     assert.match(floor80.label, /유럽 숏 80점 하한/);
     assert.ok(rep.unsimulated.length >= 5);
-    // v7: the digest, then the exposure comparison as a second message (the digest itself unchanged).
-    assert.equal(sent.length, 2);
+    // v7: the digest, then the exposure comparison as a second message (the digest itself unchanged); v9: the A/B/C loss days third.
+    assert.equal(sent.length, 3);
     assert.match(sent[1], /^🧪 \[백테스트 비교안\] 2026-12-08/);
+    assert.match(sent[2], /^📉 \[손실일 비교 A·B·C\] 2026-12-08/);
     assert.match(sent[0], /일일 자동 백테스트/);
     assert.match(sent[0], /2026-12-08/);
     assert.match(formatDailyBacktestTelegram(rep), /대안 비교/);
@@ -454,7 +455,7 @@ test('catch-up: an empty or older-version last report is replaced once shortly a
     assert.equal(rep.trigger, 'STARTUP_CATCHUP');
     assert.ok(rep.signalsLoaded > 0);
     assert.ok(reads > 0);
-    assert.equal(sent.length, 2, 'digest and the v7 exposure comparison on the existing channel');
+    assert.equal(sent.length, 3, 'digest, the v7 exposure comparison and the v9 A/B/C loss days on the existing channel');
     assert.equal(await a.catchUp(), null, 'once');
     const b = mk();
     assert.equal(b.needsCatchUp(), false, 'not again after a restart');
@@ -688,8 +689,9 @@ test('v4 report: the package results and the existing alternatives are those of 
     assert.notEqual(a.all.netUSD, rep.windowAll.netUSD, `${key} differs from the package on deep shorts / high grades`);
   }
   assert.equal(got.shortLastStep4[0] + got.shortHighTier1x[0] + got.shortRiskCombo[0], 3 * 47);
-  // Telegram and the #live screen list them as the others (v7: the exposure comparison follows as a second message).
-  assert.equal(sent.length, 2);
+  // Telegram and the #live screen list them as the others (v7: the exposure comparison follows as a second message, v9: the
+  // A/B/C loss days a third).
+  assert.equal(sent.length, 3);
   for (const label of ['숏 4단계 4단위 (2·2·4·4)', '숏 S·A+ 1.0배', '숏 4단계 4단위 + S·A+ 1.0배 (함께)']) {
     assert.ok(sent[0].includes(`  - ${label}: `), label);
     assert.ok(dailyBacktestHTML(dailyBacktestView(sched.status())).includes(label), label);
@@ -697,8 +699,8 @@ test('v4 report: the package results and the existing alternatives are those of 
   assert.doesNotMatch(sent[0], /undefined|NaN/);
 });
 
-test('v6/v7/v8: a v7 (v6, v5, v4) report is replaced once, 3 minutes after a start (catch-up), with the package SHORT 0.5x and the 숏 1.0배 (이전) alternative', async () => {
-  for (const stored of [7, 6, 5, 4]) {
+test('v6/v7/v8/v9: a v8 (v7, v6, v5, v4) report is replaced once, 3 minutes after a start (catch-up), with the package SHORT 0.5x and the 숏 1.0배 (이전) alternative', async () => {
+  for (const stored of [8, 7, 6, 5, 4]) {
   const dir = tmp();
   try {
     writeDayFixture(dir);
@@ -706,13 +708,14 @@ test('v6/v7/v8: a v7 (v6, v5, v4) report is replaced once, 3 minutes after a sta
     fs.writeFileSync(path.join(dir, DAILY_BACKTEST_FILE), JSON.stringify({lastRunDayKst: '2026-12-08', lastReport: {ok: true, version: stored, dayKst: '2026-12-08', signalsLoaded: 6, replayed: 4, alternatives: []}}));
     let clock = Date.parse('2026-12-08T01:00:00Z');
     const sched = new DailyBacktestScheduler({directory: dir, fetchBars: async (sym, s, e) => barsFor(sym, s, e), now: () => clock, sleep: async ms => { clock += ms; }});
-    assert.equal(DAILY_BACKTEST_VERSION, 8);
+    assert.equal(DAILY_BACKTEST_VERSION, 9);
     assert.equal(sched.opts.catchUpDelayMs, 180_000);
     assert.equal(sched.shouldRunNow(), false, 'not the scheduled run');
     assert.equal(sched.needsCatchUp(), true);
     const rep = await sched.catchUp();
     assert.equal(sched.status().catchUp.reason, 'VERSION');
-    assert.equal(rep.version, 8);
+    assert.equal(rep.version, 9);
+    assert.equal(rep.abc?.ok, true, 'the v9 A/B/C loss-day comparison is in the catch-up report');
     assert.deepEqual(rep.liveConfig.sideMult, {SHORT: 0.5}, 'the real-account package with the executor SHORT cut');
     assert.deepEqual(rep.packages.testnet.config.sideMult, {SHORT: 1}, 'the testnet package without it');
     assert.ok(rep.alternatives.some(a => a.key === 'shortFull' && a.label === '숏 1.0배 (이전)'));
@@ -962,8 +965,9 @@ test('v5 report: every v4 value (package summaries, splits, testnet, the 13 exis
       assert.ok(k >= 0.7 - 1e-3 && k <= 0.784 + 1e-3, `${seed} 0.7x net ratio ${k} (S 0.784)`);
     }
 
-    // Telegram: listed like the other alternatives, then the risk comparison (v7: the exposure comparison is message 2).
-    assert.equal(sent.length, 2);
+    // Telegram: listed like the other alternatives, then the risk comparison (v7: the exposure comparison is message 2, v9:
+    // the A/B/C loss days message 3).
+    assert.equal(sent.length, 3);
     const tg = sent[0];
     for (const key of RISK_ALT_KEYS) assert.ok(tg.includes(`  - ${A[key].label}: ${A[key].trades}건 · 승률 `), key);
     assert.match(tg, /• 위험 비교 \(자본 대비, 자본 \$312\.50 = A급 사다리 \$100 ÷ 종목당 40%×0\.8 · 최종선 대안은 4단계 체결 후 선만 변경\):/);
