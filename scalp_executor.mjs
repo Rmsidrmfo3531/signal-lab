@@ -1036,7 +1036,7 @@ export class ScalpExecutor{
   // Ids already written: a restart between writing a line and saving the ledger must not write it twice.
   this.journalIds=new Set(written.map(x=>x?.id).filter(Boolean));
   this.journalMem=[];this.cur=null;this.btcCache=null;
-  try{this.#flushJournal();this.#purgeCorruptedEvaaBugRecord();this.#save()}catch(e){this.log?.('[SCALP] journal start',e.message)}
+  try{this.#flushJournal();this.#purgeCorruptedEvaaBugRecord();this.#repairCorruptedAlloVstRecord();this.#save()}catch(e){this.log?.('[SCALP] journal start',e.message)}
  }
  #journalRowOf(x){
   return {kind:x.kind||SCALP_KINDS.MOVE,trigger:x.trigger||SCALP_TRIGGERS.SCAN,management:x.management||SCALP_MANAGEMENTS.CURRENT,openedAt:x.entry?.at??null,direction:x.direction,netUSD:x.pnl?.netUSD??null,closedAt:x.exit?.at??null,closeReason:x.exit?.reason??null,scaleIn:x.scaleIn,scoreGrade:x.score?.grade??x.scalpScore?.grade??null,scoreTotal:x.score?.score??x.scalpScore?.score??null,whaleBonus:whaleKey(x.score??x.scalpScore),whaleSplit:whaleSplitOf(x.score??x.scalpScore),capitalBasisUSD:pos(x.capitalBasisUSD)??null,initialRiskUSD:pos(x.plan?.riskUSD)??null,initialMarginUSD:pos(x.plan?.marginUSD??x.margin?.initialUSD)??null};
@@ -1070,6 +1070,46 @@ export class ScalpExecutor{
   const removedJournal=this.#rewriteJournal(x=>!isTargetJournal(x));
   this.store.migrations={...(this.store.migrations||{}),purgeEvaaBug1795599322:true};
   return Math.max(removedClosed,removedJournal);
+ }
+ /** One-time TESTNET repair (user 2026-12-10): ALLOUSDT SHORT (opened 1796818539931) closed on frozen BingX VST with $0 realized
+  * PnL (-$3.5505 fee + $0.1089 funding = -$3.4416 actual VST net), but empty getOrder fills fell back to live mainnet priceOf,
+  * recording a bogus -$2,284.24 ESTIMATE. Replace with the verified BingX VST settlement in store & journal. */
+ #repairCorruptedAlloVstRecord(){
+  if(this.execMode!=='TESTNET'||this.store.migrations?.repairAlloVst1796818539===true)return 0;
+  const TARGET_OPEN_AT=1796818539931,WINDOW_MS=120000;
+  const REALIZED={source:'EXCHANGE',pnlUSD:0,feeUSD:-3.5505,fundingUSD:0.1089,netUSD:-3.4416};
+  const isTargetClosed=x=>x?.symbol==='ALLOUSDT'&&x?.direction==='SHORT'&&Math.abs((Number(x.openedAt)||Number(x.createdAt)||0)-TARGET_OPEN_AT)<=WINDOW_MS&&x.netSource!=='EXCHANGE'&&Number(x.netUSD)<-1000;
+  const isTargetJournal=x=>x?.symbol==='ALLOUSDT'&&x?.direction==='SHORT'&&Math.abs((Number(x.entry?.at)||0)-TARGET_OPEN_AT)<=WINDOW_MS&&x.pnl?.netSource!=='EXCHANGE'&&Number(x.pnl?.netUSD)<-1000;
+  let repaired=0;
+  for(const x of this.store.closed){
+   if(!isTargetClosed(x))continue;
+   x.realized={...REALIZED};x.netUSD=REALIZED.netUSD;x.netSource='EXCHANGE';
+   const risk=pos(x.initialRiskUSD)??pos(x.riskUSD);
+   if(risk)x.rMultiple=Math.round((REALIZED.netUSD/risk)*1e4)/1e4;
+   repaired++;
+  }
+  const src=this.journalFile?readJsonl(this.journalFile):this.journalMem;
+  let jFixed=0;
+  const updated=src.map(x=>{
+   if(!isTargetJournal(x))return x;
+   jFixed++;
+   const risk=pos(x.pnl?.riskUSDActual)??pos(x.plan?.riskUSD);
+   return {...x,pnl:{...(x.pnl||{}),realized:{...REALIZED},netUSD:REALIZED.netUSD,netSource:'EXCHANGE',feeUSD:REALIZED.feeUSD,fundingUSD:REALIZED.fundingUSD,...(risk?{r:Math.round((REALIZED.netUSD/risk)*1e4)/1e4}:{})}};
+  });
+  if(jFixed>0){
+   if(this.journalFile){
+    fs.mkdirSync(path.dirname(this.journalFile),{recursive:true});
+    const tmp=`${this.journalFile}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp,updated.map(x=>JSON.stringify(x)).join('\n')+(updated.length?'\n':''),'utf8');
+    fs.renameSync(tmp,this.journalFile);
+   }else{
+    this.journalMem=updated;
+   }
+   this.journalRows=updated.map(x=>this.#journalRowOf(x));
+   this.journalIds=new Set(updated.map(x=>x?.id).filter(Boolean));
+  }
+  this.store.migrations={...(this.store.migrations||{}),repairAlloVst1796818539:true};
+  return Math.max(repaired,jFixed);
  }
  /** The management a new entry gets: TRADER_LADDER on TESTNET (default) and on LIVE (default since 2026-12-01, from
   * scalpLiveExecConfig only: SCALP_LIVE_MANAGEMENT=CURRENT goes back), without automatic stop; else CURRENT. */
@@ -4782,7 +4822,12 @@ export class ScalpExecutor{
   const dir=dirOf(p.direction);
   let out=fills.reduce((t,f)=>t+f.qty,0),gross=fills.reduce((t,f)=>t+dir*(f.price-p.avg)*f.qty,0),exitNotional=fills.reduce((t,f)=>t+f.price*f.qty,0);
   const rest=Math.max(0,p.filled-out);
-  const fallbackPx=rest>1e-12?(pos(await withTimeout(this.priceOf(p.symbol,vs),3000))??p.mark??p.stop):null;
+  // On TESTNET (BingX VST), priceOf() reads live mainnet quotes which can diverge sharply from frozen VST prices
+  // (e.g. ALLO VST 0.1207 vs mainnet 0.155 -> bogus -$2,284 estimate). Prefer the VST position's own venue mark first.
+  const venueMark=pos(p.exchangePosition?.markPrice);
+  const fallbackPx=rest>1e-12?(this.config.mode==='TESTNET'
+   ?(venueMark??pos(p.mark)??pos(await withTimeout(this.priceOf(p.symbol,vs),3000))??p.stop)
+   :(pos(await withTimeout(this.priceOf(p.symbol,vs),3000))??venueMark??p.mark??p.stop)):null;
   if(rest>1e-12){const px=fallbackPx;gross+=dir*(px-p.avg)*rest;exitNotional+=px*rest;out+=rest}
   const stopFilled=fills.some(f=>p.stopIds.includes(f.id))||stopOrderFilled,tpFilled=byTarget.size,placed=p.parts.filter(q=>q>0).length;
   const allTargets=p.addTargets?.length?[...byTarget.values()].reduce((n,g)=>n+g.qty,0)>=p.filled-Number(p.quantityStep)/2:(placed>0&&(tpFilled>=placed||tpOrderFilledIds.size>=placed));
@@ -4841,10 +4886,14 @@ export class ScalpExecutor{
  async #settle(x){
   if(typeof this.client.income!=='function'||x.otherSideSeen||x.manualSeen)return;
   const from=(x.createdAt||x.closedAt)-30000,to=Math.min(this.now(),x.closedAt+120000);
-  const data=await this.client.income({symbol:x.venueSymbol,startTime:from,endTime:to,limit:1000}),list=Array.isArray(data)?data:Array.isArray(data?.list)?data.list:[];
+  const data=await this.client.income({symbol:x.venueSymbol,startTime:from,endTime:to,limit:1000});
+  const list=Array.isArray(data)?data:Array.isArray(data?.list)?data.list:Array.isArray(data?.data)?data.data:[];
   x.settleTries=(x.settleTries||0)+1;
   const rows=list.filter(y=>y?.symbol===x.venueSymbol&&Number(y.time)>=from&&Number(y.time)<=to);
-  if(!rows.some(y=>y.incomeType==='REALIZED_PNL'))return;
+  const hasRealized=rows.some(y=>y.incomeType==='REALIZED_PNL');
+  // BingX VST omits REALIZED_PNL rows when a position closes at $0 realized PnL (frozen VST mark), emitting only TRADING_FEE / FUNDING_FEE.
+  const hasTestnetCloseFeeOnly=!hasRealized&&this.config.mode==='TESTNET'&&x.settleTries>=SETTLE_TRIES&&rows.some(y=>y.incomeType==='TRADING_FEE'&&Number(y.time)>=(Number(x.closedAt)||0)-30000);
+  if(!hasRealized&&!hasTestnetCloseFeeOnly)return;
   const sum=t=>rows.filter(y=>y.incomeType===t).reduce((s,y)=>s+(Number(y.income)||0),0),r=v=>Math.round(v*1e4)/1e4;
   x.realized={source:'EXCHANGE',pnlUSD:r(sum('REALIZED_PNL')),feeUSD:r(sum('TRADING_FEE')),fundingUSD:r(sum('FUNDING_FEE'))};x.realized.netUSD=r(x.realized.pnlUSD+x.realized.feeUSD+x.realized.fundingUSD);
   x.netUSD=x.realized.netUSD;x.netSource='EXCHANGE';
@@ -4995,7 +5044,12 @@ export class ScalpExecutor{
  }
  /** status() with fresh marks for open positions (public BingX price, cached) and a recent balance (bounded wait so slow/429 venue reads never stall /api/live/overview). */
  async liveStatus({fundsTimeoutMs=2000}={}){
-  const marks=Promise.all(this.store.open.filter(p=>p.size>0&&p.avg>0).map(async p=>{const m=pos(await withTimeout(this.markOf(p.venueSymbol),3000));if(m){p.mark=p.tickerPrice=m;p.unrealized=dirOf(p.direction)*(m-p.avg)*p.size;p.markAt=this.now();trackExcursion(p,m,this.now())}}));
+  const marks=Promise.all(this.store.open.filter(p=>p.size>0&&p.avg>0).map(async p=>{
+   // On TESTNET (BingX VST), markOf() returns live mainnet price which can diverge sharply from VST venue marks; keep the venue mark.
+   if(this.config.mode==='TESTNET'&&pos(p.exchangePosition?.markPrice))return;
+   const m=pos(await withTimeout(this.markOf(p.venueSymbol),3000));
+   if(m){p.mark=p.tickerPrice=m;p.unrealized=dirOf(p.direction)*(m-p.avg)*p.size;p.markAt=this.now();trackExcursion(p,m,this.now())}
+  }));
   let fundsWait=null;
   if(this.client&&!(this.now()-(this.funds?.at||0)<15000)){
    if(!this.#liveFundsPending)this.#liveFundsPending=this.#funds().catch(()=>null).finally(()=>{this.#liveFundsPending=null});
