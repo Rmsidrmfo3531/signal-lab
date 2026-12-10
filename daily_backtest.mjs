@@ -1114,7 +1114,7 @@ export function abcSpecs(base,{unitMult=ABC_DEFAULTS.unitMult,v8Cfg=null}={}){
  const capX=base.capShare>0?+(1/base.capShare).toFixed(4):null;
  const v8=v8Cfg||v8ComparisonConfig(base);
  return [
-  {key:'A',label:'A 기준선 (현행)',cfg:base,signals:'A',
+  {key:'A',label:'A 기준선 (v8 전)',cfg:base,signals:'A',
    def:`실계좌 패키지 그대로: 사다리 ${base.steps.join('·')}, 등급 배수 ${['B','B+','A','A+','S'].map(g=>`${g} ${base.scoreTierMults?.[g]}`).join(' / ')}, 숏 ${packageShortMult(base)}배(등급 배수에 곱함), 사다리 예산 = $100 × 등급 × 숏 배수, 종목당 상한 1/capShare = ${capX}배(capShare ${base.capShare}).`},
   {key:'size07',label:'size07 (상한 전 ×0.7, 참고)',cfg:{...base,budgetMult:0.7},signals:'A',
    def:'기존 size07: 상한 적용 전 예산에 ×0.7(capShare 0.8→0.56과 같음). 상한에 걸리던 등급은 덜 줄어듦 — S 롱 1.4×0.7 = 0.98 ≤ 1.25 → 현행 1.25 대비 0.784배. 나머지 등급·숏은 0.7배.'},
@@ -1519,16 +1519,18 @@ export class DailyBacktestScheduler{
    // v10 loss-day comparison C (RSI=0 with full cooldown re-selection) & V8 (testnet v8 rules on live capital/limits).
    // Made from the raw records before they are let go; a failure there costs only the comparison.
    let abcSel=null,v8Sel=null;
-   const v8Cfg=v8ComparisonConfig(pk.live,pk.testnet);
-   try{abcSel=selectRsiOffSignals(loaded.signals,pk.live,sel.live.signals,O)}catch(e){abcSel={error:String(e?.message||e).slice(0,200)};this.log(`ABC_SELECT_FAILED ${abcSel.error}`)}
+   const abcBase=raw.abcBaseline?ladderReplayConfig(raw.abcBaseline,{name:'live'}):pk.live;
+   const aSignals=raw.abcBaseline?selectReplaySignals(loaded.signals,abcBase,O).signals:sel.live.signals;
+   const v8Cfg=v8ComparisonConfig(abcBase,pk.testnet);
+   try{abcSel=selectRsiOffSignals(loaded.signals,abcBase,aSignals,O)}catch(e){abcSel={error:String(e?.message||e).slice(0,200)};this.log(`ABC_SELECT_FAILED ${abcSel.error}`)}
    try{v8Sel=selectReplaySignals(loaded.signals,v8Cfg,O)}catch(e){v8Sel={error:String(e?.message||e).slice(0,200)};this.log(`V8_SELECT_FAILED ${v8Sel.error}`)}
    // The raw log records are not read after the selection (only their count): let go before the bars are read.
    const signalsLoaded=loaded.signals.length;
    mem?.mark('SIGNALS');
    loaded.signals=null;
    const union=new Map();
-   for(const s of [...sel.live.signals,...sel.testnet.signals,...sel.liveEuFloorAlt.signals,...(abcSel?.signals||[]),...(v8Sel?.signals||[])])if(!union.has(s.key))union.set(s.key,s);
-   const postMs=Math.max(pk.live.maxHoldMin,pk.testnet.maxHoldMin)*MIN+15*MIN;
+   for(const s of [...aSignals,...sel.live.signals,...sel.testnet.signals,...sel.liveEuFloorAlt.signals,...(abcSel?.signals||[]),...(v8Sel?.signals||[])])if(!union.has(s.key))union.set(s.key,s);
+   const postMs=Math.max(abcBase.maxHoldMin,pk.live.maxHoldMin,pk.testnet.maxHoldMin)*MIN+15*MIN;
    const windows=barWindows([...union.values()],{now:tNow,preWindowMs:O.preWindowMs,postMs});
    const fetchState={requests:0,failed:0,truncated:0,windows:windows.length,windowsDone:0,symbols:new Set(windows.map(w=>w.symbol)).size,aborted:false,gapMs:O.requestGapMs,maxRequests:O.maxRequests};
    this.progress={...this.progress,phase:'FETCH',windows:windows.length,signals:union.size};
@@ -1664,8 +1666,8 @@ export class DailyBacktestScheduler{
    this.progress={...this.progress,phase:'ABC'};
    let abc;
    try{
-    abc=abcSel?.signals?buildAbcReport({aSignals:sel.live.signals,cSignals:abcSel.signals,cStats:abcSel.stats,v8Signals:v8Sel?.signals??null,v8Cfg,bars,barsFor,base,capitalUSD,now:tNow,packageRows:live.rows,
-     size07Rows:altRows.find(a=>a.key==='size07')?.rows??null,options:O.abc||{},onRun:key=>mem?.mark(`ABC_${key}`)})
+    abc=abcSel?.signals?buildAbcReport({aSignals,cSignals:abcSel.signals,cStats:abcSel.stats,v8Signals:v8Sel?.signals??null,v8Cfg,bars,barsFor,base:abcBase,capitalUSD:replayCapitalUSD(abcBase),now:tNow,packageRows:raw.abcBaseline?null:live.rows,
+     size07Rows:raw.abcBaseline?null:altRows.find(a=>a.key==='size07')?.rows??null,options:O.abc||{},onRun:key=>mem?.mark(`ABC_${key}`)})
      :{ok:false,reason:'SELECT_FAILED',error:abcSel?.error??null};
    }catch(e){abc={ok:false,reason:'ERROR',error:String(e?.message||e).slice(0,200)};this.log(`ABC_FAILED ${abc.error}`)}
    let codeVersion=null;try{codeVersion=this.codeVersion?.()??null}catch{}

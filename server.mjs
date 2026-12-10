@@ -254,7 +254,8 @@ const LIVE=liveConfig(process.env);
 LIVE.testnetSignalEntries=/^(on|true|1|yes)$/i.test(String(process.env.TESTNET_SIGNAL_ENTRIES||'').trim());
 const TESTNET_SCALP_ONLY=LIVE.mode==='TESTNET'&&!LIVE.testnetSignalEntries;
 const SCALP_EXEC=scalpExecConfig(process.env);
-const SCALP_LIVE_EXEC=scalpLiveExecConfig(process.env);
+const SCALP_LIVE_EXEC=scalpLiveExecConfig(process.env,{v8Entries:true});
+const SCALP_ABC_BASELINE=scalpLiveExecConfig(process.env);
 const legacyTestnetHistoryReset=resetTestnetHistory(storage.dir,{apply:SCALP_EXEC.mode==='TESTNET'&&(TESTNET_SCALP_ONLY||LIVE.mode==='OFF')});
 const testnetPnlReset=resetTestnetPnl(storage.dir,{apply:LIVE.mode!=='LIVE'&&(SCALP_EXEC.mode==='TESTNET'||LIVE.mode==='TESTNET')});
 let testnetHistoryReset=latestTestnetReset(storage.dir,legacyTestnetHistoryReset,testnetPnlReset);
@@ -1720,7 +1721,7 @@ async function runRealPanicFlat(confirm){
  // 1.1 s apart and never while a scalp scan runs (daily_backtest.mjs). Report: latest.json dailyBacktest and #live.
  dailyBacktest=new DailyBacktestScheduler({
   directory:storage.dir,
-  getConfigs:()=>({live:SCALP_LIVE_EXEC,testnet:SCALP_EXEC}),
+  getConfigs:()=>({live:SCALP_LIVE_EXEC,testnet:SCALP_EXEC,abcBaseline:SCALP_ABC_BASELINE}),
   fetchBars:(symbol,startMs,endMs,{limit}={})=>scalpMarket.klinesRange(symbol,'5m',{startTime:startMs,endTime:endMs,limit}),
   isBusy:()=>Boolean(scalpExec?.scanning||scalpLiveExec?.scanning),
   onReport:()=>{try{reportsDirty=true}catch{}},

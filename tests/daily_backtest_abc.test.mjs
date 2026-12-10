@@ -3,6 +3,7 @@
 // item at 0 points; loss days on the 5m account curve as % of the day's start value.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {scalpLiveExecConfig,scalpExecConfig} from '../scalp_executor.mjs';
 import {
   DailyBacktestScheduler,
   DAILY_BACKTEST_VERSION,
@@ -370,4 +371,17 @@ test('scheduler v10: the report carries abc (A / size07 / B / C / V8, self-consi
     // The memory record marks all five runs.
     assert.ok(['ABC_A', 'ABC_size07', 'ABC_B', 'ABC_C', 'ABC_V8'].every(k => sched.status().lastRunMemory.marks.some(m => m.label === k)));
   }
+});
+
+test('production v8 replay keeps the pre-rollout A baseline on the same bars',async()=>{
+ const inp=syntheticReplayInput(777,{signals:48,symbols:4});
+ let clock=inp.now;
+ const sched=new DailyBacktestScheduler({directory:null,fetchBars:inp.fetchBars,now:()=>clock,sleep:async ms=>{clock+=ms},
+  getConfigs:()=>({live:scalpLiveExecConfig({},{v8Entries:true}),abcBaseline:scalpLiveExecConfig({}),testnet:scalpExecConfig({})})});
+ const rep=await sched.runNow({notify:false,signals:inp.signals});
+ assert.equal(rep.abc.ok,true);
+ assert.deepEqual(rep.packages.live.config.steps,[1,2,3,6]);
+ assert.deepEqual(rep.abc.baseline.config.steps,[2,2,4,6]);
+ assert.equal(rep.abc.baseline.config.maxHoldMin,1440);
+ assert.equal(rep.packages.live.config.maxHoldMin,960);
 });

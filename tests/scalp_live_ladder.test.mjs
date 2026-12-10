@@ -63,8 +63,8 @@ function fakeVenue({mode='LIVE'}={}){
   }};
  return v;
 }
-function makeExec({v,env={},live=true,balance={equity:2000,available:1600},clock={t:T0},book={bid:PX-.01,ask:PX+.01},events=[],dir=null}){
- const config=live?scalpLiveExecConfig({...LIVE_ENV,...env}):scalpExecConfig({SCALP_ZONE_SIGNALS:'off',SCALP_MIN_SCORE:'0',SCALP_BTC_GUARD:'off',SCALP_STOP_LOSS:'off',...env});
+function makeExec({v,env={},live=true,v8Entries=false,balance={equity:2000,available:1600},clock={t:T0},book={bid:PX-.01,ask:PX+.01},events=[],dir=null}){
+ const config=live?scalpLiveExecConfig({...LIVE_ENV,...env},{v8Entries}):scalpExecConfig({SCALP_ZONE_SIGNALS:'off',SCALP_MIN_SCORE:'0',SCALP_BTC_GUARD:'off',SCALP_STOP_LOSS:'off',...env});
  const bal=typeof balance==='function'?balance:async()=>balance;
  const ex=new ScalpExecutor({config,client:v.client,contracts:async()=>new Map([['SOLUSDT',SOL]]),
   tickers:async()=>[{symbol:'SOL-USDT',lastPrice:String(PX),quoteVolume:'50000000'}],
@@ -102,6 +102,37 @@ test('defaults: TRADER_LADDER, AVAILABLE basis, $2,500 cap, 40 % / 90 % / max 3 
  // Parsers: CURRENT is the only way back; EQUITY-like words pick the equity basis, anything else the (smaller) available one.
  assert.equal(scalpLiveManagementOf('current'),'CURRENT');assert.equal(scalpLiveManagementOf(''),'TRADER_LADDER');assert.equal(scalpLiveManagementOf('LADDER'),'TRADER_LADDER');
  assert.equal(scalpLiveCapitalBasis('equity'),'EQUITY');assert.equal(scalpLiveCapitalBasis(undefined),'AVAILABLE');assert.equal(scalpLiveCapitalBasis('free'),'AVAILABLE');
+});
+
+test('live v8 rollout keeps exposure limits and the active position policy across a restart',async t=>{
+ const current=scalpLiveExecConfig(LIVE_ENV,{v8Entries:true});
+ const baseline=scalpLiveExecConfig(LIVE_ENV);
+ for(const key of ['maxOpen','maxSameSide','maxOpenWhenAdding','balanceCapUSD','maxMarginPct','maxTotalMarginPct','ladderShortSizeMult','scoreTierMults','crimeGuardMode','hardStopRoePct','dailyRealizedLossPct']){
+  assert.deepEqual(current[key],baseline[key],key);
+ }
+ assert.equal(current.shortMinMovePct,3.5);
+ for(const v8Entries of [false,true]){
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'scalp-v8-rollout-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const clock={t:T0},v=fakeVenue();
+  const first=makeExec({v,clock,dir,v8Entries});
+  await first.scan(T0);
+  const expected=v8Entries?current:baseline;
+  const restarted=makeExec({v,clock,dir,v8Entries:true});
+  const p=restarted.store.open[0],L=p.ladder;
+  assert.deepEqual(L.plannedUnits,expected.ladderSteps);
+  assert.equal(L.maxHoldMin,v8Entries?960:1440);
+  assert.equal(L.fullStepMaxHoldMin,v8Entries?240:480);
+  assert.equal(L.finalLineRoePct,75);
+  assert.equal(L.fullStepFinalLineRoePct,v8Entries?60:undefined);
+  const rules=L.entryRules??restarted.config.legacyLadderRules;
+  assert.equal(rules.ladderDelayMinStep,v8Entries?2:3);
+  v.setMark(p.avg*1.02);
+  clock.t+=10000;
+  await restarted.reconcile();
+  assert.equal(L.runner?.takePct,v8Entries?20:30);
+  assert.equal(L.runner?.trailPct,v8Entries?0.4:0.5);
+ }
 });
 
 test('env overrides: every SCALP_LIVE_* sizing name set on the server replaces the new default, and the summary lists the names only',()=>{
