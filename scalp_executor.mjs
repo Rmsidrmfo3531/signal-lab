@@ -1001,7 +1001,7 @@ export function scalpPartialSplit(x){
 
 export class ScalpExecutor{
  #liveFundsPending=null;
- constructor({config,client=null,contracts=async()=>new Map(),tickers=async()=>[],tickersFresh=null,candles=async()=>[],trendCandles=null,zoneCandles=null,orderflow=null,whaleZones=null,checkCatalyst=null,crimeRadarOf=null,priceOf=async()=>null,markOf=async()=>null,bookOf=null,
+ constructor({config,client=null,tradfiUniverse=null,contracts=async()=>new Map(),tickers=async()=>[],tickersFresh=null,candles=async()=>[],trendCandles=null,zoneCandles=null,orderflow=null,whaleZones=null,checkCatalyst=null,crimeRadarOf=null,priceOf=async()=>null,markOf=async()=>null,bookOf=null,
   balance=async()=>null,isBusy=()=>false,gate=()=>({ok:true}),boxRetestEligible=()=>false,directory=null,fileName='scalp-store.json',journalFileName=SCALP_JOURNAL_FILE,signalsFileName=SCALP_SIGNALS_FILE,now=()=>Date.now(),log=()=>{},onEvent=()=>{},budget=null,
   closedCandles=null,scanPriority=null,onBarAlert=null,onCacheJudge=null,cacheVolumeTolerance=0}){
   const isLiveAllowed=config?.mode==='LIVE'&&config?.allowLive===true;
@@ -1009,7 +1009,7 @@ export class ScalpExecutor{
   const expectedClientMode=isLiveAllowed?'LIVE':'TESTNET';
   if(client&&client.mode!==expectedClientMode)throw err('SCALP_TESTNET_ONLY',500);
   this.execMode=isLiveAllowed?'LIVE':'TESTNET';
-  Object.assign(this,{config,client,contracts,tickers,tickersFresh,candles,orderflow,whaleZones,checkCatalyst,crimeRadarOf,priceOf,markOf,bookOf,balance,isBusy,gate,boxRetestEligible,now,log,onEvent});
+  Object.assign(this,{config,client,tradfiUniverse,contracts,tickers,tickersFresh,candles,orderflow,whaleZones,checkCatalyst,crimeRadarOf,priceOf,markOf,bookOf,balance,isBusy,gate,boxRetestEligible,now,log,onEvent});
   // 알림 지연 개선 (user 2026-12-06 16:43): data path and order only, no decision rule.
   // closedCandles(symbol, interval, count): the `count` closed candles (REST row form) from a closed-candle cache, or
   // null -> the paced REST read as before. scanPriority(symbol): a recent range % used only to read likely movers
@@ -1288,7 +1288,12 @@ export class ScalpExecutor{
   // The watchlist first (tradable ones only), then the volume ranking without duplicates.
   const all=scalpUniverse(tickers,contracts,100000),watch=(this.config.watchlist||[]).map(sym=>all.find(u=>u.symbol===sym)).filter(Boolean).map(u=>({...u,watch:true}));
   const merged=[...watch,...list.filter(u=>!watch.some(w=>w.symbol===u.symbol))];
-  if(merged.length){this.universe=merged;this.universeAt=now}
+  if(this.config.mode==='TESTNET'&&this.tradfiUniverse){
+   const catalog=await this.tradfiUniverse(contracts,tickers);
+   merged.push(...catalog.eligible);
+   this.tradfiStatus={at:now,total:catalog.total,eligible:catalog.eligible.map(t=>t.symbol),held:catalog.held};
+   this.universe=merged;this.universeAt=now;
+  }else if(merged.length){this.universe=merged;this.universeAt=now}
  }
  /** The universe ordered by the price range of the last 8 scans' ticker snapshots (largest first), with
   * conservative flat-symbol prefiltering when the universe exceeds scanMaxSymbols so 5m scans finish fast. */
@@ -1358,7 +1363,7 @@ export class ScalpExecutor{
     let rows=null,src='REST';
     // 단타 지연 계측 (user 2026-12-08, 측정만): this coin's turn, record only (never read for a decision or a wait).
     const candleReqAt=this.now();
-    if(this.closedCandles){try{const hit=await this.closedCandles(u.symbol,'5m',60);if(Array.isArray(hit)&&hit.length===60){rows=hit;src=hit.source==='BINGX_WS'?'BINGX_WS':'WS'}}catch{}}
+    if(this.closedCandles&&!u.signalSymbol){try{const hit=await this.closedCandles(u.symbol,'5m',60);if(Array.isArray(hit)&&hit.length===60){rows=hit;src=hit.source==='BINGX_WS'?'BINGX_WS':'WS'}}catch{}}
     // The cache's venue (BINGX_WS: the same BingX candles from the BingX market WebSocket) is a report label only.
     if(src!=='REST'){st.wsBars++;st.wsSource=src}
     else{
@@ -2546,6 +2551,7 @@ export class ScalpExecutor{
   const cl=this.client,vs=u.venueSymbol,d=det.direction,skip=(reason,detail)=>{this.#skip(u.symbol,reason,detail);return {entered:false,reason}};
   const tr=this.#trace(); // 지연 계측: record only (kept on the position as p.latency)
   // 알림 역매매·단기: TESTNET only, checked again right before any venue call (never a real-account order).
+  if(vs.startsWith('NC')&&(!u.signalSymbol||this.execMode!=='TESTNET'||cl?.mode!=='TESTNET'))return skip('CONTRACT_UNAVAILABLE');
   if(det.boxRetest&&(this.execMode!=='TESTNET'||cl?.mode!=='TESTNET'))return skip('SCALP_TESTNET_ONLY');
   if(det.pumpQuick&&!this.#pumpQuickOn())return skip('PUMP_QUICK_TESTNET_ONLY');
   // 취소 대기, checked again right before the first venue call of the entry.
@@ -5050,7 +5056,7 @@ export class ScalpExecutor{
        stopRetirementPending:Boolean(p.stopRetirementError)};
      }),
     }:{}),
-   universeCount:this.universe.length,universeRefreshedAt:this.universeAt||null,
+   ...(this.tradfiStatus?{tradfi:this.tradfiStatus}:{}),universeCount:this.universe.length,universeRefreshedAt:this.universeAt||null,
    lastScan:ls?{at:ls.at??null,bucket:ls.bucket??null,checked:ls.checked??0,failed:ls.failed??0,
     lastFailure:short(ls.lastFailure),rateLimited:ls.rateLimited??0,signals:ls.signals??0,
     zoneSignals:ls.zoneSignals??0,rechecked:ls.rechecked??0,entered:ls.entered??0,error:short(ls.error),

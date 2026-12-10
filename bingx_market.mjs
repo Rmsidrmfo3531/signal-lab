@@ -34,9 +34,10 @@ export function spacedQueue(minIntervalMs,{now=Date.now,sleep=ms=>new Promise(r=
 }
 
 export class BingXMarketData{
- constructor({fetcher=globalThis.fetch,now=Date.now,timeoutMs=8000,minIntervalMs=BINGX_MIN_INTERVAL_MS,contractsTtlMs=300000,sleep}={}){
+ constructor({fetcher=globalThis.fetch,now=Date.now,timeoutMs=8000,minIntervalMs=BINGX_MIN_INTERVAL_MS,contractsTtlMs=300000,testnet=false,sleep}={}){
   if(typeof fetcher!=='function')throw Error('FETCH_UNAVAILABLE');
   Object.assign(this,{fetcher,now,timeoutMs,contractsTtlMs});
+  this.hosts=testnet?['https://open-api-vst.bingx.com']:BINGX_HOSTS;
   this.queue=spacedQueue(minIntervalMs,{now,sleep});this.contracts=null;this.contractsAt=0;this.lastError=null;
   // Venue clock - local clock, measured from the venue server time (midpoint of the round trip).
   this.clockOffsetMs=0;this.clockSyncedAt=0;
@@ -45,7 +46,7 @@ export class BingXMarketData{
   const search=new URLSearchParams(query).toString();
   return this.queue(async()=>{
    let lastNetworkError;
-   for(const host of BINGX_HOSTS){
+   for(const host of this.hosts){
     let response;
     try{response=await this.fetcher(host+path+(search?'?'+search:''),{method:'GET',redirect:'error',signal:AbortSignal.timeout(this.timeoutMs),headers:{Accept:'application/json'}})}
     catch(error){lastNetworkError=error;continue} // network failure only: try the fallback host
