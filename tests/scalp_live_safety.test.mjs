@@ -545,6 +545,75 @@ test('scalp planned add levels and partial-TP runner status render in tagOrigins
  assert.ok(tg1.includes('3.1859'),tg1);
 });
 
+test('LIVE #ensureHardStop: transient openOrders failure does not place duplicate stop or emit STOP_FAILED; 110406 recovers own stop and respects manual stop',async()=>{
+ // 1. Transient openOrders failure while recorded hard stop is intact -> no duplicate placeOrder, no STOP_FAILED.
+ {
+  let clock=T0;
+  const v=liveVenue();
+  const stopFailed=[];
+  const ex=makeLiveExec({v,env:{SCALP_LIVE_MANAGEMENT:'TRADER_LADDER'},now:()=>clock,onEvent:e=>{if(e.type==='STOP_FAILED')stopFailed.push(e)}});
+  await ex.scan(clock);
+  assert.equal(ex.store.open.length,1);
+  const p=ex.store.open[0];
+  const origStopId=p.hardStopOrderId;
+  assert.ok(origStopId,'initial hard stop placed');
+  const origPlace=v.client.placeOrder,origOpenOrders=v.client.openOrders;
+  let extraStopCalls=0;
+  v.client.openOrders=async()=>{throw Object.assign(Error('timeout'),{code:'TIMEOUT'})};
+  v.client.placeOrder=async params=>{if(params.type==='STOP_MARKET')extraStopCalls++;return origPlace(params)};
+  clock+=65000;
+  await ex.reconcile();
+  assert.equal(extraStopCalls,0,'must not send duplicate STOP_MARKET when openOrders transiently fails');
+  assert.equal(stopFailed.length,0,'must not emit false STOP_FAILED on transient openOrders failure');
+  assert.equal(p.hardStopOrderId,origStopId,'recorded hardStopOrderId preserved');
+  v.client.openOrders=origOpenOrders;v.client.placeOrder=origPlace;
+ }
+
+ // 2. 110406 when own stop exists on exchange even if hardStopOrderId was cleared -> re-attaches without STOP_FAILED.
+ {
+  let clock=T0;
+  const v=liveVenue();
+  const stopFailed=[];
+  const ex=makeLiveExec({v,env:{SCALP_LIVE_MANAGEMENT:'TRADER_LADDER'},now:()=>clock,onEvent:e=>{if(e.type==='STOP_FAILED')stopFailed.push(e)}});
+  await ex.scan(clock);
+  const p=ex.store.open[0];
+  const origStopId=p.hardStopOrderId;
+  p.hardStopOrderId=p.stopOrderId=null;
+  p.hardStopVerifiedAt=0;
+  const origOpenOrders=v.client.openOrders,origPlace=v.client.placeOrder;
+  let openCalls=0;
+  v.client.openOrders=async sym=>{openCalls++;if(openCalls===1)throw Object.assign(Error('timeout'),{code:'TIMEOUT'});return origOpenOrders(sym)};
+  v.client.placeOrder=async params=>{if(params.type==='STOP_MARKET')throw Object.assign(Error('A Stop Loss order already exists'),{code:'VENUE_ERROR_110406'});return origPlace(params)};
+  clock+=65000;
+  await ex.reconcile();
+  assert.equal(stopFailed.length,0,'re-attaching own stop on 110406 must not emit STOP_FAILED');
+  assert.equal(p.hardStopOrderId,origStopId,'own stop re-attached from fresh openOrders');
+ }
+
+ // 3. User manual STOP_MARKET on the same lane -> respected (never canceled or adopted into stopIds, no STOP_FAILED spam).
+ {
+  let clock=T0;
+  const v=liveVenue();
+  const stopFailed=[];
+  const ex=makeLiveExec({v,env:{SCALP_LIVE_MANAGEMENT:'TRADER_LADDER'},now:()=>clock,onEvent:e=>{if(e.type==='STOP_FAILED')stopFailed.push(e)}});
+  await ex.scan(clock);
+  const p=ex.store.open[0];
+  v.orders.clear();
+  p.hardStopOrderId=p.stopOrderId=null;
+  p.stopIds=[];
+  p.hardStopVerifiedAt=0;
+  v.orders.set('manual-sl-1',{orderId:'manual-sl-1',symbol:p.venueSymbol,type:'STOP_MARKET',side:'SELL',positionSide:'LONG',stopPrice:'88',closePosition:'true',status:'NEW',clientOrderId:'user-manual-sl'});
+  let canceledManual=false;
+  const origCancel=v.client.cancelOrder;
+  v.client.cancelOrder=async(sym,oid)=>{if(oid==='manual-sl-1')canceledManual=true;return origCancel(sym,oid)};
+  clock+=65000;
+  await ex.reconcile();
+  assert.equal(canceledManual,false,'must never cancel user manual stop');
+  assert.equal(p.stopIds.includes('manual-sl-1'),false,'must never adopt user manual stop into stopIds');
+  assert.equal(stopFailed.length,0,'must not emit false STOP_FAILED when lane already has manual stop');
+ }
+});
+
 
 
 
