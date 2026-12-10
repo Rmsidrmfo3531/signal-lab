@@ -2855,18 +2855,31 @@ export class ScalpExecutor{
   if(!forceReplace&&!critical&&p.hardStopOrderId&&pos(p.hardStopPrice)&&Math.abs(p.hardStopPrice-target)<=tol&&now-(p.hardStopVerifiedAt||0)<60000){
    return true;
   }
-  let open=[];
-  try{open=await this.#openOrders(vs)}catch{open=[]}
-  const match=open.find(o=>/^STOP(?:_|$)/i.test(String(o?.type))&&orderOnSide(o,side)&&(!o.side||String(o.side).toUpperCase()===closeSide(p.direction))&&pos(o.stopPrice)&&Math.abs(Number(o.stopPrice)-target)<=tol
-   // Only its own STOP (a recorded id, or a clientOrderId from #stopParams = p.id+tag): never adopt the user's manual stop
-   // on the same coin and side, which #finish would then cancel and 취소 대기 retry for days (manual first, review 2026-12-01).
-   &&((p.stopIds||[]).includes(orderId(o))||String(o.clientOrderId??o.clientOrderID??'').startsWith(String(p.id).slice(0,40))));
+  const isLaneStop=o=>/^STOP(?:_|$)/i.test(String(o?.type))&&orderOnSide(o,side)&&(!o.side||String(o.side).toUpperCase()===closeSide(p.direction));
+  const isOwnStop=o=>((p.stopIds||[]).includes(orderId(o))||String(o.clientOrderId??o.clientOrderID??'').startsWith(String(p.id).slice(0,40)));
+  let open=[],openOk=false;
+  try{open=await this.#openOrders(vs);openOk=true}catch{open=[]}
+  // Transient openOrders failure while our recorded hard stop is already on the exchange: skip placing a duplicate that would trip 110406.
+  if(!openOk&&!forceReplace&&!critical&&p.hardStopOrderId&&pos(p.hardStopPrice)&&Math.abs(p.hardStopPrice-target)<=tol){
+   return false;
+  }
+  const laneStops=open.filter(isLaneStop);
+  const ownStops=laneStops.filter(isOwnStop);
+  // Only adopt its own STOP (a recorded id, or a clientOrderId from #stopParams = p.id+tag): never adopt the user's manual stop
+  // on the same coin and side, which #finish would then cancel and 취소 대기 retry for days (manual first, review 2026-12-01).
+  const match=ownStops.find(o=>pos(o.stopPrice)&&Math.abs(Number(o.stopPrice)-target)<=tol);
   if(match&&!forceReplace){
    const id=orderId(match);
    p.hardStopOrderId=p.stopOrderId=id;
    p.hardStopPrice=Number(match.stopPrice)||target;
    p.hardStopVerifiedAt=now;
    if(id&&!p.stopIds.includes(id))p.stopIds.push(id);
+   this.#save();return true;
+  }
+  // If the user already has a manual closePosition stop on this lane and we have no own stop, BingX rejects a second stop with 110406.
+  // Respect manual first (never cancel or adopt it into stopIds) and avoid spamming STOP_FAILED.
+  if(openOk&&!ownStops.length&&laneStops.length&&!forceReplace){
+   p.hardStopVerifiedAt=now;
    this.#save();return true;
   }
   const old=p.hardStopOrderId||p.stopOrderId||null;
@@ -2876,12 +2889,38 @@ export class ScalpExecutor{
   try{
    placed=await this.client.placeOrder(this.#stopParams(p,target,tag));
   }catch(e){
-   if(/110406/.test(String(e?.code||e?.message))&&old){
-    try{await this.client.cancelOrder(vs,old)}catch{}
-    p.hardStopOrderId=p.stopOrderId=null;
-    try{placed=await this.client.placeOrder(this.#stopParams(p,target,tag+'b'))}
-    catch(e2){
-     this.#event('STOP_FAILED',{symbol:p.symbol,reason:e2?.code||e2?.message});
+   if(/110406/.test(String(e?.code||e?.message))){
+    // BingX 110406: a STOP_MARKET closePosition order already exists on this lane. Re-read openOrders to reconcile accurately.
+    let fresh=open,freshOk=openOk;
+    if(!freshOk){try{fresh=await this.#openOrders(vs);freshOk=true}catch{fresh=[]}}
+    const fLane=fresh.filter(isLaneStop),fOwn=fLane.filter(isOwnStop);
+    const fMatch=!forceReplace?fOwn.find(o=>pos(o.stopPrice)&&Math.abs(Number(o.stopPrice)-target)<=tol):null;
+    if(fMatch){
+     const id=orderId(fMatch);
+     p.hardStopOrderId=p.stopOrderId=id;
+     p.hardStopPrice=Number(fMatch.stopPrice)||target;
+     p.hardStopVerifiedAt=now;
+     if(id&&!p.stopIds.includes(id))p.stopIds.push(id);
+     this.#save();return true;
+    }
+    if(freshOk&&!fOwn.length&&fLane.length){
+     // Protected by an external/manual stop on the lane: keep manual-first intact, do not emit false STOP_FAILED.
+     p.hardStopVerifiedAt=now;
+     this.#save();return true;
+    }
+    const toCancel=[...new Set([...fOwn.map(orderId),old].filter(Boolean))];
+    if(toCancel.length){
+     let canceledAny=false;
+     for(const cid of toCancel){try{await this.client.cancelOrder(vs,cid);canceledAny=true}catch{}}
+     if(canceledAny){p.hardStopOrderId=p.stopOrderId=null}
+     try{placed=await this.client.placeOrder(this.#stopParams(p,target,tag+'b'))}
+     catch(e2){
+      this.#event('STOP_FAILED',{symbol:p.symbol,reason:e2?.code||e2?.message});
+      if(critical)await this.#emergency(p,'NO_STOP');
+      return false;
+     }
+    }else{
+     this.#event('STOP_FAILED',{symbol:p.symbol,reason:e?.code||e?.message});
      if(critical)await this.#emergency(p,'NO_STOP');
      return false;
     }
