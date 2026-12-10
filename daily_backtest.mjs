@@ -33,6 +33,15 @@
 // the blocked entries / adds and what they made alone, step 3 / 4 counts, for the whole period and its front / back halves,
 // and a judge table. Every trade is replayed bar by bar side by side (ladderReplayStepper, the simulateLadderReplay arithmetic
 // unchanged); the package results, the alternatives above, the warnings and the first message do not change (pinned on v6).
+// v8 (2026-12-10, #512): the testnet package follows the testnet executor's v8 ladder ([1,2,3,6], 16 h / 4 h, 20 % / 0.4 %,
+// full-step line −60 %, short move ≥ 3.5 %); the real-account package keeps its pinned values (scalpLiveExecConfig).
+// v9 (2026-12-10, user approved 09:26 KST): the loss-day comparison A / B / C on the real-account package (report.abc, a third
+// Telegram message) — A the package as it runs, B the final ladder budget (after the 1 / capShare cap) x 0.7 so every grade
+// and side is exactly 0.7x (size07, x 0.7 before the cap, listed next to it), C = B with the RSI-extreme item at 0 points (the
+// replay total − its RSI points; the entry gate, the grade and the grade size again on that score, A's signals only) — with
+// the days whose intraday low (5m closes, unrealized included) / close reached −3 % / −5 % of the day's start value, the worst
+// three days and the exposure metrics, for the whole period, its halves and the new period from a fixed KST day. Replay only;
+// every earlier value, row and message stays as it was (pinned on the v6 / v7 goldens).
 import fs from 'node:fs';
 import path from 'node:path';
 import {scoreScalpSetup,scalpScoreGrade,SCALP_SCORE_DEFAULTS,SCALP_SCORE_TIERS,SCALP_SCORE_TIER_MULTS} from './scalp_reversal.mjs';
@@ -49,7 +58,7 @@ export const isShortMoveConfirmedBelow=(s,minPct=3.5)=>{if(s?.direction!=='SHORT
 export const isShortMoveMissing=s=>s?.direction==='SHORT'&&finiteMove(s.movePct)===null;
 export const DAILY_BACKTEST_FILE='daily-backtest-state.json';
 /** Bumped when the loader or the replay changes: a report made by another version is replaced once after a start. */
-export const DAILY_BACKTEST_VERSION=8;
+export const DAILY_BACKTEST_VERSION=9;
 /** Catch-up runs cut short by a restart are tried again on the next start, at most this many times a KST day. */
 export const CATCH_UP_MAX_ATTEMPTS=3;
 /** Normalized budget: the whole ladder of an A-grade entry outside the EU session = $100 margin. */
@@ -318,12 +327,31 @@ export function replayScore(sig,cfg={}){
  const base=scoreScalpSetup({direction:dir,evidence:sig.evidence,trend4h,btcTrend4h:sig.btcTrend4h??null,netRR:num(sig.plan?.netRR),config:{minScore:cfg.minScore,scoreTiers:cfg.scoreTiers}}).score;
  return Math.max(0,Math.min(100,base+bonus));
 }
-/** The entry filters of the latest code that the log lets us recompute, for one package. {ok, reason, sig}. */
+/** C of the loss-day comparison (v9): the RSI-extreme points inside replayScore's total — the item of the same recomputed
+ * score when the record has its inputs (evidence: method EVIDENCE), else the saved breakdown's item (the total replayScore
+ * reads then: SAVED_BREAKDOWN); {pts: null, method: 'UNSCORABLE'} when the record has neither (its score is kept). */
+export function replayRsiExtremePts(sig,cfg={}){
+ const dir=sig?.direction;
+ if(sig?.evidence){
+  const trend4h=sig.trend4h??(sig.withTrend===true?(dir==='LONG'?'up':'down'):sig.withTrend===false?(dir==='LONG'?'down':'up'):null);
+  const r=scoreScalpSetup({direction:dir,evidence:sig.evidence,trend4h,btcTrend4h:sig.btcTrend4h??null,netRR:num(sig.plan?.netRR),config:{minScore:cfg.minScore,scoreTiers:cfg.scoreTiers}});
+  return {pts:num(r.breakdown?.rsiExtreme)??0,method:'EVIDENCE'};
+ }
+ const p=num(sig?.score?.breakdown?.rsiExtreme);
+ return p===null?{pts:null,method:'UNSCORABLE'}:{pts:p,method:'SAVED_BREAKDOWN'};
+}
+/** The entry filters of the latest code that the log lets us recompute, for one package. {ok, reason, sig}.
+ * cfg.rsiExtremeOff (loss-day comparison C only, no executor setting): the score is replayScore − its RSI-extreme points
+ * (replayRsiExtremePts; never above replayScore, so no signal below the gate gets in) and every score rule after it (the
+ * gate, the EU floors, the B-grade SHORT block, the grade and its size) reads that score; the sig keeps scoreFull / rsiPts /
+ * rescore. Without it (every package and every other alternative) nothing changes. */
 export function prepareReplaySignal(rec,cfg){
  const direction=rec.direction,at=Number(rec.at),session=sessionOfTs(at);
  if(!cfg.sides.includes(direction))return {ok:false,reason:'SIDE_OFF'};
  if(rec.reason&&REPLAY_KEPT_SKIPS.includes(rec.reason))return {ok:false,reason:rec.reason};
- const score=replayScore(rec,cfg);
+ const full=replayScore(rec,cfg);
+ const rsi=cfg.rsiExtremeOff===true&&full!==null?replayRsiExtremePts(rec,cfg):null;
+ const score=rsi&&rsi.pts!==null?Math.max(0,full-rsi.pts):full;
  if(score===null)return {ok:false,reason:'NO_SCORE'};
  if(cfg.minScore>0&&score<cfg.minScore)return {ok:false,reason:'SCORE_BELOW_MINIMUM'};
  // scalp_executor: EU 4H counter-trend block, then the EU short floor (both need the session weighting and the score gate).
@@ -342,7 +370,8 @@ export function prepareReplaySignal(rec,cfg){
  const trend4h=rec.trend4h??(rec.withTrend===true?(direction==='LONG'?'up':'down'):rec.withTrend===false?(direction==='LONG'?'down':'up'):null);
  return {ok:true,sig:{key:sigKey(rec),symbol:rec.symbol,direction,at,barAt:num(rec.barAt),entry,leverage:Math.max(1,leverage),score,grade:sizing.grade,
   tierMult:sizing.tierMult,euMult:sizing.euMult,sizeMult:sizing.sizeMult,session,trend4h,btcTrend4h:rec.btcTrend4h??null,movePct:num(rec.evidence?.movePct),withTrend:rec.withTrend??null,kind:rec.kind,venue:rec.venue,
-  source:planned&&rec.score?'EVALUATED':'PRE_SCORE_SKIP',recordedSpacingPct:pos(rec.plan?.spacingPct),entered:rec.entered===true}};
+  source:planned&&rec.score?'EVALUATED':'PRE_SCORE_SKIP',recordedSpacingPct:pos(rec.plan?.spacingPct),entered:rec.entered===true,
+  ...(rsi?{scoreFull:full,rsiPts:rsi.pts,rescore:rsi.method}:{})}};
 }
 /** Signals of one package after its filters and the per-symbol cooldown (v1 rule), newest maxSignals. */
 export function selectReplaySignals(records,cfg,{cooldownMs=DAILY_BACKTEST_DEFAULTS.cooldownMs,maxSignals=DAILY_BACKTEST_DEFAULTS.maxSignals}={}){
@@ -407,7 +436,8 @@ export const entryMatchesBar=(entry,bar)=>Boolean(bar)&&entry>=bar.l*0.97&&entry
  * cfg.tierMultsBySide (replaySizing) its grade multipliers,
  * cfg.budgetMult (size07) scales the ladder budget of both sides before the per-symbol cap (the executor's capShare x it,
  * maxMarginPct unchanged: SCALP_LIVE_LADDER_CAP_SHARE 0.8 -> 0.56), cfg.fullStepFinalLineRoePct (finalLine60 / 50) is the
- * line once every step is filled (the line before it, the spacing cap and the hold caps keep cfg.finalLineRoePct). */
+ * line once every step is filled (the line before it, the spacing cap and the hold caps keep cfg.finalLineRoePct),
+ * cfg.postCapBudgetMult (loss-day B / C) scales the budget after the cap (every grade and side by the same factor). */
 export function simulateLadderReplay(sig,bars,opts={}){
  const st=ladderReplayStepper(sig,bars,opts);
  if(!st)return null;
@@ -434,7 +464,11 @@ export function ladderReplayStepper(sig,bars,opts={}){
  const sideMult=num(cfg.sideMult?.[sig.direction])??1;
  // budgetMult (size07): the budget share x it under the same cap, so a grade the cap clips today (S 1.4 > 1 / 0.8) shrinks less.
  const budgetMult=pos(cfg.budgetMult);
- const budget=REPLAY_BASE_BUDGET_USD*Math.min(budgetMult?sizeMult*sideMult*budgetMult:sizeMult*sideMult,cfg.capShare>0?1/cfg.capShare:Infinity);
+ const capped=Math.min(budgetMult?sizeMult*sideMult*budgetMult:sizeMult*sideMult,cfg.capShare>0?1/cfg.capShare:Infinity);
+ // postCapBudgetMult (loss-day comparison B / C, v9): the final budget after that cap x it, so every grade and side shrinks by
+ // exactly the same factor (S LONG 1.25 -> 0.875 at 0.7, where size07 gives 0.98 = 0.784x). Unset: the budget as before.
+ const postCap=pos(cfg.postCapBudgetMult);
+ const budget=REPLAY_BASE_BUDGET_USD*(postCap?capped*postCap:capped);
  const baseSteps=cfg.steps,steps=Array.isArray(cfg.stepsBySide?.[sig.direction])?cfg.stepsBySide[sig.direction]:baseSteps;
  const unitM=budget/(baseSteps.reduce((a,b)=>a+b,0)||1);
  const fee=cfg.takerRate,line=cfg.finalLineRoePct/100/lev;
@@ -958,6 +992,207 @@ export function splitTelegramText(text,max=4096){
  return out;
 }
 
+// ---- Loss-day comparison A / B / C (v9, user approved 2026-12-10 09:26 KST): replay comparison only, executors never read it --
+/** newPeriodFromKst: the first KST day of the "new period" (the days after the 11-16~12-09 study), fixed so the daily rerun
+ * grows it; lossPcts: the day-loss thresholds (% of the day's start value); worstDays: the worst days averaged; unitMult: B's
+ * factor on the final ladder budget. */
+export const ABC_DEFAULTS=Object.freeze({newPeriodFromKst:'2026-12-10',lossPcts:Object.freeze([3,5]),worstDays:3,unitMult:0.7});
+const DAY_RE=/^\d{4}-\d{2}-\d{2}$/;
+/** C's signals: A's selected signals (the package's, after its filters and the per-symbol cooldown) prepared again with the
+ * RSI-extreme points taken off the score (prepareReplaySignal rsiExtremeOff). A signal whose new score fails the gate or a
+ * score rule (B-grade SHORT) is dropped; the others keep their place with the new score, grade and grade size. Nothing outside
+ * A's list comes in (no signal below the gate, and no signal A's cooldown left out — counted as cooldownReleased only). */
+export function selectRsiOffSignals(records,cfg,aSignals,{cooldownMs=DAILY_BACKTEST_DEFAULTS.cooldownMs,maxSignals=DAILY_BACKTEST_DEFAULTS.maxSignals}={}){
+ const cfgC={...cfg,rsiExtremeOff:true},aKeys=new Map((Array.isArray(aSignals)?aSignals:[]).map(s=>[s.key,s]));
+ const out=[],dropped={},methods={EVIDENCE:0,SAVED_BREAKDOWN:0,UNSCORABLE:0},transitions={};
+ let gradeChanged=0,rsiPositive=0,rsiPtsSum=0,unscorableNearGate=0,savedBreakdown=0,savedBreakdownMatch=0,notHigher=true;
+ for(const rec of Array.isArray(records)?records:[]){
+  const k=sigKey(rec),a=aKeys.get(k);
+  if(!a)continue;
+  const p=prepareReplaySignal(rec,cfgC);
+  const rsi=p.ok?{pts:p.sig.rsiPts,method:p.sig.rescore}:replayRsiExtremePts(rec,cfgC);
+  methods[rsi.method]=(methods[rsi.method]||0)+1;
+  if(rsi.pts>0){rsiPositive++;rsiPtsSum+=rsi.pts}
+  const saved=num(rec?.score?.breakdown?.rsiExtreme);
+  if(saved!==null&&rec.evidence){savedBreakdown++;if(saved===rsi.pts)savedBreakdownMatch++}
+  if(rsi.method==='UNSCORABLE'&&Number(a.score)<Number(cfg.minScore)+5)unscorableNearGate++;
+  if(!p.ok){dropped[p.reason]=(dropped[p.reason]||0)+1;continue}
+  if(!(p.sig.score<=a.score))notHigher=false;
+  if(p.sig.grade!==a.grade){gradeChanged++;const t=`${a.grade}→${p.sig.grade}`;transitions[t]=(transitions[t]||0)+1}
+  out.push(p.sig);
+ }
+ // Diagnostic only: C chosen from the whole log with its own cooldown would also take signals A's cooldown left out.
+ const re=selectReplaySignals(records,cfgC,{cooldownMs,maxSignals}).signals;
+ const cooldownReleased=re.filter(s=>!aKeys.has(s.key)).length;
+ return {signals:out,stats:{aSignals:aKeys.size,kept:out.length,dropped,droppedTotal:Object.values(dropped).reduce((x,y)=>x+y,0),gradeChanged,transitions,
+  rsiPositive,avgRsiPts:rsiPositive?+(rsiPtsSum/rsiPositive).toFixed(2):0,methods,unscorable:methods.UNSCORABLE,unscorableNearGate,
+  savedBreakdown,savedBreakdownMatch,cooldownReleased,noNewSignal:out.every(s=>aKeys.has(s.key)),scoreNeverHigher:notHigher}};
+}
+/** KST days fromDay..toDay on an account value curve [{t, eq}] (5m closes): start = the value at the day's 00:00 KST (the last
+ * point at or before it; the capital before the first point) = the capital + everything before the day (closed net + the open
+ * positions' value, fees and funding paid): curveDays' startUSD. end = the value at 24:00, low = the lowest of the start and
+ * every 5m close inside the day. Exact numbers (no rounding); partial: the day is not over at `now`. */
+export function curveDayStats(curve,capitalUSD,fromDay,toDay,{now=Infinity}={}){
+ const out=[];
+ if(!fromDay||!toDay||!Array.isArray(curve))return out;
+ let i=0,v=capitalUSD;
+ for(let d=dayStartOf(fromDay);d<=dayStartOf(toDay);d+=DAY){
+  while(i<curve.length&&curve[i].t<=d){v=curve[i].eq;i++}
+  const s=v;let low=s;
+  while(i<curve.length&&curve[i].t<=d+DAY){v=curve[i].eq;if(v<low)low=v;i++}
+  out.push({day:kstDay(d),start:d,startUSD:s,endUSD:v,lowUSD:low,changeUSD:v-s,pct:s>0?(v-s)/s*100:null,lowPct:s>0?(low-s)/s*100:null,partial:d+DAY>now});
+ }
+ return out;
+}
+/** Loss days of curveDayStats rows (a segment's days): for each X of lossPcts the days whose intraday low (lowPct) and whose close
+ * (pct) reached −X % of the day's start value (≤ −X), their count and share of the days; the average of the worstDays lowest
+ * closes (and lows); every day rounded. */
+export function lossDayMetrics(days,{lossPcts=ABC_DEFAULTS.lossPcts,worstDays=ABC_DEFAULTS.worstDays,withDays=false}={}){
+ const list=Array.isArray(days)?days:[],n=list.length,eps=1e-9;
+ const share=k=>n?+(k/n*100).toFixed(1):0;
+ const intraday={},close={};
+ for(const x of lossPcts){
+  const i=list.filter(d=>d.lowPct!==null&&d.lowPct<=-x+eps),c=list.filter(d=>d.pct!==null&&d.pct<=-x+eps);
+  intraday[x]={days:i.length,sharePct:share(i.length),list:i.map(d=>d.day)};
+  close[x]={days:c.length,sharePct:share(c.length),list:c.map(d=>d.day)};
+ }
+ const worst=(key)=>{const w=list.filter(d=>d[key]!==null).sort((a,b)=>a[key]-b[key]).slice(0,worstDays);
+  return {n:w.length,avgPct:w.length?+(w.reduce((a,d)=>a+d[key],0)/w.length).toFixed(2):null,days:w.map(d=>({day:d.day,pct:+d[key].toFixed(2)}))}};
+ const out={days:n,partialDays:list.filter(d=>d.partial).length,intraday,close,worstClose:worst('pct'),worstIntraday:worst('lowPct')};
+ if(withDays)out.list=list.map(d=>({day:d.day,startUSD:r2(d.startUSD),endUSD:r2(d.endUSD),lowUSD:r2(d.lowUSD),pct:d.pct===null?null:+d.pct.toFixed(2),lowPct:d.lowPct===null?null:+d.lowPct.toFixed(2),...(d.partial?{partial:true}:{})}));
+ return out;
+}
+/** The rows of the comparison: A (the real-account package), size07 (the v5 / v7 definition, for reference), B and C. */
+export function abcSpecs(base,{unitMult=ABC_DEFAULTS.unitMult}={}){
+ const capX=base.capShare>0?+(1/base.capShare).toFixed(4):null;
+ return [
+  {key:'A',label:'A 기준선 (현행)',cfg:base,signals:'A',
+   def:`실계좌 패키지 그대로: 사다리 ${base.steps.join('·')}, 등급 배수 ${['B','B+','A','A+','S'].map(g=>`${g} ${base.scoreTierMults?.[g]}`).join(' / ')}, 숏 ${packageShortMult(base)}배(등급 배수에 곱함), 사다리 예산 = $100 × 등급 × 숏 배수, 종목당 상한 1/capShare = ${capX}배(capShare ${base.capShare}).`},
+  {key:'size07',label:'size07 (상한 전 ×0.7, 참고)',cfg:{...base,budgetMult:0.7},signals:'A',
+   def:'기존 size07: 상한 적용 전 예산에 ×0.7(capShare 0.8→0.56과 같음). 상한에 걸리던 등급은 덜 줄어듦 — S 롱 1.4×0.7 = 0.98 ≤ 1.25 → 현행 1.25 대비 0.784배. 나머지 등급·숏은 0.7배.'},
+  {key:'B',label:`B 크기 ×${unitMult} (상한 후)`,cfg:{...base,postCapBudgetMult:unitMult},signals:'A',
+   def:`최종 사다리 예산(등급·숏 배수와 1/capShare 상한을 적용한 뒤)에 ×${unitMult}를 한 번만 곱함 → 첫 진입·각 추매 수량·증거금이 모든 등급(S 포함)·롱/숏에서 정확히 ${unitMult}배. 숏 0.5배·레버리지·단계·간격·최종선·진입 규칙은 A와 같음.`},
+  {key:'C',label:'C = B + RSI 극단 0점',cfg:{...base,postCapBudgetMult:unitMult},signals:'C',
+   def:`B에 더해 점수의 RSI 극단 항목(최대 5점)만 0점: 재생 총점 − 그 신호의 RSI 점수로 다시 채점(입력값이 있으면 재생과 같은 재계산의 항목, 없으면 기록 breakdown). 그 점수로 최소 ${base.minScore}점·B급 숏 차단·등급·등급 크기를 다시 정함. A가 고른 신호 안에서만(새로 통과하는 신호 없음), 고래·CVD 등 다른 가감점은 그대로.`},
+ ];
+}
+/** The loss-day comparison of one report: A, size07, B and C side by side (runExposureReplay with no rule: the package's own
+ * portfolio rules) over the same bars, capital and period; per row the whole period, the front / back halves (exposurePeriod),
+ * the period before newPeriodFromKst and the new one, each with the exposure metrics and lossDayMetrics. */
+export function buildAbcReport({aSignals,cSignals,cStats=null,bars,barsFor=null,base,capitalUSD,now,packageRows=null,size07Rows=null,options={},onRun=null}){
+ const o={...ABC_DEFAULTS,...options};
+ const C=pos(capitalUSD)??replayCapitalUSD(base);
+ const first=(Array.isArray(aSignals)?aSignals:[]).reduce((m,s)=>Number(s.at)<m?Number(s.at):m,Infinity);
+ const period=exposurePeriod(first,now);
+ if(!period||!C)return {ok:false,reason:'NO_PERIOD'};
+ const newDay=DAY_RE.test(String(o.newPeriodFromKst||''))?String(o.newPeriodFromKst):null;
+ const newFrom=newDay?dayStartOf(newDay):null;
+ const lossOpts={lossPcts:[...o.lossPcts],worstDays:o.worstDays};
+ const specs=abcSpecs(base,o);
+ const consistency={aRowsMatch:null,size07RowsMatch:null,bSameTrades:null,bBudgetExact:null,cSubsetOfA:null,cScoreNeverHigher:cStats?.scoreNeverHigher??null};
+ const same=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&JSON.stringify(a)===JSON.stringify(b);
+ let aRows=null;
+ const rows=specs.map(sp=>{
+  const run=runExposureReplay(sp.signals==='C'?cSignals:aSignals,bars,sp.cfg,{rule:{},capitalUSD:C,now,barsFor});
+  if(sp.key==='A'){aRows=run.rows;if(packageRows)consistency.aRowsMatch=same(run.rows,packageRows)}
+  if(sp.key==='size07'&&size07Rows)consistency.size07RowsMatch=same(run.rows,size07Rows);
+  if(sp.key==='B'&&aRows){
+   consistency.bSameTrades=same(run.rows.map(rowKey),aRows.map(rowKey));
+   consistency.bBudgetExact=consistency.bSameTrades&&run.rows.every((r,i)=>Math.abs(r.budgetUSD-o.unitMult*aRows[i].budgetUSD)<=1e-3&&Math.abs(r.marginUSD-o.unitMult*aRows[i].marginUSD)<=1e-3);
+  }
+  if(sp.key==='C'&&aRows){const ak=new Set((aSignals||[]).map(s=>s.key));consistency.cSubsetOfA=(cSignals||[]).every(s=>ak.has(s.key))}
+  const dayStats=curveDayStats(run.curve,C,period.fromDay,period.toDay,{now});
+  const days=dayStats.map(d=>({day:d.day,start:d.start,startUSD:r4(d.startUSD),changeUSD:r4(d.changeUSD),pct:d.pct===null?null:+d.pct.toFixed(2)}));
+  const seg=(start,end,curveStart,withDays=false)=>{
+   const m=exposureWindowMetrics(run,{start,end,curveStart,days,packageRows:sp.key==='A'?null:aRows});
+   const {blockedEntries,blockedAdds,...rest}=m;
+   const dayFrom=Number.isFinite(start)?dayStartOf(kstDay(start)):-Infinity;
+   return {...rest,lossDays:lossDayMetrics(dayStats.filter(d=>d.start>=dayFrom&&d.start<end),{...lossOpts,withDays})};
+  };
+  const out={key:sp.key,label:sp.label,
+   all:seg(-Infinity,Infinity,-Infinity,true),front:seg(-Infinity,period.mid,-Infinity),back:seg(period.mid,Infinity,period.mid),
+   ...(newFrom!==null?{prior:seg(-Infinity,newFrom,-Infinity),newPeriod:seg(newFrom,Infinity,newFrom)}:{}),
+   skipped:run.skipped};
+  if(typeof onRun==='function')try{onRun(sp.key)}catch{}
+  return out;
+ });
+ const tierMults=['B','B+','A','A+','S'],cap=base.capShare>0?1/base.capShare:Infinity;
+ // The ladder budget per grade and side of each row ($, the A-grade LONG ladder = $100): B / A = 0.7 everywhere, size07 not.
+ const budgets={};
+ for(const sp of specs){budgets[sp.key]={};for(const side of ['LONG','SHORT']){budgets[sp.key][side]={};for(const g of tierMults){
+  const m=(Number(base.scoreTierMults?.[g])||1)*(side==='SHORT'?packageShortMult(base):1);
+  const capped=Math.min(pos(sp.cfg.budgetMult)?m*sp.cfg.budgetMult:m,cap),x=pos(sp.cfg.postCapBudgetMult)?capped*sp.cfg.postCapBudgetMult:capped;
+  budgets[sp.key][side][g]=r4(REPLAY_BASE_BUDGET_USD*x);
+ }}}
+ const ratioTo=k=>Object.fromEntries(['LONG','SHORT'].map(side=>[side,Object.fromEntries(tierMults.map(g=>[g,budgets.A[side][g]>0?r4(budgets[k][side][g]/budgets.A[side][g]):null]))]));
+ const fmtDay=d=>`${d} 00:00 KST`;
+ return {ok:true,capitalUSD:C,unitMult:o.unitMult,lossPcts:[...o.lossPcts],worstDays:o.worstDays,
+  period:{...period,midKst:fmtDay(period.midDay),newPeriodFromKst:newDay,newPeriodFrom:newFrom,newPeriodStarted:newFrom!==null&&newFrom<=now,
+   newPeriodDays:newFrom!==null&&newFrom<=now?Math.round((dayStartOf(period.toDay)-newFrom)/DAY)+1:0},
+  baseline:{config:{steps:[...base.steps],capShare:base.capShare,capMult:Number.isFinite(cap)?r4(cap):null,maxMarginPct:base.maxMarginPct??null,shortSizeMult:packageShortMult(base),
+   sessionEuMult:base.sessionEuMult,scoreTierMults:{...base.scoreTierMults},scoreTiers:{...base.scoreTiers},minScore:base.minScore,blockBShort:base.blockBShort,
+   maxOpen:base.maxOpen,maxSameSide:base.maxSameSide,maxOpenWhenAdding:base.maxOpenWhenAdding,finalLineRoePct:base.finalLineRoePct,leverage:base.leverage,adaptiveLeverage:base.adaptiveLeverage,
+   tpNetPct:base.tpNetPct,partialPct:base.partialTrail?base.partialPct:null,trailPct:base.partialTrail?base.trailPct:null,maxHoldMin:base.maxHoldMin,fullStepMaxHoldMin:base.fullStepMaxHoldMin},
+   signals:Array.isArray(aSignals)?aSignals.length:0},
+  definitions:Object.fromEntries(specs.map(sp=>[sp.key,sp.def])),
+  budgets,ratios:{size07:ratioTo('size07'),B:ratioTo('B'),C:ratioTo('C')},
+  rescore:cStats?{...cStats,cSignals:Array.isArray(cSignals)?cSignals.length:0}:null,
+  metrics:{
+   dayStart:`당일 시작 순자산 = 정규화 자본 $${C.toFixed(2)} + 전날 24:00 KST까지 누적 손익(청산 거래 순손익 + 그 시각 열린 포지션 평가손익, 지불한 수수료·펀딩 포함) — exposure curveDays의 startUSD와 같은 곡선·같은 값. 크기는 복리 없이 정규화 그대로.`,
+   intraday:`장중 −X% 도달일: 그 KST 날의 5분봉 마감마다 계좌 평가(자본 + 청산 순손익 + 열린 포지션 종가 평가)의 최저값이 당일 시작 순자산 대비 −X% 이하(미실현 포함). 비율 = 그 날 수 ÷ 구간의 KST 날 수(거래 없는 날 포함, 마지막 날은 보고 시각까지).`,
+   close:'마감 기준 −X% 손실일: (그 날 24:00 평가 − 시작) ÷ 시작 ≤ −X%.',
+   worst:`최악 ${o.worstDays}일 평균: 마감 기준 하루 손익률이 가장 낮은 ${o.worstDays}일의 평균(구간 날 수가 적으면 있는 날만; worstIntraday는 장중 최저 기준).`,
+   others:'최대 1건 손실·장중 최대 낙폭(5분봉 종가 평가, 미실현 포함)·최악 하루·순손익(수수료·펀딩 차감)·PF·거래 수·3/4단계 거래 수: exposure와 같은 정의, 거래는 진입 시각으로 구간을 나눔.',
+   segments:`전체 / 앞(~${period.midDay} 00:00 KST 전) / 뒤 / 이전(~${newDay??'—'} 전) / 새 기간(${newDay??'—'} 00:00 KST~, 고정 경계라 일일 재실행마다 늘어남)`},
+  consistency,
+  notes:[
+   'B·C의 크기 축소는 재생의 $100 정규화 크기에서만 계산 — 실제 거래소 최소 주문 수량·명목가 미만이 되는 작은 사다리(예: 숏 B급)는 실행기에서 건너뛰거나 단계가 줄 수 있음(재생 미반영).',
+   'C 재채점은 재생 총점(기록된 입력값을 지금 규칙으로 다시 채점 + 기록된 OI·CVD·고래 가감점)에서 같은 재계산의 RSI 극단 점수를 뺀 값. 입력값이 없고 기록 breakdown도 없는 신호는 재채점 불가로 원 점수 유지(rescore.unscorable).',
+   'C는 A가 고른 신호 안에서만 고름: A의 종목별 1시간 쿨다운에 가려졌던 신호는 C에서 앞 신호가 탈락해도 들어오지 않음(그 수는 rescore.cooldownReleased, 진입시키지 않음).',
+  ],
+  rows};
+}
+const pctTxt1=v=>v===null||v===undefined||!Number.isFinite(Number(v))?'—':`${Number(v)<0?'−':Number(v)>0?'+':''}${Math.abs(Number(v)).toFixed(1)}%`;
+/** The third Telegram message (v9): the loss-day comparison A / size07 / B / C, Korean, per segment one line a row. */
+export function formatAbcTelegram(report){
+ const x=report?.abc;
+ if(!x?.ok||!Array.isArray(x.rows)||!x.rows.length)return '';
+ const c=x.baseline?.config||{},p=x.period||{},rs=x.rescore||{};
+ const md=d=>String(d||'').slice(5).replace('-','/');
+ const prev=d=>kstDay(dayStartOf(d)-1);
+ const Ls=x.rows[0]?.all?.lossDays?Object.keys(x.rows[0].all.lossDays.intraday):[],LsTxt=Ls.map(l=>`−${l}%`).join('·')||'—';
+ const tiers=c.scoreTierMults?['B','B+','A','A+','S'].map(g=>`${g}${c.scoreTierMults[g]}`).join('/'):'—';
+ const drop=rs.dropped||{};
+ const lines=[
+  `📉 [손실일 비교 A·B·C] ${report.dayKst||''} · 실계좌 TRADER_LADDER 패키지 · ${p.days??'—'}일`,
+  `• A 기준선: ${Array.isArray(c.steps)?c.steps.join('·'):'—'} · 숏 ${c.shortSizeMult}x · 등급 ${tiers} · capShare ${c.capShare}(상한 ${c.capMult??'—'}배) · 동시 ${c.maxOpen}·같은 방향 ${c.maxSameSide} · 자본 $${Number(x.capitalUSD).toFixed(2)}${report.codeVersion?` · 코드 ${report.codeVersion}`:''}`,
+  `• B: 상한 적용 후 최종 예산 ×${x.unitMult} → 모든 등급·롱숏 정확히 ${x.unitMult}배 · size07(참고): 상한 전 ×0.7 → S 롱 ${x.ratios?.size07?.LONG?.S ?? '—'}배`,
+  `• C: B + RSI 극단 0점 재채점 — A 신호 ${rs.aSignals??'—'} → C ${rs.cSignals??'—'} (${c.minScore}점 미만 ${drop.SCORE_BELOW_MINIMUM??0} · B급 숏 차단 ${drop.B_GRADE_SHORT_BLOCKED??0} · 등급 변경 ${rs.gradeChanged??0} · 재채점 불가 ${rs.unscorable??0})`,
+  '• %는 당일 시작 순자산(자본 + 전날까지 누적 손익, 평가 포함) 대비 · KST 하루 · 장중 = 5분봉 종가 평가',
+  `• 순서: 장중 ${LsTxt} 날(비율) | 마감 ${LsTxt} | 최악 ${x.worstDays??ABC_DEFAULTS.worstDays}일 평균 | 최대 1건 · 장중 낙폭 · 최악 하루 | 순손익 PF 거래 3/4단계`,
+ ];
+ const seg=(title,key)=>{
+  const head=x.rows[0]?.[key];if(!head)return;
+  lines.push('━━━━━━━━━━━━━━━━━━');
+  lines.push(`[${title} · ${head.lossDays?.days??0}일${head.lossDays?.partialDays?` (마지막 날 진행 중)`:''}]`);
+  for(const r of x.rows){
+   const w=r[key];if(!w)continue;
+   const d=w.lossDays||{},I=d.intraday||{},Cl=d.close||{};
+   const cnt=v=>`${v?.days??0}(${Math.round(v?.sharePct??0)}%)`;
+   lines.push(`• ${r.key}: ${Ls.map(l=>cnt(I[l])).join('·')} | ${Ls.map(l=>Cl[l]?.days??0).join('·')} | ${pctTxt1(d.worstClose?.avgPct)} | ${pctTxt1(w.maxLossPct)} · ${pctTxt1(w.intradayMddPct)} · ${pctTxt1(w.worstDay?.pct)} | ${usdTxt(w.netUSD)} PF ${Number(w.profitFactor)>=99?'∞':Number(w.profitFactor||0).toFixed(2)} ${w.trades}건 ${w.step3??0}/${w.step4??0}`);
+  }
+ };
+ seg('전체','all');
+ seg(`앞 ${md(p.fromDay)}~${md(prev(p.midDay))}`,'front');
+ seg(`뒤 ${md(p.midDay)}~${md(p.toDay)}`,'back');
+ if(p.newPeriodFromKst&&p.newPeriodStarted)seg(`새 기간 ${md(p.newPeriodFromKst)}~ (표본 적음)`,'newPeriod');
+ else if(p.newPeriodFromKst){lines.push('━━━━━━━━━━━━━━━━━━');lines.push(`[새 기간 ${md(p.newPeriodFromKst)}~ · 아직 시작 전]`)}
+ const cs=x.consistency||{};
+ if(cs.aRowsMatch===false)lines.push('⚠️ 비교 재생의 A가 패키지 결과와 다름 — 비교 결과를 쓰지 마세요');
+ if(cs.bSameTrades===false||cs.bBudgetExact===false)lines.push('⚠️ B가 A와 같은 거래·정확한 배수가 아님 — 비교 결과를 쓰지 마세요');
+ return lines.join('\n');
+}
+
 export function formatDailyBacktestTelegram(report){
  if(!report)return '';
  const cur=report.current||{},w7=report.window7d||{},all=report.windowAll||{};
@@ -1197,6 +1432,10 @@ export class DailyBacktestScheduler{
     :{key:'euShortFloor80',label:'유럽 숏 80점 하한 (#479, SCALP_EU_SHORT_MIN_SCORE=80)',euShortMinScore:80};
    const sel={live:selectReplaySignals(loaded.signals,pk.live,O),testnet:selectReplaySignals(loaded.signals,pk.testnet,O),
     liveEuFloorAlt:selectReplaySignals(loaded.signals,{...pk.live,euShortMinScore:euFloorAlt.euShortMinScore},O)};
+   // v9 loss-day comparison C: A's signals scored again without the RSI-extreme points (a subset of A's, so no extra bars).
+   // Made from the raw records before they are let go; a failure there costs only the comparison.
+   let abcSel=null;
+   try{abcSel=selectRsiOffSignals(loaded.signals,pk.live,sel.live.signals,O)}catch(e){abcSel={error:String(e?.message||e).slice(0,200)};this.log(`ABC_SELECT_FAILED ${abcSel.error}`)}
    // The raw log records are not read after the selection (only their count): let go before the bars are read.
    const signalsLoaded=loaded.signals.length;
    mem?.mark('SIGNALS');
@@ -1334,6 +1573,14 @@ export class DailyBacktestScheduler{
     exposure=buildExposureReport({signals:sel.live.signals,bars,barsFor,base,capitalUSD,now:tNow,packageRows:live.rows,rawRows:live.raw,
      size07Rows:altRows.find(a=>a.key==='size07')?.rows??null,options:O.exposure||{},onRun:key=>mem?.mark(`EXPOSURE_${key}`)});
    }catch(e){exposure={ok:false,reason:'ERROR',error:String(e?.message||e).slice(0,200)};this.log(`EXPOSURE_FAILED ${exposure.error}`)}
+   // v9: the loss-day comparison A / size07 / B / C (its own block and Telegram message; nothing above changes).
+   this.progress={...this.progress,phase:'ABC'};
+   let abc;
+   try{
+    abc=abcSel?.signals?buildAbcReport({aSignals:sel.live.signals,cSignals:abcSel.signals,cStats:abcSel.stats,bars,barsFor,base,capitalUSD,now:tNow,packageRows:live.rows,
+     size07Rows:altRows.find(a=>a.key==='size07')?.rows??null,options:O.abc||{},onRun:key=>mem?.mark(`ABC_${key}`)})
+     :{ok:false,reason:'SELECT_FAILED',error:abcSel?.error??null};
+   }catch(e){abc={ok:false,reason:'ERROR',error:String(e?.message||e).slice(0,200)};this.log(`ABC_FAILED ${abc.error}`)}
    let codeVersion=null;try{codeVersion=this.codeVersion?.()??null}catch{}
 
    const liveSigs14=sel.live.signals.filter(s=>s.at>=cut.d14);
@@ -1370,6 +1617,7 @@ export class DailyBacktestScheduler{
     unsimulated:[...REPLAY_UNSIMULATED,...EXPOSURE_UNSIMULATED],
     codeVersion,
     exposure,
+    abc,
    };
    mem?.mark('REPORT');
    this.state.lastReport=report;
@@ -1380,8 +1628,9 @@ export class DailyBacktestScheduler{
    this.log(`DAILY_BACKTEST v${DAILY_BACKTEST_VERSION} ${day} ${trigger} signals=${report.signalsLoaded} replayed=${report.replayed} reads=${fetchState.requests} n14=${current.trades} WR=${current.winRatePct}% PF=${current.profitFactor} net=$${current.netUSD}`);
    try{this.onReport(report)}catch{}
    if(notify&&(current.trades>0||windowAll.trades>0)){
-    // v7: the digest, then the exposure comparison as its own message; each cut at line ends under Telegram's 4096.
-    for(const part of [...splitTelegramText(formatDailyBacktestTelegram(report)),...splitTelegramText(formatExposureTelegram(report))]){
+    // v7: the digest, then the exposure comparison as its own message; v9: then the loss-day comparison A / B / C. Each is
+    // cut at line ends under Telegram's 4096.
+    for(const part of [...splitTelegramText(formatDailyBacktestTelegram(report)),...splitTelegramText(formatExposureTelegram(report)),...splitTelegramText(formatAbcTelegram(report))]){
      try{await this.sendText(part)}catch(e){this.log(`SEND_FAILED ${e?.message||e}`)}
     }
    }

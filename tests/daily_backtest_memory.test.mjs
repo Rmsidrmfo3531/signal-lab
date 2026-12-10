@@ -37,8 +37,13 @@ test('v7 golden: the whole report and both Telegram messages are byte for byte t
     const g = GOLDEN.cases[name];
     assert.equal(rep.exposure.ok, true, name);
     assert.deepEqual(rep.exposure.consistency, {packageRowsMatch: true, size07RowsMatch: true}, name);
-    assert.equal(sha(JSON.stringify({...rep, version: 7})), g.reportSha256, `${name}: report`);
-    assert.deepEqual(sent.map(sha), g.telegramSha256, `${name}: Telegram`);
+    // v9 appends report.abc (the last key) and a third Telegram message (the A/B/C loss days): without them, byte for byte.
+    const {abc, ...v7Report} = rep;
+    assert.equal(abc?.ok, true, `${name}: v9 abc`);
+    assert.equal(Object.keys(rep).at(-1), 'abc', `${name}: abc is appended last`);
+    assert.equal(sha(JSON.stringify({...v7Report, version: 7})), g.reportSha256, `${name}: report`);
+    assert.deepEqual(sent.slice(0, g.telegramSha256.length).map(sha), g.telegramSha256, `${name}: Telegram`);
+    assert.equal(sent.length, g.telegramSha256.length + 1, `${name}: one more message (A/B/C)`);
     // The memory record stays out of the report, in the scheduler's status.
     assert.equal('memory' in rep || 'lastRunMemory' in rep, false);
     const m = sched.status().lastRunMemory;
