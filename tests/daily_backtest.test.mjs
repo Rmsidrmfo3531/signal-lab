@@ -322,10 +322,10 @@ test('scheduler: 03:30 KST once a day on the day files, report split by side / s
     assert.equal(floor80.trades, 3, 'the #479 floor would leave GRASS out');
     assert.match(floor80.label, /유럽 숏 80점 하한/);
     assert.ok(rep.unsimulated.length >= 5);
-    // v7: the digest, then the exposure comparison as a second message (the digest itself unchanged); v9: the A/B/C loss days third.
+    // v7: the digest, then the exposure comparison as a second message (the digest itself unchanged); v10: the A/B/C/V8 loss days third.
     assert.equal(sent.length, 3);
     assert.match(sent[1], /^🧪 \[백테스트 비교안\] 2026-12-08/);
-    assert.match(sent[2], /^📉 \[손실일 비교 A·B·C\] 2026-12-08/);
+    assert.match(sent[2], /^📉 \[손실일 비교 A·B·C·V8\] 2026-12-08/);
     assert.match(sent[0], /일일 자동 백테스트/);
     assert.match(sent[0], /2026-12-08/);
     assert.match(formatDailyBacktestTelegram(rep), /대안 비교/);
@@ -699,8 +699,8 @@ test('v4 report: the package results and the existing alternatives are those of 
   assert.doesNotMatch(sent[0], /undefined|NaN/);
 });
 
-test('v6/v7/v8/v9: a v8 (v7, v6, v5, v4) report is replaced once, 3 minutes after a start (catch-up), with the package SHORT 0.5x and the 숏 1.0배 (이전) alternative', async () => {
-  for (const stored of [8, 7, 6, 5, 4]) {
+test('v6/v7/v8/v9/v10: a v9 (v8, v7, v6, v5, v4) report is replaced once, 3 minutes after a start (catch-up), with the package SHORT 0.5x and the 숏 1.0배 (이전) alternative', async () => {
+  for (const stored of [9, 8, 7, 6, 5, 4]) {
   const dir = tmp();
   try {
     writeDayFixture(dir);
@@ -708,14 +708,14 @@ test('v6/v7/v8/v9: a v8 (v7, v6, v5, v4) report is replaced once, 3 minutes afte
     fs.writeFileSync(path.join(dir, DAILY_BACKTEST_FILE), JSON.stringify({lastRunDayKst: '2026-12-08', lastReport: {ok: true, version: stored, dayKst: '2026-12-08', signalsLoaded: 6, replayed: 4, alternatives: []}}));
     let clock = Date.parse('2026-12-08T01:00:00Z');
     const sched = new DailyBacktestScheduler({directory: dir, fetchBars: async (sym, s, e) => barsFor(sym, s, e), now: () => clock, sleep: async ms => { clock += ms; }});
-    assert.equal(DAILY_BACKTEST_VERSION, 9);
+    assert.equal(DAILY_BACKTEST_VERSION, 10);
     assert.equal(sched.opts.catchUpDelayMs, 180_000);
     assert.equal(sched.shouldRunNow(), false, 'not the scheduled run');
     assert.equal(sched.needsCatchUp(), true);
     const rep = await sched.catchUp();
     assert.equal(sched.status().catchUp.reason, 'VERSION');
-    assert.equal(rep.version, 9);
-    assert.equal(rep.abc?.ok, true, 'the v9 A/B/C loss-day comparison is in the catch-up report');
+    assert.equal(rep.version, 10);
+    assert.equal(rep.abc?.ok, true, 'the v10 A/B/C/V8 loss-day comparison is in the catch-up report');
     assert.deepEqual(rep.liveConfig.sideMult, {SHORT: 0.5}, 'the real-account package with the executor SHORT cut');
     assert.deepEqual(rep.packages.testnet.config.sideMult, {SHORT: 1}, 'the testnet package without it');
     assert.ok(rep.alternatives.some(a => a.key === 'shortFull' && a.label === '숏 1.0배 (이전)'));

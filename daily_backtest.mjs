@@ -58,7 +58,7 @@ export const isShortMoveConfirmedBelow=(s,minPct=3.5)=>{if(s?.direction!=='SHORT
 export const isShortMoveMissing=s=>s?.direction==='SHORT'&&finiteMove(s.movePct)===null;
 export const DAILY_BACKTEST_FILE='daily-backtest-state.json';
 /** Bumped when the loader or the replay changes: a report made by another version is replaced once after a start. */
-export const DAILY_BACKTEST_VERSION=9;
+export const DAILY_BACKTEST_VERSION=10;
 /** Catch-up runs cut short by a restart are tried again on the next start, at most this many times a KST day. */
 export const CATCH_UP_MAX_ATTEMPTS=3;
 /** Normalized budget: the whole ladder of an A-grade entry outside the EU session = $100 margin. */
@@ -992,20 +992,61 @@ export function splitTelegramText(text,max=4096){
  return out;
 }
 
-// ---- Loss-day comparison A / B / C (v9, user approved 2026-12-10 09:26 KST): replay comparison only, executors never read it --
-/** newPeriodFromKst: the first KST day of the "new period" (the days after the 11-16~12-09 study), fixed so the daily rerun
- * grows it; lossPcts: the day-loss thresholds (% of the day's start value); worstDays: the worst days averaged; unitMult: B's
- * factor on the final ladder budget. */
-export const ABC_DEFAULTS=Object.freeze({newPeriodFromKst:'2026-12-10',lossPcts:Object.freeze([3,5]),worstDays:3,unitMult:0.7});
+// ---- Loss-day comparison A / B / C / V8 (v10): replay comparison only, executors never read it ------------------------------
+/** newPeriodFromKst: nominal KST date boundary after the 11-16~12-09 study; conditionLockedAtKst: exact KST timestamp when the
+ * comparison rules were locked (only KST days observed from 00:00 to 24:00 strictly after this timestamp count as complete days
+ * for new-period judgment); lossPcts: day-loss thresholds (% of day-start equity); worstDays: worst N complete days averaged;
+ * unitMult: B/C factor applied once after the per-symbol cap. */
+export const ABC_DEFAULTS=Object.freeze({
+ newPeriodFromKst:'2026-12-10',
+ conditionLockedAtKst:'2026-12-10T10:00:00+09:00',
+ lossPcts:Object.freeze([3,5]),
+ worstDays:3,
+ unitMult:0.7,
+});
+/** Explicit disclosure of which testnet v8 rules are simulated vs unsimulated due to missing historical Crime/News/CVD logs. */
+export const V8_COVERAGE=Object.freeze({
+ simulated:Object.freeze([
+  '사다리 단계 [1, 2, 3, 6] 단위 (현행 [2, 2, 4, 6] 대비 후반 집중)',
+  '보유 상한 16시간 / 4단계 완주 후 4시간 (현행 24시간 / 8시간)',
+  '반익절 20% · 트레일링 0.4% · 러너 2시간 (현행 30% · 0.5%)',
+  '2단계부터 역방향 5분봉 추매 지연 (delayMinStep=2, 현행 3단계부터)',
+  '숏 급변 폭 3.5% 미만 제외 (shortMinMovePct=3.5, 급변 폭 누락 숏은 유지)',
+  '4단계 완주 후 최종선 −60% ROE (fullStepFinalLineRoePct=60, 현행 −75%)',
+  '동일 시작 자본·실계좌 포트폴리오 한도(동시 3·같은 방향 3·추매 중 2)·숏 0.5배 기준선 위 비교',
+ ]),
+ unsimulated:Object.freeze([
+  '크라임 레이더(crimeGuardMode=block) 신규·3/4단계 추매 차단 — 과거 크라임 레이더 스냅샷 미기록으로 재생 누락',
+  '뉴스·상장 카탈리스트 가드(catalystGuard) — 과거 추매 시점 뉴스 스냅샷 부족으로 재생 누락',
+  '2~4단계 추매 지연의 실시간 5분봉 CVD 조건 — 과거 5분봉 OHLCV만 기록되어 역방향 5분봉 조건만 재현',
+ ]),
+});
 const DAY_RE=/^\d{4}-\d{2}-\d{2}$/;
-/** C's signals: A's selected signals (the package's, after its filters and the per-symbol cooldown) prepared again with the
- * RSI-extreme points taken off the score (prepareReplaySignal rsiExtremeOff). A signal whose new score fails the gate or a
- * score rule (B-grade SHORT) is dropped; the others keep their place with the new score, grade and grade size. Nothing outside
- * A's list comes in (no signal below the gate, and no signal A's cooldown left out — counted as cooldownReleased only). */
+/** Build the testnet v8 comparison config normalized onto the same starting capital and live portfolio rules as `base`. */
+export function v8ComparisonConfig(base,testnetCfg=null){
+ const tn=testnetCfg||defaultReplayPackages().testnet;
+ return {
+  ...base,
+  name:'v8',
+  steps:[...(Array.isArray(tn?.steps)&&tn.steps.length>=2?tn.steps:[1,2,3,6])],
+  partialTrail:tn?.partialTrail!==false,
+  partialPct:num(tn?.partialPct)??20,
+  trailPct:num(tn?.trailPct)??0.4,
+  runnerMaxHoldMin:num(tn?.runnerMaxHoldMin)??120,
+  maxHoldMin:num(tn?.maxHoldMin)??960,
+  fullStepMaxHoldMin:num(tn?.fullStepMaxHoldMin)??240,
+  delayAdverse:tn?.delayAdverse!==false,
+  delayMinStep:num(tn?.delayMinStep)??2,
+  shortMinMovePct:num(tn?.shortMinMovePct)??3.5,
+  fullStepFinalLineRoePct:pos(tn?.fullStepFinalLineRoePct)??60,
+ };
+}
+/** C's signals (v10): re-run full signal selection with rsiExtremeOff=true so total score, eligibility, grade, sizing AND
+ * subsequent entries freed by per-symbol cooldown release are all recomputed. Diagnostics also compare against A's list. */
 export function selectRsiOffSignals(records,cfg,aSignals,{cooldownMs=DAILY_BACKTEST_DEFAULTS.cooldownMs,maxSignals=DAILY_BACKTEST_DEFAULTS.maxSignals}={}){
  const cfgC={...cfg,rsiExtremeOff:true},aKeys=new Map((Array.isArray(aSignals)?aSignals:[]).map(s=>[s.key,s]));
- const out=[],dropped={},methods={EVIDENCE:0,SAVED_BREAKDOWN:0,UNSCORABLE:0},transitions={};
- let gradeChanged=0,rsiPositive=0,rsiPtsSum=0,unscorableNearGate=0,savedBreakdown=0,savedBreakdownMatch=0,notHigher=true;
+ const dropped={},methods={EVIDENCE:0,SAVED_BREAKDOWN:0,UNSCORABLE:0},transitions={};
+ let gradeChanged=0,rsiPositive=0,rsiPtsSum=0,unscorableNearGate=0,savedBreakdown=0,savedBreakdownMatch=0,notHigher=true,keptFromA=0;
  for(const rec of Array.isArray(records)?records:[]){
   const k=sigKey(rec),a=aKeys.get(k);
   if(!a)continue;
@@ -1019,20 +1060,23 @@ export function selectRsiOffSignals(records,cfg,aSignals,{cooldownMs=DAILY_BACKT
   if(!p.ok){dropped[p.reason]=(dropped[p.reason]||0)+1;continue}
   if(!(p.sig.score<=a.score))notHigher=false;
   if(p.sig.grade!==a.grade){gradeChanged++;const t=`${a.grade}→${p.sig.grade}`;transitions[t]=(transitions[t]||0)+1}
-  out.push(p.sig);
+  keptFromA++;
  }
- // Diagnostic only: C chosen from the whole log with its own cooldown would also take signals A's cooldown left out.
- const re=selectReplaySignals(records,cfgC,{cooldownMs,maxSignals}).signals;
- const cooldownReleased=re.filter(s=>!aKeys.has(s.key)).length;
- return {signals:out,stats:{aSignals:aKeys.size,kept:out.length,dropped,droppedTotal:Object.values(dropped).reduce((x,y)=>x+y,0),gradeChanged,transitions,
+ const re=selectReplaySignals(records,cfgC,{cooldownMs,maxSignals});
+ const out=re.signals;
+ const released=out.filter(s=>!aKeys.has(s.key));
+ for(const s of released)if(s.scoreFull!=null&&!(s.score<=s.scoreFull))notHigher=false;
+ const cooldownReleased=released.length;
+ return {signals:out,stats:{aSignals:aKeys.size,kept:out.length,keptFromA,dropped,droppedTotal:Object.values(dropped).reduce((x,y)=>x+y,0),gradeChanged,transitions,
   rsiPositive,avgRsiPts:rsiPositive?+(rsiPtsSum/rsiPositive).toFixed(2):0,methods,unscorable:methods.UNSCORABLE,unscorableNearGate,
-  savedBreakdown,savedBreakdownMatch,cooldownReleased,noNewSignal:out.every(s=>aKeys.has(s.key)),scoreNeverHigher:notHigher}};
+  savedBreakdown,savedBreakdownMatch,cooldownReleased,includesCooldownReleased:true,noNewSignal:cooldownReleased===0,scoreNeverHigher:notHigher}};
 }
 /** KST days fromDay..toDay on an account value curve [{t, eq}] (5m closes): start = the value at the day's 00:00 KST (the last
  * point at or before it; the capital before the first point) = the capital + everything before the day (closed net + the open
  * positions' value, fees and funding paid): curveDays' startUSD. end = the value at 24:00, low = the lowest of the start and
- * every 5m close inside the day. Exact numbers (no rounding); partial: the day is not over at `now`. */
-export function curveDayStats(curve,capitalUSD,fromDay,toDay,{now=Infinity}={}){
+ * every 5m close inside the day. Exact numbers (no rounding); partialStart: observation began after 00:00 KST; partialEnd: day
+ * is not over at `now`; complete = !partialStart && !partialEnd. */
+export function curveDayStats(curve,capitalUSD,fromDay,toDay,{now=Infinity,observedFrom=-Infinity}={}){
  const out=[];
  if(!fromDay||!toDay||!Array.isArray(curve))return out;
  let i=0,v=capitalUSD;
@@ -1040,31 +1084,35 @@ export function curveDayStats(curve,capitalUSD,fromDay,toDay,{now=Infinity}={}){
   while(i<curve.length&&curve[i].t<=d){v=curve[i].eq;i++}
   const s=v;let low=s;
   while(i<curve.length&&curve[i].t<=d+DAY){v=curve[i].eq;if(v<low)low=v;i++}
-  out.push({day:kstDay(d),start:d,startUSD:s,endUSD:v,lowUSD:low,changeUSD:v-s,pct:s>0?(v-s)/s*100:null,lowPct:s>0?(low-s)/s*100:null,partial:d+DAY>now});
+  const partialStart=Number.isFinite(observedFrom)&&d<observedFrom;
+  const partialEnd=d+DAY>now;
+  const partial=partialStart||partialEnd;
+  out.push({day:kstDay(d),start:d,startUSD:s,endUSD:v,lowUSD:low,changeUSD:v-s,pct:s>0?(v-s)/s*100:null,lowPct:s>0?(low-s)/s*100:null,partial,partialStart,partialEnd,complete:!partial});
  }
  return out;
 }
-/** Loss days of curveDayStats rows (a segment's days): for each X of lossPcts the days whose intraday low (lowPct) and whose close
- * (pct) reached −X % of the day's start value (≤ −X), their count and share of the days; the average of the worstDays lowest
- * closes (and lows); every day rounded. */
+/** Loss days of curveDayStats rows (a segment's days): evaluated strictly on COMPLETE observation days (!d.partial) so ratios
+ * are `도달 일수 / 데이터가 완전한 관측 일수`. Separate intraday low (lowPct) and day-close (pct) counts + worstDays averages. */
 export function lossDayMetrics(days,{lossPcts=ABC_DEFAULTS.lossPcts,worstDays=ABC_DEFAULTS.worstDays,withDays=false}={}){
- const list=Array.isArray(days)?days:[],n=list.length,eps=1e-9;
- const share=k=>n?+(k/n*100).toFixed(1):0;
+ const list=Array.isArray(days)?days:[],complete=list.filter(d=>!d.partial),n=list.length,cn=complete.length,eps=1e-9;
+ const share=k=>cn?+(k/cn*100).toFixed(1):0;
  const intraday={},close={};
  for(const x of lossPcts){
-  const i=list.filter(d=>d.lowPct!==null&&d.lowPct<=-x+eps),c=list.filter(d=>d.pct!==null&&d.pct<=-x+eps);
-  intraday[x]={days:i.length,sharePct:share(i.length),list:i.map(d=>d.day)};
-  close[x]={days:c.length,sharePct:share(c.length),list:c.map(d=>d.day)};
+  const i=complete.filter(d=>d.lowPct!==null&&d.lowPct<=-x+eps),c=complete.filter(d=>d.pct!==null&&d.pct<=-x+eps);
+  intraday[x]={days:i.length,completeDays:cn,sharePct:share(i.length),ratioText:`${i.length}/${cn}`,list:i.map(d=>d.day)};
+  close[x]={days:c.length,completeDays:cn,sharePct:share(c.length),ratioText:`${c.length}/${cn}`,list:c.map(d=>d.day)};
  }
- const worst=(key)=>{const w=list.filter(d=>d[key]!==null).sort((a,b)=>a[key]-b[key]).slice(0,worstDays);
+ const worst=(key)=>{const w=complete.filter(d=>d[key]!==null).sort((a,b)=>a[key]-b[key]).slice(0,worstDays);
   return {n:w.length,avgPct:w.length?+(w.reduce((a,d)=>a+d[key],0)/w.length).toFixed(2):null,days:w.map(d=>({day:d.day,pct:+d[key].toFixed(2)}))}};
- const out={days:n,partialDays:list.filter(d=>d.partial).length,intraday,close,worstClose:worst('pct'),worstIntraday:worst('lowPct')};
- if(withDays)out.list=list.map(d=>({day:d.day,startUSD:r2(d.startUSD),endUSD:r2(d.endUSD),lowUSD:r2(d.lowUSD),pct:d.pct===null?null:+d.pct.toFixed(2),lowPct:d.lowPct===null?null:+d.lowPct.toFixed(2),...(d.partial?{partial:true}:{})}));
+ const out={days:n,completeDays:cn,partialDays:n-cn,intraday,close,worstClose:worst('pct'),worstIntraday:worst('lowPct')};
+ if(withDays)out.list=list.map(d=>({day:d.day,startUSD:r2(d.startUSD),endUSD:r2(d.endUSD),lowUSD:r2(d.lowUSD),pct:d.pct===null?null:+d.pct.toFixed(2),lowPct:d.lowPct===null?null:+d.lowPct.toFixed(2),...(d.partial?{partial:true,partialStart:d.partialStart===true,partialEnd:d.partialEnd===true}:{complete:true})}));
  return out;
 }
-/** The rows of the comparison: A (the real-account package), size07 (the v5 / v7 definition, for reference), B and C. */
-export function abcSpecs(base,{unitMult=ABC_DEFAULTS.unitMult}={}){
+/** The rows of the comparison: A (real-account package), size07 (legacy pre-cap x0.7, reference), B (post-cap x0.7), C (B + RSI=0
+ * with full cooldown re-selection), and V8 (testnet v8 strategy rules on the same starting capital & live portfolio rules). */
+export function abcSpecs(base,{unitMult=ABC_DEFAULTS.unitMult,v8Cfg=null}={}){
  const capX=base.capShare>0?+(1/base.capShare).toFixed(4):null;
+ const v8=v8Cfg||v8ComparisonConfig(base);
  return [
   {key:'A',label:'A 기준선 (현행)',cfg:base,signals:'A',
    def:`실계좌 패키지 그대로: 사다리 ${base.steps.join('·')}, 등급 배수 ${['B','B+','A','A+','S'].map(g=>`${g} ${base.scoreTierMults?.[g]}`).join(' / ')}, 숏 ${packageShortMult(base)}배(등급 배수에 곱함), 사다리 예산 = $100 × 등급 × 숏 배수, 종목당 상한 1/capShare = ${capX}배(capShare ${base.capShare}).`},
@@ -1073,13 +1121,20 @@ export function abcSpecs(base,{unitMult=ABC_DEFAULTS.unitMult}={}){
   {key:'B',label:`B 크기 ×${unitMult} (상한 후)`,cfg:{...base,postCapBudgetMult:unitMult},signals:'A',
    def:`최종 사다리 예산(등급·숏 배수와 1/capShare 상한을 적용한 뒤)에 ×${unitMult}를 한 번만 곱함 → 첫 진입·각 추매 수량·증거금이 모든 등급(S 포함)·롱/숏에서 정확히 ${unitMult}배. 숏 0.5배·레버리지·단계·간격·최종선·진입 규칙은 A와 같음.`},
   {key:'C',label:'C = B + RSI 극단 0점',cfg:{...base,postCapBudgetMult:unitMult},signals:'C',
-   def:`B에 더해 점수의 RSI 극단 항목(최대 5점)만 0점: 재생 총점 − 그 신호의 RSI 점수로 다시 채점(입력값이 있으면 재생과 같은 재계산의 항목, 없으면 기록 breakdown). 그 점수로 최소 ${base.minScore}점·B급 숏 차단·등급·등급 크기를 다시 정함. A가 고른 신호 안에서만(새로 통과하는 신호 없음), 고래·CVD 등 다른 가감점은 그대로.`},
+   def:`B에 더해 점수의 RSI 극단 항목(최대 5점)만 0점: 재생 총점 − 그 신호의 RSI 점수로 다시 채점해 최소 ${base.minScore}점·B급 숏 차단·등급·등급 크기·종목별 1시간 쿨다운 해제 후속 진입까지 다시 계산. 고래·CVD 등 다른 가감점은 그대로.`},
+  {key:'V8',label:'V8 (테스트넷 v8 규칙)',cfg:v8,signals:'V8',
+   def:`테스트넷 v8 규칙(사다리 ${v8.steps.join('·')}, 보유 ${Math.round(v8.maxHoldMin/60)}h/${Math.round(v8.fullStepMaxHoldMin/60)}h, 반익절 ${v8.partialPct}%·트레일 ${v8.trailPct}%, ${v8.delayMinStep}단계+ 역방향 5m 추매 지연, 숏 급변 <${v8.shortMinMovePct}% 제외, 4단계 후 최종선 −${v8.fullStepFinalLineRoePct}%)을 현행과 동일한 시작 자본·포트폴리오 한도·숏 ${packageShortMult(v8)}배 위에서 비교. 과거 크라임 레이더·뉴스·CVD 추매 지연은 미기록으로 누락.`},
  ];
 }
-/** The loss-day comparison of one report: A, size07, B and C side by side (runExposureReplay with no rule: the package's own
- * portfolio rules) over the same bars, capital and period; per row the whole period, the front / back halves (exposurePeriod),
- * the period before newPeriodFromKst and the new one, each with the exposure metrics and lossDayMetrics. */
-export function buildAbcReport({aSignals,cSignals,cStats=null,bars,barsFor=null,base,capitalUSD,now,packageRows=null,size07Rows=null,options={},onRun=null}){
+function firstCompleteDayAfter(ts){
+ if(!Number.isFinite(ts))return null;
+ const d=kstDay(ts),start=dayStartOf(d);
+ return ts<=start?d:kstDay(start+DAY);
+}
+/** The loss-day comparison of one report: A, size07, B, C and V8 side by side over the same bars, capital and period; per row
+ * the whole period, front / back halves (exposurePeriod), prior, and newPeriod (judging strictly complete KST days after
+ * conditionLockedAtKst). */
+export function buildAbcReport({aSignals,cSignals,cStats=null,v8Signals=null,v8Cfg=null,bars,barsFor=null,base,capitalUSD,now,packageRows=null,size07Rows=null,options={},onRun=null}){
  const o={...ABC_DEFAULTS,...options};
  const C=pos(capitalUSD)??replayCapitalUSD(base);
  const first=(Array.isArray(aSignals)?aSignals:[]).reduce((m,s)=>Number(s.at)<m?Number(s.at):m,Infinity);
@@ -1087,73 +1142,88 @@ export function buildAbcReport({aSignals,cSignals,cStats=null,bars,barsFor=null,
  if(!period||!C)return {ok:false,reason:'NO_PERIOD'};
  const newDay=DAY_RE.test(String(o.newPeriodFromKst||''))?String(o.newPeriodFromKst):null;
  const newFrom=newDay?dayStartOf(newDay):null;
+ const lockStr=typeof o.conditionLockedAtKst==='string'&&o.conditionLockedAtKst.trim()?o.conditionLockedAtKst.trim():null;
+ const parsedLock=lockStr?Date.parse(lockStr):NaN;
+ const lockAt=Number.isFinite(parsedLock)?parsedLock:newFrom;
+ const firstCompleteNewDay=firstCompleteDayAfter(lockAt);
+ const newJudgeFrom=firstCompleteNewDay?dayStartOf(firstCompleteNewDay):newFrom;
  const lossOpts={lossPcts:[...o.lossPcts],worstDays:o.worstDays};
- const specs=abcSpecs(base,o);
- const consistency={aRowsMatch:null,size07RowsMatch:null,bSameTrades:null,bBudgetExact:null,cSubsetOfA:null,cScoreNeverHigher:cStats?.scoreNeverHigher??null};
+ const v8Config=v8Cfg||v8ComparisonConfig(base);
+ const v8List=Array.isArray(v8Signals)?v8Signals:(Array.isArray(aSignals)?aSignals.filter(s=>!(Number(v8Config.shortMinMovePct)>0&&isShortMoveConfirmedBelow(s,Number(v8Config.shortMinMovePct)))):[]);
+ const specs=abcSpecs(base,{...o,v8Cfg:v8Config});
+ const consistency={aRowsMatch:null,size07RowsMatch:null,bSameTrades:null,bBudgetExact:null,cIncludesCooldownReleased:cStats?.includesCooldownReleased??null,cScoreNeverHigher:cStats?.scoreNeverHigher??null,v8SameCapital:true};
  const same=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&JSON.stringify(a)===JSON.stringify(b);
  let aRows=null;
  const rows=specs.map(sp=>{
-  const run=runExposureReplay(sp.signals==='C'?cSignals:aSignals,bars,sp.cfg,{rule:{},capitalUSD:C,now,barsFor});
+  const sigs=sp.signals==='C'?cSignals:sp.signals==='V8'?v8List:aSignals;
+  const run=runExposureReplay(sigs,bars,sp.cfg,{rule:{},capitalUSD:C,now,barsFor});
   if(sp.key==='A'){aRows=run.rows;if(packageRows)consistency.aRowsMatch=same(run.rows,packageRows)}
   if(sp.key==='size07'&&size07Rows)consistency.size07RowsMatch=same(run.rows,size07Rows);
   if(sp.key==='B'&&aRows){
    consistency.bSameTrades=same(run.rows.map(rowKey),aRows.map(rowKey));
    consistency.bBudgetExact=consistency.bSameTrades&&run.rows.every((r,i)=>Math.abs(r.budgetUSD-o.unitMult*aRows[i].budgetUSD)<=1e-3&&Math.abs(r.marginUSD-o.unitMult*aRows[i].marginUSD)<=1e-3);
   }
-  if(sp.key==='C'&&aRows){const ak=new Set((aSignals||[]).map(s=>s.key));consistency.cSubsetOfA=(cSignals||[]).every(s=>ak.has(s.key))}
-  const dayStats=curveDayStats(run.curve,C,period.fromDay,period.toDay,{now});
+  const dayStats=curveDayStats(run.curve,C,period.fromDay,period.toDay,{now,observedFrom:first});
+  const newDayStats=newFrom!==null?curveDayStats(run.curve,C,period.fromDay,period.toDay,{now,observedFrom:lockAt??newFrom}):dayStats;
   const days=dayStats.map(d=>({day:d.day,start:d.start,startUSD:r4(d.startUSD),changeUSD:r4(d.changeUSD),pct:d.pct===null?null:+d.pct.toFixed(2)}));
-  const seg=(start,end,curveStart,withDays=false)=>{
+  const seg=(start,end,curveStart,withDays=false,srcDays=dayStats)=>{
    const m=exposureWindowMetrics(run,{start,end,curveStart,days,packageRows:sp.key==='A'?null:aRows});
    const {blockedEntries,blockedAdds,...rest}=m;
    const dayFrom=Number.isFinite(start)?dayStartOf(kstDay(start)):-Infinity;
-   return {...rest,lossDays:lossDayMetrics(dayStats.filter(d=>d.start>=dayFrom&&d.start<end),{...lossOpts,withDays})};
+   return {...rest,lossDays:lossDayMetrics(srcDays.filter(d=>d.start>=dayFrom&&d.start<end),{...lossOpts,withDays})};
   };
   const out={key:sp.key,label:sp.label,
    all:seg(-Infinity,Infinity,-Infinity,true),front:seg(-Infinity,period.mid,-Infinity),back:seg(period.mid,Infinity,period.mid),
-   ...(newFrom!==null?{prior:seg(-Infinity,newFrom,-Infinity),newPeriod:seg(newFrom,Infinity,newFrom)}:{}),
+   ...(newFrom!==null?{prior:seg(-Infinity,newFrom,-Infinity),newPeriod:seg(newFrom,Infinity,newFrom,false,newDayStats)}:{}),
    skipped:run.skipped};
   if(typeof onRun==='function')try{onRun(sp.key)}catch{}
   return out;
  });
  const tierMults=['B','B+','A','A+','S'],cap=base.capShare>0?1/base.capShare:Infinity;
- // The ladder budget per grade and side of each row ($, the A-grade LONG ladder = $100): B / A = 0.7 everywhere, size07 not.
  const budgets={};
  for(const sp of specs){budgets[sp.key]={};for(const side of ['LONG','SHORT']){budgets[sp.key][side]={};for(const g of tierMults){
-  const m=(Number(base.scoreTierMults?.[g])||1)*(side==='SHORT'?packageShortMult(base):1);
+  const m=(Number(sp.cfg.scoreTierMults?.[g])||1)*(side==='SHORT'?packageShortMult(sp.cfg):1);
   const capped=Math.min(pos(sp.cfg.budgetMult)?m*sp.cfg.budgetMult:m,cap),x=pos(sp.cfg.postCapBudgetMult)?capped*sp.cfg.postCapBudgetMult:capped;
   budgets[sp.key][side][g]=r4(REPLAY_BASE_BUDGET_USD*x);
  }}}
  const ratioTo=k=>Object.fromEntries(['LONG','SHORT'].map(side=>[side,Object.fromEntries(tierMults.map(g=>[g,budgets.A[side][g]>0?r4(budgets[k][side][g]/budgets.A[side][g]):null]))]));
  const fmtDay=d=>`${d} 00:00 KST`;
+ const frontEndDay=kstDay(period.mid-1);
+ const newPeriodCompleteDays=rows[0]?.newPeriod?.lossDays?.completeDays??0;
  return {ok:true,capitalUSD:C,unitMult:o.unitMult,lossPcts:[...o.lossPcts],worstDays:o.worstDays,
-  period:{...period,midKst:fmtDay(period.midDay),newPeriodFromKst:newDay,newPeriodFrom:newFrom,newPeriodStarted:newFrom!==null&&newFrom<=now,
-   newPeriodDays:newFrom!==null&&newFrom<=now?Math.round((dayStartOf(period.toDay)-newFrom)/DAY)+1:0},
+  period:{...period,frontEndDay,midKst:fmtDay(period.midDay),newPeriodFromKst:newDay,newPeriodFrom:newFrom,
+   conditionLockedAtKst:lockStr,conditionLockedAt:Number.isFinite(lockAt)?lockAt:null,
+   firstCompleteNewDayKst:firstCompleteNewDay,newPeriodJudgeFrom:newJudgeFrom,
+   newPeriodStarted:newFrom!==null&&newFrom<=now,
+   newPeriodDays:newFrom!==null&&newFrom<=now?Math.round((dayStartOf(period.toDay)-newFrom)/DAY)+1:0,
+   newPeriodCompleteDays},
   baseline:{config:{steps:[...base.steps],capShare:base.capShare,capMult:Number.isFinite(cap)?r4(cap):null,maxMarginPct:base.maxMarginPct??null,shortSizeMult:packageShortMult(base),
    sessionEuMult:base.sessionEuMult,scoreTierMults:{...base.scoreTierMults},scoreTiers:{...base.scoreTiers},minScore:base.minScore,blockBShort:base.blockBShort,
    maxOpen:base.maxOpen,maxSameSide:base.maxSameSide,maxOpenWhenAdding:base.maxOpenWhenAdding,finalLineRoePct:base.finalLineRoePct,leverage:base.leverage,adaptiveLeverage:base.adaptiveLeverage,
    tpNetPct:base.tpNetPct,partialPct:base.partialTrail?base.partialPct:null,trailPct:base.partialTrail?base.trailPct:null,maxHoldMin:base.maxHoldMin,fullStepMaxHoldMin:base.fullStepMaxHoldMin},
    signals:Array.isArray(aSignals)?aSignals.length:0},
+  v8Config:publicConfig(v8Config),
+  v8Coverage:V8_COVERAGE,
   definitions:Object.fromEntries(specs.map(sp=>[sp.key,sp.def])),
-  budgets,ratios:{size07:ratioTo('size07'),B:ratioTo('B'),C:ratioTo('C')},
+  budgets,ratios:{size07:ratioTo('size07'),B:ratioTo('B'),C:ratioTo('C'),V8:ratioTo('V8')},
   rescore:cStats?{...cStats,cSignals:Array.isArray(cSignals)?cSignals.length:0}:null,
   metrics:{
    dayStart:`당일 시작 순자산 = 정규화 자본 $${C.toFixed(2)} + 전날 24:00 KST까지 누적 손익(청산 거래 순손익 + 그 시각 열린 포지션 평가손익, 지불한 수수료·펀딩 포함) — exposure curveDays의 startUSD와 같은 곡선·같은 값. 크기는 복리 없이 정규화 그대로.`,
-   intraday:`장중 −X% 도달일: 그 KST 날의 5분봉 마감마다 계좌 평가(자본 + 청산 순손익 + 열린 포지션 종가 평가)의 최저값이 당일 시작 순자산 대비 −X% 이하(미실현 포함). 비율 = 그 날 수 ÷ 구간의 KST 날 수(거래 없는 날 포함, 마지막 날은 보고 시각까지).`,
-   close:'마감 기준 −X% 손실일: (그 날 24:00 평가 − 시작) ÷ 시작 ≤ −X%.',
-   worst:`최악 ${o.worstDays}일 평균: 마감 기준 하루 손익률이 가장 낮은 ${o.worstDays}일의 평균(구간 날 수가 적으면 있는 날만; worstIntraday는 장중 최저 기준).`,
+   intraday:`장중 −X% 도달일: 그 KST 날의 5분봉 마감마다 계좌 평가(자본 + 청산 순손익 + 열린 포지션 종가 평가)의 최저값이 당일 시작 순자산 대비 −X% 이하(미실현 포함). 표기 = 도달 일수 / 데이터가 완전한 관측 일수(00:00~24:00 KST 전체 관측일만, 시작 불완전일·진행 중 마지막 날 제외).`,
+   close:'마감 기준 −X% 손실일: (그 날 24:00 평가 − 시작) ÷ 시작 ≤ −X% (완전 관측일 분모 기준).',
+   worst:`최악 ${o.worstDays}일 평균: 완전 관측일 중 당일 시작 대비 장중 최저 수익률 하위 ${o.worstDays}일 평균(worstIntraday)과 일 마감 수익률 하위 ${o.worstDays}일 평균(worstClose)을 구분해 표시.`,
    others:'최대 1건 손실·장중 최대 낙폭(5분봉 종가 평가, 미실현 포함)·최악 하루·순손익(수수료·펀딩 차감)·PF·거래 수·3/4단계 거래 수: exposure와 같은 정의, 거래는 진입 시각으로 구간을 나눔.',
-   segments:`전체 / 앞(~${period.midDay} 00:00 KST 전) / 뒤 / 이전(~${newDay??'—'} 전) / 새 기간(${newDay??'—'} 00:00 KST~, 고정 경계라 일일 재실행마다 늘어남)`},
+   segments:`전체(${period.fromDay}~${period.toDay}, 총 ${period.days}일) / 앞(${period.fromDay}~${frontEndDay}, ${period.frontDays}일) / 뒤(${period.midDay}~${period.toDay}, ${period.backDays}일) / 이전(~${newDay??'—'} 전) / 새 기간(조건 고정 ${lockStr??newDay??'—'}, 완전 관측 판정 ${firstCompleteNewDay??'—'}~)`},
   consistency,
   notes:[
    'B·C의 크기 축소는 재생의 $100 정규화 크기에서만 계산 — 실제 거래소 최소 주문 수량·명목가 미만이 되는 작은 사다리(예: 숏 B급)는 실행기에서 건너뛰거나 단계가 줄 수 있음(재생 미반영).',
-   'C 재채점은 재생 총점(기록된 입력값을 지금 규칙으로 다시 채점 + 기록된 OI·CVD·고래 가감점)에서 같은 재계산의 RSI 극단 점수를 뺀 값. 입력값이 없고 기록 breakdown도 없는 신호는 재채점 불가로 원 점수 유지(rescore.unscorable).',
-   'C는 A가 고른 신호 안에서만 고름: A의 종목별 1시간 쿨다운에 가려졌던 신호는 C에서 앞 신호가 탈락해도 들어오지 않음(그 수는 rescore.cooldownReleased, 진입시키지 않음).',
+   'C 재채점은 재생 총점에서 RSI 극단 점수를 뺀 값으로 최소 점수·B급 숏 차단·등급·주문 크기뿐 아니라 종목별 1시간 쿨다운이 풀려 들어오는 후속 진입(rescore.cooldownReleased)까지 다시 계산.',
+   'V8은 테스트넷 v8 규칙([1,2,3,6]·16h/4h·20%/0.4%·2단계+ 지연·숏 3.5%·4단계 후 −60%)을 현행과 같은 시작 자본·포트폴리오 한도·숏 0.5배에 적용해 공정 비교. 과거 크라임 레이더·뉴스·실시간 CVD 추매 지연은 미기록으로 누락(v8Coverage.unsimulated).',
   ],
   rows};
 }
 const pctTxt1=v=>v===null||v===undefined||!Number.isFinite(Number(v))?'—':`${Number(v)<0?'−':Number(v)>0?'+':''}${Math.abs(Number(v)).toFixed(1)}%`;
-/** The third Telegram message (v9): the loss-day comparison A / size07 / B / C, Korean, per segment one line a row. */
+/** The third Telegram message (v10): the loss-day comparison A / size07 / B / C / V8, Korean, per segment one line a row. */
 export function formatAbcTelegram(report){
  const x=report?.abc;
  if(!x?.ok||!Array.isArray(x.rows)||!x.rows.length)return '';
@@ -1163,30 +1233,44 @@ export function formatAbcTelegram(report){
  const Ls=x.rows[0]?.all?.lossDays?Object.keys(x.rows[0].all.lossDays.intraday):[],LsTxt=Ls.map(l=>`−${l}%`).join('·')||'—';
  const tiers=c.scoreTierMults?['B','B+','A','A+','S'].map(g=>`${g}${c.scoreTierMults[g]}`).join('/'):'—';
  const drop=rs.dropped||{};
+ const lockDisp=p.conditionLockedAtKst?p.conditionLockedAtKst.replace('T',' ').replace('+09:00',' KST'):(p.newPeriodFromKst?`${p.newPeriodFromKst} 00:00 KST`:'—');
  const lines=[
-  `📉 [손실일 비교 A·B·C] ${report.dayKst||''} · 실계좌 TRADER_LADDER 패키지 · ${p.days??'—'}일`,
-  `• A 기준선: ${Array.isArray(c.steps)?c.steps.join('·'):'—'} · 숏 ${c.shortSizeMult}x · 등급 ${tiers} · capShare ${c.capShare}(상한 ${c.capMult??'—'}배) · 동시 ${c.maxOpen}·같은 방향 ${c.maxSameSide} · 자본 $${Number(x.capitalUSD).toFixed(2)}${report.codeVersion?` · 코드 ${report.codeVersion}`:''}`,
+  `📉 [손실일 비교 A·B·C·V8] ${report.dayKst||''} · 동일 자본 $${Number(x.capitalUSD).toFixed(2)} · 총 ${p.days??'—'}일 (앞 ${md(p.fromDay)}~${md(prev(p.midDay))} ${p.frontDays??'—'}일 · 뒤 ${md(p.midDay)}~${md(p.toDay)} ${p.backDays??'—'}일)`,
+  `• A 기준선: ${Array.isArray(c.steps)?c.steps.join('·'):'—'} · 숏 ${c.shortSizeMult}x · 등급 ${tiers} · capShare ${c.capShare}(상한 ${c.capMult??'—'}배) · 동시 ${c.maxOpen}·같은 방향 ${c.maxSameSide}${report.codeVersion?` · 코드 ${report.codeVersion}`:''}`,
   `• B: 상한 적용 후 최종 예산 ×${x.unitMult} → 모든 등급·롱숏 정확히 ${x.unitMult}배 · size07(참고): 상한 전 ×0.7 → S 롱 ${x.ratios?.size07?.LONG?.S ?? '—'}배`,
-  `• C: B + RSI 극단 0점 재채점 — A 신호 ${rs.aSignals??'—'} → C ${rs.cSignals??'—'} (${c.minScore}점 미만 ${drop.SCORE_BELOW_MINIMUM??0} · B급 숏 차단 ${drop.B_GRADE_SHORT_BLOCKED??0} · 등급 변경 ${rs.gradeChanged??0} · 재채점 불가 ${rs.unscorable??0})`,
-  '• %는 당일 시작 순자산(자본 + 전날까지 누적 손익, 평가 포함) 대비 · KST 하루 · 장중 = 5분봉 종가 평가',
-  `• 순서: 장중 ${LsTxt} 날(비율) | 마감 ${LsTxt} | 최악 ${x.worstDays??ABC_DEFAULTS.worstDays}일 평균 | 최대 1건 · 장중 낙폭 · 최악 하루 | 순손익 PF 거래 3/4단계`,
+  `• C: B + RSI 극단 0점 재채점(후속 진입 포함) — A ${rs.aSignals??'—'} → C ${rs.cSignals??'—'} (유지 ${rs.keptFromA??'—'} · 쿨다운 해제 후속 +${rs.cooldownReleased??0} · 탈락 ${rs.droppedTotal??0}: ${c.minScore}미만 ${drop.SCORE_BELOW_MINIMUM??0}/B숏 ${drop.B_GRADE_SHORT_BLOCKED??0} · 등급변경 ${rs.gradeChanged??0})`,
+  `• V8: 테스트넷 v8 재현([1·2·3·6]·16h/4h·20%/0.4%·2단계+5m지연·숏≥3.5%·4단계 후 −60%) | 누락: 크라임 레이더·뉴스 가드·CVD 추매지연(과거 미기록)`,
+  `• 조건 고정: ${lockDisp} · 새 기간 판정 = 완전 관측일만(${p.firstCompleteNewDayKst?`${md(p.firstCompleteNewDayKst)}~`:'—'}) · %는 KST 당일 시작 순자산 대비 5m 종가(미실현 포함)`,
+  `• 순서: 장중 ${LsTxt} (도달/완전) | 마감 ${LsTxt} | 최악 ${x.worstDays??ABC_DEFAULTS.worstDays}일 (장중/마감) | 최대1건·장중MDD | 순손익 PF 거래 4단계`,
  ];
  const seg=(title,key)=>{
   const head=x.rows[0]?.[key];if(!head)return;
+  const hd=head.lossDays||{};
+  const tot=hd.days??0,comp=hd.completeDays??0,part=hd.partialDays??0;
   lines.push('━━━━━━━━━━━━━━━━━━');
-  lines.push(`[${title} · ${head.lossDays?.days??0}일${head.lossDays?.partialDays?` (마지막 날 진행 중)`:''}]`);
+  lines.push(`[${title} · 총 ${tot}일 · 완전 관측 ${comp}일${part?` (불완전 ${part}일 제외)`:''}]`);
   for(const r of x.rows){
    const w=r[key];if(!w)continue;
    const d=w.lossDays||{},I=d.intraday||{},Cl=d.close||{};
-   const cnt=v=>`${v?.days??0}(${Math.round(v?.sharePct??0)}%)`;
-   lines.push(`• ${r.key}: ${Ls.map(l=>cnt(I[l])).join('·')} | ${Ls.map(l=>Cl[l]?.days??0).join('·')} | ${pctTxt1(d.worstClose?.avgPct)} | ${pctTxt1(w.maxLossPct)} · ${pctTxt1(w.intradayMddPct)} · ${pctTxt1(w.worstDay?.pct)} | ${usdTxt(w.netUSD)} PF ${Number(w.profitFactor)>=99?'∞':Number(w.profitFactor||0).toFixed(2)} ${w.trades}건 ${w.step3??0}/${w.step4??0}`);
+   const cntI=v=>`${v?.days??0}/${v?.completeDays??comp}(${Math.round(v?.sharePct??0)}%)`;
+   const cntC=v=>`${v?.days??0}/${v?.completeDays??comp}`;
+   lines.push(`• ${r.key}: ${Ls.map(l=>cntI(I[l])).join('·')} | ${Ls.map(l=>cntC(Cl[l])).join('·')} | ${pctTxt1(d.worstIntraday?.avgPct)}/${pctTxt1(d.worstClose?.avgPct)} | ${pctTxt1(w.maxLossPct)}·${pctTxt1(w.intradayMddPct)} | ${usdTxt(w.netUSD)} PF ${Number(w.profitFactor)>=99?'∞':Number(w.profitFactor||0).toFixed(2)} ${w.trades}건 4단:${w.step4??0}`);
   }
  };
  seg('전체','all');
  seg(`앞 ${md(p.fromDay)}~${md(prev(p.midDay))}`,'front');
  seg(`뒤 ${md(p.midDay)}~${md(p.toDay)}`,'back');
- if(p.newPeriodFromKst&&p.newPeriodStarted)seg(`새 기간 ${md(p.newPeriodFromKst)}~ (표본 적음)`,'newPeriod');
- else if(p.newPeriodFromKst){lines.push('━━━━━━━━━━━━━━━━━━');lines.push(`[새 기간 ${md(p.newPeriodFromKst)}~ · 아직 시작 전]`)}
+ if(p.newPeriodFromKst){
+  if(!p.newPeriodStarted){
+   lines.push('━━━━━━━━━━━━━━━━━━');
+   lines.push(`[새 기간 ${md(p.newPeriodFromKst)}~ · 아직 시작 전 (조건 고정 ${lockDisp})]`);
+  }else if(!(p.newPeriodCompleteDays>0)){
+   lines.push('━━━━━━━━━━━━━━━━━━');
+   lines.push(`[새 기간 ${md(p.newPeriodFromKst)}~ · 완전 관측 0일 (조건 고정 ${lockDisp} · 첫 완전일 ${p.firstCompleteNewDayKst?md(p.firstCompleteNewDayKst):'—'} 00:00~24:00 KST 완료 후 판정)]`);
+  }else{
+   seg(`새 기간 ${md(p.firstCompleteNewDayKst||p.newPeriodFromKst)}~ (조건 고정 후 완전일)`,'newPeriod');
+  }
+ }
  const cs=x.consistency||{};
  if(cs.aRowsMatch===false)lines.push('⚠️ 비교 재생의 A가 패키지 결과와 다름 — 비교 결과를 쓰지 마세요');
  if(cs.bSameTrades===false||cs.bBudgetExact===false)lines.push('⚠️ B가 A와 같은 거래·정확한 배수가 아님 — 비교 결과를 쓰지 마세요');
@@ -1432,15 +1516,18 @@ export class DailyBacktestScheduler{
     :{key:'euShortFloor80',label:'유럽 숏 80점 하한 (#479, SCALP_EU_SHORT_MIN_SCORE=80)',euShortMinScore:80};
    const sel={live:selectReplaySignals(loaded.signals,pk.live,O),testnet:selectReplaySignals(loaded.signals,pk.testnet,O),
     liveEuFloorAlt:selectReplaySignals(loaded.signals,{...pk.live,euShortMinScore:euFloorAlt.euShortMinScore},O)};
-   // v9 loss-day comparison C: A's signals scored again without the RSI-extreme points (a subset of A's, so no extra bars).
+   // v10 loss-day comparison C (RSI=0 with full cooldown re-selection) & V8 (testnet v8 rules on live capital/limits).
    // Made from the raw records before they are let go; a failure there costs only the comparison.
-   let abcSel=null;
+   let abcSel=null,v8Sel=null;
+   const v8Cfg=v8ComparisonConfig(pk.live,pk.testnet);
    try{abcSel=selectRsiOffSignals(loaded.signals,pk.live,sel.live.signals,O)}catch(e){abcSel={error:String(e?.message||e).slice(0,200)};this.log(`ABC_SELECT_FAILED ${abcSel.error}`)}
+   try{v8Sel=selectReplaySignals(loaded.signals,v8Cfg,O)}catch(e){v8Sel={error:String(e?.message||e).slice(0,200)};this.log(`V8_SELECT_FAILED ${v8Sel.error}`)}
    // The raw log records are not read after the selection (only their count): let go before the bars are read.
    const signalsLoaded=loaded.signals.length;
    mem?.mark('SIGNALS');
    loaded.signals=null;
-   const union=new Map();for(const s of [...sel.live.signals,...sel.testnet.signals,...sel.liveEuFloorAlt.signals])if(!union.has(s.key))union.set(s.key,s);
+   const union=new Map();
+   for(const s of [...sel.live.signals,...sel.testnet.signals,...sel.liveEuFloorAlt.signals,...(abcSel?.signals||[]),...(v8Sel?.signals||[])])if(!union.has(s.key))union.set(s.key,s);
    const postMs=Math.max(pk.live.maxHoldMin,pk.testnet.maxHoldMin)*MIN+15*MIN;
    const windows=barWindows([...union.values()],{now:tNow,preWindowMs:O.preWindowMs,postMs});
    const fetchState={requests:0,failed:0,truncated:0,windows:windows.length,windowsDone:0,symbols:new Set(windows.map(w=>w.symbol)).size,aborted:false,gapMs:O.requestGapMs,maxRequests:O.maxRequests};
@@ -1573,11 +1660,11 @@ export class DailyBacktestScheduler{
     exposure=buildExposureReport({signals:sel.live.signals,bars,barsFor,base,capitalUSD,now:tNow,packageRows:live.rows,rawRows:live.raw,
      size07Rows:altRows.find(a=>a.key==='size07')?.rows??null,options:O.exposure||{},onRun:key=>mem?.mark(`EXPOSURE_${key}`)});
    }catch(e){exposure={ok:false,reason:'ERROR',error:String(e?.message||e).slice(0,200)};this.log(`EXPOSURE_FAILED ${exposure.error}`)}
-   // v9: the loss-day comparison A / size07 / B / C (its own block and Telegram message; nothing above changes).
+   // v10: the loss-day comparison A / size07 / B / C / V8 (its own block and Telegram message; nothing above changes).
    this.progress={...this.progress,phase:'ABC'};
    let abc;
    try{
-    abc=abcSel?.signals?buildAbcReport({aSignals:sel.live.signals,cSignals:abcSel.signals,cStats:abcSel.stats,bars,barsFor,base,capitalUSD,now:tNow,packageRows:live.rows,
+    abc=abcSel?.signals?buildAbcReport({aSignals:sel.live.signals,cSignals:abcSel.signals,cStats:abcSel.stats,v8Signals:v8Sel?.signals??null,v8Cfg,bars,barsFor,base,capitalUSD,now:tNow,packageRows:live.rows,
      size07Rows:altRows.find(a=>a.key==='size07')?.rows??null,options:O.abc||{},onRun:key=>mem?.mark(`ABC_${key}`)})
      :{ok:false,reason:'SELECT_FAILED',error:abcSel?.error??null};
    }catch(e){abc={ok:false,reason:'ERROR',error:String(e?.message||e).slice(0,200)};this.log(`ABC_FAILED ${abc.error}`)}
