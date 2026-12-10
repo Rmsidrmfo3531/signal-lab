@@ -20,3 +20,12 @@ test('add alert shows the fee of that add; close alert unchanged',()=>{
  assert.match(close,/수수료 포함/);
 });
 test('no fee line without a usable price or size',()=>{assert.equal(entryFeeText({fillPrice:0,size:1}),null)});
+test('add alert shows updated position average (평단) for scalp, manual, and copy trades',()=>{
+ const scalpAdd=realTradeMessage({...base,alertOrigin:'SCALP',type:'MANUAL_ADD',from:1,to:3.74,avg:1404.64,positionAvg:1400,feeUSD:-0.5},{availableMargin:850}).text;
+ assert.match(scalpAdd,/추가 체결가 1,404\.64 USDT\n평단 1,400 USDT/);
+ const manualAdd=realTradeMessage({...base,type:'MANUAL_ADD',from:1,to:3.74,avg:1404.64,positionAvg:1400,feeUSD:-0.5},{availableMargin:850}).text;
+ assert.match(manualAdd,/추가 체결가 1,404\.64 USDT\n평단 1,400 USDT/);
+ const copyAdd=realTradeMessage({...base,alertOrigin:'COPY',type:'MANUAL_ADD',from:1,to:3.74,fillPrice:1404.64,positionAvg:1400,feeUSD:-0.5},{availableMargin:850}).text;
+ assert.match(copyAdd,/추매가 1,404\.64 USDT\n평단 1,400 USDT/);
+});
+
