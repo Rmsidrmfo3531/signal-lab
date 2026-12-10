@@ -20,7 +20,7 @@ export function testnetTradfiUniverse(contracts,vst,info,tickers){
   else if(!vst)reason='VST_CATALOG_UNAVAILABLE';
   else if(!sim?.tradable)reason='VST_CONTRACT_UNAVAILABLE';
   else if(!info)reason='BINANCE_CATALOG_UNAVAILABLE';
-  else if(!category||!ref||ref.status!=='TRADING'||ref.quoteAsset!=='USDT'||ref.contractType!=='PERPETUAL'||
+  else if(!category||!ref||ref.status!=='TRADING'||ref.quoteAsset!=='USDT'||!['PERPETUAL','TRADIFI_PERPETUAL'].includes(ref.contractType)||
     ref.baseAsset+'USDT'!==signalSymbol||![ref.underlyingType,...(ref.underlyingSubType??[])].some(t=>category.test(String(t).toUpperCase())))reason='REFERENCE_UNVERIFIED';
   else if(!(prices.get(c.venueSymbol)>0))reason='NO_VOLUME';
   if(reason)held.push({symbol:c.symbol,reason});
