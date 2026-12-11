@@ -1187,8 +1187,10 @@ export function closedCountText(o,{tn=false}={}){
  return `총 ${total}건 · 시험 주문 제외`;
 }
 /** The merged 종료된 거래 list, 10 per page (the copy page's pager), desktop table / phone list. */
-export function testnetClosedHTML(o){
- lastTestnet=o;
+/** opts.page / opts.deleteAttr: another page's own list (테스트넷 - Gate) with its own pager and delete route,
+ * leaving this page's pager state alone. */
+export function testnetClosedHTML(o,{page:ownPage=null,deleteAttr='data-scalp-delete'}={}){
+ if(ownPage===null)lastTestnet=o;
  const budget=o?.testnet?.budget??null;
  const all=testnetCloses(o).map(x=>{
   const sc=tnScaleOf(x,budget);
@@ -1206,9 +1208,9 @@ export function testnetClosedHTML(o){
   return {...x,netUSD:fin(x.netUSD)?Number(x.netUSD)*sc:x.netUSD,margin:m,partialSplit:ps};
  });
  if(!all.length)return '<p class="empty-small">아직 종료된 테스트넷 거래가 없습니다.</p>';
- const pages=Math.max(1,Math.ceil(all.length/TESTNET_PAGE_SIZE)),page=Math.min(tnPage,pages-1),shown=all.slice(page*TESTNET_PAGE_SIZE,page*TESTNET_PAGE_SIZE+TESTNET_PAGE_SIZE);
+ const pages=Math.max(1,Math.ceil(all.length/TESTNET_PAGE_SIZE)),page=Math.min(ownPage===null?tnPage:Math.max(0,ownPage|0),pages-1),shown=all.slice(page*TESTNET_PAGE_SIZE,page*TESTNET_PAGE_SIZE+TESTNET_PAGE_SIZE);
  const pager=pages>1?`<div class="copy-pager"><button type="button" class="outline-btn small" data-tn-page="-1"${page===0?' disabled':''}>‹ 이전</button><span class="muted">총 ${all.length}건 · ${page+1} / ${pages}쪽</span><button type="button" class="outline-btn small" data-tn-page="1"${page>=pages-1?' disabled':''}>다음 ›</button></div>`:'';
- const del=x=>x.kind==='signal'&&x.deletable?` <button type="button" class="ghost small" data-live-delete="${esc(x.key)}">삭제</button>`:x.kind==='scalp'&&x.key?` <button type="button" class="ghost small" data-scalp-delete="${esc(x.key)}">삭제</button>`:'';
+ const del=x=>x.kind==='signal'&&x.deletable?` <button type="button" class="ghost small" data-live-delete="${esc(x.key)}">삭제</button>`:x.kind==='scalp'&&x.key?` <button type="button" class="ghost small" ${deleteAttr}="${esc(x.key)}">삭제</button>`:'';
  const scoreTag=x=>x.trigger!=='PUMP_ALERT'&&x.trigger!=='SWEEP_DIV'&&fin(x.scalpScore?.score)?` ${scalpScoreBadgeHTML(x.scalpScore)}`:'';
  const tag=x=>`${x.kind==='scalp'?scalpBadge(x.scalpKind,x.trigger,x.quickHoldMin):TN_BADGE[x.kind]}${scoreTag(x)}${x.test?' <small class="muted">시험(합계 제외)</small>':''}`;
  const splitNote=x=>x.kind==='scalp'?scalpPartialSplitHTML(x):'';

@@ -974,6 +974,17 @@ function gateScalpKlineHooks({testnet}){
 }
 // The Gate.io testnet budget uses the same daily loss, margin cap and capital cap as the BingX testnet budget (set on the
 // testnet page), counted on the Gate.io account alone (a separate account: its own day stop, testnet-budget-gate.json).
+/** The testnet parts of the 테스트넷 - BingX page for the Gate.io testnet scalp: switch, its own budget, totals, pump alerts. */
+function gateTestnetView(st){
+ if(!scalpGateExec||SCALP_GATE_EXEC.mode!=='TESTNET')return {};
+ const eq=Number(st?.funds?.equity)>0?Number(st.funds.equity):undefined,on=scalpGateExec.armed===true;
+ const testnet={signal:null,scalp:{armed:on},armed:on,partial:false,killSwitch:false,scalpOnly:true,
+  budget:gateTestnetBudget?gateTestnetBudget.status(eq):null,stats:testnetStats({records:[],mode:null,scalpStats:st?.stats??null})};
+ const S=st?.settings;
+ const pumpAlerts={...pumpBook.summary(),scalpTrades:st?.stats?.byTrigger?.PUMP_ALERT??null,quickTrades:st?.stats?.pumpQuick??null,
+  quick:S?{on:S.pumpQuick===true,sides:S.pumpQuickSides,holdMin:S.pumpQuickHoldMin,tpPct:S.pumpQuickTpPct,slPct:S.pumpQuickSlPct,marginUSD:S.pumpQuickMarginUSD,leverage:S.pumpQuickLeverage}:null};
+ return {testnet,pumpAlerts};
+}
 function syncGateTestnetBudget(){
  if(gateTestnetBudget)Object.assign(gateTestnetBudget,{dailyLossPct:testnetBudget.dailyLossPct,marginCapPct:testnetBudget.marginCapPct,capitalCapUSD:testnetBudget.capitalCapUSD});
 }
@@ -3667,7 +3678,38 @@ const server=http.createServer(async(req,res)=>{
   }
   if(pathname==='/api/scalp/gate'&&req.method==='GET'){
    if(!scalpGateExec)return response(res,200,{mode:SCALP_GATE_EXEC.mode,refused:SCALP_GATE_EXEC.refused,armed:false,configured:false});
-   return response(res,200,{...(await scalpGateExec.liveStatus()),configured:true});
+   const st=await scalpGateExec.liveStatus();
+   return response(res,200,{...st,configured:true,...gateTestnetView(st)});
+  }
+  // 테스트넷 - Gate page (user 2026-12-11 "ui도 아예 같게"): the BingX testnet page's close / reset / clear-stop / delete,
+  // for the Gate.io testnet scalp only. Testnet funds only; the LIVE Gate.io scalp keeps none of these.
+  if(pathname.startsWith('/api/scalp/gate/testnet-')&&req.method==='POST'){
+   const body=await bodyJson(req);
+   if(!scalpGateExec||SCALP_GATE_EXEC.mode!=='TESTNET')return response(res,409,{ok:false,error:'GATE_TESTNET_ONLY'});
+   if(live.updating||shuttingDown)return response(res,409,{ok:false,error:'UPDATING'});
+   if(pathname==='/api/scalp/gate/testnet-close'){
+    if(body?.confirm!=='CLOSE_TESTNET')return response(res,400,{error:'CONFIRM_REQUIRED'});
+    if(typeof body.key!=='string'||!body.key.trim()||body.key.length>256)return response(res,400,{error:'INVALID_POSITION'});
+    const {status,...result}=await scalpGateExec.closeTestnetPosition(body.key);
+    if(result.ok)reportsDirty=true;
+    return response(res,status??200,result);
+   }
+   if(pathname==='/api/scalp/gate/testnet-clear-stop'){
+    gateTestnetBudget?.clearStop();scalpGateExec.clearDailyStop?.();reportsDirty=true;
+    return response(res,200,{ok:true,budget:gateTestnetBudget?.status()??null});
+   }
+   if(pathname==='/api/scalp/gate/testnet-reset-pnl'){
+    if(body?.confirm!=='RESET_TESTNET_PNL')return response(res,400,{error:'CONFIRM_REQUIRED'});
+    const r=scalpGateExec.resetHistory?.()||{removed:0};
+    gateTestnetBudget?.clearStop();reportsDirty=true;
+    return response(res,200,{ok:true,removed:{scalp:r.removed||0},budget:gateTestnetBudget?.status()??null});
+   }
+   if(pathname==='/api/scalp/gate/testnet-delete'){
+    const r=scalpGateExec.deleteClosedTrade(String(body?.key||''));
+    if(r.ok)reportsDirty=true;
+    return response(res,r.ok?200:409,r);
+   }
+   return response(res,404,{error:'NOT_FOUND'});
   }
   if(pathname==='/api/scalp/gate/arm'&&req.method==='POST'){
    const body=await bodyJson(req);
