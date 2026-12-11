@@ -58,7 +58,7 @@ test('scheduler: the study runs after the report (report unchanged), off unless 
   assert.deepEqual(r1, r0, 'the report is the same with the study on');
   const st = on.status().lastStudy;
   assert.equal(st.ok, true);
-  assert.equal(st.version, 1);
+  assert.equal(st.version, 2);
   assert.deepEqual([st.baseline.all.trades, st.baseline.all.netUSD], [r1.windowAll.trades, r1.windowAll.netUSD]);
   assert.equal(st.baseline.train.trades + st.baseline.test.trades, st.baseline.all.trades);
   assert.deepEqual(Object.keys(st.profiles).sort(), ['active', 'aggressive', 'balanced', 'safe']);
@@ -83,8 +83,15 @@ test('study: the time cap still runs the package and reports the stop', async ()
   const st = await runStrategyStudy({pool, barsOf: s => bars.get(s), base: live, now: inp.now, options: {maxMs: 5}, clock: () => (t += 10)});
   assert.equal(st.ok, true);
   assert.equal(st.run.stopped, 'TIME');
-  assert.equal(st.run.settings, 1);
+  // The package and the named combinations (v2) run even when the time cap stops the rest.
+  const {STUDY_CANDIDATES} = await import('../strategy_study.mjs');
+  assert.equal(st.run.settings, 1 + STUDY_CANDIDATES.length);
   assert.ok(st.baseline.all.trades >= 0);
+  assert.deepEqual(st.candidates.map(c => c.name), STUDY_CANDIDATES.map(c => c.name));
+  for (const [i, c] of st.candidates.entries()) {
+    for (const [k, v] of Object.entries(STUDY_CANDIDATES[i].change)) assert.equal(String(c.params[k]), String(v), `${c.name}.${k}`);
+    assert.ok(c.test && c.train && c.all && Array.isArray(c.folds));
+  }
   const none = await runStrategyStudy({pool: [], barsOf: () => null, base: live, now: inp.now});
   assert.deepEqual([none.ok, none.reason], [false, 'NO_POOL']);
 });
