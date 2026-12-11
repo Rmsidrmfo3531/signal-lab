@@ -2387,12 +2387,34 @@ function reportLedgers(){
  const pack=(f,mode)=>{if(!fs.existsSync(path.join(storage.dir,f)))return null;return {get store(){return read(f)},equityUSD:mode?equity(mode):null,
   ...(mode&&mode===COPY.mode&&f!==MANUAL_LEDGER_FILE?{settlementOf:p=>copyTrader.settlementStatus(p)}:{})}};
  // scalpLive: the real-account scalp ledger (scalp-store-live.json, 2026-12-01: first-entry margin per trade for the remote check).
- return {copyLive:pack('copy-store-live.json','LIVE'),manualLive:pack(MANUAL_LEDGER_FILE,'LIVE'),copyTestnet:pack('copy-store.json','TESTNET'),scalp:pack('scalp-store.json',null),scalpLive:pack('scalp-store-live.json',null)};
+ return {copyLive:pack('copy-store-live.json','LIVE'),manualLive:pack(MANUAL_LEDGER_FILE,'LIVE'),copyTestnet:pack('copy-store.json','TESTNET'),scalp:pack('scalp-store.json',null),scalpLive:pack('scalp-store-live.json',null),
+  // scalpGate: the Gate.io scalp ledger (scalp-store-gate.json; user 2026-12-11 "테스트넷 먼저" — the Gate.io testnet is watched
+  // for a few days in the daily check). Null while Gate.io has never run.
+  scalpGate:pack('scalp-store-gate.json',null)};
 }
 // Exact results from BingX itself (user 2026-11-17 "수익률이 얼마인지 정확하게"): income + balance of the real
 // account (copy) and the testnet account, since the dates below (KST); read-only.
 const EXCHANGE_PNL_SINCE={live:Date.parse(process.env.EXCHANGE_PNL_LIVE_SINCE||'2026-11-14T00:00:00+09:00'),testnet:Date.parse(process.env.EXCHANGE_PNL_TESTNET_SINCE||'2026-11-12T00:00:00+09:00')};
 let reportsHour=null;
+// Gate.io 단타 in latest.json `scalpGate` (user 2026-12-11: watch the Gate.io testnet for a few days before moving the real-account
+// features): the same journal summary as `scalp` (from scalp-journal-gate.jsonl), its runtime, the account funds and the Gate.io
+// testnet budget / 실계좌 준비 점검 the 테스트넷 - Gate page shows. Read only: nothing here changes a setting, an order or a decision.
+async function gateScalpReport(summary){
+ if(!scalpGateExec)return {venue:'GATEIO',mode:SCALP_GATE_EXEC.mode,configured:false,refused:SCALP_GATE_EXEC.refused??null};
+ const num=v=>v==null||v===''||!Number.isFinite(Number(v))?null:+Number(v).toFixed(4);
+ const out={venue:'GATEIO',mode:SCALP_GATE_EXEC.mode,configured:true,armed:scalpGateExec.armed===true,...(summary??{})};
+ try{out.runtime=scalpGateExec.runtimeSummary()}catch(e){console.warn('[REPORTS] scalpGate runtime',e.message)}
+ try{
+  const st=await scalpGateExec.liveStatus({fundsTimeoutMs:5000}),f=st?.funds;
+  out.funds=f?{equityUSD:num(f.equity),availableUSD:num(f.available),accountEquityUSD:num(f.accountEquity),accountAvailableUSD:num(f.accountAvailable),capitalBasis:f.capitalBasis??null,at:num(f.at)}:null;
+  out.pumpAlerts={scalpTrades:st?.stats?.byTrigger?.PUMP_ALERT??null,quickTrades:st?.stats?.pumpQuick??null};
+  const view=gateTestnetView(st);
+  if(view.testnet?.budget){const b=view.testnet.budget;out.budget={day:b.day??null,equityUSD:b.equityUSD??null,dailyLossPct:b.dailyLossPct??null,limitUSD:b.limitUSD??null,realizedNetUSD:b.realizedNetUSD??null,lossUSD:b.lossUSD??null,
+   usedUSD:b.usedUSD??null,marginUSD:b.marginUSD??null,marginCapPct:b.marginCapPct??null,marginCapUSD:b.marginCapUSD??null,capitalCapUSD:b.capitalCapUSD??null,stopped:b.stopped===true}}
+  if(view.liveReadiness)out.liveReadiness=view.liveReadiness;
+ }catch(e){console.warn('[REPORTS] scalpGate status',e.message);out.statusError=String(e.message||e).slice(0,80)}
+ return out;
+}
 async function exchangeReport(){
  const testnetClient=scalpClient||(LIVE.mode==='TESTNET'?live.clients.BINGX:null);
  const out={};
@@ -2408,6 +2430,8 @@ async function uploadReport(force=false){
  reportsBusy=true;
  try{
   let scalpExport=null;try{scalpExport=scalpExec?scalpReportFiles({journalFile:scalpExec.journalFile,signalsFile:scalpExec.signalsFile}):null}catch(e){console.warn('[REPORTS] scalp',e.message)}
+  // Gate.io: every trade and today's / yesterday's signal lines (entries and skips with their reasons) under scalp-gate/.
+  let gateExport=null;try{gateExport=scalpGateExec?scalpReportFiles({journalFile:scalpGateExec.journalFile,signalsFile:scalpGateExec.signalsFile,dir:'scalp-gate'}):null}catch(e){console.warn('[REPORTS] scalpGate',e.message)}
   const exchange=await exchangeReport().catch(e=>({error:e.message}));
   // BTC.D + ETH/BTC · SOL/BTC · SOL/ETH 요약 (market_ratios.mjs, read only): at most 20 s, else the last one computed.
   let marketRatios=null;try{marketRatios=marketRatiosSummary(await Promise.race([marketRatiosReport(),new Promise(ok=>setTimeout(()=>ok(marketRatiosLast),20000).unref?.())]))}catch(e){console.warn('[REPORTS] marketRatios',e.message)}
@@ -2435,6 +2459,7 @@ async function uploadReport(force=false){
   }
   report.newsTranslation={provider:NEWS_PROVIDER.providerId,translated:state.newsTranslation?.done??null,total:state.newsTranslation?.total??null};
   if(report.scalp){report.scalp.runtime=scalpExec.runtimeSummary();if(tradfiReplay)report.scalp.tradfiReplay=tradfiReplay;}
+  try{report.scalpGate=await gateScalpReport(gateExport?.summary??null)}catch(e){console.warn('[REPORTS] scalpGate',e.message)}
   // 실계좌 단타 (2026-12-01): the values in force (env names that replaced a default, never their other values), on / off,
   // and the last available-margin basis read; reported while OFF too so a wrong setting shows from outside.
   try{report.scalpLive={...scalpLiveConfigSummary(SCALP_LIVE_EXEC,process.env),configured:Boolean(scalpLiveExec),armed:scalpLiveExec?.armed===true,runtime:scalpLiveExec?scalpLiveExec.runtimeSummary():null}}catch(e){console.warn('[REPORTS] scalpLive',e.message)}
@@ -2457,8 +2482,8 @@ async function uploadReport(force=false){
    report.bingxKlineStream={...bingxKlineStream.status(),scalpDecisionSource:SCALP_CANDLES.live,scalpTestnetDecisionSource:SCALP_CANDLES.testnet}}catch(e){console.warn('[REPORTS] alertLatency',e.message)}
   // 단타 지연 계측 (user 2026-12-08, 1단계 측정만): candle close -> detection -> checks / reads -> order -> fill per stage, from
   // each executor's own signal lines (testnet scalp-signals, real account scalp-signals-live); read only, nothing decided on it.
-  try{report.scalpLatency=scalpLatencyReport({testnet:scalpExec?scalpExec.signals(500):null,live:scalpLiveExec?scalpLiveExec.signals(500):null})}catch(e){console.warn('[REPORTS] scalpLatency',e.message)}
-  const r=await pushReport(REPORTS_DIR,report,{keyFile:fs.existsSync(REPORTS_KEY)?REPORTS_KEY:null,files:scalpExport?.files??{}});
+  try{report.scalpLatency=scalpLatencyReport({testnet:scalpExec?scalpExec.signals(500):null,live:scalpLiveExec?scalpLiveExec.signals(500):null,gate:scalpGateExec?scalpGateExec.signals(500):null})}catch(e){console.warn('[REPORTS] scalpLatency',e.message)}
+  const r=await pushReport(REPORTS_DIR,report,{keyFile:fs.existsSync(REPORTS_KEY)?REPORTS_KEY:null,files:{...(scalpExport?.files??{}),...(gateExport?.files??{})}});
   reportsDay=day;reportsHour=hourKey;reportsDirty=false;if(r.pushed)console.log('[REPORTS] 결과 업로드',r.day);
  }catch(e){console.error('[REPORTS]',e.message)}finally{reportsBusy=false}
 }

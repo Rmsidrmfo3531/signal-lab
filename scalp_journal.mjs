@@ -259,10 +259,12 @@ export function summarizeScalpLatency(rows,{limit=200}={}){
    return {symbol:x.symbol,direction:x.direction,barCloseAt:L.barCloseAt??x.barAt??null,path:L.path??null,confirmed:L.confirmed===true,position:x.scan?.position??null,
     detectSec:s('detect'),decideSec:s('decide'),fillSec:s('fill'),closeToFillSec:s('closeToFill'),executionMode:L.executionMode??null}})};
 }
-/** latest.json scalpLatency: the testnet and the real-account scalp apart (null = that executor does not run). */
-export function scalpLatencyReport({testnet=null,live=null,limit=200}={}){
+/** latest.json scalpLatency: the testnet and the real-account scalp apart (null = that executor does not run); `gate` (the
+ * Gate.io scalp, 2026-12-11) only while it runs. */
+export function scalpLatencyReport({testnet=null,live=null,gate=null,limit=200}={}){
  return {v:1,unit:'sec',stat:'median / p90 (상위 10%) / max',labelsKo:SCALP_LATENCY_LABELS_KO,
-  testnet:testnet?summarizeScalpLatency(testnet,{limit}):null,live:live?summarizeScalpLatency(live,{limit}):null};
+  testnet:testnet?summarizeScalpLatency(testnet,{limit}):null,live:live?summarizeScalpLatency(live,{limit}):null,
+  ...(gate?{gate:summarizeScalpLatency(gate,{limit})}:{})};
 }
 
 /** A journal line for the reports repository: no client order id (a trade key instead). */
@@ -270,17 +272,19 @@ export function exportLine(x){const {id,venueSymbol,...rest}=x;return {...rest,m
 /** Signals of one KST day (YYYY-MM-DD). */
 export const signalsOfDay=(lines,day)=>(lines||[]).filter(x=>x?.at&&kst(x.at).toISOString().slice(0,10)===day);
 /** Files and summary for the reports repository: scalp/trades.jsonl (every trade) and
- * scalp/signals-<KST day>.jsonl for today and yesterday (the day just finished is written complete). */
-export function scalpReportFiles({journalFile,signalsFile,now=Date.now()}){
+ * scalp/signals-<KST day>.jsonl for today and yesterday (the day just finished is written complete).
+ * `dir` names the folder (the Gate.io scalp writes scalp-gate/, 2026-12-11). */
+export function scalpReportFiles({journalFile,signalsFile,now=Date.now(),dir='scalp'}){
+ if(!/^[a-z0-9][a-z0-9_-]*$/.test(dir))throw Error('SCALP_REPORT_DIR_INVALID');
  const trades=journalFile?readJsonl(journalFile):[];
- const files={'scalp/trades.jsonl':trades.map(x=>JSON.stringify(exportLine(x))).join('\n')+(trades.length?'\n':'')};
+ const files={[`${dir}/trades.jsonl`]:trades.map(x=>JSON.stringify(exportLine(x))).join('\n')+(trades.length?'\n':'')};
  if(signalsFile){
   for(const t of [now-86400000,now]){const f=signalsPath(signalsFile,t),day=kst(t).toISOString().slice(0,10);
    // Line by line (memory, 2026-12-09): each line is parsed, kept as its JSON text when it is of the day and let go, instead of
    // parsing both files into one array first. The same lines in the same order as readJsonl + signalsOfDay.
    const lines=[];
    for(const file of [f.replace(/\.jsonl$/,'')+'.1.jsonl',f])eachJsonl(file,v=>{const {venueSymbol,...x}=v;if(signalsOfDay([x],day).length)lines.push(JSON.stringify(x))});
-   if(lines.length)files[`scalp/signals-${day}.jsonl`]=lines.join('\n')+'\n'}
+   if(lines.length)files[`${dir}/signals-${day}.jsonl`]=lines.join('\n')+'\n'}
  }
  return {files,summary:summarizeJournal(trades,{now})};
 }

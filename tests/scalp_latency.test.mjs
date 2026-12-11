@@ -98,7 +98,7 @@ test('record only: no stage time is read for a decision, a wait or an order; the
  // Every order call keeps its arguments: no latency name inside a placeOrder / placeMakerThenMarket argument list.
  for(const m of src.matchAll(/(?:placeOrder|placeMakerThenMarket)\(\{[\s\S]*?\}\)/g))assert.doesNotMatch(m[0],/latency|ReqAt|SeenAt|DoneAt/);
  const server=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
- assert.match(server,/report\.scalpLatency=scalpLatencyReport\(\{testnet:scalpExec\?scalpExec\.signals\(500\):null,live:scalpLiveExec\?scalpLiveExec\.signals\(500\):null\}\)/);
+ assert.match(server,/report\.scalpLatency=scalpLatencyReport\(\{testnet:scalpExec\?scalpExec\.signals\(500\):null,live:scalpLiveExec\?scalpLiveExec\.signals\(500\):null,gate:scalpGateExec\?scalpGateExec\.signals\(500\):null\}\)/);
  // The trace starts once per candidate: a stage present twice in the list would be a typo.
  assert.equal(new Set(SCALP_LATENCY_STAGES).size,SCALP_LATENCY_STAGES.length);
  for(const [a,b] of Object.values(SCALP_LATENCY_SPANS))for(const k of [...[a].flat(),b])assert.ok(SCALP_LATENCY_STAGES.includes(k),k);
