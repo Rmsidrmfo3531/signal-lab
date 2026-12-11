@@ -435,7 +435,7 @@ const COPY=copyConfig(process.env,LIVE.mode);
 // Same account when both run in the same mode (testnet + testnet, or later live + live).
 function COPY_ON_SAME_ACCOUNT(){return COPY.mode===(LIVE.mode==='LIVE'?'LIVE':'TESTNET')}
 // Update restarts wait for the copy queue too (a market fill is saved before the next step).
-function allIdle(){return live.idle()&&(copyTrader?.idle?.()??true)&&(scalpExec?.idle?.()??true)&&(scalpLiveExec?.idle?.()??true)}
+function allIdle(){return live.idle()&&(copyTrader?.idle?.()??true)&&(scalpExec?.idle?.()??true)&&(scalpLiveExec?.idle?.()??true)&&(scalpGateExec?.idle?.()??true)}
 // Real-money copy (COPY_MODE=LIVE + COPY_LIVE_CONFIRM): its own BingX live client and ledger file.
 const copyClient=COPY.mode!=='LIVE'?live.clients.BINGX:
  process.env.BINGX_API_KEY&&process.env.BINGX_API_SECRET
@@ -982,7 +982,7 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    priceOf:async(symbol,venueSymbol)=>{try{const b=await venueQuotes.clients.GATEIO.book(symbol);if(b?.ok&&b.mid>0)return b.mid}catch{}return gateAdapter.lastPrice(venueSymbol,5000)},
    markOf:venueSymbol=>gateAdapter.lastPrice(venueSymbol,20000),
    balance:()=>gateAdapter.balance(),
-   gate:()=>live.store.killSwitch?{ok:false,reason:'KILL_SWITCH'}:live.updating||live.paused?{ok:false,reason:'UPDATING'}:{ok:true},
+   gate:()=>live.store.killSwitch?{ok:false,reason:'KILL_SWITCH'}:live.updating||live.paused?{ok:false,reason:'UPDATING'}:realSafety?.isTripped()?{ok:false,reason:'DAILY_LOSS_CIRCUIT_BREAKER'}:{ok:true},
    directory:storage.dir,log:(...a)=>console.log('[SCALP:GATE]',...a),
    onEvent:ev=>{const t=scalpEventText(ev);if(t)void sendTradeTelegram(`[Gate.io] ${t}`)},budget:null});
   setInterval(()=>{void scalpGateExec.tick().catch(e=>console.error('[SCALP:GATE]',e.message))},5000).unref?.();
@@ -2141,7 +2141,7 @@ async function triggerScheduledAutoUpdate(){
  const s=scheduledAutoUpdate;
  if(!s)return;
  if(updateJob.active){clearScheduledAutoUpdate();return}
- if(!allIdle()||scalpExec?.scanning||scalpLiveExec?.scanning){
+ if(!allIdle()||scalpExec?.scanning||scalpLiveExec?.scanning||scalpGateExec?.scanning){
   s.waitingIdle=true;
   s.timer=setTimeout(()=>{void triggerScheduledAutoUpdate()},5000);
   s.timer.unref?.();
@@ -2186,12 +2186,12 @@ function scheduleAutoUpdate(check,{waitingIdle=false}={}){
 if(GIT_UPDATE&&AUTO_UPDATE)setInterval(async()=>{
  try{if(updateJob.active)return;
   // A restart postponed earlier (never idle for 10 minutes): the new code is on disk; restart now when idle.
-  if(pendingRestart){if(!allIdle()||scalpExec?.scanning||scalpLiveExec?.scanning)return;const was=live.armed;live.updating=true;live.disarm();live.paused=true;if(allIdle()){console.log('[UPDATE] postponed restart',pendingRestart.from,'→',pendingRestart.to);updateJob={active:true,pct:92,label:'서버 재시작',source:pendingRestart.source||'auto',fromDisplayVersion:appVersion.displayVersion,toDisplayVersion:pendingRestart.toDisplayVersion||null,at:Date.now()};emitUpdateProgress();pendingRestart.writeMarker();process.kill(process.pid,'SIGTERM');return}live.paused=false;live.updating=false;if(was)live.arm();return}
+  if(pendingRestart){if(!allIdle()||scalpExec?.scanning||scalpLiveExec?.scanning||scalpGateExec?.scanning)return;const was=live.armed;live.updating=true;live.disarm();live.paused=true;if(allIdle()){console.log('[UPDATE] postponed restart',pendingRestart.from,'→',pendingRestart.to);updateJob={active:true,pct:92,label:'서버 재시작',source:pendingRestart.source||'auto',fromDisplayVersion:appVersion.displayVersion,toDisplayVersion:pendingRestart.toDisplayVersion||null,at:Date.now()};emitUpdateProgress();pendingRestart.writeMarker();process.kill(process.pid,'SIGTERM');return}live.paused=false;live.updating=false;if(was)live.arm();return}
   const c=await gitCheck(__dirname);
   if(c?.state==='current'){clearScheduledAutoUpdate();return}
   if(c?.state!=='available'||c.latest===autoUpdateFailedAt)return;
   if(AUTO_UPDATE_DELAY_MS>0){scheduleAutoUpdate(c);return}
-  if(!allIdle()||scalpExec?.scanning||scalpLiveExec?.scanning){scheduleAutoUpdate(c,{waitingIdle:true});return}
+  if(!allIdle()||scalpExec?.scanning||scalpLiveExec?.scanning||scalpGateExec?.scanning){scheduleAutoUpdate(c,{waitingIdle:true});return}
   const r=await runGitUpdate('auto');
   if(r.status>=400&&!(r.status===409&&(r.body?.error==='UPDATE_IN_PROGRESS'||r.body?.error==='ORDER_IN_PROGRESS')))autoUpdateFailedAt=c.latest;
  }catch(e){console.warn('[UPDATE] auto check:',e.message)}

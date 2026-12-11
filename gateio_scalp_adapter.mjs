@@ -72,16 +72,27 @@ export class GateScalpAdapter{
   return pos(c?.contractSizeBase)??1;
  }
 
+ // Round DOWN to the contract grid so an order is never larger than the executor planned.
+ // A size below one grid step is refused instead of being raised to the venue minimum.
  #toContracts(c,baseQty){
   const mult=this.#multiplierOf(c);
-  const raw=Number(baseQty)/mult;
+  const raw=Number(baseQty)/mult*(1+1e-9);
   if(!(raw>0))return 0;
-  if(c?.decimalSizes&&pos(c?.contractStep)){
-   const step=Number(c.contractStep);
-   const n=Math.max(step,Math.floor(raw/step+1e-9)*step);
-   return Number(n.toPrecision(12));
+  const step=c?.decimalSizes&&pos(c?.contractStep)?Number(c.contractStep):1;
+  const n=Number((Math.floor(raw/step)*step).toPrecision(12));
+  if(!(n>0)){const e=Error('GATE_QTY_BELOW_MIN_CONTRACT');e.code='GATE_QTY_BELOW_MIN_CONTRACT';throw e}
+  return n;
+ }
+
+ // Dual (hedge) position mode changes how Gate.io sizes and closes positions; this adapter only
+ // supports single mode, so new positions are refused while the account is in dual mode.
+ async #assertSingleMode(){
+  const now=this.now();
+  if(!this.dualCache||now-this.dualCache.at>60000){
+   const a=await this.tradeClient.account();
+   this.dualCache={at:now,dual:a?.in_dual_mode===true};
   }
-  return Math.max(1,Math.round(raw));
+  if(this.dualCache.dual){const e=Error('GATEIO_DUAL_MODE_UNSUPPORTED');e.code='GATEIO_DUAL_MODE_UNSUPPORTED';throw e}
  }
 
  #fromContracts(c,contracts){
@@ -126,6 +137,7 @@ export class GateScalpAdapter{
 
  async balance(){
   const a=await this.tradeClient.account();
+  this.dualCache={at:this.now(),dual:a?.in_dual_mode===true};
   return {
    equity:num(a?.total)??num(a?.available),
    available:num(a?.available)!=null?Math.max(0,num(a.available)):null,
@@ -188,6 +200,7 @@ export class GateScalpAdapter{
   const dir=side==='BUY'?1:-1;
   const isClose=String(params.closePosition).toLowerCase()==='true';
   const isReduce=isClose||String(params.reduceOnly).toLowerCase()==='true';
+  if(!isReduce)await this.#assertSingleMode();
 
   if(type==='STOP_MARKET'||type==='TAKE_PROFIT_MARKET'){
    const stopPrice=String(params.stopPrice);

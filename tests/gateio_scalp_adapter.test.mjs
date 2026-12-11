@@ -114,3 +114,32 @@ test('real-account top bar renders Gate 단타 switch when gateScalp is configur
  });
  assert.match(html,/copy-sw-lbl">Gate 단타<\/span><b class="copy-state off">○ OFF<\/b><button[^>]*data-gate-scalp-arm/);
 });
+
+test('GateScalpAdapter: sizes round down to whole contracts and never raise a sub-minimum order',async()=>{
+ const sent=[];
+ const tradeClient={mode:'LIVE',
+  async account(){return {total:'1000',available:'1000',in_dual_mode:false}},
+  async placeOrder(o){sent.push(o);return {id:'1',contract:o.contract,size:o.size,left:0,fill_price:'90000',status:'finished'}}};
+ const adapter=new GateScalpAdapter({tradeClient,market:fakeMarket()});
+ // 0.00029 BTC = 2.9 contracts of 0.0001 -> 2, not 3.
+ await adapter.placeOrder({symbol:'BTC_USDT',side:'BUY',type:'MARKET',quantity:'0.00029'});
+ assert.equal(sent.at(-1).size,2);
+ // One contract written with float noise (0.000099999…/0.0001000…) stays exactly 1 contract.
+ await adapter.placeOrder({symbol:'BTC_USDT',side:'SELL',type:'MARKET',quantity:String(0.1+0.2-0.2999)});
+ assert.equal(sent.at(-1).size,-1);
+ // Below one contract is refused instead of being raised to 1.
+ await assert.rejects(adapter.placeOrder({symbol:'BTC_USDT',side:'BUY',type:'MARKET',quantity:'0.00004'}),{code:'GATE_QTY_BELOW_MIN_CONTRACT'});
+ assert.equal(sent.length,2);
+});
+
+test('GateScalpAdapter: refuses new positions in dual (hedge) mode but still allows closes',async()=>{
+ const sent=[];
+ const tradeClient={mode:'LIVE',
+  async account(){return {total:'1000',available:'1000',in_dual_mode:true}},
+  async placeOrder(o){sent.push(o);return {id:'1',contract:o.contract,size:o.size,left:0,fill_price:'150',status:'finished'}}};
+ const adapter=new GateScalpAdapter({tradeClient,market:fakeMarket()});
+ await assert.rejects(adapter.placeOrder({symbol:'SOL_USDT',side:'BUY',type:'MARKET',quantity:'2'}),{code:'GATEIO_DUAL_MODE_UNSUPPORTED'});
+ assert.equal(sent.length,0);
+ await adapter.placeOrder({symbol:'SOL_USDT',side:'SELL',type:'MARKET',closePosition:'true'});
+ assert.equal(sent.length,1);assert.equal(sent[0].close,true);
+});
