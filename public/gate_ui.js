@@ -31,6 +31,14 @@ export function gateHeadHTML(s){
 
 const openOf=s=>(s?.positions||[]).filter(p=>Number(p.size)>0);
 
+/** The Gate 트레일링 line on the Gate page: its switch and what it manages (null status: not set up, line hidden). */
+export function gateTrailingHTML(t){
+ if(!t)return '';
+ const on=t.enabled===true;
+ return `<span class="copy-chip">Gate 트레일링</span><div class="copy-switches"><span class="copy-switch">${on?'<b class="copy-state on">● ON</b>':'<b class="copy-state off">○ OFF</b>'}${on?'<button type="button" class="outline-btn small danger-btn" data-gate-trailing-page="off">중지</button>':'<button type="button" class="outline-btn small" data-gate-trailing-page="on">시작</button>'}</span></div>`
+  +`<p class="muted">수동 포지션만 관리: 순 ROE +${t.partialLockRoePct}%에서 ${t.partialClosePct}% 익절, 고점 대비 ${t.trailPullbackRatio}% 되돌림에서 청산. Gate 단타 포지션과 내 TP/SL이 걸린 포지션은 제외.</p>`;
+}
+
 /** Read-only position cards (the real account: closing is done on Gate.io or by the scalp's own exits). */
 export function gatePositionsHTML(s){
  const open=openOf(s);
@@ -49,6 +57,9 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
    const r=await fetch('/api/scalp/gate',{cache:'no-store',signal:AbortSignal.timeout(12000)});
    if(!r.ok)throw Error('HTTP_'+r.status);
    last=await r.json();if($('gateError'))$('gateError').hidden=true;render(last);
+   const tr=await fetch('/api/real/gate/trailing',{cache:'no-store',signal:AbortSignal.timeout(12000)}).then(x=>x.ok?x.json():null).catch(()=>null);
+   const trHtml=gateTrailingHTML(tr?.trailing??null),trEl=$('gateTrailing');
+   if(trEl&&!trEl.contains(document.activeElement)){trEl.hidden=!trHtml;trEl.innerHTML=trHtml}
   }catch{if($('gateHead')&&!last)$('gateHead').innerHTML=gateHeadHTML(null)}
   finally{busy=false}
  }
@@ -83,6 +94,12 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
  $('livegate').addEventListener('click',e=>{
   const arm=e.target.closest('[data-gate-page-arm]');
   if(arm){if(confirmArm())void action(arm,'/api/scalp/gate/arm',{confirm:'SCALP_GATE_ARM'});return}
+  const tr=e.target.closest('[data-gate-trailing-page]');
+  if(tr){
+   const on=tr.dataset.gateTrailingPage==='on';
+   if(on&&!window.confirm('Gate 트레일링(실계좌)을 켤까요?\n· Gate.io 수동 포지션만 관리합니다 (Gate 단타 포지션·내 TP/SL이 걸린 포지션 제외)\n· 부분 익절·트레일링 청산·거래소 잠금 스탑만 넣고, 새 진입은 하지 않습니다'))return;
+   void action(tr,'/api/real/gate/trailing',{enabled:on});return;
+  }
   const disarm=e.target.closest('[data-gate-page-disarm]');
   if(disarm)void action(disarm,'/api/scalp/gate/disarm',{});
  });

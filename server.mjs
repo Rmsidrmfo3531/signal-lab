@@ -84,6 +84,7 @@ import {RealMarginAlert,marginFieldsOfBingxRow} from './real_margin_alert.mjs';
 import {CopyListenerHealth,listenerHeartbeatEndpoint} from './copy_listener_health.mjs';
 import {evaluateReadiness,ReadinessNotifier,readyReplyText} from './ready_check.mjs';
 import {RealTrailingManager,REAL_TRAILING_DEFAULTS,feeNetBreakevenPrice} from './real_trailing.mjs';
+import {gatePositionRows,tagGateOrigins,listGateOpenOrders,createGatePositionAction} from './gate_position_actions.mjs';
 import {RealAccountGuard,REAL_SAFETY_COPY_PRESET,copyRearmable as copyRearmableNow,copyRearmOnBoot,scalpLiveRearmable as scalpLiveRearmableNow,scalpLiveRearmOnBoot} from './real_safety.mjs';
 import {whaleThresholds,WHALE_CVD_DEFAULTS} from './whale_cvd.mjs';
 import {WhaleTradeStore,buildWhaleZones,whaleZonesPayload,whaleZoneLookbackMs,WHALE_ZONE_DEFAULTS} from './whale_zones.mjs';
@@ -505,7 +506,7 @@ async function copyLiveStatus(){const [s0,liveScalp]=await Promise.all([copyTrad
  const s=dailyPnl?{...s0,daily:dailyPnl.status(),settlementRefreshing:Boolean(historyRefresh)}:s0;
  const analytics=buildCopyAnalytics({copyClosed:copyTrader.store.closed,manualClosed:manualLedger?.store.closed??[],scalpClosed:realScalpClosed(),dailyByDay:dailyPnl?.status()?.byDay??null,equityUSD:s0.funds?.equity??null,confirmedOnly:COPY.mode==='LIVE',exchangeCosts:dailyPnl?.costSummary?.()??null});
  const gateScalp=scalpGateExec&&SCALP_GATE_EXEC.mode!=='OFF'?await scalpGateExec.liveStatus():null;
- const extra={analytics,...(manualLedger?{realTradeStream:realTradeStreamStatus()}:{}),...(accountAlerts?{accountAlerts:accountAlerts.status()}:{}),...(realMarginAlert?{marginAlert:realMarginAlert.status()}:{}),...(copyListenerHealth?{listener:copyListenerHealth.status()}:{}),...(realTrailing?{trailing:realTrailing.status()}:{}),...(realSafety?{safety:realSafety.status()}:{}),...(liveScalp?{liveScalp}:{}),...(gateScalp?{gateScalp}:{})};
+ const extra={analytics,...(manualLedger?{realTradeStream:realTradeStreamStatus()}:{}),...(accountAlerts?{accountAlerts:accountAlerts.status()}:{}),...(realMarginAlert?{marginAlert:realMarginAlert.status()}:{}),...(copyListenerHealth?{listener:copyListenerHealth.status()}:{}),...(realTrailing?{trailing:realTrailing.status()}:{}),...(gateTrailing?{gateTrailing:gateTrailing.status()}:{}),...(realSafety?{safety:realSafety.status()}:{}),...(liveScalp?{liveScalp}:{}),...(gateScalp?{gateScalp}:{})};
  if(!venuePositionsReader)return {...s,closed:withPnlView(s.closed),...extra};
  const v0=await venuePositionsReader.snapshot(realCopyPositions(),realScalpPositions());
  const stStops=await readRealOpenStops(v0.venuePositions);
@@ -967,7 +968,7 @@ if(SCALP_LIVE_EXEC.mode==='LIVE'&&realBingxClient?.mode==='LIVE'){
 }
 // Opt-in Gate.io USDT perpetual scalp (default OFF; requires SCALP_GATE_MODE=LIVE+SCALP_GATE_CONFIRM=REAL_MONEY_SCALP or TESTNET + GATEIO keys).
 const SCALP_GATE_EXEC=scalpGateExecConfig(process.env);
-let scalpGateExec=null;
+let scalpGateExec=null,gateTrailing=null;
 // Gate.io's decision candles follow the BingX scalp of the same mode (user 2026-12-11 "아예 전부 똑같게"): the Binance
 // closed-candle cache when that executor decides on BINANCE_WS, else Gate.io's own REST candles. BingX's own stream cache
 // and its candidate re-check do not apply to Gate.io.
@@ -1014,6 +1015,30 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    budget:null});
   setInterval(()=>{void scalpGateExec.tick().catch(e=>console.error('[SCALP:GATE]',e.message))},5000).unref?.();
   if(ALIGNED_SCHEDULE)scheduleAligned(()=>scalpGateExec.scanDue().catch(e=>console.error('[SCALP:GATE]',e.message)),{periodMs:5*60000,offsetMs:SCALP_GATE_EXEC.scanDelayMs+300});
+  // Gate 트레일링 (user 2026-12-11 "Gate 트레일링 만들어줘" / "그냥 지금 전부 실계좌로 옮겨"): the BingX real-account
+  // trailing (real_trailing.mjs) on the Gate.io real account, its own switch and file, default OFF. It manages only
+  // positions the Gate.io scalp does not hold (origin 'manual'); a position with the user's own TP / SL order is left
+  // alone. It only closes (all or part, reduce-only) and places exchange stops that close the position: no entries.
+  if(SCALP_GATE_EXEC.mode==='LIVE'){
+   const readGatePositions=async()=>tagGateOrigins(gatePositionRows(await gateAdapter.positions()),scalpGateExec.heldSymbols());
+   gateTrailing=new RealTrailingManager({directory:storage.dir,fileName:'real-trailing-gate.json',venueLabel:'Gate 실계좌',
+    executeAction:createGatePositionAction({adapter:gateAdapter,readPositions:readGatePositions,
+     feePct:()=>gateTrailing?.status().roundTripFeePct??REAL_TRAILING_DEFAULTS.roundTripFeePct,log:(...a)=>console.warn('[GATE_TRAIL]',...a)}),
+    sendText:text=>sendTradeTelegram(text),log:(...a)=>console.log('[GATE_TRAIL]',...a)});
+   let gateTrailBusy=false;
+   setInterval(async()=>{
+    // Off and nothing tracked: no venue read at all. Off with tracked positions: the clean-up of its old stops only.
+    if(gateTrailBusy||(!gateTrailing.store.enabled&&!gateTrailing.tracked.size))return;
+    gateTrailBusy=true;
+    try{
+     const list=(await readGatePositions()).filter(p=>p.origin!=='scalp');
+     const needOrders=gateTrailing.store.enabled&&gateTrailing.store.applyToManual&&list.length>0;
+     const openOrders=needOrders?await listGateOpenOrders(gateTrade).catch(()=>null):null;
+     await gateTrailing.evaluate(list,Date.now(),{openOrders});
+    }catch(e){console.warn('[GATE_TRAIL]',e?.code||e?.message)}
+    finally{gateTrailBusy=false}
+   },5000).unref?.();
+  }
  }else{
   console.warn('[SCALP:GATE] GATEIO_API_KEY/GATEIO_API_SECRET missing — Gate.io scalp stays OFF');
  }
@@ -1213,6 +1238,7 @@ function haltAllTrading(reason='MANUAL'){
  try{if(scalpLiveExec){if(scalpLiveExec.armed)stopped.push('실계좌 단타');scalpLiveExec.disarm('MANUAL')}}catch{}
  try{if(scalpGateExec){if(scalpGateExec.armed)stopped.push('Gate.io 단타');scalpGateExec.disarm('MANUAL')}}catch{}
  try{if(realTrailing?.store?.enabled){realTrailing.configure({enabled:false});stopped.push('자동 트레일링')}}catch{}
+ try{if(gateTrailing?.store?.enabled){gateTrailing.configure({enabled:false});stopped.push('Gate 트레일링')}}catch{}
  try{fs.rmSync(path.join(storage.dir,'rearm-after-update.json'),{force:true})}catch{}
  console.log(`[HALT ALL] 모든 자동매매 정지 (${reason})`,stopped.length?stopped.join(', '):'이미 모두 중지됨');
  return {ok:true,reason,stopped,at:Date.now()};
@@ -3684,7 +3710,7 @@ const server=http.createServer(async(req,res)=>{
   if(pathname==='/api/copy/resume'&&req.method==='POST'){if(COPY.mode==='LIVE'){const body=await bodyJson(req);if(body.confirm!=='COPY_RESUME')return response(res,400,{error:'CONFIRM_REQUIRED'})}return response(res,200,copyTrader.resume())}
   if(pathname==='/api/copy/arm'&&req.method==='POST'){const body=await bodyJson(req);if(body.confirm!=='COPY_ARM')return response(res,400,{error:'CONFIRM_REQUIRED'});if(live.updating||shuttingDown)return response(res,409,{error:'UPDATE_IN_PROGRESS'});if(COPY.mode==='LIVE'&&realSafety?.isTripped())return response(res,409,{error:'DAILY_LOSS_CIRCUIT_BREAKER',message:'오늘 일일 손실 차단이 발동 중입니다. 계좌 안전 가드에서 차단 해제 후 다시 시도하세요'});try{return response(res,200,copyTrader.arm())}catch(e){return response(res,e.httpStatus||409,{error:e.code||'ARM_REFUSED',message:e.message})}}
   if(pathname==='/api/copy/disarm'&&req.method==='POST')return response(res,200,copyTrader.disarm({user:true}));
-  if(pathname==='/api/trading/halt-all'&&req.method==='POST'){const resHalt=haltAllTrading('MANUAL_UI');void sendTradeTelegram('⛔ 전체 자동매매 정지 (수동 버튼)\n카피 · 실계좌 단타 · 테스트넷 단타 · 신호 전략 · 자동 트레일링이 모두 중지되었습니다.');return response(res,200,resHalt);}
+  if(pathname==='/api/trading/halt-all'&&req.method==='POST'){const resHalt=haltAllTrading('MANUAL_UI');void sendTradeTelegram('⛔ 전체 자동매매 정지 (수동 버튼)\n카피 · 실계좌 단타 · Gate 단타 · 테스트넷 단타 · 신호 전략 · 자동 트레일링(BingX·Gate)이 모두 중지되었습니다.');return response(res,200,resHalt);}
   if(pathname==='/api/copy/controls'&&req.method==='GET')return response(res,200,{controls:copyControls.status(),marginUSD:copyControls.effectiveMarginUSD(COPY.marginUSD),traderBalanceUSD:copyControls.effectiveTraderBalanceUSD(COPY.traderBalanceUSD),maxLeverage:copyControls.effectiveMaxLeverage(COPY.maxLeverage)});
   if(pathname==='/api/copy/controls'&&req.method==='POST'){
    const body=await bodyJson(req);
@@ -3884,6 +3910,21 @@ const server=http.createServer(async(req,res)=>{
     const trailing=realTrailing.configure(body);
     reportsDirty=true;
     return response(res,200,{ok:true,trailing,summary:trailing.enabled?'실계좌 자동 트레일링 ON 저장됨':'실계좌 자동 트레일링 OFF 저장됨'});
+   }catch(e){return response(res,e.httpStatus||400,{ok:false,error:e.code||'INVALID_REAL_TRAILING',message:e.message})}
+  }
+  // Gate 트레일링 switch and settings (Gate.io real account only). Turning it on also covers manual positions, the only
+  // kind on Gate.io (no copy there); a position with the user's own TP / SL stays untouched.
+  if(pathname==='/api/real/gate/trailing'&&(req.method==='GET'||req.method==='POST')){
+   if(!gateTrailing)return response(res,404,{error:'GATE_TRAILING_UNAVAILABLE',message:'Gate.io 실계좌 단타(SCALP_GATE_MODE=LIVE)가 설정되어 있지 않습니다'});
+   if(req.method==='GET')return response(res,200,{ok:true,trailing:gateTrailing.status()});
+   const body=await bodyJson(req);
+   try{
+    const patch=body&&typeof body==='object'&&!Array.isArray(body)?{...body}:body;
+    if(patch?.enabled===true&&!Object.hasOwn(patch,'applyToManual'))patch.applyToManual=true;
+    delete patch?.applyToCopy;
+    const trailing=gateTrailing.configure(patch);
+    reportsDirty=true;
+    return response(res,200,{ok:true,trailing,summary:trailing.enabled?'Gate 트레일링 ON 저장됨':'Gate 트레일링 OFF 저장됨'});
    }catch(e){return response(res,e.httpStatus||400,{ok:false,error:e.code||'INVALID_REAL_TRAILING',message:e.message})}
   }
   if(pathname==='/api/real/safety'&&req.method==='GET'){
