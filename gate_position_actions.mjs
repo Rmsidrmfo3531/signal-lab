@@ -46,7 +46,7 @@ export async function listGateOpenOrders(tradeClient){
   out.push({orderId:String(o.id),venueSymbol:fromGate(o.contract),symbol:fromGate(o.contract).replace('-',''),
    side:size>0?'BUY':'SELL',positionSide:'BOTH',type:'LIMIT',price:pos(o.price),stopPrice:null,
    reduceOnly:o.is_reduce_only===true||o.reduce_only===true,closePosition:o.is_close===true||o.close===true,
-   clientOrderId:o.text?String(o.text).slice(0,64):null});
+   clientOrderId:o.text?String(o.text).slice(0,64):null,sizeContracts:Math.abs(size),time:num(o.create_time)?Math.round(num(o.create_time)*1000):null});
  }
  for(const t of Array.isArray(triggers)?triggers:[]){
   const i=t?.initial||{};if(!i.contract)continue;
@@ -57,7 +57,7 @@ export async function listGateOpenOrders(tradeClient){
   out.push({orderId:'tr:'+String(t.id),venueSymbol:fromGate(i.contract),symbol:fromGate(i.contract).replace('-',''),
    side,positionSide:'BOTH',type:'STOP_MARKET',price:null,stopPrice:pos(t?.trigger?.price),
    reduceOnly:i.reduce_only===true||i.is_reduce_only===true,closePosition:i.close===true||i.is_close===true,
-   clientOrderId:i.text?String(i.text).slice(0,64):null});
+   clientOrderId:i.text?String(i.text).slice(0,64):null,sizeContracts:Math.abs(size)||null,time:num(t?.create_time)?Math.round(num(t.create_time)*1000):null});
  }
  return out;
 }

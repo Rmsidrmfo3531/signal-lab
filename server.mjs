@@ -85,6 +85,7 @@ import {CopyListenerHealth,listenerHeartbeatEndpoint} from './copy_listener_heal
 import {evaluateReadiness,ReadinessNotifier,readyReplyText} from './ready_check.mjs';
 import {RealTrailingManager,REAL_TRAILING_DEFAULTS,feeNetBreakevenPrice} from './real_trailing.mjs';
 import {gatePositionRows,tagGateOrigins,listGateOpenOrders,createGatePositionAction} from './gate_position_actions.mjs';
+import {GateManualSwitch,gateTickerRows,lookupGateTradeSymbol,listGateOrdersForPanel,executeGateManualOrder,cancelGateOrder} from './gate_manual_trade.mjs';
 import {RealAccountGuard,REAL_SAFETY_COPY_PRESET,copyRearmable as copyRearmableNow,copyRearmOnBoot,scalpLiveRearmable as scalpLiveRearmableNow,scalpLiveRearmOnBoot} from './real_safety.mjs';
 import {whaleThresholds,WHALE_CVD_DEFAULTS} from './whale_cvd.mjs';
 import {WhaleTradeStore,buildWhaleZones,whaleZonesPayload,whaleZoneLookbackMs,WHALE_ZONE_DEFAULTS} from './whale_zones.mjs';
@@ -968,7 +969,7 @@ if(SCALP_LIVE_EXEC.mode==='LIVE'&&realBingxClient?.mode==='LIVE'){
 }
 // Opt-in Gate.io USDT perpetual scalp (default OFF; requires SCALP_GATE_MODE=LIVE+SCALP_GATE_CONFIRM=REAL_MONEY_SCALP or TESTNET + GATEIO keys).
 const SCALP_GATE_EXEC=scalpGateExecConfig(process.env);
-let scalpGateExec=null,gateTrailing=null;
+let scalpGateExec=null,gateTrailing=null,gateLive=null,gateManual=null;
 // Gate.io's decision candles follow the BingX scalp of the same mode (user 2026-12-11 "아예 전부 똑같게"): the Binance
 // closed-candle cache when that executor decides on BINANCE_WS, else Gate.io's own REST candles. BingX's own stream cache
 // and its candidate re-check do not apply to Gate.io.
@@ -1021,6 +1022,9 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
   // alone. It only closes (all or part, reduce-only) and places exchange stops that close the position: no entries.
   if(SCALP_GATE_EXEC.mode==='LIVE'){
    const readGatePositions=async()=>tagGateOrigins(gatePositionRows(await gateAdapter.positions()),scalpGateExec.heldSymbols());
+   // Gate 수동 주문 (gate_manual_trade.mjs): the manual order panel on the Gate.io real account, its own switch, default OFF.
+   gateLive={adapter:gateAdapter,trade:gateTrade,market:venueQuotes.clients.GATEIO,readPositions:readGatePositions};
+   gateManual=new GateManualSwitch({directory:storage.dir});
    gateTrailing=new RealTrailingManager({directory:storage.dir,fileName:'real-trailing-gate.json',venueLabel:'Gate 실계좌',
     executeAction:createGatePositionAction({adapter:gateAdapter,readPositions:readGatePositions,
      feePct:()=>gateTrailing?.status().roundTripFeePct??REAL_TRAILING_DEFAULTS.roundTripFeePct,log:(...a)=>console.warn('[GATE_TRAIL]',...a)}),
@@ -1239,6 +1243,7 @@ function haltAllTrading(reason='MANUAL'){
  try{if(scalpGateExec){if(scalpGateExec.armed)stopped.push('Gate.io 단타');scalpGateExec.disarm('MANUAL')}}catch{}
  try{if(realTrailing?.store?.enabled){realTrailing.configure({enabled:false});stopped.push('자동 트레일링')}}catch{}
  try{if(gateTrailing?.store?.enabled){gateTrailing.configure({enabled:false});stopped.push('Gate 트레일링')}}catch{}
+ try{if(gateManual?.enabled){gateManual.set(false);stopped.push('Gate 수동 주문')}}catch{}
  try{fs.rmSync(path.join(storage.dir,'rearm-after-update.json'),{force:true})}catch{}
  console.log(`[HALT ALL] 모든 자동매매 정지 (${reason})`,stopped.length?stopped.join(', '):'이미 모두 중지됨');
  return {ok:true,reason,stopped,at:Date.now()};
@@ -3710,7 +3715,7 @@ const server=http.createServer(async(req,res)=>{
   if(pathname==='/api/copy/resume'&&req.method==='POST'){if(COPY.mode==='LIVE'){const body=await bodyJson(req);if(body.confirm!=='COPY_RESUME')return response(res,400,{error:'CONFIRM_REQUIRED'})}return response(res,200,copyTrader.resume())}
   if(pathname==='/api/copy/arm'&&req.method==='POST'){const body=await bodyJson(req);if(body.confirm!=='COPY_ARM')return response(res,400,{error:'CONFIRM_REQUIRED'});if(live.updating||shuttingDown)return response(res,409,{error:'UPDATE_IN_PROGRESS'});if(COPY.mode==='LIVE'&&realSafety?.isTripped())return response(res,409,{error:'DAILY_LOSS_CIRCUIT_BREAKER',message:'오늘 일일 손실 차단이 발동 중입니다. 계좌 안전 가드에서 차단 해제 후 다시 시도하세요'});try{return response(res,200,copyTrader.arm())}catch(e){return response(res,e.httpStatus||409,{error:e.code||'ARM_REFUSED',message:e.message})}}
   if(pathname==='/api/copy/disarm'&&req.method==='POST')return response(res,200,copyTrader.disarm({user:true}));
-  if(pathname==='/api/trading/halt-all'&&req.method==='POST'){const resHalt=haltAllTrading('MANUAL_UI');void sendTradeTelegram('⛔ 전체 자동매매 정지 (수동 버튼)\n카피 · 실계좌 단타 · Gate 단타 · 테스트넷 단타 · 신호 전략 · 자동 트레일링(BingX·Gate)이 모두 중지되었습니다.');return response(res,200,resHalt);}
+  if(pathname==='/api/trading/halt-all'&&req.method==='POST'){const resHalt=haltAllTrading('MANUAL_UI');void sendTradeTelegram('⛔ 전체 자동매매 정지 (수동 버튼)\n카피 · 실계좌 단타 · Gate 단타 · 테스트넷 단타 · 신호 전략 · 자동 트레일링(BingX·Gate) · Gate 수동 주문이 모두 중지되었습니다.');return response(res,200,resHalt);}
   if(pathname==='/api/copy/controls'&&req.method==='GET')return response(res,200,{controls:copyControls.status(),marginUSD:copyControls.effectiveMarginUSD(COPY.marginUSD),traderBalanceUSD:copyControls.effectiveTraderBalanceUSD(COPY.traderBalanceUSD),maxLeverage:copyControls.effectiveMaxLeverage(COPY.maxLeverage)});
   if(pathname==='/api/copy/controls'&&req.method==='POST'){
    const body=await bodyJson(req);
@@ -3926,6 +3931,84 @@ const server=http.createServer(async(req,res)=>{
     reportsDirty=true;
     return response(res,200,{ok:true,trailing,summary:trailing.enabled?'Gate 트레일링 ON 저장됨':'Gate 트레일링 OFF 저장됨'});
    }catch(e){return response(res,e.httpStatus||400,{ok:false,error:e.code||'INVALID_REAL_TRAILING',message:e.message})}
+  }
+  // Gate 수동 주문 (Gate.io real account, gate_manual_trade.mjs): the switch, the panel's data and the orders. Every route
+  // needs the Gate.io real-account scalp setup (SCALP_GATE_MODE=LIVE with keys); orders also need the switch on.
+  if(pathname.startsWith('/api/real/gate/trade/')){
+   if(!gateLive||!gateManual)return response(res,404,{error:'GATE_MANUAL_UNAVAILABLE',message:'Gate.io 실계좌(SCALP_GATE_MODE=LIVE)가 설정되어 있지 않습니다'});
+   const {adapter,trade,market}=gateLive;
+   const held=()=>scalpGateExec?.heldSymbols?.()??new Set();
+   const sub=pathname.slice('/api/real/gate/trade/'.length);
+   try{
+    if(sub==='status'&&req.method==='GET'){
+     const [bal,positions]=await Promise.all([adapter.balance().catch(()=>null),gateLive.readPositions().catch(()=>null)]);
+     return response(res,200,{ok:true,...gateManual.status(),availableUSD:bal?.available??null,equityUSD:bal?.equity??null,
+      positions:positions??[],positionsReadable:positions!==null,maxMarginUSD:SCALP_GATE_EXEC.balanceCapUSD||null});
+    }
+    if(sub==='switch'&&req.method==='POST'){
+     const body=await bodyJson(req);
+     if(typeof body?.enabled!=='boolean')return response(res,400,{ok:false,error:'ENABLED_REQUIRED',message:'enabled(true/false)가 필요합니다'});
+     const st=gateManual.set(body.enabled);
+     console.log('[GATE_MANUAL]',st.enabled?'switch ON':'switch OFF');
+     return response(res,200,{ok:true,...st,summary:st.enabled?'Gate 수동 주문 ON 저장됨':'Gate 수동 주문 OFF 저장됨'});
+    }
+    if(sub==='markets'&&req.method==='GET'){
+     const [contracts,tickers,positions]=await Promise.all([adapter.contracts(),market.tickers(),gateLive.readPositions().catch(()=>[])]);
+     const markets=buildBingxMarketList({contracts,tickers:gateTickerRows(tickers),openPositions:positions});
+     return response(res,200,{at:Date.now(),count:markets.length,markets});
+    }
+    if(sub==='klines'&&req.method==='GET'){
+     const interval=String(url.searchParams.get('interval')||'15m').trim();
+     if(!REAL_CHART_INTERVALS.includes(interval))return response(res,400,{error:'INVALID_INTERVAL',message:'지원하지 않는 시간봉입니다'});
+     const limit=Math.max(40,Math.min(300,Math.round(Number(url.searchParams.get('limit'))||160)));
+     const norm=String(url.searchParams.get('symbol')||'BTCUSDT').trim().toUpperCase().replace(/[^A-Z0-9]/g,'');
+     const sym=norm.endsWith('USDT')?norm:`${norm}USDT`;
+     const c=(await adapter.contracts(sym)).get(sym);
+     if(!c)return response(res,404,{error:'NO_GATE_CONTRACT',message:`${displaySymbol(sym)} 종목을 찾지 못했습니다`});
+     const cacheKey=`gate:${c.symbol}:${interval}:${limit}`;
+     const cached=venueKlineCache.get(cacheKey);
+     let rows;
+     if(cached&&Date.now()<cached.until){rows=await cached.pending}
+     else{
+      const pending=market.klines(c.symbol,interval,limit);
+      venueKlineCache.set(cacheKey,{pending,until:Date.now()+4000});
+      try{rows=await pending}catch(e){venueKlineCache.delete(cacheKey);throw e}
+     }
+     const candles=(rows||[]).map(r=>[r[0],r[1],r[2],r[3],r[4],r[5]]);
+     return response(res,200,{symbol:c.symbol,displaySymbol:displaySymbol(c.symbol),venueSymbol:c.venueSymbol,interval,tickSize:c.tickSize??null,candles});
+    }
+    if(sub==='info'&&req.method==='GET'){
+     const bal=await adapter.balance().catch(()=>null);
+     const info=await lookupGateTradeSymbol({rawSymbol:url.searchParams.get('symbol')||'',adapter,availableUSD:bal?.available??null,scalpHeld:held()});
+     return response(res,200,info);
+    }
+    if(sub==='open-orders'&&req.method==='GET'){
+     const orders=await listGateOrdersForPanel({tradeClient:trade,contracts:await adapter.contracts()});
+     return response(res,200,{orders});
+    }
+    if(sub==='order'&&req.method==='POST'){
+     const body=await bodyJson(req);
+     const r=await executeGateManualOrder({
+      confirm:body?.confirm,enabled:gateManual.enabled,symbol:body?.symbol,side:body?.side,
+      orderType:body?.orderType,amountMode:body?.amountMode,amount:body?.amount,price:body?.price,
+      leverage:body?.leverage,marginMode:body?.marginMode,tpPrice:body?.tpPrice,slPrice:body?.slPrice,postOnly:body?.postOnly===true,
+      adapter,scalpHeld:held(),maxMarginUSD:SCALP_GATE_EXEC.balanceCapUSD||null,
+     });
+     console.log('[GATE_MANUAL]',r.summary);
+     reportsDirty=true;
+     if(r.protectErrors?.length)void sendTradeTelegram(`⚠️ [Gate 수동 주문] ${r.summary}`).catch(()=>{});
+     return response(res,200,r);
+    }
+    if(sub==='cancel-order'&&req.method==='POST'){
+     const body=await bodyJson(req);
+     const r=await cancelGateOrder({confirm:body?.confirm,symbol:body?.symbol,orderId:body?.orderId,adapter});
+     return response(res,200,r);
+    }
+    return response(res,404,{error:'NOT_FOUND'});
+   }catch(e){
+    if(!e?.httpStatus)console.warn('[GATE_MANUAL]',e?.code||'',e?.message);
+    return response(res,e.httpStatus||502,{ok:false,error:e.code||'GATE_MANUAL_FAILED',message:e.message});
+   }
   }
   if(pathname==='/api/real/safety'&&req.method==='GET'){
    if(COPY.mode!=='LIVE'||!realSafety)return response(res,404,{error:'REAL_SAFETY_UNAVAILABLE',message:'실계좌 안전 가드가 활성화되어 있지 않습니다'});
