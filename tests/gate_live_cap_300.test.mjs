@@ -8,11 +8,13 @@ import {planLadder} from '../scalp_ladder.mjs';
 
 const LIVE={SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN};
 
-test('Gate.io real-account scalp: no cap by default (whole available balance, compounding), SCALP_GATE_CAPITAL_CAP_USD sets one; testnet removed',()=>{
+test('Gate.io real-account scalp: never a cap on the balance (whole available balance, compounding), even with SCALP_GATE_CAPITAL_CAP_USD in .env; testnet removed',()=>{
  assert.equal(GATE_LIVE_CAPITAL_CAP_DEFAULT,0);
  assert.equal(scalpGateExecConfig(LIVE).balanceCapUSD,0);
- assert.equal(scalpGateExecConfig({...LIVE,SCALP_GATE_CAPITAL_CAP_USD:'300'}).balanceCapUSD,300);
- assert.equal(scalpGateExecConfig({...LIVE,SCALP_GATE_CAPITAL_CAP_USD:'150'}).balanceCapUSD,150);
+ // "상한만 풀고 한도 유지" (2026-12-11): a leftover cap line no longer caps the real account.
+ assert.equal(scalpGateExecConfig({...LIVE,SCALP_GATE_CAPITAL_CAP_USD:'300'}).balanceCapUSD,0);
+ assert.equal(scalpGateExecConfig({...LIVE,SCALP_GATE_CAPITAL_CAP_USD:'150'}).balanceCapUSD,0);
+ const kept=scalpGateExecConfig({...LIVE,SCALP_GATE_CAPITAL_CAP_USD:'300'});assert.equal(kept.maxOpen,3);
  assert.equal(scalpGateExecConfig({...LIVE,SCALP_GATE_CAPITAL_CAP_USD:'0'}).balanceCapUSD,0);
  // Per-coin 20 % / total 60 % stay as they were.
  const c=scalpGateExecConfig(LIVE);assert.equal(c.maxMarginPct,20);assert.equal(c.maxTotalMarginPct,60);
@@ -67,9 +69,9 @@ test('Gate.io real-account scalp compounds: sizing follows the whole live availa
  // Profit raises the basis, a loss lowers it.
  t+=20_000;bal={equity:2100,available:2000};await ex.liveStatus();assert.equal(ex.funds.equity,2000);
  t+=20_000;bal={equity:1300,available:1200};await ex.liveStatus();assert.equal(ex.funds.equity,1200);
- // A cap set in .env still holds.
- const capped=new ScalpExecutor({config:scalpGateExecConfig({...LIVE,SCALP_GATE_CAPITAL_CAP_USD:'300'}),client:{mode:'LIVE'},balance:async()=>({equity:1650,available:1600}),now:()=>t,log:()=>{}});
- await capped.liveStatus();assert.equal(capped.funds.equity,300);
+ // A cap line left in .env no longer holds: the whole balance, re-read each time.
+ const uncapped=new ScalpExecutor({config:scalpGateExecConfig({...LIVE,SCALP_GATE_CAPITAL_CAP_USD:'300'}),client:{mode:'LIVE'},balance:async()=>({equity:1850,available:1800}),now:()=>t,log:()=>{}});
+ await uncapped.liveStatus();assert.equal(uncapped.funds.equity,1800);
 });
 
 test('Gate manual order panel keeps its own $300 per-order margin cap, apart from the scalp',()=>{

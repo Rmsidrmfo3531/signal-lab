@@ -16,12 +16,15 @@ export class VenueHttpError extends Error{constructor(code,message){super(messag
 // BingX order ids are 19-digit integers (> 2^53): JSON.parse would round them (…737 -> …700) and a
 // cancel would then name another order. They are kept as exact strings before parsing.
 export const keepBigIds=text=>text.replace(/("(?:orderId|orderID|clientOrderID|tradeId|fillId|positionId)"\s*:\s*)(-?\d{16,})(?=\s*[,}\]])/g,'$1"$2"');
+// Gate.io order, trigger and trade ids are int64 too ("id", "order_id", "trade_id"): parsed as numbers they lose their last
+// digits, and a get or cancel by that id names no order (an entry limit and old stops left open, 2026-12-11).
+export const keepGateBigIds=text=>text.replace(/("(?:id|order_id|trade_id)"\s*:\s*)(-?\d{16,})(?=\s*[,}\]])/g,'$1"$2"');
 export async function readLimitedJSON(response,maxBytes=MAX_BYTES,{bigIds=false}={}){
  const length=Number(response.headers?.get?.('content-length')||0);
  if(length>maxBytes)throw new VenueHttpError('RESPONSE_TOO_LARGE');
  const chunks=[];let size=0;
  for await(const chunk of response.body??[]){size+=chunk.byteLength;if(size>maxBytes)throw new VenueHttpError('RESPONSE_TOO_LARGE');chunks.push(Buffer.from(chunk))}
- try{const text=Buffer.concat(chunks).toString('utf8');return JSON.parse(bigIds?keepBigIds(text):text)}catch{throw new VenueHttpError('RESPONSE_NOT_JSON')}
+ try{const text=Buffer.concat(chunks).toString('utf8');return JSON.parse(bigIds==='gate'?keepGateBigIds(text):bigIds?keepBigIds(text):text)}catch{throw new VenueHttpError('RESPONSE_NOT_JSON')}
 }
 
 /** Serializes calls with a minimum spacing (per venue and IP). */

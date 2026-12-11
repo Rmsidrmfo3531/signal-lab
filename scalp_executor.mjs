@@ -1009,6 +1009,26 @@ export function scalpPartialSplit(x){
  return {partialUSD,runnerUSD,totalUSD,takePct,runnerKind};
 }
 
+/** Two order ids name the same order: equal, or the same long number where one was saved after being read as a number and
+ * lost its last digits (Gate.io int64 ids before 2026-12-11; 'tr:' trigger prefix kept). */
+export function sameOrderId(a,b){
+ if(a==null||b==null)return false;
+ const x=String(a),y=String(b);if(x===y)return true;
+ const m=/^(tr:)?(\d{16,})$/.exec(x),n=/^(tr:)?(\d{16,})$/.exec(y);
+ if(!m||!n||(m[1]||'')!==(n[1]||''))return false;
+ // Only when one of the two is the other as a rounded number reads it (String(Number(id))): two real ids never match.
+ return m[2]===String(Number(n[2]))||n[2]===String(Number(m[2]));
+}
+
+/** An order carries this client id: the same, or Gate.io's form of it ('t-' + its last 26 [A-Za-z0-9_-] chars). */
+export function sameClientId(o,cid){
+ const t=String(o?.clientOrderId??o?.clientOrderID??''),c=String(cid??'');
+ if(!t||!c)return false;if(t===c)return true;
+ return t.startsWith('t-')&&t.length>2&&'t-'+c.replace(/[^A-Za-z0-9_-]/g,'').slice(-26)===t;
+}
+
+/** True when a set or list of recorded ids holds this id (sameOrderId: an id saved before 2026-12-11 may have lost its last digits). */
+export function hasOrderId(ids,id){if(id==null)return false;for(const x of ids)if(sameOrderId(x,id))return true;return false}
 export class ScalpExecutor{
  #liveFundsPending=null;
  constructor({config,client=null,tradfiUniverse=null,contracts=async()=>new Map(),tickers=async()=>[],tickersFresh=null,candles=async()=>[],trendCandles=null,zoneCandles=null,orderflow=null,whaleZones=null,checkCatalyst=null,crimeRadarOf=null,priceOf=async()=>null,markOf=async()=>null,bookOf=null,
@@ -2882,7 +2902,7 @@ export class ScalpExecutor{
    return true;
   }
   const isLaneStop=o=>/^STOP(?:_|$)/i.test(String(o?.type))&&orderOnSide(o,side)&&(!o.side||String(o.side).toUpperCase()===closeSide(p.direction));
-  const isOwnStop=o=>((p.stopIds||[]).includes(orderId(o))||String(o.clientOrderId??o.clientOrderID??'').startsWith(String(p.id).slice(0,40)));
+  const isOwnStop=o=>((p.stopIds||[]).some(x=>sameOrderId(x,orderId(o)))||String(o.clientOrderId??o.clientOrderID??'').startsWith(String(p.id).slice(0,40)));
   let open=[],openOk=false;
   try{open=await this.#openOrders(vs);openOk=true}catch{open=[]}
   // Transient openOrders failure while our recorded hard stop is already on the exchange: skip placing a duplicate that would trip 110406.
@@ -2903,9 +2923,10 @@ export class ScalpExecutor{
    // Extra copies of its own hard stop on the same lane (left by a loop that could not see them, BLESS 2026-12-11) go;
    // the matched one stays. Only its own orders: a recorded id or its client id, never the user's manual stop.
    const extra=ownStops.filter(o=>orderId(o)&&orderId(o)!==id).slice(0,20);
+   p.stopIds=p.stopIds.filter(x=>x===id||!sameOrderId(x,id));
    for(const o of extra){
     const xid=orderId(o);
-    try{await this.client.cancelOrder(vs,xid);p.stopIds=p.stopIds.filter(x=>x!==xid)}
+    try{await this.client.cancelOrder(vs,xid);p.stopIds=p.stopIds.filter(x=>!sameOrderId(x,xid))}
     catch(e){this.#event('HARD_STOP_CANCEL_FAILED',{symbol:p.symbol,orderId:xid,reason:e?.code||e?.message});break}
    }
    if(extra.length)this.#event('HARD_STOP_DUPLICATES_CLEARED',{symbol:p.symbol,count:extra.length});
@@ -2992,7 +3013,7 @@ export class ScalpExecutor{
    if(!/^STOP(?:_|$)/i.test(String(o?.type))||!orderOnSide(o,side)||o.side&&String(o.side).toUpperCase()!==closeSide(p.direction))return false;
    const cid=String(o.clientOrderId??o.clientOrderID??''),tag=cid.slice(p.id.length);
    const parent=o.parentOrderId??o.parentOrderID;
-   return ids.has(orderId(o))||cid.startsWith(p.id)&&/^(s|ws|b\d+|r\d+)$/.test(tag)||parent!=null&&String(parent)===p.entryOrderId;
+   return hasOrderId(ids,orderId(o))||cid.startsWith(p.id)&&/^(s|ws|b\d+|r\d+)$/.test(tag)||parent!=null&&String(parent)===p.entryOrderId;
   };
   try{
    const open=await this.#openOrders(vs),stops=open.filter(owned);
@@ -3451,7 +3472,7 @@ export class ScalpExecutor{
    if(String(o?.type).toUpperCase()!=='TAKE_PROFIT_MARKET'||!orderOnSide(o,{hedge:p.hedge===true,direction:p.direction})||
      o.side&&String(o.side).toUpperCase()!==closeSide(p.direction))return false;
    const cid=String(o.clientOrderId??o.clientOrderID??'');
-   return ids.has(orderId(o))||cid.startsWith(p.id)&&/^(?:[tu][1-3]\d*|a\d+t[1-3])$/.test(cid.slice(p.id.length));
+   return hasOrderId(ids,orderId(o))||cid.startsWith(p.id)&&/^(?:[tu][1-3]\d*|a\d+t[1-3])$/.test(cid.slice(p.id.length));
   };
   const legacy=(await this.#openOrders(p.venueSymbol)).filter(owned);
   for(const order of legacy){
@@ -4605,6 +4626,21 @@ export class ScalpExecutor{
         }
        }
        if(!cleared&&!stillResting&&(p.zeroSeen=(p.zeroSeen||0)+1)>=2){
+        // The entry order may still rest though the lookup failed (Gate.io EVAA 2026-12-11: a resting PostOnly entry left
+        // behind when this check dropped the position). Its coin's open orders first: still listed -> cancel it by the listed
+        // id and check again next time; list unreadable -> keep waiting. Only a list without it lets the position go.
+        if(uo&&(uo.makerClientOrderId||uo.makerOrderId)&&typeof this.client.openOrders==='function'){
+         let rows=null;try{rows=await this.#openOrders(p.venueSymbol)}catch{}
+         if(!Array.isArray(rows))continue;
+         const rest=rows.find(o=>!/STOP|TAKE_PROFIT|TRAILING/i.test(String(o?.type||''))&&
+          (uo.makerOrderId&&sameOrderId(orderId(o),uo.makerOrderId)||sameClientId(o,uo.makerClientOrderId)));
+         if(rest){
+          const rid=orderId(rest);
+          try{await this.client.cancelOrder(p.venueSymbol,rid,{...(uo.makerClientOrderId?{clientOrderId:uo.makerClientOrderId}:{})})}
+          catch(e){this.#event('ENTRY_CANCEL_FAILED',{symbol:p.symbol,orderId:rid,reason:e?.code||e?.message})}
+          p.zeroSeen=0;continue;
+         }
+        }
         // Confirm symbol-specifically before dropping UNKNOWN as ENTRY_NOT_FILLED in case bulk positions() missed it.
         const symRows=venueRows(await this.client.positions(p.venueSymbol));
         if(!symRows)throw err('POSITION_CHECK_FAILED',502);
@@ -4895,11 +4931,13 @@ export class ScalpExecutor{
      if(rateLimited(error)){this.cooldownUntil=now+60000;return}
      continue;
     }
-    const listed=new Set(rows.map(o=>orderId(o)));
+    // The listed id is the one cancelled: a pending id saved before 2026-12-11 may have lost its last digits (sameOrderId).
+    const listed=rows.map(o=>orderId(o)).filter(x=>x!=null).map(String);
     for(const x of mine){
-     if(!listed.has(x.id)){this.store.pendingCancels=this.store.pendingCancels.filter(y=>y!==x);continue}
+     const hit=listed.find(id=>sameOrderId(id,x.id));
+     if(!hit){this.store.pendingCancels=this.store.pendingCancels.filter(y=>y!==x);continue}
      x.tries=(Number(x.tries)||0)+1;x.lastAt=now;
-     try{await cl.cancelOrder(vs,x.id);x.lastError=null}
+     try{await cl.cancelOrder(vs,hit);x.lastError=null}
      catch(e){x.lastError=String(e?.code||e?.message||e);if(rateLimited(e?.code)){this.cooldownUntil=now+60000;return}}
     }
    }

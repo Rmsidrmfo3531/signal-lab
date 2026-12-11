@@ -301,3 +301,39 @@ test('GateScalpAdapter trigger orders read back with type, side and trigger pric
  const [r]=(await a1.openOrders('SOL-USDT')).filter(x=>x.orderId===tp.orderId);
  assert.equal(r.type,'TAKE_PROFIT_MARKET');assert.equal(r.side,'BUY');assert.equal(r.stopPrice,'80');
 });
+
+// ---- Order ids saved before 2026-12-11 lost their last digits (int64 read as a number) ----
+const BIG='2033851588807757824',BIG_ROUNDED=String(JSON.parse(BIG));
+
+test('Gate hard stop: a copy recorded under a rounded id is still known as its own and cancelled',async()=>{
+ const {acct,events,hard}=await hardStopRun({mutate:({acct,p})=>{
+  const src=acct.triggers.get(p.hardStopOrderId.slice(3));
+  acct.triggers.set(BIG,{...src,id:BIG,initial:{...src.initial},trigger:{...src.trigger}});
+  p.stopIds.push('tr:'+BIG_ROUNDED);
+ }});
+ assert.equal(acct.triggers.get(BIG).status,'finished','the copy with the long id is cancelled by its real id');
+ assert.equal(hard().length,1);
+ assert.ok(events.some(e=>e.type==='HARD_STOP_DUPLICATES_CLEARED'));
+});
+
+test('Gate entry left in doubt: a resting entry order found in the open orders is cancelled before the position is dropped',async()=>{
+ const ORDER='299207900263708423',cid='scENTRYCHECK0001';
+ const {acct,ex,events}=await hardStopRun({mutate:({acct,p})=>{
+  acct.lanes.LONG.size=0;acct.lanes.SHORT.size=0;
+  for(const t of acct.triggers.values())t.status='finished';
+  acct.orders.set(ORDER,{id:ORDER,contract:'SOL_USDT',size:-3,left:3,price:'100.5',status:'open',text:'t-'+cid,is_reduce_only:false});
+  p.status='UNKNOWN';p.unknownOrder={makerClientOrderId:cid,makerOrderId:String(JSON.parse(ORDER))};
+  // The old lookup by the rounded id finds nothing (Gate.io: ORDER_NOT_FOUND).
+  const get=acct.getOrder.bind(acct);acct.getOrder=async i=>String(i)===String(JSON.parse(ORDER))?null:get(i);
+ }});
+ assert.equal(acct.orders.get(ORDER).status,'finished','the resting entry order is cancelled, not left on the book');
+ assert.ok(acct.calls.some(c=>c.op==='cancelOrder'&&String(c.i)===ORDER),'cancelled by its listed (exact) id');
+ assert.equal(ex.store.open.length,0,'then the position goes');
+ assert.ok(events.some(e=>e.type==='ENTRY_NOT_FILLED'));
+});
+
+test('Gate hard stop: an order list that cannot be read never adds another copy of a stop seen minutes ago',async()=>{
+ const {acct,hard}=await hardStopRun({mutate:({acct})=>{acct.openTriggers=async()=>{throw Object.assign(Error('TOO_MANY_REQUESTS'),{code:'HTTP_429'})}}});
+ assert.equal(hard().length,1,'still one hard stop after five checks with the list unreadable');
+ assert.equal(acct.calls.filter(c=>c.op==='trigger').length,1);
+});
