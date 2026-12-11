@@ -27,16 +27,15 @@ async function boot(t,extraEnv){
 }
 const post=(app,target,body)=>app.request(target,{method:'POST',headers:{'content-type':'application/json',origin:app.base,'sec-fetch-site':'same-origin'},body:JSON.stringify(body)});
 
-// User 2026-12-11 "둘 다 맞추기": 긴급 정지 switches the Gate.io testnet scalp off too, as it does the BingX testnet scalp.
-test('긴급 정지 (/api/live/kill) switches the Gate.io testnet scalp off',{timeout:40000},async t=>{
- const app=await boot(t,{LIVE_TRADING_MODE:'TESTNET',BINGX_API_KEY:'bingxKEYvalue0123456789abcdef',BINGX_API_SECRET:'bingxSECRETvalue0123456789abcdef',
-  SCALP_GATE_MODE:'TESTNET',GATEIO_TESTNET_API_KEY:'gateKEYvalue0123456789abcdef',GATEIO_TESTNET_API_SECRET:'gateSECRETvalue0123456789abcdef'});
+// 긴급 정지 switches the real-account Gate.io scalp off (the Gate.io testnet was removed on 2026-12-11).
+test('긴급 정지 (/api/live/kill) switches the real-account Gate.io scalp off',{timeout:40000},async t=>{
+ const app=await boot(t,{SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:'REAL_MONEY_SCALP',GATEIO_API_KEY:'gateKEYvalue0123456789abcdef',GATEIO_API_SECRET:'gateSECRETvalue0123456789abcdef'});
  try{
   const armed=await post(app,'/api/scalp/gate/arm',{confirm:'SCALP_GATE_ARM'});
-  assert.equal(armed.status,200,app.logs());
+  assert.equal(armed.status,200,app.logs());await armed.arrayBuffer();
   assert.equal((await(await app.request('/api/scalp/gate')).json()).armed,true);
   const killed=await post(app,'/api/live/kill',{});assert.equal(killed.status,200);await killed.arrayBuffer();
   const after=await(await app.request('/api/scalp/gate')).json();
-  assert.equal(after.mode,'TESTNET');assert.equal(after.armed,false,'긴급 정지 turns the Gate.io testnet scalp off');
+  assert.equal(after.mode,'LIVE');assert.equal(after.armed,false,'긴급 정지 turns the real-account Gate.io scalp off');
  }finally{await app.close()}
 });

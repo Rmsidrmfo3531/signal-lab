@@ -39,7 +39,8 @@ test('live control: OFF by default; testnet needs an explicit arm; secrets never
  const app=await boot(t,{LIVE_TRADING_MODE:'TESTNET',TESTNET_SIGNAL_ENTRIES:'on',BINGX_API_KEY:SECRETS[0],BINGX_API_SECRET:SECRETS[1],GATEIO_API_KEY:SECRETS[2],GATEIO_API_SECRET:SECRETS[3]});
  try{
   const first=await app.request('/api/live'),text=await first.text(),s=JSON.parse(text);
-  assert.equal(s.mode,'TESTNET');assert.deepEqual(s.credentialsConfigured,{BINGX:true,GATEIO:true});assert.equal(s.armed,false,'never armed at start');
+  // Gate.io is real-account only (the Gate.io testnet was removed on 2026-12-11): no Gate.io client in TESTNET.
+  assert.equal(s.mode,'TESTNET');assert.deepEqual(s.credentialsConfigured,{BINGX:true,GATEIO:false});assert.equal(s.armed,false,'never armed at start');
   for(const secret of SECRETS)assert.ok(!text.includes(secret),'status never contains a key');
   const statusText=await(await app.request('/api/status')).text();for(const secret of SECRETS)assert.ok(!statusText.includes(secret));
   assert.equal(JSON.parse(statusText).live.mode,'TESTNET');

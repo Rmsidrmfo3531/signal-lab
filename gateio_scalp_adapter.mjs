@@ -22,23 +22,22 @@ export function gateClientText(clientOrderId){
 /** The Gate.io real-account scalp's default capital cap in USDT (user 2026-12-11 "$300"). */
 export const GATE_LIVE_CAPITAL_CAP_DEFAULT=300;
 
-/** The Gate.io scalp's files. LIVE keeps its own store, journal and signal log, so the testnet's open positions, history and
- * daily stop never carry over to the real account when SCALP_GATE_MODE changes (and back). TESTNET keeps the names it had. */
-export function gateScalpFiles(mode){
- const live=String(mode||'').toUpperCase()==='LIVE';
- return live
-  ?{fileName:'scalp-store-gate-live.json',journalFileName:'scalp-journal-gate-live.jsonl',signalsFileName:'scalp-signals-gate-live.jsonl'}
-  :{fileName:'scalp-store-gate.json',journalFileName:'scalp-journal-gate.jsonl',signalsFileName:'scalp-signals-gate.jsonl'};
+/** The Gate.io real-account scalp's own store, journal and signal log. The removed Gate.io testnet (user 2026-12-11 "테스트넷
+ * gate 도 지워줘") wrote scalp-store-gate.json / scalp-journal-gate.jsonl / scalp-signals-gate.jsonl: those stay on disk as they
+ * are and are never read again. */
+export function gateScalpFiles(){
+ return {fileName:'scalp-store-gate-live.json',journalFileName:'scalp-journal-gate-live.jsonl',signalsFileName:'scalp-signals-gate-live.jsonl'};
 }
 
 /** Dedicated opt-in Gate.io scalp config (default OFF).
- * LIVE requires BOTH SCALP_GATE_MODE=LIVE AND SCALP_GATE_CONFIRM=REAL_MONEY_SCALP. */
+ * LIVE requires BOTH SCALP_GATE_MODE=LIVE AND SCALP_GATE_CONFIRM=REAL_MONEY_SCALP. TESTNET was removed (2026-12-11): it now
+ * stays OFF with refused GATE_TESTNET_REMOVED, so a leftover SCALP_GATE_MODE=TESTNET line never starts anything. */
 export function scalpGateExecConfig(env=process.env){
  const raw=String(env.SCALP_GATE_MODE??'').trim().toUpperCase();
  const confirmed=String(env.SCALP_GATE_CONFIRM??'').trim()===SCALP_LIVE_CONFIRM_TOKEN;
- const wantLive=raw==='LIVE',wantTest=raw==='TESTNET';
- const mode=wantLive&&confirmed?'LIVE':wantTest?'TESTNET':'OFF';
- const refused=wantLive&&!confirmed?'LIVE_CONFIRM_REQUIRED':(raw===''||raw==='OFF'||raw==='LIVE'||raw==='TESTNET'?null:'MODE_INVALID');
+ const wantLive=raw==='LIVE';
+ const mode=wantLive&&confirmed?'LIVE':'OFF';
+ const refused=wantLive&&!confirmed?'LIVE_CONFIRM_REQUIRED':raw==='TESTNET'?'GATE_TESTNET_REMOVED':(raw===''||raw==='OFF'||raw==='LIVE'?null:'MODE_INVALID');
  const n=(k,d,lo,hi)=>{const v=Number(env[k]);return env[k]!==undefined&&env[k]!==''&&Number.isFinite(v)&&v>=lo&&v<=hi?v:d};
  const base=mode==='LIVE'
   ?scalpLiveExecConfig({...env,SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN})
@@ -55,7 +54,7 @@ export function scalpGateExecConfig(env=process.env){
   maxTotalMarginPct:n('SCALP_GATE_MAX_TOTAL_MARGIN_PCT',mode==='LIVE'?60:base.maxTotalMarginPct,1,95),
   maxOpen:n('SCALP_GATE_MAX_OPEN',mode==='LIVE'?3:base.maxOpen,0,200),
   minScore:n('SCALP_GATE_MIN_SCORE',base.minScore,0,100),
-  // Same as the BingX scalp of the same mode (SCALP_* on TESTNET, SCALP_LIVE_* on LIVE) unless a SCALP_GATE_* value is set
+  // Same as the BingX real-account scalp (SCALP_LIVE_*) unless a SCALP_GATE_* value is set
   // (user 2026-12-11 "아예 전부 똑같게"): universe, spread and pre-funding guards, and the strategy switches (pump alerts,
   // pump quick entry, sweep divergence, crime radar) all follow the base config.
   universeSize:n('SCALP_GATE_UNIVERSE_SIZE',base.universeSize,10,400),
@@ -65,25 +64,13 @@ export function scalpGateExecConfig(env=process.env){
  };
 }
 
-/** The capital cap of the Gate.io testnet scalp, worked out as the BingX testnet scalp's (server.mjs scalpExec balance):
- * the scalp's own cap (SCALP_GATE_CAPITAL_CAP_USD, else SCALP_BALANCE_CAP_USD) within the testnet page's cap, else the
- * LIVE_BALANCE_CAP_USD cap within it, else the page's cap alone (Infinity when none is set). */
-export function gateTestnetCapUSD({gateCapUSD=0,liveCapUSD=0,budgetCapUSD=Infinity}={}){
- const budget=Number(budgetCapUSD)>0?Number(budgetCapUSD):Infinity;
- if(Number(gateCapUSD)>0)return Math.min(Number(gateCapUSD),budget);
- if(Number(liveCapUSD)>0)return Math.min(Number(liveCapUSD),budget);
- return budget;
-}
-
 // Gate.io reports in_dual_mode and, on newer accounts, position_mode (single | dual | dual_plus).
 // Anything other than single position mode is treated as unsupported.
 const gateNotSingleMode=a=>a?.in_dual_mode===true||(a?.position_mode!=null&&String(a.position_mode)!=='single');
 
 export class GateScalpAdapter{
  /** market: Gate.io's public market data (tickers for the universe, prices). contractsMarket: the contract list the orders
-  * go to, read from the same host as tradeClient. The testnet lists fewer contracts than Gate.io's main site, with their
-  * own size and price grids: a contract that only the main site lists would be refused by the testnet (HTTP 400), so on
-  * TESTNET the contracts, their grids and the leverage limits come from the testnet list (defaults to market). */
+  * go to (defaults to market: the real account trades on Gate.io's main site). */
  constructor({tradeClient,market,contractsMarket=null,now=Date.now}){
   if(!tradeClient)throw Error('GATE_TRADE_CLIENT_REQUIRED');
   if(!market)throw Error('GATE_MARKET_REQUIRED');
@@ -172,16 +159,6 @@ export class GateScalpAdapter{
  async positions(venueSymbol){
   const map=await this.contractsMarket.loadContracts().catch(()=>new Map());
   const byVenue=new Map([...map.values()].map(c=>[c.venueSymbol,c]));
-  // TESTNET: one coin's position is read from the whole list (GET /positions) rather than GET /positions/{contract}, which
-  // the testnet answered with HTTP 400 before an entry (2026-12-11, RIVERUSDT): an empty list row is simply no position.
-  if(venueSymbol&&this.mode==='TESTNET'){
-   const gate=toGateContract(venueSymbol);
-   const rows=await this.tradeClient.positions();
-   return (Array.isArray(rows)?rows:[])
-    .filter(r=>r?.contract===gate)
-    .map(r=>this.#normPosition(r,byVenue.get(gate)))
-    .filter(r=>r&&Math.abs(Number(r.positionAmt))>0);
-  }
   if(venueSymbol){
    const gate=toGateContract(venueSymbol);
    try{

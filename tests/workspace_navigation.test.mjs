@@ -88,7 +88,7 @@ test('default landing is #real; old and unknown hashes redirect to #real',()=>{
  h.go('#paper');assert.deepEqual(h.shown(),['live']);assert.equal(h.window.location.hash,'#live');
  h.go('#live');assert.deepEqual(h.shown(),['live']);assert.equal(h.crumb.textContent,'테스트넷 - BingX');
  assert.equal(h.links[1].attributes['aria-current'],'page');assert.equal(h.links[0].attributes['aria-current'],undefined);
- h.go('#livegate');assert.deepEqual(h.shown(),['livegate']);assert.equal(h.crumb.textContent,'테스트넷 - Gate');
+ h.go('#livegate');assert.deepEqual(h.shown(),['livegate']);assert.equal(h.crumb.textContent,'Gate 단타');
  assert.equal(h.links[2].attributes['aria-current'],'page');assert.equal(h.links[1].attributes['aria-current'],undefined);
  h.go('#gate');assert.deepEqual(h.shown(),['livegate']);assert.equal(h.window.location.hash,'#livegate');
  h.go('#orderflow');assert.deepEqual(h.shown(),['orderflow']);assert.equal(h.crumb.textContent,'호가·CVD·청산맵');assert.equal(h.document.title,'Signal Lab · 호가·CVD·청산맵');

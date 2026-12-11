@@ -12,9 +12,9 @@ import {CopyExecutor,copyConfig,resolveCopyContract,COPY_MAX_CLOSED} from './cop
 import {lookupRealTradeSymbol,executeRealManualOrder,listRealOpenOrders,cancelRealOpenOrder,buildBingxMarketList,REAL_CHART_INTERVALS,executeRealPanicFlat,REAL_PANIC_CONFIRM_TOKEN} from './real_manual_trade.mjs';
 import {copyEventText} from './copy_telegram.mjs';
 import {compareTradfi} from './scalp_tradfi_replay.mjs';
-import {testnetTradfiUniverse,gateTradfiUniverse} from './scalp_tradfi.mjs';
+import {testnetTradfiUniverse} from './scalp_tradfi.mjs';
 import {ScalpExecutor,scalpExecConfig,scalpLiveExecConfig,scalpLiveConfigSummary,SCALP_MAX_CLOSED} from './scalp_executor.mjs';
-import {GateScalpAdapter,scalpGateExecConfig,gateTestnetCapUSD,gateScalpFiles} from './gateio_scalp_adapter.mjs';
+import {GateScalpAdapter,scalpGateExecConfig,gateScalpFiles} from './gateio_scalp_adapter.mjs';
 import {scalpEventText} from './scalp_telegram.mjs';
 import {scalpReportFiles,scalpLatencyReport} from './scalp_journal.mjs';
 import {PumpAlertBook,pumpAlertEndpoint} from './pump_alert.mjs';
@@ -60,8 +60,7 @@ import {FEEDS,prepareNews,shouldNotifyArticle} from './news.mjs';
 import {VenueQuoteService,parseVenueSymbols} from './venue_service.mjs';
 import {liveConfig} from './live_orders.mjs';
 import {LiveExecutor} from './live_executor.mjs';
-import {BingXTradeClient,GateTradeClient,LIVE_HOSTS} from './live_clients.mjs';
-import {GateMarketData} from './gateio_market.mjs';
+import {BingXTradeClient,GateTradeClient} from './live_clients.mjs';
 import {selectExecutionVenue,venueSizingInputs,venueCosts,venueOrderQuantity,parsePaperVenues,routeLiveSignal,venueStop} from './venue_execution.mjs';
 import {roundDecimalToStep} from './decimal_grid.mjs';
 import {PaperEngine,paperCSV,signalKey,nextSizeScale,planWithQuantity,leverageForScore,evenPositions,PAPER_DEFAULTS} from './paper.mjs';
@@ -399,7 +398,8 @@ function liveClients(){
  // Signed timestamps use the venue clock measured by the public clients (PC clocks drift).
  const venueNow=venue=>()=>Date.now()+(venueQuotes.clients[venue]?.clockOffsetMs||0);
  if(process.env.BINGX_API_KEY&&process.env.BINGX_API_SECRET)clients.BINGX=new BingXTradeClient({apiKey:process.env.BINGX_API_KEY,secret:process.env.BINGX_API_SECRET,mode,now:venueNow('BINGX')});
- if(process.env.GATEIO_API_KEY&&process.env.GATEIO_API_SECRET)clients.GATEIO=new GateTradeClient({apiKey:process.env.GATEIO_API_KEY,secret:process.env.GATEIO_API_SECRET,mode,now:venueNow('GATEIO')});
+ // Gate.io only on the real account: the Gate.io testnet was removed (user 2026-12-11 "테스트넷 gate 도 지워줘").
+ if(mode==='LIVE'&&process.env.GATEIO_API_KEY&&process.env.GATEIO_API_SECRET)clients.GATEIO=new GateTradeClient({apiKey:process.env.GATEIO_API_KEY,secret:process.env.GATEIO_API_SECRET,mode,now:venueNow('GATEIO')});
  return clients;
 }
 let copyTrader=null,scalpExec=null,scalpLiveExec=null;
@@ -967,71 +967,31 @@ if(SCALP_LIVE_EXEC.mode==='LIVE'&&realBingxClient?.mode==='LIVE'){
 }
 // Opt-in Gate.io USDT perpetual scalp (default OFF; requires SCALP_GATE_MODE=LIVE+SCALP_GATE_CONFIRM=REAL_MONEY_SCALP or TESTNET + GATEIO keys).
 const SCALP_GATE_EXEC=scalpGateExecConfig(process.env);
-let scalpGateExec=null,gateTestnetBudget=null,gateTradfiSymbols=new Set();
+let scalpGateExec=null;
 // Gate.io's decision candles follow the BingX scalp of the same mode (user 2026-12-11 "아예 전부 똑같게"): the Binance
 // closed-candle cache when that executor decides on BINANCE_WS, else Gate.io's own REST candles. BingX's own stream cache
 // and its candidate re-check do not apply to Gate.io.
-function gateScalpKlineHooks({testnet}){
- const src=testnet?SCALP_TESTNET_KLINE_SOURCE:SCALP_KLINE_SOURCE,base=scalpKlineHooks({testnet});
+function gateScalpKlineHooks(){
+ const src=SCALP_KLINE_SOURCE,base=scalpKlineHooks({testnet:false});
  return {scanPriority:base.scanPriority,closedCandles:KLINE_STREAM_ON&&src==='BINANCE_WS'?base.closedCandles:null};
 }
-// The Gate.io testnet budget uses the same daily loss, margin cap and capital cap as the BingX testnet budget (set on the
-// testnet page), counted on the Gate.io account alone (a separate account: its own day stop, testnet-budget-gate.json).
-/** The testnet parts of the 테스트넷 - BingX page for the Gate.io testnet scalp: switch, its own budget, totals, pump alerts. */
-function gateTestnetView(st){
- if(!scalpGateExec||SCALP_GATE_EXEC.mode!=='TESTNET')return {};
- const eq=Number(st?.funds?.equity)>0?Number(st.funds.equity):undefined,on=scalpGateExec.armed===true;
- const testnet={signal:null,scalp:{armed:on},armed:on,partial:false,killSwitch:false,scalpOnly:true,
-  budget:gateTestnetBudget?gateTestnetBudget.status(eq):null,stats:testnetStats({records:[],mode:null,scalpStats:st?.stats??null})};
- const S=st?.settings;
- const pumpAlerts={...pumpBook.summary(),scalpTrades:st?.stats?.byTrigger?.PUMP_ALERT??null,quickTrades:st?.stats?.pumpQuick??null,
-  quick:S?{on:S.pumpQuick===true,sides:S.pumpQuickSides,holdMin:S.pumpQuickHoldMin,tpPct:S.pumpQuickTpPct,slPct:S.pumpQuickSlPct,marginUSD:S.pumpQuickMarginUSD,leverage:S.pumpQuickLeverage}:null};
- // 실계좌 준비 점검 for the Gate.io testnet scalp (read only, the same criteria as the BingX one, counted on Gate.io's own trades;
- // the 급변 group reads the same pump-alert book). No Telegram message for it.
- let liveReadiness=null;
- try{
-  const scope=scalpGateExec.managementScope?.(),sum=evaluateReadiness({scalpRows:scalpGateExec.readinessRows(),pumpRecords:pumpBook.records,
-   scalpScope:scope?.active||Number(scope?.since)>0?scope:null,quickRows:scalpGateExec.pumpQuickReadinessRows()});
-  liveReadiness={at:sum.at,criteria:sum.criteria,scope:sum.scope??null,groups:sum.groups};
- }catch(e){console.warn('[SCALP:GATE] readiness',e.message)}
- return {testnet,pumpAlerts,liveReadiness};
-}
-function syncGateTestnetBudget(){
- if(gateTestnetBudget)Object.assign(gateTestnetBudget,{dailyLossPct:testnetBudget.dailyLossPct,marginCapPct:testnetBudget.marginCapPct,capitalCapUSD:testnetBudget.capitalCapUSD});
-}
+// The Gate.io testnet was removed (user 2026-12-11 "테스트넷 gate 도 지워줘 안쓸거니까"): SCALP_GATE_MODE=TESTNET now stays OFF,
+// and leftover GATEIO_TESTNET_* lines in .env are ignored. Its old files (scalp-store-gate.json etc.) stay on disk untouched.
 if(SCALP_GATE_EXEC.refused)console.warn('[SCALP:GATE] SCALP_GATE_MODE refused:',SCALP_GATE_EXEC.refused,'— Gate.io scalp stays OFF');
 if(SCALP_GATE_EXEC.mode!=='OFF'){
- const gKey=SCALP_GATE_EXEC.mode==='TESTNET'?(process.env.GATEIO_TESTNET_API_KEY||process.env.GATEIO_API_KEY):process.env.GATEIO_API_KEY;
- const gSec=SCALP_GATE_EXEC.mode==='TESTNET'?(process.env.GATEIO_TESTNET_API_SECRET||process.env.GATEIO_API_SECRET):process.env.GATEIO_API_SECRET;
+ const gKey=process.env.GATEIO_API_KEY,gSec=process.env.GATEIO_API_SECRET;
  if(gKey&&gSec){
   // venueNow lives inside liveClients(); the Gate.io clock offset is read here directly (a ReferenceError stopped the server at start-up).
   const gateTrade=new GateTradeClient({apiKey:gKey,secret:gSec,mode:SCALP_GATE_EXEC.mode,now:()=>Date.now()+(venueQuotes.clients.GATEIO?.clockOffsetMs||0)});
-  const gateTestnet=SCALP_GATE_EXEC.mode==='TESTNET';
-  // TESTNET: the contracts (which coins, size and price grids, leverage limits) come from the testnet's own list, since an
-  // order for a contract only Gate.io's main site lists is refused by the testnet (HTTP 400). Prices and the volume ranking
-  // stay on the main site.
-  const gateAdapter=new GateScalpAdapter({tradeClient:gateTrade,market:venueQuotes.clients.GATEIO,
-   contractsMarket:gateTestnet?new GateMarketData({host:LIVE_HOSTS.GATEIO.TESTNET}):null});
-  if(gateTestnet){
-   gateTestnetBudget=new TestnetBudget({dailyLossPct:testnetBudget.dailyLossPct,marginCapPct:testnetBudget.marginCapPct,accountEquity:false,capitalCapUSD:testnetBudget.capitalCapUSD,
-    directory:storage.dir,fileName:'testnet-budget-gate.json',log:(...a)=>console.warn('[SCALP:GATE]',...a)});
-   syncGateTestnetBudget();
-  }
+  const gateAdapter=new GateScalpAdapter({tradeClient:gateTrade,market:venueQuotes.clients.GATEIO});
   // Same inputs as the BingX scalp of the same mode (user 2026-12-11 "아예 전부 똑같게"), read for Gate.io's coins:
   // orderflow (OI / CVD), whale zones, news / catalyst guard, crime radar, box retest, the 4H trend from Binance for
   // Binance-listed coins. Prices, books and orders stay on Gate.io.
-  // Gate.io TradFi perpetuals (stocks, indices, metals, forex, commodities by contract_type): testnet only, like the BingX
-  // TradFi list. They read Gate.io's own candles; the Binance-keyed inputs are skipped for them, since a stock ticker can
-  // name a different Binance coin.
-  const gateIsTradfi=symbol=>gateTradfiSymbols.has(symbol);
+  // Coins only on the real account (the testnet-only stock / index perpetuals were removed with the Gate.io testnet).
+  const gateIsTradfi=()=>false;
   scalpGateExec=new ScalpExecutor({config:SCALP_GATE_EXEC,client:gateAdapter,
-   // TESTNET and LIVE keep separate files (gateScalpFiles): the testnet's positions and history never reach the real account.
+   // The real account's own files (gateScalpFiles); the old testnet files are never read.
    ...gateScalpFiles(SCALP_GATE_EXEC.mode),
-   tradfiUniverse:gateTestnet?async(contracts,tickers)=>{
-    const result=gateTradfiUniverse(contracts,tickers);
-    gateTradfiSymbols=new Set([...contracts.values()].filter(c=>c?.tradfi).map(c=>c.symbol));
-    return result;
-   }:null,
    boxRetestEligible:symbol=>boxRetestScanner.allowed(symbol)&&boxRetestVenues.gate.has(symbol),
    contracts:symbol=>gateAdapter.contracts(symbol),tickers:()=>gateAdapter.tickerRows(60000),tickersFresh:()=>gateAdapter.tickerRows(5000),
    candles:(symbol,interval,limit)=>venueQuotes.clients.GATEIO.klines(symbol,interval,limit),
@@ -1044,28 +1004,14 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    bookOf:symbol=>venueQuotes.clients.GATEIO.book(symbol),
    priceOf:async(symbol,venueSymbol)=>{try{const b=await venueQuotes.clients.GATEIO.book(symbol);if(b?.ok&&b.mid>0)return b.mid}catch{}return gateAdapter.lastPrice(venueSymbol,5000)},
    markOf:venueSymbol=>gateAdapter.lastPrice(venueSymbol,20000),
-   // Testnet: the same capital cap as the BingX testnet scalp (SCALP_GATE_CAPITAL_CAP_USD / the testnet page's cap,
-   // default $3,000), with free margin scaled in proportion.
-   balance:async()=>{
-    const f=await gateAdapter.balance();
-    if(!gateTestnet)return f;
-    const budgetCap=Number(gateTestnetBudget?.capitalCapUSD)>0?Number(gateTestnetBudget.capitalCapUSD):Infinity;
-    // The same cap as the BingX testnet scalp (its balance above): SCALP_GATE_CAPITAL_CAP_USD / SCALP_BALANCE_CAP_USD, else
-    // LIVE_BALANCE_CAP_USD, within the testnet page's cap (2026-12-11: without the LIVE_BALANCE_CAP_USD step Gate.io ran on the
-    // whole $11,000 testnet account while BingX ran on the cap).
-    const cap=gateTestnetCapUSD({gateCapUSD:SCALP_GATE_EXEC.balanceCapUSD,liveCapUSD:LIVE.balanceCapUSD,budgetCapUSD:budgetCap});
-    if(!(cap<Infinity)||!(f.equity>cap))return f;
-    const equity=cap,avail=f.available!=null&&f.equity>0?equity*(f.available/f.equity):equity;
-    return {...f,equity,available:Math.max(0,avail)};
-   },
+   // The $300 real-account cap is applied inside ScalpExecutor (config.balanceCapUSD).
+   balance:()=>gateAdapter.balance(),
    gate:()=>live.store.killSwitch?{ok:false,reason:'KILL_SWITCH'}:live.updating||live.paused?{ok:false,reason:'UPDATING'}:realSafety?.isTripped()?{ok:false,reason:'DAILY_LOSS_CIRCUIT_BREAKER'}:{ok:true},
    directory:storage.dir,log:(...a)=>console.log('[SCALP:GATE]',...a),
-   // Testnet: the same notices as the BingX testnet scalp (on the page only with TESTNET_ALERTS, no Telegram; user 2026-12-11
-   // "둘 다 맞추기"). LIVE: every event to the trade Telegram, as before.
-   onEvent:gateTestnet?ev=>scalpNotice(ev,{prefix:'[Gate.io] '}):ev=>{const t=scalpEventText(ev);if(t)void sendTradeTelegram(`[Gate.io] ${t}`)},
-   ...gateScalpKlineHooks({testnet:gateTestnet}),
-   budget:gateTestnet?gateTestnetBudget:null});
-  if(gateTestnet)gateTestnetBudget.register('scalp',scalpGateExec.budgetSource());
+   // Every event to the trade Telegram (real account).
+   onEvent:ev=>{const t=scalpEventText(ev);if(t)void sendTradeTelegram(`[Gate.io] ${t}`)},
+   ...gateScalpKlineHooks(),
+   budget:null});
   setInterval(()=>{void scalpGateExec.tick().catch(e=>console.error('[SCALP:GATE]',e.message))},5000).unref?.();
   if(ALIGNED_SCHEDULE)scheduleAligned(()=>scalpGateExec.scanDue().catch(e=>console.error('[SCALP:GATE]',e.message)),{periodMs:5*60000,offsetMs:SCALP_GATE_EXEC.scanDelayMs+300});
  }else{
@@ -1308,11 +1254,10 @@ function haltAllTrading(reason='MANUAL'){
    try{scalpLiveExec.arm();restored.push('실계좌 단타 ●');console.log(`[SCALP:LIVE] ${updateMarker?'업데이트':'재시작'} 후 자동 활성화 (실계좌)`)}catch(e){console.warn('[SCALP:LIVE] 복원 안 함:',e.message)}
   }
   // Gate.io scalp: back on after an update or restart when it was on before (as the BingX scalp of the same mode): not after
-  // a manual stop, the kill switch, or a day stop (testnet: its budget decides), nor while the real-account breaker holds.
-  if(scalpGateExec&&!live.store.killSwitch&&scalpGateExec.store.autoRearm===true&&!scalpGateExec.store.userPaused&&(SCALP_GATE_EXEC.mode==='TESTNET'
-   ?(!scalpGateExec.isDailyStopped()||Boolean(scalpGateExec.budget))
-   :scalpLiveRearmOnBoot({marker:null,now:Date.now(),liveEnabled:SCALP_GATE_EXEC.mode==='LIVE',autoRearm:true,userPaused:false,dailyStopped:scalpGateExec.isDailyStopped(),breakerTripped:Boolean(realSafety?.isTripped()),killSwitch:false}))){
-   try{scalpGateExec.arm();restored.push(`Gate.io 단타 ●`);console.log(`[SCALP:GATE] ${updateMarker?'업데이트':'재시작'} 후 자동 활성화 (${SCALP_GATE_EXEC.mode==='LIVE'?'실계좌':'테스트넷'})`)}catch(e){console.warn('[SCALP:GATE] 복원 안 함:',e.message)}
+  // a manual stop, the kill switch, or a day stop, nor while the real-account breaker holds.
+  if(scalpGateExec&&!live.store.killSwitch&&scalpGateExec.store.autoRearm===true&&!scalpGateExec.store.userPaused&&
+   scalpLiveRearmOnBoot({marker:null,now:Date.now(),liveEnabled:SCALP_GATE_EXEC.mode==='LIVE',autoRearm:true,userPaused:false,dailyStopped:scalpGateExec.isDailyStopped(),breakerTripped:Boolean(realSafety?.isTripped()),killSwitch:false})){
+   try{scalpGateExec.arm();restored.push(`Gate.io 단타 ●`);console.log(`[SCALP:GATE] ${updateMarker?'업데이트':'재시작'} 후 자동 활성화 (실계좌)`)}catch(e){console.warn('[SCALP:GATE] 복원 안 함:',e.message)}
   }
  }
  try{
@@ -1610,8 +1555,6 @@ async function runRealPanicFlat(confirm){
   sendTelegram:Boolean(CONFIG.tgSweepToken),
   sendText:sendSweepTelegram,
   onSignal:async sig=>{
-   // Gate.io testnet scalp gets the same signal (its own account); the BingX result is the one recorded here.
-   if(scalpGateExec&&SCALP_GATE_EXEC.mode==='TESTNET')void scalpGateExec.considerSweepSignal(sig).catch(e=>console.warn('[SCALP:GATE] sweep',e?.message));
    if(!scalpExec||scalpExec.config?.mode!=='TESTNET')return null;
    return await scalpExec.considerSweepSignal(sig);
   },
@@ -1757,7 +1700,7 @@ async function runRealPanicFlat(confirm){
    setTimeout(()=>{void leadTick()},firstDelay).unref?.();
   }
  }
- if(COPY.mode==='LIVE'||scalpClient?.mode==='TESTNET'||scalpGateExec&&SCALP_GATE_EXEC.mode==='TESTNET'){
+ if(COPY.mode==='LIVE'||scalpClient?.mode==='TESTNET'){
  const sendCrimeRadarTelegram=makeTopicTelegramSender(CONFIG.tgCrimeToken,CONFIG.tgCrimeChat,'CRIME_RADAR',sendOnchainTelegram);
  crimePumpRadar=new CrimePumpRadar({
   directory:storage.dir,
@@ -2046,7 +1989,8 @@ const closedKlines=(symbol,interval,limit)=>closedCandlesFirst({cache:KLINE_STRE
 // Only new signals stop; an open box-retest position keeps its stop/target/deadline management. SCALP_BOX_RETEST=on restores it.
 const boxRetestEnabled=['on','true','1','yes'].includes(String(process.env.SCALP_BOX_RETEST??'off').trim().toLowerCase());
 const boxRetestBingxOn=()=>scalpClient?.mode==='TESTNET'&&scalpExec.armed;
-const boxRetestGateOn=()=>Boolean(scalpGateExec&&SCALP_GATE_EXEC.mode==='TESTNET'&&scalpGateExec.armed);
+// The Gate.io testnet that also took box-retest signals was removed (2026-12-11); the Gate.io real-account scalp never did.
+const boxRetestGateOn=()=>false;
 const boxRetestActive=()=>boxRetestEnabled&&(boxRetestBingxOn()||boxRetestGateOn())&&!live.store.killSwitch&&!live.paused&&!live.updating;
 // Binance perpetuals listed on BingX or on Gate.io; each executor gets only the coins its own venue lists.
 const boxRetestVenues={bingx:new Set(),gate:new Set()};
@@ -2080,7 +2024,7 @@ const boxRetestScanner=createBoxRetestScanner({
  isActive:boxRetestActive,
  onError:(symbol,e)=>console.warn('[BOX_RETEST]',symbol,e?.code||e?.message),
 });
-if(boxRetestEnabled&&(scalpClient?.mode==='TESTNET'||scalpGateExec&&SCALP_GATE_EXEC.mode==='TESTNET')){
+if(boxRetestEnabled&&scalpClient?.mode==='TESTNET'){
  const scanBoxRetest=()=>void boxRetestScanner.tick().catch(e=>console.warn('[BOX_RETEST]',e?.message));
  scanBoxRetest();
  setInterval(scanBoxRetest,15_000).unref?.();
@@ -2399,17 +2343,16 @@ function reportLedgers(){
   ...(mode&&mode===COPY.mode&&f!==MANUAL_LEDGER_FILE?{settlementOf:p=>copyTrader.settlementStatus(p)}:{})}};
  // scalpLive: the real-account scalp ledger (scalp-store-live.json, 2026-12-01: first-entry margin per trade for the remote check).
  return {copyLive:pack('copy-store-live.json','LIVE'),manualLive:pack(MANUAL_LEDGER_FILE,'LIVE'),copyTestnet:pack('copy-store.json','TESTNET'),scalp:pack('scalp-store.json',null),scalpLive:pack('scalp-store-live.json',null),
-  // scalpGate: the Gate.io scalp ledger (scalp-store-gate.json; user 2026-12-11 "테스트넷 먼저" — the Gate.io testnet is watched
-  // for a few days in the daily check). Null while Gate.io has never run.
-  scalpGate:pack(gateScalpFiles(SCALP_GATE_EXEC.mode).fileName,null)};
+  // scalpGate: the Gate.io real-account scalp ledger (scalp-store-gate-live.json; the testnet was removed 2026-12-11). Null while
+  // it has never run.
+  scalpGate:pack(gateScalpFiles('LIVE').fileName,null)};
 }
 // Exact results from BingX itself (user 2026-11-17 "수익률이 얼마인지 정확하게"): income + balance of the real
 // account (copy) and the testnet account, since the dates below (KST); read-only.
 const EXCHANGE_PNL_SINCE={live:Date.parse(process.env.EXCHANGE_PNL_LIVE_SINCE||'2026-11-14T00:00:00+09:00'),testnet:Date.parse(process.env.EXCHANGE_PNL_TESTNET_SINCE||'2026-11-12T00:00:00+09:00')};
 let reportsHour=null;
-// Gate.io 단타 in latest.json `scalpGate` (user 2026-12-11: watch the Gate.io testnet for a few days before moving the real-account
-// features): the same journal summary as `scalp` (from scalp-journal-gate.jsonl), its runtime, the account funds and the Gate.io
-// testnet budget / 실계좌 준비 점검 the 테스트넷 - Gate page shows. Read only: nothing here changes a setting, an order or a decision.
+// Gate.io 단타 (real account) in latest.json `scalpGate`: the same journal summary as `scalp` (from scalp-journal-gate-live.jsonl),
+// its runtime and the account funds. Read only: nothing here changes a setting, an order or a decision.
 async function gateScalpReport(summary){
  if(!scalpGateExec)return {venue:'GATEIO',mode:SCALP_GATE_EXEC.mode,configured:false,refused:SCALP_GATE_EXEC.refused??null};
  const num=v=>v==null||v===''||!Number.isFinite(Number(v))?null:+Number(v).toFixed(4);
@@ -2419,10 +2362,6 @@ async function gateScalpReport(summary){
   const st=await scalpGateExec.liveStatus({fundsTimeoutMs:5000}),f=st?.funds;
   out.funds=f?{equityUSD:num(f.equity),availableUSD:num(f.available),accountEquityUSD:num(f.accountEquity),accountAvailableUSD:num(f.accountAvailable),capitalBasis:f.capitalBasis??null,at:num(f.at)}:null;
   out.pumpAlerts={scalpTrades:st?.stats?.byTrigger?.PUMP_ALERT??null,quickTrades:st?.stats?.pumpQuick??null};
-  const view=gateTestnetView(st);
-  if(view.testnet?.budget){const b=view.testnet.budget;out.budget={day:b.day??null,equityUSD:b.equityUSD??null,dailyLossPct:b.dailyLossPct??null,limitUSD:b.limitUSD??null,realizedNetUSD:b.realizedNetUSD??null,lossUSD:b.lossUSD??null,
-   usedUSD:b.usedUSD??null,marginUSD:b.marginUSD??null,marginCapPct:b.marginCapPct??null,marginCapUSD:b.marginCapUSD??null,capitalCapUSD:b.capitalCapUSD??null,stopped:b.stopped===true}}
-  if(view.liveReadiness)out.liveReadiness=view.liveReadiness;
  }catch(e){console.warn('[REPORTS] scalpGate status',e.message);out.statusError=String(e.message||e).slice(0,80)}
  return out;
 }
@@ -3725,37 +3664,7 @@ const server=http.createServer(async(req,res)=>{
   if(pathname==='/api/scalp/gate'&&req.method==='GET'){
    if(!scalpGateExec)return response(res,200,{mode:SCALP_GATE_EXEC.mode,refused:SCALP_GATE_EXEC.refused,armed:false,configured:false});
    const st=await scalpGateExec.liveStatus();
-   return response(res,200,{...st,configured:true,...gateTestnetView(st)});
-  }
-  // 테스트넷 - Gate page (user 2026-12-11 "ui도 아예 같게"): the BingX testnet page's close / reset / clear-stop / delete,
-  // for the Gate.io testnet scalp only. Testnet funds only; the LIVE Gate.io scalp keeps none of these.
-  if(pathname.startsWith('/api/scalp/gate/testnet-')&&req.method==='POST'){
-   const body=await bodyJson(req);
-   if(!scalpGateExec||SCALP_GATE_EXEC.mode!=='TESTNET')return response(res,409,{ok:false,error:'GATE_TESTNET_ONLY'});
-   if(live.updating||shuttingDown)return response(res,409,{ok:false,error:'UPDATING'});
-   if(pathname==='/api/scalp/gate/testnet-close'){
-    if(body?.confirm!=='CLOSE_TESTNET')return response(res,400,{error:'CONFIRM_REQUIRED'});
-    if(typeof body.key!=='string'||!body.key.trim()||body.key.length>256)return response(res,400,{error:'INVALID_POSITION'});
-    const {status,...result}=await scalpGateExec.closeTestnetPosition(body.key);
-    if(result.ok)reportsDirty=true;
-    return response(res,status??200,result);
-   }
-   if(pathname==='/api/scalp/gate/testnet-clear-stop'){
-    gateTestnetBudget?.clearStop();scalpGateExec.clearDailyStop?.();reportsDirty=true;
-    return response(res,200,{ok:true,budget:gateTestnetBudget?.status()??null});
-   }
-   if(pathname==='/api/scalp/gate/testnet-reset-pnl'){
-    if(body?.confirm!=='RESET_TESTNET_PNL')return response(res,400,{error:'CONFIRM_REQUIRED'});
-    const r=scalpGateExec.resetHistory?.()||{removed:0};
-    gateTestnetBudget?.clearStop();reportsDirty=true;
-    return response(res,200,{ok:true,removed:{scalp:r.removed||0},budget:gateTestnetBudget?.status()??null});
-   }
-   if(pathname==='/api/scalp/gate/testnet-delete'){
-    const r=scalpGateExec.deleteClosedTrade(String(body?.key||''));
-    if(r.ok)reportsDirty=true;
-    return response(res,r.ok?200:409,r);
-   }
-   return response(res,404,{error:'NOT_FOUND'});
+   return response(res,200,{...st,configured:true});
   }
   if(pathname==='/api/scalp/gate/arm'&&req.method==='POST'){
    const body=await bodyJson(req);
@@ -4029,12 +3938,9 @@ const server=http.createServer(async(req,res)=>{
    if(!(want.length>=24&&safeTokenEqual(token,want)))return response(res,403,{error:'FORBIDDEN'});
    const r=pumpAlertEndpoint({token,want,body:await bodyJson(req),book:pumpBook,
     onAlert:(()=>{
-     const toBingx=SCALP_EXEC.mode==='TESTNET'&&scalpClient?.mode==='TESTNET',toGate=Boolean(scalpGateExec&&SCALP_GATE_EXEC.mode==='TESTNET');
-     if(!toBingx&&!toGate)return null;
-     return alert=>{
-      if(toGate)void scalpGateExec.pumpAlert(alert).catch(e=>console.warn('[SCALP:GATE] pump',e?.message));
-      return toBingx?scalpExec.pumpAlert(alert):null;
-     };
+     const toBingx=SCALP_EXEC.mode==='TESTNET'&&scalpClient?.mode==='TESTNET';
+     if(!toBingx)return null;
+     return alert=>scalpExec.pumpAlert(alert);
     })()});
    if(r.body?.recorded)reportsDirty=true;
    return response(res,r.status,r.body);
@@ -4083,7 +3989,7 @@ const server=http.createServer(async(req,res)=>{
    }
    if(pathname==='/api/live/testnet-budget'){
     if(LIVE.mode==='LIVE'||LIVE.mode!=='TESTNET'&&SCALP_EXEC.mode!=='TESTNET')return response(res,409,{error:'NOT_TESTNET'});
-    try{if(hasTestnetBingx)await refreshTestnetBudgetBalance();if(body?.clearStop===true)scalpExec?.clearDailyStop?.();const budget=testnetBudget.configure(body);syncGateTestnetBudget();if(body?.clearStop===true){gateTestnetBudget?.clearStop();scalpGateExec?.clearDailyStop?.()}reportsDirty=true;return response(res,200,{budget})}
+    try{if(hasTestnetBingx)await refreshTestnetBudgetBalance();if(body?.clearStop===true)scalpExec?.clearDailyStop?.();const budget=testnetBudget.configure(body);reportsDirty=true;return response(res,200,{budget})}
     catch(e){return response(res,e.httpStatus||500,{error:e.code==='INVALID_TESTNET_BUDGET'?e.code:'TESTNET_BUDGET_SAVE_FAILED'})}
    }
    if(pathname==='/api/live/testnet-reset-pnl'){

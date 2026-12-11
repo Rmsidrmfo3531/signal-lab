@@ -16,7 +16,7 @@
     <nav class="nav" aria-label="메뉴">
       <a href="#real" class="navlink active"><span class="navi">●</span><span>실계좌 · 카피</span><span class="navright" id="navRealMode">…</span></a>
       <a href="#live" class="navlink"><span class="navi">◉</span><span id="navLiveLabel">테스트넷 - BingX</span><span class="navright" id="navLiveMode">…</span></a>
-      <a href="#livegate" class="navlink"><span class="navi">◉</span><span id="navGateLabel">테스트넷 - Gate</span><span class="navright" id="navGateMode">…</span></a>
+      <a href="#livegate" class="navlink"><span class="navi">◉</span><span id="navGateLabel">Gate 단타</span><span class="navright" id="navGateMode">…</span></a>
       <a href="#orderflow" class="navlink"><span class="navi">◎</span><span>호가·CVD·청산맵</span><span class="navright">FIRE</span></a>
       <a href="#calendar" class="navlink"><span class="navi">◫</span><span>주요 발표 일정</span><span class="navright" id="navEconBadge">★★★</span></a>
     </nav>
@@ -89,36 +89,16 @@
       </section>
       <section id="livegate" class="panel paper-panel live-screen" data-workspace-route="livegate" hidden>
         <div id="gateControl" class="live-control" aria-labelledby="gateHeading">
-          <h3 id="gateHeading" class="sr-only">Gate.io 테스트넷 단타</h3>
+          <h3 id="gateHeading" class="sr-only">Gate.io 실계좌 단타</h3>
           <div id="gateHead" class="copy-mode live" role="status" aria-live="polite"><p class="empty-small">Gate.io 단타 상태를 불러오는 중입니다.</p></div>
-          <section class="paper-section tn-summary" id="gateSummarySection" aria-labelledby="gatePnlHeading" hidden>
-            <div class="tn-summary-head"><h4 id="gatePnlHeading">테스트넷 손익 요약</h4><button type="button" class="outline-btn small" id="gateResetPnl" title="Gate.io 테스트넷 종료 거래·누적 실현 손익과 오늘 정지 상태를 초기화합니다 (보유 중 포지션은 유지)">누적 손익 초기화</button></div>
-            <div class="paper-metrics live-metrics tn-metrics" id="gateSummary"></div>
-          </section>
-          <div class="live-actions" id="gateActions" hidden><button type="button" class="outline-btn" id="gateArm">활성화</button><button type="button" class="outline-btn" id="gateDisarm">비활성화</button></div>
-          <div id="gateBudget" class="copy-mode tn-budget" role="status" aria-live="polite" hidden></div>
-          <details id="gateBudgetEdit" class="venues-details tn-budget-edit" hidden>
-            <summary>공동 한도 변경 <small>BingX 테스트넷과 같은 값</small></summary>
-            <form id="gateBudgetForm" class="tn-budget-form">
-              <label>하루 손실·열린 위험 (%) <input name="dailyLossPct" type="number" min="1" max="100" step="any" inputmode="decimal" required></label>
-              <label>공동 증거금 (%) <input name="marginCapPct" type="number" min="1" max="100" step="any" inputmode="decimal" required></label>
-              <label>기준 자본 (USD) <input name="capitalCapUSD" type="number" min="0" max="10000000" step="any" inputmode="decimal" placeholder="3000 (0=전체)"></label>
-              <button type="submit" class="outline-btn small">저장</button>
-              <span id="gateBudgetMessage" role="status"></span>
-            </form>
-          </details>
           <div id="gateScanStatus" class="copy-mode tn-budget tn-scan-status" role="status" aria-live="polite" hidden></div>
-          <div id="gateTradfi" class="copy-mode tn-budget" role="status" hidden></div>
           <div id="gateError" class="venues-status warn" role="alert" hidden></div>
-          <div class="paper-section"><h4>보유 중 <small id="gatePositionCount">—</small></h4><p id="gateCloseResult" class="live-line" role="status" hidden></p><div id="gatePositions" class="paper-grid live-grid"><p class="empty-small">Gate.io 단타 상태를 불러오는 중입니다.</p></div></div>
-          <div class="paper-section" id="gateClosedSection" hidden><h4>종료된 거래 <small id="gateClosedCount">시험 주문 제외</small></h4><div id="gateClosed" class="paper-grid live-grid live-closed-list tn-closed"><p class="empty-small">아직 종료된 테스트넷 거래가 없습니다.</p></div></div>
-          <div class="paper-section" id="gatePumpSection" hidden><h4>급변 알림 <small>공습경보 뒤 비용 차감 평균 (되돌림·추종, 레버리지 없음)</small></h4><div id="gatePump"></div></div>
+          <div class="paper-section"><h4>보유 중 <small id="gatePositionCount">—</small></h4><div id="gatePositions" class="paper-grid live-grid"><p class="empty-small">Gate.io 단타 상태를 불러오는 중입니다.</p></div></div>
           <details class="venues-details" id="gateDetailsSection" hidden><summary>단타 신호·진입·건너뜀 <small>유형·방향별 결과 · 규칙 · 진입·건너뛴 이유</small></summary><div id="gateDetails" class="tn-scalp-details"></div></details>
-          <div class="paper-section" id="gateReadySection" hidden><h4>실계좌 준비 점검 <small>Gate 테스트넷 결과로 점검 · 조회 전용 (자동 적용 없음)</small></h4><div id="gateReady"></div></div>
           <details class="venues-details" id="gateReasonSection" hidden><summary>사유 설명 보기 <small>진입·건너뜀 사유와 점수 항목의 뜻 · 지금 설정값 기준</small></summary><div id="gateReasons" class="rz-glossary"></div></details>
           <details class="paper-settings-fold"><summary>설명 · 안전 장치</summary>
-          <p class="section-note"><strong>기본 OFF.</strong> 서버 <code>.env</code>의 <code>SCALP_GATE_MODE</code>(OFF·TESTNET·LIVE)와 Gate.io API 키가 있어야 하고, 여기서 <b>활성화</b>해야 주문이 나갑니다. TESTNET은 Gate.io의 모의 자금 계정입니다. API 키는 이 화면에 입력하지 마세요.</p>
-          <p class="section-note">BingX 테스트넷 단타와 같은 조건(신호·안전장치·전략·한도 설정)으로 판단하고, 원장·스위치·하루 손실 계산은 따로입니다. <b>비활성화</b>는 새 진입만 막고 보유 포지션의 손절 주문은 남겨 둡니다. 미실현 손익은 거래소가 계산한 값을, 없으면 평균 진입가·현재가로 추정해 “추정”으로 표시합니다.</p>
+          <p class="section-note"><strong>기본 OFF.</strong> 서버 <code>.env</code>의 <code>SCALP_GATE_MODE=LIVE</code>·<code>SCALP_GATE_CONFIRM</code>과 Gate.io API 키가 있어야 하고, 여기서 <b>시작</b>을 눌러야 실계좌 주문이 나갑니다. API 키는 이 화면에 입력하지 마세요.</p>
+          <p class="section-note">BingX 실계좌 단타와 같은 조건(신호·안전장치·전략)으로 판단하고, 원장·스위치·하루 손실 계산은 따로입니다. 운용 상한은 기본 $300입니다. <b>중지</b>는 새 진입만 막고 보유 포지션의 손절 주문은 남겨 둡니다.</p>
           </details>
         </div>
       </section>
@@ -186,7 +166,7 @@
 <script type="module" src="/workspace_nav.js"></script>
 <script type="module" src="/app.js"></script>
 <script type="module" src="/live_control.js"></script>
-<script type="module" src="/gate_testnet_ui.js"></script>
+<script type="module" src="/gate_ui.js"></script>
 <script type="module" src="/orderflow_ui.js"></script>
 <script type="module" src="/hyperliquid_book_ui.js"></script>
 <script type="module" src="/dominance_ui.js"></script>
@@ -195,7 +175,7 @@
 <script type="module" src="/external_signal_ui.js"></script>
 <script type="module" src="/mini_launcher.js"></script>
 <nav class="mobile-bottom-nav" aria-label="모바일 빠른 이동">
-<a href="#real"><span>●</span>실계좌</a><a href="#live"><span>◉</span>테스트넷 BingX</a><a href="#livegate"><span>◉</span>테스트넷 Gate</a><a href="#orderflow"><span>◎</span>호가·CVD·청산맵</a><a href="#calendar"><span>◫</span>발표 일정</a><a href="#dominance"><span>◐</span>도미넌스</a><a href="#signals"><span>⚡</span>외부신호</a><a href="#crime"><span>◇</span>크라임 후보</a>
+<a href="#real"><span>●</span>실계좌</a><a href="#live"><span>◉</span>테스트넷 BingX</a><a href="#livegate"><span>◉</span>Gate 단타</a><a href="#orderflow"><span>◎</span>호가·CVD·청산맵</a><a href="#calendar"><span>◫</span>발표 일정</a><a href="#dominance"><span>◐</span>도미넌스</a><a href="#signals"><span>⚡</span>외부신호</a><a href="#crime"><span>◇</span>크라임 후보</a>
 </nav>
 </body>
 </html>

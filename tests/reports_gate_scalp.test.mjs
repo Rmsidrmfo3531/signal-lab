@@ -1,5 +1,5 @@
-// Daily results upload with the Gate.io scalp (user 2026-12-11 "테스트넷 먼저": the Gate.io testnet is watched for a few days
-// in the daily check before the real-account features move). Read only: the files, the ledger summary and the latency block.
+// Daily results upload with the real-account Gate.io scalp (the Gate.io testnet was removed on 2026-12-11; the daily check
+// now watches the real-account Gate.io scalp). Read only: the files, the ledger summary and the latency block.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
@@ -25,14 +25,14 @@ test('Gate.io scalp files go under scalp-gate/ next to the BingX scalp/ files, a
  assert.deepEqual(Object.keys(scalpReportFiles({journalFile:jf,now}).files),['scalp/trades.jsonl']);
  assert.throws(()=>scalpReportFiles({journalFile:jf,now,dir:'../x'}),/SCALP_REPORT_DIR_INVALID/);
  // Pushed together with the BingX scalp files, as the server does.
- const report=buildReport({readiness:{ready:false},records:[],now});report.scalpGate={venue:'GATEIO',mode:'TESTNET',configured:true,armed:true,...gate.summary};
+ const report=buildReport({readiness:{ready:false},records:[],now});report.scalpGate={venue:'GATEIO',mode:'LIVE',configured:true,armed:true,...gate.summary};
  const bare=path.join(dir,'remote.git'),work=path.join(dir,'reports');
  execFileSync('git',['init','-q','--bare',bare]);execFileSync('git',['clone','-q',bare,work],{stdio:'ignore'});
  const files={...scalpReportFiles({journalFile:jf,now}).files,...gate.files};
  assert.equal((await pushReport(work,report,{now,files})).pushed,true);
  const listed=execFileSync('git',['--git-dir',bare,'ls-tree','-r','--name-only','HEAD'],{encoding:'utf8'});
  assert.match(listed,/^scalp-gate\/trades\.jsonl$/m);assert.match(listed,/^scalp-gate\/signals-2026-12-11\.jsonl$/m);assert.match(listed,/^scalp\/trades\.jsonl$/m);
- const latest=JSON.parse(fs.readFileSync(path.join(work,'latest.json'),'utf8'));assert.equal(latest.scalpGate.all.trades,1);assert.equal(latest.scalpGate.mode,'TESTNET');
+ const latest=JSON.parse(fs.readFileSync(path.join(work,'latest.json'),'utf8'));assert.equal(latest.scalpGate.all.trades,1);assert.equal(latest.scalpGate.mode,'LIVE');
  fs.rmSync(dir,{recursive:true,force:true});
 });
 
@@ -43,7 +43,7 @@ test('scalpLatency: a gate block only while the Gate.io scalp runs; testnet / li
 
 test('server: the upload carries scalpGate, ledgers.scalpGate and the scalp-gate/ files, read only',()=>{
  const srv=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
- assert.match(srv,/scalpGate:pack\(gateScalpFiles\(SCALP_GATE_EXEC\.mode\)\.fileName,null\)/);
+ assert.match(srv,/scalpGate:pack\(gateScalpFiles\('LIVE'\)\.fileName,null\)/);
  assert.match(srv,/scalpReportFiles\(\{journalFile:scalpGateExec\.journalFile,signalsFile:scalpGateExec\.signalsFile,dir:'scalp-gate'\}\)/);
  assert.match(srv,/report\.scalpGate=await gateScalpReport\(gateExport\?\.summary\?\?null\)/);
  assert.match(srv,/files:\{\.\.\.\(scalpExport\?\.files\?\?\{\}\),\.\.\.\(gateExport\?\.files\?\?\{\}\)\}/);

@@ -22,7 +22,7 @@ function fakeMarket(){
  };
 }
 
-test('scalpGateExecConfig: OFF by default, requires double opt-in for LIVE, allows TESTNET, enforces spread/funding guards',()=>{
+test('scalpGateExecConfig: OFF by default, requires double opt-in for LIVE, refuses the removed TESTNET, enforces spread/funding guards',()=>{
  assert.equal(scalpGateExecConfig({}).mode,'OFF');
  const ref=scalpGateExecConfig({SCALP_GATE_MODE:'LIVE'});
  assert.equal(ref.mode,'OFF');assert.equal(ref.refused,'LIVE_CONFIRM_REQUIRED');
@@ -30,8 +30,9 @@ test('scalpGateExecConfig: OFF by default, requires double opt-in for LIVE, allo
  assert.equal(live.mode,'LIVE');assert.equal(live.allowLive,true);assert.equal(live.venue,'GATEIO');
  assert.equal(live.balanceCapUSD,300);assert.equal(live.maxMarginPct,20);assert.equal(live.maxTotalMarginPct,60);
  assert.equal(live.maxSpreadPct,0.25);assert.equal(live.preFundingWindowMin,15);assert.equal(live.universeSize,120);
+ // The Gate.io testnet was removed (user 2026-12-11): TESTNET left in .env keeps the Gate.io scalp off.
  const tn=scalpGateExecConfig({SCALP_GATE_MODE:'TESTNET',SCALP_GATE_UNIVERSE_SIZE:'200'});
- assert.equal(tn.mode,'TESTNET');assert.equal(tn.allowLive,false);assert.equal(tn.universeSize,200);
+ assert.equal(tn.mode,'OFF');assert.equal(tn.allowLive,false);assert.equal(tn.refused,'GATE_TESTNET_REMOVED');
 });
 
 test('GateScalpAdapter: contract sizing, MARKET/PostOnly/IOC/STOP_MARKET orders, trigger routing, positions, balance, income',async()=>{
@@ -117,15 +118,15 @@ test('real-account top bar renders Gate 단타 switch when gateScalp is configur
  assert.match(html,/copy-sw-lbl">BingX 단타<\/span>/);
 });
 
-test('real-account top bar: every switch names its exchange, the Gate.io switch shows its mode, a testnet Gate scalp does not light the 실계좌 line',()=>{
+test('real-account top bar: every switch names its exchange, an off Gate scalp does not light the 실계좌 line',()=>{
  const now=Date.now();
  const base={mode:'LIVE',enabled:true,armed:false,killed:false,funds:{equity:1000,available:800,at:now},positions:[],closed:[],events:[],
   venuePositions:[],venuePositionsAt:now,venuePositionsError:null,daily:{at:now,since:now-86400000,byDay:{}},
   liveScalp:{mode:'LIVE',armed:false,positions:[],closed:[],stats:{},settings:{}},trailing:{enabled:false}};
- const testnet=copyHTML({...base,gateScalp:{mode:'TESTNET',armed:true,positions:[],closed:[],stats:{},settings:{}}});
- for(const l of ['BingX 카피','BingX 단타','BingX 트레일링'])assert.ok(testnet.includes(`copy-sw-lbl">${l}</span>`),l);
- assert.match(testnet,/copy-sw-lbl">Gate 단타 <small class="muted">테스트넷<\/small><\/span><b class="copy-state on">● ON<\/b>/);
- assert.doesNotMatch(testnet,/class="copy-mode live on/,'only the Gate.io testnet scalp is on: the 실계좌 line stays off');
+ const off=copyHTML({...base,gateScalp:{mode:'OFF',armed:false,positions:[],closed:[],stats:{},settings:{}}});
+ for(const l of ['BingX 카피','BingX 단타','BingX 트레일링'])assert.ok(off.includes(`copy-sw-lbl">${l}</span>`),l);
+ assert.doesNotMatch(off,/Gate 단타/,'an off Gate.io scalp has no switch');assert.doesNotMatch(off,/테스트넷/);
+ assert.doesNotMatch(off,/class="copy-mode live on/,'nothing is on: the 실계좌 line stays off');
  const live=copyHTML({...base,gateScalp:{mode:'LIVE',armed:true,positions:[],closed:[],stats:{},settings:{}}});
  assert.match(live,/class="copy-mode live on/);
 });
@@ -171,7 +172,7 @@ test('GateScalpAdapter: shows the executor BingX-form names (SOL-USDT) and sends
  assert.equal(toGateContract('SOL-USDT'),'SOL_USDT');assert.equal(toGateContract('SOL_USDT'),'SOL_USDT');
  assert.equal(fromGateContract('SOL_USDT'),'SOL-USDT');assert.equal(fromGateContract('SOL-USDT'),'SOL-USDT');
  const calls=[];
- const tradeClient={mode:'TESTNET',
+ const tradeClient={mode:'LIVE',
   async account(){return {total:'1000',available:'900',in_dual_mode:false}},
   async position(c){calls.push({op:'position',c});return {contract:c,size:3,entry_price:'150',mark_price:'151',unrealised_pnl:'3',margin:'45',cross_leverage_limit:'10'}},
   async positions(){return [{contract:'SOL_USDT',size:3,entry_price:'150',mark_price:'151',unrealised_pnl:'3',margin:'45',cross_leverage_limit:'10'}]},
@@ -199,8 +200,7 @@ test('GateScalpAdapter: shows the executor BingX-form names (SOL-USDT) and sends
  const sl=await adapter.placeOrder({symbol:'SOL-USDT',side:'SELL',type:'STOP_MARKET',stopPrice:'140',closePosition:'true'});
  assert.equal(calls.at(-1).o.initial.contract,'SOL_USDT');assert.equal(sl.symbol,'SOL-USDT');
  const one=await adapter.positions('SOL-USDT');
- // TESTNET reads one coin from the whole list (GET /positions/{contract} was refused with 400 there, 2026-12-11).
- assert.ok(!calls.some(c=>c.op==='position'));assert.equal(one[0].symbol,'SOL-USDT');assert.equal(one[0].positionAmt,'3');
+ assert.ok(calls.some(c=>c.op==='position'&&c.c==='SOL_USDT'));assert.equal(one[0].symbol,'SOL-USDT');assert.equal(one[0].positionAmt,'3');
  assert.equal((await adapter.positions())[0].symbol,'SOL-USDT');
  const open=await adapter.openOrders('SOL-USDT');
  assert.ok(calls.some(c=>c.op==='openOrders'&&c.c==='SOL_USDT'));assert.ok(calls.some(c=>c.op==='openTriggers'&&c.c==='SOL_USDT'));
@@ -220,7 +220,7 @@ test('GateScalpAdapter: Gate.io tickers and contracts give the executor a non-em
   {contract:'SOL_USDT',volume_24h_settle:'120000000',last:'150.5',funding_rate:'0.0001'},
   {contract:'BTC_USDT',volume_24h_settle:'900000000',last:'90000',funding_rate:'0.0001'},
   {contract:'BTC_USD',volume_24h_settle:'1',last:'1'},{contract:'',last:'1'}];
- const adapter=new GateScalpAdapter({tradeClient:{mode:'TESTNET'},market});
+ const adapter=new GateScalpAdapter({tradeClient:{mode:'LIVE'},market});
  const rows=await adapter.tickerRows();
  assert.deepEqual(rows.map(r=>r.symbol),['SOL-USDT','BTC-USDT']);
  const universe=scalpUniverse(rows,await adapter.contracts(),120);
@@ -230,25 +230,18 @@ test('GateScalpAdapter: Gate.io tickers and contracts give the executor a non-em
 test('GateScalpAdapter: a missing or suspended coin re-reads the contract list at once, at most once a minute',async()=>{
  let t=1_000_000;
  const market=fakeMarket();
- const adapter=new GateScalpAdapter({tradeClient:{mode:'TESTNET'},market,now:()=>t});
+ const adapter=new GateScalpAdapter({tradeClient:{mode:'LIVE'},market,now:()=>t});
  await adapter.contracts('SOLUSDT');assert.equal(market.forced||0,0);
  await adapter.contracts('NEWUSDT');assert.equal(market.forced,1);
  await adapter.contracts('NEWUSDT');assert.equal(market.forced,1);
  t+=61000;await adapter.contracts('NEWUSDT');assert.equal(market.forced,2);
 });
 
-test('scalpGateExecConfig: TESTNET is the BingX testnet scalp config (strategies, guards, sizing) unless SCALP_GATE_* is set',()=>{
- for(const env of [{},{SCALP_PUMP_ALERTS:'on',SCALP_PUMP_QUICK:'on',SCALP_PUMP_QUICK_SIDES:'LONG,SHORT',SCALP_SWEEP_DIV:'off',SCALP_CRIME_RADAR_TRADE:'on',SCALP_UNIVERSE_SIZE:'90',SCALP_MAX_SPREAD_PCT:'0.4',SCALP_MIN_SCORE:'75'}]){
-  const bingx=scalpExecConfig({...env,SCALP_EXEC_MODE:'TESTNET'}),gate=scalpGateExecConfig({...env,SCALP_GATE_MODE:'TESTNET'});
-  const diff=Object.keys({...bingx,...gate}).filter(k=>JSON.stringify(bingx[k])!==JSON.stringify(gate[k])).sort();
-  assert.deepEqual(diff,['allowLive','venue']);
-  assert.equal(gate.venue,'GATEIO');assert.equal(gate.allowLive,false);
- }
- const own=scalpGateExecConfig({SCALP_GATE_MODE:'TESTNET',SCALP_UNIVERSE_SIZE:'90',SCALP_GATE_UNIVERSE_SIZE:'60',SCALP_GATE_MAX_SPREAD_PCT:'0.1'});
- assert.equal(own.universeSize,60);assert.equal(own.maxSpreadPct,0.1);
- // LIVE keeps its own Gate.io sizing defaults and stays double opt-in.
+test('scalpGateExecConfig: LIVE keeps its own Gate.io sizing defaults and stays double opt-in',()=>{
  const live=scalpGateExecConfig({SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN});
  assert.equal(live.maxMarginPct,20);assert.equal(live.maxTotalMarginPct,60);assert.equal(live.pumpQuick,false);assert.equal(live.sweepDivTrade,false);
+ const own=scalpGateExecConfig({SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,SCALP_GATE_UNIVERSE_SIZE:'60',SCALP_GATE_MAX_SPREAD_PCT:'0.1'});
+ assert.equal(own.universeSize,60);assert.equal(own.maxSpreadPct,0.1);
 });
 
 test('ScalpExecutor on the Gate.io adapter: the 5m scan reads Gate.io coins (the universe was empty before)',async()=>{
@@ -257,10 +250,10 @@ test('ScalpExecutor on the Gate.io adapter: the 5m scan reads Gate.io coins (the
  const flat=(endAt,count=61)=>{const lastOpen=Math.floor(endAt/I5)*I5-I5;return Array.from({length:count},(_,i)=>{const o=lastOpen-(count-1-i)*I5;return [o,100,100.2,99.8,100.1,1000,o+I5-1]})};
  const market=fakeMarket();
  market.tickers=async()=>[{contract:'SOL_USDT',volume_24h_settle:'120000000',last:'150.5',funding_rate:'0.0001'},{contract:'BTC_USDT',volume_24h_settle:'900000000',last:'90000',funding_rate:'0.0001'}];
- const tradeClient={mode:'TESTNET',async account(){return {total:'1000',available:'1000',in_dual_mode:false}},async positions(){return []}};
+ const tradeClient={mode:'LIVE',async account(){return {total:'1000',available:'1000',in_dual_mode:false}},async positions(){return []}};
  const adapter=new GateScalpAdapter({tradeClient,market,now:()=>T0});
  const read=[];
- const ex=new ScalpExecutor({config:scalpGateExecConfig({SCALP_GATE_MODE:'TESTNET'}),client:adapter,
+ const ex=new ScalpExecutor({config:scalpGateExecConfig({SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN}),client:adapter,
   contracts:s=>adapter.contracts(s),tickers:()=>adapter.tickerRows(60000),candles:async s=>{read.push(s);return flat(T0)},
   balance:()=>adapter.balance(),now:()=>T0});
  ex.arm();
