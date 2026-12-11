@@ -1,7 +1,8 @@
 // Keep each panel mounted while navigating the dashboard.
 const workspaceRoutes = Object.freeze({
   real: '실계좌 · 카피 매매',
-  live: '테스트넷 · 신호 전략',
+  live: '테스트넷 - BingX',
+  livegate: '테스트넷 - Gate',
   orderflow: '호가·CVD·청산맵', // renamed from '수급 · 청산맵' (user 2026-11-25 09:51); the #orderflow hash stays
   calendar: '주요 발표 일정',
   dominance: '도미넌스 · 시장 주도권',
@@ -20,7 +21,8 @@ const workspaceAliases = Object.freeze({
   dom: 'dominance',
   econ: 'calendar',
   news: 'calendar',
-  external: 'signals'
+  external: 'signals',
+  gate: 'livegate'
 });
 const workspaceSections = [...document.querySelectorAll('.content > [data-workspace-route]')];
 
