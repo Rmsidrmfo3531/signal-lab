@@ -89,6 +89,7 @@ export function gatePositionModeOf(a){
 /** Not single mode (null, not stated, counts as single, as before). */
 const gateNotSingleMode=a=>{const m=gatePositionModeOf(a);return m!==null&&m!=='single'};
 const modeErr=(code,message)=>Object.assign(Error(message||code),{code});
+const gatePositionNotFound=e=>String(e?.code||'')==='HTTP_400'&&/(^|\W)POSITION_NOT_FOUND(\W|$)/.test(String(e?.message||'')+' '+String(e?.label||''));
 
 /** The hedge side (LONG / SHORT) an order of a dual-mode account belongs to, read from its own fields: auto_size or a
  * close-long / close-short order_type, else the size sign (a reduce-only buy closes a SHORT, a reduce-only sell a LONG;
@@ -245,6 +246,16 @@ export class GateScalpAdapter{
      .filter(r=>r&&Math.abs(Number(r.positionAmt))>0);
    }catch(e){
     if(String(e?.code||'')==='HTTP_404')return [];
+    // Gate.io answers 400 POSITION_NOT_FOUND for a contract this account has no position row on (2026-12-11, AT_USDT,
+    // dual account). "Not found" is never taken on its word: the account's whole position list is read and filtered to
+    // this contract, so a held position still shows and an error there still fails closed.
+    if(gatePositionNotFound(e)){
+     const rows=await this.tradeClient.positions();
+     return (Array.isArray(rows)?rows:[])
+      .filter(r=>r?.contract===gate)
+      .map(r=>this.#normPosition(r,byVenue.get(gate)))
+      .filter(r=>r&&Math.abs(Number(r.positionAmt))>0);
+    }
     throw e;
    }
   }
