@@ -1580,7 +1580,7 @@ async function runRealPanicFlat(confirm){
    gateSummaryBusy=true;
    try{
     const daily=gateDailyPnl?.status();
-    await accountAlerts.checkPositionSummary({positions,dailyByDay:daily?.byDay??null,dailySettling:daily?.settling===true,now:at,venue:'GATEIO',title:'Gate.io'});
+    await accountAlerts.checkPositionSummary({positions,dailyByDay:daily?.byDay??null,dailySettling:daily?.settling===true,now:at,venue:'GATEIO',layout:'stacked'});
    }catch(e){console.warn('[ALERTS] gate summary',e.message)}
    finally{gateSummaryBusy=false}
   },
