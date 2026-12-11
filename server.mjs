@@ -57,7 +57,7 @@ import {TelegramChannelWatcher,parseChannelHandles,formatChannelAlertNotice,form
 import {PublicReadBudget,budgetedPublicRead} from './public_read_budget.mjs';
 import {BinanceKlineStream,KlineCache,klineStreamEnabled,closedCandlesFirst,withCandleSource} from './kline_stream.mjs';
 import {BingXKlineStream,scalpCandleRouting} from './bingx_kline_stream.mjs';
-import {scheduleAligned,alignedScheduleEnabled,telegramPriorityEnabled,TelegramPriorityQueue,TELEGRAM_PRIORITY,BarLatencyLog} from './alert_timing.mjs';
+import {scheduleAligned,scheduleOnTheMinute,alignedScheduleEnabled,telegramPriorityEnabled,TelegramPriorityQueue,TELEGRAM_PRIORITY,BarLatencyLog} from './alert_timing.mjs';
 import {FEEDS,prepareNews,shouldNotifyArticle} from './news.mjs';
 import {VenueQuoteService,parseVenueSymbols} from './venue_service.mjs';
 import {liveConfig} from './live_orders.mjs';
@@ -75,7 +75,7 @@ import {paperTelegramText} from './paper_telegram.mjs';
 import {liveOverview,checkLiveLevels,testnetStats} from './live_overview.mjs';
 import {TestnetBudget,TESTNET_BALANCE_REFRESH_MS,TESTNET_CAPITAL_CAP_DEFAULT,testnetDailyLossPct,testnetMarginCapPct,armTestnet,disarmTestnet,testnetSwitch} from './testnet_budget.mjs';
 import {resetTestnetHistory,resetTestnetPnl,recordManualTestnetPnlReset,latestTestnetReset,withTestnetResetRisk} from './testnet_history_reset.mjs';
-import {createVenuePositionsReader,venueRows,normalizeVenuePosition,scalpEntryMeta} from './venue_positions.mjs';
+import {createVenuePositionsReader,venueRows,normalizeVenuePosition,scalpEntryMeta,tagOrigins} from './venue_positions.mjs';
 import {ManualLedger,MANUAL_LEDGER_FILE,MANUAL_MAX_CLOSED} from './manual_ledger.mjs';
 import {BingxUserStream,createFastTradeCycle} from './bingx_user_stream.mjs';
 import {tradeNet,periodSummary,reconcileMissing,coverageStart} from './pnl_attribution.mjs';
@@ -1025,17 +1025,18 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
   // positions the Gate.io scalp does not hold (origin 'manual'); a position with the user's own TP / SL order is left
   // alone. It only closes (all or part, reduce-only) and places exchange stops that close the position: no entries.
   // When the Gate.io positions were last read (the manual ledger below skips its own read right after one).
-  let gatePositionsReadAt=0;
+  let gatePositionsReadAt=0,lastGateRows=null;
   if(SCALP_GATE_EXEC.mode==='LIVE'){
    const readGatePositions=async()=>{
     const rows=tagGateOrigins(gatePositionRows(await gateAdapter.positions()),scalpGateExec.heldSymbols()),at=Date.now();
     gateCloseWatch?.observe({venuePositions:rows,venuePositionsAt:at});
-    gatePositionsReadAt=at;
+    gatePositionsReadAt=at;lastGateRows=rows;
     try{gateManualLedger?.observe(rows,at)}catch(e){console.warn('[GATE_MANUAL]',e?.message)}
     return rows;
    };
    // Gate 수동 주문 (gate_manual_trade.mjs): the manual order panel on the Gate.io real account, its own switch, default OFF.
-   gateLive={adapter:gateAdapter,trade:gateTrade,market:venueQuotes.clients.GATEIO,readPositions:readGatePositions};
+   gateLive={adapter:gateAdapter,trade:gateTrade,market:venueQuotes.clients.GATEIO,readPositions:readGatePositions,
+    lastPositions:()=>lastGateRows?{rows:lastGateRows,at:gatePositionsReadAt}:null};
    gateManual=new GateManualSwitch({directory:storage.dir});
    // Gate 하루 손익 달력 (gate_daily_pnl.mjs): Gate.io's account book per KST day, scalp and manual together, read in
    // the background at most every 5 min (again right after a close); display only, never a trading decision.
@@ -1537,18 +1538,52 @@ async function runRealPanicFlat(confirm){
  });
  // Manual positions carry what their partial closes already realized (fees and funding included, user 2026-11-30).
  const summaryPositions=positions=>positions.map(p=>{const r=p.origin==='manual'?manualLedger?.store.positions[`${p.venueSymbol}|${p.direction}`]?.realizedOpen:null;return r?{...p,realizedOpen:r}:p});
- // 💼 포지션 summary right after each minute (user 2026-12-06): a fresh venue read at :00 + 1 s, then the send.
+ // 💼 포지션 summary on each minute (user 2026-12-06; 2026-12-11 21:33 KST "딱 1분 정각마다 보내줘야해 늦지 말고"): the fresh
+ // venue read starts 3 s before :00 and the message goes at :00 itself (alert_timing.mjs runOnTheMinute). A read still
+ // running at :00 is not waited for: the last list read within 30 s goes instead (the 15 s loop below keeps it fresh).
+ const summaryList=v=>Array.isArray(v?.venuePositions)&&!v.venuePositionsError?v.venuePositions:null;
  let summaryBusy=false;
- const checkSummaryOnTheMinute=async()=>{
-  if(summaryBusy||!venuePositionsReader||!accountAlerts)return;
-  summaryBusy=true;
-  try{
+ const bingxSummaryJob={
+  prepare:async()=>{
+   if(!venuePositionsReader||!accountAlerts)return null;
    const v=observeRealClose(await venuePositionsReader.snapshot(realCopyPositions(),realScalpPositions(),{freshAfter:Date.now()-500}));
-   const positions=Array.isArray(v?.venuePositions)&&!v.venuePositionsError?v.venuePositions:null;
-   const daily=dailyPnl?.status();
-   if(positions)await accountAlerts.checkPositionSummary({positions:summaryPositions(positions),dailyByDay:daily?.byDay??null,dailySettling:daily?.settling===true});
-  }catch(e){console.warn('[ALERTS] summary',e.message)}
-  finally{summaryBusy=false}
+   keepBingxSummaryCache(v);
+   return summaryList(v);
+  },
+  cached:()=>bingxSummaryCache,
+  send:async(positions,{at})=>{
+   if(summaryBusy||!accountAlerts)return;
+   summaryBusy=true;
+   try{
+    const daily=dailyPnl?.status();
+    await accountAlerts.checkPositionSummary({positions:summaryPositions(positions),dailyByDay:daily?.byDay??null,dailySettling:daily?.settling===true,now:at});
+   }catch(e){console.warn('[ALERTS] summary',e.message)}
+   finally{summaryBusy=false}
+  },
+ };
+ // The last good BingX list for the on-the-minute send (filled by every risk-loop read below and by the summary's own read).
+ let bingxSummaryCache=null;
+ const keepBingxSummaryCache=v=>{const list=summaryList(v);if(list&&Number(v.venuePositionsAt)>0)bingxSummaryCache={value:list,at:Number(v.venuePositionsAt)}};
+ // Gate.io real account (user 2026-12-11 "bingX 때처럼 1분마다 현재 포지션 현황 보내주고"): the same summary for the Gate.io
+ // positions (scalp and manual), its own message titled Gate.io, same /pos switch and period, at the same :00.
+ let gateSummaryBusy=false;
+ const gateSummaryRows=rows=>(Array.isArray(rows)?rows:[]).map(r=>{
+  if(r?.origin!=='scalp')return r;
+  const [t]=tagOrigins([r],[],scalpGateExec?.store?.open||[]);
+  return t?.origin==='scalp'?t:r;
+ });
+ const gateSummaryJob={
+  prepare:async()=>gateLive?gateSummaryRows(await gateLive.readPositions()):null,
+  cached:()=>{const c=gateLive?.lastPositions?.();return c?.rows?{value:gateSummaryRows(c.rows),at:c.at}:null},
+  send:async(positions,{at})=>{
+   if(gateSummaryBusy||!accountAlerts)return;
+   gateSummaryBusy=true;
+   try{
+    const daily=gateDailyPnl?.status();
+    await accountAlerts.checkPositionSummary({positions,dailyByDay:daily?.byDay??null,dailySettling:daily?.settling===true,now:at,venue:'GATEIO',title:'Gate.io'});
+   }catch(e){console.warn('[ALERTS] gate summary',e.message)}
+   finally{gateSummaryBusy=false}
+  },
  };
  let riskAndRoiBusy=false;
  const checkRiskAndRoi=async()=>{
@@ -1556,6 +1591,7 @@ async function runRealPanicFlat(confirm){
   riskAndRoiBusy=true;
   try{
    const v=await venuePositionsReader.snapshot(realCopyPositions(),realScalpPositions());
+   keepBingxSummaryCache(v);
    const positions=Array.isArray(v?.venuePositions)?v.venuePositions:[];
    // In the background, never awaited (review 2026-11-24): a slow balance read or Telegram send must not hold up the
    // daily-loss breaker and the trailing below; refresh() never runs twice at once and never rejects.
@@ -1637,7 +1673,10 @@ async function runRealPanicFlat(confirm){
   finally{sweepDivBusy=false}
  };
  setInterval(()=>{void checkRiskAndRoi()},15000).unref?.();
- if(ALIGNED_SCHEDULE)scheduleAligned(()=>checkSummaryOnTheMinute(),{periodMs:60000,offsetMs:1000});
+ if(ALIGNED_SCHEDULE){
+  scheduleOnTheMinute({...bingxSummaryJob,periodMs:60000,leadMs:3000});
+  if(gateLive)scheduleOnTheMinute({...gateSummaryJob,periodMs:60000,leadMs:3000});
+ }
  scheduleAligned(()=>checkDaily(),{periodMs:60000,offsetMs:2500,enabled:ALIGNED_SCHEDULE});
  setTimeout(()=>{void checkDaily()},25000).unref?.();
  scheduleAligned(()=>checkHeldCvdSr(),{periodMs:180000,offsetMs:5000,enabled:ALIGNED_SCHEDULE});

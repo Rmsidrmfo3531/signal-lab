@@ -33,6 +33,34 @@ export function scheduleAligned(fn,{periodMs,offsetMs=2000,enabled=true,now=()=>
  return {stop:()=>{stopped=true;if(timer)clearTimer(timer)},nextAt:()=>at,aligned:true};
 }
 
+/** On the minute (user 2026-12-11 21:33 KST "1분마다 현재 포지션 현황 … 딱 1분 정각마다 보내줘야해 늦지 말고"): the read
+ * (prepare) starts leadMs before each grid point and the send runs at the grid point itself, so a slow exchange read never
+ * pushes the message past :00. A read still running at :00 is not waited for when cached() has one taken within staleMs;
+ * otherwise it gets up to extraWaitMs more, and with nothing usable the slot is skipped (no message with old figures).
+ * prepare() -> value | null; cached() -> {value, at} | null; send(value, {at, source}) with source FRESH / CACHED / LATE. */
+export async function runOnTheMinute({prepare,cached=()=>null,send,at,now=()=>Date.now(),
+ sleep=ms=>new Promise(r=>{const t=setTimeout(r,ms);t.unref?.()}),staleMs=30000,extraWaitMs=5000}){
+ let done=false,value=null;
+ const p=Promise.resolve().then(prepare).then(v=>{value=v??null},()=>{value=null}).finally(()=>{done=true});
+ const wait=at-now();if(wait>0)await sleep(wait);
+ if(done&&value!=null)return send(value,{at,source:'FRESH'});
+ let c=null;try{c=cached()}catch{}
+ if(c&&c.value!=null&&Number.isFinite(Number(c.at))&&at-Number(c.at)<=staleMs)return send(c.value,{at,source:'CACHED'});
+ if(!done)await Promise.race([p,sleep(extraWaitMs)]);
+ if(value!=null)return send(value,{at,source:'LATE'});
+ return {sent:false,reason:'NO_SNAPSHOT'};
+}
+
+/** runOnTheMinute on every periodMs grid point: the read starts leadMs before it (scheduleAligned at periodMs - leadMs). */
+export function scheduleOnTheMinute({prepare,cached,send,periodMs=60000,leadMs=3000,enabled=true,now=()=>Date.now(),sleep,
+ staleMs,extraWaitMs,...timers}){
+ const p=Math.max(1,Math.round(periodMs)),lead=Math.min(Math.max(0,Math.round(leadMs)),p-1);
+ return scheduleAligned(()=>{
+  const at=nextAlignedAt(now(),p,0);
+  return runOnTheMinute({prepare,cached,send,at,now,...(sleep?{sleep}:{}),...(staleMs!=null?{staleMs}:{}),...(extraWaitMs!=null?{extraWaitMs}:{})});
+ },{periodMs:p,offsetMs:p-lead,enabled,now,...timers});
+}
+
 export const TELEGRAM_PRIORITY=Object.freeze({TRADE:0,NORMAL:1});
 
 /** One lane per key (bot token + chat): at most one send per gapMs (the existing 1.05 s), the lowest priority number

@@ -145,21 +145,22 @@ export function formatPositionsTable(positions=[]){
 // dailySettling (daily_pnl.mjs status().settling): a close was just seen and the exchange income has not moved yet, so
 // today's figure may not include it (user 2026-12-08). The figure itself is never estimated.
 export const DAILY_SETTLING_NOTE=' (방금 청산분 정산 대기)';
-export function formatPositionsSummary(positions=[],{dailyPnlUSD=null,dailySettling=false}={}){
+export function formatPositionsSummary(positions=[],{dailyPnlUSD=null,dailySettling=false,title=null}={}){
  const list=Array.isArray(positions)?positions:[];
  const dayVal=dailyPnlUSD!=null&&String(dailyPnlUSD).trim()!==''&&Number.isFinite(Number(dailyPnlUSD))?Number(dailyPnlUSD):null;
  const fmtSigned=v=>`${v>=0?'+':'−'}$${Math.abs(v).toFixed(2)}`;
  const note=dailySettling===true?DAILY_SETTLING_NOTE:'';
  if(!list.length){
+  const who=title?`${escHtml(title)} `:'';
   return dayVal!=null
-   ?`보유 중인 포지션이 없습니다.\n📅 오늘 실현 PnL: <b>${fmtSigned(dayVal)}</b>${note}`
-   :'보유 중인 포지션이 없습니다.';
+   ?`${who}보유 중인 포지션이 없습니다.\n📅 오늘 실현 PnL: <b>${fmtSigned(dayVal)}</b>${note}`
+   :`${who}보유 중인 포지션이 없습니다.`;
  }
  const sorted=[...list].sort((a,b)=>(Number(b?.unrealized)||0)-(Number(a?.unrealized)||0));
  const hasTotal=sorted.some(p=>p?.unrealized!=null&&Number.isFinite(Number(p.unrealized)));
  const totalVal=hasTotal?sorted.reduce((s,p)=>s+(Number(p?.unrealized)||0),0):null;
  const totalText=hasTotal?` · 합계 <b>${fmtSigned(totalVal)}</b>`:'';
- const lines=[`💼 <b>포지션 (${sorted.length}개)</b>${totalText}`];
+ const lines=[`💼 <b>${title?`${escHtml(title)} `:''}포지션 (${sorted.length}개)</b>${totalText}`];
  if(dayVal!=null){
   const combined=hasTotal?` · 미실현 포함 <b>${fmtSigned(dayVal+totalVal)}</b>`:'';
   lines.push(`📅 오늘 실현 <b>${fmtSigned(dayVal)}</b>${note}${combined}`);
@@ -483,34 +484,41 @@ export class AccountAlerts{
  }
 
  /** Periodic open-position PnL summary alert (one compact line per open position). */
- async checkPositionSummary({positions=[],dailyByDay=null,dailyPnlUSD=null,dailySettling=false,now=this.now(),force=false}={}){
+ async checkPositionSummary({positions=[],dailyByDay=null,dailyPnlUSD=null,dailySettling=false,now=this.now(),force=false,venue=null,title=null}={}){
+  // venue (user 2026-12-11 "bingX 때처럼 1분마다 현재 포지션 현황 보내주고"): another exchange's summary (Gate.io) with its
+  // own last-sent slot, same switch and period as the BingX one; without it the BingX fields below, as before.
+  const vs=venue?((this.store.venueSummaries??={})[venue]??={at:null,sig:null,total:null}):null;
+  const last=vs?{at:vs.at,sig:vs.sig,total:vs.total}:{at:this.store.lastPositionSummaryAt,sig:this.store.lastPositionSummarySig,total:this.store.lastPositionSummaryTotal};
   if(!force&&!this.store.positionSummaryAlerts)return {sent:false,reason:'DISABLED'};
   const list=Array.isArray(positions)?positions:[];
   if(!list.length)return {sent:false,reason:'NO_POSITIONS'};
   const intervalMs=(this.store.positionSummaryIntervalMin||ACCOUNT_ALERTS_DEFAULTS.positionSummaryIntervalMin)*60000;
   // One summary per clock slot (user 2026-12-06 "4시 42분 00초에 갱신되어야하는데 거의 4시 42분 50초"): due once a new
   // interval slot (KST-aligned minute / n minutes) has started, so it never drifts through the minute.
-  if(!force&&this.store.lastPositionSummaryAt!=null&&Math.floor(now/intervalMs)<=Math.floor(this.store.lastPositionSummaryAt/intervalMs))
+  if(!force&&last.at!=null&&Math.floor(now/intervalMs)<=Math.floor(last.at/intervalMs))
    return {sent:false,reason:'COOLDOWN'};
   const sig=list.map(p=>`${displaySymbol(p?.symbol||p?.venueSymbol||'')}|${String(p?.direction||p?.side||'').toUpperCase()}`).sort().join(',');
   const hasTotal=list.some(p=>p?.unrealized!=null&&Number.isFinite(Number(p.unrealized)));
   const total=hasTotal?list.reduce((s,p)=>s+(Number(p?.unrealized)||0),0):null;
   const minDelta=Number(this.store.positionSummaryMinDeltaUSD)||0;
   const heartbeatMs=Math.max(intervalMs,30*60000);
-  if(!force&&minDelta>0&&this.store.lastPositionSummaryAt!=null&&now-this.store.lastPositionSummaryAt<heartbeatMs
-   &&sig===this.store.lastPositionSummarySig&&total!==null&&this.store.lastPositionSummaryTotal!==null
-   &&Math.abs(total-this.store.lastPositionSummaryTotal)<minDelta){
+  if(!force&&minDelta>0&&last.at!=null&&now-last.at<heartbeatMs
+   &&sig===last.sig&&total!==null&&last.total!==null
+   &&Math.abs(total-last.total)<minDelta){
    return {sent:false,reason:'UNCHANGED'};
   }
   const dayKey=kstDay(now);
   const resolvedDayPnl=dailyPnlUSD!=null&&Number.isFinite(Number(dailyPnlUSD))
    ?Number(dailyPnlUSD)
    :(dailyByDay&&Number.isFinite(Number(dailyByDay[dayKey]))?Number(dailyByDay[dayKey]):null);
-  const text=formatPositionsSummary(list,{dailyPnlUSD:resolvedDayPnl,dailySettling:resolvedDayPnl!=null&&dailySettling===true});
+  const text=formatPositionsSummary(list,{dailyPnlUSD:resolvedDayPnl,dailySettling:resolvedDayPnl!=null&&dailySettling===true,title});
   await this.sendSummaryText(text);
-  this.store.lastPositionSummaryAt=now;
-  this.store.lastPositionSummarySig=sig;
-  this.store.lastPositionSummaryTotal=total;
+  if(vs)Object.assign(vs,{at:now,sig,total});
+  else{
+   this.store.lastPositionSummaryAt=now;
+   this.store.lastPositionSummarySig=sig;
+   this.store.lastPositionSummaryTotal=total;
+  }
   this.#save();
   return {sent:true,count:list.length,text};
  }

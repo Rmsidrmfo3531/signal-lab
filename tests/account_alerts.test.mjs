@@ -371,8 +371,9 @@ test('position summary goes once per clock minute and never drifts through the m
  now=Date.UTC(2026,11,6,7,42,40);assert.equal((await alerts.checkPositionSummary({positions,now})).reason,'COOLDOWN');
  assert.equal(sent.length,2);
 });
-test('server sends the position summary on a minute-aligned timer (:00 + 1 s) with a fresh venue read',async()=>{
+test('server sends the position summary on the minute (read from :57, send at :00) with a fresh venue read',async()=>{
  const src=(await import('node:fs')).readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
- assert.match(src,/scheduleAligned\(\(\)=>checkSummaryOnTheMinute\(\),\{periodMs:60000,offsetMs:1000\}\)/);
+ assert.match(src,/scheduleOnTheMinute\(\{\.\.\.bingxSummaryJob,periodMs:60000,leadMs:3000\}\)/);
+ assert.match(src,/if\(gateLive\)scheduleOnTheMinute\(\{\.\.\.gateSummaryJob,periodMs:60000,leadMs:3000\}\)/);
  assert.match(src,/snapshot\(realCopyPositions\(\),realScalpPositions\(\),\{freshAfter:Date\.now\(\)-500\}\)/);
 });

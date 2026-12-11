@@ -165,9 +165,10 @@ export function createVenuePositionsReader({read,markOf=()=>null,now=()=>Date.no
  return {
   cachedRows(){return Array.isArray(rows)?rows:[]},
   // freshAfter (a time): the list must come from a read started at or after it (a stream fill just arrived), past the cache.
-  async snapshot(copyPositions=[],scalpPositions=[],{freshAfter=null}={}){
+  // cacheOnly: the last list as it stands, never a read and never a wait (the on-the-minute summary, user 2026-12-11).
+  async snapshot(copyPositions=[],scalpPositions=[],{freshAfter=null,cacheOnly=false}={}){
    const wait=async()=>{let t;await Promise.race([pending,new Promise(r=>{t=setTimeout(r,waitMs)})]);clearTimeout(t)};
-   try{
+   if(!cacheOnly)try{
     if(freshAfter!=null&&pending&&tried<freshAfter)await wait();
     if(!pending&&(tried===null||!(now()-tried<ttlMs)||freshAfter!=null&&tried<freshAfter))refresh();
     if(pending)await wait()}catch{}
