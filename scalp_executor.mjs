@@ -2900,6 +2900,15 @@ export class ScalpExecutor{
    p.hardStopPrice=Number(match.stopPrice)||target;
    p.hardStopVerifiedAt=now;
    if(id&&!p.stopIds.includes(id))p.stopIds.push(id);
+   // Extra copies of its own hard stop on the same lane (left by a loop that could not see them, BLESS 2026-12-11) go;
+   // the matched one stays. Only its own orders: a recorded id or its client id, never the user's manual stop.
+   const extra=ownStops.filter(o=>orderId(o)&&orderId(o)!==id).slice(0,20);
+   for(const o of extra){
+    const xid=orderId(o);
+    try{await this.client.cancelOrder(vs,xid);p.stopIds=p.stopIds.filter(x=>x!==xid)}
+    catch(e){this.#event('HARD_STOP_CANCEL_FAILED',{symbol:p.symbol,orderId:xid,reason:e?.code||e?.message});break}
+   }
+   if(extra.length)this.#event('HARD_STOP_DUPLICATES_CLEARED',{symbol:p.symbol,count:extra.length});
    this.#save();return true;
   }
   // If the user already has a manual closePosition stop on this lane and we have no own stop, BingX rejects a second stop with 110406.
@@ -2966,7 +2975,11 @@ export class ScalpExecutor{
   p.hardStopPrice=target;
   p.hardStopVerifiedAt=now;
   if(!p.stopIds.includes(id))p.stopIds.push(id);
-  if(old&&old!==id){try{await this.client.cancelOrder(vs,old)}catch{}}
+  if(old&&old!==id){
+   // A failed cancel used to pass in silence and leave the old stop open next to the new one; say so on the page and log.
+   try{await this.client.cancelOrder(vs,old)}
+   catch(e){this.#event('HARD_STOP_CANCEL_FAILED',{symbol:p.symbol,orderId:old,reason:e?.code||e?.message})}
+  }
   this.#event(old?'HARD_STOP_UPDATED':'HARD_STOP_PLACED',{symbol:p.symbol,direction:p.direction,price:target,roePct:this.config.hardStopRoePct});
   this.#save();return true;
  }
