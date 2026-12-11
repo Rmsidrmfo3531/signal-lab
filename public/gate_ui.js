@@ -116,7 +116,7 @@ const ymShift=(ym,n)=>{const [y,m]=ym.split('-').map(Number),d=new Date(Date.UTC
 const kstMonth=t=>new Date(t+9*3600000).toISOString().slice(0,7);
 export function gatePositionsHTML(s){
  const open=openOf(s);
- if(open.length)return open.map(p=>scalpPositionCardHTML(p,{allowClose:false,budget:null})).join('');
+ if(open.length)return open.map(p=>scalpPositionCardHTML(p,{allowClose:false,budget:null,venueLabel:'Gate.io'})).join('');
  return '<p class="empty-small">보유 중인 Gate.io 단타 포지션이 없습니다.</p>';
 }
 
