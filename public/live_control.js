@@ -564,7 +564,7 @@ export function pnlCalendarHTML(daily,{now=Date.now(),subtitle='거래소 기준
   const known=covered(c.date),v=known?c.value:null;
   const cls=['cal-cell',c.date===today?'cal-today':'',known?'':'cal-off',v>0?'cal-up':v<0?'cal-down':''].filter(Boolean).join(' ');
   const title=`${c.date}${v!==null?' '+usd(v):known?' · 거래 없음':resetDay&&c.date<resetDay?' · 초기화 이전':c.date<=today?' · 조회 전':''}`;
-  return `<span class="${cls}" title="${esc(title)}"${tint(v)}><b>${c.day===1?shortDay(c.date):c.day}</b>${v!==null?`<i class="${v?pnlClass(v):''}">${esc(calAmt(v))}</i>`:''}</span>`;
+  return `<span class="${cls}" title="${esc(title)}"${known?` data-cal-date="${esc(c.date)}"`:''}${tint(v)}><b>${c.day===1?shortDay(c.date):c.day}</b>${v!==null?`<i class="${v?pnlClass(v):''}">${esc(calAmt(v))}</i>`:''}</span>`;
  };
  const errorCode=/^[A-Z0-9_]{1,40}$/.test(daily.error||'')?daily.error:null;
  const errorLabel={NO_CLIENT:'실계좌 연결 설정 확인',HTTP_429:'거래소 요청 한도 초과',BAD_INCOME_RESPONSE:'손익 응답 형식 오류'}[errorCode]||errorCode;

@@ -2,8 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {gateIncomeRows,gateDailyRead,GATE_CLOSE_EVENTS} from '../gate_daily_pnl.mjs';
-import {gateDailyHTML} from '../public/gate_ui.js';
+import {gateIncomeRows,gateDailyRead,gateDayBreakdown,GATE_CLOSE_EVENTS} from '../gate_daily_pnl.mjs';
+import {gateDailyHTML,gateDayDetailHTML} from '../public/gate_ui.js';
 
 const S=1000,DAY=86400000;
 const T0=Date.parse('2026-12-10T00:00:00+09:00');
@@ -76,4 +76,32 @@ test('server: Gate calendar is read only, re-read after a Gate close, and served
  const ui=fs.readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
  assert.match(ui,/id="gateDaily"/);
  assert.match(fs.readFileSync(new URL('../updater.mjs',import.meta.url),'utf8'),/'gate_daily_pnl\.mjs'/);
+});
+
+test('a tapped calendar day by coin (user 2026-12-11 "만들기"): realized, fee, funding per coin for that KST day only',async()=>{
+ const day=Date.parse('2026-12-02T00:00:00+09:00')/1000,calls=[];
+ const client={async accountBook(q){calls.push(q);return [
+  {id:1,type:'pnl',contract:'BTC_USDT',change:'10',time:day+3600},
+  {id:2,type:'fee',contract:'BTC_USDT',change:'-0.17',time:day+3600},
+  {id:3,type:'fund',contract:'ETH_USDT',change:'-0.01',time:day+8*3600},
+  {id:4,type:'dnw',contract:'',change:'500',time:day+60},
+  {id:5,type:'pnl',contract:'BTC_USDT',change:'99',time:day-10}]}};
+ const d=await gateDayBreakdown(client,'2026-12-02',{now:Date.parse('2026-12-11T12:00:00+09:00')});
+ assert.equal(calls.length,1);
+ assert.equal(Number(calls[0].from),day);
+ assert.equal(d.netUSD,9.82);
+ assert.deepEqual(d.symbols.map(s=>[s.symbol,s.realizedUSD,s.feeUSD,s.fundingUSD,s.netUSD,s.closes]),
+  [['BTCUSDT',10,-0.17,0,9.83,1],['ETHUSDT',0,0,-0.01,-0.01,0]]);
+ await assert.rejects(()=>gateDayBreakdown(client,'2026-13-99'),{code:'INVALID_DATE'});
+ await assert.rejects(()=>gateDayBreakdown(client,'2027-01-01',{now:Date.parse('2026-12-11T00:00:00Z')}),{code:'INVALID_DATE'});
+ const html=gateDayDetailHTML(d);
+ assert.match(html,/2026-12-02 내역/);assert.match(html,/<b>BTC<\/b>/);assert.match(html,/실현 <b class="paper-profit">\+\$10\.00/);
+ assert.match(html,/data-gate-day-close/);
+ assert.match(gateDayDetailHTML({date:'2026-12-03',symbols:[]}),/기록이 없습니다/);
+ assert.match(gateDayDetailHTML({date:'2026-12-03',error:'HTTP_429'}),/읽지 못했습니다/);
+ assert.match(gateDailyHTML({daily:{at:Date.parse('2026-12-11T07:00:00Z'),since:Date.parse('2026-12-01T00:00:00+09:00'),byDay:{'2026-12-02':9.83}}},{now:Date.parse('2026-12-11T08:00:00Z')}),/data-cal-date="2026-12-02"/);
+ const page=fs.readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+ assert.match(page,/id="gateDayDetail"/);
+ const server=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
+ assert.match(server,/pathname==='\/api\/real\/gate\/daily-pnl\/day'&&req\.method==='GET'/);
 });
