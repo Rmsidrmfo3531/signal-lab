@@ -970,7 +970,8 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
  const gKey=SCALP_GATE_EXEC.mode==='TESTNET'?(process.env.GATEIO_TESTNET_API_KEY||process.env.GATEIO_API_KEY):process.env.GATEIO_API_KEY;
  const gSec=SCALP_GATE_EXEC.mode==='TESTNET'?(process.env.GATEIO_TESTNET_API_SECRET||process.env.GATEIO_API_SECRET):process.env.GATEIO_API_SECRET;
  if(gKey&&gSec){
-  const gateTrade=new GateTradeClient({apiKey:gKey,secret:gSec,mode:SCALP_GATE_EXEC.mode,now:venueNow('GATEIO')});
+  // venueNow lives inside liveClients(); the Gate.io clock offset is read here directly (a ReferenceError stopped the server at start-up).
+  const gateTrade=new GateTradeClient({apiKey:gKey,secret:gSec,mode:SCALP_GATE_EXEC.mode,now:()=>Date.now()+(venueQuotes.clients.GATEIO?.clockOffsetMs||0)});
   const gateAdapter=new GateScalpAdapter({tradeClient:gateTrade,market:venueQuotes.clients.GATEIO});
   scalpGateExec=new ScalpExecutor({config:SCALP_GATE_EXEC,client:gateAdapter,
    fileName:'scalp-store-gate.json',journalFileName:'scalp-journal-gate.jsonl',signalsFileName:'scalp-signals-gate.jsonl',
