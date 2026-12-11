@@ -1052,6 +1052,8 @@ export class ScalpExecutor{
   // When TRADER_LADDER first ran here (ready_check.mjs counts only its trades from then on): written once, kept.
   if(this.#management()===SCALP_MANAGEMENTS.LADDER&&!(Number(this.store.managementSince[SCALP_MANAGEMENTS.LADDER])>0))this.store.managementSince[SCALP_MANAGEMENTS.LADDER]=this.now();
   this.armed=false;this.entryRevision=0;this.reserved=new Set();this.reservedDirections=new Map();this.universe=[];this.universeAt=0;this.trendCache=new Map();this.lastScanBucket=null;this.lastScan=null;
+  // 오늘 검사한 종목 (user 2026-12-11 "추가"): the coins read in a 5m scan since 00:00 KST (or since the server started), display only.
+  this.coverage={day:null,since:null,symbols:new Set()};
   this.reversalWatch=new Map();this.pumpWatch=new Map();this.quickQueue=new Map();this.crimeQueue=[];
   this.wyckoffCache=new Map();this.catalystCache=new Map();
   this.scanning=false;this.reconciling=false;this.lastReconcileAt=0;this.cooldownUntil=0;this.funds=null;
@@ -1290,6 +1292,19 @@ export class ScalpExecutor{
   }
   return [...order].sort((a,b)=>{const x=rank.get(a),y=rank.get(b);return x.tier-y.tier||(x.tier===1?y.move-x.move:0)||x.i-y.i});
  }
+ /** Display only: remembers that a coin was read in a 5m scan today (KST); nothing reads it for a decision. */
+ #markChecked(symbol){
+  const now=this.now(),day=kstDay(now);
+  if(this.coverage.day!==day)this.coverage={day,since:now,symbols:new Set()};
+  this.coverage.symbols.add(symbol);
+ }
+ /** 오늘 검사한 종목: coins of the current universe read in a 5m scan today, out of the universe. */
+ coverageStatus(){
+  const c=this.coverage,today=kstDay(this.now()),total=this.universe.length;
+  if(c.day!==today)return {day:today,since:null,checked:0,total};
+  let checked=0;for(const u of this.universe)if(c.symbols.has(u.symbol))checked++;
+  return {day:today,since:c.since,checked,total};
+ }
  #barAlert(row){try{this.onBarAlert?.(row)}catch{}}
  async #refreshUniverse(now){
   if(this.universe.length&&now-this.universeAt<this.config.universeRefreshMs)return;
@@ -1383,7 +1398,7 @@ export class ScalpExecutor{
     st.restBars++;
     }
     const candleSeenAt=this.now();st.readMs=(st.readMs||0)+(candleSeenAt-candleReqAt);let confirmReqAt=null,confirmDoneAt=null;
-    st.checked++;
+    st.checked++;this.#markChecked(u.symbol);
     // Unified 2.5%+ score gate (40-coin backtest: 2.5~3.5% setups scoring >=65 achieved 100% WR without 4H/1D zone gating).
     // Respects explicit SCALP_ZONE_SIGNALS=off; falls back to legacy ZONE_REVERSAL + 4H/1D zone check when minScore===0 or scoreUnifiedMove===false.
     const unifiedScoreMove=Number(this.config.minScore)>0&&this.config.scoreUnifiedMove!==false;
@@ -5061,7 +5076,7 @@ export class ScalpExecutor{
    pumpQuickQueue:[...this.quickQueue.values()].map(q=>({symbol:q.symbol,direction:q.direction,alertAt:q.alertAt})),
    // 취소 대기 per coin (no order ids): new entries on these coins wait until the venue no longer lists the orders.
    pendingCancels:[...this.store.pendingCancels.reduce((m,x)=>{const k=x.symbol||x.venueSymbol,g=m.get(k)||{symbol:k,count:0,since:x.at};g.count++;g.since=Math.min(g.since,x.at);m.set(k,g);return m},new Map()).values()],
-   universe:{count:this.universe.length,watchlist:this.config.watchlist,refreshedAt:this.universeAt||null,top:this.universe.slice(0,12).map(u=>u.symbol)},lastScan:this.lastScan,funds:this.funds,dailyStop:this.store.dailyStop,dayStopPaused:this.store.dayStopPaused===true,
+   universe:{count:this.universe.length,watchlist:this.config.watchlist,refreshedAt:this.universeAt||null,top:this.universe.slice(0,12).map(u=>u.symbol)},lastScan:this.lastScan,coverage:this.coverageStatus(),funds:this.funds,dailyStop:this.store.dailyStop,dayStopPaused:this.store.dayStopPaused===true,
    blockedKo:scalpReasonKo(this.#blocked()),positions:this.store.open.map(({steps,exchangePosition,marketExit,...p})=>({...p,...(marketExit?{marketExitPending:true}:{}),details:scalpPositionDetails({...p,steps,exchangePosition},this.now(),this.config.venue||'BINGX'),...(isLadder(p)?{ladderView:this.#ladderView(p)}:{})})),
    closed:this.store.closed.slice(-SCREEN_CLOSED).reverse().map(({steps,exchangePosition,...x})=>{const partialSplit=x.partialSplit??scalpPartialSplit(x);return {...x,adds:scalpAddCount({steps,...x}),margin:scalpMargin(x),closeReasonKo:scalpCloseReasonLabel(x),...(partialSplit?{partialSplit}:{})}}),stats:this.stats(),
    scoreSummary:this.#scoreSummary(),
