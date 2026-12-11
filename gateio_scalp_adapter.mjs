@@ -19,6 +19,18 @@ export function gateClientText(clientOrderId){
  return 't-'+clean.slice(-26);
 }
 
+/** The Gate.io real-account scalp's default capital cap in USDT (user 2026-12-11 "$300"). */
+export const GATE_LIVE_CAPITAL_CAP_DEFAULT=300;
+
+/** The Gate.io scalp's files. LIVE keeps its own store, journal and signal log, so the testnet's open positions, history and
+ * daily stop never carry over to the real account when SCALP_GATE_MODE changes (and back). TESTNET keeps the names it had. */
+export function gateScalpFiles(mode){
+ const live=String(mode||'').toUpperCase()==='LIVE';
+ return live
+  ?{fileName:'scalp-store-gate-live.json',journalFileName:'scalp-journal-gate-live.jsonl',signalsFileName:'scalp-signals-gate-live.jsonl'}
+  :{fileName:'scalp-store-gate.json',journalFileName:'scalp-journal-gate.jsonl',signalsFileName:'scalp-signals-gate.jsonl'};
+}
+
 /** Dedicated opt-in Gate.io scalp config (default OFF).
  * LIVE requires BOTH SCALP_GATE_MODE=LIVE AND SCALP_GATE_CONFIRM=REAL_MONEY_SCALP. */
 export function scalpGateExecConfig(env=process.env){
@@ -37,7 +49,8 @@ export function scalpGateExecConfig(env=process.env){
   mode,
   refused,
   allowLive:mode==='LIVE',
-  balanceCapUSD:n('SCALP_GATE_CAPITAL_CAP_USD',mode==='LIVE'?0:base.balanceCapUSD,0,1e7),
+  // LIVE: $300 by default (user 2026-12-11 "$300", the first real-money trial on Gate.io); SCALP_GATE_CAPITAL_CAP_USD=0 = no cap.
+  balanceCapUSD:n('SCALP_GATE_CAPITAL_CAP_USD',mode==='LIVE'?GATE_LIVE_CAPITAL_CAP_DEFAULT:base.balanceCapUSD,0,1e7),
   maxMarginPct:n('SCALP_GATE_MAX_MARGIN_PCT',mode==='LIVE'?20:base.maxMarginPct,1,50),
   maxTotalMarginPct:n('SCALP_GATE_MAX_TOTAL_MARGIN_PCT',mode==='LIVE'?60:base.maxTotalMarginPct,1,95),
   maxOpen:n('SCALP_GATE_MAX_OPEN',mode==='LIVE'?3:base.maxOpen,0,200),

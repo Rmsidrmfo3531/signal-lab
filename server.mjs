@@ -14,7 +14,7 @@ import {copyEventText} from './copy_telegram.mjs';
 import {compareTradfi} from './scalp_tradfi_replay.mjs';
 import {testnetTradfiUniverse,gateTradfiUniverse} from './scalp_tradfi.mjs';
 import {ScalpExecutor,scalpExecConfig,scalpLiveExecConfig,scalpLiveConfigSummary,SCALP_MAX_CLOSED} from './scalp_executor.mjs';
-import {GateScalpAdapter,scalpGateExecConfig,gateTestnetCapUSD} from './gateio_scalp_adapter.mjs';
+import {GateScalpAdapter,scalpGateExecConfig,gateTestnetCapUSD,gateScalpFiles} from './gateio_scalp_adapter.mjs';
 import {scalpEventText} from './scalp_telegram.mjs';
 import {scalpReportFiles,scalpLatencyReport} from './scalp_journal.mjs';
 import {PumpAlertBook,pumpAlertEndpoint} from './pump_alert.mjs';
@@ -471,7 +471,9 @@ async function readRealFunds(maxAgeMs=30000){
 // Built before the post-update re-arm below reads it (audit 2026-11-23: it was still null there).
 if(COPY.mode==='LIVE'||SCALP_LIVE_EXEC.mode==='LIVE')realSafety=new RealAccountGuard({
  directory:storage.dir,
- onTrip:()=>{if(copyTrader?.armed)copyTrader.disarm();if(scalpLiveExec?.armed)scalpLiveExec.disarm('DAILY_LOSS_CIRCUIT_BREAKER')},
+ // The Gate.io real-account scalp stops with them (its entries already wait on isTripped() through its gate). Read in a try:
+ // scalpGateExec is declared further down (a ReferenceError at start-up once stopped the server).
+ onTrip:()=>{if(copyTrader?.armed)copyTrader.disarm();if(scalpLiveExec?.armed)scalpLiveExec.disarm('DAILY_LOSS_CIRCUIT_BREAKER');try{if(scalpGateExec?.armed&&SCALP_GATE_EXEC.mode==='LIVE')scalpGateExec.disarm('DAILY_LOSS_CIRCUIT_BREAKER')}catch{}},
  sendText:text=>sendTradeTelegram(text),
  log:(...a)=>console.log('[REAL_SAFETY]',...a),
 });
@@ -1023,7 +1025,8 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
   // name a different Binance coin.
   const gateIsTradfi=symbol=>gateTradfiSymbols.has(symbol);
   scalpGateExec=new ScalpExecutor({config:SCALP_GATE_EXEC,client:gateAdapter,
-   fileName:'scalp-store-gate.json',journalFileName:'scalp-journal-gate.jsonl',signalsFileName:'scalp-signals-gate.jsonl',
+   // TESTNET and LIVE keep separate files (gateScalpFiles): the testnet's positions and history never reach the real account.
+   ...gateScalpFiles(SCALP_GATE_EXEC.mode),
    tradfiUniverse:gateTestnet?async(contracts,tickers)=>{
     const result=gateTradfiUniverse(contracts,tickers);
     gateTradfiSymbols=new Set([...contracts.values()].filter(c=>c?.tradfi).map(c=>c.symbol));
@@ -2398,7 +2401,7 @@ function reportLedgers(){
  return {copyLive:pack('copy-store-live.json','LIVE'),manualLive:pack(MANUAL_LEDGER_FILE,'LIVE'),copyTestnet:pack('copy-store.json','TESTNET'),scalp:pack('scalp-store.json',null),scalpLive:pack('scalp-store-live.json',null),
   // scalpGate: the Gate.io scalp ledger (scalp-store-gate.json; user 2026-12-11 "테스트넷 먼저" — the Gate.io testnet is watched
   // for a few days in the daily check). Null while Gate.io has never run.
-  scalpGate:pack('scalp-store-gate.json',null)};
+  scalpGate:pack(gateScalpFiles(SCALP_GATE_EXEC.mode).fileName,null)};
 }
 // Exact results from BingX itself (user 2026-11-17 "수익률이 얼마인지 정확하게"): income + balance of the real
 // account (copy) and the testnet account, since the dates below (KST); read-only.
@@ -4124,7 +4127,7 @@ const server=http.createServer(async(req,res)=>{
     const r=live.deleteRecord(String(body.key||''));return response(res,r.ok?200:409,r);
    }
    // 긴급 정지 also switches the Gate.io testnet scalp off, like the BingX testnet scalp (user 2026-12-11 "둘 다 맞추기").
-   if(pathname==='/api/live/kill'){const st=live.kill('MANUAL');if(LIVE.mode!=='LIVE')scalpExec.disarm('KILL_SWITCH');scalpLiveExec?.disarm('KILL_SWITCH');if(scalpGateExec&&SCALP_GATE_EXEC.mode==='TESTNET')scalpGateExec.disarm('KILL_SWITCH');return response(res,200,st)}
+   if(pathname==='/api/live/kill'){const st=live.kill('MANUAL');if(LIVE.mode!=='LIVE')scalpExec.disarm('KILL_SWITCH');scalpLiveExec?.disarm('KILL_SWITCH');scalpGateExec?.disarm('KILL_SWITCH');return response(res,200,st)}
    if(pathname==='/api/live/test-order'){
     // TESTNET only: a small DOGE long through the real order path, closed after a few seconds
     // (DOGE: fine lot steps, so a small unit still splits into three targets and adds).
