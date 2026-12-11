@@ -47,6 +47,7 @@
 // earlier alternative and row stay as they were; the version bump replaces today's report once after the deploy (catch-up).
 import fs from 'node:fs';
 import path from 'node:path';
+import {buildStudyPool,runStrategyStudy,STUDY_DIMS} from './strategy_study.mjs';
 import {scoreScalpSetup,scalpScoreGrade,SCALP_SCORE_DEFAULTS,SCALP_SCORE_TIERS,SCALP_SCORE_TIER_MULTS} from './scalp_reversal.mjs';
 import {WHALE_ZONE_RULE} from './whale_zones.mjs';
 import {TRADER_LADDER,SCALP_MANAGEMENTS,atrPct,ladderSpacing,ladderTpPrice,shouldDelayLadderAdd,ladderHoldDeadline,ladderReserve} from './scalp_ladder.mjs';
@@ -246,6 +247,8 @@ export function replayCapitalUSD(cfg){
  const m=pos(cfg?.maxMarginPct),s=pos(cfg?.capShare);
  return m&&s?+(REPLAY_BASE_BUDGET_USD/(m/100*s)).toFixed(4):null;
 }
+/** The longest hold the study's settings use (its maxHoldMin values and the package's), for the bar windows. */
+const STUDY_DIMS_MAXHOLD=base=>({a:Math.max(...STUDY_DIMS.maxHoldMin),b:Number(base?.maxHoldMin)||0});
 /** v11: the ladder units with the first step x mult (the later steps unchanged). */
 export const firstStepUnits=(steps,mult)=>steps.map((u,i)=>i===0?+(u*mult).toFixed(4):u);
 /** The v5 risk-reduction alternatives (smaller size / earlier final line), listed again with their risk in the digest. */
@@ -1384,6 +1387,9 @@ export class DailyBacktestScheduler{
   // Memory record of each run (status().lastRunMemory, latest.json memory.dailyBacktest): the process memory at every phase
   // and every memorySampleMs while it waits on reads; 0 = the phase marks only, null = off. Never in the report.
   memorySampleMs=5000,
+  // Strategy study (strategy_study.mjs, replay only): {enabled, options}. Off unless set (the server turns it on). It runs after
+  // the report and its messages, on its own extra reads, and is kept in status().lastStudy (latest.json), never in the report.
+  study=null,
  }={}){
   this.directory=directory;
   // The running code (server: the commit's display version), kept in the report as its baseline.
@@ -1401,6 +1407,7 @@ export class DailyBacktestScheduler{
   this.opts={...DAILY_BACKTEST_DEFAULTS,...options};
   this.log=log;
   this.memorySampleMs=memorySampleMs;
+  this.study=study&&study.enabled!==false?{maxRequests:500,...study}:null;
   this.running=false;
   this.progress=null;
   this.state=readJsonSafe(this.file,{lastRunDayKst:null,lastReport:null});
@@ -1426,6 +1433,7 @@ export class DailyBacktestScheduler{
    progress:this.running?this.progress:null,
    lastReport:this.state.lastReport||null,
    lastRunMemory:this.state.lastRunMemory||null,
+   lastStudy:this.state.lastStudy||null,
   };
  }
  /** The memory of the last run (and of the one running), for latest.json memory.dailyBacktest. */
@@ -1510,6 +1518,31 @@ export class DailyBacktestScheduler{
   return bars;
  }
 
+ /** The strategy study after the report: reads the pool's windows the bars do not already cover, then replays every setting
+  * (strategy_study.mjs), waiting for a scan and letting the event loop run between settings. */
+ async #runStudy({pool,base,bars,tNow,trigger}){
+  const O=this.opts;
+  this.progress={...this.progress,phase:'STUDY_FETCH'};
+  const postMs=Math.max(...Object.values(STUDY_DIMS_MAXHOLD(base)))*MIN+15*MIN;
+  const need=barWindows(pool.pool,{now:tNow,preWindowMs:O.preWindowMs,postMs}).filter(w=>{
+   const b=bars.get(w.symbol);if(!b?.length)return true;
+   const n=b.indexAtOrAfter(w.end)-b.indexAtOrAfter(w.start),expected=Math.max(1,(Math.min(w.end,b.lastT+BAR_MS)-w.start)/BAR_MS);
+   return b.firstT>w.start||b.lastT+BAR_MS<Math.min(w.end,tNow-10*MIN)||n<0.9*expected;
+  });
+  const fetchState={requests:0,failed:0,truncated:0,windows:need.length,windowsDone:0,symbols:new Set(need.map(w=>w.symbol)).size,aborted:false,gapMs:O.requestGapMs,maxRequests:this.study.maxRequests};
+  const saved=this.opts.maxRequests;this.opts.maxRequests=this.study.maxRequests;
+  let extra;try{extra=await this.#loadBars(need,fetchState)}finally{this.opts.maxRequests=saved}
+  for(const [sym,b] of extra){const old=bars.get(sym);bars.set(sym,old?.length?new PackedBars(normalizeBars([...old.bars(),...b.bars()])):b)}
+  extra.clear();
+  this.progress={...this.progress,phase:'STUDY'};
+  const idle=async()=>{await this.#waitIdle();await new Promise(r=>setImmediate(r))};
+  const study=await runStrategyStudy({pool:pool.pool,barsOf:sym=>bars.get(sym)||null,base,now:tNow,yieldFn:idle,options:this.study.options||{},label:base.name});
+  this.state.lastStudy={...study,trigger,poolExcluded:pool.excluded,fetch:fetchState};
+  this.#save();
+  this.log(`STRATEGY_STUDY ${study.ok?'OK':study.reason} settings=${study.run?.settings??0} reads=${fetchState.requests} ms=${study.run?.ms??0}`);
+  try{this.onReport(this.state.lastReport)}catch{}
+ }
+
  async runNow({notify=true,signals=null,trigger='MANUAL',markDay=true}={}){
   if(this.running)return {ok:false,reason:'ALREADY_RUNNING'};
   this.running=true;
@@ -1538,6 +1571,13 @@ export class DailyBacktestScheduler{
    const v8Cfg=v8ComparisonConfig(abcBase,pk.testnet);
    try{abcSel=selectRsiOffSignals(loaded.signals,abcBase,aSignals,O)}catch(e){abcSel={error:String(e?.message||e).slice(0,200)};this.log(`ABC_SELECT_FAILED ${abcSel.error}`)}
    try{v8Sel=selectReplaySignals(loaded.signals,v8Cfg,O)}catch(e){v8Sel={error:String(e?.message||e).slice(0,200)};this.log(`V8_SELECT_FAILED ${v8Sel.error}`)}
+   // Strategy study pool (replay only): made from the raw records here, run after the report. Its base is the Gate.io real
+   // account's config when the server gives one, else the real-account package.
+   let studyPool=null,studyBase=null;
+   if(this.study){
+    try{studyBase=raw.gate?ladderReplayConfig(raw.gate,{name:'gate'}):pk.live;studyPool=buildStudyPool(loaded.signals,studyBase,this.study.options||{})}
+    catch(e){studyPool=null;this.log(`STUDY_POOL_FAILED ${String(e?.message||e).slice(0,200)}`)}
+   }
    // The raw log records are not read after the selection (only their count): let go before the bars are read.
    const signalsLoaded=loaded.signals.length;
    mem?.mark('SIGNALS');
@@ -1743,6 +1783,10 @@ export class DailyBacktestScheduler{
     for(const part of [...splitTelegramText(formatDailyBacktestTelegram(report)),...splitTelegramText(formatExposureTelegram(report)),...splitTelegramText(formatAbcTelegram(report))]){
      try{await this.sendText(part)}catch(e){this.log(`SEND_FAILED ${e?.message||e}`)}
     }
+   }
+   if(studyPool?.pool?.length){
+    try{await this.#runStudy({pool:studyPool,base:studyBase,bars,tNow,trigger})}
+    catch(e){this.state.lastStudy={ok:false,at:tNow,trigger,error:String(e?.message||e).slice(0,200)};this.#save();this.log(`STUDY_FAILED ${this.state.lastStudy.error}`)}
    }
    return report;
   }finally{
