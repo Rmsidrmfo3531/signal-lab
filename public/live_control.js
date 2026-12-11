@@ -1047,6 +1047,15 @@ const SCALP_SCAN_PAUSE_KO=Object.freeze({
  KILL_SWITCH:'긴급 정지 중',
  UPDATING:'업데이트 중',
 });
+/** 오늘 검사한 종목 (user 2026-12-11 "추가"): how many coins of the scan list were read in a 5m scan today (KST), and from when
+ * (00:00, or the server's start when it started later in the day). A scan reads only the coins that moved, so this is not 100 % on a quiet day. */
+export function scanCoverageHTML(c){
+ const total=Number(c?.total)||0,checked=Math.max(0,Math.min(total,Number(c?.checked)||0));
+ if(!total)return '';
+ const since=Number(c?.since)>0?new Date(Number(c.since)).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour:'2-digit',minute:'2-digit',hour12:false}):null;
+ const pct=Math.round(checked/total*100);
+ return `<small class="tn-who" title="5분봉 검사는 최근 움직인 종목만 고릅니다. 한 번도 안 고른 종목은 그동안 급변이 없던 종목입니다.">오늘 한 번 이상 검사 <b>${esc(checked)}/${esc(total)}종목</b> (${esc(pct)}%)${since?` · ${esc(since)}부터`:''}${checked<total?` · 미검사 ${esc(total-checked)}종목`:''}</small>`;
+}
 /** Always-visible 5m scalp scan heartbeat bar on the testnet screen so the operator can verify scan health at a glance. */
 export function scalpScanStatusHTML(s,{now=Date.now()}={}){
  if(!s||s.mode!=='TESTNET'||!s.credentials)return '';
@@ -1061,7 +1070,7 @@ export function scalpScanStatusHTML(s,{now=Date.now()}={}){
   const failPart=ls.failed>0?` · <span class="live-warn-text">조회 실패 ${esc(ls.failed)}건${ls.lastFailure?` (${esc(ls.lastFailure)})`:''}</span>`:'';
   const errPart=ls.error?pauseKo?` · <small class="muted">직전 보류: ${esc(pauseKo)}</small>`:` · <span class="live-warn-text">오류: ${esc(ls.error)}</span>`:'';
   const rlPart=ls.rateLimited>0?` · <small class="muted">속도제한 재시도 ${esc(ls.rateLimited)}회</small>`:'';
-  return `<span class="tn-budget-nums">마지막 스캔 <b>${esc(tnWhen(ls.at))}</b> (${esc(ageTxt)}) · 검사 <b>${esc(checked)}${denom?`/${esc(denom)}`:''}종목</b> · 감지 ${esc(detected)}건 · 진입 ${esc(entered)}건${failPart}${errPart}${rlPart}</span>`;
+  return `<span class="tn-budget-nums">마지막 스캔 <b>${esc(tnWhen(ls.at))}</b> (${esc(ageTxt)}) · 검사 <b>${esc(checked)}${denom?`/${esc(denom)}`:''}종목</b> · 감지 ${esc(detected)}건 · 진입 ${esc(entered)}건${failPart}${errPart}${rlPart}</span>${scanCoverageHTML(s.coverage)}`;
  };
  if(!s.armed){
   return `<b class="copy-state off">○ 단타 5분 스캔 꺼짐</b>${ls?.at?scanSummary():'<span class="tn-who">활성화하면 5분봉 마감마다 자동 검사합니다</span>'}`;
