@@ -926,12 +926,12 @@ function positionOf(list,vs,direction,hedge=false){
  return {size:mine>0?mine:0,any:Math.abs(signed),signed,avg:pos(row?.avgPrice),mark:pos(row?.markPrice),unrealized:row?num(row.unrealizedProfit):null,row};
 }
 
-function scalpPositionDetails(p,now){
+function scalpPositionDetails(p,now,venue='BINGX'){
  const first=p.firstEntryPrice??p.scaleIn?.initialEntry??p.steps?.find(s=>s.kind==='OPEN')?.avg;
  const ticker=now-(p.markAt??0)<90000?pos(p.tickerPrice):null;
  const snapshot=p.exchangePosition;
  const position={size:p.size,entryPrice:p.avg,...(snapshot&&snapshot.size===p.size&&snapshot.entryPrice===p.avg?snapshot:{})};
- const view=livePositionView({...p,venue:'BINGX',firstEntryPrice:first,position,
+ const view=livePositionView({...p,venue:p.venue||venue,firstEntryPrice:first,position,
   quantity:{total:p.size,unit:'BASE_ASSET'}},{price:ticker,now});
 const a=p.scaleIn,repeat=a?.version===SCALP_REPEAT_SCALE_IN.version;
  const adds=isLadder(p)
@@ -2645,7 +2645,7 @@ export class ScalpExecutor{
   const slEnabled=fixedExit(det)?true:this.config.stopLossEnabled!==false;
   const twoPctMeta=det.twoPct?{...(det.twoPctMeta||{}),netRR:Number.isFinite(Number(plan.netRR))?+Number(plan.netRR).toFixed(2):det.twoPctMeta?.netRR??null,stopPrice:plan.stop,tp1Price:plan.targets?.length>=2?plan.targets[0]:null,tp2Price:plan.targets?.length>=2?plan.targets[1]:(plan.targets?.[0]??null),tpPrice:plan.targets?.at(-1)??null,splitPartial:plan.targets?.length>=2&&plan.parts?.[1]>0}:null;
   const sweepDivMeta=det.sweepDiv?{...(det.sweepDivMeta||{}),netRR:Number.isFinite(Number(plan.netRR))?+Number(plan.netRR).toFixed(2):2.0,stopPrice:plan.stop,tpPrice:plan.targets?.[0]??null}:null;
-  const p={id,strategy:SCALP_EXEC_STRATEGY,strategyProfile:SCALP_EXEC_STRATEGY,kind,trigger,...(det.boxRetest?{boxRetest:true}:{}),...(det.crime?{crime:{score:det.crime.score}}:{}),...((trigger===SCALP_TRIGGERS.PUMP||trigger===SCALP_TRIGGERS.PUMP_QUICK)&&this.cur?.pumpAlert?{pumpAlert:this.cur.pumpAlert}:{}),...(quickMeta?{pumpQuick:quickMeta}:{}),...(twoPctMeta?{twoPct:twoPctMeta}:{}),...(sweepDivMeta?{sweepDiv:sweepDivMeta}:{}),...(kind===SCALP_KINDS.ZONE&&this.cur?.zone?{zone:this.cur.zone}:{}),mode:this.execMode,venue:'BINGX',symbol:u.symbol,venueSymbol:vs,direction:d,hedge,...(otherSide?{otherSideSeen:true}:{}),interval:det.boxRetest?'1h':det.pumpQuick?'1m':det.sweepDiv?(det.interval||'4h'):det.twoPct?TWO_PCT_INTERVAL:'5m',
+  const p={id,strategy:SCALP_EXEC_STRATEGY,strategyProfile:SCALP_EXEC_STRATEGY,kind,trigger,...(det.boxRetest?{boxRetest:true}:{}),...(det.crime?{crime:{score:det.crime.score}}:{}),...((trigger===SCALP_TRIGGERS.PUMP||trigger===SCALP_TRIGGERS.PUMP_QUICK)&&this.cur?.pumpAlert?{pumpAlert:this.cur.pumpAlert}:{}),...(quickMeta?{pumpQuick:quickMeta}:{}),...(twoPctMeta?{twoPct:twoPctMeta}:{}),...(sweepDivMeta?{sweepDiv:sweepDivMeta}:{}),...(kind===SCALP_KINDS.ZONE&&this.cur?.zone?{zone:this.cur.zone}:{}),mode:this.execMode,venue:this.config.venue||'BINGX',symbol:u.symbol,venueSymbol:vs,direction:d,hedge,...(otherSide?{otherSideSeen:true}:{}),interval:det.boxRetest?'1h':det.pumpQuick?'1m':det.sweepDiv?(det.interval||'4h'):det.twoPct?TWO_PCT_INTERVAL:'5m',
    pattern:det.pattern,barAt:det.barAt,plannedEntry:det.entry,checkedPrice:plan.entry,driftPct:plan.driftPct,entry:plan.entry,stop:plan.stop,initialStop:plan.stop,targets:plan.targets,
    qty:plan.qty,initialQty:plan.qty,parts:plan.parts,targetCount:plan.targetCount,merged:plan.merged,leverage:plan.leverage,riskUSD:plan.riskUSD,initialRiskUSD:plan.riskUSD,marginUSD:plan.marginUSD,initialMarginUSD:plan.marginUSD,capitalBasisUSD:pos(equity)??null,netRR:plan.netRR,
    tickSize:tick,quantityStep:c.quantityStep,takerRate:plan.takerRate,evidence:det.evidence,status:'SUBMITTING',createdAt:this.now(),deadline:det.boxRetest?det.barAt+BOX_HOLD_HOURS*BOX_HOUR:quickMeta?this.now()+quickMeta.holdMin*60000:det.sweepDiv?this.now()+(this.config.sweepDivMaxHoldMs??72*3600_000):det.twoPct?this.now()+(this.config.twoPctMaxHoldMs??TWO_PCT_DEFAULTS.maxHoldMs):det.barAt+this.config.maxHoldMs,
@@ -5051,7 +5051,7 @@ export class ScalpExecutor{
    // 취소 대기 per coin (no order ids): new entries on these coins wait until the venue no longer lists the orders.
    pendingCancels:[...this.store.pendingCancels.reduce((m,x)=>{const k=x.symbol||x.venueSymbol,g=m.get(k)||{symbol:k,count:0,since:x.at};g.count++;g.since=Math.min(g.since,x.at);m.set(k,g);return m},new Map()).values()],
    universe:{count:this.universe.length,watchlist:this.config.watchlist,refreshedAt:this.universeAt||null,top:this.universe.slice(0,12).map(u=>u.symbol)},lastScan:this.lastScan,funds:this.funds,dailyStop:this.store.dailyStop,dayStopPaused:this.store.dayStopPaused===true,
-   blockedKo:scalpReasonKo(this.#blocked()),positions:this.store.open.map(({steps,exchangePosition,marketExit,...p})=>({...p,...(marketExit?{marketExitPending:true}:{}),details:scalpPositionDetails({...p,steps,exchangePosition},this.now()),...(isLadder(p)?{ladderView:this.#ladderView(p)}:{})})),
+   blockedKo:scalpReasonKo(this.#blocked()),positions:this.store.open.map(({steps,exchangePosition,marketExit,...p})=>({...p,...(marketExit?{marketExitPending:true}:{}),details:scalpPositionDetails({...p,steps,exchangePosition},this.now(),this.config.venue||'BINGX'),...(isLadder(p)?{ladderView:this.#ladderView(p)}:{})})),
    closed:this.store.closed.slice(-SCREEN_CLOSED).reverse().map(({steps,exchangePosition,...x})=>{const partialSplit=x.partialSplit??scalpPartialSplit(x);return {...x,adds:scalpAddCount({steps,...x}),margin:scalpMargin(x),closeReasonKo:scalpCloseReasonLabel(x),...(partialSplit?{partialSplit}:{})}}),stats:this.stats(),
    scoreSummary:this.#scoreSummary(),
    // The thresholds the last 고래 매물대 read used (alt-scaled purple edge, floor, bin, K, coverage), for the rule line.

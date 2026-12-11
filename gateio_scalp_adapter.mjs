@@ -4,6 +4,11 @@ import {scalpExecConfig,scalpLiveExecConfig,SCALP_LIVE_CONFIRM_TOKEN} from './sc
 import {canonicalSymbol} from './venue_market_data.mjs';
 
 const TRIGGER_PREFIX='tr:';
+// ScalpExecutor names a coin the BingX way ('BTC-USDT'): its universe filter, pump / sweep / box paths and held-symbol
+// checks all expect that form. Gate.io names the same contract 'BTC_USDT'. The adapter shows the executor the BingX form
+// and translates at the Gate.io boundary, both ways (a Gate.io name passes through unchanged).
+export const toGateContract=vs=>String(vs??'').replace(/-USDT$/,'_USDT');
+export const fromGateContract=vs=>String(vs??'').replace(/_USDT$/,'-USDT');
 const num=v=>v==null||String(v).trim()===''||!Number.isFinite(Number(v))?null:Number(v);
 const pos=v=>{const x=num(v);return x!==null&&x>0?x:null};
 
@@ -37,12 +42,13 @@ export function scalpGateExecConfig(env=process.env){
   maxTotalMarginPct:n('SCALP_GATE_MAX_TOTAL_MARGIN_PCT',mode==='LIVE'?60:base.maxTotalMarginPct,1,95),
   maxOpen:n('SCALP_GATE_MAX_OPEN',mode==='LIVE'?3:base.maxOpen,0,200),
   minScore:n('SCALP_GATE_MIN_SCORE',base.minScore,0,100),
-  universeSize:n('SCALP_GATE_UNIVERSE_SIZE',120,10,400),
-  // Gate.io has many thin micro-caps: enforce spread and pre-funding guards on both TESTNET and LIVE.
-  maxSpreadPct:n('SCALP_GATE_MAX_SPREAD_PCT',0.25,0,5),
-  preFundingWindowMin:n('SCALP_GATE_PRE_FUNDING_WINDOW_MIN',15,0,60),
-  preFundingExtremePct:n('SCALP_GATE_PRE_FUNDING_EXTREME_PCT',0.30,0,5),
-  pumpAlerts:false,pumpQuick:false,pumpQuickSides:[],sweepDivTrade:false,
+  // Same as the BingX scalp of the same mode (SCALP_* on TESTNET, SCALP_LIVE_* on LIVE) unless a SCALP_GATE_* value is set
+  // (user 2026-12-11 "아예 전부 똑같게"): universe, spread and pre-funding guards, and the strategy switches (pump alerts,
+  // pump quick entry, sweep divergence, crime radar) all follow the base config.
+  universeSize:n('SCALP_GATE_UNIVERSE_SIZE',base.universeSize,10,400),
+  maxSpreadPct:n('SCALP_GATE_MAX_SPREAD_PCT',base.maxSpreadPct,0,5),
+  preFundingWindowMin:n('SCALP_GATE_PRE_FUNDING_WINDOW_MIN',base.preFundingWindowMin,0,60),
+  preFundingExtremePct:n('SCALP_GATE_PRE_FUNDING_EXTREME_PCT',base.preFundingExtremePct,0,5),
  };
 }
 
@@ -60,16 +66,31 @@ export class GateScalpAdapter{
   this.mode=tradeClient.mode;
   this.venue='GATEIO';
   this.tickersCache={at:0,rows:[],byContract:new Map()};
+  this.viewCache={source:null,map:new Map()};
  }
 
- async contracts(){
-  return this.market.loadContracts();
+ /** The Gate.io contract list keyed by canonical symbol ('BTCUSDT'), each venueSymbol in the executor's form ('BTC-USDT');
+  * gateContract keeps the Gate.io name. With a symbol that is missing or not tradable in the cached copy (a listing or
+  * a suspension since the last read), the list is read again at once, at most once a minute (as BingX contractsFor). */
+ async contracts(symbol){
+  let map=await this.market.loadContracts();
+  if(symbol&&map.get(symbol)?.tradable!==true&&!(this.now()-(this.forcedContractsAt||0)<60000)){
+   this.forcedContractsAt=this.now();
+   try{map=await this.market.loadContracts({force:true})}catch{}
+  }
+  if(this.viewCache.source!==map){
+   const view=new Map();
+   for(const [k,c] of map)view.set(k,{...c,venueSymbol:fromGateContract(c.venueSymbol),gateContract:c.venueSymbol});
+   this.viewCache={source:map,map:view};
+  }
+  return this.viewCache.map;
  }
 
  async #contractFor(venueSymbol){
   const map=await this.market.loadContracts();
-  const canon=canonicalSymbol('GATEIO',venueSymbol)||venueSymbol;
-  return map.get(canon)||[...map.values()].find(c=>c.venueSymbol===venueSymbol)||null;
+  const gate=toGateContract(venueSymbol);
+  const canon=canonicalSymbol('GATEIO',gate)||venueSymbol;
+  return map.get(canon)||[...map.values()].find(c=>c.venueSymbol===gate)||null;
  }
 
  #multiplierOf(c){
@@ -109,7 +130,7 @@ export class GateScalpAdapter{
   const rawSize=num(row.size)??0;
   const signedBase=rawSize===0?0:(rawSize>0?1:-1)*this.#fromContracts(c,rawSize);
   return {
-   symbol:row.contract,
+   symbol:fromGateContract(row.contract),
    positionSide:'BOTH',
    positionAmt:String(signedBase),
    avgPrice:String(num(row.entry_price)??0),
@@ -124,9 +145,10 @@ export class GateScalpAdapter{
   const map=await this.market.loadContracts().catch(()=>new Map());
   const byVenue=new Map([...map.values()].map(c=>[c.venueSymbol,c]));
   if(venueSymbol){
+   const gate=toGateContract(venueSymbol);
    try{
-    const row=await this.tradeClient.position(venueSymbol);
-    const norm=this.#normPosition(row,byVenue.get(venueSymbol));
+    const row=await this.tradeClient.position(gate);
+    const norm=this.#normPosition(row,byVenue.get(gate));
     return norm&&Math.abs(Number(norm.positionAmt))>0?[norm]:[];
    }catch(e){
     if(String(e?.code||'')==='HTTP_404')return [];
@@ -160,7 +182,7 @@ export class GateScalpAdapter{
  }
 
  async setLeverage(venueSymbol,_side,lev){
-  return this.tradeClient.setCrossLeverage(venueSymbol,Math.max(1,Math.floor(Number(lev)||1)));
+  return this.tradeClient.setCrossLeverage(toGateContract(venueSymbol),Math.max(1,Math.floor(Number(lev)||1)));
  }
 
  #normOrder(o,c){
@@ -174,7 +196,7 @@ export class GateScalpAdapter{
   return {
    orderId:String(o.id),
    clientOrderId:o.text||undefined,
-   symbol:o.contract,
+   symbol:fromGateContract(o.contract),
    status,
    executedQty:String(executedQty),
    avgPrice:String(avgPrice),
@@ -188,7 +210,7 @@ export class GateScalpAdapter{
   const status=st==='open'?'NEW':(st==='finished'&&fin==='succeeded')?'FILLED':'CANCELED';
   return {
    orderId:TRIGGER_PREFIX+String(t.id),
-   symbol:t.initial?.contract,
+   symbol:t.initial?.contract==null?undefined:fromGateContract(t.initial.contract),
    status,
    closePosition:t.initial?.close===true?'true':'false',
    executedQty:'0',
@@ -197,7 +219,7 @@ export class GateScalpAdapter{
  }
 
  async placeOrder(params,{beforeSend}={}){
-  const vs=params.symbol;
+  const vs=toGateContract(params.symbol);
   const c=await this.#contractFor(vs);
   const type=String(params.type||'MARKET').toUpperCase();
   const side=String(params.side||'BUY').toUpperCase();
@@ -218,7 +240,7 @@ export class GateScalpAdapter{
     trigger:{strategy_type:0,price_type:1,price:stopPrice,rule},
    };
    const res=await this.tradeClient.placeTrigger(payload);
-   return {orderId:TRIGGER_PREFIX+String(res?.id),symbol:vs,status:'NEW',closePosition:isClose?'true':'false'};
+   return {orderId:TRIGGER_PREFIX+String(res?.id),symbol:fromGateContract(vs),status:'NEW',closePosition:isClose?'true':'false'};
   }
 
   const tifRaw=String(params.timeInForce||'').toUpperCase();
@@ -257,10 +279,10 @@ export class GateScalpAdapter{
  }
 
  async openOrders(venueSymbol){
-  const c=await this.#contractFor(venueSymbol);
+  const c=await this.#contractFor(venueSymbol),gate=toGateContract(venueSymbol);
   const [orders,triggers]=await Promise.all([
-   this.tradeClient.openOrders(venueSymbol).catch(()=>[]),
-   this.tradeClient.openTriggers(venueSymbol).catch(()=>[]),
+   this.tradeClient.openOrders(gate).catch(()=>[]),
+   this.tradeClient.openTriggers(gate).catch(()=>[]),
   ]);
   return [
    ...(Array.isArray(orders)?orders:[]).map(o=>this.#normOrder(o,c)).filter(Boolean),
@@ -274,10 +296,11 @@ export class GateScalpAdapter{
   if(Number(endTime)>0)q.to=String(Math.ceil(Number(endTime)/1000));
   const rows=await this.tradeClient.accountBook(q);
   const typeMap={pnl:'REALIZED_PNL',fee:'TRADING_FEE',fund:'FUNDING_FEE'};
+  const gate=symbol?toGateContract(symbol):null;
   return (Array.isArray(rows)?rows:[])
-   .filter(r=>typeMap[r?.type]&&(!symbol||!r.contract||r.contract===symbol||String(r.text||'').includes(symbol)))
+   .filter(r=>typeMap[r?.type]&&(!gate||!r.contract||r.contract===gate||String(r.text||'').includes(gate)))
    .map(r=>({
-    symbol:r.contract||symbol,
+    symbol:r.contract?fromGateContract(r.contract):symbol,
     incomeType:typeMap[r.type],
     income:String(num(r.change)??0),
     time:Math.round((num(r.time)||0)*1000),
@@ -289,10 +312,10 @@ export class GateScalpAdapter{
   if(this.tickersCache.rows.length&&this.now()-this.tickersCache.at<maxAgeMs)return this.tickersCache.rows;
   const raw=await this.market.tickers();
   const rows=[],byContract=new Map();
-  for(const r of raw){
-   if(!r?.contract)continue;
-   const row={symbol:r.contract,quoteVolume:String(num(r.volume_24h_settle)??num(r.volume_24h_quote)??0),lastPrice:String(num(r.last)??0),fundingRate:String(num(r.funding_rate)??0)};
-   rows.push(row);byContract.set(r.contract,row);
+  for(const r of Array.isArray(raw)?raw:[]){
+   if(!/^[A-Z0-9]{1,20}_USDT$/.test(String(r?.contract||'')))continue;
+   const row={symbol:fromGateContract(r.contract),quoteVolume:String(num(r.volume_24h_settle)??num(r.volume_24h_quote)??0),lastPrice:String(num(r.last)??0),fundingRate:String(num(r.funding_rate)??0)};
+   rows.push(row);byContract.set(row.symbol,row);
   }
   this.tickersCache={at:this.now(),rows,byContract};
   return rows;
@@ -300,6 +323,6 @@ export class GateScalpAdapter{
 
  async lastPrice(venueSymbol,maxAgeMs=15000){
   await this.tickerRows(maxAgeMs).catch(()=>{});
-  return pos(this.tickersCache.byContract.get(venueSymbol)?.lastPrice);
+  return pos(this.tickersCache.byContract.get(fromGateContract(venueSymbol))?.lastPrice);
  }
 }
