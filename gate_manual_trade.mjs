@@ -3,10 +3,13 @@
 //
 // It reuses the BingX panel's pure planner (planRealManualOrder: amount modes, tick / step rounding, the venue minimum,
 // available margin and TP / SL sides) and sends through the Gate.io adapter (gateio_scalp_adapter.mjs):
-//  - cross margin only (the adapter's Gate.io account mode), one-way (single) position mode only;
+//  - cross margin only (the adapter's Gate.io account mode); one-way (single) or hedge (dual) position mode (user
+//    2026-12-11 "쓴 적이 꽤나 있기 때문에 유지하려고 하는데"): in hedge mode the order and its TP / SL carry the side;
+//    hedge split (dual_plus) is refused. In hedge mode the leverage is not changed while the coin holds a position;
 //  - market or limit (Post-Only optional); no "maker first" (BingX only);
 //  - TP / SL only with a market order: after the fill, Gate.io price orders that close the whole position;
-//  - refused on a coin the Gate.io scalp holds (one-way: the order would merge into the scalp's position);
+//  - refused on a coin the Gate.io scalp holds (one-way: the order would merge into the scalp's position; hedge: the two
+//    sides share one leverage and the scalp's manual-first checks read the whole coin);
 //  - one order's margin is capped at the Gate.io scalp's capital cap ($300 by default, SCALP_GATE_CAPITAL_CAP_USD);
 //  - never sent without the confirmation token and the switch on. 전체 정지 turns the switch off.
 import fs from 'node:fs';
@@ -108,23 +111,31 @@ export async function executeGateManualOrder({
  if(type==='LIMIT'&&(hasTp||hasSl))throw err('GATE_TPSL_MARKET_ONLY','Gate 지정가 주문에는 TP/SL을 함께 걸 수 없습니다. 시장가로 주문하거나, 체결 후 손절을 따로 거세요',400);
  const {contract:c}=await gateContractOf(adapter,symbol);
  if(scalpHeld.has(c.symbol)||scalpHeld.has(c.venueSymbol))
-  throw err('GATE_SCALP_HOLDS',`Gate 단타가 ${displaySymbol(c.symbol)} 포지션을 들고 있어 수동 주문을 넣지 않습니다 (Gate는 단방향이라 단타 포지션에 합쳐집니다)`,409);
+  throw err('GATE_SCALP_HOLDS',`Gate 단타가 ${displaySymbol(c.symbol)} 포지션을 들고 있어 수동 주문을 넣지 않습니다`,409);
  const [bal,mark,lev]=await Promise.all([
   adapter.balance(),
   adapter.lastPrice(c.venueSymbol,3000).catch(()=>null),
   adapter.leverage(c.venueSymbol).catch(()=>null),
  ]);
- if(bal?.inDualMode)throw err('GATEIO_DUAL_MODE_UNSUPPORTED','Gate.io 계정이 양방향(헤지) 모드입니다. 단방향 모드에서만 주문합니다',409);
+ // One-way or hedge (dual): read fresh; hedge split (dual_plus) or an unreadable mode refuses the order.
+ let hedge;
+ try{hedge=(await adapter.positionMode())?.dualSidePosition===true}
+ catch(e){throw err('GATEIO_POSITION_MODE_UNSUPPORTED',`Gate.io 계정의 포지션 모드를 지원하지 않거나 읽지 못했습니다 (${e?.code||e?.message||'오류'}). 단방향 또는 양방향(헤지) 모드에서 주문합니다`,409)}
  const plan=planRealManualOrder({
   side,orderType:type,amountMode,amount,price,leverage,marginMode:'CROSSED',
   tpPrice:hasTp?tpPrice:null,slPrice:hasSl?slPrice:null,makerFirst:false,postOnly,
   contract:{...c,minNotionalUSDT:0,makerFeeRate:0.0002,takerFeeRate:0.0005},
   markPrice:mark,availableUSD:bal?.available??null,maxLeverage:pos(lev?.maxLongLeverage)??20,maxMarginUSD,
  });
- await adapter.setLeverage(c.venueSymbol,plan.side,plan.leverage);
+ const lane=hedge?{positionSide:plan.side}:{};
+ try{await adapter.setLeverage(c.venueSymbol,hedge?plan.side:'BOTH',plan.leverage)}
+ catch(e){
+  if(e?.code==='GATE_HEDGE_LEVERAGE_LOCKED')throw err('GATE_HEDGE_LEVERAGE_LOCKED',`${displaySymbol(c.symbol)}에 열린 포지션이 있어 레버리지를 ${plan.leverage}배로 바꾸지 않습니다. 양방향 모드에서는 두 방향이 레버리지 하나를 같이 씁니다. 지금 레버리지와 같은 배수로 주문하세요`,409);
+  throw e;
+ }
  const cid=String(clientId||('gm'+Date.now().toString(36)+Math.random().toString(36).slice(2,6)));
  const res=await adapter.placeOrder({
-  symbol:c.venueSymbol,side:plan.orderSide,type:plan.orderType,quantity:String(plan.qty),
+  symbol:c.venueSymbol,side:plan.orderSide,...lane,type:plan.orderType,quantity:String(plan.qty),
   ...(plan.orderType==='LIMIT'?{price:String(plan.limitPrice),timeInForce:plan.postOnly?'PostOnly':'GTC'}:{}),
   clientOrderId:cid,
  });
@@ -135,7 +146,7 @@ export async function executeGateManualOrder({
  for(const [kind,px,orderTypeName] of [['SL',plan.slPrice,'STOP_MARKET'],['TP',plan.tpPrice,'TAKE_PROFIT_MARKET']]){
   if(px==null||plan.orderType!=='MARKET')continue;
   try{
-   const t=await adapter.placeOrder({symbol:c.venueSymbol,side:closeSide,type:orderTypeName,stopPrice:String(px),closePosition:'true'});
+   const t=await adapter.placeOrder({symbol:c.venueSymbol,side:closeSide,...lane,type:orderTypeName,stopPrice:String(px),closePosition:'true'});
    protect.push({kind,price:px,orderId:t?.orderId??null});
   }catch(e){protectErrors.push(`${kind} ${px}: ${e?.code||e?.message||'실패'}`)}
  }

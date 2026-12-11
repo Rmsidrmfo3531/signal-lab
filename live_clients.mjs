@@ -193,6 +193,9 @@ export class GateTradeClient{
  position(contract){return this.request('GET','/futures/usdt/positions/'+encodeURIComponent(contract))}
  /** Cross margin: leverage=0 with cross_leverage_limit = the cross leverage. */
  setCrossLeverage(contract,leverage){return this.request('POST','/futures/usdt/positions/'+encodeURIComponent(contract)+'/leverage',{query:{leverage:'0',cross_leverage_limit:String(leverage)}})}
+ /** Hedge (dual) mode: the two sides of one contract, and their cross leverage (one value for both sides). */
+ dualPositions(contract){return this.request('GET','/futures/usdt/dual_comp/positions/'+encodeURIComponent(contract))}
+ setDualCrossLeverage(contract,leverage){return this.request('POST','/futures/usdt/dual_comp/positions/'+encodeURIComponent(contract)+'/leverage',{query:{leverage:'0',cross_leverage_limit:String(leverage)}})}
  placeOrder(order,{beforeSend}={}){return this.request('POST','/futures/usdt/orders',{body:order,beforeSend})}
  getOrder(id){return this.request('GET','/futures/usdt/orders/'+encodeURIComponent(id))}
  cancelOrder(id){return this.request('DELETE','/futures/usdt/orders/'+encodeURIComponent(id))}

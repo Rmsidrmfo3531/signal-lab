@@ -4,9 +4,13 @@
 // with close:true). Nothing here opens or adds to a position, so the $300 cap of the Gate.io scalp is not involved.
 //
 // Positions the Gate.io scalp holds are tagged origin 'scalp' and refused here: the scalp keeps its own TP / stop /
-// max-hold management, and the trailing manager skips them too (real_trailing.mjs). Gate.io is one-way only (one
-// position per coin), so a manual trade on a coin the scalp holds merges into the scalp's position and is left alone.
+// max-hold management, and the trailing manager skips them too (real_trailing.mjs). Origins are told by coin, so on a
+// hedge (dual) account a manual position on the other side of a coin the scalp holds is left alone too.
+//
+// Hedge (dual) mode (user 2026-12-11 "쓴 적이 꽤나 있기 때문에 유지하려고 하는데"): a position row states its side
+// (positionSide LONG / SHORT) and every order for it carries that side, so the adapter closes that side only.
 import {normalizeVenuePosition} from './venue_positions.mjs';
+import {gatePositionModeOf,gateOrderLane} from './gateio_scalp_adapter.mjs';
 import {roundDecimalToStep} from './decimal_grid.mjs';
 import {feeNetBreakevenPrice,REAL_TRAILING_DEFAULTS} from './real_trailing.mjs';
 import {displaySymbol} from './public/symbol_display.js';
@@ -16,6 +20,8 @@ const pos=v=>{const n=num(v);return n!==null&&n>0?n:null};
 const ACTIONS=['CLOSE_ALL','CLOSE_HALF','BREAKEVEN_STOP','SET_STOP_LOSS','TRAIL_STOP','CANCEL_STOP'];
 const fromGate=c=>String(c||'').replace('_','-');
 const fail=(status,error,message)=>({ok:false,status,error,message});
+/** {positionSide} of a hedge-mode position (LONG / SHORT), nothing for a one-way one. */
+const laneOf=p=>p?.positionSide==='LONG'||p?.positionSide==='SHORT'?{positionSide:p.positionSide}:{};
 
 /** Gate.io adapter rows (BingX form, venue_positions.mjs) -> normalized positions. A cross position whose leverage the
  * venue does not report falls back to the venue's margin, so its ROE can still be worked out. */
@@ -37,14 +43,18 @@ export function tagGateOrigins(positions,scalpHeld=new Set()){
 }
 
 /** Open orders and price (trigger) orders of the Gate.io account, in the shape real_trailing.mjs reads (side, type,
- * reduceOnly, closePosition), so a user TP / SL on a position keeps the trailing off it. Throws when unreadable. */
+ * reduceOnly, closePosition), so a user TP / SL on a position keeps the trailing off it. Throws when unreadable.
+ * Hedge (dual) mode: each order states the side it belongs to (gateOrderLane); one it does not tell, or any order while
+ * the mode cannot be read, stays BOTH, which counts on either side (fail safe: the position stays protected). */
 export async function listGateOpenOrders(tradeClient){
- const [orders,triggers]=await Promise.all([tradeClient.openOrders(),tradeClient.openTriggers()]);
+ const [orders,triggers,account]=await Promise.all([tradeClient.openOrders(),tradeClient.openTriggers(),
+  typeof tradeClient.account==='function'?tradeClient.account().catch(()=>null):null]);
+ const hedge=gatePositionModeOf(account)==='dual',laneFor=o=>hedge?gateOrderLane(o)??'BOTH':'BOTH';
  const out=[];
  for(const o of Array.isArray(orders)?orders:[]){
   const size=num(o?.size);if(!o?.contract||!size)continue;
   out.push({orderId:String(o.id),venueSymbol:fromGate(o.contract),symbol:fromGate(o.contract).replace('-',''),
-   side:size>0?'BUY':'SELL',positionSide:'BOTH',type:'LIMIT',price:pos(o.price),stopPrice:null,
+   side:size>0?'BUY':'SELL',positionSide:laneFor(o),type:'LIMIT',price:pos(o.price),stopPrice:null,
    reduceOnly:o.is_reduce_only===true||o.reduce_only===true,closePosition:o.is_close===true||o.close===true,
    clientOrderId:o.text?String(o.text).slice(0,64):null,sizeContracts:Math.abs(size),time:num(o.create_time)?Math.round(num(o.create_time)*1000):null});
  }
@@ -53,10 +63,12 @@ export async function listGateOpenOrders(tradeClient){
   const size=num(i.size)??0,rule=Number(t?.trigger?.rule);
   // A close-all trigger has size 0: its side is the closing side of the position, which the rule tells
   // (rule 2 = price <= trigger: closes a LONG, rule 1 = price >= trigger: closes a SHORT, for a stop).
-  const side=size>0?'BUY':size<0?'SELL':rule===2?'SELL':rule===1?'BUY':'';
+  // Hedge mode: a whole-side close (auto_size) closes the side it names, whatever the rule.
+  const lane=laneFor({...i,order_type:t?.order_type});
+  const side=size>0?'BUY':size<0?'SELL':lane==='LONG'?'SELL':lane==='SHORT'?'BUY':rule===2?'SELL':rule===1?'BUY':'';
   out.push({orderId:'tr:'+String(t.id),venueSymbol:fromGate(i.contract),symbol:fromGate(i.contract).replace('-',''),
-   side,positionSide:'BOTH',type:'STOP_MARKET',price:null,stopPrice:pos(t?.trigger?.price),
-   reduceOnly:i.reduce_only===true||i.is_reduce_only===true,closePosition:i.close===true||i.is_close===true,
+   side,positionSide:lane,type:'STOP_MARKET',price:null,stopPrice:pos(t?.trigger?.price),
+   reduceOnly:i.reduce_only===true||i.is_reduce_only===true,closePosition:i.close===true||i.is_close===true||Boolean(i.auto_size),
    clientOrderId:i.text?String(i.text).slice(0,64):null,sizeContracts:Math.abs(size)||null,time:num(t?.create_time)?Math.round(num(t.create_time)*1000):null});
  }
  return out;
@@ -91,14 +103,14 @@ export function createGatePositionAction({adapter,readPositions,feePct=()=>REAL_
    const part=Number.isFinite(Number(closePct))&&Number(closePct)>0&&Number(closePct)<100?Math.round(Number(closePct)):50;
    try{
     if(action==='CLOSE_ALL'){
-     const o=await adapter.placeOrder({symbol:p.venueSymbol,side:closeSide,type:'MARKET',closePosition:'true'});
+     const o=await adapter.placeOrder({symbol:p.venueSymbol,side:closeSide,...laneOf(p),type:'MARKET',closePosition:'true'});
      return {ok:true,action,symbol:disp,direction:p.direction,orderId:o?.orderId??null,summary:`Gate ${disp} ${sideKo} 전량 청산`};
     }
     const step=c?.quantityStep||null,raw=p.size*part/100;
     const qty=step?roundDecimalToStep(raw,step,'DOWN'):String(raw);
     if(!(Number(qty)>0)||(pos(c?.minQuantityBase)&&Number(qty)<Number(c.minQuantityBase)))
      return fail(409,'HALF_QTY_TOO_SMALL','부분 청산 수량이 최소 주문 수량보다 작습니다');
-    const o=await adapter.placeOrder({symbol:p.venueSymbol,side:closeSide,type:'MARKET',quantity:qty,reduceOnly:'true'});
+    const o=await adapter.placeOrder({symbol:p.venueSymbol,side:closeSide,...laneOf(p),type:'MARKET',quantity:qty,reduceOnly:'true'});
     return {ok:true,action,symbol:disp,direction:p.direction,closePct:part,quantity:Number(qty),orderId:o?.orderId??null,summary:`Gate ${disp} ${sideKo} ${part}% 청산`};
    }catch(e){return fail(502,e?.code||'CLOSE_ORDER_FAILED',e?.message||'청산 주문 실패')}
   }
@@ -127,7 +139,7 @@ export function createGatePositionAction({adapter,readPositions,feePct=()=>REAL_
   }
   // The new stop goes in first, then the old ones are cancelled: the position is never left without a stop.
   let placed;
-  try{placed=await adapter.placeOrder({symbol:p.venueSymbol,side:closeSide,type:'STOP_MARKET',stopPrice:String(target),closePosition:'true'})}
+  try{placed=await adapter.placeOrder({symbol:p.venueSymbol,side:closeSide,...laneOf(p),type:'STOP_MARKET',stopPrice:String(target),closePosition:'true'})}
   catch(e){return fail(502,e?.code||'STOP_ORDER_FAILED',e?.message||'스탑 주문 실패')}
   const newId=placed?.orderId!=null?String(placed.orderId):null;
   const old=[...new Set([...(Array.isArray(replaceOrderIds)?replaceOrderIds:[]),...(replaceOrderId!=null?[replaceOrderId]:[])].filter(Boolean).map(String))];
