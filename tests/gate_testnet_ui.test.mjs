@@ -81,7 +81,7 @@ test('테스트넷 - Gate: summary, close buttons and closed trades on the testn
 test('server: Gate.io testnet routes are testnet-only and the status carries the testnet parts',()=>{
  const srv=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
  assert.match(srv,/return response\(res,200,\{\.\.\.st,configured:true,\.\.\.gateTestnetView\(st\)\}\)/);
- assert.match(srv,/function gateTestnetView\(st\)\{\n if\(!scalpGateExec\|\|SCALP_GATE_EXEC\.mode!=='TESTNET'\)return \{\};/);
- assert.match(srv,/pathname\.startsWith\('\/api\/scalp\/gate\/testnet-'\)&&req\.method==='POST'\)\{\n[^\n]*\n   if\(!scalpGateExec\|\|SCALP_GATE_EXEC\.mode!=='TESTNET'\)return response\(res,409/);
+ assert.match(srv,/function gateTestnetView\(st\)\{\r?\n if\(!scalpGateExec\|\|SCALP_GATE_EXEC\.mode!=='TESTNET'\)return \{\};/);
+ assert.match(srv,/pathname\.startsWith\('\/api\/scalp\/gate\/testnet-'\)&&req\.method==='POST'\)\{\r?\n[^\n]*\n   if\(!scalpGateExec\|\|SCALP_GATE_EXEC\.mode!=='TESTNET'\)return response\(res,409/);
  assert.match(srv,/scalpGateExec\.closeTestnetPosition\(body\.key\)/);
 });
