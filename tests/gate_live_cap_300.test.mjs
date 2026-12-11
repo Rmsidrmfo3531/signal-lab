@@ -2,14 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {scalpGateExecConfig,gateScalpFiles,GATE_LIVE_CAPITAL_CAP_DEFAULT} from '../gateio_scalp_adapter.mjs';
-import {SCALP_LIVE_CONFIRM_TOKEN} from '../scalp_executor.mjs';
+import {ScalpExecutor,SCALP_LIVE_CONFIRM_TOKEN} from '../scalp_executor.mjs';
+import {gateManualMaxMarginUSD,GATE_MANUAL_MAX_MARGIN_DEFAULT} from '../gate_manual_trade.mjs';
 import {planLadder} from '../scalp_ladder.mjs';
 
 const LIVE={SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN};
 
-test('Gate.io real-account scalp: $300 cap by default, SCALP_GATE_CAPITAL_CAP_USD changes it, 0 = no cap; testnet removed',()=>{
- assert.equal(GATE_LIVE_CAPITAL_CAP_DEFAULT,300);
- assert.equal(scalpGateExecConfig(LIVE).balanceCapUSD,300);
+test('Gate.io real-account scalp: no cap by default (whole available balance, compounding), SCALP_GATE_CAPITAL_CAP_USD sets one; testnet removed',()=>{
+ assert.equal(GATE_LIVE_CAPITAL_CAP_DEFAULT,0);
+ assert.equal(scalpGateExecConfig(LIVE).balanceCapUSD,0);
+ assert.equal(scalpGateExecConfig({...LIVE,SCALP_GATE_CAPITAL_CAP_USD:'300'}).balanceCapUSD,300);
  assert.equal(scalpGateExecConfig({...LIVE,SCALP_GATE_CAPITAL_CAP_USD:'150'}).balanceCapUSD,150);
  assert.equal(scalpGateExecConfig({...LIVE,SCALP_GATE_CAPITAL_CAP_USD:'0'}).balanceCapUSD,0);
  // Per-coin 20 % / total 60 % stay as they were.
@@ -48,4 +50,33 @@ test('ladder sizing on a small real account (per coin 20 %, cap share 0.8, steps
  assert.equal(plan(13,35).reason,'LADDER_BELOW_MINIMUM');
  assert.deepEqual(plan(50,10).units,[2,2,4,6]);
  assert.deepEqual(plan(100,10,{short:true}).units,[2,2,4,6]);
+});
+
+test('Gate.io real-account scalp compounds: sizing follows the whole live available balance as it grows and shrinks',async()=>{
+ const cfg=scalpGateExecConfig(LIVE);
+ assert.equal(cfg.capitalBasis,'AVAILABLE');assert.equal(cfg.balanceCapUSD,0);
+ let bal={equity:1650,available:1600},t=1_700_000_000_000;
+ const ex=new ScalpExecutor({config:cfg,client:{mode:'LIVE'},balance:async()=>bal,now:()=>t,log:()=>{}});
+ assert.equal(ex.status().settings.balanceCapUSD,null);
+ await ex.liveStatus();
+ assert.equal(ex.funds.equity,1600);assert.equal(ex.funds.accountEquity,1650);
+ // Per coin: 1600 x 20 % x 0.8 = $256 (a short x0.5 = $128); first ladder step 2/14 of it.
+ const coin=eq=>eq*cfg.maxMarginPct/100*cfg.ladderCapShare;
+ assert.equal(+coin(ex.funds.equity).toFixed(2),256);
+ assert.equal(+(coin(ex.funds.equity)*2/14).toFixed(2),36.57);
+ // Profit raises the basis, a loss lowers it.
+ t+=20_000;bal={equity:2100,available:2000};await ex.liveStatus();assert.equal(ex.funds.equity,2000);
+ t+=20_000;bal={equity:1300,available:1200};await ex.liveStatus();assert.equal(ex.funds.equity,1200);
+ // A cap set in .env still holds.
+ const capped=new ScalpExecutor({config:scalpGateExecConfig({...LIVE,SCALP_GATE_CAPITAL_CAP_USD:'300'}),client:{mode:'LIVE'},balance:async()=>({equity:1650,available:1600}),now:()=>t,log:()=>{}});
+ await capped.liveStatus();assert.equal(capped.funds.equity,300);
+});
+
+test('Gate manual order panel keeps its own $300 per-order margin cap, apart from the scalp',()=>{
+ assert.equal(GATE_MANUAL_MAX_MARGIN_DEFAULT,300);
+ assert.equal(gateManualMaxMarginUSD({}),300);
+ assert.equal(gateManualMaxMarginUSD({SCALP_GATE_CAPITAL_CAP_USD:'0'}),300);
+ assert.equal(gateManualMaxMarginUSD({GATE_MANUAL_MAX_MARGIN_USD:'500'}),500);
+ assert.equal(gateManualMaxMarginUSD({GATE_MANUAL_MAX_MARGIN_USD:'0'}),null);
+ assert.equal(gateManualMaxMarginUSD({GATE_MANUAL_MAX_MARGIN_USD:'abc'}),300);
 });

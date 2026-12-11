@@ -87,7 +87,8 @@ import {CopyListenerHealth,listenerHeartbeatEndpoint} from './copy_listener_heal
 import {evaluateReadiness,ReadinessNotifier,readyReplyText} from './ready_check.mjs';
 import {RealTrailingManager,REAL_TRAILING_DEFAULTS,feeNetBreakevenPrice} from './real_trailing.mjs';
 import {gatePositionRows,tagGateOrigins,listGateOpenOrders,createGatePositionAction} from './gate_position_actions.mjs';
-import {GateManualSwitch,gateTickerRows,lookupGateTradeSymbol,listGateOrdersForPanel,executeGateManualOrder,cancelGateOrder} from './gate_manual_trade.mjs';
+import {GateManualSwitch,gateTickerRows,lookupGateTradeSymbol,listGateOrdersForPanel,executeGateManualOrder,cancelGateOrder,gateManualMaxMarginUSD} from './gate_manual_trade.mjs';
+const GATE_MANUAL_MAX_MARGIN_USD=gateManualMaxMarginUSD();
 import {RealAccountGuard,REAL_SAFETY_COPY_PRESET,copyRearmable as copyRearmableNow,copyRearmOnBoot,scalpLiveRearmable as scalpLiveRearmableNow,scalpLiveRearmOnBoot} from './real_safety.mjs';
 import {whaleThresholds,WHALE_CVD_DEFAULTS} from './whale_cvd.mjs';
 import {WhaleTradeStore,buildWhaleZones,whaleZonesPayload,whaleZoneLookbackMs,WHALE_ZONE_DEFAULTS} from './whale_zones.mjs';
@@ -3999,7 +4000,7 @@ const server=http.createServer(async(req,res)=>{
     if(sub==='status'&&req.method==='GET'){
      const [bal,positions]=await Promise.all([adapter.balance().catch(()=>null),gateLive.readPositions().catch(()=>null)]);
      return response(res,200,{ok:true,...gateManual.status(),availableUSD:bal?.available??null,equityUSD:bal?.equity??null,
-      positions:positions??[],positionsReadable:positions!==null,maxMarginUSD:SCALP_GATE_EXEC.balanceCapUSD||null});
+      positions:positions??[],positionsReadable:positions!==null,maxMarginUSD:GATE_MANUAL_MAX_MARGIN_USD});
     }
     if(sub==='switch'&&req.method==='POST'){
      const body=await bodyJson(req);
@@ -4048,7 +4049,7 @@ const server=http.createServer(async(req,res)=>{
       confirm:body?.confirm,enabled:gateManual.enabled,symbol:body?.symbol,side:body?.side,
       orderType:body?.orderType,amountMode:body?.amountMode,amount:body?.amount,price:body?.price,
       leverage:body?.leverage,marginMode:body?.marginMode,tpPrice:body?.tpPrice,slPrice:body?.slPrice,postOnly:body?.postOnly===true,
-      adapter,scalpHeld:held(),maxMarginUSD:SCALP_GATE_EXEC.balanceCapUSD||null,
+      adapter,scalpHeld:held(),maxMarginUSD:GATE_MANUAL_MAX_MARGIN_USD,
      });
      console.log('[GATE_MANUAL]',r.summary);
      reportsDirty=true;

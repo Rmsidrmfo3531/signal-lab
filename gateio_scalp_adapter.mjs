@@ -27,8 +27,10 @@ function withClientId(order,clientOrderId){
  return order.clientOrderId===gateClientText(clientOrderId)?{...order,clientOrderId:String(clientOrderId)}:order;
 }
 
-/** The Gate.io real-account scalp's default capital cap in USDT (user 2026-12-11 "$300"). */
-export const GATE_LIVE_CAPITAL_CAP_DEFAULT=300;
+/** The Gate.io real-account scalp's default capital cap in USDT: 0 = none, so sizing follows the live available balance and
+ * grows (and shrinks) with it, compounding (user 2026-12-11 "실시간으로 잔고가 늘어나면 그 잔고대로 단타 금액도 늘어나게 해줘
+ * 마치 복리로" → "계좌 전체 잔고"). Was $300 for the first real-money trial. SCALP_GATE_CAPITAL_CAP_USD still sets a cap. */
+export const GATE_LIVE_CAPITAL_CAP_DEFAULT=0;
 
 /** The Gate.io real-account scalp's own store, journal and signal log. The removed Gate.io testnet (user 2026-12-11 "테스트넷
  * gate 도 지워줘") wrote scalp-store-gate.json / scalp-journal-gate.jsonl / scalp-signals-gate.jsonl: those stay on disk as they
@@ -56,7 +58,8 @@ export function scalpGateExecConfig(env=process.env){
   mode,
   refused,
   allowLive:mode==='LIVE',
-  // LIVE: $300 by default (user 2026-12-11 "$300", the first real-money trial on Gate.io); SCALP_GATE_CAPITAL_CAP_USD=0 = no cap.
+  // LIVE: no cap by default (the whole available balance, compounding; user 2026-12-11 "계좌 전체 잔고");
+  // SCALP_GATE_CAPITAL_CAP_USD=300 (or any amount) caps it again, 0 = no cap.
   balanceCapUSD:n('SCALP_GATE_CAPITAL_CAP_USD',mode==='LIVE'?GATE_LIVE_CAPITAL_CAP_DEFAULT:base.balanceCapUSD,0,1e7),
   maxMarginPct:n('SCALP_GATE_MAX_MARGIN_PCT',mode==='LIVE'?20:base.maxMarginPct,1,50),
   maxTotalMarginPct:n('SCALP_GATE_MAX_TOTAL_MARGIN_PCT',mode==='LIVE'?60:base.maxTotalMarginPct,1,95),

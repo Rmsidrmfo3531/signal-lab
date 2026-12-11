@@ -10,7 +10,7 @@
 //  - TP / SL only with a market order: after the fill, Gate.io price orders that close the whole position;
 //  - refused on a coin the Gate.io scalp holds (one-way: the order would merge into the scalp's position; hedge: the two
 //    sides share one leverage and the scalp's manual-first checks read the whole coin);
-//  - one order's margin is capped at the Gate.io scalp's capital cap ($300 by default, SCALP_GATE_CAPITAL_CAP_USD);
+//  - one order's margin is capped at $300 by default (GATE_MANUAL_MAX_MARGIN_USD; it no longer follows the scalp's cap);
 //  - never sent without the confirmation token and the switch on. 전체 정지 turns the switch off.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -21,6 +21,14 @@ import {displaySymbol} from './public/symbol_display.js';
 
 export const GATE_MANUAL_CONFIRM='GATE_MANUAL_ORDER';
 export const GATE_CANCEL_CONFIRM='GATE_MANUAL_CANCEL';
+/** One manual order's margin cap in USDT: $300 as before (it used to follow the Gate scalp's $300 cap, which is gone since the
+ * scalp now sizes from the whole balance, user 2026-12-11 "계좌 전체 잔고"). GATE_MANUAL_MAX_MARGIN_USD changes it, 0 = none. */
+export const GATE_MANUAL_MAX_MARGIN_DEFAULT=300;
+export function gateManualMaxMarginUSD(env=process.env){
+ const raw=env.GATE_MANUAL_MAX_MARGIN_USD,v=Number(raw);
+ const usd=raw!==undefined&&raw!==''&&Number.isFinite(v)&&v>=0&&v<=1e7?v:GATE_MANUAL_MAX_MARGIN_DEFAULT;
+ return usd>0?usd:null;
+}
 
 const num=v=>{const n=Number(v);return Number.isFinite(n)?n:null};
 const pos=v=>{const n=num(v);return n!==null&&n>0?n:null};
