@@ -1781,6 +1781,10 @@ test('pump alert: a coin BingX does not list is skipped with a recorded reason; 
  {const NC={...SOL,symbol:'NVDAUSDT',venueSymbol:'NCSKNVDA2USD-USDT'};
   const {v,ex}=pumpMake({contracts:new Map([['SOLUSDT',SOL],['BTCUSDT',BTC_C],['NVDAUSDT',NC]])});ex.arm();
   assert.equal((await ex.pumpAlert({...ALERT_DOWN,symbol:'NVDAUSDT'})).reason,'PUMP_NOT_ON_BINGX');assert.equal(placed(v,'MARKET').length,0)}
+ // A Gate.io TradFi contract (contract_type stocks) that only shares a Binance ticker is never traded on a Binance pump.
+ {const STOCK={...SOL,symbol:'NVDAUSDT',venueSymbol:'NVDA-USDT',tradfi:true};
+  const {v,ex}=pumpMake({contracts:new Map([['SOLUSDT',SOL],['BTCUSDT',BTC_C],['NVDAUSDT',STOCK]])});ex.arm();
+  assert.equal((await ex.pumpAlert({...ALERT_DOWN,symbol:'NVDAUSDT'})).reason,'PUMP_NOT_ON_BINGX');assert.equal(placed(v,'MARKET').length,0)}
 });
 
 test('pump alert (SCALP_PUMP_IMMEDIATE=off): kept for the next 5m closes — an alert before the rejection candle enters on the next close',async()=>{
