@@ -15,7 +15,8 @@
     <div class="sidebar-label">메뉴</div>
     <nav class="nav" aria-label="메뉴">
       <a href="#real" class="navlink active"><span class="navi">●</span><span>실계좌 · 카피</span><span class="navright" id="navRealMode">…</span></a>
-      <a href="#live" class="navlink"><span class="navi">◉</span><span id="navLiveLabel">테스트넷</span><span class="navright" id="navLiveMode">…</span></a>
+      <a href="#live" class="navlink"><span class="navi">◉</span><span id="navLiveLabel">테스트넷 - BingX</span><span class="navright" id="navLiveMode">…</span></a>
+      <a href="#livegate" class="navlink"><span class="navi">◉</span><span id="navGateLabel">테스트넷 - Gate</span><span class="navright" id="navGateMode">…</span></a>
       <a href="#orderflow" class="navlink"><span class="navi">◎</span><span>호가·CVD·청산맵</span><span class="navright">FIRE</span></a>
       <a href="#calendar" class="navlink"><span class="navi">◫</span><span>주요 발표 일정</span><span class="navright" id="navEconBadge">★★★</span></a>
     </nav>
@@ -86,6 +87,17 @@
           </details>
         </div>
       </section>
+      <section id="livegate" class="panel paper-panel live-screen" data-workspace-route="livegate" hidden>
+        <div id="gateControl" class="live-control" aria-labelledby="gateHeading">
+          <h3 id="gateHeading" class="sr-only">Gate.io 단타</h3>
+          <div id="gateHead" class="copy-mode live" role="status" aria-live="polite"><p class="empty-small">Gate.io 단타 상태를 불러오는 중입니다.</p></div>
+          <div id="gateScanStatus" class="copy-mode tn-budget tn-scan-status" role="status" aria-live="polite" hidden></div>
+          <div id="gateTradfi" class="copy-mode tn-budget" role="status" hidden></div>
+          <div class="paper-section"><h4>보유 중 <small id="gatePositionCount">—</small></h4><div id="gatePositions" class="paper-grid live-grid"></div></div>
+          <div class="paper-section" id="gateDetailsSection" hidden><h4>되돌림 단타 (Gate.io) <small>5분봉 급락 후 반등 롱 · 급등 후 되돌림 숏 · BingX 테스트넷 단타와 같은 조건 · 별도 원장</small></h4><div id="gateDetails"></div></div>
+          <details class="paper-settings-fold real-about"><summary>설명</summary><p class="section-note">Gate.io USDT 무기한선물 계좌로 주문하는 되돌림 단타입니다. 서버의 SCALP_GATE_MODE(TESTNET 또는 LIVE)와 Gate.io API 키로 켜지며, BingX 테스트넷 단타와 원장·예산·스위치가 따로입니다.</p></details>
+        </div>
+      </section>
       <section id="orderflow" class="panel orderflow-panel" data-workspace-route="orderflow" hidden>
         <h3 class="sr-only">호가·CVD·청산맵</h3>
         <div id="hyperliquidBookRoot" class="hl-book-wrap"></div>
@@ -150,6 +162,7 @@
 <script type="module" src="/workspace_nav.js"></script>
 <script type="module" src="/app.js"></script>
 <script type="module" src="/live_control.js"></script>
+<script type="module" src="/gate_testnet_ui.js"></script>
 <script type="module" src="/orderflow_ui.js"></script>
 <script type="module" src="/hyperliquid_book_ui.js"></script>
 <script type="module" src="/dominance_ui.js"></script>
@@ -158,7 +171,7 @@
 <script type="module" src="/external_signal_ui.js"></script>
 <script type="module" src="/mini_launcher.js"></script>
 <nav class="mobile-bottom-nav" aria-label="모바일 빠른 이동">
-<a href="#real"><span>●</span>실계좌</a><a href="#live"><span>◉</span>테스트넷</a><a href="#orderflow"><span>◎</span>호가·CVD·청산맵</a><a href="#calendar"><span>◫</span>발표 일정</a><a href="#dominance"><span>◐</span>도미넌스</a><a href="#signals"><span>⚡</span>외부신호</a><a href="#crime"><span>◇</span>크라임 후보</a>
+<a href="#real"><span>●</span>실계좌</a><a href="#live"><span>◉</span>테스트넷 BingX</a><a href="#livegate"><span>◉</span>테스트넷 Gate</a><a href="#orderflow"><span>◎</span>호가·CVD·청산맵</a><a href="#calendar"><span>◫</span>발표 일정</a><a href="#dominance"><span>◐</span>도미넌스</a><a href="#signals"><span>⚡</span>외부신호</a><a href="#crime"><span>◇</span>크라임 후보</a>
 </nav>
 </body>
 </html>
