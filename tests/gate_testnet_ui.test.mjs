@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {gateNavBadge,gateHeadHTML,gateTradfiHTML,gatePositionsHTML,gateTestnetLayout,gateSummaryHTML,gateClosedHTML,GATE_DELETE_ATTR} from '../public/gate_testnet_ui.js';
-import {testnetClosedHTML} from '../public/live_control.js';
+import {testnetClosedHTML,liveReadinessHTML} from '../public/live_control.js';
+import {evaluateReadiness} from '../ready_check.mjs';
 
 const html=fs.readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
 const nav=fs.readFileSync(new URL('../public/workspace_nav.js',import.meta.url),'utf8');
@@ -52,7 +53,7 @@ const CLOSED=[{id:'c1',symbol:'XRPUSDT',direction:'SHORT',openedAt:1,closedAt:2,
 test('테스트넷 - Gate page uses the 테스트넷 - BingX layout and its own routes',()=>{
  const sect=html.slice(html.indexOf('<section id="livegate"'),html.indexOf('<section id="orderflow"'));
  // Same blocks in the same order as the BingX testnet page.
- const order=['gateSummarySection','gateActions','gateBudget','gateBudgetEdit','gateScanStatus','gatePositions','gateClosed','gatePumpSection','gateDetailsSection','gateReasonSection','설명 · 안전 장치'];
+ const order=['gateSummarySection','gateActions','gateBudget','gateBudgetEdit','gateScanStatus','gatePositions','gateClosed','gatePumpSection','gateDetailsSection','gateReadySection','gateReasonSection','설명 · 안전 장치'];
  let at=-1;for(const id of order){const i=sect.indexOf(id);assert.ok(i>at,`${id} in order`);at=i}
  assert.match(sect,/테스트넷 손익 요약/);assert.match(sect,/누적 손익 초기화/);assert.match(sect,/id="gateArm">활성화/);assert.match(sect,/id="gateDisarm">비활성화/);
  assert.match(sect,/종료된 거래/);assert.match(sect,/단타 신호·진입·건너뜀/);assert.match(sect,/사유 설명 보기/);
@@ -84,4 +85,18 @@ test('server: Gate.io testnet routes are testnet-only and the status carries the
  assert.match(srv,/function gateTestnetView\(st\)\{\r?\n if\(!scalpGateExec\|\|SCALP_GATE_EXEC\.mode!=='TESTNET'\)return \{\};/);
  assert.match(srv,/pathname\.startsWith\('\/api\/scalp\/gate\/testnet-'\)&&req\.method==='POST'\)\{\r?\n[^\n]*\n   if\(!scalpGateExec\|\|SCALP_GATE_EXEC\.mode!=='TESTNET'\)return response\(res,409/);
  assert.match(srv,/scalpGateExec\.closeTestnetPosition\(body\.key\)/);
+});
+
+test('실계좌 준비 점검 on the Gate page: counted on the Gate.io testnet scalp\'s own trades, read only',()=>{
+ const srv=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
+ const view=srv.slice(srv.indexOf('function gateTestnetView(st)'),srv.indexOf('function syncGateTestnetBudget()'));
+ assert.match(view,/evaluateReadiness\(\{scalpRows:scalpGateExec\.readinessRows\(\)/);
+ assert.match(view,/quickRows:scalpGateExec\.pumpQuickReadinessRows\(\)/);
+ assert.doesNotMatch(view,/readyNotifier|scalpExec\./,'no BingX rows and no Telegram message from the Gate page');
+ assert.match(view,/return \{testnet,pumpAlerts,liveReadiness\}/);
+ assert.match(html,/id="gateReadySection" hidden><h4>실계좌 준비 점검 <small>Gate 테스트넷 결과로 점검 · 조회 전용/);
+ const sum=evaluateReadiness({scalpRows:[],pumpRecords:[],quickRows:[]});
+ const out=liveReadinessHTML({at:sum.at,criteria:sum.criteria,scope:null,groups:sum.groups});
+ assert.match(out,/class="ready-groups"/);
+ assert.equal((out.match(/<li /g)||[]).length,sum.groups.length);
 });

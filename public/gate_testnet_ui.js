@@ -1,9 +1,10 @@
 // 테스트넷 - Gate (user 2026-12-11): the Gate.io scalp on its own page next to 테스트넷 - BingX, read from /api/scalp/gate.
 // "ui도 아예 같게 해줘" (user 2026-12-11): on the testnet it is laid out like the 테스트넷 - BingX page and drawn with the same
-// parts (손익 요약, 활성화 / 비활성화, 한도, 스캔 상태, 보유 카드와 전량 청산, 종료된 거래, 급변 알림, 단타 상세, 사유 설명),
+// parts (손익 요약, 활성화 / 비활성화, 한도, 스캔 상태, 보유 카드와 전량 청산, 종료된 거래, 급변 알림, 단타 상세, 실계좌 준비 점검,
+// 사유 설명),
 // each wired to the Gate.io testnet scalp's own routes. LIVE keeps the short head with its own switch and read-only cards.
 import {scalpScanStatusHTML,scalpPositionCardHTML,scalpDetailsHTML,testnetSummaryHTML,testnetBudgetHTML,testnetClosedHTML,
- closedCountText,pumpAlertsHTML,tnScaleOf,TESTNET_PAGE_SIZE} from './live_control.js';
+ closedCountText,pumpAlertsHTML,liveReadinessHTML,tnScaleOf,TESTNET_PAGE_SIZE} from './live_control.js';
 import {reasonGlossaryHTML,bindReasonTips} from './scalp_reasons.js';
 
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -126,6 +127,8 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
   const details=s?.configured?scalpDetailsHTML(s):'';
   if($('gateDetailsSection'))$('gateDetailsSection').hidden=!details;
   if(details&&$('gateDetails')&&!$('gateDetails').contains(document.activeElement))$('gateDetails').innerHTML=details;
+  const ready=tn?liveReadinessHTML(s.liveReadiness):'',rEl=$('gateReadySection');
+  if(rEl){rEl.hidden=!ready;if(ready&&$('gateReady'))$('gateReady').innerHTML=ready}
   const g=s?.configured&&s.settings?reasonGlossaryHTML(s.settings):'';
   if($('gateReasonSection'))$('gateReasonSection').hidden=!g;
   if(g&&$('gateReasons')&&$('gateReasons').dataset.html!==g){$('gateReasons').innerHTML=g;$('gateReasons').dataset.html=g}
