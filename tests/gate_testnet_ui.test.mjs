@@ -100,3 +100,12 @@ test('실계좌 준비 점검 on the Gate page: counted on the Gate.io testnet s
  assert.match(out,/class="ready-groups"/);
  assert.equal((out.match(/<li /g)||[]).length,sum.groups.length);
 });
+
+test('Gate.io testnet notices follow the BingX testnet scalp: page notice with TESTNET_ALERTS, no Telegram (user 2026-12-11 "둘 다 맞추기")',()=>{
+ const srv=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
+ const ctor=srv.slice(srv.indexOf('scalpGateExec=new ScalpExecutor('),srv.indexOf("if(gateTestnet)gateTestnetBudget.register('scalp'"));
+ assert.match(ctor,/onEvent:gateTestnet\?ev=>scalpNotice\(ev,\{prefix:'\[Gate\.io\] '\}\):ev=>\{const t=scalpEventText\(ev\);if\(t\)void sendTradeTelegram\(`\[Gate\.io\] \$\{t\}`\)\}/);
+ const notice=srv.slice(srv.indexOf('function scalpNotice('),srv.indexOf('function scalpNotice(')+400);
+ assert.match(notice,/if\(!CONFIG\.testnetAlerts\)return;/);
+ assert.doesNotMatch(notice,/sendTradeTelegram|telegram/i,'the testnet notice never goes to Telegram');
+});
