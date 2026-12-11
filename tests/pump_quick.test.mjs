@@ -220,7 +220,7 @@ test('real account: the live scalp config forces it off whatever the env says, a
  const server=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
  // The BingX testnet scalp and the Gate.io scalp on its TESTNET only (user 2026-12-11 "아예 전부 똑같게").
  // Only the BingX testnet scalp takes pump alerts (the Gate.io testnet was removed; the real-account Gate.io scalp never does).
- assert.match(server,/const toBingx=SCALP_EXEC\.mode==='TESTNET'&&scalpClient\?\.mode==='TESTNET';\n\s*if\(!toBingx\)return null;\n\s*return alert=>scalpExec\.pumpAlert\(alert\);/);
+ assert.match(server,/const toBingx=SCALP_EXEC\.mode==='TESTNET'&&scalpClient\?\.mode==='TESTNET';\r?\n\s*if\(!toBingx\)return null;\r?\n\s*return alert=>scalpExec\.pumpAlert\(alert\);/);
  assert.doesNotMatch(server,/scalpGateExec\??\.pumpAlert/);
  assert.doesNotMatch(server,/scalpLiveExec\??\.pumpAlert/);
 });
