@@ -244,6 +244,15 @@ const kstDay=t=>new Date(t+9*3600000).toISOString().slice(0,10);
 const grid=(v,step,mode)=>{try{return roundDecimalToStep(v,step,mode)}catch{return null}};
 const withTimeout=(p,ms,fallback=null)=>Promise.race([Promise.resolve(p).catch(()=>fallback),new Promise(r=>setTimeout(()=>r(fallback),ms).unref?.())]);
 const err=(code,status=409)=>Object.assign(Error(code),{code,httpStatus:status});
+/** A venue error for a skip's detail: its code with the venue's own reason when the venue gave one ("HTTP_400: CONTRACT_NOT_FOUND"),
+ * so a refused entry says why on the page and in the server log (2026-12-11: Gate.io's 400s showed only "거래소 응답 400").
+ * Commas are left out, since the page splits a detail on them. */
+export function venueErrorText(e){
+ const code=e?.code==null?'':String(e.code),msg=e?.message==null?'':String(e.message).replace(/\s*,\s*/g,' ').replace(/\s+/g,' ').trim();
+ const req=typeof e?.request==='string'&&/^[A-Z]+ \/[\w/{}.-]*$/.test(e.request)?` (${e.request.slice(0,60)})`:'';
+ if(!code)return msg?msg+req:null;
+ return (msg&&msg!==code?`${code}: ${msg.slice(0,100)}`:code)+req;
+}
 // 고래 CVD stats: the recorded bonus of a trade (null = read before / without it) and its split key.
 // 고래 매물대 (2026-11-25 09:51): plus / zero / minus / unavailable (no data or under 80 % read) and unmeasured (no zone
 // record: trades before the zone rule, the old window rule's included, kept apart).
@@ -1140,7 +1149,7 @@ export class ScalpExecutor{
  #save(){if(!this.file)return;const s=this.store;s.closed=s.closed.slice(-MAX_CLOSED);s.events=s.events.slice(-MAX_EVENTS);s.skips=s.skips.slice(-MAX_SKIPS);s.sent=s.sent.slice(-MAX_KEYS);
   fs.mkdirSync(path.dirname(this.file),{recursive:true});atomicWriteStore(this.file,{version:1,strategy:SCALP_EXEC_STRATEGY,...s})}
  #event(type,detail={}){const e={type,at:this.now(),mode:this.execMode,strategy:SCALP_EXEC_STRATEGY,...detail};this.store.events.push(e);this.log(`[SCALP${this.execMode==='LIVE'?':LIVE':''}] ${type} ${detail.symbol||''} ${detail.reason||''}`.trim());try{this.onEvent(e)}catch{}return e}
- #skip(symbol,reason,detail=null){if(this.cur?.symbol===symbol){this.cur.reason=reason;this.cur.detail=detail==null?null:String(detail).slice(0,160)}this.store.skipCounts[reason]=(this.store.skipCounts[reason]||0)+1;this.store.skips.push({at:this.now(),symbol,reason,...(this.cur?.symbol===symbol&&this.cur.direction?{direction:this.cur.direction,movePct:this.cur.evidence?.movePct??null,kind:this.cur.kind||SCALP_KINDS.MOVE}:{}),...(this.cur?.symbol===symbol&&this.cur.score?{score:this.cur.score.score,grade:this.cur.score.grade,minScore:this.cur.score.minScore,...(this.cur.score.breakdown?{breakdown:{...this.cur.score.breakdown}}:{}),...(this.cur.score.oiBonus>0?{oiBonus:this.cur.score.oiBonus}:{}),...(this.cur.score.cvdBonus>0?{cvdBonus:this.cur.score.cvdBonus}:{}),...(this.cur.score.whaleCvd?{whaleBonus:this.cur.score.whaleBonus||0,whaleCvd:this.cur.score.whaleCvd}:{})}:{}),...(this.cur?.symbol===symbol&&this.cur.trigger?{trigger:this.cur.trigger}:{}),...(detail?{detail:String(detail).slice(0,160)}:{})})}
+ #skip(symbol,reason,detail=null){if(reason==='ENTRY_SETUP_FAILED'||reason==='MARGIN_SETUP_FAILED'||reason==='ENTRY_REJECTED')try{this.log('[SCALP] entry',symbol,reason,detail??'')}catch{}if(this.cur?.symbol===symbol){this.cur.reason=reason;this.cur.detail=detail==null?null:String(detail).slice(0,160)}this.store.skipCounts[reason]=(this.store.skipCounts[reason]||0)+1;this.store.skips.push({at:this.now(),symbol,reason,...(this.cur?.symbol===symbol&&this.cur.direction?{direction:this.cur.direction,movePct:this.cur.evidence?.movePct??null,kind:this.cur.kind||SCALP_KINDS.MOVE}:{}),...(this.cur?.symbol===symbol&&this.cur.score?{score:this.cur.score.score,grade:this.cur.score.grade,minScore:this.cur.score.minScore,...(this.cur.score.breakdown?{breakdown:{...this.cur.score.breakdown}}:{}),...(this.cur.score.oiBonus>0?{oiBonus:this.cur.score.oiBonus}:{}),...(this.cur.score.cvdBonus>0?{cvdBonus:this.cur.score.cvdBonus}:{}),...(this.cur.score.whaleCvd?{whaleBonus:this.cur.score.whaleBonus||0,whaleCvd:this.cur.score.whaleCvd}:{})}:{}),...(this.cur?.symbol===symbol&&this.cur.trigger?{trigger:this.cur.trigger}:{}),...(detail?{detail:String(detail).slice(0,160)}:{})})}
  #gate(){try{return this.gate()||{ok:true}}catch{return {ok:false,reason:'GATE_ERROR'}}}
  // With the shared budget only a stop written under it counts (review L2: a scalp-only 3 % stop saved before is ignored).
  #todayStopped(day=kstDay(this.now())){
@@ -1615,7 +1624,7 @@ export class ScalpExecutor{
    const det={ok:true,pumpQuick:true,singleTarget:true,symbol,direction,kind:SCALP_KINDS.MOVE,interval:'1m',pattern:T,barAt:alertAt,entry:pos(alert.price),atr:null,evidence:ctx.evidence};
    r=await this.#considerQuick(u,det,revision);
    return r;
-  }catch(e){return r=skip('ENTRY_SETUP_FAILED',e?.code||e?.message)}
+  }catch(e){return r=skip('ENTRY_SETUP_FAILED',venueErrorText(e))}
   finally{
    this.cur=null;this.scanning=false;
    if(r&&r.reason!=='ALREADY_SENT')try{this.#logSignal(ctx,r)}catch{}
@@ -1656,7 +1665,7 @@ export class ScalpExecutor{
    if(this.budget?.check({equity:funds.equity,newRiskUSD:plan.riskUSD,newMarginUSD:plan.marginUSD,who:'scalp'}).ok)
     this.reservedRisk.set(u.symbol,{riskUSD:plan.riskUSD,marginUSD:plan.marginUSD});
    return await this.#enter(u,det,c,plan,key,{revision,equity:funds.equity});
-  }catch(e){return skip(e?.code==='HTTP_429'?'HTTP_429':'ENTRY_SETUP_FAILED',e?.code||e?.message)}
+  }catch(e){return skip(e?.code==='HTTP_429'?'HTTP_429':'ENTRY_SETUP_FAILED',venueErrorText(e))}
   finally{this.reserved.delete(u.symbol);this.reservedDirections.delete(u.symbol);this.reservedRisk.delete(u.symbol)}
  }
  async #pumpTick(){
@@ -1800,7 +1809,7 @@ export class ScalpExecutor{
    Object.assign(ctx,{barAt:det.barAt,evidence:det.evidence,atr:det.atr,lensEntry:det.entry,candle:candleShape(closed.at(-1),det.direction)});
    r=await this.#consider(u,det,revision);
    return done(r);
-  }catch(e){r=skip('ENTRY_SETUP_FAILED',e?.code||e?.message,{stop:immediate});return r}
+  }catch(e){r=skip('ENTRY_SETUP_FAILED',venueErrorText(e),{stop:immediate});return r}
   finally{
    this.cur=null;this.scanning=false;
    // A detected reversal goes to the signal journal (scalp-signals-*.jsonl) with trigger PUMP_ALERT, as the scan's do;
@@ -1842,7 +1851,7 @@ export class ScalpExecutor{
    const det={crime:{score:row.score,leverage,marginUSD,expiresAt},direction,singleTarget:true,
     pattern:trigger,barAt:at,entry:row.lastPrice,evidence};
    return await this.#considerQuick({symbol,venueSymbol},det,revision);
-  }catch(e){this.#skip(symbol,'ENTRY_SETUP_FAILED',e?.code||e?.message)}
+  }catch(e){this.#skip(symbol,'ENTRY_SETUP_FAILED',venueErrorText(e))}
   finally{this.cur=null;this.scanning=false;this.#save()}
  }
  /** Evaluate a backtest-validated 4H/1H high-sweep + RSI(14) bearish-divergence signal on TESTNET under its own
@@ -1901,7 +1910,7 @@ export class ScalpExecutor{
    r=await this.#consider(u,det,revision);
    return r;
   }catch(e){
-   this.#skip(sym,'ENTRY_SETUP_FAILED',e?.code||e?.message);
+   this.#skip(sym,'ENTRY_SETUP_FAILED',venueErrorText(e));
    return r={entered:false,reason:'ENTRY_SETUP_FAILED'};
   }finally{
    this.cur=null;this.scanning=false;
@@ -2343,7 +2352,7 @@ export class ScalpExecutor{
     this.reservedRisk.set(u.symbol,{riskUSD:holdRisk,marginUSD:holdMargin});
    this.#stamp(tr,'planDoneAt');
    return await this.#enter(u,det,c,plan,key,{revision,equity:funds.equity});
-  }catch(e){return skip(e?.code==='HTTP_429'?'HTTP_429':'ENTRY_SETUP_FAILED',e?.code||e?.message)}
+  }catch(e){return skip(e?.code==='HTTP_429'?'HTTP_429':'ENTRY_SETUP_FAILED',venueErrorText(e))}
   finally{this.reserved.delete(u.symbol);this.reservedDirections.delete(u.symbol);this.reservedRisk.delete(u.symbol)}
  }
  async #catalystCheck(symbol){
@@ -2586,7 +2595,7 @@ export class ScalpExecutor{
    if(m?.marginType!=='CROSSED'){await cl.setMarginType(vs,'CROSSED');const again=await cl.marginType(vs);if(again?.marginType!=='CROSSED')throw err('CROSS_NOT_CONFIRMED')}
    const set=await cl.setLeverage(vs,leverageSideFor({hedge,direction:d}),plan.leverage);
    if(set?.leverage!==undefined&&Number(set.leverage)!==plan.leverage)throw err('LEVERAGE_NOT_CONFIRMED');
-  }catch(e){return skip('MARGIN_SETUP_FAILED',e?.code||e?.message)}
+  }catch(e){return skip('MARGIN_SETUP_FAILED',venueErrorText(e))}
   // BingX reports the remaining opening quantity per side. Read it after setting cross margin and leverage.
   const leverage=await withTimeout(cl.leverage(vs),3000);
   const rawRoom=d==='SHORT'?leverage?.availableShortVol:leverage?.availableLongVol;
@@ -2702,7 +2711,7 @@ export class ScalpExecutor{
     }
     this.store.open=this.store.open.filter(x=>x!==p);this.#save();
     if(e?.code===POSITION_LIMIT_ERROR)return skip('VENUE_POSITION_LIMIT',`${e.code} · 주문 ${plan.qty}개 · 가용 ${venueAvailableQty??'미확인'}`);
-    return skip('ENTRY_REJECTED',e?.code||e?.message)}
+    return skip('ENTRY_REJECTED',venueErrorText(e))}
    fill=found;
   }
   p.entryOrderId=orderId(fill);p.executionMode=executionMode;p.status='OPEN';p.openedAt=this.now();

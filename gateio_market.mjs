@@ -11,9 +11,11 @@ const PATHS=Object.freeze({contracts:'/api/v4/futures/usdt/contracts',book:'/api
 export const GATEIO_MIN_INTERVAL_MS=120;
 
 export class GateMarketData{
- constructor({fetcher=globalThis.fetch,now=Date.now,timeoutMs=8000,minIntervalMs=GATEIO_MIN_INTERVAL_MS,contractsTtlMs=600000,sleep}={}){
+ /** host: Gate.io's main site by default; the testnet's host for the testnet contract list (gateio_scalp_adapter.mjs). */
+ constructor({fetcher=globalThis.fetch,now=Date.now,timeoutMs=8000,minIntervalMs=GATEIO_MIN_INTERVAL_MS,contractsTtlMs=600000,sleep,host=GATEIO_HOST}={}){
   if(typeof fetcher!=='function')throw Error('FETCH_UNAVAILABLE');
-  Object.assign(this,{fetcher,now,timeoutMs,contractsTtlMs});
+  if(!/^https:\/\/[a-z0-9.-]+$/.test(String(host)))throw Error('GATEIO_HOST_INVALID');
+  Object.assign(this,{fetcher,now,timeoutMs,contractsTtlMs,host});
   this.queue=spacedQueue(minIntervalMs,{now,sleep});this.contracts=null;this.contractsAt=0;
   // Venue clock - local clock, measured from the venue server time (midpoint of the round trip).
   this.clockOffsetMs=0;this.clockSyncedAt=0;this.rawContracts=new Map();
@@ -22,7 +24,7 @@ export class GateMarketData{
   const search=new URLSearchParams(query).toString();
   return this.queue(async()=>{
    let response;
-   try{response=await this.fetcher(GATEIO_HOST+path+(search?'?'+search:''),{method:'GET',redirect:'error',signal:AbortSignal.timeout(this.timeoutMs),headers:{Accept:'application/json'}})}
+   try{response=await this.fetcher(this.host+path+(search?'?'+search:''),{method:'GET',redirect:'error',signal:AbortSignal.timeout(this.timeoutMs),headers:{Accept:'application/json'}})}
    catch(error){throw new VenueHttpError('NETWORK_UNREACHABLE',error?.message)}
    const body=await readLimitedJSON(response);
    if(!response.ok)throw new VenueHttpError('HTTP_'+response.status,String(body?.label??body?.message??'').slice(0,160));

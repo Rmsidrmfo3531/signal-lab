@@ -14,7 +14,7 @@ import {copyEventText} from './copy_telegram.mjs';
 import {compareTradfi} from './scalp_tradfi_replay.mjs';
 import {testnetTradfiUniverse,gateTradfiUniverse} from './scalp_tradfi.mjs';
 import {ScalpExecutor,scalpExecConfig,scalpLiveExecConfig,scalpLiveConfigSummary,SCALP_MAX_CLOSED} from './scalp_executor.mjs';
-import {GateScalpAdapter,scalpGateExecConfig} from './gateio_scalp_adapter.mjs';
+import {GateScalpAdapter,scalpGateExecConfig,gateTestnetCapUSD} from './gateio_scalp_adapter.mjs';
 import {scalpEventText} from './scalp_telegram.mjs';
 import {scalpReportFiles,scalpLatencyReport} from './scalp_journal.mjs';
 import {PumpAlertBook,pumpAlertEndpoint} from './pump_alert.mjs';
@@ -60,7 +60,8 @@ import {FEEDS,prepareNews,shouldNotifyArticle} from './news.mjs';
 import {VenueQuoteService,parseVenueSymbols} from './venue_service.mjs';
 import {liveConfig} from './live_orders.mjs';
 import {LiveExecutor} from './live_executor.mjs';
-import {BingXTradeClient,GateTradeClient} from './live_clients.mjs';
+import {BingXTradeClient,GateTradeClient,LIVE_HOSTS} from './live_clients.mjs';
+import {GateMarketData} from './gateio_market.mjs';
 import {selectExecutionVenue,venueSizingInputs,venueCosts,venueOrderQuantity,parsePaperVenues,routeLiveSignal,venueStop} from './venue_execution.mjs';
 import {roundDecimalToStep} from './decimal_grid.mjs';
 import {PaperEngine,paperCSV,signalKey,nextSizeScale,planWithQuantity,leverageForScore,evenPositions,PAPER_DEFAULTS} from './paper.mjs';
@@ -1003,8 +1004,12 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
  if(gKey&&gSec){
   // venueNow lives inside liveClients(); the Gate.io clock offset is read here directly (a ReferenceError stopped the server at start-up).
   const gateTrade=new GateTradeClient({apiKey:gKey,secret:gSec,mode:SCALP_GATE_EXEC.mode,now:()=>Date.now()+(venueQuotes.clients.GATEIO?.clockOffsetMs||0)});
-  const gateAdapter=new GateScalpAdapter({tradeClient:gateTrade,market:venueQuotes.clients.GATEIO});
   const gateTestnet=SCALP_GATE_EXEC.mode==='TESTNET';
+  // TESTNET: the contracts (which coins, size and price grids, leverage limits) come from the testnet's own list, since an
+  // order for a contract only Gate.io's main site lists is refused by the testnet (HTTP 400). Prices and the volume ranking
+  // stay on the main site.
+  const gateAdapter=new GateScalpAdapter({tradeClient:gateTrade,market:venueQuotes.clients.GATEIO,
+   contractsMarket:gateTestnet?new GateMarketData({host:LIVE_HOSTS.GATEIO.TESTNET}):null});
   if(gateTestnet){
    gateTestnetBudget=new TestnetBudget({dailyLossPct:testnetBudget.dailyLossPct,marginCapPct:testnetBudget.marginCapPct,accountEquity:false,capitalCapUSD:testnetBudget.capitalCapUSD,
     directory:storage.dir,fileName:'testnet-budget-gate.json',log:(...a)=>console.warn('[SCALP:GATE]',...a)});
@@ -1042,7 +1047,10 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
     const f=await gateAdapter.balance();
     if(!gateTestnet)return f;
     const budgetCap=Number(gateTestnetBudget?.capitalCapUSD)>0?Number(gateTestnetBudget.capitalCapUSD):Infinity;
-    const cap=SCALP_GATE_EXEC.balanceCapUSD>0?Math.min(SCALP_GATE_EXEC.balanceCapUSD,budgetCap):budgetCap;
+    // The same cap as the BingX testnet scalp (its balance above): SCALP_GATE_CAPITAL_CAP_USD / SCALP_BALANCE_CAP_USD, else
+    // LIVE_BALANCE_CAP_USD, within the testnet page's cap (2026-12-11: without the LIVE_BALANCE_CAP_USD step Gate.io ran on the
+    // whole $11,000 testnet account while BingX ran on the cap).
+    const cap=gateTestnetCapUSD({gateCapUSD:SCALP_GATE_EXEC.balanceCapUSD,liveCapUSD:LIVE.balanceCapUSD,budgetCapUSD:budgetCap});
     if(!(cap<Infinity)||!(f.equity>cap))return f;
     const equity=cap,avail=f.available!=null&&f.equity>0?equity*(f.available/f.equity):equity;
     return {...f,equity,available:Math.max(0,avail)};

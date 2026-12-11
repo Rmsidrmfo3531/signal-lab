@@ -275,8 +275,9 @@ export function reasonInfo(code,S={}){
  const raw=String(code??'').trim();if(!raw)return null;
  const e=entry(raw),s=S||{};
  if(e)return {code:e.code,cat:e.cat,label:e.label,desc:e.desc(s)};
- const ve=/^VENUE_ERROR_(\d+)$/.exec(raw);if(ve)return {code:raw,cat:'venue',label:`거래소 오류 ${ve[1]}`,desc:`BingX가 오류 코드 ${ve[1]}로 요청을 거부했습니다.`};
- const h=/^HTTP_(\d{3})$/.exec(raw);if(h)return {code:raw,cat:'venue',label:`거래소 응답 ${h[1]}`,desc:`거래소가 HTTP ${h[1]} 오류로 답했습니다.`};
+ // A venue's own reason may follow the code ("HTTP_400: CONTRACT_NOT_FOUND (GET /futures/usdt/positions)"): shown after the label.
+ const ve=/^VENUE_ERROR_(\d+)(?::\s*(.+))?$/.exec(raw);if(ve)return {code:raw,cat:'venue',label:`거래소 오류 ${ve[1]}${ve[2]?` · ${ve[2]}`:''}`,desc:`BingX가 오류 코드 ${ve[1]}로 요청을 거부했습니다.${ve[2]?` 거래소 설명: ${ve[2]}`:''}`};
+ const h=/^HTTP_(\d{3})(?::\s*(.+)|\s+(\(.+\)))?$/.exec(raw);if(h){const why=h[2]||h[3]||'';return {code:raw,cat:'venue',label:`거래소 응답 ${h[1]}${why?` · ${why}`:''}`,desc:`거래소가 HTTP ${h[1]} 오류로 답했습니다.${why?` 거래소 설명: ${why}`:''}`}}
  return null;
 }
 /** Short Korean label of a code (the code itself when it is not a known code, e.g. a free-text error). */

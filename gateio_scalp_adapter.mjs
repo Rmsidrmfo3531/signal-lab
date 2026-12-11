@@ -52,16 +52,31 @@ export function scalpGateExecConfig(env=process.env){
  };
 }
 
+/** The capital cap of the Gate.io testnet scalp, worked out as the BingX testnet scalp's (server.mjs scalpExec balance):
+ * the scalp's own cap (SCALP_GATE_CAPITAL_CAP_USD, else SCALP_BALANCE_CAP_USD) within the testnet page's cap, else the
+ * LIVE_BALANCE_CAP_USD cap within it, else the page's cap alone (Infinity when none is set). */
+export function gateTestnetCapUSD({gateCapUSD=0,liveCapUSD=0,budgetCapUSD=Infinity}={}){
+ const budget=Number(budgetCapUSD)>0?Number(budgetCapUSD):Infinity;
+ if(Number(gateCapUSD)>0)return Math.min(Number(gateCapUSD),budget);
+ if(Number(liveCapUSD)>0)return Math.min(Number(liveCapUSD),budget);
+ return budget;
+}
+
 // Gate.io reports in_dual_mode and, on newer accounts, position_mode (single | dual | dual_plus).
 // Anything other than single position mode is treated as unsupported.
 const gateNotSingleMode=a=>a?.in_dual_mode===true||(a?.position_mode!=null&&String(a.position_mode)!=='single');
 
 export class GateScalpAdapter{
- constructor({tradeClient,market,now=Date.now}){
+ /** market: Gate.io's public market data (tickers for the universe, prices). contractsMarket: the contract list the orders
+  * go to, read from the same host as tradeClient. The testnet lists fewer contracts than Gate.io's main site, with their
+  * own size and price grids: a contract that only the main site lists would be refused by the testnet (HTTP 400), so on
+  * TESTNET the contracts, their grids and the leverage limits come from the testnet list (defaults to market). */
+ constructor({tradeClient,market,contractsMarket=null,now=Date.now}){
   if(!tradeClient)throw Error('GATE_TRADE_CLIENT_REQUIRED');
   if(!market)throw Error('GATE_MARKET_REQUIRED');
   this.tradeClient=tradeClient;
   this.market=market;
+  this.contractsMarket=contractsMarket||market;
   this.now=now;
   this.mode=tradeClient.mode;
   this.venue='GATEIO';
@@ -73,10 +88,10 @@ export class GateScalpAdapter{
   * gateContract keeps the Gate.io name. With a symbol that is missing or not tradable in the cached copy (a listing or
   * a suspension since the last read), the list is read again at once, at most once a minute (as BingX contractsFor). */
  async contracts(symbol){
-  let map=await this.market.loadContracts();
+  let map=await this.contractsMarket.loadContracts();
   if(symbol&&map.get(symbol)?.tradable!==true&&!(this.now()-(this.forcedContractsAt||0)<60000)){
    this.forcedContractsAt=this.now();
-   try{map=await this.market.loadContracts({force:true})}catch{}
+   try{map=await this.contractsMarket.loadContracts({force:true})}catch{}
   }
   if(this.viewCache.source!==map){
    const view=new Map();
@@ -87,7 +102,7 @@ export class GateScalpAdapter{
  }
 
  async #contractFor(venueSymbol){
-  const map=await this.market.loadContracts();
+  const map=await this.contractsMarket.loadContracts();
   const gate=toGateContract(venueSymbol);
   const canon=canonicalSymbol('GATEIO',gate)||venueSymbol;
   return map.get(canon)||[...map.values()].find(c=>c.venueSymbol===gate)||null;
@@ -142,8 +157,18 @@ export class GateScalpAdapter{
  }
 
  async positions(venueSymbol){
-  const map=await this.market.loadContracts().catch(()=>new Map());
+  const map=await this.contractsMarket.loadContracts().catch(()=>new Map());
   const byVenue=new Map([...map.values()].map(c=>[c.venueSymbol,c]));
+  // TESTNET: one coin's position is read from the whole list (GET /positions) rather than GET /positions/{contract}, which
+  // the testnet answered with HTTP 400 before an entry (2026-12-11, RIVERUSDT): an empty list row is simply no position.
+  if(venueSymbol&&this.mode==='TESTNET'){
+   const gate=toGateContract(venueSymbol);
+   const rows=await this.tradeClient.positions();
+   return (Array.isArray(rows)?rows:[])
+    .filter(r=>r?.contract===gate)
+    .map(r=>this.#normPosition(r,byVenue.get(gate)))
+    .filter(r=>r&&Math.abs(Number(r.positionAmt))>0);
+  }
   if(venueSymbol){
    const gate=toGateContract(venueSymbol);
    try{
@@ -176,7 +201,7 @@ export class GateScalpAdapter{
 
  async leverage(venueSymbol){
   const c=await this.#contractFor(venueSymbol);
-  const raw=c?this.market.rawContracts?.get(c.symbol):null;
+  const raw=c?this.contractsMarket.rawContracts?.get(c.symbol):null;
   const maxLev=pos(raw?.leverage_max)??20;
   return {maxLongLeverage:maxLev,maxShortLeverage:maxLev,longLeverage:maxLev,shortLeverage:maxLev};
  }
