@@ -1049,7 +1049,9 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    },
    gate:()=>live.store.killSwitch?{ok:false,reason:'KILL_SWITCH'}:live.updating||live.paused?{ok:false,reason:'UPDATING'}:realSafety?.isTripped()?{ok:false,reason:'DAILY_LOSS_CIRCUIT_BREAKER'}:{ok:true},
    directory:storage.dir,log:(...a)=>console.log('[SCALP:GATE]',...a),
-   onEvent:ev=>{const t=scalpEventText(ev);if(t)void sendTradeTelegram(`[Gate.io] ${t}`)},
+   // Testnet: the same notices as the BingX testnet scalp (on the page only with TESTNET_ALERTS, no Telegram; user 2026-12-11
+   // "둘 다 맞추기"). LIVE: every event to the trade Telegram, as before.
+   onEvent:gateTestnet?ev=>scalpNotice(ev,{prefix:'[Gate.io] '}):ev=>{const t=scalpEventText(ev);if(t)void sendTradeTelegram(`[Gate.io] ${t}`)},
    ...gateScalpKlineHooks({testnet:gateTestnet}),
    budget:gateTestnet?gateTestnetBudget:null});
   if(gateTestnet)gateTestnetBudget.register('scalp',scalpGateExec.budgetSource());
@@ -1091,10 +1093,10 @@ if(COPY.enabled){
  setInterval(()=>{void copyListenerHealth.check().catch(e=>console.warn('[COPY LISTENER]',e.message))},30000).unref?.();
 }
 setInterval(()=>{void readyCheck()},3600000).unref?.();setTimeout(()=>{void readyCheck()},180000).unref?.();
-function scalpNotice(e){
+function scalpNotice(e,{prefix=''}={}){
  if(e?.type==='CLOSED')try{reportsDirty=true}catch{} // the journal line follows within minutes; the report picks it up
  if(!CONFIG.testnetAlerts)return;
- const text=scalpEventText(e);if(!text)return;
+ const body=scalpEventText(e);if(!body)return;const text=prefix+body;
  try{send('live-notice',{type:'SCALP_'+e.type,symbol:e.symbol??null,text,at:Date.now()})}catch{}
 }
 // A copy ledger of the other mode with open positions is no longer managed: say so once at start.
@@ -4088,7 +4090,8 @@ const server=http.createServer(async(req,res)=>{
     }
     const r=live.deleteRecord(String(body.key||''));return response(res,r.ok?200:409,r);
    }
-   if(pathname==='/api/live/kill'){const st=live.kill('MANUAL');if(LIVE.mode!=='LIVE')scalpExec.disarm('KILL_SWITCH');scalpLiveExec?.disarm('KILL_SWITCH');return response(res,200,st)}
+   // 긴급 정지 also switches the Gate.io testnet scalp off, like the BingX testnet scalp (user 2026-12-11 "둘 다 맞추기").
+   if(pathname==='/api/live/kill'){const st=live.kill('MANUAL');if(LIVE.mode!=='LIVE')scalpExec.disarm('KILL_SWITCH');scalpLiveExec?.disarm('KILL_SWITCH');if(scalpGateExec&&SCALP_GATE_EXEC.mode==='TESTNET')scalpGateExec.disarm('KILL_SWITCH');return response(res,200,st)}
    if(pathname==='/api/live/test-order'){
     // TESTNET only: a small DOGE long through the real order path, closed after a few seconds
     // (DOGE: fine lot steps, so a small unit still splits into three targets and adds).
