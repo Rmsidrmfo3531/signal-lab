@@ -8,6 +8,7 @@ import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {ScalpExecutor,scalpExecConfig,scalpLiveExecConfig,scalpLiveConfigSummary,scalpLiveCapitalBasis,scalpLiveManagementOf,SCALP_LIVE_CONFIRM_TOKEN,SCALP_LIVE_DEFAULTS,SCALP_LIVE_SIZING_ENV} from '../scalp_executor.mjs';
 import {TRADER_LADDER} from '../scalp_ladder.mjs';
 import {placeMakerThenMarket} from '../maker_order.mjs';
+import {VenueHttpError} from '../bingx_market.mjs';
 import {ledgerSummary} from '../reports_push.mjs';
 import {KlineCache,withCandleSource} from '../kline_stream.mjs';
 import {bingxKlineRows} from '../venue_charts.mjs';
@@ -40,7 +41,13 @@ function fakeVenue({mode='LIVE'}={}){
   leverage:async()=>({maxLongLeverage:20,maxShortLeverage:20}),setLeverage:async(s,side,l)=>({leverage:l}),
   positions:async()=>st.amt>0?[{symbol:'SOL-USDT',positionSide:'BOTH',positionAmt:String(st.amt),avgPrice:String(st.avg),markPrice:String(st.mark||st.avg),unrealizedProfit:String(((st.mark||st.avg)-st.avg)*st.amt)}]:[],
   openOrders:async()=>({orders:[...orders.values()].filter(o=>o.status==='NEW')}),
-  getOrder:async(s,{orderId,clientOrderId})=>({order:[...orders.values()].find(o=>orderId?o.orderId===String(orderId):o.clientOrderId===clientOrderId)??null}),
+  getOrder:async(s,{orderId,clientOrderId})=>{
+   const o=[...orders.values()].find(o=>orderId?o.orderId===String(orderId):o.clientOrderId===clientOrderId)??null;
+   // Gate.io (API v4): a client id (text) finds an order only while it rests and for 60 s after; then, and for an id never
+   // sent, HTTP 404 ORDER_NOT_FOUND (live_clients.mjs: VenueHttpError, message = the answer's label).
+   if(v.gateLookup&&(!o||!orderId&&o.status!=='NEW'))throw new VenueHttpError('HTTP_404',v.gateLookup);
+   return {order:o};
+  },
   cancelOrder:async(s,oid,opt={})=>{const o=oid?orders.get(String(oid)):[...orders.values()].find(x=>x.clientOrderId===opt.clientOrderId);if(o&&o.status==='NEW')o.status='CANCELED';return {}},
   placeOrder:async(p,{beforeSend}={})=>{
    const reason=beforeSend?.();if(reason)throw Object.assign(Error(reason),{code:'ENTRY_NOT_SENT',reason});
@@ -345,6 +352,28 @@ test('an IOC add that does not fill: no market fallback, the step comes back aft
  assert.equal(p.ladder.pending,undefined);assert.equal(p.ladder.lastReason,'NOT_FILLED');assert.equal(p.ladder.filled,1);assert.equal(p.ladder.state,'WATCH');
  assert.equal(addOrders(v).filter(c=>c.type==='MARKET').length,0);
  assert.equal(v.st.amt,p.size,'nothing added on the venue');
+});
+
+test('Gate.io: an unfilled add answered 404 ORDER_NOT_FOUND by client id comes back after the 2-minute settle, never stops the ladder',async()=>{
+ // 2026-12-11 audit: Gate.io finds an order by its client id only while it rests and for 60 s after. The add's ids were read
+ // as "unknown" for 10 minutes and the ladder was stopped (MAKER_STATE_UNCONFIRMED) after any add that did not fill.
+ const clock={t:T0},v=fakeVenue();v.iocFill=false;v.gateLookup='ORDER_NOT_FOUND';
+ const ex=makeExec({v,clock});await ex.scan(T0);const p=ex.store.open[0];
+ v.setMark(nextAddMark(p));clock.t+=10000;await ex.reconcile();
+ assert.ok(p.ladder.pending,'kept pending, settled from the position');
+ clock.t+=130000;await ex.reconcile();
+ assert.equal(p.ladder.pending,undefined);assert.equal(p.ladder.lastReason,'NOT_FILLED');assert.equal(p.ladder.state,'WATCH');
+ assert.equal(addOrders(v).filter(c=>c.type==='MARKET').length,0);assert.equal(v.st.amt,p.size,'nothing added on the venue');
+});
+
+test('Gate.io: a 404 without ORDER_NOT_FOUND is not taken as "no such order": the add stays pending, then the ladder stops',async()=>{
+ const clock={t:T0},v=fakeVenue();v.iocFill=false;v.gateLookup='NOT_FOUND';
+ const ex=makeExec({v,clock});await ex.scan(T0);const p=ex.store.open[0];
+ v.setMark(nextAddMark(p));clock.t+=10000;await ex.reconcile();
+ clock.t+=130000;await ex.reconcile();
+ assert.ok(p.ladder.pending,'an unexplained 404 is not proof that the order is gone');
+ clock.t+=10*60000;await ex.reconcile();
+ assert.equal(p.ladder.state,'STOPPED');assert.equal(p.ladder.lastReason,'MAKER_STATE_UNCONFIRMED');
 });
 
 test('final line (-75 % ROE) closes at market before the venue stop (-85 %); the venue stop is then cancelled',async()=>{

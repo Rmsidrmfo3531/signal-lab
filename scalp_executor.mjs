@@ -232,7 +232,12 @@ const orderId=d=>{const o=orderOf(d),id=o?.orderId??o?.orderID;return id===undef
  * #finish writes STOP / TP<n> first and MARKET for any other id. Record only: no order depends on it. */
 const noteExitKind=(p,id,kind)=>{if(p&&id&&(kind==='MAKER'||kind==='IOC'))(p.exitKinds??={})[String(id)]=kind};
 const exitKindOf=(p,id)=>{const k=p?.exitKinds?.[String(id)];return k==='MAKER'||k==='IOC'?k:'MARKET'};
-const orderAbsent=e=>/80016/.test(String(e?.code||''))||/not exist/i.test(String(e?.message||''));
+// "No such order": BingX 80016 / "order not exist", and Gate.io HTTP 404 ORDER_NOT_FOUND. Gate.io finds an order by its client
+// text only while it rests and for 60 s after it finishes (API v4 docs, get / cancel futures order), so an add or exit looked up
+// by client id 2 minutes later is answered 404, never "still resting" (2026-12-11 audit: an unfilled ladder add was read as
+// unknown and stopped the ladder after 10 minutes). Any other 404 (no ORDER_NOT_FOUND label) stays an error.
+const orderAbsent=e=>/80016/.test(String(e?.code||''))||/not exist/i.test(String(e?.message||''))
+ ||String(e?.code||'')==='HTTP_404'&&/(^|[^A-Z_])(?:AUTO_)?ORDER_NOT_FOUND\b/.test(String(e?.message||'')+' '+String(e?.label||''));
 // An open-orders answer read strictly (취소 대기): an array or {orders: array | null}, every row with an id. Any other
 // shape -> null, and no order is taken as gone from it (copy_executor rowsOf, review 2026-11-17).
 const openOrderRows=d=>{

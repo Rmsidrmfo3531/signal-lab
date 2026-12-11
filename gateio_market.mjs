@@ -38,8 +38,12 @@ export class GateMarketData{
  }
  async loadContracts({force=false}={}){
   if(!force&&this.contracts&&this.now()-this.contractsAt<this.contractsTtlMs)return this.contracts;
-  const data=await this.#get(PATHS.contracts);
-  if(!Array.isArray(data))throw new VenueHttpError('CONTRACTS_SCHEMA');
+  // A refresh that fails (every 10 minutes; a network blip, a 429) keeps the last good list instead of leaving callers with
+  // none (2026-12-11 audit: a position read without its contract size reported contracts as coins). A forced read still
+  // throws, so a caller that asked for a fresh list knows it did not get one.
+  let data;
+  try{data=await this.#get(PATHS.contracts);if(!Array.isArray(data))throw new VenueHttpError('CONTRACTS_SCHEMA')}
+  catch(error){if(!force&&this.contracts)return this.contracts;throw error}
   const map=new Map(),raws=new Map();for(const raw of data){const c=normalizeGateContract(raw);if(c){map.set(c.symbol,c);raws.set(c.symbol,raw)}}
   if(!map.size)throw new VenueHttpError('CONTRACTS_EMPTY');
   this.contracts=map;this.rawContracts=raws;this.contractsAt=this.now();
