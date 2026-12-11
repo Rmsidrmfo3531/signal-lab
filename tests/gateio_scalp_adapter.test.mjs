@@ -143,3 +143,11 @@ test('GateScalpAdapter: refuses new positions in dual (hedge) mode but still all
  await adapter.placeOrder({symbol:'SOL_USDT',side:'SELL',type:'MARKET',closePosition:'true'});
  assert.equal(sent.length,1);assert.equal(sent[0].close,true);
 });
+
+test('GateScalpAdapter: split position mode (dual_plus) is refused like dual mode',async()=>{
+ const tradeClient={mode:'LIVE',async account(){return {total:'1000',available:'1000',in_dual_mode:false,position_mode:'dual_plus'}},async placeOrder(){throw Error('should not send')}};
+ const adapter=new GateScalpAdapter({tradeClient,market:fakeMarket()});
+ await assert.rejects(adapter.placeOrder({symbol:'SOL_USDT',side:'BUY',type:'MARKET',quantity:'2'}),{code:'GATEIO_DUAL_MODE_UNSUPPORTED'});
+ const ok={mode:'LIVE',async account(){return {total:'1000',available:'1000',in_dual_mode:false,position_mode:'single'}},async placeOrder(o){return {id:'1',contract:o.contract,size:o.size,left:0,fill_price:'150',status:'finished'}}};
+ await new GateScalpAdapter({tradeClient:ok,market:fakeMarket()}).placeOrder({symbol:'SOL_USDT',side:'BUY',type:'MARKET',quantity:'2'});
+});

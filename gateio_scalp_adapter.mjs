@@ -46,6 +46,10 @@ export function scalpGateExecConfig(env=process.env){
  };
 }
 
+// Gate.io reports in_dual_mode and, on newer accounts, position_mode (single | dual | dual_plus).
+// Anything other than single position mode is treated as unsupported.
+const gateNotSingleMode=a=>a?.in_dual_mode===true||(a?.position_mode!=null&&String(a.position_mode)!=='single');
+
 export class GateScalpAdapter{
  constructor({tradeClient,market,now=Date.now}){
   if(!tradeClient)throw Error('GATE_TRADE_CLIENT_REQUIRED');
@@ -90,7 +94,7 @@ export class GateScalpAdapter{
   const now=this.now();
   if(!this.dualCache||now-this.dualCache.at>60000){
    const a=await this.tradeClient.account();
-   this.dualCache={at:now,dual:a?.in_dual_mode===true};
+   this.dualCache={at:now,dual:gateNotSingleMode(a)};
   }
   if(this.dualCache.dual){const e=Error('GATEIO_DUAL_MODE_UNSUPPORTED');e.code='GATEIO_DUAL_MODE_UNSUPPORTED';throw e}
  }
@@ -137,11 +141,11 @@ export class GateScalpAdapter{
 
  async balance(){
   const a=await this.tradeClient.account();
-  this.dualCache={at:this.now(),dual:a?.in_dual_mode===true};
+  this.dualCache={at:this.now(),dual:gateNotSingleMode(a)};
   return {
    equity:num(a?.total)??num(a?.available),
    available:num(a?.available)!=null?Math.max(0,num(a.available)):null,
-   inDualMode:a?.in_dual_mode===true,
+   inDualMode:gateNotSingleMode(a),
   };
  }
 
