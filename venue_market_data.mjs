@@ -51,6 +51,13 @@ export function normalizeBingXContract(raw){
 
 /** Gate.io USDT-settled perpetual contract (GET /futures/usdt/contracts).
  * Orders are counted in contracts; one contract = quanto_multiplier base asset. */
+// Gate.io contract_type classifies the non-crypto perpetuals ("stocks, metals, indices, forex, commodities", Gate API v4
+// docs). Only a recognised TradFi class counts; an empty or crypto value is an ordinary coin contract.
+const GATE_TRADFI_TYPE=/STOCK|EQUIT|METAL|INDEX|INDICE|FOREX|^FX$|CURRENC|COMMODIT|ENERGY|ETF|TRADFI/;
+export function gateContractClass(raw){
+ const contractType=String(raw?.contract_type??'').trim();
+ return {contractType:contractType||null,tradfi:GATE_TRADFI_TYPE.test(contractType.toUpperCase())};
+}
 export function normalizeGateContract(raw){
  const symbol=canonicalSymbol('GATEIO',raw?.name);
  if(!symbol)return null;
@@ -77,7 +84,7 @@ export function normalizeGateContract(raw){
   contractStep:decimalStep?minContracts:'1',decimalStepFallback:minFallback,
   quantityStep:positive(num(multiplier))?(()=>{try{return decimalStep?multiplyDecimal(minContracts,multiplier):multiplier}catch{return null}})():null,
   contractSizeBase:positive(num(multiplier))?multiplier:null,minContracts:positive(num(minContracts))?num(minContracts):null,minQuantityBase,
-  minNotionalUSDT:null,markPrice:positive(num(raw.mark_price))?num(raw.mark_price):null,tradable:reasons.length===0,reasons};
+  minNotionalUSDT:null,markPrice:positive(num(raw.mark_price))?num(raw.mark_price):null,...gateContractClass(raw),tradable:reasons.length===0,reasons};
 }
 
 const level=(price,size)=>{const p=num(price),s=num(size);return positive(p)&&Number.isFinite(s)&&s>=0?[p,s]:null};

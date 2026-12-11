@@ -721,13 +721,14 @@ export function scalpAdaptiveLeverage({atr,price,baseLeverage=10,maxLeverage=nul
  return clampMax(target);
 }
 
-/** BingX USDT perpetuals by 24h quote volume (stock / fx 'NC*' contracts excluded), tradable via API. */
+/** BingX (or Gate.io) USDT perpetuals by 24h quote volume (stock / fx 'NC*' and Gate.io TradFi contracts excluded), tradable via API. */
 export function scalpUniverse(tickers,contracts,size=80){
  const out=[];
  for(const t of Array.isArray(tickers)?tickers:[]){
   const venueSymbol=String(t?.symbol||'');if(!/^[A-Z0-9]{1,20}-USDT$/.test(venueSymbol)||venueSymbol.startsWith('NC'))continue;
   const symbol=venueSymbol.replace('-USDT','USDT'),c=contracts?.get?.(symbol),quoteVolume=pos(t.quoteVolume);
-  if(c?.tradable&&quoteVolume)out.push({symbol,venueSymbol:c.venueSymbol||venueSymbol,quoteVolume});
+  // Gate.io TradFi contracts (contract_type) join only through the testnet TradFi list, never the coin ranking.
+  if(c?.tradable&&!c.tradfi&&quoteVolume)out.push({symbol,venueSymbol:c.venueSymbol||venueSymbol,quoteVolume});
  }
  return out.sort((a,b)=>b.quoteVolume-a.quoteVolume).slice(0,size);
 }
@@ -1291,7 +1292,7 @@ export class ScalpExecutor{
   if(this.config.mode==='TESTNET'&&this.tradfiUniverse){
    const catalog=await this.tradfiUniverse(contracts,tickers);
    merged.push(...catalog.eligible);
-   this.tradfiStatus={at:now,total:catalog.total,eligible:catalog.eligible.map(t=>t.symbol),held:catalog.held};
+   this.tradfiStatus={at:now,total:catalog.total,eligible:catalog.eligible.map(t=>t.symbol),held:catalog.held,...(catalog.types?{types:catalog.types}:{})};
    this.universe=merged;this.universeAt=now;
   }else if(merged.length){this.universe=merged;this.universeAt=now}
  }
@@ -1363,7 +1364,7 @@ export class ScalpExecutor{
     let rows=null,src='REST';
     // 단타 지연 계측 (user 2026-12-08, 측정만): this coin's turn, record only (never read for a decision or a wait).
     const candleReqAt=this.now();
-    if(this.closedCandles&&!u.signalSymbol){try{const hit=await this.closedCandles(u.symbol,'5m',60);if(Array.isArray(hit)&&hit.length===60){rows=hit;src=hit.source==='BINGX_WS'?'BINGX_WS':'WS'}}catch{}}
+    if(this.closedCandles&&!u.signalSymbol&&!u.venueOnly){try{const hit=await this.closedCandles(u.symbol,'5m',60);if(Array.isArray(hit)&&hit.length===60){rows=hit;src=hit.source==='BINGX_WS'?'BINGX_WS':'WS'}}catch{}}
     // The cache's venue (BINGX_WS: the same BingX candles from the BingX market WebSocket) is a report label only.
     if(src!=='REST'){st.wsBars++;st.wsSource=src}
     else{
@@ -1607,7 +1608,7 @@ export class ScalpExecutor{
    try{await this.#refreshUniverse(now)}catch{}
    if(!this.universe.some(x=>x.symbol==='BTCUSDT'))return r=skip('PUMP_UNIVERSE_UNAVAILABLE');
    const c=(await this.contracts(symbol).catch(()=>null))?.get?.(symbol),vs=String(c?.venueSymbol||'');
-   if(!c?.tradable||!/^[A-Z0-9]{1,20}-USDT$/.test(vs)||vs.startsWith('NC'))return r=skip('PUMP_NOT_ON_BINGX',c?(c.tradable?vs:'거래 중지'):'목록에 없음');
+   if(!c?.tradable||c.tradfi||!/^[A-Z0-9]{1,20}-USDT$/.test(vs)||vs.startsWith('NC'))return r=skip('PUMP_NOT_ON_BINGX',c?(c.tradable?vs:'거래 중지'):'목록에 없음');
    ctx.venueSymbol=vs;
    const ix=this.universe.findIndex(x=>x.symbol===symbol),u={symbol,venueSymbol:vs,quoteVolume:ix>=0?this.universe[ix].quoteVolume:null};
    ctx.universe={rank:ix>=0?ix+1:null,size:this.universe.length,quoteVolume:u.quoteVolume};
@@ -1706,7 +1707,7 @@ export class ScalpExecutor{
    if(!this.universe.some(x=>x.symbol==='BTCUSDT'))return r=skip('PUMP_UNIVERSE_UNAVAILABLE',null,{stop:immediate});
    // BingX must list it as an ordinary USDT perpetual (stock / fx 'NC*' contracts are not scalped, as scalpUniverse).
    const c=(await this.contracts(symbol).catch(()=>null))?.get?.(symbol),vs=String(c?.venueSymbol||'');
-   if(!c?.tradable||!/^[A-Z0-9]{1,20}-USDT$/.test(vs)||vs.startsWith('NC'))return r=skip('PUMP_NOT_ON_BINGX',c?(c.tradable?vs:'거래 중지'):'목록에 없음',{stop:true});
+   if(!c?.tradable||c.tradfi||!/^[A-Z0-9]{1,20}-USDT$/.test(vs)||vs.startsWith('NC'))return r=skip('PUMP_NOT_ON_BINGX',c?(c.tradable?vs:'거래 중지'):'목록에 없음',{stop:true});
    ctx.venueSymbol=vs;
    const ix=this.universe.findIndex(x=>x.symbol===symbol),u={symbol,venueSymbol:vs,quoteVolume:ix>=0?this.universe[ix].quoteVolume:null};
    ctx.universe={rank:ix>=0?ix+1:null,size:this.universe.length,quoteVolume:u.quoteVolume};
@@ -1874,11 +1875,12 @@ export class ScalpExecutor{
   this.cur=ctx;
   let r=null;
   try{
-   let u=this.universe.find(x=>x.symbol===sym)||null;
+   // A Binance sweep never trades a Gate.io TradFi contract that only shares its ticker (venueOnly / tradfi).
+   let u=this.universe.find(x=>x.symbol===sym&&!x.venueOnly)||null;
    if(!u&&typeof this.contracts==='function'){
     const map=await this.contracts(sym).catch(()=>null);
     const c=map?.get?.(sym);
-    if(c?.tradable&&c.venueSymbol)u={symbol:sym,venueSymbol:c.venueSymbol};
+    if(c?.tradable&&!c.tradfi&&c.venueSymbol)u={symbol:sym,venueSymbol:c.venueSymbol};
    }
    if(!u&&typeof this.client?.contracts==='function'){
     const list=await this.client.contracts().catch(()=>[]);

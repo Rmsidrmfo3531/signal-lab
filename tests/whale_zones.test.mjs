@@ -504,7 +504,9 @@ test('server: /api/whale-zones read-only route and the scalp reader on budgetedP
  assert.match(route,/reservePct:WHALE_ZONE_DEFAULTS\.apiReservePct/);assert.equal(WHALE_ZONE_DEFAULTS.apiReservePct,60);
  assert.match(body,/lookbackMs,endMs,maxPages,reservePct,deadlineMs\}/);
  assert.doesNotMatch(route,/placeOrder|client\.|\bbinance\(/,'read-only');
- assert.equal((src.match(/whaleZones:\(symbol,o\)=>scalpWhaleZones\(symbol,o\)/g)||[]).length,3,'testnet, the opt-in live scalp and the Gate.io scalp');
+ assert.equal((src.match(/whaleZones:\(symbol,o\)=>scalpWhaleZones\(symbol,o\)/g)||[]).length,2,'testnet and the opt-in live scalp');
+ // The Gate.io scalp reads the same zones, except for its TradFi contracts (no Binance trades for a stock ticker).
+ assert.match(src,/whaleZones:\(symbol,o\)=>gateIsTradfi\(symbol\)\?\{ok:false,error:'TRADFI_NO_BINANCE_DATA'\}:scalpWhaleZones\(symbol,o\)/);
  assert.doesNotMatch(src,/fetchWhaleCvd/,'the old window fetch is no longer used');
 });
 

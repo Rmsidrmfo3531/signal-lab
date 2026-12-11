@@ -12,7 +12,7 @@ import {CopyExecutor,copyConfig,resolveCopyContract,COPY_MAX_CLOSED} from './cop
 import {lookupRealTradeSymbol,executeRealManualOrder,listRealOpenOrders,cancelRealOpenOrder,buildBingxMarketList,REAL_CHART_INTERVALS,executeRealPanicFlat,REAL_PANIC_CONFIRM_TOKEN} from './real_manual_trade.mjs';
 import {copyEventText} from './copy_telegram.mjs';
 import {compareTradfi} from './scalp_tradfi_replay.mjs';
-import {testnetTradfiUniverse} from './scalp_tradfi.mjs';
+import {testnetTradfiUniverse,gateTradfiUniverse} from './scalp_tradfi.mjs';
 import {ScalpExecutor,scalpExecConfig,scalpLiveExecConfig,scalpLiveConfigSummary,SCALP_MAX_CLOSED} from './scalp_executor.mjs';
 import {GateScalpAdapter,scalpGateExecConfig} from './gateio_scalp_adapter.mjs';
 import {scalpEventText} from './scalp_telegram.mjs';
@@ -964,7 +964,7 @@ if(SCALP_LIVE_EXEC.mode==='LIVE'&&realBingxClient?.mode==='LIVE'){
 }
 // Opt-in Gate.io USDT perpetual scalp (default OFF; requires SCALP_GATE_MODE=LIVE+SCALP_GATE_CONFIRM=REAL_MONEY_SCALP or TESTNET + GATEIO keys).
 const SCALP_GATE_EXEC=scalpGateExecConfig(process.env);
-let scalpGateExec=null,gateTestnetBudget=null;
+let scalpGateExec=null,gateTestnetBudget=null,gateTradfiSymbols=new Set();
 // Gate.io's decision candles follow the BingX scalp of the same mode (user 2026-12-11 "아예 전부 똑같게"): the Binance
 // closed-candle cache when that executor decides on BINANCE_WS, else Gate.io's own REST candles. BingX's own stream cache
 // and its candidate re-check do not apply to Gate.io.
@@ -994,17 +994,26 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
   // Same inputs as the BingX scalp of the same mode (user 2026-12-11 "아예 전부 똑같게"), read for Gate.io's coins:
   // orderflow (OI / CVD), whale zones, news / catalyst guard, crime radar, box retest, the 4H trend from Binance for
   // Binance-listed coins. Prices, books and orders stay on Gate.io.
+  // Gate.io TradFi perpetuals (stocks, indices, metals, forex, commodities by contract_type): testnet only, like the BingX
+  // TradFi list. They read Gate.io's own candles; the Binance-keyed inputs are skipped for them, since a stock ticker can
+  // name a different Binance coin.
+  const gateIsTradfi=symbol=>gateTradfiSymbols.has(symbol);
   scalpGateExec=new ScalpExecutor({config:SCALP_GATE_EXEC,client:gateAdapter,
    fileName:'scalp-store-gate.json',journalFileName:'scalp-journal-gate.jsonl',signalsFileName:'scalp-signals-gate.jsonl',
+   tradfiUniverse:gateTestnet?async(contracts,tickers)=>{
+    const result=gateTradfiUniverse(contracts,tickers);
+    gateTradfiSymbols=new Set([...contracts.values()].filter(c=>c?.tradfi).map(c=>c.symbol));
+    return result;
+   }:null,
    boxRetestEligible:symbol=>boxRetestScanner.allowed(symbol)&&boxRetestVenues.gate.has(symbol),
    contracts:symbol=>gateAdapter.contracts(symbol),tickers:()=>gateAdapter.tickerRows(60000),tickersFresh:()=>gateAdapter.tickerRows(5000),
    candles:(symbol,interval,limit)=>venueQuotes.clients.GATEIO.klines(symbol,interval,limit),
-   trendCandles:symbol=>state.activeSet.has(symbol)?klines(symbol,'4h',301):venueQuotes.clients.GATEIO.klines(symbol,'4h',301),
+   trendCandles:symbol=>!gateIsTradfi(symbol)&&state.activeSet.has(symbol)?klines(symbol,'4h',301):venueQuotes.clients.GATEIO.klines(symbol,'4h',301),
    zoneCandles:(symbol,interval,limit)=>venueQuotes.clients.GATEIO.klines(symbol,interval,limit),
-   orderflow:symbol=>fetchOrderflow(symbol,{interval:'5m',budget:publicReadBudget}),
-   whaleZones:(symbol,o)=>scalpWhaleZones(symbol,o),
-   checkCatalyst:symbol=>fetchCrimeCatalyst(symbol,{newsItems:state.news||[]}),
-   crimeRadarOf:crimeRadarForSymbol,
+   orderflow:symbol=>gateIsTradfi(symbol)?null:fetchOrderflow(symbol,{interval:'5m',budget:publicReadBudget}),
+   whaleZones:(symbol,o)=>gateIsTradfi(symbol)?{ok:false,error:'TRADFI_NO_BINANCE_DATA'}:scalpWhaleZones(symbol,o),
+   checkCatalyst:symbol=>gateIsTradfi(symbol)?null:fetchCrimeCatalyst(symbol,{newsItems:state.news||[]}),
+   crimeRadarOf:symbol=>gateIsTradfi(symbol)?null:crimeRadarForSymbol(symbol),
    bookOf:symbol=>venueQuotes.clients.GATEIO.book(symbol),
    priceOf:async(symbol,venueSymbol)=>{try{const b=await venueQuotes.clients.GATEIO.book(symbol);if(b?.ok&&b.mid>0)return b.mid}catch{}return gateAdapter.lastPrice(venueSymbol,5000)},
    markOf:venueSymbol=>gateAdapter.lastPrice(venueSymbol,20000),
@@ -2016,7 +2025,7 @@ const boxRetestScanner=createBoxRetestScanner({
    venueQuotes.clients.BINGX.loadContracts().catch(e=>{if(!scalpGateExec)throw e;return new Map()}),
    scalpGateExec?venueQuotes.clients.GATEIO.loadContracts().catch(()=>new Map()):Promise.resolve(new Map())]);
   const bingx=boxRetestUniverse(binanceInfo,bingxContracts);
-  const gateAsBingx=new Map([...gateContracts].filter(([,c])=>c?.tradable===true).map(([k,c])=>[k,{tradable:true,venueSymbol:c.baseAsset+'-USDT'}]));
+  const gateAsBingx=new Map([...gateContracts].filter(([,c])=>c?.tradable===true&&!c.tradfi).map(([k,c])=>[k,{tradable:true,venueSymbol:c.baseAsset+'-USDT'}]));
   const gate=scalpGateExec?boxRetestUniverse(binanceInfo,gateAsBingx):[];
   boxRetestVenues.bingx=new Set(bingx);boxRetestVenues.gate=new Set(gate);
   return [...new Set([...bingx,...gate])].sort();

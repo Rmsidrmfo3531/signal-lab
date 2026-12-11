@@ -28,3 +28,24 @@ export function testnetTradfiUniverse(contracts,vst,info,tickers){
  }
  return {eligible,held,total:eligible.length+held.length};
 }
+
+/** Gate.io TradFi perpetuals (stocks, indices, metals, forex, commodities: contract_type), all of them, for the testnet
+ * scalp. Unlike BingX there is no Binance reference: the signal reads Gate.io's own candles (venueOnly), and the
+ * Binance-keyed inputs (orderflow, whale zones, news, crime radar, pump / sweep / box-retest) are not used for them. */
+export function gateTradfiUniverse(contracts,tickers){
+ const volume=new Map((Array.isArray(tickers)?tickers:[]).map(t=>[String(t?.symbol||''),Number(t?.quoteVolume)]));
+ const eligible=[],held=[],types={};
+ for(const c of contracts?.values?.()??[]){
+  if(!c?.tradfi)continue;
+  const type=c.contractType||'?';types[type]=(types[type]||0)+1;
+  const vs=String(c.venueSymbol||''),qv=volume.get(vs);
+  let reason;
+  if(!c.tradable)reason=(c.reasons||[])[0]||'GATE_INACTIVE';
+  else if(!/^[A-Z0-9]{1,20}-USDT$/.test(vs))reason='SYMBOL_FORMAT';
+  else if(!(qv>0))reason='NO_VOLUME';
+  if(reason)held.push({symbol:c.symbol,reason});
+  else eligible.push({symbol:c.symbol,venueSymbol:vs,quoteVolume:qv,venueOnly:true,category:type});
+ }
+ eligible.sort((a,b)=>b.quoteVolume-a.quoteVolume);
+ return {eligible,held,total:eligible.length+held.length,types};
+}
