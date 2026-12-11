@@ -181,7 +181,7 @@ export class GateTradeClient{
    try{response=await fetcher(host+fullPath+(search?'?'+search:''),{method,redirect:'error',signal:AbortSignal.timeout(timeoutMs),
     headers:{KEY:apiKey,Timestamp:timestamp,SIGN,Accept:'application/json',...(payload?{'Content-Type':'application/json'}:{})},...(payload?{body:payload}:{})})}
    catch(error){throw new VenueHttpError('NETWORK_UNREACHABLE',clean(error?.message))}
-   const data=response.status===204?null:await readLimitedJSON(response,2_000_000);
+   const data=response.status===204?null:await readLimitedJSON(response,2_000_000,{bigIds:'gate'});
    // The request (method and path, no query or body) goes with the error, so a refused call says which one it was.
    if(!response.ok)throw Object.assign(new VenueHttpError('HTTP_'+response.status,clean(data?.label??data?.message)),{request:`${method} ${path}`});
    return data;

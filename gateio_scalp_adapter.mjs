@@ -29,7 +29,7 @@ function withClientId(order,clientOrderId){
 
 /** The Gate.io real-account scalp's default capital cap in USDT: 0 = none, so sizing follows the live available balance and
  * grows (and shrinks) with it, compounding (user 2026-12-11 "실시간으로 잔고가 늘어나면 그 잔고대로 단타 금액도 늘어나게 해줘
- * 마치 복리로" → "계좌 전체 잔고"). Was $300 for the first real-money trial. SCALP_GATE_CAPITAL_CAP_USD still sets a cap. */
+ * 마치 복리로" → "계좌 전체 잔고"). Was $300 for the first real-money trial. SCALP_GATE_CAPITAL_CAP_USD no longer caps it (2026-12-11 "상한만 풀고"). */
 export const GATE_LIVE_CAPITAL_CAP_DEFAULT=0;
 
 /** The Gate.io real-account scalp's own store, journal and signal log. The removed Gate.io testnet (user 2026-12-11 "테스트넷
@@ -58,9 +58,11 @@ export function scalpGateExecConfig(env=process.env){
   mode,
   refused,
   allowLive:mode==='LIVE',
-  // LIVE: no cap by default (the whole available balance, compounding; user 2026-12-11 "계좌 전체 잔고");
-  // SCALP_GATE_CAPITAL_CAP_USD=300 (or any amount) caps it again, 0 = no cap.
-  balanceCapUSD:n('SCALP_GATE_CAPITAL_CAP_USD',mode==='LIVE'?GATE_LIVE_CAPITAL_CAP_DEFAULT:base.balanceCapUSD,0,1e7),
+  // LIVE: never a cap on the balance it sizes from: the whole available balance read at each entry, compounding
+  // (user 2026-12-11 "계좌 전체 잔고", then "증거금 제한도 있으면 무조건 풀고 … 1800달러를 활용" / "상한만 풀고 한도 유지").
+  // A SCALP_GATE_CAPITAL_CAP_USD line left in .env is ignored on the real account; the per-coin 20 %, total 60 % and
+  // 3-at-once limits below stay.
+  balanceCapUSD:mode==='LIVE'?GATE_LIVE_CAPITAL_CAP_DEFAULT:n('SCALP_GATE_CAPITAL_CAP_USD',base.balanceCapUSD,0,1e7),
   maxMarginPct:n('SCALP_GATE_MAX_MARGIN_PCT',mode==='LIVE'?20:base.maxMarginPct,1,50),
   maxTotalMarginPct:n('SCALP_GATE_MAX_TOTAL_MARGIN_PCT',mode==='LIVE'?60:base.maxTotalMarginPct,1,95),
   maxOpen:n('SCALP_GATE_MAX_OPEN',mode==='LIVE'?3:base.maxOpen,0,200),
@@ -327,7 +329,7 @@ export class GateScalpAdapter{
   const status=st==='open'?'NEW':executedQty>0?'FILLED':'CANCELED';
   const lane=this.dualCache?.mode==='dual'?gateOrderLane(o):null;
   return {
-   orderId:String(o.id),
+   orderId:String(o.id_string??o.id),
    clientOrderId:o.text||undefined,
    symbol:fromGateContract(o.contract),
    status,
@@ -346,7 +348,7 @@ export class GateScalpAdapter{
   const status=st==='open'?'NEW':(st==='finished'&&fin==='succeeded')?'FILLED':'CANCELED';
   const i=t.initial||{};
   const lane=this.dualCache?.mode==='dual'?gateOrderLane({...i,order_type:t.order_type}):null;
-  const orderId=TRIGGER_PREFIX+String(t.id);
+  const orderId=TRIGGER_PREFIX+String(t.id_string??t.id);
   // The executor knows its own exchange stop by type, side and stopPrice (BingX shape). Without them a Gate trigger order
   // never matched, and the hard stop was placed again every minute (BLESS, 86 open orders, 2026-12-11).
   const auto=String(i.auto_size||'').toLowerCase(),size=Number(i.size)||0,meta=this.triggerMeta.get(orderId);
@@ -374,7 +376,7 @@ export class GateScalpAdapter{
 
  /** The order this adapter returns for a trigger order it just placed (and remembers its type and side for #normTrigger). */
  #placedTrigger(res,{vs,type,side,stopPrice,lane=null,isClose}){
-  const orderId=TRIGGER_PREFIX+String(res?.id);
+  const orderId=TRIGGER_PREFIX+String(res?.id_string??res?.id);
   if(res?.id!=null){
    this.triggerMeta.set(orderId,{type,side});
    if(this.triggerMeta.size>500)this.triggerMeta.delete(this.triggerMeta.keys().next().value);
@@ -469,28 +471,44 @@ export class GateScalpAdapter{
    return this.#normTrigger(res);
   }
   const c=await this.#contractFor(venueSymbol);
-  const res=await this.tradeClient.getOrder(id);
+  const res=await this.#byIdOrText(id,clientOrderId,x=>this.tradeClient.getOrder(x));
   return withClientId(this.#normOrder(res,c),clientOrderId);
  }
 
- async cancelOrder(_venueSymbol,orderId,{clientOrderId}={}){
+ async cancelOrder(venueSymbol,orderId,{clientOrderId}={}){
   const id=orderId!=null?String(orderId):gateClientText(clientOrderId);
   if(!id)return {ok:true};
   if(id.startsWith(TRIGGER_PREFIX))return this.tradeClient.cancelTrigger(id.slice(TRIGGER_PREFIX.length));
-  return this.tradeClient.cancelOrder(id);
+  const res=await this.#byIdOrText(id,clientOrderId,x=>this.tradeClient.cancelOrder(x));
+  // The answer is the cancelled order: read like any other (status CANCELED, executedQty), so the caller can see it is gone.
+  if(!res||typeof res!=='object'||res.id==null)return res;
+  const c=await this.#contractFor(venueSymbol).catch(()=>null);
+  return c?withClientId(this.#normOrder(res,c),clientOrderId):res;
+ }
+
+ /** An order looked up or cancelled by its id; when Gate.io finds no order by that id and the call also has the client id
+  * (text), the same call by text. An id saved before 2026-12-11 may have lost its last digits (int64 read as a number). */
+ async #byIdOrText(id,clientOrderId,call){
+  try{return await call(id)}
+  catch(e){
+   const text=gateClientText(clientOrderId);
+   const notFound=e?.code==='HTTP_404'||/ORDER_NOT_FOUND/i.test(String(e?.message||''));
+   if(!notFound||!text||text===id)throw e;
+   return call(text);
+  }
  }
 
  async openOrders(venueSymbol){
   const c=await this.#contractFor(venueSymbol),gate=toGateContract(venueSymbol);
   // The mode decides whether each order states its hedge side (an unreadable mode leaves the sides unstated).
   await this.#accountMode().catch(()=>null);
-  const [orders,triggers]=await Promise.all([
-   this.tradeClient.openOrders(gate).catch(()=>[]),
-   this.tradeClient.openTriggers(gate).catch(()=>[]),
-  ]);
+  // A list that could not be read is an error, never an empty list (2026-12-11 audit): an empty answer read as "no stop on
+  // the exchange" places another stop, and a pending cancel read as "already gone" is forgotten while the order still rests.
+  const [orders,triggers]=await Promise.all([this.tradeClient.openOrders(gate),this.tradeClient.openTriggers(gate)]);
+  if(!Array.isArray(orders)||!Array.isArray(triggers))throw Object.assign(Error('GATE_OPEN_ORDERS_UNREADABLE'),{code:'GATE_OPEN_ORDERS_UNREADABLE'});
   return [
-   ...(Array.isArray(orders)?orders:[]).map(o=>this.#normOrder(o,c)).filter(Boolean),
-   ...(Array.isArray(triggers)?triggers:[]).map(t=>this.#normTrigger(t)).filter(Boolean),
+   ...orders.map(o=>this.#normOrder(o,c)).filter(Boolean),
+   ...triggers.map(t=>this.#normTrigger(t)).filter(Boolean),
   ];
  }
 
