@@ -55,6 +55,9 @@ test('server starts with the real-account Gate.io scalp configured and off',{tim
   r3=await jpost('/api/real/gate/trade/switch',{enabled:true});assert.equal((await r3.json()).enabled,true);
   r3=await jpost('/api/real/gate/trade/switch',{enabled:false});assert.equal((await r3.json()).enabled,false);
   assert.doesNotMatch(app.logs(),/\[GATE_MANUAL\].*(Reference|Type)Error/);
+  // Gate 하루 손익 달력: served from the background read (the fake key's read fails, the route still answers).
+  const dr=await app.request('/api/real/gate/daily-pnl');const dj=await dr.json();
+  assert.equal(dr.status,200,JSON.stringify(dj));assert.equal(typeof dj.daily,'object');assert.ok(dj.daily.byDay&&typeof dj.daily.byDay==='object');
  }finally{await app.close()}
 });
 
@@ -69,6 +72,7 @@ test('server starts with the removed Gate.io testnet still in .env; the Gate.io 
   assert.equal(g.mode,'OFF');assert.equal(g.armed,false);assert.equal(g.refused,'GATE_TESTNET_REMOVED');
   assert.equal((await app.request('/api/real/gate/trailing')).status,404,'no Gate trailing without the Gate.io real account');
   assert.equal((await app.request('/api/real/gate/trade/status')).status,404,'no Gate manual orders without the Gate.io real account');
+  assert.equal((await app.request('/api/real/gate/daily-pnl')).status,404,'no Gate calendar without the Gate.io real account');
   const page=await(await app.request('/')).text();
   assert.doesNotMatch(page,/테스트넷 - Gate/);
  }finally{await app.close()}

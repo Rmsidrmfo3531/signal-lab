@@ -2,7 +2,7 @@
 // with the Gate.io testnet (user 2026-12-11 "테스트넷 gate 도 지워줘 안쓸거니까"): head with its switch, scan status,
 // read-only position cards, the scalp details and the reason glossary. Also the Gate 트레일링 switch and the Gate 수동 주문
 // switch with its order panel (the BingX real-account terminal, real_trade.js, on /api/real/gate/trade/*).
-import {scalpScanStatusHTML,scalpPositionCardHTML,scalpDetailsHTML} from './live_control.js';
+import {scalpScanStatusHTML,scalpPositionCardHTML,scalpDetailsHTML,pnlCalendarHTML,setCalMonth} from './live_control.js';
 import {reasonGlossaryHTML,bindReasonTips} from './scalp_reasons.js';
 import {createRealTradeController} from './real_trade.js';
 
@@ -51,6 +51,13 @@ export function gateManualHTML(m){
 }
 
 /** Read-only position cards (the real account: closing is done on Gate.io or by the scalp's own exits). */
+/** Gate 하루 손익 달력: the BingX real-account calendar, fed by the Gate.io account book (scalp and manual together). */
+export function gateDailyHTML(d,{now=Date.now()}={}){
+ if(!d?.daily)return '';
+ return pnlCalendarHTML(d.daily,{now,subtitle:'Gate.io 기준 · 단타+수동 · 수수료·펀딩 포함'});
+}
+const ymShift=(ym,n)=>{const [y,m]=ym.split('-').map(Number),d=new Date(Date.UTC(y,m-1+n,1));return d.toISOString().slice(0,7)};
+const kstMonth=t=>new Date(t+9*3600000).toISOString().slice(0,7);
 export function gatePositionsHTML(s){
  const open=openOf(s);
  if(open.length)return open.map(p=>scalpPositionCardHTML(p,{allowClose:false,budget:null})).join('');
@@ -59,7 +66,7 @@ export function gatePositionsHTML(s){
 
 if(typeof document!=='undefined'&&document.getElementById('livegate')){
  const $=id=>document.getElementById(id);
- let busy=false,last=null,actionBusy=false,tradeCtrl=null;
+ let busy=false,last=null,actionBusy=false,tradeCtrl=null,lastDaily=null;
  const visible=()=>location.hash==='#livegate'&&!document.hidden;
  const fail=e=>{const el=$('gateError');if(el){el.hidden=false;el.textContent='Gate.io 요청 실패: '+e.message}};
  async function load(){
@@ -75,10 +82,13 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
    const mgHtml=gateManualHTML(mg),mgEl=$('gateManual');
    if(mgEl&&!mgEl.contains(document.activeElement)){mgEl.hidden=!mgHtml;mgEl.innerHTML=mgHtml}
    if(mg&&!tradeCtrl&&$('gateTradePanel'))tradeCtrl=createRealTradeController($('gateTradePanel'),{venue:'GATEIO',onOrderDone:()=>void load()});
+   const dp=await fetch('/api/real/gate/daily-pnl',{cache:'no-store',signal:AbortSignal.timeout(12000)}).then(x=>x.ok?x.json():null).catch(()=>null);
+   lastDaily=dp;renderDaily();
    tradeCtrl?.syncContext({visible:mg?.enabled===true,availableUSD:mg?.availableUSD??null,equityUSD:mg?.equityUSD??null,heldPositions:mg?.positions??[]});
   }catch{if($('gateHead')&&!last)$('gateHead').innerHTML=gateHeadHTML(null)}
   finally{busy=false}
  }
+ function renderDaily(){const html=gateDailyHTML(lastDaily),el=$('gateDaily');if(el){el.hidden=!html;el.innerHTML=html}}
  const show=(id,html)=>{const el=$(id);if(!el)return null;el.hidden=!html;return el};
  function render(s){
   if($('navGateMode'))$('navGateMode').textContent=gateNavBadge(s);
@@ -121,6 +131,12 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
    const on=mgBtn.dataset.gateManualPage==='on';
    if(on&&!window.confirm('Gate 수동 주문(실계좌)을 켤까요?\n· 패널에서 주문할 때마다 실제 자금으로 Gate.io에 주문이 나갑니다 (주문마다 한 번 더 확인)\n· 교차 마진·단방향, Gate 단타가 들고 있는 종목은 주문하지 않습니다'))return;
    void action(mgBtn,'/api/real/gate/trade/switch',{enabled:on});return;
+  }
+  const cm=e.target.closest('#gateDaily [data-cal-month]');
+  if(cm){
+   const cur=cm.closest('.pnl-cal')?.querySelector('[data-cal-ym]')?.dataset.calYm;
+   if(cur){const next=ymShift(cur,Number(cm.dataset.calMonth));setCalMonth(next>=kstMonth(Date.now())?null:next)}
+   renderDaily();return;
   }
   const disarm=e.target.closest('[data-gate-page-disarm]');
   if(disarm)void action(disarm,'/api/scalp/gate/disarm',{});

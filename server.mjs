@@ -8,6 +8,7 @@ import {journalEntryFor,patternInsights} from './live_review.mjs';
 import {buildReport,pushReport} from './reports_push.mjs';
 import {exchangePnl,bingxBalanceRows,balanceOf} from './exchange_pnl.mjs';
 import {createDailyPnl,createPositionCloseWatcher,PNL_CALENDAR_RESET_AT} from './daily_pnl.mjs';
+import {gateDailyRead,GATE_CLOSE_EVENTS} from './gate_daily_pnl.mjs';
 import {CopyExecutor,copyConfig,resolveCopyContract,COPY_MAX_CLOSED} from './copy_executor.mjs';
 import {lookupRealTradeSymbol,executeRealManualOrder,listRealOpenOrders,cancelRealOpenOrder,buildBingxMarketList,REAL_CHART_INTERVALS,executeRealPanicFlat,REAL_PANIC_CONFIRM_TOKEN} from './real_manual_trade.mjs';
 import {copyEventText} from './copy_telegram.mjs';
@@ -969,7 +970,7 @@ if(SCALP_LIVE_EXEC.mode==='LIVE'&&realBingxClient?.mode==='LIVE'){
 }
 // Opt-in Gate.io USDT perpetual scalp (default OFF; requires SCALP_GATE_MODE=LIVE+SCALP_GATE_CONFIRM=REAL_MONEY_SCALP or TESTNET + GATEIO keys).
 const SCALP_GATE_EXEC=scalpGateExecConfig(process.env);
-let scalpGateExec=null,gateTrailing=null,gateLive=null,gateManual=null;
+let scalpGateExec=null,gateTrailing=null,gateLive=null,gateManual=null,gateDailyPnl=null,gateCloseWatch=null;
 // Gate.io's decision candles follow the BingX scalp of the same mode (user 2026-12-11 "아예 전부 똑같게"): the Binance
 // closed-candle cache when that executor decides on BINANCE_WS, else Gate.io's own REST candles. BingX's own stream cache
 // and its candidate re-check do not apply to Gate.io.
@@ -1011,7 +1012,7 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    gate:()=>live.store.killSwitch?{ok:false,reason:'KILL_SWITCH'}:live.updating||live.paused?{ok:false,reason:'UPDATING'}:realSafety?.isTripped()?{ok:false,reason:'DAILY_LOSS_CIRCUIT_BREAKER'}:{ok:true},
    directory:storage.dir,log:(...a)=>console.log('[SCALP:GATE]',...a),
    // Every event to the trade Telegram (real account).
-   onEvent:ev=>{const t=scalpEventText(ev);if(t)void sendTradeTelegram(`[Gate.io] ${t}`)},
+   onEvent:ev=>{if(GATE_CLOSE_EVENTS.has(ev?.type))gateDailyPnl?.afterClose(Date.now());const t=scalpEventText(ev);if(t)void sendTradeTelegram(`[Gate.io] ${t}`)},
    ...gateScalpKlineHooks(),
    budget:null});
   setInterval(()=>{void scalpGateExec.tick().catch(e=>console.error('[SCALP:GATE]',e.message))},5000).unref?.();
@@ -1021,10 +1022,19 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
   // positions the Gate.io scalp does not hold (origin 'manual'); a position with the user's own TP / SL order is left
   // alone. It only closes (all or part, reduce-only) and places exchange stops that close the position: no entries.
   if(SCALP_GATE_EXEC.mode==='LIVE'){
-   const readGatePositions=async()=>tagGateOrigins(gatePositionRows(await gateAdapter.positions()),scalpGateExec.heldSymbols());
+   const readGatePositions=async()=>{
+    const rows=tagGateOrigins(gatePositionRows(await gateAdapter.positions()),scalpGateExec.heldSymbols());
+    gateCloseWatch?.observe({venuePositions:rows,venuePositionsAt:Date.now()});
+    return rows;
+   };
    // Gate 수동 주문 (gate_manual_trade.mjs): the manual order panel on the Gate.io real account, its own switch, default OFF.
    gateLive={adapter:gateAdapter,trade:gateTrade,market:venueQuotes.clients.GATEIO,readPositions:readGatePositions};
    gateManual=new GateManualSwitch({directory:storage.dir});
+   // Gate 하루 손익 달력 (gate_daily_pnl.mjs): Gate.io's account book per KST day, scalp and manual together, read in
+   // the background at most every 5 min (again right after a close); display only, never a trading decision.
+   gateDailyPnl=createDailyPnl({read:gateDailyRead(gateTrade),log:(...a)=>console.warn('[GATE_PNL]',...a)});
+   gateDailyPnl.start();
+   gateCloseWatch=createPositionCloseWatcher({onClose:at=>{gateDailyPnl.afterClose(at)}});
    gateTrailing=new RealTrailingManager({directory:storage.dir,fileName:'real-trailing-gate.json',venueLabel:'Gate 실계좌',
     executeAction:createGatePositionAction({adapter:gateAdapter,readPositions:readGatePositions,
      feePct:()=>gateTrailing?.status().roundTripFeePct??REAL_TRAILING_DEFAULTS.roundTripFeePct,log:(...a)=>console.warn('[GATE_TRAIL]',...a)}),
@@ -3931,6 +3941,11 @@ const server=http.createServer(async(req,res)=>{
     reportsDirty=true;
     return response(res,200,{ok:true,trailing,summary:trailing.enabled?'Gate 트레일링 ON 저장됨':'Gate 트레일링 OFF 저장됨'});
    }catch(e){return response(res,e.httpStatus||400,{ok:false,error:e.code||'INVALID_REAL_TRAILING',message:e.message})}
+  }
+  // Gate 하루 손익 달력: the cached status only (the read runs in the background); read-only.
+  if(pathname==='/api/real/gate/daily-pnl'&&req.method==='GET'){
+   if(!gateDailyPnl)return response(res,404,{error:'GATE_PNL_UNAVAILABLE',message:'Gate.io 실계좌(SCALP_GATE_MODE=LIVE)가 설정되어 있지 않습니다'});
+   return response(res,200,{ok:true,daily:gateDailyPnl.status(),costs:gateDailyPnl.costSummary()});
   }
   // Gate 수동 주문 (Gate.io real account, gate_manual_trade.mjs): the switch, the panel's data and the orders. Every route
   // needs the Gate.io real-account scalp setup (SCALP_GATE_MODE=LIVE with keys); orders also need the switch on.

@@ -537,7 +537,7 @@ function pnlCurve(points,label){
  <text x="${left}" y="97">${shortDay(points[0].date)}</text><text x="${right}" y="97" text-anchor="end">${shortDay(points.at(-1).date)}</text>
  </svg></figure>`;
 }
-export function pnlCalendarHTML(daily,{now=Date.now()}={}){
+export function pnlCalendarHTML(daily,{now=Date.now(),subtitle='거래소 기준 · 카피+수동 · 수수료·펀딩 포함'}={}){
  if(!daily||typeof daily!=='object')return '';
  const today=kstDate(now),currentMonth=today.slice(0,7),resetDay=fin(daily.resetAt)?kstDate(Number(daily.resetAt)):null;
  const loaded=fin(daily.at),sinceDay=fin(daily.since)?kstDate(Number(daily.since)):null,lastDay=loaded?kstDate(Number(daily.at)):null;
@@ -575,7 +575,7 @@ export function pnlCalendarHTML(daily,{now=Date.now()}={}){
  <span>최고 ${day(best)}</span><span>최저 ${day(worst)}</span></div>`+(loaded&&!complete&&points.length?`<p class="cal-note">조회된 기간 ${points[0].date} ~ ${points.at(-1).date}</p>`:'');
  const resetNote=resetDay?`<p class="cal-note">집계 시작 ${resetDay} ${hhmm(daily.resetAt)} KST</p>`:'';
  const label=complete?`${month}월 누적 PNL`:'조회된 기간 누적 PNL';
- return `<section class="pnl-cal" aria-label="월별 손익"><h5 class="copy-sub">일별 손익 <small>거래소 기준 · 카피+수동 · 수수료·펀딩 포함</small></h5>
+ return `<section class="pnl-cal" aria-label="월별 손익"><h5 class="copy-sub">일별 손익 <small>${esc(subtitle)}</small></h5>
  <div class="cal-head"><button type="button" class="outline-btn small" data-cal-month="-1" aria-label="이전 달"${ym<=floor?' disabled':''}>‹</button><strong>${year}년 ${month}월</strong><button type="button" class="outline-btn small" data-cal-month="1" aria-label="다음 달"${ym>=currentMonth?' disabled':''}>›</button></div>
  <div class="cal-grid" data-cal-ym="${ym}">${'월화수목금토일'.split('').map((d,i)=>`<span class="cal-dow${i>4?' cal-we':''}">${d}</span>`).join('')}${weeks.flat().map(cell).join('')}</div>${foot}${pnlCurve(points,label)}${resetNote}<p class="cal-state">${state}</p></section>`;
 }
