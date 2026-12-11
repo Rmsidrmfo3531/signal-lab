@@ -263,3 +263,24 @@ test('ScalpExecutor on the Gate.io adapter: the 5m scan reads Gate.io coins (the
  assert.deepEqual([...new Set(read)].sort(),['BTCUSDT','SOLUSDT']);
  assert.equal(st.lastScan.failed,0);
 });
+
+test('a single-coin read refused with 400 POSITION_NOT_FOUND (2026-12-11 ATUSDT 진입 준비 오류) is checked against the whole position list',async()=>{
+ const {VenueHttpError}=await import('../bingx_market.mjs');
+ const notFound=()=>Object.assign(new VenueHttpError('HTTP_400','POSITION_NOT_FOUND'),{request:'GET /futures/usdt/positions/AT_USDT'});
+ let list=[{contract:'SOL_USDT',size:12,mode:'dual_long',entry_price:'150',mark_price:'152',cross_leverage_limit:'10'}],listCalls=0,single='notfound';
+ const tradeClient={
+  async position(){if(single==='notfound')throw notFound();throw Object.assign(new VenueHttpError('HTTP_400','CONTRACT_NOT_FOUND'),{request:'x'})},
+  async positions(){listCalls++;if(list instanceof Error)throw list;return list},
+ };
+ const adapter=new GateScalpAdapter({tradeClient,market:fakeMarket()});
+ assert.deepEqual(await adapter.positions('AT-USDT'),[],'no AT position anywhere: an empty read, entry can go on');
+ assert.equal(listCalls,1);
+ list=[...list,{contract:'AT_USDT',size:-30,mode:'dual_short',entry_price:'0.5',mark_price:'0.49',cross_leverage_limit:'5'}];
+ const held=await adapter.positions('AT-USDT');
+ assert.equal(held.length,1,'a held AT position still shows when the single read says not found');
+ assert.equal(held[0].positionSide,'SHORT');
+ list=Object.assign(new VenueHttpError('HTTP_502','bad gateway'),{request:'GET /futures/usdt/positions'});
+ await assert.rejects(()=>adapter.positions('AT-USDT'),{code:'HTTP_502'},'the list read failing still fails closed');
+ single='other';list=[];
+ await assert.rejects(()=>adapter.positions('AT-USDT'),{message:'CONTRACT_NOT_FOUND'},'any other 400 is still an error');
+});
