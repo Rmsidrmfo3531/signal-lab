@@ -312,7 +312,18 @@ export class GateScalpAdapter{
   const lane=String(side||'BOTH').toUpperCase();
   if(lane!=='LONG'&&lane!=='SHORT')return gateLeverageResult(await this.tradeClient.setCrossLeverage(gate,want),'BOTH');
   await this.#assertHedgeMode();
-  const rows=await this.tradeClient.dualPositions(gate);
+  // A contract this hedge account has never held has no position row: Gate.io answers the read with 400
+  // POSITION_NOT_FOUND (2026-12-11/12: AT, POWER, LAB, BCH ... 18 entries over 80 points skipped as MARGIN_SETUP_FAILED).
+  // "Not found" is never taken on its word: the whole position list is read and filtered to this contract, so a held
+  // side still locks the leverage, and an error there still fails closed.
+  let rows;
+  try{rows=await this.tradeClient.dualPositions(gate)}
+  catch(e){
+   if(!gatePositionNotFound(e))throw e;
+   const all=await this.tradeClient.positions();
+   if(!Array.isArray(all))throw e;
+   rows=all.filter(r=>r?.contract===gate);
+  }
   const held=(Array.isArray(rows)?rows:[rows]).filter(r=>r&&Math.abs(num(r.size)??0)>0);
   if(held.length){
    const same=held.every(r=>(num(r.leverage)??0)===0&&num(r.cross_leverage_limit)===want);

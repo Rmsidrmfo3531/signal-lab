@@ -337,3 +337,26 @@ test('Gate hard stop: an order list that cannot be read never adds another copy 
  assert.equal(hard().length,1,'still one hard stop after five checks with the list unreadable');
  assert.equal(acct.calls.filter(c=>c.op==='trigger').length,1);
 });
+
+test('GateScalpAdapter hedge leverage: a never-held contract (read answers POSITION_NOT_FOUND) still gets its leverage set',async()=>{
+ const notFound=()=>Object.assign(Error('HTTP_400: POSITION_NOT_FOUND (GET /futures/usdt/dual_comp/positions/AT_USDT)'),{code:'HTTP_400'});
+ const acct=gateAccount();
+ acct.dualPositions=async c=>{acct.calls.push({op:'dualPositions',c});throw notFound()};
+ acct.positions=async()=>[];
+ const a=new GateScalpAdapter({tradeClient:acct,market:fakeMarket()});
+ assert.deepEqual(await a.setLeverage('SOL-USDT','SHORT',10),{leverage:10});
+ assert.deepEqual(acct.calls.filter(c=>c.op==='dualLev'),[{op:'dualLev',c:'SOL_USDT',l:10}]);
+ // The full list still shows a held side: the leverage is never changed under it.
+ const held=gateAccount({manual:{side:'LONG',size:3},crossLev:5});
+ const listRows=await held.positions();
+ held.dualPositions=async()=>{throw notFound()};
+ held.positions=async()=>listRows;
+ await assert.rejects(new GateScalpAdapter({tradeClient:held,market:fakeMarket()}).setLeverage('SOL-USDT','SHORT',10),{code:'GATE_HEDGE_LEVERAGE_LOCKED'});
+ assert.equal(held.calls.filter(c=>c.op==='dualLev').length,0);
+ // Any other error, or an unreadable list, still fails closed.
+ const other=gateAccount();other.dualPositions=async()=>{throw Object.assign(Error('HTTP_500: SERVER_ERROR'),{code:'HTTP_500'})};
+ await assert.rejects(new GateScalpAdapter({tradeClient:other,market:fakeMarket()}).setLeverage('SOL-USDT','LONG',10),{code:'HTTP_500'});
+ const bad=gateAccount();bad.dualPositions=async()=>{throw notFound()};bad.positions=async()=>{throw Object.assign(Error('HTTP_502'),{code:'HTTP_502'})};
+ await assert.rejects(new GateScalpAdapter({tradeClient:bad,market:fakeMarket()}).setLeverage('SOL-USDT','LONG',10),{code:'HTTP_502'});
+ assert.equal(other.calls.filter(c=>c.op==='dualLev').length+bad.calls.filter(c=>c.op==='dualLev').length,0);
+});
