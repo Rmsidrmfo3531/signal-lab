@@ -11,13 +11,14 @@ import {GateManualSwitch,GATE_MANUAL_CONFIRM,GATE_CANCEL_CONFIRM,gateTickerRows,
 import {realTradeVenue,realTradePanelHTML} from '../public/real_trade.js';
 import {gateManualHTML} from '../public/gate_ui.js';
 
-function fakeAdapter({fill=true,failTrigger=false,dual=false}={}){
+function fakeAdapter({fill=true,failTrigger=false,dual=false,modeWord=null}={}){
  const calls=[];
  return {calls,mode:'LIVE',
   async contracts(){return new Map([['SOLUSDT',{symbol:'SOLUSDT',venueSymbol:'SOL-USDT',tickSize:'0.01',quantityStep:'1',minQuantityBase:'1',contractSizeBase:'1',tradable:true}]])},
   async lastPrice(){return 100},
   async leverage(){return {maxLongLeverage:50,maxShortLeverage:50}},
   async balance(){return {equity:1600,available:1500,inDualMode:dual}},
+  async positionMode(){if(modeWord)throw Object.assign(Error('GATEIO_POSITION_MODE_UNSUPPORTED: '+modeWord),{code:'GATEIO_POSITION_MODE_UNSUPPORTED'});return {dualSidePosition:dual}},
   async setLeverage(vs,side,lev){calls.push({op:'lev',vs,side,lev})},
   async placeOrder(o){
    calls.push({op:'order',o});
@@ -38,7 +39,7 @@ test('Gate 수동 주문 switch: OFF by default, saved in its own file',()=>{
  assert.ok(fs.existsSync(path.join(dir,'gate-manual.json')));
 });
 
-test('Gate order refusals: token, switch, isolated, limit with TP / SL, scalp coin, cap, hedge mode; nothing sent',async()=>{
+test('Gate order refusals: token, switch, isolated, limit with TP / SL, scalp coin, cap, hedge split mode; nothing sent',async()=>{
  const cases=[
   [{confirm:'REAL_MANUAL_ORDER'},'CONFIRM_REQUIRED'],
   [{enabled:false},'GATE_MANUAL_OFF'],
@@ -54,8 +55,9 @@ test('Gate order refusals: token, switch, isolated, limit with TP / SL, scalp co
   await assert.rejects(executeGateManualOrder({...base,adapter:a,...o}),e=>e.code===code,code);
   assert.equal(a.calls.length,0,code);
  }
- const a=fakeAdapter({dual:true});
- await assert.rejects(executeGateManualOrder({...base,adapter:a}),e=>e.code==='GATEIO_DUAL_MODE_UNSUPPORTED');
+ // Hedge split (dual_plus) is not supported: refused before anything goes out. Hedge (dual) is (next test).
+ const a=fakeAdapter({modeWord:'dual_plus'});
+ await assert.rejects(executeGateManualOrder({...base,adapter:a}),e=>e.code==='GATEIO_POSITION_MODE_UNSUPPORTED');
  assert.equal(a.calls.length,0);
  await assert.rejects(executeGateManualOrder({...base,adapter:{...fakeAdapter(),mode:'TESTNET'}}),e=>e.code==='GATE_LIVE_UNAVAILABLE');
 });
@@ -64,7 +66,7 @@ test('Gate market order: leverage, entry, then close-position SL and TP price or
  const a=fakeAdapter();
  const r=await executeGateManualOrder({...base,adapter:a,slPrice:95,tpPrice:110,maxMarginUSD:300});
  assert.equal(r.ok,true);
- assert.deepEqual(a.calls[0],{op:'lev',vs:'SOL-USDT',side:'LONG',lev:10});
+ assert.deepEqual(a.calls[0],{op:'lev',vs:'SOL-USDT',side:'BOTH',lev:10},'one-way: the one-way leverage');
  const [entry,sl,tp]=a.calls.slice(1).map(c=>c.o);
  assert.equal(entry.symbol,'SOL-USDT');assert.equal(entry.side,'BUY');assert.equal(entry.type,'MARKET');assert.equal(entry.quantity,'10','$100 x 10 / 100');
  assert.equal(entry.closePosition,undefined);assert.equal(entry.reduceOnly,undefined);
@@ -74,6 +76,17 @@ test('Gate market order: leverage, entry, then close-position SL and TP price or
  const s=fakeAdapter();
  await executeGateManualOrder({...base,adapter:s,side:'SHORT',slPrice:105});
  assert.deepEqual([s.calls[1].o.side,s.calls[2].o.side,s.calls[2].o.type],['SELL','BUY','STOP_MARKET']);
+});
+
+test('Gate market order on a hedge (dual) account: leverage, entry and TP / SL carry the position side',async()=>{
+ const a=fakeAdapter({dual:true});
+ const r=await executeGateManualOrder({...base,adapter:a,side:'SHORT',slPrice:105,tpPrice:90,maxMarginUSD:300});
+ assert.equal(r.ok,true);
+ assert.deepEqual(a.calls[0],{op:'lev',vs:'SOL-USDT',side:'SHORT',lev:10});
+ const [entry,sl,tp]=a.calls.slice(1).map(c=>c.o);
+ assert.deepEqual([entry.side,entry.positionSide,entry.reduceOnly],['SELL','SHORT',undefined]);
+ assert.deepEqual([sl.type,sl.side,sl.positionSide,sl.closePosition],['STOP_MARKET','BUY','SHORT','true']);
+ assert.deepEqual([tp.type,tp.side,tp.positionSide,tp.closePosition],['TAKE_PROFIT_MARKET','BUY','SHORT','true']);
 });
 
 test('Gate market order: no fill means no position and no protective orders; a failed stop is reported, not hidden',async()=>{

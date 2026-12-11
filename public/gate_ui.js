@@ -47,7 +47,7 @@ export function gateManualHTML(m){
  const on=m.enabled===true;
  const cap=Number(m.maxMarginUSD)>0?`1회 증거금 최대 $${Number(m.maxMarginUSD)}`:'1회 증거금 한도 없음';
  return `<span class="copy-chip">Gate 수동 주문</span><div class="copy-switches"><span class="copy-switch">${on?'<b class="copy-state on">● ON</b>':'<b class="copy-state off">○ OFF</b>'}${on?'<button type="button" class="outline-btn small danger-btn" data-gate-manual-page="off">끄기</button>':'<button type="button" class="outline-btn small" data-gate-manual-page="on">켜기</button>'}</span></div>`
-  +`<p class="muted">켜면 아래에 Gate 실계좌 주문 패널이 열립니다. 교차 마진·단방향, ${esc(cap)}, Gate 단타가 들고 있는 종목은 주문하지 않습니다. TP/SL은 시장가 주문에만 걸립니다.</p>`;
+  +`<p class="muted">켜면 아래에 Gate 실계좌 주문 패널이 열립니다. 교차 마진(단방향·양방향 모두), ${esc(cap)}, Gate 단타가 들고 있는 종목은 주문하지 않습니다. TP/SL은 시장가 주문에만 걸립니다.</p>`;
 }
 
 /** Read-only position cards (the real account: closing is done on Gate.io or by the scalp's own exits). */
@@ -116,7 +116,7 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
   try{await post(path,body)}catch(e){fail(e)}
   finally{actionBusy=false;await load()}
  }
- const confirmArm=()=>window.confirm('Gate.io 되돌림 단타(실계좌)를 켤까요?\n· Gate.io USDT 선물 실계좌(단방향 모드)로 주문이 나갑니다\n· 스프레드·펀딩비 가드와 거래소 비상스탑이 적용됩니다');
+ const confirmArm=()=>window.confirm('Gate.io 되돌림 단타(실계좌)를 켤까요?\n· Gate.io USDT 선물 실계좌로 주문이 나갑니다 (단방향·양방향 모드 모두)\n· 스프레드·펀딩비 가드와 거래소 비상스탑이 적용됩니다');
  $('livegate').addEventListener('click',e=>{
   const arm=e.target.closest('[data-gate-page-arm]');
   if(arm){if(confirmArm())void action(arm,'/api/scalp/gate/arm',{confirm:'SCALP_GATE_ARM'});return}
@@ -129,7 +129,7 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
   const mgBtn=e.target.closest('[data-gate-manual-page]');
   if(mgBtn){
    const on=mgBtn.dataset.gateManualPage==='on';
-   if(on&&!window.confirm('Gate 수동 주문(실계좌)을 켤까요?\n· 패널에서 주문할 때마다 실제 자금으로 Gate.io에 주문이 나갑니다 (주문마다 한 번 더 확인)\n· 교차 마진·단방향, Gate 단타가 들고 있는 종목은 주문하지 않습니다'))return;
+   if(on&&!window.confirm('Gate 수동 주문(실계좌)을 켤까요?\n· 패널에서 주문할 때마다 실제 자금으로 Gate.io에 주문이 나갑니다 (주문마다 한 번 더 확인)\n· 교차 마진(단방향·양방향 모두), Gate 단타가 들고 있는 종목은 주문하지 않습니다'))return;
    void action(mgBtn,'/api/real/gate/trade/switch',{enabled:on});return;
   }
   const cm=e.target.closest('#gateDaily [data-cal-month]');

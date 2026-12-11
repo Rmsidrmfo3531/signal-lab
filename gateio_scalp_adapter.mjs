@@ -19,6 +19,14 @@ export function gateClientText(clientOrderId){
  return 't-'+clean.slice(-26);
 }
 
+/** The executor's own client order id on an order Gate.io returns: Gate.io keeps it as text 't-' + its last 26 chars, so
+ * an id that the executor checks against its own (scalp market exits) would never match. The order answers the id it was
+ * sent or looked up with, when its text is exactly that id's Gate.io form. */
+function withClientId(order,clientOrderId){
+ if(!order||!clientOrderId)return order;
+ return order.clientOrderId===gateClientText(clientOrderId)?{...order,clientOrderId:String(clientOrderId)}:order;
+}
+
 /** The Gate.io real-account scalp's default capital cap in USDT (user 2026-12-11 "$300"). */
 export const GATE_LIVE_CAPITAL_CAP_DEFAULT=300;
 
@@ -65,8 +73,50 @@ export function scalpGateExecConfig(env=process.env){
 }
 
 // Gate.io reports in_dual_mode and, on newer accounts, position_mode (single | dual | dual_plus).
-// Anything other than single position mode is treated as unsupported.
-const gateNotSingleMode=a=>a?.in_dual_mode===true||(a?.position_mode!=null&&String(a.position_mode)!=='single');
+// Hedge (dual) mode is supported (user 2026-12-11 "쓴 적이 꽤나 있기 때문에 유지하려고 하는데"): orders that state a
+// positionSide LONG / SHORT follow it, the BingX way (bingx_position_mode.mjs). Hedge split (dual_plus), an unknown word,
+// or two fields that disagree stay unsupported: nothing is guessed.
+/** 'single', 'dual', 'dual_plus', 'conflict' (the two fields disagree), another word as given, or null (not stated). */
+export function gatePositionModeOf(a){
+ const word=a?.position_mode==null?'':String(a.position_mode).trim().toLowerCase();
+ const flag=a?.in_dual_mode===true?'dual':a?.in_dual_mode===false?'single':null;
+ if(word){
+  if(flag&&((word==='single')!==(flag==='single')))return 'conflict';
+  return word;
+ }
+ return flag;
+}
+/** Not single mode (null, not stated, counts as single, as before). */
+const gateNotSingleMode=a=>{const m=gatePositionModeOf(a);return m!==null&&m!=='single'};
+const modeErr=(code,message)=>Object.assign(Error(message||code),{code});
+
+/** The hedge side (LONG / SHORT) an order of a dual-mode account belongs to, read from its own fields: auto_size or a
+ * close-long / close-short order_type, else the size sign (a reduce-only buy closes a SHORT, a reduce-only sell a LONG;
+ * an opening buy is a LONG, an opening sell a SHORT). null when the order does not say. */
+export function gateOrderLane(o){
+ const auto=String(o?.auto_size||'').toLowerCase();
+ if(auto==='close_long')return 'LONG';
+ if(auto==='close_short')return 'SHORT';
+ const ot=String(o?.order_type||'').toLowerCase();
+ if(ot.includes('close-long'))return 'LONG';
+ if(ot.includes('close-short'))return 'SHORT';
+ const size=Number(o?.size)||0,reduce=o?.is_reduce_only===true||o?.reduce_only===true;
+ if(size>0)return reduce?'SHORT':'LONG';
+ if(size<0)return reduce?'LONG':'SHORT';
+ return null;
+}
+
+/** The leverage-setting answer of Gate.io (one position, or the two of a hedge pair) as the executor reads it:
+ * {leverage: the cross leverage}. An isolated position (leverage != 0) reports its own leverage; nothing readable -> {}. */
+function gateLeverageResult(res,lane='BOTH'){
+ const rows=(Array.isArray(res)?res:[res]).filter(r=>r&&typeof r==='object');
+ const want=lane==='LONG'?'dual_long':lane==='SHORT'?'dual_short':null;
+ const row=(want&&rows.find(r=>String(r.mode||'').toLowerCase()===want))||rows[0];
+ if(!row)return {};
+ const iso=num(row.leverage),cross=num(row.cross_leverage_limit);
+ if(iso!==null&&iso!==0)return {leverage:iso};
+ return cross!==null&&cross>0?{leverage:cross}:{};
+}
 
 export class GateScalpAdapter{
  /** market: Gate.io's public market data (tickers for the universe, prices). contractsMarket: the contract list the orders
@@ -124,15 +174,38 @@ export class GateScalpAdapter{
   return n;
  }
 
- // Dual (hedge) position mode changes how Gate.io sizes and closes positions; this adapter only
- // supports single mode, so new positions are refused while the account is in dual mode.
+ #rememberMode(a){
+  const mode=gatePositionModeOf(a);
+  this.dualCache={at:this.now(),mode,dual:mode!==null&&mode!=='single'};
+  return mode;
+ }
+ /** The account's position mode, read again when the copy is older than maxAgeMs. */
+ async #accountMode(maxAgeMs=60000){
+  if(!this.dualCache||!(this.now()-this.dualCache.at<=maxAgeMs))return this.#rememberMode(await this.tradeClient.account());
+  return this.dualCache.mode;
+ }
+ // An order that states no hedge side (positionSide BOTH) is a one-way order: new positions that way are refused while
+ // the account is in any other mode (the one-way sizes and closes would not match the account).
  async #assertSingleMode(){
-  const now=this.now();
-  if(!this.dualCache||now-this.dualCache.at>60000){
-   const a=await this.tradeClient.account();
-   this.dualCache={at:now,dual:gateNotSingleMode(a)};
-  }
-  if(this.dualCache.dual){const e=Error('GATEIO_DUAL_MODE_UNSUPPORTED');e.code='GATEIO_DUAL_MODE_UNSUPPORTED';throw e}
+  const mode=await this.#accountMode();
+  if(mode!==null&&mode!=='single')throw modeErr('GATEIO_DUAL_MODE_UNSUPPORTED');
+ }
+ // An order that states a hedge side needs the account in hedge (dual) mode; hedge split (dual_plus) is not supported.
+ async #assertHedgeMode(){
+  const mode=await this.#accountMode();
+  if(mode==='dual')return;
+  if(mode===null||mode==='single')throw modeErr('POSITION_MODE_CHANGED','POSITION_MODE_CHANGED: Gate.io 계정이 단방향 모드입니다');
+  throw modeErr('GATEIO_POSITION_MODE_UNSUPPORTED',`GATEIO_POSITION_MODE_UNSUPPORTED: ${mode}`);
+ }
+
+ /** BingX-style position mode for readPositionMode (bingx_position_mode.mjs): {dualSidePosition} true in hedge (dual)
+  * mode, false in one-way. Read fresh (at most 5 s old) before each entry. Hedge split (dual_plus), an unknown word or
+  * fields that disagree throw GATEIO_POSITION_MODE_UNSUPPORTED, so the entry is skipped instead of guessed. */
+ async positionMode(){
+  const mode=await this.#accountMode(5000);
+  if(mode==='dual')return {dualSidePosition:true};
+  if(mode===null||mode==='single')return {dualSidePosition:false};
+  throw modeErr('GATEIO_POSITION_MODE_UNSUPPORTED',`GATEIO_POSITION_MODE_UNSUPPORTED: ${mode}`);
  }
 
  #fromContracts(c,contracts){
@@ -144,10 +217,13 @@ export class GateScalpAdapter{
   if(!row||!row.contract)return null;
   const rawSize=num(row.size)??0;
   const signedBase=rawSize===0?0:(rawSize>0?1:-1)*this.#fromContracts(c,rawSize);
+  // Hedge (dual) mode lists one row per side (mode dual_long / dual_short): BingX hedge form, side + unsigned amount.
+  const m=String(row.mode||'').toLowerCase(),lane=m==='dual_long'?'LONG':m==='dual_short'?'SHORT':m==='single'||m===''?'BOTH':null;
   return {
    symbol:fromGateContract(row.contract),
-   positionSide:'BOTH',
-   positionAmt:String(signedBase),
+   // A row whose mode is another word states no side the executor can use: no positionSide (its reads then fail closed).
+   positionSide:lane??'',
+   positionAmt:String(lane==='LONG'||lane==='SHORT'?Math.abs(signedBase):signedBase),
    avgPrice:String(num(row.entry_price)??0),
    markPrice:String(num(row.mark_price)??0),
    unrealizedProfit:String(num(row.unrealised_pnl)??0),
@@ -163,8 +239,10 @@ export class GateScalpAdapter{
    const gate=toGateContract(venueSymbol);
    try{
     const row=await this.tradeClient.position(gate);
-    const norm=this.#normPosition(row,byVenue.get(gate));
-    return norm&&Math.abs(Number(norm.positionAmt))>0?[norm]:[];
+    // Hedge (dual) mode answers this single-contract read with the two sides as a list.
+    return (Array.isArray(row)?row:[row])
+     .map(r=>this.#normPosition(r,byVenue.get(gate)))
+     .filter(r=>r&&Math.abs(Number(r.positionAmt))>0);
    }catch(e){
     if(String(e?.code||'')==='HTTP_404')return [];
     throw e;
@@ -178,8 +256,9 @@ export class GateScalpAdapter{
 
  async balance(){
   const a=await this.tradeClient.account();
-  this.dualCache={at:this.now(),dual:gateNotSingleMode(a)};
+  const mode=this.#rememberMode(a);
   return {
+   positionMode:mode,
    equity:num(a?.total)??num(a?.available),
    available:num(a?.available)!=null?Math.max(0,num(a.available)):null,
    inDualMode:gateNotSingleMode(a),
@@ -196,8 +275,23 @@ export class GateScalpAdapter{
   return {maxLongLeverage:maxLev,maxShortLeverage:maxLev,longLeverage:maxLev,shortLeverage:maxLev};
  }
 
- async setLeverage(venueSymbol,_side,lev){
-  return this.tradeClient.setCrossLeverage(toGateContract(venueSymbol),Math.max(1,Math.floor(Number(lev)||1)));
+ /** Cross leverage of one contract. side LONG / SHORT (hedge mode): Gate.io keeps ONE cross leverage for both sides of a
+  * contract, so while either side holds a position the leverage is never changed under it: the same leverage passes,
+  * any other is refused (GATE_HEDGE_LEVERAGE_LOCKED). Returns {leverage} as the venue reports it ({} when unreadable). */
+ async setLeverage(venueSymbol,side,lev){
+  const gate=toGateContract(venueSymbol),want=Math.max(1,Math.floor(Number(lev)||1));
+  const lane=String(side||'BOTH').toUpperCase();
+  if(lane!=='LONG'&&lane!=='SHORT')return gateLeverageResult(await this.tradeClient.setCrossLeverage(gate,want),'BOTH');
+  await this.#assertHedgeMode();
+  const rows=await this.tradeClient.dualPositions(gate);
+  const held=(Array.isArray(rows)?rows:[rows]).filter(r=>r&&Math.abs(num(r.size)??0)>0);
+  if(held.length){
+   const same=held.every(r=>(num(r.leverage)??0)===0&&num(r.cross_leverage_limit)===want);
+   if(same)return {leverage:want};
+   const now=held.map(r=>(num(r.leverage)??0)!==0?`격리 ${num(r.leverage)}배`:`${num(r.cross_leverage_limit)??'?'}배`).join('/');
+   throw modeErr('GATE_HEDGE_LEVERAGE_LOCKED',`GATE_HEDGE_LEVERAGE_LOCKED: 이 코인에 열린 포지션(${now})이 있어 레버리지를 ${want}배로 바꾸지 않습니다`);
+  }
+  return gateLeverageResult(await this.tradeClient.setDualCrossLeverage(gate,want),lane);
  }
 
  #normOrder(o,c){
@@ -208,6 +302,7 @@ export class GateScalpAdapter{
   const avgPrice=pos(o.fill_price)??pos(o.price)??0;
   const st=String(o.status||'').toLowerCase();
   const status=st==='open'?'NEW':executedQty>0?'FILLED':'CANCELED';
+  const lane=this.dualCache?.mode==='dual'?gateOrderLane(o):null;
   return {
    orderId:String(o.id),
    clientOrderId:o.text||undefined,
@@ -215,6 +310,9 @@ export class GateScalpAdapter{
    status,
    executedQty:String(executedQty),
    avgPrice:String(avgPrice),
+   ...(lane?{positionSide:lane}:{}),
+   ...(o.is_reduce_only===true||o.reduce_only===true?{reduceOnly:'true'}:{}),
+   ...(o.is_close===true||o.close===true||o.auto_size?{closePosition:'true'}:{}),
   };
  }
 
@@ -223,11 +321,15 @@ export class GateScalpAdapter{
   const st=String(t.status||'').toLowerCase();
   const fin=String(t.finish_as||'').toLowerCase();
   const status=st==='open'?'NEW':(st==='finished'&&fin==='succeeded')?'FILLED':'CANCELED';
+  const i=t.initial||{};
+  const lane=this.dualCache?.mode==='dual'?gateOrderLane({...i,order_type:t.order_type}):null;
   return {
    orderId:TRIGGER_PREFIX+String(t.id),
-   symbol:t.initial?.contract==null?undefined:fromGateContract(t.initial.contract),
+   symbol:i.contract==null?undefined:fromGateContract(i.contract),
    status,
-   closePosition:t.initial?.close===true?'true':'false',
+   ...(lane?{positionSide:lane}:{}),
+   // Hedge mode closes a whole side with auto_size (close stays false there).
+   closePosition:i.close===true||i.is_close===true||Boolean(i.auto_size)?'true':'false',
    executedQty:'0',
    avgPrice:String(pos(t.trigger?.price)??0),
   };
@@ -240,6 +342,8 @@ export class GateScalpAdapter{
   const side=String(params.side||'BUY').toUpperCase();
   const dir=side==='BUY'?1:-1;
   const isClose=String(params.closePosition).toLowerCase()==='true';
+  const lane=String(params.positionSide||'BOTH').toUpperCase();
+  if(lane==='LONG'||lane==='SHORT')return this.#placeHedgeOrder(params,{vs,c,type,side,dir,isClose,lane,beforeSend});
   const isReduce=isClose||String(params.reduceOnly).toLowerCase()==='true';
   if(!isReduce)await this.#assertSingleMode();
 
@@ -271,7 +375,43 @@ export class GateScalpAdapter{
    ...(text?{text}:{}),
   };
   const res=await this.tradeClient.placeOrder(order,{beforeSend});
-  return this.#normOrder(res,c);
+  return withClientId(this.#normOrder(res,c),params.clientOrderId);
+ }
+
+ // Hedge (dual) mode, BingX form: open long = BUY + LONG, close long = SELL + LONG, open short = SELL + SHORT, close short =
+ // BUY + SHORT (reduceOnly is not sent by the executor in hedge mode). Every closing order goes out reduce-only, so it can
+ // never open or grow a position; a whole-side close is size 0 with auto_size close_long / close_short (close:true is
+ // one-way only). Opening orders carry no reduce_only. Gate.io: FuturesOrder.auto_size, FuturesInitialOrder.auto_size.
+ async #placeHedgeOrder(params,{vs,c,type,side,dir,isClose,lane,beforeSend}){
+  await this.#assertHedgeMode();
+  const closing=(lane==='LONG')===(side==='SELL');
+  if(!closing&&(isClose||String(params.reduceOnly).toLowerCase()==='true'))throw modeErr('GATE_HEDGE_SIDE_MISMATCH',`GATE_HEDGE_SIDE_MISMATCH: ${side} ${lane}`);
+  const auto=lane==='LONG'?'close_long':'close_short';
+  const size=isClose?0:dir*this.#toContracts(c,params.quantity);
+  if(type==='STOP_MARKET'||type==='TAKE_PROFIT_MARKET'){
+   if(!closing)throw modeErr('GATE_HEDGE_TRIGGER_MUST_CLOSE',`GATE_HEDGE_TRIGGER_MUST_CLOSE: ${side} ${lane}`);
+   const isTp=type==='TAKE_PROFIT_MARKET';
+   const rule=isTp?(side==='SELL'?1:2):(side==='SELL'?2:1);
+   const payload={
+    initial:{contract:vs,size,price:'0',tif:'ioc',reduce_only:true,...(isClose?{auto_size:auto}:{})},
+    trigger:{strategy_type:0,price_type:1,price:String(params.stopPrice),rule},
+   };
+   const res=await this.tradeClient.placeTrigger(payload);
+   return {orderId:TRIGGER_PREFIX+String(res?.id),symbol:fromGateContract(vs),status:'NEW',positionSide:lane,closePosition:isClose?'true':'false'};
+  }
+  const tifRaw=String(params.timeInForce||'').toUpperCase();
+  const isMarket=type==='MARKET';
+  const tif=isMarket?'ioc':tifRaw==='POSTONLY'?'poc':tifRaw==='IOC'?'ioc':'gtc';
+  const text=gateClientText(params.clientOrderId);
+  const order={
+   contract:vs,size,price:isMarket?'0':String(params.price),tif,
+   ...(closing?{reduce_only:true}:{}),
+   ...(isClose?{auto_size:auto}:{}),
+   ...(text?{text}:{}),
+  };
+  const res=await this.tradeClient.placeOrder(order,{beforeSend});
+  const out=withClientId(this.#normOrder(res,c),params.clientOrderId);
+  return out?{...out,positionSide:lane}:out;
  }
 
  async getOrder(venueSymbol,{orderId,clientOrderId}={}){
@@ -283,7 +423,7 @@ export class GateScalpAdapter{
   }
   const c=await this.#contractFor(venueSymbol);
   const res=await this.tradeClient.getOrder(id);
-  return this.#normOrder(res,c);
+  return withClientId(this.#normOrder(res,c),clientOrderId);
  }
 
  async cancelOrder(_venueSymbol,orderId,{clientOrderId}={}){
@@ -295,6 +435,8 @@ export class GateScalpAdapter{
 
  async openOrders(venueSymbol){
   const c=await this.#contractFor(venueSymbol),gate=toGateContract(venueSymbol);
+  // The mode decides whether each order states its hedge side (an unreadable mode leaves the sides unstated).
+  await this.#accountMode().catch(()=>null);
   const [orders,triggers]=await Promise.all([
    this.tradeClient.openOrders(gate).catch(()=>[]),
    this.tradeClient.openTriggers(gate).catch(()=>[]),
