@@ -7,24 +7,23 @@ import {planLadder} from '../scalp_ladder.mjs';
 
 const LIVE={SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN};
 
-test('Gate.io real-account scalp: $300 cap by default, SCALP_GATE_CAPITAL_CAP_USD changes it, 0 = no cap; testnet unchanged',()=>{
+test('Gate.io real-account scalp: $300 cap by default, SCALP_GATE_CAPITAL_CAP_USD changes it, 0 = no cap; testnet removed',()=>{
  assert.equal(GATE_LIVE_CAPITAL_CAP_DEFAULT,300);
  assert.equal(scalpGateExecConfig(LIVE).balanceCapUSD,300);
  assert.equal(scalpGateExecConfig({...LIVE,SCALP_GATE_CAPITAL_CAP_USD:'150'}).balanceCapUSD,150);
  assert.equal(scalpGateExecConfig({...LIVE,SCALP_GATE_CAPITAL_CAP_USD:'0'}).balanceCapUSD,0);
  // Per-coin 20 % / total 60 % stay as they were.
  const c=scalpGateExecConfig(LIVE);assert.equal(c.maxMarginPct,20);assert.equal(c.maxTotalMarginPct,60);
- // Testnet keeps its own cap (SCALP_BALANCE_CAP_USD, 0 when unset) and is not given the $300.
- assert.equal(scalpGateExecConfig({SCALP_GATE_MODE:'TESTNET'}).balanceCapUSD,0);
+ // The Gate testnet is gone: TESTNET in .env now leaves the Gate scalp off.
+ assert.equal(scalpGateExecConfig({SCALP_GATE_MODE:'TESTNET'}).mode,'OFF');
  assert.equal(scalpGateExecConfig({}).mode,'OFF');
 });
 
-test('Gate.io scalp files: LIVE has its own store, journal and signals; TESTNET keeps its names',()=>{
- assert.deepEqual(gateScalpFiles('TESTNET'),{fileName:'scalp-store-gate.json',journalFileName:'scalp-journal-gate.jsonl',signalsFileName:'scalp-signals-gate.jsonl'});
+test('Gate.io scalp files: always the real-account store, journal and signals',()=>{
  const live=gateScalpFiles('LIVE');
  assert.deepEqual(live,{fileName:'scalp-store-gate-live.json',journalFileName:'scalp-journal-gate-live.jsonl',signalsFileName:'scalp-signals-gate-live.jsonl'});
- for(const k of Object.keys(live))assert.notEqual(live[k],gateScalpFiles('TESTNET')[k]);
- assert.equal(gateScalpFiles('OFF').fileName,'scalp-store-gate.json');
+ assert.deepEqual(gateScalpFiles('OFF'),live);
+ assert.deepEqual(gateScalpFiles('TESTNET'),live);
 });
 
 test('server: Gate.io files by mode, 긴급 정지 and the daily-loss breaker also stop the real-account Gate.io scalp',()=>{

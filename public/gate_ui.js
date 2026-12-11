@@ -1,0 +1,94 @@
+// Gate 단타 (real account): the Gate.io scalp on its own page, read from /api/scalp/gate. The Gate.io testnet layout was removed
+// with the Gate.io testnet (user 2026-12-11 "테스트넷 gate 도 지워줘 안쓸거니까"): head with its switch, scan status,
+// read-only position cards, the scalp details and the reason glossary.
+import {scalpScanStatusHTML,scalpPositionCardHTML,scalpDetailsHTML} from './live_control.js';
+import {reasonGlossaryHTML,bindReasonTips} from './scalp_reasons.js';
+
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const MODE_KO={LIVE:'실계좌',OFF:'꺼짐'};
+const REFUSED_KO={GATE_TESTNET_REMOVED:'테스트넷은 삭제됨 · SCALP_GATE_MODE=LIVE로 켭니다',LIVE_CONFIRM_REQUIRED:'SCALP_GATE_CONFIRM 확인 문구 필요',MODE_INVALID:'SCALP_GATE_MODE 값 확인 필요'};
+
+/** The sidebar badge: LIVE / OFF. */
+export function gateNavBadge(s){
+ if(!s||!s.configured||s.mode!=='LIVE')return 'OFF';
+ return 'LIVE';
+}
+
+/** The head line: mode chip, on/off and its switch; a short note when the Gate.io scalp is not set up. */
+export function gateHeadHTML(s){
+ if(!s)return '<p class="empty-small">Gate.io 단타 상태를 불러오지 못했습니다.</p>';
+ if(!s.configured||s.mode!=='LIVE'){
+  const why=s.refused?` (${esc(REFUSED_KO[s.refused]||s.refused)})`:'';
+  return `<span class="copy-chip">Gate.io 꺼짐</span><span class="tn-who">서버 설정의 SCALP_GATE_MODE=LIVE와 Gate.io API 키로 켭니다${why}</span>`;
+ }
+ const mode=MODE_KO[s.mode]||esc(s.mode),on=s.armed===true;
+ const state=on?'<b class="copy-state on">● ON</b>':'<b class="copy-state off">○ OFF</b>';
+ const btn=on?'<button type="button" class="outline-btn small danger-btn" data-gate-page-disarm title="Gate.io 단타 신규 진입만 멈춥니다 (보유 포지션 관리는 계속)">중지</button>'
+  :'<button type="button" class="outline-btn small" data-gate-page-arm title="Gate.io 단타를 시작합니다">시작</button>';
+ const blocked=on&&s.blocked?` <span class="live-warn-text">지금 진입 안 함: ${esc(s.blockedKo||s.blocked)}</span>`:'';
+ return `<span class="copy-chip">Gate.io ${mode}</span><div class="copy-switches"><span class="copy-switch"><span class="copy-sw-lbl">단타</span>${state}${btn}</span></div>${blocked}<span class="copy-msg" data-gate-msg></span>`;
+}
+
+const openOf=s=>(s?.positions||[]).filter(p=>Number(p.size)>0);
+
+/** Read-only position cards (the real account: closing is done on Gate.io or by the scalp's own exits). */
+export function gatePositionsHTML(s){
+ const open=openOf(s);
+ if(open.length)return open.map(p=>scalpPositionCardHTML(p,{allowClose:false,budget:null})).join('');
+ return '<p class="empty-small">보유 중인 Gate.io 단타 포지션이 없습니다.</p>';
+}
+
+if(typeof document!=='undefined'&&document.getElementById('livegate')){
+ const $=id=>document.getElementById(id);
+ let busy=false,last=null,actionBusy=false;
+ const visible=()=>location.hash==='#livegate'&&!document.hidden;
+ const fail=e=>{const el=$('gateError');if(el){el.hidden=false;el.textContent='Gate.io 요청 실패: '+e.message}};
+ async function load(){
+  if(busy)return;busy=true;
+  try{
+   const r=await fetch('/api/scalp/gate',{cache:'no-store',signal:AbortSignal.timeout(12000)});
+   if(!r.ok)throw Error('HTTP_'+r.status);
+   last=await r.json();if($('gateError'))$('gateError').hidden=true;render(last);
+  }catch{if($('gateHead')&&!last)$('gateHead').innerHTML=gateHeadHTML(null)}
+  finally{busy=false}
+ }
+ const show=(id,html)=>{const el=$(id);if(!el)return null;el.hidden=!html;return el};
+ function render(s){
+  if($('navGateMode'))$('navGateMode').textContent=gateNavBadge(s);
+  const head=$('gateHead');
+  if(head&&!head.contains(document.activeElement))head.innerHTML=gateHeadHTML(s);
+  const scan=s?.configured?scalpScanStatusHTML(s):'',scanEl=show('gateScanStatus',scan);if(scanEl&&scan)scanEl.innerHTML=scan;
+  const n=openOf(s).length;
+  if($('gatePositionCount'))$('gatePositionCount').textContent=s?.configured?`단타 ${n}개`:'—';
+  if($('gatePositions'))$('gatePositions').innerHTML=s?.configured?gatePositionsHTML(s):'<p class="empty-small">Gate.io 단타가 꺼져 있습니다.</p>';
+  const details=s?.configured?scalpDetailsHTML(s):'';
+  if($('gateDetailsSection'))$('gateDetailsSection').hidden=!details;
+  if(details&&$('gateDetails')&&!$('gateDetails').contains(document.activeElement))$('gateDetails').innerHTML=details;
+  const g=s?.configured&&s.settings?reasonGlossaryHTML(s.settings):'';
+  if($('gateReasonSection'))$('gateReasonSection').hidden=!g;
+  if(g&&$('gateReasons')&&$('gateReasons').dataset.html!==g){$('gateReasons').innerHTML=g;$('gateReasons').dataset.html=g}
+  try{bindReasonTips($('livegate'))}catch{}
+ }
+ const post=async(path,body)=>{
+  const r=await fetch(path,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})}),d=await r.json().catch(()=>({}));
+  if(!r.ok||d.ok===false)throw Error(d.message||d.error||d.reason||'HTTP_'+r.status);
+  return d;
+ };
+ async function action(btn,path,body){
+  if(actionBusy)return;actionBusy=true;if(btn)btn.disabled=true;
+  try{await post(path,body)}catch(e){fail(e)}
+  finally{actionBusy=false;await load()}
+ }
+ const confirmArm=()=>window.confirm('Gate.io 되돌림 단타(실계좌)를 켤까요?\n· Gate.io USDT 선물 실계좌(단방향 모드)로 주문이 나갑니다\n· 스프레드·펀딩비 가드와 거래소 비상스탑이 적용됩니다');
+ $('livegate').addEventListener('click',e=>{
+  const arm=e.target.closest('[data-gate-page-arm]');
+  if(arm){if(confirmArm())void action(arm,'/api/scalp/gate/arm',{confirm:'SCALP_GATE_ARM'});return}
+  const disarm=e.target.closest('[data-gate-page-disarm]');
+  if(disarm)void action(disarm,'/api/scalp/gate/disarm',{});
+ });
+ // The sidebar badge stays current everywhere; the page itself refreshes every 5 s while it is shown.
+ void load();
+ setInterval(()=>{if(visible())void load()},5000);
+ setInterval(()=>{if(!visible()&&!document.hidden)void load()},60000);
+ window.addEventListener('hashchange',()=>{if(visible())void load()});
+}

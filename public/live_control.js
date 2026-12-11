@@ -700,13 +700,13 @@ export function copyHTML(c){
  const gsTop=isLive&&c.gateScalp&&c.gateScalp.mode!=='OFF'?c.gateScalp:null;
  const trTop=isLive&&c.trailing?c.trailing:null;
  const on=isLive?Boolean(c.armed&&c.enabled&&!c.killed):Boolean(c.enabled&&c.followArmed&&!c.killed);
- // A Gate.io testnet scalp listed here is not a real-account switch, so it does not light the 실계좌 line.
+ // Only a Gate.io scalp on the real account lights the 실계좌 line.
  const anyOn=isLive?Boolean(on||lsTop?.armed||(gsTop?.armed&&gsTop.mode==='LIVE')||trTop?.enabled):on;
  const state=c.killed?'':!c.enabled?'<b class="copy-state off">○ 카피 꺼짐</b>':on?'<b class="copy-state on">● 활성화됨</b>':'<b class="copy-state off">○ 비활성</b>';
  const liveSwitches=isLive?[
   c.killed?'':`<span class="copy-switch"><span class="copy-sw-lbl">BingX 카피</span>${!c.enabled?'<b class="copy-state off">○ 꺼짐</b>':on?'<b class="copy-state on">● ON</b>':'<b class="copy-state off">○ OFF</b>'}${c.enabled?(c.armed?'<button type="button" class="outline-btn small danger-btn" data-copy-disarm title="BingX 카피 신규 진입·추매만 중지합니다 (실계좌 단타·수동 매매는 유지, 기존 카피 포지션 청산은 계속 따라감)">중지</button>':'<button type="button" class="outline-btn small" data-copy-arm title="BingX 실계좌 카피 매매를 시작합니다">시작</button>'):''}</span>`,
   lsTop?`<span class="copy-switch"><span class="copy-sw-lbl">BingX 단타</span>${lsTop.armed?'<b class="copy-state on">● ON</b>':'<b class="copy-state off">○ OFF</b>'}${lsTop.armed?'<button type="button" class="outline-btn small danger-btn" data-live-scalp-disarm title="BingX 실계좌 되돌림 단타만 중지합니다 (카피·수동 매매는 유지)">중지</button>':'<button type="button" class="outline-btn small" data-live-scalp-arm title="BingX 실계좌 되돌림 단타를 시작합니다">시작</button>'}</span>`:'',
-  gsTop?`<span class="copy-switch"><span class="copy-sw-lbl">Gate 단타${gsTop.mode==='TESTNET'?' <small class="muted">테스트넷</small>':gsTop.mode==='LIVE'?' <small class="muted">실계좌</small>':''}</span>${gsTop.armed?'<b class="copy-state on">● ON</b>':'<b class="copy-state off">○ OFF</b>'}${gsTop.armed?'<button type="button" class="outline-btn small danger-btn" data-gate-scalp-disarm title="Gate.io 되돌림 단타만 중지합니다">중지</button>':'<button type="button" class="outline-btn small" data-gate-scalp-arm title="Gate.io 되돌림 단타를 시작합니다">시작</button>'}</span>`:'',
+  gsTop?`<span class="copy-switch"><span class="copy-sw-lbl">Gate 단타${gsTop.mode==='LIVE'?' <small class="muted">실계좌</small>':''}</span>${gsTop.armed?'<b class="copy-state on">● ON</b>':'<b class="copy-state off">○ OFF</b>'}${gsTop.armed?'<button type="button" class="outline-btn small danger-btn" data-gate-scalp-disarm title="Gate.io 되돌림 단타만 중지합니다">중지</button>':'<button type="button" class="outline-btn small" data-gate-scalp-arm title="Gate.io 되돌림 단타를 시작합니다">시작</button>'}</span>`:'',
   trTop?`<span class="copy-switch"><span class="copy-sw-lbl">BingX 트레일링</span>${trTop.enabled?'<b class="copy-state on">● ON</b>':'<b class="copy-state off">○ OFF</b>'}${trTop.enabled?'<button type="button" class="outline-btn small danger-btn" data-real-trailing-toggle="off" title="BingX 실계좌 자동 트레일링만 끕니다">중지</button>':'<button type="button" class="outline-btn small" data-real-trailing-toggle="on" title="BingX 실계좌 자동 트레일링을 켭니다">시작</button>'}</span>`:'',
  ].filter(Boolean):[];
  const modeLine=isLive?`<div class="copy-mode live ${anyOn?'on':''}${c.killed?' is-killed':''}"><span class="copy-chip">실계좌</span>${liveSwitches.length?`<div class="copy-switches">${liveSwitches.join('')}</div>`:''}<span class="copy-msg" data-copy-msg></span></div>`
@@ -1197,7 +1197,7 @@ export function closedCountText(o,{tn=false}={}){
  return `총 ${total}건 · 시험 주문 제외`;
 }
 /** The merged 종료된 거래 list, 10 per page (the copy page's pager), desktop table / phone list. */
-/** opts.page / opts.deleteAttr: another page's own list (테스트넷 - Gate) with its own pager and delete route,
+/** opts.page / opts.deleteAttr: another page's own list with its own pager and delete route,
  * leaving this page's pager state alone. */
 export function testnetClosedHTML(o,{page:ownPage=null,deleteAttr='data-scalp-delete'}={}){
  if(ownPage===null)lastTestnet=o;
