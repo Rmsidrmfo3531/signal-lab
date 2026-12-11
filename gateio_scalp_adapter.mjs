@@ -39,6 +39,8 @@ export function gateScalpFiles(){
  return {fileName:'scalp-store-gate-live.json',journalFileName:'scalp-journal-gate-live.jsonl',signalsFileName:'scalp-signals-gate-live.jsonl'};
 }
 
+export const GATE_LIVE_STABLE=Object.freeze({ladderMaxHoldMin:960,ladderTrailPct:0.3,ladderPartialPct:20});
+
 /** Dedicated opt-in Gate.io scalp config (default OFF).
  * LIVE requires BOTH SCALP_GATE_MODE=LIVE AND SCALP_GATE_CONFIRM=REAL_MONEY_SCALP. TESTNET was removed (2026-12-11): it now
  * stays OFF with refused GATE_TESTNET_REMOVED, so a leftover SCALP_GATE_MODE=TESTNET line never starts anything. */
@@ -67,6 +69,14 @@ export function scalpGateExecConfig(env=process.env){
   maxTotalMarginPct:n('SCALP_GATE_MAX_TOTAL_MARGIN_PCT',mode==='LIVE'?60:base.maxTotalMarginPct,1,95),
   maxOpen:n('SCALP_GATE_MAX_OPEN',mode==='LIVE'?3:base.maxOpen,0,200),
   minScore:n('SCALP_GATE_MIN_SCORE',base.minScore,0,100),
+  // 안정 조합 (user 2026-12-12 07:17 KST "안정 조합 적용", nightly study v2 robust3): on the real account the ladder holds
+  // at most 16 h (was 24 h), trails the runner by 0.3 % (was 0.5 %) and takes 20 % at the first target (was 30 %).
+  // Entry size, steps, targets, final line and the 20 % / 60 % / 3-at-once limits are unchanged.
+  ...(mode==='LIVE'?{
+   ladderMaxHoldMin:n('SCALP_GATE_LADDER_MAX_HOLD_MIN',GATE_LIVE_STABLE.ladderMaxHoldMin,60,10080),
+   ladderTrailPct:n('SCALP_GATE_LADDER_TRAIL_PCT',GATE_LIVE_STABLE.ladderTrailPct,0.2,5),
+   ladderPartialPct:n('SCALP_GATE_LADDER_PARTIAL_PCT',GATE_LIVE_STABLE.ladderPartialPct,10,80),
+  }:{}),
   // Same as the BingX real-account scalp (SCALP_LIVE_*) unless a SCALP_GATE_* value is set
   // (user 2026-12-11 "아예 전부 똑같게"): universe, spread and pre-funding guards, and the strategy switches (pump alerts,
   // pump quick entry, sweep divergence, crime radar) all follow the base config.
