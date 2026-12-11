@@ -113,7 +113,21 @@ test('real-account top bar renders Gate 단타 switch when gateScalp is configur
   liveScalp:{mode:'LIVE',armed:true,positions:[],closed:[],stats:{},settings:{}},
   gateScalp:{mode:'LIVE',armed:false,positions:[],closed:[],stats:{},settings:{}},
  });
- assert.match(html,/copy-sw-lbl">Gate 단타<\/span><b class="copy-state off">○ OFF<\/b><button[^>]*data-gate-scalp-arm/);
+ assert.match(html,/copy-sw-lbl">Gate 단타 <small class="muted">실계좌<\/small><\/span><b class="copy-state off">○ OFF<\/b><button[^>]*data-gate-scalp-arm/);
+ assert.match(html,/copy-sw-lbl">BingX 단타<\/span>/);
+});
+
+test('real-account top bar: every switch names its exchange, the Gate.io switch shows its mode, a testnet Gate scalp does not light the 실계좌 line',()=>{
+ const now=Date.now();
+ const base={mode:'LIVE',enabled:true,armed:false,killed:false,funds:{equity:1000,available:800,at:now},positions:[],closed:[],events:[],
+  venuePositions:[],venuePositionsAt:now,venuePositionsError:null,daily:{at:now,since:now-86400000,byDay:{}},
+  liveScalp:{mode:'LIVE',armed:false,positions:[],closed:[],stats:{},settings:{}},trailing:{enabled:false}};
+ const testnet=copyHTML({...base,gateScalp:{mode:'TESTNET',armed:true,positions:[],closed:[],stats:{},settings:{}}});
+ for(const l of ['BingX 카피','BingX 단타','BingX 트레일링'])assert.ok(testnet.includes(`copy-sw-lbl">${l}</span>`),l);
+ assert.match(testnet,/copy-sw-lbl">Gate 단타 <small class="muted">테스트넷<\/small><\/span><b class="copy-state on">● ON<\/b>/);
+ assert.doesNotMatch(testnet,/class="copy-mode live on/,'only the Gate.io testnet scalp is on: the 실계좌 line stays off');
+ const live=copyHTML({...base,gateScalp:{mode:'LIVE',armed:true,positions:[],closed:[],stats:{},settings:{}}});
+ assert.match(live,/class="copy-mode live on/);
 });
 
 test('GateScalpAdapter: sizes round down to whole contracts and never raise a sub-minimum order',async()=>{
