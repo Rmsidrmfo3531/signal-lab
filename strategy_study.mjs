@@ -21,7 +21,7 @@ import {
  kstParts,isShortMoveConfirmedBelow,
 } from './daily_backtest.mjs';
 
-export const STUDY_VERSION=1;
+export const STUDY_VERSION=2;
 const MIN=60_000,HOUR=60*MIN,DAY=24*HOUR;
 export const STUDY_DEFAULTS=Object.freeze({
  poolMinScore:55,
@@ -137,6 +137,18 @@ export function studyConfig(base,p){
 }
 const paramsKey=p=>Object.keys(STUDY_DIMS).map(k=>`${k}=${p[k]}`).join('|');
 const exitKey=p=>EXIT_DIMS.map(k=>`${k}=${p[k]}`).join('|')+`|w=${p.weights}|s=${p.shortMult}|b=${p.budgetMult}|slots=${p.slots}`;
+/** Named combinations checked on every run (v2, 2026-12-11 22:10 KST, from the first study's results): the single changes
+ * that helped both the train and the test part without more risk, together, plus variants. Each is the package with these
+ * values changed; they run right after the one-value pass, so the caps never skip them. */
+export const STUDY_CANDIDATES=Object.freeze([
+ {name:'robust3',label:'최대 보유 16시간 + 추적 0.3% + 부분 익절 20%',change:{maxHoldMin:960,trail:'0.3',partialPct:20}},
+ {name:'robust3hold12',label:'최대 보유 12시간 + 추적 0.3% + 부분 익절 20%',change:{maxHoldMin:720,trail:'0.3',partialPct:20}},
+ {name:'robust3score65',label:'위 조합 + 점수 65점',change:{maxHoldMin:960,trail:'0.3',partialPct:20,minScore:65}},
+ {name:'robust3first2',label:'위 조합 + 첫 진입 2배 (4·2·4·6)',change:{maxHoldMin:960,trail:'0.3',partialPct:20,steps:'4-2-4-6'}},
+ {name:'robust3first15',label:'위 조합 + 첫 진입 1.5배 (3·2·4·6)',change:{maxHoldMin:960,trail:'0.3',partialPct:20,steps:'3-2-4-6'}},
+ {name:'activeSlots3',label:'매매 많은형, 동시 3개 유지',change:{minScore:75,blockBShort:false,weights:'move13',shortMult:0.75,lossCooldownMin:240,steps:'1-2-3-6',partialPct:50,trail:'0.3',fullStepLine:60,maxHoldMin:720}},
+]);
+
 /** The dimensions where params differ from the baseline, as {dim: value}. */
 export function paramsDiff(p,b){const d={};for(const k of Object.keys(STUDY_DIMS))if(String(p[k])!==String(b[k]))d[k]=p[k];return d}
 /** Seeded random numbers (mulberry32). */
@@ -252,6 +264,9 @@ export async function runStrategyStudy({pool,barsOf,base,now,yieldFn=async()=>{}
  const oat=[B];
  for(const [d,vals] of Object.entries(STUDY_DIMS))for(const v of vals)if(String(v)!==String(B[d]))oat.push({...B,[d]:v});
  await run(oat);
+ // 1b. The named combinations (STUDY_CANDIDATES), before anything the caps could stop.
+ const cands=(O.candidates??STUDY_CANDIDATES).map(c=>({...c,params:{...B,...c.change}}));
+ for(const c of cands){const key=paramsKey(c.params);if(!results.has(key)){results.set(key,{params:c.params,m:evaluate(c.params)});await yieldFn()}}
  // 2. A seeded random sample of the whole space.
  const rand=rng(O.seed),pick=a=>a[Math.floor(rand()*a.length)];
  const sample=[];for(let i=0;i<O.randomSamples;i++){const p={};for(const [d,vals] of Object.entries(STUDY_DIMS))p[d]=pick(vals);sample.push(p)}
@@ -316,6 +331,7 @@ export async function runStrategyStudy({pool,barsOf,base,now,yieldFn=async()=>{}
   run:{settings:results.size,stopped,replays,cacheHits,noBars,ms:Math.round(clock()-t0)},
   baseline:{params:B,train:base0.train,test:base0.test,all:base0.all,folds:base0.folds,positiveFolds:base0.positiveFolds,trainScore:+balancedScore(base0.train,capitalUSD).toFixed(3),testScore:+balancedScore(base0.test,capitalUSD).toFixed(3)},
   profiles:Object.fromEntries(Object.entries(profiles).map(([k,v])=>[k,view(v)])),
+  candidates:cands.map(c=>({name:c.name,label:c.label,...view(results.get(paramsKey(c.params)))})),
   generalization:{settings:el.length,trainTestRankCorr:rankCorr(trainScores,testScores)},
   leaders:{balanced:leaders(x=>balancedScore(x.m.train,capitalUSD)),net:leaders(x=>x.m.train.netUSD),trades:leaders(x=>x.m.train.trades)},
   sensitivity,
