@@ -228,3 +228,76 @@ test('GateScalpAdapter: an order answers the client id it was sent or looked up 
  assert.equal((await a.getOrder('SOL-USDT',{clientOrderId:cid})).clientOrderId,cid);
  assert.equal((await a.getOrder('SOL-USDT',{clientOrderId:'someone-else'})),null);
 });
+
+// ---- The exchange hard stop on Gate.io (BLESS, 86 open orders, 2026-12-11): the scalp must know its own trigger order ----
+async function hardStopRun({mutate}={}){
+ let mark=PX;
+ const acct=gateAccount({fill:()=>mark});
+ const market=fakeMarket();market.last=PX;
+ const clock={t:T0};
+ const a=new GateScalpAdapter({tradeClient:acct,market,now:()=>clock.t});
+ const events=[];
+ const ex=new ScalpExecutor({config:{...scalpExecConfig({}),venue:'GATEIO',management:'CURRENT',stopLossEnabled:false,scaleIn:false,minScore:0,highScoreSizeMult:1,riskPct:.5,makerEntry:false,makerExit:false,scaleInMinStepPct:0,profitOnlyTargetMarginPct:0,minProfitRoePct:10,partialTakeFrac:.5,earlyFallbackMin:15,hardStopRoePct:85},
+  client:a,contracts:s=>a.contracts(s),tickers:async()=>[{symbol:'SOL-USDT',quoteVolume:'90000000'}],
+  candles:async(s,iv)=>iv==='5m'?[...crash(),[BUCKET*I,'100','100','100','100','1',BUCKET*I+I-1,'1']]:up4h(clock.t),
+  priceOf:async()=>mark,markOf:async()=>101,balance:async()=>({equity:10000,available:9000}),gate:()=>({ok:true}),isBusy:()=>false,
+  boxRetestEligible:()=>true,now:()=>clock.t,onEvent:e=>events.push(e)});
+ ex.arm();
+ const st=await ex.scan();assert.equal(st.entered,1,JSON.stringify(ex.store.skips));
+ clock.t+=61000;await ex.reconcile();
+ const p=ex.store.open[0];
+ assert.ok(p.hardStopOrderId,'the hard stop went out: '+JSON.stringify(events.map(e=>e.type)));
+ const hard=()=>[...acct.triggers.values()].filter(t=>t.status==='open'&&Math.abs(Number(t.trigger.price)-p.hardStopPrice)<=p.hardStopPrice*0.002);
+ if(mutate)await mutate({acct,p,hard});
+ for(let i=0;i<5;i++){clock.t+=61000;await ex.reconcile()}
+ return {acct,p,ex,events,hard};
+}
+
+test('Gate hard stop: reconciling every minute keeps one exchange hard stop, never a new copy each time',async()=>{
+ const {p,ex,events,hard}=await hardStopRun();
+ assert.equal(ex.store.open.length,1);
+ assert.equal(hard().length,1,'one hard stop on the exchange after five reconciles');
+ assert.equal(hard()[0].id,p.hardStopOrderId.slice(3));
+ assert.equal(events.filter(e=>e.type==='HARD_STOP_UPDATED').length,0,'no replacement while the price is the same');
+});
+
+test('Gate hard stop: extra copies of its own hard stop are cancelled, the user stop is left alone',async()=>{
+ const {acct,p,events,hard}=await hardStopRun({mutate:({acct,p})=>{
+  const src=acct.triggers.get(p.hardStopOrderId.slice(3));
+  for(const n of ['901','902','903']){acct.triggers.set(n,{...src,id:n,initial:{...src.initial},trigger:{...src.trigger}});p.stopIds.push('tr:'+n)}
+  // The user's own stop on the same side, far away: not in stopIds, never touched.
+  acct.triggers.set('950',{...src,id:'950',initial:{...src.initial},trigger:{...src.trigger,price:'1'}});
+ }});
+ assert.equal(hard().length,1,'the three copies are gone');
+ assert.equal(acct.triggers.get('950').status,'open','the user stop stays');
+ assert.ok(events.some(e=>e.type==='HARD_STOP_DUPLICATES_CLEARED'&&e.count===3));
+ assert.ok(!p.stopIds.some(x=>['tr:901','tr:902','tr:903'].includes(x)));
+});
+
+test('Gate hard stop: a cancel that fails is reported, not passed in silence',async()=>{
+ const {events}=await hardStopRun({mutate:({acct,p})=>{
+  // The recorded stop now sits elsewhere (as after the average moved): the scalp replaces it and cancels the old one.
+  acct.triggers.get(p.hardStopOrderId.slice(3)).trigger.price=String(p.hardStopPrice*0.5);
+  acct.cancelTrigger=async()=>{throw Object.assign(Error('ORDER_NOT_FOUND'),{code:'HTTP_400'})};
+ }});
+ assert.ok(events.some(e=>e.type==='HARD_STOP_CANCEL_FAILED'&&/HTTP_400/.test(e.reason)),JSON.stringify(events.map(e=>e.type)));
+});
+
+test('GateScalpAdapter trigger orders read back with type, side and trigger price (one-way and hedge)',async()=>{
+ const {gateTriggerType}=await import('../gateio_scalp_adapter.mjs');
+ assert.equal(gateTriggerType('SELL',2),'STOP_MARKET');assert.equal(gateTriggerType('BUY',1),'STOP_MARKET');
+ assert.equal(gateTriggerType('SELL',1),'TAKE_PROFIT_MARKET');assert.equal(gateTriggerType('BUY',2),'TAKE_PROFIT_MARKET');
+ // Hedge: the side comes from auto_size.
+ const dual=gateAccount();const ad=new GateScalpAdapter({tradeClient:dual,market:fakeMarket()});
+ await ad.positionMode();
+ const placed=await ad.placeOrder({symbol:'SOL-USDT',side:'SELL',positionSide:'LONG',type:'STOP_MARKET',stopPrice:'90',closePosition:'true'});
+ assert.equal(placed.type,'STOP_MARKET');assert.equal(placed.side,'SELL');assert.equal(placed.stopPrice,'90');
+ const fresh=new GateScalpAdapter({tradeClient:dual,market:fakeMarket()});await fresh.positionMode();
+ const [o]=(await fresh.openOrders('SOL-USDT')).filter(x=>x.orderId===placed.orderId);
+ assert.equal(o.type,'STOP_MARKET');assert.equal(o.side,'SELL');assert.equal(o.stopPrice,'90');assert.equal(o.positionSide,'LONG');
+ // One-way whole close (size 0, close:true): Gate keeps no side, the adapter remembers the one it placed.
+ const one=gateAccount({mode:'single'});const a1=new GateScalpAdapter({tradeClient:one,market:fakeMarket()});
+ const tp=await a1.placeOrder({symbol:'SOL-USDT',side:'BUY',type:'TAKE_PROFIT_MARKET',stopPrice:'80',closePosition:'true'});
+ const [r]=(await a1.openOrders('SOL-USDT')).filter(x=>x.orderId===tp.orderId);
+ assert.equal(r.type,'TAKE_PROFIT_MARKET');assert.equal(r.side,'BUY');assert.equal(r.stopPrice,'80');
+});

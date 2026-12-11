@@ -97,6 +97,12 @@ const gatePositionNotFound=e=>String(e?.code||'')==='HTTP_400'&&/(^|\W)POSITION_
 /** The hedge side (LONG / SHORT) an order of a dual-mode account belongs to, read from its own fields: auto_size or a
  * close-long / close-short order_type, else the size sign (a reduce-only buy closes a SHORT, a reduce-only sell a LONG;
  * an opening buy is a LONG, an opening sell a SHORT). null when the order does not say. */
+/** A Gate trigger order's BingX type from its closing side and trigger rule (1: price >= trigger, 2: price <= trigger).
+ * A SELL stop fires on the way down (rule 2) and a BUY stop on the way up (rule 1); a take-profit is the other way round. */
+export function gateTriggerType(side,rule){
+ return (String(side).toUpperCase()==='SELL')===(Number(rule)===2)?'STOP_MARKET':'TAKE_PROFIT_MARKET';
+}
+
 export function gateOrderLane(o){
  const auto=String(o?.auto_size||'').toLowerCase();
  if(auto==='close_long')return 'LONG';
@@ -136,6 +142,9 @@ export class GateScalpAdapter{
   this.venue='GATEIO';
   this.tickersCache={at:0,rows:[],byContract:new Map()};
   this.viewCache={source:null,map:new Map()};
+  // What this adapter knows of the trigger orders it placed (id -> {type, side}), for a one-way whole-position close
+  // (size 0, close:true) whose Gate record carries no side. Lost on restart; a hedge close or a sized trigger is read whole.
+  this.triggerMeta=new Map();
  }
 
  /** The Gate.io contract list keyed by canonical symbol ('BTCUSDT'), each venueSymbol in the executor's form ('BTC-USDT');
@@ -337,16 +346,40 @@ export class GateScalpAdapter{
   const status=st==='open'?'NEW':(st==='finished'&&fin==='succeeded')?'FILLED':'CANCELED';
   const i=t.initial||{};
   const lane=this.dualCache?.mode==='dual'?gateOrderLane({...i,order_type:t.order_type}):null;
+  const orderId=TRIGGER_PREFIX+String(t.id);
+  // The executor knows its own exchange stop by type, side and stopPrice (BingX shape). Without them a Gate trigger order
+  // never matched, and the hard stop was placed again every minute (BLESS, 86 open orders, 2026-12-11).
+  const auto=String(i.auto_size||'').toLowerCase(),size=Number(i.size)||0,meta=this.triggerMeta.get(orderId);
+  const ot=String(t.order_type||'').toLowerCase();
+  const side=auto==='close_long'||ot.includes('close-long')?'SELL':auto==='close_short'||ot.includes('close-short')?'BUY'
+   :size>0?'BUY':size<0?'SELL':meta?.side||null;
+  const rule=Number(t.trigger?.rule);
+  const type=side&&(rule===1||rule===2)?gateTriggerType(side,rule):meta?.type||null;
+  const stopPrice=pos(t.trigger?.price);
   return {
-   orderId:TRIGGER_PREFIX+String(t.id),
+   orderId,
    symbol:i.contract==null?undefined:fromGateContract(i.contract),
    status,
+   ...(type?{type}:{}),
+   ...(side?{side}:{}),
+   ...(stopPrice?{stopPrice:String(t.trigger.price)}:{}),
    ...(lane?{positionSide:lane}:{}),
    // Hedge mode closes a whole side with auto_size (close stays false there).
    closePosition:i.close===true||i.is_close===true||Boolean(i.auto_size)?'true':'false',
+   ...(i.reduce_only===true||i.is_reduce_only===true?{reduceOnly:'true'}:{}),
    executedQty:'0',
    avgPrice:String(pos(t.trigger?.price)??0),
   };
+ }
+
+ /** The order this adapter returns for a trigger order it just placed (and remembers its type and side for #normTrigger). */
+ #placedTrigger(res,{vs,type,side,stopPrice,lane=null,isClose}){
+  const orderId=TRIGGER_PREFIX+String(res?.id);
+  if(res?.id!=null){
+   this.triggerMeta.set(orderId,{type,side});
+   if(this.triggerMeta.size>500)this.triggerMeta.delete(this.triggerMeta.keys().next().value);
+  }
+  return {orderId,symbol:fromGateContract(vs),status:'NEW',type,side,stopPrice:String(stopPrice),...(lane?{positionSide:lane}:{}),closePosition:isClose?'true':'false'};
  }
 
  async placeOrder(params,{beforeSend}={}){
@@ -373,7 +406,7 @@ export class GateScalpAdapter{
     trigger:{strategy_type:0,price_type:1,price:stopPrice,rule},
    };
    const res=await this.tradeClient.placeTrigger(payload);
-   return {orderId:TRIGGER_PREFIX+String(res?.id),symbol:fromGateContract(vs),status:'NEW',closePosition:isClose?'true':'false'};
+   return this.#placedTrigger(res,{vs,type,side,stopPrice,isClose});
   }
 
   const tifRaw=String(params.timeInForce||'').toUpperCase();
@@ -411,7 +444,7 @@ export class GateScalpAdapter{
     trigger:{strategy_type:0,price_type:1,price:String(params.stopPrice),rule},
    };
    const res=await this.tradeClient.placeTrigger(payload);
-   return {orderId:TRIGGER_PREFIX+String(res?.id),symbol:fromGateContract(vs),status:'NEW',positionSide:lane,closePosition:isClose?'true':'false'};
+   return this.#placedTrigger(res,{vs,type,side,stopPrice:params.stopPrice,lane,isClose});
   }
   const tifRaw=String(params.timeInForce||'').toUpperCase();
   const isMarket=type==='MARKET';
