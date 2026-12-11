@@ -91,6 +91,7 @@
         <div id="gateControl" class="live-control" aria-labelledby="gateHeading">
           <h3 id="gateHeading" class="sr-only">Gate.io 실계좌 단타</h3>
           <div id="gateHead" class="copy-mode live" role="status" aria-live="polite"><p class="empty-small">Gate.io 단타 상태를 불러오는 중입니다.</p></div>
+          <div class="paper-section gate-positions-top"><h4>보유 중 <small id="gatePositionCount">—</small></h4><div id="gatePositions" class="paper-grid live-grid"><p class="empty-small">Gate.io 단타 상태를 불러오는 중입니다.</p></div></div>
           <div id="gateTrailing" class="copy-mode live" role="status" aria-live="polite" hidden></div>
           <div id="gateManual" class="copy-mode live" role="status" aria-live="polite" hidden></div>
           <div id="gateTradePanel" class="real-trade-wrap" hidden></div>
@@ -99,7 +100,6 @@
           <div id="gateManualTrades" class="paper-section gate-manual-trades" hidden></div>
           <div id="gateScanStatus" class="copy-mode tn-budget tn-scan-status" role="status" aria-live="polite" hidden></div>
           <div id="gateError" class="venues-status warn" role="alert" hidden></div>
-          <div class="paper-section"><h4>보유 중 <small id="gatePositionCount">—</small></h4><div id="gatePositions" class="paper-grid live-grid"><p class="empty-small">Gate.io 단타 상태를 불러오는 중입니다.</p></div></div>
           <details class="venues-details" id="gateDetailsSection" hidden><summary>단타 신호·진입·건너뜀 <small>유형·방향별 결과 · 규칙 · 진입·건너뛴 이유</small></summary><div id="gateDetails" class="tn-scalp-details"></div></details>
           <details class="venues-details" id="gateReasonSection" hidden><summary>사유 설명 보기 <small>진입·건너뜀 사유와 점수 항목의 뜻 · 지금 설정값 기준</small></summary><div id="gateReasons" class="rz-glossary"></div></details>
           <details class="paper-settings-fold"><summary>설명 · 안전 장치</summary>

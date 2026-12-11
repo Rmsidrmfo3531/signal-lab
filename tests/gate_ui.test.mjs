@@ -56,3 +56,12 @@ test('Gate page switch lines look the same (user 2026-12-11 "통일 좀 시켜�
  }
  assert.match(rows[0],/잔고 <b>\$1,600\.00<\/b>/);
 });
+
+test('Gate page: 보유 중 sits right under the Gate 단타 switch line, and its cards say Gate.io, not BingX',()=>{
+ const html=fs.readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+ const at=id=>html.indexOf(`id="${id}"`);
+ assert.ok(at('gateHead')>0&&at('gatePositions')>at('gateHead'));
+ for(const id of ['gateTrailing','gateManual','gateTradePanel','gateDaily','gateManualTrades','gateScanStatus'])assert.ok(at('gatePositions')<at(id),id);
+ const card=gatePositionsHTML({positions:[{symbol:'SOLUSDT',venueSymbol:'SOL_USDT',side:'LONG',direction:'LONG',entryPrice:150,quantity:3,size:3,leverage:10,openedAt:Date.now()}]});
+ assert.match(card,/10배 교차 · Gate\.io/);assert.doesNotMatch(card,/· BingX/);
+});
