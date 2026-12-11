@@ -28,7 +28,19 @@ export function gateHeadHTML(s){
  const btn=on?'<button type="button" class="outline-btn small danger-btn" data-gate-page-disarm title="Gate.io 단타 신규 진입만 멈춥니다 (보유 포지션 관리는 계속)">중지</button>'
   :'<button type="button" class="outline-btn small" data-gate-page-arm title="Gate.io 단타를 시작합니다">시작</button>';
  const blocked=on&&s.blocked?` <span class="live-warn-text">지금 진입 안 함: ${esc(s.blockedKo||s.blocked)}</span>`:'';
- return `<span class="copy-chip">Gate.io ${mode}</span><div class="copy-switches"><span class="copy-switch"><span class="copy-sw-lbl">단타</span>${state}${btn}</span></div>${blocked}<span class="copy-msg" data-gate-msg></span>`;
+ return `<span class="copy-chip">Gate.io ${mode}</span><div class="copy-switches"><span class="copy-switch"><span class="copy-sw-lbl">단타</span>${state}${btn}</span></div>${gateBalanceHTML(s)}${blocked}<span class="copy-msg" data-gate-msg></span>`;
+}
+
+/** Gate.io real-account balance on the head line (user 2026-12-11 "gate 단타 쪽에 잔고도 표시해줘"): the account's equity
+ * and available margin from the scalp's own funds read, and the amount the scalp sizes from (the $300 cap). */
+const usd=v=>v!=null&&v!==''&&Number.isFinite(Number(v))?`$${Number(v).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}`:null;
+export function gateBalanceHTML(s){
+ const f=s?.funds,total=usd(f?.accountEquity??f?.equity);
+ if(!total)return '<span class="tn-who gate-balance">잔고 확인 중</span>';
+ const avail=usd(f.accountAvailable??f.available),basis=usd(f.equity);
+ const cap=Number(s?.settings?.balanceCapUSD)>0?Number(s.settings.balanceCapUSD):null;
+ const basisText=basis&&(cap||basis!==total)?` · 단타 기준 <b>${basis}</b>${cap?` <small>(상한 $${cap})</small>`:''}`:'';
+ return `<span class="tn-who gate-balance">잔고 <b>${total}</b>${avail?` · 사용 가능 <b>${avail}</b>`:''}${basisText}</span>`;
 }
 
 const openOf=s=>(s?.positions||[]).filter(p=>Number(p.size)>0);

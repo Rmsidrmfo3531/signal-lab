@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {gateNavBadge,gateHeadHTML,gatePositionsHTML} from '../public/gate_ui.js';
+import {gateNavBadge,gateHeadHTML,gatePositionsHTML,gateBalanceHTML} from '../public/gate_ui.js';
 
 const read=f=>fs.readFileSync(new URL('../'+f,import.meta.url),'utf8');
 
@@ -28,4 +28,15 @@ test('gate_ui: badge LIVE/OFF, the head explains a refused TESTNET, positions ar
  const cards=gatePositionsHTML({positions:[{symbol:'SOLUSDT',venueSymbol:'SOL-USDT',side:'LONG',entryPrice:150,quantity:3,size:3,stopLoss:140,takeProfit:160,openedAt:Date.now()}]});
  assert.match(cards,/SOL/);
  assert.doesNotMatch(cards,/data-[a-z-]*close/,'no close buttons on the cards');
+});
+
+test('head line: the Gate.io balance (user 2026-12-11 "gate 단타 쪽에 잔고도 표시해줘")',()=>{
+ const s={configured:true,mode:'LIVE',armed:false,settings:{balanceCapUSD:300},
+  funds:{equity:300,available:300,accountEquity:1612.345,accountAvailable:1500.5,at:1}};
+ const head=gateHeadHTML(s);
+ assert.match(head,/잔고 <b>\$1,612\.35<\/b>/);
+ assert.match(head,/사용 가능 <b>\$1,500\.50<\/b>/);
+ assert.match(head,/단타 기준 <b>\$300\.00<\/b> <small>\(상한 \$300\)/);
+ assert.match(gateBalanceHTML({configured:true,mode:'LIVE'}),/잔고 확인 중/);
+ assert.doesNotMatch(gateBalanceHTML({settings:{},funds:{equity:50,available:40,accountEquity:50,accountAvailable:40}}),/단타 기준/);
 });
