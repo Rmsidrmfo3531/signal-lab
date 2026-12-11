@@ -180,6 +180,8 @@ export class GateScalpAdapter{
  // Round DOWN to the contract grid so an order is never larger than the executor planned.
  // A size below one grid step is refused instead of being raised to the venue minimum.
  #toContracts(c,baseQty){
+  // An order sized without its contract (not in Gate.io's list) would send coins as contracts: refused, never guessed.
+  if(!c){const e=Error('GATE_CONTRACT_UNKNOWN');e.code='GATE_CONTRACT_UNKNOWN';throw e}
   const mult=this.#multiplierOf(c);
   const raw=Number(baseQty)/mult*(1+1e-9);
   if(!(raw>0))return 0;
@@ -248,7 +250,9 @@ export class GateScalpAdapter{
  }
 
  async positions(venueSymbol){
-  const map=await this.contractsMarket.loadContracts().catch(()=>new Map());
+  // Sizes are counted in contracts: without the contract list (its contract size) a position is never read, because a
+  // size taken as 1 coin per contract would be wrong for every contract whose size is not 1 (2026-12-11 audit).
+  const map=await this.contractsMarket.loadContracts();
   const byVenue=new Map([...map.values()].map(c=>[c.venueSymbol,c]));
   if(venueSymbol){
    const gate=toGateContract(venueSymbol);
@@ -468,7 +472,18 @@ export class GateScalpAdapter{
   if(!id)return null;
   if(id.startsWith(TRIGGER_PREFIX)){
    const res=await this.tradeClient.getTrigger(id.slice(TRIGGER_PREFIX.length));
-   return this.#normTrigger(res);
+   const out=this.#normTrigger(res);
+   // A trigger that fired placed an ordinary order (trade_id): its fill is the stop's fill. Read it so the trade is booked
+   // at the price it closed at, not estimated from the price after (2026-12-11 audit). Unreadable: the trigger as it was.
+   const fired=res?.trade_id==null?'':String(res.trade_id);
+   if(out?.status==='FILLED'&&/^[1-9]\d*$/.test(fired)){
+    try{
+     const c=await this.#contractFor(venueSymbol);
+     const o=c?this.#normOrder(await this.tradeClient.getOrder(fired),c):null;
+     if(o&&pos(o.executedQty))return {...out,executedQty:o.executedQty,avgPrice:o.avgPrice,fillOrderId:o.orderId};
+    }catch{}
+   }
+   return out;
   }
   const c=await this.#contractFor(venueSymbol);
   const res=await this.#byIdOrText(id,clientOrderId,x=>this.tradeClient.getOrder(x));
