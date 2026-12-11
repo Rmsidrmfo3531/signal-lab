@@ -679,7 +679,7 @@ test('v4 report: the package results and the existing alternatives are those of 
   const got = Object.fromEntries(rep.alternatives.map(a => [a.key, [a.trades, a.netUSD, a.all.netUSD, a.independent14d.netUSD]]));
   for (const [k, v] of Object.entries(v3)) assert.deepEqual(got[k], v, k);
   // v5 appends the four risk-reduction alternatives after the v4 three, plus two separated short-move audit alternatives.
-  assert.deepEqual(rep.alternatives.map(a => a.key).slice(-9), ['shortLastStep4', 'shortHighTier1x', 'shortRiskCombo', 'finalLine60', 'finalLine50', 'size07', 'size07FinalLine60', 'shortMinMove35Confirmed', 'shortMissingMoveOnly']);
+  assert.deepEqual(rep.alternatives.map(a => a.key).slice(-13), ['shortLastStep4', 'shortHighTier1x', 'shortRiskCombo', 'finalLine60', 'finalLine50', 'size07', 'size07FinalLine60', 'shortMinMove35Confirmed', 'shortMissingMoveOnly', 'trailAtr025', 'trailAtr04', 'firstStep15', 'firstStep2']);
   const ref = rep.alternatives.find(a => a.key === 'shortSteps3');
   for (const key of ['shortLastStep4', 'shortHighTier1x', 'shortRiskCombo']) {
     const a = rep.alternatives.find(x => x.key === key);
@@ -699,8 +699,8 @@ test('v4 report: the package results and the existing alternatives are those of 
   assert.doesNotMatch(sent[0], /undefined|NaN/);
 });
 
-test('v6/v7/v8/v9/v10: a v9 (v8, v7, v6, v5, v4) report is replaced once, 3 minutes after a start (catch-up), with the package SHORT 0.5x and the 숏 1.0배 (이전) alternative', async () => {
-  for (const stored of [9, 8, 7, 6, 5, 4]) {
+test('v6..v11: a v10 (v9, v8, v7, v6, v5, v4) report is replaced once, 3 minutes after a start (catch-up), with the package SHORT 0.5x and the 숏 1.0배 (이전) alternative', async () => {
+  for (const stored of [10, 9, 8, 7, 6, 5, 4]) {
   const dir = tmp();
   try {
     writeDayFixture(dir);
@@ -708,13 +708,13 @@ test('v6/v7/v8/v9/v10: a v9 (v8, v7, v6, v5, v4) report is replaced once, 3 minu
     fs.writeFileSync(path.join(dir, DAILY_BACKTEST_FILE), JSON.stringify({lastRunDayKst: '2026-12-08', lastReport: {ok: true, version: stored, dayKst: '2026-12-08', signalsLoaded: 6, replayed: 4, alternatives: []}}));
     let clock = Date.parse('2026-12-08T01:00:00Z');
     const sched = new DailyBacktestScheduler({directory: dir, fetchBars: async (sym, s, e) => barsFor(sym, s, e), now: () => clock, sleep: async ms => { clock += ms; }});
-    assert.equal(DAILY_BACKTEST_VERSION, 10);
+    assert.equal(DAILY_BACKTEST_VERSION, 11);
     assert.equal(sched.opts.catchUpDelayMs, 180_000);
     assert.equal(sched.shouldRunNow(), false, 'not the scheduled run');
     assert.equal(sched.needsCatchUp(), true);
     const rep = await sched.catchUp();
     assert.equal(sched.status().catchUp.reason, 'VERSION');
-    assert.equal(rep.version, 10);
+    assert.equal(rep.version, 11);
     assert.equal(rep.abc?.ok, true, 'the v10 A/B/C/V8 loss-day comparison is in the catch-up report');
     assert.deepEqual(rep.liveConfig.sideMult, {SHORT: 0.5}, 'the real-account package with the executor SHORT cut');
     assert.deepEqual(rep.packages.testnet.config.sideMult, {SHORT: 1}, 'the testnet package without it');
@@ -910,7 +910,7 @@ test('v5 report: every v4 value (package summaries, splits, testnet, the 13 exis
     const rep = await sched.runNow({notify: true, signals: inp.signals});
     const added = [];
     assertSuperset(c.report, rep, `seed ${seed}`, added);
-    assert.deepEqual(added, [...RISK_ALT_KEYS, 'shortMinMove35Confirmed', 'shortMissingMoveOnly'], 'only the four risk and two short-move audit alternatives are new');
+    assert.deepEqual(added, [...RISK_ALT_KEYS, 'shortMinMove35Confirmed', 'shortMissingMoveOnly', 'trailAtr025', 'trailAtr04', 'firstStep15', 'firstStep2'], 'only the four risk, two short-move audit and four v11 alternatives are new');
     assert.equal(c.report.alternatives.length, 13);
     // Every replay row of both packages (no portfolio rules), byte for byte.
     const pk = v5Packages();
@@ -1098,4 +1098,43 @@ test('v6: the SHORT-size alternative replaces the package\'s side multiplier, ne
     assert.deepEqual(simulateLadderReplay(s, w, a.cfg), simulateLadderReplay(s, w, none), `${direction} ${score}`);
     if (direction === 'LONG') assert.deepEqual(simulateLadderReplay(s, w, cut), simulateLadderReplay(s, w, none), 'LONG: the cut does nothing');
   }
+});
+
+test('v11 alternatives: the runner trail follows ATR(1H) % within its band (fixed trail without ATR), and the first entry 1.5x keeps the unit', async () => {
+  const {firstStepUnits} = await import('../daily_backtest.mjs');
+  const live = defaultReplayPackages().live;
+  const at = Date.parse('2026-12-07T01:00:30Z');
+  const t0 = Math.floor(at / B) * B;
+  const sig = {symbol: 'AAAUSDT', direction: 'LONG', at, entry: 100, leverage: 10, sizeMult: 1, score: 80, grade: 'A', spacingPct: 3, spacingSource: 'TEST'};
+  // 20 h before the entry: every hour swings 99 -> 101 (ATR(1H) about 2 %), then flat at 100 up to the entry.
+  const hist = [];
+  for (let i = 20 * 12; i > 0; i--) { const t = t0 - i * B, k = (i % 12); const o = k < 6 ? 99 + k / 3 : 101 - (k - 6) / 3; hist.push({t, o, h: o + 1 / 3, l: o - 0.01, c: o + 1 / 3}); }
+  hist.forEach(b => { b.h = Math.min(101, b.h); b.c = Math.min(101, b.c); });
+  // After the entry: up 3 % in small steps (TP and a runner), then back down to 99.
+  const after = [];
+  let px = 100;
+  for (let i = 0; i < 40; i++) { const o = px; px = +(i < 20 ? px + 0.15 : px - 0.2).toFixed(4); after.push({t: t0 + i * B, o, h: Math.max(o, px) + 0.01, l: Math.min(o, px) - 0.01, c: px}); }
+  const bars = [...hist, ...after, ...flat(t0 + 40 * B, 12 * 4, px)];
+  const base = simulateLadderReplay(sig, bars, live);
+  assert.equal(base.partial, true, 'the package takes the partial TP and runs the rest');
+  assert.equal('trailPct' in base, false, 'the package rows are as before');
+  const a04 = simulateLadderReplay(sig, bars, {...live, trailAtrMult: 0.4, trailAtrMinPct: 0.3, trailAtrMaxPct: 1.5});
+  assert.equal(a04.trailSource, 'ATR');
+  assert.ok(a04.trailPct > 0.5 && a04.trailPct <= 1.5, `0.4 x ATR within the band (${a04.trailPct})`);
+  assert.ok(a04.net !== base.net, 'a wider trail closes the runner elsewhere');
+  const hi = simulateLadderReplay(sig, bars, {...live, trailAtrMult: 5, trailAtrMinPct: 0.3, trailAtrMaxPct: 1.5});
+  assert.equal(hi.trailPct, 1.5, 'capped at the band top');
+  const lo = simulateLadderReplay(sig, bars, {...live, trailAtrMult: 0.01, trailAtrMinPct: 0.3, trailAtrMaxPct: 1.5});
+  assert.equal(lo.trailPct, 0.3, 'floored at the band bottom');
+  // No history before the entry: no ATR, the package trail.
+  const noAtr = simulateLadderReplay(sig, [...after, ...flat(t0 + 40 * B, 12 * 4, px)], {...live, trailAtrMult: 0.4});
+  assert.deepEqual([noAtr.trailSource, noAtr.trailPct], ['FIXED', live.trailPct]);
+  // First entry 1.5x on the package's unit (budget / all units of base.steps).
+  assert.deepEqual(firstStepUnits([1, 2, 3, 6], 1.5), [1.5, 2, 3, 6]);
+  assert.deepEqual(firstStepUnits([2, 2, 4, 6], 2), [4, 2, 4, 6]);
+  const st = firstStepUnits(live.steps, 1.5);
+  const f15 = simulateLadderReplay(sig, bars, {...live, stepsBySide: {LONG: st, SHORT: st}});
+  assert.equal(f15.filled, 1);
+  assert.ok(Math.abs(f15.marginUSD / base.marginUSD - 1.5) < 1e-3, `first margin 1.5x (${f15.marginUSD} vs ${base.marginUSD})`);
+  assert.equal(f15.budgetUSD, base.budgetUSD);
 });

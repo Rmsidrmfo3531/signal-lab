@@ -42,6 +42,9 @@
 // the days whose intraday low (5m closes, unrealized included) / close reached −3 % / −5 % of the day's start value, the worst
 // three days and the exposure metrics, for the whole period, its halves and the new period from a fixed KST day. Replay only;
 // every earlier value, row and message stays as it was (pinned on the v6 / v7 goldens).
+// v11 (2026-12-11, user approved): four replay-only alternatives on the real-account package, appended after the others —
+// the runner trail at 0.25 / 0.4 x ATR(1H) % (0.3~1.5 %) and the first ladder entry 1.5 / 2 x its units. The package, every
+// earlier alternative and row stay as they were; the version bump replaces today's report once after the deploy (catch-up).
 import fs from 'node:fs';
 import path from 'node:path';
 import {scoreScalpSetup,scalpScoreGrade,SCALP_SCORE_DEFAULTS,SCALP_SCORE_TIERS,SCALP_SCORE_TIER_MULTS} from './scalp_reversal.mjs';
@@ -58,7 +61,7 @@ export const isShortMoveConfirmedBelow=(s,minPct=3.5)=>{if(s?.direction!=='SHORT
 export const isShortMoveMissing=s=>s?.direction==='SHORT'&&finiteMove(s.movePct)===null;
 export const DAILY_BACKTEST_FILE='daily-backtest-state.json';
 /** Bumped when the loader or the replay changes: a report made by another version is replaced once after a start. */
-export const DAILY_BACKTEST_VERSION=10;
+export const DAILY_BACKTEST_VERSION=11;
 /** Catch-up runs cut short by a restart are tried again on the next start, at most this many times a KST day. */
 export const CATCH_UP_MAX_ATTEMPTS=3;
 /** Normalized budget: the whole ladder of an A-grade entry outside the EU session = $100 margin. */
@@ -243,6 +246,8 @@ export function replayCapitalUSD(cfg){
  const m=pos(cfg?.maxMarginPct),s=pos(cfg?.capShare);
  return m&&s?+(REPLAY_BASE_BUDGET_USD/(m/100*s)).toFixed(4):null;
 }
+/** v11: the ladder units with the first step x mult (the later steps unchanged). */
+export const firstStepUnits=(steps,mult)=>steps.map((u,i)=>i===0?+(u*mult).toFixed(4):u);
 /** The v5 risk-reduction alternatives (smaller size / earlier final line), listed again with their risk in the digest. */
 export const RISK_ALT_KEYS=Object.freeze(['finalLine60','finalLine50','size07','size07FinalLine60']);
 /** Alternative shortHighTier1x / shortRiskCombo (replay only): SHORT A+ and S at the A multiplier 1.0. */
@@ -475,6 +480,15 @@ export function ladderReplayStepper(sig,bars,opts={}){
  // The line once every step is filled: the executor's #ladderFinalLine (−line % ROE on the average and the position margin,
  // LADDER_FINAL_LINE); before that the same check is EMERGENCY_ROE_STOP at finalLineRoePct. Alternatives move only the former.
  const fullLinePct=pos(cfg.fullStepFinalLineRoePct),fullLine=fullLinePct?fullLinePct/100/lev:line;
+ // v11 (alternatives only): the runner trail follows the coin's ATR(1H) %, trailAtrMult x ATR kept within
+ // [trailAtrMinPct, trailAtrMaxPct] (defaults 0.3 / 1.5 %), set once at the entry; no ATR -> the fixed trailPct. Unset: as before.
+ const trailAtrMult=pos(cfg.trailAtrMult);
+ let trailPct=cfg.trailPct,trailSource=null;
+ if(trailAtrMult){
+  const a=pos(sp.atrPct)??atr1hFromBars(bars,at);
+  if(Number.isFinite(a)&&a>0){trailPct=+Math.min(pos(cfg.trailAtrMaxPct)??1.5,Math.max(pos(cfg.trailAtrMinPct)??0.3,trailAtrMult*a)).toFixed(4);trailSource='ATR'}
+  else trailSource='FIXED';
+ }
  const startIdx=firstIndexAtOrAfter(bars,Math.floor(at/BAR_MS)*BAR_MS);
  if(startIdx>=bars.length||!entryMatchesBar(entry,bars[startIdx]))return null;
  let qty=steps[0]*unitM*lev/entry,avg=entry,lastFill=entry,filled=1,margin=steps[0]*unitM;
@@ -486,7 +500,7 @@ export function ladderReplayStepper(sig,bars,opts={}){
   return {at,exitAt,symbol:sig.symbol,direction:sig.direction,session,grade:sig.grade??null,score:num(sig.score),source:sig.source??null,kind:sig.kind??null,
    reason,net:+(gross-feeUSD-fundingUSD).toFixed(4),feeUSD:+feeUSD.toFixed(4),fundingUSD:+fundingUSD.toFixed(4),filled,stepsPlanned:steps.length,
    budgetUSD:+budget.toFixed(4),marginUSD:+margin.toFixed(4),leverage:lev,spacingPct:sp.pct,spacingSource:sp.source,
-   holdMin:Math.round((exitAt-at)/MIN),fillTimes:fills.map(f=>f.t),runnerAt:runner?.at??null,partial:Boolean(runner),delays,...extra,...(stopped?{addsStopped:{...stopped}}:{})};
+   holdMin:Math.round((exitAt-at)/MIN),fillTimes:fills.map(f=>f.t),runnerAt:runner?.at??null,partial:Boolean(runner),delays,...(trailAtrMult?{trailPct,trailSource}:{}),...extra,...(stopped?{addsStopped:{...stopped}}:{})};
  };
  // 24 h from the entry, 8 h from the last fill once every step is filled: the earlier one (the executor's #ladderHold).
  const holdCap=()=>ladderHoldDeadline({openedAt:at,maxHoldMin:cfg.maxHoldMin,fullStepMaxHoldMin:cfg.fullStepMaxHoldMin,full:filled>=steps.length,lastFillAt:fills.at(-1).t});
@@ -500,7 +514,7 @@ export function ladderReplayStepper(sig,bars,opts={}){
   if(b.t>=cap.at)return row(runner?'RUNNER_MAX_HOLD':'MAX_HOLD',b.o,b.t,q,{fullStepCapped:cap.fullStepCapped});
   if(runner){
    if(cfg.runnerMaxHoldMin>0&&b.t>=runner.at+cfg.runnerMaxHoldMin*MIN)return row('RUNNER_TIME',b.o,b.t,q);
-   const stopOf=peak=>{const tr=dir>0?peak*(1-cfg.trailPct/100):peak*(1+cfg.trailPct/100);return dir>0?Math.max(runner.be,tr):Math.min(runner.be,tr)};
+   const stopOf=peak=>{const tr=dir>0?peak*(1-trailPct/100):peak*(1+trailPct/100);return dir>0?Math.max(runner.be,tr):Math.min(runner.be,tr)};
    const why=s=>(dir>0?s>runner.be:s<runner.be)?'RUNNER_TRAIL':'RUNNER_BREAKEVEN';
    const s0=stopOf(runner.peak);
    if(dir*(b.o-s0)<=0)return row(why(s0),b.o,b.t,q);
@@ -538,7 +552,7 @@ export function ladderReplayStepper(sig,bars,opts={}){
    const be=avg*(1+dir*(2*fee+cfg.reservePct));
    runner={qty:qty-q1,be,peak:addedThisBar?b.c:fav,at:b.t};
    // The bar's extreme came after the TP touch; a close back beyond the trail from it means the trail was hit in this bar.
-   const tr=dir>0?runner.peak*(1-cfg.trailPct/100):runner.peak*(1+cfg.trailPct/100),s=dir>0?Math.max(be,tr):Math.min(be,tr);
+   const tr=dir>0?runner.peak*(1-trailPct/100):runner.peak*(1+trailPct/100),s=dir>0?Math.max(be,tr):Math.min(be,tr);
    if(!addedThisBar&&dir*(b.c-s)<=0)return row((dir>0?s>be:s<be)?'RUNNER_TRAIL':'RUNNER_BREAKEVEN',s,b.t,runner.qty);
    return null;
   }
@@ -1609,6 +1623,13 @@ export class DailyBacktestScheduler{
     // Separated short 3.5% move audit: isolate confirmed <3.5% shorts vs missing-movePct shorts (legacy shortMinMove35 excludes both).
     {key:'shortMinMove35Confirmed',label:'숏 급변 확인 3.5% 미만 금지',cfg:base,filter:s=>!isShortMoveConfirmedBelow(s,3.5)},
     {key:'shortMissingMoveOnly',label:'숏 급변 폭 누락만 금지',cfg:base,filter:s=>!isShortMoveMissing(s)},
+    // v11 (2026-12-11, user approved "새벽 백테스트에 넣어"): replay comparison only, never applied. trailAtr025 / trailAtr04:
+    // the runner trail = 0.25 / 0.4 x the coin's ATR(1H) % within 0.3~1.5 % instead of the fixed trailPct. firstStep15 /
+    // firstStep2: the first ladder entry 1.5 / 2 x its units on the package's unit (budget / all units of base.steps, as
+    // shortSteps3), the later steps, spacing and final line unchanged (so the full ladder uses a little more margin).
+    {key:'trailAtr025',label:'추적 익절 변동성 맞춤 (ATR×0.25 · 0.3~1.5%)',cfg:{...base,trailAtrMult:0.25,trailAtrMinPct:0.3,trailAtrMaxPct:1.5}},
+    {key:'trailAtr04',label:'추적 익절 변동성 맞춤 (ATR×0.4 · 0.3~1.5%)',cfg:{...base,trailAtrMult:0.4,trailAtrMinPct:0.3,trailAtrMaxPct:1.5}},
+    ...[[1.5,'firstStep15'],[2,'firstStep2']].map(([x,key])=>{const st=firstStepUnits(base.steps,x);return {key,label:`첫 진입 ${x}배 (${st.join('·')})`,cfg:{...base,stepsBySide:{LONG:st,SHORT:st}}}}),
    ];
    // Every alternative is measured against the package's capital (the budget of $100 is the package's A-grade ladder).
    const capitalUSD=replayCapitalUSD(base);

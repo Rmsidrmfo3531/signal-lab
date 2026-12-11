@@ -338,7 +338,7 @@ test('period boundary labeling: 11/16~12/09 (24 days) splits cleanly with exact 
 });
 
 test('scheduler v10: the report carries abc (A / size07 / B / C / V8, self-consistent), a third Telegram message under 4096 per part, and the earlier blocks as before', async () => {
-  assert.equal(DAILY_BACKTEST_VERSION, 10);
+  assert.equal(DAILY_BACKTEST_VERSION, 11);
   const inp = syntheticReplayInput(777, {signals: 240, symbols: 10});
   // Saved breakdowns (no inputs in the synthetic log): RSI 0..5 so C differs from B.
   inp.signals.forEach((s, i) => { s.score = {...s.score, breakdown: {rsiExtreme: i % 6}}; });
