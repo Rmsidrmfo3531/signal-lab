@@ -983,7 +983,15 @@ function gateTestnetView(st){
  const S=st?.settings;
  const pumpAlerts={...pumpBook.summary(),scalpTrades:st?.stats?.byTrigger?.PUMP_ALERT??null,quickTrades:st?.stats?.pumpQuick??null,
   quick:S?{on:S.pumpQuick===true,sides:S.pumpQuickSides,holdMin:S.pumpQuickHoldMin,tpPct:S.pumpQuickTpPct,slPct:S.pumpQuickSlPct,marginUSD:S.pumpQuickMarginUSD,leverage:S.pumpQuickLeverage}:null};
- return {testnet,pumpAlerts};
+ // 실계좌 준비 점검 for the Gate.io testnet scalp (read only, the same criteria as the BingX one, counted on Gate.io's own trades;
+ // the 급변 group reads the same pump-alert book). No Telegram message for it.
+ let liveReadiness=null;
+ try{
+  const scope=scalpGateExec.managementScope?.(),sum=evaluateReadiness({scalpRows:scalpGateExec.readinessRows(),pumpRecords:pumpBook.records,
+   scalpScope:scope?.active||Number(scope?.since)>0?scope:null,quickRows:scalpGateExec.pumpQuickReadinessRows()});
+  liveReadiness={at:sum.at,criteria:sum.criteria,scope:sum.scope??null,groups:sum.groups};
+ }catch(e){console.warn('[SCALP:GATE] readiness',e.message)}
+ return {testnet,pumpAlerts,liveReadiness};
 }
 function syncGateTestnetBudget(){
  if(gateTestnetBudget)Object.assign(gateTestnetBudget,{dailyLossPct:testnetBudget.dailyLossPct,marginCapPct:testnetBudget.marginCapPct,capitalCapUSD:testnetBudget.capitalCapUSD});
