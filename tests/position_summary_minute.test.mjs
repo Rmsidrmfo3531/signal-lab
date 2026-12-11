@@ -89,3 +89,26 @@ test('venue reader cacheOnly returns the last list without a read or a wait',asy
  const v=await reader.snapshot([],[],{cacheOnly:true});
  assert.equal(reads,1);assert.equal(v.venuePositions.length,1);assert.equal(v.venuePositionsAt,1000);
 });
+
+test('stacked layout: one fact per line, no exchange name, nothing split mid-value', async()=>{
+ const {formatPositionsSummary:f}=await import('../account_alerts.mjs');
+ const p={symbol:'WLFI-USDT',direction:'SHORT',unrealized:-4.9,roePct:-12.8,mark:0.00681,avg:0.0067238,origin:'scalp',
+  scalpMeta:{score:80,grade:'A',reason:'5m 급등 +3.9% 되돌림 28%(꼬리) · 4H 하락'},scalpLadder:{step:2,of:4,plannedAdds:[{price:0.00702},{price:0.00724}]}};
+ const t=f([p],{dailyPnlUSD:2.26,layout:'stacked'});
+ const lines=t.split('\n');
+ assert.equal(lines[0],'💼 <b>포지션 1개</b>');
+ assert.ok(lines.includes('미실현 <b>−$4.90</b>'));
+ assert.ok(lines.includes('오늘 실현 <b>+$2.26</b>'));
+ assert.ok(lines.includes('오늘 합계 <b>−$2.64</b>'));
+ assert.ok(lines.includes('현재가 $0.00681'));
+ assert.ok(lines.includes('진입가 $0.0067238'));
+ assert.ok(lines.includes('🎯 단타 <b>80점(A급)</b>'));
+ assert.ok(lines.includes('└ $0.00702 → $0.00724'));
+ assert.ok(!/Gate|│|^ /m.test(t));
+ assert.equal(f([],{dailyPnlUSD:2.26,layout:'stacked'}),'💼 <b>포지션 없음</b>\n오늘 실현 <b>+$2.26</b>');
+});
+
+test('Gate per-minute job sends the stacked layout without an exchange name', ()=>{
+ const src=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
+ assert.match(src,/venue:'GATEIO',layout:'stacked'\}\)/);
+});
