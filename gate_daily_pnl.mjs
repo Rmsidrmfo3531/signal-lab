@@ -53,3 +53,27 @@ export function gateDailyRead(tradeClient){
 
 /** Gate scalp events after which the account's income has a new row (a full or part close). */
 export const GATE_CLOSE_EVENTS=new Set(['CLOSED','PARTIAL_EXIT','PARTIAL_TAKE_PROFIT']);
+
+/** One KST day of the Gate.io account book by coin, for the Gate page calendar (user 2026-12-11 "만들기": tap a day to see
+ * what it was): {date, symbols:[{symbol, realizedUSD, feeUSD, fundingUSD, netUSD, closes, firstAt, lastAt}], netUSD}.
+ * closes counts realized-PnL rows. Read-only; throws on a bad date or an unreadable page. */
+export async function gateDayBreakdown(tradeClient,date,{now=Date.now()}={}){
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(String(date||'')))throw fail('INVALID_DATE');
+ const start=Date.parse(`${date}T00:00:00+09:00`);
+ if(!Number.isFinite(start)||start>now)throw fail('INVALID_DATE');
+ const end=Math.min(now,start+DAY-1);
+ const rows=await gateIncomeRows(tradeClient,{since:start,now:end});
+ const by=new Map(),r4=x=>Math.round(x*1e4)/1e4;
+ for(const r of rows){
+  const s=by.get(r.symbol)||{symbol:r.symbol,realizedUSD:0,feeUSD:0,fundingUSD:0,closes:0,firstAt:r.time,lastAt:r.time};
+  const v=Number(r.income);
+  if(r.incomeType==='REALIZED_PNL'){s.realizedUSD+=v;s.closes++}
+  else if(r.incomeType==='TRADING_FEE')s.feeUSD+=v;
+  else if(r.incomeType==='FUNDING_FEE')s.fundingUSD+=v;
+  s.firstAt=Math.min(s.firstAt,r.time);s.lastAt=Math.max(s.lastAt,r.time);
+  by.set(r.symbol,s);
+ }
+ const symbols=[...by.values()].map(s=>({...s,realizedUSD:r4(s.realizedUSD),feeUSD:r4(s.feeUSD),fundingUSD:r4(s.fundingUSD),
+  netUSD:r4(s.realizedUSD+s.feeUSD+s.fundingUSD)})).sort((a,b)=>Math.abs(b.netUSD)-Math.abs(a.netUSD));
+ return {date,symbols,netUSD:r4(symbols.reduce((a,s)=>a+s.netUSD,0)),rows:rows.length};
+}

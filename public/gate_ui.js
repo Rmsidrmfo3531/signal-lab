@@ -72,7 +72,7 @@ export function gateManualHTML(m){
 /** Gate 하루 손익 달력: the BingX real-account calendar, fed by the Gate.io account book (scalp and manual together). */
 export function gateDailyHTML(d,{now=Date.now()}={}){
  if(!d?.daily)return '';
- return pnlCalendarHTML(d.daily,{now,subtitle:'Gate.io 기준 · 단타+수동 · 수수료·펀딩 포함'});
+ return pnlCalendarHTML(d.daily,{now,subtitle:'Gate.io 기준 · 단타+수동 · 수수료·펀딩 포함 · 날짜를 누르면 코인별 내역'});
 }
 /** Gate 수동 매매 기록: positions opened by hand on the Gate.io real account (gate_manual_ledger.mjs), with a 수동 tag,
  * their stats and the latest closes; results from Gate.io's account book, an estimate where it cannot be told apart. */
@@ -96,6 +96,21 @@ export function gateManualTradesHTML(m,{shown=20}={}){
  const list=closed.length?`<h5 class="copy-sub">최근 종료 <small>전체 ${esc(m.closedTotal??closed.length)}건</small></h5><ul class="copy-list">${rows}</ul>`:'<p class="empty-small">아직 종료된 수동 매매가 없습니다. Gate.io에서 직접 잡은 포지션이 닫히면 여기에 쌓입니다.</p>';
  const warn=m.fileUnreadable?'<p class="live-warn-text">기록 파일을 읽지 못해 새 기록을 저장하지 않고 있습니다.</p>':'';
  return `<h4>수동 매매 기록 <small>Gate.io에서 직접 잡은 포지션 · 수수료·펀딩 포함</small></h4>${warn}${stats}${openList}${list}`;
+}
+/** One tapped calendar day by coin (user 2026-12-11 "만들기"): realized PnL, fees and funding from the account book. */
+export function gateDayDetailHTML(d){
+ if(!d)return '';
+ const fin=v=>v!=null&&v!==''&&Number.isFinite(Number(v));
+ const money=v=>!fin(v)?'—':`${Number(v)>=0?'+':'−'}$${Math.abs(Number(v)).toFixed(2)}`,cls=v=>Number(v)>0?'paper-profit':Number(v)<0?'paper-loss':'';
+ const hm=t=>t?new Date(t).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit',hour12:false,timeZone:'Asia/Seoul'}):'';
+ const close='<button type="button" class="outline-btn small" data-gate-day-close>닫기</button>';
+ if(d.loading)return `<h5 class="copy-sub">${esc(d.date)} 내역 <small>불러오는 중…</small></h5>`;
+ if(d.error)return `<h5 class="copy-sub">${esc(d.date)} 내역</h5><p class="live-warn-text">Gate.io 내역을 읽지 못했습니다 (${esc(d.error)})</p>${close}`;
+ const list=Array.isArray(d.symbols)?d.symbols:[];
+ if(!list.length)return `<h5 class="copy-sub">${esc(d.date)} 내역</h5><p class="empty-small">이 날 Gate.io 선물 계좌에 손익·수수료·펀딩 기록이 없습니다.</p>${close}`;
+ const sym=v=>esc(String(v??'').replace(/USDT$/,''));
+ const rows=list.map(x=>`<li><b>${sym(x.symbol)}</b><span>실현 <b class="${cls(x.realizedUSD)}">${money(x.realizedUSD)}</b>${x.closes?` <small>(${esc(x.closes)}건)</small>`:''}</span><span>수수료 ${money(x.feeUSD)}</span><span>펀딩 ${money(x.fundingUSD)}</span><span class="muted">${hm(x.firstAt)}${x.lastAt&&x.lastAt!==x.firstAt?`~${hm(x.lastAt)}`:''}</span><b class="${cls(x.netUSD)} end">${money(x.netUSD)}</b></li>`).join('');
+ return `<h5 class="copy-sub">${esc(d.date)} 내역 <small>Gate.io 선물 계좌 기록 · 코인별 · 합계 <b class="${cls(d.netUSD)}">${money(d.netUSD)}</b></small></h5><ul class="copy-list">${rows}</ul>${close}`;
 }
 const ymShift=(ym,n)=>{const [y,m]=ym.split('-').map(Number),d=new Date(Date.UTC(y,m-1+n,1));return d.toISOString().slice(0,7)};
 const kstMonth=t=>new Date(t+9*3600000).toISOString().slice(0,7);
@@ -131,6 +146,18 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
    tradeCtrl?.syncContext({visible:mg?.enabled===true,availableUSD:mg?.availableUSD??null,equityUSD:mg?.equityUSD??null,heldPositions:mg?.positions??[]});
   }catch{if($('gateHead')&&!last)$('gateHead').innerHTML=gateHeadHTML(null)}
   finally{busy=false}
+ }
+ let dayReq=0;
+ async function showDay(date){
+  const el=$('gateDayDetail');if(!el||!/^\d{4}-\d{2}-\d{2}$/.test(date||''))return;
+  const id=++dayReq;el.hidden=false;el.innerHTML=gateDayDetailHTML({date,loading:true});
+  let d;
+  try{
+   const r=await fetch('/api/real/gate/daily-pnl/day?date='+encodeURIComponent(date),{cache:'no-store',signal:AbortSignal.timeout(20000)});
+   const j=await r.json().catch(()=>({}));
+   d=r.ok&&j.ok!==false?j:{date,error:j.error||'HTTP_'+r.status};
+  }catch(e){d={date,error:e?.name==='TimeoutError'?'TIMEOUT':'NETWORK'}}
+  if(id===dayReq){el.innerHTML=gateDayDetailHTML(d);el.scrollIntoView?.({block:'nearest',behavior:'smooth'})}
  }
  function renderDaily(){const html=gateDailyHTML(lastDaily),el=$('gateDaily');if(el){el.hidden=!html;el.innerHTML=html}}
  const show=(id,html)=>{const el=$(id);if(!el)return null;el.hidden=!html;return el};
@@ -176,6 +203,9 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
    if(on&&!window.confirm('Gate 수동 주문(실계좌)을 켤까요?\n· 패널에서 주문할 때마다 실제 자금으로 Gate.io에 주문이 나갑니다 (주문마다 한 번 더 확인)\n· 교차 마진(단방향·양방향 모두), Gate 단타가 들고 있는 종목은 주문하지 않습니다'))return;
    void action(mgBtn,'/api/real/gate/trade/switch',{enabled:on});return;
   }
+  const dayCell=e.target.closest('#gateDaily [data-cal-date]');
+  if(dayCell){void showDay(dayCell.dataset.calDate);return}
+  if(e.target.closest('[data-gate-day-close]')){const el=$('gateDayDetail');if(el){el.hidden=true;el.innerHTML=''}return}
   const cm=e.target.closest('#gateDaily [data-cal-month]');
   if(cm){
    const cur=cm.closest('.pnl-cal')?.querySelector('[data-cal-ym]')?.dataset.calYm;

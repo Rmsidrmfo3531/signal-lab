@@ -8,7 +8,7 @@ import {journalEntryFor,patternInsights} from './live_review.mjs';
 import {buildReport,pushReport} from './reports_push.mjs';
 import {exchangePnl,bingxBalanceRows,balanceOf} from './exchange_pnl.mjs';
 import {createDailyPnl,createPositionCloseWatcher,PNL_CALENDAR_RESET_AT} from './daily_pnl.mjs';
-import {gateDailyRead,gateIncomeRows,GATE_CLOSE_EVENTS} from './gate_daily_pnl.mjs';
+import {gateDailyRead,gateIncomeRows,gateDayBreakdown,GATE_CLOSE_EVENTS} from './gate_daily_pnl.mjs';
 import {GateManualLedger} from './gate_manual_ledger.mjs';
 import {CopyExecutor,copyConfig,resolveCopyContract,COPY_MAX_CLOSED} from './copy_executor.mjs';
 import {lookupRealTradeSymbol,executeRealManualOrder,listRealOpenOrders,cancelRealOpenOrder,buildBingxMarketList,REAL_CHART_INTERVALS,executeRealPanicFlat,REAL_PANIC_CONFIRM_TOKEN} from './real_manual_trade.mjs';
@@ -971,6 +971,7 @@ if(SCALP_LIVE_EXEC.mode==='LIVE'&&realBingxClient?.mode==='LIVE'){
 }
 // Opt-in Gate.io USDT perpetual scalp (default OFF; requires SCALP_GATE_MODE=LIVE+SCALP_GATE_CONFIRM=REAL_MONEY_SCALP or TESTNET + GATEIO keys).
 const SCALP_GATE_EXEC=scalpGateExecConfig(process.env);
+const gateDayCache=new Map();
 let scalpGateExec=null,gateTrailing=null,gateLive=null,gateManual=null,gateDailyPnl=null,gateCloseWatch=null,gateManualLedger=null;
 // Gate.io's decision candles follow the BingX scalp of the same mode (user 2026-12-11 "아예 전부 똑같게"): the Binance
 // closed-candle cache when that executor decides on BINANCE_WS, else Gate.io's own REST candles. BingX's own stream cache
@@ -3966,6 +3967,21 @@ const server=http.createServer(async(req,res)=>{
   if(pathname==='/api/real/gate/daily-pnl'&&req.method==='GET'){
    if(!gateDailyPnl)return response(res,404,{error:'GATE_PNL_UNAVAILABLE',message:'Gate.io 실계좌(SCALP_GATE_MODE=LIVE)가 설정되어 있지 않습니다'});
    return response(res,200,{ok:true,daily:gateDailyPnl.status(),costs:gateDailyPnl.costSummary()});
+  }
+  // Gate 달력 하루 내역 (user 2026-12-11 "만들기"): one KST day of the account book by coin, read-only, cached a minute
+  // (an older day ten minutes) so repeated taps do not read Gate.io again.
+  if(pathname==='/api/real/gate/daily-pnl/day'&&req.method==='GET'){
+   if(!gateLive)return response(res,404,{error:'GATE_PNL_UNAVAILABLE',message:'Gate.io 실계좌(SCALP_GATE_MODE=LIVE)가 설정되어 있지 않습니다'});
+   const date=String(url.searchParams.get('date')||'');
+   if(!/^\d{4}-\d{2}-\d{2}$/.test(date))return response(res,400,{error:'INVALID_DATE'});
+   const hit=gateDayCache.get(date),today=new Date(Date.now()+9*3600000).toISOString().slice(0,10);
+   if(hit&&Date.now()-hit.at<(date===today?60000:600000))return response(res,200,{ok:true,...hit.value,cachedAt:hit.at});
+   try{
+    const value=await gateDayBreakdown(gateLive.trade,date);
+    gateDayCache.set(date,{at:Date.now(),value});
+    if(gateDayCache.size>40)gateDayCache.delete(gateDayCache.keys().next().value);
+    return response(res,200,{ok:true,...value});
+   }catch(e){const code=/^[A-Z0-9_]{1,40}$/.test(String(e?.code||''))?e.code:'DAY_READ_FAILED';return response(res,code==='INVALID_DATE'?400:502,{error:code})}
   }
   // Gate 수동 매매 기록: manual positions on the Gate.io real account, open and closed, with stats (read-only).
   if(pathname==='/api/real/gate/manual-trades'&&req.method==='GET'){

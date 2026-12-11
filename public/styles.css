@@ -530,6 +530,8 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 }
 @media(max-width:760px){.copy-side .pnl-cal{max-width:100%}}
 .gate-daily .pnl-cal{max-width:420px}
+.gate-daily .cal-cell[data-cal-date]{cursor:pointer}
+.gate-daily .cal-cell[data-cal-date]:hover{border-color:#3b82f6}
 /* Copy + manual totals (user 2026-11-17 "수동 매매도 기록은 똑같이"): the split under the stats. */
 .copy-split{margin:-2px 0 8px;font-size:11.5px;color:var(--dim);overflow-wrap:anywhere}.copy-split b{font-weight:700}
 .copy-table td .vp-badge{margin-left:4px;vertical-align:1px}
