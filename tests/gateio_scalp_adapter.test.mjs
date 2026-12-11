@@ -185,7 +185,8 @@ test('GateScalpAdapter: shows the executor BingX-form names (SOL-USDT) and sends
  const sl=await adapter.placeOrder({symbol:'SOL-USDT',side:'SELL',type:'STOP_MARKET',stopPrice:'140',closePosition:'true'});
  assert.equal(calls.at(-1).o.initial.contract,'SOL_USDT');assert.equal(sl.symbol,'SOL-USDT');
  const one=await adapter.positions('SOL-USDT');
- assert.deepEqual(calls.at(-1),{op:'position',c:'SOL_USDT'});assert.equal(one[0].symbol,'SOL-USDT');assert.equal(one[0].positionAmt,'3');
+ // TESTNET reads one coin from the whole list (GET /positions/{contract} was refused with 400 there, 2026-12-11).
+ assert.ok(!calls.some(c=>c.op==='position'));assert.equal(one[0].symbol,'SOL-USDT');assert.equal(one[0].positionAmt,'3');
  assert.equal((await adapter.positions())[0].symbol,'SOL-USDT');
  const open=await adapter.openOrders('SOL-USDT');
  assert.ok(calls.some(c=>c.op==='openOrders'&&c.c==='SOL_USDT'));assert.ok(calls.some(c=>c.op==='openTriggers'&&c.c==='SOL_USDT'));
