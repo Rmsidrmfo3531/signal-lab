@@ -645,6 +645,9 @@ test('testnet UI shows both 시작 and 종료 times and KST 00:00~23:59 daily tr
 
  const sumHtml=testnetSummaryHTML(st);
  assert.match(sumHtml,/오늘 매매 \(KST 00~24시\)<\/span><strong>6건<\/strong><small>4승 2패 · <b class="paper-profit">\+\$18\.50<\/b><\/small>/);
+ assert.match(sumHtml,/총 손익 \(실현\+미실현\)<\/span><strong class="paper-profit">\+\$93\.00<\/strong>/);
+ const withOpenHtml=testnetSummaryHTML(st,{open:[{usd:-12.5,source:'EXCHANGE'},{usd:2.5,source:'EXCHANGE'}]});
+ assert.match(withOpenHtml,/총 손익 \(실현\+미실현\)<\/span><strong class="paper-profit">\+\$83\.00<\/strong><small>실현 \+\$93\.00 \+ 미실현 −\$10\.00<\/small>/);
  assert.equal(closedCountText({closed:[],scalp:{closed:[]},testnet:{stats:st}},{tn:true}),'오늘 6건(KST) · 총 13건 (최근 0건 표시) · 시험 주문 제외');
 
  setTestnetPage(0);
@@ -653,5 +656,28 @@ test('testnet UI shows both 시작 and 종료 times and KST 00:00~23:59 daily tr
  assert.match(closedHtml,/00:30<\/td><td class="muted">[^<]*01:30<\/td>/);
  assert.match(closedHtml,/00:30 → [^<]*01:30/);
 });
+
+test('scalpPositionCardHTML shows 반익절 러너 badge, 본전 스탑, and 트레일링 청산 price once partial TP1 activates runner',()=>{
+ const basePos={
+  id:'ena1',symbol:'ENAUSDT',direction:'SHORT',status:'OPEN',management:'TRADER_LADDER',
+  avg:0.10745,mark:0.10632,size:80341.58,leverage:10,
+  ladderView:{tpPrice:0.10641,tpNetPct:0.8,nextAdd:{price:0.112},runner:null},
+ };
+ const before=scalpPositionCardHTML(basePos);
+ assert.match(before,/익절<b>0\.10641<\/b><small>평단 \+0\.8% \(수수료 뺀\)<\/small>/);
+ assert.match(before,/다음 추매<b>0\.112<\/b>/);
+ assert.doesNotMatch(before,/반익절 러너/);
+
+ const runnerPos={
+  ...basePos,
+  ladderView:{tpPrice:0.10641,tpNetPct:0.8,nextAdd:null,runner:{bePrice:0.1073,trailPct:0.5,peakPrice:0.106}},
+ };
+ const after=scalpPositionCardHTML(runnerPos);
+ assert.match(after,/반익절 러너/);
+ assert.match(after,/본전 스탑<b>0\.1073<\/b><small>반익절 완료 · 추매 종료<\/small>/);
+ assert.match(after,/트레일링 청산<b>0\.10653<\/b><small>저점 0\.106 대비 0\.5%<\/small>/);
+ assert.doesNotMatch(after,/평단 \+0\.8%/);
+});
+
 
 

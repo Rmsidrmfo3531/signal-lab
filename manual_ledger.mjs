@@ -504,7 +504,10 @@ export class ManualLedger{
   const from=num(stage.from);
   if(opening){
    const entry=/^open(?:\.|$)/.test(stage.tag??'')||stage.kind==='OPEN';
-   return {type:entry?'MANUAL_OPEN':'MANUAL_ADD',detail:{...detail,avg,from,to:from!==null?from+size:null}};
+   const to=from!==null?from+size:null;
+   const prevAvg=num(p.avg);
+   const positionAvg=entry?avg:(to>0&&prevAvg>0?(Math.abs((num(p.size)??0)-from)<=qtyTolerance(from)?(from*prevAvg+size*avg)/to:prevAvg):null);
+   return {type:entry?'MANUAL_OPEN':'MANUAL_ADD',detail:{...detail,avg,from,to,...(positionAvg>0?{positionAvg}:{})}};
   }
   if(!(from>0)||size-from>qtyTolerance(from))return null;
   const to=from-size<=qtyTolerance(from)?0:from-size;

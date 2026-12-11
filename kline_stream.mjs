@@ -44,6 +44,8 @@ export function klineRowFromStream(k){
 
 // Field index -> name for verification reports. Index 11 ('ignore') is not compared.
 const FIELDS=['openTime','open','high','low','close','volume','closeTime','quoteVolume','trades','takerBuyBase','takerBuyQuote'];
+// Price / time fields (always compared exactly); the rest (volume, quoteVolume, trades, taker volumes) are volume fields.
+const PRICE_FIELDS=new Set(['openTime','open','high','low','close','closeTime']);
 /** Two REST-form rows hold the same candle (numeric equality per field: "0.0100" equals "0.01"). */
 export function compareKlineRows(a,b){
  if(!Array.isArray(a)||!Array.isArray(b))return {equal:false,fields:['row']};
@@ -51,6 +53,28 @@ export function compareKlineRows(a,b){
  for(let i=0;i<FIELDS.length;i++){const x=Number(a[i]),y=Number(b[i]);if(!(x===y||Number.isNaN(x)&&Number.isNaN(y)))fields.push(FIELDS[i])}
  return {equal:fields.length===0,fields};
 }
+/** |x - y| / max(|x|, |y|): 0 for equal values, Infinity when either is not a number. */
+export function relativeDiff(x,y){
+ const a=Number(x),b=Number(y);if(!Number.isFinite(a)||!Number.isFinite(b))return Infinity;
+ const m=Math.max(Math.abs(a),Math.abs(b));return m===0?0:Math.abs(a-b)/m;
+}
+/** compareKlineRows split into price and volume (BingX kline cache, 2026-12-09): priceEqual = every price / time field
+ * equal; volumeOk = every volume field within volumeTolerance (relative). volumeTolerance 0 = exact, as compareKlineRows.
+ * detail: the differing fields as [a, b] (report only). */
+export function classifyKlineRows(a,b,{volumeTolerance=0}={}){
+ const c=compareKlineRows(a,b);
+ if(c.equal)return {equal:true,fields:[],priceEqual:true,volumeOk:true,priceFields:[],volumeRel:0,detail:null};
+ if(!Array.isArray(a)||!Array.isArray(b))return {equal:false,fields:c.fields,priceEqual:false,volumeOk:false,priceFields:['row'],volumeRel:null,detail:null};
+ const tol=Math.max(0,Number(volumeTolerance)||0),priceFields=[],detail={};let volumeRel=0,volumeOk=true;
+ for(const f of c.fields){
+  const i=FIELDS.indexOf(f),x=Number(a[i]),y=Number(b[i]);detail[f]=[x,y];
+  if(PRICE_FIELDS.has(f)){priceFields.push(f);continue}
+  const rel=relativeDiff(x,y);volumeRel=Math.max(volumeRel,rel);if(!(rel<=tol))volumeOk=false;
+ }
+ return {equal:false,fields:c.fields,priceEqual:priceFields.length===0,volumeOk,priceFields,volumeRel:Number.isFinite(volumeRel)?volumeRel:null,detail};
+}
+// Relative volume difference buckets (report only).
+const VOLUME_REL_BUCKETS=Object.freeze([[.001,'<=0.1%'],[.005,'<=0.5%'],[.01,'<=1%'],[.02,'<=2%'],[.05,'<=5%'],[.1,'<=10%'],[Infinity,'>10%']]);
 
 /** Mark where a row list came from without changing its contents (non-enumerable, so JSON and spreads ignore it). */
 export function withCandleSource(rows,source){
@@ -60,16 +84,44 @@ export function withCandleSource(rows,source){
 
 /** Closed candles per symbol and interval, in REST row form. */
 export class KlineCache{
- constructor({maxRows=KLINE_STREAM_DEFAULTS.maxRows,now=()=>Date.now(),requireRecentMatches=0}={}){
+ constructor({maxRows=KLINE_STREAM_DEFAULTS.maxRows,now=()=>Date.now(),requireRecentMatches=0,...policy}={}){
   this.maxRows=maxRows;this.now=now;this.map=new Map();
   // > 0: nothing is served until the last N cache-vs-REST comparisons all matched (a stream without a closed flag; the
   // BingX stream sets 3). 0 (Binance, k.x closed flag): unchanged.
   this.requireRecentMatches=requireRecentMatches;
   this.hits=0;this.misses={};this.seeded=0;this.wsBars=0;
   // Cache vs REST checks (overlap on a REST seed, and the sampled re-read after a close).
-  this.verify={checked:0,matched:0,mismatched:0,failed:0,lastMismatch:null,lastCheckedAt:null,recent:[]};
+  this.verify={checked:0,matched:0,mismatched:0,failed:0,lastMismatch:null,lastCheckedAt:null,recent:[],recentKeys:[],
+   tolerated:0,priceMismatched:0,volumeMismatched:0,lastTolerated:null,volumeRel:{},volumeWsLower:0,volumeWsHigher:0,mismatchLog:[]};
   this.degradedUntil=0;this.disabled=false;this.external=new Map();
+  // Per symbol x interval quarantine state (symbolQuarantineMs > 0 only).
+  this.quarantine=new Map();this.quarantineReleases=0;this.quarantineStarts=0;
+  this.setPolicy(policy);
  }
+ /** Verification policy. Defaults keep the Binance cache exactly as before: exact comparison, no per-symbol quarantine,
+  * one bad window degrades the whole cache for KLINE_STREAM_DEFAULTS.degradeMs. The BingX stream sets (2026-12-09):
+  *  volumeTolerance: a check whose prices are all equal and whose volumes differ by at most this share counts as a match
+  *   (tolerated, and the REST value replaces the cached one); prices are always compared exactly.
+  *  symbolQuarantineMs: a check that differs (price, or volume beyond the tolerance) stops serving that symbol x interval
+  *   for this long (doubling with each repeat, up to quarantineMaxMs; the strikes reset after quarantineResetMs clean) and
+  *   until symbolReleaseMatches checks in a row matched; its candles come from REST meanwhile (every REST read compares).
+  *   Checks of a quarantined symbol do not count toward the whole-cache window below (it is already out of use).
+  *  minMismatchSymbols: the whole cache degrades only when the differing checks in the window come from at least this
+  *   many symbols (one bad coin cannot take every coin to REST); degradeMs: for how long. */
+ setPolicy({volumeTolerance,symbolQuarantineMs,symbolReleaseMatches,quarantineMaxMs,quarantineResetMs,minMismatchSymbols,degradeMs}={}){
+  const num=(v,d,lo,hi)=>{const n=Number(v);return v==null||!Number.isFinite(n)?d:Math.min(hi,Math.max(lo,n))};
+  this.volumeTolerance=num(volumeTolerance,this.volumeTolerance??0,0,.2);
+  this.symbolQuarantineMs=num(symbolQuarantineMs,this.symbolQuarantineMs??0,0,24*3600000);
+  this.symbolReleaseMatches=Math.round(num(symbolReleaseMatches,this.symbolReleaseMatches??0,0,100));
+  this.quarantineMaxMs=num(quarantineMaxMs,this.quarantineMaxMs??6*3600000,0,7*24*3600000);
+  this.quarantineResetMs=num(quarantineResetMs,this.quarantineResetMs??24*3600000,0,30*24*3600000);
+  this.minMismatchSymbols=Math.round(num(minMismatchSymbols,this.minMismatchSymbols??1,1,100));
+  this.degradeMs=num(degradeMs,this.degradeMs??KLINE_STREAM_DEFAULTS.degradeMs,0,24*3600000);
+  return this;
+ }
+ #extended(){return this.volumeTolerance>0||this.symbolQuarantineMs>0}
+ /** Compare a cached row with a REST row under this cache's policy (classifyKlineRows). */
+ classify(own,ref){return classifyKlineRows(own,ref,{volumeTolerance:this.volumeTolerance})}
  #key(symbol,interval){return symbol+'|'+interval}
  #entry(symbol,interval,create=false){
   const key=this.#key(symbol,interval);let e=this.map.get(key);
@@ -82,14 +134,71 @@ export class KlineCache{
   e.contiguous=n;
  }
  #miss(reason){this.misses[reason]=(this.misses[reason]||0)+1;return null}
- /** Record one cache-vs-REST comparison; enough recent differences put the cache out of use for degradeMs. */
- noteCheck({symbol,interval,openTime,equal,fields=[]}){
+ /** Record one cache-vs-REST comparison: {equal, fields} or a classifyKlineRows result spread in (+ source, report only).
+  * equal, or a tolerated volume-only difference (priceEqual && volumeOk), is a match; anything else differs. A difference
+  * quarantines that symbol x interval (policy); the check enters the whole-cache window unless the symbol was already
+  * quarantined: enough recent differences from enough symbols put the whole cache out of use for degradeMs. */
+ noteCheck(ev={}){this.#judge(this.#record(ev))}
+ /** Counters and report fields of one comparison; returns what #judge needs. */
+ #record({symbol,interval,openTime,equal,fields=[],priceEqual,volumeOk,volumeRel,detail=null,source=null}={}){
   const v=this.verify,now=this.now();v.checked++;v.lastCheckedAt=now;
-  if(equal)v.matched++;else{v.mismatched++;v.lastMismatch={at:now,symbol,interval,openTime,fields:fields.slice(0,6)}}
-  v.recent.push(equal?0:1);if(v.recent.length>KLINE_STREAM_DEFAULTS.verifyWindow)v.recent.shift();
-  const bad=v.recent.reduce((s,x)=>s+x,0);
-  if(bad>=KLINE_STREAM_DEFAULTS.minMismatches&&bad/v.recent.length>KLINE_STREAM_DEFAULTS.maxMismatchShare)this.degradedUntil=now+KLINE_STREAM_DEFAULTS.degradeMs;
+  const tolerated=!equal&&priceEqual===true&&volumeOk===true,ok=Boolean(equal)||tolerated;
+  const rel=Number.isFinite(volumeRel)?+volumeRel.toFixed(6):null;
+  if(equal)v.matched++;
+  else if(tolerated){v.tolerated++;v.lastTolerated={at:now,symbol,interval,openTime,fields:fields.slice(0,6),volumeRel:rel}}
+  else{
+   v.mismatched++;if(priceEqual===false)v.priceMismatched++;else if(priceEqual===true)v.volumeMismatched++;
+   v.lastMismatch={at:now,symbol,interval,openTime,fields:fields.slice(0,6)};
+   if(this.#extended()){
+    // Report only: what differed and by how much ([cache, reference] per field), and how long after the close.
+    const I=intervalMs(interval),d=detail&&typeof detail==='object'?Object.fromEntries(Object.entries(detail).slice(0,6)):null;
+    v.mismatchLog.push({at:now,symbol,openTime,ageSec:I&&Number.isFinite(Number(openTime))?Math.round((now-Number(openTime)-I)/1000):null,source,fields:fields.slice(0,6),volumeRel:rel,detail:d});
+    if(v.mismatchLog.length>20)v.mismatchLog.shift();
+   }
+  }
+  // Volume-only differences (prices equal): size buckets and which side had less (report only).
+  if(!equal&&priceEqual===true&&rel!=null){
+   const b=VOLUME_REL_BUCKETS.find(([lim])=>rel<=lim)[1];v.volumeRel[b]=(v.volumeRel[b]||0)+1;
+   const own=Number(detail?.volume?.[0]),ref=Number(detail?.volume?.[1]);
+   if(Number.isFinite(own)&&Number.isFinite(ref)){if(own<ref)v.volumeWsLower++;else if(own>ref)v.volumeWsHigher++}
+  }
+  return {key:symbol!=null&&interval!=null?symbol+'|'+interval:null,ok,fields,now};
  }
+ /** Quarantine and whole-cache window for one check (or one REST read's checks of one symbol, ok = all of them matched). */
+ #judge({key,ok,fields=[],now=this.now()}){
+  const v=this.verify;
+  if(this.symbolQuarantineMs>0&&key){
+   const q=this.quarantine.get(key),active=this.#quarantineActive(key,now);
+   if(!ok){
+    if(active){
+     // Already out of use: kept out (the clean run starts again), not counted toward the whole-cache window.
+     q.until=Math.max(q.until,now+this.#quarantineFor(q.strikes));q.clean=0;q.lastBadAt=now;q.bad++;q.fields=fields.slice(0,6);return;
+    }
+    const strikes=q&&q.lastBadAt!=null&&now-q.lastBadAt<=this.quarantineResetMs?q.strikes+1:1;
+    this.quarantine.set(key,{since:now,until:now+this.#quarantineFor(strikes),clean:0,strikes,bad:(q?.bad||0)+1,lastBadAt:now,fields:fields.slice(0,6),releasedAt:null});
+    this.quarantineStarts++;
+   }
+   else if(active){q.clean++;this.#quarantineActive(key,now);return}
+  }
+  v.recent.push(ok?0:1);v.recentKeys.push(key);
+  if(v.recent.length>KLINE_STREAM_DEFAULTS.verifyWindow){v.recent.shift();v.recentKeys.shift()}
+  // Under the BingX policy only a new difference (re)arms it: matching checks behind old differences still in the window
+  // do not keep extending it (2026-12-09). Default policy (Binance): every check re-evaluates, as before.
+  if(ok&&this.#extended())return;
+  let bad=0;const who=new Set();
+  for(let i=0;i<v.recent.length;i++)if(v.recent[i]){bad++;who.add(v.recentKeys[i]??'#'+i)}
+  if(bad>=KLINE_STREAM_DEFAULTS.minMismatches&&bad/v.recent.length>KLINE_STREAM_DEFAULTS.maxMismatchShare&&who.size>=this.minMismatchSymbols)this.degradedUntil=now+this.degradeMs;
+ }
+ #quarantineFor(strikes){return Math.min(this.quarantineMaxMs,this.symbolQuarantineMs*2**Math.max(0,Math.min(20,strikes-1)))}
+ /** A quarantine is over once its time passed AND symbolReleaseMatches checks in a row matched (then it is marked released). */
+ #quarantineActive(key,now){
+  const q=this.quarantine.get(key);if(!q||q.releasedAt!=null)return false;
+  if(now<q.until||q.clean<this.symbolReleaseMatches)return true;
+  q.releasedAt=now;this.quarantineReleases++;return false;
+ }
+ isQuarantined(symbol,interval,now=this.now()){return this.symbolQuarantineMs>0&&this.#quarantineActive(symbol+'|'+interval,now)}
+ /** A symbol x interval that was quarantined before and is served again (sampling priority; report). */
+ wasQuarantined(symbol,interval){const q=this.quarantine.get(symbol+'|'+interval);return Boolean(q&&q.releasedAt!=null)}
  noteCheckFailed(){this.verify.failed++}
  degraded(now=this.now()){return now<this.degradedUntil}
  /** requireRecentMatches: the last N comparisons were all equal (always true when N is 0). */
@@ -100,7 +209,7 @@ export class KlineCache{
   const e=this.#entry(symbol,interval,true),t=Number(row[0]),last=e.rows.at(-1);
   if(last&&Number(last[0])===t){
    // Same candle twice (two connections during a handover): keep the first; a different value is counted.
-   const c=compareKlineRows(last,row);if(!c.equal&&e.ws.has(t))this.noteCheck({symbol,interval,openTime:t,equal:false,fields:c.fields});
+   const c=this.classify(last,row);if(!c.equal&&e.ws.has(t))this.noteCheck({symbol,interval,openTime:t,...c,source:'DUPLICATE'});
    return false;
   }
   if(last&&Number(last[0])>t)return false;
@@ -118,12 +227,20 @@ export class KlineCache{
   const I=intervalMs(interval);if(!I||!Array.isArray(rows)||this.disabled)return 0;
   const closed=rows.slice(0,-1).filter(r=>Array.isArray(r)&&Number.isSafeInteger(Number(r[0]))&&Number(r[6])<now);
   if(!closed.length)return 0;
-  const e=this.#entry(symbol,interval,true),byTime=new Map(e.rows.map(r=>[Number(r[0]),r]));
+  const e=this.#entry(symbol,interval,true),byTime=new Map(e.rows.map(r=>[Number(r[0]),r])),checks=[];
   for(const r of closed){
    const t=Number(r[0]),w=e.ws.get(t);
-   if(w){const c=compareKlineRows(w,r);this.noteCheck({symbol,interval,openTime:t,equal:c.equal,fields:c.fields});e.ws.delete(t)}
+   if(w){checks.push({symbol,interval,openTime:t,...this.classify(w,r),source:'SEED'});e.ws.delete(t)}
    byTime.set(t,r);
   }
+  // Every stream candle of this read is counted. Under the BingX policy the read is one entry of the window and of a
+  // quarantine's clean run (one coin, matched or not), so that older matching candles of the same read do not outweigh a
+  // differing new one (2026-12-09). Default policy (Binance): one entry per candle, as before.
+  if(this.#extended()&&checks.length>1){
+   let ok=true,fields=[],at=now;for(const c of checks){const r=this.#record(c);at=r.now;if(!r.ok){ok=false;fields=r.fields}}
+   this.#judge({key:symbol+'|'+interval,ok,fields,now:at});
+  }
+  else for(const c of checks)this.noteCheck(c);
   e.rows=[...byTime.values()].sort((a,b)=>Number(a[0])-Number(b[0])).slice(-this.maxRows);
   this.#recount(e,interval);this.seeded++;return closed.length;
  }
@@ -134,6 +251,7 @@ export class KlineCache{
   if(this.disabled)return {reason:'OFF'};
   if(this.degraded(now))return {reason:'DEGRADED'};
   if(!this.trusted())return {reason:'UNVERIFIED'};
+  if(this.isQuarantined(symbol,interval,now))return {reason:'QUARANTINED'};
   const e=this.#entry(symbol,interval);if(!e?.rows.length)return {reason:'EMPTY'};
   const expected=Math.floor(now/I)*I-I,last=e.rows.at(-1);
   if(Number(last[0])!==expected)return {reason:Number(last[0])<expected?'STALE':'AHEAD'};
@@ -169,15 +287,34 @@ export class KlineCache{
   if(v1&&v2)s.lastVolumeRatio=+(v2/v1).toFixed(4);
   this.external.set(label,s);return bps;
  }
- drop(symbol){for(const k of [...this.map.keys()])if(k.startsWith(symbol+'|'))this.map.delete(k)}
- /** Forget one symbol x interval (a stored candle changed after the fact): the next read goes to REST and reseeds. */
+ drop(symbol){for(const m of [this.map,this.quarantine])for(const k of [...m.keys()])if(k.startsWith(symbol+'|'))m.delete(k)}
+ /** Forget one symbol x interval (a stored candle changed after the fact): the next read goes to REST and reseeds. A
+  * quarantine of that symbol stays. */
  invalidate(symbol,interval){this.map.delete(symbol+'|'+interval)}
- keep(symbols){const live=new Set(symbols);for(const k of [...this.map.keys()]){const s=k.slice(0,k.indexOf('|'));if(!live.has(s))this.map.delete(k)}}
+ /** Put a reference (REST) row in place of the stored row of the same open time when only its volume differs (a tolerated
+  * check): the prices are equal, so nothing a price rule reads changes. Returns false when there is no such row.
+  * fromStream: the new row is a later stream value of the same candle (not REST): it still waits for a REST comparison. */
+ replaceRow(symbol,interval,row,{fromStream=false}={}){
+  const e=this.#entry(symbol,interval);if(!e||!Array.isArray(row))return false;
+  const t=Number(row[0]),i=e.rows.findLastIndex(r=>Number(r[0])===t);
+  if(i<0||!this.classify(e.rows[i],row).priceEqual)return false;
+  e.rows[i]=row;if(fromStream){if(e.ws.has(t))e.ws.set(t,row)}else e.ws.delete(t);return true;
+ }
+ keep(symbols){const live=new Set(symbols);for(const m of [this.map,this.quarantine])for(const k of [...m.keys()]){const s=k.slice(0,k.indexOf('|'));if(!live.has(s))m.delete(k)}}
+ quarantineStatus(now=this.now()){
+  const active=[...this.quarantine].filter(([k])=>this.#quarantineActive(k,now)).map(([k,q])=>{const [symbol,interval]=k.split('|');
+   return {symbol,interval,since:q.since,until:q.until,clean:q.clean,strikes:q.strikes,bad:q.bad,fields:q.fields}}).sort((a,b)=>b.bad-a.bad||a.symbol.localeCompare(b.symbol));
+  return {active:active.length,starts:this.quarantineStarts,releases:this.quarantineReleases,list:active.slice(0,20)};
+ }
  status(){
-  const v=this.verify;
+  const v=this.verify,ext=this.#extended();
   return {keys:this.map.size,hits:this.hits,misses:{...this.misses},seeded:this.seeded,wsBars:this.wsBars,degraded:this.degraded(),degradedUntil:this.degradedUntil||null,
    ...(this.requireRecentMatches>0?{trusted:this.trusted(),requireRecentMatches:this.requireRecentMatches}:{}),
-   verify:{checked:v.checked,matched:v.matched,mismatched:v.mismatched,failed:v.failed,lastMismatch:v.lastMismatch,lastCheckedAt:v.lastCheckedAt},
+   ...(ext?{policy:{volumeTolerance:this.volumeTolerance,symbolQuarantineMs:this.symbolQuarantineMs,symbolReleaseMatches:this.symbolReleaseMatches,
+    quarantineMaxMs:this.quarantineMaxMs,minMismatchSymbols:this.minMismatchSymbols,degradeMs:this.degradeMs},quarantine:this.quarantineStatus()}:{}),
+   verify:{checked:v.checked,matched:v.matched,mismatched:v.mismatched,failed:v.failed,lastMismatch:v.lastMismatch,lastCheckedAt:v.lastCheckedAt,
+    ...(ext?{tolerated:v.tolerated,priceMismatched:v.priceMismatched,volumeMismatched:v.volumeMismatched,lastTolerated:v.lastTolerated,
+     volumeRel:{...v.volumeRel},volumeWsLower:v.volumeWsLower,volumeWsHigher:v.volumeWsHigher,mismatchLog:v.mismatchLog.slice()}:{})},
    crossVenue:Object.fromEntries([...this.external].map(([k,s])=>[k,{n:s.n,meanCloseBps:s.n?+(s.sumCloseBps/s.n).toFixed(2):null,maxCloseBps:+s.maxCloseBps.toFixed(2),
     sameDirectionPct:s.n?+(s.sameDirection/s.n*100).toFixed(1):null,lastVolumeRatio:s.lastVolumeRatio??null,lastAt:s.lastAt}]))};
  }

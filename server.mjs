@@ -11,6 +11,8 @@ import {createDailyPnl,createPositionCloseWatcher,PNL_CALENDAR_RESET_AT} from '.
 import {CopyExecutor,copyConfig,resolveCopyContract,COPY_MAX_CLOSED} from './copy_executor.mjs';
 import {lookupRealTradeSymbol,executeRealManualOrder,listRealOpenOrders,cancelRealOpenOrder,buildBingxMarketList,REAL_CHART_INTERVALS,executeRealPanicFlat,REAL_PANIC_CONFIRM_TOKEN} from './real_manual_trade.mjs';
 import {copyEventText} from './copy_telegram.mjs';
+import {compareTradfi} from './scalp_tradfi_replay.mjs';
+import {testnetTradfiUniverse} from './scalp_tradfi.mjs';
 import {ScalpExecutor,scalpExecConfig,scalpLiveExecConfig,scalpLiveConfigSummary,SCALP_MAX_CLOSED} from './scalp_executor.mjs';
 import {GateScalpAdapter,scalpGateExecConfig} from './gateio_scalp_adapter.mjs';
 import {scalpEventText} from './scalp_telegram.mjs';
@@ -96,11 +98,12 @@ import {DomAlertMonitor,parseDomAlertConfig} from './dom_alerts.mjs';
 import {LeadAlertMonitor,parseLeadAlertConfig} from './lead_alerts.mjs';
 import {SweepDivAlertMonitor,SWEEP_DIV_DEFAULT_SYMBOLS} from './sweep_div_alerts.mjs';
 import {OnchainWhaleMonitor} from './onchain_whale.mjs';
-import {CrimePumpRadar,summarizeBingxWhaleCvd} from './crime_radar.mjs';
+import {CrimePumpRadar,lookupCrimeRadarCandidate,summarizeBingxWhaleCvd} from './crime_radar.mjs';
 import {fetchCrimeCatalyst} from './crime_catalyst.mjs';
 import {HyperliquidBookTracker,HL_BOOK_DEFAULTS} from './hyperliquid_book.mjs';
 import {fetchBtcFundingByExchange} from './btc_funding.mjs';
 import {DailyBacktestScheduler,dailyBacktestView} from './daily_backtest.mjs';
+import {MemoryMonitor,approxJsonBytes,sweepExpiredEntries} from './memory_monitor.mjs';
 import {buildCopyAnalytics,exportCopyTradesCSV} from './copy_analytics.mjs';
 import {displaySymbol} from './public/symbol_display.js';
 import {readPositionMode,sideParams,positionSideFor} from './bingx_position_mode.mjs';
@@ -254,7 +257,8 @@ const LIVE=liveConfig(process.env);
 LIVE.testnetSignalEntries=/^(on|true|1|yes)$/i.test(String(process.env.TESTNET_SIGNAL_ENTRIES||'').trim());
 const TESTNET_SCALP_ONLY=LIVE.mode==='TESTNET'&&!LIVE.testnetSignalEntries;
 const SCALP_EXEC=scalpExecConfig(process.env);
-const SCALP_LIVE_EXEC=scalpLiveExecConfig(process.env);
+const SCALP_LIVE_EXEC=scalpLiveExecConfig(process.env,{v8Entries:true});
+const SCALP_ABC_BASELINE=scalpLiveExecConfig(process.env);
 const legacyTestnetHistoryReset=resetTestnetHistory(storage.dir,{apply:SCALP_EXEC.mode==='TESTNET'&&(TESTNET_SCALP_ONLY||LIVE.mode==='OFF')});
 const testnetPnlReset=resetTestnetPnl(storage.dir,{apply:LIVE.mode!=='LIVE'&&(SCALP_EXEC.mode==='TESTNET'||LIVE.mode==='TESTNET')});
 let testnetHistoryReset=latestTestnetReset(storage.dir,legacyTestnetHistoryReset,testnetPnlReset);
@@ -494,9 +498,9 @@ let realTradeStream=null;
 const REAL_TRADE_STREAM_SWITCH=String(process.env.REAL_TRADE_STREAM??'on').trim().toLowerCase()==='off'?'off':'on';
 const realTradeStreamStatus=()=>realTradeStream?realTradeStream.status():{enabled:false,state:REAL_TRADE_STREAM_SWITCH==='off'?'SWITCH_OFF':'UNAVAILABLE'};
 const realScalpClosed=()=>SCALP_LIVE_EXEC.mode==='LIVE'&&scalpLiveExec?scalpLiveExec.store.closed:[];
-async function copyLiveStatus(){const s0=await copyTrader.liveStatus(),s=dailyPnl?{...s0,daily:dailyPnl.status(),settlementRefreshing:Boolean(historyRefresh)}:s0;
+async function copyLiveStatus(){const [s0,liveScalp]=await Promise.all([copyTrader.liveStatus(),scalpLiveExec&&SCALP_LIVE_EXEC.mode==='LIVE'?scalpLiveExec.liveStatus():null]);
+ const s=dailyPnl?{...s0,daily:dailyPnl.status(),settlementRefreshing:Boolean(historyRefresh)}:s0;
  const analytics=buildCopyAnalytics({copyClosed:copyTrader.store.closed,manualClosed:manualLedger?.store.closed??[],scalpClosed:realScalpClosed(),dailyByDay:dailyPnl?.status()?.byDay??null,equityUSD:s0.funds?.equity??null,confirmedOnly:COPY.mode==='LIVE',exchangeCosts:dailyPnl?.costSummary?.()??null});
- const liveScalp=scalpLiveExec&&SCALP_LIVE_EXEC.mode==='LIVE'?await scalpLiveExec.liveStatus():null;
  const gateScalp=scalpGateExec&&SCALP_GATE_EXEC.mode!=='OFF'?await scalpGateExec.liveStatus():null;
  const extra={analytics,...(manualLedger?{realTradeStream:realTradeStreamStatus()}:{}),...(accountAlerts?{accountAlerts:accountAlerts.status()}:{}),...(realMarginAlert?{marginAlert:realMarginAlert.status()}:{}),...(copyListenerHealth?{listener:copyListenerHealth.status()}:{}),...(realTrailing?{trailing:realTrailing.status()}:{}),...(realSafety?{safety:realSafety.status()}:{}),...(liveScalp?{liveScalp}:{}),...(gateScalp?{gateScalp}:{})};
  if(!venuePositionsReader)return {...s,closed:withPnlView(s.closed),...extra};
@@ -691,6 +695,9 @@ const scalpMarket=new BingXMarketData({minIntervalMs:SCALP_EXEC.klineGapMs});
 // decides on BingX candles reads the same cache (public data); a missing, stale, gapped or degraded cache reads REST
 // as before, and every BingX 5m REST read seeds it (and is compared with the stream candles of the same open time).
 // Verification: 3 REST re-reads per close, 45 s after it (after the scan). SCALP_BINGX_KLINE_STREAM=off: REST only.
+// Verification policy (user approval 2026-12-09 08:50 KST, bingx_kline_stream.mjs BINGX_KLINE_STREAM_DEFAULTS): prices exact,
+// a coin whose prices differ quarantined (REST only for it), volume-only differences up to 5 % tolerated (REST value kept),
+// the whole cache degraded for 15 min only when 3+ served coins differ.
 // A coin that is a signal / entry candidate on the cache candles is read again over BingX REST and judged again before any
 // record, notice or order (scalp_executor.mjs; review 2026-12-07). Used by each executor whose decision source is BingX
 // (real account SCALP_KLINE_SOURCE, default BINGX_REST; testnet SCALP_TESTNET_KLINE_SOURCE, default BINANCE_WS since #482).
@@ -731,6 +738,9 @@ function scalpKlineHooks({testnet=false}={}){
    :SCALP_BINGX_KLINE_ON?(symbol,interval,count)=>{const rows=bingxKlineCache.closed(symbol,interval,count,Date.now());return rows?withCandleSource(rows,'BINGX_WS'):null}:null,
   // Candidate re-check results (counts, a differing coin's cache dropped): report only.
   onCacheJudge:route==='BINGX_WS_CANDIDATES_REST'?ev=>bingxKlineStream.noteJudge(ev):null,
+  // The BingX cache's volume tolerance: a coin that misses only the volume-climax rule by that much on the cache candles is
+  // re-judged on REST like a candidate (scalp_executor.mjs #volumeNearMiss). 0 for the other routes.
+  cacheVolumeTolerance:route==='BINGX_WS_CANDIDATES_REST'?bingxKlineCache.volumeTolerance:0,
   onBarAlert:row=>barLatency.record(row)};
 }
 const scalpCandles=(symbol,interval,limit)=>{const readAt=Date.now();return scalpMarket.klines(symbol,interval,limit).then(rows=>{
@@ -774,12 +784,41 @@ const scalpTickerRows=async(maxAgeMs=20000)=>{if(scalpTickers.at&&Date.now()-sca
  if(!scalpTickersInFlight)scalpTickersInFlight=scalpMarket.tickers().then(rows=>{scalpTickers={at:Date.now(),rows};return rows}).finally(()=>{scalpTickersInFlight=null});
  return scalpTickersInFlight};
 const scalpLast=async(venueSymbol,maxAgeMs)=>Number((await scalpTickerRows(maxAgeMs)).find(x=>x.symbol===venueSymbol)?.lastPrice)||null;
+// Cached Crime Radar lookup for defensive scalp entry & step 3-4 add guard (0 extra API calls; requires fresh lastScanAt <= 30m).
+const crimeRadarForSymbol=symbol=>{
+ try{return lookupCrimeRadarCandidate(crimePumpRadar?.status?.(),symbol)}catch{return null}
+};
+const scalpVstMarket=new BingXMarketData({testnet:true});
+let tradfiSignals=new Map(),tradfiReplay=null,tradfiReplayDay=null;
+const tradfiHistory=new BingXMarketData({testnet:true});
+function refreshTradfiReplay(eligible){
+ const day=new Date().toISOString().slice(0,10);
+ if(!eligible.length||tradfiReplayDay===day)return;
+ tradfiReplayDay=day;
+ void compareTradfi({eligible,config:SCALP_EXEC,
+  readSignal:(sym,start,end)=>binance('/fapi/v1/klines?'+new URLSearchParams({symbol:sym,interval:'5m',startTime:start,endTime:end-1,limit:1000}),60000),
+  readVenue:(sym,start,end)=>tradfiHistory.klinesRange(sym,'5m',{startTime:start,endTime:end-1,limit:1000})
+ }).then(r=>{tradfiReplay=r;if(!r.covered)tradfiReplayDay=null}).catch(e=>{tradfiReplayDay=null;console.warn('[TRADFI REPLAY]',e.message)});
+}
+async function testnetSignalBars(symbol,interval,count){
+ if(!symbol.startsWith('NC'))return scalpCandles(symbol,interval,count);
+ const reference=tradfiSignals.get(symbol);
+ if(!reference)throw Error('REFERENCE_UNVERIFIED');
+ return klines(reference,interval,count);
+}
 scalpExec=new ScalpExecutor({config:SCALP_EXEC,client:scalpClient,
+ tradfiUniverse:async(contracts,tickers)=>{
+  const [vst,info]=await Promise.all([scalpVstMarket.loadContracts().catch(()=>null),exchangeInfo().catch(()=>null)]);
+  const result=testnetTradfiUniverse(contracts,vst,info,tickers);
+  tradfiSignals=new Map(result.eligible.map(t=>[t.symbol,t.signalSymbol]));
+  refreshTradfiReplay(result.eligible);
+  return result;
+ },
  boxRetestEligible:symbol=>boxRetestScanner.allowed(symbol),
- contracts:symbol=>venueQuotes.clients.BINGX.contractsFor(symbol),tickers:()=>scalpTickerRows(60000),tickersFresh:()=>scalpTickerRows(5000),
- candles:scalpCandles,
+ contracts:symbol=>symbol?.startsWith('NC')?scalpVstMarket.contractsFor(symbol):venueQuotes.clients.BINGX.contractsFor(symbol),tickers:()=>scalpTickerRows(60000),tickersFresh:()=>scalpTickerRows(5000),
+ candles:testnetSignalBars,
  // 4H trend: Binance for Binance-listed symbols (as the backtest and the paper scalps), else BingX.
- trendCandles:symbol=>state.activeSet.has(symbol)?klines(symbol,'4h',301):scalpMarket.klines(symbol,'4h',301),
+ trendCandles:symbol=>symbol.startsWith('NC')?testnetSignalBars(symbol,'4h',301):state.activeSet.has(symbol)?klines(symbol,'4h',301):scalpMarket.klines(symbol,'4h',301),
  // 매물대 반전 zones (4H 542 / 1D 182 candles): BingX public klines on the same paced queue (SCALP_KLINE_GAP_MS), read only
  // for coins whose 2.5 % detection fired, cached per coin until the next 4H / 1D candle closes.
  zoneCandles:(symbol,interval,limit)=>scalpMarket.klines(symbol,interval,limit),
@@ -789,10 +828,14 @@ scalpExec=new ScalpExecutor({config:SCALP_EXEC,client:scalpClient,
  whaleZones:(symbol,o)=>scalpWhaleZones(symbol,o),
  // Pre-entry news/catalyst guard (user 2026-12-03): block counter-trend SHORT on bullish/listing news and LONG on bearish news.
  checkCatalyst:symbol=>fetchCrimeCatalyst(symbol,{newsItems:state.news||[]}),
+ crimeRadarOf:crimeRadarForSymbol,
  // Entry price & spread check: the BingX book mid/spread, else a fresh BingX last price.
- bookOf:symbol=>scalpMarket.book(symbol),
- priceOf:async(symbol,venueSymbol)=>{try{const b=await scalpMarket.book(symbol);if(b?.ok&&b.mid>0)return b.mid}catch{}return scalpLast(venueSymbol,3000)},
- markOf:venueSymbol=>scalpLast(venueSymbol,20000),
+ bookOf:symbol=>(symbol.startsWith('NC')?scalpVstMarket:scalpMarket).book(symbol),
+ priceOf:async(symbol,venueSymbol)=>{if(symbol.startsWith('NC')){const b=await scalpVstMarket.book(symbol);return b?.ok?b.mid:null}try{const b=await scalpMarket.book(symbol);if(b?.ok&&b.mid>0)return b.mid}catch{}return scalpLast(venueSymbol,3000)},
+ markOf:async venueSymbol=>{
+  if(!venueSymbol.startsWith('NC'))return scalpLast(venueSymbol,20000);
+  const book=await scalpVstMarket.book(venueSymbol.replace('-',''));return book?.ok?book.mid:null;
+ },
  // Apply live testnet capitalCapUSD (default $3,000) with proportional free margin so huge legacy VST positions don't collapse available to 0.
  balance:async()=>{const f=hasTestnetBingx?await testnetAccountFunds():bingxFunds(await scalpClient.balance());
   const budgetCap=Number(testnetBudget?.capitalCapUSD)>0?Number(testnetBudget.capitalCapUSD):Infinity;
@@ -900,6 +943,7 @@ if(SCALP_LIVE_EXEC.mode==='LIVE'&&realBingxClient?.mode==='LIVE'){
   orderflow:symbol=>fetchOrderflow(symbol,{interval:'5m',budget:publicReadBudget}),
   whaleZones:(symbol,o)=>scalpWhaleZones(symbol,o),
   checkCatalyst:symbol=>fetchCrimeCatalyst(symbol,{newsItems:state.news||[]}),
+  crimeRadarOf:crimeRadarForSymbol,
   bookOf:symbol=>scalpMarket.book(symbol),
   priceOf:async(symbol,venueSymbol)=>{try{const b=await scalpMarket.book(symbol);if(b?.ok&&b.mid>0)return b.mid}catch{}return scalpLast(venueSymbol,3000)},
   markOf:venueSymbol=>scalpLast(venueSymbol,20000),
@@ -1739,7 +1783,7 @@ async function runRealPanicFlat(confirm){
  // 1.1 s apart and never while a scalp scan runs (daily_backtest.mjs). Report: latest.json dailyBacktest and #live.
  dailyBacktest=new DailyBacktestScheduler({
   directory:storage.dir,
-  getConfigs:()=>({live:SCALP_LIVE_EXEC,testnet:SCALP_EXEC}),
+  getConfigs:()=>({live:SCALP_LIVE_EXEC,testnet:SCALP_EXEC,abcBaseline:SCALP_ABC_BASELINE}),
   fetchBars:(symbol,startMs,endMs,{limit}={})=>scalpMarket.klinesRange(symbol,'5m',{startTime:startMs,endTime:endMs,limit}),
   isBusy:()=>Boolean(scalpExec?.scanning||scalpLiveExec?.scanning),
   onReport:()=>{try{reportsDirty=true}catch{}},
@@ -1747,6 +1791,8 @@ async function runRealPanicFlat(confirm){
   runHourKst:3,
   runMinuteKst:30,
   log:(...a)=>console.log('[DAILY_BACKTEST]',...a),
+  // v7: the running commit (header version "YYYY-MM-DD HH:MM KST · sha") kept in the report as its baseline.
+  codeVersion:()=>appVersion.displayVersion,
  });
  setInterval(()=>{void dailyBacktest.tick().catch(e=>console.warn('[DAILY_BACKTEST]',e?.message||'ERROR'))},10*60_000).unref?.();
  setTimeout(()=>{void dailyBacktest.tick().catch(e=>console.warn('[DAILY_BACKTEST]',e?.message||'ERROR'))},120_000).unref?.();
@@ -1906,7 +1952,9 @@ const market24=()=>binance('/fapi/v1/ticker/24hr',75000);
 const klines=(symbol,interval,limit=150)=>binance(`/fapi/v1/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}`,interval==='4h'?170000:interval==='1h'?54000:20000);
 // Closed-candle readers (callers that drop the in-progress candle themselves): the WebSocket cache first, else klines().
 const closedKlines=(symbol,interval,limit)=>closedCandlesFirst({cache:KLINE_STREAM_ON?klineCache:null,symbol,interval,limit,now:Date.now(),rest:klines});
-const boxRetestEnabled=!['off','false','0','no'].includes(String(process.env.SCALP_BOX_RETEST??'on').trim().toLowerCase());
+// Box retest is off by default (user 2026-12-10 06:49 "리테스트 박스 … 삭제해줘 잃기만 하는 것 같아": testnet 2 trades, both stops, −$98.7).
+// Only new signals stop; an open box-retest position keeps its stop/target/deadline management. SCALP_BOX_RETEST=on restores it.
+const boxRetestEnabled=['on','true','1','yes'].includes(String(process.env.SCALP_BOX_RETEST??'off').trim().toLowerCase());
 const boxRetestActive=()=>boxRetestEnabled&&scalpClient?.mode==='TESTNET'&&scalpExec.armed&&!live.store.killSwitch&&!live.paused&&!live.updating;
 const boxRetestScanner=createBoxRetestScanner({
  universe:async()=>{
@@ -2183,11 +2231,58 @@ setInterval(syncLiveJournal,5*60000).unref?.();setTimeout(syncLiveJournal,30000)
 const REPORTS_DIR=process.env.SIGNAL_LAB_REPORTS_DIR||path.join(path.dirname(storage.dir),'reports');
 const REPORTS_KEY=path.join(path.dirname(storage.dir),'.ssh','reports_ed25519');
 let reportsDay=null,reportsDirty=false,reportsBusy=false;
+
+// ---- Process memory (user 2026-12-09 11:39 KST "본체 메모리 줄이기"; memory_monitor.mjs) ----------------------------------
+// Record only: process.memoryUsage() every minute (the last hour's maximum, the maximum since the start), the size of the
+// main caches and arrays (count, approximate bytes = sampled JSON length x count) and the daily backtest's run peak, in
+// latest.json `memory`. Reading these never changes a cache, a candle, a book or a decision.
+const memoryMonitor=new MemoryMonitor().start();
+const cacheSweeps={apiCache:{runs:0,dropped:0,last:0},venueKlineCache:{runs:0,dropped:0,last:0}};
+// Rows of a kline cache (kline_stream.mjs KlineCache): symbol x interval entries, closed rows, bytes from a sample row.
+const klineCacheSize=c=>{let rows=0,sample=null;for(const e of c.map.values()){rows+=e.rows.length;if(!sample&&e.rows.length)sample=e.rows.at(-1)}
+ return {entries:c.map.size,rows,maxRowsPerEntry:c.maxRows,approxBytes:sample?approxJsonBytes([sample],{count:rows}):0}};
+// A TTL cache map {until, data|rows, pending}: entries, how many are past their time (never served again), bytes.
+const ttlCacheSize=(map,pick)=>{const now=Date.now();let expired=0,pending=0,bytes=0,rows=0;
+ for(const v of map.values()){if(v?.pending)pending++;else if(!(Number(v?.until)>now))expired++;const d=pick(v);if(Array.isArray(d)){rows+=d.length;bytes+=approxJsonBytes(d,{sample:3})||0}else if(d!=null)bytes+=approxJsonBytes([d],{sample:1})||0}
+ return {count:map.size,expired,pending,rows,approxBytes:bytes}};
+const listSize=(list,sample=5)=>list?{count:list.length??list.size??0,approxBytes:approxJsonBytes(list,{sample})}:null;
+const execCaches=x=>x?{zoneCache:x.zoneCache?.size??null,dailyCache:x.dailyCache?.size??null,trendCache:x.trendCache?.size??null,wyckoffCache:x.wyckoffCache?.size??null,
+ catalystCache:x.catalystCache?.size??null,journalRows:x.journalRows?.length??null,storeClosed:x.store?.closed?.length??null,storeEvents:x.store?.events?.length??null,
+ approxBytes:(approxJsonBytes(x.zoneCache??[],{sample:2})||0)+(approxJsonBytes(x.dailyCache??[],{sample:2})||0)+(approxJsonBytes(x.journalRows??[])||0)+(approxJsonBytes(x.store?.closed??[])||0)+(approxJsonBytes(x.store?.events??[])||0)}:null;
+memoryMonitor
+ .registerProbe('binanceKlineCache',()=>klineCacheSize(klineCache))
+ .registerProbe('bingxKlineCache',()=>klineCacheSize(bingxKlineCache))
+ .registerProbe('binanceRestCache',()=>ttlCacheSize(apiCache,v=>v?.data))
+ .registerProbe('venueKlineCache',()=>ttlCacheSize(venueKlineCache,v=>v?.rows))
+ .registerProbe('venueBooks',()=>listSize(venueBooks,3))
+ .registerProbe('analyses',()=>listSize(state.analyses,3))
+ .registerProbe('quotes',()=>listSize(state.quotes,5))
+ .registerProbe('news',()=>listSize(state.news||[]))
+ .registerProbe('whaleTrades',()=>{let trades=0,minutes=0;for(const e of whaleTradeStore.entries.values()){trades+=e.whale?.length||0;minutes+=e.minutes?.size||0}
+  const one=[...whaleTradeStore.entries.values()].find(e=>e.whale?.length)?.whale;return {symbols:whaleTradeStore.entries.size,count:trades,minutes,approxBytes:one?approxJsonBytes(one,{count:trades}):0}})
+ .registerProbe('scalpTestnet',()=>execCaches(scalpExec))
+ .registerProbe('scalpLive',()=>execCaches(scalpLiveExec))
+ .registerProbe('journal',()=>listSize(persisted.journal))
+ .registerProbe('liveRecords',()=>listSize([...live.store.records,...(live.store.archived||[])]))
+ .registerProbe('paperAlerts',()=>listSize(persisted.alerts||[]))
+ .registerProbe('sseClients',()=>({count:state.clients.size}))
+ .registerProbe('dailyBacktestReport',()=>{const r=dailyBacktest?.state?.lastReport;return r?{count:1,approxBytes:approxJsonBytes([r],{sample:1})}:null});
+memoryMonitor.registerSection('dailyBacktest',()=>dailyBacktest?dailyBacktest.memoryStatus():null);
+memoryMonitor.registerSection('sweeps',()=>cacheSweeps);
+// Expired entries of the two REST TTL caches are dropped every minute instead of at the size cap (1,200 / 600): binance()
+// and venueKlines() return an entry only while `until` is ahead (or its pending read), so what they return is unchanged.
+setInterval(()=>{
+ for(const [name,map] of [['apiCache',apiCache],['venueKlineCache',venueKlineCache]]){
+  try{const n=sweepExpiredEntries(map,{now:Date.now()}),c=cacheSweeps[name];c.runs++;c.dropped+=n;c.last=n}catch{}
+ }
+},60_000).unref?.();
 function reportLedgers(){
  const read=f=>{try{const file=path.join(storage.dir,f);return fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):null}catch{return null}};
  const equity=mode=>COPY.mode===mode?copyTrader?.funds?.equity??null:null;
- const pack=(f,mode)=>{const store=read(f);return store?{store,equityUSD:mode?equity(mode):null,
-  ...(mode&&mode===COPY.mode&&f!==MANUAL_LEDGER_FILE?{settlementOf:p=>copyTrader.settlementStatus(p)}:{})}:null};
+ // The store is read when buildReport summarizes it (a getter), so the five parsed stores are not all held at once (memory,
+ // 2026-12-09); a missing file is null as before.
+ const pack=(f,mode)=>{if(!fs.existsSync(path.join(storage.dir,f)))return null;return {get store(){return read(f)},equityUSD:mode?equity(mode):null,
+  ...(mode&&mode===COPY.mode&&f!==MANUAL_LEDGER_FILE?{settlementOf:p=>copyTrader.settlementStatus(p)}:{})}};
  // scalpLive: the real-account scalp ledger (scalp-store-live.json, 2026-12-01: first-entry margin per trade for the remote check).
  return {copyLive:pack('copy-store-live.json','LIVE'),manualLive:pack(MANUAL_LEDGER_FILE,'LIVE'),copyTestnet:pack('copy-store.json','TESTNET'),scalp:pack('scalp-store.json',null),scalpLive:pack('scalp-store-live.json',null)};
 }
@@ -2236,11 +2331,13 @@ async function uploadReport(force=false){
     ratioPct:cs.effectiveRatio!=null?+(cs.effectiveRatio*100).toFixed(2):null};
   }
   report.newsTranslation={provider:NEWS_PROVIDER.providerId,translated:state.newsTranslation?.done??null,total:state.newsTranslation?.total??null};
-  if(report.scalp)report.scalp.runtime=scalpExec.runtimeSummary();
+  if(report.scalp){report.scalp.runtime=scalpExec.runtimeSummary();if(tradfiReplay)report.scalp.tradfiReplay=tradfiReplay;}
   // 실계좌 단타 (2026-12-01): the values in force (env names that replaced a default, never their other values), on / off,
   // and the last available-margin basis read; reported while OFF too so a wrong setting shows from outside.
   try{report.scalpLive={...scalpLiveConfigSummary(SCALP_LIVE_EXEC,process.env),configured:Boolean(scalpLiveExec),armed:scalpLiveExec?.armed===true,runtime:scalpLiveExec?scalpLiveExec.runtimeSummary():null}}catch(e){console.warn('[REPORTS] scalpLive',e.message)}
   if(dailyBacktest)report.dailyBacktest=dailyBacktest.status();
+  // 메모리 (2026-12-09): process memory, the last hour's peak, the main caches' sizes, the daily backtest's run peak.
+  try{report.memory=memoryMonitor.status()}catch(e){console.warn('[REPORTS] memory',e.message)}
   // 급변 알림: count, fade / follow averages after costs by horizon, and the testnet scalp trades it triggered.
   try{const st=scalpExec.stats();report.pumpAlerts={...pumpBook.summary(),scalpTrades:st.byTrigger?.PUMP_ALERT??null,quickTrades:st.pumpQuick??null,quick:scalpExec.runtimeSummary().pumpQuick??null}}catch(e){console.warn('[REPORTS] pump',e.message)}
   // 실계좌 준비 점검: every group's criteria, values and the trade window measured (for a re-check on the same trades).
@@ -3773,11 +3870,12 @@ const server=http.createServer(async(req,res)=>{
   }
   // 실매매 screen (read only): positions with prices, closed trades with realized results, summary.
   if(pathname==='/api/live/overview'&&req.method==='GET'){
-   if(hasTestnetBingx)await refreshTestnetBudgetBalance();
-   const [scalp,rawBalance,tnVenue]=await Promise.all([
+   const [,scalp,rawBalance,tnVenue,copy]=await Promise.all([
+    hasTestnetBingx?refreshTestnetBudgetBalance():null,
     SCALP_EXEC.mode==='TESTNET'||scalpExec.store.closed.length||scalpExec.store.open.length?scalpExec.liveStatus():null,
     liveBalanceSnapshot(),
     LIVE.mode!=='LIVE'?readTestnetVenuePositions():null,
+    COPY.enabled||copyTrader.store.closed.length?copyLiveStatus():null,
    ]);
    // One testnet screen (user 2026-11-17): one switch, the shared budget, totals over both strategies. Not for LIVE.
    const testnet=LIVE.mode==='LIVE'?null:(()=>{const eq=Number(scalp?.funds?.equity)>0?Number(scalp.funds.equity):Number(rawBalance?.usd)>0?Math.min(Number(rawBalance.usd),LIVE.balanceCapUSD>0?LIVE.balanceCapUSD:Infinity):null;
@@ -3787,7 +3885,7 @@ const server=http.createServer(async(req,res)=>{
    let liveReadiness=null;if(testnet)try{liveReadiness=readyNotifier.status(readySummary())}catch{}
    // 일일 자동 백테스트 (daily_backtest.mjs): the last report's summaries (no per-trade rows) for the #live scalp details.
    let dailyBacktestScreen=null;if(testnet&&dailyBacktest)try{dailyBacktestScreen=dailyBacktestView(dailyBacktest.status())}catch{}
-   return response(res,200,{readiness:readiness(),copy:COPY.enabled||copyTrader.store.closed.length?await copyLiveStatus():null,scalp,testnet,pumpAlerts,liveReadiness,dailyBacktest:dailyBacktestScreen,...liveOverview({status:live.status(),records:live.store.records.map(r=>({...r,deletable:live.deleteBlock(r)===null})),
+   return response(res,200,{readiness:readiness(),copy,scalp,testnet,pumpAlerts,liveReadiness,dailyBacktest:dailyBacktestScreen,...liveOverview({status:live.status(),records:live.store.records.map(r=>({...r,deletable:live.deleteBlock(r)===null})),
    priceOf:liveRecordPrice,balance,paperTrading:CONFIG.paperTrading})})}
   if(pathname.startsWith('/api/live/')&&req.method==='POST'){
    const body=await bodyJson(req);

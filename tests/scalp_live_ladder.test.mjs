@@ -63,8 +63,8 @@ function fakeVenue({mode='LIVE'}={}){
   }};
  return v;
 }
-function makeExec({v,env={},live=true,balance={equity:2000,available:1600},clock={t:T0},book={bid:PX-.01,ask:PX+.01},events=[],dir=null}){
- const config=live?scalpLiveExecConfig({...LIVE_ENV,...env}):scalpExecConfig({SCALP_ZONE_SIGNALS:'off',SCALP_MIN_SCORE:'0',SCALP_BTC_GUARD:'off',SCALP_STOP_LOSS:'off',...env});
+function makeExec({v,env={},live=true,v8Entries=false,balance={equity:2000,available:1600},clock={t:T0},book={bid:PX-.01,ask:PX+.01},events=[],dir=null}){
+ const config=live?scalpLiveExecConfig({...LIVE_ENV,...env},{v8Entries}):scalpExecConfig({SCALP_ZONE_SIGNALS:'off',SCALP_MIN_SCORE:'0',SCALP_BTC_GUARD:'off',SCALP_STOP_LOSS:'off',...env});
  const bal=typeof balance==='function'?balance:async()=>balance;
  const ex=new ScalpExecutor({config,client:v.client,contracts:async()=>new Map([['SOLUSDT',SOL]]),
   tickers:async()=>[{symbol:'SOL-USDT',lastPrice:String(PX),quoteVolume:'50000000'}],
@@ -83,11 +83,12 @@ test('defaults: TRADER_LADDER, AVAILABLE basis, $2,500 cap, 40 % / 90 % / max 3 
  const t=scalpExecConfig({});
  assert.equal(c.management,'TRADER_LADDER');assert.equal(c.liveLadder,true);assert.equal(c.capitalBasis,'AVAILABLE');assert.equal(c.balanceCapUSD,2500);
  assert.equal(c.maxMarginPct,40);assert.equal(c.maxTotalMarginPct,90);assert.equal(c.ladderCapShare,0.80);
- for(const k of ['ladderMaxHoldMin','ladderMakerWaitMs','emergencyStopRoePct','scoreTierSizing','sessionWeighting','stopLossEnabled'])assert.deepEqual(c[k],t[k],k);
+ for(const k of ['ladderMakerWaitMs','emergencyStopRoePct','scoreTierSizing','sessionWeighting','stopLossEnabled'])assert.deepEqual(c[k],t[k],k);
  assert.deepEqual(c.ladderSteps,[2,2,4,6]);assert.equal(c.ladderSpacingMinPct,3.0);assert.equal(c.ladderSpacingAtrMult,1.1);
  assert.equal(c.ladderTpNetPct,0.8);assert.equal(c.ladderPartialPct,30);assert.equal(c.ladderTrailPct,0.5);assert.equal(c.sessionEuMult,1.0);
  assert.deepEqual(c.scoreTierMults,{B:0.5,'B+':0.75,A:1.0,'A+':1.25,S:1.4});
- assert.equal(c.ladderMaxHoldMin,1440);assert.equal(c.emergencyStopRoePct,75);
+ assert.equal(c.ladderMaxHoldMin,1440);assert.equal(c.ladderFullStepMaxHoldMin,480);assert.equal(c.emergencyStopRoePct,75);assert.equal(c.ladderFullStepFinalLineRoePct,75);
+ assert.equal(c.ladderDelayMinStep,3);assert.equal(c.shortMinMovePct,0);assert.equal(c.crimeGuardMode,'observe');
  assert.equal(c.dailyLossPct,3,'CURRENT open-risk budget only');assert.equal(c.hardStopRoePct,85);assert.equal(c.minFreeAccountMarginPct,20);assert.equal(c.maxSpreadPct,.25);
  assert.equal(c.preFundingWindowMin,15);assert.equal(c.preFundingExtremePct,.3);assert.equal(c.scaleInMarketFallback,false);assert.equal(c.scaleInRetrySlippagePct,1.1);
  assert.equal(c.pumpAlerts,false);assert.equal(c.pumpQuick,false);assert.equal(c.sweepDivTrade,false);
@@ -101,6 +102,37 @@ test('defaults: TRADER_LADDER, AVAILABLE basis, $2,500 cap, 40 % / 90 % / max 3 
  // Parsers: CURRENT is the only way back; EQUITY-like words pick the equity basis, anything else the (smaller) available one.
  assert.equal(scalpLiveManagementOf('current'),'CURRENT');assert.equal(scalpLiveManagementOf(''),'TRADER_LADDER');assert.equal(scalpLiveManagementOf('LADDER'),'TRADER_LADDER');
  assert.equal(scalpLiveCapitalBasis('equity'),'EQUITY');assert.equal(scalpLiveCapitalBasis(undefined),'AVAILABLE');assert.equal(scalpLiveCapitalBasis('free'),'AVAILABLE');
+});
+
+test('live v8 rollout keeps exposure limits and the active position policy across a restart',async t=>{
+ const current=scalpLiveExecConfig(LIVE_ENV,{v8Entries:true});
+ const baseline=scalpLiveExecConfig(LIVE_ENV);
+ for(const key of ['maxOpen','maxSameSide','maxOpenWhenAdding','balanceCapUSD','maxMarginPct','maxTotalMarginPct','ladderShortSizeMult','scoreTierMults','crimeGuardMode','hardStopRoePct','dailyRealizedLossPct']){
+  assert.deepEqual(current[key],baseline[key],key);
+ }
+ assert.equal(current.shortMinMovePct,3.5);
+ for(const v8Entries of [false,true]){
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'scalp-v8-rollout-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const clock={t:T0},v=fakeVenue();
+  const first=makeExec({v,clock,dir,v8Entries});
+  await first.scan(T0);
+  const expected=v8Entries?current:baseline;
+  const restarted=makeExec({v,clock,dir,v8Entries:true});
+  const p=restarted.store.open[0],L=p.ladder;
+  assert.deepEqual(L.plannedUnits,expected.ladderSteps);
+  assert.equal(L.maxHoldMin,v8Entries?960:1440);
+  assert.equal(L.fullStepMaxHoldMin,v8Entries?240:480);
+  assert.equal(L.finalLineRoePct,75);
+  assert.equal(L.fullStepFinalLineRoePct,v8Entries?60:undefined);
+  const rules=L.entryRules??restarted.config.legacyLadderRules;
+  assert.equal(rules.ladderDelayMinStep,v8Entries?2:3);
+  v.setMark(p.avg*1.02);
+  clock.t+=10000;
+  await restarted.reconcile();
+  assert.equal(L.runner?.takePct,v8Entries?20:30);
+  assert.equal(L.runner?.trailPct,v8Entries?0.4:0.5);
+ }
 });
 
 test('env overrides: every SCALP_LIVE_* sizing name set on the server replaces the new default, and the summary lists the names only',()=>{
@@ -239,10 +271,10 @@ test('entry: the testnet ladder through the same code (40 % ceiling, LIVE capSha
  assert.ok(Math.abs(p.initialMarginUSD-(512*2/14))<.3,`first entry 2/14 units = $73.14, got ${p.initialMarginUSD}`);
  assert.equal(p.ladder.finalLineRoePct,75);assert.equal(p.ladder.maxHoldMin,1440);assert.equal(p.ladder.tpNetPct,0.8);
  assert.ok(p.ladder.spacingPct>=3.0,`LIVE min spacing >= 3.0%, got ${p.ladder.spacingPct}`);
- // The testnet executor with the same basis & capShare (0.5) & maxMarginPct (20%) plans the identical ladder as LIVE with matching cap overrides.
+ // The testnet executor with the same basis, steps & capShare (0.5) & maxMarginPct (20%) plans the identical ladder as LIVE with matching cap overrides.
  const lv5=fakeVenue(),lx5=makeExec({v:lv5,env:{SCALP_LIVE_MAX_MARGIN_PCT:'20',SCALP_LIVE_LADDER_CAP_SHARE:'0.5'}});
  await lx5.scan(T0);const p5=lx5.store.open[0];assert.ok(p5);
- const tv=fakeVenue({mode:'TESTNET'}),tx=makeExec({v:tv,live:false,env:{SCALP_DAILY_LOSS_PCT:'10'},balance:{equity:1600,available:1600}});
+ const tv=fakeVenue({mode:'TESTNET'}),tx=makeExec({v:tv,live:false,env:{SCALP_DAILY_LOSS_PCT:'10',SCALP_LADDER_STEPS:'2,2,4,6',SCALP_LADDER_MAX_HOLD_MIN:'1440'},balance:{equity:1600,available:1600}});
  await tx.scan(T0);const q=tx.store.open[0];assert.ok(q,JSON.stringify(tx.store.skips));
  for(const k of ['units','unitMarginUSD','symbolCapUSD','capUSD','reserveMarginUSD','reserveRiskUSD','spacingPct','tpNetPct','maxHoldMin','finalLineRoePct','sizeMult'])assert.deepEqual(p5.ladder[k],q.ladder[k],k);
  assert.equal(p5.qty,q.qty);assert.equal(p5.leverage,q.leverage);
@@ -398,7 +430,9 @@ test('entry selection = the testnet: the live config differs only in the live-on
  const LIVE_ONLY=new Set(['mode','allowLive','liveLadder','capitalBasis','balanceCapUSD','dailyRealizedLossPct',
   'maxOpen','maxSameSide','maxOpenWhenAdding','maxMarginPct','maxTotalMarginPct',
   'hardStopRoePct','minFreeAccountMarginPct','maxSpreadPct','preFundingWindowMin','preFundingExtremePct','scaleInMarketFallback','scaleInRetrySlippagePct',
-  'ladderSteps','ladderSpacingMinPct','ladderSpacingAtrMult','ladderCapShare','ladderShortSizeMult','ladderTpNetPct','ladderPartialTrail','ladderPartialPct','ladderTrailPct','sessionEuMult','scoreTierMults','pumpQuick','pumpQuickSides','pumpStrategy','sweepDivTrade']);
+  'ladderSteps','ladderSpacingMinPct','ladderSpacingAtrMult','ladderCapShare','ladderShortSizeMult','ladderTpNetPct','ladderPartialTrail','ladderPartialPct','ladderTrailPct',
+  'ladderMaxHoldMin','ladderFullStepMaxHoldMin','ladderDelayMinStep','ladderFullStepFinalLineRoePct','shortMinMovePct','crimeGuardMode',
+  'sessionEuMult','scoreTierMults','pumpQuick','pumpQuickSides','pumpStrategy','sweepDivTrade']);
  for(const env of [{},{SCALP_MIN_SCORE:'75',SCALP_SCORE_TIERS:'78,83,88,93',SCALP_MAX_OPEN:'6',SCALP_MAX_SAME_SIDE:'3',SCALP_EXEC_TREND_FILTER:'on',SCALP_ZONE_SIGNALS:'off',SCALP_UNIVERSE_SIZE:'80',
   SCALP_SYMBOL_LOSS_COOLDOWN_MIN:'60',SCALP_SYMBOL_DAILY_MAX_LOSSES:'3',SCALP_SESSION_EU_MULT:'0.6',SCALP_WATCHLIST:'XRPUSDT',SCALP_WHALE_ZONE_HOURS:'6',SCALP_EXEC_SIDES:'LONG',SCALP_LEVERAGE:'8'}]){
   const t=scalpExecConfig(env),l=scalpLiveExecConfig({...env,SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN});

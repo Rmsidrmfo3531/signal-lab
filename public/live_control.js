@@ -9,7 +9,7 @@ const LABEL={BINGX:'BingX',GATEIO:'Gate.io'};
 const MODE={OFF:{badge:'OFF',text:'주문 없음',title:'실매매 (꺼짐)',cls:'off'},TESTNET:{badge:'TESTNET',text:'모의 자금',title:'실매매 (테스트넷)',cls:'testnet'},
  LIVE:{badge:'LIVE',text:'실제 돈',title:'실매매 (실거래)',cls:'live'}};
 export const modeInfo=mode=>MODE[mode]||{badge:String(mode||'?'),text:'확인 필요',title:'실매매',cls:'off'};
-const LIVE_STATUS={SUBMITTING:'주문 접수 중',OPEN:'보유 중',CLOSED:'종료',FAILED:'주문 실패',UNKNOWN:'확인 필요'};
+const LIVE_STATUS={SUBMITTING:'주문 접수 중',OPEN:'보유 중',CLOSED:'종료',FAILED:'주문 실패',UNKNOWN:'확인 필요',CLOSE_PENDING:'청산 확인 중'};
 const HZ_CLASS={ULTRA_SHORT:'ultra',SHORT_TERM:'short',MID_TERM:'mid',LONG_TERM:'long'};
 const holdText=h=>h<1?Math.max(1,Math.round(h*60))+'분':h<48?(+h.toFixed(1))+'시간':(+(h/24).toFixed(1))+'일';
 // Open position: the expected tier (and how long it has been held); closed trade: the actual tier.
@@ -648,7 +648,7 @@ export function liveScalpOpenHTML(ls,{now=Date.now()}={}){
  if(!open.length)return `${head}<p class="empty-small">보유 중인 실계좌 단타가 없습니다.${ls.armed?' 5분봉 마감마다 급락 후 반등·급등 후 되돌림을 찾습니다.':''}</p>`;
  const cls=v=>!fin(v)?'':Number(v)>0?'paper-profit':Number(v)<0?'paper-loss':'';
  const pnl=v=>v.unrealized==null?'—':`<b class="${cls(v.unrealized)}">${usd(v.unrealized)}</b>${v.roePct!=null?` <small class="${cls(v.roePct)}">${v.roePct>=0?'+':'−'}${Math.abs(v.roePct).toFixed(1)}%</small>`:''}`;
- const state=p=>p.status&&p.status!=='OPEN'?` <small class="paper-loss">${esc(LIVE_STATUS[p.status]||p.status)}</small>`:'';
+ const state=p=>p.marketExitPending?` <small class="paper-loss">${LIVE_STATUS.CLOSE_PENDING}</small>`:p.status&&p.status!=='OPEN'?` <small class="paper-loss">${esc(LIVE_STATUS[p.status]||p.status)}</small>`:'';
  const tpText=v=>v.tpPrice!=null?`${lsPx(v.tpPrice)}${v.tpNetPct!=null?` <small>평단 +${esc(v.tpNetPct)}% (수수료 뺀)</small>`:''}`:'—';
  const lineText=v=>v.finalLinePrice!=null?`${lsPx(v.finalLinePrice)} <small>−${esc(v.finalLineRoePct)}% ROE</small>`:'—';
  const holdText=v=>`${v.heldMs!=null?lsHeld(v.heldMs)+'째':'—'}${v.closeBy?` · ${esc(tnWhen(v.closeBy))} 정리`:''}`;
@@ -1098,27 +1098,32 @@ export function scalpPositionCardHTML(p,{allowClose=false,budget=null}={}){
  const riskVal=fin(p.riskUSD)?Number(p.riskUSD)*sc:p.riskUSD;
  const scaleBadge=sc<1?`<span class="vp-badge" title="기존 VST 포지션을 기준 자본(${tnUsd(budget?.capitalCapUSD)})에 비례 환산해 표시 (신규 매매는 1:1)">비례환산</span>`:'';
  const lv=p.management==='TRADER_LADDER'?p.ladderView??null:null;
- const nextAdd=lv?.nextAdd?.price;
+ const runner=lv?.runner??null;
+ const runnerBadge=runner?`<span class="vp-badge is-runner" title="1차 부분 익절 완료 · 나머지 물량은 본전 스탑 + 트레일링 러너로 진행 중">반익절 러너</span>`:'';
+ const isShort=p.direction==='SHORT';
+ const trailPx=runner&&fin(runner.peakPrice)&&fin(runner.trailPct)?Number(runner.peakPrice)*(isShort?1+Number(runner.trailPct)/100:1-Number(runner.trailPct)/100):null;
+ const nextAdd=p.marketExitPending||runner?null:lv?.nextAdd?.price;
  const showMult=!lv&&Number.isFinite(Number(p.scalpScore?.sizeMult))&&Math.abs(Number(p.scalpScore.sizeMult)-1)>1e-4;
  const grade=p.scalpScore?.grade;
  const gradeClass=['S','A+','A','B+','B'].includes(grade)?' grade-'+grade.toLowerCase().replace('+','-plus'):'';
  const scoreBadge=p.trigger!=='PUMP_ALERT'&&p.trigger!=='SWEEP_DIV'&&fin(p.scalpScore?.score)?`<span class="vp-badge tn-scalp-score${gradeClass}" title="${esc(p.scalpScore.summary||'')}">${esc(p.scalpScore.score)}점${p.scalpScore.grade?` ${esc(p.scalpScore.grade)}급`:''}${showMult?` · ${esc(p.scalpScore.sizeMult)}x`:''}</span>`:'';
  const ofJump=p.symbol?`<button type="button" class="vp-act-btn" data-open-orderflow="${esc(p.symbol)}" title="이 종목의 호가·CVD·청산맵(FireCharts 호가 히트맵·금액대별 새우~고래 CVD) 보기">수급/CVD</button>`:'';
- const status=p.status&&p.status!=='OPEN'?p.status:null;
+ const status=p.marketExitPending?'CLOSE_PENDING':p.status&&p.status!=='OPEN'?p.status:null;
  const hasCustomWhy=Boolean(p.sweepDiv||p.twoPct||(p.kind==='ZONE_REVERSAL'&&p.zone?.tf));
  const entrySummary=!hasCustomWhy?scalpEntrySummaryText(p):'';
  const entryChips=!hasCustomWhy&&p.scalpScore?.breakdown?liveScalpReasonHTML(p,{}):'';
  const entryWhyLine=!hasCustomWhy&&(entrySummary||entryChips)?`<p class="copy-rules tn-zone tn-entry-why">진입 이유 · ${entrySummary?`<b>${esc(entrySummary)}</b>`:''}${entrySummary&&entryChips?' · ':''}${entryChips}</p>`:'';
  return `<article class="paper-trade live-position tn-scalp-card${status?' live-warn':''}">
- <header><b>${esc(p.symbol)}</b>${p.trigger==='BOX_RETEST'||p.trigger==='CRIME_RADAR'||p.trigger==='PUMP_ALERT'||p.trigger==='PUMP_FADE_QUICK'||p.trigger==='SWEEP_DIV'||p.kind==='ZONE_REVERSAL'||p.kind==='SWEEP_DIV'?scalpBadge(p.kind,p.trigger,p.pumpQuick?.holdMin):''}${side(p.direction||'LONG')}${scoreBadge}${scaleBadge}${ofJump}<span>${fin(p.leverage)?esc(p.leverage)+'배 교차':'배율 —'} · BingX</span>${status?`<span class="live-state s-${esc(status)}">${esc(LIVE_STATUS[status]??status)}</span>`:''}</header>
+ <header><b>${esc(p.symbol)}</b>${p.trigger==='BOX_RETEST'||p.trigger==='CRIME_RADAR'||p.trigger==='PUMP_ALERT'||p.trigger==='PUMP_FADE_QUICK'||p.trigger==='SWEEP_DIV'||p.kind==='ZONE_REVERSAL'||p.kind==='SWEEP_DIV'?scalpBadge(p.kind,p.trigger,p.pumpQuick?.holdMin):''}${side(p.direction||'LONG')}${runnerBadge}${scoreBadge}${scaleBadge}${ofJump}<span>${fin(p.leverage)?esc(p.leverage)+'배 교차':'배율 —'} · BingX</span>${status?`<span class="live-state s-${esc(status)}">${esc(LIVE_STATUS[status]??status)}</span>`:''}</header>
  <div class="paper-trade-values live-values">
   ${positionMetricsHTML(details)}
-  ${lv?`<span class="tp-cell">익절<b>${px(lv.tpPrice)}</b><small>평단 +${esc(lv.tpNetPct)}% (수수료 뺀)</small></span>
-  ${fin(nextAdd)&&Number(nextAdd)>0?`<span>다음 추매<b>${px(nextAdd)}</b></span>`:''}`:`${p.stopLossEnabled===false?'<span>자동 손절<b>없음</b></span>':`<span>손절가<b>${px(p.stop)}</b>${p.breakevenMoved?'<small>1차 목표 뒤 본전</small>':''}</span>`}
+  ${lv?(runner?`<span>본전 스탑<b>${px(runner.bePrice)}</b><small>반익절 완료 · 추매 종료</small></span>
+  <span class="tp-cell">트레일링 청산<b>${fin(trailPx)?px(trailPx):'—'}</b><small>${fin(runner.peakPrice)?`${isShort?'저점':'고점'} ${px(runner.peakPrice)} 대비 ${esc(runner.trailPct)}%`:`${esc(runner.trailPct)}% 추적`}</small></span>`:`<span class="tp-cell">익절<b>${px(lv.tpPrice)}</b><small>평단 +${esc(lv.tpNetPct)}% (수수료 뺀)</small></span>
+  ${fin(nextAdd)&&Number(nextAdd)>0?`<span>다음 추매<b>${px(nextAdd)}</b></span>`:''}`):`${p.stopLossEnabled===false?'<span>자동 손절<b>없음</b></span>':`<span>손절가<b>${px(p.stop)}</b>${p.breakevenMoved?'<small>1차 목표 뒤 본전</small>':''}</span>`}
   <span class="tp-cell">목표<b>${tgt}</b></span>
   <span>${p.stopLossEnabled===false?'한도 계산 위험':'위험'}<b>${tnUsd(riskVal)}</b></span>`}
  </div>${p.sweepDiv?(()=>{const sw=p.sweepDiv,tierKo=sw.tier==='TOP'?'⭐ 최우수':sw.tier==='STRONG'?'✅ 우수':'✅ 유효',emaKo=sw.belowEma200===true?'EMA200 아래 하락추세':sw.belowEma200===false?'EMA200 위':'';return `<p class="copy-rules tn-zone">스윕·다이버전스 · ${esc(sw.tfLabel||'4H')} ${tierKo}${emaKo?` · ${emaKo}`:''}${fin(sw.rsiPrev)&&fin(sw.rsiNow)?` · RSI ${esc(sw.rsiPrev)}→${esc(sw.rsiNow)}`:''}${fin(sw.sweepLevel)?` · 기준선 ${px(sw.sweepLevel)}`:''}${fin(sw.riskPct)?` · 손절 +${esc(Number(sw.riskPct).toFixed(2))}%`:''} · 2R 고정 익절</p>`})():''}${p.twoPct?(()=>{const sh=p.direction==='SHORT',tpLbl=p.twoPct.tpSource==='ATH_BREAKOUT_RR'?'신고점 돌파 목표':p.twoPct.tpSource==='ATL_BREAKDOWN_RR'?'신저점 이탈 목표':sh?'일봉(1D) 지지':'일봉(1D) 저항';return `<p class="copy-rules tn-zone">15m 2% 매매법 · 기준 ${sh?'음봉':'양봉'} ${fin(p.twoPct.baseCandle?.bodyPct)?`${sh?'−':'+'}${esc(Number(p.twoPct.baseCandle.bodyPct).toFixed(1))}%`:'—'}${fin(p.twoPct.stopDistPct)?` · ${sh?'윗꼬리':'아래꼬리'} 손절 ${sh?'+':'−'}${esc(Number(p.twoPct.stopDistPct).toFixed(2))}%`:''} · ${tpLbl}${fin(p.twoPct.netRR)?` · 손익비 1:${esc(Number(p.twoPct.netRR).toFixed(2))}`:''}</p>`})():''}${p.kind==='ZONE_REVERSAL'&&p.zone?.tf?`<p class="copy-rules tn-zone">매물대 반전 · ${esc(String(p.zone.tf).toUpperCase())} 매물대 ${px(p.zone.low)}~${px(p.zone.high)}${fin(p.zone.sharePct)?` · 거래량 ${esc(Number(p.zone.sharePct).toFixed(1))}% · ${esc(p.zone.rank)}위`:''}${fin(p.zone.distPct)&&p.zone.distPct>0?` · ${esc(Number(p.zone.distPct).toFixed(2))}% 거리`:''}</p>`:''}${entryWhyLine}
- ${allowClose&&p.status==='OPEN'&&p.size>0&&p.id?testnetCloseButton('scalp',p.id,p):''}
+ ${allowClose&&!p.marketExitPending&&p.status==='OPEN'&&p.size>0&&p.id?testnetCloseButton('scalp',p.id,p):''}
  </article>`;
 }
 
@@ -1229,8 +1234,12 @@ export function testnetSummaryHTML(st,{scalpOnly=false,open=[],budget=null}={}){
   :`<p class="copy-split tn-split">신호 <b class="${tnCls(s.netUSD)}">${tnMoney(s.netUSD??0)}</b> (${esc(s.trades??0)}건) · 단타 <b class="${tnCls(c.netUSD)}">${tnMoney(c.netUSD??0)}</b> (${esc(c.trades??0)}건)${sweepPart}</p>`;
  const todayTrades=Number(a.todayTrades)||0,todayWins=Number(a.todayWins)||0,todayLosses=Math.max(0,todayTrades-todayWins);
  const todayNetPart=todayTrades&&fin(a.todayNetUSD)?` · <b class="${tnCls(a.todayNetUSD)}">${tnMoney(a.todayNetUSD)}</b>`:'';
+ const realizedVal=a.trades&&fin(a.netUSD)?Number(a.netUSD):0;
+ const totalPnl=unrealized!==null&&(a.trades>0||open.length>0)?+(realizedVal+unrealized).toFixed(2):null;
+ const totalSub=unrealized===null?'미실현 확인 중':`실현 ${a.trades&&fin(a.netUSD)?tnMoney(a.netUSD):'$0.00'} + 미실현 ${unrealized===0?'$0.00':tnMoney(unrealized)}${priced.length<open.length?' · 일부 미확인':''}`;
  return `<div><span>누적 실현 손익 (수수료 반영)</span><strong class="${tnCls(a.netUSD)}">${a.trades?tnMoney(a.netUSD):'—'}</strong>${scaledCap}</div>
  <div><span>미실현 손익 합계</span><strong class="${tnCls(unrealized)}">${unrealized===0?'$0.00':tnMoney(unrealized)}</strong><small>${coverage}${profitSource}</small></div>
+ <div><span>총 손익 (실현+미실현)</span><strong class="${tnCls(totalPnl)}">${totalPnl===null?'—':totalPnl===0?'$0.00':tnMoney(totalPnl)}</strong><small>${totalSub}</small></div>
  <div><span>오늘 매매 (KST 00~24시)</span><strong>${esc(todayTrades)}건</strong><small>${esc(todayWins)}승 ${esc(todayLosses)}패${todayNetPart}</small></div>
  <div><span>거래</span><strong>${esc(a.trades??0)}건</strong><small>${esc(a.wins??0)}승 ${esc((a.trades??0)-(a.wins??0))}패</small></div>
  <div><span>승률</span><strong>${fin(a.winRatePct)?Number(a.winRatePct).toFixed(1)+'%':'—'}</strong></div>

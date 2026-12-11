@@ -25,17 +25,42 @@
 // grade x session multiplier, before the 1 / capShare cap) and the package result is now v5's shortHalf. The alternative is
 // the other way round so it never compounds (0.25x): "숏 1.0배 (이전)" while the package cuts, "숏 비중 0.5x" when it does
 // not (SCALP_LIVE_SHORT_SIZE_MULT=1). The testnet package keeps 1 (its executor has no cut).
+// v7 (2026-12-09, user approved 09:51 KST): the exposure comparison (report.exposure, a second Telegram message) on the
+// real-account package — maxSide2, deep3BlockSide, deep4BlockSide, maxSide2Deep3 (new entries only), budgetEntryX /
+// budgetEntryAddX (a pre-trade loss budget: today's closed loss + the open ladders' reserveRiskUSD + the new ladder's, X % of
+// the replay capital; the second one also holds adds and replays the ladder stopped there), softPause5 / 7 and size07 as the
+// fair reference — with the worst trade, the intraday drawdown on 5m closes (unrealized included), the worst KST day, net / PF,
+// the blocked entries / adds and what they made alone, step 3 / 4 counts, for the whole period and its front / back halves,
+// and a judge table. Every trade is replayed bar by bar side by side (ladderReplayStepper, the simulateLadderReplay arithmetic
+// unchanged); the package results, the alternatives above, the warnings and the first message do not change (pinned on v6).
+// v8 (2026-12-10, #512): the testnet package follows the testnet executor's v8 ladder ([1,2,3,6], 16 h / 4 h, 20 % / 0.4 %,
+// full-step line −60 %, short move ≥ 3.5 %); the real-account package keeps its pinned values (scalpLiveExecConfig).
+// v9 (2026-12-10, user approved 09:26 KST): the loss-day comparison A / B / C on the real-account package (report.abc, a third
+// Telegram message) — A the package as it runs, B the final ladder budget (after the 1 / capShare cap) x 0.7 so every grade
+// and side is exactly 0.7x (size07, x 0.7 before the cap, listed next to it), C = B with the RSI-extreme item at 0 points (the
+// replay total − its RSI points; the entry gate, the grade and the grade size again on that score, A's signals only) — with
+// the days whose intraday low (5m closes, unrealized included) / close reached −3 % / −5 % of the day's start value, the worst
+// three days and the exposure metrics, for the whole period, its halves and the new period from a fixed KST day. Replay only;
+// every earlier value, row and message stays as it was (pinned on the v6 / v7 goldens).
 import fs from 'node:fs';
 import path from 'node:path';
 import {scoreScalpSetup,scalpScoreGrade,SCALP_SCORE_DEFAULTS,SCALP_SCORE_TIERS,SCALP_SCORE_TIER_MULTS} from './scalp_reversal.mjs';
 import {WHALE_ZONE_RULE} from './whale_zones.mjs';
-import {TRADER_LADDER,SCALP_MANAGEMENTS,atrPct,ladderSpacing,ladderTpPrice,shouldDelayLadderAdd,ladderHoldDeadline} from './scalp_ladder.mjs';
+import {TRADER_LADDER,SCALP_MANAGEMENTS,atrPct,ladderSpacing,ladderTpPrice,shouldDelayLadderAdd,ladderHoldDeadline,ladderReserve} from './scalp_ladder.mjs';
 import {SCALP_EXEC_COSTS,scalpExecConfig,scalpLiveExecConfig,scalpAdaptiveLeverage,scalpScoreTierMultiplier,scalpLadderSideMult} from './scalp_executor.mjs';
+import {memoryPeakTracker} from './memory_monitor.mjs';
 
 const KST_MS=9*3600_000,MIN=60_000,HOUR=3600_000,DAY=86400_000,BAR_MS=5*MIN,FUNDING_MS=8*HOUR;
+const finiteMove=v=>v!==null&&v!==undefined&&!(typeof v==='string'&&v.trim()==='')&&Number.isFinite(Number(v))?Number(v):null;
+/** True only when direction is SHORT and movePct is a confirmed finite number strictly below minPct (null/missing is false). */
+export const isShortMoveConfirmedBelow=(s,minPct=3.5)=>{if(s?.direction!=='SHORT')return false;const m=finiteMove(s.movePct);return m!==null&&m<minPct};
+/** True only when direction is SHORT and movePct is missing / non-finite. */
+export const isShortMoveMissing=s=>s?.direction==='SHORT'&&finiteMove(s.movePct)===null;
 export const DAILY_BACKTEST_FILE='daily-backtest-state.json';
 /** Bumped when the loader or the replay changes: a report made by another version is replaced once after a start. */
-export const DAILY_BACKTEST_VERSION=6;
+export const DAILY_BACKTEST_VERSION=10;
+/** Catch-up runs cut short by a restart are tried again on the next start, at most this many times a KST day. */
+export const CATCH_UP_MAX_ATTEMPTS=3;
 /** Normalized budget: the whole ladder of an A-grade entry outside the EU session = $100 margin. */
 export const REPLAY_BASE_BUDGET_USD=100;
 export const DAILY_BACKTEST_DEFAULTS=Object.freeze({
@@ -120,6 +145,40 @@ export function normalizeBars(list){
  }
  return [...m.values()].sort((a,b)=>a.t-b.t);
 }
+/** The 5m bars of one symbol packed in one Float64Array (t, o, h, l, c per bar: 40 bytes a bar instead of about 150 for a
+ * {t,o,h,l,c} object; memory, 2026-12-09). Made from normalizeBars output; bars(from, to) gives the same objects back (the
+ * same numbers, the same key order) for the replay, one trade's range at a time. */
+export class PackedBars{
+ constructor(list=[]){
+  const n=Array.isArray(list)?list.length:0;
+  this.length=n;this.data=new Float64Array(n*5);
+  for(let i=0;i<n;i++){const b=list[i],k=i*5;this.data[k]=b.t;this.data[k+1]=b.o;this.data[k+2]=b.h;this.data[k+3]=b.l;this.data[k+4]=b.c}
+ }
+ t(i){return this.data[i*5]}
+ get firstT(){return this.length?this.data[0]:null}
+ get lastT(){return this.length?this.data[(this.length-1)*5]:null}
+ /** Index of the first bar with open time >= t (firstIndexAtOrAfter on the packed times). */
+ indexAtOrAfter(t){let lo=0,hi=this.length;while(lo<hi){const mid=(lo+hi)>>1;if(this.data[mid*5]<t)lo=mid+1;else hi=mid}return lo}
+ bars(from=0,to=this.length){
+  const a=Math.max(0,from),z=Math.min(this.length,to),out=new Array(Math.max(0,z-a)),d=this.data;
+  for(let i=a;i<z;i++){const k=i*5;out[i-a]={t:d[k],o:d[k+1],h:d[k+2],l:d[k+3],c:d[k+4]}}
+  return out;
+ }
+}
+/** The bars one signal's replay can read, from a symbol's PackedBars: from the start of the hour 20 h before the signal
+ * (atr1hFromBars' first bar) to the first bar at or after the signal + the hold cap (cfg.maxHoldMin), that bar included.
+ * The stepper closes a trade at the first bar at or after its hold deadline (ladderHoldDeadline: never later than entry +
+ * maxHoldMin), so it never reads past that bar, and the entry index, the ATR and every step see the same bars as with the
+ * whole list: the replay rows are the same (tests/daily_backtest_memory.test.mjs). No hold cap, or a signal time that is
+ * not a positive number: the whole list. */
+export function replayBarRange(packed,sig,cfg){
+ if(!packed||!packed.length)return null;
+ const at=Number(sig?.at),maxMin=pos(replayParams(cfg).maxHoldMin);
+ if(!(Number.isFinite(at)&&at>0))return packed.bars();
+ const from=packed.indexAtOrAfter(Math.floor((at-20*HOUR)/HOUR)*HOUR);
+ const to=maxMin?Math.min(packed.length,packed.indexAtOrAfter(at+maxMin*MIN)+1):packed.length;
+ return packed.bars(from,to);
+}
 
 // ---- Replay settings from the executor configs -----------------------------------------------------------------------
 /** The values the ladder replay uses, read from an executor config (scalpExecConfig / scalpLiveExecConfig, .env applied). */
@@ -135,10 +194,11 @@ export function ladderReplayConfig(c={},{name=null}={}){
   maxMarginPct:n(c.maxMarginPct,null),
   spacingMinPct:n(c.ladderSpacingMinPct,TRADER_LADDER.spacingMinPct),spacingAtrMult:n(c.ladderSpacingAtrMult,TRADER_LADDER.spacingAtrMult),
   finalLineRoePct:n(c.emergencyStopRoePct,75),
+  ...(pos(c.ladderFullStepFinalLineRoePct)&&Number(c.ladderFullStepFinalLineRoePct)<n(c.emergencyStopRoePct,75)?{fullStepFinalLineRoePct:Number(c.ladderFullStepFinalLineRoePct)}:{}),
   tpNetPct:n(c.ladderTpNetPct,TRADER_LADDER.tpNetPct),
-  partialTrail:c.ladderPartialTrail===true,partialPct:n(c.ladderPartialPct,30),trailPct:n(c.ladderTrailPct,0.5),runnerMaxHoldMin:n(c.ladderRunnerMaxHoldMin,120),
+  partialTrail:c.ladderPartialTrail===true,partialPct:n(c.ladderPartialPct,20),trailPct:n(c.ladderTrailPct,0.4),runnerMaxHoldMin:n(c.ladderRunnerMaxHoldMin,120),
   maxHoldMin:n(c.ladderMaxHoldMin,TRADER_LADDER.maxHoldMin),fullStepMaxHoldMin:n(c.ladderFullStepMaxHoldMin,TRADER_LADDER.fullStepMaxHoldMin),
-  delayAdverse:c.ladderDelayAdverse!==false,delayMinStep:n(c.ladderDelayMinStep,3),
+  delayAdverse:c.ladderDelayAdverse!==false,delayMinStep:n(c.ladderDelayMinStep,2),
   leverage:n(c.leverage,10),adaptiveLeverage:c.adaptiveLeverage!==false,
   sessionWeighting:sessionOn,sessionEuMult:sessionOn?n(c.sessionEuMult,0.5):1,
   // The side budget multiplier the executor applies (scalp_executor scalpLadderSideMult; the real account's SHORT cut, the
@@ -148,6 +208,7 @@ export function ladderReplayConfig(c={},{name=null}={}){
   minScore:n(c.minScore,SCALP_SCORE_DEFAULTS.minScore),
   euShortMinScore:n(c.euShortMinScore,0),euBlockCounterTrend:sessionOn&&c.euBlockCounterTrend!==false,
   blockBShort:c.blockBShort===true, // #487 (2026-12-08): B-grade SHORT blocked, B-grade LONG kept
+  shortMinMovePct:n(c.shortMinMovePct,0),
   sides:Array.isArray(c.sides)?[...c.sides]:['LONG','SHORT'],
   maxOpen:n(c.maxOpen,0),maxSameSide:n(c.maxSameSide,0),maxOpenWhenAdding:n(c.maxOpenWhenAdding,0),
   symbolLossCooldownMin:n(c.symbolLossCooldownMin,120),symbolDailyMaxLosses:n(c.symbolDailyMaxLosses,2),
@@ -266,12 +327,31 @@ export function replayScore(sig,cfg={}){
  const base=scoreScalpSetup({direction:dir,evidence:sig.evidence,trend4h,btcTrend4h:sig.btcTrend4h??null,netRR:num(sig.plan?.netRR),config:{minScore:cfg.minScore,scoreTiers:cfg.scoreTiers}}).score;
  return Math.max(0,Math.min(100,base+bonus));
 }
-/** The entry filters of the latest code that the log lets us recompute, for one package. {ok, reason, sig}. */
+/** C of the loss-day comparison (v9): the RSI-extreme points inside replayScore's total — the item of the same recomputed
+ * score when the record has its inputs (evidence: method EVIDENCE), else the saved breakdown's item (the total replayScore
+ * reads then: SAVED_BREAKDOWN); {pts: null, method: 'UNSCORABLE'} when the record has neither (its score is kept). */
+export function replayRsiExtremePts(sig,cfg={}){
+ const dir=sig?.direction;
+ if(sig?.evidence){
+  const trend4h=sig.trend4h??(sig.withTrend===true?(dir==='LONG'?'up':'down'):sig.withTrend===false?(dir==='LONG'?'down':'up'):null);
+  const r=scoreScalpSetup({direction:dir,evidence:sig.evidence,trend4h,btcTrend4h:sig.btcTrend4h??null,netRR:num(sig.plan?.netRR),config:{minScore:cfg.minScore,scoreTiers:cfg.scoreTiers}});
+  return {pts:num(r.breakdown?.rsiExtreme)??0,method:'EVIDENCE'};
+ }
+ const p=num(sig?.score?.breakdown?.rsiExtreme);
+ return p===null?{pts:null,method:'UNSCORABLE'}:{pts:p,method:'SAVED_BREAKDOWN'};
+}
+/** The entry filters of the latest code that the log lets us recompute, for one package. {ok, reason, sig}.
+ * cfg.rsiExtremeOff (loss-day comparison C only, no executor setting): the score is replayScore − its RSI-extreme points
+ * (replayRsiExtremePts; never above replayScore, so no signal below the gate gets in) and every score rule after it (the
+ * gate, the EU floors, the B-grade SHORT block, the grade and its size) reads that score; the sig keeps scoreFull / rsiPts /
+ * rescore. Without it (every package and every other alternative) nothing changes. */
 export function prepareReplaySignal(rec,cfg){
  const direction=rec.direction,at=Number(rec.at),session=sessionOfTs(at);
  if(!cfg.sides.includes(direction))return {ok:false,reason:'SIDE_OFF'};
  if(rec.reason&&REPLAY_KEPT_SKIPS.includes(rec.reason))return {ok:false,reason:rec.reason};
- const score=replayScore(rec,cfg);
+ const full=replayScore(rec,cfg);
+ const rsi=cfg.rsiExtremeOff===true&&full!==null?replayRsiExtremePts(rec,cfg):null;
+ const score=rsi&&rsi.pts!==null?Math.max(0,full-rsi.pts):full;
  if(score===null)return {ok:false,reason:'NO_SCORE'};
  if(cfg.minScore>0&&score<cfg.minScore)return {ok:false,reason:'SCORE_BELOW_MINIMUM'};
  // scalp_executor: EU 4H counter-trend block, then the EU short floor (both need the session weighting and the score gate).
@@ -279,6 +359,8 @@ export function prepareReplaySignal(rec,cfg){
  if(cfg.minScore>0&&cfg.sessionWeighting!==false&&direction==='SHORT'&&session==='EUROPE'&&cfg.euShortMinScore>cfg.minScore&&score<cfg.euShortMinScore)return {ok:false,reason:'EU_SESSION_SHORT_MIN_SCORE'};
  // scalp_executor #487: a B-grade SHORT (score below the B+ tier) is skipped while B-grade LONG stays.
  if(cfg.minScore>0&&cfg.blockBShort&&direction==='SHORT'&&score<(Number(cfg.scoreTiers?.['B+'])||75))return {ok:false,reason:'B_GRADE_SHORT_BLOCKED'};
+ // scalp_executor: skip confirmed SHORT moves strictly below shortMinMovePct (missing movePct stays allowed).
+ if(Number(cfg.shortMinMovePct)>0&&isShortMoveConfirmedBelow({direction,movePct:rec.evidence?.movePct},Number(cfg.shortMinMovePct)))return {ok:false,reason:'SHORT_MOVE_TOO_SMALL'};
  const planned=pos(rec.plan?.entry),entry=planned??pos(rec.candle?.close)??pos(rec.evidence?.close);
  if(!entry)return {ok:false,reason:'NO_ENTRY_PRICE'};
  // scalp_executor scalpAdaptiveLeverage on the recorded 5m ATR, never above the recorded leverage (the venue maximum).
@@ -288,7 +370,8 @@ export function prepareReplaySignal(rec,cfg){
  const trend4h=rec.trend4h??(rec.withTrend===true?(direction==='LONG'?'up':'down'):rec.withTrend===false?(direction==='LONG'?'down':'up'):null);
  return {ok:true,sig:{key:sigKey(rec),symbol:rec.symbol,direction,at,barAt:num(rec.barAt),entry,leverage:Math.max(1,leverage),score,grade:sizing.grade,
   tierMult:sizing.tierMult,euMult:sizing.euMult,sizeMult:sizing.sizeMult,session,trend4h,btcTrend4h:rec.btcTrend4h??null,movePct:num(rec.evidence?.movePct),withTrend:rec.withTrend??null,kind:rec.kind,venue:rec.venue,
-  source:planned&&rec.score?'EVALUATED':'PRE_SCORE_SKIP',recordedSpacingPct:pos(rec.plan?.spacingPct),entered:rec.entered===true}};
+  source:planned&&rec.score?'EVALUATED':'PRE_SCORE_SKIP',recordedSpacingPct:pos(rec.plan?.spacingPct),entered:rec.entered===true,
+  ...(rsi?{scoreFull:full,rsiPts:rsi.pts,rescore:rsi.method}:{})}};
 }
 /** Signals of one package after its filters and the per-symbol cooldown (v1 rule), newest maxSignals. */
 export function selectReplaySignals(records,cfg,{cooldownMs=DAILY_BACKTEST_DEFAULTS.cooldownMs,maxSignals=DAILY_BACKTEST_DEFAULTS.maxSignals}={}){
@@ -353,8 +436,23 @@ export const entryMatchesBar=(entry,bar)=>Boolean(bar)&&entry>=bar.l*0.97&&entry
  * cfg.tierMultsBySide (replaySizing) its grade multipliers,
  * cfg.budgetMult (size07) scales the ladder budget of both sides before the per-symbol cap (the executor's capShare x it,
  * maxMarginPct unchanged: SCALP_LIVE_LADDER_CAP_SHARE 0.8 -> 0.56), cfg.fullStepFinalLineRoePct (finalLine60 / 50) is the
- * line once every step is filled (the line before it, the spacing cap and the hold caps keep cfg.finalLineRoePct). */
+ * line once every step is filled (the line before it, the spacing cap and the hold caps keep cfg.finalLineRoePct),
+ * cfg.postCapBudgetMult (loss-day B / C) scales the budget after the cap (every grade and side by the same factor). */
 export function simulateLadderReplay(sig,bars,opts={}){
+ const st=ladderReplayStepper(sig,bars,opts);
+ if(!st)return null;
+ while(st.hasNext()){const r=st.step();if(r)return r}
+ return st.finish();
+}
+/** simulateLadderReplay one bar at a time (v7: the exposure alternatives replay every taken trade side by side so a rule can
+ * read the other positions; simulateLadderReplay runs it to the end, the same arithmetic in the same order). null when
+ * simulateLadderReplay returns null. step(addGate) replays the next bar and returns the closed row or null; finish() is the
+ * row of a trade still open after the last bar. addGate (alternatives only, never the package): ({t, step, entryBar}) =>
+ * false holds that add, and the ladder adds nothing more (the skipped step and every later one), as the executor's STOPPED
+ * ladder: the average, the quantity, the TP and the final line follow the filled steps (the line before the last step,
+ * EMERGENCY_ROE_STOP), the 24 h cap stays and the 8 h full-step cap never starts (not every step filled); the row gets
+ * addsStopped {at, step, skippedSteps}. state(): the position after the last replayed bar (initial: right after the entry). */
+export function ladderReplayStepper(sig,bars,opts={}){
  const cfg=replayParams(opts);
  const dir=dirOf(sig?.direction);
  const entry=pos(sig?.entry)??pos(sig?.plan?.entry);
@@ -366,7 +464,11 @@ export function simulateLadderReplay(sig,bars,opts={}){
  const sideMult=num(cfg.sideMult?.[sig.direction])??1;
  // budgetMult (size07): the budget share x it under the same cap, so a grade the cap clips today (S 1.4 > 1 / 0.8) shrinks less.
  const budgetMult=pos(cfg.budgetMult);
- const budget=REPLAY_BASE_BUDGET_USD*Math.min(budgetMult?sizeMult*sideMult*budgetMult:sizeMult*sideMult,cfg.capShare>0?1/cfg.capShare:Infinity);
+ const capped=Math.min(budgetMult?sizeMult*sideMult*budgetMult:sizeMult*sideMult,cfg.capShare>0?1/cfg.capShare:Infinity);
+ // postCapBudgetMult (loss-day comparison B / C, v9): the final budget after that cap x it, so every grade and side shrinks by
+ // exactly the same factor (S LONG 1.25 -> 0.875 at 0.7, where size07 gives 0.98 = 0.784x). Unset: the budget as before.
+ const postCap=pos(cfg.postCapBudgetMult);
+ const budget=REPLAY_BASE_BUDGET_USD*(postCap?capped*postCap:capped);
  const baseSteps=cfg.steps,steps=Array.isArray(cfg.stepsBySide?.[sig.direction])?cfg.stepsBySide[sig.direction]:baseSteps;
  const unitM=budget/(baseSteps.reduce((a,b)=>a+b,0)||1);
  const fee=cfg.takerRate,line=cfg.finalLineRoePct/100/lev;
@@ -376,7 +478,7 @@ export function simulateLadderReplay(sig,bars,opts={}){
  const startIdx=firstIndexAtOrAfter(bars,Math.floor(at/BAR_MS)*BAR_MS);
  if(startIdx>=bars.length||!entryMatchesBar(entry,bars[startIdx]))return null;
  let qty=steps[0]*unitM*lev/entry,avg=entry,lastFill=entry,filled=1,margin=steps[0]*unitM;
- let feeUSD=entry*qty*fee,fundingUSD=0,realized=0,runner=null,delays=0;
+ let feeUSD=entry*qty*fee,fundingUSD=0,realized=0,runner=null,delays=0,stopped=null;
  const fills=[{t:at,px:entry}];
  const row=(reason,exitPx,exitAt,q,extra={})=>{
   const exitFee=exitPx*q*fee;feeUSD+=exitFee;
@@ -384,13 +486,13 @@ export function simulateLadderReplay(sig,bars,opts={}){
   return {at,exitAt,symbol:sig.symbol,direction:sig.direction,session,grade:sig.grade??null,score:num(sig.score),source:sig.source??null,kind:sig.kind??null,
    reason,net:+(gross-feeUSD-fundingUSD).toFixed(4),feeUSD:+feeUSD.toFixed(4),fundingUSD:+fundingUSD.toFixed(4),filled,stepsPlanned:steps.length,
    budgetUSD:+budget.toFixed(4),marginUSD:+margin.toFixed(4),leverage:lev,spacingPct:sp.pct,spacingSource:sp.source,
-   holdMin:Math.round((exitAt-at)/MIN),fillTimes:fills.map(f=>f.t),runnerAt:runner?.at??null,partial:Boolean(runner),delays,...extra};
+   holdMin:Math.round((exitAt-at)/MIN),fillTimes:fills.map(f=>f.t),runnerAt:runner?.at??null,partial:Boolean(runner),delays,...extra,...(stopped?{addsStopped:{...stopped}}:{})};
  };
  // 24 h from the entry, 8 h from the last fill once every step is filled: the earlier one (the executor's #ladderHold).
  const holdCap=()=>ladderHoldDeadline({openedAt:at,maxHoldMin:cfg.maxHoldMin,fullStepMaxHoldMin:cfg.fullStepMaxHoldMin,full:filled>=steps.length,lastFillAt:fills.at(-1).t});
- let last=null;
- for(let i=startIdx;i<bars.length;i++){
-  const b=bars[i];last=b;
+ let last=null,i=startIdx;
+ const step=(addGate=null)=>{
+  const b=bars[i++];last=b;
   const q=runner?runner.qty:qty;
   if(fundingCrossed(b.t)&&b.t>at)fundingUSD+=cfg.fundingRate*q*b.o;
   // Hold caps (scalp_executor #manageLadder runs them before the runner): at the first bar open past the cap.
@@ -406,14 +508,16 @@ export function simulateLadderReplay(sig,bars,opts={}){
    if(dir*((dir>0?b.h:b.l)-runner.peak)>0)runner.peak=dir>0?b.h:b.l;
    const s1=stopOf(runner.peak);
    if(dir*(b.c-s1)<=0)return row(why(s1),s1,b.t,q);
-   continue;
+   return null;
   }
   const adv=dir>0?b.l:b.h,fav=dir>0?b.h:b.l;
   let addedThisBar=false;
-  while(filled<steps.length){
+  while(filled<steps.length&&!stopped){
    const np=lastFill*(1-dir*sp.pct/100);
    if(dir*(adv-np)>0)break;
    if(cfg.delayAdverse&&shouldDelayLadderAdd({direction:sig.direction,filled,bar:b,minStep:cfg.delayMinStep}).delay){delays++;break}
+   // Alternatives only: an add held by the gate stops the ladder here (the default "skipped step and every later one").
+   if(addGate&&addGate({t:b.t,step:filled+1,entryBar:b.t<=at})===false){stopped={at:b.t,step:filled+1,skippedSteps:steps.length-filled};break}
    const px=dir*(b.o-np)<0?b.o:np;
    const addM=steps[filled]*unitM,addQ=addM*lev/px;
    avg=(avg*qty+px*addQ)/(qty+addQ);qty+=addQ;margin+=addM;lastFill=px;filled++;feeUSD+=px*addQ*fee;
@@ -426,7 +530,7 @@ export function simulateLadderReplay(sig,bars,opts={}){
   }
   const tp=ladderTpPrice({direction:sig.direction,avg,takerRate:fee,tpNetPct:cfg.tpNetPct,reservePct:cfg.reservePct});
   const hit=addedThisBar?dir*(b.c-tp)>=0:dir*(fav-tp)>=0;
-  if(!hit)continue;
+  if(!hit)return null;
   const pp=Number(cfg.partialPct)||0;
   if(cfg.partialTrail&&pp>0&&pp<100){
    const q1=qty*pp/100;
@@ -436,40 +540,55 @@ export function simulateLadderReplay(sig,bars,opts={}){
    // The bar's extreme came after the TP touch; a close back beyond the trail from it means the trail was hit in this bar.
    const tr=dir>0?runner.peak*(1-cfg.trailPct/100):runner.peak*(1+cfg.trailPct/100),s=dir>0?Math.max(be,tr):Math.min(be,tr);
    if(!addedThisBar&&dir*(b.c-s)<=0)return row((dir>0?s>be:s<be)?'RUNNER_TRAIL':'RUNNER_BREAKEVEN',s,b.t,runner.qty);
-   continue;
+   return null;
   }
   return row('TP',tp,b.t,qty);
- }
- const q=runner?runner.qty:qty;
- return row('OPEN',last.c,last.t+BAR_MS,q,{open:true});
+ };
+ const finish=()=>{
+  const q=runner?runner.qty:qty;
+  return row('OPEN',last.c,last.t+BAR_MS,q,{open:true});
+ };
+ const state=()=>({filled,qty:runner?runner.qty:qty,avg,margin,feeUSD,fundingUSD,realized,runner:Boolean(runner),stopped:Boolean(stopped),close:last?last.c:entry,t:last?last.t:null});
+ return {sig,cfg,dir,at,lev,budget,unitM,steps,fee,plannedMarginUSD:unitM*steps.reduce((a,b)=>a+b,0),
+  linePct:cfg.finalLineRoePct,fullLinePct:fullLinePct||cfg.finalLineRoePct,
+  hasNext:()=>bars!==null&&i<bars.length,nextT:()=>bars!==null&&i<bars.length?bars[i].t:null,step,finish,state,initial:state(),
+  fillTimes:()=>fills.map(f=>f.t),runnerAt:()=>runner?.at??null,
+  // Memory only (2026-12-09): drops the bars of a closed trade; step() must not be called after it (hasNext() is false).
+  release:()=>{bars=null}};
 }
 
 // ---- Portfolio rules (one position per coin, max open, same side, loss cooldown) ------------------------------------
 /** The rows the package would have taken, in time order: scalp_executor #enter checks with the replayed positions. */
 export function applyPortfolioRules(rows,cfg){
  const sorted=[...rows].sort((a,b)=>a.at-b.at),taken=[],skipped={};
- const skip=r=>{skipped[r]=(skipped[r]||0)+1};
  for(const r of sorted){
-  const t=r.at;
-  const open=taken.filter(x=>x.at<=t&&t<x.exitAt);
-  if(open.some(x=>x.symbol===r.symbol)){skip('SYMBOL_ALREADY_HELD');continue}
-  const active=open.filter(x=>!(x.runnerAt!=null&&x.runnerAt<=t));
-  const deep=active.some(x=>Array.isArray(x.fillTimes)&&x.fillTimes.length>=2&&x.fillTimes[1]<=t);
-  const deepCap=Number(cfg.maxOpenWhenAdding)||0;
-  const maxOpen=Number(cfg.maxOpen)>0?(deep&&deepCap>0?Math.min(cfg.maxOpen,deepCap):cfg.maxOpen):0;
-  if(maxOpen>0&&active.length>=maxOpen){skip('MAX_OPEN_POSITIONS');continue}
-  const maxSide=Number(cfg.maxSameSide)||0;
-  if(maxSide>0){const eff=deep&&deepCap>0?Math.min(maxSide,deepCap):maxSide;if(active.filter(x=>x.direction===r.direction).length>=eff){skip('MAX_SAME_SIDE');continue}}
-  const coolMin=Number(cfg.symbolLossCooldownMin)||0,maxDay=Number(cfg.symbolDailyMaxLosses)||0;
-  if(coolMin>0||maxDay>0){
-   const day=kstDay(t);let dayLosses=0,lastLossAt=0;
-   for(const x of taken){if(x.symbol!==r.symbol||!(x.exitAt<=t)||x.open||!(x.net<0))continue;if(kstDay(x.exitAt)===day)dayLosses++;if(x.exitAt>lastLossAt)lastLossAt=x.exitAt}
-   if(maxDay>0&&dayLosses>=maxDay){skip('SYMBOL_DAILY_LOSSES');continue}
-   if(coolMin>0&&lastLossAt>0&&t-lastLossAt<coolMin*MIN){skip('SYMBOL_LOSS_COOLDOWN');continue}
-  }
+  const why=portfolioSkipReason(r,taken,cfg);
+  if(why){skipped[why]=(skipped[why]||0)+1;continue}
   taken.push(r);
  }
  return {rows:taken,skipped};
+}
+/** The package's entry rules for a trade r ({symbol, direction, at}) against the trades taken before it (rows, or the
+ * exposure replay's open trades with exitAt Infinity): the reason it is skipped, or null. */
+export function portfolioSkipReason(r,taken,cfg){
+ const t=r.at;
+ const open=taken.filter(x=>x.at<=t&&t<x.exitAt);
+ if(open.some(x=>x.symbol===r.symbol))return 'SYMBOL_ALREADY_HELD';
+ const active=open.filter(x=>!(x.runnerAt!=null&&x.runnerAt<=t));
+ const deep=active.some(x=>Array.isArray(x.fillTimes)&&x.fillTimes.length>=2&&x.fillTimes[1]<=t);
+ const deepCap=Number(cfg.maxOpenWhenAdding)||0;
+ const maxOpen=Number(cfg.maxOpen)>0?(deep&&deepCap>0?Math.min(cfg.maxOpen,deepCap):cfg.maxOpen):0;
+ if(maxOpen>0&&active.length>=maxOpen)return 'MAX_OPEN_POSITIONS';
+ const maxSide=Number(cfg.maxSameSide)||0;
+ if(maxSide>0){const eff=deep&&deepCap>0?Math.min(maxSide,deepCap):maxSide;if(active.filter(x=>x.direction===r.direction).length>=eff)return 'MAX_SAME_SIDE'}
+ const coolMin=Number(cfg.symbolLossCooldownMin)||0,maxDay=Number(cfg.symbolDailyMaxLosses)||0;
+ if(coolMin>0||maxDay>0){
+  const day=kstDay(t);let dayLosses=0,lastLossAt=0;
+  for(const x of taken){if(x.symbol!==r.symbol||!(x.exitAt<=t)||x.open||!(x.net<0))continue;if(kstDay(x.exitAt)===day)dayLosses++;if(x.exitAt>lastLossAt)lastLossAt=x.exitAt}
+  if(maxDay>0&&dayLosses>=maxDay)return 'SYMBOL_DAILY_LOSSES';
+  if(coolMin>0&&lastLossAt>0&&t-lastLossAt<coolMin*MIN)return 'SYMBOL_LOSS_COOLDOWN';
+ }
+ return null;
 }
 
 /** The rows with one position per coin and the loss cooldown only (no open / same-side caps). */
@@ -536,6 +655,626 @@ export function breakdownReplay(rows=[]){
   bySource:groupBy(closed,r=>r.source,['EVALUATED','PRE_SCORE_SKIP']),
   spacingSource:Object.fromEntries(Object.entries(closed.reduce((m,r)=>{m[r.spacingSource]=(m[r.spacingSource]||0)+1;return m},{}))),
  };
+}
+
+// ---- Exposure alternatives (v7, user 2026-12-09 09:51 KST): replay comparison only, the executors never read them --------
+/** Budgets X (% of the replay capital) and unrealized-loss pauses P compared, and the judge's "similar" share. Why these X:
+ * one full ladder at the final line (the executor's reserveRiskUSD) is 24.5 % of the capital for an A LONG ($100) and
+ * 30.6 % for an A+ / S LONG ($125 under the 1 / capShare cap), 12.3 % for an A SHORT at 0.5x (exposure.budget lists every
+ * grade): 10 / 15 % (the user's examples) admit only the small ladders one at a time, 25 % one A LONG ladder, 40 % an A+ LONG
+ * ladder with a small SHORT one. */
+export const EXPOSURE_DEFAULTS=Object.freeze({budgetPcts:Object.freeze([10,15,25,40]),softPausePcts:Object.freeze([5,7]),similarDdShare:0.8});
+/** Replay limits of the exposure comparison (appended to the report's unsimulated list). */
+export const EXPOSURE_UNSIMULATED=Object.freeze([
+ '비교안(같은 방향 2·3/4단계 차단·손실 예산·미실현 보류)은 실행기에 없는 재생 전용 규칙 — 실행기 설정·주문 무변경',
+ '계좌 전체 증거금 한도(실계좌 90%)·여유 증거금 20%·진입마다 다시 읽는 가용 증거금 크기 — 재생은 $100 정규화 크기와 건수 규칙만(비교안의 손실 예산은 고정 정규화 자본 기준, 손익 누적·복리 없음)',
+ '비교안 판단 시점은 5분봉 단위 — 손실 예산·미실현 보류는 판단이 속한 5분봉 시작까지 확정된 값(그 봉에서 청산된 거래는 아직 열린 것으로), 같은 방향 수·3/4단계 차단은 현행 규칙과 같이 체결 봉 시작 시각 기준(같은 봉 안 체결 순서는 모름)',
+ '손실 예산의 열린 위험은 실행기 reserveRiskUSD 식(최종선 −75% + 수수료 2회 + 비용 0.04%) — 최종선 너머 갭 체결·두 번째 이후 펀딩은 넣지 않음(재생 손익에는 반영)',
+ '추매 보류 시 실행기(RISK_OR_MARGIN_CAP)는 60초 뒤 다시 확인 — 재생 budgetEntryAdd는 그 단계와 이후 단계 추매를 하지 않음(정의)',
+ '장중 낙폭·하루 손익은 5분봉 종가 평가(봉 안 최저·마크 가격 아님, 청산 수수료는 청산 때 반영)',
+]);
+const r4=v=>Number.isFinite(v)?+v.toFixed(4):0;
+const rowKey=r=>`${r.symbol}|${r.direction}|${r.at}`;
+/** Worst loss (USD, ≥ 0) one ladder adds to the loss budget, the executor's ladderHeldRisk / reserveRiskUSD on the replay
+ * (scalp_ladder ladderReserve): M x FL % + M x lev x (2 x taker + reservePct), M = the whole planned ladder margin (every
+ * step not filled yet included) at the full-step line; a ladder whose adds stopped: its filled margin at the line before the
+ * last step; a runner (after the partial TP, on its break-even stop): 0. `s` = a stepper state() (null: before the entry, the
+ * new order's W). Fixed while steps fill: the fees of the filled steps are inside it, never counted again. */
+export function ladderWorstLossUSD(st,s=null){
+ if(!st||s?.runner)return 0;
+ const stopped=Boolean(s?.stopped);
+ return ladderReserve({totalMarginUSD:stopped?s.margin:st.plannedMarginUSD,leverage:st.lev,finalLineRoePct:stopped?st.linePct:st.fullLinePct,takerRate:st.fee,reservePct:Number(st.cfg?.reservePct)||0}).riskUSD;
+}
+const unrealOf=(st,s)=>st.dir*(s.close-s.avg)*s.qty;
+const mtmOf=(st,s)=>s.realized-s.feeUSD-s.fundingUSD+st.dir*(s.close-s.avg)*s.qty;
+/** One chronological replay of the package's signals in which every taken trade is replayed bar by bar side by side (5m
+ * steps), so an alternative's rule reads the other positions at that time. Each step T (a bar open): (1) every open trade's
+ * state before bar T is kept (asOf: what was known at T); (2) every open trade replays bar T (rule.budgetAdds may hold an add);
+ * (3) the signals of [T, T + 5m) are decided in time order — the package's rules first (portfolioSkipReason on the trades as
+ * applyPortfolioRules sees them), then the alternative's rule — and a taken trade replays its entry bar at once; (4) the
+ * account is valued at the bar close T + 5m (curve). Without a rule it takes exactly applyPortfolioRules' rows (the report's
+ * consistency check). Rules, each checked only once the package's rules let the entry through:
+ *  maxSameSide N: at most N same-side positions (not runners; min(N, maxOpenWhenAdding) while a ladder is at step 2+);
+ *  blockSideDepth N: no new entry while a same-side position (not a runner) has filled step N (the entry is step 1; the fill
+ *   time is its bar open, the package's deep-ladder convention);
+ *  budgetPct X: hold the entry when D + ΣR + W_new > X % of capitalUSD (ladderWorstLossUSD); budgetAdds: also hold an add when
+ *   D + ΣR > X % at the open of its bar (the add's own worst loss is inside its ladder's R already: nothing added for it);
+ *   an add in the entry bar is the entry's (checked with the whole ladder);
+ *  softPausePct P: hold the entry while the open positions' unrealized PnL (5m close, no fees, runners included) ≤ −P %.
+ * Budget and pause read what was known at the open T of the decision's bar: a trade that closes in that bar is still open
+ * there with its state before it; D = today's (KST) closed trades closed before T. */
+export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=null,now=Date.now(),barsFor=null}={}){
+ const C=pos(capitalUSD)??replayCapitalUSD(cfg)??REPLAY_BASE_BUDGET_USD;
+ // The candidates in time order; each one's stepper (and its bars) is made only when it is the next one to decide (memory,
+ // 2026-12-09: before, every signal's stepper was made up front). A signal without a stepper is skipped exactly as before
+ // (it was left out of the list), so the decisions, the steps and the curve do not change. barsFor(sig, cfg): the bars of
+ // one signal (the scheduler's per-trade range of its packed store), else barsBySymbol.get(symbol).
+ const getBars=typeof barsFor==='function'?s=>barsFor(s,cfg):s=>barsBySymbol?.get?.(s.symbol);
+ const sorted=[...(Array.isArray(signals)?signals:[])].sort((a,b)=>(Number(a.at)||0)-(Number(b.at)||0));
+ let si=0,head=null;
+ const peek=()=>{while(!head&&si<sorted.length){const s=sorted[si++],b=getBars(s);head=b?ladderReplayStepper(s,b,cfg):null}return head};
+ const limit=pos(rule.budgetPct)?rule.budgetPct/100*C:null,pause=pos(rule.softPausePct)?-rule.softPausePct/100*C:null;
+ const trades=[],skipped={},blocked=[],curve=[],addBlocks=[];
+ let open=[],closedNet=0;
+ // A closed trade keeps its row and its stepper's scalars (the budget reads them while it is still open at T); its bars go.
+ const close=(tr,r)=>{if(r.open&&r.exitAt<now-30*MIN)r.reason='DATA_END';tr.row=r;closedNet+=r.net;tr.st.release?.()};
+ const view=tr=>tr.row??{symbol:tr.st.sig.symbol,direction:tr.st.sig.direction,at:tr.st.at,exitAt:Infinity,fillTimes:tr.st.fillTimes(),runnerAt:tr.st.runnerAt(),net:NaN};
+ // Known at T: closed (not an open-at-end row) with its exit bar over by T, today (KST).
+ const dayLossAt=T=>{const day=kstDay(T);let net=0;for(const tr of trades){const r=tr.row;if(r&&!r.open&&r.exitAt+BAR_MS<=T&&kstDay(r.exitAt)===day)net+=r.net}return Math.max(0,-net)};
+ const openAt=(T,t)=>trades.filter(tr=>tr.st.at<=t&&(!tr.row||tr.row.exitAt+BAR_MS>T));
+ const step=(tr,gate)=>{const r=tr.st.step(gate);if(r){close(tr,r);return}if(!tr.st.hasNext())close(tr,tr.st.finish())};
+ while(peek()||open.length){
+  let T=Infinity;
+  for(const tr of open){const nt=tr.st.nextT();if(nt!==null&&nt<T)T=nt}
+  if(peek())T=Math.min(T,Math.floor(head.at/BAR_MS)*BAR_MS);
+  if(!Number.isFinite(T))break;
+  for(const tr of open)tr.asOf=tr.st.state();
+  let used=null;
+  const usedAt=()=>used??=dayLossAt(T)+openAt(T,T).reduce((a,x)=>a+ladderWorstLossUSD(x.st,x.asOf),0);
+  const gateFor=tr=>limit!==null&&rule.budgetAdds?ctx=>{
+   if(ctx.entryBar)return true;
+   const u=usedAt();if(u<=limit+1e-9)return true;
+   addBlocks.push({key:rowKey({symbol:tr.st.sig.symbol,direction:tr.st.sig.direction,at:tr.st.at}),t:ctx.t,step:ctx.step,usedUSD:r4(u),limitUSD:r4(limit)});return false;
+  }:null;
+  for(const tr of open)if(tr.st.nextT()===T)step(tr,gateFor(tr));
+  open=open.filter(tr=>!tr.row);
+  while(peek()&&Math.floor(head.at/BAR_MS)*BAR_MS===T){
+   const st=head,t=st.at,r={symbol:st.sig.symbol,direction:st.sig.direction,at:t};
+   head=null;
+   const views=trades.map(view);
+   const why=portfolioSkipReason(r,views,cfg);
+   if(why){skipped[why]=(skipped[why]||0)+1;continue}
+   const alt=exposureRuleSkip({st,r,T,views,rule,cfg,limit,pause,known:()=>openAt(T,t),dayLoss:()=>dayLossAt(T)});
+   if(alt){skipped[alt.reason]=(skipped[alt.reason]||0)+1;blocked.push({key:rowKey(r),...r,...alt});continue}
+   const tr={st,row:null,asOf:st.initial};
+   trades.push(tr);open.push(tr);
+   while(!tr.row&&tr.st.hasNext()&&tr.st.nextT()<=T)step(tr,gateFor(tr));
+   if(tr.row)open=open.filter(x=>x!==tr);
+  }
+  curve.push({t:T+BAR_MS,eq:C+closedNet+open.reduce((a,tr)=>a+mtmOf(tr.st,tr.st.state()),0)});
+ }
+ return {rows:trades.map(tr=>tr.row),skipped,blocked,addBlocks,curve,capitalUSD:C};
+}
+/** The alternative's own entry rule (after the package's): {reason, ...detail} or null. */
+function exposureRuleSkip({st,r,T,views,rule,cfg,limit,pause,known,dayLoss}){
+ const t=r.at;
+ const active=views.filter(x=>x.at<=t&&t<x.exitAt&&!(x.runnerAt!=null&&x.runnerAt<=t));
+ const n=Number(rule.maxSameSide)||0;
+ if(n>0){
+  const deep=active.some(x=>Array.isArray(x.fillTimes)&&x.fillTimes.length>=2&&x.fillTimes[1]<=t);
+  const deepCap=Number(cfg.maxOpenWhenAdding)||0,eff=deep&&deepCap>0?Math.min(n,deepCap):n;
+  if(active.filter(x=>x.direction===r.direction).length>=eff)return {reason:'ALT_MAX_SAME_SIDE'};
+ }
+ const d=Number(rule.blockSideDepth)||0;
+ if(d>0&&active.some(x=>x.direction===r.direction&&Array.isArray(x.fillTimes)&&x.fillTimes.length>=d&&x.fillTimes[d-1]<=t))return {reason:'ALT_SIDE_DEPTH'};
+ if(pause!==null||limit!==null){
+  const list=known();
+  if(pause!==null){const u=list.reduce((a,x)=>a+unrealOf(x.st,x.asOf),0);if(u<=pause+1e-9)return {reason:'ALT_SOFT_PAUSE',unrealizedUSD:r4(u)}}
+  if(limit!==null){
+   const day=dayLoss(),openW=list.reduce((a,x)=>a+ladderWorstLossUSD(x.st,x.asOf),0),newW=ladderWorstLossUSD(st,null);
+   if(day+openW+newW>limit+1e-9)return {reason:'ALT_BUDGET',dayLossUSD:r4(day),openWorstUSD:r4(openW),newWorstUSD:r4(newW),limitUSD:r4(limit)};
+  }
+ }
+ return null;
+}
+const dayStartOf=day=>Date.parse(`${day}T00:00:00Z`)-KST_MS;
+/** Front and back halves: from `from` to `to`, cut at the KST midnight nearest the middle (no day split). */
+export function exposurePeriod(from,to){
+ const f=num(from),t=num(to);
+ if(f===null||t===null||!(t>f))return null;
+ const mid=Math.min(t,Math.max(f,Math.round(((f+t)/2+KST_MS)/DAY)*DAY-KST_MS));
+ return {from:f,to:t,mid,fromDay:kstDay(f),midDay:kstDay(mid),toDay:kstDay(t),days:Math.round((dayStartOf(kstDay(t))-dayStartOf(kstDay(f)))/DAY)+1,
+  frontDays:Math.round((mid-dayStartOf(kstDay(f)))/DAY),backDays:Math.round((dayStartOf(kstDay(t))-mid)/DAY)+1};
+}
+/** Account value curve [{t, eq}] -> the largest fall below the running peak from `start` (the peak starts at the value there)
+ * to `end` (USD ≤ 0). */
+export function curveDrawdownUSD(curve,capitalUSD,start=-Infinity,end=Infinity){
+ let i=0,v=capitalUSD;
+ while(i<curve.length&&curve[i].t<=start){v=curve[i].eq;i++}
+ let peak=v,dd=0;
+ for(;i<curve.length&&curve[i].t<=end;i++){const e=curve[i].eq;if(e>peak)peak=e;if(e-peak<dd)dd=e-peak}
+ return dd;
+}
+/** KST days from fromDay to toDay: the value at the day's start and end (the last curve point at or before it; the capital
+ * before the first) and the change, also as % of the day's start value. */
+export function curveDays(curve,capitalUSD,fromDay,toDay){
+ const out=[];let i=0,v=capitalUSD;
+ const at=b=>{while(i<curve.length&&curve[i].t<=b){v=curve[i].eq;i++}return v};
+ if(!fromDay||!toDay)return out;
+ for(let d=dayStartOf(fromDay);d<=dayStartOf(toDay);d+=DAY){
+  const s=at(d),e=at(d+DAY);
+  out.push({day:kstDay(d),start:d,startUSD:r4(s),changeUSD:r4(e-s),pct:s>0?+((e-s)/s*100).toFixed(2):null});
+ }
+ return out;
+}
+/** Metrics of one exposure run in [start, end) (trades by entry, blocked signals by their time, the curve and the days by
+ * time): 1 the worst trade, 2 the intraday drawdown (5m closes, unrealized included), 3 the worst KST day (% of the day's
+ * start value), 4 net / PF / trades, 5 the blocked entries and adds with what they made in the independent replay (forgone
+ * profit and avoided loss apart), 6 trades that reached step 3 / 4; vsPackage: trades only one of the two took. */
+export function exposureWindowMetrics(run,{start=-Infinity,end=Infinity,curveStart=start,days=[],indepByKey=new Map(),packageRows=null}={}){
+ const C=run.capitalUSD,inW=at=>at>=start&&at<end;
+ const rows=run.rows.filter(r=>inW(r.at));
+ const s=summarizeReplay(rows,{capitalUSD:C});
+ const closed=rows.filter(r=>!r.open&&r.reason!=='OPEN');
+ const isClosed=r=>r&&!r.open&&r.reason!=='OPEN';
+ const pnl=list=>{let forgone=0,avoided=0,open=0;for(const v of list){if(v===null){open++;continue}if(v>0)forgone+=v;else avoided-=v}return {forgoneProfitUSD:r2(forgone),avoidedLossUSD:r2(avoided),open}};
+ const be=run.blocked.filter(b=>inW(b.at));
+ const addRows=rows.filter(r=>r.addsStopped);
+ const dd=curveDrawdownUSD(run.curve,C,curveStart,end);
+ const dayList=days.filter(d=>d.start>=(Number.isFinite(start)?dayStartOf(kstDay(start)):-Infinity)&&d.start<end);
+ const worst=dayList.reduce((m,d)=>d.pct!==null&&(!m||d.pct<m.pct)?d:m,null);
+ const out={trades:s.trades,wins:s.wins,winRatePct:s.winRatePct,netUSD:s.netUSD,profitFactor:s.profitFactor,feeUSD:s.feeUSD,fundingUSD:s.fundingUSD,open:s.open,
+  finalLines:s.finalLines+s.emergencyStops,finalLineLossUSD:s.finalLineLossUSD,
+  maxLossUSD:s.maxLossUSD,maxLossPct:s.maxLossPctOfCapital??null,
+  intradayMddUSD:r2(dd),intradayMddPct:pctOf(dd,C),
+  worstDay:worst?{day:worst.day,usd:r2(worst.changeUSD),pct:worst.pct}:null,days:dayList.length,
+  closedMddUSD:s.maxDrawdownUSD,closedMddPct:s.maxDrawdownPctOfCapital??null,
+  step3:closed.filter(r=>r.filled>=3).length,step4:closed.filter(r=>r.filled>=4).length,
+  blockedEntries:{n:be.length,...pnl(be.map(b=>{const x=indepByKey.get(b.key);return isClosed(x)?x.net:null}))},
+  blockedAdds:{trades:addRows.length,skippedSteps:addRows.reduce((a,r)=>a+(r.addsStopped.skippedSteps||0),0),
+   ...pnl(addRows.map(r=>{const x=indepByKey.get(rowKey(r));return isClosed(x)&&isClosed(r)?x.net-r.net:null}))}};
+ if(packageRows){
+  const pk=packageRows.filter(r=>inW(r.at)&&isClosed(r)),mine=new Set(closed.map(rowKey)),theirs=new Set(pk.map(rowKey));
+  const only=(list,other)=>{const l=list.filter(r=>!other.has(rowKey(r)));return {n:l.length,netUSD:r2(l.reduce((a,r)=>a+r.net,0))}};
+  out.vsPackage={altOnly:only(closed,theirs),packageOnly:only(pk,mine)};
+ }
+ return out;
+}
+/** The alternatives of the exposure comparison on the real-account package (keys as the user named them). */
+export function exposureAltSpecs(base,{budgetPcts=EXPOSURE_DEFAULTS.budgetPcts,softPausePcts=EXPOSURE_DEFAULTS.softPausePcts}={}){
+ return [
+  {key:'size07',label:'1건 크기 0.7배 (공정 기준)',cfg:{...base,budgetMult:0.7},rule:{},
+   def:'모든 사다리 예산 ×0.7(종목당 상한 1/capShare 그대로, 단계·간격·선 비율 같음). 진입 규칙은 현행 그대로. 현행 숏 0.5배 위에 0.7배.'},
+  {key:'maxSide2',label:'같은 방향 최대 2종목',cfg:base,rule:{maxSameSide:2},
+   def:'같은 방향 활성 포지션(러너 제외)이 2개면 같은 방향 신규 진입 보류(2단계 이상 사다리가 있을 때는 현행과 같이 min(2, 추매 중 2)). 추매는 그대로.'},
+  {key:'deep3BlockSide',label:'같은 방향 3단계 체결 중 신규 차단',cfg:base,rule:{blockSideDepth:3},
+   def:'최초 진입=1단계. 같은 방향 포지션(러너 제외) 중 3단계가 체결된 것이 있으면(3단계 체결 봉 시작 시각부터 청산까지) 같은 방향 신규 진입 보류. 추매는 그대로.'},
+  {key:'deep4BlockSide',label:'같은 방향 4단계 체결 중 신규 차단',cfg:base,rule:{blockSideDepth:4},
+   def:'deep3BlockSide와 같고 기준이 4단계 체결(현행 마지막 단계) 직후부터.'},
+  {key:'maxSide2Deep3',label:'같은 방향 2종목 + 3단계 차단',cfg:base,rule:{maxSameSide:2,blockSideDepth:3},
+   def:'maxSide2와 deep3BlockSide를 함께 적용.'},
+  ...budgetPcts.map(x=>({key:`budgetEntry${x}`,label:`손실 예산 ${x}% (신규만)`,cfg:base,rule:{budgetPct:x},
+   def:`D + ΣR + W_new > 자본의 ${x}%이면 그 신규 진입 보류(식은 exposure.budget). 추매는 그대로.`})),
+  ...budgetPcts.map(x=>({key:`budgetEntryAdd${x}`,label:`손실 예산 ${x}% (신규+추매)`,cfg:base,rule:{budgetPct:x,budgetAdds:true},
+   def:`budgetEntry${x}에 더해 추매 봉 시작에 D + ΣR > 자본의 ${x}%이면 그 추매 보류, 그 사다리는 이후 단계 추매 중단(체결분으로 평단·수량·익절·최종선·24시간 재계산).`})),
+  ...softPausePcts.map(x=>({key:`softPause${x}`,label:`미실현 −${x}% 이하 신규 보류`,cfg:base,rule:{softPausePct:x},
+   def:`열린 포지션 미실현 손익 합계(직전 확정 5분봉 종가, 수수료 제외, 러너 포함)가 자본의 −${x}% 이하인 동안 신규 진입 보류(참고안).`})),
+ ];
+}
+/** The judge table: 1~3 (worst trade, intraday drawdown, worst day) first against the package, then the ones whose intraday
+ * drawdown cut is at least similarDdShare of size07's compare their net with size07's; the same again on the back half. */
+export function judgeExposure(rows,{similarDdShare=EXPOSURE_DEFAULTS.similarDdShare}={}){
+ const P=rows.find(r=>r.key==='package'),R=rows.find(r=>r.key==='size07');
+ if(!P||!R)return {rows:[],winners:[]};
+ const cmp=(a,b)=>!(Number.isFinite(a)&&Number.isFinite(b))?'na':a>b+1e-6?'better':a<b-1e-6?'worse':'same';
+ const judge=(w,p,ref)=>{
+  const risk={maxLoss:cmp(w.maxLossUSD,p.maxLossUSD),intradayMdd:cmp(w.intradayMddUSD,p.intradayMddUSD),worstDay:cmp(w.worstDay?.pct??0,p.worstDay?.pct??0)};
+  const worse=Object.values(risk).includes('worse'),riskPass=!worse&&risk.intradayMdd==='better';
+  const cut=x=>p.intradayMddUSD<0?1-x.intradayMddUSD/p.intradayMddUSD:null;
+  const ddCut=cut(w),refCut=cut(ref);
+  const similar=riskPass&&(refCut===null||refCut<=0||(ddCut!==null&&ddCut>=similarDdShare*refCut-1e-9));
+  const netAbove=w.netUSD>ref.netUSD+1e-9;
+  return {risk,riskPass,ddCutPct:ddCut===null?null:+(ddCut*100).toFixed(1),refDdCutPct:refCut===null?null:+(refCut*100).toFixed(1),similar,
+   netUSD:w.netUSD,refNetUSD:ref.netUSD,netKeepPct:p.netUSD>0?+(w.netUSD/p.netUSD*100).toFixed(1):null,netAboveRef:netAbove,
+   code:worse?'RISK_WORSE':!riskPass?'NO_RISK_GAIN':!similar?'RISK_GAIN_SMALL':!netAbove?'NET_NOT_ABOVE_REF':'BETTER_THAN_REF'};
+ };
+ const KO={RISK_WORSE:'위험 지표 악화',NO_RISK_GAIN:'장중 낙폭 개선 없음',RISK_GAIN_SMALL:'장중 낙폭 감소가 0.7배보다 작음',NET_NOT_ABOVE_REF:'0.7배 이하 순수익',BETTER_THAN_REF:'0.7배보다 우세'};
+ const out=rows.map(r=>{
+  if(r.key==='package')return {key:r.key,label:r.label,verdict:'BASE',verdictKo:'현행'};
+  if(r.key==='size07')return {key:r.key,label:r.label,verdict:'REF',verdictKo:'기준(0.7배)'};
+  const all=judge(r.all,P.all,R.all),back=judge(r.back,P.back,R.back);
+  const verdict=all.code!=='BETTER_THAN_REF'?all.code:back.code==='BETTER_THAN_REF'?'BETTER_THAN_REF':'BACK_NOT_HELD';
+  return {key:r.key,label:r.label,verdict,verdictKo:verdict==='BACK_NOT_HELD'?`뒤쪽 미유지(${KO[back.code]})`:verdict==='BETTER_THAN_REF'?'0.7배보다 우세(뒤쪽 유지)':KO[verdict],all,back};
+ });
+ return {rows:out,winners:out.filter(r=>r.verdict==='BETTER_THAN_REF').map(r=>r.key)};
+}
+/** The exposure comparison of one report: the package, size07 and every alternative over the same signals, bars and capital. */
+export function buildExposureReport({signals,bars,barsFor=null,base,capitalUSD,now,packageRows,rawRows=[],size07Rows=null,options={},onRun=null}){
+ const o={...EXPOSURE_DEFAULTS,...options};
+ const C=pos(capitalUSD)??replayCapitalUSD(base);
+ const first=(Array.isArray(signals)?signals:[]).reduce((m,s)=>Number(s.at)<m?Number(s.at):m,Infinity);
+ const period=exposurePeriod(first,now);
+ if(!period||!C)return {ok:false,reason:'NO_PERIOD'};
+ const indepByKey=new Map(rawRows.map(r=>[rowKey(r),r]));
+ const specs=[{key:'package',label:'현행',cfg:base,rule:{},def:'실계좌 패키지 그대로(같은 신호·같은 봉).'},...exposureAltSpecs(base,o)];
+ const same=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&JSON.stringify(a)===JSON.stringify(b);
+ // One run at a time, its metrics taken and the run let go (the package's rows are kept for vsPackage).
+ let pkgRows=null;const consistency={packageRowsMatch:null,size07RowsMatch:null};
+ const rows=specs.map(sp=>{
+  const run=runExposureReplay(signals,bars,sp.cfg,{rule:sp.rule,capitalUSD:C,now,barsFor});
+  if(sp.key==='package'){pkgRows=run.rows;consistency.packageRowsMatch=same(run.rows,packageRows)}
+  if(sp.key==='size07'&&size07Rows)consistency.size07RowsMatch=same(run.rows,size07Rows);
+  const days=curveDays(run.curve,C,period.fromDay,period.toDay);
+  const m=(start,end,curveStart)=>exposureWindowMetrics(run,{start,end,curveStart,days,indepByKey,packageRows:sp.key==='package'?null:pkgRows});
+  const out={key:sp.key,label:sp.label,group:sp.key==='package'?'BASE':sp.key==='size07'?'REF':sp.rule.budgetPct?'BUDGET':sp.rule.softPausePct?'PAUSE':'ENTRY',
+   all:m(-Infinity,Infinity,-Infinity),front:m(-Infinity,period.mid,-Infinity),back:m(period.mid,Infinity,period.mid),
+   skipped:run.skipped,addBlocks:run.addBlocks.length};
+  // Memory marks only (the scheduler's peak tracker): the run is still reachable here, its rows / curve at their largest.
+  if(typeof onRun==='function')try{onRun(sp.key)}catch{}
+  return out;
+ });
+ const steps=base.steps,sumSteps=steps.reduce((a,b)=>a+b,0),cap=base.capShare>0?1/base.capShare:Infinity;
+ const worstPct={};
+ for(const side of ['LONG','SHORT']){
+  worstPct[side]={};
+  for(const g of ['B','B+','A','A+','S']){
+   const mult=Math.min((Number(base.scoreTierMults?.[g])||1)*(side==='SHORT'?packageShortMult(base):1),cap),M=REPLAY_BASE_BUDGET_USD*mult;
+   const w=ladderWorstLossUSD({lev:base.leverage,fee:base.takerRate,cfg:base,steps,unitM:M/sumSteps,plannedMarginUSD:M,linePct:base.finalLineRoePct,fullLinePct:base.finalLineRoePct});
+   worstPct[side][g]=pctOf(w,C);
+  }
+ }
+ const judge=judgeExposure(rows,{similarDdShare:o.similarDdShare});
+ return {ok:true,capitalUSD:C,
+  period:{...period,midKst:`${period.midDay} 00:00 KST`},
+  baseline:{config:{steps:[...steps],capShare:base.capShare,maxMarginPct:base.maxMarginPct??null,shortSizeMult:packageShortMult(base),sessionEuMult:base.sessionEuMult,
+   scoreTierMults:{...base.scoreTierMults},minScore:base.minScore,blockBShort:base.blockBShort,maxOpen:base.maxOpen,maxSameSide:base.maxSameSide,maxOpenWhenAdding:base.maxOpenWhenAdding,
+   finalLineRoePct:base.finalLineRoePct,leverage:base.leverage,adaptiveLeverage:base.adaptiveLeverage,tpNetPct:base.tpNetPct,partialPct:base.partialTrail?base.partialPct:null,trailPct:base.partialTrail?base.trailPct:null,
+   maxHoldMin:base.maxHoldMin,fullStepMaxHoldMin:base.fullStepMaxHoldMin,symbolLossCooldownMin:base.symbolLossCooldownMin,symbolDailyMaxLosses:base.symbolDailyMaxLosses},
+   signals:Array.isArray(signals)?signals.length:0},
+  budget:{pcts:[...o.budgetPcts],softPausePcts:[...o.softPausePcts],
+   reserveRiskUSD:'실행기 reserveRiskUSD (scalp_executor #ladderPlan → scalp_ladder ladderReserve) = M×FL% + M×lev×(2×taker + reservePct): M = 계획한 모든 단계 증거금(남은 예약 추매 포함), FL = 최종선 75%, taker 0.06%(진입·청산 2회), reservePct = 스프레드 1bp + 슬리피지 2bp + 펀딩 1회 0.01% = 0.04%. 진입 때 한 번 계산하고 단계가 체결돼도 바뀌지 않음(체결분 수수료는 이 안에 있고 따로 더하지 않음). 러너(부분익절 뒤)는 0, 추매가 멈춘(STOPPED) 사다리는 열린 증거금으로 다시 계산(ladderHeldRisk). 당일 실현 손익은 청산된 거래만이라 겹치지 않음. 같은 구조의 실행기 OPEN_RISK_LIMIT(오늘 실현 손실 + 열린 reserve 합 + 새 reserve ≤ 순자산 × dailyLossPct)는 실계좌 사다리 진입에는 적용되지 않음(2026-12-01 승인).',
+   formula:'예산 = D + ΣR + W_new ≤ X% × 정규화 자본. D = max(0, −(판단 5분봉 시작 T 전에 청산이 끝난 같은 KST 날짜 거래의 순손익 합, 수수료·펀딩 포함)). R = T에 열려 있던 포지션마다(그 봉에서 청산된 것 포함, T 직전 상태) 위 reserveRiskUSD 식 — 추매 남은 사다리는 계획 전체 M, 추매 멈춘 사다리는 체결 증거금, 러너 0. W_new = 새 사다리 계획 전체 M의 같은 식. 체결된 부분의 손실·수수료는 R 안에서만, 청산된 거래는 D에서만 셉니다(중복 없음). 펀딩은 reservePct의 1회분만.',
+   addRule:'budgetEntryAdd: 추매가 체결될 봉의 시작 T에 D + ΣR > X%면 그 추매 보류. 남은 예약 추매는 이미 그 사다리의 R 안에 있어 추매 자체가 더하는 최악 손실은 0(이중 합산 없음). 그래서 진입 때 예산을 통과한 사다리의 추매는 그 뒤 손실이 예약분을 넘는 청산(갭) 외에는 보류되지 않음(D + ΣR은 진입 외에는 늘지 않음). 진입 봉 안의 추매는 진입 판정으로 갈음. 보류 시 그 단계와 이후 단계 추매 중단(실행기 STOPPED와 같이 평단·수량·익절가·최종선은 체결분 기준, 24시간 상한 유지, 모든 단계를 채우지 않아 8시간 상한 없음).',
+   fullLadderWorstPct:worstPct,
+   why:'X 근거: 사다리 1개를 최종선까지 다 채워 잃는 값(위 식)이 자본 대비 롱 A 24.5%·A+/S 30.6%·숏 A 12.3%(fullLadderWorstPct). 10·15%는 작은 사다리만 1개씩, 25%는 롱 A 사다리 1개, 40%는 롱 A+ 1개와 작은 숏 1개 정도가 들어가는 수준.'},
+  definitions:Object.fromEntries(specs.map(sp=>[sp.key,sp.def])),
+  metrics:{capital:`정규화 자본 $${C.toFixed(2)} (A급 사다리 $100 ÷ 종목당 ${base.maxMarginPct}%×${base.capShare})`,
+   maxLoss:'1 최대 1건 손실: 청산 거래 순손익 최솟값(USD, 자본 대비 %)',
+   intradayMdd:'2 장중 최대 낙폭: 5분봉 마감마다 자본 + 청산 거래 순손익 + 열린 포지션 평가(종가, 지불 수수료·펀딩·부분익절 반영)의 고점 대비 최대 하락(USD, 자본 대비 %). closedMdd는 기존 청산 기준 MDD',
+   worstDay:'3 최악의 하루: KST 하루 끝 평가 − 시작 평가(같은 곡선), 당일 시작 평가 대비 %',
+   net:'4 순손익·PF·거래 수: 청산 거래(수수료·펀딩 차감, 열린 거래 제외)',
+   blocked:'5 막힌 진입: 현행 규칙은 통과했지만 비교안 규칙에 막힌 신호 수와 그 신호의 독립 재생(다른 포지션 무관, 현행 설정) 순손익 — 양수 합 = 포기한 수익, 음수 합 = 피한 손실. 막힌 추매: 추매가 멈춘 거래 수·건너뛴 단계 수와 (추매를 다 했을 독립 재생 − 실제) 순손익 차이',
+   steps:'6 3·4단계: 청산 거래 중 3단계 이상·4단계 이상 체결',
+   halves:`앞/뒤: 첫 신호 ~ ${period.midDay} 00:00 KST / 그 뒤 ~ 보고 시각 (거래·막힌 신호는 진입 시각, 낙폭·하루는 시각으로 나눔; 뒤쪽 낙폭 고점은 경계 시점 평가부터)`},
+  consistency,
+  rows,
+  judge:{rule:`1~3(최대 1건·장중 낙폭·최악 하루)이 현행보다 나쁘지 않고 장중 낙폭이 줄어든 안 중, 장중 낙폭 감소율이 0.7배 감소율의 ${Math.round(o.similarDdShare*100)}% 이상인 안끼리 순손익을 0.7배와 비교; 뒤쪽 절반에서도 같은 조건을 다시 충족해야 '우세'`,
+   similarDdShare:o.similarDdShare,...judge}};
+}
+const pctTxt=v=>v===null||v===undefined||!Number.isFinite(Number(v))?'—':`${Number(v)<0?'−':''}${Math.abs(Number(v)).toFixed(1)}%`;
+const usdTxt=v=>`${Number(v)>=0?'+':'−'}$${Math.abs(Number(v)||0).toFixed(1)}`;
+/** The second Telegram message (v7): the exposure comparison and its judge, Korean, one line per alternative. */
+export function formatExposureTelegram(report){
+ const x=report?.exposure;
+ if(!x?.ok||!Array.isArray(x.rows)||!x.rows.length)return '';
+ const c=x.baseline?.config||{},p=x.period||{},J=new Map((x.judge?.rows||[]).map(r=>[r.key,r]));
+ const md=d=>String(d||'').slice(5).replace('-','/');
+ const prev=d=>kstDay(dayStartOf(d)-1);
+ const tiers=c.scoreTierMults?['B','B+','A','A+','S'].map(g=>`${g}${c.scoreTierMults[g]}`).join('/'):'—';
+ const lines=[
+  `🧪 [백테스트 비교안] ${report.dayKst||''} · 실계좌 패키지 · ${p.days??'—'}일 (앞 ${md(p.fromDay)}~${md(prev(p.midDay))} · 뒤 ${md(p.midDay)}~${md(p.toDay)})`,
+  `• 기준선: ${Array.isArray(c.steps)?c.steps.join('·'):'—'} · 숏 ${c.shortSizeMult}x · 동시 ${c.maxOpen}(추매 중 ${c.maxOpenWhenAdding}) · 같은 방향 ${c.maxSameSide} · 등급 ${tiers} · capShare ${c.capShare} · 자본 $${Number(x.capitalUSD).toFixed(2)}${report.codeVersion?` · 코드 ${report.codeVersion}`:''}`,
+  '• 순서: 거래·순손익·PF | ①최대1건 ②장중낙폭 ③최악하루 | 뒤쪽 ②·순손익·3/4단계 | 막힌 진입(포기/피함) → 판정',
+  '━━━━━━━━━━━━━━━━━━',
+ ];
+ for(const r of x.rows){
+  const a=r.all||{},b=r.back||{},j=J.get(r.key);
+  const blk=a.blockedEntries?.n?` | 막힘 ${a.blockedEntries.n}(${usdTxt(a.blockedEntries.forgoneProfitUSD)}/${usdTxt(-a.blockedEntries.avoidedLossUSD)})`:'';
+  const adds=a.blockedAdds?.trades?` · 추매중단 ${a.blockedAdds.trades}`:'';
+  lines.push(`• ${r.label}: ${a.trades}건 ${usdTxt(a.netUSD)} PF ${Number(a.profitFactor)>=99?'∞':Number(a.profitFactor||0).toFixed(2)} | ①${pctTxt(a.maxLossPct)} ②${pctTxt(a.intradayMddPct)} ③${pctTxt(a.worstDay?.pct)} | 뒤 ${pctTxt(b.intradayMddPct)} ${usdTxt(b.netUSD)} ${b.step3??0}/${b.step4??0}${blk}${adds} → ${j?.verdictKo??'—'}`);
+ }
+ const w=x.judge?.winners||[];
+ lines.push(`• 판정: ${x.judge?.rule||''}`);
+ lines.push(`• 0.7배보다 우세(뒤쪽 유지): ${w.length?w.map(k=>x.rows.find(r=>r.key===k)?.label??k).join(' · '):'없음'}`);
+ if(x.consistency&&x.consistency.packageRowsMatch===false)lines.push('⚠️ 비교 재생의 현행이 패키지 결과와 다름 — 비교 결과를 쓰지 마세요');
+ return lines.join('\n');
+}
+/** Telegram's 4096-character limit: the text cut at line ends into parts of at most `max` (a longer line is cut). */
+export function splitTelegramText(text,max=4096){
+ const s=String(text||'');
+ if(s.length<=max)return s?[s]:[];
+ const out=[];let cur='';
+ for(let line of s.split('\n')){
+  while(line.length>max){if(cur){out.push(cur);cur=''}out.push(line.slice(0,max));line=line.slice(max)}
+  if(cur&&cur.length+1+line.length>max){out.push(cur);cur=line}else cur=cur?`${cur}\n${line}`:line;
+ }
+ if(cur)out.push(cur);
+ return out;
+}
+
+// ---- Loss-day comparison A / B / C / V8 (v10): replay comparison only, executors never read it ------------------------------
+/** newPeriodFromKst: nominal KST date boundary after the 11-16~12-09 study; conditionLockedAtKst: exact KST timestamp when the
+ * comparison rules were locked (only KST days observed from 00:00 to 24:00 strictly after this timestamp count as complete days
+ * for new-period judgment); lossPcts: day-loss thresholds (% of day-start equity); worstDays: worst N complete days averaged;
+ * unitMult: B/C factor applied once after the per-symbol cap. */
+export const ABC_DEFAULTS=Object.freeze({
+ newPeriodFromKst:'2026-12-10',
+ conditionLockedAtKst:'2026-12-10T10:00:00+09:00',
+ lossPcts:Object.freeze([3,5]),
+ worstDays:3,
+ unitMult:0.7,
+});
+/** Explicit disclosure of which testnet v8 rules are simulated vs unsimulated due to missing historical Crime/News/CVD logs. */
+export const V8_COVERAGE=Object.freeze({
+ simulated:Object.freeze([
+  '사다리 단계 [1, 2, 3, 6] 단위 (현행 [2, 2, 4, 6] 대비 후반 집중)',
+  '보유 상한 16시간 / 4단계 완주 후 4시간 (현행 24시간 / 8시간)',
+  '반익절 20% · 트레일링 0.4% · 러너 2시간 (현행 30% · 0.5%)',
+  '2단계부터 역방향 5분봉 추매 지연 (delayMinStep=2, 현행 3단계부터)',
+  '숏 급변 폭 3.5% 미만 제외 (shortMinMovePct=3.5, 급변 폭 누락 숏은 유지)',
+  '4단계 완주 후 최종선 −60% ROE (fullStepFinalLineRoePct=60, 현행 −75%)',
+  '동일 시작 자본·실계좌 포트폴리오 한도(동시 3·같은 방향 3·추매 중 2)·숏 0.5배 기준선 위 비교',
+ ]),
+ unsimulated:Object.freeze([
+  '크라임 레이더(crimeGuardMode=block) 신규·3/4단계 추매 차단 — 과거 크라임 레이더 스냅샷 미기록으로 재생 누락',
+  '뉴스·상장 카탈리스트 가드(catalystGuard) — 과거 추매 시점 뉴스 스냅샷 부족으로 재생 누락',
+  '2~4단계 추매 지연의 실시간 5분봉 CVD 조건 — 과거 5분봉 OHLCV만 기록되어 역방향 5분봉 조건만 재현',
+ ]),
+});
+const DAY_RE=/^\d{4}-\d{2}-\d{2}$/;
+/** Build the testnet v8 comparison config normalized onto the same starting capital and live portfolio rules as `base`. */
+export function v8ComparisonConfig(base,testnetCfg=null){
+ const tn=testnetCfg||defaultReplayPackages().testnet;
+ return {
+  ...base,
+  name:'v8',
+  steps:[...(Array.isArray(tn?.steps)&&tn.steps.length>=2?tn.steps:[1,2,3,6])],
+  partialTrail:tn?.partialTrail!==false,
+  partialPct:num(tn?.partialPct)??20,
+  trailPct:num(tn?.trailPct)??0.4,
+  runnerMaxHoldMin:num(tn?.runnerMaxHoldMin)??120,
+  maxHoldMin:num(tn?.maxHoldMin)??960,
+  fullStepMaxHoldMin:num(tn?.fullStepMaxHoldMin)??240,
+  delayAdverse:tn?.delayAdverse!==false,
+  delayMinStep:num(tn?.delayMinStep)??2,
+  shortMinMovePct:num(tn?.shortMinMovePct)??3.5,
+  fullStepFinalLineRoePct:pos(tn?.fullStepFinalLineRoePct)??60,
+ };
+}
+/** C's signals (v10): re-run full signal selection with rsiExtremeOff=true so total score, eligibility, grade, sizing AND
+ * subsequent entries freed by per-symbol cooldown release are all recomputed. Diagnostics also compare against A's list. */
+export function selectRsiOffSignals(records,cfg,aSignals,{cooldownMs=DAILY_BACKTEST_DEFAULTS.cooldownMs,maxSignals=DAILY_BACKTEST_DEFAULTS.maxSignals}={}){
+ const cfgC={...cfg,rsiExtremeOff:true},aKeys=new Map((Array.isArray(aSignals)?aSignals:[]).map(s=>[s.key,s]));
+ const dropped={},methods={EVIDENCE:0,SAVED_BREAKDOWN:0,UNSCORABLE:0},transitions={};
+ let gradeChanged=0,rsiPositive=0,rsiPtsSum=0,unscorableNearGate=0,savedBreakdown=0,savedBreakdownMatch=0,notHigher=true,keptFromA=0;
+ for(const rec of Array.isArray(records)?records:[]){
+  const k=sigKey(rec),a=aKeys.get(k);
+  if(!a)continue;
+  const p=prepareReplaySignal(rec,cfgC);
+  const rsi=p.ok?{pts:p.sig.rsiPts,method:p.sig.rescore}:replayRsiExtremePts(rec,cfgC);
+  methods[rsi.method]=(methods[rsi.method]||0)+1;
+  if(rsi.pts>0){rsiPositive++;rsiPtsSum+=rsi.pts}
+  const saved=num(rec?.score?.breakdown?.rsiExtreme);
+  if(saved!==null&&rec.evidence){savedBreakdown++;if(saved===rsi.pts)savedBreakdownMatch++}
+  if(rsi.method==='UNSCORABLE'&&Number(a.score)<Number(cfg.minScore)+5)unscorableNearGate++;
+  if(!p.ok){dropped[p.reason]=(dropped[p.reason]||0)+1;continue}
+  if(!(p.sig.score<=a.score))notHigher=false;
+  if(p.sig.grade!==a.grade){gradeChanged++;const t=`${a.grade}→${p.sig.grade}`;transitions[t]=(transitions[t]||0)+1}
+  keptFromA++;
+ }
+ const re=selectReplaySignals(records,cfgC,{cooldownMs,maxSignals});
+ const out=re.signals;
+ const released=out.filter(s=>!aKeys.has(s.key));
+ for(const s of released)if(s.scoreFull!=null&&!(s.score<=s.scoreFull))notHigher=false;
+ const cooldownReleased=released.length;
+ return {signals:out,stats:{aSignals:aKeys.size,kept:out.length,keptFromA,dropped,droppedTotal:Object.values(dropped).reduce((x,y)=>x+y,0),gradeChanged,transitions,
+  rsiPositive,avgRsiPts:rsiPositive?+(rsiPtsSum/rsiPositive).toFixed(2):0,methods,unscorable:methods.UNSCORABLE,unscorableNearGate,
+  savedBreakdown,savedBreakdownMatch,cooldownReleased,includesCooldownReleased:true,noNewSignal:cooldownReleased===0,scoreNeverHigher:notHigher}};
+}
+/** KST days fromDay..toDay on an account value curve [{t, eq}] (5m closes): start = the value at the day's 00:00 KST (the last
+ * point at or before it; the capital before the first point) = the capital + everything before the day (closed net + the open
+ * positions' value, fees and funding paid): curveDays' startUSD. end = the value at 24:00, low = the lowest of the start and
+ * every 5m close inside the day. Exact numbers (no rounding); partialStart: observation began after 00:00 KST; partialEnd: day
+ * is not over at `now`; complete = !partialStart && !partialEnd. */
+export function curveDayStats(curve,capitalUSD,fromDay,toDay,{now=Infinity,observedFrom=-Infinity}={}){
+ const out=[];
+ if(!fromDay||!toDay||!Array.isArray(curve))return out;
+ let i=0,v=capitalUSD;
+ for(let d=dayStartOf(fromDay);d<=dayStartOf(toDay);d+=DAY){
+  while(i<curve.length&&curve[i].t<=d){v=curve[i].eq;i++}
+  const s=v;let low=s;
+  while(i<curve.length&&curve[i].t<=d+DAY){v=curve[i].eq;if(v<low)low=v;i++}
+  const partialStart=Number.isFinite(observedFrom)&&d<observedFrom;
+  const partialEnd=d+DAY>now;
+  const partial=partialStart||partialEnd;
+  out.push({day:kstDay(d),start:d,startUSD:s,endUSD:v,lowUSD:low,changeUSD:v-s,pct:s>0?(v-s)/s*100:null,lowPct:s>0?(low-s)/s*100:null,partial,partialStart,partialEnd,complete:!partial});
+ }
+ return out;
+}
+/** Loss days of curveDayStats rows (a segment's days): evaluated strictly on COMPLETE observation days (!d.partial) so ratios
+ * are `도달 일수 / 데이터가 완전한 관측 일수`. Separate intraday low (lowPct) and day-close (pct) counts + worstDays averages. */
+export function lossDayMetrics(days,{lossPcts=ABC_DEFAULTS.lossPcts,worstDays=ABC_DEFAULTS.worstDays,withDays=false}={}){
+ const list=Array.isArray(days)?days:[],complete=list.filter(d=>!d.partial),n=list.length,cn=complete.length,eps=1e-9;
+ const share=k=>cn?+(k/cn*100).toFixed(1):0;
+ const intraday={},close={};
+ for(const x of lossPcts){
+  const i=complete.filter(d=>d.lowPct!==null&&d.lowPct<=-x+eps),c=complete.filter(d=>d.pct!==null&&d.pct<=-x+eps);
+  intraday[x]={days:i.length,completeDays:cn,sharePct:share(i.length),ratioText:`${i.length}/${cn}`,list:i.map(d=>d.day)};
+  close[x]={days:c.length,completeDays:cn,sharePct:share(c.length),ratioText:`${c.length}/${cn}`,list:c.map(d=>d.day)};
+ }
+ const worst=(key)=>{const w=complete.filter(d=>d[key]!==null).sort((a,b)=>a[key]-b[key]).slice(0,worstDays);
+  return {n:w.length,avgPct:w.length?+(w.reduce((a,d)=>a+d[key],0)/w.length).toFixed(2):null,days:w.map(d=>({day:d.day,pct:+d[key].toFixed(2)}))}};
+ const out={days:n,completeDays:cn,partialDays:n-cn,intraday,close,worstClose:worst('pct'),worstIntraday:worst('lowPct')};
+ if(withDays)out.list=list.map(d=>({day:d.day,startUSD:r2(d.startUSD),endUSD:r2(d.endUSD),lowUSD:r2(d.lowUSD),pct:d.pct===null?null:+d.pct.toFixed(2),lowPct:d.lowPct===null?null:+d.lowPct.toFixed(2),...(d.partial?{partial:true,partialStart:d.partialStart===true,partialEnd:d.partialEnd===true}:{complete:true})}));
+ return out;
+}
+/** The rows of the comparison: A (real-account package), size07 (legacy pre-cap x0.7, reference), B (post-cap x0.7), C (B + RSI=0
+ * with full cooldown re-selection), and V8 (testnet v8 strategy rules on the same starting capital & live portfolio rules). */
+export function abcSpecs(base,{unitMult=ABC_DEFAULTS.unitMult,v8Cfg=null}={}){
+ const capX=base.capShare>0?+(1/base.capShare).toFixed(4):null;
+ const v8=v8Cfg||v8ComparisonConfig(base);
+ return [
+  {key:'A',label:'A 기준선 (v8 전)',cfg:base,signals:'A',
+   def:`실계좌 패키지 그대로: 사다리 ${base.steps.join('·')}, 등급 배수 ${['B','B+','A','A+','S'].map(g=>`${g} ${base.scoreTierMults?.[g]}`).join(' / ')}, 숏 ${packageShortMult(base)}배(등급 배수에 곱함), 사다리 예산 = $100 × 등급 × 숏 배수, 종목당 상한 1/capShare = ${capX}배(capShare ${base.capShare}).`},
+  {key:'size07',label:'size07 (상한 전 ×0.7, 참고)',cfg:{...base,budgetMult:0.7},signals:'A',
+   def:'기존 size07: 상한 적용 전 예산에 ×0.7(capShare 0.8→0.56과 같음). 상한에 걸리던 등급은 덜 줄어듦 — S 롱 1.4×0.7 = 0.98 ≤ 1.25 → 현행 1.25 대비 0.784배. 나머지 등급·숏은 0.7배.'},
+  {key:'B',label:`B 크기 ×${unitMult} (상한 후)`,cfg:{...base,postCapBudgetMult:unitMult},signals:'A',
+   def:`최종 사다리 예산(등급·숏 배수와 1/capShare 상한을 적용한 뒤)에 ×${unitMult}를 한 번만 곱함 → 첫 진입·각 추매 수량·증거금이 모든 등급(S 포함)·롱/숏에서 정확히 ${unitMult}배. 숏 0.5배·레버리지·단계·간격·최종선·진입 규칙은 A와 같음.`},
+  {key:'C',label:'C = B + RSI 극단 0점',cfg:{...base,postCapBudgetMult:unitMult},signals:'C',
+   def:`B에 더해 점수의 RSI 극단 항목(최대 5점)만 0점: 재생 총점 − 그 신호의 RSI 점수로 다시 채점해 최소 ${base.minScore}점·B급 숏 차단·등급·등급 크기·종목별 1시간 쿨다운 해제 후속 진입까지 다시 계산. 고래·CVD 등 다른 가감점은 그대로.`},
+  {key:'V8',label:'V8 (테스트넷 v8 규칙)',cfg:v8,signals:'V8',
+   def:`테스트넷 v8 규칙(사다리 ${v8.steps.join('·')}, 보유 ${Math.round(v8.maxHoldMin/60)}h/${Math.round(v8.fullStepMaxHoldMin/60)}h, 반익절 ${v8.partialPct}%·트레일 ${v8.trailPct}%, ${v8.delayMinStep}단계+ 역방향 5m 추매 지연, 숏 급변 <${v8.shortMinMovePct}% 제외, 4단계 후 최종선 −${v8.fullStepFinalLineRoePct}%)을 현행과 동일한 시작 자본·포트폴리오 한도·숏 ${packageShortMult(v8)}배 위에서 비교. 과거 크라임 레이더·뉴스·CVD 추매 지연은 미기록으로 누락.`},
+ ];
+}
+function firstCompleteDayAfter(ts){
+ if(!Number.isFinite(ts))return null;
+ const d=kstDay(ts),start=dayStartOf(d);
+ return ts<=start?d:kstDay(start+DAY);
+}
+/** The loss-day comparison of one report: A, size07, B, C and V8 side by side over the same bars, capital and period; per row
+ * the whole period, front / back halves (exposurePeriod), prior, and newPeriod (judging strictly complete KST days after
+ * conditionLockedAtKst). */
+export function buildAbcReport({aSignals,cSignals,cStats=null,v8Signals=null,v8Cfg=null,bars,barsFor=null,base,capitalUSD,now,packageRows=null,size07Rows=null,options={},onRun=null}){
+ const o={...ABC_DEFAULTS,...options};
+ const C=pos(capitalUSD)??replayCapitalUSD(base);
+ const first=(Array.isArray(aSignals)?aSignals:[]).reduce((m,s)=>Number(s.at)<m?Number(s.at):m,Infinity);
+ const period=exposurePeriod(first,now);
+ if(!period||!C)return {ok:false,reason:'NO_PERIOD'};
+ const newDay=DAY_RE.test(String(o.newPeriodFromKst||''))?String(o.newPeriodFromKst):null;
+ const newFrom=newDay?dayStartOf(newDay):null;
+ const lockStr=typeof o.conditionLockedAtKst==='string'&&o.conditionLockedAtKst.trim()?o.conditionLockedAtKst.trim():null;
+ const parsedLock=lockStr?Date.parse(lockStr):NaN;
+ const lockAt=Number.isFinite(parsedLock)?parsedLock:newFrom;
+ const firstCompleteNewDay=firstCompleteDayAfter(lockAt);
+ const newJudgeFrom=firstCompleteNewDay?dayStartOf(firstCompleteNewDay):newFrom;
+ const lossOpts={lossPcts:[...o.lossPcts],worstDays:o.worstDays};
+ const v8Config=v8Cfg||v8ComparisonConfig(base);
+ const v8List=Array.isArray(v8Signals)?v8Signals:(Array.isArray(aSignals)?aSignals.filter(s=>!(Number(v8Config.shortMinMovePct)>0&&isShortMoveConfirmedBelow(s,Number(v8Config.shortMinMovePct)))):[]);
+ const specs=abcSpecs(base,{...o,v8Cfg:v8Config});
+ const consistency={aRowsMatch:null,size07RowsMatch:null,bSameTrades:null,bBudgetExact:null,cIncludesCooldownReleased:cStats?.includesCooldownReleased??null,cScoreNeverHigher:cStats?.scoreNeverHigher??null,v8SameCapital:true};
+ const same=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&JSON.stringify(a)===JSON.stringify(b);
+ let aRows=null;
+ const rows=specs.map(sp=>{
+  const sigs=sp.signals==='C'?cSignals:sp.signals==='V8'?v8List:aSignals;
+  const run=runExposureReplay(sigs,bars,sp.cfg,{rule:{},capitalUSD:C,now,barsFor});
+  if(sp.key==='A'){aRows=run.rows;if(packageRows)consistency.aRowsMatch=same(run.rows,packageRows)}
+  if(sp.key==='size07'&&size07Rows)consistency.size07RowsMatch=same(run.rows,size07Rows);
+  if(sp.key==='B'&&aRows){
+   consistency.bSameTrades=same(run.rows.map(rowKey),aRows.map(rowKey));
+   consistency.bBudgetExact=consistency.bSameTrades&&run.rows.every((r,i)=>Math.abs(r.budgetUSD-o.unitMult*aRows[i].budgetUSD)<=1e-3&&Math.abs(r.marginUSD-o.unitMult*aRows[i].marginUSD)<=1e-3);
+  }
+  const dayStats=curveDayStats(run.curve,C,period.fromDay,period.toDay,{now,observedFrom:first});
+  const newDayStats=newFrom!==null?curveDayStats(run.curve,C,period.fromDay,period.toDay,{now,observedFrom:lockAt??newFrom}):dayStats;
+  const days=dayStats.map(d=>({day:d.day,start:d.start,startUSD:r4(d.startUSD),changeUSD:r4(d.changeUSD),pct:d.pct===null?null:+d.pct.toFixed(2)}));
+  const seg=(start,end,curveStart,withDays=false,srcDays=dayStats)=>{
+   const m=exposureWindowMetrics(run,{start,end,curveStart,days,packageRows:sp.key==='A'?null:aRows});
+   const {blockedEntries,blockedAdds,...rest}=m;
+   const dayFrom=Number.isFinite(start)?dayStartOf(kstDay(start)):-Infinity;
+   return {...rest,lossDays:lossDayMetrics(srcDays.filter(d=>d.start>=dayFrom&&d.start<end),{...lossOpts,withDays})};
+  };
+  const out={key:sp.key,label:sp.label,
+   all:seg(-Infinity,Infinity,-Infinity,true),front:seg(-Infinity,period.mid,-Infinity),back:seg(period.mid,Infinity,period.mid),
+   ...(newFrom!==null?{prior:seg(-Infinity,newFrom,-Infinity),newPeriod:seg(newFrom,Infinity,newFrom,false,newDayStats)}:{}),
+   skipped:run.skipped};
+  if(typeof onRun==='function')try{onRun(sp.key)}catch{}
+  return out;
+ });
+ const tierMults=['B','B+','A','A+','S'],cap=base.capShare>0?1/base.capShare:Infinity;
+ const budgets={};
+ for(const sp of specs){budgets[sp.key]={};for(const side of ['LONG','SHORT']){budgets[sp.key][side]={};for(const g of tierMults){
+  const m=(Number(sp.cfg.scoreTierMults?.[g])||1)*(side==='SHORT'?packageShortMult(sp.cfg):1);
+  const capped=Math.min(pos(sp.cfg.budgetMult)?m*sp.cfg.budgetMult:m,cap),x=pos(sp.cfg.postCapBudgetMult)?capped*sp.cfg.postCapBudgetMult:capped;
+  budgets[sp.key][side][g]=r4(REPLAY_BASE_BUDGET_USD*x);
+ }}}
+ const ratioTo=k=>Object.fromEntries(['LONG','SHORT'].map(side=>[side,Object.fromEntries(tierMults.map(g=>[g,budgets.A[side][g]>0?r4(budgets[k][side][g]/budgets.A[side][g]):null]))]));
+ const fmtDay=d=>`${d} 00:00 KST`;
+ const frontEndDay=kstDay(period.mid-1);
+ const newPeriodCompleteDays=rows[0]?.newPeriod?.lossDays?.completeDays??0;
+ return {ok:true,capitalUSD:C,unitMult:o.unitMult,lossPcts:[...o.lossPcts],worstDays:o.worstDays,
+  period:{...period,frontEndDay,midKst:fmtDay(period.midDay),newPeriodFromKst:newDay,newPeriodFrom:newFrom,
+   conditionLockedAtKst:lockStr,conditionLockedAt:Number.isFinite(lockAt)?lockAt:null,
+   firstCompleteNewDayKst:firstCompleteNewDay,newPeriodJudgeFrom:newJudgeFrom,
+   newPeriodStarted:newFrom!==null&&newFrom<=now,
+   newPeriodDays:newFrom!==null&&newFrom<=now?Math.round((dayStartOf(period.toDay)-newFrom)/DAY)+1:0,
+   newPeriodCompleteDays},
+  baseline:{config:{steps:[...base.steps],capShare:base.capShare,capMult:Number.isFinite(cap)?r4(cap):null,maxMarginPct:base.maxMarginPct??null,shortSizeMult:packageShortMult(base),
+   sessionEuMult:base.sessionEuMult,scoreTierMults:{...base.scoreTierMults},scoreTiers:{...base.scoreTiers},minScore:base.minScore,blockBShort:base.blockBShort,
+   maxOpen:base.maxOpen,maxSameSide:base.maxSameSide,maxOpenWhenAdding:base.maxOpenWhenAdding,finalLineRoePct:base.finalLineRoePct,leverage:base.leverage,adaptiveLeverage:base.adaptiveLeverage,
+   tpNetPct:base.tpNetPct,partialPct:base.partialTrail?base.partialPct:null,trailPct:base.partialTrail?base.trailPct:null,maxHoldMin:base.maxHoldMin,fullStepMaxHoldMin:base.fullStepMaxHoldMin},
+   signals:Array.isArray(aSignals)?aSignals.length:0},
+  v8Config:publicConfig(v8Config),
+  v8Coverage:V8_COVERAGE,
+  definitions:Object.fromEntries(specs.map(sp=>[sp.key,sp.def])),
+  budgets,ratios:{size07:ratioTo('size07'),B:ratioTo('B'),C:ratioTo('C'),V8:ratioTo('V8')},
+  rescore:cStats?{...cStats,cSignals:Array.isArray(cSignals)?cSignals.length:0}:null,
+  metrics:{
+   dayStart:`당일 시작 순자산 = 정규화 자본 $${C.toFixed(2)} + 전날 24:00 KST까지 누적 손익(청산 거래 순손익 + 그 시각 열린 포지션 평가손익, 지불한 수수료·펀딩 포함) — exposure curveDays의 startUSD와 같은 곡선·같은 값. 크기는 복리 없이 정규화 그대로.`,
+   intraday:`장중 −X% 도달일: 그 KST 날의 5분봉 마감마다 계좌 평가(자본 + 청산 순손익 + 열린 포지션 종가 평가)의 최저값이 당일 시작 순자산 대비 −X% 이하(미실현 포함). 표기 = 도달 일수 / 데이터가 완전한 관측 일수(00:00~24:00 KST 전체 관측일만, 시작 불완전일·진행 중 마지막 날 제외).`,
+   close:'마감 기준 −X% 손실일: (그 날 24:00 평가 − 시작) ÷ 시작 ≤ −X% (완전 관측일 분모 기준).',
+   worst:`최악 ${o.worstDays}일 평균: 완전 관측일 중 당일 시작 대비 장중 최저 수익률 하위 ${o.worstDays}일 평균(worstIntraday)과 일 마감 수익률 하위 ${o.worstDays}일 평균(worstClose)을 구분해 표시.`,
+   others:'최대 1건 손실·장중 최대 낙폭(5분봉 종가 평가, 미실현 포함)·최악 하루·순손익(수수료·펀딩 차감)·PF·거래 수·3/4단계 거래 수: exposure와 같은 정의, 거래는 진입 시각으로 구간을 나눔.',
+   segments:`전체(${period.fromDay}~${period.toDay}, 총 ${period.days}일) / 앞(${period.fromDay}~${frontEndDay}, ${period.frontDays}일) / 뒤(${period.midDay}~${period.toDay}, ${period.backDays}일) / 이전(~${newDay??'—'} 전) / 새 기간(조건 고정 ${lockStr??newDay??'—'}, 완전 관측 판정 ${firstCompleteNewDay??'—'}~)`},
+  consistency,
+  notes:[
+   'B·C의 크기 축소는 재생의 $100 정규화 크기에서만 계산 — 실제 거래소 최소 주문 수량·명목가 미만이 되는 작은 사다리(예: 숏 B급)는 실행기에서 건너뛰거나 단계가 줄 수 있음(재생 미반영).',
+   'C 재채점은 재생 총점에서 RSI 극단 점수를 뺀 값으로 최소 점수·B급 숏 차단·등급·주문 크기뿐 아니라 종목별 1시간 쿨다운이 풀려 들어오는 후속 진입(rescore.cooldownReleased)까지 다시 계산.',
+   'V8은 테스트넷 v8 규칙([1,2,3,6]·16h/4h·20%/0.4%·2단계+ 지연·숏 3.5%·4단계 후 −60%)을 현행과 같은 시작 자본·포트폴리오 한도·숏 0.5배에 적용해 공정 비교. 과거 크라임 레이더·뉴스·실시간 CVD 추매 지연은 미기록으로 누락(v8Coverage.unsimulated).',
+  ],
+  rows};
+}
+const pctTxt1=v=>v===null||v===undefined||!Number.isFinite(Number(v))?'—':`${Number(v)<0?'−':Number(v)>0?'+':''}${Math.abs(Number(v)).toFixed(1)}%`;
+/** The third Telegram message (v10): the loss-day comparison A / size07 / B / C / V8, Korean, per segment one line a row. */
+export function formatAbcTelegram(report){
+ const x=report?.abc;
+ if(!x?.ok||!Array.isArray(x.rows)||!x.rows.length)return '';
+ const c=x.baseline?.config||{},p=x.period||{},rs=x.rescore||{};
+ const md=d=>String(d||'').slice(5).replace('-','/');
+ const prev=d=>kstDay(dayStartOf(d)-1);
+ const Ls=x.rows[0]?.all?.lossDays?Object.keys(x.rows[0].all.lossDays.intraday):[],LsTxt=Ls.map(l=>`−${l}%`).join('·')||'—';
+ const tiers=c.scoreTierMults?['B','B+','A','A+','S'].map(g=>`${g}${c.scoreTierMults[g]}`).join('/'):'—';
+ const drop=rs.dropped||{};
+ const lockDisp=p.conditionLockedAtKst?p.conditionLockedAtKst.replace('T',' ').replace('+09:00',' KST'):(p.newPeriodFromKst?`${p.newPeriodFromKst} 00:00 KST`:'—');
+ const lines=[
+  `📉 [손실일 비교 A·B·C·V8] ${report.dayKst||''} · 동일 자본 $${Number(x.capitalUSD).toFixed(2)} · 총 ${p.days??'—'}일 (앞 ${md(p.fromDay)}~${md(prev(p.midDay))} ${p.frontDays??'—'}일 · 뒤 ${md(p.midDay)}~${md(p.toDay)} ${p.backDays??'—'}일)`,
+  `• A 기준선: ${Array.isArray(c.steps)?c.steps.join('·'):'—'} · 숏 ${c.shortSizeMult}x · 등급 ${tiers} · capShare ${c.capShare}(상한 ${c.capMult??'—'}배) · 동시 ${c.maxOpen}·같은 방향 ${c.maxSameSide}${report.codeVersion?` · 코드 ${report.codeVersion}`:''}`,
+  `• B: 상한 적용 후 최종 예산 ×${x.unitMult} → 모든 등급·롱숏 정확히 ${x.unitMult}배 · size07(참고): 상한 전 ×0.7 → S 롱 ${x.ratios?.size07?.LONG?.S ?? '—'}배`,
+  `• C: B + RSI 극단 0점 재채점(후속 진입 포함) — A ${rs.aSignals??'—'} → C ${rs.cSignals??'—'} (유지 ${rs.keptFromA??'—'} · 쿨다운 해제 후속 +${rs.cooldownReleased??0} · 탈락 ${rs.droppedTotal??0}: ${c.minScore}미만 ${drop.SCORE_BELOW_MINIMUM??0}/B숏 ${drop.B_GRADE_SHORT_BLOCKED??0} · 등급변경 ${rs.gradeChanged??0})`,
+  `• V8: 테스트넷 v8 재현([1·2·3·6]·16h/4h·20%/0.4%·2단계+5m지연·숏≥3.5%·4단계 후 −60%) | 누락: 크라임 레이더·뉴스 가드·CVD 추매지연(과거 미기록)`,
+  `• 조건 고정: ${lockDisp} · 새 기간 판정 = 완전 관측일만(${p.firstCompleteNewDayKst?`${md(p.firstCompleteNewDayKst)}~`:'—'}) · %는 KST 당일 시작 순자산 대비 5m 종가(미실현 포함)`,
+  `• 순서: 장중 ${LsTxt} (도달/완전) | 마감 ${LsTxt} | 최악 ${x.worstDays??ABC_DEFAULTS.worstDays}일 (장중/마감) | 최대1건·장중MDD | 순손익 PF 거래 4단계`,
+ ];
+ const seg=(title,key)=>{
+  const head=x.rows[0]?.[key];if(!head)return;
+  const hd=head.lossDays||{};
+  const tot=hd.days??0,comp=hd.completeDays??0,part=hd.partialDays??0;
+  lines.push('━━━━━━━━━━━━━━━━━━');
+  lines.push(`[${title} · 총 ${tot}일 · 완전 관측 ${comp}일${part?` (불완전 ${part}일 제외)`:''}]`);
+  for(const r of x.rows){
+   const w=r[key];if(!w)continue;
+   const d=w.lossDays||{},I=d.intraday||{},Cl=d.close||{};
+   const cntI=v=>`${v?.days??0}/${v?.completeDays??comp}(${Math.round(v?.sharePct??0)}%)`;
+   const cntC=v=>`${v?.days??0}/${v?.completeDays??comp}`;
+   lines.push(`• ${r.key}: ${Ls.map(l=>cntI(I[l])).join('·')} | ${Ls.map(l=>cntC(Cl[l])).join('·')} | ${pctTxt1(d.worstIntraday?.avgPct)}/${pctTxt1(d.worstClose?.avgPct)} | ${pctTxt1(w.maxLossPct)}·${pctTxt1(w.intradayMddPct)} | ${usdTxt(w.netUSD)} PF ${Number(w.profitFactor)>=99?'∞':Number(w.profitFactor||0).toFixed(2)} ${w.trades}건 4단:${w.step4??0}`);
+  }
+ };
+ seg('전체','all');
+ seg(`앞 ${md(p.fromDay)}~${md(prev(p.midDay))}`,'front');
+ seg(`뒤 ${md(p.midDay)}~${md(p.toDay)}`,'back');
+ if(p.newPeriodFromKst){
+  if(!p.newPeriodStarted){
+   lines.push('━━━━━━━━━━━━━━━━━━');
+   lines.push(`[새 기간 ${md(p.newPeriodFromKst)}~ · 아직 시작 전 (조건 고정 ${lockDisp})]`);
+  }else if(!(p.newPeriodCompleteDays>0)){
+   lines.push('━━━━━━━━━━━━━━━━━━');
+   lines.push(`[새 기간 ${md(p.newPeriodFromKst)}~ · 완전 관측 0일 (조건 고정 ${lockDisp} · 첫 완전일 ${p.firstCompleteNewDayKst?md(p.firstCompleteNewDayKst):'—'} 00:00~24:00 KST 완료 후 판정)]`);
+  }else{
+   seg(`새 기간 ${md(p.firstCompleteNewDayKst||p.newPeriodFromKst)}~ (조건 고정 후 완전일)`,'newPeriod');
+  }
+ }
+ const cs=x.consistency||{};
+ if(cs.aRowsMatch===false)lines.push('⚠️ 비교 재생의 A가 패키지 결과와 다름 — 비교 결과를 쓰지 마세요');
+ if(cs.bSameTrades===false||cs.bBudgetExact===false)lines.push('⚠️ B가 A와 같은 거래·정확한 배수가 아님 — 비교 결과를 쓰지 마세요');
+ return lines.join('\n');
 }
 
 export function formatDailyBacktestTelegram(report){
@@ -627,8 +1366,14 @@ export class DailyBacktestScheduler{
   onReport=()=>{},
   options={},
   log=()=>{},
+  codeVersion=null,
+  // Memory record of each run (status().lastRunMemory, latest.json memory.dailyBacktest): the process memory at every phase
+  // and every memorySampleMs while it waits on reads; 0 = the phase marks only, null = off. Never in the report.
+  memorySampleMs=5000,
  }={}){
   this.directory=directory;
+  // The running code (server: the commit's display version), kept in the report as its baseline.
+  this.codeVersion=typeof codeVersion==='function'?codeVersion:()=>codeVersion??null;
   this.file=directory?path.join(directory,DAILY_BACKTEST_FILE):null;
   this.getConfigs=getConfigs;
   this.fetchBars=fetchBars;
@@ -641,6 +1386,7 @@ export class DailyBacktestScheduler{
   this.onReport=onReport;
   this.opts={...DAILY_BACKTEST_DEFAULTS,...options};
   this.log=log;
+  this.memorySampleMs=memorySampleMs;
   this.running=false;
   this.progress=null;
   this.state=readJsonSafe(this.file,{lastRunDayKst:null,lastReport:null});
@@ -665,7 +1411,12 @@ export class DailyBacktestScheduler{
    catchUp:this.state.catchUp||null,
    progress:this.running?this.progress:null,
    lastReport:this.state.lastReport||null,
+   lastRunMemory:this.state.lastRunMemory||null,
   };
+ }
+ /** The memory of the last run (and of the one running), for latest.json memory.dailyBacktest. */
+ memoryStatus(){
+  return {running:this.running,phase:this.running?this.progress?.phase??null:null,lastRun:this.state.lastRunMemory||null};
  }
 
  shouldRunNow(ts=this.now()){
@@ -686,16 +1437,25 @@ export class DailyBacktestScheduler{
  needsCatchUp(ts=this.now()){
   const rep=this.state.lastReport;
   const stale=!rep||!(Number(rep.signalsLoaded)>0)||Number(rep.version||1)!==DAILY_BACKTEST_VERSION;
-  return stale&&this.state.catchUp?.key!==`${DAILY_BACKTEST_VERSION}|${kstDay(ts)}`;
+  if(!stale)return false;
+  const c=this.state.catchUp;
+  if(c?.key!==`${DAILY_BACKTEST_VERSION}|${kstDay(ts)}`)return true;
+  // A run that finished (even with no signal) is not repeated that day. One cut short by a restart (an auto-update
+  // restart killed the 2026-12-09 10:45 v7 run) never marked done: it is tried again, at most CATCH_UP_MAX_ATTEMPTS
+  // times a day so a run that itself takes the process down does not loop.
+  return !c.done&&(Number(c.attempts)||1)<CATCH_UP_MAX_ATTEMPTS;
  }
  async catchUp(){
   if(this.running||!this.needsCatchUp())return null;
-  const t=this.now();
-  this.state.catchUp={key:`${DAILY_BACKTEST_VERSION}|${kstDay(t)}`,at:t,reason:!this.state.lastReport?'NO_REPORT':!(Number(this.state.lastReport.signalsLoaded)>0)?'NO_SIGNALS':'VERSION'};
+  const t=this.now(),key=`${DAILY_BACKTEST_VERSION}|${kstDay(t)}`;
+  const attempts=this.state.catchUp?.key===key?(Number(this.state.catchUp.attempts)||1)+1:1;
+  this.state.catchUp={key,at:t,attempts,done:false,reason:!this.state.lastReport?'NO_REPORT':!(Number(this.state.lastReport.signalsLoaded)>0)?'NO_SIGNALS':'VERSION'};
   this.#save();
   const p=kstParts(t),due=p.hour*60+p.minute>=this.runHourKst*60+this.runMinuteKst;
   // Before today's scheduled time the scheduled run still comes; after it, this run is today's.
-  return this.runNow({notify:true,trigger:'STARTUP_CATCHUP',markDay:due});
+  const r=await this.runNow({notify:true,trigger:'STARTUP_CATCHUP',markDay:due});
+  if(r&&r.ok!==false&&this.state.catchUp?.key===key){this.state.catchUp={...this.state.catchUp,done:true};this.#save()}
+  return r;
  }
 
  async #waitIdle(){
@@ -704,6 +1464,7 @@ export class DailyBacktestScheduler{
  }
  /** 5m bars for every window, at most maxRequests reads, requestGapMs apart, never while a scan runs. */
  async #loadBars(windows,fetchState){
+  // symbol -> PackedBars (memory, 2026-12-09: was symbol -> [{t,o,h,l,c}], about 150 bytes a bar on the heap).
   const bars=new Map(),O=this.opts;
   let lastReq=-Infinity,failStreak=0;
   for(const w of windows){
@@ -726,7 +1487,9 @@ export class DailyBacktestScheduler{
     this.progress={...(this.progress||{}),requests:fetchState.requests};
    }
    const list=normalizeBars(got).filter(b=>b.t+BAR_MS<=this.now());
-   if(list.length){const old=bars.get(w.symbol)||[];bars.set(w.symbol,old.length?normalizeBars([...old,...list]):list)}
+   got.length=0;
+   // Packed per symbol (PackedBars); a second window of the symbol is merged as before (normalizeBars: the newer read wins).
+   if(list.length){const old=bars.get(w.symbol);bars.set(w.symbol,new PackedBars(old?.length?normalizeBars([...old.bars(),...list]):list))}
    fetchState.windowsDone++;
    this.progress={...(this.progress||{}),windowsDone:fetchState.windowsDone};
   }
@@ -740,6 +1503,8 @@ export class DailyBacktestScheduler{
   const {day}=kstParts(tNow);
   const O=this.opts;
   this.progress={phase:'LOAD',startedAt:tNow,trigger};
+  const mem=this.memorySampleMs==null?null:memoryPeakTracker({intervalMs:Number(this.memorySampleMs)||0});
+  let ok=false;
   try{
    const raw=this.getConfigs?.()||{};
    const pk={live:ladderReplayConfig(raw.live??scalpLiveExecConfig({}),{name:'live'}),testnet:ladderReplayConfig(raw.testnet??scalpExecConfig({}),{name:'testnet'})};
@@ -751,18 +1516,35 @@ export class DailyBacktestScheduler{
     :{key:'euShortFloor80',label:'유럽 숏 80점 하한 (#479, SCALP_EU_SHORT_MIN_SCORE=80)',euShortMinScore:80};
    const sel={live:selectReplaySignals(loaded.signals,pk.live,O),testnet:selectReplaySignals(loaded.signals,pk.testnet,O),
     liveEuFloorAlt:selectReplaySignals(loaded.signals,{...pk.live,euShortMinScore:euFloorAlt.euShortMinScore},O)};
-   const union=new Map();for(const s of [...sel.live.signals,...sel.testnet.signals,...sel.liveEuFloorAlt.signals])if(!union.has(s.key))union.set(s.key,s);
-   const postMs=Math.max(pk.live.maxHoldMin,pk.testnet.maxHoldMin)*MIN+15*MIN;
+   // v10 loss-day comparison C (RSI=0 with full cooldown re-selection) & V8 (testnet v8 rules on live capital/limits).
+   // Made from the raw records before they are let go; a failure there costs only the comparison.
+   let abcSel=null,v8Sel=null;
+   const abcBase=raw.abcBaseline?ladderReplayConfig(raw.abcBaseline,{name:'live'}):pk.live;
+   const aSignals=raw.abcBaseline?selectReplaySignals(loaded.signals,abcBase,O).signals:sel.live.signals;
+   const v8Cfg=v8ComparisonConfig(abcBase,pk.testnet);
+   try{abcSel=selectRsiOffSignals(loaded.signals,abcBase,aSignals,O)}catch(e){abcSel={error:String(e?.message||e).slice(0,200)};this.log(`ABC_SELECT_FAILED ${abcSel.error}`)}
+   try{v8Sel=selectReplaySignals(loaded.signals,v8Cfg,O)}catch(e){v8Sel={error:String(e?.message||e).slice(0,200)};this.log(`V8_SELECT_FAILED ${v8Sel.error}`)}
+   // The raw log records are not read after the selection (only their count): let go before the bars are read.
+   const signalsLoaded=loaded.signals.length;
+   mem?.mark('SIGNALS');
+   loaded.signals=null;
+   const union=new Map();
+   for(const s of [...aSignals,...sel.live.signals,...sel.testnet.signals,...sel.liveEuFloorAlt.signals,...(abcSel?.signals||[]),...(v8Sel?.signals||[])])if(!union.has(s.key))union.set(s.key,s);
+   const postMs=Math.max(abcBase.maxHoldMin,pk.live.maxHoldMin,pk.testnet.maxHoldMin)*MIN+15*MIN;
    const windows=barWindows([...union.values()],{now:tNow,preWindowMs:O.preWindowMs,postMs});
    const fetchState={requests:0,failed:0,truncated:0,windows:windows.length,windowsDone:0,symbols:new Set(windows.map(w=>w.symbol)).size,aborted:false,gapMs:O.requestGapMs,maxRequests:O.maxRequests};
    this.progress={...this.progress,phase:'FETCH',windows:windows.length,signals:union.size};
    const bars=await this.#loadBars(windows,fetchState);
+   mem?.mark('FETCHED');
    this.progress={...this.progress,phase:'REPLAY'};
 
    const cut={d7:tNow-7*DAY,d14:tNow-O.lookbackDays*DAY};
+   // Each signal replays on its own range of its symbol's packed bars (replayBarRange: the same rows as on the whole list),
+   // made for that replay and let go after it.
+   const barsFor=(s,cfg)=>replayBarRange(bars.get(s.symbol),s,cfg);
    const replay=(list,cfg)=>{const rows=[];let noBars=0,priceMismatch=0;
-    for(const s of list){const b=bars.get(s.symbol);const r=b?simulateLadderReplay(s,b,cfg):null;
-     if(!r){if(b?.length&&b.at(-1).t>=s.at&&b[0].t<=s.at)priceMismatch++;else noBars++;continue}
+    for(const s of list){const b=bars.get(s.symbol);const r=b?simulateLadderReplay(s,barsFor(s,cfg),cfg):null;
+     if(!r){if(b?.length&&b.lastT>=s.at&&b.firstT<=s.at)priceMismatch++;else noBars++;continue}
      // Still open when the bars end: open at now, or a data gap (a failed read) when the bars stop well before now.
      if(r.open&&r.exitAt<tNow-30*MIN)r.reason='DATA_END';
      rows.push(r)}
@@ -775,12 +1557,15 @@ export class DailyBacktestScheduler{
     // the package result depend on which signal came first, this view does not.
     const ind=independentRows(rows,cfg),ind14=ind.filter(r=>r.at>=cut.d14);
     const sum=x=>summarizeReplay(x,{capitalUSD:replayCapitalUSD(cfg)});
-    return {rows:all,report:{config:publicConfig(cfg),signals:sel[name].signals.length,excluded:sel[name].excluded,noBars,priceMismatch,replayed:rows.length,portfolioSkipped:pf.skipped,
+    return {rows:all,raw:rows,report:{config:publicConfig(cfg),signals:sel[name].signals.length,excluded:sel[name].excluded,noBars,priceMismatch,replayed:rows.length,portfolioSkipped:pf.skipped,
      current:sum(w14),window7d:sum(w7),windowAll:sum(all),
      independent:{current:sum(ind14),windowAll:sum(ind),bySide14d:breakdownReplay(ind14).bySide,bySideAll:breakdownReplay(ind).bySide},
      ...(full?{breakdown14d:breakdownReplay(w14),breakdownAll:breakdownReplay(all)}:{breakdown14d:{bySide:breakdownReplay(w14).bySide}})}};
    };
    const live=packageReport('live',pk.live),testnet=packageReport('testnet',pk.testnet);
+   // The testnet package's rows are not read again (its report is made): let go.
+   testnet.rows=null;testnet.raw=null;
+   mem?.mark('PACKAGES');
    const firstAt=live.rows.length?live.rows[0].at:null;
    const allDays=firstAt?Math.max(1,Math.ceil((tNow-firstAt)/DAY)):0;
 
@@ -802,7 +1587,7 @@ export class DailyBacktestScheduler{
     // (the EU short floor itself was lifted by default on 2026-12-08 with the user's approval; the row shows the other way).
     {key:euFloorAlt.key,label:euFloorAlt.label,cfg:{...base,euShortMinScore:euFloorAlt.euShortMinScore},list:sel.liveEuFloorAlt.signals},
     {key:'shortNoDoubleDown',label:'숏: 코인·BTC 4H 모두 하락이면 금지',cfg:base,filter:s=>!(s.direction==='SHORT'&&s.trend4h==='down'&&s.btcTrend4h==='down')},
-    {key:'shortMinMove35',label:'숏 급변 3.5% 미만 금지',cfg:base,filter:s=>!(s.direction==='SHORT'&&Number(s.movePct)<3.5)},
+    {key:'shortMinMove35',label:'숏 급변 3.5% 미만 금지',cfg:base,filter:s=>!(isShortMoveConfirmedBelow(s,3.5)||isShortMoveMissing(s))},
     // Short risk (2026-12-08, testnet trades since 11-28: 4-step shorts 7 wins +$144 / 7 losses −$1,175; shorts with the
     // largest trend bonus 157 trades PF 0.96; 35 of the 36 S-grade trades were shorts). Replay comparison only, never applied.
     // The short ladder keeps the package's unit (budget / all units of base.steps), as shortSteps3: only the last step's
@@ -821,6 +1606,9 @@ export class DailyBacktestScheduler{
     {key:'finalLine50',label:'최종선 −50% ROE',cfg:{...base,fullStepFinalLineRoePct:50}},
     {key:'size07',label:'1건 크기 0.7배',cfg:{...base,budgetMult:0.7}},
     {key:'size07FinalLine60',label:'0.7배 + 최종선 −60%',cfg:{...base,budgetMult:0.7,fullStepFinalLineRoePct:60}},
+    // Separated short 3.5% move audit: isolate confirmed <3.5% shorts vs missing-movePct shorts (legacy shortMinMove35 excludes both).
+    {key:'shortMinMove35Confirmed',label:'숏 급변 확인 3.5% 미만 금지',cfg:base,filter:s=>!isShortMoveConfirmedBelow(s,3.5)},
+    {key:'shortMissingMoveOnly',label:'숏 급변 폭 누락만 금지',cfg:base,filter:s=>!isShortMoveMissing(s)},
    ];
    // Every alternative is measured against the package's capital (the budget of $100 is the package's A-grade ladder).
    const capitalUSD=replayCapitalUSD(base);
@@ -835,14 +1623,16 @@ export class DailyBacktestScheduler{
     const ind=independentRows(rows,spec.cfg),i14=sum(ind.filter(r=>r.at>=cut.d14)),iAll=sum(ind);
     const brief=x=>({trades:x.trades,winRatePct:x.winRatePct,profitFactor:x.profitFactor,netUSD:x.netUSD,finalLines:x.finalLines+x.emergencyStops,finalLineLossUSD:x.finalLineLossUSD,
      maxLossUSD:x.maxLossUSD,maxDrawdownUSD:x.maxDrawdownUSD,maxLossPctOfCapital:x.maxLossPctOfCapital??null,maxDrawdownPctOfCapital:x.maxDrawdownPctOfCapital??null});
-    altRows.push({key:spec.key,rows:taken});
+    // Only size07's rows are read again (the exposure consistency check): the others are not kept (memory, 2026-12-09).
+    if(spec.key==='size07')altRows.push({key:spec.key,rows:taken});
     const side=breakdownReplay(taken.filter(r=>r.at>=cut.d14)).bySide;
     return {key:spec.key,label:spec.label,...s14,short14d:side.SHORT||null,all:brief(sAll),independent14d:brief(i14),independentAll:brief(iAll)};
    });
 
+   mem?.mark('ALTERNATIVES');
    const current=live.report.current,window7d=live.report.window7d,windowAll=live.report.windowAll;
    const warnings=[];
-   if(!loaded.signals.length)warnings.push('신호 파일에서 읽은 신호 없음');
+   if(!signalsLoaded)warnings.push('신호 파일에서 읽은 신호 없음');
    if(fetchState.aborted)warnings.push('BingX 봉 조회 연속 실패로 중단');
    if(fetchState.truncated)warnings.push(`조회 한도로 ${fetchState.truncated}개 구간 생략`);
    if(window7d.trades>=10&&window7d.winRatePct<90)warnings.push(`최근 7일 승률 하락 (${window7d.winRatePct}%)`);
@@ -864,7 +1654,31 @@ export class DailyBacktestScheduler{
      warnings.push(`${alt.label}이 현행 대비 +${Math.round((alt.netUSD/current.netUSD-1)*100)}% 우세`);
     }else if(current.trades>=20&&current.netUSD<=0&&alt.netUSD>0&&alt.netUSD-current.netUSD>=20)warnings.push(`${alt.label}: 현행 ${money(current.netUSD)} → ${money(alt.netUSD)}`);
    }
+   // v7: the exposure comparison (its own block and Telegram message; the package, the alternatives above and the warnings
+   // are not touched). A failure there never costs the report.
+   this.progress={...this.progress,phase:'EXPOSURE'};
+   let exposure;
+   try{
+    exposure=buildExposureReport({signals:sel.live.signals,bars,barsFor,base,capitalUSD,now:tNow,packageRows:live.rows,rawRows:live.raw,
+     size07Rows:altRows.find(a=>a.key==='size07')?.rows??null,options:O.exposure||{},onRun:key=>mem?.mark(`EXPOSURE_${key}`)});
+   }catch(e){exposure={ok:false,reason:'ERROR',error:String(e?.message||e).slice(0,200)};this.log(`EXPOSURE_FAILED ${exposure.error}`)}
+   // v10: the loss-day comparison A / size07 / B / C / V8 (its own block and Telegram message; nothing above changes).
+   this.progress={...this.progress,phase:'ABC'};
+   let abc;
+   try{
+    abc=abcSel?.signals?buildAbcReport({aSignals,cSignals:abcSel.signals,cStats:abcSel.stats,v8Signals:v8Sel?.signals??null,v8Cfg,bars,barsFor,base:abcBase,capitalUSD:replayCapitalUSD(abcBase),now:tNow,packageRows:raw.abcBaseline?null:live.rows,
+     size07Rows:raw.abcBaseline?null:altRows.find(a=>a.key==='size07')?.rows??null,options:O.abc||{},onRun:key=>mem?.mark(`ABC_${key}`)})
+     :{ok:false,reason:'SELECT_FAILED',error:abcSel?.error??null};
+   }catch(e){abc={ok:false,reason:'ERROR',error:String(e?.message||e).slice(0,200)};this.log(`ABC_FAILED ${abc.error}`)}
+   let codeVersion=null;try{codeVersion=this.codeVersion?.()??null}catch{}
 
+   const liveSigs14=sel.live.signals.filter(s=>s.at>=cut.d14);
+   const countShortMoves=sigs=>({
+    totalShorts:sigs.filter(s=>s.direction==='SHORT').length,
+    below35Shorts:sigs.filter(s=>isShortMoveConfirmedBelow(s,3.5)).length,
+    missingMoveShorts:sigs.filter(s=>isShortMoveMissing(s)).length,
+   });
+   const shortMoveStats={d14:countShortMoves(liveSigs14),all:countShortMoves(sel.live.signals)};
    const report={
     ok:true,
     version:DAILY_BACKTEST_VERSION,
@@ -875,12 +1689,13 @@ export class DailyBacktestScheduler{
     windows:{d7:7,d14:O.lookbackDays,allDays,maxLookbackDays:O.maxLookbackDays},
     allDays,
     loader:loaded.stats,
-    signalsLoaded:loaded.signals.length,
+    signalsLoaded,
     replayed:live.report.replayed,
     fetch:{...fetchState},
     liveConfig:{...publicConfig(pk.live),euMult:pk.live.sessionEuMult,delay34:pk.live.delayAdverse},
     // The base of maxLossPctOfCapital / maxDrawdownPctOfCapital of the package and every alternative (replayCapitalUSD).
     riskCapital:{usd:capitalUSD,maxMarginPct:pk.live.maxMarginPct??null,capShare:pk.live.capShare},
+    shortMoveStats,
     current,window7d,windowAll,
     independent:live.report.independent,
     breakdown14d:live.report.breakdown14d,
@@ -888,18 +1703,30 @@ export class DailyBacktestScheduler{
     packages:{live:stripRows(live.report,['breakdown14d','breakdownAll']),testnet:stripRows(testnet.report)},
     alternatives,
     warnings,
-    unsimulated:[...REPLAY_UNSIMULATED],
+    unsimulated:[...REPLAY_UNSIMULATED,...EXPOSURE_UNSIMULATED],
+    codeVersion,
+    exposure,
+    abc,
    };
+   mem?.mark('REPORT');
    this.state.lastReport=report;
    if(markDay)this.state.lastRunDayKst=day;
+   if(mem)this.state.lastRunMemory={trigger,dayKst:day,ok:true,...mem.stop('SAVE')};
+   ok=true;
    this.#save();
    this.log(`DAILY_BACKTEST v${DAILY_BACKTEST_VERSION} ${day} ${trigger} signals=${report.signalsLoaded} replayed=${report.replayed} reads=${fetchState.requests} n14=${current.trades} WR=${current.winRatePct}% PF=${current.profitFactor} net=$${current.netUSD}`);
    try{this.onReport(report)}catch{}
    if(notify&&(current.trades>0||windowAll.trades>0)){
-    try{await this.sendText(formatDailyBacktestTelegram(report))}catch(e){this.log(`SEND_FAILED ${e?.message||e}`)}
+    // v7: the digest, then the exposure comparison as its own message; v9: then the loss-day comparison A / B / C. Each is
+    // cut at line ends under Telegram's 4096.
+    for(const part of [...splitTelegramText(formatDailyBacktestTelegram(report)),...splitTelegramText(formatExposureTelegram(report)),...splitTelegramText(formatAbcTelegram(report))]){
+     try{await this.sendText(part)}catch(e){this.log(`SEND_FAILED ${e?.message||e}`)}
+    }
    }
    return report;
   }finally{
+   // A run that failed keeps its memory record too (saved with the state).
+   if(mem&&!ok){this.state.lastRunMemory={trigger,dayKst:day,ok:false,...mem.stop('FAILED')};this.#save()}
    this.running=false;
    this.progress=null;
   }
@@ -915,12 +1742,12 @@ export function dailyBacktestView(status){
   independent:p.independent?{current:sum(p.independent.current),windowAll:sum(p.independent.windowAll)}:null}:null;
  return {running:status.running,version:status.version,scheduleKst:status.scheduleKst,lastRunDayKst:status.lastRunDayKst,catchUp:status.catchUp,progress:status.progress,
   lastReport:r?{ok:r.ok,version:r.version,trigger:r.trigger,at:r.at,dayKst:r.dayKst,allDays:r.allDays,windows:r.windows,loader:r.loader?{files:r.loader.files,signals:r.loader.signals}:null,
-   signalsLoaded:r.signalsLoaded,replayed:r.replayed,fetch:r.fetch,liveConfig:r.liveConfig,riskCapital:r.riskCapital??null,current:r.current,window7d:r.window7d,windowAll:r.windowAll,independent:r.independent?{current:r.independent.current,windowAll:r.independent.windowAll}:null,
+   signalsLoaded:r.signalsLoaded,replayed:r.replayed,fetch:r.fetch,liveConfig:r.liveConfig,riskCapital:r.riskCapital??null,shortMoveStats:r.shortMoveStats??null,current:r.current,window7d:r.window7d,windowAll:r.windowAll,independent:r.independent?{current:r.independent.current,windowAll:r.independent.windowAll}:null,
    breakdown14d:r.breakdown14d,packages:{live:pkg(r.packages?.live),testnet:pkg(r.packages?.testnet)},
    alternatives:Array.isArray(r.alternatives)?r.alternatives.map(a=>({key:a.key,label:a.label,trades:a.trades,winRatePct:a.winRatePct,profitFactor:a.profitFactor,netUSD:a.netUSD,
     finalLines:a.finalLines,emergencyStops:a.emergencyStops,finalLineLossUSD:a.finalLineLossUSD,
     maxLossUSD:a.maxLossUSD,maxLossPctOfCapital:a.maxLossPctOfCapital,maxDrawdownUSD:a.maxDrawdownUSD,maxDrawdownPctOfCapital:a.maxDrawdownPctOfCapital,
-    all:a.all?{trades:a.all.trades,netUSD:a.all.netUSD,maxLossPctOfCapital:a.all.maxLossPctOfCapital,maxDrawdownUSD:a.all.maxDrawdownUSD,maxDrawdownPctOfCapital:a.all.maxDrawdownPctOfCapital}:null,
+    all:a.all?{trades:a.all.trades,netUSD:a.all.netUSD,maxLossUSD:a.all.maxLossUSD,maxLossPctOfCapital:a.all.maxLossPctOfCapital,maxDrawdownUSD:a.all.maxDrawdownUSD,maxDrawdownPctOfCapital:a.all.maxDrawdownPctOfCapital}:null,
     independent14d:a.independent14d?{trades:a.independent14d.trades,profitFactor:a.independent14d.profitFactor,netUSD:a.independent14d.netUSD}:null})):[],
    warnings:r.warnings,unsimulated:r.unsimulated}:null};
 }
@@ -930,5 +1757,9 @@ function publicConfig(c){
  const keys=['name','management','steps','capShare','maxMarginPct','spacingMinPct','spacingAtrMult','finalLineRoePct','tpNetPct','partialTrail','partialPct','trailPct','runnerMaxHoldMin',
   'maxHoldMin','fullStepMaxHoldMin','delayAdverse','delayMinStep','leverage','adaptiveLeverage','sessionEuMult','sideMult','scoreTierSizing','scoreTierMults','scoreTiers','minScore',
   'euShortMinScore','euBlockCounterTrend','blockBShort','sides','maxOpen','maxSameSide','maxOpenWhenAdding','symbolLossCooldownMin','symbolDailyMaxLosses','takerRate','reservePct','fundingRate'];
- return Object.fromEntries(keys.map(k=>[k,c[k]]));
+ return {
+  ...Object.fromEntries(keys.map(k=>[k,c[k]])),
+  ...(c.fullStepFinalLineRoePct?{fullStepFinalLineRoePct:c.fullStepFinalLineRoePct}:{}),
+  ...(c.shortMinMovePct>0?{shortMinMovePct:c.shortMinMovePct}:{}),
+ };
 }

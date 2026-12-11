@@ -166,6 +166,106 @@ test('LIVE exchange-side catastrophic hard STOP_MARKET (-85% ROE): placed on ent
  assert.equal(exFail.store.open.length,0,'emergency closed');
 });
 
+test('emergency close resumes after restart and retries only the confirmed remainder',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'scalp-emergency-restart-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const v=liveVenue({failStop:true}),place=v.client.placeOrder,read=v.client.positions,lookup=v.client.getOrder;
+ const emergencyOrders=[];let result=null,initialOrder=null,bulkDown=false,transientFlat=false,clock=T0;
+ v.client.placeOrder=async(p,options)=>{
+  if(!p.reduceOnly||p.type!=='MARKET')return place(p,options);
+  emergencyOrders.push(p);
+  if(emergencyOrders.length>1)return place(p,options);
+  initialOrder={symbol:p.symbol,orderId:'first-exit',clientOrderId:p.clientOrderId,status:'NEW',executedQty:'0'};
+  return {order:initialOrder};
+ };
+ v.client.getOrder=async(symbol,ids)=>ids.clientOrderId===initialOrder?.clientOrderId||ids.orderId==='first-exit'?{order:result}:lookup(symbol,ids);
+ v.client.positions=async symbol=>{
+  if(!symbol&&bulkDown)throw Error('bulk unavailable');
+  if(symbol&&transientFlat){transientFlat=false;return []}
+  return read(symbol);
+ };
+ const start=()=>makeLiveExec({v,dir,env:{SCALP_LIVE_MANAGEMENT:'TRADER_LADDER'},now:()=>clock});
+ let ex=start();await ex.scan(clock);
+ const qty=Number(emergencyOrders[0].quantity),filled=2,left=+(qty-filled).toFixed(10);
+ assert.ok(left>0);
+ assert.equal(ex.store.closed.length,0);
+ assert.equal(ex.status().positions[0].marketExitPending,true);
+ assert.equal(ex.armed,false);
+ const id=ex.store.open[0].id;
+ ex=start();bulkDown=true;clock+=15000;await ex.reconcile();
+ assert.equal(ex.store.open[0].id,id);
+ assert.equal((await ex.closePosition(id)).error,'SYMBOL_BUSY');
+ assert.equal(emergencyOrders.length,1,'an unavailable receipt never triggers a second market order');
+
+ result={...initialOrder,status:'CANCELED',executedQty:String(filled),avgPrice:String(PX)};
+ transientFlat=true;
+ clock+=15000;await ex.reconcile();
+ assert.equal(ex.store.closed.length,0,'a single empty symbol snapshot conflicts with the terminal partial receipt');
+ clock+=15000;await ex.reconcile();
+ assert.equal(ex.store.open[0].size,qty,'the venue position has not reflected the partial fill yet');
+ assert.equal(emergencyOrders.length,1);
+ v.setPos(left,PX);clock+=15000;await ex.reconcile();
+ assert.equal(ex.store.open[0].size,left);
+ assert.equal(ex.store.closed.length,0);
+
+ ex=start();clock+=15000;await ex.reconcile();
+ assert.equal(emergencyOrders.length,2);
+ assert.notEqual(emergencyOrders[0].clientOrderId,emergencyOrders[1].clientOrderId);
+ assert.equal(Number(emergencyOrders[1].quantity),left);
+ assert.equal((await read()).length,0);
+ assert.equal(ex.store.open.length,0);
+ assert.equal(ex.store.closed[0].closeReason,'NO_STOP');
+ assert.equal(ex.store.closed[0].exitFills.length,2);
+ assert.equal(ex.store.closed[0].marketExit,undefined);
+});
+
+test('emergency close keeps mixed manual quantity and needs a readable position after a terminal fill',async()=>{
+ const v=liveVenue({failStop:true}),place=v.client.placeOrder,read=v.client.positions;
+ const manual=3;let stopFailed=false,submitted=false,badRead=true,ownQty=0;
+ v.client.positions=async symbol=>{
+  if(symbol&&submitted&&badRead)return {invalid:true};
+  const rows=await read(symbol);
+  return symbol&&stopFailed&&!submitted?rows.map(row=>({...row,positionAmt:String(Number(row.positionAmt)+manual)})):rows;
+ };
+ v.client.placeOrder=async(p,options)=>{
+  if(!p.reduceOnly||p.type!=='MARKET')return place(p,options);
+  submitted=true;ownQty=Number(p.quantity);v.setPos(manual,PX);
+  return {order:{orderId:'emergency',symbol:p.symbol,status:'FILLED',executedQty:p.quantity,avgPrice:String(PX)}};
+ };
+ const ex=makeLiveExec({v,env:{SCALP_LIVE_MANAGEMENT:'TRADER_LADDER'},onEvent:e=>{if(e.type==='STOP_FAILED')stopFailed=true}});
+ await ex.scan(T0);
+ assert.ok(ownQty>0);
+ assert.equal(ex.store.open.length,1,'a FILLED acknowledgement alone does not close the ledger');
+ assert.equal(ex.store.open[0].size,ownQty);
+ assert.equal(ex.store.closed.length,0);
+ badRead=false;await ex.reconcile();
+ assert.equal(ex.store.open.length,0);
+ assert.equal(ex.store.closed[0].manualSeen,true);
+ assert.equal(ex.store.closed[0].closeReason,'NO_STOP');
+ assert.equal(Number((await read())[0].positionAmt),manual);
+});
+
+test('final-line close keeps the live hard stop while the market order is still pending',async()=>{
+ const v=liveVenue(),place=v.client.placeOrder;let clock=T0,sends=0;
+ v.client.placeOrder=async(p,options)=>{
+  if(p.type!=='MARKET'||!p.reduceOnly)return place(p,options);
+  sends++;
+  return {order:{orderId:'pending-final-line',symbol:p.symbol,status:'NEW',executedQty:'0'}};
+ };
+ const ex=makeLiveExec({v,env:{SCALP_LIVE_MANAGEMENT:'TRADER_LADDER'},now:()=>clock});
+ await ex.scan(clock);
+ const [p]=ex.store.open,stop=p.hardStopOrderId;
+ v.setMark(p.avg*.8);clock+=15000;await ex.reconcile();
+ assert.equal(sends,1);
+ assert.equal(ex.store.open[0],p);
+ assert.equal(ex.store.closed.length,0);
+ assert.equal(v.orders.get(stop)?.status,'NEW');
+ assert.equal(ex.status().positions[0].marketExitPending,true);
+ clock+=15000;await ex.reconcile();
+ assert.equal(sends,1);
+ assert.equal(v.orders.get(stop)?.status,'NEW');
+});
+
 test('LIVE execution guards: ACCOUNT_MARGIN_RESERVE, SPREAD_TOO_WIDE, PRE_FUNDING_EXTREME, and bounded IOC scale-in (no MARKET fallback)',async()=>{
  // 1) Real-account free margin < 20% -> ACCOUNT_MARGIN_RESERVE
  const v1=liveVenue();
@@ -443,6 +543,75 @@ test('scalp planned add levels and partial-TP runner status render in tagOrigins
  const tg1=formatPositionCell(tagged[1]);
  assert.ok(tg1.includes('단타 반익절 러너'),tg1);
  assert.ok(tg1.includes('3.1859'),tg1);
+});
+
+test('LIVE #ensureHardStop: transient openOrders failure does not place duplicate stop or emit STOP_FAILED; 110406 recovers own stop and respects manual stop',async()=>{
+ // 1. Transient openOrders failure while recorded hard stop is intact -> no duplicate placeOrder, no STOP_FAILED.
+ {
+  let clock=T0;
+  const v=liveVenue();
+  const stopFailed=[];
+  const ex=makeLiveExec({v,env:{SCALP_LIVE_MANAGEMENT:'TRADER_LADDER'},now:()=>clock,onEvent:e=>{if(e.type==='STOP_FAILED')stopFailed.push(e)}});
+  await ex.scan(clock);
+  assert.equal(ex.store.open.length,1);
+  const p=ex.store.open[0];
+  const origStopId=p.hardStopOrderId;
+  assert.ok(origStopId,'initial hard stop placed');
+  const origPlace=v.client.placeOrder,origOpenOrders=v.client.openOrders;
+  let extraStopCalls=0;
+  v.client.openOrders=async()=>{throw Object.assign(Error('timeout'),{code:'TIMEOUT'})};
+  v.client.placeOrder=async params=>{if(params.type==='STOP_MARKET')extraStopCalls++;return origPlace(params)};
+  clock+=65000;
+  await ex.reconcile();
+  assert.equal(extraStopCalls,0,'must not send duplicate STOP_MARKET when openOrders transiently fails');
+  assert.equal(stopFailed.length,0,'must not emit false STOP_FAILED on transient openOrders failure');
+  assert.equal(p.hardStopOrderId,origStopId,'recorded hardStopOrderId preserved');
+  v.client.openOrders=origOpenOrders;v.client.placeOrder=origPlace;
+ }
+
+ // 2. 110406 when own stop exists on exchange even if hardStopOrderId was cleared -> re-attaches without STOP_FAILED.
+ {
+  let clock=T0;
+  const v=liveVenue();
+  const stopFailed=[];
+  const ex=makeLiveExec({v,env:{SCALP_LIVE_MANAGEMENT:'TRADER_LADDER'},now:()=>clock,onEvent:e=>{if(e.type==='STOP_FAILED')stopFailed.push(e)}});
+  await ex.scan(clock);
+  const p=ex.store.open[0];
+  const origStopId=p.hardStopOrderId;
+  p.hardStopOrderId=p.stopOrderId=null;
+  p.hardStopVerifiedAt=0;
+  const origOpenOrders=v.client.openOrders,origPlace=v.client.placeOrder;
+  let openCalls=0;
+  v.client.openOrders=async sym=>{openCalls++;if(openCalls===1)throw Object.assign(Error('timeout'),{code:'TIMEOUT'});return origOpenOrders(sym)};
+  v.client.placeOrder=async params=>{if(params.type==='STOP_MARKET')throw Object.assign(Error('A Stop Loss order already exists'),{code:'VENUE_ERROR_110406'});return origPlace(params)};
+  clock+=65000;
+  await ex.reconcile();
+  assert.equal(stopFailed.length,0,'re-attaching own stop on 110406 must not emit STOP_FAILED');
+  assert.equal(p.hardStopOrderId,origStopId,'own stop re-attached from fresh openOrders');
+ }
+
+ // 3. User manual STOP_MARKET on the same lane -> respected (never canceled or adopted into stopIds, no STOP_FAILED spam).
+ {
+  let clock=T0;
+  const v=liveVenue();
+  const stopFailed=[];
+  const ex=makeLiveExec({v,env:{SCALP_LIVE_MANAGEMENT:'TRADER_LADDER'},now:()=>clock,onEvent:e=>{if(e.type==='STOP_FAILED')stopFailed.push(e)}});
+  await ex.scan(clock);
+  const p=ex.store.open[0];
+  v.orders.clear();
+  p.hardStopOrderId=p.stopOrderId=null;
+  p.stopIds=[];
+  p.hardStopVerifiedAt=0;
+  v.orders.set('manual-sl-1',{orderId:'manual-sl-1',symbol:p.venueSymbol,type:'STOP_MARKET',side:'SELL',positionSide:'LONG',stopPrice:'88',closePosition:'true',status:'NEW',clientOrderId:'user-manual-sl'});
+  let canceledManual=false;
+  const origCancel=v.client.cancelOrder;
+  v.client.cancelOrder=async(sym,oid)=>{if(oid==='manual-sl-1')canceledManual=true;return origCancel(sym,oid)};
+  clock+=65000;
+  await ex.reconcile();
+  assert.equal(canceledManual,false,'must never cancel user manual stop');
+  assert.equal(p.stopIds.includes('manual-sl-1'),false,'must never adopt user manual stop into stopIds');
+  assert.equal(stopFailed.length,0,'must not emit false STOP_FAILED when lane already has manual stop');
+ }
 });
 
 

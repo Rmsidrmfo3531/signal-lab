@@ -1,0 +1,645 @@
+{
+ "madeBy": "main 46dfad96856869c40f711e6223de43c4df5a64c6 (DAILY_BACKTEST_VERSION 7, before the memory change)",
+ "cases": {
+  "777": {
+   "reportSha256": "f63a31d59dfc37acc7b4238ed428b330c40b5bc58dabedf8da47063c2f12e48d",
+   "reportChars": 106542,
+   "telegramSha256": [
+    "b61f312eaa9882269f397f930f3c8809f8ac20a755916cbb1c2cf41b29cc4f73",
+    "eaf4c9e9c42a90a3d351058946be8763ad8e7555b433dbc3562476f0a0a87184"
+   ],
+   "headline": {
+    "signalsLoaded": 240,
+    "replayed": 194,
+    "trades": 146,
+    "netUSD": -2171.64,
+    "fetch": {
+     "requests": 83,
+     "failed": 0,
+     "truncated": 0,
+     "windows": 58,
+     "windowsDone": 58,
+     "symbols": 10,
+     "aborted": false,
+     "gapMs": 1100,
+     "maxRequests": 900
+    },
+    "exposureOk": true,
+    "consistency": {
+     "packageRowsMatch": true,
+     "size07RowsMatch": true
+    },
+    "exposure": [
+     [
+      "package",
+      146,
+      -2171.64,
+      -2209.03
+     ],
+     [
+      "size07",
+      146,
+      -1533.95,
+      -1560.13
+     ],
+     [
+      "maxSide2",
+      146,
+      -2171.64,
+      -2209.03
+     ],
+     [
+      "deep3BlockSide",
+      135,
+      -2127.96,
+      -2163.68
+     ],
+     [
+      "deep4BlockSide",
+      140,
+      -2090.07,
+      -2127.46
+     ],
+     [
+      "maxSide2Deep3",
+      135,
+      -2127.96,
+      -2163.68
+     ],
+     [
+      "budgetEntry10",
+      20,
+      -229.84,
+      -232.91
+     ],
+     [
+      "budgetEntry15",
+      37,
+      -407.66,
+      -407.71
+     ],
+     [
+      "budgetEntry25",
+      63,
+      -976.17,
+      -976.22
+     ],
+     [
+      "budgetEntry40",
+      105,
+      -1333.3,
+      -1368.54
+     ],
+     [
+      "budgetEntryAdd10",
+      20,
+      -229.84,
+      -232.91
+     ],
+     [
+      "budgetEntryAdd15",
+      37,
+      -407.66,
+      -407.71
+     ],
+     [
+      "budgetEntryAdd25",
+      63,
+      -976.17,
+      -976.22
+     ],
+     [
+      "budgetEntryAdd40",
+      105,
+      -1333.3,
+      -1368.54
+     ],
+     [
+      "softPause5",
+      132,
+      -1833.76,
+      -1870.33
+     ],
+     [
+      "softPause7",
+      133,
+      -1930.03,
+      -1966.6
+     ]
+    ]
+   }
+  },
+  "4242": {
+   "reportSha256": "29c2974ba25f59360a20df370b9d805d6efc8a17d21dee3159feb52d27f69137",
+   "reportChars": 107084,
+   "telegramSha256": [
+    "e492b6dc840c0658e8bb0af1fb4885a7caeb8c1176ea0b61f6cde83eb5fa9b5a",
+    "583c6af948080bbed6f08845efadaca56314f4c23de5f7b84db3e30cab877908"
+   ],
+   "headline": {
+    "signalsLoaded": 300,
+    "replayed": 231,
+    "trades": 108,
+    "netUSD": -2147.05,
+    "fetch": {
+     "requests": 56,
+     "failed": 0,
+     "truncated": 0,
+     "windows": 27,
+     "windowsDone": 27,
+     "symbols": 8,
+     "aborted": false,
+     "gapMs": 1100,
+     "maxRequests": 900
+    },
+    "exposureOk": true,
+    "consistency": {
+     "packageRowsMatch": true,
+     "size07RowsMatch": true
+    },
+    "exposure": [
+     [
+      "package",
+      108,
+      -2147.05,
+      -2229.15
+     ],
+     [
+      "size07",
+      108,
+      -1525.39,
+      -1582.85
+     ],
+     [
+      "maxSide2",
+      108,
+      -2050.74,
+      -2132.83
+     ],
+     [
+      "deep3BlockSide",
+      110,
+      -1874.62,
+      -1956.71
+     ],
+     [
+      "deep4BlockSide",
+      112,
+      -1938.78,
+      -2020.88
+     ],
+     [
+      "maxSide2Deep3",
+      108,
+      -1780.87,
+      -1862.96
+     ],
+     [
+      "budgetEntry10",
+      24,
+      -220.59,
+      -224.32
+     ],
+     [
+      "budgetEntry15",
+      35,
+      -360.58,
+      -366.58
+     ],
+     [
+      "budgetEntry25",
+      61,
+      -739.86,
+      -798.69
+     ],
+     [
+      "budgetEntry40",
+      86,
+      -1025.97,
+      -1054.72
+     ],
+     [
+      "budgetEntryAdd10",
+      24,
+      -220.59,
+      -224.32
+     ],
+     [
+      "budgetEntryAdd15",
+      35,
+      -360.58,
+      -366.58
+     ],
+     [
+      "budgetEntryAdd25",
+      61,
+      -739.86,
+      -798.69
+     ],
+     [
+      "budgetEntryAdd40",
+      86,
+      -1025.97,
+      -1054.72
+     ],
+     [
+      "softPause5",
+      102,
+      -1718.23,
+      -1800.32
+     ],
+     [
+      "softPause7",
+      106,
+      -1906.31,
+      -1988.4
+     ]
+    ]
+   }
+  },
+  "20261208": {
+   "reportSha256": "0f61aeca31ac6d9699c78d29aaf5ade4805cab39d99b8a6a47f8aaf3ec21ea65",
+   "reportChars": 105547,
+   "telegramSha256": [
+    "4d68cf02ca061268d249039f355149aa3bc3632880b60e41a1fd5cac3a225608",
+    "9d0c8ff4a5daa2590d263f0212389c06b9df2151fb41dcdbffd87eb05ef094f2"
+   ],
+   "headline": {
+    "signalsLoaded": 160,
+    "replayed": 127,
+    "trades": 108,
+    "netUSD": -1716.44,
+    "fetch": {
+     "requests": 74,
+     "failed": 0,
+     "truncated": 0,
+     "windows": 61,
+     "windowsDone": 61,
+     "symbols": 12,
+     "aborted": false,
+     "gapMs": 1100,
+     "maxRequests": 900
+    },
+    "exposureOk": true,
+    "consistency": {
+     "packageRowsMatch": true,
+     "size07RowsMatch": true
+    },
+    "exposure": [
+     [
+      "package",
+      108,
+      -1716.44,
+      -1744.81
+     ],
+     [
+      "size07",
+      108,
+      -1208,
+      -1227.86
+     ],
+     [
+      "maxSide2",
+      108,
+      -1716.44,
+      -1744.81
+     ],
+     [
+      "deep3BlockSide",
+      101,
+      -1717.79,
+      -1746.15
+     ],
+     [
+      "deep4BlockSide",
+      103,
+      -1712.33,
+      -1740.7
+     ],
+     [
+      "maxSide2Deep3",
+      101,
+      -1717.79,
+      -1746.15
+     ],
+     [
+      "budgetEntry10",
+      13,
+      -135.56,
+      -138.15
+     ],
+     [
+      "budgetEntry15",
+      27,
+      -376.03,
+      -392.79
+     ],
+     [
+      "budgetEntry25",
+      60,
+      -788.84,
+      -805.99
+     ],
+     [
+      "budgetEntry40",
+      84,
+      -1317.72,
+      -1346.09
+     ],
+     [
+      "budgetEntryAdd10",
+      13,
+      -135.56,
+      -138.15
+     ],
+     [
+      "budgetEntryAdd15",
+      27,
+      -376.03,
+      -392.79
+     ],
+     [
+      "budgetEntryAdd25",
+      60,
+      -788.84,
+      -805.99
+     ],
+     [
+      "budgetEntryAdd40",
+      84,
+      -1317.72,
+      -1346.09
+     ],
+     [
+      "softPause5",
+      99,
+      -1605.86,
+      -1634.23
+     ],
+     [
+      "softPause7",
+      102,
+      -1629.39,
+      -1657.76
+     ]
+    ]
+   }
+  },
+  "gaps-4242": {
+   "reportSha256": "83806b7ca3a7e465b2493f00212db9fde082bc288960671190b4af8ca8409946",
+   "reportChars": 107846,
+   "telegramSha256": [
+    "353b81e6d7fdf5140ffc94b99e7d789977651a4d119acd65182f40d09c311859",
+    "e93fa5adfeb093b6c14fde96ea233bd9aef774ba8e2f732c6ae0d75781a08846"
+   ],
+   "headline": {
+    "signalsLoaded": 300,
+    "replayed": 231,
+    "trades": 107,
+    "netUSD": -2094.82,
+    "fetch": {
+     "requests": 62,
+     "failed": 6,
+     "truncated": 0,
+     "windows": 27,
+     "windowsDone": 27,
+     "symbols": 8,
+     "aborted": false,
+     "gapMs": 1100,
+     "maxRequests": 900
+    },
+    "exposureOk": true,
+    "consistency": {
+     "packageRowsMatch": true,
+     "size07RowsMatch": true
+    },
+    "exposure": [
+     [
+      "package",
+      107,
+      -2094.82,
+      -2150.29
+     ],
+     [
+      "size07",
+      107,
+      -1480.54,
+      -1519.37
+     ],
+     [
+      "maxSide2",
+      108,
+      -1997.98,
+      -2053.45
+     ],
+     [
+      "deep3BlockSide",
+      106,
+      -1805.17,
+      -1860.64
+     ],
+     [
+      "deep4BlockSide",
+      110,
+      -1927.5,
+      -1982.97
+     ],
+     [
+      "maxSide2Deep3",
+      105,
+      -1710.9,
+      -1766.37
+     ],
+     [
+      "budgetEntry10",
+      24,
+      -228.59,
+      -232.32
+     ],
+     [
+      "budgetEntry15",
+      35,
+      -382.94,
+      -388.67
+     ],
+     [
+      "budgetEntry25",
+      61,
+      -743.03,
+      -775.24
+     ],
+     [
+      "budgetEntry40",
+      86,
+      -1069.27,
+      -1097.76
+     ],
+     [
+      "budgetEntryAdd10",
+      24,
+      -228.59,
+      -232.32
+     ],
+     [
+      "budgetEntryAdd15",
+      35,
+      -382.94,
+      -388.67
+     ],
+     [
+      "budgetEntryAdd25",
+      61,
+      -743.03,
+      -775.24
+     ],
+     [
+      "budgetEntryAdd40",
+      86,
+      -1069.27,
+      -1097.76
+     ],
+     [
+      "softPause5",
+      99,
+      -1739.99,
+      -1795.46
+     ],
+     [
+      "softPause7",
+      104,
+      -1960,
+      -2015.47
+     ]
+    ]
+   }
+  },
+  "pages-777": {
+   "reportSha256": "78402492b7f5c6da456a1bc9a2ebe89b90c2c61c4d6c3000a4bdc629966787cf",
+   "reportChars": 106543,
+   "telegramSha256": [
+    "b61f312eaa9882269f397f930f3c8809f8ac20a755916cbb1c2cf41b29cc4f73",
+    "eaf4c9e9c42a90a3d351058946be8763ad8e7555b433dbc3562476f0a0a87184"
+   ],
+   "headline": {
+    "signalsLoaded": 240,
+    "replayed": 194,
+    "trades": 146,
+    "netUSD": -2171.64,
+    "fetch": {
+     "requests": 437,
+     "failed": 0,
+     "truncated": 0,
+     "windows": 58,
+     "windowsDone": 58,
+     "symbols": 10,
+     "aborted": false,
+     "gapMs": 1100,
+     "maxRequests": 900
+    },
+    "exposureOk": true,
+    "consistency": {
+     "packageRowsMatch": true,
+     "size07RowsMatch": true
+    },
+    "exposure": [
+     [
+      "package",
+      146,
+      -2171.64,
+      -2209.03
+     ],
+     [
+      "size07",
+      146,
+      -1533.95,
+      -1560.13
+     ],
+     [
+      "maxSide2",
+      146,
+      -2171.64,
+      -2209.03
+     ],
+     [
+      "deep3BlockSide",
+      135,
+      -2127.96,
+      -2163.68
+     ],
+     [
+      "deep4BlockSide",
+      140,
+      -2090.07,
+      -2127.46
+     ],
+     [
+      "maxSide2Deep3",
+      135,
+      -2127.96,
+      -2163.68
+     ],
+     [
+      "budgetEntry10",
+      20,
+      -229.84,
+      -232.91
+     ],
+     [
+      "budgetEntry15",
+      37,
+      -407.66,
+      -407.71
+     ],
+     [
+      "budgetEntry25",
+      63,
+      -976.17,
+      -976.22
+     ],
+     [
+      "budgetEntry40",
+      105,
+      -1333.3,
+      -1368.54
+     ],
+     [
+      "budgetEntryAdd10",
+      20,
+      -229.84,
+      -232.91
+     ],
+     [
+      "budgetEntryAdd15",
+      37,
+      -407.66,
+      -407.71
+     ],
+     [
+      "budgetEntryAdd25",
+      63,
+      -976.17,
+      -976.22
+     ],
+     [
+      "budgetEntryAdd40",
+      105,
+      -1333.3,
+      -1368.54
+     ],
+     [
+      "softPause5",
+      132,
+      -1833.76,
+      -1870.33
+     ],
+     [
+      "softPause7",
+      133,
+      -1930.03,
+      -1966.6
+     ]
+    ]
+   }
+  }
+ }
+}

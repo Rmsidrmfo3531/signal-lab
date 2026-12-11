@@ -7,6 +7,7 @@ import {
   DailyBacktestScheduler,
   DAILY_BACKTEST_VERSION,
   DAILY_BACKTEST_FILE,
+  CATCH_UP_MAX_ATTEMPTS,
   simulateLadderReplay,
   formatDailyBacktestTelegram,
   kstParts,
@@ -51,8 +52,14 @@ const flat = (from, n, px) => Array.from({length: n}, (_, i) => ({t: from + i * 
 // alternatives and goldens below were defined on the package before it (SHORT 1.0x), so they run on that package
 // (SCALP_LIVE_SHORT_SIZE_MULT=1, the user's way back); the v6 tests at the end check the default against them.
 const V5_LIVE_ENV = {SCALP_LIVE_SHORT_SIZE_MULT: '1'};
-const v5Packages = () => ({live: ladderReplayConfig(scalpLiveExecConfig(V5_LIVE_ENV), {name: 'live'}), testnet: ladderReplayConfig(scalpExecConfig({}), {name: 'testnet'})});
-const v5Configs = () => ({live: scalpLiveExecConfig(V5_LIVE_ENV), testnet: scalpExecConfig({})});
+const V7_TN_ENV = {
+  SCALP_LADDER_STEPS: '2,2,4,6', SCALP_LADDER_MAX_HOLD_MIN: '1440', SCALP_LADDER_FULL_STEP_MAX_HOLD_MIN: '480',
+  SCALP_LADDER_FULL_STEP_FINAL_LINE_ROE_PCT: '75', SCALP_LADDER_PARTIAL_PCT: '30', SCALP_LADDER_TRAIL_PCT: '0.5',
+  SCALP_LADDER_DELAY_MIN_STEP: '3', SCALP_SHORT_MIN_MOVE_PCT: '0',
+};
+const v5Packages = () => ({live: ladderReplayConfig(scalpLiveExecConfig(V5_LIVE_ENV), {name: 'live'}), testnet: ladderReplayConfig(scalpExecConfig(V7_TN_ENV), {name: 'testnet'})});
+const v5Configs = () => ({live: scalpLiveExecConfig(V5_LIVE_ENV), testnet: scalpExecConfig(V7_TN_ENV)});
+const v6Configs = () => ({live: scalpLiveExecConfig({}), testnet: scalpExecConfig(V7_TN_ENV)});
 
 test('loader reads the KST day files (testnet, real account, rotated) that scalp_journal writes; v1 names alone found nothing', () => {
   const dir = tmp();
@@ -118,13 +125,9 @@ test('replay settings are read from the executor configs (no copies): real accou
   for (const c of [live, tn]) {
     assert.equal(c.management, 'TRADER_LADDER');
     assert.equal(c.tpNetPct, TRADER_LADDER.tpNetPct);
-    assert.equal(c.maxHoldMin, TRADER_LADDER.maxHoldMin);
-    assert.equal(c.fullStepMaxHoldMin, TRADER_LADDER.fullStepMaxHoldMin, '#479: 8 h once every step is filled');
     assert.equal(c.spacingMinPct, 3.0);
     assert.equal(c.spacingAtrMult, TRADER_LADDER.spacingAtrMult);
     assert.equal(c.partialTrail, true);
-    assert.equal(c.partialPct, 30);
-    assert.equal(c.trailPct, 0.5);
     assert.equal(c.runnerMaxHoldMin, 120);
     assert.equal(c.finalLineRoePct, 75);
     assert.equal(c.euShortMinScore, 0, 'EU short floor off by default (2026-12-08; #479 had 80)');
@@ -132,6 +135,10 @@ test('replay settings are read from the executor configs (no copies): real accou
     assert.equal(c.delayAdverse, true);
     assert.equal(c.minScore, 70);
   }
+  // LIVE stays on v7 defaults; TESTNET runs v8 optimal defaults.
+  assert.deepEqual([live.maxHoldMin, live.fullStepMaxHoldMin, live.partialPct, live.trailPct, live.delayMinStep, live.shortMinMovePct], [1440, 480, 30, 0.5, 3, 0]);
+  assert.equal(live.fullStepFinalLineRoePct, undefined);
+  assert.deepEqual([tn.maxHoldMin, tn.fullStepMaxHoldMin, tn.partialPct, tn.trailPct, tn.delayMinStep, tn.shortMinMovePct, tn.fullStepFinalLineRoePct], [960, 240, 20, 0.4, 2, 3.5, 60]);
   assert.equal(live.sessionEuMult, 1.0);
   assert.equal(tn.sessionEuMult, 0.5);
   assert.deepEqual(live.scoreTierMults, {...SCALP_LIVE_SCORE_TIER_MULTS});
@@ -315,7 +322,10 @@ test('scheduler: 03:30 KST once a day on the day files, report split by side / s
     assert.equal(floor80.trades, 3, 'the #479 floor would leave GRASS out');
     assert.match(floor80.label, /유럽 숏 80점 하한/);
     assert.ok(rep.unsimulated.length >= 5);
-    assert.equal(sent.length, 1);
+    // v7: the digest, then the exposure comparison as a second message (the digest itself unchanged); v10: the A/B/C/V8 loss days third.
+    assert.equal(sent.length, 3);
+    assert.match(sent[1], /^🧪 \[백테스트 비교안\] 2026-12-08/);
+    assert.match(sent[2], /^📉 \[손실일 비교 A·B·C·V8\] 2026-12-08/);
     assert.match(sent[0], /일일 자동 백테스트/);
     assert.match(sent[0], /2026-12-08/);
     assert.match(formatDailyBacktestTelegram(rep), /대안 비교/);
@@ -388,6 +398,46 @@ test('EU short floor turned back on (SCALP_EU_SHORT_MIN_SCORE=80): the package k
   }
 });
 
+test('catch-up: a run cut short by a restart (no done mark) is tried again, at most CATCH_UP_MAX_ATTEMPTS a day', async () => {
+  const dir = tmp();
+  try {
+    writeDayFixture(dir);
+    const day = '2026-12-08';
+    let clock = Date.parse('2026-12-08T01:00:00Z'); // 10:00 KST
+    // The server on 2026-12-09: the v-current catch-up started (key saved), then an auto-update restart killed it.
+    fs.writeFileSync(path.join(dir, DAILY_BACKTEST_FILE), JSON.stringify({lastRunDayKst: day, lastReport: {ok: true, at: 1796668374736, dayKst: day, signalsLoaded: 5, replayed: 1, version: DAILY_BACKTEST_VERSION - 1}, catchUp: {key: `${DAILY_BACKTEST_VERSION}|${day}`, at: clock - 30 * M, reason: 'VERSION'}}));
+    const mk = (fetchBars) => new DailyBacktestScheduler({directory: dir, fetchBars, sendText: async () => {}, now: () => clock, sleep: async ms => { clock += ms; }});
+    const a = mk(async (sym, s, e) => barsFor(sym, s, e));
+    assert.equal(a.needsCatchUp(), true, 'interrupted (no done mark) → retried');
+    const rep = await a.catchUp();
+    assert.equal(rep.trigger, 'STARTUP_CATCHUP');
+    assert.equal(rep.version, DAILY_BACKTEST_VERSION);
+    assert.equal(a.status().catchUp.done, true);
+    assert.equal(a.status().catchUp.attempts, 2);
+    assert.equal(mk(async () => []).needsCatchUp(), false, 'finished → not again');
+
+    // A run that keeps failing (throws every time) stops after CATCH_UP_MAX_ATTEMPTS that day.
+    fs.writeFileSync(path.join(dir, DAILY_BACKTEST_FILE), JSON.stringify({lastRunDayKst: day, lastReport: {ok: true, at: 1796668374736, dayKst: day, signalsLoaded: 5, replayed: 1, version: DAILY_BACKTEST_VERSION - 1}}));
+    let tries = 0;
+    for (let i = 0; i < CATCH_UP_MAX_ATTEMPTS + 2; i++) {
+      const b = mk(async () => { throw new Error('boom'); });
+      b.getConfigs = () => { throw new Error('boom'); };
+      if (!b.needsCatchUp()) break;
+      tries++;
+      await b.catchUp().catch(() => {});
+    }
+    assert.equal(tries, CATCH_UP_MAX_ATTEMPTS);
+    const st = JSON.parse(fs.readFileSync(path.join(dir, DAILY_BACKTEST_FILE), 'utf8'));
+    assert.equal(st.catchUp.attempts, CATCH_UP_MAX_ATTEMPTS);
+    assert.equal(st.catchUp.done, false);
+    // The next KST day it is due again.
+    clock += 24 * 60 * M;
+    assert.equal(mk(async () => []).needsCatchUp(), true);
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
+
 test('catch-up: an empty or older-version last report is replaced once shortly after a start, never repeated that day', async () => {
   const dir = tmp();
   try {
@@ -405,7 +455,7 @@ test('catch-up: an empty or older-version last report is replaced once shortly a
     assert.equal(rep.trigger, 'STARTUP_CATCHUP');
     assert.ok(rep.signalsLoaded > 0);
     assert.ok(reads > 0);
-    assert.equal(sent.length, 1, 'digest on the existing channel');
+    assert.equal(sent.length, 3, 'digest, the v7 exposure comparison and the v9 A/B/C loss days on the existing channel');
     assert.equal(await a.catchUp(), null, 'once');
     const b = mk();
     assert.equal(b.needsCatchUp(), false, 'not again after a restart');
@@ -628,8 +678,8 @@ test('v4 report: the package results and the existing alternatives are those of 
   };
   const got = Object.fromEntries(rep.alternatives.map(a => [a.key, [a.trades, a.netUSD, a.all.netUSD, a.independent14d.netUSD]]));
   for (const [k, v] of Object.entries(v3)) assert.deepEqual(got[k], v, k);
-  // v5 appends the four risk-reduction alternatives after the v4 three.
-  assert.deepEqual(rep.alternatives.map(a => a.key).slice(-7), ['shortLastStep4', 'shortHighTier1x', 'shortRiskCombo', 'finalLine60', 'finalLine50', 'size07', 'size07FinalLine60']);
+  // v5 appends the four risk-reduction alternatives after the v4 three, plus two separated short-move audit alternatives.
+  assert.deepEqual(rep.alternatives.map(a => a.key).slice(-9), ['shortLastStep4', 'shortHighTier1x', 'shortRiskCombo', 'finalLine60', 'finalLine50', 'size07', 'size07FinalLine60', 'shortMinMove35Confirmed', 'shortMissingMoveOnly']);
   const ref = rep.alternatives.find(a => a.key === 'shortSteps3');
   for (const key of ['shortLastStep4', 'shortHighTier1x', 'shortRiskCombo']) {
     const a = rep.alternatives.find(x => x.key === key);
@@ -639,8 +689,9 @@ test('v4 report: the package results and the existing alternatives are those of 
     assert.notEqual(a.all.netUSD, rep.windowAll.netUSD, `${key} differs from the package on deep shorts / high grades`);
   }
   assert.equal(got.shortLastStep4[0] + got.shortHighTier1x[0] + got.shortRiskCombo[0], 3 * 47);
-  // Telegram and the #live screen list them as the others.
-  assert.equal(sent.length, 1);
+  // Telegram and the #live screen list them as the others (v7: the exposure comparison follows as a second message, v9: the
+  // A/B/C loss days a third).
+  assert.equal(sent.length, 3);
   for (const label of ['숏 4단계 4단위 (2·2·4·4)', '숏 S·A+ 1.0배', '숏 4단계 4단위 + S·A+ 1.0배 (함께)']) {
     assert.ok(sent[0].includes(`  - ${label}: `), label);
     assert.ok(dailyBacktestHTML(dailyBacktestView(sched.status())).includes(label), label);
@@ -648,22 +699,23 @@ test('v4 report: the package results and the existing alternatives are those of 
   assert.doesNotMatch(sent[0], /undefined|NaN/);
 });
 
-test('v6: a v5 (or v4) report is replaced once, 3 minutes after a start (catch-up), with the package SHORT 0.5x and the 숏 1.0배 (이전) alternative', async () => {
-  for (const stored of [5, 4]) {
+test('v6/v7/v8/v9/v10: a v9 (v8, v7, v6, v5, v4) report is replaced once, 3 minutes after a start (catch-up), with the package SHORT 0.5x and the 숏 1.0배 (이전) alternative', async () => {
+  for (const stored of [9, 8, 7, 6, 5, 4]) {
   const dir = tmp();
   try {
     writeDayFixture(dir);
-    // The server's report today: v5 (v4), run at 03:30 KST with signals (the scheduled run of the day is done).
+    // The server's report today: older version, run at 03:30 KST with signals (the scheduled run of the day is done).
     fs.writeFileSync(path.join(dir, DAILY_BACKTEST_FILE), JSON.stringify({lastRunDayKst: '2026-12-08', lastReport: {ok: true, version: stored, dayKst: '2026-12-08', signalsLoaded: 6, replayed: 4, alternatives: []}}));
     let clock = Date.parse('2026-12-08T01:00:00Z');
     const sched = new DailyBacktestScheduler({directory: dir, fetchBars: async (sym, s, e) => barsFor(sym, s, e), now: () => clock, sleep: async ms => { clock += ms; }});
-    assert.equal(DAILY_BACKTEST_VERSION, 6);
+    assert.equal(DAILY_BACKTEST_VERSION, 10);
     assert.equal(sched.opts.catchUpDelayMs, 180_000);
     assert.equal(sched.shouldRunNow(), false, 'not the scheduled run');
     assert.equal(sched.needsCatchUp(), true);
     const rep = await sched.catchUp();
     assert.equal(sched.status().catchUp.reason, 'VERSION');
-    assert.equal(rep.version, 6);
+    assert.equal(rep.version, 10);
+    assert.equal(rep.abc?.ok, true, 'the v10 A/B/C/V8 loss-day comparison is in the catch-up report');
     assert.deepEqual(rep.liveConfig.sideMult, {SHORT: 0.5}, 'the real-account package with the executor SHORT cut');
     assert.deepEqual(rep.packages.testnet.config.sideMult, {SHORT: 1}, 'the testnet package without it');
     assert.ok(rep.alternatives.some(a => a.key === 'shortFull' && a.label === '숏 1.0배 (이전)'));
@@ -858,7 +910,7 @@ test('v5 report: every v4 value (package summaries, splits, testnet, the 13 exis
     const rep = await sched.runNow({notify: true, signals: inp.signals});
     const added = [];
     assertSuperset(c.report, rep, `seed ${seed}`, added);
-    assert.deepEqual(added, [...RISK_ALT_KEYS], 'only the four new alternatives are new');
+    assert.deepEqual(added, [...RISK_ALT_KEYS, 'shortMinMove35Confirmed', 'shortMissingMoveOnly'], 'only the four risk and two short-move audit alternatives are new');
     assert.equal(c.report.alternatives.length, 13);
     // Every replay row of both packages (no portfolio rules), byte for byte.
     const pk = v5Packages();
@@ -913,8 +965,9 @@ test('v5 report: every v4 value (package summaries, splits, testnet, the 13 exis
       assert.ok(k >= 0.7 - 1e-3 && k <= 0.784 + 1e-3, `${seed} 0.7x net ratio ${k} (S 0.784)`);
     }
 
-    // Telegram: listed like the other alternatives, then the risk comparison.
-    assert.equal(sent.length, 1);
+    // Telegram: listed like the other alternatives, then the risk comparison (v7: the exposure comparison is message 2, v9:
+    // the A/B/C loss days message 3).
+    assert.equal(sent.length, 3);
     const tg = sent[0];
     for (const key of RISK_ALT_KEYS) assert.ok(tg.includes(`  - ${A[key].label}: ${A[key].trades}건 · 승률 `), key);
     assert.match(tg, /• 위험 비교 \(자본 대비, 자본 \$312\.50 = A급 사다리 \$100 ÷ 종목당 40%×0\.8 · 최종선 대안은 4단계 체결 후 선만 변경\):/);
@@ -951,7 +1004,7 @@ test('v6: on both golden replays the default package (SHORT 0.5x from the execut
     const inp = syntheticReplayInput(Number(seed), c.opts);
     let clock = inp.now;
     const sent = [];
-    const sched = new DailyBacktestScheduler({directory: null, fetchBars: inp.fetchBars, sendText: async t => sent.push(t), now: () => clock, sleep: async ms => { clock += ms; }});
+    const sched = new DailyBacktestScheduler({directory: null, getConfigs: v6Configs, fetchBars: inp.fetchBars, sendText: async t => sent.push(t), now: () => clock, sleep: async ms => { clock += ms; }});
     const rep = await sched.runNow({notify: true, signals: inp.signals});
     const old = c.report, oldHalf = old.alternatives.find(a => a.key === 'shortHalf');
     assert.deepEqual(rep.liveConfig.sideMult, {SHORT: 0.5}, seed);

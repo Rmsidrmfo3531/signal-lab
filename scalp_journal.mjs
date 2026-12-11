@@ -35,6 +35,16 @@ export function readJsonl(file,{strict=false}={}){
  }
  return out;
 }
+/** readJsonl one value at a time (the same lines skipped: blank, unparsable, a missing file). */
+export function eachJsonl(file,fn){
+ let text;
+ try{text=fs.readFileSync(file,'utf8')}catch{return}
+ for(const line of text.split('\n')){
+  if(!line.trim())continue;
+  let v;try{v=JSON.parse(line)}catch{continue}
+  fn(v);
+ }
+}
 /** The newest `limit` lines (oldest first), reading the file from its end in chunks. */
 export function tailJsonl(file,limit=200){
  let fd;try{fd=fs.openSync(file,'r')}catch{return []}
@@ -266,8 +276,11 @@ export function scalpReportFiles({journalFile,signalsFile,now=Date.now()}){
  const files={'scalp/trades.jsonl':trades.map(x=>JSON.stringify(exportLine(x))).join('\n')+(trades.length?'\n':'')};
  if(signalsFile){
   for(const t of [now-86400000,now]){const f=signalsPath(signalsFile,t),day=kst(t).toISOString().slice(0,10);
-   const list=signalsOfDay([...readJsonl(f.replace(/\.jsonl$/,'')+'.1.jsonl'),...readJsonl(f)].map(({venueSymbol,...x})=>x),day);
-   if(list.length)files[`scalp/signals-${day}.jsonl`]=list.map(x=>JSON.stringify(x)).join('\n')+'\n'}
+   // Line by line (memory, 2026-12-09): each line is parsed, kept as its JSON text when it is of the day and let go, instead of
+   // parsing both files into one array first. The same lines in the same order as readJsonl + signalsOfDay.
+   const lines=[];
+   for(const file of [f.replace(/\.jsonl$/,'')+'.1.jsonl',f])eachJsonl(file,v=>{const {venueSymbol,...x}=v;if(signalsOfDay([x],day).length)lines.push(JSON.stringify(x))});
+   if(lines.length)files[`scalp/signals-${day}.jsonl`]=lines.join('\n')+'\n'}
  }
  return {files,summary:summarizeJournal(trades,{now})};
 }

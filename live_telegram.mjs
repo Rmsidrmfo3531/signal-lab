@@ -54,6 +54,7 @@ function copyTradeMessage(e,action,closing,at,available){
   line('손익 ',`${signed(e.netUSD)}${result} USDT (${percent})`);
  }else{
   line(add?'추매가 ':'진입가 ',priceLine(fill));
+  if(add&&Number(e.positionAvg)>0)line('평단 ',priceLine(Number(e.positionAvg)));
   line(`현재가 ${priceLine(fill)}`);
   line(`수량 ${add?'+':''}${amount(qty)}${add&&e.to!=null?` · 잔여 ${amount(e.to)}`:''}`);
   line(fillMarginText(fill,qty,e.leverage));
@@ -105,7 +106,10 @@ export function realTradeMessage(e,{availableMargin=null,availableMarginAt=null,
  }else{
   const change=e.size??(Number(e.to)-Number(e.from));
   detail=`수량 +${amount(change)}${e.to!=null?` · 잔여 ${amount(e.to)}`:''}`;
-  if(e.type==='MANUAL_ADD'&&e.avg!=null)detail+=`\n추가 체결가 ${amount(e.avg)} USDT`;
+  if(e.type==='MANUAL_ADD'){
+   if(e.avg!=null)detail+=`\n추가 체결가 ${amount(e.avg)} USDT`;
+   if(Number(e.positionAvg)>0)detail+=`\n평단 ${amount(e.positionAvg)} USDT`;
+  }
  }
  let scalpNote=null;
  if(e.alertOrigin==='SCALP'&&scalpMeta&&(e.type==='MANUAL_OPEN'||e.type==='MANUAL_SETTLED')){

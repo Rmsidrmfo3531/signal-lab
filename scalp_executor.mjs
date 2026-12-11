@@ -45,7 +45,7 @@ import {evaluateScalpOrderflowBoost,evaluateScalpSqueezeGuard} from './orderflow
 import {evaluateWhaleCvdBonus,whaleCvdRecord,whaleCvdSummaryKo,whaleScaleMode,WHALE_CVD_DEFAULTS} from './whale_cvd.mjs';
 import {buildWhaleZones,evaluateWhaleZoneBonus,whaleZoneRecord,whaleZoneSummaryKo,whaleWindowSnapshot,whaleLadderZones,whaleSplitOf,whaleSnapshotUsable,whaleZoneLookbackMs,whaleZoneBinPct,whaleZoneNearPct,WHALE_SPLIT_KEYS,WHALE_ZONE_DEFAULTS,WHALE_ZONE_RULE} from './whale_zones.mjs';
 import {waitForFlat} from './live_orders.mjs';
-import {compareKlineRows} from './kline_stream.mjs';
+import {classifyKlineRows} from './kline_stream.mjs';
 import {venueRows,normalizeVenuePosition} from './venue_positions.mjs';
 import {appendJsonl,readJsonl,tailJsonl,candleShape,trackExcursion,journalLine,scalpMargin,signalsPath,SCALP_JOURNAL_FILE,SCALP_SIGNALS_FILE,SIGNALS_MAX_BYTES,scalpLatencyTrace} from './scalp_journal.mjs';
 import {readPositionMode,leverageSideFor,positionSideFor,forMode,positionRow,orderOnSide,otherSideAmount} from './bingx_position_mode.mjs';
@@ -214,6 +214,7 @@ const WYCKOFF_SCAN_BUDGET_MS=12_000;
 const RECHECK_REASONS=new Set(['PRICE_DRIFT','TP1_NET_RR_BELOW_MINIMUM']);
 const num=v=>{const n=Number(v);return Number.isFinite(n)?n:null};
 const pos=v=>{const n=Number(v);return Number.isFinite(n)&&n>0?n:null};
+const spreadFromBook=bk=>{const bid=pos(bk?.bid),ask=pos(bk?.ask),mid=bid&&ask?(bid+ask)/2:0;return mid>0&&ask>=bid?(ask-bid)/mid*100:null};
 const posNoStop=(p,cfg)=>fixedExit(p)?false:cfg?.stopLossEnabled===false;
 const orderOf=d=>d?.order??d;
 const r4=x=>Number.isFinite(x)?Math.round(x*1e4)/1e4:null;
@@ -251,12 +252,19 @@ export const WHALE_STATS_KEYS=WHALE_SPLIT_KEYS;
 export const whaleStatsKey=whaleSplitOf;
 const dirOf=d=>d==='SHORT'?-1:1;
 /** Two closed-candle lists (REST row form) hold the same candles, field by field: {equal, fields, openTime of the first
- * difference}. Used for the BingX stream-cache candidate re-check (report only). */
-function sameClosedCandles(a,b){
+ * difference}, and over all candles priceEqual (every price / time field equal) and volumeOk (every volume within
+ * volumeTolerance, relative). Used for the BingX stream-cache candidate re-check (report only). */
+function sameClosedCandles(a,b,volumeTolerance=0){
  const x=Array.isArray(a)?a:[],y=Array.isArray(b)?b:[];
- if(x.length!==y.length)return {equal:false,fields:['count'],openTime:Number((x.at(-1)||y.at(-1))?.[0])||null};
- for(let i=0;i<x.length;i++){const c=compareKlineRows(x[i],y[i]);if(!c.equal)return {equal:false,fields:c.fields,openTime:Number(x[i]?.[0])||null}}
- return {equal:true,fields:[],openTime:null};
+ if(x.length!==y.length)return {equal:false,fields:['count'],openTime:Number((x.at(-1)||y.at(-1))?.[0])||null,priceEqual:false,volumeOk:false,volumeRel:null,detail:null};
+ let first=null,priceEqual=true,volumeOk=true,volumeRel=0;
+ for(let i=0;i<x.length;i++){
+  const c=classifyKlineRows(x[i],y[i],{volumeTolerance});if(c.equal)continue;
+  if(!first)first={fields:c.fields,openTime:Number(x[i]?.[0])||null,detail:c.detail};
+  if(!c.priceEqual)priceEqual=false;if(!c.volumeOk)volumeOk=false;volumeRel=c.volumeRel==null?Infinity:Math.max(volumeRel,c.volumeRel);
+ }
+ if(!first)return {equal:true,fields:[],openTime:null,priceEqual:true,volumeOk:true,volumeRel:0,detail:null};
+ return {equal:false,fields:first.fields,openTime:first.openTime,priceEqual,volumeOk,volumeRel:Number.isFinite(volumeRel)?volumeRel:null,detail:first.detail};
 }
 /** The detection outcome that matters for a decision (candidate, kind, side, candle, recheck). */
 const judgeKey=j=>j?.det?.ok?[j.kind,j.det.direction,j.det.barAt,j.watched?'R':'',j.zone?'Z':''].join('|'):'NONE';
@@ -454,15 +462,16 @@ export function scalpExecConfig(env=process.env){
   pumpLadderTpNetPct:n('SCALP_PUMP_TP_PCT',2,.1,10),
   ladderMaxHoldMin:n('SCALP_LADDER_MAX_HOLD_MIN',TRADER_LADDER.maxHoldMin,60,4320),
   ladderFullStepMaxHoldMin:n('SCALP_LADDER_FULL_STEP_MAX_HOLD_MIN',TRADER_LADDER.fullStepMaxHoldMin,60,4320),
+  ladderFullStepFinalLineRoePct:n('SCALP_LADDER_FULL_STEP_FINAL_LINE_ROE_PCT',TRADER_LADDER.fullStepFinalLineRoePct,20,95),
   ladderMakerWaitMs:n('SCALP_LADDER_MAKER_WAIT_MS',5000,200,15000),
   ladderCapShare:n('SCALP_LADDER_CAP_SHARE',TRADER_LADDER.capShare,0.2,1.0),
   // SHORT ladder budget multiplier: the real account only (scalpLiveExecConfig SCALP_LIVE_SHORT_SIZE_MULT, user 2026-12-08
   // 23:45); the testnet keeps 1 (no env reads it here) so its shorts stay the comparison.
   ladderShortSizeMult:1,
-  // Validated profit-maximization package (30% partial TP1 + fee-net breakeven + 0.5% trailing runner, max 2h hold): default ON on both TESTNET & LIVE.
+  // Validated profit-maximization package (20% partial TP1 + fee-net breakeven + 0.4% trailing runner, max 2h hold): default ON on both TESTNET & LIVE.
   ladderPartialTrail:!['off','false','0','no'].includes(String(env.SCALP_LADDER_PARTIAL_TRAIL??'on').trim().toLowerCase()),
-  ladderPartialPct:n('SCALP_LADDER_PARTIAL_PCT',30,20,80),
-  ladderTrailPct:n('SCALP_LADDER_TRAIL_PCT',0.5,0.2,5),
+  ladderPartialPct:n('SCALP_LADDER_PARTIAL_PCT',20,10,80),
+  ladderTrailPct:n('SCALP_LADDER_TRAIL_PCT',0.4,0.2,5),
   ladderRunnerMaxHoldMin:n('SCALP_LADDER_RUNNER_MAX_HOLD_MIN',120,15,720),
   // EU session (KST 17-23) short entry floor (#479, 80). Default 0 = off since 2026-12-08 (user-approved, after the 14-day
   // server replay of the daily backtest; the behaviour before #479). SCALP_EU_SHORT_MIN_SCORE=80 turns it back on (a floor
@@ -470,11 +479,16 @@ export function scalpExecConfig(env=process.env){
   euShortMinScore:n('SCALP_EU_SHORT_MIN_SCORE',0,0,100),
   // Backtest-validated (446 trades: B_LONG +$315 PF 4.55 vs B_SHORT -$83 PF 0.76): block B-grade SHORT while keeping B-grade LONG.
   blockBShort:!['off','false','0','no'].includes(String(env.SCALP_BLOCK_B_SHORT??'on').trim().toLowerCase()),
+  // Backtest-validated (2026-12-09 3,615-run walk-forward): skip confirmed <3.5% SHORT pumps (e.g. ALLO +3.48%).
+  shortMinMovePct:n('SCALP_SHORT_MIN_MOVE_PCT',3.5,0,20),
   // CRIME_RADAR testnet auto-trading: default OFF (alert/observe only after 0W/6L -$43.59); set SCALP_CRIME_RADAR_TRADE=on to re-enable.
   crimeRadarTrade:['on','true','1','yes'].includes(String(env.SCALP_CRIME_RADAR_TRADE??'').trim().toLowerCase()),
-  // Delay 3rd/4th ladder adds by 30s when 5m candle is an adverse marubozu (>65% body) or real-time CVD explodes against us.
+  // Crime Radar defensive entry & deep-add guard: 'block' (TESTNET default), 'observe' (LIVE default), or 'off'.
+  crimeGuardMode:crimeGuardModeOf(env.SCALP_CRIME_GUARD,'block'),
+  crimeGuardMinScore:n('SCALP_CRIME_GUARD_MIN_SCORE',75,50,95),
+  // Delay 2nd/3rd/4th ladder adds by 30s when 5m candle is an adverse marubozu (>65% body) or real-time CVD explodes against us.
   ladderDelayAdverse:!['off','false','0','no'].includes(String(env.SCALP_LADDER_DELAY_ADVERSE??'on').trim().toLowerCase()),
-  ladderDelayMinStep:n('SCALP_LADDER_DELAY_MIN_STEP',3,2,4),
+  ladderDelayMinStep:n('SCALP_LADDER_DELAY_MIN_STEP',2,2,4),
   ladderDelayMs:n('SCALP_LADDER_DELAY_MS',30000,5000,180000),
   // 4H/1H high sweep + RSI(14) bearish divergence (TESTNET separate category SWEEP_DIV; never on LIVE).
   sweepDivTrade:!['off','false','0','no'].includes(String(env.SCALP_SWEEP_DIV??'on').trim().toLowerCase()),
@@ -491,6 +505,13 @@ export function scalpExecConfig(env=process.env){
   preFundingExtremePct:n('SCALP_PRE_FUNDING_EXTREME_PCT',0.30,0,5),
   catalystGuard:!['off','false','0','no'].includes(String(env.SCALP_CATALYST_GUARD??'on').trim().toLowerCase()),
   scaleInRetrySlippagePct:n('SCALP_SCALE_IN_RETRY_SLIP_PCT',SCALP_REPEAT_SCALE_IN.retrySlippagePct,0.1,3)};
+}
+function crimeGuardModeOf(raw,fallback='observe'){
+ const v=String(raw??'').trim().toLowerCase();
+ if(['off','false','0','no'].includes(v))return 'off';
+ if(['observe','log','audit','warn'].includes(v))return 'observe';
+ if(['block','on','true','1','yes'].includes(v))return 'block';
+ return fallback;
 }
 
 export const SCALP_LIVE_CONFIRM_TOKEN='REAL_MONEY_SCALP';
@@ -542,23 +563,24 @@ function parseLadderSteps(raw,fallback){
 export const SCALP_LIVE_SIZING_ENV=Object.freeze(`SCALP_LIVE_MANAGEMENT SCALP_LIVE_CAPITAL_BASIS SCALP_LIVE_CAPITAL_CAP_USD SCALP_LIVE_MAX_MARGIN_PCT SCALP_LIVE_MAX_TOTAL_MARGIN_PCT SCALP_LIVE_SHORT_SIZE_MULT
  SCALP_LIVE_TARGET_MARGIN_PCT SCALP_LIVE_MIN_SCORE SCALP_LIVE_MAX_OPEN SCALP_LIVE_MAX_SAME_SIDE SCALP_LIVE_MAX_OPEN_WHEN_ADDING SCALP_LIVE_DAILY_REALIZED_LOSS_PCT SCALP_LIVE_DAILY_LOSS_PCT SCALP_LIVE_HARD_STOP_ROE_PCT SCALP_LIVE_MIN_FREE_MARGIN_PCT
  SCALP_LIVE_MAX_SPREAD_PCT SCALP_LIVE_PRE_FUNDING_WINDOW_MIN SCALP_LIVE_PRE_FUNDING_EXTREME_PCT SCALP_LIVE_SCALE_IN_MARKET_FALLBACK SCALP_LIVE_SCALE_IN_RETRY_SLIP_PCT SCALP_LIVE_PUMP_ALERTS
- SCALP_LIVE_LADDER_STEPS SCALP_LIVE_LADDER_SPACING_MIN_PCT SCALP_LIVE_LADDER_SPACING_ATR_MULT SCALP_LIVE_LADDER_CAP_SHARE SCALP_LIVE_LADDER_TP_PCT SCALP_LIVE_LADDER_PARTIAL_TRAIL SCALP_LIVE_LADDER_PARTIAL_PCT SCALP_LIVE_LADDER_TRAIL_PCT SCALP_LIVE_SESSION_EU_MULT SCALP_LADDER_PARTIAL_PCT SCALP_LADDER_TRAIL_PCT SCALP_LADDER_RUNNER_MAX_HOLD_MIN
- SCALP_STOP_LOSS SCALP_EMERGENCY_STOP_ROE_PCT SCALP_LADDER_SPACING_MIN_PCT SCALP_LADDER_TP_PCT SCALP_LADDER_MAX_HOLD_MIN SCALP_LADDER_FULL_STEP_MAX_HOLD_MIN SCALP_LADDER_MAKER_WAIT_MS SCALP_LEVERAGE SCALP_ADAPTIVE_LEVERAGE
- SCALP_MIN_SCORE SCALP_EU_SHORT_MIN_SCORE SCALP_SCORE_TIERS SCALP_SCORE_TIER_SIZING SCALP_SESSION_WEIGHTING SCALP_SESSION_EU_MULT SCALP_SESSION_US_MULT SCALP_MAKER_ENTRY SCALP_MAKER_EXIT SCALP_RISK_PCT SCALP_CATALYST_GUARD`.split(/\s+/).filter(Boolean));
+ SCALP_LIVE_LADDER_STEPS SCALP_LIVE_LADDER_SPACING_MIN_PCT SCALP_LIVE_LADDER_SPACING_ATR_MULT SCALP_LIVE_LADDER_CAP_SHARE SCALP_LIVE_LADDER_TP_PCT SCALP_LIVE_LADDER_PARTIAL_TRAIL SCALP_LIVE_LADDER_PARTIAL_PCT SCALP_LIVE_LADDER_TRAIL_PCT SCALP_LIVE_LADDER_MAX_HOLD_MIN SCALP_LIVE_LADDER_FULL_STEP_MAX_HOLD_MIN SCALP_LIVE_LADDER_DELAY_MIN_STEP SCALP_LIVE_FULL_STEP_FINAL_LINE_ROE_PCT SCALP_LIVE_SHORT_MIN_MOVE_PCT SCALP_LIVE_CRIME_GUARD SCALP_LIVE_SESSION_EU_MULT SCALP_LADDER_PARTIAL_PCT SCALP_LADDER_TRAIL_PCT SCALP_LADDER_RUNNER_MAX_HOLD_MIN
+ SCALP_STOP_LOSS SCALP_EMERGENCY_STOP_ROE_PCT SCALP_LADDER_FULL_STEP_FINAL_LINE_ROE_PCT SCALP_LADDER_SPACING_MIN_PCT SCALP_LADDER_TP_PCT SCALP_LADDER_MAX_HOLD_MIN SCALP_LADDER_FULL_STEP_MAX_HOLD_MIN SCALP_LADDER_DELAY_MIN_STEP SCALP_LADDER_MAKER_WAIT_MS SCALP_LEVERAGE SCALP_ADAPTIVE_LEVERAGE
+ SCALP_MIN_SCORE SCALP_EU_SHORT_MIN_SCORE SCALP_SHORT_MIN_MOVE_PCT SCALP_CRIME_GUARD SCALP_SCORE_TIERS SCALP_SCORE_TIER_SIZING SCALP_SESSION_WEIGHTING SCALP_SESSION_EU_MULT SCALP_SESSION_US_MULT SCALP_MAKER_ENTRY SCALP_MAKER_EXIT SCALP_RISK_PCT SCALP_CATALYST_GUARD`.split(/\s+/).filter(Boolean));
 
 /** Dedicated real-money scalp config (default OFF): requires BOTH SCALP_LIVE_MODE=LIVE AND SCALP_LIVE_CONFIRM=REAL_MONEY_SCALP.
  * Completely independent from testnet SCALP_EXEC_MODE so testnet verification runs undisturbed alongside live pilot rails. */
-export function scalpLiveExecConfig(env=process.env){
+export function scalpLiveExecConfig(env=process.env,{v8Entries=false}={}){
  const base=scalpExecConfig({...env,SCALP_EXEC_MODE:'TESTNET'});
  const n=(k,d,lo,hi)=>{const v=Number(env[k]);return env[k]!==undefined&&env[k]!==''&&Number.isFinite(v)&&v>=lo&&v<=hi?v:d};
+ const hasEnv=k=>env[k]!==undefined&&String(env[k]).trim()!=='';
  const raw=String(env.SCALP_LIVE_MODE??'').trim().toUpperCase();
  const confirmed=String(env.SCALP_LIVE_CONFIRM??'').trim()===SCALP_LIVE_CONFIRM_TOKEN;
  const wantLive=raw==='LIVE';
  const mode=wantLive&&confirmed?'LIVE':'OFF';
  const refused=wantLive&&!confirmed?'LIVE_CONFIRM_REQUIRED':(raw===''||raw==='OFF'||raw==='LIVE'?null:'MODE_INVALID');
  const management=scalpLiveManagementOf(env.SCALP_LIVE_MANAGEMENT);
- const hasBaseSpacing=env.SCALP_LADDER_SPACING_MIN_PCT!==undefined&&String(env.SCALP_LADDER_SPACING_MIN_PCT).trim()!=='';
- return {
+ const hasBaseSpacing=hasEnv('SCALP_LADDER_SPACING_MIN_PCT');
+ const legacy={
   ...base,
   mode,
   refused,
@@ -604,31 +626,51 @@ export function scalpLiveExecConfig(env=process.env){
   // so a typo never makes it larger. On new entries only: an open ladder keeps the unit it was planned with.
   ladderShortSizeMult:n('SCALP_LIVE_SHORT_SIZE_MULT',SCALP_LIVE_DEFAULTS.shortSizeMult,0.1,1),
   scoreTierMults:{...SCALP_LIVE_SCORE_TIER_MULTS},
-  // Chronological 349-signal portfolio backtest (10d, H1/H2/leave-one-out verified):
-  // steps [2,2,4,6] (1:1:2:3, 14u) + spacing >= 3.0% / 1.1x ATR(1H) cuts MDD 44.5% -> 21.1% and lifts PF 2.48 -> 3.95.
+  // Baseline for ladders opened before the v8 rollout and for the locked A/B/C study.
   ladderSteps:parseLadderSteps(env.SCALP_LIVE_LADDER_STEPS,SCALP_LIVE_LADDER_STEPS),
   ladderSpacingMinPct:n('SCALP_LIVE_LADDER_SPACING_MIN_PCT',hasBaseSpacing?base.ladderSpacingMinPct:3.0,.3,10),
   ladderSpacingAtrMult:n('SCALP_LIVE_LADDER_SPACING_ATR_MULT',1.1,0.5,3),
-  // Backtest-validated LIVE profit-maximization package (296-signal 5m replay: +120% net, PF 3.59 -> 5.6+, identical FL=2 & maxLoss):
-  // TP1 0.8%, 30% partial TP1 + 70% fee-net breakeven runner with 0.5% trailing stop, and EU session 1.0x (97.5% WR, FL=0).
   ladderTpNetPct:n('SCALP_LIVE_LADDER_TP_PCT',0.8,0.1,5),
   ladderPartialTrail:!['off','false','0','no'].includes(String(env.SCALP_LIVE_LADDER_PARTIAL_TRAIL??'on').trim().toLowerCase()),
-  ladderPartialPct:n('SCALP_LIVE_LADDER_PARTIAL_PCT',30,20,80),
+  ladderPartialPct:n('SCALP_LIVE_LADDER_PARTIAL_PCT',30,10,80),
   ladderTrailPct:n('SCALP_LIVE_LADDER_TRAIL_PCT',0.5,0.2,5),
+  ladderMaxHoldMin:n('SCALP_LIVE_LADDER_MAX_HOLD_MIN',hasEnv('SCALP_LADDER_MAX_HOLD_MIN')?base.ladderMaxHoldMin:1440,60,10080),
+  ladderFullStepMaxHoldMin:n('SCALP_LIVE_LADDER_FULL_STEP_MAX_HOLD_MIN',hasEnv('SCALP_LADDER_FULL_STEP_MAX_HOLD_MIN')?base.ladderFullStepMaxHoldMin:480,0,10080),
+  ladderDelayMinStep:n('SCALP_LIVE_LADDER_DELAY_MIN_STEP',3,2,4),
+  ladderFullStepFinalLineRoePct:n('SCALP_LIVE_FULL_STEP_FINAL_LINE_ROE_PCT',base.emergencyStopRoePct,20,95),
+  shortMinMovePct:n('SCALP_LIVE_SHORT_MIN_MOVE_PCT',0,0,20),
+  crimeGuardMode:crimeGuardModeOf(env.SCALP_LIVE_CRIME_GUARD,'observe'),
   sessionEuMult:n('SCALP_LIVE_SESSION_EU_MULT',1.0,0.25,1.5),
-  // TRADER_LADDER by default since 2026-12-01 (the testnet's ladder, final line, 24 h hold, the same parameters through the
-  // same code); SCALP_LIVE_MANAGEMENT=CURRENT goes back. liveLadder is set here only, so a hand-built config never ladders live.
+  // TRADER_LADDER by default since 2026-12-01; SCALP_LIVE_MANAGEMENT=CURRENT goes back. liveLadder is set here only.
   liveLadder:management===SCALP_MANAGEMENTS.LADDER,
   management,
  };
+ if(!v8Entries||!legacy.liveLadder)return legacy;
+ // Pin the approved live package independently of later testnet experiments.
+ return {...legacy,
+  legacyLadderRules:ladderPositionRules(legacy),
+  ladderSteps:parseLadderSteps(env.SCALP_LIVE_LADDER_STEPS,[1,2,3,6]),
+  ladderPartialPct:n('SCALP_LIVE_LADDER_PARTIAL_PCT',20,10,80),
+  ladderTrailPct:n('SCALP_LIVE_LADDER_TRAIL_PCT',0.4,0.2,5),
+  ladderMaxHoldMin:n('SCALP_LIVE_LADDER_MAX_HOLD_MIN',hasEnv('SCALP_LADDER_MAX_HOLD_MIN')?base.ladderMaxHoldMin:960,60,10080),
+  ladderFullStepMaxHoldMin:n('SCALP_LIVE_LADDER_FULL_STEP_MAX_HOLD_MIN',hasEnv('SCALP_LADDER_FULL_STEP_MAX_HOLD_MIN')?base.ladderFullStepMaxHoldMin:240,0,10080),
+  ladderDelayMinStep:n('SCALP_LIVE_LADDER_DELAY_MIN_STEP',2,2,4),
+  ladderFullStepFinalLineRoePct:n('SCALP_LIVE_FULL_STEP_FINAL_LINE_ROE_PCT',60,20,95),
+  shortMinMovePct:n('SCALP_LIVE_SHORT_MIN_MOVE_PCT',3.5,0,20),
+ };
 }
+function ladderPositionRules({ladderPartialPct,ladderTrailPct,ladderDelayMinStep,ladderFullStepMaxHoldMin}){
+ return {ladderPartialPct,ladderTrailPct,ladderDelayMinStep,ladderFullStepMaxHoldMin};
+}
+
 /** What the real-account scalp applies (report / screen): the values in force and which env names replaced a default. */
 export function scalpLiveConfigSummary(c,env=process.env){
  const set=k=>env?.[k]!==undefined&&String(env[k]).trim()!=='';
  return {mode:c?.mode??'OFF',refused:c?.refused??null,management:c?.management??null,capitalBasis:c?.capitalBasis??null,balanceCapUSD:Number(c?.balanceCapUSD)>0?Number(c.balanceCapUSD):null,
   maxMarginPct:c?.maxMarginPct??null,maxTotalMarginPct:c?.maxTotalMarginPct??null,minScore:c?.minScore??null,dailyRealizedLossPct:c?.dailyRealizedLossPct??null,dailyLossPct:c?.dailyLossPct??null,maxOpen:c?.maxOpen??null,maxSameSide:c?.maxSameSide??null,maxOpenWhenAdding:c?.maxOpenWhenAdding??null,
   hardStopRoePct:c?.hardStopRoePct??null,minFreeAccountMarginPct:c?.minFreeAccountMarginPct??null,maxSpreadPct:c?.maxSpreadPct??null,stopLossEnabled:c?.stopLossEnabled!==false,
-  finalLineRoePct:c?.emergencyStopRoePct??null,ladderSteps:[...(c?.ladderSteps??TRADER_LADDER.steps)],ladderCapShare:c?.ladderCapShare??TRADER_LADDER.capShare??1,ladderShortSizeMult:scalpLadderSideMult(c,'SHORT'),ladderSpacingMinPct:c?.ladderSpacingMinPct??null,ladderSpacingAtrMult:c?.ladderSpacingAtrMult??TRADER_LADDER.spacingAtrMult,ladderTpNetPct:c?.ladderTpNetPct??null,ladderMaxHoldMin:c?.ladderMaxHoldMin??null,
+  finalLineRoePct:c?.emergencyStopRoePct??null,fullStepFinalLineRoePct:c?.ladderFullStepFinalLineRoePct??null,shortMinMovePct:c?.shortMinMovePct??null,crimeGuardMode:c?.crimeGuardMode??null,
+  ladderSteps:[...(c?.ladderSteps??TRADER_LADDER.steps)],ladderCapShare:c?.ladderCapShare??TRADER_LADDER.capShare??1,ladderShortSizeMult:scalpLadderSideMult(c,'SHORT'),ladderSpacingMinPct:c?.ladderSpacingMinPct??null,ladderSpacingAtrMult:c?.ladderSpacingAtrMult??TRADER_LADDER.spacingAtrMult,ladderTpNetPct:c?.ladderTpNetPct??null,ladderMaxHoldMin:c?.ladderMaxHoldMin??null,ladderFullStepMaxHoldMin:c?.ladderFullStepMaxHoldMin??null,ladderDelayMinStep:c?.ladderDelayMinStep??null,
   ladderPartialTrail:c?.ladderPartialTrail===true,ladderPartialPct:c?.ladderPartialPct??null,ladderTrailPct:c?.ladderTrailPct??null,ladderRunnerMaxHoldMin:c?.ladderRunnerMaxHoldMin??null,
   scoreTierMults:c?.scoreTierMults?{...c.scoreTierMults}:null,
   pumpAlerts:c?.pumpAlerts===true,pumpQuick:c?.pumpQuick===true,scaleInMarketFallback:c?.scaleInMarketFallback!==false,scaleInRetrySlippagePct:c?.scaleInRetrySlippagePct??null,
@@ -958,15 +1000,16 @@ export function scalpPartialSplit(x){
 }
 
 export class ScalpExecutor{
- constructor({config,client=null,contracts=async()=>new Map(),tickers=async()=>[],tickersFresh=null,candles=async()=>[],trendCandles=null,zoneCandles=null,orderflow=null,whaleZones=null,checkCatalyst=null,priceOf=async()=>null,markOf=async()=>null,bookOf=null,
+ #liveFundsPending=null;
+ constructor({config,client=null,tradfiUniverse=null,contracts=async()=>new Map(),tickers=async()=>[],tickersFresh=null,candles=async()=>[],trendCandles=null,zoneCandles=null,orderflow=null,whaleZones=null,checkCatalyst=null,crimeRadarOf=null,priceOf=async()=>null,markOf=async()=>null,bookOf=null,
   balance=async()=>null,isBusy=()=>false,gate=()=>({ok:true}),boxRetestEligible=()=>false,directory=null,fileName='scalp-store.json',journalFileName=SCALP_JOURNAL_FILE,signalsFileName=SCALP_SIGNALS_FILE,now=()=>Date.now(),log=()=>{},onEvent=()=>{},budget=null,
-  closedCandles=null,scanPriority=null,onBarAlert=null,onCacheJudge=null}){
+  closedCandles=null,scanPriority=null,onBarAlert=null,onCacheJudge=null,cacheVolumeTolerance=0}){
   const isLiveAllowed=config?.mode==='LIVE'&&config?.allowLive===true;
   if(!SCALP_EXEC_MODES.includes(config?.mode)&&!isLiveAllowed)throw err('SCALP_TESTNET_ONLY',500);
   const expectedClientMode=isLiveAllowed?'LIVE':'TESTNET';
   if(client&&client.mode!==expectedClientMode)throw err('SCALP_TESTNET_ONLY',500);
   this.execMode=isLiveAllowed?'LIVE':'TESTNET';
-  Object.assign(this,{config,client,contracts,tickers,tickersFresh,candles,orderflow,whaleZones,checkCatalyst,priceOf,markOf,bookOf,balance,isBusy,gate,boxRetestEligible,now,log,onEvent});
+  Object.assign(this,{config,client,tradfiUniverse,contracts,tickers,tickersFresh,candles,orderflow,whaleZones,checkCatalyst,crimeRadarOf,priceOf,markOf,bookOf,balance,isBusy,gate,boxRetestEligible,now,log,onEvent});
   // 알림 지연 개선 (user 2026-12-06 16:43): data path and order only, no decision rule.
   // closedCandles(symbol, interval, count): the `count` closed candles (REST row form) from a closed-candle cache, or
   // null -> the paced REST read as before. scanPriority(symbol): a recent range % used only to read likely movers
@@ -974,6 +1017,10 @@ export class ScalpExecutor{
   this.closedCandles=typeof closedCandles==='function'?closedCandles:null;this.scanPriority=typeof scanPriority==='function'?scanPriority:null;this.onBarAlert=typeof onBarAlert==='function'?onBarAlert:null;
   // onCacheJudge(event): report hook for the BingX stream-cache candidate re-check (counts, cache invalidation); no decision.
   this.onCacheJudge=typeof onCacheJudge==='function'?onCacheJudge:null;
+  // cacheVolumeTolerance (BingX stream cache, 2026-12-09): the cache's volumes may differ from REST by up to this share. A
+  // coin whose cache candles fail only the volume-climax rule, and pass it with the rule lowered by (1 - tolerance)^2, is
+  // re-judged on REST like a candidate (the rule itself is unchanged: only the REST judgement decides). 0: as before.
+  {const t=Number(cacheVolumeTolerance);this.cacheVolumeTolerance=Number.isFinite(t)&&t>0?Math.min(.2,t):0}
   this.trendCandles=trendCandles??(symbol=>this.candles(symbol,'4h',301));
   // 4H / 1D candles for the volume zones (BingX public market data, the scan's paced queue); cached per symbol and
   // timeframe until the next candle of that timeframe closes.
@@ -1006,7 +1053,7 @@ export class ScalpExecutor{
   // Ids already written: a restart between writing a line and saving the ledger must not write it twice.
   this.journalIds=new Set(written.map(x=>x?.id).filter(Boolean));
   this.journalMem=[];this.cur=null;this.btcCache=null;
-  try{this.#flushJournal();this.#purgeCorruptedEvaaBugRecord();this.#save()}catch(e){this.log?.('[SCALP] journal start',e.message)}
+  try{this.#flushJournal();this.#purgeCorruptedEvaaBugRecord();this.#repairCorruptedAlloVstRecord();this.#save()}catch(e){this.log?.('[SCALP] journal start',e.message)}
  }
  #journalRowOf(x){
   return {kind:x.kind||SCALP_KINDS.MOVE,trigger:x.trigger||SCALP_TRIGGERS.SCAN,management:x.management||SCALP_MANAGEMENTS.CURRENT,openedAt:x.entry?.at??null,direction:x.direction,netUSD:x.pnl?.netUSD??null,closedAt:x.exit?.at??null,closeReason:x.exit?.reason??null,scaleIn:x.scaleIn,scoreGrade:x.score?.grade??x.scalpScore?.grade??null,scoreTotal:x.score?.score??x.scalpScore?.score??null,whaleBonus:whaleKey(x.score??x.scalpScore),whaleSplit:whaleSplitOf(x.score??x.scalpScore),capitalBasisUSD:pos(x.capitalBasisUSD)??null,initialRiskUSD:pos(x.plan?.riskUSD)??null,initialMarginUSD:pos(x.plan?.marginUSD??x.margin?.initialUSD)??null};
@@ -1040,6 +1087,46 @@ export class ScalpExecutor{
   const removedJournal=this.#rewriteJournal(x=>!isTargetJournal(x));
   this.store.migrations={...(this.store.migrations||{}),purgeEvaaBug1795599322:true};
   return Math.max(removedClosed,removedJournal);
+ }
+ /** One-time TESTNET repair (user 2026-12-10): ALLOUSDT SHORT (opened 1796818539931) closed on frozen BingX VST with $0 realized
+  * PnL (-$3.5505 fee + $0.1089 funding = -$3.4416 actual VST net), but empty getOrder fills fell back to live mainnet priceOf,
+  * recording a bogus -$2,284.24 ESTIMATE. Replace with the verified BingX VST settlement in store & journal. */
+ #repairCorruptedAlloVstRecord(){
+  if(this.execMode!=='TESTNET'||this.store.migrations?.repairAlloVst1796818539===true)return 0;
+  const TARGET_OPEN_AT=1796818539931,WINDOW_MS=120000;
+  const REALIZED={source:'EXCHANGE',pnlUSD:0,feeUSD:-3.5505,fundingUSD:0.1089,netUSD:-3.4416};
+  const isTargetClosed=x=>x?.symbol==='ALLOUSDT'&&x?.direction==='SHORT'&&Math.abs((Number(x.openedAt)||Number(x.createdAt)||0)-TARGET_OPEN_AT)<=WINDOW_MS&&x.netSource!=='EXCHANGE'&&Number(x.netUSD)<-1000;
+  const isTargetJournal=x=>x?.symbol==='ALLOUSDT'&&x?.direction==='SHORT'&&Math.abs((Number(x.entry?.at)||0)-TARGET_OPEN_AT)<=WINDOW_MS&&x.pnl?.netSource!=='EXCHANGE'&&Number(x.pnl?.netUSD)<-1000;
+  let repaired=0;
+  for(const x of this.store.closed){
+   if(!isTargetClosed(x))continue;
+   x.realized={...REALIZED};x.netUSD=REALIZED.netUSD;x.netSource='EXCHANGE';
+   const risk=pos(x.initialRiskUSD)??pos(x.riskUSD);
+   if(risk)x.rMultiple=Math.round((REALIZED.netUSD/risk)*1e4)/1e4;
+   repaired++;
+  }
+  const src=this.journalFile?readJsonl(this.journalFile):this.journalMem;
+  let jFixed=0;
+  const updated=src.map(x=>{
+   if(!isTargetJournal(x))return x;
+   jFixed++;
+   const risk=pos(x.pnl?.riskUSDActual)??pos(x.plan?.riskUSD);
+   return {...x,pnl:{...(x.pnl||{}),realized:{...REALIZED},netUSD:REALIZED.netUSD,netSource:'EXCHANGE',feeUSD:REALIZED.feeUSD,fundingUSD:REALIZED.fundingUSD,...(risk?{r:Math.round((REALIZED.netUSD/risk)*1e4)/1e4}:{})}};
+  });
+  if(jFixed>0){
+   if(this.journalFile){
+    fs.mkdirSync(path.dirname(this.journalFile),{recursive:true});
+    const tmp=`${this.journalFile}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp,updated.map(x=>JSON.stringify(x)).join('\n')+(updated.length?'\n':''),'utf8');
+    fs.renameSync(tmp,this.journalFile);
+   }else{
+    this.journalMem=updated;
+   }
+   this.journalRows=updated.map(x=>this.#journalRowOf(x));
+   this.journalIds=new Set(updated.map(x=>x?.id).filter(Boolean));
+  }
+  this.store.migrations={...(this.store.migrations||{}),repairAlloVst1796818539:true};
+  return Math.max(repaired,jFixed);
  }
  /** The management a new entry gets: TRADER_LADDER on TESTNET (default) and on LIVE (default since 2026-12-01, from
   * scalpLiveExecConfig only: SCALP_LIVE_MANAGEMENT=CURRENT goes back), without automatic stop; else CURRENT. */
@@ -1122,7 +1209,7 @@ export class ScalpExecutor{
   if(this.#todayStopped()&&!dayStopOnly)return 'DAILY_LOSS_LIMIT';
   // Shared budget: the signal strategy's and the scalp's realized loss today reached the shared limit.
   if(this.budget?.stopped(this.funds?.equity))return 'DAILY_LOSS_LIMIT';
-  if(this.store.open.some(p=>p.status==='UNKNOWN'||p.id!==ignoreAddId&&(p.scaleIn?.state==='PENDING'&&this.now()-(p.scaleIn.attemptedAt||0)<5*60000||p.ladder?.pending&&this.now()-(p.ladder.pending.attemptedAt||0)<5*60000)))return 'UNRESOLVED_ORDER_STATE';
+  if(this.store.open.some(p=>p.marketExit||p.status==='UNKNOWN'||p.id!==ignoreAddId&&(p.scaleIn?.state==='PENDING'&&this.now()-(p.scaleIn.attemptedAt||0)<5*60000||p.ladder?.pending&&this.now()-(p.ladder.pending.attemptedAt||0)<5*60000)))return 'UNRESOLVED_ORDER_STATE';
   if(this.cooldownUntil>this.now())return 'RATE_LIMIT_COOLDOWN';
   return null;
  }
@@ -1201,7 +1288,12 @@ export class ScalpExecutor{
   // The watchlist first (tradable ones only), then the volume ranking without duplicates.
   const all=scalpUniverse(tickers,contracts,100000),watch=(this.config.watchlist||[]).map(sym=>all.find(u=>u.symbol===sym)).filter(Boolean).map(u=>({...u,watch:true}));
   const merged=[...watch,...list.filter(u=>!watch.some(w=>w.symbol===u.symbol))];
-  if(merged.length){this.universe=merged;this.universeAt=now}
+  if(this.config.mode==='TESTNET'&&this.tradfiUniverse){
+   const catalog=await this.tradfiUniverse(contracts,tickers);
+   merged.push(...catalog.eligible);
+   this.tradfiStatus={at:now,total:catalog.total,eligible:catalog.eligible.map(t=>t.symbol),held:catalog.held};
+   this.universe=merged;this.universeAt=now;
+  }else if(merged.length){this.universe=merged;this.universeAt=now}
  }
  /** The universe ordered by the price range of the last 8 scans' ticker snapshots (largest first), with
   * conservative flat-symbol prefiltering when the universe exceeds scanMaxSymbols so 5m scans finish fast. */
@@ -1271,7 +1363,7 @@ export class ScalpExecutor{
     let rows=null,src='REST';
     // 단타 지연 계측 (user 2026-12-08, 측정만): this coin's turn, record only (never read for a decision or a wait).
     const candleReqAt=this.now();
-    if(this.closedCandles){try{const hit=await this.closedCandles(u.symbol,'5m',60);if(Array.isArray(hit)&&hit.length===60){rows=hit;src=hit.source==='BINGX_WS'?'BINGX_WS':'WS'}}catch{}}
+    if(this.closedCandles&&!u.signalSymbol){try{const hit=await this.closedCandles(u.symbol,'5m',60);if(Array.isArray(hit)&&hit.length===60){rows=hit;src=hit.source==='BINGX_WS'?'BINGX_WS':'WS'}}catch{}}
     // The cache's venue (BINGX_WS: the same BingX candles from the BingX market WebSocket) is a report label only.
     if(src!=='REST'){st.wsBars++;st.wsSource=src}
     else{
@@ -1304,19 +1396,24 @@ export class ScalpExecutor{
     // signal / entry candidate on the cache candles is read again over BingX REST (the same paced 61-candle read as before)
     // and judged again with the same functions BEFORE any record, notice or order; only that REST result is used, so every
     // signal and entry equals the REST path. Different candles are counted and that coin's cache is dropped (onCacheJudge).
-    // A coin that is not a candidate on the cache candles is not read again (possible misses: the sampled re-reads).
+    // A coin that is not a candidate on the cache candles is not read again (possible misses: the sampled re-reads), except a
+    // volume near-miss (2026-12-09): only the volume-climax rule failed and the cache volumes may be short by up to
+    // cacheVolumeTolerance, so it is read again over REST and judged there like a candidate.
     if(src==='BINGX_WS'){
-     if(!jd.det?.ok){st.cacheNonCandidates=(st.cacheNonCandidates||0)+1;this.#cacheJudge({type:'NON_CANDIDATE',symbol:u.symbol,interval:'5m'})}
+     const nearMiss=!jd.det?.ok&&this.#volumeNearMiss(u.symbol,jd);
+     if(!jd.det?.ok&&!nearMiss){st.cacheNonCandidates=(st.cacheNonCandidates||0)+1;this.#cacheJudge({type:'NON_CANDIDATE',symbol:u.symbol,interval:'5m'})}
      else{
+      if(nearMiss)st.cacheNearMiss=(st.cacheNearMiss||0)+1;
       let rest;confirmReqAt=this.now();
       try{rest=await this.#paced(()=>this.candles(u.symbol,'5m',61),st)}
       catch(e){st.confirmFailed=(st.confirmFailed||0)+1;if(e?.code==='HTTP_429'){st.error='HTTP_429';this.cooldownUntil=this.now()+60000;break}st.failed=(st.failed||0)+1;st.lastFailure=e?.code||e?.message||'READ_FAILED';continue}
       confirmDoneAt=this.now();
       st.confirmReads=(st.confirmReads||0)+1;
-      const jr=judge(rest),cmp=sameClosedCandles(jd.closed,jr.closed),changed=judgeKey(jd)!==judgeKey(jr);
+      const jr=judge(rest),cmp=sameClosedCandles(jd.closed,jr.closed,this.cacheVolumeTolerance),changed=judgeKey(jd)!==judgeKey(jr);
       if(!cmp.equal)st.confirmMismatched=(st.confirmMismatched||0)+1;
       if(changed)st.confirmChanged=(st.confirmChanged||0)+1;
-      this.#cacheJudge({type:'CONFIRM',symbol:u.symbol,interval:'5m',equal:cmp.equal,fields:cmp.fields,openTime:cmp.openTime,decisionChanged:changed});
+      this.#cacheJudge({type:'CONFIRM',symbol:u.symbol,interval:'5m',equal:cmp.equal,fields:cmp.fields,openTime:cmp.openTime,decisionChanged:changed,
+       priceEqual:cmp.priceEqual,volumeOk:cmp.volumeOk,volumeRel:cmp.volumeRel,detail:cmp.detail,...(nearMiss?{nearMiss:true}:{})});
       jd=jr;
      }
     }
@@ -1860,6 +1957,22 @@ export class ScalpExecutor{
   return open&&close&&dir*(close-open)>0?candidate:null;
  }
  #cacheJudge(event){try{this.onCacheJudge?.(event)}catch{}}
+ /** BingX cache volume near-miss (2026-12-09): the cache judgement failed on the volume-climax rule (the rule reads the same
+  * candles for both sides) and the same detection passes with only climaxVolume lowered by (1 - cacheVolumeTolerance)^2
+  * (each cached volume may be up to the tolerance short or long, so the climax / median ratio up to that much low). Only
+  * decides whether the coin is read again over REST; the REST judgement with the unchanged rules decides the rest. */
+ #volumeNearMiss(symbol,jd){
+  const tol=this.cacheVolumeTolerance;
+  if(!(tol>0)||!jd?.det||jd.det.ok||!Array.isArray(jd.closed)||!jd.closed.length||!(jd.det.reasons||[]).includes('NO_VOLUME_CLIMAX'))return false;
+  try{
+   const s=this.config.settings||{},k=Number(s.climaxVolume??SCALP_DEFAULTS.climaxVolume);if(!(k>0))return false;
+   const relaxed={...s,climaxVolume:k*(1-tol)**2};
+   let d=detectScalpReversal(jd.closed,{symbol,now:jd.t,interval:'5m',settings:relaxed});
+   if(!d.ok&&this.config.zoneSignals&&(s.minMovePct??SCALP_TIMEFRAMES['5m'].minMovePct)>this.config.zoneMinMovePct)
+    d=detectScalpReversal(jd.closed,{symbol,now:jd.t,interval:'5m',settings:{...relaxed,minMovePct:this.config.zoneMinMovePct}});
+   return d.ok===true;
+  }catch{return false}
+ }
  /** 지연 계측 (user 2026-12-08, 측정만): the stage times of the candidate in hand (this.cur.latency; the 5m scan starts it,
   * here it is started for a trigger whose context has none: alerts, box retest, crime scan). Record only: never throws,
   * and nothing reads it back for a decision, a wait, an order or the scan order. */
@@ -1937,6 +2050,21 @@ export class ScalpExecutor{
   }catch{}
   if(trend!==null||higher)this.trendCache.set(symbol,{b,trend,higher});
   return trend;
+ }
+ /** Fail-closed book/spread guard for position-increasing orders (new entries & ladder adds; never stops/closes).
+  * Retries once on failure or invalid bid/ask; blocks LIVE if bookOf itself is missing. */
+ async #checkSpread(symbol,venueSymbol,{preBook=null,hasPreBook=false}={}){
+  const maxSpread=Number(this.config.maxSpreadPct)||0;
+  if(!(maxSpread>0))return {ok:true};
+  if(typeof this.bookOf!=='function'){
+   return this.execMode==='LIVE'?{ok:false,reason:'BOOK_UNAVAILABLE',detail:'호가 조회기 미연결'}:{ok:true};
+  }
+  const read=()=>withTimeout(Promise.resolve().then(()=>this.bookOf(symbol,venueSymbol)),2500).catch(()=>null);
+  let spPct=hasPreBook?spreadFromBook(preBook):spreadFromBook(await read());
+  if(spPct===null)spPct=spreadFromBook(await read());
+  if(spPct===null)return {ok:false,reason:'BOOK_UNAVAILABLE',detail:'유효 호가 미확인'};
+  if(spPct>maxSpread)return {ok:false,reason:'SPREAD_TOO_WIDE',detail:`${spPct.toFixed(2)}% > ${maxSpread}%`};
+  return {ok:true,spPct};
  }
  /** Loss to the stops of the open positions (0 once a stop sits at breakeven or better). */
  #openRisk(){return this.store.open.reduce((t,p)=>{
@@ -2044,13 +2172,8 @@ export class ScalpExecutor{
    if(this.execMode==='LIVE'&&this.#liveDayStop(funds))return skip('DAILY_LOSS_LIMIT');
    const lowMargin=this.#accountMarginLow(funds);
    if(lowMargin)return skip('ACCOUNT_MARGIN_RESERVE',lowMargin);
-   if(maxSpread>0&&bk){
-    const bid=pos(bk?.bid),ask=pos(bk?.ask),mid=bid&&ask?(bid+ask)/2:0;
-    if(mid>0&&ask>=bid){
-     const spPct=(ask-bid)/mid*100;
-     if(spPct>maxSpread)return skip('SPREAD_TOO_WIDE',`${spPct.toFixed(2)}% > ${maxSpread}%`);
-    }
-   }
+   const sp=await this.#checkSpread(u.symbol,u.venueSymbol,{preBook:bk,hasPreBook:true});
+   if(!sp.ok)return skip(sp.reason,sp.detail);
    let maxVenueLev=null;
    {const max=Number((det.direction==='SHORT'?levInfo?.maxShortLeverage:levInfo?.maxLongLeverage)??levInfo?.maxLeverage);if(max>0)maxVenueLev=Math.floor(max)}
    if(det.immediatePump&&price>0){
@@ -2148,6 +2271,14 @@ export class ScalpExecutor{
    if(!skipScore&&!fixedExit(det)&&minSc>0&&this.config.blockBShort!==false&&det.direction==='SHORT'&&scalpScore.grade==='B'){
     return skip('B_GRADE_SHORT_BLOCKED',`B급 숏 차단 (${scalpScore.score}점 B급 · B급 롱만 허용)`);
    }
+   const shortMinMove=Number(this.config.shortMinMovePct)||0;
+   if(!skipScore&&!fixedExit(det)&&shortMinMove>0&&det.direction==='SHORT'){
+    const rawMove=det.evidence?.movePct;
+    const mv=rawMove!==null&&rawMove!==undefined&&!(typeof rawMove==='string'&&rawMove.trim()==='')?num(rawMove):null;
+    if(mv!==null&&mv<shortMinMove){
+     return skip('SHORT_MOVE_TOO_SMALL',`숏 급등 ${mv.toFixed(2)}% < ${shortMinMove}%`);
+    }
+   }
    if(wantSqueezeGuard&&ofSnap){
     const sq=evaluateScalpSqueezeGuard(ofSnap,det.direction,{fundingPct:this.config.squeezeFundingPct,oiChange30mPct:this.config.squeezeOiChange30mPct});
     if(sq.blocked)return skip(sq.reason,sq.detail);
@@ -2171,6 +2302,15 @@ export class ScalpExecutor{
     }
     if(det.direction==='LONG'&&cat?.kind==='BEARISH'){
      return skip('CATALYST_BEARISH',`${cat.labelKo||'악재'}${head}`);
+    }
+   }
+   const cgMode=this.config.crimeGuardMode??'off';
+   if(!fixedExit(det)&&cgMode!=='off'&&typeof this.crimeRadarOf==='function'){
+    const cg=await this.#crimeGuardCheck(u.symbol,det.direction);
+    if(cg?.hit){
+     if(this.cur)this.cur.crimeGuard={mode:cgMode,reason:cg.reason,score:cg.score??null,topWarning:cg.topWarning===true};
+     if(cgMode==='block')return skip(cg.reason,cg.detail);
+     this.#event('CRIME_GUARD_OBSERVE',{symbol:u.symbol,direction:det.direction,reason:cg.reason,detail:cg.detail,score:cg.score??null,topWarning:cg.topWarning===true,stage:'entry'});
     }
    }
    if(!skipScore&&!againstTrend&&Math.abs(effectiveMult-1)>1e-6){
@@ -2217,12 +2357,31 @@ export class ScalpExecutor{
    return res;
   }catch{return null}
  }
- /** The TRADER_LADDER plan of an entry (scalp_ladder.mjs): 4-step 2·2·4·8 (16 units) on 50% of per-symbol cap (A=1.0x),
-  * scaled by grade tier (0.75x..1.4x) and EU session (0.5x), hard-capped under full per-symbol cap, shared room, and 90% free margin. */
+ /** Check cached Crime Radar candidate for opposing pump/squeeze (SHORT) or CEX-inflow/whale-dump topWarning (LONG). */
+ async #crimeGuardCheck(symbol,direction){
+  if(typeof this.crimeRadarOf!=='function')return {hit:false};
+  try{
+   const cand=await withTimeout(Promise.resolve().then(()=>this.crimeRadarOf(symbol)),1500,null);
+   if(!cand||typeof cand!=='object')return {hit:false};
+   const minScore=Number(this.config.crimeGuardMinScore)||75;
+   const score=num(cand.score),top=cand.topWarning===true;
+   const why=Array.isArray(cand.reasons)&&cand.reasons.length?` · ${cand.reasons.slice(0,2).join(', ')}`:'';
+   if(direction==='SHORT'&&score!==null&&score>=minScore&&!top){
+    return {hit:true,reason:'CRIME_PUMP_NO_SHORT',detail:`크라임 ${score}점${why}`,score,topWarning:false};
+   }
+   if(direction==='LONG'&&top){
+    return {hit:true,reason:'CRIME_TOP_NO_LONG',detail:`크라임 고점경고${score!==null?` (${score}점)`:''}${why}`,score,topWarning:true};
+   }
+   return {hit:false,score,topWarning:top};
+  }catch{return {hit:false}}
+ }
+ /** The TRADER_LADDER plan of an entry (scalp_ladder.mjs): 4-step 1·2·3·6 (12 units) on capShare of per-symbol cap,
+  * scaled by grade tier and session, hard-capped under full per-symbol cap, shared room, and 90% free margin. */
  async #ladderPlan({u,c,plan,funds,shared,lev,sizeMult,sideMult=1,trigger=null}){
   const finalLine=Number(this.config.emergencyStopRoePct)||0;
   // Without the final line a full ladder would have no loss exit: no entry.
   if(!(finalLine>0))return {ok:false,reason:'LADDER_FINAL_LINE_OFF'};
+  const fullStepFinalLine=pos(this.config.ladderFullStepFinalLineRoePct);
   const fullSymbolCapUSD=funds.equity*this.config.maxMarginPct/100;
   const capShare=Number(this.config.ladderCapShare)>0?Number(this.config.ladderCapShare):(TRADER_LADDER.capShare??1);
   const symbolCapUSD=fullSymbolCapUSD*capShare;
@@ -2240,7 +2399,9 @@ export class ScalpExecutor{
   const ladder={v:TRADER_LADDER.version,units:[...lad.units],plannedUnits:[...lad.units],unitMarginUSD:lad.unitMarginUSD,symbolCapUSD:+symbolCapUSD.toFixed(4),capUSD:lad.capUSD,
    sizeMult:lad.sizeMult,...(cut?{sideMult}:{}),capped:lad.capped,raised:lad.raised,shortened:lad.shortened,minQty:lad.minQty,
    spacingPct:sp.spacingPct,spacingBasePct:sp.basePct,spacingCapPct:sp.capPct,spacingCapped:sp.capped,atrPct:sp.atrPct,
-   tpNetPct,maxHoldMin:this.config.ladderMaxHoldMin,fullStepMaxHoldMin:this.config.ladderFullStepMaxHoldMin,finalLineRoePct:finalLine,reservePct,
+   ...(this.config.legacyLadderRules?{entryRules:ladderPositionRules(this.config)}:{}),
+   tpNetPct,maxHoldMin:this.config.ladderMaxHoldMin,fullStepMaxHoldMin:this.config.ladderFullStepMaxHoldMin,finalLineRoePct:finalLine,
+   ...(fullStepFinalLine&&fullStepFinalLine<finalLine?{fullStepFinalLineRoePct:fullStepFinalLine}:{}),reservePct,
    reserveMarginUSD:reserve.marginUSD,reserveRiskUSD:reserve.riskUSD,filled:0,fills:[],attempt:0,lastFill:null,size:0,state:'WATCH',source:{...TRADER_LADDER.source}};
   const qty=lad.qty0;
   return {ok:true,plan:{...plan,qty,parts:[qty,0,0],targetCount:1,merged:false,marginUSD:qty*plan.entry/lev,riskUSD:reserve.riskUSD,scaleIn:null,ladder}};
@@ -2390,6 +2551,7 @@ export class ScalpExecutor{
   const cl=this.client,vs=u.venueSymbol,d=det.direction,skip=(reason,detail)=>{this.#skip(u.symbol,reason,detail);return {entered:false,reason}};
   const tr=this.#trace(); // 지연 계측: record only (kept on the position as p.latency)
   // 알림 역매매·단기: TESTNET only, checked again right before any venue call (never a real-account order).
+  if(vs.startsWith('NC')&&(!u.signalSymbol||this.execMode!=='TESTNET'||cl?.mode!=='TESTNET'))return skip('CONTRACT_UNAVAILABLE');
   if(det.boxRetest&&(this.execMode!=='TESTNET'||cl?.mode!=='TESTNET'))return skip('SCALP_TESTNET_ONLY');
   if(det.pumpQuick&&!this.#pumpQuickOn())return skip('PUMP_QUICK_TESTNET_ONLY');
   // 취소 대기, checked again right before the first venue call of the entry.
@@ -2665,7 +2827,7 @@ export class ScalpExecutor{
   const found=(list||[]).find(o=>String(o.type).startsWith('STOP')&&orderOnSide(o,{hedge:p.hedge===true,direction:p.direction})&&(!pos(o.stopPrice)||Math.abs(Number(o.stopPrice)-p.stop)<=Number(p.tickSize)*1.01));
   if(found){p.stopOrderId=orderId(found);p.stopIds.push(p.stopOrderId);return true}
   try{const s=await this.client.placeOrder(this.#stopParams(p,p.stop,'s'));p.stopOrderId=orderId(s);p.stopIds.push(p.stopOrderId);this.#event('STOP_PLACED',{symbol:p.symbol});return true}
-  catch(e){this.#event('STOP_FAILED',{symbol:p.symbol,reason:e?.code||e?.message});await this.#emergency(p,'NO_STOP');this.disarm('NO_PROTECTIVE_STOP');return false}
+  catch(e){this.#event('STOP_FAILED',{symbol:p.symbol,reason:e?.code||e?.message});await this.#emergency(p,'NO_STOP');return false}
  }
  /** Exchange-side catastrophic hard stop price at -hardStopRoePct% ROE from current avg entry (or runner breakeven when active). */
  #hardStopPrice(p){
@@ -2693,18 +2855,31 @@ export class ScalpExecutor{
   if(!forceReplace&&!critical&&p.hardStopOrderId&&pos(p.hardStopPrice)&&Math.abs(p.hardStopPrice-target)<=tol&&now-(p.hardStopVerifiedAt||0)<60000){
    return true;
   }
-  let open=[];
-  try{open=await this.#openOrders(vs)}catch{open=[]}
-  const match=open.find(o=>/^STOP(?:_|$)/i.test(String(o?.type))&&orderOnSide(o,side)&&(!o.side||String(o.side).toUpperCase()===closeSide(p.direction))&&pos(o.stopPrice)&&Math.abs(Number(o.stopPrice)-target)<=tol
-   // Only its own STOP (a recorded id, or a clientOrderId from #stopParams = p.id+tag): never adopt the user's manual stop
-   // on the same coin and side, which #finish would then cancel and 취소 대기 retry for days (manual first, review 2026-12-01).
-   &&((p.stopIds||[]).includes(orderId(o))||String(o.clientOrderId??o.clientOrderID??'').startsWith(String(p.id).slice(0,40))));
+  const isLaneStop=o=>/^STOP(?:_|$)/i.test(String(o?.type))&&orderOnSide(o,side)&&(!o.side||String(o.side).toUpperCase()===closeSide(p.direction));
+  const isOwnStop=o=>((p.stopIds||[]).includes(orderId(o))||String(o.clientOrderId??o.clientOrderID??'').startsWith(String(p.id).slice(0,40)));
+  let open=[],openOk=false;
+  try{open=await this.#openOrders(vs);openOk=true}catch{open=[]}
+  // Transient openOrders failure while our recorded hard stop is already on the exchange: skip placing a duplicate that would trip 110406.
+  if(!openOk&&!forceReplace&&!critical&&p.hardStopOrderId&&pos(p.hardStopPrice)&&Math.abs(p.hardStopPrice-target)<=tol){
+   return false;
+  }
+  const laneStops=open.filter(isLaneStop);
+  const ownStops=laneStops.filter(isOwnStop);
+  // Only adopt its own STOP (a recorded id, or a clientOrderId from #stopParams = p.id+tag): never adopt the user's manual stop
+  // on the same coin and side, which #finish would then cancel and 취소 대기 retry for days (manual first, review 2026-12-01).
+  const match=ownStops.find(o=>pos(o.stopPrice)&&Math.abs(Number(o.stopPrice)-target)<=tol);
   if(match&&!forceReplace){
    const id=orderId(match);
    p.hardStopOrderId=p.stopOrderId=id;
    p.hardStopPrice=Number(match.stopPrice)||target;
    p.hardStopVerifiedAt=now;
    if(id&&!p.stopIds.includes(id))p.stopIds.push(id);
+   this.#save();return true;
+  }
+  // If the user already has a manual closePosition stop on this lane and we have no own stop, BingX rejects a second stop with 110406.
+  // Respect manual first (never cancel or adopt it into stopIds) and avoid spamming STOP_FAILED.
+  if(openOk&&!ownStops.length&&laneStops.length&&!forceReplace){
+   p.hardStopVerifiedAt=now;
    this.#save();return true;
   }
   const old=p.hardStopOrderId||p.stopOrderId||null;
@@ -2714,25 +2889,51 @@ export class ScalpExecutor{
   try{
    placed=await this.client.placeOrder(this.#stopParams(p,target,tag));
   }catch(e){
-   if(/110406/.test(String(e?.code||e?.message))&&old){
-    try{await this.client.cancelOrder(vs,old)}catch{}
-    p.hardStopOrderId=p.stopOrderId=null;
-    try{placed=await this.client.placeOrder(this.#stopParams(p,target,tag+'b'))}
-    catch(e2){
-     this.#event('STOP_FAILED',{symbol:p.symbol,reason:e2?.code||e2?.message});
-     if(critical){await this.#emergency(p,'NO_STOP');this.disarm('NO_PROTECTIVE_STOP')}
+   if(/110406/.test(String(e?.code||e?.message))){
+    // BingX 110406: a STOP_MARKET closePosition order already exists on this lane. Re-read openOrders to reconcile accurately.
+    let fresh=open,freshOk=openOk;
+    if(!freshOk){try{fresh=await this.#openOrders(vs);freshOk=true}catch{fresh=[]}}
+    const fLane=fresh.filter(isLaneStop),fOwn=fLane.filter(isOwnStop);
+    const fMatch=!forceReplace?fOwn.find(o=>pos(o.stopPrice)&&Math.abs(Number(o.stopPrice)-target)<=tol):null;
+    if(fMatch){
+     const id=orderId(fMatch);
+     p.hardStopOrderId=p.stopOrderId=id;
+     p.hardStopPrice=Number(fMatch.stopPrice)||target;
+     p.hardStopVerifiedAt=now;
+     if(id&&!p.stopIds.includes(id))p.stopIds.push(id);
+     this.#save();return true;
+    }
+    if(freshOk&&!fOwn.length&&fLane.length){
+     // Protected by an external/manual stop on the lane: keep manual-first intact, do not emit false STOP_FAILED.
+     p.hardStopVerifiedAt=now;
+     this.#save();return true;
+    }
+    const toCancel=[...new Set([...fOwn.map(orderId),old].filter(Boolean))];
+    if(toCancel.length){
+     let canceledAny=false;
+     for(const cid of toCancel){try{await this.client.cancelOrder(vs,cid);canceledAny=true}catch{}}
+     if(canceledAny){p.hardStopOrderId=p.stopOrderId=null}
+     try{placed=await this.client.placeOrder(this.#stopParams(p,target,tag+'b'))}
+     catch(e2){
+      this.#event('STOP_FAILED',{symbol:p.symbol,reason:e2?.code||e2?.message});
+      if(critical)await this.#emergency(p,'NO_STOP');
+      return false;
+     }
+    }else{
+     this.#event('STOP_FAILED',{symbol:p.symbol,reason:e?.code||e?.message});
+     if(critical)await this.#emergency(p,'NO_STOP');
      return false;
     }
    }else{
     this.#event('STOP_FAILED',{symbol:p.symbol,reason:e?.code||e?.message});
-    if(critical){await this.#emergency(p,'NO_STOP');this.disarm('NO_PROTECTIVE_STOP')}
+    if(critical)await this.#emergency(p,'NO_STOP');
     return false;
    }
   }
   const id=orderId(placed);
   if(!id){
    this.#event('STOP_FAILED',{symbol:p.symbol,reason:'NO_STOP'});
-   if(critical){await this.#emergency(p,'NO_STOP');this.disarm('NO_PROTECTIVE_STOP')}
+   if(critical)await this.#emergency(p,'NO_STOP');
    return false;
   }
   p.hardStopOrderId=p.stopOrderId=id;
@@ -3179,7 +3380,7 @@ export class ScalpExecutor{
   }
   if(!(await this.#openOrders(vs)).some(o=>orderId(o)===p.stopOrderId)){
    this.#addDecision(p,'FILLED','NO_WHOLE_POSITION_STOP');
-   await this.#emergency(p,'NO_STOP');this.disarm('NO_PROTECTIVE_STOP');return;
+   await this.#emergency(p,'NO_STOP');return;
   }
   for(const [i,id] of p.tpOrderIds.entries()){
    if(!id)continue;
@@ -3324,8 +3525,12 @@ export class ScalpExecutor{
   if(this.config.mode==='LIVE'||p.crime){const own=pos(p.size);
    if(!own){this.#event('MANUAL_PROTECT_HOLD',{symbol:p.symbol,direction:p.direction,reason:'OWN_QTY_UNKNOWN'});throw err('OWN_QTY_UNKNOWN')}
    qty=Math.min(now.size,own)}
-  const o=await this.client.placeOrder(forMode({symbol:p.venueSymbol,side:closeSide(p.direction),positionSide:positionSideFor({hedge:p.hedge===true,direction:p.direction}),type:'MARKET',quantity:String(qty),reduceOnly:'true',clientOrderId:(p.id+tag).slice(0,40)},p.hedge===true));
+  const o=await this.#placeMarketClose(p,(p.id+tag).slice(0,40),qty);
   const id=orderId(o);if(id)p.exitIds.push(id);return {...now,size:0,exitAvg:pos(orderOf(o)?.avgPrice)};
+ }
+ #placeMarketClose(p,clientOrderId,qty){
+  return this.client.placeOrder(forMode({symbol:p.venueSymbol,side:closeSide(p.direction),positionSide:positionSideFor({hedge:p.hedge===true,direction:p.direction}),
+   type:'MARKET',quantity:String(qty),reduceOnly:'true',clientOrderId},p.hedge===true));
  }
  /** User-initiated exit for one tracked scalp position (testnet or opt-in live). */
  async closePosition(id,{sleep,crimeFlip}={}){
@@ -3334,7 +3539,7 @@ export class ScalpExecutor{
   if(!activeMode||this.client?.mode!==activeMode)return refuse(activeMode==='LIVE'?'SCALP_MODE_OFF':'TESTNET_CLOSE_ONLY');
   const p=this.store.open.find(p=>p.id===id&&p.mode===activeMode&&p.status==='OPEN');
   if(!p)return refuse('POSITION_NOT_FOUND',404);
-  if(this.reserved.has(p.symbol)||this.reconcilingSymbol===p.symbol||['PENDING','RESIZE'].includes(p.scaleIn?.state)||p.ladder?.pending||p.ladder?.exit)return refuse('SYMBOL_BUSY');
+  if(this.reserved.has(p.symbol)||this.reconcilingSymbol===p.symbol||p.marketExit||['PENDING','RESIZE'].includes(p.scaleIn?.state)||p.ladder?.pending||p.ladder?.exit)return refuse('SYMBOL_BUSY');
   this.reserved.add(p.symbol);
   try{
    const mode=await readPositionMode(this.client);
@@ -3601,11 +3806,14 @@ export class ScalpExecutor{
   const L=p.ladder;
   return ladderTpPrice({direction:p.direction,avg:p.avg,takerRate:Math.max(Number(p.takerRate)||0,SCALP_EXEC_COSTS.takerRate),tpNetPct:L.tpNetPct,reservePct:L.reservePct??.0004,tickSize:p.tickSize});
  }
+ #ladderRules(L){
+  return L?.entryRules??this.config.legacyLadderRules??this.config;
+ }
  /** The ladder's hold caps (scalp_ladder ladderHoldDeadline): 24 h from the entry, and once every step is filled 8 h from
   * the last fill (L.fills[-1].at; none usable: from the entry), whichever comes first. */
  #ladderHold(p){
   const L=p.ladder,last=Array.isArray(L?.fills)?L.fills.at(-1):null;
-  return ladderHoldDeadline({openedAt:p.openedAt??p.createdAt,maxHoldMin:L?.maxHoldMin,fullStepMaxHoldMin:L?.fullStepMaxHoldMin??this.config.ladderFullStepMaxHoldMin,
+  return ladderHoldDeadline({openedAt:p.openedAt??p.createdAt,maxHoldMin:L?.maxHoldMin,fullStepMaxHoldMin:L?.fullStepMaxHoldMin??this.#ladderRules(L).ladderFullStepMaxHoldMin,
    full:Boolean(L)&&L.filled>=L.units.length,lastFillAt:last?.at});
  }
  /** What the screen and the Telegram notices show: "3/6 단계 · 평단 … · 다음 추매 …". */
@@ -3613,11 +3821,12 @@ export class ScalpExecutor{
   const L=p.ladder;if(!L)return null;
   const next=L.state==='WATCH'&&L.filled<L.units.length?(L.next??ladderNextAdd({direction:p.direction,lastFill:L.lastFill,spacingPct:L.spacingPct,zones:[...(L.zones?.list||[]),...(L.whaleZones?.list||[])]})):null;
   const hold=this.#ladderHold(p);
+  const activeFinalLine=L.filled>=L.units.length&&pos(L.fullStepFinalLineRoePct)?Math.min(Number(L.finalLineRoePct)||Infinity,Number(L.fullStepFinalLineRoePct)):L.finalLineRoePct;
   return {step:L.filled,of:L.units.length,units:[...L.units],avg:pos(p.avg),lastFill:pos(L.lastFill),spacingPct:L.spacingPct,atrPct:L.atrPct??null,
    nextAdd:next?{price:pos(next.level),zone:next.zone&&ladderZoneBoost(L.units,L.filled).boost>0?{tf:next.zone.tf,kind:next.zone.kind??'VOLUME',low:next.zone.low,high:next.zone.high,why:[...(next.zone.why||[])],at:next.zone.at}:null,units:next.zone?ladderZoneBoost(L.units,L.filled).units[L.filled]:L.units[L.filled]}:null,
    plannedAdds:ladderPlannedAdds(p),
    runner:L.runner?{bePrice:pos(L.runner.bePrice),trailPct:L.runner.trailPct??null,peakPrice:pos(L.runner.peakPrice)}:null,
-   tpPrice:pos(L.tpPrice)??this.#ladderTp(p),tpNetPct:L.tpNetPct,finalLineRoePct:L.finalLineRoePct,maxHoldMin:L.maxHoldMin,closeBy:Number.isFinite(hold.at)?hold.at:null,...(hold.fullStepCapped?{closeByFullStep:true}:{}),
+   tpPrice:pos(L.tpPrice)??this.#ladderTp(p),tpNetPct:L.tpNetPct,finalLineRoePct:activeFinalLine,...(pos(L.fullStepFinalLineRoePct)?{fullStepFinalLineRoePct:Number(L.fullStepFinalLineRoePct)}:{}),maxHoldMin:L.maxHoldMin,closeBy:Number.isFinite(hold.at)?hold.at:null,...(hold.fullStepCapped?{closeByFullStep:true}:{}),
    state:L.state,lastReason:L.lastReason??null,pending:Boolean(L.pending),unitMarginUSD:L.unitMarginUSD,reserveMarginUSD:L.reserveMarginUSD,reserveRiskUSD:L.reserveRiskUSD,
    // The real-account SHORT cut this ladder was planned with (absent on ladders planned without one, e.g. before 2026-12-08).
    ...(pos(L.sideMult)&&L.sideMult<1?{sideMult:L.sideMult}:{}),
@@ -3690,13 +3899,12 @@ export class ScalpExecutor{
   // so a last step filled after 8 h was closed at once). fullStepCapped only when the 8 h cap is the one that closes it.
   const opened=p.openedAt??p.createdAt,hold=this.#ladderHold(p);
   if(this.now()>=hold.at){
-   p.exitTries=(p.exitTries||0)+1;const r=await this.#market(p,'mh'+p.exitTries);
    const holdMin=Math.round((this.now()-(Number(opened)||hold.fullStepFrom))/60000);
    const fullStepCapped=hold.fullStepCapped,maxHoldMin=fullStepCapped?hold.fullStepMaxHoldMin:hold.maxHoldMin;
    const full=fullStepCapped?{fullStepCapped:true,sinceLastFillMin:Math.round((this.now()-hold.fullStepFrom)/60000)}:{};
    p.exitReason='LADDER_MAX_HOLD';p.closeMeta={holdMin,maxHoldMin,roePct:roePct===null?null:+roePct.toFixed(1),step:L.filled,of:L.units.length,...full};
    this.#event('LADDER_MAX_HOLD',{symbol:p.symbol,direction:p.direction,holdMin,maxHoldMin,roePct:p.closeMeta.roePct,step:L.filled,of:L.units.length,...full});
-   if(!(r.size>0))await this.#finish(p,'LADDER_MAX_HOLD');
+   await this.#emergency(p,'LADDER_MAX_HOLD');
    return;
   }
   // The take-profit order's outcome still unknown: no new order on this position until it is known.
@@ -3712,16 +3920,16 @@ export class ScalpExecutor{
  async #ladderFinalLine(p,{size,mark,avg}){
   const L=p.ladder,lev=Math.max(1,Number(p.leverage)||10),a=pos(avg)??pos(p.avg);
   const roePct=size>0&&mark>0&&a>0?dirOf(p.direction)*(mark-a)/a*lev*100:null;
-  const line=Number(L.finalLineRoePct)||Number(this.config.emergencyStopRoePct)||0;
+  const baseLine=Number(L.finalLineRoePct)||Number(this.config.emergencyStopRoePct)||0;
+  const fullLine=L.filled>=L.units.length&&pos(L.fullStepFinalLineRoePct)?Number(L.fullStepFinalLineRoePct):0;
+  const line=fullLine&&baseLine?Math.min(fullLine,baseLine):fullLine||baseLine;
   if(!(line>0&&roePct!==null&&roePct<=-line))return false;
   const pending=L.pending||null;
   if(pending)await this.#ladderCancelAttempt(p,pending);
   const reason=L.filled>=L.units.length?'LADDER_FINAL_LINE':'EMERGENCY_ROE_STOP';
-  p.exitTries=(p.exitTries||0)+1;const r=await this.#market(p,'em'+p.exitTries);
   p.exitReason=reason;p.closeMeta={roePct:+roePct.toFixed(1),limitPct:line,step:L.filled,of:L.units.length,...(pending?{pendingStep:pending.step}:{})};
   this.#event(reason,{symbol:p.symbol,direction:p.direction,roePct:+roePct.toFixed(1),limitPct:line,step:L.filled,of:L.units.length});
-  if(!pending&&!(r.size>0))await this.#finish(p,reason);
-  else this.#save();
+  await this.#emergency(p,reason);
   return true;
  }
  /** Whole position (or 50% partial TP1 when ladderPartialTrail is enabled and splittable) at the average + tpNetPct % net of fees:
@@ -3733,7 +3941,7 @@ export class ScalpExecutor{
   const fullQty=Number(grid(size,p.quantityStep,'DOWN'));if(!(fullQty>0))return false;
   let qty=fullQty,isPartial=false,takePct=100;
   if(this.config.ladderPartialTrail===true&&!L.runner){
-   const wantPct=Number(this.config.ladderPartialPct)||50;
+   const wantPct=Number(this.#ladderRules(L).ladderPartialPct)||50;
    const partQty=Number(grid(fullQty*(wantPct/100),p.quantityStep,'DOWN'));
    const leftQty=Number(grid(Math.max(0,Number((fullQty-partQty).toPrecision(12))),p.quantityStep,'DOWN'));
    const minQ=Number(p.minQty)||0,minNot=Number(p.minNotional)||0;
@@ -3867,7 +4075,7 @@ export class ScalpExecutor{
   const reserve=Number(L.reservePct)||0;
   const beRaw=avg>0?avg*(1+dir*(2*fee+reserve)):mark;
   const bePrice=Number(grid(beRaw,p.tickSize,beMode(p.direction)))||beRaw;
-  const trailPct=Number(this.config.ladderTrailPct)||0.8;
+  const trailPct=Number(this.#ladderRules(L).ladderTrailPct)||0.8;
   const maxHoldMin=Number(this.config.ladderRunnerMaxHoldMin)||120;
   const peakPrice=mark>0?mark:avg;
   const partialPrice=pos(fillPrice)??(peakPrice>0?peakPrice:null);
@@ -3898,16 +4106,12 @@ export class ScalpExecutor{
   if(dir*(mark-trailStop)<=0)reason=isTrailHigher?'LADDER_RUNNER_TRAIL':'LADDER_RUNNER_BREAKEVEN';
   else if(r.maxHoldMin>0&&this.now()-r.at>=r.maxHoldMin*60000)reason='LADDER_RUNNER_TIME';
   if(!reason)return;
-  p.exitTries=(p.exitTries||0)+1;
-  const res=await this.#market(p,'rn'+p.exitTries);
   const lev=Math.max(1,Number(p.leverage)||10);
   const peakRoePct=p.avg>0?+(dir*(r.peakPrice-p.avg)/p.avg*lev*100).toFixed(1):null;
   p.exitReason=reason;
   p.closeMeta={trailStop,peakPrice:r.peakPrice,bePrice:r.bePrice,peakRoePct,step:L.filled,of:L.units.length};
   if(peakRoePct>0)p.peakRoePct=peakRoePct;
-  L.size=0;this.#ladderOwnSize(p);
-  this.#save();
-  if(!(res.size>0))await this.#finish(p,reason);
+  await this.#emergency(p,reason);
  }
  // Manual first with a ladder on the real account (2026-12-01, found when the ladder became the live default): the ladder's
  // own size is what its own fills and exits booked (L.size). After its own take-profit (part or all) with a manual quantity
@@ -3975,7 +4179,7 @@ export class ScalpExecutor{
   if(!fresh.avg||Math.abs(fresh.size-L.size)>stepQ/2){L.lastReason='POSITION_CHANGED';return}
   const price=pos(fresh.mark)??mark;
   if(dir*(price-next.level)>0){L.lastReason='PRICE_OUTSIDE_BAND';return}
-  const delayMinStep=Number(this.config.ladderDelayMinStep??3);
+  const delayMinStep=Number(this.#ladderRules(L).ladderDelayMinStep??(this.execMode==='LIVE'?3:2));
   if(this.config.ladderDelayAdverse!==false&&L.filled+1>=delayMinStep){
    const [bars5m,ofSnap]=await Promise.all([
     typeof this.candles==='function'?withTimeout(Promise.resolve().then(()=>this.candles(p.symbol,'5m',2)),2000).catch(()=>null):null,
@@ -3986,6 +4190,31 @@ export class ScalpExecutor{
    if(chk.delay){
     L.lastReason='LADDER_ADD_DELAYED';L.lastDetail=chk.detail;L.retryAfterAt=nowTs+(Number(this.config.ladderDelayMs)||30000);
     return;
+   }
+  }
+  // Crime Radar & Catalyst deep-add guard (step 3 & 4 only): TESTNET 'block' defers 60s; LIVE 'observe' records once per step without blocking.
+  const cgMode=this.config.crimeGuardMode??'off';
+  if(L.filled>=2&&cgMode!=='off'){
+   let hit=null;
+   if(typeof this.crimeRadarOf==='function'){
+    const cg=await this.#crimeGuardCheck(p.symbol,p.direction);
+    if(cg?.hit)hit=cg;
+   }
+   if(!hit&&this.config.catalystGuard!==false&&typeof this.checkCatalyst==='function'){
+    const cat=await this.#catalystCheck(p.symbol);
+    const head=cat?.headlines?.[0]?.title?` — ${String(cat.headlines[0].title).slice(0,90)}`:'';
+    if(p.direction==='SHORT'&&(cat?.kind==='BULLISH'||cat?.kind==='LISTING')){
+     hit={reason:'CATALYST_BULLISH_NO_SHORT',detail:`${cat.labelKo||'호재/상장'}${head}`};
+    }else if(p.direction==='LONG'&&cat?.kind==='BEARISH'){
+     hit={reason:'CATALYST_BEARISH',detail:`${cat.labelKo||'악재'}${head}`};
+    }
+   }
+   if(hit){
+    if(cgMode==='block'){L.lastReason=hit.reason;L.lastDetail=hit.detail;L.retryAfterAt=nowTs+60000;return}
+    if(L.crimeObservedStep!==L.filled+1){
+     L.crimeObservedStep=L.filled+1;
+     this.#event('CRIME_ADD_OBSERVE',{symbol:p.symbol,direction:p.direction,step:L.filled+1,reason:hit.reason,detail:hit.detail,score:hit.score??null,topWarning:hit.topWarning===true});
+    }
    }
   }
   const index=L.filled,boosted=next.zone?ladderZoneBoost(L.units,index):{units:[...L.units],boost:0},units=boosted.units[index];
@@ -4000,12 +4229,7 @@ export class ScalpExecutor{
   // the add waits 60 s and is checked again (the final line and the venue stop keep running meanwhile).
   {const low=this.#accountMarginLow(funds);if(low){L.lastReason='ACCOUNT_MARGIN_RESERVE';L.lastDetail=low;L.retryAfterAt=nowTs+60000;return}}
   {const why=this.#ladderRealtimeCap(p,{funds,used,addMargin:qty*price/p.leverage});if(why){L.lastReason='RISK_OR_MARGIN_CAP';L.lastDetail=why;L.retryAfterAt=nowTs+60000;return}}
-  const maxSpread=Number(this.config.maxSpreadPct)||0;
-  if(maxSpread>0&&typeof this.bookOf==='function'){
-   const bk=await withTimeout(Promise.resolve().then(()=>this.bookOf(p.symbol,vs)),2500);
-   const bid=pos(bk?.bid),ask=pos(bk?.ask),mid=bid&&ask?(bid+ask)/2:0,spPct=mid>0&&ask>=bid?(ask-bid)/mid*100:null;
-   if(spPct!==null&&spPct>maxSpread){L.lastReason='SPREAD_TOO_WIDE';L.lastDetail=`${spPct.toFixed(2)}% > ${maxSpread}%`;L.retryAfterAt=nowTs+60000;return}
-  }
+  {const sp=await this.#checkSpread(p.symbol,vs);if(!sp.ok){L.lastReason=sp.reason;L.lastDetail=sp.detail;L.retryAfterAt=nowTs+60000;return}}
   const rawRoom=p.direction==='SHORT'?levInfo?.availableShortVol:levInfo?.availableLongVol;
   const room=typeof rawRoom==='number'||(typeof rawRoom==='string'&&rawRoom.trim()!=='')?num(rawRoom):null;
   if(room!==null&&room>=0&&room<qty){L.lastReason='VENUE_POSITION_LIMIT';L.retryAfterAt=nowTs+60000;return}
@@ -4089,7 +4313,7 @@ export class ScalpExecutor{
   const cl=this.client;
   if(typeof cl.getOrder!=='function')return {ok:true,filledQty:0};
   const kids=a.maker===false?[]:[a.makerClientOrderId||makerChildIds(a.clientOrderId).limit,makerChildIds(a.clientOrderId).market];
-  let filledQty=0;
+  let filledQty=0,pricedQty=0,notional=0;
   for(const cid of new Set([a.clientOrderId,...kids])){
    let o;
    try{o=ladderOrderOf(await cl.getOrder(p.venueSymbol,{clientOrderId:cid}))}
@@ -4099,12 +4323,14 @@ export class ScalpExecutor{
     if(typeof cl.cancelOrder==='function')try{await cl.cancelOrder(p.venueSymbol,undefined,{clientOrderId:cid})}catch{}
     return {ok:false};
    }
-   filledQty+=num(o.executedQty)||0;
+   const qty=pos(o.executedQty)??0,price=pos(o.avgPrice);
+   filledQty+=qty;
+   if(price){pricedQty+=qty;notional+=qty*price}
   }
-  return {ok:true,filledQty};
+  return {ok:true,filledQty,avgPrice:filledQty>0&&filledQty===pricedQty?notional/filledQty:null};
  }
  /** Books one ladder fill (from a pending add, or adopted from the position). */
- #ladderBook(p,{qty,size,avg,prevAvg=null,prevSize=0,pending=null,adopted=false}){
+ #ladderBook(p,{qty,size,avg,prevAvg=null,prevSize=0,pending=null,adopted=false,refreshStop=true}){
   const L=p.ladder;
   // The fill price from the venue average before and after (the order answer's price when that cannot be worked out).
   const price=avg&&prevAvg&&prevSize>0?(avg*size-prevAvg*prevSize)/qty:avg;
@@ -4121,11 +4347,118 @@ export class ScalpExecutor{
   const view=this.#ladderView(p);
   this.#event('LADDER_ADD',{symbol:p.symbol,direction:p.direction,step:L.filled,of:L.units.length,units:L.fills.at(-1).units,qty,price:fill,prevAvg,avg:p.avg,left:size,
    zone:L.fills.at(-1).zone,boost:L.fills.at(-1).boost,adopted,nextAdd:view?.nextAdd?.price??null,tpPrice:view?.tpPrice??null,finalLineRoePct:L.finalLineRoePct});
-  if(Number(this.config.hardStopRoePct)>0)void this.#ensureHardStop(p,{forceReplace:true}).catch(()=>{});
+  if(refreshStop&&Number(this.config.hardStopRoePct)>0)void this.#ensureHardStop(p,{forceReplace:true}).catch(()=>{});
  }
  async #emergency(p,reason){
-  try{p.exitTries=(p.exitTries||0)+1;await this.#market(p,'e'+p.exitTries);p.exitReason=reason;await this.#finish(p,reason)}
-  catch(e){p.status='UNKNOWN';this.#event('EMERGENCY_CLOSE_FAILED',{symbol:p.symbol,reason:e?.code||e?.message})}
+  if(!p.marketExit){
+   p.marketExit={reason,at:this.now()};
+   if(reason==='NO_STOP')this.disarm('NO_PROTECTIVE_STOP');else this.#save();
+  }
+  await this.#advanceMarketExit(p);
+ }
+ #marketExitPending(p,reason){
+  const x=p.marketExit;
+  x.lastReason=reason;
+  if(!x.warned){x.warned=true;this.#event('EMERGENCY_CLOSE_FAILED',{symbol:p.symbol,direction:p.direction,reason})}
+  this.#save();
+ }
+ #recordMarketExitOrder(p,order){
+  if(!order)return;
+  const a=p.marketExit.attempt,id=orderId(order),cid=order.clientOrderId??order.clientOrderID;
+  if((a.orderId&&id&&a.orderId!==id)||(cid&&String(cid).toLowerCase()!==a.clientOrderId.toLowerCase())||(order.symbol&&order.symbol!==p.venueSymbol))return;
+  if(id){a.orderId=id;if(!p.exitIds.includes(id))p.exitIds.push(id)}
+  const status=String(order.status||'').toUpperCase();
+  if(status)a.status=status;
+  const qty=order.executedQty,filled=qty==null||String(qty).trim()===''?null:num(qty);
+  if(filled!==null&&filled>=0)a.filled=Math.max(a.filled??0,filled);
+  this.#save();
+ }
+ /** The add must be terminal before the close is booked or retried. Credit a late fill only from its own order ids. */
+ async #resolveMarketExitAdd(p){
+  const pending=p.ladder?.pending;if(!pending)return true;
+  await this.#ladderCancelAttempt(p,pending);
+  if(this.now()-(pending.attemptedAt||0)<120000)return false;
+  const done=await this.#ladderAttemptDone(p,pending);
+  if(!done.ok)return false;
+  if(done.filledQty>0){
+   const x=p.marketExit,qty=done.filledQty,oldSize=x.remaining??0;
+   const fill=done.avgPrice??pos(pending.reportedPrice)??p.avg;
+   x.remaining=+(oldSize+qty).toFixed(12);
+   const avg=(p.avg*oldSize+fill*qty)/x.remaining;
+   this.#ladderBook(p,{qty,size:x.remaining,avg,prevAvg:p.avg,prevSize:oldSize,pending,refreshStop:false});
+  }else{delete p.ladder.pending;this.#save()}
+  return true;
+ }
+ async #advanceMarketExit(p){
+  const x=p.marketExit;
+  const read=()=>this.#position(p.venueSymbol,p.direction,p.hedge===true,{strict:true});
+  const tolerance=Math.max(Number(p.quantityStep)||0,1e-10)/2;
+  try{
+   if(!x.attempt){
+    const current=await read();
+    if(x.remaining==null){
+     const ownedOnly=this.config.mode==='LIVE'||p.crime;
+     const booked=pos(p.size);
+     if(current.size>0&&(ownedOnly||p.ladder?.pending)&&!booked)return this.#marketExitPending(p,'OWN_QTY_UNKNOWN');
+     x.manualFloor=ownedOnly?Math.max(pos(p.manualQty)??0,current.size-(booked??0)):0;
+     if(x.manualFloor>tolerance){p.manualSeen=true;p.manualQty=x.manualFloor}
+     x.remaining=+(Math.max(0,Math.min(ownedOnly||p.ladder?.pending?(booked??0):current.size,current.size-x.manualFloor))).toFixed(12);
+    }
+    if(current.size===0){
+     if(!p.ladder?.pending)return this.#confirmFlatMarketExit(p);
+     if(!await this.#resolveMarketExitAdd(p))return;
+     // Resolving an add may reveal a late fill. The strict read must follow the add lookup.
+     if((await read()).size===0)return this.#confirmFlatMarketExit(p);
+     return this.#marketExitPending(p,'CLOSE_POSITION_MISMATCH');
+    }
+    delete x.flatSeen;
+    const pendingTestnetAdd=p.ladder?.pending&&!x.manualFloor&&this.config.mode==='TESTNET'&&current.size>x.remaining;
+    if(!(x.remaining>tolerance)||(Math.abs(current.size-x.manualFloor-x.remaining)>tolerance&&!pendingTestnetAdd))
+     return this.#marketExitPending(p,'CLOSE_POSITION_MISMATCH');
+    const seq=p.exitTries=(p.exitTries||0)+1;
+    x.attempt={clientOrderId:p.id.slice(0,40-('e'+seq).length)+'e'+seq,qty:x.remaining};
+    try{this.#save()}catch(e){delete x.attempt;throw e}
+    this.#recordMarketExitOrder(p,orderOf(await this.#placeMarketClose(p,x.attempt.clientOrderId,x.attempt.qty)));
+   }else if(!LADDER_TERMINAL.has(x.attempt.status)||x.attempt.filled==null){
+    const a=x.attempt;
+    this.#recordMarketExitOrder(p,orderOf(await this.client.getOrder(p.venueSymbol,{clientOrderId:a.clientOrderId,...(a.orderId?{orderId:a.orderId}:{})})));
+   }
+
+   const a=x.attempt;
+   if(!LADDER_TERMINAL.has(a.status))return this.#marketExitPending(p,'CLOSE_UNCONFIRMED');
+   if(!await this.#resolveMarketExitAdd(p))return this.#marketExitPending(p,'CLOSE_UNCONFIRMED');
+   const current=await read();
+   if(current.size===0){
+    // A complete reported fill and a flat position corroborate each other. For an inconsistent or incomplete receipt,
+    // require a second symbol-specific flat snapshot on the next check before changing the ledger.
+    const filledAll=a.filled!=null&&Math.abs(a.filled-x.remaining)<=tolerance&&a.filled<=a.qty+tolerance;
+    return filledAll?this.#finishMarketExit(p):this.#confirmFlatMarketExit(p);
+   }
+   delete x.flatSeen;
+   if(a.filled==null||a.filled>a.qty+tolerance||a.status==='FILLED'&&a.filled<a.qty-tolerance)return this.#marketExitPending(p,'CLOSE_UNCONFIRMED');
+   const remaining=+(Math.max(0,x.remaining-a.filled)).toFixed(12);
+   if(Math.abs(current.size-x.manualFloor-remaining)>tolerance)return this.#marketExitPending(p,'CLOSE_POSITION_MISMATCH');
+   if(remaining<=tolerance)return this.#finishMarketExit(p);
+
+   // Only a terminal order plus the matching position snapshot permits a fresh id for the remainder.
+   x.remaining=p.size=remaining;
+   if(p.ladder)p.ladder.size=remaining;
+   if(a.filled>0)p.everReduced=true;
+   delete x.attempt;
+   this.#marketExitPending(p,'CLOSE_UNCONFIRMED');
+  }catch(e){this.#marketExitPending(p,e?.code||e?.message||'CLOSE_UNCONFIRMED')}
+ }
+ #confirmFlatMarketExit(p){
+  if(p.marketExit.flatSeen)return this.#finishMarketExit(p);
+  p.marketExit.flatSeen=true;
+  this.#marketExitPending(p,'CLOSE_UNCONFIRMED');
+ }
+ async #finishMarketExit(p){
+  p.exitReason=p.marketExit.reason;
+  if(p.ladder){p.ladder.size=0;this.#ladderOwnSize(p)}
+  await this.#finish(p,p.exitReason);
+  delete p.marketExit;
+  this.#save();
  }
  /** Stop to the entry price after TP1 (backtest: from the next candle on). The new stop goes in
   * first; BingX refusing a second stop (110406) -> swap; nothing placed -> closed at market. */
@@ -4135,7 +4468,7 @@ export class ScalpExecutor{
   const dir=dirOf(p.direction),be=Number(grid(p.avg,p.tickSize,beMode(p.direction)))||p.avg;
   if(!(dir*(be-p.stop)>0)){p.breakevenMoved=true;return}
   // Price already back at the entry (the backtest's next candle would stop out at its open): close now.
-  if(mark&&dir*(mark-be)<=0){const r=await this.#market(p,'b'+n);p.exitReason='BREAKEVEN_STOP';p.breakevenMoved=true;p.breakevenAt=this.now();if(!(r.size>0))await this.#finish(p);return}
+  if(mark&&dir*(mark-be)<=0){p.breakevenMoved=true;p.breakevenAt=this.now();return this.#emergency(p,'BREAKEVEN_STOP')}
   const params=this.#stopParams(p,be,'b'+n,beMode(p.direction)),old=p.stopOrderId;
   let placed=null;
   try{placed=orderId(await this.client.placeOrder(params))}
@@ -4158,6 +4491,11 @@ export class ScalpExecutor{
    // told once per distinct reason.
    try{await this.#sweepPendingCancels();this.pendingSweepError=null}
    catch(e){const why=String(e?.code||e?.message||e).slice(0,120);if(this.pendingSweepError!==why){this.pendingSweepError=why;this.#event('RECONCILE_ERROR',{reason:why,stage:'pendingCancels'})}}
+   // A pending market close is checked by symbol even when the bulk positions endpoint is unavailable.
+   for(const p of [...this.store.open])if(p.marketExit&&!this.reserved.has(p.symbol)){
+    this.reconcilingSymbol=p.symbol;
+    try{await this.#advanceMarketExit(p)}finally{this.reconcilingSymbol=null}
+   }
    let list=null;
    const hasRecoverableExternal=this.config.mode==='TESTNET'&&this.store.closed.some(x=>x.closeReason==='EXTERNAL'&&!x.realized&&this.now()-(x.closedAt||0)<7*86400000);
    if(this.store.open.length||hasRecoverableExternal){
@@ -4170,7 +4508,7 @@ export class ScalpExecutor{
    let unrealized=0;
    for(const p of [...this.store.open]){
     // An entry still being placed (its stop / targets not yet sent) is left to the entry path.
-     if(p.status==='SUBMITTING'||p.status==='CLOSED'||this.reserved.has(p.symbol))continue;
+     if(p.marketExit||p.status==='SUBMITTING'||p.status==='CLOSED'||this.reserved.has(p.symbol))continue;
      this.reconcilingSymbol=p.symbol;
     try{
      // A ladder add sent but not booked (also after a restart): settled from the venue position first, never sent again.
@@ -4305,12 +4643,10 @@ export class ScalpExecutor{
       let roePct=mark>0&&p.avg>0?dirOf(p.direction)*(mark-p.avg)/p.avg*lev*100:null;
       const emLimit=Number(this.config.emergencyStopRoePct)||0;
       if(emLimit>0&&roePct!==null&&roePct<=-emLimit){
-       p.exitTries=(p.exitTries||0)+1;
-       const r=await this.#market(p,'em'+p.exitTries);
        p.exitReason='EMERGENCY_ROE_STOP';
        p.closeMeta={roePct:+roePct.toFixed(1),limitPct:emLimit};
        this.#event('EMERGENCY_ROE_STOP',{symbol:p.symbol,direction:p.direction,roePct:+roePct.toFixed(1),limitPct:emLimit});
-       if(!(r.size>0))await this.#finish(p,'EMERGENCY_ROE_STOP');
+       await this.#emergency(p,'EMERGENCY_ROE_STOP');
        continue;
       }
       const defAddLimit=Number(this.config.defensiveAddRoePct)||0;
@@ -4341,13 +4677,11 @@ export class ScalpExecutor{
       const maxHoldMin=Number(this.config.profitOnlyMaxHoldMin)||0;
       const opened=p.openedAt??p.createdAt;
       if(maxHoldMin>0&&opened>0&&this.now()-opened>=maxHoldMin*60000&&roePct!==null&&roePct<0){
-       p.exitTries=(p.exitTries||0)+1;
-       const r=await this.#market(p,'mh'+p.exitTries);
        const holdMin=Math.round((this.now()-opened)/60000);
        p.exitReason='MAX_HOLD_EXIT';
        p.closeMeta={holdMin,maxHoldMin,roePct:+roePct.toFixed(1)};
        this.#event('MAX_HOLD_EXIT',{symbol:p.symbol,direction:p.direction,holdMin,maxHoldMin,roePct:+roePct.toFixed(1)});
-       if(!(r.size>0))await this.#finish(p,'MAX_HOLD_EXIT');
+       await this.#emergency(p,'MAX_HOLD_EXIT');
        continue;
       }
      }else{
@@ -4361,7 +4695,7 @@ export class ScalpExecutor{
        if(left&&!(left.size>0))await this.#finish(p);else this.#save();
        continue;
       }
-      if(this.now()>=p.deadline){p.exitTries=(p.exitTries||0)+1;const r=await this.#market(p,'x'+p.exitTries);p.exitReason='TIME_STOP';if(!(r.size>0))await this.#finish(p);continue}
+      if(this.now()>=p.deadline){await this.#emergency(p,'TIME_STOP');continue}
       if(p.tpDone[0]&&!p.breakevenMoved)await this.#breakeven(p,mark);
      }
      if(p.status==='OPEN'&&await this.#tryEarlyTakeProfit(p,mark))continue;
@@ -4554,7 +4888,12 @@ export class ScalpExecutor{
   const dir=dirOf(p.direction);
   let out=fills.reduce((t,f)=>t+f.qty,0),gross=fills.reduce((t,f)=>t+dir*(f.price-p.avg)*f.qty,0),exitNotional=fills.reduce((t,f)=>t+f.price*f.qty,0);
   const rest=Math.max(0,p.filled-out);
-  const fallbackPx=rest>1e-12?(pos(await withTimeout(this.priceOf(p.symbol,vs),3000))??p.mark??p.stop):null;
+  // On TESTNET (BingX VST), priceOf() reads live mainnet quotes which can diverge sharply from frozen VST prices
+  // (e.g. ALLO VST 0.1207 vs mainnet 0.155 -> bogus -$2,284 estimate). Prefer the VST position's own venue mark first.
+  const venueMark=pos(p.exchangePosition?.markPrice);
+  const fallbackPx=rest>1e-12?(this.config.mode==='TESTNET'
+   ?(venueMark??pos(p.mark)??pos(await withTimeout(this.priceOf(p.symbol,vs),3000))??p.stop)
+   :(pos(await withTimeout(this.priceOf(p.symbol,vs),3000))??venueMark??p.mark??p.stop)):null;
   if(rest>1e-12){const px=fallbackPx;gross+=dir*(px-p.avg)*rest;exitNotional+=px*rest;out+=rest}
   const stopFilled=fills.some(f=>p.stopIds.includes(f.id))||stopOrderFilled,tpFilled=byTarget.size,placed=p.parts.filter(q=>q>0).length;
   const allTargets=p.addTargets?.length?[...byTarget.values()].reduce((n,g)=>n+g.qty,0)>=p.filled-Number(p.quantityStep)/2:(placed>0&&(tpFilled>=placed||tpOrderFilledIds.size>=placed));
@@ -4582,6 +4921,7 @@ export class ScalpExecutor{
   p.status='CLOSED';p.closedAt=this.now();p.closeReason=reason;p.tpHits=tpFilled;
   if(p.scaleIn?.state==='WATCH')Object.assign(p.scaleIn,{state:'SKIPPED',reason:p.scaleIn.lastReason||reason});
   const row={...p,estimate:{source:'ESTIMATE',pnlUSD:r(gross),feeUSD:r(-fee),netUSD:r(gross-fee)},netUSD:r(gross-fee),netSource:p.otherSideSeen?'ESTIMATE_OTHER_SIDE':'ESTIMATE',holdMs:p.closedAt-(p.openedAt||p.createdAt)};
+  delete row.marketExit;
   // R multiple on the actual entry and the initial stop (replaced by the settled result when the journal line is written).
   {const risk=p.scaleIn?.version===SCALP_REPEAT_SCALE_IN.version?dir*(p.scaleIn.initialEntry-p.initialStop)*p.scaleIn.initialQty:dir*(p.avg-p.initialStop)*p.filled;row.rMultiple=risk>0?r((gross-fee)/risk):null}
   const partialSplit=scalpPartialSplit(row);
@@ -4612,10 +4952,14 @@ export class ScalpExecutor{
  async #settle(x){
   if(typeof this.client.income!=='function'||x.otherSideSeen||x.manualSeen)return;
   const from=(x.createdAt||x.closedAt)-30000,to=Math.min(this.now(),x.closedAt+120000);
-  const data=await this.client.income({symbol:x.venueSymbol,startTime:from,endTime:to,limit:1000}),list=Array.isArray(data)?data:Array.isArray(data?.list)?data.list:[];
+  const data=await this.client.income({symbol:x.venueSymbol,startTime:from,endTime:to,limit:1000});
+  const list=Array.isArray(data)?data:Array.isArray(data?.list)?data.list:Array.isArray(data?.data)?data.data:[];
   x.settleTries=(x.settleTries||0)+1;
   const rows=list.filter(y=>y?.symbol===x.venueSymbol&&Number(y.time)>=from&&Number(y.time)<=to);
-  if(!rows.some(y=>y.incomeType==='REALIZED_PNL'))return;
+  const hasRealized=rows.some(y=>y.incomeType==='REALIZED_PNL');
+  // BingX VST omits REALIZED_PNL rows when a position closes at $0 realized PnL (frozen VST mark), emitting only TRADING_FEE / FUNDING_FEE.
+  const hasTestnetCloseFeeOnly=!hasRealized&&this.config.mode==='TESTNET'&&x.settleTries>=SETTLE_TRIES&&rows.some(y=>y.incomeType==='TRADING_FEE'&&Number(y.time)>=(Number(x.closedAt)||0)-30000);
+  if(!hasRealized&&!hasTestnetCloseFeeOnly)return;
   const sum=t=>rows.filter(y=>y.incomeType===t).reduce((s,y)=>s+(Number(y.income)||0),0),r=v=>Math.round(v*1e4)/1e4;
   x.realized={source:'EXCHANGE',pnlUSD:r(sum('REALIZED_PNL')),feeUSD:r(sum('TRADING_FEE')),fundingUSD:r(sum('FUNDING_FEE'))};x.realized.netUSD=r(x.realized.pnlUSD+x.realized.feeUSD+x.realized.fundingUSD);
   x.netUSD=x.realized.netUSD;x.netSource='EXCHANGE';
@@ -4700,13 +5044,14 @@ export class ScalpExecutor{
     ladderShortSizeMult:this.execMode==='LIVE'?scalpLadderSideMult(c,'SHORT'):1,ladderSpacingMinPct:c.ladderSpacingMinPct??TRADER_LADDER.spacingMinPct,ladderSpacingAtrMult:c.ladderSpacingAtrMult??TRADER_LADDER.spacingAtrMult,
     ladderTpNetPct:c.ladderTpNetPct??TRADER_LADDER.tpNetPct,pumpLadderTpNetPct:c.pumpLadderTpNetPct??2,ladderMaxHoldMin:c.ladderMaxHoldMin??TRADER_LADDER.maxHoldMin,ladderMaxHoldHours:+((c.ladderMaxHoldMin??TRADER_LADDER.maxHoldMin)/60).toFixed(1),
     ladderFullStepMaxHoldHours:+((c.ladderFullStepMaxHoldMin??TRADER_LADDER.fullStepMaxHoldMin)/60).toFixed(1),euShortMinScore:Number(c.euShortMinScore)||0,
-    ladderFinalLineRoePct:c.emergencyStopRoePct??75,ladderZoneTouchPct:TRADER_LADDER.zoneTouchPct,ladderZoneMinRejections:TRADER_LADDER.zoneMinRejections,ladderZoneBoost:TRADER_LADDER.zoneBoost,ladderSource:{...TRADER_LADDER.source}},
+    shortMinMovePct:Number(c.shortMinMovePct)||0,crimeGuardMode:c.crimeGuardMode??'off',crimeGuardMinScore:Number(c.crimeGuardMinScore)||75,ladderDelayMinStep:Number(c.ladderDelayMinStep??(this.execMode==='LIVE'?3:2)),
+    ladderFinalLineRoePct:c.emergencyStopRoePct??75,ladderFullStepFinalLineRoePct:c.ladderFullStepFinalLineRoePct??(this.execMode==='LIVE'?(c.emergencyStopRoePct??75):TRADER_LADDER.fullStepFinalLineRoePct),ladderZoneTouchPct:TRADER_LADDER.zoneTouchPct,ladderZoneMinRejections:TRADER_LADDER.zoneMinRejections,ladderZoneBoost:TRADER_LADDER.zoneBoost,ladderSource:{...TRADER_LADDER.source}},
    pumpWatch:[...this.pumpWatch.values()].map(w=>({symbol:w.symbol,direction:w.direction,until:w.until,tries:w.tries,lastReason:w.lastReason??null})),
    pumpQuickQueue:[...this.quickQueue.values()].map(q=>({symbol:q.symbol,direction:q.direction,alertAt:q.alertAt})),
    // 취소 대기 per coin (no order ids): new entries on these coins wait until the venue no longer lists the orders.
    pendingCancels:[...this.store.pendingCancels.reduce((m,x)=>{const k=x.symbol||x.venueSymbol,g=m.get(k)||{symbol:k,count:0,since:x.at};g.count++;g.since=Math.min(g.since,x.at);m.set(k,g);return m},new Map()).values()],
    universe:{count:this.universe.length,watchlist:this.config.watchlist,refreshedAt:this.universeAt||null,top:this.universe.slice(0,12).map(u=>u.symbol)},lastScan:this.lastScan,funds:this.funds,dailyStop:this.store.dailyStop,dayStopPaused:this.store.dayStopPaused===true,
-   blockedKo:scalpReasonKo(this.#blocked()),positions:this.store.open.map(({steps,exchangePosition,...p})=>({...p,details:scalpPositionDetails({...p,steps,exchangePosition},this.now()),...(isLadder(p)?{ladderView:this.#ladderView(p)}:{})})),
+   blockedKo:scalpReasonKo(this.#blocked()),positions:this.store.open.map(({steps,exchangePosition,marketExit,...p})=>({...p,...(marketExit?{marketExitPending:true}:{}),details:scalpPositionDetails({...p,steps,exchangePosition},this.now()),...(isLadder(p)?{ladderView:this.#ladderView(p)}:{})})),
    closed:this.store.closed.slice(-SCREEN_CLOSED).reverse().map(({steps,exchangePosition,...x})=>{const partialSplit=x.partialSplit??scalpPartialSplit(x);return {...x,adds:scalpAddCount({steps,...x}),margin:scalpMargin(x),closeReasonKo:scalpCloseReasonLabel(x),...(partialSplit?{partialSplit}:{})}}),stats:this.stats(),
    scoreSummary:this.#scoreSummary(),
    // The thresholds the last 고래 매물대 read used (alt-scaled purple edge, floor, bin, K, coverage), for the rule line.
@@ -4750,23 +5095,33 @@ export class ScalpExecutor{
        stopRetirementPending:Boolean(p.stopRetirementError)};
      }),
     }:{}),
-   universeCount:this.universe.length,universeRefreshedAt:this.universeAt||null,
+   ...(this.tradfiStatus?{tradfi:this.tradfiStatus}:{}),universeCount:this.universe.length,universeRefreshedAt:this.universeAt||null,
    lastScan:ls?{at:ls.at??null,bucket:ls.bucket??null,checked:ls.checked??0,failed:ls.failed??0,
     lastFailure:short(ls.lastFailure),rateLimited:ls.rateLimited??0,signals:ls.signals??0,
     zoneSignals:ls.zoneSignals??0,rechecked:ls.rechecked??0,entered:ls.entered??0,error:short(ls.error),
     barCloseAt:ls.barCloseAt??null,startedAt:ls.startedAt??null,finishedAt:ls.finishedAt??null,startLagMs:ls.startLagMs??null,durationMs:ls.durationMs??null,
     firstSignalLagMs:ls.firstSignalLagMs??null,wsBars:ls.wsBars??0,restBars:ls.restBars??0,wsSource:ls.wsSource??null,
-    confirmReads:ls.confirmReads??0,confirmMismatched:ls.confirmMismatched??0,confirmChanged:ls.confirmChanged??0,confirmFailed:ls.confirmFailed??0,cacheNonCandidates:ls.cacheNonCandidates??0,
+    confirmReads:ls.confirmReads??0,confirmMismatched:ls.confirmMismatched??0,confirmChanged:ls.confirmChanged??0,confirmFailed:ls.confirmFailed??0,cacheNonCandidates:ls.cacheNonCandidates??0,cacheNearMiss:ls.cacheNearMiss??0,
     // 지연 계측 (record only): coins kept after the prefilter, time in candle reads (paced gaps included) and in candidates
     // (detection -> the scan moves on: checks, reads, entry), the number of candidates.
     prefiltered:ls.prefiltered??null,readMs:ls.readMs??0,considerMs:ls.considerMs??0,candidates:ls.candidates??0}:null,
    skipCounts,
   };
  }
- /** status() with fresh marks for open positions (public BingX price, cached) and a recent balance. */
- async liveStatus(){
-  await Promise.all(this.store.open.filter(p=>p.size>0&&p.avg>0).map(async p=>{const m=pos(await withTimeout(this.markOf(p.venueSymbol),3000));if(m){p.mark=p.tickerPrice=m;p.unrealized=dirOf(p.direction)*(m-p.avg)*p.size;p.markAt=this.now();trackExcursion(p,m,this.now())}}));
-  if(this.client&&!(this.now()-(this.funds?.at||0)<15000))await this.#funds().catch(()=>null);
+ /** status() with fresh marks for open positions (public BingX price, cached) and a recent balance (bounded wait so slow/429 venue reads never stall /api/live/overview). */
+ async liveStatus({fundsTimeoutMs=2000}={}){
+  const marks=Promise.all(this.store.open.filter(p=>p.size>0&&p.avg>0).map(async p=>{
+   // On TESTNET (BingX VST), markOf() returns live mainnet price which can diverge sharply from VST venue marks; keep the venue mark.
+   if(this.config.mode==='TESTNET'&&pos(p.exchangePosition?.markPrice))return;
+   const m=pos(await withTimeout(this.markOf(p.venueSymbol),3000));
+   if(m){p.mark=p.tickerPrice=m;p.unrealized=dirOf(p.direction)*(m-p.avg)*p.size;p.markAt=this.now();trackExcursion(p,m,this.now())}
+  }));
+  let fundsWait=null;
+  if(this.client&&!(this.now()-(this.funds?.at||0)<15000)){
+   if(!this.#liveFundsPending)this.#liveFundsPending=this.#funds().catch(()=>null).finally(()=>{this.#liveFundsPending=null});
+   fundsWait=withTimeout(this.#liveFundsPending,fundsTimeoutMs);
+  }
+  await Promise.all([marks,fundsWait]);
   return this.status();
  }
 }
