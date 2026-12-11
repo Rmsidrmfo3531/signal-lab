@@ -328,7 +328,7 @@ test('Telegram: messages cut at line ends under 4096 characters', () => {
 const GOLDEN = JSON.parse(fs.readFileSync(new URL('./fixtures/daily_backtest_v6_golden.json', import.meta.url), 'utf8'));
 
 test('v7 report: every v6 value, the Telegram digest (byte for byte) and every replay row are unchanged; only codeVersion, exposure and the appended unsimulated lines are new; the comparison is self-consistent', async () => {
-  assert.equal(DAILY_BACKTEST_VERSION, 10);
+  assert.equal(DAILY_BACKTEST_VERSION, 11);
   assert.match(GOLDEN.madeBy, /435edf73b66744e12c0a36e87e2879edbbc08936 \(DAILY_BACKTEST_VERSION 6\)/);
   assert.deepEqual(Object.keys(GOLDEN.cases).sort(), ['20261208', '4242', '777']);
   const {scalpExecConfig, scalpLiveExecConfig} = await import('../scalp_executor.mjs');
@@ -347,11 +347,11 @@ test('v7 report: every v6 value, the Telegram digest (byte for byte) and every r
     const sched = new DailyBacktestScheduler({directory: null, getConfigs: v7Configs, fetchBars: inp.fetchBars, sendText: async t => sent.push(t), now: () => clock, sleep: async ms => { clock += ms; }, codeVersion: () => '2026-12-09 test'});
     const rep = await sched.runNow({notify: true, signals: inp.signals});
     const cur = JSON.parse(JSON.stringify(rep));
-    assert.equal(cur.version, 10);
+    assert.equal(cur.version, 11);
     delete cur.version;
     const old = c.report;
     assert.deepEqual(Object.keys(cur).filter(k => !(k in old)).sort(), ['abc', 'codeVersion', 'exposure', 'shortMoveStats'], `${seed}: new keys`);
-    const SHORT_AUDIT_KEYS = ['shortMinMove35Confirmed', 'shortMissingMoveOnly'];
+    const SHORT_AUDIT_KEYS = ['shortMinMove35Confirmed', 'shortMissingMoveOnly', 'trailAtr025', 'trailAtr04', 'firstStep15', 'firstStep2'];
     for (const k of Object.keys(old)) {
       if (k === 'unsimulated') assert.deepEqual(cur[k], [...old[k], ...EXPOSURE_UNSIMULATED], `${seed}: unsimulated appended`);
       else if (k === 'alternatives') {
@@ -366,7 +366,7 @@ test('v7 report: every v6 value, the Telegram digest (byte for byte) and every r
     // then (v9) the A/B/C loss days.
     assert.equal(sent.length, 3);
     assert.equal(sent[2], formatAbcTelegram(rep));
-    const strippedDigest = sent[0].split('\n').filter(l => !l.includes('숏 급변 확인 3.5% 미만 금지:') && !l.includes('숏 급변 폭 누락만 금지:')).join('\n');
+    const strippedDigest = sent[0].split('\n').filter(l => !l.includes('숏 급변 확인 3.5% 미만 금지:') && !l.includes('숏 급변 폭 누락만 금지:') && !l.includes('추적 익절 변동성 맞춤') && !l.includes('첫 진입 ')).join('\n');
     assert.equal(strippedDigest, c.telegram[0], `${seed}: digest unchanged aside from short-move audit lines`);
     assert.equal(sent[1], formatExposureTelegram(rep));
     assert.ok(sent[1].length <= 4096, `${seed}: ${sent[1].length}`);

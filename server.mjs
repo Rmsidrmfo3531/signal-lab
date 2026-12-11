@@ -1879,7 +1879,9 @@ async function runRealPanicFlat(confirm){
  // 1.1 s apart and never while a scalp scan runs (daily_backtest.mjs). Report: latest.json dailyBacktest and #live.
  dailyBacktest=new DailyBacktestScheduler({
   directory:storage.dir,
-  getConfigs:()=>({live:SCALP_LIVE_EXEC,testnet:SCALP_EXEC,abcBaseline:SCALP_ABC_BASELINE}),
+  getConfigs:()=>({live:SCALP_LIVE_EXEC,testnet:SCALP_EXEC,abcBaseline:SCALP_ABC_BASELINE,...(SCALP_GATE_EXEC.mode==='LIVE'?{gate:SCALP_GATE_EXEC}:{})}),
+  // Strategy study (replay only, user 2026-12-11): many settings on the Gate.io real-account config, after the report.
+  study:{enabled:process.env.DAILY_BACKTEST_STUDY!=='off'},
   fetchBars:(symbol,startMs,endMs,{limit}={})=>scalpMarket.klinesRange(symbol,'5m',{startTime:startMs,endTime:endMs,limit}),
   isBusy:()=>Boolean(scalpExec?.scanning||scalpLiveExec?.scanning),
   onReport:()=>{try{reportsDirty=true}catch{}},

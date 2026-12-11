@@ -41,8 +41,12 @@ test('v7 golden: the whole report and both Telegram messages are byte for byte t
     const {abc, ...v7Report} = rep;
     assert.equal(abc?.ok, true, `${name}: v9 abc`);
     assert.equal(Object.keys(rep).at(-1), 'abc', `${name}: abc is appended last`);
-    assert.equal(sha(JSON.stringify({...v7Report, version: 7})), g.reportSha256, `${name}: report`);
-    assert.deepEqual(sent.slice(0, g.telegramSha256.length).map(sha), g.telegramSha256, `${name}: Telegram`);
+    // v11 appends four alternatives (last in the list) and their digest lines: without them, byte for byte.
+    const V11 = ['trailAtr025', 'trailAtr04', 'firstStep15', 'firstStep2'];
+    assert.deepEqual(v7Report.alternatives.slice(-4).map(x => x.key), V11, `${name}: v11 alternatives appended last`);
+    const v11Strip = t => t.split('\n').filter(l => !l.includes('추적 익절 변동성 맞춤') && !l.includes('첫 진입 ')).join('\n');
+    assert.equal(sha(JSON.stringify({...v7Report, alternatives: v7Report.alternatives.slice(0, -4), version: 7})), g.reportSha256, `${name}: report`);
+    assert.deepEqual(sent.slice(0, g.telegramSha256.length).map((t, i) => sha(i === 0 ? v11Strip(t) : t)), g.telegramSha256, `${name}: Telegram`);
     assert.equal(sent.length, g.telegramSha256.length + 1, `${name}: one more message (A/B/C)`);
     // The memory record stays out of the report, in the scheduler's status.
     assert.equal('memory' in rep || 'lastRunMemory' in rep, false);
