@@ -814,7 +814,7 @@ scalpExec=new ScalpExecutor({config:SCALP_EXEC,client:scalpClient,
   refreshTradfiReplay(result.eligible);
   return result;
  },
- boxRetestEligible:symbol=>boxRetestScanner.allowed(symbol),
+ boxRetestEligible:symbol=>boxRetestScanner.allowed(symbol)&&boxRetestVenues.bingx.has(symbol),
  contracts:symbol=>symbol?.startsWith('NC')?scalpVstMarket.contractsFor(symbol):venueQuotes.clients.BINGX.contractsFor(symbol),tickers:()=>scalpTickerRows(60000),tickersFresh:()=>scalpTickerRows(5000),
  candles:testnetSignalBars,
  // 4H trend: Binance for Binance-listed symbols (as the backtest and the paper scalps), else BingX.
@@ -964,7 +964,19 @@ if(SCALP_LIVE_EXEC.mode==='LIVE'&&realBingxClient?.mode==='LIVE'){
 }
 // Opt-in Gate.io USDT perpetual scalp (default OFF; requires SCALP_GATE_MODE=LIVE+SCALP_GATE_CONFIRM=REAL_MONEY_SCALP or TESTNET + GATEIO keys).
 const SCALP_GATE_EXEC=scalpGateExecConfig(process.env);
-let scalpGateExec=null;
+let scalpGateExec=null,gateTestnetBudget=null;
+// Gate.io's decision candles follow the BingX scalp of the same mode (user 2026-12-11 "아예 전부 똑같게"): the Binance
+// closed-candle cache when that executor decides on BINANCE_WS, else Gate.io's own REST candles. BingX's own stream cache
+// and its candidate re-check do not apply to Gate.io.
+function gateScalpKlineHooks({testnet}){
+ const src=testnet?SCALP_TESTNET_KLINE_SOURCE:SCALP_KLINE_SOURCE,base=scalpKlineHooks({testnet});
+ return {scanPriority:base.scanPriority,closedCandles:KLINE_STREAM_ON&&src==='BINANCE_WS'?base.closedCandles:null};
+}
+// The Gate.io testnet budget uses the same daily loss, margin cap and capital cap as the BingX testnet budget (set on the
+// testnet page), counted on the Gate.io account alone (a separate account: its own day stop, testnet-budget-gate.json).
+function syncGateTestnetBudget(){
+ if(gateTestnetBudget)Object.assign(gateTestnetBudget,{dailyLossPct:testnetBudget.dailyLossPct,marginCapPct:testnetBudget.marginCapPct,capitalCapUSD:testnetBudget.capitalCapUSD});
+}
 if(SCALP_GATE_EXEC.refused)console.warn('[SCALP:GATE] SCALP_GATE_MODE refused:',SCALP_GATE_EXEC.refused,'— Gate.io scalp stays OFF');
 if(SCALP_GATE_EXEC.mode!=='OFF'){
  const gKey=SCALP_GATE_EXEC.mode==='TESTNET'?(process.env.GATEIO_TESTNET_API_KEY||process.env.GATEIO_API_KEY):process.env.GATEIO_API_KEY;
@@ -973,19 +985,46 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
   // venueNow lives inside liveClients(); the Gate.io clock offset is read here directly (a ReferenceError stopped the server at start-up).
   const gateTrade=new GateTradeClient({apiKey:gKey,secret:gSec,mode:SCALP_GATE_EXEC.mode,now:()=>Date.now()+(venueQuotes.clients.GATEIO?.clockOffsetMs||0)});
   const gateAdapter=new GateScalpAdapter({tradeClient:gateTrade,market:venueQuotes.clients.GATEIO});
+  const gateTestnet=SCALP_GATE_EXEC.mode==='TESTNET';
+  if(gateTestnet){
+   gateTestnetBudget=new TestnetBudget({dailyLossPct:testnetBudget.dailyLossPct,marginCapPct:testnetBudget.marginCapPct,accountEquity:false,capitalCapUSD:testnetBudget.capitalCapUSD,
+    directory:storage.dir,fileName:'testnet-budget-gate.json',log:(...a)=>console.warn('[SCALP:GATE]',...a)});
+   syncGateTestnetBudget();
+  }
+  // Same inputs as the BingX scalp of the same mode (user 2026-12-11 "아예 전부 똑같게"), read for Gate.io's coins:
+  // orderflow (OI / CVD), whale zones, news / catalyst guard, crime radar, box retest, the 4H trend from Binance for
+  // Binance-listed coins. Prices, books and orders stay on Gate.io.
   scalpGateExec=new ScalpExecutor({config:SCALP_GATE_EXEC,client:gateAdapter,
    fileName:'scalp-store-gate.json',journalFileName:'scalp-journal-gate.jsonl',signalsFileName:'scalp-signals-gate.jsonl',
-   contracts:()=>gateAdapter.contracts(),tickers:()=>gateAdapter.tickerRows(60000),tickersFresh:()=>gateAdapter.tickerRows(5000),
+   boxRetestEligible:symbol=>boxRetestScanner.allowed(symbol)&&boxRetestVenues.gate.has(symbol),
+   contracts:symbol=>gateAdapter.contracts(symbol),tickers:()=>gateAdapter.tickerRows(60000),tickersFresh:()=>gateAdapter.tickerRows(5000),
    candles:(symbol,interval,limit)=>venueQuotes.clients.GATEIO.klines(symbol,interval,limit),
-   trendCandles:symbol=>venueQuotes.clients.GATEIO.klines(symbol,'4h',301),
+   trendCandles:symbol=>state.activeSet.has(symbol)?klines(symbol,'4h',301):venueQuotes.clients.GATEIO.klines(symbol,'4h',301),
    zoneCandles:(symbol,interval,limit)=>venueQuotes.clients.GATEIO.klines(symbol,interval,limit),
+   orderflow:symbol=>fetchOrderflow(symbol,{interval:'5m',budget:publicReadBudget}),
+   whaleZones:(symbol,o)=>scalpWhaleZones(symbol,o),
+   checkCatalyst:symbol=>fetchCrimeCatalyst(symbol,{newsItems:state.news||[]}),
+   crimeRadarOf:crimeRadarForSymbol,
    bookOf:symbol=>venueQuotes.clients.GATEIO.book(symbol),
    priceOf:async(symbol,venueSymbol)=>{try{const b=await venueQuotes.clients.GATEIO.book(symbol);if(b?.ok&&b.mid>0)return b.mid}catch{}return gateAdapter.lastPrice(venueSymbol,5000)},
    markOf:venueSymbol=>gateAdapter.lastPrice(venueSymbol,20000),
-   balance:()=>gateAdapter.balance(),
+   // Testnet: the same capital cap as the BingX testnet scalp (SCALP_GATE_CAPITAL_CAP_USD / the testnet page's cap,
+   // default $3,000), with free margin scaled in proportion.
+   balance:async()=>{
+    const f=await gateAdapter.balance();
+    if(!gateTestnet)return f;
+    const budgetCap=Number(gateTestnetBudget?.capitalCapUSD)>0?Number(gateTestnetBudget.capitalCapUSD):Infinity;
+    const cap=SCALP_GATE_EXEC.balanceCapUSD>0?Math.min(SCALP_GATE_EXEC.balanceCapUSD,budgetCap):budgetCap;
+    if(!(cap<Infinity)||!(f.equity>cap))return f;
+    const equity=cap,avail=f.available!=null&&f.equity>0?equity*(f.available/f.equity):equity;
+    return {...f,equity,available:Math.max(0,avail)};
+   },
    gate:()=>live.store.killSwitch?{ok:false,reason:'KILL_SWITCH'}:live.updating||live.paused?{ok:false,reason:'UPDATING'}:realSafety?.isTripped()?{ok:false,reason:'DAILY_LOSS_CIRCUIT_BREAKER'}:{ok:true},
    directory:storage.dir,log:(...a)=>console.log('[SCALP:GATE]',...a),
-   onEvent:ev=>{const t=scalpEventText(ev);if(t)void sendTradeTelegram(`[Gate.io] ${t}`)},budget:null});
+   onEvent:ev=>{const t=scalpEventText(ev);if(t)void sendTradeTelegram(`[Gate.io] ${t}`)},
+   ...gateScalpKlineHooks({testnet:gateTestnet}),
+   budget:gateTestnet?gateTestnetBudget:null});
+  if(gateTestnet)gateTestnetBudget.register('scalp',scalpGateExec.budgetSource());
   setInterval(()=>{void scalpGateExec.tick().catch(e=>console.error('[SCALP:GATE]',e.message))},5000).unref?.();
   if(ALIGNED_SCHEDULE)scheduleAligned(()=>scalpGateExec.scanDue().catch(e=>console.error('[SCALP:GATE]',e.message)),{periodMs:5*60000,offsetMs:SCALP_GATE_EXEC.scanDelayMs+300});
  }else{
@@ -1226,6 +1265,13 @@ function haltAllTrading(reason='MANUAL'){
   }
   if(scalpLiveExec&&SCALP_LIVE_EXEC.mode==='LIVE'&&scalpLiveRearmOnBoot({marker:updateMarker,now:Date.now(),liveEnabled:true,autoRearm:scalpLiveExec.store.autoRearm,userPaused:scalpLiveExec.store.userPaused,dailyStopped:scalpLiveExec.isDailyStopped(),breakerTripped:Boolean(realSafety?.isTripped()),killSwitch:live.store.killSwitch})){
    try{scalpLiveExec.arm();restored.push('실계좌 단타 ●');console.log(`[SCALP:LIVE] ${updateMarker?'업데이트':'재시작'} 후 자동 활성화 (실계좌)`)}catch(e){console.warn('[SCALP:LIVE] 복원 안 함:',e.message)}
+  }
+  // Gate.io scalp: back on after an update or restart when it was on before (as the BingX scalp of the same mode): not after
+  // a manual stop, the kill switch, or a day stop (testnet: its budget decides), nor while the real-account breaker holds.
+  if(scalpGateExec&&!live.store.killSwitch&&scalpGateExec.store.autoRearm===true&&!scalpGateExec.store.userPaused&&(SCALP_GATE_EXEC.mode==='TESTNET'
+   ?(!scalpGateExec.isDailyStopped()||Boolean(scalpGateExec.budget))
+   :scalpLiveRearmOnBoot({marker:null,now:Date.now(),liveEnabled:SCALP_GATE_EXEC.mode==='LIVE',autoRearm:true,userPaused:false,dailyStopped:scalpGateExec.isDailyStopped(),breakerTripped:Boolean(realSafety?.isTripped()),killSwitch:false}))){
+   try{scalpGateExec.arm();restored.push(`Gate.io 단타 ●`);console.log(`[SCALP:GATE] ${updateMarker?'업데이트':'재시작'} 후 자동 활성화 (${SCALP_GATE_EXEC.mode==='LIVE'?'실계좌':'테스트넷'})`)}catch(e){console.warn('[SCALP:GATE] 복원 안 함:',e.message)}
   }
  }
  try{
@@ -1523,6 +1569,8 @@ async function runRealPanicFlat(confirm){
   sendTelegram:Boolean(CONFIG.tgSweepToken),
   sendText:sendSweepTelegram,
   onSignal:async sig=>{
+   // Gate.io testnet scalp gets the same signal (its own account); the BingX result is the one recorded here.
+   if(scalpGateExec&&SCALP_GATE_EXEC.mode==='TESTNET')void scalpGateExec.considerSweepSignal(sig).catch(e=>console.warn('[SCALP:GATE] sweep',e?.message));
    if(!scalpExec||scalpExec.config?.mode!=='TESTNET')return null;
    return await scalpExec.considerSweepSignal(sig);
   },
@@ -1668,7 +1716,7 @@ async function runRealPanicFlat(confirm){
    setTimeout(()=>{void leadTick()},firstDelay).unref?.();
   }
  }
- if(COPY.mode==='LIVE'||scalpClient?.mode==='TESTNET'){
+ if(COPY.mode==='LIVE'||scalpClient?.mode==='TESTNET'||scalpGateExec&&SCALP_GATE_EXEC.mode==='TESTNET'){
  const sendCrimeRadarTelegram=makeTopicTelegramSender(CONFIG.tgCrimeToken,CONFIG.tgCrimeChat,'CRIME_RADAR',sendOnchainTelegram);
  crimePumpRadar=new CrimePumpRadar({
   directory:storage.dir,
@@ -1687,7 +1735,7 @@ async function runRealPanicFlat(confirm){
   },
   getStrategyLongs:()=>scalpExec.store.open.filter(p=>p.crime&&p.direction==='LONG'&&p.status==='OPEN').map(p=>p.symbol),
   checkCatalyst:sym=>fetchCrimeCatalyst(sym,{newsItems:state.news||[],allowListingLong:CONFIG.crimeRadarAllowListing}),
-  onTradingScan:scan=>scalpExec.queueCrimeScan(scan,CONFIG.crimeRadarPollSec*1000),
+  onTradingScan:scan=>{scalpExec.queueCrimeScan(scan,CONFIG.crimeRadarPollSec*1000);scalpGateExec?.queueCrimeScan(scan,CONFIG.crimeRadarPollSec*1000)},
   onCrimeEntry:async(cand,plan)=>{
    const markOf=async vs=>{
     if(!copyTickers.at||Date.now()-copyTickers.at>3000){
@@ -1956,18 +2004,42 @@ const closedKlines=(symbol,interval,limit)=>closedCandlesFirst({cache:KLINE_STRE
 // Box retest is off by default (user 2026-12-10 06:49 "리테스트 박스 … 삭제해줘 잃기만 하는 것 같아": testnet 2 trades, both stops, −$98.7).
 // Only new signals stop; an open box-retest position keeps its stop/target/deadline management. SCALP_BOX_RETEST=on restores it.
 const boxRetestEnabled=['on','true','1','yes'].includes(String(process.env.SCALP_BOX_RETEST??'off').trim().toLowerCase());
-const boxRetestActive=()=>boxRetestEnabled&&scalpClient?.mode==='TESTNET'&&scalpExec.armed&&!live.store.killSwitch&&!live.paused&&!live.updating;
+const boxRetestBingxOn=()=>scalpClient?.mode==='TESTNET'&&scalpExec.armed;
+const boxRetestGateOn=()=>Boolean(scalpGateExec&&SCALP_GATE_EXEC.mode==='TESTNET'&&scalpGateExec.armed);
+const boxRetestActive=()=>boxRetestEnabled&&(boxRetestBingxOn()||boxRetestGateOn())&&!live.store.killSwitch&&!live.paused&&!live.updating;
+// Binance perpetuals listed on BingX or on Gate.io; each executor gets only the coins its own venue lists.
+const boxRetestVenues={bingx:new Set(),gate:new Set()};
+const boxRetestSent=new Map();
 const boxRetestScanner=createBoxRetestScanner({
  universe:async()=>{
-  const [binanceInfo,bingxContracts]=await Promise.all([exchangeInfo(),venueQuotes.clients.BINGX.loadContracts()]);
-  return boxRetestUniverse(binanceInfo,bingxContracts);
+  const [binanceInfo,bingxContracts,gateContracts]=await Promise.all([exchangeInfo(),
+   venueQuotes.clients.BINGX.loadContracts().catch(e=>{if(!scalpGateExec)throw e;return new Map()}),
+   scalpGateExec?venueQuotes.clients.GATEIO.loadContracts().catch(()=>new Map()):Promise.resolve(new Map())]);
+  const bingx=boxRetestUniverse(binanceInfo,bingxContracts);
+  const gateAsBingx=new Map([...gateContracts].filter(([,c])=>c?.tradable===true).map(([k,c])=>[k,{tradable:true,venueSymbol:c.baseAsset+'-USDT'}]));
+  const gate=scalpGateExec?boxRetestUniverse(binanceInfo,gateAsBingx):[];
+  boxRetestVenues.bingx=new Set(bingx);boxRetestVenues.gate=new Set(gate);
+  return [...new Set([...bingx,...gate])].sort();
  },
  candles:(symbol,limit)=>budgetedPublicRead(`/fapi/v1/klines?symbol=${encodeURIComponent(symbol)}&interval=1h&limit=${limit}`,{budget:publicReadBudget}),
- submit:signal=>scalpExec.considerBoxRetestSignal(signal),
+ // One signal to each armed executor whose venue lists the coin, once each (a busy scan is retried for that one only).
+ submit:async signal=>{
+  const key=signal.symbol+'|'+signal.barAt,done=boxRetestSent.get(key)||new Set();boxRetestSent.set(key,done);
+  if(boxRetestSent.size>500)boxRetestSent.delete(boxRetestSent.keys().next().value);
+  const targets=[...(boxRetestBingxOn()&&boxRetestVenues.bingx.has(signal.symbol)?[['bingx',scalpExec]]:[]),...(boxRetestGateOn()&&boxRetestVenues.gate.has(signal.symbol)?[['gate',scalpGateExec]]:[])];
+  let busy=false,first=null;
+  for(const [name,exec] of targets){
+   if(done.has(name))continue;
+   const r=await exec.considerBoxRetestSignal(signal).catch(e=>({entered:false,reason:e?.code||e?.message}));
+   if(r?.reason==='SCAN_BUSY'){busy=true;continue}
+   done.add(name);first??=r;
+  }
+  return busy?{entered:false,reason:'SCAN_BUSY'}:first;
+ },
  isActive:boxRetestActive,
  onError:(symbol,e)=>console.warn('[BOX_RETEST]',symbol,e?.code||e?.message),
 });
-if(boxRetestEnabled&&scalpClient?.mode==='TESTNET'){
+if(boxRetestEnabled&&(scalpClient?.mode==='TESTNET'||scalpGateExec&&SCALP_GATE_EXEC.mode==='TESTNET')){
  const scanBoxRetest=()=>void boxRetestScanner.tick().catch(e=>console.warn('[BOX_RETEST]',e?.message));
  scanBoxRetest();
  setInterval(scanBoxRetest,15_000).unref?.();
@@ -3859,7 +3931,14 @@ const server=http.createServer(async(req,res)=>{
    const token=String(req.headers['x-copy-token']||''),want=String(process.env.COPY_LISTENER_TOKEN||'');
    if(!(want.length>=24&&safeTokenEqual(token,want)))return response(res,403,{error:'FORBIDDEN'});
    const r=pumpAlertEndpoint({token,want,body:await bodyJson(req),book:pumpBook,
-    onAlert:SCALP_EXEC.mode==='TESTNET'&&scalpClient?.mode==='TESTNET'?alert=>scalpExec.pumpAlert(alert):null});
+    onAlert:(()=>{
+     const toBingx=SCALP_EXEC.mode==='TESTNET'&&scalpClient?.mode==='TESTNET',toGate=Boolean(scalpGateExec&&SCALP_GATE_EXEC.mode==='TESTNET');
+     if(!toBingx&&!toGate)return null;
+     return alert=>{
+      if(toGate)void scalpGateExec.pumpAlert(alert).catch(e=>console.warn('[SCALP:GATE] pump',e?.message));
+      return toBingx?scalpExec.pumpAlert(alert):null;
+     };
+    })()});
    if(r.body?.recorded)reportsDirty=true;
    return response(res,r.status,r.body);
   }
@@ -3907,7 +3986,7 @@ const server=http.createServer(async(req,res)=>{
    }
    if(pathname==='/api/live/testnet-budget'){
     if(LIVE.mode==='LIVE'||LIVE.mode!=='TESTNET'&&SCALP_EXEC.mode!=='TESTNET')return response(res,409,{error:'NOT_TESTNET'});
-    try{if(hasTestnetBingx)await refreshTestnetBudgetBalance();if(body?.clearStop===true)scalpExec?.clearDailyStop?.();const budget=testnetBudget.configure(body);reportsDirty=true;return response(res,200,{budget})}
+    try{if(hasTestnetBingx)await refreshTestnetBudgetBalance();if(body?.clearStop===true)scalpExec?.clearDailyStop?.();const budget=testnetBudget.configure(body);syncGateTestnetBudget();if(body?.clearStop===true){gateTestnetBudget?.clearStop();scalpGateExec?.clearDailyStop?.()}reportsDirty=true;return response(res,200,{budget})}
     catch(e){return response(res,e.httpStatus||500,{error:e.code==='INVALID_TESTNET_BUDGET'?e.code:'TESTNET_BUDGET_SAVE_FAILED'})}
    }
    if(pathname==='/api/live/testnet-reset-pnl'){
