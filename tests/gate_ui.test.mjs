@@ -40,3 +40,19 @@ test('head line: the Gate.io balance (user 2026-12-11 "gate 단타 쪽에 잔고
  assert.match(gateBalanceHTML({configured:true,mode:'LIVE'}),/잔고 확인 중/);
  assert.doesNotMatch(gateBalanceHTML({settings:{},funds:{equity:50,available:40,accountEquity:50,accountAvailable:40}}),/단타 기준/);
 });
+
+test('Gate page switch lines look the same (user 2026-12-11 "통일 좀 시켜줘"): chip, ON/OFF, 시작/중지, note',async()=>{
+ const {gateTrailingHTML,gateManualHTML}=await import('../public/gate_ui.js');
+ const rows=[
+  gateHeadHTML({configured:true,mode:'LIVE',armed:true,funds:{equity:300,available:300,accountEquity:1600,accountAvailable:1500},settings:{balanceCapUSD:300}}),
+  gateTrailingHTML({enabled:true,partialLockRoePct:15,partialClosePct:50,trailPullbackRatio:30}),
+  gateManualHTML({enabled:false,maxMarginUSD:300})];
+ const chips=rows.map(h=>h.match(/<span class="copy-chip">([^<]+)<\/span>/)?.[1]);
+ assert.deepEqual(chips,['Gate 단타','Gate 트레일링','Gate 수동 주문']);
+ for(const h of rows){
+  assert.match(h,/<div class="copy-switches"><span class="copy-switch"><b class="copy-state (on|off)">[●○] (ON|OFF)<\/b><button/);
+  assert.match(h,/>(시작|중지)<\/button><\/span><\/div><p class="muted">/);
+  assert.doesNotMatch(h,/>(켜기|끄기)<\/button>|copy-sw-lbl/);
+ }
+ assert.match(rows[0],/잔고 <b>\$1,600\.00<\/b>/);
+});

@@ -21,14 +21,13 @@ export function gateHeadHTML(s){
  if(!s)return '<p class="empty-small">Gate.io 단타 상태를 불러오지 못했습니다.</p>';
  if(!s.configured||s.mode!=='LIVE'){
   const why=s.refused?` (${esc(REFUSED_KO[s.refused]||s.refused)})`:'';
-  return `<span class="copy-chip">Gate.io 꺼짐</span><span class="tn-who">서버 설정의 SCALP_GATE_MODE=LIVE와 Gate.io API 키로 켭니다${why}</span>`;
+  return `<span class="copy-chip">Gate 단타</span><div class="copy-switches"><span class="copy-switch"><b class="copy-state off">○ OFF</b></span></div><p class="muted">서버 설정의 SCALP_GATE_MODE=LIVE와 Gate.io API 키로 켭니다${why}</p>`;
  }
- const mode=MODE_KO[s.mode]||esc(s.mode),on=s.armed===true;
- const state=on?'<b class="copy-state on">● ON</b>':'<b class="copy-state off">○ OFF</b>';
- const btn=on?'<button type="button" class="outline-btn small danger-btn" data-gate-page-disarm title="Gate.io 단타 신규 진입만 멈춥니다 (보유 포지션 관리는 계속)">중지</button>'
-  :'<button type="button" class="outline-btn small" data-gate-page-arm title="Gate.io 단타를 시작합니다">시작</button>';
+ const on=s.armed===true;
  const blocked=on&&s.blocked?` <span class="live-warn-text">지금 진입 안 함: ${esc(s.blockedKo||s.blocked)}</span>`:'';
- return `<span class="copy-chip">Gate.io ${mode}</span><div class="copy-switches"><span class="copy-switch"><span class="copy-sw-lbl">단타</span>${state}${btn}</span></div>${gateBalanceHTML(s)}${blocked}<span class="copy-msg" data-gate-msg></span>`;
+ return gateSwitchRowHTML({chip:'Gate 단타',on,onAttr:'data-gate-page-arm',offAttr:'data-gate-page-disarm',
+  onTitle:'Gate.io 단타를 시작합니다',offTitle:'Gate.io 단타 신규 진입만 멈춥니다 (보유 포지션 관리는 계속)',
+  note:`${MODE_KO[s.mode]||esc(s.mode)} · ${gateBalanceHTML(s)}${blocked}`})+'<span class="copy-msg" data-gate-msg></span>';
 }
 
 /** Gate.io real-account balance on the head line (user 2026-12-11 "gate 단타 쪽에 잔고도 표시해줘"): the account's equity
@@ -36,11 +35,20 @@ export function gateHeadHTML(s){
 const usd=v=>v!=null&&v!==''&&Number.isFinite(Number(v))?`$${Number(v).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}`:null;
 export function gateBalanceHTML(s){
  const f=s?.funds,total=usd(f?.accountEquity??f?.equity);
- if(!total)return '<span class="tn-who gate-balance">잔고 확인 중</span>';
+ if(!total)return '<span class="gate-balance">잔고 확인 중</span>';
  const avail=usd(f.accountAvailable??f.available),basis=usd(f.equity);
  const cap=Number(s?.settings?.balanceCapUSD)>0?Number(s.settings.balanceCapUSD):null;
  const basisText=basis&&(cap||basis!==total)?` · 단타 기준 <b>${basis}</b>${cap?` <small>(상한 $${cap})</small>`:''}`:'';
- return `<span class="tn-who gate-balance">잔고 <b>${total}</b>${avail?` · 사용 가능 <b>${avail}</b>`:''}${basisText}</span>`;
+ return `<span class="gate-balance">잔고 <b>${total}</b>${avail?` · 사용 가능 <b>${avail}</b>`:''}${basisText}</span>`;
+}
+
+/** One switch line of the Gate page, the same for 단타, 트레일링 and 수동 주문 (user 2026-12-11 "통일 좀 시켜줘"): the name
+ * chip, ON / OFF, one 시작 / 중지 button and a short note on the right. */
+function gateSwitchRowHTML({chip,on,onAttr,offAttr,onTitle='',offTitle='',note=''}){
+ const state=on?'<b class="copy-state on">● ON</b>':'<b class="copy-state off">○ OFF</b>';
+ const btn=on?`<button type="button" class="outline-btn small danger-btn" ${offAttr}${offTitle?` title="${esc(offTitle)}"`:''}>중지</button>`
+  :`<button type="button" class="outline-btn small" ${onAttr}${onTitle?` title="${esc(onTitle)}"`:''}>시작</button>`;
+ return `<span class="copy-chip">${esc(chip)}</span><div class="copy-switches"><span class="copy-switch">${state}${btn}</span></div>${note?`<p class="muted">${note}</p>`:''}`;
 }
 
 const openOf=s=>(s?.positions||[]).filter(p=>Number(p.size)>0);
@@ -48,18 +56,16 @@ const openOf=s=>(s?.positions||[]).filter(p=>Number(p.size)>0);
 /** The Gate 트레일링 line on the Gate page: its switch and what it manages (null status: not set up, line hidden). */
 export function gateTrailingHTML(t){
  if(!t)return '';
- const on=t.enabled===true;
- return `<span class="copy-chip">Gate 트레일링</span><div class="copy-switches"><span class="copy-switch">${on?'<b class="copy-state on">● ON</b>':'<b class="copy-state off">○ OFF</b>'}${on?'<button type="button" class="outline-btn small danger-btn" data-gate-trailing-page="off">중지</button>':'<button type="button" class="outline-btn small" data-gate-trailing-page="on">시작</button>'}</span></div>`
-  +`<p class="muted">수동 포지션만 관리: 순 ROE +${t.partialLockRoePct}%에서 ${t.partialClosePct}% 익절, 고점 대비 ${t.trailPullbackRatio}% 되돌림에서 청산. Gate 단타 포지션과 내 TP/SL이 걸린 포지션은 제외.</p>`;
+ return gateSwitchRowHTML({chip:'Gate 트레일링',on:t.enabled===true,onAttr:'data-gate-trailing-page="on"',offAttr:'data-gate-trailing-page="off"',
+  note:`수동 포지션만 관리: 순 ROE +${esc(t.partialLockRoePct)}%에서 ${esc(t.partialClosePct)}% 익절, 고점 대비 ${esc(t.trailPullbackRatio)}% 되돌림에서 청산. Gate 단타 포지션과 내 TP/SL이 걸린 포지션은 제외.`});
 }
 
 /** The Gate 수동 주문 line: its switch and the panel's limits (null status: not set up, line hidden). */
 export function gateManualHTML(m){
  if(!m)return '';
- const on=m.enabled===true;
  const cap=Number(m.maxMarginUSD)>0?`1회 증거금 최대 $${Number(m.maxMarginUSD)}`:'1회 증거금 한도 없음';
- return `<span class="copy-chip">Gate 수동 주문</span><div class="copy-switches"><span class="copy-switch">${on?'<b class="copy-state on">● ON</b>':'<b class="copy-state off">○ OFF</b>'}${on?'<button type="button" class="outline-btn small danger-btn" data-gate-manual-page="off">끄기</button>':'<button type="button" class="outline-btn small" data-gate-manual-page="on">켜기</button>'}</span></div>`
-  +`<p class="muted">켜면 아래에 Gate 실계좌 주문 패널이 열립니다. 교차 마진(단방향·양방향 모두), ${esc(cap)}, Gate 단타가 들고 있는 종목은 주문하지 않습니다. TP/SL은 시장가 주문에만 걸립니다.</p>`;
+ return gateSwitchRowHTML({chip:'Gate 수동 주문',on:m.enabled===true,onAttr:'data-gate-manual-page="on"',offAttr:'data-gate-manual-page="off"',
+  note:`시작하면 아래에 Gate 실계좌 주문 패널이 열립니다. 교차 마진(단방향·양방향 모두), ${esc(cap)}, Gate 단타가 들고 있는 종목은 주문하지 않습니다. TP/SL은 시장가 주문에만 걸립니다.`});
 }
 
 /** Read-only position cards (the real account: closing is done on Gate.io or by the scalp's own exits). */
