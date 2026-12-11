@@ -699,15 +699,18 @@ export function copyHTML(c){
  const lsTop=isLive&&c.liveScalp?.mode==='LIVE'?c.liveScalp:null;
  const gsTop=isLive&&c.gateScalp&&c.gateScalp.mode!=='OFF'?c.gateScalp:null;
  const trTop=isLive&&c.trailing?c.trailing:null;
+ // Gate 트레일링: only when the server has the Gate.io real account (SCALP_GATE_MODE=LIVE).
+ const gtTop=isLive&&c.gateTrailing?c.gateTrailing:null;
  const on=isLive?Boolean(c.armed&&c.enabled&&!c.killed):Boolean(c.enabled&&c.followArmed&&!c.killed);
  // Only a Gate.io scalp on the real account lights the 실계좌 line.
- const anyOn=isLive?Boolean(on||lsTop?.armed||(gsTop?.armed&&gsTop.mode==='LIVE')||trTop?.enabled):on;
+ const anyOn=isLive?Boolean(on||lsTop?.armed||(gsTop?.armed&&gsTop.mode==='LIVE')||trTop?.enabled||gtTop?.enabled):on;
  const state=c.killed?'':!c.enabled?'<b class="copy-state off">○ 카피 꺼짐</b>':on?'<b class="copy-state on">● 활성화됨</b>':'<b class="copy-state off">○ 비활성</b>';
  const liveSwitches=isLive?[
   c.killed?'':`<span class="copy-switch"><span class="copy-sw-lbl">BingX 카피</span>${!c.enabled?'<b class="copy-state off">○ 꺼짐</b>':on?'<b class="copy-state on">● ON</b>':'<b class="copy-state off">○ OFF</b>'}${c.enabled?(c.armed?'<button type="button" class="outline-btn small danger-btn" data-copy-disarm title="BingX 카피 신규 진입·추매만 중지합니다 (실계좌 단타·수동 매매는 유지, 기존 카피 포지션 청산은 계속 따라감)">중지</button>':'<button type="button" class="outline-btn small" data-copy-arm title="BingX 실계좌 카피 매매를 시작합니다">시작</button>'):''}</span>`,
   lsTop?`<span class="copy-switch"><span class="copy-sw-lbl">BingX 단타</span>${lsTop.armed?'<b class="copy-state on">● ON</b>':'<b class="copy-state off">○ OFF</b>'}${lsTop.armed?'<button type="button" class="outline-btn small danger-btn" data-live-scalp-disarm title="BingX 실계좌 되돌림 단타만 중지합니다 (카피·수동 매매는 유지)">중지</button>':'<button type="button" class="outline-btn small" data-live-scalp-arm title="BingX 실계좌 되돌림 단타를 시작합니다">시작</button>'}</span>`:'',
   gsTop?`<span class="copy-switch"><span class="copy-sw-lbl">Gate 단타${gsTop.mode==='LIVE'?' <small class="muted">실계좌</small>':''}</span>${gsTop.armed?'<b class="copy-state on">● ON</b>':'<b class="copy-state off">○ OFF</b>'}${gsTop.armed?'<button type="button" class="outline-btn small danger-btn" data-gate-scalp-disarm title="Gate.io 되돌림 단타만 중지합니다">중지</button>':'<button type="button" class="outline-btn small" data-gate-scalp-arm title="Gate.io 되돌림 단타를 시작합니다">시작</button>'}</span>`:'',
   trTop?`<span class="copy-switch"><span class="copy-sw-lbl">BingX 트레일링</span>${trTop.enabled?'<b class="copy-state on">● ON</b>':'<b class="copy-state off">○ OFF</b>'}${trTop.enabled?'<button type="button" class="outline-btn small danger-btn" data-real-trailing-toggle="off" title="BingX 실계좌 자동 트레일링만 끕니다">중지</button>':'<button type="button" class="outline-btn small" data-real-trailing-toggle="on" title="BingX 실계좌 자동 트레일링을 켭니다">시작</button>'}</span>`:'',
+  gtTop?`<span class="copy-switch"><span class="copy-sw-lbl">Gate 트레일링</span>${gtTop.enabled?'<b class="copy-state on">● ON</b>':'<b class="copy-state off">○ OFF</b>'}${gtTop.enabled?'<button type="button" class="outline-btn small danger-btn" data-gate-trailing-toggle="off" title="Gate.io 실계좌 자동 트레일링만 끕니다">중지</button>':'<button type="button" class="outline-btn small" data-gate-trailing-toggle="on" title="Gate.io 실계좌 수동 포지션에 자동 트레일링을 켭니다 (Gate 단타 포지션·내 TP/SL이 걸린 포지션은 제외)">시작</button>'}</span>`:'',
  ].filter(Boolean):[];
  const modeLine=isLive?`<div class="copy-mode live ${anyOn?'on':''}${c.killed?' is-killed':''}"><span class="copy-chip">실계좌</span>${liveSwitches.length?`<div class="copy-switches">${liveSwitches.join('')}</div>`:''}<span class="copy-msg" data-copy-msg></span></div>`
   :!c.enabled?`<div class="copy-mode">${state}</div>`:'';
@@ -1614,6 +1617,12 @@ function bindCopyButtons(el){
    const on=trailTopToggle.dataset.realTrailingToggle==='on';
    return call(trailTopToggle,'/api/real/trailing',{enabled:on},on?'트레일링 켜는 중…':'트레일링 끄는 중…');
   }
+  const gateTrailToggle=e.target.closest('[data-gate-trailing-toggle]');
+  if(gateTrailToggle){
+   const on=gateTrailToggle.dataset.gateTrailingToggle==='on';
+   if(on&&!window.confirm('Gate 트레일링(실계좌)을 켤까요?\n· Gate.io 수동 포지션이 순 ROE +15%에 닿으면 50%를 시장가로 익절하고 나머지는 고점 대비 30% 되돌림에서 청산합니다\n· Gate 단타 포지션과 내 TP/SL이 걸린 포지션은 건드리지 않습니다\n· 새 진입은 하지 않습니다'))return;
+   return call(gateTrailToggle,'/api/real/gate/trailing',{enabled:on},on?'Gate 트레일링 켜는 중…':'Gate 트레일링 끄는 중…');
+  }
   const trailBtn=e.target.closest('[data-trail-toggle]');
   if(trailBtn){
    return call(trailBtn,'/api/real/trailing',{toggleExcludeSymbol:trailBtn.dataset.trailToggle},'처리 중…','[data-real-trailing-msg]');
@@ -1689,7 +1698,7 @@ function bindCopyButtons(el){
   const pg=e.target.closest('[data-copy-page]');
   if(pg){setCopyPage(copyPage+Number(pg.dataset.copyPage));const box=pg.closest('#realCopy,#liveCopy');if(box&&lastCopy)box.innerHTML=copyHTML(lastCopy);pg.blur?.();return}
   const haltAll=e.target.closest('[data-halt-all-trading]');
-  if(haltAll&&window.confirm('카피·실계좌 단타·테스트넷 단타·신호 전략·자동 트레일링을 모두 정지할까요? (기존 보유 포지션은 강제 청산하지 않습니다)'))return call(haltAll,'/api/trading/halt-all',null,'전체 매매 정지 중…');
+  if(haltAll&&window.confirm('카피·실계좌 단타·Gate 단타·테스트넷 단타·신호 전략·자동 트레일링(BingX·Gate)을 모두 정지할까요? (기존 보유 포지션은 강제 청산하지 않습니다)'))return call(haltAll,'/api/trading/halt-all',null,'전체 매매 정지 중…');
   if(resume)return call(resume,'/api/copy/resume',{confirm:'COPY_RESUME'},'다시 시작하는 중…');
   if(disarm)return call(disarm,'/api/copy/disarm',null,'카피 중지 중…');
   if(arm&&window.confirm('실계좌(실제 돈)로 카피 매매를 시작합니다. 손절 없이 트레이더 청산만 따라가며, 카피 전체 손실이 잔고의 50%에 닿으면 모두 청산합니다. 시작할까요?'))return call(arm,'/api/copy/arm',{confirm:'COPY_ARM'},'카피 시작 중…')})}

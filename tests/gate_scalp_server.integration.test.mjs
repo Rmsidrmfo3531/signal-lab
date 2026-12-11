@@ -23,7 +23,7 @@ async function boot(t,extraEnv){
  const base=`http://127.0.0.1:${port}`,request=(target,options={})=>fetchLocal(base+target,{timeoutMs:20000,...options,signal:t.signal});
  let ready=false;
  for(let i=0;i<150&&!ready;i++){t.signal.throwIfAborted();await nap(80);if(child.exitCode!==null)break;try{const r=await request('/api/status');await r.arrayBuffer();ready=r.ok}catch{}}
- return {ready,request,logs:()=>logs,async close(){await stopChild(child);await fs.rm(sandbox,{recursive:true,force:true,maxRetries:8,retryDelay:100})}};
+ return {ready,request,base,logs:()=>logs,async close(){await stopChild(child);await fs.rm(sandbox,{recursive:true,force:true,maxRetries:8,retryDelay:100})}};
 }
 
 // Regression (2026-12-11): with SCALP_GATE_MODE and Gate.io keys set, server.mjs stopped at start-up (ReferenceError) and
@@ -38,6 +38,14 @@ test('server starts with the real-account Gate.io scalp configured and off',{tim
   assert.equal(r.status,200,JSON.stringify(g));
   assert.equal(g.configured,true);assert.equal(g.mode,'LIVE');assert.equal(g.credentials,true);assert.equal(g.armed,false);
   assert.equal(JSON.stringify(g).includes('test-secret-not-real'),false);
+  // Gate 트레일링: there, off by default; 시작 also covers manual positions, 중지 turns it off.
+  const tr=await(await app.request('/api/real/gate/trailing')).json();
+  assert.equal(tr.trailing.enabled,false);
+  const post=body=>app.request('/api/real/gate/trailing',{method:'POST',headers:{'content-type':'application/json',origin:app.base,'sec-fetch-site':'same-origin'},body:JSON.stringify(body)});
+  let r2=await post({enabled:true});const on=await r2.json();
+  assert.equal(r2.status,200,JSON.stringify(on));assert.equal(on.trailing.enabled,true);assert.equal(on.trailing.applyToManual,true);assert.equal(on.trailing.applyToCopy,false);
+  r2=await post({enabled:false});assert.equal((await r2.json()).trailing.enabled,false);
+  assert.doesNotMatch(app.logs(),/\[GATE_TRAIL\].*(Reference|Type)Error/);
  }finally{await app.close()}
 });
 
@@ -50,6 +58,7 @@ test('server starts with the removed Gate.io testnet still in .env; the Gate.io 
   assert.doesNotMatch(app.logs(),/ReferenceError|TypeError|SyntaxError/);
   const g=await(await app.request('/api/scalp/gate')).json();
   assert.equal(g.mode,'OFF');assert.equal(g.armed,false);assert.equal(g.refused,'GATE_TESTNET_REMOVED');
+  assert.equal((await app.request('/api/real/gate/trailing')).status,404,'no Gate trailing without the Gate.io real account');
   const page=await(await app.request('/')).text();
   assert.doesNotMatch(page,/테스트넷 - Gate/);
  }finally{await app.close()}

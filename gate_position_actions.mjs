@@ -1,0 +1,146 @@
+// Gate.io real-account position reads and reduce-only actions for the Gate.io trailing manager (user 2026-12-11
+// "Gate 트레일링 만들어줘" / "그냥 지금 전부 실계좌로 옮겨"). Everything here only closes or protects an open position:
+// a market close (all or part, reduce-only) and an exchange stop that closes the whole position (Gate.io price order
+// with close:true). Nothing here opens or adds to a position, so the $300 cap of the Gate.io scalp is not involved.
+//
+// Positions the Gate.io scalp holds are tagged origin 'scalp' and refused here: the scalp keeps its own TP / stop /
+// max-hold management, and the trailing manager skips them too (real_trailing.mjs). Gate.io is one-way only (one
+// position per coin), so a manual trade on a coin the scalp holds merges into the scalp's position and is left alone.
+import {normalizeVenuePosition} from './venue_positions.mjs';
+import {roundDecimalToStep} from './decimal_grid.mjs';
+import {feeNetBreakevenPrice,REAL_TRAILING_DEFAULTS} from './real_trailing.mjs';
+import {displaySymbol} from './public/symbol_display.js';
+
+const num=v=>{const n=Number(v);return Number.isFinite(n)?n:null};
+const pos=v=>{const n=num(v);return n!==null&&n>0?n:null};
+const ACTIONS=['CLOSE_ALL','CLOSE_HALF','BREAKEVEN_STOP','SET_STOP_LOSS','TRAIL_STOP','CANCEL_STOP'];
+const fromGate=c=>String(c||'').replace('_','-');
+const fail=(status,error,message)=>({ok:false,status,error,message});
+
+/** Gate.io adapter rows (BingX form, venue_positions.mjs) -> normalized positions. A cross position whose leverage the
+ * venue does not report falls back to the venue's margin, so its ROE can still be worked out. */
+export function gatePositionRows(rows,{markOf=()=>null}={}){
+ return (Array.isArray(rows)?rows:[]).map(r=>{
+  const p=normalizeVenuePosition(r,{markOf});
+  if(!p)return null;
+  if(!(p.initialMargin>0)){
+   const m=pos(r?.margin);
+   if(m){p.initialMargin=m;p.margin=m;p.roePct=p.unrealized!==null?p.unrealized/m*100:null}
+  }
+  return {...p,venue:'GATEIO'};
+ }).filter(Boolean);
+}
+
+/** origin 'scalp' for a coin the Gate.io scalp holds (or has reserved), 'manual' for anything else. */
+export function tagGateOrigins(positions,scalpHeld=new Set()){
+ return positions.map(p=>({...p,origin:scalpHeld.has(p.symbol)||scalpHeld.has(p.venueSymbol)?'scalp':'manual'}));
+}
+
+/** Open orders and price (trigger) orders of the Gate.io account, in the shape real_trailing.mjs reads (side, type,
+ * reduceOnly, closePosition), so a user TP / SL on a position keeps the trailing off it. Throws when unreadable. */
+export async function listGateOpenOrders(tradeClient){
+ const [orders,triggers]=await Promise.all([tradeClient.openOrders(),tradeClient.openTriggers()]);
+ const out=[];
+ for(const o of Array.isArray(orders)?orders:[]){
+  const size=num(o?.size);if(!o?.contract||!size)continue;
+  out.push({orderId:String(o.id),venueSymbol:fromGate(o.contract),symbol:fromGate(o.contract).replace('-',''),
+   side:size>0?'BUY':'SELL',positionSide:'BOTH',type:'LIMIT',price:pos(o.price),stopPrice:null,
+   reduceOnly:o.is_reduce_only===true||o.reduce_only===true,closePosition:o.is_close===true||o.close===true,
+   clientOrderId:o.text?String(o.text).slice(0,64):null});
+ }
+ for(const t of Array.isArray(triggers)?triggers:[]){
+  const i=t?.initial||{};if(!i.contract)continue;
+  const size=num(i.size)??0,rule=Number(t?.trigger?.rule);
+  // A close-all trigger has size 0: its side is the closing side of the position, which the rule tells
+  // (rule 2 = price <= trigger: closes a LONG, rule 1 = price >= trigger: closes a SHORT, for a stop).
+  const side=size>0?'BUY':size<0?'SELL':rule===2?'SELL':rule===1?'BUY':'';
+  out.push({orderId:'tr:'+String(t.id),venueSymbol:fromGate(i.contract),symbol:fromGate(i.contract).replace('-',''),
+   side,positionSide:'BOTH',type:'STOP_MARKET',price:null,stopPrice:pos(t?.trigger?.price),
+   reduceOnly:i.reduce_only===true||i.is_reduce_only===true,closePosition:i.close===true||i.is_close===true,
+   clientOrderId:i.text?String(i.text).slice(0,64):null});
+ }
+ return out;
+}
+
+/**
+ * executeAction for a RealTrailingManager on the Gate.io real account. Same arguments and results as the BingX
+ * executeRealPositionAction (server.mjs). readPositions() gives the current normalized, origin-tagged positions.
+ */
+export function createGatePositionAction({adapter,readPositions,feePct=()=>REAL_TRAILING_DEFAULTS.roundTripFeePct,available=()=>true,log=()=>{}}){
+ return async function executeGatePositionAction({symbol,direction=null,action,stopPrice=null,lossRoePct=null,closePct=null,replaceOrderId=null,replaceOrderIds=null,venueSymbol=null,orderId=null}={}){
+  if(!available()||!adapter)return fail(409,'GATE_LIVE_UNAVAILABLE','Gate.io 실계좌가 연결되어 있지 않습니다');
+  if(!ACTIONS.includes(action))return fail(400,'INVALID_ACTION','지원하지 않는 포지션 작업입니다');
+  if(action==='CANCEL_STOP'){
+   if(!venueSymbol||orderId==null)return fail(400,'ORDER_REQUIRED','취소할 스탑 주문이 없습니다');
+   try{await adapter.cancelOrder(venueSymbol,String(orderId))}catch(e){return fail(502,e?.code||'CANCEL_FAILED',e?.message||'스탑 주문 취소 실패')}
+   return {ok:true,action,orderId:String(orderId)};
+  }
+  let open;
+  try{open=await readPositions()}catch(e){return fail(502,'POSITIONS_UNREADABLE','Gate.io 포지션을 조회하지 못했습니다')}
+  const norm=String(symbol||'').trim().toUpperCase().replace(/[-_]/g,'');
+  const targets=(Array.isArray(open)?open:[]).filter(p=>p.symbol===norm&&(!direction||p.direction===direction));
+  if(!targets.length)return fail(404,'POSITION_NOT_FOUND','해당 조건의 보유 포지션이 없습니다');
+  if(targets.length!==1)return fail(400,'SINGLE_POSITION_REQUIRED','방향을 지정한 단일 포지션에만 적용됩니다');
+  const p=targets[0];
+  // The Gate.io scalp manages its own positions (TP, final stop, max hold): never touched from here.
+  if(p.origin==='scalp')return fail(409,'GATE_SCALP_POSITION','Gate 단타가 관리하는 포지션입니다');
+  const dir=p.direction==='LONG'?1:-1,closeSide=p.direction==='LONG'?'SELL':'BUY';
+  const c=(await adapter.contracts(p.symbol).catch(()=>new Map()))?.get?.(p.symbol)||null;
+  const disp=displaySymbol(p.symbol),sideKo=p.direction==='LONG'?'롱':'숏';
+  if(action==='CLOSE_ALL'||action==='CLOSE_HALF'){
+   const part=Number.isFinite(Number(closePct))&&Number(closePct)>0&&Number(closePct)<100?Math.round(Number(closePct)):50;
+   try{
+    if(action==='CLOSE_ALL'){
+     const o=await adapter.placeOrder({symbol:p.venueSymbol,side:closeSide,type:'MARKET',closePosition:'true'});
+     return {ok:true,action,symbol:disp,direction:p.direction,orderId:o?.orderId??null,summary:`Gate ${disp} ${sideKo} 전량 청산`};
+    }
+    const step=c?.quantityStep||null,raw=p.size*part/100;
+    const qty=step?roundDecimalToStep(raw,step,'DOWN'):String(raw);
+    if(!(Number(qty)>0)||(pos(c?.minQuantityBase)&&Number(qty)<Number(c.minQuantityBase)))
+     return fail(409,'HALF_QTY_TOO_SMALL','부분 청산 수량이 최소 주문 수량보다 작습니다');
+    const o=await adapter.placeOrder({symbol:p.venueSymbol,side:closeSide,type:'MARKET',quantity:qty,reduceOnly:'true'});
+    return {ok:true,action,symbol:disp,direction:p.direction,closePct:part,quantity:Number(qty),orderId:o?.orderId??null,summary:`Gate ${disp} ${sideKo} ${part}% 청산`};
+   }catch(e){return fail(502,e?.code||'CLOSE_ORDER_FAILED',e?.message||'청산 주문 실패')}
+  }
+  const mark=p.mark;
+  if(!(p.avg>0)||!(mark>0))return fail(502,'PRICE_UNAVAILABLE','현재가 또는 평단가를 확인하지 못했습니다');
+  const tick=c?.tickSize||null;
+  let target;
+  if(action==='BREAKEVEN_STOP'){
+   const be=feeNetBreakevenPrice({avg:p.avg,direction:p.direction,feePct:feePct()});
+   target=tick?roundDecimalToStep(be,tick,p.direction==='LONG'?'UP':'DOWN'):String(+be.toPrecision(8));
+   if(!(dir*(mark-Number(target))>0))return fail(409,'NOT_IN_PROFIT','현재가가 평균 진입가+수수료보다 수익 구간에 있을 때만 본전 스탑을 걸 수 있습니다');
+  }else if(action==='TRAIL_STOP'){
+   const raw=Number(stopPrice);
+   if(!(raw>0))return fail(400,'INVALID_STOP_PRICE','잠금 스탑 가격이 없습니다');
+   target=tick?roundDecimalToStep(raw,tick,p.direction==='LONG'?'DOWN':'UP'):String(+raw.toPrecision(8));
+   if(!(dir*(mark-Number(target))>0))return fail(409,'STOP_PASSED','현재가가 이미 잠금 스탑 가격을 지났습니다');
+  }else{
+   const roe=Number(lossRoePct),explicit=Number(stopPrice);
+   let raw=Number.isFinite(explicit)&&explicit>0?explicit:null;
+   if(!raw&&Number.isFinite(roe)&&roe>=2&&roe<=90){
+    const lev=Math.max(1,Number(p.leverage)||1),ref=dir*(mark-p.avg)<0?mark:p.avg;
+    raw=ref*(1-dir*(roe/100)/lev);
+   }
+   if(!(raw>0)||!(dir*(mark-raw)>0))return fail(400,'INVALID_STOP_PRICE','손절가는 현재가보다 손실 방향에 위치해야 합니다');
+   target=tick?roundDecimalToStep(raw,tick,p.direction==='LONG'?'DOWN':'UP'):String(+raw.toPrecision(6));
+  }
+  // The new stop goes in first, then the old ones are cancelled: the position is never left without a stop.
+  let placed;
+  try{placed=await adapter.placeOrder({symbol:p.venueSymbol,side:closeSide,type:'STOP_MARKET',stopPrice:String(target),closePosition:'true'})}
+  catch(e){return fail(502,e?.code||'STOP_ORDER_FAILED',e?.message||'스탑 주문 실패')}
+  const newId=placed?.orderId!=null?String(placed.orderId):null;
+  const old=[...new Set([...(Array.isArray(replaceOrderIds)?replaceOrderIds:[]),...(replaceOrderId!=null?[replaceOrderId]:[])].filter(Boolean).map(String))];
+  const canceledOrderIds=[],staleOrderIds=[];
+  if(action==='TRAIL_STOP'){
+   for(const id of old){
+    if(id===newId)continue;
+    try{await adapter.cancelOrder(p.venueSymbol,id);canceledOrderIds.push(id)}catch(e){staleOrderIds.push(id);log('old stop cancel',e?.code||e?.message)}
+   }
+  }
+  const label=action==='BREAKEVEN_STOP'?'본전 스탑(수수료 포함)':action==='TRAIL_STOP'?'트레일링 잠금 스탑':`손절 스탑${Number(lossRoePct)>0?` (-${Number(lossRoePct)}% ROE)`:''}`;
+  return {ok:true,action,symbol:disp,direction:p.direction,stopPrice:Number(target),orderId:newId,venueSymbol:p.venueSymbol,
+   ...(canceledOrderIds.length?{canceledOrderIds}:{}),...(staleOrderIds.length?{staleOrderId:staleOrderIds[0],staleOrderIds}:{}),
+   summary:`Gate ${disp} ${sideKo} ${label} 설정 (${target} USDT)`};
+ };
+}
