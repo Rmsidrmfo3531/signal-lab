@@ -3,6 +3,8 @@
 //  - Interactive Canvas 2D candlestick chart with live entry/liq/open-order/draft overlays & click-to-trade
 //  - Full order ticket (Cross/Isolated, Leverage, Market/Limit, Margin/Notional/Coin/%, TP/SL, Open Orders)
 // Mounted in its own DOM container (#realTradePanel) so the 3-second #realCopy refresh never wipes inputs or canvas.
+// The same terminal also runs on the Gate.io real account (Gate 단타 page, venue 'GATEIO', /api/real/gate/trade/*):
+// cross margin only, no "maker first", TP / SL only with a market order (gate_manual_trade.mjs).
 import {displaySymbol} from './symbol_display.js';
 import {createRealTradeChart} from './real_trade_chart.js';
 
@@ -24,19 +26,24 @@ const fmtPct=v=>fin(v)?`${Number(v)>=0?'+':''}${Number(v).toFixed(2)}%`:'—';
 const LEVERAGE_PRESETS=[3,5,10,20,50];
 const PCT_PRESETS=[10,25,50,75];
 const CHART_INTERVALS=['1m','5m','15m','1h','4h','1d'];
-const FAV_KEY='signal_lab_bingx_favs_v1';
+const VENUES={
+ BINGX:{api:'/api/real/trade',label:'BingX',confirm:'REAL_MANUAL_ORDER',cancelConfirm:'REAL_MANUAL_CANCEL',favKey:'signal_lab_bingx_favs_v1',title:'⚡ 거래소 차트 · 수동 매매',gate:false},
+ GATEIO:{api:'/api/real/gate/trade',label:'Gate.io',confirm:'GATE_MANUAL_ORDER',cancelConfirm:'GATE_MANUAL_CANCEL',favKey:'signal_lab_gate_favs_v1',title:'⚡ Gate 차트 · 수동 매매',gate:true},
+};
+/** Venue settings of the terminal: BingX (default) or Gate.io. */
+export function realTradeVenue(venue){return VENUES[venue]||VENUES.BINGX}
 const ORDER_TYPE_KO={LIMIT:'지정가',MARKET:'시장가',STOP_MARKET:'손절(SL)',TAKE_PROFIT_MARKET:'익절(TP)',STOP:'스탑 지정가',TAKE_PROFIT:'익절 지정가'};
 
-function loadFavs(){
+function loadFavs(key=VENUES.BINGX.favKey){
  try{
-  const raw=globalThis.localStorage?.getItem(FAV_KEY);
+  const raw=globalThis.localStorage?.getItem(key);
   const arr=raw?JSON.parse(raw):null;
   if(Array.isArray(arr)&&arr.length)return new Set(arr.map(x=>String(x).toUpperCase()));
  }catch{}
  return new Set(['BTCUSDT','ETHUSDT','SOLUSDT']);
 }
-function saveFavs(set){
- try{globalThis.localStorage?.setItem(FAV_KEY,JSON.stringify([...set]))}catch{}
+function saveFavs(set,key=VENUES.BINGX.favKey){
+ try{globalThis.localStorage?.setItem(key,JSON.stringify([...set]))}catch{}
 }
 
 /** Pure filter & sort helper for the BingX market selector dropdown (exported for unit tests). */
@@ -100,7 +107,7 @@ export function marketDropdownRowsHTML(st){
   query:st.marketQuery,tab:st.marketTab,sortBy:st.marketSortBy,sortDir:st.marketSortDir,favorites:st.favorites,
  });
  if(!rows.length){
-  const msg=st.loadingMarkets?'BingX 전 종목을 불러오는 중…':st.marketsError?`종목 목록 조회 실패: ${st.marketsError}`:'조건에 맞는 종목이 없습니다.';
+  const msg=st.loadingMarkets?`${realTradeVenue(st.venue).label} 전 종목을 불러오는 중…`:st.marketsError?`종목 목록 조회 실패: ${st.marketsError}`:'조건에 맞는 종목이 없습니다.';
   return `<p class="empty-small rt-dd-empty">${esc(msg)}</p>`;
  }
  const curDisp=displaySymbol(st.symbol);
@@ -124,7 +131,7 @@ function marketDropdownHTML(st){
  const tabs=[['FAV','★ 즐겨찾기'],['ALL','전체'],['FUTURES','선물'],['TRADFI','TradFi'],['HELD','보유중']];
  return `<div class="rt-dd" data-rt-dropdown>
   <div class="rt-dd-search-wrap">
-   <input type="text" class="rt-dd-search" data-rt-dd-search value="${esc(st.marketQuery)}" placeholder="🔍 종목 검색 (BTC, ETH, AKE, SNDK, GOLD…)" autocomplete="off" aria-label="BingX 종목 검색">
+   <input type="text" class="rt-dd-search" data-rt-dd-search value="${esc(st.marketQuery)}" placeholder="🔍 종목 검색 (BTC, ETH, AKE, SNDK, GOLD…)" autocomplete="off" aria-label="${esc(realTradeVenue(st.venue).label)} 종목 검색">
    <button type="button" class="rt-dd-close" data-rt-dd-close aria-label="닫기">✕</button>
   </div>
   <div class="rt-dd-tabs">${tabs.map(([k,lbl])=>`<button type="button" class="${st.marketTab===k?'is-current':''}" data-rt-dd-tab="${k}">${lbl}</button>`).join('')}</div>
@@ -135,11 +142,12 @@ function marketDropdownHTML(st){
    <button type="button" class="num" data-rt-dd-sort="change">24h 변동%${arrow('change')}</button>
   </div>
   <div class="rt-dd-list" data-rt-dd-list>${marketDropdownRowsHTML(st)}</div>
-  <div class="rt-dd-foot"><span data-rt-dd-count>BingX 무기한 선물 전체 ${esc(st.markets?.length||0)}종목</span><button type="button" class="rt-link-btn" data-rt-refresh-markets>↻ 시세 새로고침</button></div>
+  <div class="rt-dd-foot"><span data-rt-dd-count>${esc(realTradeVenue(st.venue).label)} 무기한 선물 전체 ${esc(st.markets?.length||0)}종목</span><button type="button" class="rt-link-btn" data-rt-refresh-markets>↻ 시세 새로고침</button></div>
  </div>`;
 }
 
 export function realTradePanelHTML(st){
+ const V=realTradeVenue(st.venue),gate=V.gate;
  const info=st.info;
  const symDisp=displaySymbol(info?.symbol||st.symbol||'BTCUSDT');
  const curMarket=(st.markets||[]).find(m=>m.displaySymbol===symDisp)||null;
@@ -154,6 +162,7 @@ export function realTradePanelHTML(st){
  const symPositions=(st.heldPositions||[]).filter(p=>displaySymbol(p.symbol)===symDisp);
  const copyHold=info?.copyHolding?.length
   ?`<p class="rt-copy-warn">⚠️ 카피 매매 보유 중 (${info.copyHolding.map(h=>`${h.direction==='LONG'?'롱':'숏'} ${h.qty} · ${h.leverage}배`).join(', ')}) — 수동 추가 주문 가능</p>`:'';
+ const scalpHold=gate&&info?.scalpHolds?`<p class="rt-copy-warn">⚠️ Gate 단타가 이 종목 포지션을 들고 있어 수동 주문을 넣을 수 없습니다 (Gate는 단방향이라 단타 포지션에 합쳐집니다)</p>`:'';
  const amtPlaceholder=st.amountMode==='MARGIN_USDT'?'증거금 USDT (예: 50)':st.amountMode==='NOTIONAL_USDT'?'주문 금액 USDT (예: 500)':'코인 수량 (예: 2000)';
  const amtUnit=st.amountMode==='COIN'?symDisp.replace(/USDT$/,''):'USDT';
  const previewHtml=preview
@@ -191,11 +200,11 @@ export function realTradePanelHTML(st){
   :`<div class="rt-chart-hint">💡 차트에서 원하는 가격을 클릭하면 지정가·TP·SL 설정 또는 바로 롱/숏 지정가 주문을 넣을 수 있습니다. (휠: 확대/축소 · 드래그: 이동)</div>`;
 
  const posPills=symPositions.length
-  ?`<div class="rt-chart-posbar">${symPositions.map(p=>`<span class="rt-pos-pill ${p.direction==='LONG'?'is-long':'is-short'}">${p.origin==='copy'?'[카피] ':'[수동] '}${p.direction==='LONG'?'롱':'숏'} 진입 <b>${fmtPx(p.avg)}</b> · 수량 ${fmtQty(p.size)} · <b class="${Number(p.unrealized)>=0?'paper-profit':'paper-loss'}">${fin(p.unrealized)?`${Number(p.unrealized)>=0?'+':'-'}$${Math.abs(Number(p.unrealized)).toFixed(2)}`:'—'} (${fmtPct(p.roePct)})</b></span>`).join('')}</div>`
+  ?`<div class="rt-chart-posbar">${symPositions.map(p=>`<span class="rt-pos-pill ${p.direction==='LONG'?'is-long':'is-short'}">${p.origin==='copy'?'[카피] ':p.origin==='scalp'?'[단타] ':'[수동] '}${p.direction==='LONG'?'롱':'숏'} 진입 <b>${fmtPx(p.avg)}</b> · 수량 ${fmtQty(p.size)} · <b class="${Number(p.unrealized)>=0?'paper-profit':'paper-loss'}">${fin(p.unrealized)?`${Number(p.unrealized)>=0?'+':'-'}$${Math.abs(Number(p.unrealized)).toFixed(2)}`:'—'} (${fmtPct(p.roePct)})</b></span>`).join('')}</div>`
   :'';
 
  return `<details class="rt-fold"${st.open?' open':''}>
-  <summary data-rt-toggle><b>⚡ 거래소 차트 · 수동 매매</b> <small>${esc(symDisp)} ${fmtPx(livePrice)} · 전 종목 드롭다운 · 차트 직접 주문 · 미체결 ${orders.length}건 · 가용 ${fmtUsd(avail)}</small></summary>
+  <summary data-rt-toggle><b>${esc(V.title)}</b> <small>${esc(symDisp)} ${fmtPx(livePrice)} · 전 종목 드롭다운 · 차트 직접 주문 · 미체결 ${orders.length}건 · 가용 ${fmtUsd(avail)}</small></summary>
   <div class="rt-terminal">
    <div class="rt-topbar">
     <div class="rt-pair-anchor">
@@ -217,7 +226,7 @@ export function realTradePanelHTML(st){
      <span>가용 <b>${fmtUsd(avail)}</b></span>
     </div>
    </div>
-   ${copyHold}
+   ${copyHold}${scalpHold}
    ${st.infoError?`<p class="rt-status-msg err">${esc(st.infoError)}</p>`:''}
    <div class="rt-grid">
     <div class="rt-chart-col">
@@ -245,7 +254,7 @@ export function realTradePanelHTML(st){
        <span class="rt-lbl">마진 모드</span>
        <div class="rt-seg">
         <button type="button" class="${st.marginMode==='CROSSED'?'is-current':''}" data-rt-margin="CROSSED">교차</button>
-        <button type="button" class="${st.marginMode==='ISOLATED'?'is-current':''}" data-rt-margin="ISOLATED">격리</button>
+        ${gate?'':`<button type="button" class="${st.marginMode==='ISOLATED'?'is-current':''}" data-rt-margin="ISOLATED">격리</button>`}
        </div>
       </div>
       <div class="rt-group">
@@ -262,7 +271,7 @@ export function realTradePanelHTML(st){
        <div class="rt-seg">
         <button type="button" class="${st.orderType==='MARKET'?'is-current':''}" data-rt-otype="MARKET">시장가</button>
         <button type="button" class="${st.orderType==='LIMIT'?'is-current':''}" data-rt-otype="LIMIT">지정가</button>
-        ${st.orderType==='MARKET'?`<button type="button" class="${st.makerFirst?'is-current':''}" data-rt-maker title="지정가(PostOnly 0.02%)로 2.5초 먼저 체결 시도 후 미체결 잔량만 시장가(0.05%) 체결">⚡ 메이커 우선</button>`:`<button type="button" class="${st.postOnly?'is-current':''}" data-rt-post-only title="Post-Only(메이커 전용): 호가에 걸릴 때만 0.02% 수수료로 체결되고 즉시 테이커 체결이면 자동 취소">🛡 Post-Only</button>`}
+        ${st.orderType==='MARKET'?(gate?'':`<button type="button" class="${st.makerFirst?'is-current':''}" data-rt-maker title="지정가(PostOnly 0.02%)로 2.5초 먼저 체결 시도 후 미체결 잔량만 시장가(0.05%) 체결">⚡ 메이커 우선</button>`):`<button type="button" class="${st.postOnly?'is-current':''}" data-rt-post-only title="Post-Only(메이커 전용): 호가에 걸릴 때만 0.02% 수수료로 체결되고 즉시 테이커 체결이면 자동 취소">🛡 Post-Only</button>`}
        </div>
       </div>
       <div class="rt-group">
@@ -293,6 +302,7 @@ export function realTradePanelHTML(st){
        <div class="rt-mini-btns">${[0,10,15,25].map(r=>`<button type="button" class="${(r===0&&!st.slRoePct&&!st.slPrice)||(r>0&&st.slRoePct===r)?'is-current':''}" data-rt-sl-roe="${r}">${r===0?'없음':`-${r}%`}</button>`).join('')}</div>
       </div>
      </div>
+     ${gate&&st.orderType==='LIMIT'?'<p class="rt-hint-sl">💡 Gate 지정가 주문에는 TP/SL을 함께 걸 수 없습니다. 시장가로 주문하면 체결 직후 TP/SL이 거래소에 걸립니다.</p>':''}
      ${Number(st.leverage)>20?`<p class="rt-copy-warn">⚠️ ${esc(st.leverage)}배 고배율은 최근 수동 손실이 집중된 구간입니다 (20배 이하 권장).</p>`:''}
      ${!st.slPrice&&!st.slRoePct?`<p class="rt-hint-sl">💡 손절가(SL) 미설정 상태입니다. 위 <b>-15%</b> 버튼을 누르면 롱·숏 방향에 맞춰 손절이 자동 부착됩니다.</p>`:''}
      ${previewHtml}
@@ -307,16 +317,18 @@ export function realTradePanelHTML(st){
  </details>`;
 }
 
-export function createRealTradeController(mountEl,{onOrderDone=()=>{}}={}){
+export function createRealTradeController(mountEl,{onOrderDone=()=>{},venue='BINGX'}={}){
  if(!mountEl)return null;
+ const V=realTradeVenue(venue);
  const state={
+  venue:V.gate?'GATEIO':'BINGX',
   open:false,
   visible:false,
   symbol:'BTCUSDT',
   marginMode:'CROSSED',
   leverage:10,
   orderType:'MARKET',
-  makerFirst:true,
+  makerFirst:!V.gate,
   postOnly:true,
   limitPrice:'',
   amountMode:'MARGIN_USDT',
@@ -340,7 +352,7 @@ export function createRealTradeController(mountEl,{onOrderDone=()=>{}}={}){
   marketTab:'ALL',
   marketSortBy:'volume',
   marketSortDir:'desc',
-  favorites:loadFavs(),
+  favorites:loadFavs(V.favKey),
   // Interactive chart
   interval:'15m',
   candles:[],
@@ -445,7 +457,7 @@ export function createRealTradeController(mountEl,{onOrderDone=()=>{}}={}){
   if(state.loadingMarkets)return;
   state.loadingMarkets=true;state.marketsError='';
   try{
-   const r=await fetch('/api/real/trade/markets',{cache:'no-store'});
+   const r=await fetch(`${V.api}/markets`,{cache:'no-store'});
    const d=await r.json().catch(()=>({}));
    if(!r.ok)throw Error(d.message||d.error||`HTTP ${r.status}`);
    if(Array.isArray(d.markets))state.markets=d.markets;
@@ -456,7 +468,7 @@ export function createRealTradeController(mountEl,{onOrderDone=()=>{}}={}){
    const ddList=mountEl.querySelector('[data-rt-dd-list]');
    const ddCount=mountEl.querySelector('[data-rt-dd-count]');
    if(ddList)ddList.innerHTML=marketDropdownRowsHTML(state);
-   if(ddCount)ddCount.textContent=`BingX 무기한 선물 전체 ${state.markets.length}종목`;
+   if(ddCount)ddCount.textContent=`${V.label} 무기한 선물 전체 ${state.markets.length}종목`;
    if(!ddList&&state.open&&!mountEl.contains(document.activeElement))render();
   }
  };
@@ -465,7 +477,7 @@ export function createRealTradeController(mountEl,{onOrderDone=()=>{}}={}){
   const sym=state.symbol,interval=state.interval,revision=infoRevision,request=++chartRequest;
   if(!sym)return;
   try{
-   const r=await fetch(`/api/real/trade/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(interval)}&limit=160`,{cache:'no-store'});
+   const r=await fetch(`${V.api}/klines?symbol=${encodeURIComponent(sym)}&interval=${encodeURIComponent(interval)}&limit=160`,{cache:'no-store'});
    const d=await r.json().catch(()=>({}));
    if(revision!==infoRevision||sym!==state.symbol||interval!==state.interval||request<lastChartApplied)return;
    if(r.ok&&Array.isArray(d.candles)){
@@ -485,7 +497,7 @@ export function createRealTradeController(mountEl,{onOrderDone=()=>{}}={}){
   state.symbol=requested;
   state.info=null;state.loadingInfo=true;state.infoError='';render();
   try{
-   const r=await fetch(`/api/real/trade/info?symbol=${encodeURIComponent(requested)}`,{cache:'no-store'});
+   const r=await fetch(`${V.api}/info?symbol=${encodeURIComponent(requested)}`,{cache:'no-store'});
    const d=await r.json().catch(()=>({}));
    if(revision!==infoRevision)return;
    if(!r.ok)throw Error(d.message||d.error||`HTTP ${r.status}`);
@@ -510,7 +522,7 @@ export function createRealTradeController(mountEl,{onOrderDone=()=>{}}={}){
  const fetchOrders=async()=>{
   state.loadingOrders=true;
   try{
-   const r=await fetch('/api/real/trade/open-orders',{cache:'no-store'});
+   const r=await fetch(`${V.api}/open-orders`,{cache:'no-store'});
    const d=await r.json().catch(()=>({}));
    if(!r.ok)throw Error(d.message||d.error||`HTTP ${r.status}`);
    state.openOrders=Array.isArray(d.orders)?d.orders:[];
@@ -538,12 +550,16 @@ export function createRealTradeController(mountEl,{onOrderDone=()=>{}}={}){
    return;
   }
   if(p?.warn){state.msg=p.warn;state.msgErr=true;render();return}
+  if(V.gate&&orderType==='LIMIT'&&(state.tpPrice!==''||state.slPrice!==''||state.slRoePct>0)){
+   state.msg='Gate 지정가 주문에는 TP/SL을 함께 걸 수 없습니다. TP/SL을 비우거나(손절 "없음") 시장가로 주문하세요.';state.msgErr=true;render();return;
+  }
+  if(V.gate&&state.info?.scalpHolds){state.msg='Gate 단타가 이 종목 포지션을 들고 있어 수동 주문을 넣을 수 없습니다.';state.msgErr=true;render();return}
   const symDisp=symDisplay();
   const sideKo=side==='LONG'?'롱(매수)':'숏(매도)';
   const typeKo=orderType==='LIMIT'?`지정가 ${limitPrice} USDT`:`시장가 (약 ${fmtPx(state.info?.price)} USDT)`;
   const copyWarn=state.info?.copyHolding?.length?`\n⚠️ 현재 카피 포지션 보유 중(${state.info.copyHolding.map(h=>`${h.direction==='LONG'?'롱':'숏'} ${h.qty}`).join(', ')}) — 수동 추가 주문으로 들어갑니다.\n`:'';
   const tpSl=[state.tpPrice?`TP ${state.tpPrice}`:null,state.slPrice?`SL ${state.slPrice}`:null].filter(Boolean).join(' · ');
-  const confirmMsg=`⚠️ BingX 실계좌 주문 확인${copyWarn}\n종목: ${symDisp}\n방향: ${sideKo}\n방식: ${typeKo}\n배율: ${state.leverage}배 (${state.marginMode==='ISOLATED'?'격리':'교차'})\n예상 수량: ${p?fmtQty(p.coinQty):state.amount} (필요 증거금 약 ${p?fmtUsd(p.marginUSD):'—'})${tpSl?`\nTP/SL: ${tpSl}`:''}\n\n실제 자금으로 주문을 전송할까요?`;
+  const confirmMsg=`⚠️ ${V.label} 실계좌 주문 확인${copyWarn}\n종목: ${symDisp}\n방향: ${sideKo}\n방식: ${typeKo}\n배율: ${state.leverage}배 (${state.marginMode==='ISOLATED'?'격리':'교차'})\n예상 수량: ${p?fmtQty(p.coinQty):state.amount} (필요 증거금 약 ${p?fmtUsd(p.marginUSD):'—'})${tpSl?`\nTP/SL: ${tpSl}`:''}\n\n실제 자금으로 주문을 전송할까요?`;
   const curMarket=(state.markets||[]).find(m=>m.displaySymbol===symDisplay());
   const basePx=orderType==='LIMIT'?Number(limitPrice):(state.info?.price??curMarket?.lastPrice??null);
   let resolvedSl=state.slPrice!==''?Number(state.slPrice):null;
@@ -559,25 +575,25 @@ export function createRealTradeController(mountEl,{onOrderDone=()=>{}}={}){
     }else resolvedSl=Number(raw.toPrecision(6));
    }
   }
-  const useMaker=orderType==='MARKET'&&state.makerFirst===true;
+  const useMaker=!V.gate&&orderType==='MARKET'&&state.makerFirst===true;
   const usePostOnly=orderType==='LIMIT'&&state.postOnly===true;
   if(!window.confirm(confirmMsg+(resolvedSl!=null&&state.slPrice===''?`\n자동 손절(−${state.slRoePct}% ROE): ${resolvedSl} USDT`:'')+(useMaker?'\n방식: 메이커(0.02%) 지정가 2.5초 우선 → 미체결 잔량 시장가':usePostOnly?'\n방식: Post-Only 지정가 (0.02% 메이커 보장 · 즉시 체결 시 자동 취소)':'')))return;
   state.busy=true;state.msg='주문 전송 중…';state.msgErr=false;render();
   try{
-   const r=await fetch('/api/real/trade/order',{
+   const r=await fetch(`${V.api}/order`,{
     method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({
-     confirm:'REAL_MANUAL_ORDER',
+     confirm:V.confirm,
      symbol,
      side,
      orderType,
-     makerFirst:useMaker,
+     ...(V.gate?{}:{makerFirst:useMaker}),
      postOnly:usePostOnly,
      amountMode:state.amountMode,
      amount:Number(state.amount),
      price:orderType==='LIMIT'?Number(limitPrice):null,
      leverage:Number(state.leverage),
-     marginMode:state.marginMode,
+     marginMode:V.gate?'CROSSED':state.marginMode,
      tpPrice:state.tpPrice!==''?Number(state.tpPrice):null,
      slPrice:resolvedSl,
     }),
@@ -640,7 +656,7 @@ export function createRealTradeController(mountEl,{onOrderDone=()=>{}}={}){
    const sym=favBtn.dataset.rtFav;
    if(state.favorites.has(sym))state.favorites.delete(sym);
    else state.favorites.add(sym);
-   saveFavs(state.favorites);
+   saveFavs(state.favorites,V.favKey);
    render();
    return;
   }
@@ -754,9 +770,9 @@ export function createRealTradeController(mountEl,{onOrderDone=()=>{}}={}){
    const oid=cancel.dataset.rtCancelOrder,vs=cancel.dataset.rtCancelSym;
    if(!window.confirm(`${displaySymbol(vs.replace(/[-_]/g,''))} 미체결 주문을 취소할까요?`))return;
    state.busy=true;state.msg='주문 취소 중…';state.msgErr=false;render();
-   fetch('/api/real/trade/cancel-order',{
+   fetch(`${V.api}/cancel-order`,{
     method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({confirm:'REAL_MANUAL_CANCEL',symbol:vs,orderId:oid}),
+    body:JSON.stringify({confirm:V.cancelConfirm,symbol:vs,orderId:oid}),
    }).then(async r=>{
     const d=await r.json().catch(()=>({}));
     if(!r.ok)throw Error(d.message||d.error||`HTTP ${r.status}`);

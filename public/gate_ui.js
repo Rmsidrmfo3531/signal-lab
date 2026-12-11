@@ -1,8 +1,10 @@
 // Gate 단타 (real account): the Gate.io scalp on its own page, read from /api/scalp/gate. The Gate.io testnet layout was removed
 // with the Gate.io testnet (user 2026-12-11 "테스트넷 gate 도 지워줘 안쓸거니까"): head with its switch, scan status,
-// read-only position cards, the scalp details and the reason glossary.
+// read-only position cards, the scalp details and the reason glossary. Also the Gate 트레일링 switch and the Gate 수동 주문
+// switch with its order panel (the BingX real-account terminal, real_trade.js, on /api/real/gate/trade/*).
 import {scalpScanStatusHTML,scalpPositionCardHTML,scalpDetailsHTML} from './live_control.js';
 import {reasonGlossaryHTML,bindReasonTips} from './scalp_reasons.js';
+import {createRealTradeController} from './real_trade.js';
 
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const MODE_KO={LIVE:'실계좌',OFF:'꺼짐'};
@@ -39,6 +41,15 @@ export function gateTrailingHTML(t){
   +`<p class="muted">수동 포지션만 관리: 순 ROE +${t.partialLockRoePct}%에서 ${t.partialClosePct}% 익절, 고점 대비 ${t.trailPullbackRatio}% 되돌림에서 청산. Gate 단타 포지션과 내 TP/SL이 걸린 포지션은 제외.</p>`;
 }
 
+/** The Gate 수동 주문 line: its switch and the panel's limits (null status: not set up, line hidden). */
+export function gateManualHTML(m){
+ if(!m)return '';
+ const on=m.enabled===true;
+ const cap=Number(m.maxMarginUSD)>0?`1회 증거금 최대 $${Number(m.maxMarginUSD)}`:'1회 증거금 한도 없음';
+ return `<span class="copy-chip">Gate 수동 주문</span><div class="copy-switches"><span class="copy-switch">${on?'<b class="copy-state on">● ON</b>':'<b class="copy-state off">○ OFF</b>'}${on?'<button type="button" class="outline-btn small danger-btn" data-gate-manual-page="off">끄기</button>':'<button type="button" class="outline-btn small" data-gate-manual-page="on">켜기</button>'}</span></div>`
+  +`<p class="muted">켜면 아래에 Gate 실계좌 주문 패널이 열립니다. 교차 마진·단방향, ${esc(cap)}, Gate 단타가 들고 있는 종목은 주문하지 않습니다. TP/SL은 시장가 주문에만 걸립니다.</p>`;
+}
+
 /** Read-only position cards (the real account: closing is done on Gate.io or by the scalp's own exits). */
 export function gatePositionsHTML(s){
  const open=openOf(s);
@@ -48,7 +59,7 @@ export function gatePositionsHTML(s){
 
 if(typeof document!=='undefined'&&document.getElementById('livegate')){
  const $=id=>document.getElementById(id);
- let busy=false,last=null,actionBusy=false;
+ let busy=false,last=null,actionBusy=false,tradeCtrl=null;
  const visible=()=>location.hash==='#livegate'&&!document.hidden;
  const fail=e=>{const el=$('gateError');if(el){el.hidden=false;el.textContent='Gate.io 요청 실패: '+e.message}};
  async function load(){
@@ -60,6 +71,11 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
    const tr=await fetch('/api/real/gate/trailing',{cache:'no-store',signal:AbortSignal.timeout(12000)}).then(x=>x.ok?x.json():null).catch(()=>null);
    const trHtml=gateTrailingHTML(tr?.trailing??null),trEl=$('gateTrailing');
    if(trEl&&!trEl.contains(document.activeElement)){trEl.hidden=!trHtml;trEl.innerHTML=trHtml}
+   const mg=await fetch('/api/real/gate/trade/status',{cache:'no-store',signal:AbortSignal.timeout(12000)}).then(x=>x.ok?x.json():null).catch(()=>null);
+   const mgHtml=gateManualHTML(mg),mgEl=$('gateManual');
+   if(mgEl&&!mgEl.contains(document.activeElement)){mgEl.hidden=!mgHtml;mgEl.innerHTML=mgHtml}
+   if(mg&&!tradeCtrl&&$('gateTradePanel'))tradeCtrl=createRealTradeController($('gateTradePanel'),{venue:'GATEIO',onOrderDone:()=>void load()});
+   tradeCtrl?.syncContext({visible:mg?.enabled===true,availableUSD:mg?.availableUSD??null,equityUSD:mg?.equityUSD??null,heldPositions:mg?.positions??[]});
   }catch{if($('gateHead')&&!last)$('gateHead').innerHTML=gateHeadHTML(null)}
   finally{busy=false}
  }
@@ -99,6 +115,12 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
    const on=tr.dataset.gateTrailingPage==='on';
    if(on&&!window.confirm('Gate 트레일링(실계좌)을 켤까요?\n· Gate.io 수동 포지션만 관리합니다 (Gate 단타 포지션·내 TP/SL이 걸린 포지션 제외)\n· 부분 익절·트레일링 청산·거래소 잠금 스탑만 넣고, 새 진입은 하지 않습니다'))return;
    void action(tr,'/api/real/gate/trailing',{enabled:on});return;
+  }
+  const mgBtn=e.target.closest('[data-gate-manual-page]');
+  if(mgBtn){
+   const on=mgBtn.dataset.gateManualPage==='on';
+   if(on&&!window.confirm('Gate 수동 주문(실계좌)을 켤까요?\n· 패널에서 주문할 때마다 실제 자금으로 Gate.io에 주문이 나갑니다 (주문마다 한 번 더 확인)\n· 교차 마진·단방향, Gate 단타가 들고 있는 종목은 주문하지 않습니다'))return;
+   void action(mgBtn,'/api/real/gate/trade/switch',{enabled:on});return;
   }
   const disarm=e.target.closest('[data-gate-page-disarm]');
   if(disarm)void action(disarm,'/api/scalp/gate/disarm',{});

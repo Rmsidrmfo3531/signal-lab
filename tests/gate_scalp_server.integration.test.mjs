@@ -46,6 +46,15 @@ test('server starts with the real-account Gate.io scalp configured and off',{tim
   assert.equal(r2.status,200,JSON.stringify(on));assert.equal(on.trailing.enabled,true);assert.equal(on.trailing.applyToManual,true);assert.equal(on.trailing.applyToCopy,false);
   r2=await post({enabled:false});assert.equal((await r2.json()).trailing.enabled,false);
   assert.doesNotMatch(app.logs(),/\[GATE_TRAIL\].*(Reference|Type)Error/);
+  // Gate 수동 주문: there, off by default; an order while off is refused before any exchange call; the switch saves.
+  const ms=await(await app.request('/api/real/gate/trade/status')).json();
+  assert.equal(ms.enabled,false);
+  const jpost=(path,body)=>app.request(path,{method:'POST',headers:{'content-type':'application/json',origin:app.base,'sec-fetch-site':'same-origin'},body:JSON.stringify(body)});
+  let r3=await jpost('/api/real/gate/trade/order',{confirm:'GATE_MANUAL_ORDER',symbol:'SOLUSDT',side:'BUY',orderType:'MARKET',amount:10,leverage:5,marginMode:'CROSSED'});
+  const off=await r3.json();assert.equal(r3.status,409,JSON.stringify(off));assert.equal(off.error,'GATE_MANUAL_OFF');
+  r3=await jpost('/api/real/gate/trade/switch',{enabled:true});assert.equal((await r3.json()).enabled,true);
+  r3=await jpost('/api/real/gate/trade/switch',{enabled:false});assert.equal((await r3.json()).enabled,false);
+  assert.doesNotMatch(app.logs(),/\[GATE_MANUAL\].*(Reference|Type)Error/);
  }finally{await app.close()}
 });
 
@@ -59,6 +68,7 @@ test('server starts with the removed Gate.io testnet still in .env; the Gate.io 
   const g=await(await app.request('/api/scalp/gate')).json();
   assert.equal(g.mode,'OFF');assert.equal(g.armed,false);assert.equal(g.refused,'GATE_TESTNET_REMOVED');
   assert.equal((await app.request('/api/real/gate/trailing')).status,404,'no Gate trailing without the Gate.io real account');
+  assert.equal((await app.request('/api/real/gate/trade/status')).status,404,'no Gate manual orders without the Gate.io real account');
   const page=await(await app.request('/')).text();
   assert.doesNotMatch(page,/테스트넷 - Gate/);
  }finally{await app.close()}
