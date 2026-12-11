@@ -28,7 +28,7 @@ test('scalpGateExecConfig: OFF by default, requires double opt-in for LIVE, allo
  assert.equal(ref.mode,'OFF');assert.equal(ref.refused,'LIVE_CONFIRM_REQUIRED');
  const live=scalpGateExecConfig({SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN});
  assert.equal(live.mode,'LIVE');assert.equal(live.allowLive,true);assert.equal(live.venue,'GATEIO');
- assert.equal(live.balanceCapUSD,0);assert.equal(live.maxMarginPct,20);assert.equal(live.maxTotalMarginPct,60);
+ assert.equal(live.balanceCapUSD,300);assert.equal(live.maxMarginPct,20);assert.equal(live.maxTotalMarginPct,60);
  assert.equal(live.maxSpreadPct,0.25);assert.equal(live.preFundingWindowMin,15);assert.equal(live.universeSize,120);
  const tn=scalpGateExecConfig({SCALP_GATE_MODE:'TESTNET',SCALP_GATE_UNIVERSE_SIZE:'200'});
  assert.equal(tn.mode,'TESTNET');assert.equal(tn.allowLive,false);assert.equal(tn.universeSize,200);
