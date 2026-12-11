@@ -56,6 +56,29 @@ export function gateDailyHTML(d,{now=Date.now()}={}){
  if(!d?.daily)return '';
  return pnlCalendarHTML(d.daily,{now,subtitle:'Gate.io 기준 · 단타+수동 · 수수료·펀딩 포함'});
 }
+/** Gate 수동 매매 기록: positions opened by hand on the Gate.io real account (gate_manual_ledger.mjs), with a 수동 tag,
+ * their stats and the latest closes; results from Gate.io's account book, an estimate where it cannot be told apart. */
+const SOURCE_KO={EXCHANGE:'거래소 확정',ESTIMATE:'추정',PENDING:'정산 대기',MIXED_WITH_SCALP:'단타와 섞여 추정',MIXED_WITH_MANUAL:'다른 수동과 섞여 추정'};
+export function gateManualTradesHTML(m,{shown=20}={}){
+ if(!m||m.ok===false)return '';
+ const fin=v=>v!=null&&v!==''&&Number.isFinite(Number(v));
+ const money=v=>!fin(v)?'—':`${Number(v)>=0?'+':'−'}$${Math.abs(Number(v)).toFixed(2)}`,cls=v=>Number(v)>0?'paper-profit':Number(v)<0?'paper-loss':'';
+ const when=t=>t?new Date(t).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'';
+ const held=(a,b)=>{const x=(b-a)/60000;return !(x>=0)?'':x<90?Math.max(1,Math.round(x))+'분':(+(x/60).toFixed(1))+'시간'};
+ const side=d=>d==='LONG'?'<span class="paper-long">롱</span>':d==='SHORT'?'<span class="paper-short">숏</span>':esc(d);
+ const sym=v=>esc(String(v??'').replace(/USDT$/,''));
+ const tag='<span class="vp-badge manual">수동</span>';
+ const open=Array.isArray(m.open)?m.open:[],closed=Array.isArray(m.closed)?m.closed:[];
+ const stats=`<p class="copy-stamp">종료 <b>${esc(m.settled??0)}건</b>${m.pending?` (정산 대기 ${esc(m.pending)}건)`:''} · 승률 <b>${fin(m.winRatePct)?esc(m.winRatePct)+'%':'—'}</b> · PF <b>${fin(m.profitFactor)?esc(m.profitFactor):'—'}</b> · 누적 손익 <b class="${cls(m.netUSD)}">${money(m.netUSD)}</b>${m.estimated?` <small class="muted">(추정 ${esc(m.estimated)}건 포함)</small>`:''} · 기록 중 <b>${open.length}개</b></p>`;
+ const openList=open.length?`<ul class="copy-list">${open.map(p=>`<li class="vp-manual"><span class="muted">${when(p.openedAt)}${p.adoptedAtStart?' (시작 시 보유)':''}</span><b>${sym(p.symbol)}</b>${tag}${side(p.direction)}<span>${fin(p.leverage)?esc(p.leverage)+'x':''}</span><span class="muted">${held(p.openedAt,Date.now())}</span><b class="${cls(p.unrealized)} end">미실현 ${money(p.unrealized)}</b></li>`).join('')}</ul>`:'';
+ const rows=closed.slice(0,shown).map(x=>{
+  const net=fin(x.netUSD)?x.netUSD:x.estimateUSD,src=SOURCE_KO[x.netSource]||esc(x.netSource||'');
+  return `<li class="vp-manual"><span class="muted">${when(x.closedAt)}</span><b>${sym(x.symbol)}</b>${tag}${side(x.direction)}<span class="muted">${held(x.openedAt,x.closedAt)}</span>${x.adds||x.reduces?`<small>추매 ${esc(x.adds||0)} · 분할 ${esc(x.reduces||0)}</small>`:''}<small class="muted">${src}</small><b class="${cls(net)} end">${money(net)}</b></li>`;
+ }).join('');
+ const list=closed.length?`<h5 class="copy-sub">최근 종료 <small>전체 ${esc(m.closedTotal??closed.length)}건</small></h5><ul class="copy-list">${rows}</ul>`:'<p class="empty-small">아직 종료된 수동 매매가 없습니다. Gate.io에서 직접 잡은 포지션이 닫히면 여기에 쌓입니다.</p>';
+ const warn=m.fileUnreadable?'<p class="live-warn-text">기록 파일을 읽지 못해 새 기록을 저장하지 않고 있습니다.</p>':'';
+ return `<h4>수동 매매 기록 <small>Gate.io에서 직접 잡은 포지션 · 수수료·펀딩 포함</small></h4>${warn}${stats}${openList}${list}`;
+}
 const ymShift=(ym,n)=>{const [y,m]=ym.split('-').map(Number),d=new Date(Date.UTC(y,m-1+n,1));return d.toISOString().slice(0,7)};
 const kstMonth=t=>new Date(t+9*3600000).toISOString().slice(0,7);
 export function gatePositionsHTML(s){
@@ -84,6 +107,9 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
    if(mg&&!tradeCtrl&&$('gateTradePanel'))tradeCtrl=createRealTradeController($('gateTradePanel'),{venue:'GATEIO',onOrderDone:()=>void load()});
    const dp=await fetch('/api/real/gate/daily-pnl',{cache:'no-store',signal:AbortSignal.timeout(12000)}).then(x=>x.ok?x.json():null).catch(()=>null);
    lastDaily=dp;renderDaily();
+   const mt=await fetch('/api/real/gate/manual-trades',{cache:'no-store',signal:AbortSignal.timeout(12000)}).then(x=>x.ok?x.json():null).catch(()=>null);
+   const mtHtml=gateManualTradesHTML(mt),mtEl=$('gateManualTrades');
+   if(mtEl){mtEl.hidden=!mtHtml;if(mtEl.dataset.html!==mtHtml){mtEl.innerHTML=mtHtml;mtEl.dataset.html=mtHtml}}
    tradeCtrl?.syncContext({visible:mg?.enabled===true,availableUSD:mg?.availableUSD??null,equityUSD:mg?.equityUSD??null,heldPositions:mg?.positions??[]});
   }catch{if($('gateHead')&&!last)$('gateHead').innerHTML=gateHeadHTML(null)}
   finally{busy=false}
