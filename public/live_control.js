@@ -697,13 +697,15 @@ export function copyHTML(c){
  // the on/off state and the switch on one line; a stop by the loss limit is the 정지 line below (with its button).
  // A testnet copy follows the testnet switch above it, so it shows no state of its own (only 카피 꺼짐).
  const lsTop=isLive&&c.liveScalp?.mode==='LIVE'?c.liveScalp:null;
+ const gsTop=isLive&&c.gateScalp&&c.gateScalp.mode!=='OFF'?c.gateScalp:null;
  const trTop=isLive&&c.trailing?c.trailing:null;
  const on=isLive?Boolean(c.armed&&c.enabled&&!c.killed):Boolean(c.enabled&&c.followArmed&&!c.killed);
- const anyOn=isLive?Boolean(on||lsTop?.armed||trTop?.enabled):on;
+ const anyOn=isLive?Boolean(on||lsTop?.armed||gsTop?.armed||trTop?.enabled):on;
  const state=c.killed?'':!c.enabled?'<b class="copy-state off">○ 카피 꺼짐</b>':on?'<b class="copy-state on">● 활성화됨</b>':'<b class="copy-state off">○ 비활성</b>';
  const liveSwitches=isLive?[
   c.killed?'':`<span class="copy-switch"><span class="copy-sw-lbl">카피</span>${!c.enabled?'<b class="copy-state off">○ 꺼짐</b>':on?'<b class="copy-state on">● ON</b>':'<b class="copy-state off">○ OFF</b>'}${c.enabled?(c.armed?'<button type="button" class="outline-btn small danger-btn" data-copy-disarm title="카피 신규 진입·추매만 중지합니다 (실계좌 단타·수동 매매는 유지, 기존 카피 포지션 청산은 계속 따라감)">중지</button>':'<button type="button" class="outline-btn small" data-copy-arm title="실계좌 카피 매매를 시작합니다">시작</button>'):''}</span>`,
   lsTop?`<span class="copy-switch"><span class="copy-sw-lbl">단타</span>${lsTop.armed?'<b class="copy-state on">● ON</b>':'<b class="copy-state off">○ OFF</b>'}${lsTop.armed?'<button type="button" class="outline-btn small danger-btn" data-live-scalp-disarm title="실계좌 되돌림 단타만 중지합니다 (카피·수동 매매는 유지)">중지</button>':'<button type="button" class="outline-btn small" data-live-scalp-arm title="실계좌 되돌림 단타를 시작합니다">시작</button>'}</span>`:'',
+  gsTop?`<span class="copy-switch"><span class="copy-sw-lbl">Gate 단타</span>${gsTop.armed?'<b class="copy-state on">● ON</b>':'<b class="copy-state off">○ OFF</b>'}${gsTop.armed?'<button type="button" class="outline-btn small danger-btn" data-gate-scalp-disarm title="Gate.io 되돌림 단타만 중지합니다">중지</button>':'<button type="button" class="outline-btn small" data-gate-scalp-arm title="Gate.io 되돌림 단타를 시작합니다">시작</button>'}</span>`:'',
   trTop?`<span class="copy-switch"><span class="copy-sw-lbl">트레일링</span>${trTop.enabled?'<b class="copy-state on">● ON</b>':'<b class="copy-state off">○ OFF</b>'}${trTop.enabled?'<button type="button" class="outline-btn small danger-btn" data-real-trailing-toggle="off" title="실계좌 자동 트레일링만 끕니다">중지</button>':'<button type="button" class="outline-btn small" data-real-trailing-toggle="on" title="실계좌 자동 트레일링을 켭니다">시작</button>'}</span>`:'',
  ].filter(Boolean):[];
  const modeLine=isLive?`<div class="copy-mode live ${anyOn?'on':''}${c.killed?' is-killed':''}"><span class="copy-chip">실계좌</span>${liveSwitches.length?`<div class="copy-switches">${liveSwitches.join('')}</div>`:''}<span class="copy-msg" data-copy-msg></span></div>`
@@ -1569,6 +1571,16 @@ function bindCopyButtons(el){
   const lsDisarm=e.target.closest('[data-live-scalp-disarm]');
   if(lsDisarm){
    return call(lsDisarm,'/api/scalp/live/disarm',{},'끄는 중…','[data-live-scalp-msg]');
+  }
+  const gsArm=e.target.closest('[data-gate-scalp-arm]');
+  if(gsArm){
+   const gm=lastCopy?.gateScalp?.mode||'LIVE';
+   if(!window.confirm(`Gate.io 되돌림 단타(${gm})를 켤까요?\n· Gate.io USDT 선물 계좌(단방향 모드)로 주문이 나갑니다\n· 스프레드 ≤ 0.25% · 펀딩비 15분 가드 · 거래소 비상스탑 적용`))return;
+   return call(gsArm,'/api/scalp/gate/arm',{confirm:'SCALP_GATE_ARM'},'Gate 단타 켜는 중…');
+  }
+  const gsDisarm=e.target.closest('[data-gate-scalp-disarm]');
+  if(gsDisarm){
+   return call(gsDisarm,'/api/scalp/gate/disarm',{},'Gate 단타 끄는 중…');
   }
   const safetyPreset=e.target.closest('[data-safety-preset]');
   if(safetyPreset){

@@ -14,6 +14,7 @@ import {copyEventText} from './copy_telegram.mjs';
 import {compareTradfi} from './scalp_tradfi_replay.mjs';
 import {testnetTradfiUniverse} from './scalp_tradfi.mjs';
 import {ScalpExecutor,scalpExecConfig,scalpLiveExecConfig,scalpLiveConfigSummary,SCALP_MAX_CLOSED} from './scalp_executor.mjs';
+import {GateScalpAdapter,scalpGateExecConfig} from './gateio_scalp_adapter.mjs';
 import {scalpEventText} from './scalp_telegram.mjs';
 import {scalpReportFiles,scalpLatencyReport} from './scalp_journal.mjs';
 import {PumpAlertBook,pumpAlertEndpoint} from './pump_alert.mjs';
@@ -434,7 +435,7 @@ const COPY=copyConfig(process.env,LIVE.mode);
 // Same account when both run in the same mode (testnet + testnet, or later live + live).
 function COPY_ON_SAME_ACCOUNT(){return COPY.mode===(LIVE.mode==='LIVE'?'LIVE':'TESTNET')}
 // Update restarts wait for the copy queue too (a market fill is saved before the next step).
-function allIdle(){return live.idle()&&(copyTrader?.idle?.()??true)&&(scalpExec?.idle?.()??true)&&(scalpLiveExec?.idle?.()??true)}
+function allIdle(){return live.idle()&&(copyTrader?.idle?.()??true)&&(scalpExec?.idle?.()??true)&&(scalpLiveExec?.idle?.()??true)&&(scalpGateExec?.idle?.()??true)}
 // Real-money copy (COPY_MODE=LIVE + COPY_LIVE_CONFIRM): its own BingX live client and ledger file.
 const copyClient=COPY.mode!=='LIVE'?live.clients.BINGX:
  process.env.BINGX_API_KEY&&process.env.BINGX_API_SECRET
@@ -500,7 +501,8 @@ const realScalpClosed=()=>SCALP_LIVE_EXEC.mode==='LIVE'&&scalpLiveExec?scalpLive
 async function copyLiveStatus(){const [s0,liveScalp]=await Promise.all([copyTrader.liveStatus(),scalpLiveExec&&SCALP_LIVE_EXEC.mode==='LIVE'?scalpLiveExec.liveStatus():null]);
  const s=dailyPnl?{...s0,daily:dailyPnl.status(),settlementRefreshing:Boolean(historyRefresh)}:s0;
  const analytics=buildCopyAnalytics({copyClosed:copyTrader.store.closed,manualClosed:manualLedger?.store.closed??[],scalpClosed:realScalpClosed(),dailyByDay:dailyPnl?.status()?.byDay??null,equityUSD:s0.funds?.equity??null,confirmedOnly:COPY.mode==='LIVE',exchangeCosts:dailyPnl?.costSummary?.()??null});
- const extra={analytics,...(manualLedger?{realTradeStream:realTradeStreamStatus()}:{}),...(accountAlerts?{accountAlerts:accountAlerts.status()}:{}),...(realMarginAlert?{marginAlert:realMarginAlert.status()}:{}),...(copyListenerHealth?{listener:copyListenerHealth.status()}:{}),...(realTrailing?{trailing:realTrailing.status()}:{}),...(realSafety?{safety:realSafety.status()}:{}),...(liveScalp?{liveScalp}:{})};
+ const gateScalp=scalpGateExec&&SCALP_GATE_EXEC.mode!=='OFF'?await scalpGateExec.liveStatus():null;
+ const extra={analytics,...(manualLedger?{realTradeStream:realTradeStreamStatus()}:{}),...(accountAlerts?{accountAlerts:accountAlerts.status()}:{}),...(realMarginAlert?{marginAlert:realMarginAlert.status()}:{}),...(copyListenerHealth?{listener:copyListenerHealth.status()}:{}),...(realTrailing?{trailing:realTrailing.status()}:{}),...(realSafety?{safety:realSafety.status()}:{}),...(liveScalp?{liveScalp}:{}),...(gateScalp?{gateScalp}:{})};
  if(!venuePositionsReader)return {...s,closed:withPnlView(s.closed),...extra};
  const v0=await venuePositionsReader.snapshot(realCopyPositions(),realScalpPositions());
  const stStops=await readRealOpenStops(v0.venuePositions);
@@ -960,6 +962,35 @@ if(SCALP_LIVE_EXEC.mode==='LIVE'&&realBingxClient?.mode==='LIVE'){
  setInterval(()=>{void scalpLiveExec.tick().catch(e=>console.error('[SCALP:LIVE]',e.message))},5000).unref?.();
  if(ALIGNED_SCHEDULE)scheduleAligned(()=>scalpLiveExec.scanDue().catch(e=>console.error('[SCALP:LIVE]',e.message)),{periodMs:5*60000,offsetMs:SCALP_LIVE_EXEC.scanDelayMs+150});
 }
+// Opt-in Gate.io USDT perpetual scalp (default OFF; requires SCALP_GATE_MODE=LIVE+SCALP_GATE_CONFIRM=REAL_MONEY_SCALP or TESTNET + GATEIO keys).
+const SCALP_GATE_EXEC=scalpGateExecConfig(process.env);
+let scalpGateExec=null;
+if(SCALP_GATE_EXEC.refused)console.warn('[SCALP:GATE] SCALP_GATE_MODE refused:',SCALP_GATE_EXEC.refused,'— Gate.io scalp stays OFF');
+if(SCALP_GATE_EXEC.mode!=='OFF'){
+ const gKey=SCALP_GATE_EXEC.mode==='TESTNET'?(process.env.GATEIO_TESTNET_API_KEY||process.env.GATEIO_API_KEY):process.env.GATEIO_API_KEY;
+ const gSec=SCALP_GATE_EXEC.mode==='TESTNET'?(process.env.GATEIO_TESTNET_API_SECRET||process.env.GATEIO_API_SECRET):process.env.GATEIO_API_SECRET;
+ if(gKey&&gSec){
+  const gateTrade=new GateTradeClient({apiKey:gKey,secret:gSec,mode:SCALP_GATE_EXEC.mode,now:venueNow('GATEIO')});
+  const gateAdapter=new GateScalpAdapter({tradeClient:gateTrade,market:venueQuotes.clients.GATEIO});
+  scalpGateExec=new ScalpExecutor({config:SCALP_GATE_EXEC,client:gateAdapter,
+   fileName:'scalp-store-gate.json',journalFileName:'scalp-journal-gate.jsonl',signalsFileName:'scalp-signals-gate.jsonl',
+   contracts:()=>gateAdapter.contracts(),tickers:()=>gateAdapter.tickerRows(60000),tickersFresh:()=>gateAdapter.tickerRows(5000),
+   candles:(symbol,interval,limit)=>venueQuotes.clients.GATEIO.klines(symbol,interval,limit),
+   trendCandles:symbol=>venueQuotes.clients.GATEIO.klines(symbol,'4h',301),
+   zoneCandles:(symbol,interval,limit)=>venueQuotes.clients.GATEIO.klines(symbol,interval,limit),
+   bookOf:symbol=>venueQuotes.clients.GATEIO.book(symbol),
+   priceOf:async(symbol,venueSymbol)=>{try{const b=await venueQuotes.clients.GATEIO.book(symbol);if(b?.ok&&b.mid>0)return b.mid}catch{}return gateAdapter.lastPrice(venueSymbol,5000)},
+   markOf:venueSymbol=>gateAdapter.lastPrice(venueSymbol,20000),
+   balance:()=>gateAdapter.balance(),
+   gate:()=>live.store.killSwitch?{ok:false,reason:'KILL_SWITCH'}:live.updating||live.paused?{ok:false,reason:'UPDATING'}:realSafety?.isTripped()?{ok:false,reason:'DAILY_LOSS_CIRCUIT_BREAKER'}:{ok:true},
+   directory:storage.dir,log:(...a)=>console.log('[SCALP:GATE]',...a),
+   onEvent:ev=>{const t=scalpEventText(ev);if(t)void sendTradeTelegram(`[Gate.io] ${t}`)},budget:null});
+  setInterval(()=>{void scalpGateExec.tick().catch(e=>console.error('[SCALP:GATE]',e.message))},5000).unref?.();
+  if(ALIGNED_SCHEDULE)scheduleAligned(()=>scalpGateExec.scanDue().catch(e=>console.error('[SCALP:GATE]',e.message)),{periodMs:5*60000,offsetMs:SCALP_GATE_EXEC.scanDelayMs+300});
+ }else{
+  console.warn('[SCALP:GATE] GATEIO_API_KEY/GATEIO_API_SECRET missing — Gate.io scalp stays OFF');
+ }
+}
 // 급변 알림 (crimepump 공습경보 via @ggangalt2_bot, user 2026-11-24): every alert in pump-alerts.json with its outcome at
 // +1/+5/+15/+60 min from public 1m klines (BingX first; Binance only for coins Binance lists, so an unknown symbol never
 // marks the Binance feed offline). Read only. The testnet scalp evaluates each alert's coin (scalp_executor.mjs pumpAlert).
@@ -1153,6 +1184,7 @@ function haltAllTrading(reason='MANUAL'){
  try{if(copyTrader.armed)stopped.push(`${COPY.mode==='LIVE'?'실계좌':'테스트넷'} 카피`);copyTrader.disarm({user:true})}catch{}
  try{if(scalpExec.armed)stopped.push('테스트넷 단타');scalpExec.disarm('MANUAL')}catch{}
  try{if(scalpLiveExec){if(scalpLiveExec.armed)stopped.push('실계좌 단타');scalpLiveExec.disarm('MANUAL')}}catch{}
+ try{if(scalpGateExec){if(scalpGateExec.armed)stopped.push('Gate.io 단타');scalpGateExec.disarm('MANUAL')}}catch{}
  try{if(realTrailing?.store?.enabled){realTrailing.configure({enabled:false});stopped.push('자동 트레일링')}}catch{}
  try{fs.rmSync(path.join(storage.dir,'rearm-after-update.json'),{force:true})}catch{}
  console.log(`[HALT ALL] 모든 자동매매 정지 (${reason})`,stopped.length?stopped.join(', '):'이미 모두 중지됨');
@@ -2109,7 +2141,7 @@ async function triggerScheduledAutoUpdate(){
  const s=scheduledAutoUpdate;
  if(!s)return;
  if(updateJob.active){clearScheduledAutoUpdate();return}
- if(!allIdle()||scalpExec?.scanning||scalpLiveExec?.scanning){
+ if(!allIdle()||scalpExec?.scanning||scalpLiveExec?.scanning||scalpGateExec?.scanning){
   s.waitingIdle=true;
   s.timer=setTimeout(()=>{void triggerScheduledAutoUpdate()},5000);
   s.timer.unref?.();
@@ -2154,12 +2186,12 @@ function scheduleAutoUpdate(check,{waitingIdle=false}={}){
 if(GIT_UPDATE&&AUTO_UPDATE)setInterval(async()=>{
  try{if(updateJob.active)return;
   // A restart postponed earlier (never idle for 10 minutes): the new code is on disk; restart now when idle.
-  if(pendingRestart){if(!allIdle()||scalpExec?.scanning||scalpLiveExec?.scanning)return;const was=live.armed;live.updating=true;live.disarm();live.paused=true;if(allIdle()){console.log('[UPDATE] postponed restart',pendingRestart.from,'→',pendingRestart.to);updateJob={active:true,pct:92,label:'서버 재시작',source:pendingRestart.source||'auto',fromDisplayVersion:appVersion.displayVersion,toDisplayVersion:pendingRestart.toDisplayVersion||null,at:Date.now()};emitUpdateProgress();pendingRestart.writeMarker();process.kill(process.pid,'SIGTERM');return}live.paused=false;live.updating=false;if(was)live.arm();return}
+  if(pendingRestart){if(!allIdle()||scalpExec?.scanning||scalpLiveExec?.scanning||scalpGateExec?.scanning)return;const was=live.armed;live.updating=true;live.disarm();live.paused=true;if(allIdle()){console.log('[UPDATE] postponed restart',pendingRestart.from,'→',pendingRestart.to);updateJob={active:true,pct:92,label:'서버 재시작',source:pendingRestart.source||'auto',fromDisplayVersion:appVersion.displayVersion,toDisplayVersion:pendingRestart.toDisplayVersion||null,at:Date.now()};emitUpdateProgress();pendingRestart.writeMarker();process.kill(process.pid,'SIGTERM');return}live.paused=false;live.updating=false;if(was)live.arm();return}
   const c=await gitCheck(__dirname);
   if(c?.state==='current'){clearScheduledAutoUpdate();return}
   if(c?.state!=='available'||c.latest===autoUpdateFailedAt)return;
   if(AUTO_UPDATE_DELAY_MS>0){scheduleAutoUpdate(c);return}
-  if(!allIdle()||scalpExec?.scanning||scalpLiveExec?.scanning){scheduleAutoUpdate(c,{waitingIdle:true});return}
+  if(!allIdle()||scalpExec?.scanning||scalpLiveExec?.scanning||scalpGateExec?.scanning){scheduleAutoUpdate(c,{waitingIdle:true});return}
   const r=await runGitUpdate('auto');
   if(r.status>=400&&!(r.status===409&&(r.body?.error==='UPDATE_IN_PROGRESS'||r.body?.error==='ORDER_IN_PROGRESS')))autoUpdateFailedAt=c.latest;
  }catch(e){console.warn('[UPDATE] auto check:',e.message)}
@@ -3550,6 +3582,20 @@ const server=http.createServer(async(req,res)=>{
    if(!scalpLiveExec||SCALP_LIVE_EXEC.mode!=='LIVE')return response(res,409,{error:SCALP_LIVE_EXEC.refused||'SCALP_MODE_OFF'});
    const r=await scalpLiveExec.closePosition(String(body.id||''));
    return response(res,r.ok?200:(r.status||409),r);
+  }
+  if(pathname==='/api/scalp/gate'&&req.method==='GET'){
+   if(!scalpGateExec)return response(res,200,{mode:SCALP_GATE_EXEC.mode,refused:SCALP_GATE_EXEC.refused,armed:false,configured:false});
+   return response(res,200,{...(await scalpGateExec.liveStatus()),configured:true});
+  }
+  if(pathname==='/api/scalp/gate/arm'&&req.method==='POST'){
+   const body=await bodyJson(req);
+   if(body.confirm!=='SCALP_GATE_ARM')return response(res,400,{error:'CONFIRM_REQUIRED'});
+   if(live.updating||shuttingDown)return response(res,409,{error:'UPDATE_IN_PROGRESS'});
+   if(!scalpGateExec||SCALP_GATE_EXEC.mode==='OFF')return response(res,409,{error:SCALP_GATE_EXEC.refused||'SCALP_MODE_OFF'});
+   try{return response(res,200,scalpGateExec.arm())}catch(e){return response(res,e.httpStatus||409,{error:e.code||e.message})}
+  }
+  if(pathname==='/api/scalp/gate/disarm'&&req.method==='POST'){
+   return response(res,200,scalpGateExec?scalpGateExec.disarm():{mode:SCALP_GATE_EXEC.mode,armed:false});
   }
   if(pathname==='/api/copy'&&req.method==='GET')return response(res,200,await copyLiveStatus());
   if(pathname==='/api/copy/recheck-settlement'&&req.method==='POST'){
