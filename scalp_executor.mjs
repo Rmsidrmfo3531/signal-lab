@@ -4737,7 +4737,18 @@ export class ScalpExecutor{
         try{await this.client.cancelOrder(p.venueSymbol,uo.makerOrderId??undefined,{...(uo.makerClientOrderId?{clientOrderId:uo.makerClientOrderId}:{})})}catch{}
        }
        delete p.unknownOrder;
-       p.status='OPEN';p.filled=p.size=size;p.avg=pos(row.avgPrice)??p.entry;p.firstEntryPrice??=pos(row.avgPrice);p.openedAt??=this.now();this.#event('ENTRY_RECOVERED',{symbol:p.symbol,qty:size});
+       // Manual and scalp apart (user 2026-12-12 "수동 매매와 단타 매매는 서로 절대로 관여하면 안된다"): an entry whose answer was
+       // lost is recovered at most at the size it was sent for; more on the lane is a manual position, never taken as ours.
+       let recoverAvg=pos(row.avgPrice);
+       if(this.#manualApart()){
+        const want=pos(p.initialQty)??pos(p.qty),step=Number(p.quantityStep)||0;
+        if(want&&size>want+step/2){
+         const manualQty=+(size-want).toFixed(12);
+         this.#event('MANUAL_FIRST',{symbol:p.symbol,direction:p.direction,reason:'MANUAL_ON_LANE',qty:manualQty,detail:`같은 자리에 수동 ${manualQty} — 단타는 자기 수량만 관리`});
+         p.manualQty=manualQty;p.manualSeen=true;size=want;recoverAvg=pos(p.entry)??recoverAvg;
+        }
+       }
+       p.status='OPEN';p.filled=p.size=size;p.avg=recoverAvg??p.entry;p.firstEntryPrice??=p.avg;p.openedAt??=this.now();this.#event('ENTRY_RECOVERED',{symbol:p.symbol,qty:size});
        if(noStop){p.steps.push({kind:'OPEN',at:this.now(),qty:size,avg:p.avg});if(isLadder(p)){this.#ladderOpened(p);p.riskUSD=p.initialRiskUSD=ladderHeldRisk(p)}else this.#enableRepeat(p)}
        if(fixedExit(p))p.parts=twoPctResizeParts(size,p.quantityStep,p.targets?.length||1);
        else{const s=scalpSplits(size,p.quantityStep,0);if(s)p.parts=s.parts}
@@ -5109,7 +5120,9 @@ export class ScalpExecutor{
   * realized day stop (and a manual loss stopped the scalp). */
  async #settle(x){
   if(typeof this.client.income!=='function'||x.otherSideSeen||x.manualSeen)return;
-  const from=(x.createdAt||x.closedAt)-30000,to=Math.min(this.now(),x.closedAt+120000);
+  // Manual and scalp apart: the Gate.io account book is per coin, not per owner, so the window is kept tight around the
+  // scalp's own entry and close (a manual trade on the same coin just before or after is not booked to the scalp).
+  const apart=this.#manualApart(),from=(x.createdAt||x.closedAt)-(apart?2000:30000),to=Math.min(this.now(),x.closedAt+(apart?10000:120000));
   const data=await this.client.income({symbol:x.venueSymbol,startTime:from,endTime:to,limit:1000});
   const list=Array.isArray(data)?data:Array.isArray(data?.list)?data.list:Array.isArray(data?.data)?data.data:[];
   x.settleTries=(x.settleTries||0)+1;
