@@ -2131,7 +2131,11 @@ export class ScalpExecutor{
  #usedMargin(){return this.store.open.reduce((t,p)=>isLadder(p)?t+ladderHeldMargin(p):t+(p.size||p.qty||0)*(p.avg||p.entry||0)/(p.leverage||1)
   +(p.scaleIn?.state==='PENDING'?(p.scaleIn.reservedMarginUSD||0):0),0)}
  async #funds({requireAvailable=false}={}){
-  const b=await this.balance().catch(()=>null),eq=pos(b?.equity);if(!eq)return null;
+  const b=await this.balance().catch(()=>null),eq=pos(b?.equity);
+  if(this.config.venue==='GATEIO'&&(num(b?.equity)===null||num(b?.available)===null)){
+   this.#gateReadFailed('balance');return null;
+  }
+  if(!eq)return null;
   const raw=b.available,available=num(raw);
   if(requireAvailable&&(!['number','string'].includes(typeof raw)||String(raw).trim()===''||available===null))return null;
   const useAvail=this.config.capitalBasis==='AVAILABLE';
@@ -2873,7 +2877,7 @@ export class ScalpExecutor{
   if(this.config.venue!=='GATEIO')return;
   const f=this.gateSyncFault??={since:this.now(),pending:new Map(),failures:0};
   f.pending.set(kind+':'+(vs||''),{kind,vs});
-  f.lastCode=String(e?.code||'UNREADABLE').slice(0,60);
+  f.lastCode=String(e?.code||'GATE_SYNC_PAUSED').slice(0,60);
   if(++f.failures===2)this.#event('GATE_SYNC_PAUSED',{stage:kind,reason:f.lastCode});
  }
  async #readPositions(vs){
@@ -3972,7 +3976,8 @@ export class ScalpExecutor{
  /** Reconcile step for a TRADER_LADDER position: final line, max hold, take profit on the average, the next add. */
  async #manageLadder(p,{size,mark,row}){
   const L=p.ladder,dir=dirOf(p.direction),step=Number(p.quantityStep)||0;
-  if(Number(this.config.hardStopRoePct)>0||pos(L.runner?.bePrice))await this.#ensureHardStop(p);
+  let protectedOk=true;
+  if(Number(this.config.hardStopRoePct)>0||pos(L.runner?.bePrice))protectedOk=await this.#ensureHardStop(p);
   else if(!await this.#retireStop(p))return;
   // A take-profit order whose answer was lost: its outcome first, so its fill is booked before the size is compared
   // (a partial fill was taken as a reduction here and then subtracted again: a phantom late add, review 2026-11-24).
@@ -4011,6 +4016,7 @@ export class ScalpExecutor{
   if(L.exit)return;
   if(L.runner){await this.#ladderRunnerManage(p,mark,size);return}
   if(await this.#ladderTakeProfit(p,mark,size))return;
+  if(this.config.venue==='GATEIO'&&!protectedOk)return;
   await this.#ladderAdd(p,mark);
  }
  /** The final line: -finalLineRoePct % ROE on the position margin (venue average and mark), closed at market. After the
@@ -4835,7 +4841,6 @@ export class ScalpExecutor{
      }
      finally{this.reconcilingSymbol=null}
    }
-   if(list&&previousFault)await this.#recoverGateReads(previousFault,failures);
    if(this.config.mode==='TESTNET'&&Array.isArray(list)&&list.length){
     this.#recoverFalseExternalPositions(list);
    }
@@ -4844,6 +4849,7 @@ export class ScalpExecutor{
    // A check that runs only to finish the journal (disarmed, nothing open) changes nothing else.
    const journalOnly=!this.store.open.length&&!this.armed;
    const funds=journalOnly?null:await this.#funds();
+   if(list&&previousFault&&!journalOnly)await this.#recoverGateReads(previousFault,failures);
    if(funds){
     const today=kstDay(this.now());
     if(this.budget){
