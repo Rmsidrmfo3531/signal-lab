@@ -1139,7 +1139,7 @@ function copyNotice(e){
  if(e.mode==='LIVE'&&['SKIPPED','ADD_SKIPPED'].includes(e.type)&&accountAlerts&&!accountAlerts.shouldSendSkip(e))return;
  if(e.mode==='LIVE')void sendTradeTelegram(text,tradeAlertPriority(e.type));
 }
-const SCALP_LIVE_TG_EVENTS=new Set(['MANUAL_FIRST','MANUAL_PROTECT_HOLD','ARMED','DISARMED','OPENED','SCALE_IN_FILLED','PARTIAL_TAKE_PROFIT','CLOSED','EMERGENCY_ROE_STOP','MAX_HOLD_EXIT','STOP_FAILED','DAILY_LOSS_LIMIT','EMERGENCY_CLOSE_FAILED','CANCEL_FAILED','CANCEL_PENDING_DROPPED']);
+const SCALP_LIVE_TG_EVENTS=new Set(['MANUAL_FIRST','MANUAL_PROTECT_HOLD','ARMED','DISARMED','OPENED','SCALE_IN_FILLED','PARTIAL_TAKE_PROFIT','CLOSED','EMERGENCY_ROE_STOP','MAX_HOLD_EXIT','STOP_FAILED','DAILY_LOSS_LIMIT','DAILY_LOSS_LIMIT_CLEARED','REARM_FAILED','EMERGENCY_CLOSE_FAILED','CANCEL_FAILED','CANCEL_PENDING_DROPPED']);
 const SCALP_LIVE_FILL_EVENTS=new Set(['OPENED','SCALE_IN_FILLED','PARTIAL_TAKE_PROFIT','CLOSED']);
 function scalpLiveNotice(e){
  // When manualLedger is active on the real account, confirmed exchange-fill alerts (단타 | 신규 진입 · 추가 진입 · 부분 익절 · 전량 익절/손절)

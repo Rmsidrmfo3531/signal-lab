@@ -802,3 +802,29 @@ test('real-account scalp: BingX stream-cache candles = BingX REST candles -> sam
  const degraded=await run(hook);
  assert.equal(degraded.rest,1);assert.equal(cache.misses.DEGRADED,1);assert.deepEqual(view(degraded),view(viaRest));
 });
+
+test('Gate 2026-12-12: a futures balance read as about $0 (money moved out) never trips the day-loss stop; a stop written that way is taken back and the scalp switched on again once the real balance reads back',async()=>{
+ const loss=ex=>ex.store.closed.push({id:'xpl',symbol:'XPLUSDT',venueSymbol:'XPL-USDT',direction:'SHORT',status:'CLOSED',closedAt:T0-1000,openedAt:T0-60000,netUSD:-41.01,closeReason:'STOP',journaled:true,realized:{source:'EXCHANGE',netUSD:-41.01}});
+ // (a) The day's highest balance ($2,000) is the measure: a $41 loss with the balance read at $0.004 is 2 %, not a stop.
+ {const clock={t:T0},v=fakeVenue();let bal={equity:2000,available:1600};const ex=makeExec({v,clock,balance:async()=>bal});
+  await ex.reconcile();assert.equal(ex.store.dayEquity.max,2000);
+  bal={equity:0.004,available:0.004};loss(ex);clock.t+=10000;await ex.reconcile();
+  assert.equal(ex.isDailyStopped(),false);assert.equal(ex.armed,true);assert.equal(ex.store.dailyStop,null)}
+ // (b) A stop already written against $0 (switched off, nothing open): read again while off, taken back, switched on.
+ {const clock={t:T0},v=fakeVenue(),events=[];const ex=makeExec({v,clock,events,balance:{equity:1700,available:1700}});
+  loss(ex);ex.disarm('DAILY_LOSS_LIMIT');
+  ex.store.dailyStop={day:new Date(T0+9*3600000).toISOString().slice(0,10),at:T0,lossUSD:-41.01,equity:0,rule:'REALIZED',pct:10};
+  assert.equal(ex.armed,false);assert.equal(ex.store.dayStopPaused,true);assert.equal(ex.isDailyStopped(),true);
+  clock.t+=10000;await ex.reconcile();
+  assert.equal(ex.isDailyStopped(),false);assert.equal(ex.armed,true);assert.ok(events.some(e=>e.type==='DAILY_LOSS_LIMIT_CLEARED'))}
+ // (c) Switched off by hand after such a stop: the stop is taken back but the switch stays off.
+ {const clock={t:T0},v=fakeVenue();const ex=makeExec({v,clock,balance:{equity:1700,available:1700}});
+  loss(ex);ex.disarm('MANUAL');
+  ex.store.dailyStop={day:new Date(T0+9*3600000).toISOString().slice(0,10),at:T0,lossUSD:-41.01,equity:0,rule:'REALIZED',pct:10};
+  clock.t+=10000;await ex.reconcile();assert.equal(ex.armed,false)}
+ // (d) A real stop (-$200.5 of $2,000 = 10 %) stays.
+ {const clock={t:T0},v=fakeVenue();const ex=makeExec({v,clock});
+  ex.store.closed.push({id:'old',symbol:'ETHUSDT',venueSymbol:'ETH-USDT',direction:'LONG',status:'CLOSED',closedAt:T0-1000,openedAt:T0-60000,netUSD:-200.5,closeReason:'LADDER_FINAL_LINE',journaled:true,realized:{source:'EXCHANGE',netUSD:-200.5}});
+  await ex.reconcile();assert.equal(ex.isDailyStopped(),true);assert.equal(ex.armed,false);
+  clock.t+=10000;await ex.reconcile();assert.equal(ex.isDailyStopped(),true);assert.equal(ex.armed,false);assert.throws(()=>ex.arm(),/DAILY_LOSS_LIMIT/)}
+});

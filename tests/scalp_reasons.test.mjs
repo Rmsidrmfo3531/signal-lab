@@ -28,7 +28,7 @@ const NOT_REASONS=new Set(`REST BINGX_WS GATEIO GATE_SYNC_RECOVERED CONFIRM NON_
  CRIME_RADAR SWEEP_DIV STRONG VALID AVAILABLE FREE AVAIL EQUITY LADDER
  PUMP_FADE_QUICK PUMP_QUICK
  BULLISH LISTING BEARISH
- CLOSE_CLEANUP CANCEL_PENDING_DROPPED UNEXPECTED_OPEN_ORDERS
+ CLOSE_CLEANUP CANCEL_PENDING_DROPPED UNEXPECTED_OPEN_ORDERS DAILY_LOSS_LIMIT_CLEARED REARM_FAILED
  MAKER`.split(/\s+/).filter(Boolean)); // MAKER: exit fill kind in the journal (exit.fills.kind, with MARKET / IOC / STOP / TP<n>)
 // Event types and close/delete refusals above use their own Korean text in notifications or dialogs.
 const envKeys=text=>new Set([...text.matchAll(/n\('([A-Z0-9_]+)'/g)].map(m=>m[1]));

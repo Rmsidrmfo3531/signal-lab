@@ -1065,6 +1065,7 @@ export class ScalpExecutor{
   this.store={open:Array.isArray(saved?.open)?saved.open:[],closed:Array.isArray(saved?.closed)?saved.closed:[],events:Array.isArray(saved?.events)?saved.events:[],
    skipCounts:saved?.skipCounts||{},skips:Array.isArray(saved?.skips)?saved.skips:[],sent:Array.isArray(saved?.sent)?saved.sent:[],dailyStop:saved?.dailyStop||null,
    autoRearm:saved?.autoRearm===true,userPaused:saved?.userPaused===true,dayStopPaused:saved?.dayStopPaused===true,
+   dayEquity:saved?.dayEquity&&typeof saved.dayEquity==='object'?{...saved.dayEquity}:null,
    managementSince:saved?.managementSince&&typeof saved.managementSince==='object'?{...saved.managementSince}:{},
    migrations:saved?.migrations&&typeof saved.migrations==='object'?{...saved.migrations}:{},
    // 취소 대기: kept across restarts until a read of the coin's open orders no longer lists them (#sweepPendingCancels).
@@ -2145,7 +2146,15 @@ export class ScalpExecutor{
   const baseEq=useAvail?availClamped:eq;
   const cap=this.config.balanceCapUSD>0?this.config.balanceCapUSD:Infinity,equity=Math.min(baseEq,cap),used=Math.max(0,eq-(available??eq));
   const scaledAvail=useAvail?Math.min(availClamped,equity):(cap<Infinity&&eq>cap&&available!==null?equity*(available/eq):Math.min(available??equity,equity-used));
-  this.funds={equity,available:Math.max(0,scaledAvail),accountEquity:eq,accountAvailable:availClamped,capitalBasis:useAvail?'AVAILABLE':'EQUITY',at:this.now()};return this.funds;
+  this.funds={equity,available:Math.max(0,scaledAvail),accountEquity:eq,accountAvailable:availClamped,capitalBasis:useAvail?'AVAILABLE':'EQUITY',at:this.now()};
+  // The day's highest account equity (KST): the real-account day stop is measured against it, so money moved out of the
+  // futures account (Gate.io 2026-12-12: read $0 after a transfer, a $41 loss then stopped the day) never trips the stop.
+  const day=kstDay(this.now());
+  if(Number.isFinite(eq)&&eq>0){
+   if(!(this.store.dayEquity?.day===day))this.store.dayEquity={day,max:eq};
+   else if(eq>(Number(this.store.dayEquity.max)||0))this.store.dayEquity.max=eq;
+  }
+  return this.funds;
  }
  /** Real-account free-margin buffer guard: ensures live scalp never starves copy/manual trading margin. */
  #accountMarginLow(funds){
@@ -4883,7 +4892,9 @@ export class ScalpExecutor{
    for(const x of this.store.closed.filter(x=>!x.realized&&!x.otherSideSeen&&!x.manualSeen&&(x.settleTries||0)<SETTLE_TRIES&&this.now()-x.closedAt>=SETTLE_DELAY_MS&&this.now()-x.closedAt<2*3600000))await this.#settle(x).catch(()=>{});
    this.#flushJournal();
    // A check that runs only to finish the journal (disarmed, nothing open) changes nothing else.
-   const journalOnly=!this.store.open.length&&!this.armed;
+   // A day stop of today that switched the scalp off is checked again against the balance (#liveDayStop), so funds are read.
+   const recheckStop=this.execMode==='LIVE'&&this.store.dailyStop?.day===kstDay(this.now())&&this.store.dailyStop?.rule==='REALIZED'&&this.store.dayStopPaused===true;
+   const journalOnly=!this.store.open.length&&!this.armed&&!recheckStop;
    const funds=journalOnly?null:await this.#funds();
    if(list&&previousFault&&!journalOnly)await this.#recoverGateReads(previousFault,failures);
    if(funds){
@@ -4923,9 +4934,21 @@ export class ScalpExecutor{
   * 2026-12-01: a loss booked outside a reconcile — a close from the screen, a settle — let a ladder enter before the next
   * check wrote the stop; the ladder entry has no OPEN_RISK_LIMIT test, whose realized part used to refuse it). */
  #liveDayStop(funds){
-  if(this.#todayStopped())return true;
-  const base=pos(funds?.accountEquity)??pos(funds?.equity);if(!base)return false;
   const today=kstDay(this.now()),pct=Number(this.config.dailyRealizedLossPct)||5;
+  const dayMax=this.store.dayEquity?.day===today?pos(this.store.dayEquity.max):null;
+  const base=Math.max(pos(funds?.accountEquity)??0,pos(funds?.equity)??0,dayMax??0)||null;
+  // A stop written today against a balance that was not the account's (a transfer out read as about $0): the loss is
+  // under the limit of the day's real balance, so the stop is taken back and a scalp it switched off is switched on again.
+  const d=this.store.dailyStop;
+  if(base&&d?.day===today&&d.rule==='REALIZED'&&Math.abs(Number(d.lossUSD)||0)<base*(Number(d.pct)||pct)/100-1e-9){
+   this.store.dailyStop=null;
+   this.#event('DAILY_LOSS_LIMIT_CLEARED',{reason:`확정 ${(Number(d.lossUSD)||0).toFixed(2)} < -${Number(d.pct)||pct}% of 오늘 순자산 ${base.toFixed(2)} (정지 기준 ${(Number(d.equity)||0).toFixed(2)})`,lossUSD:Number(d.lossUSD)||0});
+   const rearm=this.store.dayStopPaused===true&&this.store.userPaused!==true&&!this.armed;
+   this.#save();
+   if(rearm){try{this.arm()}catch(e){this.#event('REARM_FAILED',{reason:e?.code||e?.message})}}
+  }
+  if(this.#todayStopped())return true;
+  if(!base)return false;
   const realized=this.store.closed.filter(x=>kstDay(x.closedAt)===today).reduce((t,x)=>t+(Number(x.netUSD)||0),0);
   if(!(realized<=-base*pct/100))return false;
   this.store.dailyStop={day:today,at:this.now(),lossUSD:+realized.toFixed(2),equity:+base.toFixed(2),rule:'REALIZED',pct};

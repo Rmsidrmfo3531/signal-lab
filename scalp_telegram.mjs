@@ -107,6 +107,9 @@ export function scalpEventText(e){
  }
  if(e.type==='DAILY_LOSS_LIMIT')return e.shared?`⛔ [테스트넷] 하루 손실 한도 도달 (신호+단타 ${usd(e.lossUSD)})\n오늘(한국 시간)은 신호 전략·단타 모두 신규 진입과 추매를 멈췄습니다.`
   :`⛔ ${label} 하루 손실 한도 도달 (${usd(e.lossUSD)})\n오늘은 신규 진입과 추매를 멈췄습니다.`;
+ // Gate 2026-12-12: a stop written against a balance read as about $0 (money moved out) is taken back once the real balance reads back.
+ if(e.type==='DAILY_LOSS_LIMIT_CLEARED')return `✅ ${label} 하루 손실 한도 정지 해제 (오늘 확정 ${usd(e.lossUSD)})\n잔고가 잘못 읽혀(약 $0) 걸린 정지라 실제 잔고 기준으로 다시 계산했고, 한도 안이라 신규 진입을 다시 시작합니다.`;
+ if(e.type==='REARM_FAILED')return `⚠️ ${label} 하루 손실 한도 정지는 풀었지만 다시 켜지 못했습니다${e.reason?` (${scalpReasonKo(e.reason)})`:''} — 대시보드에서 켜 주세요.`;
  // 취소 대기 (review 2026-12-01): a closed position's stop / take-profit not confirmed cancelled (count only, never ids).
  if(e.type==='CANCEL_FAILED')return `⚠️ ${head} ${side(e)} 청산 뒤 손절·익절 주문${Number(e.count)>0?` ${e.count}건`:''} 취소 확인 안 됨 — 확인 때마다 다시 취소하고, 사라질 때까지 이 종목은 새로 진입하지 않습니다.`;
  if(e.type==='CANCEL_PENDING_DROPPED')return `⚠️ ${head} ${side(e)} 청산 뒤 남은 손절·익절 주문${Number(e.count)>0?` ${e.count}건`:''}을 ${e.reason==='CAP'?'보관 한도를 넘어':'7일 동안 취소 확인하지 못해'} 취소 대기에서 뺐습니다 — 거래소에서 직접 확인해 주세요.`;
