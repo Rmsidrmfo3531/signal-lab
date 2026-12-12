@@ -488,3 +488,35 @@ test('Gate.io scalp config sets ownSizeStops; the server runs no Gate trailing o
  assert.doesNotMatch(src,/createGatePositionAction\(/,'no Gate position actions on manual positions');
  assert.doesNotMatch(src,/gateTrailing\.evaluate\(/,'nothing evaluates manual Gate positions');
 });
+
+// ---- Manual never feeds the scalp (user 2026-12-12 "수동 매매와 단타 매매는 서로 절대로 관여하면 안된다") ----
+test('Gate (ownSizeStops): an entry whose answer was lost is recovered at its own size; a manual position on the lane stays manual',async()=>{
+ const {acct,p,ex,events}=await hardStopRun({config:{ownSizeStops:true},mutate:({acct,p})=>{
+  p.status='UNKNOWN';delete p.unknownOrder;acct.lanes.LONG.size+=7;
+ }});
+ const own=Number(p.initialQty??p.qty);
+ assert.equal(p.status,'OPEN');
+ assert.equal(p.size,own,'only the size the scalp sent');
+ assert.equal(p.manualQty,7);assert.equal(p.manualSeen,true,'not settled from the coin account book');
+ assert.ok(events.some(e=>e.type==='MANUAL_FIRST'&&e.reason==='MANUAL_ON_LANE'));
+ assert.ok(acct.lanes.LONG.size>=7,'the manual 7 is still there');
+ assert.equal(ex.store.open.length,1);
+});
+
+test('Gate (ownSizeStops): a closed scalp trade is settled from its own window only, so a manual trade on the coin right after it is not booked to the scalp',async()=>{
+ const book=[];
+ const {acct,p,ex}=await hardStopRun({config:{ownSizeStops:true},mutate:({acct})=>{
+  acct.accountBook=async q=>book.filter(r=>r.time>=Number(q.from)&&r.time<=Number(q.to));
+ }});
+ // The scalp's position is gone (its stop fired), then a manual trade on SOL closes 60 s later.
+ acct.lanes.LONG.size=0;
+ let t=ex.now();ex.now=()=>t;
+ for(let i=0;i<5&&!ex.store.closed.some(c=>c.id===p.id);i++){t+=61000;await ex.reconcile()}
+ const x=ex.store.closed.find(c=>c.id===p.id);assert.ok(x,'closed');const t0=t;
+ book.push({type:'pnl',contract:'SOL_USDT',change:'-5',time:Math.floor(x.closedAt/1000)-1},{type:'fee',contract:'SOL_USDT',change:'-0.5',time:Math.floor(x.closedAt/1000)-1},
+  {type:'pnl',contract:'SOL_USDT',change:'+400',time:Math.floor(x.closedAt/1000)+60});
+ // Past the settle delay (the fake clock moves with each reconcile in the helper only).
+ t=t0+200000;await ex.reconcile();
+ assert.equal(x.netSource,'EXCHANGE');
+ assert.equal(x.netUSD,-5.5,'the manual +400 a minute later is not the scalp\'s');
+});
