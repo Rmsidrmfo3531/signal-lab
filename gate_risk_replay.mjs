@@ -13,9 +13,15 @@ const scenarios=[
  ['coin3total8',{coinPct:3,budgetPct:8}],['coin5total10',{coinPct:5,budgetPct:10}],
  ['coin5total10Adds',{coinPct:5,budgetPct:10,budgetAdds:true}],
 ];
-function eligible(records,end){
+const fillKey=r=>[r.symbol,r.direction,r.kind,r.barAt].join('|');
+function eligible(records,end,confirmed){
+ // A timeout can leave UNKNOWN in the immutable scan log even after the ledger reconciles a fill.
+ // Match only that exact scan candle, contract, setup and side. Never use the exit or its PnL.
+ const filled=new Set(confirmed.filter(p=>p?.barAt>0&&p.filled>0&&p.openedAt>0&&p.openedAt<=end&&
+  ['OPEN','CLOSED'].includes(p.status)&&(!p.trigger||p.trigger==='SCAN')).map(fillKey));
  const unique=new Map();
- for(const r of records){
+ for(const raw of records){
+  const r=raw?.reason==='UNKNOWN'&&filled.has(fillKey(raw))?{...raw,entered:true,reason:null,recovered:true}:raw;
   if(!r||!['MOVE_REVERSAL','ZONE_REVERSAL'].includes(r.kind)||(r.trigger&&r.trigger!=='SCAN'))continue;
   if(!/^[A-Z0-9]+USDT$/.test(r.symbol)||!(r.at>=end-6*DAY&&r.at<=end-2*BAR))continue;
   if(r.reason&&!['MARGIN_SETUP_FAILED','MAX_OPEN_POSITIONS','SYMBOL_ALREADY_HELD','B_GRADE_SHORT_BLOCKED',
@@ -65,10 +71,10 @@ function runGroup(cfg,selected,bars,rates,end,start){
   candidates:selected.signals.length,missingBars,usable:signals.length,results};
 }
 
-export async function gateRiskReplay({market,config,records,now=Date.now(),isBusy=()=>false,wait=sleep}){
+export async function gateRiskReplay({market,config,records,confirmed=[],now=Date.now(),isBusy=()=>false,wait=sleep}){
  const end=Math.floor(now/BAR)*BAR;
  const base=ladderReplayConfig(config,{name:'Gate'}),v8=v8ComparisonConfig(base);
- const pool=eligible(records,end);
+ const pool=eligible(records,end,confirmed);
  const a=selectReplaySignals(pool,base),b=selectReplaySignals(pool,v8);
  const candidates=[...a.signals,...b.signals];
  const symbols=[...new Set(candidates.map(s=>s.symbol))];
@@ -82,6 +88,7 @@ export async function gateRiskReplay({market,config,records,now=Date.now(),isBus
  const keys=new Set(candidates.map(s=>s.key));
  const picked=pool.filter(r=>keys.has([r.symbol,r.direction,r.barAt||r.at].join('|')));
  report.recordedEntries=picked.filter(r=>r.entered).length;
+ report.recoveredEntries=picked.filter(r=>r.recovered).length;
  report.marginFailureCandidates=picked.filter(r=>r.reason==='MARGIN_SETUP_FAILED').length;
  await market.loadContracts();
  const bars=new Map(),rates=new Map(),missingRates=[],failed=[];

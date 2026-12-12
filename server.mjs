@@ -2465,6 +2465,7 @@ async function refreshGateReplay(){
  try{
   const records=scalpGateExec.recentSignals(7);
   const summary=await gateRiskReplay({config:SCALP_GATE_EXEC,records,market:venueQuotes.clients.GATEIO,
+   confirmed:[...scalpGateExec.store.open,...scalpGateExec.store.closed],
    isBusy:()=>Boolean(scalpGateExec?.scanning||updateJob?.active)});
   gateReplay={...summary,release:appVersion.displayVersion};
  }catch(e){gateReplay={status:'ERROR',asOf:Date.now(),code:String(e?.code||'REPLAY_FAILED').slice(0,60)}}

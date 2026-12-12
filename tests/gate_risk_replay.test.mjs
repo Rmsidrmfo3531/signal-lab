@@ -48,3 +48,16 @@ test('Gate missing prices or fee rate never falls back to BingX or silently fill
  const r=await gateRiskReplay(f);
  assert.equal(r.status,'NO_GATE_DATA');assert.equal(r.coverage.missingRates,1);
 });
+
+test('only a confirmed fill of that exact scan recovers UNKNOWN, without mutating the log',async()=>{
+ const f=fixture(),unknown=sig('SOLUSDT',{entered:false,reason:'UNKNOWN'});
+ f.records=[unknown];
+ const x={symbol:'SOLUSDT',direction:'LONG',barAt:t,kind:'MOVE_REVERSAL',openedAt:t+60000,filled:10,status:'CLOSED'};
+ for(const delta of [{direction:'SHORT'},{trigger:'CRIME_RADAR'},{barAt:t-BAR},{filled:0},{status:'UNKNOWN'},{openedAt:t+4*BAR}]){
+  const r=await gateRiskReplay({...f,confirmed:[{...x,...delta}]});
+  assert.equal(r.status,'NO_SIGNALS');
+ }
+ const r=await gateRiskReplay({...f,confirmed:[x]});
+ assert.equal(r.recoveredEntries,1);assert.equal(r.enteredOnly.stable.usable,1);
+ assert.equal(unknown.entered,false);assert.equal(unknown.reason,'UNKNOWN');
+});
