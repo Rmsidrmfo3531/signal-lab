@@ -2,21 +2,43 @@
 // key, no signature, no account or order endpoints. Public futures endpoints are
 // limited to 200 requests per 10 s per IP; requests are spaced well below that.
 import {normalizeGateContract,normalizeBook,venueSymbol} from './venue_market_data.mjs';
-import {VenueHttpError,readLimitedJSON,spacedQueue} from './bingx_market.mjs';
+import {VenueHttpError,readLimitedJSON} from './bingx_market.mjs';
 import {gateKlineRows} from './venue_charts.mjs';
 
 export const GATEIO_HOST='https://api.gateio.ws';
 const PATHS=Object.freeze({contracts:'/api/v4/futures/usdt/contracts',book:'/api/v4/futures/usdt/order_book',time:'/api/v4/spot/time',
  tickers:'/api/v4/futures/usdt/tickers',candles:'/api/v4/futures/usdt/candlesticks'});
 export const GATEIO_MIN_INTERVAL_MS=120;
+export const GATEIO_MAX_IN_FLIGHT=4;
+
+/** Requests START at least minIntervalMs apart (as before: at most ~8 a second, well under Gate.io's 200 per 10 s), but
+ * up to maxInFlight run at once (단타 신호 지연, user 2026-12-12 21:21 KST "신호 알림도 줄여줘"): one slow answer no longer
+ * holds every later read (book, ticker, candles) back. Same order of starts; a failure only fails its own caller. */
+export function startSpacedQueue(minIntervalMs,{maxInFlight=GATEIO_MAX_IN_FLIGHT,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms))}={}){
+ const max=Math.max(1,Math.round(Number(maxInFlight)||1)),waiting=[];
+ let last=-Infinity,inFlight=0,pumping=false;
+ const pump=async()=>{
+  if(pumping)return;pumping=true;
+  try{
+   while(waiting.length&&inFlight<max){
+    const wait=last+minIntervalMs-now();if(wait>0)await sleep(wait);
+    const job=waiting.shift();last=now();inFlight++;
+    let run;try{run=Promise.resolve(job.task())}catch(e){run=Promise.reject(e)}
+    run.then(job.resolve,job.reject).finally(()=>{inFlight--;void pump()});
+   }
+  }finally{pumping=false}
+  if(waiting.length&&inFlight<max)void pump();
+ };
+ return task=>new Promise((resolve,reject)=>{waiting.push({task,resolve,reject});void pump()});
+}
 
 export class GateMarketData{
  /** host: Gate.io's main site by default; the testnet's host for the testnet contract list (gateio_scalp_adapter.mjs). */
- constructor({fetcher=globalThis.fetch,now=Date.now,timeoutMs=8000,minIntervalMs=GATEIO_MIN_INTERVAL_MS,contractsTtlMs=600000,sleep,host=GATEIO_HOST}={}){
+ constructor({fetcher=globalThis.fetch,now=Date.now,timeoutMs=8000,minIntervalMs=GATEIO_MIN_INTERVAL_MS,maxInFlight=GATEIO_MAX_IN_FLIGHT,contractsTtlMs=600000,sleep,host=GATEIO_HOST}={}){
   if(typeof fetcher!=='function')throw Error('FETCH_UNAVAILABLE');
   if(!/^https:\/\/[a-z0-9.-]+$/.test(String(host)))throw Error('GATEIO_HOST_INVALID');
   Object.assign(this,{fetcher,now,timeoutMs,contractsTtlMs,host});
-  this.queue=spacedQueue(minIntervalMs,{now,sleep});this.contracts=null;this.contractsAt=0;
+  this.queue=startSpacedQueue(minIntervalMs,{maxInFlight,now,...(sleep?{sleep}:{})});this.contracts=null;this.contractsAt=0;
   // Venue clock - local clock, measured from the venue server time (midpoint of the round trip).
   this.clockOffsetMs=0;this.clockSyncedAt=0;this.rawContracts=new Map();
  }

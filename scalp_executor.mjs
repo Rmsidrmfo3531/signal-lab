@@ -1406,6 +1406,11 @@ export class ScalpExecutor{
    // Coins that moved most over the last ~35 minutes are read first (user 2026-11-17: by the 60th coin the
    // signal was ~50 s old and big movers drifted past the price check). One bulk ticker read per scan.
    const order=this.#prioritized(await this.#byRecentMove(bucket));st.firstSymbols=order.slice(0,5).map(u=>u.symbol);st.prefiltered=order.length;st.universeTotal=this.universe.length;
+   // 단타 신호 지연 (user 2026-12-12 21:21 KST "신호 알림도 줄여줘"): with candlePrefetch > 1 (Gate.io real account) the
+   // 5m candles of the coins in this order are read ahead, candlePrefetch at a time, while earlier coins are judged and
+   // considered, so a candidate's checks no longer hold back every later coin's read. The same 61-candle read, the same
+   // coins in the same order, the same judge: only when each read starts changes. 1 (default): one by one, as before.
+   const ahead=this.#candleReadAhead(order,st);
    for(const [seq,u] of order.entries()){const ix=this.universe.indexOf(u);
     if(revision!==this.entryRevision)break;
     let loopWhy=this.#blocked();
@@ -1422,7 +1427,7 @@ export class ScalpExecutor{
     // The cache's venue (BINGX_WS: the same BingX candles from the BingX market WebSocket) is a report label only.
     if(src!=='REST'){st.wsBars++;st.wsSource=src}
     else{
-    try{rows=await this.#paced(()=>this.candles(u.symbol,'5m',61),st)}
+    try{rows=ahead?await ahead.take(seq):await this.#paced(()=>this.candles(u.symbol,'5m',61),st)}
     // Other read failures are counted and shown (2026-11-16: a missing 5m interval failed every read silently).
     catch(e){if(e?.code==='HTTP_429'){st.error='HTTP_429';this.cooldownUntil=this.now()+60000;break}st.failed=(st.failed||0)+1;st.lastFailure=e?.code||e?.message||'READ_FAILED';continue}
     st.restBars++;
@@ -2050,6 +2055,32 @@ export class ScalpExecutor{
    if(Number.isFinite(v)&&v>0&&Math.abs(v-p.openedAt)<86400000)trace.venueOrderUpdateAt=v;
   }catch{}
  }
+ /** The read-ahead of one scan's 5m candles (candlePrefetch > 1, no closed-candle cache): reads start in the scan's
+  * order, at most candlePrefetch at a time; take(i) gives coin i's rows (or its read error). A rate limit (HTTP_429)
+  * or a scan that stopped (entry revision, block) starts no further read. null: one by one, as before. */
+ #candleReadAhead(order,st){
+  const k=Math.max(1,Math.min(8,Math.round(Number(this.config.candlePrefetch)||1)));
+  if(k<=1||this.closedCandles||!Array.isArray(order)||order.length<2)return null;
+  const reads=new Map(),revision=this.entryRevision;let next=0,running=0,stopped=false;
+  const launch=()=>{
+   while(!stopped&&running<k&&next<order.length){
+    const i=next++,u=order[i];
+    if(revision!==this.entryRevision||this.#blocked()){stopped=true;break}
+    running++;
+    const p=Promise.resolve().then(()=>this.candles(u.symbol,'5m',61));
+    p.catch(e=>{if(e?.code==='HTTP_429')stopped=true}).finally(()=>{running--;launch()});
+    p.catch(()=>{});
+    reads.set(i,p);
+   }
+  };
+  st.prefetch=k;launch();
+  return {take:async i=>{
+   const p=reads.get(i);reads.delete(i);
+   if(!p)return this.#paced(()=>this.candles(order[i].symbol,'5m',61),st);
+   // A read-ahead that hit BingX's shared-rate answer is read once more the paced way (the old retry), never skipped.
+   try{return await p}catch(e){if(e?.code==='VENUE_ERROR_100410')return this.#paced(()=>this.candles(order[i].symbol,'5m',61),st);throw e}
+  }};
+ }
  /** A public read with adaptive rate-limit pacing: gentle base gap across large universes (>10 coins) so
   * 80-coin 5m scans avoid BingX 100410, plus two retries (1.5 s, 3.5 s) and escalating pacing if hit. */
  async #paced(read,st){
@@ -2299,6 +2330,10 @@ export class ScalpExecutor{
    const wantSqueezeGuard=this.config.squeezeGuard!==false&&(skipScore||minSc<=0||scalpScore.score>=Math.max(0,minSc-maxOfBonus));
    const wantPreFunding=Number(this.config.preFundingWindowMin)>0&&Number(this.config.preFundingExtremePct)>0&&(skipScore||minSc<=0||scalpScore.score>=Math.max(0,minSc-maxOfBonus));
    const wantWhale=whaleOn&&scalpScore.score>=Math.max(0,minSc-maxOfBonus);
+   // catalystEarly (Gate.io real account, user 2026-12-12 "신호 알림도 줄여줘"): the news / catalyst read starts now, beside
+   // the orderflow and whale reads, instead of after them; its answer is used at the same step and the same way as before.
+   const catalystOn=this.config.catalystGuard!==false&&typeof this.checkCatalyst==='function';
+   const catalystEarly=catalystOn&&this.config.catalystEarly===true?this.#catalystCheck(u.symbol):null;
    // The orderflow and the whale trades are read side by side; a failure or a timeout of either never blocks (0 points).
    const [ofSnap,whale]=await Promise.all([
     (wantOrderflowBoost||wantSqueezeGuard||wantPreFunding)&&typeof this.orderflow==='function'
@@ -2362,8 +2397,8 @@ export class ScalpExecutor{
      return skip('PRE_FUNDING_EXTREME',`펀딩 ${ratePct>=0?'+':''}${ratePct.toFixed(3)}% · 정산 ${leftMin}분 전`);
     }
    }
-   if(this.config.catalystGuard!==false&&typeof this.checkCatalyst==='function'){
-    const cat=await this.#catalystCheck(u.symbol);this.#stamp(tr,'catalystDoneAt');
+   if(catalystOn){
+    const cat=await (catalystEarly??this.#catalystCheck(u.symbol));this.#stamp(tr,'catalystDoneAt');
     if(cat&&this.cur)this.cur.catalyst={kind:cat.kind,labelKo:cat.labelKo??null,headline:cat.headlines?.[0]?.title??null};
     const head=cat?.headlines?.[0]?.title?` — ${String(cat.headlines[0].title).slice(0,90)}`:'';
     if(det.direction==='SHORT'&&(cat?.kind==='BULLISH'||cat?.kind==='LISTING')){

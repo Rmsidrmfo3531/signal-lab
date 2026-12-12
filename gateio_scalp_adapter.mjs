@@ -86,6 +86,11 @@ export function scalpGateExecConfig(env=process.env){
   // (user 2026-12-11 "아예 전부 똑같게"): universe, spread and pre-funding guards, and the strategy switches (pump alerts,
   // pump quick entry, sweep divergence, crime radar) all follow the base config.
   universeSize:n('SCALP_GATE_UNIVERSE_SIZE',base.universeSize,10,400),
+  // 단타 신호 지연 (user 2026-12-12 21:21 KST "신호 알림도 줄여줘"): the scan reads its 5m candles ahead, 4 at a time (the
+  // Gate.io public client keeps its 120 ms start spacing), and the catalyst read runs beside the orderflow read. Timing
+  // only: the same reads, judge, score, checks and orders. SCALP_GATE_CANDLE_PREFETCH=1 reads one by one as before.
+  candlePrefetch:n('SCALP_GATE_CANDLE_PREFETCH',4,1,8),
+  catalystEarly:env.SCALP_GATE_CATALYST_EARLY!=='off',
   maxSpreadPct:n('SCALP_GATE_MAX_SPREAD_PCT',base.maxSpreadPct,0,5),
   preFundingWindowMin:n('SCALP_GATE_PRE_FUNDING_WINDOW_MIN',base.preFundingWindowMin,0,60),
   preFundingExtremePct:n('SCALP_GATE_PRE_FUNDING_EXTREME_PCT',base.preFundingExtremePct,0,5),

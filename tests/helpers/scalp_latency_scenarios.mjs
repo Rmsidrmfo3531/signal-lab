@@ -54,11 +54,11 @@ function fakeVenue({mode='TESTNET',postOnlyFill=false,clock}){
   }}};
 }
 /** Every client call (name + arguments, functions dropped) in order; each call moves the clock by stepMs. */
-function recorded(client,clock,calls,stepMs=120){
+function recorded(client,clock,calls,stepMs=120,timeline=null){
  const out={};
  for(const [k,f] of Object.entries(client)){
   if(typeof f!=='function'){out[k]=f;continue}
-  out[k]=async(...args)=>{calls.push([k,...args.map(a=>a&&typeof a==='object'?JSON.parse(JSON.stringify(a)):a)]);clock.t+=stepMs;return f(...args)};
+  out[k]=async(...args)=>{calls.push([k,...args.map(a=>a&&typeof a==='object'?JSON.parse(JSON.stringify(a)):a)]);timeline?.push('call:'+k);clock.t+=stepMs;return f(...args)};
  }
  return out;
 }
@@ -67,8 +67,12 @@ const tick=()=>new Promise(r=>setImmediate(r));
 export function withoutLatency(x){
  return JSON.parse(JSON.stringify(x,(k,v)=>k==='latency'?undefined:v));
 }
-async function run({live=false,management,postOnlyFill=false,cache=false,env:extra={},balance={equity:2000,available:1600}}){
- const clock={t:T0},calls=[],events=[],alerts=[],judged=[];
+// quietCoins / config / readDelay (tests/scalp_scan_prefetch.test.mjs only; the baseline scenarios pass none): extra coins
+// with flat candles (never a signal) after SOL, config fields laid over the built config (e.g. candlePrefetch), and a
+// real wait inside each 5m candle read so reads can overlap; timeline records 'read:SYMBOL' / 'call:method' in order.
+export async function runScenario({live=false,management,postOnlyFill=false,cache=false,env:extra={},balance={equity:2000,available:1600},quietCoins=0,config:over={},readDelay=0}={}){
+ const clock={t:T0},calls=[],events=[],alerts=[],judged=[],timeline=[];
+ const reads={now:0,max:0};
  const v=fakeVenue({mode:live?'LIVE':'TESTNET',postOnlyFill,clock});
  const env={SCALP_ZONE_SIGNALS:'off',SCALP_MIN_SCORE:'0',SCALP_BTC_GUARD:'off',
   SCALP_LADDER_STEPS:'2,2,4,6',SCALP_LIVE_LADDER_STEPS:'2,2,4,6',
@@ -79,21 +83,26 @@ async function run({live=false,management,postOnlyFill=false,cache=false,env:ext
  const config=live?scalpLiveExecConfig({...env,SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,SCALP_STOP_LOSS:'off'})
   :management==='CURRENT'?{...scalpExecConfig(env),management:'CURRENT',stopLossEnabled:true,scaleIn:false,highScoreSizeMult:1,riskPct:.5,makerEntry:false,makerExit:false,scaleInMinStepPct:0,profitOnlyTargetMarginPct:0,minProfitRoePct:10,partialTakeFrac:.5,earlyFallbackMin:15}
   :scalpExecConfig({...env,SCALP_STOP_LOSS:'off'});
+ Object.assign(config,over);
+ const quiet=Array.from({length:quietCoins},(_,i)=>`Q${String.fromCharCode(65+i)}USDT`);
+ const flat=()=>[...Array.from({length:60},(_,i)=>{const t=(BUCKET-60+i)*I;return [t,'50','50.05','49.95','50','100',t+I-1,'5000']}),inProgress()];
  // The BingX stream-cache path (live scenario): the 60 closed candles from the cache, the candidate read again over REST.
  const base=crash(),pad=Array.from({length:5},(_,i)=>{const t=base[0][0]-(5-i)*I;return [t,'100','100.1','99.9','100','100']});
  const bx=bingxKlineRows([...pad,...base].map(r=>({time:r[0],open:r[1],high:r[2],low:r[3],close:r[4],volume:r[5]})),'5m');
- const ex=new ScalpExecutor({config,client:recorded(v.client,clock,calls),
-  contracts:async()=>{clock.t+=20;return new Map([['SOLUSDT',SOL]])},
-  tickers:async()=>[{symbol:'SOL-USDT',lastPrice:String(PX),quoteVolume:'50000000',priceChangePercent:'6'}],
+ const ex=new ScalpExecutor({config,client:recorded(v.client,clock,calls,120,timeline),
+  contracts:async()=>{clock.t+=20;return new Map([['SOLUSDT',SOL],...quiet.map(s=>[s,{...SOL,symbol:s,venueSymbol:s.replace('USDT','-USDT')}])])},
+  tickers:async()=>[{symbol:'SOL-USDT',lastPrice:String(PX),quoteVolume:'50000000',priceChangePercent:'6'},...quiet.map((s,i)=>({symbol:s.replace('USDT','-USDT'),lastPrice:'50',quoteVolume:String(40000000-i*1000000),priceChangePercent:'0.1'}))],
   candles:async(s,iv,limit)=>{clock.t+=iv==='5m'?700:300;
+   if(iv==='5m'){timeline.push('read:'+s);reads.now++;reads.max=Math.max(reads.max,reads.now);
+    try{if(readDelay)await new Promise(r=>setTimeout(r,readDelay));if(quiet.includes(s))return flat()}finally{reads.now--}}
    if(iv==='5m')return cache?[...bx,bingxKlineRows([{time:BUCKET*I,open:'100',high:'100',low:'100',close:'100',volume:'1'}],'5m')[0]]:[...crash(),inProgress()];
    return iv==='1h'?hourly(T0):up4h(T0)},
   trendCandles:async()=>{clock.t+=300;return up4h(T0)},zoneCandles:async()=>[],
   priceOf:async()=>{clock.t+=60;return PX},markOf:async()=>PX,
   bookOf:async()=>{clock.t+=60;return {ok:true,bid:PX-.01,ask:PX+.01,mid:PX}},
   balance:async()=>{clock.t+=150;return {...balance}},
-  orderflow:async()=>{clock.t+=400;return null},
-  checkCatalyst:async()=>{clock.t+=50;return {checked:true,kind:'NEUTRAL',headlines:[]}},
+  orderflow:async()=>{timeline.push('orderflow');clock.t+=400;return null},
+  checkCatalyst:async()=>{timeline.push('catalyst');clock.t+=50;return {checked:true,kind:'NEUTRAL',headlines:[]}},
   now:()=>clock.t,log:()=>{},onEvent:e=>events.push(e),
   onBarAlert:r=>alerts.push(r),onCacheJudge:e=>judged.push(e),
   ...(cache?{closedCandles:async()=>withCandleSource(bx,'BINGX_WS')}:{})});
@@ -102,8 +111,9 @@ async function run({live=false,management,postOnlyFill=false,cache=false,env:ext
  await tick();await tick();
  return {ex,out:{calls,open:ex.store.open,sent:ex.store.sent,skips:ex.store.skips,signals:ex.signals(50),
   lastScan:Object.fromEntries(Object.entries(st).filter(([k])=>!['readMs','considerMs','candidates'].includes(k))),
-  events,alerts,judged,clock:clock.t}};
+  events,alerts,judged,clock:clock.t},timeline,maxReadsAtOnce:reads.max};
 }
+const run=o=>runScenario(o);
 export const SCENARIOS=Object.freeze({
  testnetCurrentMarket:{management:'CURRENT'},
  // The testnet ladder's worst case is checked against the day-loss % (OPEN_RISK_LIMIT): 10 % on a $1,600 account lets it in.
