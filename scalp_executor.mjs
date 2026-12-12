@@ -1180,6 +1180,7 @@ export class ScalpExecutor{
  #skip(symbol,reason,detail=null){if(reason==='ENTRY_SETUP_FAILED'||reason==='MARGIN_SETUP_FAILED'||reason==='ENTRY_REJECTED')try{this.log('[SCALP] entry',symbol,reason,detail??'')}catch{}if(this.cur?.symbol===symbol){this.cur.reason=reason;this.cur.detail=detail==null?null:String(detail).slice(0,160)}this.store.skipCounts[reason]=(this.store.skipCounts[reason]||0)+1;this.store.skips.push({at:this.now(),symbol,reason,...(this.cur?.symbol===symbol&&this.cur.direction?{direction:this.cur.direction,movePct:this.cur.evidence?.movePct??null,kind:this.cur.kind||SCALP_KINDS.MOVE}:{}),...(this.cur?.symbol===symbol&&this.cur.score?{score:this.cur.score.score,grade:this.cur.score.grade,minScore:this.cur.score.minScore,...(this.cur.score.breakdown?{breakdown:{...this.cur.score.breakdown}}:{}),...(this.cur.score.oiBonus>0?{oiBonus:this.cur.score.oiBonus}:{}),...(this.cur.score.cvdBonus>0?{cvdBonus:this.cur.score.cvdBonus}:{}),...(this.cur.score.whaleCvd?{whaleBonus:this.cur.score.whaleBonus||0,whaleCvd:this.cur.score.whaleCvd}:{})}:{}),...(this.cur?.symbol===symbol&&this.cur.trigger?{trigger:this.cur.trigger}:{}),...(detail?{detail:String(detail).slice(0,160)}:{})})}
  #gate(){try{return this.gate()||{ok:true}}catch{return {ok:false,reason:'GATE_ERROR'}}}
  // With the shared budget only a stop written under it counts (review L2: a scalp-only 3 % stop saved before is ignored).
+ #dayStopToRecheck(){const d=this.store.dailyStop;return this.execMode==='LIVE'&&d?.day===kstDay(this.now())&&d?.rule==='REALIZED'&&this.store.dayStopPaused===true}
  #todayStopped(day=kstDay(this.now())){
   const d=this.store.dailyStop;
   if(!(d?.day===day&&(!this.budget||d.shared===true)))return false;
@@ -1295,7 +1296,9 @@ export class ScalpExecutor{
   const every=this.store.open.length?(this.config.stopLossEnabled===false?5000:15000):60000;
   const hasRecoverableExternal=this.config.mode==='TESTNET'&&this.store.closed.some(x=>x.closeReason==='EXTERNAL'&&!x.realized&&now-(x.closedAt||0)<7*86400000);
   // 취소 대기 keeps the check running while disarmed with nothing open, until every kept id is confirmed gone.
-  if(!this.reconciling&&this.client&&now-this.lastReconcileAt>=every&&(this.store.open.length||this.armed||hasRecoverableExternal||this.store.closed.some(x=>!x.journaled)||this.store.pendingCancels.length))await this.reconcile();
+  // A day stop of today that switched the scalp off keeps the check running too, so it is measured again against the balance
+  // (Gate 2026-12-12: switched off with nothing open, the check never ran and a stop written against $0 stayed).
+  if(!this.reconciling&&this.client&&now-this.lastReconcileAt>=every&&(this.store.open.length||this.armed||hasRecoverableExternal||this.store.closed.some(x=>!x.journaled)||this.store.pendingCancels.length||this.#dayStopToRecheck()))await this.reconcile();
  }
  /** Only the 5m scan part of tick(): run it when the candle closed scanDelayMs ago and this bucket was not scanned.
   * The server also calls this on the 5-minute grid + scanDelayMs, so the scan does not wait for the next 5 s tick. */
@@ -4893,7 +4896,7 @@ export class ScalpExecutor{
    this.#flushJournal();
    // A check that runs only to finish the journal (disarmed, nothing open) changes nothing else.
    // A day stop of today that switched the scalp off is checked again against the balance (#liveDayStop), so funds are read.
-   const recheckStop=this.execMode==='LIVE'&&this.store.dailyStop?.day===kstDay(this.now())&&this.store.dailyStop?.rule==='REALIZED'&&this.store.dayStopPaused===true;
+   const recheckStop=this.#dayStopToRecheck();
    const journalOnly=!this.store.open.length&&!this.armed&&!recheckStop;
    const funds=journalOnly?null:await this.#funds();
    if(list&&previousFault&&!journalOnly)await this.#recoverGateReads(previousFault,failures);
