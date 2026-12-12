@@ -422,6 +422,8 @@ test('Gate balance outages pause exposure without removing hard stops, and do no
  ex.balance=async()=>{throw Error('disconnected')};
  await ex.reconcile();assert.equal(ex.runtimeSummary().blocked,'GATE_SYNC_PAUSED');
  await ex.reconcile();assert.equal(events.filter(e=>e.type==='GATE_SYNC_PAUSED'&&e.stage==='balance').length,1);
+ ex.balance=async()=>({equity:100,available:null});await ex.reconcile();
+ assert.equal(ex.runtimeSummary().blocked,'GATE_SYNC_PAUSED');
  ex.disarm('MANUAL');ex.balance=read;await ex.reconcile();
  assert.equal(ex.runtimeSummary().blocked,'NOT_ARMED');assert.equal(ex.armed,false);assert.equal(hard().length,1);
 });
@@ -432,4 +434,14 @@ test('an isolated or missing leverage response never confirms a Gate cross setti
   acct.setDualCrossLeverage=async()=>row;
   assert.equal((await adapter.setLeverage('SOL-USDT','SHORT',10)).leverage,undefined);
  }
+});
+
+test('Gate incomplete balances cannot stand in for a fresh wallet read. A real zero is valid.',async()=>{
+ const acct=gateAccount(),a=new GateScalpAdapter({tradeClient:acct,market:fakeMarket()});
+ for(const b of [{total:'100'},{available:'50'},{total:'100',available:false},{total:null,available:'0'}]){
+  acct.account=async()=>b;
+  await assert.rejects(a.balance(),{code:'GATE_BALANCE_UNREADABLE'});
+ }
+ acct.account=async()=>({total:'100',available:'0'});
+ assert.equal((await a.balance()).available,0);
 });

@@ -11,6 +11,7 @@ export const toGateContract=vs=>String(vs??'').replace(/-USDT$/,'_USDT');
 export const fromGateContract=vs=>String(vs??'').replace(/_USDT$/,'-USDT');
 const num=v=>v==null||String(v).trim()===''||!Number.isFinite(Number(v))?null:Number(v);
 const pos=v=>{const x=num(v);return x!==null&&x>0?x:null};
+const decimal=v=>typeof v==='number'||typeof v==='string'&&/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(v)?num(v):null;
 
 /** Gate.io requires custom order text to begin with "t-" and contain at most 28 [A-Za-z0-9_-] chars. */
 export function gateClientText(clientOrderId){
@@ -111,8 +112,7 @@ function checkedRows(rows,expected=null){
  const seen=new Set();
  for(const r of rows){
   if(typeof r?.contract!=='string'||!r.contract||/\s/.test(r.contract)||(expected&&r.contract!==expected))invalid();
-  const q=r.size;
-  if(!(typeof q==='number'||typeof q==='string'&&/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(q))||!Number.isFinite(Number(q)))invalid();
+  if(decimal(r.size)===null)invalid();
   const mode=String(r.mode??'single').toLowerCase(),key=r.contract+'|'+mode;
   if(!['single','dual_long','dual_short'].includes(mode)||seen.has(key))invalid();
   seen.add(key);
@@ -151,7 +151,7 @@ function gateLeverageResult(res,lane='BOTH'){
  const want=lane==='LONG'?'dual_long':lane==='SHORT'?'dual_short':null;
  const row=(want&&rows.find(r=>String(r.mode||'').toLowerCase()===want))||rows[0];
  if(!row)return {};
- const iso=num(row.leverage),cross=num(row.cross_leverage_limit);
+ const iso=decimal(row.leverage),cross=decimal(row.cross_leverage_limit);
  if(iso!==0)return {};
  return cross!==null&&cross>0?{leverage:cross}:{};
 }
@@ -207,7 +207,7 @@ export class GateScalpAdapter{
  // A size below one grid step is refused instead of being raised to the venue minimum.
  #toContracts(c,baseQty){
   // An order sized without its contract (not in Gate.io's list) would send coins as contracts: refused, never guessed.
-  if(!c){const e=Error('GATE_CONTRACT_UNKNOWN');e.code='GATE_CONTRACT_UNKNOWN';throw e}
+  if(!pos(c?.contractSizeBase)){const e=Error('GATE_CONTRACT_UNKNOWN');e.code='GATE_CONTRACT_UNKNOWN';throw e}
   const mult=this.#multiplierOf(c);
   const raw=Number(baseQty)/mult*(1+1e-9);
   if(!(raw>0))return 0;
@@ -306,11 +306,12 @@ export class GateScalpAdapter{
 
  async balance(){
   const a=await this.tradeClient.account();
+  if(decimal(a?.total)===null||decimal(a?.available)===null)throw modeErr('GATE_BALANCE_UNREADABLE');
   const mode=this.#rememberMode(a);
   return {
    positionMode:mode,
-   equity:num(a?.total)??num(a?.available),
-   available:num(a?.available)!=null?Math.max(0,num(a.available)):null,
+   equity:Number(a.total),
+   available:Math.max(0,Number(a.available)),
    inDualMode:gateNotSingleMode(a),
   };
  }

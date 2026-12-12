@@ -2132,7 +2132,8 @@ export class ScalpExecutor{
   +(p.scaleIn?.state==='PENDING'?(p.scaleIn.reservedMarginUSD||0):0),0)}
  async #funds({requireAvailable=false}={}){
   const b=await this.balance().catch(()=>null),eq=pos(b?.equity);
-  if(this.config.venue==='GATEIO'&&(num(b?.equity)===null||num(b?.available)===null)){
+  if(this.config.venue==='GATEIO'&&[b?.equity,b?.available].some(v=>
+   !['number','string'].includes(typeof v)||String(v).trim()===''||num(v)===null)){
    this.#gateReadFailed('balance');return null;
   }
   if(!eq)return null;
