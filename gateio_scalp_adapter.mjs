@@ -276,6 +276,8 @@ export class GateScalpAdapter{
    markPrice:String(num(row.mark_price)??0),
    unrealizedProfit:String(num(row.unrealised_pnl)??0),
    margin:String(num(row.margin)??0),
+   // The margin Gate.io's app shows for the position (its ROI divides by it); display only (position summary).
+   gateInitialMargin:String(num(row.initial_margin)??0),
    leverage:num(row.cross_leverage_limit)||num(row.leverage)||0,
   };
  }
