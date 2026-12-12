@@ -4,8 +4,9 @@ import {GateScalpAdapter,scalpGateExecConfig,gateClientText,toGateContract,fromG
 import {SCALP_LIVE_CONFIRM_TOKEN,scalpExecConfig,scalpUniverse} from '../scalp_executor.mjs';
 import {copyHTML} from '../public/live_control.js';
 
-function fakeMarket(){
+function fakeMarket(withAt=false){
  const contracts=new Map([
+  ...(withAt?[['ATUSDT',{symbol:'ATUSDT',venueSymbol:'AT_USDT',contractSizeBase:'0.1'}]]:[]),
   ['SOLUSDT',{venue:'GATEIO',symbol:'SOLUSDT',venueSymbol:'SOL_USDT',baseAsset:'SOL',quoteAsset:'USDT',tickSize:'0.01',quantityUnit:'CONTRACT',decimalSizes:false,contractStep:'1',quantityStep:'1',contractSizeBase:'1',minContracts:1,minQuantityBase:'1',tradable:true}],
   ['BTCUSDT',{venue:'GATEIO',symbol:'BTCUSDT',venueSymbol:'BTC_USDT',baseAsset:'BTC',quoteAsset:'USDT',tickSize:'0.1',quantityUnit:'CONTRACT',decimalSizes:false,contractStep:'1',quantityStep:'0.0001',contractSizeBase:'0.0001',minContracts:1,minQuantityBase:'0.0001',tradable:true}],
  ]);
@@ -272,7 +273,7 @@ test('a single-coin read refused with 400 POSITION_NOT_FOUND (2026-12-11 ATUSDT 
   async position(){if(single==='notfound')throw notFound();throw Object.assign(new VenueHttpError('HTTP_400','CONTRACT_NOT_FOUND'),{request:'x'})},
   async positions(){listCalls++;if(list instanceof Error)throw list;return list},
  };
- const adapter=new GateScalpAdapter({tradeClient,market:fakeMarket()});
+ const adapter=new GateScalpAdapter({tradeClient,market:fakeMarket(true)});
  assert.deepEqual(await adapter.positions('AT-USDT'),[],'no AT position anywhere: an empty read, entry can go on');
  assert.equal(listCalls,1);
  list=[...list,{contract:'AT_USDT',size:-30,mode:'dual_short',entry_price:'0.5',mark_price:'0.49',cross_leverage_limit:'5'}];

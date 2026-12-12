@@ -104,6 +104,22 @@ export function gatePositionModeOf(a){
 /** Not single mode (null, not stated, counts as single, as before). */
 const gateNotSingleMode=a=>{const m=gatePositionModeOf(a);return m!==null&&m!=='single'};
 const modeErr=(code,message)=>Object.assign(Error(message||code),{code});
+// Validate the complete response before filtering zeroes. An unreadable size can never prove a lane is flat.
+function checkedRows(rows,expected=null){
+ const invalid=()=>{throw modeErr('GATE_POSITIONS_UNREADABLE')};
+ if(!Array.isArray(rows))invalid();
+ const seen=new Set();
+ for(const r of rows){
+  if(typeof r?.contract!=='string'||!r.contract||/\s/.test(r.contract)||(expected&&r.contract!==expected))invalid();
+  const q=r.size;
+  if(!(typeof q==='number'||typeof q==='string'&&/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(q))||!Number.isFinite(Number(q)))invalid();
+  const mode=String(r.mode??'single').toLowerCase(),key=r.contract+'|'+mode;
+  if(!['single','dual_long','dual_short'].includes(mode)||seen.has(key))invalid();
+  seen.add(key);
+ }
+ return rows;
+}
+
 const gatePositionNotFound=e=>String(e?.code||'')==='HTTP_400'&&/(^|\W)POSITION_NOT_FOUND(\W|$)/.test(String(e?.message||'')+' '+String(e?.label||''));
 
 /** The hedge side (LONG / SHORT) an order of a dual-mode account belongs to, read from its own fields: auto_size or a
@@ -129,14 +145,14 @@ export function gateOrderLane(o){
 }
 
 /** The leverage-setting answer of Gate.io (one position, or the two of a hedge pair) as the executor reads it:
- * {leverage: the cross leverage}. An isolated position (leverage != 0) reports its own leverage; nothing readable -> {}. */
+ * {leverage: the cross leverage}. Isolated or missing leverage cannot confirm cross margin. */
 function gateLeverageResult(res,lane='BOTH'){
  const rows=(Array.isArray(res)?res:[res]).filter(r=>r&&typeof r==='object');
  const want=lane==='LONG'?'dual_long':lane==='SHORT'?'dual_short':null;
  const row=(want&&rows.find(r=>String(r.mode||'').toLowerCase()===want))||rows[0];
  if(!row)return {};
  const iso=num(row.leverage),cross=num(row.cross_leverage_limit);
- if(iso!==null&&iso!==0)return {leverage:iso};
+ if(iso!==0)return {};
  return cross!==null&&cross>0?{leverage:cross}:{};
 }
 
@@ -241,9 +257,10 @@ export class GateScalpAdapter{
  }
 
  #normPosition(row,c){
-  if(!row||!row.contract)return null;
-  const rawSize=num(row.size)??0;
+  const rawSize=Number(row.size);
+  if(!pos(c?.contractSizeBase))throw modeErr('GATE_CONTRACT_UNKNOWN');
   const signedBase=rawSize===0?0:(rawSize>0?1:-1)*this.#fromContracts(c,rawSize);
+  if(!Number.isFinite(signedBase)||!signedBase)throw modeErr('GATE_POSITIONS_UNREADABLE');
   // Hedge (dual) mode lists one row per side (mode dual_long / dual_short): BingX hedge form, side + unsigned amount.
   const m=String(row.mode||'').toLowerCase(),lane=m==='dual_long'?'LONG':m==='dual_short'?'SHORT':m==='single'||m===''?'BOTH':null;
   return {
@@ -259,38 +276,32 @@ export class GateScalpAdapter{
   };
  }
 
+ async #contractPositions(gate,dual=false){
+  let answer;
+  try{answer=dual?await this.tradeClient.dualPositions(gate):await this.tradeClient.position(gate)}
+  catch(e){
+   if(!gatePositionNotFound(e)&&e?.code!=='HTTP_404')throw e;
+   answer=[];
+  }
+  const rows=checkedRows(Array.isArray(answer)?answer:[answer],gate);
+  // POSITION_NOT_FOUND, HTTP 404 and an empty single-contract list need an independent account read.
+  if(rows.length){
+   // One missing hedge lane is not evidence of a flat opposite side.
+   if(rows.length===1&&(dual||String(rows[0].mode).startsWith('dual_'))){
+    const all=checkedRows(await this.tradeClient.positions()).filter(r=>r.contract===gate);
+    if(!Number(rows[0].size))return all;
+    return [...rows,...all.filter(r=>r.mode!==rows[0].mode)];
+   }
+   return rows;
+  }
+  return checkedRows(await this.tradeClient.positions()).filter(r=>r.contract===gate);
+ }
+
  async positions(venueSymbol){
-  // Sizes are counted in contracts: without the contract list (its contract size) a position is never read, because a
-  // size taken as 1 coin per contract would be wrong for every contract whose size is not 1 (2026-12-11 audit).
   const map=await this.contractsMarket.loadContracts();
   const byVenue=new Map([...map.values()].map(c=>[c.venueSymbol,c]));
-  if(venueSymbol){
-   const gate=toGateContract(venueSymbol);
-   try{
-    const row=await this.tradeClient.position(gate);
-    // Hedge (dual) mode answers this single-contract read with the two sides as a list.
-    return (Array.isArray(row)?row:[row])
-     .map(r=>this.#normPosition(r,byVenue.get(gate)))
-     .filter(r=>r&&Math.abs(Number(r.positionAmt))>0);
-   }catch(e){
-    if(String(e?.code||'')==='HTTP_404')return [];
-    // Gate.io answers 400 POSITION_NOT_FOUND for a contract this account has no position row on (2026-12-11, AT_USDT,
-    // dual account). "Not found" is never taken on its word: the account's whole position list is read and filtered to
-    // this contract, so a held position still shows and an error there still fails closed.
-    if(gatePositionNotFound(e)){
-     const rows=await this.tradeClient.positions();
-     return (Array.isArray(rows)?rows:[])
-      .filter(r=>r?.contract===gate)
-      .map(r=>this.#normPosition(r,byVenue.get(gate)))
-      .filter(r=>r&&Math.abs(Number(r.positionAmt))>0);
-    }
-    throw e;
-   }
-  }
-  const rows=await this.tradeClient.positions();
-  return (Array.isArray(rows)?rows:[])
-   .map(r=>this.#normPosition(r,byVenue.get(r?.contract)))
-   .filter(r=>r&&Math.abs(Number(r.positionAmt))>0);
+  const rows=venueSymbol?await this.#contractPositions(toGateContract(venueSymbol)):checkedRows(await this.tradeClient.positions());
+  return rows.filter(r=>Number(r.size)!==0).map(r=>this.#normPosition(r,byVenue.get(r.contract)));
  }
 
  async balance(){
@@ -326,17 +337,9 @@ export class GateScalpAdapter{
   // POSITION_NOT_FOUND (2026-12-11/12: AT, POWER, LAB, BCH ... 18 entries over 80 points skipped as MARGIN_SETUP_FAILED).
   // "Not found" is never taken on its word: the whole position list is read and filtered to this contract, so a held
   // side still locks the leverage, and an error there still fails closed.
-  let rows;
-  try{rows=await this.tradeClient.dualPositions(gate)}
-  catch(e){
-   if(!gatePositionNotFound(e))throw e;
-   const all=await this.tradeClient.positions();
-   if(!Array.isArray(all))throw e;
-   rows=all.filter(r=>r?.contract===gate);
-  }
-  const held=(Array.isArray(rows)?rows:[rows]).filter(r=>r&&Math.abs(num(r.size)??0)>0);
+  const held=(await this.#contractPositions(gate,true)).filter(r=>Number(r.size)!==0);
   if(held.length){
-   const same=held.every(r=>(num(r.leverage)??0)===0&&num(r.cross_leverage_limit)===want);
+   const same=held.every(r=>num(r.leverage)===0&&num(r.cross_leverage_limit)===want);
    if(same)return {leverage:want};
    const now=held.map(r=>(num(r.leverage)??0)!==0?`격리 ${num(r.leverage)}배`:`${num(r.cross_leverage_limit)??'?'}배`).join('/');
    throw modeErr('GATE_HEDGE_LEVERAGE_LOCKED',`GATE_HEDGE_LEVERAGE_LOCKED: 이 코인에 열린 포지션(${now})이 있어 레버리지를 ${want}배로 바꾸지 않습니다`);
@@ -401,6 +404,7 @@ export class GateScalpAdapter{
 
  /** The order this adapter returns for a trigger order it just placed (and remembers its type and side for #normTrigger). */
  #placedTrigger(res,{vs,type,side,stopPrice,lane=null,isClose}){
+  if(!String(res?.id_string??res?.id??'').trim())throw modeErr('GATE_TRIGGER_UNCONFIRMED');
   const orderId=TRIGGER_PREFIX+String(res?.id_string??res?.id);
   if(res?.id!=null){
    this.triggerMeta.set(orderId,{type,side});
@@ -541,7 +545,7 @@ export class GateScalpAdapter{
   // A list that could not be read is an error, never an empty list (2026-12-11 audit): an empty answer read as "no stop on
   // the exchange" places another stop, and a pending cancel read as "already gone" is forgotten while the order still rests.
   const [orders,triggers]=await Promise.all([this.tradeClient.openOrders(gate),this.tradeClient.openTriggers(gate)]);
-  if(!Array.isArray(orders)||!Array.isArray(triggers))throw Object.assign(Error('GATE_OPEN_ORDERS_UNREADABLE'),{code:'GATE_OPEN_ORDERS_UNREADABLE'});
+  if(!Array.isArray(orders)||!Array.isArray(triggers)||[...orders,...triggers].some(o=>!String(o?.id_string??o?.id??'').trim()))throw Object.assign(Error('GATE_OPEN_ORDERS_UNREADABLE'),{code:'GATE_OPEN_ORDERS_UNREADABLE'});
   return [
    ...orders.map(o=>this.#normOrder(o,c)).filter(Boolean),
    ...triggers.map(t=>this.#normTrigger(t)).filter(Boolean),

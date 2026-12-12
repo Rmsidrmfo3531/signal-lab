@@ -600,3 +600,17 @@ test('pre-entry catalyst check classifies listing spikes, bearish news, bullish 
   assert.ok(sentTexts.some(t => t.includes('실계좌 크라임 후보 자동 진입') && t.includes('재료/뉴스:')), 'Telegram entry alert includes catalyst line');
 });
 
+
+test('ticker collisions in non-crypto headlines do not issue catalyst vetoes',async()=>{
+ const {classifyCrimeCatalyst:check}=await import('../crime_catalyst.mjs');
+ for(const [coin,title] of [
+  ['BEAT','Two-qubit Beat Revivals Tune Sensitivity In Quantum Sensors - Quantum Zeitgeist'],
+  ['ARIA','FDA Approves SIMPONI ARIA Biosimilars From Teva/Alvotech Partnership'],
+  ['FF','ECB Vice-Chair Warns Banks: AI and Quantum Threats Demand Urgent Response'],
+  ['AI','ECB Vice-Chair Warns Banks: AI and Quantum Threats Demand Urgent Response'],
+ ]){
+  assert.equal(check(coin+'USDT',[{title,summary:coin+' ETF'}]).kind,'NONE');
+  assert.equal(check(coin+'USDT',[{title:coin+' token announces partnership'}]).kind,'BULLISH');
+  assert.equal(check(coin+'USDT',[{title:'Binance will list '+coin+'/USDT'}]).kind,'LISTING');
+ }
+});

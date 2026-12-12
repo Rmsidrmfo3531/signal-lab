@@ -9,7 +9,8 @@ const LISTING_RE = /(?:upbit|bithumb|coinone|korbit|binance|coinbase|okx|bybit|b
 
 const BULLISH_RE = /\b(partnership|partner(?:s|ed)?|mainnet|upgrade|buyback|token\s*burn|burn(?:s|ed|ing)?|etf|investment|funding\s*round|airdrop|integrat(?:e|ed|es|ion)|adoption|collaborat(?:e|ion)|launch(?:es|ed)?|post[- ]?quantum|quantum[- ]?(?:resistant|safe|proof|computing|security)|quantum|strategic\s+reserve|treasury|institutional\s+(?:buy|buying|adoption|inflow)|rebrand(?:ing|ed)?|staking\s+(?:launch|live|approval)|rwa)\b|파트너십|협업|제휴|메인넷|업그레이드|바이백|소각|투자\s*유치|에어드랍|채택|출시|양자\s*내성|양자\s*컴|양자\s*보안|양자|전략\s*비축|기관\s*매수|현물\s*etf|리브랜딩|스테이킹\s*승인/i;
 
-const CRYPTO_CONTEXT_RE = /\b(crypto|token|coin|usdt|perp|futures|exchange|binance|upbit|bithumb|coinbase|bybit|okx|defi|blockchain|web3|listing|delist|quantum|etf)\b|코인|토큰|가상자산|암호화폐|업비트|빗썸|바이낸스|상장|상폐|거래소|선물|양자/i;
+const CRYPTO_CONTEXT_RE = /\b(crypto(?:currency)?|tokens?|coins?|usdt|perp(?:etual)?|binance|upbit|bithumb|coinbase|bybit|okx|gate\.io|defi|blockchain|web3|mainnet|airdrop|staking|altcoins?|on-chain|tokenomics|delist(?:ing)?)\b|코인|토큰|가상자산|암호화폐|업비트|빗썸|바이낸스|상폐|거래지원|메인넷|에어드랍|스테이킹/i;
+const SECURITY_UPGRADE_RE = /\b(?:post[- ]quantum|quantum[- ](?:resistant|safe|proof))\b|양자\s*내성/i;
 
 /** Strip quote currency and 1000x/10000x contract prefixes to get the clean base ticker. */
 export function extractBaseTicker(symbol) {
@@ -26,18 +27,19 @@ function escapeRe(v) {
 
 function matchesTicker(ticker, title, summary = '') {
   if (!ticker || ticker.length < 2) return false;
-  const text = `${title} ${summary}`;
+  // Names of companies, medicines and common words can match even an uppercase ticker.
+  // A related article in an RSS summary or a publication name is not a mention in the headline.
+  const headline = title.replace(/\s+[-|]\s+[^-|]{1,45}$/, '');
   const esc = escapeRe(ticker);
-  const hasDollar = new RegExp(`\\$${esc}\\b`, 'i').test(text);
-  const hasParen = new RegExp(`[(\\[]${esc}[)\\]]`, 'i').test(text);
-  const hasExactUpper = new RegExp(`(^|[^A-Za-z0-9])${esc}([^A-Za-z0-9]|$)`).test(title);
-  const hasKoAttach = new RegExp(`(^|[^A-Za-z0-9])${esc}(?=\\s*(?:코인|토큰|상장|상폐|유의|거래지원|급등|급락|선물|가격|시세))`, 'i').test(text);
-  if (ticker.length <= 3) {
-    // Short tickers (e.g. AI, ON, OP, SUI) require crypto context plus explicit mention in title
-    return (hasDollar || hasParen || hasExactUpper || hasKoAttach) && CRYPTO_CONTEXT_RE.test(text);
-  }
-  const hasWord = new RegExp(`(^|[^A-Za-z0-9])${esc}([^A-Za-z0-9]|$)`, 'i').test(text);
-  return hasDollar || hasParen || hasExactUpper || hasKoAttach || (hasWord && CRYPTO_CONTEXT_RE.test(text));
+  const explicit = new RegExp(`\\$${esc}\\b|\\b${esc}[-_/]?(?:USDT|USDC|KRW)\\b`, 'i');
+  if (explicit.test(headline)) return true;
+  const upper = new RegExp(`(^|[^A-Za-z0-9])${esc}([^A-Za-z0-9]|$)`).test(headline);
+  if (!upper) return false;
+  const attached = new RegExp(`\\b${esc}\\s*(?:코인|토큰|상장|상폐|유의|거래지원|선물|시세)`);
+  const majorETF = /^(BTC|ETH|SOL|XRP|DOGE|LTC|ADA|BNB)$/.test(ticker) && /\bETF\b/i.test(headline);
+  return majorETF || attached.test(headline) || CRYPTO_CONTEXT_RE.test(headline) || SECURITY_UPGRADE_RE.test(headline)
+    || LISTING_RE.test(headline) || BEARISH_RE.test(headline)
+    || (ticker.length > 3 && CRYPTO_CONTEXT_RE.test(summary) && explicit.test(summary));
 }
 
 /**
