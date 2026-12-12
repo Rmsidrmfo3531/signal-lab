@@ -415,3 +415,21 @@ test('Gate order read faults pause new exposure until the order list recovers',a
  assert.match(scalpEventText(events.find(e=>e.type==='GATE_SYNC_PAUSED')),/주문 조회 반복 실패/);
  assert.match(scalpEventText(events.find(e=>e.type==='GATE_SYNC_RECOVERED')),/조회 복구/);
 });
+
+test('Gate balance outages pause exposure without removing hard stops, and do not re-arm user pauses',async()=>{
+ const {ex,hard,events}=await hardStopRun();
+ const read=ex.balance;
+ ex.balance=async()=>{throw Error('disconnected')};
+ await ex.reconcile();assert.equal(ex.runtimeSummary().blocked,'GATE_SYNC_PAUSED');
+ await ex.reconcile();assert.equal(events.filter(e=>e.type==='GATE_SYNC_PAUSED'&&e.stage==='balance').length,1);
+ ex.disarm('MANUAL');ex.balance=read;await ex.reconcile();
+ assert.equal(ex.runtimeSummary().blocked,'NOT_ARMED');assert.equal(ex.armed,false);assert.equal(hard().length,1);
+});
+
+test('an isolated or missing leverage response never confirms a Gate cross setting',async()=>{
+ const acct=gateAccount(),adapter=new GateScalpAdapter({tradeClient:acct,market:fakeMarket()});
+ for(const row of [null,{leverage:'10',cross_leverage_limit:'10'},{cross_leverage_limit:'10'}]){
+  acct.setDualCrossLeverage=async()=>row;
+  assert.equal((await adapter.setLeverage('SOL-USDT','SHORT',10)).leverage,undefined);
+ }
+});

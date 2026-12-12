@@ -476,7 +476,9 @@ export function ladderReplayStepper(sig,bars,opts={}){
  // postCapBudgetMult (loss-day comparison B / C, v9): the final budget after that cap x it, so every grade and side shrinks by
  // exactly the same factor (S LONG 1.25 -> 0.875 at 0.7, where size07 gives 0.98 = 0.784x). Unset: the budget as before.
  const postCap=pos(cfg.postCapBudgetMult);
- const budget=REPLAY_BASE_BUDGET_USD*(postCap?capped*postCap:capped);
+ const planned=REPLAY_BASE_BUDGET_USD*(postCap?capped*postCap:capped);
+ // Optional research cap on the full ladder, before dividing the budget among all steps.
+ const budget=Math.min(planned,pos(cfg.fullMarginCapUSD)??Infinity);
  const baseSteps=cfg.steps,steps=Array.isArray(cfg.stepsBySide?.[sig.direction])?cfg.stepsBySide[sig.direction]:baseSteps;
  const unitM=budget/(baseSteps.reduce((a,b)=>a+b,0)||1);
  const fee=cfg.takerRate,line=cfg.finalLineRoePct/100/lev;
@@ -720,7 +722,7 @@ const mtmOf=(st,s)=>s.realized-s.feeUSD-s.fundingUSD+st.dir*(s.close-s.avg)*s.qt
  *  softPausePct P: hold the entry while the open positions' unrealized PnL (5m close, no fees, runners included) ≤ −P %.
  * Budget and pause read what was known at the open T of the decision's bar: a trade that closes in that bar is still open
  * there with its state before it; D = today's (KST) closed trades closed before T. */
-export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=null,now=Date.now(),barsFor=null}={}){
+export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=null,now=Date.now(),barsFor=null,configForSignal=null}={}){
  const C=pos(capitalUSD)??replayCapitalUSD(cfg)??REPLAY_BASE_BUDGET_USD;
  // The candidates in time order; each one's stepper (and its bars) is made only when it is the next one to decide (memory,
  // 2026-12-09: before, every signal's stepper was made up front). A signal without a stepper is skipped exactly as before
@@ -729,7 +731,7 @@ export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=n
  const getBars=typeof barsFor==='function'?s=>barsFor(s,cfg):s=>barsBySymbol?.get?.(s.symbol);
  const sorted=[...(Array.isArray(signals)?signals:[])].sort((a,b)=>(Number(a.at)||0)-(Number(b.at)||0));
  let si=0,head=null;
- const peek=()=>{while(!head&&si<sorted.length){const s=sorted[si++],b=getBars(s);head=b?ladderReplayStepper(s,b,cfg):null}return head};
+ const peek=()=>{while(!head&&si<sorted.length){const s=sorted[si++],b=getBars(s);head=b?ladderReplayStepper(s,b,configForSignal?configForSignal(s,cfg):cfg):null}return head};
  const limit=pos(rule.budgetPct)?rule.budgetPct/100*C:null,pause=pos(rule.softPausePct)?-rule.softPausePct/100*C:null;
  const trades=[],skipped={},blocked=[],curve=[],addBlocks=[];
  let open=[],closedNet=0;
