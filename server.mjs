@@ -86,7 +86,7 @@ import {RealMarginAlert,marginFieldsOfBingxRow} from './real_margin_alert.mjs';
 import {CopyListenerHealth,listenerHeartbeatEndpoint} from './copy_listener_health.mjs';
 import {evaluateReadiness,ReadinessNotifier,readyReplyText} from './ready_check.mjs';
 import {RealTrailingManager,REAL_TRAILING_DEFAULTS,feeNetBreakevenPrice} from './real_trailing.mjs';
-import {gatePositionRows,tagGateOrigins} from './gate_position_actions.mjs';
+import {gatePositionRows,tagGateOrigins,gateSummaryFigures,gateTickerMarks} from './gate_position_actions.mjs';
 import {GateManualSwitch,gateTickerRows,lookupGateTradeSymbol,listGateOrdersForPanel,executeGateManualOrder,cancelGateOrder,gateManualMaxMarginUSD} from './gate_manual_trade.mjs';
 const GATE_MANUAL_MAX_MARGIN_USD=gateManualMaxMarginUSD();
 import {RealAccountGuard,REAL_SAFETY_COPY_PRESET,copyRearmable as copyRearmableNow,copyRearmOnBoot,scalpLiveRearmable as scalpLiveRearmableNow,scalpLiveRearmOnBoot} from './real_safety.mjs';
@@ -1550,14 +1550,29 @@ async function runRealPanicFlat(confirm){
  // Gate.io real account (user 2026-12-11 "bingX 때처럼 1분마다 현재 포지션 현황 보내주고"): the same summary for the Gate.io
  // positions (scalp and manual), its own message titled Gate.io, same /pos switch and period, at the same :00.
  let gateSummaryBusy=false;
+ let gateSummaryMarks={at:0,map:new Map()};
+ const readGateSummaryMarks=async()=>{
+  const market=gateLive?.market;if(typeof market?.tickers!=='function')return new Map();
+  try{
+   const t=await Promise.race([market.tickers(),new Promise((_,rej)=>setTimeout(()=>rej(new Error('GATE_TICKERS_TIMEOUT')),2500).unref?.())]);
+   const map=gateTickerMarks(t);if(map.size)gateSummaryMarks={at:Date.now(),map};return map;
+  }catch{return Date.now()-gateSummaryMarks.at<30000?gateSummaryMarks.map:new Map()}
+ };
  const gateSummaryRows=rows=>(Array.isArray(rows)?rows:[]).map(r=>{
   if(r?.origin!=='scalp')return r;
   const [t]=tagOrigins([r],[],scalpGateExec?.store?.open||[]);
   return t?.origin==='scalp'?t:r;
  });
  const gateSummaryJob={
-  prepare:async()=>gateLive?gateSummaryRows(await gateLive.readPositions()):null,
-  cached:()=>{const c=gateLive?.lastPositions?.();return c?.rows?{value:gateSummaryRows(c.rows),at:c.at}:null},
+  // Figures as the Gate.io app shows them (user 2026-12-12 "서로 안맞는데 너무?"): mark price from the public tickers read
+  // with the positions, ROI on the margin Gate.io states (gateSummaryFigures). A ticker read that fails or is slow keeps
+  // the position rows' own figures.
+  prepare:async()=>{
+   if(!gateLive)return null;
+   const [rows,marks]=await Promise.all([gateLive.readPositions(),readGateSummaryMarks()]);
+   return gateSummaryFigures(gateSummaryRows(rows),marks);
+  },
+  cached:()=>{const c=gateLive?.lastPositions?.();return c?.rows?{value:gateSummaryFigures(gateSummaryRows(c.rows),Date.now()-gateSummaryMarks.at<30000?gateSummaryMarks.map:new Map()),at:c.at}:null},
   send:async(positions,{at})=>{
    if(gateSummaryBusy||!accountAlerts)return;
    gateSummaryBusy=true;

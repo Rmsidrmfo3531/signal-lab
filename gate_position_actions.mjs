@@ -33,8 +33,33 @@ export function gatePositionRows(rows,{markOf=()=>null}={}){
    const m=pos(r?.margin);
    if(m){p.initialMargin=m;p.margin=m;p.roePct=p.unrealized!==null?p.unrealized/m*100:null}
   }
-  return {...p,venue:'GATEIO'};
+  // venueMargin: the position margin as Gate.io states it (initial_margin, else margin): the figure its app divides
+  // the ROI by. Display only; nothing that trades reads it.
+  return {...p,venue:'GATEIO',venueMargin:pos(r?.gateInitialMargin)??pos(r?.margin)};
  }).filter(Boolean);
+}
+
+/** Position summary figures as the Gate.io app shows them (user 2026-12-12 20:34 KST "서로 안맞는데 너무?"): the mark
+ * price read right now from the public tickers (marks: contract -> mark price; a position row's mark_price can be older
+ * than the app's), unrealized = (mark - entry) x size, ROI = unrealized / the position margin Gate.io states. A row
+ * without a fresh mark keeps the venue's own figures. Display only: returns new rows, changes nothing that trades. */
+export function gateSummaryFigures(rows,marks=new Map()){
+ return (Array.isArray(rows)?rows:[]).map(p=>{
+  if(!p||typeof p!=='object')return p;
+  const mark=pos(marks.get?.(p.venueSymbol)??marks.get?.(p.symbol)),avg=pos(p.avg),size=pos(p.size),sign=p.direction==='LONG'?1:p.direction==='SHORT'?-1:0;
+  const out={...p};
+  if(mark&&avg&&size&&sign){out.mark=mark;out.unrealized=+(sign*(mark-avg)*size).toFixed(8)}
+  const m=pos(p.venueMargin)??pos(p.initialMargin)??pos(p.margin);
+  if(m&&out.unrealized!=null&&Number.isFinite(Number(out.unrealized)))out.roePct=Number(out.unrealized)/m*100;
+  return out;
+ });
+}
+
+/** contract mark prices from Gate.io's public futures tickers (venueSymbol form, e.g. BTC-USDT). */
+export function gateTickerMarks(tickers){
+ const m=new Map();
+ for(const t of Array.isArray(tickers)?tickers:[]){const c=String(t?.contract||'');const v=pos(t?.mark_price);if(c&&v)m.set(c.replace(/_USDT$/,'-USDT'),v)}
+ return m;
 }
 
 /** origin 'scalp' for a coin the Gate.io scalp holds (or has reserved), 'manual' for anything else. */
