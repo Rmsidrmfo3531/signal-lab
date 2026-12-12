@@ -815,7 +815,8 @@ test('Gate 2026-12-12: a futures balance read as about $0 (money moved out) neve
   loss(ex);ex.disarm('DAILY_LOSS_LIMIT');
   ex.store.dailyStop={day:new Date(T0+9*3600000).toISOString().slice(0,10),at:T0,lossUSD:-41.01,equity:0,rule:'REALIZED',pct:10};
   assert.equal(ex.armed,false);assert.equal(ex.store.dayStopPaused,true);assert.equal(ex.isDailyStopped(),true);
-  clock.t+=10000;await ex.reconcile();
+  // The server's 5 s tick (not a direct reconcile): switched off with nothing open, it still checks the stop again.
+  clock.t+=61000;ex.scanDue=async()=>{};await ex.tick(clock.t);
   assert.equal(ex.isDailyStopped(),false);assert.equal(ex.armed,true);assert.ok(events.some(e=>e.type==='DAILY_LOSS_LIMIT_CLEARED'))}
  // (c) Switched off by hand after such a stop: the stop is taken back but the switch stays off.
  {const clock={t:T0},v=fakeVenue();const ex=makeExec({v,clock,balance:{equity:1700,available:1700}});
