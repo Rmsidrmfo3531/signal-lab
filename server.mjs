@@ -108,7 +108,8 @@ import {CrimePumpRadar,lookupCrimeRadarCandidate,summarizeBingxWhaleCvd} from '.
 import {fetchCrimeCatalyst} from './crime_catalyst.mjs';
 import {HyperliquidBookTracker,HL_BOOK_DEFAULTS} from './hyperliquid_book.mjs';
 import {fetchBtcFundingByExchange} from './btc_funding.mjs';
-import {DailyBacktestScheduler,dailyBacktestView} from './daily_backtest.mjs';
+import {DailyBacktestScheduler,dailyBacktestView,ladderReplayConfig} from './daily_backtest.mjs';
+import {LongBacktestJob} from './long_backtest.mjs';
 import {gateRiskReplay} from './gate_risk_replay.mjs';
 import {MemoryMonitor,approxJsonBytes,sweepExpiredEntries} from './memory_monitor.mjs';
 import {buildCopyAnalytics,exportCopyTradesCSV} from './copy_analytics.mjs';
@@ -457,7 +458,7 @@ const venuePositionsReader=realBingxClient?.mode==='LIVE'
  ?createVenuePositionsReader({read:()=>realBingxClient.positions(),markOf:vs=>Number(copyTickers.rows.find(x=>x.symbol===vs)?.lastPrice)||null}):null;
 // Manual trades on the real account (manual_ledger.mjs, user 2026-11-17 "수동 매매도 기록은 똑같이"): recorded from the
 // same venue snapshots, settled from BingX income, shown with the copy closes and totals marked 수동.
-let accountAlerts=null,realTrailing=null,realSafety=null,cvdSrMonitor=null,sweepDivMonitor=null,onchainWhaleMonitor=null,crimePumpRadar=null,dailyBacktest=null;
+let accountAlerts=null,realTrailing=null,realSafety=null,cvdSrMonitor=null,sweepDivMonitor=null,onchainWhaleMonitor=null,crimePumpRadar=null,dailyBacktest=null,longBacktest=null;
 let liqAlertMonitor=null;
 let domAlertMonitor=null;
 let leadAlertMonitor=null;
@@ -1950,6 +1951,24 @@ async function runRealPanicFlat(confirm){
  // version, it is replaced now instead of at the next 03:30 (at most once per version and KST day, kept on disk).
  setTimeout(()=>{void dailyBacktest.catchUp().catch(e=>console.warn('[DAILY_BACKTEST] catch-up',e?.message||'ERROR'))},dailyBacktest.opts.catchUpDelayMs).unref?.();
 
+ // One-year replay of the Gate.io real-account scalp (replay only, user 2026-12-12 22:15 KST "기간도 매우 길게"): Binance
+ // public 5m candles of the 40 most traded coins, split by BTC market condition, day loss limits 5/10/20 %/none compared.
+ // Once per LONG_BACKTEST_VERSION in a niced child process (scripts/long-backtest.mjs, 768 MB cap, about 1 read/s),
+ // never 02:30-05:00 KST (nightly backtest). The child gets the replay settings only, no key. Report: latest.json
+ // longBacktest. Off: LONG_BACKTEST=off.
+ longBacktest=new LongBacktestJob({
+  directory:storage.dir,
+  enabled:process.env.LONG_BACKTEST!=='off',
+  payload:()=>{const c=SCALP_GATE_EXEC.mode==='LIVE'?SCALP_GATE_EXEC:SCALP_LIVE_EXEC;
+   return {replay:ladderReplayConfig(c,{name:'gate'}),detect:{settings:c.settings,zoneSignals:c.zoneSignals,zoneMinMovePct:c.zoneMinMovePct},currentDayStopPct:c.dailyRealizedLossPct??10}},
+  onDone:()=>{try{reportsDirty=true}catch{}},
+  log:(...a)=>console.log('[LONG_BACKTEST]',...a),
+ });
+ const longTick=()=>{try{const r=longBacktest.tick();if(r.started)reportsDirty=true}catch(e){console.warn('[LONG_BACKTEST]',e?.message||'ERROR')}};
+ setTimeout(longTick,6*60_000).unref?.();
+ setInterval(longTick,10*60_000).unref?.();
+ process.once('exit',()=>{try{longBacktest?.stop()}catch{}});
+
 }
 }
 // The venue's public mid price for a live record (screen and exit estimates only; never an order input).
@@ -2553,6 +2572,7 @@ async function uploadReport(force=false){
   // and the last available-margin basis read; reported while OFF too so a wrong setting shows from outside.
   try{report.scalpLive={...scalpLiveConfigSummary(SCALP_LIVE_EXEC,process.env),configured:Boolean(scalpLiveExec),armed:scalpLiveExec?.armed===true,runtime:scalpLiveExec?scalpLiveExec.runtimeSummary():null}}catch(e){console.warn('[REPORTS] scalpLive',e.message)}
   if(dailyBacktest)report.dailyBacktest=dailyBacktest.status();
+  if(longBacktest)report.longBacktest=longBacktest.status();
   // 메모리 (2026-12-09): process memory, the last hour's peak, the main caches' sizes, the daily backtest's run peak.
   try{report.memory=memoryMonitor.status()}catch(e){console.warn('[REPORTS] memory',e.message)}
   // 급변 알림: count, fade / follow averages after costs by horizon, and the testnet scalp trades it triggered.

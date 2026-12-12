@@ -720,6 +720,11 @@ const mtmOf=(st,s)=>s.realized-s.feeUSD-s.fundingUSD+st.dir*(s.close-s.avg)*s.qt
  *   D + ΣR > X % at the open of its bar (the add's own worst loss is inside its ladder's R already: nothing added for it);
  *   an add in the entry bar is the entry's (checked with the whole ladder);
  *  softPausePct P: hold the entry while the open positions' unrealized PnL (5m close, no fees, runners included) ≤ −P %.
+ *  dayStopPct X (the real account's day stop, scalp_executor #liveDayStop): once today's (KST) closed trades are down by at
+ *   least X % of the day's base — the account value at T (5m close, unrealized included) or the day's highest value so far,
+ *   whichever is higher — no new entry for the rest of that day; open ladders keep adding and exiting. rule.dayStopBase
+ *   'CAPITAL' (a long replay whose sizes do not grow with its gains): the base is capitalUSD plus the day's highest gain
+ *   over its start value, so the limit keeps the same ratio to the trade sizes as on the real account.
  * Budget and pause read what was known at the open T of the decision's bar: a trade that closes in that bar is still open
  * there with its state before it; D = today's (KST) closed trades closed before T. */
 export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=null,now=Date.now(),barsFor=null,configForSignal=null}={}){
@@ -735,6 +740,19 @@ export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=n
  const limit=pos(rule.budgetPct)?rule.budgetPct/100*C:null,pause=pos(rule.softPausePct)?-rule.softPausePct/100*C:null;
  const trades=[],skipped={},blocked=[],curve=[],addBlocks=[];
  let open=[],closedNet=0;
+ // Day stop (rule.dayStopPct only): the day stopped and the day's highest account value (the curve's 5m closes).
+ const keepMs=Math.max(DAY+HOUR,((Number(cfg?.symbolLossCooldownMin)||0)+60)*MIN);
+ const dayStop=pos(rule.dayStopPct)?rule.dayStopPct/100:null,stopDays=[];
+ let stopDay=null,peakDay=null,peakEq=C,lastEq=C,dayStartEq=C;
+ const dayStopCheck=T=>{
+  const day=kstDay(T);
+  if(stopDay===day)return {reason:'ALT_DAY_STOP',day};
+  const peak=Math.max(lastEq,peakDay===day?peakEq:-Infinity),start=peakDay===day?dayStartEq:lastEq;
+  const base=rule.dayStopBase==='CAPITAL'?C+Math.max(0,peak-start):peak,loss=dayLossAt(T);
+  if(!(base>0)||loss<base*dayStop-1e-9)return null;
+  stopDay=day;stopDays.push({day,at:T,lossUSD:r4(loss),baseUSD:r4(base)});
+  return {reason:'ALT_DAY_STOP',day,first:true};
+ };
  // A closed trade keeps its row and its stepper's scalars (the budget reads them while it is still open at T); its bars go.
  const close=(tr,r)=>{if(r.open&&r.exitAt<now-30*MIN)r.reason='DATA_END';tr.row=r;closedNet+=r.net;tr.st.release?.()};
  const view=tr=>tr.row??{symbol:tr.st.sig.symbol,direction:tr.st.sig.direction,at:tr.st.at,exitAt:Infinity,fillTimes:tr.st.fillTimes(),runnerAt:tr.st.runnerAt(),net:NaN};
@@ -760,19 +778,23 @@ export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=n
   while(peek()&&Math.floor(head.at/BAR_MS)*BAR_MS===T){
    const st=head,t=st.at,r={symbol:st.sig.symbol,direction:st.sig.direction,at:t};
    head=null;
-   const views=trades.map(view);
+   // Only the trades that can bear on this entry (open, or closed within keepMs: today's losses and the loss cooldown);
+   // the rules read nothing older, so the decisions are the same as on every trade (a year's replay stays fast).
+   const views=[];for(const x of trades)if(!x.row||x.row.exitAt>t-keepMs)views.push(view(x));
    const why=portfolioSkipReason(r,views,cfg);
    if(why){skipped[why]=(skipped[why]||0)+1;continue}
-   const alt=exposureRuleSkip({st,r,T,views,rule,cfg,limit,pause,known:()=>openAt(T,t),dayLoss:()=>dayLossAt(T)});
+   const alt=(dayStop!==null?dayStopCheck(T):null)??exposureRuleSkip({st,r,T,views,rule,cfg,limit,pause,known:()=>openAt(T,t),dayLoss:()=>dayLossAt(T)});
    if(alt){skipped[alt.reason]=(skipped[alt.reason]||0)+1;blocked.push({key:rowKey(r),...r,...alt});continue}
    const tr={st,row:null,asOf:st.initial};
    trades.push(tr);open.push(tr);
    while(!tr.row&&tr.st.hasNext()&&tr.st.nextT()<=T)step(tr,gateFor(tr));
    if(tr.row)open=open.filter(x=>x!==tr);
   }
-  curve.push({t:T+BAR_MS,eq:C+closedNet+open.reduce((a,tr)=>a+mtmOf(tr.st,tr.st.state()),0)});
+  const eq=C+closedNet+open.reduce((a,tr)=>a+mtmOf(tr.st,tr.st.state()),0);
+  curve.push({t:T+BAR_MS,eq});
+  if(dayStop!==null){const d=kstDay(T);if(peakDay!==d){peakDay=d;dayStartEq=lastEq;peakEq=Math.max(lastEq,eq)}else if(eq>peakEq)peakEq=eq;lastEq=eq}
  }
- return {rows:trades.map(tr=>tr.row),skipped,blocked,addBlocks,curve,capitalUSD:C};
+ return {rows:trades.map(tr=>tr.row),skipped,blocked,addBlocks,curve,capitalUSD:C,...(dayStop!==null?{stopDays}:{})};
 }
 /** The alternative's own entry rule (after the package's): {reason, ...detail} or null. */
 function exposureRuleSkip({st,r,T,views,rule,cfg,limit,pause,known,dayLoss}){
