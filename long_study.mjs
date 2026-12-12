@@ -1,0 +1,829 @@
+// Multi-year factor study of the Gate.io real-account scalp (user 2026-12-13 07:40 KST "매매 조건이나 진입 조건 등등 모든
+// 요인들을 다 1년 이상의 백테스트로 검증을 해줘봐 새로운 조건이나 개선점, 삭제할 점이 있으면 알려주고", "1년보다 길면 길수록
+// 좋다", "오래 걸려도 상관없으니까 신뢰성있게 진행하도록"). Replay only: public Binance USDT-M candles, no keys, no account
+// reads, no orders; nothing here changes a live setting.
+//
+// Period: 2020-01-01 KST to the last KST midnight (Binance USDT-M 5m candles start in late 2019).
+// Coins, point in time (less survivorship bias): every USDT perpetual coin contract Binance still lists, delisted ones in
+// settlement included, ranked each month by the previous month's quote volume (1d candles); each month trades the top 30
+// of that month plus BTC and ETH. A coin is only read and traded in the months it was in that month's list.
+// The period runs in half-year chunks (5m bars of the chunk's coins and months only, so memory stays small), each saved
+// to disk when done, so a restart goes on from the next chunk. Train = 2020-2024, holdout = 2025 onward.
+//
+// Settings compared on the same bars and signals: the live package; every single change of the strategy study's
+// dimensions (score floor, filters, score weights, short size, slots, same side, loss cooldown, ladder steps, TP, partial,
+// trail, final line, size, max hold); its named candidates; detection changes (move floor, zone floor, ATR move, stop ATR,
+// climax volume, RSI, wick, retracement, Fibonacci set); new entry filters (trend only, BTC aligned, sessions, coin rank,
+// big moves, weekends); a seeded random sample of the whole space; day loss limits 5 / 10 / 20 % / none on the package.
+// Combinations are built from the changes that helped on the train years only, then judged on the holdout years and
+// replayed on the train years again (stage 2). Walk-forward by year (pick on the years before, judge on the next) and the
+// train / holdout rank correlation show how far a pick can be trusted.
+//
+// It runs in its own low-priority child process (scripts/long-study.mjs) started by the server once per version
+// (LongStudyJob below). LONG_STUDY=off turns it off.
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import {spawn as nodeSpawn} from 'node:child_process';
+import {trendReader,detectSymbolSignals,btcDayConditions,CONDITIONS,kstDay,kstMidnight} from './long_backtest.mjs';
+import {prepareReplaySignal,simulateLadderReplay,replayBarRange,applyPortfolioRules,runExposureReplay,replayCapitalUSD} from './daily_backtest.mjs';
+import {STUDY_DIMS,STUDY_CANDIDATES,baselineParams,studyConfig,studySelect,scoreParts,poolConfig} from './strategy_study.mjs';
+
+export const LONG_STUDY_VERSION=1;
+export const LONG_STUDY_FILE='long-study-state.json';
+export const LONG_STUDY_DIR='long-study';
+const MIN=60_000,HOUR=3_600_000,DAY=86_400_000,KST_MS=9*HOUR,BAR=5*MIN,H4=4*HOUR;
+const INTERVAL_MS={'5m':BAR,'1h':HOUR,'4h':H4,'1d':DAY};
+export const PAUSE_EXIT_CODE=75;
+export const LONG_STUDY_DEFAULTS=Object.freeze({
+ startDay:'2020-01-01',
+ holdoutFrom:'2025-01-01',
+ universeSize:30,
+ always:Object.freeze(['BTCUSDT','ETHUSDT']),
+ minHistoryDays:10,        // days of 1d data in the month before, to be ranked
+ limit:1000,               // candles per 5m / 1h / 4h read (Binance weight 5)
+ dayLimit:1000,
+ concurrency:3,            // reads at once
+ gapMs:400,                // at most 2.5 reads a second (about 750 weight a minute of 2,400)
+ weightSoftLimit:1500,     // the IP's used weight (header) above this: wait for the next minute
+ maxRequests:80000,
+ poolMinScore:55,
+ cooldownMs:60*MIN,
+ randomSamples:150,
+ seed:20261213,
+ minTradesShare:0.5,
+ dayStopPcts:Object.freeze([5,10,20,null]),
+ currentDayStopPct:10,
+ betterShare:0.7,
+ riskSlack:1.1,
+ maxComboParts:6,
+ cacheMinFreeBytes:4e9,    // bars kept on disk for stage 2 only with this much free space
+ trendDays:30,trendUpPct:10,trendDownPct:-10,crashPct:-5,pumpPct:5,
+ pauseWindow:Object.freeze([150,300]), // 02:30-05:00 KST (the nightly backtest): the child stops at a safe point
+});
+const STABLE=new Set(['USDC','FDUSD','TUSD','BUSD','USDP','DAI','USDE','EUR','PYUSD','USD1','RLUSD','XUSD','BFUSD','USDS','AEUR']);
+const num=v=>{if(v===null||v===undefined||v==='')return null;const n=Number(v);return Number.isFinite(n)?n:null};
+const r2=v=>Number.isFinite(v)?+v.toFixed(2):null,r4=v=>Number.isFinite(v)?+v.toFixed(4):0;
+const dayStart=day=>Date.parse(`${day}T00:00:00Z`)-KST_MS;
+const monthOf=t=>kstDay(t).slice(0,7);
+const monthStart=m=>dayStart(`${m}-01`);
+const nextMonth=m=>{const [y,mo]=m.split('-').map(Number);return mo===12?`${y+1}-01`:`${y}-${String(mo+1).padStart(2,'0')}`};
+const prevMonth=m=>{const [y,mo]=m.split('-').map(Number);return mo===1?`${y-1}-12`:`${y}-${String(mo-1).padStart(2,'0')}`};
+const sleepMs=ms=>new Promise(r=>setTimeout(r,ms));
+const readJson=(file,fallback=null)=>{try{return JSON.parse(fs.readFileSync(file,'utf8'))}catch{return fallback}};
+const writeJson=(file,obj)=>{fs.writeFileSync(file+'.tmp',JSON.stringify(obj));fs.renameSync(file+'.tmp',file)};
+/** Days since the study's origin (KST), the index of the daily series. */
+const ORIGIN=dayStart('2019-01-01');
+export const dayIndex=t=>Math.floor((t+KST_MS-(ORIGIN+KST_MS))/DAY);
+export const dayOfIndex=i=>kstDay(ORIGIN+i*DAY);
+
+// ---- Reads ---------------------------------------------------------------------------------------------------------------
+/** A paced public GET on fapi.binance.com that several reads can share: start slots gapMs apart, the IP's used weight
+ * (X-MBX-USED-WEIGHT-1M) above weightSoftLimit waits for the next minute, 429 waits (Retry-After, else 60 s; 5 times),
+ * network errors and 5xx retried (4 tries), 400 refused at once (an unknown symbol), 418 / 403 / 451 stop the run. */
+export function pacedGet({fetchFn=globalThis.fetch,base='https://fapi.binance.com',gapMs=LONG_STUDY_DEFAULTS.gapMs,timeoutMs=20000,sleep=sleepMs,now=Date.now,
+ maxRequests=LONG_STUDY_DEFAULTS.maxRequests,weightSoftLimit=LONG_STUDY_DEFAULTS.weightSoftLimit,stats={requests:0,failed:0,waits429:0,weightPauses:0}}={}){
+ let next=0,pauseUntil=0;
+ const get=async p=>{
+  for(let attempt=0,waits=0;;){
+   const t=now(),slot=Math.max(next,t,pauseUntil);next=slot+gapMs;
+   if(slot>t)await sleep(slot-t);
+   if(stats.requests>=maxRequests){const e=Error('MAX_REQUESTS');e.code='MAX_REQUESTS';throw e}
+   stats.requests++;
+   let res;
+   const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),timeoutMs);
+   try{res=await fetchFn(base+p,{signal:ctrl.signal,headers:{'User-Agent':'SignalLab/1.0','Accept':'application/json'}})}
+   catch{res=null;stats.failed++;if(++attempt>=4){const x=Error('READ_FAILED');x.code='READ_FAILED';throw x}await sleep(3000*attempt);continue}
+   finally{clearTimeout(timer)}
+   const used=num(res.headers?.get?.('x-mbx-used-weight-1m'));
+   if(used!==null&&used>weightSoftLimit){stats.weightPauses++;pauseUntil=Math.max(pauseUntil,(Math.floor(now()/60000)+1)*60000+1000)}
+   if(res.status===429){stats.waits429++;if(++waits>5){const e=Error('HTTP_429');e.code='HTTP_429';throw e}const ra=num(res.headers?.get?.('retry-after'));pauseUntil=Math.max(pauseUntil,now()+Math.min(300,ra&&ra>0?ra:60)*1000);continue}
+   if(res.status===418||res.status===403||res.status===451){const e=Error('HTTP_'+res.status);e.code='HTTP_'+res.status;throw e}
+   if(res.status===400){const e=Error('HTTP_400');e.code='HTTP_400';throw e}
+   if(!res.ok){stats.failed++;if(++attempt>=4){const e=Error('HTTP_'+res.status);e.code='HTTP_'+res.status;throw e}await sleep(3000*attempt);continue}
+   return res.json();
+  }
+ };
+ get.stats=stats;
+ return get;
+}
+/** fn over items with at most n running at once, results in the items' order. */
+export async function mapLimit(items,n,fn){
+ const out=new Array(items.length);let i=0;
+ const worker=async()=>{while(i<items.length){const k=i++;out[k]=await fn(items[k],k)}};
+ await Promise.all(Array.from({length:Math.max(1,Math.min(n,items.length))},worker));
+ return out;
+}
+const FATAL=new Set(['HTTP_418','HTTP_403','HTTP_451','MAX_REQUESTS','HTTP_429']);
+/** Candles of [startMs, endMs) read in fixed pages (page k starts at startMs + k x limit candles), up to `concurrency`
+ * pages at once. rows: [t, o, h, l, c, v, closeTime, quoteVolume]. */
+export async function readRows(get,symbol,interval,startMs,endMs,{limit=1000,concurrency=1}={}){
+ const ms=INTERVAL_MS[interval],pages=[];
+ for(let s=Math.floor(startMs/ms)*ms;s<endMs;s+=limit*ms)pages.push([s,Math.min(endMs,s+limit*ms)]);
+ const parts=await mapLimit(pages,concurrency,async([a,b])=>{
+  const q=new URLSearchParams({symbol,interval,startTime:String(a),endTime:String(b-1),limit:String(limit)});
+  const page=await get('/fapi/v1/klines?'+q);
+  const out=[];
+  for(const k of Array.isArray(page)?page:[]){
+   const t=Number(k?.[0]);if(!(t>=a&&t<b))continue;
+   const row=[t,+k[1],+k[2],+k[3],+k[4],+k[5],Number(k[6]),+(k[7]??0)];
+   if(row.slice(1,5).every(v=>Number.isFinite(v)&&v>0))out.push(row);
+  }
+  return out;
+ });
+ const rows=[];let last=-Infinity;
+ for(const p of parts)for(const r of p)if(r[0]>last){rows.push(r);last=r[0]}
+ return rows;
+}
+/** A coin's 5m bars of one segment: open times Float64, prices and volume Float32 (28 bytes a bar). Reads like
+ * daily_backtest PackedBars (length, t, firstT, lastT, indexAtOrAfter, bars) and gives the column view the detection reads. */
+export class StudyBars{
+ constructor(n=0){this.length=0;this.ts=new Float64Array(n);this.o=new Float32Array(n);this.h=new Float32Array(n);this.l=new Float32Array(n);this.c=new Float32Array(n);this.v=new Float32Array(n)}
+ static fromRows(rows){
+  const b=new StudyBars(rows.length);b.length=rows.length;
+  rows.forEach((r,i)=>{b.ts[i]=r[0];b.o[i]=r[1];b.h[i]=r[2];b.l[i]=r[3];b.c[i]=r[4];b.v[i]=r[5]});
+  return b;
+ }
+ t(i){return this.ts[i]}
+ get firstT(){return this.length?this.ts[0]:null}
+ get lastT(){return this.length?this.ts[this.length-1]:null}
+ indexAtOrAfter(t){let lo=0,hi=this.length;while(lo<hi){const m=(lo+hi)>>1;if(this.ts[m]<t)lo=m+1;else hi=m}return lo}
+ bars(from=0,to=this.length){
+  const a=Math.max(0,from),z=Math.min(this.length,to),out=new Array(Math.max(0,z-a));
+  for(let i=a;i<z;i++)out[i-a]={t:this.ts[i],o:this.o[i],h:this.h[i],l:this.l[i],c:this.c[i]};
+  return out;
+ }
+ columns(){return {t:this.ts,o:this.o,h:this.h,l:this.l,c:this.c,v:this.v,n:this.length}}
+ /** The bytes on disk: n (8 bytes), then ts, o, h, l, c, v. */
+ toBuffer(){
+  const n=this.length,head=Buffer.alloc(8);head.writeDoubleLE(n,0);
+  const parts=[head,Buffer.from(this.ts.buffer,0,n*8)];
+  for(const k of ['o','h','l','c','v'])parts.push(Buffer.from(this[k].buffer,0,n*4));
+  return Buffer.concat(parts);
+ }
+ static fromBuffer(buf){
+  const n=buf.readDoubleLE(0),b=new StudyBars(n);b.length=n;
+  let off=8;
+  const copy=(Arr,size)=>{const a=new Arr(n);new Uint8Array(a.buffer).set(buf.subarray(off,off+n*size));off+=n*size;return a};
+  b.ts=copy(Float64Array,8);for(const k of ['o','h','l','c','v'])b[k]=copy(Float32Array,4);
+  return b;
+ }
+}
+
+// ---- Coins, month by month ------------------------------------------------------------------------------------------------
+/** Every USDT perpetual coin contract in exchangeInfo, any status (delisted ones in settlement stay listed there), with its
+ * listing day: no quarterly contracts, stablecoins or non-coin underlyings. */
+export function candidateSymbols(info){
+ const out=[];
+ for(const s of info?.symbols||[]){
+  if(s.quoteAsset!=='USDT'||String(s.symbol).includes('_'))continue;
+  if(s.contractType&&s.contractType!=='PERPETUAL')continue;
+  if(s.underlyingType!=null&&s.underlyingType!=='COIN')continue;
+  if(STABLE.has(s.baseAsset))continue;
+  out.push({symbol:s.symbol,status:s.status??null,onboard:num(s.onboardDate)});
+ }
+ return out;
+}
+/** Each month's coins: the top `size` by the previous month's quote volume (at least minHistoryDays of candles then, and
+ * candles in the month itself), plus `always`. monthly: Map symbol -> Map month -> {qv, days}. */
+export function monthlyUniverse(monthly,months,{size=LONG_STUDY_DEFAULTS.universeSize,always=LONG_STUDY_DEFAULTS.always,minHistoryDays=LONG_STUDY_DEFAULTS.minHistoryDays}={}){
+ const out={};
+ for(const m of months){
+  const pm=prevMonth(m),ranked=[];
+  for(const [s,by] of monthly){const p=by.get(pm),c=by.get(m);if(p&&c&&c.days>0&&p.days>=minHistoryDays)ranked.push({s,qv:p.qv})}
+  ranked.sort((a,b)=>b.qv-a.qv||(a.s<b.s?-1:1));
+  const rank=new Map(ranked.map((x,i)=>[x.s,i+1]));
+  const list=ranked.slice(0,size).map(x=>x.s);
+  for(const s of always)if(!list.includes(s)&&monthly.get(s)?.get(m)?.days>0)list.push(s);
+  out[m]=list.map(s=>({s,rank:rank.get(s)??null}));
+ }
+ return out;
+}
+/** Half-year chunks (January-June, July-December, KST) of [fromDay, toDay]. */
+export function halfYearChunks(fromDay,toDay,holdoutFrom=LONG_STUDY_DEFAULTS.holdoutFrom){
+ const out=[],end=dayStart(toDay)+DAY,hs=dayStart(holdoutFrom);
+ let m=fromDay.slice(0,7);
+ while(monthStart(m)<end){
+  const y=m.slice(0,4),h=Number(m.slice(5,7))<=6?1:2,months=[];
+  let x=m;while(months.length<6&&monthStart(x)<end&&(Number(x.slice(5,7))<=6?1:2)===h&&x.slice(0,4)===y){months.push(x);x=nextMonth(x)}
+  const start=Math.max(monthStart(months[0]),dayStart(fromDay)),stop=Math.min(monthStart(nextMonth(months.at(-1))),end);
+  out.push({id:`${y}H${h}`,year:Number(y),start,end:stop,fromDay:kstDay(start),toDay:kstDay(stop-1),months,holdout:start>=hs});
+  m=x;
+ }
+ return out;
+}
+/** A chunk's read segments: each coin's runs of consecutive months in the list, with the 20 h + 60 candles before (the
+ * replay's 1H ATR and the first judgement) and 25 h after (the longest hold) to read. */
+export function chunkSegments(chunk,universe,{readCap=Infinity,afterMs=25*HOUR}={}){
+ const by=new Map();
+ for(const m of chunk.months)for(const {s,rank} of universe[m]||[]){if(!by.has(s))by.set(s,[]);by.get(s).push({m,rank})}
+ const out=[];
+ for(const [symbol,list] of by){
+  let run=null;
+  for(const {m,rank} of list){
+   const ms=Math.max(monthStart(m),chunk.start),me=Math.min(monthStart(nextMonth(m)),chunk.end);
+   if(run&&run.to===ms){run.to=me;run.ranks[m]=rank;continue}
+   run={symbol,from:ms,to:me,ranks:{[m]:rank}};out.push(run);
+  }
+ }
+ for(const s of out){s.readFrom=Math.floor((s.from-20*HOUR)/BAR)*BAR-60*BAR;s.readTo=Math.min(readCap,s.to+afterMs);s.key=`${s.symbol}@${kstDay(s.from)}`}
+ return out.sort((a,b)=>a.symbol<b.symbol?-1:a.symbol>b.symbol?1:a.from-b.from);
+}
+
+// ---- What is compared -----------------------------------------------------------------------------------------------------
+/** Detection changes on the live settings (scalp_reversal detectScalpReversal / the zone floor). */
+export const DETECT_VARIANTS=Object.freeze({
+ move3:{label:'급변 기준 3%',set:{minMovePct:3}},
+ move4:{label:'급변 기준 4%',set:{minMovePct:4}},
+ move5:{label:'급변 기준 5%',set:{minMovePct:5}},
+ zoneOff:{label:'2.5% 구간 신호 끄기',zone:{zoneSignals:false},type:'remove'},
+ zone2:{label:'구간 신호 기준 2%',zone:{zoneMinMovePct:2}},
+ zone3:{label:'구간 신호 기준 3%',zone:{zoneMinMovePct:3}},
+ moveAtr2:{label:'ATR 대비 급변 2배',set:{minMoveAtr:2}},
+ moveAtr4:{label:'ATR 대비 급변 4배',set:{minMoveAtr:4}},
+ stopAtr015:{label:'손절선 ATR 0.15',set:{stopAtr:.15}},
+ stopAtr04:{label:'손절선 ATR 0.4',set:{stopAtr:.4}},
+ stopAtr06:{label:'손절선 ATR 0.6',set:{stopAtr:.6}},
+ climax15:{label:'거래량 급증 1.5배',set:{climaxVolume:1.5}},
+ climax3:{label:'거래량 급증 3배',set:{climaxVolume:3}},
+ rsi25:{label:'RSI 기준 25 (더 엄격)',set:{rsiExtreme:25}},
+ rsi35:{label:'RSI 기준 35 (더 느슨)',set:{rsiExtreme:35}},
+ wick025:{label:'꼬리 비율 25%',set:{wickShare:.25}},
+ wick05:{label:'꼬리 비율 50%',set:{wickShare:.5}},
+ retraced025:{label:'이미 되돌린 비율 25%까지',set:{maxRetracedBeforeEntry:.25}},
+ retraced05:{label:'이미 되돌린 비율 50%까지',set:{maxRetracedBeforeEntry:.5}},
+ fibDeep:{label:'되돌림 목표 0.5·0.618·0.786',set:{retracements:[.5,.618,.786]}},
+ fibShallow:{label:'되돌림 목표 0.236·0.382·0.5',set:{retracements:[.236,.382,.5]}},
+});
+export function detectOf(detect,name){
+ if(!name||name==='base')return detect;
+ const v=DETECT_VARIANTS[name];if(!v)throw Error('UNKNOWN_DETECT_'+name);
+ return {...detect,...(v.zone||{}),settings:{...(detect.settings||{}),...(v.set||{})}};
+}
+const SESSION_OF={noAsia:'ASIA',noEurope:'EUROPE',noUS:'US'};
+/** New entry conditions, applied to the signals before the package's own filters. */
+export const FILTERS=Object.freeze({
+ trendOnly:{label:'4시간 추세 역방향 신호 모두 제외',test:s=>s.withTrend!==false},
+ btcAligned:{label:'BTC 4시간 추세 반대 방향 제외',test:s=>!(s.direction==='LONG'&&s.btcTrend4h==='down')&&!(s.direction==='SHORT'&&s.btcTrend4h==='up')},
+ noAsia:{label:'아시아 시간대(09~17시) 신호 제외',group:'session',test:s=>s.session!=='ASIA'},
+ noEurope:{label:'유럽 시간대(17~23시) 신호 제외',group:'session',test:s=>s.session!=='EUROPE'},
+ noUS:{label:'미국 시간대(23~09시) 신호 제외',group:'session',test:s=>s.session!=='US'},
+ top10:{label:'거래대금 상위 10위 코인만',group:'rank',test:s=>s.rank!=null&&s.rank<=10},
+ top20:{label:'거래대금 상위 20위 코인만',group:'rank',test:s=>s.rank!=null&&s.rank<=20},
+ maxMove8:{label:'8% 넘는 급변 신호 제외',test:s=>!(Number(s.movePct)>8)},
+ noWeekend:{label:'주말(토·일) 신호 제외',test:s=>{const w=new Date(s.at+KST_MS).getUTCDay();return w!==0&&w!==6}},
+});
+const DIM_LABEL={minScore:'최소 점수',euBlock:'유럽 시간 역추세 차단',blockBShort:'B등급 숏 차단',shortMinMove:'숏 최소 급변',weights:'점수 가중치',shortMult:'숏 크기',
+ longOnly:'롱만',slots:'동시 보유 수',maxSameSide:'같은 방향 최대',lossCooldownMin:'손실 후 같은 코인 쉬는 시간',steps:'사다리 단계',tpNetPct:'익절 목표',partialPct:'부분 익절',
+ trail:'추적 익절',fullStepLine:'4단계 후 최종선',budgetMult:'1건 크기',maxHoldMin:'최대 보유'};
+const WEIGHT_LABEL={base:'기본',noRsi:'RSI 점수 빼기',noVolume:'거래량 점수 빼기',noRR:'손익비 점수 빼기',trend15:'추세 점수 1.5배',move13:'급변 점수 1.3배',retrace15:'되돌림 점수 1.5배'};
+export function paramLabel(d,v){
+ const L=DIM_LABEL[d]??d;
+ if(d==='weights')return `${L}: ${WEIGHT_LABEL[v]??v}`;
+ if(typeof v==='boolean')return `${L} ${v?'켜기':'끄기'}`;
+ if(d==='maxHoldMin')return `${L} ${v/60}시간`;
+ if(d==='lossCooldownMin')return `${L} ${v}분`;
+ if(d==='tpNetPct'||d==='shortMinMove')return `${L} ${v}%`;
+ if(d==='partialPct')return `${L} ${v}%`;
+ if(d==='trail')return `${L} ${String(v).startsWith('atr')?`ATR ${String(v).slice(3)}배`:`${v}%`}`;
+ if(d==='fullStepLine')return `${L} ROE -${v}%`;
+ if(d==='shortMult'||d==='budgetMult')return `${L} ${v}배`;
+ if(d==='steps')return `${L} ${String(v).replaceAll('-','·')}`;
+ if(d==='slots')return `${L} ${v}개 (총 증거금 같게)`;
+ return `${L} ${v}`;
+}
+/** remove: turns a live condition off; add: a new condition; tune: another value. */
+export function paramType(d,v,B){
+ if((d==='euBlock'||d==='blockBShort')&&v===false&&B[d]===true)return 'remove';
+ if((d==='euBlock'||d==='blockBShort')&&v===true&&B[d]===false)return 'add';
+ if(d==='shortMinMove')return Number(v)===0&&Number(B[d])>0?'remove':Number(B[d])===0&&Number(v)>0?'add':'tune';
+ if(d==='weights'&&String(v).startsWith('no'))return 'remove';
+ if(d==='longOnly'&&v===true)return 'remove';
+ return 'tune';
+}
+/** Seeded random numbers (mulberry32). */
+function rng(seed){let a=seed>>>0;return ()=>{a=(a+0x6D2B79F5)>>>0;let t=a;t=Math.imul(t^(t>>>15),t|1);t^=t+Math.imul(t^(t>>>7),t|61);return ((t^(t>>>14))>>>0)/4294967296}}
+const sameParams=(a,b)=>Object.keys(STUDY_DIMS).every(k=>String(a[k])===String(b[k]));
+/** Stage 1 settings, the same list in every chunk: id, kind, label, type, detect, params, filters. */
+export function stageOneSpecs(base,{randomSamples=LONG_STUDY_DEFAULTS.randomSamples,seed=LONG_STUDY_DEFAULTS.seed}={}){
+ const B=baselineParams(base),out=[{id:'base',kind:'base',label:'지금 설정',type:'base',detect:'base',params:B,filters:[]}];
+ for(const [d,vals] of Object.entries(STUDY_DIMS))for(const v of vals)if(String(v)!==String(B[d]))
+  out.push({id:`p:${d}=${v}`,kind:'param',dim:d,value:v,label:paramLabel(d,v),type:paramType(d,v,B),detect:'base',params:{...B,[d]:v},filters:[]});
+ for(const c of STUDY_CANDIDATES){const p={...B,...c.change};if(!sameParams(p,B))out.push({id:`c:${c.name}`,kind:'candidate',label:c.label,type:'tune',detect:'base',params:p,filters:[]})}
+ for(const [k,v] of Object.entries(DETECT_VARIANTS))out.push({id:`d:${k}`,kind:'detect',dim:'detect',value:k,label:v.label,type:v.type??'tune',detect:k,params:B,filters:[]});
+ for(const [k,v] of Object.entries(FILTERS))out.push({id:`f:${k}`,kind:'filter',dim:`filter:${k}`,value:k,label:v.label,type:'add',detect:'base',params:B,filters:[k]});
+ const rand=rng(seed),pick=a=>a[Math.floor(rand()*a.length)];
+ for(let i=0;i<randomSamples;i++){const p={};for(const [d,vals] of Object.entries(STUDY_DIMS))p[d]=pick(vals);if(!sameParams(p,B))out.push({id:`r:${i}`,kind:'random',label:`무작위 ${i+1}`,type:'tune',detect:'base',params:p,filters:[]})}
+ return out;
+}
+
+// ---- One chunk ---------------------------------------------------------------------------------------------------------------
+const GROUP_KEYS=['band','side','session','trend','btc','rank','move'];
+const bandOf=s=>{const v=Math.floor(s.score/5)*5;return v>=90?'90+':`${v}-${v+4}`};
+const groupOf={
+ band:bandOf,side:s=>s.direction,session:s=>s.session,
+ trend:s=>s.withTrend===true?'WITH':s.withTrend===false?'AGAINST':'NONE',
+ btc:s=>{const b=s.btcTrend4h;if(b!=='up'&&b!=='down')return 'NONE';return (b==='up')===(s.direction==='LONG')?'WITH':'AGAINST'},
+ rank:s=>s.rank==null?'NONE':s.rank<=10?'1-10':s.rank<=20?'11-20':'21+',
+ move:s=>{const m=Number(s.movePct);return !Number.isFinite(m)?'NONE':m<3.5?'<3.5':m<5?'3.5-5':m<8?'5-8':'8+'},
+};
+const closedRow=r=>r&&!r.open&&r.reason!=='OPEN'&&r.reason!=='DATA_END';
+/** Closed trades by KST exit day: [dayIndex, net, trades, wins, grossWin, grossLoss, worstTrade, finalLines]. */
+export function dailySeries(rows){
+ const by=new Map();
+ for(const r of rows){
+  if(!closedRow(r))continue;
+  const d=dayIndex(r.exitAt);let x=by.get(d);if(!x){x=[d,0,0,0,0,0,0,0];by.set(d,x)}
+  x[1]+=r.net;x[2]++;if(r.net>0){x[3]++;x[4]+=r.net}else x[5]-=r.net;if(r.net<x[6])x[6]=r.net;
+  if(r.reason==='FINAL_LINE'||r.reason==='EMERGENCY_ROE_STOP')x[7]++;
+ }
+ return [...by.values()].sort((a,b)=>a[0]-b[0]).map(x=>x.map((v,i)=>i===0||i===2||i===3||i===7?v:r4(v)));
+}
+/** The exposure replay's account per KST day: [dayIndex, change, low, high, ownDrawdown] (USD from the day's start). */
+export function curveDayStats(curve,C){
+ const out=[];let cur=null,last=C;
+ for(const p of curve||[]){
+  const d=dayIndex(p.t-1);
+  if(!cur||cur.d!==d){if(cur)out.push(cur);cur={d,start:last,low:last,high:last,peak:last,dd:0}}
+  const e=p.eq;if(e<cur.low)cur.low=e;if(e>cur.high)cur.high=e;if(e>cur.peak)cur.peak=e;if(e-cur.peak<cur.dd)cur.dd=e-cur.peak;last=e;cur.end=e;
+ }
+ if(cur)out.push(cur);
+ return out.map(x=>[x.d,r4(x.end-x.start),r4(x.low-x.start),r4(x.high-x.start),r4(x.dd)]);
+}
+const sumGroups=(acc,key,rows)=>{for(const [s,r] of rows){if(!closedRow(r))continue;const g=`${key}:${groupOf[key](s)}`;const a=acc[g]??=[0,0,0,0,0];a[0]++;if(r.net>0){a[1]++;a[3]+=r.net}else a[4]-=r.net;a[2]+=r.net}};
+/** The cache key of a replay: every config value but the pure entry filters and portfolio rules. */
+const FILTER_FIELDS=new Set(['minScore','euBlockCounterTrend','blockBShort','shortMinMovePct','sides','maxOpen','maxOpenWhenAdding','maxSameSide','symbolLossCooldownMin','scoreWeights','euShortMinScore']);
+const replayKey=(cfg,detect)=>detect+'|'+JSON.stringify(Object.keys(cfg).sort().filter(k=>!FILTER_FIELDS.has(k)).map(k=>[k,cfg[k]]));
+
+/**
+ * One chunk: read (or load) its bars, find the signals of every detection setting used, replay every setting and the
+ * day-stop / exposure runs, and return the daily series (no bars). specs: the settings; exposure: ids replayed with the live
+ * entry rules and the current day stop (runExposureReplay); dayStops: true for the package's day-stop comparison.
+ */
+export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendAt,readCap,now,cacheDir=null,exposure=[],dayStops=true,groups=true,
+ onProgress=()=>{},yieldFn=()=>new Promise(r=>setImmediate(r)),shouldPause=()=>false}){
+ const t0=Date.now(),base=payload.replay,detect0=payload.detect||{},C=replayCapitalUSD(base)??100;
+ const segs=chunkSegments(chunk,universe,{readCap});
+ const bars=new Map(),trends=new Map(),missing=[];
+ if(cacheDir)fs.mkdirSync(cacheDir,{recursive:true});
+ // 4H trend rows per coin: 310 candles before its first segment to its last.
+ const bySym=new Map();for(const s of segs){const x=bySym.get(s.symbol);if(!x)bySym.set(s.symbol,{from:s.from,to:s.to});else{x.from=Math.min(x.from,s.from);x.to=Math.max(x.to,s.to)}}
+ let ix=0;
+ for(const s of segs){
+  if(shouldPause()){const e=Error('PAUSE');e.code='PAUSE';throw e}
+  onProgress({phase:'READ',chunk:chunk.id,index:++ix,of:segs.length,coin:s.symbol,requests:get?.stats?.requests??null});
+  const file=cacheDir?path.join(cacheDir,`${s.key.replace(/[^A-Z0-9@-]/gi,'_')}.bin`):null;
+  try{
+   if(!trends.has(s.symbol)){
+    const tf=file?path.join(cacheDir,`${s.symbol}.4h.json`):null;
+    let h4=tf?readJson(tf,null):null;
+    if(!h4){const w=bySym.get(s.symbol);h4=s.symbol==='BTCUSDT'&&payload._btc4h?null:await readRows(get,s.symbol,'4h',w.from-310*H4,w.to,{limit:O.limit,concurrency:O.concurrency});if(tf&&h4)writeJson(tf,h4)}
+    trends.set(s.symbol,h4?trendReader(h4):btcTrendAt);
+   }
+   let b=null;
+   if(file&&fs.existsSync(file)){try{b=StudyBars.fromBuffer(fs.readFileSync(file))}catch{b=null}}
+   if(!b){
+    const rows=await readRows(get,s.symbol,'5m',s.readFrom,s.readTo,{limit:O.limit,concurrency:O.concurrency});
+    b=StudyBars.fromRows(rows);
+    if(file){try{fs.writeFileSync(file+'.tmp',b.toBuffer());fs.renameSync(file+'.tmp',file)}catch{}}
+   }
+   if(b.length<100){missing.push(s.key);continue}
+   bars.set(s.key,b);
+  }catch(e){if(FATAL.has(e?.code))throw e;missing.push(s.key)}
+  await yieldFn();
+ }
+ const segOf=new Map();for(const s of segs)if(bars.has(s.key)){if(!segOf.has(s.symbol))segOf.set(s.symbol,[]);segOf.get(s.symbol).push(s)}
+ const barsFor=(sig,cfg)=>{const list=segOf.get(sig.symbol);const s=list?.find(x=>sig.at>=x.from&&sig.at<x.to)??list?.find(x=>sig.at>=x.readFrom&&sig.at<x.readTo);return s?replayBarRange(bars.get(s.key),sig,cfg):null};
+ // Signals of one detection setting, scored and opened to the pool floor (each setting applies its own filters).
+ const pcfg=poolConfig(base,O.poolMinScore),pools=new Map(),counts={};
+ const poolOf=name=>{
+  if(pools.has(name))return pools.get(name);
+  const det=detectOf(detect0,name),recs=[];
+  for(const s of segs){
+   const b=bars.get(s.key);if(!b)continue;
+   const found=detectSymbolSignals({symbol:s.symbol,cols:b.columns(),from:s.from,to:s.to,detect:det,trendAt:trends.get(s.symbol)??btcTrendAt,btcTrendAt});
+   for(const r of found){r.rank=s.ranks[monthOf(r.at)]??null;recs.push(r)}
+  }
+  recs.sort((a,b)=>a.at-b.at||(a.symbol<b.symbol?-1:1));
+  const pool=[];
+  for(const rec of recs){const p=prepareReplaySignal(rec,pcfg);if(p.ok)pool.push({...p.sig,parts:scoreParts(rec),rank:rec.rank})}
+  counts[name]={records:recs.length,pool:pool.length};
+  pools.set(name,pool);return pool;
+ };
+ const selectFor=spec=>{
+  const cfg=studyConfig(base,spec.params);
+  let pool=poolOf(spec.detect);
+  for(const f of spec.filters||[]){const t=FILTERS[f]?.test;if(t)pool=pool.filter(t)}
+  return {cfg,signals:studySelect(pool,cfg,{cooldownMs:O.cooldownMs}).signals};
+ };
+ let cacheKey=null,cache=new Map(),replays=0;
+ const replayOne=(s,cfg,k)=>{
+  if(k!==cacheKey){cacheKey=k;cache=new Map()}
+  const ck=`${s.key}|${s.sizeMult}`;
+  if(cache.has(ck))return cache.get(ck);
+  const b=barsFor(s,cfg);let r=null;
+  if(b&&b.length){r=simulateLadderReplay(s,b,cfg);replays++}
+  if(r&&r.open&&r.exitAt<readCap-30*MIN)r.reason='DATA_END';
+  cache.set(ck,r);return r;
+ };
+ const series={},groupSums={},poolGroups={};
+ // Settings by detection, then by replay key, so the cache serves a whole group.
+ const order=specs.map(s=>({s,cfg:studyConfig(base,s.params)})).map(x=>({...x,k:replayKey(x.cfg,x.s.detect)}))
+  .sort((a,b)=>(a.s.detect===b.s.detect?0:a.s.detect==='base'?-1:b.s.detect==='base'?1:a.s.detect<b.s.detect?-1:1)||(a.k<b.k?-1:a.k>b.k?1:0));
+ let done=0,lastDetect=null;
+ for(const {s:spec,k} of order){
+  if(lastDetect!==null&&spec.detect!==lastDetect&&lastDetect!=='base')pools.delete(lastDetect); // a variant's signals go once its settings are done
+  lastDetect=spec.detect;
+  const {cfg,signals}=selectFor(spec);
+  const rows=[];for(const s of signals){const r=replayOne(s,cfg,k);if(r)rows.push(r)}
+  const taken=applyPortfolioRules(rows,cfg).rows;
+  series[spec.id]=dailySeries(taken);
+  if(groups&&spec.id==='base'){
+   const bySig=new Map(signals.map(s=>[`${s.symbol}|${s.direction}|${s.at}`,s]));
+   const pairs=taken.map(r=>[bySig.get(`${r.symbol}|${r.direction}|${r.at}`),r]).filter(p=>p[0]);
+   for(const g of GROUP_KEYS)sumGroups(groupSums,g,pairs);
+  }
+  if(++done%10===0){onProgress({phase:'REPLAY',chunk:chunk.id,done,of:order.length});await yieldFn()}
+ }
+ cache=new Map();cacheKey=null;
+ // Signal quality: every pool signal at the package's exits and one size, no portfolio limit.
+ if(groups){
+  const B=specs.find(s=>s.id==='base')?.params??baselineParams(base);
+  const cfg={...studyConfig(base,{...B,minScore:0,euBlock:false,blockBShort:false,shortMinMove:0}),scoreTierSizing:false,sessionEuMult:1,sideMult:{SHORT:1}};
+  const sel=studySelect(poolOf('base'),{...cfg,minScore:0},{cooldownMs:O.cooldownMs}).signals,k='signals|'+replayKey(cfg,'base');
+  const pairs=[];for(const s of sel){const r=replayOne(s,cfg,k);if(r)pairs.push([s,r])}
+  for(const g of GROUP_KEYS)sumGroups(poolGroups,g,pairs);
+  cache=new Map();cacheKey=null;
+ }
+ // The live entry rules side by side (runExposureReplay): the package's day stops, and the exposure ids at the current one.
+ const runs={},stops={};
+ const runFor=async(spec,pct,key)=>{
+  const {cfg,signals}=selectFor(spec);
+  const run=runExposureReplay(signals,null,cfg,{rule:pct===null?{}:{dayStopPct:pct,dayStopBase:'CAPITAL'},capitalUSD:C,now:readCap,barsFor:(s,c)=>barsFor(s,c)});
+  runs[key]=curveDayStats(run.curve,C);
+  stops[key]=(run.stopDays||[]).map(d=>[dayIndex(d.at),r4(d.lossUSD)]);
+  run.curve.length=0;
+  await yieldFn();
+ };
+ const baseSpec=specs.find(s=>s.id==='base');
+ if(dayStops&&baseSpec)for(const p of O.dayStopPcts)await runFor(baseSpec,p,p===null?'off':`stop${p}`);
+ for(const id of exposure){const sp=specs.find(s=>s.id===id);if(sp)await runFor(sp,O.currentDayStopPct,`x:${id}`)}
+ const coins=new Set(segs.map(s=>s.symbol));
+ const res={id:chunk.id,from:chunk.fromDay,to:chunk.toDay,holdout:chunk.holdout,coins:coins.size,segments:segs.length,missing,signals:counts,replays,
+  series,exposure:runs,stopDays:stops,groups:groups?{trades:groupSums,signals:poolGroups}:null,ms:Date.now()-t0};
+ bars.clear();pools.clear();
+ return res;
+}
+
+// ---- Across chunks -----------------------------------------------------------------------------------------------------------
+/** Merges daily series (rows by day index, summed). */
+export function mergeSeries(list){
+ const by=new Map();
+ for(const rows of list)for(const r of rows||[]){const x=by.get(r[0]);if(!x){by.set(r[0],[...r]);continue}for(let i=1;i<8;i++)x[i]=i===6?Math.min(x[i],r[i]):x[i]+r[i]}
+ return [...by.values()].sort((a,b)=>a[0]-b[0]);
+}
+/** Money numbers of a merged series in [fromIdx, toIdx) of day indexes, % of the fixed capital C. */
+export function seriesMetrics(rows,C,fromIdx=-Infinity,toIdx=Infinity){
+ let net=0,tr=0,w=0,gw=0,gl=0,minT=0,fl=0,cum=0,peak=0,dd=0,worst=0,lossDays=0,days=0;
+ for(const r of rows){
+  if(r[0]<fromIdx||r[0]>=toIdx)continue;
+  days++;net+=r[1];tr+=r[2];w+=r[3];gw+=r[4];gl+=r[5];if(r[6]<minT)minT=r[6];fl+=r[7];
+  cum+=r[1];if(cum>peak)peak=cum;if(cum-peak<dd)dd=cum-peak;if(r[1]<worst)worst=r[1];if(r[1]<0)lossDays++;
+ }
+ const pct=v=>r2(v/C*100);
+ return {trades:tr,winRatePct:tr?r2(w/tr*100):null,netUSD:r2(net),netPct:pct(net),profitFactor:gl>0?r2(gw/gl):(gw>0?99.9:null),
+  mddUSD:r2(dd),mddPct:pct(dd),worstDayUSD:r2(worst),worstDayPct:pct(worst),maxLossUSD:r2(minT),maxLossPct:pct(minT),lossDays,finalLines:fl};
+}
+/** The risk a setting is judged by (USD, >= 0): the largest of the drawdown, the worst day and the worst trade. */
+export const riskUSD=m=>Math.max(Math.abs(m.mddUSD||0),Math.abs(m.worstDayUSD||0),Math.abs(m.maxLossUSD||0));
+/** Net over risk, the risk floored at 2 % of the capital. */
+export const scoreOf=(m,C)=>m.netUSD/Math.max(riskUSD(m),0.02*C);
+/** Intraday drawdown of the exposure days chained (each day's low against the peak before it, and its own drawdown). */
+export function exposureMetrics(days,C,stopDays=[],fromIdx=-Infinity,toIdx=Infinity){
+ let eq=0,peak=0,dd=0,net=0,worst=null,n=0;
+ for(const d of days){
+  if(d[0]<fromIdx||d[0]>=toIdx)continue;n++;
+  const low=eq+d[2];if(low-peak<dd)dd=low-peak;if(d[4]<dd)dd=Math.min(dd,d[4]);
+  if(eq+d[3]>peak)peak=eq+d[3];eq+=d[1];if(eq>peak)peak=eq;net+=d[1];
+  if(!worst||d[1]<worst.usd)worst={day:dayOfIndex(d[0]),usd:r2(d[1])};
+ }
+ const st=stopDays.filter(x=>x[0]>=fromIdx&&x[0]<toIdx);
+ return {netUSD:r2(net),netPct:r2(net/C*100),intradayMddUSD:r2(dd),intradayMddPct:r2(dd/C*100),worstDay:worst?{...worst,pct:r2(worst.usd/C*100)}:null,stopDays:st.length,days:n};
+}
+const yearRange=y=>[dayIndex(dayStart(`${y}-01-01`)),dayIndex(dayStart(`${y+1}-01-01`))];
+/** Spearman rank correlation. */
+export function rankCorr(xs,ys){
+ const n=xs.length;if(n<3)return null;
+ const rk=a=>{const o=a.map((v,i)=>[v,i]).sort((p,q)=>p[0]-q[0]),r=new Array(n);o.forEach(([,i],j)=>{r[i]=j});return r};
+ const a=rk(xs),b=rk(ys);let d=0;for(let i=0;i<n;i++)d+=(a[i]-b[i])**2;
+ return +(1-6*d/(n*(n*n-1))).toFixed(3);
+}
+/** A single change against the package on the train years (each year better or worse by more than 0.5 % of the capital,
+ * the train risk) and on the holdout. TRAIN_BETTER: better in betterShare of the train years, more net and no more risk
+ * (x riskSlack) on train. IMPROVE_CONFIRMED: that and more net, no more risk (x riskSlack) on the holdout too. SAFER:
+ * 15 % less risk on both, 90 % of the net on both. WORSE: worse in betterShare of the train years and less net on the
+ * holdout, or less net on both. SAME: no trade changed. */
+export function judgeChange(x,b,{years,C,betterShare=LONG_STUDY_DEFAULTS.betterShare,riskSlack=LONG_STUDY_DEFAULTS.riskSlack}){
+ const tie=0.005*C;
+ let better=0,worse=0;
+ for(const y of years){const d=x.years[y].netUSD-b.years[y].netUSD;if(d>tie)better++;else if(d<-tie)worse++}
+ const n=years.length||1;
+ const tr=x.train,bt=b.train,ho=x.holdout,bh=b.holdout;
+ const same=x.all.trades===b.all.trades&&Math.abs(x.all.netUSD-b.all.netUSD)<0.01;
+ const trainBetter=better/n>=betterShare&&tr.netUSD>bt.netUSD&&riskUSD(tr)<=riskUSD(bt)*riskSlack;
+ const holdBetter=ho.netUSD>bh.netUSD&&riskUSD(ho)<=riskUSD(bh)*riskSlack;
+ const safer=riskUSD(tr)<=0.85*riskUSD(bt)&&riskUSD(ho)<=0.85*riskUSD(bh)&&tr.netUSD>=0.9*bt.netUSD&&ho.netUSD>=0.9*bh.netUSD;
+ const worseCode=(worse/n>=betterShare&&ho.netUSD<bh.netUSD)||(tr.netUSD<bt.netUSD-tie&&ho.netUSD<bh.netUSD-tie);
+ const code=same?'SAME':trainBetter&&holdBetter?'IMPROVE_CONFIRMED':safer?'SAFER':trainBetter?'TRAIN_ONLY':worseCode?'WORSE':'NO_CLEAR_DIFFERENCE';
+ return {code,trainBetter,yearsBetter:better,yearsWorse:worse,years:n};
+}
+/** Combinations from the train verdicts only: the best change of each dimension that was TRAIN_BETTER, ordered by the gain in
+ * train score, at most one detection change and one filter of each group, at most maxParts parts; then each prefix of two or
+ * more and, from three parts, the whole set minus each part. */
+export function buildCombos(singles,{B,maxParts=LONG_STUDY_DEFAULTS.maxComboParts}){
+ const good=singles.filter(s=>s.trainBetter&&['param','detect','filter'].includes(s.kind)).sort((a,b)=>b.trainGain-a.trainGain);
+ const parts=[],dims=new Set(),groups=new Set();
+ for(const s of good){
+  const g=s.kind==='filter'?FILTERS[s.value]?.group:null;
+  if(dims.has(s.dim)||(s.kind==='detect'&&dims.has('detect'))||(g&&groups.has(g)))continue;
+  dims.add(s.dim);if(g)groups.add(g);parts.push(s);
+  if(parts.length>=maxParts)break;
+ }
+ const make=(list,name)=>{
+  const params={...B};let detect='base';const filters=[];
+  for(const p of list){if(p.kind==='param')params[p.dim]=p.value;else if(p.kind==='detect')detect=p.value;else filters.push(p.value)}
+  return {id:`x:${name}`,kind:'combo',label:list.map(p=>p.label).join(' + '),type:'combo',parts:list.map(p=>p.id),detect,params,filters};
+ };
+ const out=[];
+ for(let k=2;k<=parts.length;k++)out.push(make(parts.slice(0,k),`top${k}`));
+ if(parts.length>=3)for(const p of parts)out.push(make(parts.filter(x=>x!==p),`all-${p.id.replace(/[^a-z0-9]/gi,'')}`));
+ return {parts:parts.map(p=>p.id),combos:out};
+}
+const brief=m=>({trades:m.trades,netUSD:m.netUSD,netPct:m.netPct,winRatePct:m.winRatePct,profitFactor:m.profitFactor,mddPct:m.mddPct,worstDayPct:m.worstDayPct,maxLossPct:m.maxLossPct});
+
+/** The numbers of every setting from the chunk results: whole period, train, holdout, each year. */
+export function settingTable(chunks,{C,holdoutIdx,years,extraChunks=[]}){
+ const lists=new Map();
+ for(const c of [...chunks,...extraChunks])for(const [id,rows] of Object.entries(c.series||{})){if(!lists.has(id))lists.set(id,[]);lists.get(id).push(rows)}
+ const out=new Map();
+ for(const [id,parts] of lists){
+  const rows=mergeSeries(parts);
+  const yrs={};for(const y of years){const [a,b]=yearRange(y);yrs[y]=seriesMetrics(rows,C,a,b)}
+  out.set(id,{id,rows,all:seriesMetrics(rows,C),train:seriesMetrics(rows,C,-Infinity,holdoutIdx),holdout:seriesMetrics(rows,C,holdoutIdx),years:yrs});
+ }
+ return out;
+}
+/** Singles' verdicts on the train chunks (for the combos, before the holdout is read). */
+export function trainVerdicts(trainChunks,specs,{C,holdoutIdx,years}){
+ const T=settingTable(trainChunks,{C,holdoutIdx,years}),b=T.get('base');
+ if(!b)return [];
+ // On train only, holdout = train (judgeChange needs both; trainBetter reads train alone).
+ const bb={...b,holdout:b.train};
+ return specs.filter(s=>s.kind!=='base').map(s=>{const x=T.get(s.id);if(!x)return null;
+  const v=judgeChange({...x,holdout:x.train},bb,{years,C});
+  return {...s,trainBetter:v.trainBetter,trainGain:scoreOf(x.train,C)-scoreOf(b.train,C)}}).filter(Boolean);
+}
+
+/** The report from the chunk results (stage 1: every chunk; stage 2: the train chunks again with the combinations). */
+export function aggregateStudy({chunks,stage2=[],specs,combos,conditions,O,C,payload,meta}){
+ const holdoutIdx=dayIndex(dayStart(O.holdoutFrom));
+ const allYears=[...new Set(chunks.map(c=>c.id.slice(0,4)).map(Number))].sort();
+ const trainYears=allYears.filter(y=>dayIndex(dayStart(`${y}-01-01`))<holdoutIdx);
+ const T=settingTable(chunks,{C,holdoutIdx,years:allYears,extraChunks:stage2});
+ const b=T.get('base');
+ if(!b)return {ok:false,error:'NO_BASE'};
+ const view=x=>({all:brief(x.all),train:brief(x.train),holdout:brief(x.holdout),years:Object.fromEntries(allYears.map(y=>[y,{netPct:x.years[y].netPct,mddPct:x.years[y].mddPct,trades:x.years[y].trades}]))});
+ // Market conditions per KST day (BTC): what each setting made on the days of each.
+ const condDays={};for(const k of CONDITIONS){condDays[k.key]=new Set(conditions.filter(k.test).map(c=>dayIndex(dayStart(c.day))))}
+ const byCondition=rows=>Object.fromEntries(CONDITIONS.map(k=>{const set=condDays[k.key];const sub=rows.filter(r=>set.has(r[0]));const m=seriesMetrics(sub,C);
+  return [k.key,{label:k.label,days:set.size,trades:m.trades,netPct:m.netPct,winRatePct:m.winRatePct,worstDayPct:m.worstDayPct}]}));
+ // Single changes.
+ const singles=specs.filter(s=>['param','detect','filter','candidate'].includes(s.kind)).map(s=>{
+  const x=T.get(s.id);if(!x)return null;
+  const v=judgeChange(x,b,{years:trainYears,C});
+  return {id:s.id,kind:s.kind,type:s.type,label:s.label,verdict:v.code,yearsBetter:v.yearsBetter,yearsWorse:v.yearsWorse,trainYears:v.years,
+   trainScore:r2(scoreOf(x.train,C)),holdoutScore:r2(scoreOf(x.holdout,C)),...view(x)};
+ }).filter(Boolean);
+ // Overfitting checks over every stage-1 setting with enough trades.
+ const minTr=b.train.trades*O.minTradesShare;
+ const st1=specs.map(s=>T.get(s.id)).filter(x=>x&&x.train.trades>=minTr);
+ const corr=rankCorr(st1.map(x=>scoreOf(x.train,C)),st1.map(x=>scoreOf(x.holdout,C)));
+ const half=allYears[Math.floor(allYears.length/2)];
+ const hi=dayIndex(dayStart(`${half}-01-01`));
+ const corrHalves=rankCorr(st1.map(x=>scoreOf(seriesMetrics(x.rows,C,-Infinity,hi),C)),st1.map(x=>scoreOf(seriesMetrics(x.rows,C,hi),C)));
+ // Walk-forward by year: the best stage-1 setting on every year before, judged on the year.
+ const wf=[];
+ for(const y of allYears.slice(1)){
+  const [a,z]=yearRange(y);
+  const past=st1.map(x=>({x,m:seriesMetrics(x.rows,C,-Infinity,a)})).filter(p=>p.m.trades>=seriesMetrics(b.rows,C,-Infinity,a).trades*O.minTradesShare);
+  if(!past.length)continue;
+  const top=past.reduce((p,q)=>scoreOf(q.m,C)>scoreOf(p.m,C)?q:p);
+  const pick=seriesMetrics(top.x.rows,C,a,z),bm=seriesMetrics(b.rows,C,a,z);
+  wf.push({year:y,pick:top.x.id,pickLabel:specs.find(s=>s.id===top.x.id)?.label??top.x.id,pickNetPct:pick.netPct,pickMddPct:pick.mddPct,baseNetPct:bm.netPct,baseMddPct:bm.mddPct});
+ }
+ const wfSum={pickNetPct:r2(wf.reduce((a,r)=>a+r.pickNetPct,0)),baseNetPct:r2(wf.reduce((a,r)=>a+r.baseNetPct,0)),pickBeatBase:wf.filter(r=>r.pickNetPct>r.baseNetPct).length,years:wf.length};
+ // Random sample: the best on train, with its holdout.
+ const randoms=specs.filter(s=>s.kind==='random').map(s=>({s,x:T.get(s.id)})).filter(p=>p.x&&p.x.train.trades>=minTr)
+  .sort((p,q)=>scoreOf(q.x.train,C)-scoreOf(p.x.train,C)).slice(0,8)
+  .map(({s,x})=>({id:s.id,change:Object.fromEntries(Object.entries(s.params).filter(([k,v])=>String(v)!==String(specs[0].params[k]))),trainScore:r2(scoreOf(x.train,C)),holdoutScore:r2(scoreOf(x.holdout,C)),...view(x)}));
+ // Combinations: train (stage 2), holdout (stage 1 holdout chunks), the live rules at the current day stop.
+ const expo=(key,list)=>{const days=[],stops=[];for(const c of list){if(c.exposure?.[key])days.push(...c.exposure[key]);if(c.stopDays?.[key])stops.push(...c.stopDays[key])}days.sort((p,q)=>p[0]-q[0]);return {days,stops}};
+ const everyChunk=[...chunks.filter(c=>c.holdout),...stage2];
+ const comboRows=(combos||[]).map(s=>{const x=T.get(s.id);if(!x)return null;const v=judgeChange(x,b,{years:trainYears,C});
+  const e=expo(`x:${s.id}`,everyChunk),eb=expo('x:base',everyChunk);
+  return {id:s.id,label:s.label,parts:s.parts,verdict:v.code,yearsBetter:v.yearsBetter,trainYears:v.years,trainScore:r2(scoreOf(x.train,C)),holdoutScore:r2(scoreOf(x.holdout,C)),...view(x),
+   live:{combo:exposureMetrics(e.days,C,e.stops),base:exposureMetrics(eb.days,C,eb.stops),covered:e.days.length?{from:dayOfIndex(e.days[0][0]),to:dayOfIndex(e.days.at(-1)[0])}:null},byCondition:byCondition(x.rows)}}).filter(Boolean);
+ // Day stops of the package, live entry rules.
+ const stops=O.dayStopPcts.map(p=>{const key=p===null?'off':`stop${p}`;const e=expo(key,chunks);
+  const yrs=Object.fromEntries(allYears.map(y=>{const [a,z]=yearRange(y);const m=exposureMetrics(e.days,C,e.stops,a,z);return [y,{netPct:m.netPct,intradayMddPct:m.intradayMddPct,stopDays:m.stopDays}]}));
+  return {key,pct:p,label:p===null?'한도 없음':`하루 손실 ${p}%`,...exposureMetrics(e.days,C,e.stops),train:exposureMetrics(e.days,C,e.stops,-Infinity,holdoutIdx),holdout:exposureMetrics(e.days,C,e.stops,holdoutIdx),years:yrs}});
+ // Groups of the package's trades and of every signal (one size, no portfolio limit).
+ const sumG=k=>{const acc={};for(const c of chunks)for(const [g,a] of Object.entries(c.groups?.[k]||{})){const x=acc[g]??=[0,0,0,0,0];for(let i=0;i<5;i++)x[i]+=a[i]}
+  return Object.fromEntries(Object.entries(acc).sort().map(([g,a])=>[g,{trades:a[0],winRatePct:a[0]?r2(a[1]/a[0]*100):null,netUSD:r2(a[2]),avgUSD:a[0]?r2(a[2]/a[0]):null,profitFactor:a[4]>0?r2(a[3]/a[4]):null}]))};
+ const rec=(code,type)=>singles.filter(s=>s.verdict===code&&(!type||s.type===type)).map(s=>s.id);
+ const bestCombo=comboRows.filter(c=>c.verdict==='IMPROVE_CONFIRMED').sort((p,q)=>q.holdoutScore-p.holdoutScore)[0]??null;
+ return {
+  ok:true,version:LONG_STUDY_VERSION,...meta,capitalUSD:C,
+  split:{trainYears,holdoutFrom:O.holdoutFrom,rule:`학습(${trainYears[0]}~${trainYears.at(-1)})에서 ${Math.round(O.betterShare*100)}% 이상의 해에 더 좋고 낙폭이 ${Math.round((O.riskSlack-1)*100)}% 넘게 늘지 않으면 '학습에서 좋음', 검증(${O.holdoutFrom.slice(0,4)}~)에서도 같으면 '검증 통과'`},
+  base:{label:'지금 설정',params:specs[0].params,...view(b),byCondition:byCondition(b.rows)},
+  dayStops:stops,
+  singles,
+  combos:{parts:combos?.length?[...new Set(combos.flatMap(c=>c.parts))]:[],rows:comboRows,best:bestCombo?bestCombo.id:null},
+  randomTop:randoms,
+  overfitting:{settings:st1.length,trainHoldoutRankCorr:corr,firstSecondHalfRankCorr:corrHalves,halfSplitYear:half,walkForward:wf,walkForwardSum:wfSum},
+  groups:{trades:sumG('trades'),signals:sumG('signals')},
+  summary:{confirmed:rec('IMPROVE_CONFIRMED'),safer:rec('SAFER'),trainOnly:rec('TRAIN_ONLY'),worse:rec('WORSE'),removable:singles.filter(s=>s.type==='remove'&&['IMPROVE_CONFIRMED','SAFER','SAME'].includes(s.verdict)).map(s=>s.id),
+   keepLive:singles.filter(s=>s.type==='remove'&&s.verdict==='WORSE').map(s=>s.id)},
+  caveats:['신호는 Binance 5분봉으로 다시 찾은 것(실계좌는 Gate.io 봉)','상장 폐지 후 거래소 목록에서 지워진 코인은 빠짐(정산 중으로 남은 코인은 포함)',
+   '주문흐름·고래·뉴스·호가·펀딩 직전·급변 가드는 재현 못 함','수수료·슬리피지·펀딩은 고정 가정, 체결은 다음 5분봉 시가','크기는 고정 자본 기준(복리 없음)',
+   '조건 비교의 낙폭은 확정 손익 하루 단위, 하루 손실 한도·조합의 실계좌 규칙 재생은 평가손익 포함','반년 단위로 나눠 돌려 경계(1월 1일·7월 1일)에서 보유 중인 거래는 이어지지 않음'],
+ };
+}
+
+// ---- The run -----------------------------------------------------------------------------------------------------------------
+/** Coins and the BTC market conditions, read once and kept in workDir/universe.json. */
+export async function buildUniverse({get,O,now,onProgress=()=>{}}){
+ const info=await get('/fapi/v1/exchangeInfo');
+ const cands=candidateSymbols(info);
+ const end=kstMidnight(now),from=dayStart(O.startDay)-40*DAY;
+ const monthly=new Map(),failed=[];
+ let i=0;
+ await mapLimit(cands,O.concurrency,async c=>{
+  onProgress({phase:'UNIVERSE',index:++i,of:cands.length,requests:get.stats?.requests??null});
+  const start=Math.max(from,c.onboard?Math.floor(c.onboard/DAY)*DAY:from);
+  if(start>=end)return;
+  try{
+   const rows=await readRows(get,c.symbol,'1d',start,end,{limit:O.dayLimit});
+   const by=new Map();
+   for(const r of rows){const m=monthOf(r[0]);const x=by.get(m)??{qv:0,days:0};x.qv+=r[7]>0?r[7]:r[5]*r[4];x.days++;by.set(m,x)}
+   if(by.size)monthly.set(c.symbol,by);
+  }catch(e){if(FATAL.has(e?.code))throw e;failed.push(c.symbol)}
+ });
+ const months=[];for(let m=O.startDay.slice(0,7);monthStart(m)<end;m=nextMonth(m))months.push(m);
+ const universe=monthlyUniverse(monthly,months,{size:O.universeSize,always:O.always,minHistoryDays:O.minHistoryDays});
+ const btc1h=await readRows(get,'BTCUSDT','1h',dayStart(O.startDay)-(O.trendDays+2)*DAY,end,{limit:O.limit,concurrency:O.concurrency});
+ const conditions=btcDayConditions(btc1h.map(r=>r.slice(0,7)),{fromDay:O.startDay,toDay:kstDay(end-1),trendDays:O.trendDays,trendUpPct:O.trendUpPct,trendDownPct:O.trendDownPct,crashPct:O.crashPct,pumpPct:O.pumpPct});
+ const btc4h=(await readRows(get,'BTCUSDT','4h',dayStart(O.startDay)-310*H4,end,{limit:O.limit,concurrency:O.concurrency})).map(r=>r.slice(0,7));
+ const ever=new Set();for(const m of months)for(const x of universe[m])ever.add(x.s);
+ const status=new Map(cands.map(c=>[c.symbol,c.status]));
+ return {builtAt:now,end,months,universe,conditions,btc4h,candidates:cands.length,withData:monthly.size,failed,
+  everIncluded:ever.size,everNotTrading:[...ever].filter(s=>status.get(s)&&status.get(s)!=='TRADING')};
+}
+/** Free bytes on the disk of dir, or null. */
+function freeBytes(dir){try{const s=fs.statfsSync(dir);return Number(s.bavail)*Number(s.bsize)}catch{return null}}
+/** The whole study, resumable: universe, stage 1 over every chunk (combinations built after the train chunks), stage 2 on
+ * the train chunks with the combinations, then the report. Every chunk result is a file in workDir. */
+export async function runLongStudy({get,payload,workDir,now=Date.now(),onProgress=()=>{},yieldFn,shouldPause=()=>false,log=()=>{}}){
+ const O={...LONG_STUDY_DEFAULTS,...(payload?.options||{})};
+ const base=payload?.replay;
+ if(!base||!Array.isArray(base.steps))throw Error('REPLAY_CONFIG_MISSING');
+ const C=replayCapitalUSD(base)??100;
+ fs.mkdirSync(workDir,{recursive:true});
+ const startedAt=Date.now();
+ const uFile=path.join(workDir,'universe.json');
+ let U=readJson(uFile,null);
+ if(!U){U=await buildUniverse({get,O,now,onProgress});writeJson(uFile,U)}
+ const end=U.end,readCap=Math.min(Math.floor(now/BAR)*BAR,end+26*HOUR);
+ const btcTrendAt=trendReader(U.btc4h);
+ const chunks=halfYearChunks(O.startDay,kstDay(end-1),O.holdoutFrom);
+ const specs=stageOneSpecs(base,O);
+ const cacheDir=id=>{const free=freeBytes(workDir);return free!==null&&free>=O.cacheMinFreeBytes?path.join(workDir,'cache',id):null};
+ const P={...payload,_btc4h:true};
+ const common={universe:U.universe,get,payload:P,O,btcTrendAt,readCap,now,onProgress,yieldFn,shouldPause};
+ const cFile=path.join(workDir,'combos.json');
+ const results=[];
+ let combos=readJson(cFile,null);
+ for(const ch of chunks){
+  const f=path.join(workDir,`chunk-${ch.id}.json`);
+  if(ch.holdout&&!combos){
+   const tv=trainVerdicts(results,specs,{C,holdoutIdx:dayIndex(dayStart(O.holdoutFrom)),years:[...new Set(results.map(r=>Number(r.id.slice(0,4))))]});
+   combos=buildCombos(tv,{B:specs[0].params,maxParts:O.maxComboParts});writeJson(cFile,combos);
+   log('COMBOS',combos.combos.length);
+  }
+  let r=readJson(f,null);
+  if(!r){
+   const list=ch.holdout?[...specs,...combos.combos]:specs;
+   r=await processChunk({...common,chunk:ch,specs:list,cacheDir:cacheDir(ch.id),exposure:ch.holdout?['base',...combos.combos.map(c=>c.id)]:[]});
+   writeJson(f,r);log('CHUNK',ch.id,r.coins,r.signals?.base?.records);
+  }
+  results.push(r);
+ }
+ if(!combos){combos=buildCombos(trainVerdicts(results,specs,{C,holdoutIdx:dayIndex(dayStart(O.holdoutFrom)),years:[...new Set(results.map(r=>Number(r.id.slice(0,4))))]}),{B:specs[0].params});writeJson(cFile,combos)}
+ const stage2=[];
+ if(combos.combos.length){
+  for(const ch of chunks.filter(c=>!c.holdout)){
+   const f=path.join(workDir,`chunk-${ch.id}-s2.json`);
+   let r=readJson(f,null);
+   if(!r){
+    r=await processChunk({...common,chunk:ch,specs:[specs[0],...combos.combos],cacheDir:cacheDir(ch.id),exposure:['base',...combos.combos.map(c=>c.id)],dayStops:false,groups:false});
+    delete r.series.base;writeJson(f,r);log('STAGE2',ch.id);
+   }
+   stage2.push(r);
+  }
+ }
+ const report=aggregateStudy({chunks:results,stage2,specs,combos:combos.combos,conditions:U.conditions,O,C,payload,meta:{
+  startedAt,finishedAt:Date.now(),
+  period:{from:O.startDay,to:kstDay(end-1),days:Math.round((end-dayStart(O.startDay))/DAY),chunks:chunks.length},
+  basis:'Binance USDT-M 5분봉 · 매달 직전 달 거래대금 상위 30개 + BTC·ETH (그 달에 있던 코인만) · Gate.io 실계좌 단타 설정 · 고정 자본(복리 없음)',
+  universe:{candidates:U.candidates,withData:U.withData,everIncluded:U.everIncluded,delistedIncluded:U.everNotTrading.length,delistedList:U.everNotTrading.slice(0,40),
+   perMonth:O.universeSize,missingSegments:results.reduce((a,r)=>a+(r.missing?.length||0),0)},
+  signals:{records:results.reduce((a,r)=>a+(r.signals?.base?.records||0),0),pool:results.reduce((a,r)=>a+(r.signals?.base?.pool||0),0)},
+  fetch:get.stats?{requests:get.stats.requests,failed:get.stats.failed,waits429:get.stats.waits429,weightPauses:get.stats.weightPauses}:null,
+  chunks:results.map(r=>({id:r.id,coins:r.coins,signals:r.signals?.base?.records??null,missing:r.missing?.length||0,minutes:Math.round((r.ms||0)/MIN)})),
+  settings:{steps:base.steps,minScore:base.minScore,maxOpen:base.maxOpen,tpNetPct:base.tpNetPct,partialPct:base.partialPct,trailPct:base.trailPct,maxHoldMin:base.maxHoldMin,
+   leverage:base.leverage,shortMult:base.sideMult?.SHORT??1,minMovePct:payload.detect?.settings?.minMovePct??null,zoneMinMovePct:payload.detect?.zoneMinMovePct??null,currentDayStopPct:payload.currentDayStopPct??O.currentDayStopPct},
+  specs:{stage1:specs.length,combos:combos.combos.length},
+  labels:Object.fromEntries([...specs,...combos.combos].filter(s=>s.kind!=='random').map(s=>[s.id,s.label])),
+ }});
+ return report;
+}
+
+// ---- The server's job ------------------------------------------------------------------------------------------------------
+/** Starts the study once per LONG_STUDY_VERSION in a child process at the lowest CPU priority, never 02:30-05:00 KST. The
+ * child stops itself at a safe point when that window comes (exit 75: PAUSED, started again after it) and goes on from its
+ * saved chunks; a server restart that kills it is INTERRUPTED. Only a real failure counts toward maxAttempts. The bar
+ * cache goes when it is done. */
+export class LongStudyJob{
+ constructor({directory,payload,script=path.join(path.dirname(new URL(import.meta.url).pathname),'scripts','long-study.mjs'),
+  spawn=nodeSpawn,now=()=>Date.now(),log=()=>{},onDone=()=>{},enabled=true,maxAttempts=3,maxOldSpaceMb=768,setPriority=(pid,p)=>os.setPriority(pid,p),busy=()=>false}={}){
+  this.dir=directory;this.file=directory?path.join(directory,LONG_STUDY_FILE):null;this.work=directory?path.join(directory,LONG_STUDY_DIR):null;
+  this.payload=payload;this.script=script;this.spawn=spawn;this.now=now;this.log=log;this.onDone=onDone;
+  this.enabled=enabled;this.maxAttempts=maxAttempts;this.maxOldSpaceMb=maxOldSpaceMb;this.setPriority=setPriority;this.busy=busy;
+  this.child=null;this.progress=null;
+  const s=this.file?readJson(this.file,null):null;
+  this.state=s&&typeof s==='object'?s:{version:null,status:'NONE',attempts:0,runs:0,result:null};
+  if(this.state.status==='RUNNING')this.state.status='INTERRUPTED';
+ }
+ #save(){if(!this.file)return;try{writeJson(this.file,this.state)}catch(e){this.log('SAVE_FAILED',e?.message)}}
+ blockReason(){
+  if(!this.enabled)return 'OFF';
+  if(this.child)return 'RUNNING';
+  if(this.state.version===LONG_STUDY_VERSION&&this.state.status==='DONE')return 'DONE';
+  if(this.state.version===LONG_STUDY_VERSION&&(this.state.attempts||0)>=this.maxAttempts)return 'MAX_ATTEMPTS';
+  const m=new Date(this.now()+KST_MS),hm=m.getUTCHours()*60+m.getUTCMinutes(),[a,b]=LONG_STUDY_DEFAULTS.pauseWindow;
+  if(hm>=a&&hm<b)return 'NIGHTLY_WINDOW';
+  try{if(this.busy())return 'OTHER_JOB'}catch{}
+  return null;
+ }
+ tick(){
+  const why=this.blockReason();if(why)return {started:false,reason:why};
+  if(this.state.version!==LONG_STUDY_VERSION){
+   this.state={version:LONG_STUDY_VERSION,status:'NONE',attempts:0,runs:0,result:null};
+   try{fs.rmSync(this.work,{recursive:true,force:true})}catch{}
+  }
+  let payload;try{payload=typeof this.payload==='function'?this.payload():this.payload}catch{payload=null}
+  if(!payload?.replay)return {started:false,reason:'NO_CONFIG'};
+  const input=path.join(this.dir,'long-study-input.json'),output=path.join(this.dir,'long-study-output.json');
+  try{fs.mkdirSync(this.work,{recursive:true});fs.rmSync(output,{force:true});writeJson(input,payload)}catch{return {started:false,reason:'WRITE_FAILED'}}
+  this.state.runs=(this.state.runs||0)+1;this.state.status='RUNNING';this.state.startedAt=this.state.startedAt??this.now();this.state.runStartedAt=this.now();this.state.error=null;this.#save();
+  const child=this.spawn(process.execPath,[`--max-old-space-size=${this.maxOldSpaceMb}`,this.script,input,output,this.work],{stdio:['ignore','pipe','pipe'],env:{PATH:process.env.PATH,HOME:process.env.HOME,NODE_ENV:'production'}});
+  this.child=child;
+  try{if(child.pid)this.setPriority(child.pid,19)}catch{}
+  let buf='',err='';
+  child.stdout?.on('data',d=>{buf+=d;let i;while((i=buf.indexOf('\n'))>=0){const line=buf.slice(0,i);buf=buf.slice(i+1);try{this.progress={...JSON.parse(line),at:this.now()}}catch{}}});
+  child.stderr?.on('data',d=>{err=(err+d).slice(-2000)});
+  const done=(code,signal)=>{
+   if(this.child!==child)return;
+   this.child=null;
+   const out=readJson(output,null);
+   if(code===0&&out?.ok){
+    this.state={...this.state,status:'DONE',finishedAt:this.now(),result:out,error:null};this.log('DONE',out.period?.from,out.period?.to);
+    try{fs.rmSync(path.join(this.work,'cache'),{recursive:true,force:true})}catch{}
+   }else if(code===PAUSE_EXIT_CODE){this.state={...this.state,status:'PAUSED',error:null};this.log('PAUSED')}
+   else if(signal==='SIGTERM'){this.state={...this.state,status:'INTERRUPTED',error:null}}
+   else{this.state={...this.state,attempts:(this.state.attempts||0)+1,status:'FAILED',finishedAt:this.now(),error:String(out?.error||err.split('\n').filter(Boolean).at(-1)||`EXIT_${code??signal}`).slice(0,300)};this.log('FAILED',this.state.error)}
+   this.progress=null;this.#save();
+   try{this.onDone(this.state)}catch{}
+  };
+  child.on('exit',done);child.on('error',e=>{err+=String(e?.message||e);done(-1,null)});
+  this.log('STARTED',this.state.runs);
+  return {started:true};
+ }
+ stop(){try{this.child?.kill('SIGTERM')}catch{}}
+ status(){
+  const s=this.state,mine=s.version===LONG_STUDY_VERSION;
+  return {version:LONG_STUDY_VERSION,enabled:this.enabled,status:this.child?'RUNNING':mine?s.status:'NONE',attempts:mine?s.attempts||0:0,runs:mine?s.runs||0:0,
+   startedAt:s.startedAt??null,finishedAt:s.finishedAt??null,error:s.error??null,progress:this.child?this.progress:null,
+   result:mine?s.result??null:null};
+ }
+}

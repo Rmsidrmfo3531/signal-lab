@@ -1,0 +1,320 @@
+// Multi-year factor study of the Gate.io real-account scalp (long_study.mjs, user 2026-12-13 07:40 KST): replay only.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {EventEmitter} from 'node:events';
+import {spawnSync} from 'node:child_process';
+import {
+  pacedGet, mapLimit, readRows, StudyBars, candidateSymbols, monthlyUniverse, halfYearChunks, chunkSegments, stageOneSpecs,
+  DETECT_VARIANTS, FILTERS, detectOf, dailySeries, curveDayStats, mergeSeries, seriesMetrics, exposureMetrics, judgeChange,
+  buildCombos, rankCorr, dayIndex, dayOfIndex, runLongStudy, LongStudyJob, LONG_STUDY_VERSION, LONG_STUDY_FILE, PAUSE_EXIT_CODE,
+} from '../long_study.mjs';
+import {CompactBars, barColumns} from '../long_backtest.mjs';
+import {ladderReplayConfig} from '../daily_backtest.mjs';
+import {STUDY_DIMS, baselineParams} from '../strategy_study.mjs';
+import {scalpGateExecConfig} from '../gateio_scalp_adapter.mjs';
+import {SCALP_LIVE_CONFIRM_TOKEN} from '../scalp_executor.mjs';
+import {synthetic5m} from './fixtures/long_backtest_synthetic.mjs';
+import {fakeStudyBinance} from './fixtures/long_study_synthetic.mjs';
+
+const M = 60_000, H = 3_600_000, D = 86_400_000, B = 5 * M, KST = 9 * H;
+const kstMid = day => Date.parse(`${day}T00:00:00Z`) - KST;
+const gateCfg = () => scalpGateExecConfig({SCALP_GATE_MODE: 'LIVE', SCALP_GATE_CONFIRM: SCALP_LIVE_CONFIRM_TOKEN});
+const payloadOf = (options = {}) => {
+  const c = gateCfg();
+  return {replay: ladderReplayConfig(c, {name: 'gate'}), detect: {settings: c.settings, zoneSignals: c.zoneSignals, zoneMinMovePct: c.zoneMinMovePct}, currentDayStopPct: 10, options};
+};
+
+test('pacedGet: start slots apart for reads at once, used weight waits for the next minute, 400 refused at once, 418 stops', async () => {
+  let t = 0; const waits = [];
+  const res = (status, w = 100) => ({status, ok: status === 200, headers: {get: k => k === 'x-mbx-used-weight-1m' ? String(w) : null}, json: async () => [status]});
+  const g = pacedGet({fetchFn: async () => res(200), gapMs: 400, now: () => t, sleep: async ms => { waits.push(ms); }});
+  await Promise.all([g('/a'), g('/b'), g('/c')]);
+  assert.deepEqual(waits, [400, 800], 'the second read starts 400 ms after the first, the third 800 ms');
+  t = 10_000; const seq = [res(200, 1900), res(200)]; const at = [];
+  const h = pacedGet({fetchFn: async () => { at.push(t); return seq.shift(); }, gapMs: 0, now: () => t, sleep: async ms => { t += ms; }});
+  await h('/x'); await h('/y');
+  assert.equal(at[1], 61_000, 'waited for the next minute'); assert.equal(h.stats.weightPauses, 1);
+  const bad = pacedGet({fetchFn: async () => res(400), gapMs: 0, now: () => 0, sleep: async () => {}});
+  await assert.rejects(bad('/z'), e => e.code === 'HTTP_400'); assert.equal(bad.stats.requests, 1);
+  const ban = pacedGet({fetchFn: async () => res(418), gapMs: 0, now: () => 0, sleep: async () => {}});
+  await assert.rejects(ban('/z'), e => e.code === 'HTTP_418');
+  assert.deepEqual(await mapLimit([3, 1, 2], 2, async x => x * 2), [6, 2, 4]);
+});
+
+test('readRows: fixed pages read at once, joined in time order with the quote volume; StudyBars reads like CompactBars and round-trips on disk', async () => {
+  const rows = synthetic5m('ETHUSDT', 0, 95 * B).map(r => [...r, r[5] * r[4]]);
+  const urls = [];
+  const get = async p => { urls.push(p); await new Promise(r => setTimeout(r, Math.random() * 5)); const q = new URL('https://x' + p).searchParams;
+    return rows.filter(r => r[0] >= +q.get('startTime') && r[0] <= +q.get('endTime')).slice(0, +q.get('limit')).map(r => r.map(String)); };
+  const out = await readRows(get, 'ETHUSDT', '5m', 0, 95 * B, {limit: 20, concurrency: 3});
+  assert.equal(urls.length, 5); assert.equal(out.length, 95);
+  assert.deepEqual(out.map(r => r[0]), rows.map(r => r[0]));
+  assert.ok(Math.abs(out[7][7] - rows[7][7]) < 1e-6);
+  const b = StudyBars.fromRows(out), cols = barColumns(4);
+  for (const r of out) cols.push(r);
+  const c = CompactBars.fromColumns(cols, cols.n);
+  assert.equal(b.length, 95); assert.equal(b.indexAtOrAfter(10 * B + 1), c.indexAtOrAfter(10 * B + 1));
+  assert.deepEqual(b.bars(5, 9), c.bars(5, 9));
+  const back = StudyBars.fromBuffer(b.toBuffer());
+  assert.deepEqual(back.bars(), b.bars()); assert.deepEqual([...back.v], [...b.v]);
+  assert.equal(back.columns().n, 95);
+});
+
+test('coins month by month: every USDT perpetual coin (settling ones too), ranked on the month before, BTC and ETH always', () => {
+  const info = {symbols: [
+    {symbol: 'BTCUSDT', contractType: 'PERPETUAL', quoteAsset: 'USDT', status: 'TRADING', baseAsset: 'BTC', underlyingType: 'COIN', onboardDate: 1},
+    {symbol: 'FTTUSDT', contractType: '', quoteAsset: 'USDT', status: 'SETTLING', baseAsset: 'FTT', underlyingType: 'COIN'},
+    {symbol: 'USDCUSDT', contractType: 'PERPETUAL', quoteAsset: 'USDT', status: 'TRADING', baseAsset: 'USDC', underlyingType: 'COIN'},
+    {symbol: 'BTCUSDT_261225', contractType: 'CURRENT_QUARTER', quoteAsset: 'USDT', status: 'TRADING', baseAsset: 'BTC'},
+    {symbol: 'DEFIUSDT', contractType: 'PERPETUAL', quoteAsset: 'USDT', status: 'TRADING', baseAsset: 'DEFI', underlyingType: 'INDEX'},
+    {symbol: 'TSLAUSDT', contractType: 'TRADIFI_PERPETUAL', quoteAsset: 'USDT', status: 'TRADING', baseAsset: 'TSLA', underlyingType: 'EQUITY'},
+    {symbol: 'ETHBTC', contractType: 'PERPETUAL', quoteAsset: 'BTC', status: 'TRADING', baseAsset: 'ETH'},
+  ]};
+  assert.deepEqual(candidateSymbols(info).map(c => c.symbol), ['BTCUSDT', 'FTTUSDT']);
+  const mk = o => new Map(Object.entries(o));
+  const monthly = new Map([
+    ['BTCUSDT', mk({'2021-01': {qv: 5, days: 31}, '2021-02': {qv: 5, days: 28}, '2021-03': {qv: 5, days: 31}})],
+    ['AAAUSDT', mk({'2021-01': {qv: 90, days: 31}, '2021-02': {qv: 1, days: 28}, '2021-03': {qv: 1, days: 31}})],
+    ['BBBUSDT', mk({'2021-01': {qv: 50, days: 31}, '2021-02': {qv: 80, days: 28}, '2021-03': {qv: 9, days: 3}})],
+    ['NEWUSDT', mk({'2021-01': {qv: 999, days: 4}, '2021-02': {qv: 999, days: 28}})],
+  ]);
+  const u = monthlyUniverse(monthly, ['2021-02', '2021-03'], {size: 2, always: ['BTCUSDT', 'ETHUSDT'], minHistoryDays: 10});
+  // February: ranked on January; NEW had 4 days of candles then (too few), BTC added at its own rank.
+  assert.deepEqual(u['2021-02'], [{s: 'AAAUSDT', rank: 1}, {s: 'BBBUSDT', rank: 2}, {s: 'BTCUSDT', rank: 3}]);
+  // March: NEW has no March candles (delisted), BBB leads on February, AAA fell behind BTC.
+  assert.deepEqual(u['2021-03'], [{s: 'BBBUSDT', rank: 1}, {s: 'BTCUSDT', rank: 2}]);
+});
+
+test('half-year chunks, holdout from 2025, and read segments per run of months with the replay margins', () => {
+  const ch = halfYearChunks('2020-01-01', '2026-12-12');
+  assert.equal(ch.length, 14);
+  assert.deepEqual(ch.map(c => c.id).slice(0, 3), ['2020H1', '2020H2', '2021H1']);
+  assert.deepEqual(ch.filter(c => c.holdout).map(c => c.id), ['2025H1', '2025H2', '2026H1', '2026H2']);
+  assert.equal(ch[0].start, kstMid('2020-01-01')); assert.equal(ch[0].end, kstMid('2020-07-01'));
+  assert.equal(ch.at(-1).toDay, '2026-12-12'); assert.deepEqual(ch.at(-1).months, ['2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12']);
+  const universe = {'2020-01': [{s: 'BTCUSDT', rank: 1}, {s: 'AUSDT', rank: 2}], '2020-02': [{s: 'BTCUSDT', rank: 1}], '2020-03': [{s: 'BTCUSDT', rank: 1}, {s: 'AUSDT', rank: 3}]};
+  const segs = chunkSegments({...ch[0], months: ['2020-01', '2020-02', '2020-03']}, universe, {readCap: Infinity});
+  assert.deepEqual(segs.map(s => [s.symbol, s.from === kstMid(s.from === kstMid('2020-03-01') ? '2020-03-01' : '2020-01-01'), s.to]).map(x => x[0]), ['AUSDT', 'AUSDT', 'BTCUSDT']);
+  const btc = segs.find(s => s.symbol === 'BTCUSDT');
+  assert.equal(btc.from, kstMid('2020-01-01')); assert.equal(btc.to, kstMid('2020-04-01'));
+  assert.equal(btc.readFrom, Math.floor((btc.from - 20 * H) / B) * B - 60 * B); assert.equal(btc.readTo, btc.to + 25 * H);
+  assert.deepEqual(btc.ranks, {'2020-01': 1, '2020-02': 1, '2020-03': 1});
+  const a = segs.filter(s => s.symbol === 'AUSDT');
+  assert.deepEqual(a.map(s => [s.from, s.to]), [[kstMid('2020-01-01'), kstMid('2020-02-01')], [kstMid('2020-03-01'), kstMid('2020-04-01')]]);
+  assert.equal(a[1].ranks['2020-03'], 3);
+});
+
+test('stage 1 settings: the package first, each value of each dimension alone, detection changes, new filters, a fixed random sample', () => {
+  const base = payloadOf().replay, specs = stageOneSpecs(base, {randomSamples: 20, seed: 1});
+  const B = baselineParams(base);
+  assert.equal(specs[0].id, 'base'); assert.deepEqual(specs[0].params, B);
+  assert.equal(new Set(specs.map(s => s.id)).size, specs.length);
+  for (const [d, vals] of Object.entries(STUDY_DIMS)) for (const v of vals) if (String(v) !== String(B[d])) assert.ok(specs.some(s => s.id === `p:${d}=${v}`), `${d}=${v}`);
+  for (const k of Object.keys(DETECT_VARIANTS)) assert.ok(specs.some(s => s.id === `d:${k}` && s.detect === k));
+  for (const k of Object.keys(FILTERS)) assert.ok(specs.some(s => s.id === `f:${k}` && s.filters[0] === k && s.type === 'add'));
+  assert.equal(specs.find(s => s.id === 'p:euBlock=false').type, 'remove');
+  assert.equal(specs.find(s => s.id === 'p:weights=noRsi').type, 'remove');
+  assert.equal(specs.find(s => s.id === 'd:zoneOff').type, 'remove');
+  assert.ok(specs.filter(s => s.kind === 'random').length >= 19);
+  assert.deepEqual(stageOneSpecs(base, {randomSamples: 20, seed: 1}).map(s => s.id), specs.map(s => s.id), 'the same list every chunk');
+  const d = detectOf(payloadOf().detect, 'move4');
+  assert.equal(d.settings.minMovePct, 4); assert.equal(d.settings.minMoveAtr, payloadOf().detect.settings.minMoveAtr);
+  assert.equal(detectOf(payloadOf().detect, 'zoneOff').zoneSignals, false);
+  assert.ok(FILTERS.top10.test({rank: 10}) && !FILTERS.top10.test({rank: 11}) && !FILTERS.top10.test({rank: null}));
+  assert.ok(!FILTERS.trendOnly.test({withTrend: false}) && FILTERS.trendOnly.test({withTrend: null}));
+  assert.ok(!FILTERS.btcAligned.test({direction: 'LONG', btcTrend4h: 'down'}) && FILTERS.btcAligned.test({direction: 'SHORT', btcTrend4h: 'down'}));
+  assert.ok(!FILTERS.noWeekend.test({at: kstMid('2026-12-12') + H}) && FILTERS.noWeekend.test({at: kstMid('2026-12-14') + H}));
+});
+
+test('daily series, merged and measured: net, trades, wins, PF, closed drawdown by day, worst day and trade; exposure days chained', () => {
+  const d0 = kstMid('2024-03-01');
+  const rows = [
+    {exitAt: d0 + H, net: 10, reason: 'TP'}, {exitAt: d0 + 2 * H, net: -4, reason: 'FINAL_LINE'},
+    {exitAt: d0 + D + H, net: -12, reason: 'HOLD'}, {exitAt: d0 + 2 * D + H, net: 3, reason: 'TP'},
+    {exitAt: d0 + 3 * D, net: 99, open: true, reason: 'OPEN'},
+  ];
+  const s = dailySeries(rows);
+  assert.deepEqual(s.map(r => r[0]), [dayIndex(d0), dayIndex(d0) + 1, dayIndex(d0) + 2]);
+  assert.equal(dayOfIndex(s[0][0]), '2024-03-01');
+  assert.deepEqual(s[0], [dayIndex(d0), 6, 2, 1, 10, 4, -4, 1]);
+  const m = mergeSeries([s, [[dayIndex(d0) + 1, -1, 1, 0, 0, 1, -1, 0]]]);
+  assert.deepEqual(m[1].slice(1, 7), [-13, 2, 0, 0, 13, -12]);
+  const x = seriesMetrics(m, 100);
+  assert.equal(x.trades, 5); assert.equal(x.netUSD, -4); assert.equal(x.winRatePct, 40);
+  assert.equal(x.profitFactor, +(13 / 17).toFixed(2)); assert.equal(x.mddUSD, -13); assert.equal(x.worstDayUSD, -13); assert.equal(x.maxLossUSD, -12); assert.equal(x.finalLines, 1);
+  assert.equal(seriesMetrics(m, 100, dayIndex(d0) + 2).netUSD, 3);
+  const curve = [{t: d0 + B, eq: 100}, {t: d0 + 2 * B, eq: 95}, {t: d0 + 3 * B, eq: 104}, {t: d0 + D + B, eq: 98}, {t: d0 + D + 2 * B, eq: 101}];
+  const cd = curveDayStats(curve, 100);
+  assert.deepEqual(cd, [[dayIndex(d0), 4, -5, 4, -5], [dayIndex(d0) + 1, -3, -6, 0, -6]]);
+  const e = exposureMetrics(cd, 100, [[dayIndex(d0) + 1, 6]]);
+  assert.equal(e.netUSD, 1); assert.equal(e.intradayMddUSD, -6); assert.equal(e.stopDays, 1); assert.equal(e.worstDay.day, '2024-03-02');
+  assert.equal(rankCorr([1, 2, 3, 4], [10, 20, 30, 40]), 1); assert.equal(rankCorr([1, 2, 3, 4], [4, 3, 2, 1]), -1);
+});
+
+const tableOf = (byYear, hold) => {
+  const years = {}, all = {trades: 0, netUSD: 0, mddUSD: 0, worstDayUSD: 0, maxLossUSD: 0};
+  for (const [y, n] of Object.entries(byYear)) { years[y] = {netUSD: n, trades: 10, mddUSD: -5, worstDayUSD: -3, maxLossUSD: -2}; all.netUSD += n; all.trades += 10; }
+  const train = {netUSD: Object.values(byYear).reduce((a, b) => a + b, 0), trades: 10, mddUSD: -5, worstDayUSD: -3, maxLossUSD: -2};
+  return {years, all: {...all, netUSD: all.netUSD + hold.netUSD}, train, holdout: {trades: 5, mddUSD: -5, worstDayUSD: -3, maxLossUSD: -2, ...hold}};
+};
+
+test('judgeChange: better in most train years and on the holdout = confirmed; train only; worse; safer; the same trades = SAME', () => {
+  const years = [2020, 2021, 2022, 2023, 2024], C = 100;
+  const b = tableOf({2020: 10, 2021: 10, 2022: 10, 2023: 10, 2024: 10}, {netUSD: 10});
+  const up = tableOf({2020: 12, 2021: 12, 2022: 12, 2023: 12, 2024: 9}, {netUSD: 12});
+  assert.equal(judgeChange(up, b, {years, C}).code, 'IMPROVE_CONFIRMED');
+  assert.equal(judgeChange(up, b, {years, C}).yearsBetter, 4);
+  assert.equal(judgeChange({...up, holdout: {...up.holdout, netUSD: 8}}, b, {years, C}).code, 'TRAIN_ONLY');
+  const mixed = tableOf({2020: 12, 2021: 12, 2022: 8, 2023: 8, 2024: 11}, {netUSD: 12});
+  assert.equal(judgeChange(mixed, b, {years, C}).code, 'NO_CLEAR_DIFFERENCE', '3 of 5 years is not enough');
+  const down = tableOf({2020: 8, 2021: 8, 2022: 8, 2023: 8, 2024: 11}, {netUSD: 8});
+  assert.equal(judgeChange(down, b, {years, C}).code, 'WORSE');
+  const risky = tableOf({2020: 12, 2021: 12, 2022: 12, 2023: 12, 2024: 12}, {netUSD: 12});
+  risky.train.mddUSD = -9;
+  assert.equal(judgeChange(risky, b, {years, C}).code, 'NO_CLEAR_DIFFERENCE', 'more net but 80 % more drawdown');
+  const safe = tableOf({2020: 10, 2021: 10, 2022: 10, 2023: 10, 2024: 10}, {netUSD: 10, mddUSD: -3, worstDayUSD: -2, maxLossUSD: -1});
+  Object.assign(safe.train, {mddUSD: -3, worstDayUSD: -2, maxLossUSD: -1}); safe.all.trades -= 3;
+  assert.equal(judgeChange(safe, b, {years, C}).code, 'SAFER');
+  assert.equal(judgeChange(b, b, {years, C}).code, 'SAME');
+});
+
+test('buildCombos: the best train change of each dimension, one detection change and one filter per group, prefixes and leave-one-out', () => {
+  const B = baselineParams(payloadOf().replay);
+  const s = (id, kind, dim, value, gain, ok = true) => ({id, kind, dim, value, label: id, trainBetter: ok, trainGain: gain});
+  const singles = [s('p:tpNetPct=1', 'param', 'tpNetPct', 1, 0.5), s('p:tpNetPct=1.2', 'param', 'tpNetPct', 1.2, 0.9), s('d:move4', 'detect', 'detect', 'move4', 0.7),
+    s('d:move5', 'detect', 'detect', 'move5', 0.6), s('f:noAsia', 'filter', 'filter:noAsia', 'noAsia', 0.4), s('f:noUS', 'filter', 'filter:noUS', 'noUS', 0.3),
+    s('f:top20', 'filter', 'filter:top20', 'top20', 0.2), s('p:minScore=65', 'param', 'minScore', 65, 0.8, false), s('c:robust3', 'candidate', null, null, 9)];
+  const {parts, combos} = buildCombos(singles, {B});
+  assert.deepEqual(parts, ['p:tpNetPct=1.2', 'd:move4', 'f:noAsia', 'f:top20']);
+  assert.deepEqual(combos.map(c => c.id), ['x:top2', 'x:top3', 'x:top4', 'x:all-ptpNetPct12', 'x:all-dmove4', 'x:all-fnoAsia', 'x:all-ftop20']);
+  const top4 = combos.find(c => c.id === 'x:top4');
+  assert.equal(top4.params.tpNetPct, 1.2); assert.equal(top4.detect, 'move4'); assert.deepEqual(top4.filters, ['noAsia', 'top20']);
+  assert.equal(top4.params.minScore, B.minScore);
+  assert.deepEqual(buildCombos(singles.map(x => ({...x, trainBetter: false})), {B}).combos, []);
+});
+
+test('runLongStudy: point-in-time coins, every chunk replayed, combinations from train, holdout and stage 2, resumed from its files', async () => {
+  const from = Date.parse('2026-03-01T00:00:00Z'), now = Date.parse('2026-08-10T03:00:00Z');
+  const symbols = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT', 'DOGEUSDT', 'OLDUSDT'];
+  const {get} = fakeStudyBinance({symbols, from: from - 40 * D, to: now, settled: ['OLDUSDT'], unknown: ['GONEUSDT']});
+  const payload = payloadOf({startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 3, randomSamples: 6, gapMs: 0, concurrency: 2});
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lst-'));
+  const progress = [];
+  const r = await runLongStudy({get, payload, workDir: dir, now, onProgress: p => progress.push(p.phase)});
+  assert.equal(r.ok, true); assert.equal(r.version, LONG_STUDY_VERSION);
+  assert.deepEqual(r.period, {from: '2026-05-01', to: '2026-08-09', days: 101, chunks: 2});
+  // Three by volume a month plus BTC and ETH (already in the three): BTC, ETH, SOL.
+  assert.equal(r.universe.everIncluded, 3); assert.equal(r.universe.candidates, 7);
+  assert.ok(!get.paths.some(p => p.includes('symbol=XRPUSDT&interval=5m')), 'a coin outside every month list is never read in 5m');
+  assert.ok(get.paths.some(p => p.includes('symbol=GONEUSDT&interval=1d')));
+  assert.deepEqual(r.chunks.map(c => c.id), ['2026H1', '2026H2']);
+  assert.ok(r.signals.records > 50);
+  assert.ok(r.base.all.trades > 10);
+  assert.deepEqual(r.dayStops.map(d => d.key), ['stop5', 'stop10', 'stop20', 'off']);
+  assert.ok(r.singles.length > 50);
+  for (const s of r.singles) assert.ok(['IMPROVE_CONFIRMED', 'SAFER', 'TRAIN_ONLY', 'WORSE', 'NO_CLEAR_DIFFERENCE', 'SAME'].includes(s.verdict));
+  assert.ok(r.labels['d:move4'] && r.labels['f:top10']);
+  const combos = JSON.parse(fs.readFileSync(path.join(dir, 'combos.json'), 'utf8'));
+  assert.equal(r.combos.rows.length, combos.combos.length);
+  if (combos.combos.length) {
+    assert.ok(fs.existsSync(path.join(dir, 'chunk-2026H1-s2.json')), 'stage 2 on the train chunk');
+    const row = r.combos.rows[0];
+    assert.ok(row.train.trades > 0 && row.holdout.trades > 0);
+    assert.ok(row.live.combo.days > 0 && row.live.base.days > 0);
+  }
+  assert.ok(JSON.stringify(r).length < 300_000);
+  assert.ok(progress.includes('UNIVERSE') && progress.includes('READ') && progress.includes('REPLAY'));
+  // A second run goes on from the files: no read at all, the same numbers.
+  const before = get.stats.requests;
+  const again = await runLongStudy({get, payload, workDir: dir, now: now + H});
+  assert.equal(get.stats.requests, before);
+  assert.deepEqual(again.base, r.base); assert.deepEqual(again.singles, r.singles); assert.deepEqual(again.dayStops, r.dayStops);
+  // Bars kept on disk (enough space) serve a chunk read again: same series, no 5m read.
+  fs.rmSync(path.join(dir, 'chunk-2026H2.json'));
+  const n5 = get.paths.filter(p => p.includes('interval=5m')).length;
+  const third = await runLongStudy({get, payload: {...payload, options: {...payload.options, cacheMinFreeBytes: 0}}, workDir: dir, now: now + H});
+  assert.equal(get.paths.filter(p => p.includes('interval=5m')).length, n5);
+  assert.deepEqual(third.base, r.base);
+});
+
+test('runLongStudy stops at a safe point when asked (the nightly window) and a new run goes on from the saved chunks', async () => {
+  const from = Date.parse('2026-03-01T00:00:00Z'), now = Date.parse('2026-08-10T03:00:00Z');
+  const {get} = fakeStudyBinance({symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'], from: from - 40 * D, to: now});
+  const payload = payloadOf({startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 2, randomSamples: 2, gapMs: 0});
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lsp-'));
+  let reads = 0;
+  await assert.rejects(runLongStudy({get, payload, workDir: dir, now, onProgress: p => { if (p.phase === 'READ') reads++; }, shouldPause: () => reads >= 1 && fs.existsSync(path.join(dir, 'chunk-2026H1.json'))}), e => e.code === 'PAUSE');
+  assert.ok(fs.existsSync(path.join(dir, 'chunk-2026H1.json')) && !fs.existsSync(path.join(dir, 'chunk-2026H2.json')));
+  const r = await runLongStudy({get, payload, workDir: dir, now});
+  assert.equal(r.ok, true); assert.deepEqual(r.chunks.map(c => c.id), ['2026H1', '2026H2']);
+});
+
+test('LongStudyJob: a niced child once per version; a pause or a restart is no try, a failure is; the bar cache goes when done', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lsj-'));
+  let t = Date.parse('2026-12-12T13:00:00Z'); // 22:00 KST
+  const spawned = [], prio = [];
+  const fakeSpawn = (cmd, args) => { const c = new EventEmitter(); c.pid = 4343; c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); c.kill = () => {}; spawned.push({cmd, args, c}); return c; };
+  const mk = (o = {}) => new LongStudyJob({directory: dir, payload: () => payloadOf(), spawn: fakeSpawn, now: () => t, setPriority: (pid, p) => prio.push([pid, p]), ...o});
+  const job = mk();
+  assert.equal(job.status().status, 'NONE');
+  assert.equal(job.tick().started, true);
+  assert.deepEqual(prio, [[4343, 19]]);
+  assert.ok(spawned[0].args[0].startsWith('--max-old-space-size='));
+  assert.ok(spawned[0].args[1].endsWith(path.join('scripts', 'long-study.mjs')));
+  assert.equal(spawned[0].args[4], path.join(dir, 'long-study'));
+  const input = JSON.parse(fs.readFileSync(path.join(dir, 'long-study-input.json'), 'utf8'));
+  assert.deepEqual(input.replay.steps, [2, 2, 4, 6]);
+  assert.doesNotMatch(JSON.stringify(input), /secret|apiKey|API_KEY/i);
+  assert.equal(job.tick().reason, 'RUNNING');
+  spawned[0].c.stdout.emit('data', '{"phase":"READ","chunk":"2021H1","index":3,"of":32}\n');
+  assert.equal(job.status().progress.chunk, '2021H1');
+  spawned[0].c.emit('exit', PAUSE_EXIT_CODE, null);
+  assert.equal(job.status().status, 'PAUSED'); assert.equal(job.status().attempts, 0);
+  t = Date.parse('2026-12-12T18:00:00Z'); // 03:00 KST
+  assert.equal(job.tick().reason, 'NIGHTLY_WINDOW');
+  t = Date.parse('2026-12-12T21:00:00Z');
+  assert.equal(job.tick().started, true);
+  spawned[1].c.emit('exit', null, 'SIGTERM');
+  assert.equal(job.status().status, 'INTERRUPTED'); assert.equal(job.status().attempts, 0);
+  assert.equal(job.tick().started, true);
+  spawned[2].c.stderr.emit('data', 'RangeError: oops\n');
+  spawned[2].c.emit('exit', 1, null);
+  assert.equal(job.status().status, 'FAILED'); assert.equal(job.status().attempts, 1); assert.match(job.status().error, /oops/);
+  assert.equal(job.tick().started, true);
+  fs.mkdirSync(path.join(dir, 'long-study', 'cache', '2020H1'), {recursive: true});
+  fs.writeFileSync(path.join(dir, 'long-study', 'chunk-2020H1.json'), '{}');
+  fs.writeFileSync(path.join(dir, 'long-study-output.json'), JSON.stringify({ok: true, version: LONG_STUDY_VERSION, period: {from: '2020-01-01', to: '2026-12-12'}}));
+  let done = null; job.onDone = s => { done = s; };
+  spawned[3].c.emit('exit', 0, null);
+  assert.equal(done.status, 'DONE'); assert.equal(job.status().result.period.from, '2020-01-01'); assert.equal(job.status().runs, 4);
+  assert.ok(!fs.existsSync(path.join(dir, 'long-study', 'cache')), 'bar cache removed');
+  assert.ok(fs.existsSync(path.join(dir, 'long-study', 'chunk-2020H1.json')), 'chunk results kept');
+  assert.equal(job.tick().reason, 'DONE');
+  // Kept across a restart; a run cut by a restart reads INTERRUPTED.
+  assert.equal(mk().status().status, 'DONE');
+  const st = JSON.parse(fs.readFileSync(path.join(dir, LONG_STUDY_FILE), 'utf8'));
+  fs.writeFileSync(path.join(dir, LONG_STUDY_FILE), JSON.stringify({...st, status: 'RUNNING', result: null}));
+  assert.equal(mk().status().status, 'INTERRUPTED');
+  fs.writeFileSync(path.join(dir, LONG_STUDY_FILE), JSON.stringify({version: LONG_STUDY_VERSION, status: 'FAILED', attempts: 3}));
+  assert.equal(mk().tick().reason, 'MAX_ATTEMPTS');
+  assert.equal(mk({enabled: false}).tick().reason, 'OFF');
+  fs.writeFileSync(path.join(dir, LONG_STUDY_FILE), JSON.stringify({version: LONG_STUDY_VERSION, status: 'PAUSED', attempts: 0}));
+  assert.equal(mk({busy: () => true}).tick().reason, 'OTHER_JOB', 'never beside the one-year replay');
+  // An older version starts over: its work folder goes.
+  fs.writeFileSync(path.join(dir, LONG_STUDY_FILE), JSON.stringify({version: LONG_STUDY_VERSION - 1, status: 'DONE', result: {ok: true}}));
+  const old = mk();
+  assert.equal(old.status().result, null); assert.equal(old.tick().started, true);
+  assert.ok(!fs.existsSync(path.join(dir, 'long-study', 'chunk-2020H1.json')));
+});
+
+test('the child script writes {ok:false, error} when it cannot run (no network used)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lss-'));
+  const input = path.join(dir, 'in.json'), output = path.join(dir, 'out.json');
+  fs.writeFileSync(input, JSON.stringify({options: {}}));
+  const r = spawnSync(process.execPath, [path.join(import.meta.dirname, '..', 'scripts', 'long-study.mjs'), input, output, path.join(dir, 'work')], {encoding: 'utf8', timeout: 60_000});
+  assert.equal(r.status, 1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(output, 'utf8')), {ok: false, error: 'REPLAY_CONFIG_MISSING'});
+});
