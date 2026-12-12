@@ -2941,6 +2941,9 @@ export class ScalpExecutor{
   const vs=p.venueSymbol,side={hedge:p.hedge===true,direction:p.direction},tick=Number(p.tickSize)||0;
   const tol=Math.max(tick*2,target*0.002);
   const now=this.now();
+  // ownSizeStops: a hard stop for another size (an add filled, a partial take-profit, or an old whole-side stop from before
+  // 2026-12-12) is replaced by one for the scalp's own size now.
+  if(!this.#hardStopQtyOk(p))forceReplace=true;
   if(!forceReplace&&!critical&&p.hardStopOrderId&&pos(p.hardStopPrice)&&Math.abs(p.hardStopPrice-target)<=tol&&now-(p.hardStopVerifiedAt||0)<60000){
    return true;
   }
@@ -3040,6 +3043,7 @@ export class ScalpExecutor{
   p.hardStopPrice=target;
   delete p.hardStopSeenAt;
   p.hardStopVerifiedAt=now;
+  if(this.config.ownSizeStops===true)p.hardStopQty=Number(grid(p.size,p.quantityStep,'DOWN')??p.size);
   if(!p.stopIds.includes(id))p.stopIds.push(id);
   if(old&&old!==id){
    // A failed cancel used to pass in silence and leave the old stop open next to the new one; say so on the page and log.
@@ -3049,7 +3053,20 @@ export class ScalpExecutor{
   this.#event(old?'HARD_STOP_UPDATED':'HARD_STOP_PLACED',{symbol:p.symbol,direction:p.direction,price:target,roePct:this.config.hardStopRoePct});
   this.#save();return true;
  }
- #stopParams(p,price,tag,mode=awayMode(p.direction)){return {symbol:p.venueSymbol,side:closeSide(p.direction),positionSide:positionSideFor({hedge:p.hedge===true,direction:p.direction}),type:'STOP_MARKET',quantity:String(p.size),stopPrice:grid(price,p.tickSize,mode)??String(price),closePosition:'true',workingType:'MARK_PRICE',clientOrderId:(p.id+tag).slice(0,40)}}
+ /** The exchange stop of one scalp position. ownSizeStops (Gate.io real account, user 2026-12-12 "수동은 절대 건들지마"):
+  * a reduce-only stop for the scalp's own size only, never a whole-position / whole-side close, so a manual position the
+  * user holds on the same coin and side is never closed by the scalp's stop. Otherwise the BingX closePosition stop. */
+ #stopParams(p,price,tag,mode=awayMode(p.direction)){
+  const base={symbol:p.venueSymbol,side:closeSide(p.direction),positionSide:positionSideFor({hedge:p.hedge===true,direction:p.direction}),type:'STOP_MARKET',stopPrice:grid(price,p.tickSize,mode)??String(price),workingType:'MARK_PRICE',clientOrderId:(p.id+tag).slice(0,40)};
+  if(this.config.ownSizeStops===true)return {...base,quantity:grid(p.size,p.quantityStep,'DOWN')??String(p.size),reduceOnly:'true',closePosition:'false'};
+  return {...base,quantity:String(p.size),closePosition:'true'};
+ }
+ /** ownSizeStops: the size the recorded hard stop covers still is the scalp's own size (within half a step). */
+ #hardStopQtyOk(p){
+  if(this.config.ownSizeStops!==true)return true;
+  const step=Number(p.quantityStep)||0,want=Number(grid(p.size,p.quantityStep,'DOWN')??p.size);
+  return Number.isFinite(Number(p.hardStopQty))&&Math.abs(Number(p.hardStopQty)-want)<=Math.max(step/2,1e-12);
+ }
  async #retireStop(p){
   if(p.stopRetired)return true;
   if(p.stopLossEnabled===false&&!p.stopOrderId&&!p.stopIds.length){p.stopRetired=true;return true}
@@ -3627,7 +3644,7 @@ export class ScalpExecutor{
   now??=await this.#position(p.venueSymbol,p.direction,p.hedge===true);if(!(now.size>0))return now;
   // Manual first (real account): at most our own size, never the whole lane; our own size unknown -> nothing is sent.
   let qty=now.size;
-  if(this.config.mode==='LIVE'||p.crime){const own=pos(p.size);
+  if(this.#manualApart()||p.crime){const own=pos(p.size);
    if(!own){this.#event('MANUAL_PROTECT_HOLD',{symbol:p.symbol,direction:p.direction,reason:'OWN_QTY_UNKNOWN'});throw err('OWN_QTY_UNKNOWN')}
    qty=Math.min(now.size,own)}
   const o=await this.#placeMarketClose(p,(p.id+tag).slice(0,40),qty);
@@ -3653,7 +3670,7 @@ export class ScalpExecutor{
    const raw=()=>this.#position(p.venueSymbol,p.direction,p.hedge===true,{strict:true});
    const first=await raw();
    // Manual first (real account): a manual part of the lane stays; only our own part has to go.
-   const manualPart=this.config.mode==='LIVE'&&pos(p.size)?Math.max(0,first.size-p.size):0;
+   const manualPart=this.#manualApart()&&pos(p.size)?Math.max(0,first.size-p.size):0;
    if(manualPart>(Number(p.quantityStep)||0)/2)p.manualSeen=true;
    const read=async()=>{const r=await raw();return manualPart>0?{...r,size:Math.max(0,+(r.size-manualPart).toFixed(12))}:r};
    const held=manualPart>0?{...first,size:Math.max(0,+(first.size-manualPart).toFixed(12))}:first;
@@ -3985,7 +4002,7 @@ export class ScalpExecutor{
   if(L.exit){await this.#ladderExitCheck(p);if(p.status!=='OPEN')return}
   // Real account, manual first: more on the lane than the ladder booked is the user's, never adopted as a step (the
   // reconcile clamps it to p.size already; this also covers a p.size that followed a lane read after an own exit).
-  if(this.config.mode==='LIVE'&&!L.exit&&size>L.size+step/2){
+  if(this.#manualApart()&&!L.exit&&size>L.size+step/2){
    const manualQty=+(size-L.size).toFixed(12);
    if(!(p.manualQty>0))this.#event('MANUAL_FIRST',{symbol:p.symbol,direction:p.direction,reason:'MANUAL_ON_LANE',qty:manualQty,detail:`같은 자리에 수동 ${manualQty} — 단타는 자기 수량만 관리`});
    p.manualQty=manualQty;p.manualSeen=true;size=L.size;p.size=L.size;
@@ -4223,9 +4240,11 @@ export class ScalpExecutor{
  // Manual first with a ladder on the real account (2026-12-01, found when the ladder became the live default): the ladder's
  // own size is what its own fills and exits booked (L.size). After its own take-profit (part or all) with a manual quantity
  // on the same one-way lane, the rest of the lane is the user's: never re-read as the scalp's size, never closed by it.
- #ladderOwnSize(p){if(this.config.mode==='LIVE'&&isLadder(p)&&p.manualQty>0)p.size=Math.max(0,Number(p.ladder.size)||0)}
+ /** Manual and scalp kept apart (real account, or ownSizeStops on Gate.io): the scalp manages its own size only. */
+ #manualApart(){return this.config.mode==='LIVE'||this.config.ownSizeStops===true}
+ #ladderOwnSize(p){if(this.#manualApart()&&isLadder(p)&&p.manualQty>0)p.size=Math.max(0,Number(p.ladder.size)||0)}
  /** LIVE: the ladder's own take-profit has closed its whole own size (whatever is left on the lane is not the scalp's). */
- #ladderOwnGone(p){return this.config.mode==='LIVE'&&isLadder(p)&&p.exitReason==='LADDER_TAKE_PROFIT'&&!p.ladder.exit&&!(Number(p.ladder.size)>(Number(p.quantityStep)||0)/2)}
+ #ladderOwnGone(p){return this.#manualApart()&&isLadder(p)&&p.exitReason==='LADDER_TAKE_PROFIT'&&!p.ladder.exit&&!(Number(p.ladder.size)>(Number(p.quantityStep)||0)/2)}
  /** A take-profit order sent without an answer: its outcome by client id. true = the check may go on. */
  async #ladderExitCheck(p){
   const L=p.ladder,old=this.now()-(L.exit.at||0)>120000;let o=null;
@@ -4504,7 +4523,7 @@ export class ScalpExecutor{
    if(!x.attempt){
     const current=await read();
     if(x.remaining==null){
-     const ownedOnly=this.config.mode==='LIVE'||p.crime;
+     const ownedOnly=this.#manualApart()||p.crime;
      const booked=pos(p.size);
      if(current.size>0&&(ownedOnly||p.ladder?.pending)&&!booked)return this.#marketExitPending(p,'OWN_QTY_UNKNOWN');
      x.manualFloor=ownedOnly?Math.max(pos(p.manualQty)??0,current.size-(booked??0)):0;
@@ -4744,7 +4763,7 @@ export class ScalpExecutor{
      if(this.#ladderOwnGone(p)){await this.#finish(p,'LADDER_TAKE_PROFIT');continue}
      // Manual first (real account): a lane that grew beyond our own size holds a manual position: never adopted as ours
      // (closes stay at our own size, adds see POSITION_CHANGED), told once.
-     if((this.config.mode==='LIVE'||p.crime)&&pos(p.size)&&size>p.size+(Number(p.quantityStep)||0)/2){
+     if((this.#manualApart()||p.crime)&&pos(p.size)&&size>p.size+(Number(p.quantityStep)||0)/2){
       const manualQty=+(size-p.size).toFixed(12);
       if(!(p.manualQty>0))this.#event('MANUAL_FIRST',{symbol:p.symbol,direction:p.direction,reason:'MANUAL_ON_LANE',qty:manualQty,detail:`같은 자리에 수동 ${manualQty} — 단타는 자기 수량만 관리`});
       p.manualQty=manualQty;p.manualSeen=true;size=p.size;

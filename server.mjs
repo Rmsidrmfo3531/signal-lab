@@ -86,7 +86,7 @@ import {RealMarginAlert,marginFieldsOfBingxRow} from './real_margin_alert.mjs';
 import {CopyListenerHealth,listenerHeartbeatEndpoint} from './copy_listener_health.mjs';
 import {evaluateReadiness,ReadinessNotifier,readyReplyText} from './ready_check.mjs';
 import {RealTrailingManager,REAL_TRAILING_DEFAULTS,feeNetBreakevenPrice} from './real_trailing.mjs';
-import {gatePositionRows,tagGateOrigins,listGateOpenOrders,createGatePositionAction} from './gate_position_actions.mjs';
+import {gatePositionRows,tagGateOrigins} from './gate_position_actions.mjs';
 import {GateManualSwitch,gateTickerRows,lookupGateTradeSymbol,listGateOrdersForPanel,executeGateManualOrder,cancelGateOrder,gateManualMaxMarginUSD} from './gate_manual_trade.mjs';
 const GATE_MANUAL_MAX_MARGIN_USD=gateManualMaxMarginUSD();
 import {RealAccountGuard,REAL_SAFETY_COPY_PRESET,copyRearmable as copyRearmableNow,copyRearmOnBoot,scalpLiveRearmable as scalpLiveRearmableNow,scalpLiveRearmOnBoot} from './real_safety.mjs';
@@ -1021,10 +1021,6 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    budget:null});
   setInterval(()=>{void scalpGateExec.tick().catch(e=>console.error('[SCALP:GATE]',e.message))},5000).unref?.();
   if(ALIGNED_SCHEDULE)scheduleAligned(()=>scalpGateExec.scanDue().catch(e=>console.error('[SCALP:GATE]',e.message)),{periodMs:5*60000,offsetMs:SCALP_GATE_EXEC.scanDelayMs+300});
-  // Gate 트레일링 (user 2026-12-11 "Gate 트레일링 만들어줘" / "그냥 지금 전부 실계좌로 옮겨"): the BingX real-account
-  // trailing (real_trailing.mjs) on the Gate.io real account, its own switch and file, default OFF. It manages only
-  // positions the Gate.io scalp does not hold (origin 'manual'); a position with the user's own TP / SL order is left
-  // alone. It only closes (all or part, reduce-only) and places exchange stops that close the position: no entries.
   // When the Gate.io positions were last read (the manual ledger below skips its own read right after one).
   let gatePositionsReadAt=0,lastGateRows=null;
   if(SCALP_GATE_EXEC.mode==='LIVE'){
@@ -1044,23 +1040,9 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    gateDailyPnl=createDailyPnl({read:gateDailyRead(gateTrade),log:(...a)=>console.warn('[GATE_PNL]',...a)});
    gateDailyPnl.start();
    gateCloseWatch=createPositionCloseWatcher({onClose:at=>{gateDailyPnl.afterClose(at)}});
-   gateTrailing=new RealTrailingManager({directory:storage.dir,fileName:'real-trailing-gate.json',venueLabel:'Gate 실계좌',
-    executeAction:createGatePositionAction({adapter:gateAdapter,readPositions:readGatePositions,
-     feePct:()=>gateTrailing?.status().roundTripFeePct??REAL_TRAILING_DEFAULTS.roundTripFeePct,log:(...a)=>console.warn('[GATE_TRAIL]',...a)}),
-    sendText:text=>sendTradeTelegram(text),log:(...a)=>console.log('[GATE_TRAIL]',...a)});
-   let gateTrailBusy=false;
-   setInterval(async()=>{
-    // Off and nothing tracked: no venue read at all. Off with tracked positions: the clean-up of its old stops only.
-    if(gateTrailBusy||(!gateTrailing.store.enabled&&!gateTrailing.tracked.size))return;
-    gateTrailBusy=true;
-    try{
-     const list=(await readGatePositions()).filter(p=>p.origin!=='scalp');
-     const needOrders=gateTrailing.store.enabled&&gateTrailing.store.applyToManual&&list.length>0;
-     const openOrders=needOrders?await listGateOpenOrders(gateTrade).catch(()=>null):null;
-     await gateTrailing.evaluate(list,Date.now(),{openOrders});
-    }catch(e){console.warn('[GATE_TRAIL]',e?.code||e?.message)}
-    finally{gateTrailBusy=false}
-   },5000).unref?.();
+   // Gate 트레일링 is gone (user 2026-12-12 "수동은 내가 알아서 tp sl 추매 다 할테니까 수동은 절대 건들지마"): nothing
+   // on the server acts on a manual Gate.io position or its orders. The old trailing file is left as it is, and the stops it
+   // placed on manual positions are not cancelled either (they are on the user's positions now, the user's to keep or cancel).
    // Gate 수동 매매 기록 (gate_manual_ledger.mjs, user 2026-12-11 "매매에 대한 기록도 추가해줘야지 똑같이" / "넣어줘"):
    // positions opened by hand on the Gate.io real account, recorded with a 수동 tag and settled from the account book.
    // Read-only (no orders); it reads the position list every 5 s unless another reader (the trailing) just did.
@@ -4016,7 +3998,7 @@ const server=http.createServer(async(req,res)=>{
   // Gate 트레일링 switch and settings (Gate.io real account only). Turning it on also covers manual positions, the only
   // kind on Gate.io (no copy there); a position with the user's own TP / SL stays untouched.
   if(pathname==='/api/real/gate/trailing'&&(req.method==='GET'||req.method==='POST')){
-   if(!gateTrailing)return response(res,404,{error:'GATE_TRAILING_UNAVAILABLE',message:'Gate.io 실계좌 단타(SCALP_GATE_MODE=LIVE)가 설정되어 있지 않습니다'});
+   if(!gateTrailing)return response(res,404,{error:'GATE_TRAILING_REMOVED',message:'Gate 트레일링은 꺼졌습니다: 수동 포지션은 건드리지 않습니다'});
    if(req.method==='GET')return response(res,200,{ok:true,trailing:gateTrailing.status()});
    const body=await bodyJson(req);
    try{

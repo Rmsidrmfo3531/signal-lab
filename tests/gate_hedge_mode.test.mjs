@@ -230,14 +230,14 @@ test('GateScalpAdapter: an order answers the client id it was sent or looked up 
 });
 
 // ---- The exchange hard stop on Gate.io (BLESS, 86 open orders, 2026-12-11): the scalp must know its own trigger order ----
-async function hardStopRun({mutate}={}){
+async function hardStopRun({mutate,config={}}={}){
  let mark=PX;
  const acct=gateAccount({fill:()=>mark});
  const market=fakeMarket();market.last=PX;
  const clock={t:T0};
  const a=new GateScalpAdapter({tradeClient:acct,market,now:()=>clock.t});
  const events=[];
- const ex=new ScalpExecutor({config:{...scalpExecConfig({}),venue:'GATEIO',management:'CURRENT',stopLossEnabled:false,scaleIn:false,minScore:0,highScoreSizeMult:1,riskPct:.5,makerEntry:false,makerExit:false,scaleInMinStepPct:0,profitOnlyTargetMarginPct:0,minProfitRoePct:10,partialTakeFrac:.5,earlyFallbackMin:15,hardStopRoePct:85},
+ const ex=new ScalpExecutor({config:{...scalpExecConfig({}),venue:'GATEIO',management:'CURRENT',stopLossEnabled:false,scaleIn:false,minScore:0,highScoreSizeMult:1,riskPct:.5,makerEntry:false,makerExit:false,scaleInMinStepPct:0,profitOnlyTargetMarginPct:0,minProfitRoePct:10,partialTakeFrac:.5,earlyFallbackMin:15,hardStopRoePct:85,...config},
   client:a,contracts:s=>a.contracts(s),tickers:async()=>[{symbol:'SOL-USDT',quoteVolume:'90000000'}],
   candles:async(s,iv)=>iv==='5m'?[...crash(),[BUCKET*I,'100','100','100','100','1',BUCKET*I+I-1,'1']]:up4h(clock.t),
   priceOf:async()=>mark,markOf:async()=>101,balance:async()=>({equity:10000,available:9000}),gate:()=>({ok:true}),isBusy:()=>false,
@@ -444,4 +444,45 @@ test('Gate incomplete balances cannot stand in for a fresh wallet read. A real z
  }
  acct.account=async()=>({total:'100',available:'0'});
  assert.equal((await a.balance()).available,0);
+// ---- Scalp and manual apart (user 2026-12-12 "수동은 내가 알아서 tp sl 추매 다 할테니까 수동은 절대 건들지마") ----
+test('Gate hard stop (ownSizeStops): a sized reduce-only stop for the scalp size only, so a manual position on the same side survives it',async()=>{
+ const {acct,p,ex,hard}=await hardStopRun({config:{ownSizeStops:true}});
+ const own=p.size;assert.ok(own>0);
+ const open=hard();assert.equal(open.length,1,'one hard stop');
+ const t=open[0];
+ assert.equal(t.initial.auto_size,undefined,'never a whole-side close (auto_size)');
+ assert.notEqual(t.initial.close,true,'never a whole-position close');
+ assert.equal(t.initial.reduce_only,true);
+ assert.equal(Number(t.initial.size),-own,'the scalp size only');
+ // The user opens 7 more by hand on the same LONG side; the scalp clamps to its own size, the stop stays the scalp size.
+ acct.lanes.LONG.size+=7;
+ for(let i=0;i<3;i++){ex.now=ex.now;await ex.reconcile()}
+ const after=hard();assert.equal(after.length,1);assert.equal(Number(after[0].initial.size),-own);
+ // The stop fires: only the scalp part closes, the manual 7 stay.
+ const before=acct.lanes.LONG.size;
+ const s=Number(after[0].initial.size),q=Math.min(Math.abs(s),acct.lanes.LONG.size);acct.lanes.LONG.size-=q;
+ assert.equal(acct.lanes.LONG.size,before-own);assert.ok(acct.lanes.LONG.size>=7,'the manual position is left');
+});
+
+test('Gate hard stop (ownSizeStops): an old whole-side stop or a stop for another size is replaced by one for the scalp size',async()=>{
+ const {acct,p,hard}=await hardStopRun({config:{ownSizeStops:true},mutate:({acct,p})=>{
+  // An old whole-side stop (placed before 2026-12-12) recorded as its own, at the same price.
+  const src=acct.triggers.get(p.hardStopOrderId.slice(3));
+  src.initial={...src.initial,size:0,auto_size:'close_long'};
+  delete p.hardStopQty;
+ }});
+ const open=hard();assert.equal(open.length,1,'one hard stop: '+JSON.stringify(open));
+ assert.equal(open[0].initial.auto_size,undefined);
+ assert.equal(Number(open[0].initial.size),-p.size);
+});
+
+test('Gate.io scalp config sets ownSizeStops; the server runs no Gate trailing on manual positions',async()=>{
+ const {scalpGateExecConfig}=await import('../gateio_scalp_adapter.mjs');
+ const live=scalpGateExecConfig({SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:'REAL_MONEY_SCALP'});
+ assert.equal(live.ownSizeStops,true);
+ const fs=await import('node:fs');
+ const src=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
+ assert.doesNotMatch(src,/gateTrailing\s*=\s*new RealTrailingManager/,'no Gate trailing manager');
+ assert.doesNotMatch(src,/createGatePositionAction\(/,'no Gate position actions on manual positions');
+ assert.doesNotMatch(src,/gateTrailing\.evaluate\(/,'nothing evaluates manual Gate positions');
 });
