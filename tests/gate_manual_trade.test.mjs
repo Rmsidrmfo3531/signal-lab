@@ -147,5 +147,5 @@ test('server: Gate manual routes need the Gate.io real account, orders the switc
  assert.match(src,/executeGateManualOrder\(\{\s*confirm:body\?\.confirm,enabled:gateManual\.enabled,/);
  assert.match(src,/maxMarginUSD:GATE_MANUAL_MAX_MARGIN_USD/);assert.doesNotMatch(src,/maxMarginUSD:SCALP_GATE_EXEC\.balanceCapUSD/);
  assert.match(src,/if\(gateManual\?\.enabled\)\{gateManual\.set\(false\);stopped\.push\('Gate 수동 주문'\)\}/);
- assert.match(src,/if\(SCALP_GATE_EXEC\.mode==='LIVE'\)\{[\s\S]{0,800}gateManual=new GateManualSwitch/);
+ assert.match(src,/if\(SCALP_GATE_EXEC\.mode==='LIVE'\)\{[\s\S]{0,1000}gateManual=new GateManualSwitch/);
 });

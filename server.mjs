@@ -87,6 +87,7 @@ import {CopyListenerHealth,listenerHeartbeatEndpoint} from './copy_listener_heal
 import {evaluateReadiness,ReadinessNotifier,readyReplyText} from './ready_check.mjs';
 import {RealTrailingManager,REAL_TRAILING_DEFAULTS,feeNetBreakevenPrice} from './real_trailing.mjs';
 import {gatePositionRows,tagGateOrigins,gateSummaryFigures,gateTickerMarks} from './gate_position_actions.mjs';
+import {GateTickerStream,gateTickerStreamEnabled,summaryMarks} from './gate_ticker_stream.mjs';
 import {GateManualSwitch,gateTickerRows,lookupGateTradeSymbol,listGateOrdersForPanel,executeGateManualOrder,cancelGateOrder,gateManualMaxMarginUSD} from './gate_manual_trade.mjs';
 const GATE_MANUAL_MAX_MARGIN_USD=gateManualMaxMarginUSD();
 import {RealAccountGuard,REAL_SAFETY_COPY_PRESET,copyRearmable as copyRearmableNow,copyRearmOnBoot,scalpLiveRearmable as scalpLiveRearmableNow,scalpLiveRearmOnBoot} from './real_safety.mjs';
@@ -974,6 +975,7 @@ if(SCALP_LIVE_EXEC.mode==='LIVE'&&realBingxClient?.mode==='LIVE'){
 // Opt-in Gate.io USDT perpetual scalp (default OFF; requires SCALP_GATE_MODE=LIVE+SCALP_GATE_CONFIRM=REAL_MONEY_SCALP or TESTNET + GATEIO keys).
 const SCALP_GATE_EXEC=scalpGateExecConfig(process.env);
 const gateDayCache=new Map();
+let gateTickerStream=null,gateSummaryLast=null;
 let scalpGateExec=null,gateTrailing=null,gateLive=null,gateManual=null,gateDailyPnl=null,gateCloseWatch=null,gateManualLedger=null;
 // Gate.io's decision candles follow the BingX scalp of the same mode (user 2026-12-11 "아예 전부 똑같게"): the Binance
 // closed-candle cache when that executor decides on BINANCE_WS, else Gate.io's own REST candles. BingX's own stream cache
@@ -1028,6 +1030,7 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
     const rows=tagGateOrigins(gatePositionRows(await gateAdapter.positions()),scalpGateExec.heldSymbols()),at=Date.now();
     gateCloseWatch?.observe({venuePositions:rows,venuePositionsAt:at});
     gatePositionsReadAt=at;lastGateRows=rows;
+    try{gateTickerStream?.setContracts(rows.map(r=>r?.venueSymbol||r?.symbol))}catch{}
     try{gateManualLedger?.observe(rows,at)}catch(e){console.warn('[GATE_MANUAL]',e?.message)}
     return rows;
    };
@@ -1035,6 +1038,8 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    gateLive={adapter:gateAdapter,trade:gateTrade,market:venueQuotes.clients.GATEIO,readPositions:readGatePositions,
     lastPositions:()=>lastGateRows?{rows:lastGateRows,at:gatePositionsReadAt}:null};
    gateManual=new GateManualSwitch({directory:storage.dir});
+   // Live mark prices of what the account holds, for the 1-min summary (gate_ticker_stream.mjs, display only).
+   gateTickerStream=new GateTickerStream({enabled:gateTickerStreamEnabled(),log:(...a)=>console.warn('[GATE_TICKERS]',...a)});
    // Gate 하루 손익 달력 (gate_daily_pnl.mjs): Gate.io's account book per KST day, scalp and manual together, read in
    // the background at most every 5 min (again right after a close); display only, never a trading decision.
    gateDailyPnl=createDailyPnl({read:gateDailyRead(gateTrade),log:(...a)=>console.warn('[GATE_PNL]',...a)});
@@ -1563,20 +1568,30 @@ async function runRealPanicFlat(confirm){
   const [t]=tagOrigins([r],[],scalpGateExec?.store?.open||[]);
   return t?.origin==='scalp'?t:r;
  });
+ // The figures are worked out at the send itself (user 2026-12-12 20:57 KST "실시간으로 빠르고 정확하게 … 텔레그램에"):
+ // the positions and REST tickers read ~3 s before :00 give size, entry and margin; the mark of each coin is the live one
+ // from Gate.io's public WebSocket at that instant when it came in after the REST read (else the REST one, as before).
+ const gateSummaryAt=(v,{at,source})=>{
+  const {marks,live}=summaryMarks(v.rest,v.restAt,gateTickerStream);
+  const positions=gateSummaryFigures(v.rows,marks);
+  gateSummaryLast={at,sentAt:Date.now(),source,rows:positions.length,liveMarks:live,readAt:v.readAt??null,restMarksAt:v.restAt||null};
+  return positions;
+ };
  const gateSummaryJob={
-  // Figures as the Gate.io app shows them (user 2026-12-12 "서로 안맞는데 너무?"): mark price from the public tickers read
-  // with the positions, ROI on the margin Gate.io states (gateSummaryFigures). A ticker read that fails or is slow keeps
-  // the position rows' own figures.
+  // Figures as the Gate.io app shows them (user 2026-12-12 "서로 안맞는데 너무?"): ROI on the margin Gate.io states
+  // (gateSummaryFigures), unrealized profit from the mark price at the moment of the send (gateSummaryAt).
   prepare:async()=>{
    if(!gateLive)return null;
    const [rows,marks]=await Promise.all([gateLive.readPositions(),readGateSummaryMarks()]);
-   return gateSummaryFigures(gateSummaryRows(rows),marks);
+   return {rows:gateSummaryRows(rows),rest:marks,restAt:marks.size?gateSummaryMarks.at:0,readAt:Date.now()};
   },
-  cached:()=>{const c=gateLive?.lastPositions?.();return c?.rows?{value:gateSummaryFigures(gateSummaryRows(c.rows),Date.now()-gateSummaryMarks.at<30000?gateSummaryMarks.map:new Map()),at:c.at}:null},
-  send:async(positions,{at})=>{
+  cached:()=>{const c=gateLive?.lastPositions?.();if(!c?.rows)return null;const fresh=Date.now()-gateSummaryMarks.at<30000;
+   return {value:{rows:gateSummaryRows(c.rows),rest:fresh?gateSummaryMarks.map:new Map(),restAt:fresh?gateSummaryMarks.at:0,readAt:c.at},at:c.at}},
+  send:async(value,{at,source})=>{
    if(gateSummaryBusy||!accountAlerts)return;
    gateSummaryBusy=true;
    try{
+    const positions=gateSummaryAt(value,{at,source});
     const daily=gateDailyPnl?.status();
     await accountAlerts.checkPositionSummary({positions,dailyByDay:daily?.byDay??null,dailySettling:daily?.settling===true,now:at,venue:'GATEIO',layout:'stacked'});
    }catch(e){console.warn('[ALERTS] gate summary',e.message)}
@@ -2553,6 +2568,7 @@ async function uploadReport(force=false){
   try{report.alertLatency={bar:barLatency.summary(),alignedSchedule:ALIGNED_SCHEDULE,telegram:telegramQueue?telegramQueue.status():{enabled:false},
    mainScan:{lastScanAt:state.lastScan||null,lastScanAttempt:state.lastScanAttempt||null}};
    report.klineStream={...klineStream.status(),scalpDecisionSource:SCALP_KLINE_SOURCE,scalpTestnetDecisionSource:SCALP_TESTNET_KLINE_SOURCE};
+   if(gateTickerStream)report.gateTickerStream={...gateTickerStream.status(),lastSummary:gateSummaryLast};
    report.bingxKlineStream={...bingxKlineStream.status(),scalpDecisionSource:SCALP_CANDLES.live,scalpTestnetDecisionSource:SCALP_CANDLES.testnet}}catch(e){console.warn('[REPORTS] alertLatency',e.message)}
   // 단타 지연 계측 (user 2026-12-08, 1단계 측정만): candle close -> detection -> checks / reads -> order -> fill per stage, from
   // each executor's own signal lines (testnet scalp-signals, real account scalp-signals-live); read only, nothing decided on it.
