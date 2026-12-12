@@ -120,17 +120,14 @@ test('Gate trailing manager: off by default, its own file, a manual Gate positio
  }finally{fs.rmSync(dir,{recursive:true,force:true})}
 });
 
-test('server: Gate trailing only with the Gate.io real account, its own file, off on 전체 정지, never on scalp positions',()=>{
+test('server: no Gate trailing at all, so nothing on the server acts on a manual Gate.io position (user 2026-12-12)',()=>{
  const srv=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
- assert.match(srv,/if\(SCALP_GATE_EXEC\.mode==='LIVE'\)\{\s*const readGatePositions=/);
- assert.match(srv,/fileName:'real-trailing-gate\.json',venueLabel:'Gate 실계좌'/);
- assert.match(srv,/const list=\(await readGatePositions\(\)\)\.filter\(p=>p\.origin!=='scalp'\);/);
- assert.match(srv,/try\{if\(gateTrailing\?\.store\?\.enabled\)\{gateTrailing\.configure\(\{enabled:false\}\);stopped\.push\('Gate 트레일링'\)\}\}catch\{\}/);
- assert.match(srv,/pathname==='\/api\/real\/gate\/trailing'/);
- // The Gate trailing module sends no opening order: every order is a close, a reduce-only close or a close stop.
+ assert.doesNotMatch(srv,/new RealTrailingManager\(\{[^)]*real-trailing-gate\.json/);
+ assert.doesNotMatch(srv,/gateTrailing\.evaluate\(/);
+ assert.match(srv,/error:'GATE_TRAILING_REMOVED'/);
+ // 전체 정지 still reads the (now empty) Gate trailing safely.
+ assert.match(srv,/gateTrailing\?\.store\?\.enabled/);
+ // The Gate trailing module (kept for its own tests) still sends no opening order.
  const mod=fs.readFileSync(new URL('../gate_position_actions.mjs',import.meta.url),'utf8');
  for(const m of mod.matchAll(/adapter\.placeOrder\(\{([^}]*)\}\)/g))assert.match(m[1],/closePosition:'true'|reduceOnly:'true'/,m[1]);
- const ui=fs.readFileSync(new URL('../public/live_control.js',import.meta.url),'utf8');
- assert.match(ui,/copy-sw-lbl">Gate 트레일링<\/span>/);
- assert.match(ui,/'\/api\/real\/gate\/trailing',\{enabled:on\}/);
 });

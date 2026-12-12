@@ -70,6 +70,10 @@ export function scalpGateExecConfig(env=process.env){
   maxTotalMarginPct:n('SCALP_GATE_MAX_TOTAL_MARGIN_PCT',mode==='LIVE'?60:base.maxTotalMarginPct,1,95),
   maxOpen:n('SCALP_GATE_MAX_OPEN',mode==='LIVE'?3:base.maxOpen,0,200),
   minScore:n('SCALP_GATE_MIN_SCORE',base.minScore,0,100),
+  // Scalp and manual stay apart (user 2026-12-12 "수동은 내가 알아서 tp sl 추매 다 할테니까 수동은 절대 건들지마"): the
+  // scalp's exchange stop covers its own size only (reduce-only, sized), never the whole side, so a manual position on
+  // the same coin and side is never closed by it. Its market closes and take-profits were own-size already.
+  ownSizeStops:true,
   // 안정 조합 (user 2026-12-12 07:17 KST "안정 조합 적용", nightly study v2 robust3): on the real account the ladder holds
   // at most 16 h (was 24 h), trails the runner by 0.3 % (was 0.5 %) and takes 20 % at the first target (was 30 %).
   // Entry size, steps, targets, final line and the 20 % / 60 % / 3-at-once limits are unchanged.

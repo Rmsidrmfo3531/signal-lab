@@ -38,14 +38,12 @@ test('server starts with the real-account Gate.io scalp configured and off',{tim
   assert.equal(r.status,200,JSON.stringify(g));
   assert.equal(g.configured,true);assert.equal(g.mode,'LIVE');assert.equal(g.credentials,true);assert.equal(g.armed,false);
   assert.equal(JSON.stringify(g).includes('test-secret-not-real'),false);
-  // Gate 트레일링: there, off by default; 시작 also covers manual positions, 중지 turns it off.
-  const tr=await(await app.request('/api/real/gate/trailing')).json();
-  assert.equal(tr.trailing.enabled,false);
-  const post=body=>app.request('/api/real/gate/trailing',{method:'POST',headers:{'content-type':'application/json',origin:app.base,'sec-fetch-site':'same-origin'},body:JSON.stringify(body)});
-  let r2=await post({enabled:true});const on=await r2.json();
-  assert.equal(r2.status,200,JSON.stringify(on));assert.equal(on.trailing.enabled,true);assert.equal(on.trailing.applyToManual,true);assert.equal(on.trailing.applyToCopy,false);
-  r2=await post({enabled:false});assert.equal((await r2.json()).trailing.enabled,false);
-  assert.doesNotMatch(app.logs(),/\[GATE_TRAIL\].*(Reference|Type)Error/);
+  // Gate 트레일링 is gone (user 2026-12-12 "수동은 절대 건들지마"): the route answers 404 and turning it on is refused.
+  const tr=await app.request('/api/real/gate/trailing');const trj=await tr.json();
+  assert.equal(tr.status,404);assert.equal(trj.error,'GATE_TRAILING_REMOVED');
+  const r2=await app.request('/api/real/gate/trailing',{method:'POST',headers:{'content-type':'application/json',origin:app.base,'sec-fetch-site':'same-origin'},body:JSON.stringify({enabled:true})});
+  assert.equal(r2.status,404);assert.equal((await r2.json()).error,'GATE_TRAILING_REMOVED');
+  assert.doesNotMatch(app.logs(),/\[GATE_TRAIL\]/);
   // Gate 수동 주문: there, off by default; an order while off is refused before any exchange call; the switch saves.
   const ms=await(await app.request('/api/real/gate/trade/status')).json();
   assert.equal(ms.enabled,false);
