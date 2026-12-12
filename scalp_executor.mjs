@@ -3360,8 +3360,13 @@ export class ScalpExecutor{
   const old=p.stopOrderId,vs=p.venueSymbol;
   const matches=o=>o&&String(o.type).toUpperCase()==='STOP_MARKET'&&(!o.workingType||o.workingType==='MARK_PRICE')
    &&orderOnSide(o,{hedge:p.hedge===true,direction:p.direction})&&Math.abs(Number(o.stopPrice)-p.initialStop)<Number(p.tickSize)*.51;
+  // With own-size stops (Gate) the stop before an add is a sized reduce-only stop for the scalp size after the add, never
+  // a whole-side close, so a manual position on the same side stays out of it.
+  const own=this.config.ownSizeStops===true;
+  const kindOk=o=>own?String(o.reduceOnly).toLowerCase()==='true'&&String(o.closePosition).toLowerCase()!=='true'
+   :(o.closePosition==null||String(o.closePosition).toLowerCase()==='true');
   const orders=await this.#openOrders(vs);
-  if(orders.some(o=>orderId(o)===old&&matches(o)&&String(o.closePosition).toLowerCase()==='true'))return true;
+  if(!own&&orders.some(o=>orderId(o)===old&&matches(o)&&String(o.closePosition).toLowerCase()==='true'))return true;
   const params=this.#stopParams(p,p.initialStop,'ws');
   let placed=null;
   try{placed=await this.client.placeOrder({...params,quantity:String(Number(quantity.toFixed(12)))})}
@@ -3375,9 +3380,9 @@ export class ScalpExecutor{
   if(!id)return false;
   p.stopIds.push(id);this.#save();
   const active=await this.#openOrders(vs);
-  if(!active.some(o=>orderId(o)===id&&matches(o)&&(o.closePosition==null||String(o.closePosition).toLowerCase()==='true'))){await this.client.cancelOrder(vs,id);return false}
+  if(!active.some(o=>orderId(o)===id&&matches(o)&&kindOk(o))){await this.client.cancelOrder(vs,id);return false}
   if(old&&old!==id&&orders.some(o=>orderId(o)===old))await this.client.cancelOrder(vs,old);
-  p.stopOrderId=id;this.#save();return true;
+  p.stopOrderId=id;if(own)p.hardStopQty=Number(quantity.toFixed(12));this.#save();return true;
  }
  /** One attempt: closed midpoint retest after entry, then a price in the band in the immediately following candle. */
  async #considerAdd(p,mark){

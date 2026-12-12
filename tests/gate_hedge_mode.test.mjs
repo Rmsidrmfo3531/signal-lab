@@ -444,6 +444,8 @@ test('Gate incomplete balances cannot stand in for a fresh wallet read. A real z
  }
  acct.account=async()=>({total:'100',available:'0'});
  assert.equal((await a.balance()).available,0);
+});
+
 // ---- Scalp and manual apart (user 2026-12-12 "수동은 내가 알아서 tp sl 추매 다 할테니까 수동은 절대 건들지마") ----
 test('Gate hard stop (ownSizeStops): a sized reduce-only stop for the scalp size only, so a manual position on the same side survives it',async()=>{
  const {acct,p,ex,hard}=await hardStopRun({config:{ownSizeStops:true}});
