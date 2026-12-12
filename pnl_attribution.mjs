@@ -53,7 +53,7 @@ export function tradeNet(x,{rates=FEE_RATES}={}){
  const blank={netUSD:null,grossUSD:null,feeUSD:null,fundingUSD:null,estimated:false,feeEstimated:false,feeRate:null,source};
  if(!x||source==='PENDING'||source==='UNKNOWN'||net===null)return blank;
  if(SETTLED_SOURCES.has(source)){
-  const fee=num(x.feeUSD),funding=num(x.fundingUSD)??0,pnl=num(x.pnlUSD);
+  const fee=num(x.feeUSD)??num(x.realized?.feeUSD),funding=num(x.fundingUSD)??num(x.realized?.fundingUSD)??0,pnl=num(x.pnlUSD)??num(x.realized?.pnlUSD);
   const gross=pnl??(fee!==null?net-fee-funding:null);
   return {netUSD:r4(net),grossUSD:r4(gross),feeUSD:r4(fee),fundingUSD:r4(funding),estimated:false,feeEstimated:false,feeRate:null,source};
  }

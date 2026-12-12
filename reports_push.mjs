@@ -84,13 +84,13 @@ export function ledgerSummary(store,{now=Date.now(),equityUSD=null,settlementOf=
  const open=Array.isArray(store.open)?store.open:Object.values(store.positions||{});
  // netUSD everywhere is after fees (user 2026-11-30 "진행"): realized + fees + funding. Settled trades keep the exchange's
  // own figure; a copy estimate taken before fees has an estimated fee taken off (tradeNet, pnl_attribution.mjs).
- let cum=0,peak=0,maxDD=0,wins=0,known=0,settled=0,confirmedWins=0,confirmedNet=0,estimated=0,unknown=0,pending=0,fees=0,gross=0,feeEstimated=0;
+ let cum=0,peak=0,maxDD=0,wins=0,known=0,settled=0,confirmedWins=0,confirmedNet=0,estimated=0,unknown=0,pending=0,fees=0,funding=0,gross=0,feeEstimated=0;
  const linked={trades:0,netUSD:0};
  for(const x of closed){
   if(x.netSource==='PENDING'){pending++;continue}
   const v=tradeNet(x),n=v.netUSD;
   if(x.netSource==='UNKNOWN'||n==null){unknown++;continue}
-  known++;fees+=v.feeUSD??0;gross+=v.grossUSD??n;if(v.feeEstimated)feeEstimated++;
+  known++;fees+=v.feeUSD??0;funding+=v.fundingUSD??0;gross+=v.grossUSD??n;if(v.feeEstimated)feeEstimated++;
   if(x.manualLinked===true){linked.trades++;linked.netUSD+=n}
   if(SETTLED_SOURCES.has(x.netSource)){settled++;confirmedNet+=n;if(n>0)confirmedWins++}else estimated++;
   if(n>0)wins++;cum+=n;peak=Math.max(peak,cum);maxDD=Math.max(maxDD,peak-cum);
@@ -100,7 +100,7 @@ export function ledgerSummary(store,{now=Date.now(),equityUSD=null,settlementOf=
  return {equityUSD:num(equityUSD),closedCount:closed.length,settled,estimated,unknown,pending,winRateSample:known,wins,
   confirmedWinRatePct:settled?Math.round(confirmedWins/settled*1000)/10:null,confirmedNetUSD:settled?num(confirmedNet):null,
   winRatePct:known?Math.round(wins/known*1000)/10:null,netUSD:known?num(cum):null,maxDrawdownUSD:known?num(maxDD):null,killed:store.killed===true,
-  netIncludesFees:true,grossUSD:known?num(gross):null,feeUSD:known?num(fees):null,feeEstimatedTrades:feeEstimated,
+  netIncludesFees:true,grossUSD:known?num(gross):null,feeUSD:known?num(fees):null,fundingUSD:known?num(funding):null,feeEstimatedTrades:feeEstimated,
   // Copy records linked to a manual position (user 2026-11-26 ratio follow) hold the user's own quantity: manual results.
   ...(linked.trades?{manualLinked:{trades:linked.trades,netUSD:num(linked.netUSD)},copyOnlyNetUSD:num(cum-linked.netUSD)}:{}),
   // Scalp ledger: trigger / management on each row (2026-12-01: the 알림 역매매·단기 trades PUMP_FADE_QUICK / PUMP_QUICK are

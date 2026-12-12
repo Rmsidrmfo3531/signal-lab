@@ -360,3 +360,88 @@ test('GateScalpAdapter hedge leverage: a never-held contract (read answers POSIT
  await assert.rejects(new GateScalpAdapter({tradeClient:bad,market:fakeMarket()}).setLeverage('SOL-USDT','LONG',10),{code:'HTTP_502'});
  assert.equal(other.calls.filter(c=>c.op==='dualLev').length+bad.calls.filter(c=>c.op==='dualLev').length,0);
 });
+
+test('Gate rejects ambiguous positions before filtering or changing leverage, including HTTP 404 fallback',async()=>{
+ const acct=gateAccount(),a=new GateScalpAdapter({tradeClient:acct,market:fakeMarket()});
+ const held={contract:'SOL_USDT',mode:'dual_long',size:'3'};
+ for(const rows of [null,{},[null],[{size:0}],...[undefined,null,'','  ','?',false,[],NaN,Infinity,'0x0'].map(size=>[{...held,size}]),[held,held]]){
+  acct.dualPositions=acct.position=acct.positions=async()=>rows;
+  for(const read of [()=>a.positions(),()=>a.positions('SOL-USDT'),()=>a.setLeverage('SOL-USDT','SHORT',10)])await assert.rejects(read,{code:'GATE_POSITIONS_UNREADABLE'});
+ }
+ acct.position=async()=>({contract:'BTC_USDT',size:0});
+ await assert.rejects(a.positions('SOL-USDT'),{code:'GATE_POSITIONS_UNREADABLE'});
+ acct.dualPositions=acct.position=async()=>{throw venueErr404()};
+ function venueErr404(){return Object.assign(Error('not found'),{code:'HTTP_404'})}
+ acct.positions=async()=>[held];
+ assert.equal((await a.positions('SOL-USDT'))[0].positionAmt,'3');
+ await assert.rejects(a.setLeverage('SOL-USDT','SHORT',10),{code:'GATE_HEDGE_LEVERAGE_LOCKED'});
+ acct.dualPositions=async()=>[{contract:'SOL_USDT',mode:'dual_short',size:0}];
+ await assert.rejects(a.setLeverage('SOL-USDT','SHORT',10),{code:'GATE_HEDGE_LEVERAGE_LOCKED'});
+ assert.equal(acct.calls.filter(c=>c.op==='dualLev').length,0);
+ acct.positions=async()=>[{...held,contract:'UNKNOWN_USDT'}];
+ await assert.rejects(a.positions(),{code:'GATE_CONTRACT_UNKNOWN'});
+});
+
+test('Gate unreadable size never cancels protection or books a phantom close. Recovery needs both endpoints.',async()=>{
+ let bulk,single;
+ const {acct,p,ex,events,hard}=await hardStopRun({mutate:({acct})=>{
+  bulk=acct.positions;single=acct.position;
+  acct.positions=acct.position=async()=>[{contract:'SOL_USDT',mode:'dual_long'}];
+ }});
+ assert.ok(acct.lanes.LONG.size>0);
+ assert.equal(ex.store.open[0],p);assert.equal(hard().length,1);
+ assert.equal(ex.runtimeSummary().blocked,'GATE_SYNC_PAUSED');
+ assert.equal(events.filter(e=>e.type==='GATE_SYNC_PAUSED').length,1);
+ acct.positions=bulk;await ex.reconcile();
+ assert.equal(ex.runtimeSummary().blocked,'GATE_SYNC_PAUSED');
+ acct.position=single;await ex.reconcile();
+ assert.equal(ex.runtimeSummary().blocked,null);
+ assert.equal(events.filter(e=>e.type==='GATE_SYNC_RECOVERED').length,1);
+ assert.ok(p.hardStopSeenAt>0);assert.equal(hard().length,1);
+});
+
+test('Gate confirms a pending exit by symbol even after repeated bulk omissions',async()=>{
+ const {ex,hard,p}=await hardStopRun({mutate:({acct,p})=>{acct.positions=async()=>[];p.exitReason='MAX_HOLD'}});
+ assert.equal(ex.store.open[0],p);assert.equal(hard().length,1);
+});
+
+test('Gate order read faults pause new exposure until the order list recovers',async()=>{
+ let list;
+ const {acct,ex,hard,events}=await hardStopRun({mutate:({acct})=>{list=acct.openTriggers;acct.openTriggers=async()=>[null]}});
+ assert.equal(ex.runtimeSummary().blocked,'GATE_SYNC_PAUSED');assert.equal(hard().length,1);
+ acct.openTriggers=list;await ex.reconcile();
+ assert.equal(ex.runtimeSummary().blocked,null);
+ const {scalpEventText}=await import('../scalp_telegram.mjs');
+ assert.match(scalpEventText(events.find(e=>e.type==='GATE_SYNC_PAUSED')),/주문 조회 반복 실패/);
+ assert.match(scalpEventText(events.find(e=>e.type==='GATE_SYNC_RECOVERED')),/조회 복구/);
+});
+
+test('Gate balance outages pause exposure without removing hard stops, and do not re-arm user pauses',async()=>{
+ const {ex,hard,events}=await hardStopRun();
+ const read=ex.balance;
+ ex.balance=async()=>{throw Error('disconnected')};
+ await ex.reconcile();assert.equal(ex.runtimeSummary().blocked,'GATE_SYNC_PAUSED');
+ await ex.reconcile();assert.equal(events.filter(e=>e.type==='GATE_SYNC_PAUSED'&&e.stage==='balance').length,1);
+ ex.balance=async()=>({equity:100,available:null});await ex.reconcile();
+ assert.equal(ex.runtimeSummary().blocked,'GATE_SYNC_PAUSED');
+ ex.disarm('MANUAL');ex.balance=read;await ex.reconcile();
+ assert.equal(ex.runtimeSummary().blocked,'NOT_ARMED');assert.equal(ex.armed,false);assert.equal(hard().length,1);
+});
+
+test('an isolated or missing leverage response never confirms a Gate cross setting',async()=>{
+ const acct=gateAccount(),adapter=new GateScalpAdapter({tradeClient:acct,market:fakeMarket()});
+ for(const row of [null,{leverage:'10',cross_leverage_limit:'10'},{cross_leverage_limit:'10'}]){
+  acct.setDualCrossLeverage=async()=>row;
+  assert.equal((await adapter.setLeverage('SOL-USDT','SHORT',10)).leverage,undefined);
+ }
+});
+
+test('Gate incomplete balances cannot stand in for a fresh wallet read. A real zero is valid.',async()=>{
+ const acct=gateAccount(),a=new GateScalpAdapter({tradeClient:acct,market:fakeMarket()});
+ for(const b of [{total:'100'},{available:'50'},{total:'100',available:false},{total:null,available:'0'}]){
+  acct.account=async()=>b;
+  await assert.rejects(a.balance(),{code:'GATE_BALANCE_UNREADABLE'});
+ }
+ acct.account=async()=>({total:'100',available:'0'});
+ assert.equal((await a.balance()).available,0);
+});

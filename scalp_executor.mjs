@@ -1240,6 +1240,7 @@ export class ScalpExecutor{
   if(!activeMode)return this.config.refused||'SCALP_MODE_OFF';
   if(!this.client)return 'CREDENTIALS_MISSING';
   if(this.client.mode!==activeMode)return 'SCALP_TESTNET_ONLY';
+  if(this.gateSyncFault)return 'GATE_SYNC_PAUSED';
   const dayStopOnly=ladderAdd&&this.execMode==='LIVE'&&activeMode==='LIVE';
   if(!this.armed&&!(dayStopOnly&&this.store.dayStopPaused===true&&this.store.userPaused!==true))return 'NOT_ARMED';
   const g=this.#gate();if(!g.ok)return g.reason||'GATE_CLOSED';
@@ -2130,7 +2131,12 @@ export class ScalpExecutor{
  #usedMargin(){return this.store.open.reduce((t,p)=>isLadder(p)?t+ladderHeldMargin(p):t+(p.size||p.qty||0)*(p.avg||p.entry||0)/(p.leverage||1)
   +(p.scaleIn?.state==='PENDING'?(p.scaleIn.reservedMarginUSD||0):0),0)}
  async #funds({requireAvailable=false}={}){
-  const b=await this.balance().catch(()=>null),eq=pos(b?.equity);if(!eq)return null;
+  const b=await this.balance().catch(()=>null),eq=pos(b?.equity);
+  if(this.config.venue==='GATEIO'&&[b?.equity,b?.available].some(v=>
+   !['number','string'].includes(typeof v)||String(v).trim()===''||num(v)===null)){
+   this.#gateReadFailed('balance');return null;
+  }
+  if(!eq)return null;
   const raw=b.available,available=num(raw);
   if(requireAvailable&&(!['number','string'].includes(typeof raw)||String(raw).trim()===''||available===null))return null;
   const useAvail=this.config.capitalBasis==='AVAILABLE';
@@ -2634,7 +2640,7 @@ export class ScalpExecutor{
    if(live&&otherSide&&m?.marginType!=='CROSSED')return skip('MANUAL_FIRST','반대쪽 포지션의 마진 모드를 바꾸지 않음');
    if(m?.marginType!=='CROSSED'){await cl.setMarginType(vs,'CROSSED');const again=await cl.marginType(vs);if(again?.marginType!=='CROSSED')throw err('CROSS_NOT_CONFIRMED')}
    const set=await cl.setLeverage(vs,leverageSideFor({hedge,direction:d}),plan.leverage);
-   if(set?.leverage!==undefined&&Number(set.leverage)!==plan.leverage)throw err('LEVERAGE_NOT_CONFIRMED');
+   if((this.config.venue==='GATEIO'||set?.leverage!==undefined)&&Number(set?.leverage)!==plan.leverage)throw err('LEVERAGE_NOT_CONFIRMED');
   }catch(e){return skip('MARGIN_SETUP_FAILED',venueErrorText(e))}
   // BingX reports the remaining opening quantity per side. Read it after setting cross margin and leverage.
   const leverage=await withTimeout(cl.leverage(vs),3000);
@@ -2860,13 +2866,45 @@ export class ScalpExecutor{
  /** The venue position of this symbol: `size` is the quantity on our side (a position on the other side
   * counts as 0 for us and is never closed by us), `any` any position at all. */
  async #position(vs,direction,hedge=false,{strict=false}={}){
-  const rows=await this.client.positions(vs);
+  const rows=await this.#readPositions(vs);
   if(strict&&(!Array.isArray(rows)||rows.some(r=>!r?.symbol||r.symbol===vs&&(r.positionAmt==null||String(r.positionAmt).trim()===''||!Number.isFinite(Number(r.positionAmt))))))throw err('POSITION_CHECK_FAILED',502);
   const p=positionOf(rows,vs,direction,hedge);
   if(strict&&p.any>0&&p.size===0)throw err('POSITION_SIDE_MISMATCH');
   return p;
  }
- async #openOrders(vs){const o=await this.client.openOrders(vs);return o?.orders??(Array.isArray(o)?o:[])}
+ // Gate: stop only risk-increasing orders on an unreadable private feed. Never use a failed
+ // read as a zero position or as proof that an order has been cancelled. Probe failures even when flat.
+ #gateReadFailed(kind,vs,e){
+  if(this.config.venue!=='GATEIO')return;
+  const f=this.gateSyncFault??={since:this.now(),pending:new Map(),failures:0};
+  f.pending.set(kind+':'+(vs||''),{kind,vs});
+  f.lastCode=String(e?.code||'GATE_SYNC_PAUSED').slice(0,60);
+  if(++f.failures===2)this.#event('GATE_SYNC_PAUSED',{stage:kind,reason:f.lastCode});
+ }
+ async #readPositions(vs){
+  try{
+   const rows=await this.client.positions(vs);
+   if(this.config.venue==='GATEIO'&&!Array.isArray(rows))throw err('GATE_POSITIONS_UNREADABLE',502);
+   return rows;
+  }catch(e){this.#gateReadFailed('positions',vs,e);throw e}
+ }
+ async #openOrders(vs){
+  try{const o=await this.client.openOrders(vs);return o?.orders??(Array.isArray(o)?o:[])}
+  catch(e){this.#gateReadFailed('orders',vs,e);throw e}
+ }
+ async #recoverGateReads(f,failures){
+  if(!f||f!==this.gateSyncFault||f.failures!==failures)return;
+  // The account list already succeeded this round. A healthy unrelated symbol cannot clear a fault.
+  try{
+   for(const {kind,vs} of f.pending.values()){
+    if(kind==='orders')await this.#openOrders(vs);
+    else if(vs)await this.#readPositions(vs);
+   }
+  }catch{return}
+  if(f.failures!==failures)return;
+  this.gateSyncFault=null;
+  if(f.failures>=2)this.#event('GATE_SYNC_RECOVERED');
+ }
  /** The attached stop is confirmed; else a whole-position stop is placed; else the position is closed. */
  async #protect(p){
   if(posNoStop(p,this.config)){
@@ -2923,7 +2961,7 @@ export class ScalpExecutor{
    const id=orderId(match);
    p.hardStopOrderId=p.stopOrderId=id;
    p.hardStopPrice=Number(match.stopPrice)||target;
-   p.hardStopVerifiedAt=now;
+   p.hardStopSeenAt=p.hardStopVerifiedAt=now;
    if(id&&!p.stopIds.includes(id))p.stopIds.push(id);
    // Extra copies of its own hard stop on the same lane (left by a loop that could not see them, BLESS 2026-12-11) go;
    // the matched one stays. Only its own orders: a recorded id or its client id, never the user's manual stop.
@@ -2937,6 +2975,7 @@ export class ScalpExecutor{
    if(extra.length)this.#event('HARD_STOP_DUPLICATES_CLEARED',{symbol:p.symbol,count:extra.length});
    this.#save();return true;
   }
+  if(openOk&&!match)delete p.hardStopSeenAt;
   // If the user already has a manual closePosition stop on this lane and we have no own stop, BingX rejects a second stop with 110406.
   // Respect manual first (never cancel or adopt it into stopIds) and avoid spamming STOP_FAILED.
   if(openOk&&!ownStops.length&&laneStops.length&&!forceReplace){
@@ -2960,7 +2999,7 @@ export class ScalpExecutor{
      const id=orderId(fMatch);
      p.hardStopOrderId=p.stopOrderId=id;
      p.hardStopPrice=Number(fMatch.stopPrice)||target;
-     p.hardStopVerifiedAt=now;
+     p.hardStopSeenAt=p.hardStopVerifiedAt=now;
      if(id&&!p.stopIds.includes(id))p.stopIds.push(id);
      this.#save();return true;
     }
@@ -2999,6 +3038,7 @@ export class ScalpExecutor{
   }
   p.hardStopOrderId=p.stopOrderId=id;
   p.hardStopPrice=target;
+  delete p.hardStopSeenAt;
   p.hardStopVerifiedAt=now;
   if(!p.stopIds.includes(id))p.stopIds.push(id);
   if(old&&old!==id){
@@ -3937,7 +3977,8 @@ export class ScalpExecutor{
  /** Reconcile step for a TRADER_LADDER position: final line, max hold, take profit on the average, the next add. */
  async #manageLadder(p,{size,mark,row}){
   const L=p.ladder,dir=dirOf(p.direction),step=Number(p.quantityStep)||0;
-  if(Number(this.config.hardStopRoePct)>0||pos(L.runner?.bePrice))await this.#ensureHardStop(p);
+  let protectedOk=true;
+  if(Number(this.config.hardStopRoePct)>0||pos(L.runner?.bePrice))protectedOk=await this.#ensureHardStop(p);
   else if(!await this.#retireStop(p))return;
   // A take-profit order whose answer was lost: its outcome first, so its fill is booked before the size is compared
   // (a partial fill was taken as a reduction here and then subtracted again: a phantom late add, review 2026-11-24).
@@ -3976,6 +4017,7 @@ export class ScalpExecutor{
   if(L.exit)return;
   if(L.runner){await this.#ladderRunnerManage(p,mark,size);return}
   if(await this.#ladderTakeProfit(p,mark,size))return;
+  if(this.config.venue==='GATEIO'&&!protectedOk)return;
   await this.#ladderAdd(p,mark);
  }
  /** The final line: -finalLineRoePct % ROE on the position margin (venue average and mark), closed at market. After the
@@ -4563,12 +4605,19 @@ export class ScalpExecutor{
    }
    let list=null;
    const hasRecoverableExternal=this.config.mode==='TESTNET'&&this.store.closed.some(x=>x.closeReason==='EXTERNAL'&&!x.realized&&this.now()-(x.closedAt||0)<7*86400000);
-   if(this.store.open.length||hasRecoverableExternal){
+   const previousFault=this.gateSyncFault,failures=previousFault?.failures;
+   if(this.store.open.length||hasRecoverableExternal||previousFault){
     try{
-     const rawList=await this.client.positions();
+     const rawList=await this.#readPositions();
      list=venueRows(rawList);
      if(!list){this.#event('RECONCILE_ERROR',{reason:'BAD_POSITIONS_RESPONSE'});return}
-    }catch(e){if(e?.code==='HTTP_429'||e?.code==='VENUE_ERROR_109429')this.cooldownUntil=this.now()+60000;this.#event('RECONCILE_ERROR',{reason:e?.code||e?.message});return}
+    }catch(e){
+     const limited=e?.code==='HTTP_429'||e?.code==='VENUE_ERROR_109429';
+     if(limited)this.cooldownUntil=this.now()+60000;
+     this.#event('RECONCILE_ERROR',{reason:e?.code||e?.message});
+     if(this.config.venue!=='GATEIO'||limited)return;
+     // A confirmed nonzero single read can still trigger protective exits below.
+    }
    }
    let unrealized=0;
    for(const p of [...this.store.open]){
@@ -4576,19 +4625,21 @@ export class ScalpExecutor{
      if(p.marketExit||p.status==='SUBMITTING'||p.status==='CLOSED'||this.reserved.has(p.symbol))continue;
      this.reconcilingSymbol=p.symbol;
     try{
+     const currentList=list??venueRows(await this.#readPositions(p.venueSymbol));
+     if(!list&&!positionOf(currentList,p.venueSymbol,p.direction,p.hedge===true).size)continue;
      // A ladder add sent but not booked (also after a restart): settled from the venue position first, never sent again.
      // Still pending afterwards: the final line keeps protecting the position meanwhile (review 2026-11-24: it was
      // skipped for up to 2 minutes, longer while the position read failed).
      if(isLadder(p)&&p.ladder.pending){
       await this.#ladderSettle(p);
-      if(p.ladder.pending&&p.status==='OPEN'){const {size,row}=positionOf(list,p.venueSymbol,p.direction,p.hedge===true);await this.#ladderFinalLine(p,{size,mark:pos(row?.markPrice),avg:pos(row?.avgPrice)})}
+      if(p.ladder.pending&&p.status==='OPEN'){const {size,row}=positionOf(currentList,p.venueSymbol,p.direction,p.hedge===true);await this.#ladderFinalLine(p,{size,mark:pos(row?.markPrice),avg:pos(row?.avgPrice)})}
       continue;
      }
      if(p.scaleIn?.state==='PENDING'||p.scaleIn?.state==='RESIZE'){
       if(posNoStop(p,this.config)&&!(Number(this.config.hardStopRoePct)>0))await this.#retireStop(p);
       await this.#recoverAdd(p);continue;
      }
-     let {size,row,other}=positionOf(list,p.venueSymbol,p.direction,p.hedge===true);let mark=pos(row?.markPrice);
+     let {size,row,other}=positionOf(currentList,p.venueSymbol,p.direction,p.hedge===true);let mark=pos(row?.markPrice);
      if(p.earlyTakeProfit){
       try{this.#recordEarlyTakeProfit(p,await this.client.getOrder(p.venueSymbol,{clientOrderId:p.earlyTakeProfit.clientOrderId}))}
       catch(e){
@@ -4647,7 +4698,7 @@ export class ScalpExecutor{
          }
         }
         // Confirm symbol-specifically before dropping UNKNOWN as ENTRY_NOT_FILLED in case bulk positions() missed it.
-        const symRows=venueRows(await this.client.positions(p.venueSymbol));
+        const symRows=venueRows(await this.#readPositions(p.venueSymbol));
         if(!symRows)throw err('POSITION_CHECK_FAILED',502);
         const verified=positionOf(symRows,p.venueSymbol,p.direction,p.hedge===true);
         if(verified.size>0){size=verified.size;row=verified.row;other=verified.other||0;mark=pos(row?.markPrice);p.zeroSeen=0}
@@ -4672,16 +4723,16 @@ export class ScalpExecutor{
      }
      if(!(size>0)){
       if((p.zeroSeen=(p.zeroSeen||0)+1)<2)continue;
-      if(!p.exitReason){
+      if(!p.exitReason||this.config.venue==='GATEIO'){
        // Confirm symbol-specifically before closing as EXTERNAL (guards against BingX bulk positions() omitting a live coin).
-       const symRows=venueRows(await this.client.positions(p.venueSymbol));
+       const symRows=venueRows(await this.#readPositions(p.venueSymbol));
        if(!symRows)throw err('POSITION_CHECK_FAILED',502);
        const verified=positionOf(symRows,p.venueSymbol,p.direction,p.hedge===true);
        if(verified.size>0){
         size=verified.size;row=verified.row;other=verified.other||0;mark=pos(row?.markPrice);p.zeroSeen=0;
         this.#event('POSITION_BULK_MISS',{symbol:p.symbol,direction:p.direction,qty:size});
        }else{
-        await this.#finish(p,isLadder(p)&&p.ladder?.runner?'LADDER_RUNNER_BREAKEVEN':undefined);continue;
+        await this.#finish(p,!p.exitReason&&isLadder(p)&&p.ladder?.runner?'LADDER_RUNNER_BREAKEVEN':undefined);continue;
        }
       }else{
        await this.#finish(p);continue;
@@ -4799,6 +4850,7 @@ export class ScalpExecutor{
    // A check that runs only to finish the journal (disarmed, nothing open) changes nothing else.
    const journalOnly=!this.store.open.length&&!this.armed;
    const funds=journalOnly?null:await this.#funds();
+   if(list&&previousFault&&!journalOnly)await this.#recoverGateReads(previousFault,failures);
    if(funds){
     const today=kstDay(this.now());
     if(this.budget){
@@ -5156,7 +5208,9 @@ export class ScalpExecutor{
    aiLensRecord:c.mode==='TESTNET'&&c.wyckoffRecord===true&&Boolean(this.signalsFile),scaleInEnabled:c.scaleIn,stopLossEnabled:c.stopLossEnabled,
    repeatedScaleIn:c.scaleIn&&!c.stopLossEnabled&&this.#management()!==SCALP_MANAGEMENTS.LADDER,management:this.#management(),open:this.store.open.length,
    pumpQuick:{on:this.#pumpQuickOn(),sides:[...(c.pumpQuickSides||[])],holdMin:c.pumpQuickHoldMin??PUMP_QUICK_DEFAULTS.holdMin,tpPct:c.pumpQuickTpPct??PUMP_QUICK_DEFAULTS.tpPct,slPct:c.pumpQuickSlPct??PUMP_QUICK_DEFAULTS.slPct,marginUSD:c.pumpQuickMarginUSD??PUMP_QUICK_DEFAULTS.marginUSD,leverage:c.pumpQuickLeverage??PUMP_QUICK_DEFAULTS.leverage,open:this.store.open.filter(isPumpQuick).length},
+   ...(this.gateSyncFault?{gateSync:{since:this.gateSyncFault.since,failures:this.gateSyncFault.failures,lastCode:this.gateSyncFault.lastCode}}:{}),
    ladderPositions:this.store.open.filter(isLadder).map(p=>({symbol:p.symbol,direction:p.direction,step:p.ladder.filled,of:p.ladder.units.length,state:p.ladder.state,lastReason:short(p.ladder.lastReason),lastDetail:short(p.ladder.lastDetail),pending:Boolean(p.ladder.pending),
+    ...(c.venue==='GATEIO'?{hardStopPrice:pos(p.hardStopPrice),hardStopSeenAt:pos(p.hardStopSeenAt),positionSeenAt:pos(p.exchangePosition?.at)}:{}),
     initialMarginUSD:num(p.initialMarginUSD),unitMarginUSD:num(p.ladder.unitMarginUSD),reserveMarginUSD:num(p.ladder.reserveMarginUSD),reserveRiskUSD:num(p.ladder.reserveRiskUSD),capitalBasisUSD:num(p.capitalBasisUSD)})),
    // The size basis in force and the last balance read (2026-12-01: remote check of the real-account scalp's sizing).
    sizing:{capitalBasis:c.capitalBasis||'EQUITY',balanceCapUSD:Number(c.balanceCapUSD)>0?Number(c.balanceCapUSD):null,maxMarginPct:c.maxMarginPct,maxTotalMarginPct:this.budget?this.budget.marginCapPct:c.maxTotalMarginPct,

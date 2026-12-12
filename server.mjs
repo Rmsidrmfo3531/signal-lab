@@ -108,6 +108,7 @@ import {fetchCrimeCatalyst} from './crime_catalyst.mjs';
 import {HyperliquidBookTracker,HL_BOOK_DEFAULTS} from './hyperliquid_book.mjs';
 import {fetchBtcFundingByExchange} from './btc_funding.mjs';
 import {DailyBacktestScheduler,dailyBacktestView} from './daily_backtest.mjs';
+import {gateRiskReplay} from './gate_risk_replay.mjs';
 import {MemoryMonitor,approxJsonBytes,sweepExpiredEntries} from './memory_monitor.mjs';
 import {buildCopyAnalytics,exportCopyTradesCSV} from './copy_analytics.mjs';
 import {displaySymbol} from './public/symbol_display.js';
@@ -2455,12 +2456,34 @@ function reportLedgers(){
 // account (copy) and the testnet account, since the dates below (KST); read-only.
 const EXCHANGE_PNL_SINCE={live:Date.parse(process.env.EXCHANGE_PNL_LIVE_SINCE||'2026-11-14T00:00:00+09:00'),testnet:Date.parse(process.env.EXCHANGE_PNL_TESTNET_SINCE||'2026-11-12T00:00:00+09:00')};
 let reportsHour=null;
+// Gate-only replay, independent of the BingX daily study. Read the Gate scan journal and public prices
+// in the background, never on a scan, order or report request's critical path.
+let gateReplay=null,gateReplayRunning=false;
+async function refreshGateReplay(){
+ if(gateReplayRunning||!scalpGateExec||SCALP_GATE_EXEC.mode!=='LIVE'||!fs.existsSync(path.join(REPORTS_DIR,'.git')))return;
+ gateReplayRunning=true;
+ try{
+  const records=scalpGateExec.recentSignals(7);
+  const summary=await gateRiskReplay({config:SCALP_GATE_EXEC,records,market:venueQuotes.clients.GATEIO,
+   confirmed:[...scalpGateExec.store.open,...scalpGateExec.store.closed],
+   isBusy:()=>Boolean(scalpGateExec?.scanning||updateJob?.active)});
+  gateReplay={...summary,release:appVersion.displayVersion};
+ }catch(e){gateReplay={status:'ERROR',asOf:Date.now(),code:String(e?.code||'REPLAY_FAILED').slice(0,60)}}
+ finally{gateReplayRunning=false}
+ reportsDirty=true;
+ if(reportsHour&&!reportsBusy)void uploadReport();
+}
+if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
+ setTimeout(()=>{void refreshGateReplay()},12000).unref?.();
+ setInterval(()=>{void refreshGateReplay()},6*3600000).unref?.();
+}
 // Gate.io 단타 (real account) in latest.json `scalpGate`: the same journal summary as `scalp` (from scalp-journal-gate-live.jsonl),
 // its runtime and the account funds. Read only: nothing here changes a setting, an order or a decision.
 async function gateScalpReport(summary){
  if(!scalpGateExec)return {venue:'GATEIO',mode:SCALP_GATE_EXEC.mode,configured:false,refused:SCALP_GATE_EXEC.refused??null};
  const num=v=>v==null||v===''||!Number.isFinite(Number(v))?null:+Number(v).toFixed(4);
  const out={venue:'GATEIO',mode:SCALP_GATE_EXEC.mode,configured:true,armed:scalpGateExec.armed===true,...(summary??{})};
+ if(gateReplay)out.gateReplay=gateReplay;
  try{out.runtime=scalpGateExec.runtimeSummary()}catch(e){console.warn('[REPORTS] scalpGate runtime',e.message)}
  try{
   const st=await scalpGateExec.liveStatus({fundsTimeoutMs:5000}),f=st?.funds;

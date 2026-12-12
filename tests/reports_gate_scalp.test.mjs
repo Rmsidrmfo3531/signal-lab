@@ -52,3 +52,11 @@ test('server: the upload carries scalpGate, ledgers.scalpGate and the scalp-gate
  // Reads only: no arming, closing, ordering or settings call in the report block.
  assert.doesNotMatch(fn,/\.(arm|disarm|close\w*|configure|clearDailyStop|reset\w*|delete\w*|placeOrder|order)\(/);
 });
+
+test('Gate settled journal exposes fees and funding without subtracting them twice',async()=>{
+ const {ledgerSummary}=await import('../reports_push.mjs');
+ const x={netUSD:8.7852,netSource:'EXCHANGE',realized:{pnlUSD:10.0305,feeUSD:-1.095,fundingUSD:-0.1503}};
+ const r=ledgerSummary({closed:[x]});
+ assert.deepEqual([r.grossUSD,r.feeUSD,r.fundingUSD,r.netUSD],[10.0305,-1.095,-0.1503,8.7852]);
+ assert.equal(ledgerSummary({closed:[{...x,feeUSD:0}]}).feeUSD,0);
+});

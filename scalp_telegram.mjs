@@ -22,6 +22,8 @@ export function scalpEventText(e){
  if(!e)return null;
  const isLive=e.mode==='LIVE',label=isLive?SCALP_LIVE_LABEL:SCALP_LABEL;
  const head=`${label} ${e.symbol||''}`.trim();
+ if(e.type==='GATE_SYNC_PAUSED')return `⚠️ ${label} ${e.stage==='orders'?'주문':e.stage==='balance'?'잔고':'포지션'} 조회 반복 실패 · 신규 진입과 추매 보류. 거래소 잔량과 손절 주문을 확인하세요.`;
+ if(e.type==='GATE_SYNC_RECOVERED')return `✅ ${label} 거래소 조회 복구 · 통신 오류로 인한 보류 해제`;
  if(e.type==='ARMED')return `${label} 활성화 — 5분봉 급락 후 반등 롱·급등 후 되돌림 숏을 ${isLive?'실계좌':'테스트넷'}에서 주문합니다.`;
  if(e.type==='DISARMED')return ['DAILY_LOSS_LIMIT','NO_PROTECTIVE_STOP'].includes(e.reason)?null:`${label} 비활성화`;
  if(e.type==='OPENED'){
