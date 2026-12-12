@@ -110,6 +110,7 @@ import {HyperliquidBookTracker,HL_BOOK_DEFAULTS} from './hyperliquid_book.mjs';
 import {fetchBtcFundingByExchange} from './btc_funding.mjs';
 import {DailyBacktestScheduler,dailyBacktestView,ladderReplayConfig} from './daily_backtest.mjs';
 import {LongBacktestJob} from './long_backtest.mjs';
+import {LongStudyJob} from './long_study.mjs';
 import {gateRiskReplay} from './gate_risk_replay.mjs';
 import {MemoryMonitor,approxJsonBytes,sweepExpiredEntries} from './memory_monitor.mjs';
 import {buildCopyAnalytics,exportCopyTradesCSV} from './copy_analytics.mjs';
@@ -458,7 +459,7 @@ const venuePositionsReader=realBingxClient?.mode==='LIVE'
  ?createVenuePositionsReader({read:()=>realBingxClient.positions(),markOf:vs=>Number(copyTickers.rows.find(x=>x.symbol===vs)?.lastPrice)||null}):null;
 // Manual trades on the real account (manual_ledger.mjs, user 2026-11-17 "수동 매매도 기록은 똑같이"): recorded from the
 // same venue snapshots, settled from BingX income, shown with the copy closes and totals marked 수동.
-let accountAlerts=null,realTrailing=null,realSafety=null,cvdSrMonitor=null,sweepDivMonitor=null,onchainWhaleMonitor=null,crimePumpRadar=null,dailyBacktest=null,longBacktest=null;
+let accountAlerts=null,realTrailing=null,realSafety=null,cvdSrMonitor=null,sweepDivMonitor=null,onchainWhaleMonitor=null,crimePumpRadar=null,dailyBacktest=null,longBacktest=null,longStudy=null;
 let liqAlertMonitor=null;
 let domAlertMonitor=null;
 let leadAlertMonitor=null;
@@ -1969,6 +1970,27 @@ async function runRealPanicFlat(confirm){
  setInterval(longTick,10*60_000).unref?.();
  process.once('exit',()=>{try{longBacktest?.stop()}catch{}});
 
+ // Multi-year factor study of the same scalp (replay only, user 2026-12-13 07:40 KST "모든 요인들을 다 1년 이상의 백테스트로
+ // 검증", "1년보다 길면 길수록 좋다", "오래 걸려도 상관없으니까 신뢰성있게"): Binance public 5m candles from 2020, the 30 most
+ // traded coins of each month chosen on the month before (delisted coins included), every condition switched one at a time,
+ // trained on 2020-2024 and checked on 2025 onward. Once per LONG_STUDY_VERSION in a niced child (scripts/long-study.mjs,
+ // 768 MB cap, a read every 0.4 s at most, pauses at a Binance weight of 1500/min); stops for 02:30-05:00 KST and goes on
+ // from its saved half-years; never beside the one-year replay. Replay settings only, no key. Live settings unchanged.
+ // Report: latest.json longStudy. Off: LONG_STUDY=off.
+ longStudy=new LongStudyJob({
+  directory:storage.dir,
+  enabled:process.env.LONG_STUDY!=='off',
+  payload:()=>{const c=SCALP_GATE_EXEC.mode==='LIVE'?SCALP_GATE_EXEC:SCALP_LIVE_EXEC;
+   return {replay:ladderReplayConfig(c,{name:'gate'}),detect:{settings:c.settings,zoneSignals:c.zoneSignals,zoneMinMovePct:c.zoneMinMovePct},currentDayStopPct:c.dailyRealizedLossPct??10}},
+  busy:()=>longBacktest?.status?.().status==='RUNNING',
+  onDone:()=>{try{reportsDirty=true}catch{}},
+  log:(...a)=>console.log('[LONG_STUDY]',...a),
+ });
+ const studyTick=()=>{try{const r=longStudy.tick();if(r.started)reportsDirty=true}catch(e){console.warn('[LONG_STUDY]',e?.message||'ERROR')}};
+ setTimeout(studyTick,8*60_000).unref?.();
+ setInterval(studyTick,10*60_000).unref?.();
+ process.once('exit',()=>{try{longStudy?.stop()}catch{}});
+
 }
 }
 // The venue's public mid price for a live record (screen and exit estimates only; never an order input).
@@ -2573,6 +2595,7 @@ async function uploadReport(force=false){
   try{report.scalpLive={...scalpLiveConfigSummary(SCALP_LIVE_EXEC,process.env),configured:Boolean(scalpLiveExec),armed:scalpLiveExec?.armed===true,runtime:scalpLiveExec?scalpLiveExec.runtimeSummary():null}}catch(e){console.warn('[REPORTS] scalpLive',e.message)}
   if(dailyBacktest)report.dailyBacktest=dailyBacktest.status();
   if(longBacktest)report.longBacktest=longBacktest.status();
+  if(longStudy)report.longStudy=longStudy.status();
   // 메모리 (2026-12-09): process memory, the last hour's peak, the main caches' sizes, the daily backtest's run peak.
   try{report.memory=memoryMonitor.status()}catch(e){console.warn('[REPORTS] memory',e.message)}
   // 급변 알림: count, fade / follow averages after costs by horizon, and the testnet scalp trades it triggered.
