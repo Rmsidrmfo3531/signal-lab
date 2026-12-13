@@ -110,7 +110,7 @@ import {HyperliquidBookTracker,HL_BOOK_DEFAULTS} from './hyperliquid_book.mjs';
 import {fetchBtcFundingByExchange} from './btc_funding.mjs';
 import {DailyBacktestScheduler,dailyBacktestView,ladderReplayConfig} from './daily_backtest.mjs';
 import {LongBacktestJob} from './long_backtest.mjs';
-import {LongStudyJob} from './long_study.mjs';
+import {LongStudyJob,studyStillPending} from './long_study.mjs';
 import {GateHistoryJob} from './gate_history.mjs';
 import {gateRiskReplay} from './gate_risk_replay.mjs';
 import {GatePaperAccount} from './gate_paper.mjs';
@@ -2563,11 +2563,15 @@ if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
  setInterval(paperTick,5*60_000).unref?.();
 }
 let gateHistory=null;
+/** The multi-year study still has work to do: on, not done, not given up after its tries. */
+function longStudyPending(){try{return studyStillPending(longStudy?.status?.())}catch{return false}}
 if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
  // A separate public Gate candle cache for the 365-day cross-venue study. No private inputs.
  if(process.env.GATE_HISTORY!=='off'){
   gateHistory=new GateHistoryJob({
-   directory:storage.dir,busy:()=>dailyBacktest?.running===true||longBacktest?.status?.().status==='RUNNING',
+   // Sung 2026-12-14 08:34 KST "멈추기": the one-year Gate check waits while the multi-year study is unfinished (one CPU),
+   // keeps its progress, and goes on once that study is done (or has given up).
+   directory:storage.dir,busy:()=>dailyBacktest?.running===true||longBacktest?.status?.().status==='RUNNING'||longStudyPending(),
    payload:()=>{const c=SCALP_GATE_EXEC;return {replay:ladderReplayConfig(c,{name:'gate'}),
     detect:{settings:c.settings,zoneSignals:c.zoneSignals,zoneMinMovePct:c.zoneMinMovePct},
     currentDayStopPct:c.dailyRealizedLossPct??10,maxTotalMarginPct:c.maxTotalMarginPct,size:c.universeSize}},
