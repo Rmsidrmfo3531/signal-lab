@@ -87,3 +87,14 @@ test('never reads while the live scan runs, and off means off', async () => {
  assert.equal(await off.tick(), null); assert.equal(off.status().startedAt, null);
  assert.equal(GATE_PAPER_DEFAULTS.capitalKRW, 10_000_000);
 });
+
+test('a signal the real account skipped for its own money (no margin left, its day stop, too small) still reaches the paper account; other skips do not', async () => {
+ const sAt=start+2*H+30000,entryAt=Math.ceil(sAt/BAR)*BAR;
+ const f=fixture({priceAt:x=>x<entryAt?100:Math.min(103,100+(x-entryAt)/BAR)});
+ const skipped=(symbol,at,reason)=>sig(symbol,at,{entered:false,reason});
+ f.records.push(skipped('SOLUSDT',sAt,'ACCOUNT_MARGIN_RESERVE'),skipped('ETHUSDT',sAt+H,'SPREAD_TOO_WIDE'));
+ const a=f.mk(); await a.tick();
+ f.set(entryAt+4*H); const r=await a.tick();
+ assert.equal(r.signals.logged, 1, 'the margin-reserve skip is taken, the wide-spread skip is not');
+ assert.equal(r.trades, 1); assert.equal(r.recent[0].symbol, 'SOLUSDT');
+});

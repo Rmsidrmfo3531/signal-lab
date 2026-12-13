@@ -141,3 +141,9 @@ test('scalpReportFiles: the signal files read line by line give the same files, 
   assert.equal(Object.keys(got.files).length, 3);
   fs.rmSync(dir, {recursive: true, force: true});
 });
+
+test('the report names the machine: CPU count, load and memory (record only)', () => {
+  const m = new MemoryMonitor({});
+  const h = m.status().host;
+  assert.ok(h.cpus >= 1 && h.load.length === 3 && h.totalMB > 0 && h.freeMB >= 0);
+});
