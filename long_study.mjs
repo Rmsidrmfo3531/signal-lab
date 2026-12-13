@@ -24,9 +24,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import {spawn as nodeSpawn} from 'node:child_process';
 import {trendReader,detectSymbolSignals,btcDayConditions,CONDITIONS,kstDay,kstMidnight} from './long_backtest.mjs';
-import {prepareReplaySignal,simulateLadderReplay,replayBarRange,applyPortfolioRules,runExposureReplay,replayCapitalUSD} from './daily_backtest.mjs';
+import {prepareReplaySignal,simulateLadderReplay,atr1hFromBars,replayBarRange,applyPortfolioRules,runExposureReplay,replayCapitalUSD} from './daily_backtest.mjs';
 import {STUDY_DIMS,STUDY_CANDIDATES,baselineParams,studyConfig,studySelect,scoreParts,poolConfig} from './strategy_study.mjs';
 
 export const LONG_STUDY_VERSION=2;
@@ -40,6 +41,7 @@ export const LONG_STUDY_DEFAULTS=Object.freeze({
  startDay:'2020-01-01',
  holdoutFrom:'2025-01-01',
  chunkMonths:3,             // quarters (6: half years)
+ checkpointMs:60000,        // a chunk's finished settings are saved at most this often (restart goes on from there)
  universeSize:120,         // the live Gate scan's coin count (SCALP_GATE_UNIVERSE_SIZE, user 2026-12-13 "30위만 하면 의미가 없지 않나?")
  always:Object.freeze(['BTCUSDT','ETHUSDT']),
  minHistoryDays:10,        // days of 1d data in the month before, to be ranked
@@ -423,12 +425,17 @@ export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendA
   return {cfg,signals:studySelect(pool,cfg,{cooldownMs:O.cooldownMs}).signals};
  };
  let cacheKey=null,cache=new Map(),replays=0;
+ // ATR(1H) at a signal depends only on its coin's bars before it (atr1hFromBars), the same in every setting: worked out once.
+ const atrMemo=new Map();
  const replayOne=(s,cfg,k)=>{
   if(k!==cacheKey){cacheKey=k;cache=new Map()}
   const ck=`${s.key}|${s.sizeMult}`;
   if(cache.has(ck))return cache.get(ck);
   const b=barsFor(s,cfg);let r=null;
-  if(b&&b.length){r=simulateLadderReplay(s,b,cfg);replays++}
+  if(b&&b.length){
+   if(s.atr1hPct===undefined){const mk=`${s.symbol}|${s.at}`;let a=atrMemo.get(mk);if(a===undefined){a=atr1hFromBars(b,s.at);a=Number.isFinite(a)?a:null;atrMemo.set(mk,a)}s.atr1hPct=a}
+   r=simulateLadderReplay(s,b,cfg);replays++;
+  }
   if(r&&r.open&&r.exitAt<readCap-30*MIN)r.reason='DATA_END';
   cache.set(ck,r);return r;
  };
@@ -437,9 +444,17 @@ export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendA
  const order=specs.map(s=>({s,cfg:studyConfig(base,s.params)})).map(x=>({...x,k:replayKey(x.cfg,x.s.detect)}))
   .sort((a,b)=>(a.s.detect===b.s.detect?0:a.s.detect==='base'?-1:b.s.detect==='base'?1:a.s.detect<b.s.detect?-1:1)||(a.k<b.k?-1:a.k>b.k?1:0));
  let done=0,lastDetect=null;
+ // Checkpoint: the finished settings' series are saved along the way, so a restart (a deploy) goes on from there rather than
+ // replaying the whole chunk again. Keyed by the chunk and the exact settings, so a different list starts afresh.
+ const partFile=cacheDir?path.join(cacheDir,`partial-${crypto.createHash('sha1').update(JSON.stringify([chunk.id,specs.map(s=>[s.id,s.detect,s.params,s.filters||null]),groups,dayStops,exposure])).digest('hex').slice(0,16)}.json`):null;
+ const part=partFile?readJson(partFile,null):null;
+ if(part&&part.chunk===chunk.id&&part.series){Object.assign(series,part.series);Object.assign(groupSums,part.groupSums||{});Object.assign(counts,part.counts||{});replays=part.replays||0}
+ let savedAt=Date.now();
+ const savePart=()=>{if(!partFile)return;try{writeJson(partFile,{chunk:chunk.id,series,groupSums,counts,replays})}catch{}savedAt=Date.now()};
  for(const {s:spec,k} of order){
   if(lastDetect!==null&&spec.detect!==lastDetect&&lastDetect!=='base')pools.delete(lastDetect); // a variant's signals go once its settings are done
   lastDetect=spec.detect;
+  if(series[spec.id]){done++;continue}
   const {cfg,signals}=selectFor(spec);
   const rows=[];for(const s of signals){const r=replayOne(s,cfg,k);if(r)rows.push(r)}
   const taken=applyPortfolioRules(rows,cfg).rows;
@@ -449,8 +464,10 @@ export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendA
    const pairs=taken.map(r=>[bySig.get(`${r.symbol}|${r.direction}|${r.at}`),r]).filter(p=>p[0]);
    for(const g of GROUP_KEYS)sumGroups(groupSums,g,pairs);
   }
+  if(Date.now()-savedAt>=O.checkpointMs)savePart();
   if(++done%10===0){onProgress({phase:'REPLAY',chunk:chunk.id,done,of:order.length});await yieldFn()}
  }
+ savePart();
  cache=new Map();cacheKey=null;
  // Signal quality: every pool signal at the package's exits and one size, no portfolio limit.
  if(groups){
