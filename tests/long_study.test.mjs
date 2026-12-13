@@ -12,7 +12,7 @@ import {
   buildCombos, rankCorr, dayIndex, dayOfIndex, runLongStudy, LongStudyJob, LONG_STUDY_VERSION, LONG_STUDY_PAUSE_FILE, LONG_STUDY_FILE, PAUSE_EXIT_CODE,
 } from '../long_study.mjs';
 import {CompactBars, barColumns} from '../long_backtest.mjs';
-import {ladderReplayConfig} from '../daily_backtest.mjs';
+import {ladderReplayConfig, replaySpacing, atr1hFromBars} from '../daily_backtest.mjs';
 import {STUDY_DIMS, baselineParams} from '../strategy_study.mjs';
 import {scalpGateExecConfig} from '../gateio_scalp_adapter.mjs';
 import {SCALP_LIVE_CONFIRM_TOKEN} from '../scalp_executor.mjs';
@@ -327,4 +327,45 @@ test('the child script writes {ok:false, error} when it cannot run (no network u
   const r = spawnSync(process.execPath, [path.join(import.meta.dirname, '..', 'scripts', 'long-study.mjs'), input, output, path.join(dir, 'work')], {encoding: 'utf8', timeout: 60_000});
   assert.equal(r.status, 1);
   assert.deepEqual(JSON.parse(fs.readFileSync(output, 'utf8')), {ok: false, error: 'REPLAY_CONFIG_MISSING'});
+});
+
+test('a chunk restarted mid-replay (a deploy) goes on from its saved settings and ends with the same numbers', async () => {
+  const from = Date.parse('2026-03-01T00:00:00Z'), now = Date.parse('2026-08-10T03:00:00Z');
+  const {get} = fakeStudyBinance({symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'], from: from - 40 * D, to: now});
+  const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 2, randomSamples: 4, gapMs: 0, checkpointMs: 0});
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lsc-'));
+  const r = await runLongStudy({get, payload, workDir: dir, now});
+  const f = path.join(dir, 'chunk-2026H1.json'), whole = JSON.parse(fs.readFileSync(f, 'utf8'));
+  const cache = path.join(dir, 'cache', '2026H1');
+  const parts = fs.readdirSync(cache).filter(n => n.startsWith('partial-'));
+  assert.ok(parts.length >= 1, 'the finished settings are saved beside the bars');
+  // As if the server restarted halfway: the chunk file not written yet, half of the settings saved.
+  const pf = parts.map(n => path.join(cache, n)).find(p => JSON.parse(fs.readFileSync(p, 'utf8')).series.base);
+  const part = JSON.parse(fs.readFileSync(pf, 'utf8'));
+  const ids = Object.keys(part.series), keep = ids.slice(0, Math.ceil(ids.length / 2));
+  part.series = Object.fromEntries(keep.map(id => [id, part.series[id]]));
+  const mark = keep.at(-1), marked = [[0, 1, 2, 3, 4, 5, 6, 7]];
+  part.series[mark] = marked; // shows that the saved setting is taken as it is, not replayed again
+  fs.writeFileSync(pf, JSON.stringify(part));
+  fs.rmSync(f); fs.rmSync(path.join(dir, 'chunk-2026H1-s2.json'), {force: true});
+  const again = await runLongStudy({get, payload, workDir: dir, now: now + H});
+  const redo = JSON.parse(fs.readFileSync(f, 'utf8'));
+  const strip = o => JSON.stringify(o, (k, v) => (k === 'ms' || k === 'replays' ? undefined : v));
+  assert.deepEqual(redo.series[mark], marked);
+  redo.series[mark] = whole.series[mark];
+  assert.equal(strip(redo), strip(whole));
+  assert.ok(again.ok);
+});
+
+test('replaySpacing: an ATR worked out once (sig.atr1hPct) gives the same spacing as reading the bars again; null = no ATR', () => {
+  const cfg = ladderReplayConfig(gateCfg(), {name: 'gate'});
+  const t0 = Date.parse('2026-05-01T00:00:00Z');
+  let p = 100;
+  const bars = Array.from({length: 400}, (_, i) => { const o = p; p = p * (1 + Math.sin(i / 7) * 0.004); return {t: t0 + i * B, o, h: Math.max(o, p) * 1.002, l: Math.min(o, p) * 0.998, c: p, v: 1}; });
+  const sig = {at: t0 + 300 * B, symbol: 'SOLUSDT', direction: 'LONG'};
+  const lev = cfg.leverage || 10;
+  const plain = replaySpacing(sig, bars, cfg, lev);
+  assert.equal(plain.source, 'ATR_BARS');
+  assert.deepEqual(replaySpacing({...sig, atr1hPct: atr1hFromBars(bars, sig.at)}, bars, cfg, lev), plain);
+  assert.notEqual(replaySpacing({...sig, atr1hPct: null}, bars, cfg, lev).source, 'ATR_BARS');
 });

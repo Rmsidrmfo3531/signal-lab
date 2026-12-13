@@ -420,7 +420,8 @@ export function atr1hFromBars(bars,at){
 /** Spacing %: the executor's ladderSpacing on ATR(1H) from the bars, else the recorded spacing kept within today's floor and
  * cap, else the floor. */
 export function replaySpacing(sig,bars,cfg,lev){
- const atr=Array.isArray(bars)&&bars.length?atr1hFromBars(bars,sig.at):null;
+ // sig.atr1hPct: the same ATR worked out once by a caller that replays one signal many times (long study); null = none.
+ const atr=sig&&sig.atr1hPct!==undefined?sig.atr1hPct:Array.isArray(bars)&&bars.length?atr1hFromBars(bars,sig.at):null;
  if(Number.isFinite(atr)&&atr>0)return {pct:ladderSpacing({atrPct:atr,leverage:lev,finalLineRoePct:cfg.finalLineRoePct,minPct:cfg.spacingMinPct,atrMult:cfg.spacingAtrMult}).spacingPct,source:'ATR_BARS',atrPct:+atr.toFixed(4)};
  const capPct=cfg.finalLineRoePct>0?TRADER_LADDER.spacingCapShare*cfg.finalLineRoePct/lev:Infinity;
  const rec=pos(sig.recordedSpacingPct??sig.spacingPct??sig.plan?.spacingPct);
