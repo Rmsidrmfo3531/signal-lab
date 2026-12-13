@@ -372,3 +372,16 @@ test('replaySpacing: an ATR worked out once (sig.atr1hPct) gives the same spacin
   assert.deepEqual(replaySpacing({...sig, atr1hPct: atr1hFromBars(bars, sig.at)}, bars, cfg, lev), plain);
   assert.notEqual(replaySpacing({...sig, atr1hPct: null}, bars, cfg, lev).source, 'ATR_BARS');
 });
+
+test('studyStillPending: the Gate one-year check waits until the multi-year study is done or has given up',async()=>{
+ const {studyStillPending}=await import('../long_study.mjs');
+ assert.equal(studyStillPending({enabled:true,status:'RUNNING',attempts:1}),true);
+ assert.equal(studyStillPending({enabled:true,status:'NONE',attempts:0}),true);
+ assert.equal(studyStillPending({enabled:true,status:'PAUSED',attempts:1}),true);
+ assert.equal(studyStillPending({enabled:true,status:'INTERRUPTED',attempts:2}),true);
+ assert.equal(studyStillPending({enabled:true,status:'FAILED',attempts:1}),true);
+ assert.equal(studyStillPending({enabled:true,status:'FAILED',attempts:3}),false);
+ assert.equal(studyStillPending({enabled:true,status:'DONE',attempts:1}),false);
+ assert.equal(studyStillPending({enabled:false,status:'NONE'}),false);
+ assert.equal(studyStillPending(null),false);
+});

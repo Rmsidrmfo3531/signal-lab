@@ -786,6 +786,19 @@ export async function runLongStudy({get,payload,workDir,now=Date.now(),onProgres
  * child stops itself at a safe point when that window comes (exit 75: PAUSED, started again after it) and goes on from its
  * saved chunks; a server restart that kills it is INTERRUPTED. Only a real failure counts toward maxAttempts. The bar
  * cache goes when it is done. */
+/**
+ * True while the multi-year study still has work to do: it is on, not DONE, and has not given up
+ * (FAILED after its last try). Other heavy jobs (the Gate one-year check) wait on this.
+ * @param {{enabled?:boolean,status?:string,attempts?:number}|null|undefined} s LongStudyJob.status()
+ * @param {number} [maxAttempts]
+ */
+export function studyStillPending(s,maxAttempts=3){
+ if(!s||s.enabled===false)return false;
+ if(s.status==='DONE')return false;
+ if(s.status==='FAILED'&&(Number(s.attempts)||0)>=maxAttempts)return false;
+ return true;
+}
+
 export class LongStudyJob{
  constructor({directory,payload,script=path.join(path.dirname(new URL(import.meta.url).pathname),'scripts','long-study.mjs'),
   spawn=nodeSpawn,now=()=>Date.now(),log=()=>{},onDone=()=>{},enabled=true,maxAttempts=3,maxOldSpaceMb=768,setPriority=(pid,p)=>os.setPriority(pid,p),busy=()=>false}={}){
