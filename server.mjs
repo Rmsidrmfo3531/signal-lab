@@ -111,6 +111,7 @@ import {fetchBtcFundingByExchange} from './btc_funding.mjs';
 import {DailyBacktestScheduler,dailyBacktestView,ladderReplayConfig} from './daily_backtest.mjs';
 import {LongBacktestJob} from './long_backtest.mjs';
 import {LongStudyJob} from './long_study.mjs';
+import {GateHistoryJob} from './gate_history.mjs';
 import {gateRiskReplay} from './gate_risk_replay.mjs';
 import {MemoryMonitor,approxJsonBytes,sweepExpiredEntries} from './memory_monitor.mjs';
 import {buildCopyAnalytics,exportCopyTradesCSV} from './copy_analytics.mjs';
@@ -2536,7 +2537,22 @@ async function refreshGateReplay(){
  reportsDirty=true;
  if(reportsHour&&!reportsBusy)void uploadReport();
 }
+let gateHistory=null;
 if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
+ // A separate public Gate candle cache for the 365-day cross-venue study. No private inputs.
+ if(process.env.GATE_HISTORY!=='off'){
+  gateHistory=new GateHistoryJob({
+   directory:storage.dir,busy:()=>dailyBacktest?.running===true||longBacktest?.status?.().status==='RUNNING',
+   payload:()=>{const c=SCALP_GATE_EXEC;return {replay:ladderReplayConfig(c,{name:'gate'}),
+    detect:{settings:c.settings,zoneSignals:c.zoneSignals,zoneMinMovePct:c.zoneMinMovePct},
+    currentDayStopPct:c.dailyRealizedLossPct??10,size:c.universeSize}},
+   onDone:()=>{reportsDirty=true},
+  });
+  const historyTick=()=>{try{if(gateHistory.tick())reportsDirty=true}catch{console.warn('[GATE_HISTORY] unavailable')}};
+  setTimeout(historyTick,90_000).unref?.();
+  setInterval(historyTick,120_000).unref?.();
+  process.once('exit',()=>{try{gateHistory.stop()}catch{}});
+ }
  setTimeout(()=>{void refreshGateReplay()},12000).unref?.();
  setInterval(()=>{void refreshGateReplay()},6*3600000).unref?.();
 }
@@ -2606,6 +2622,7 @@ async function uploadReport(force=false){
   if(dailyBacktest)report.dailyBacktest=dailyBacktest.status();
   if(longBacktest)report.longBacktest=longBacktest.status();
   if(longStudy)report.longStudy=longStudy.status();
+  if(gateHistory)report.gateHistory=gateHistory.status();
   // 메모리 (2026-12-09): process memory, the last hour's peak, the main caches' sizes, the daily backtest's run peak.
   try{report.memory=memoryMonitor.status()}catch(e){console.warn('[REPORTS] memory',e.message)}
   // 급변 알림: count, fade / follow averages after costs by horizon, and the testnet scalp trades it triggered.
