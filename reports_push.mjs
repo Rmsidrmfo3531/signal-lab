@@ -23,7 +23,7 @@ export function tradeSummary(r){
 }
 
 // Events worth a look in the daily check (copy / scalp ledgers).
-const SERIOUS_EVENTS=new Set(['ERROR','STOP_NOT_SET','COPY_LOSS_LIMIT','DAILY_LOSS_LIMIT','EMERGENCY_CLOSE_FAILED','STOP_FAILED','ENTRY_OUTCOME_UNKNOWN','TARGET_FAILED','RECONCILE_ERROR']);
+const SERIOUS_EVENTS=new Set(['ERROR','STOP_NOT_SET','COPY_LOSS_LIMIT','DAILY_LOSS_LIMIT','EMERGENCY_CLOSE_FAILED','STOP_FAILED','ENTRY_OUTCOME_UNKNOWN','TARGET_FAILED','RECONCILE_ERROR','UNRESOLVED_STUCK','STALE_GHOST_CLEARED']);
 const num=v=>Number.isFinite(Number(v))&&v!==null&&v!==''?Math.round(Number(v)*1e4)/1e4:null;
 // A reason is kept as a short code or a short text cut at 80 characters (venue messages, never ids).
 const shortReason=v=>v==null?null:String(v).replace(/\d{9,}/g,'#').slice(0,80);

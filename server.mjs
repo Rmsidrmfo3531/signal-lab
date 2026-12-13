@@ -1103,8 +1103,17 @@ if(COPY.enabled){
  setInterval(()=>{void copyListenerHealth.check().catch(e=>console.warn('[COPY LISTENER]',e.message))},30000).unref?.();
 }
 setInterval(()=>{void readyCheck()},3600000).unref?.();setTimeout(()=>{void readyCheck()},180000).unref?.();
+// 고착 해소 (user 2026-12-13 20:38 "진행해", scalp_executor.mjs SCALP_STUCK_RULES): the stuck notice and the ghost clear are
+// sent once each to the allowed private chat (as the readiness / copy listener notices), whether TESTNET_ALERTS is on or not;
+// every other testnet scalp notice stays on the screen only. The real account sends them with its trade notices.
+const SCALP_STUCK_EVENTS=new Set(['UNRESOLVED_STUCK','STALE_GHOST_CLEARED']);
 function scalpNotice(e,{prefix=''}={}){
  if(e?.type==='CLOSED')try{reportsDirty=true}catch{} // the journal line follows within minutes; the report picks it up
+ if(SCALP_STUCK_EVENTS.has(e?.type)){
+  if(e.type==='STALE_GHOST_CLEARED')try{reportsDirty=true}catch{}
+  const text=scalpEventText(e);
+  if(text)try{void Promise.resolve(readyNotifier.send(prefix+text)).catch(err=>console.warn('[SCALP STUCK]',err?.message||err))}catch(err){console.warn('[SCALP STUCK]',err?.message||err)}
+ }
  if(!CONFIG.testnetAlerts)return;
  const body=scalpEventText(e);if(!body)return;const text=prefix+body;
  try{send('live-notice',{type:'SCALP_'+e.type,symbol:e.symbol??null,text,at:Date.now()})}catch{}
@@ -1147,7 +1156,7 @@ function copyNotice(e){
  if(e.mode==='LIVE'&&['SKIPPED','ADD_SKIPPED'].includes(e.type)&&accountAlerts&&!accountAlerts.shouldSendSkip(e))return;
  if(e.mode==='LIVE')void sendTradeTelegram(text,tradeAlertPriority(e.type));
 }
-const SCALP_LIVE_TG_EVENTS=new Set(['MANUAL_FIRST','MANUAL_PROTECT_HOLD','ARMED','DISARMED','OPENED','SCALE_IN_FILLED','PARTIAL_TAKE_PROFIT','CLOSED','EMERGENCY_ROE_STOP','MAX_HOLD_EXIT','STOP_FAILED','DAILY_LOSS_LIMIT','DAILY_LOSS_LIMIT_CLEARED','REARM_FAILED','EMERGENCY_CLOSE_FAILED','CANCEL_FAILED','CANCEL_PENDING_DROPPED']);
+const SCALP_LIVE_TG_EVENTS=new Set(['MANUAL_FIRST','MANUAL_PROTECT_HOLD','ARMED','DISARMED','OPENED','SCALE_IN_FILLED','PARTIAL_TAKE_PROFIT','CLOSED','EMERGENCY_ROE_STOP','MAX_HOLD_EXIT','STOP_FAILED','DAILY_LOSS_LIMIT','DAILY_LOSS_LIMIT_CLEARED','REARM_FAILED','EMERGENCY_CLOSE_FAILED','CANCEL_FAILED','CANCEL_PENDING_DROPPED','UNRESOLVED_STUCK','STALE_GHOST_CLEARED']);
 const SCALP_LIVE_FILL_EVENTS=new Set(['OPENED','SCALE_IN_FILLED','PARTIAL_TAKE_PROFIT','CLOSED']);
 function scalpLiveNotice(e){
  // When manualLedger is active on the real account, confirmed exchange-fill alerts (단타 | 신규 진입 · 추가 진입 · 부분 익절 · 전량 익절/손절)

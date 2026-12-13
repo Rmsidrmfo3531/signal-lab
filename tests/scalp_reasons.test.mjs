@@ -29,7 +29,10 @@ const NOT_REASONS=new Set(`REST BINGX_WS GATEIO GATE_SYNC_RECOVERED CONFIRM NON_
  PUMP_FADE_QUICK PUMP_QUICK
  BULLISH LISTING BEARISH
  CLOSE_CLEANUP CANCEL_PENDING_DROPPED UNEXPECTED_OPEN_ORDERS DAILY_LOSS_LIMIT_CLEARED REARM_FAILED
- MAKER`.split(/\s+/).filter(Boolean)); // MAKER: exit fill kind in the journal (exit.fills.kind, with MARKET / IOC / STOP / TP<n>)
+ MAKER
+ SYMBOL ESTIMATE_ONLY EXCHANGE_INCOME HTTP_408`.split(/\s+/).filter(Boolean)); // MAKER: exit fill kind in the journal (exit.fills.kind, with MARKET / IOC / STOP / TP<n>)
+// SYMBOL: an unresolved position's scope (stops its coin only); ESTIMATE_ONLY / EXCHANGE_INCOME: how a ghost's result is
+// settled; HTTP_408: the one 4xx answer not taken as a venue refusal (고착 해소, 2026-12-13).
 // Event types and close/delete refusals above use their own Korean text in notifications or dialogs.
 const envKeys=text=>new Set([...text.matchAll(/n\('([A-Z0-9_]+)'/g)].map(m=>m[1]));
 
