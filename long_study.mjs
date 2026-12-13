@@ -811,7 +811,9 @@ export class LongStudyJob{
  tick(){
   // No fixed night window any more (user 2026-12-13 "최대한 빠르게 진행해줘"): the child stops only while the nightly
   // backtest or the one-year replay actually runs, and starts again once it has finished.
-  if(this.child){let b=false;try{b=Boolean(this.busy())}catch{}if(b){try{fs.writeFileSync(this.pauseFile,'1')}catch{}return {started:false,reason:'PAUSING'}}}
+  if(this.child){let b=false;try{b=Boolean(this.busy())}catch{}if(b){try{fs.writeFileSync(this.pauseFile,'1')}catch{}return {started:false,reason:'PAUSING'}}
+   // The other job ended before the child reached a safe point: no stop left pending (it would only restart the child).
+   try{fs.rmSync(this.pauseFile,{force:true})}catch{}}
   const why=this.blockReason();if(why)return {started:false,reason:why};
   if(this.state.version!==LONG_STUDY_VERSION){
    this.state={version:LONG_STUDY_VERSION,status:'NONE',attempts:0,runs:0,result:null};

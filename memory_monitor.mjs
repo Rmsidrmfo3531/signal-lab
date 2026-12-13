@@ -7,6 +7,7 @@
 //   most once per probeMinMs (the report asks every 15 minutes) and never allowed to throw into the caller.
 // - approxJsonBytes: a rough size, sampled JSON length x count (the heap holds about 2-3x a JSON's length for parsed
 //   rows: 288 bytes per Binance kline row against 127 of JSON, measured on Node 22).
+import os from 'node:os';
 export const MEMORY_FIELDS=Object.freeze(['rss','heapUsed','heapTotal','external','arrayBuffers']);
 export const MEMORY_MONITOR_DEFAULTS=Object.freeze({sampleMs:60_000,windowMs:3_600_000,probeMinMs:60_000,maxSamples:240});
 const MB=1024*1024;
@@ -60,6 +61,10 @@ export function approxJsonBytes(items,{sample=5,count=null,maxItemChars=5_000_00
  return measured?Math.round(total/measured*n):null;
 }
 
+/** The machine (record only): CPU count, load and memory, so long jobs can be sized to it. */
+export function hostInfo(){
+ try{return {cpus:os.cpus().length,load:os.loadavg().map(x=>+x.toFixed(2)),totalMB:Math.round(os.totalmem()/1048576),freeMB:Math.round(os.freemem()/1048576)}}catch{return null}
+}
 export class MemoryMonitor{
  constructor({usage=process.memoryUsage,now=Date.now,sampleMs=MEMORY_MONITOR_DEFAULTS.sampleMs,windowMs=MEMORY_MONITOR_DEFAULTS.windowMs,
   probeMinMs=MEMORY_MONITOR_DEFAULTS.probeMinMs,maxSamples=MEMORY_MONITOR_DEFAULTS.maxSamples,setInterval:si=globalThis.setInterval,clearInterval:ci=globalThis.clearInterval}={}){
@@ -116,6 +121,7 @@ export class MemoryMonitor{
   return {at:cur.at,unit:'MB',sampleMs:this.sampleMs,windowMs:this.windowMs,startedAt:this.startedAt,uptimeMin:Math.round((cur.at-this.startedAt)/60000),
    current:sampleMb(cur),max1h:{...peakMb(peakOf(this.samples)),samples:this.samples.length},maxSinceStart:peakMb(this.sinceStart),
    caches:probes.sizes,cachesAt:probes.at,cachesMs:probes.ms,
+   host:hostInfo(),
    note:'approxBytes = 표본 JSON 길이 × 개수(힙은 JSON 길이의 약 2~3배). 기록 전용 — 매매 판단·캐시 내용에 영향 없음.',
    ...sections};
  }

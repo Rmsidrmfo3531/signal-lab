@@ -281,6 +281,9 @@ test('LongStudyJob: a niced child once per version; a pause or a restart is no t
   assert.ok(!fs.existsSync(flag));
   busyNow = true;
   assert.equal(job.tick().reason, 'PAUSING'); assert.ok(fs.existsSync(flag), 'pause flag written');
+  // The other job ends before the child stops (it only stops between chunks): the flag is taken back, the child goes on.
+  busyNow = false; assert.equal(job.tick().reason, 'RUNNING'); assert.ok(!fs.existsSync(flag), 'stale pause flag cleared');
+  busyNow = true; assert.equal(job.tick().reason, 'PAUSING'); assert.ok(fs.existsSync(flag));
   spawned[0].c.emit('exit', PAUSE_EXIT_CODE, null);
   assert.equal(job.status().status, 'PAUSED'); assert.equal(job.status().attempts, 0);
   assert.equal(job.tick().reason, 'OTHER_JOB');
