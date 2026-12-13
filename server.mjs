@@ -1644,6 +1644,15 @@ async function runRealPanicFlat(confirm){
     openCount:Array.isArray(v?.venuePositions)?v.venuePositions.length:0,
    });
   }catch(e){console.warn('[ALERTS DAILY]',e.message)}
+  // Gate.io 하루 손익 at 00:00 KST (user 2026-12-13 "자정마다 단타로 얼마나 벌었고 수동으로 얼마를 벌었고 총 얼마나
+  // 벌었는지"): 단타 / 수동 / 합계 of the day just ended to the trade Telegram, after a fresh read of Gate's account book.
+  // Read only: positions and orders, manual ones above all, are never touched.
+  try{
+   if(gateDailyPnl&&scalpGateExec)await accountAlerts.checkGateDailyReport({
+    scalpClosed:scalpGateExec.store.closed,manualClosed:gateManualLedger?.store.closed??[],
+    daily:gateDailyPnl.status(),refresh:when=>gateDailyPnl.afterClose(when),
+   });
+  }catch(e){console.warn('[ALERTS GATE DAILY]',e.message)}
   finally{dailyBusy=false}
  };
  cvdSrMonitor=new CvdSrAlertMonitor({
