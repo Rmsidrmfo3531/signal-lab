@@ -2554,7 +2554,7 @@ if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
    directory:storage.dir,busy:()=>dailyBacktest?.running===true||longBacktest?.status?.().status==='RUNNING',
    payload:()=>{const c=SCALP_GATE_EXEC;return {replay:ladderReplayConfig(c,{name:'gate'}),
     detect:{settings:c.settings,zoneSignals:c.zoneSignals,zoneMinMovePct:c.zoneMinMovePct},
-    currentDayStopPct:c.dailyRealizedLossPct??10,size:c.universeSize}},
+    currentDayStopPct:c.dailyRealizedLossPct??10,maxTotalMarginPct:c.maxTotalMarginPct,size:c.universeSize}},
    onDone:()=>{reportsDirty=true},
   });
   const historyTick=()=>{try{if(gateHistory.tick())reportsDirty=true}catch{console.warn('[GATE_HISTORY] unavailable')}};
@@ -2631,7 +2631,11 @@ async function uploadReport(force=false){
   if(dailyBacktest)report.dailyBacktest=dailyBacktest.status();
   if(longBacktest)report.longBacktest=longBacktest.status();
   if(longStudy)report.longStudy=longStudy.status();
-  if(gateHistory)report.gateHistory=gateHistory.status();
+  if(gateHistory){
+   report.gateHistory=gateHistory.status();
+   const study=gateHistory.reportFile();
+   if(study&&gateExport?.files)gateExport.files['scalp-gate/annual-study.json']=study;
+  }
   // 메모리 (2026-12-09): process memory, the last hour's peak, the main caches' sizes, the daily backtest's run peak.
   try{report.memory=memoryMonitor.status()}catch(e){console.warn('[REPORTS] memory',e.message)}
   // 급변 알림: count, fade / follow averages after costs by horizon, and the testnet scalp trades it triggered.

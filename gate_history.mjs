@@ -10,11 +10,12 @@ import {gzipSync,gunzipSync} from 'node:zlib';
 import {setTimeout as wait} from 'node:timers/promises';
 import {GATEIO_HOST,startSpacedQueue} from './gateio_market.mjs';
 import {normalizeGateContract} from './venue_market_data.mjs';
+import {checkArchiveOverlap} from './gate_archives.mjs';
 import {gateKlineRows,isCoinSymbol,VENUE_INTERVAL_MS} from './venue_charts.mjs';
 import {readLimitedJSON} from './bingx_market.mjs';
 
 export const DAY=86_400_000, BAR=300_000, KST=9*3600_000;
-export const HISTORY_VERSION=1;
+export const HISTORY_VERSION=2;
 const PAGE=1998,MiB=1024**2;
 const stable=new Set('USDC FDUSD TUSD BUSD USDP DAI USDE EUR PYUSD USD1 RLUSD XUSD BFUSD USDS AEUR'.split(' '));
 const month=t=>new Date(t).toISOString().slice(0,7);
@@ -105,7 +106,16 @@ export async function gatePage(get,asset,interval,from,to){
  const ms=VENUE_INTERVAL_MS[interval];
  if(!ms||from%ms||to%ms||!(to>from)||to-from>2000*ms)throw Error('RANGE_INVALID');
  // Gate's from/to are inclusive seconds. limit and range must not be combined.
- const raw=await get('candlesticks',{contract:asset.contract,interval,from:from/1000,to:to/1000-1});
+ const query=(a,b)=>get('candlesticks',{contract:asset.contract,interval,from:a/1000,to:b/1000-1});
+ const rest=async(a,b)=>{
+  try{return await query(a,b)}catch(e){
+   if(e?.code!=='HTTP_400'||b-a<=950*ms)throw e;
+   const rows=[];
+   for(let t=a;t<b;t+=950*ms)rows.push(...await query(t,Math.min(b,t+950*ms)));
+   return rows;
+  }
+ };
+ const raw=get.archive?await get.archive.range(asset.contract,interval,from,to,rest):await rest(from,to);
  if(!Array.isArray(raw)||raw.some(k=>!k||k.t==null||k.t===''||!Number.isInteger(+k.t)||+k.t<0||![k.o,k.h,k.l,k.c].every(v=>+v>0)))throw Error('HISTORY_SCHEMA');
  const rows=gateKlineRows(raw.map(k=>k.sum==null||k.sum===''||(Number(k.sum)===0&&Number(k.v)>0)?{...k,sum:undefined}:k),interval,{multiplier:asset.multiplier});
  if(!rows)throw Error('HISTORY_NUMERIC');
@@ -169,10 +179,14 @@ export async function collectGateHistory({dir,get=gateReader(),window=historyWin
  const assets=readCache(listFile)??gateInstruments(await get('contracts'));
  if(!fs.existsSync(listFile))saveCache(listFile,assets);
  const by=new Map(assets.map(a=>[a.symbol,a]));
+ if(get.archive?.file){
+  stats.overlap=[];
+  for(const s of ['BTCUSDT','ETHUSDT'])if(by.has(s))stats.overlap.push(await checkArchiveOverlap(get,by.get(s),window.to));
+ }
  let last=-Infinity,consecutive=0;
  function progress(phase,done,total,extra={},force=false){
   if(force||now()-last>=15_000){
-   last=now();onProgress({phase,done,total,...stats,cacheMiB:Math.ceil(cache.bytes/MiB),...extra});
+   last=now();onProgress({phase,done,total,...stats,cacheMiB:Math.ceil(cache.bytes/MiB),archive:get.archive?.stats,...extra});
   }
  }
  async function load(page){
@@ -185,6 +199,7 @@ export async function collectGateHistory({dir,get=gateReader(),window=historyWin
    consecutive=0;
   }catch(e){
    const k=errorCode(e);stats.failed++;stats.errors[k]=(stats.errors[k]||0)+1;
+   progress('RETRY',stats.failed,60,{symbol:page.symbol,interval:page.interval,first:page.start,reason:k},true);
    if(++consecutive>=8||stats.failed>=60)throw e;
    return null;
   }
@@ -214,18 +229,24 @@ export async function collectGateHistory({dir,get=gateReader(),window=historyWin
  let bars=0,observed=0,expected=0;
  for(const s of segments)expected+=(s.to-s.from)/BAR;
  const tasks=segments.flatMap(s=>historyPages(s).map(p=>({p,s})));
+ const gaps=[];
  progress('5M',0,tasks.length,{bars,observed,expected},true);
  await mapInPairs(tasks,async({p,s})=>{
   const rows=await load(p);
+  if(!rows)gaps.push(p);
   if(rows){bars+=rows.length;for(const r of rows)if(r[0]>=s.from&&r[0]<s.to)observed++}
   progress('5M',++done,tasks.length,{bars,observed,expected});
  });
  progress('5M',done,tasks.length,{bars,observed,expected},true);
- if(stats.failed)throw Object.assign(Error('PAGES_INCOMPLETE'),{code:'PAGES_INCOMPLETE'});
+ // Retain a small number of individually unavailable markets as explicit, uncached gaps.
+ // The next run may recover those pages; a missing page is never filled at yesterday's price.
+ if(stats.failed&&(!gaps.length||gaps.some(p=>p.symbol==='BTCUSDT')||gaps.length>Math.ceil(tasks.length*.01)))throw Object.assign(Error('PAGES_INCOMPLETE'),{code:'PAGES_INCOMPLETE'});
+ manifest.gaps=gaps;
+ saveCache(path.join(dir,'universe.json'),manifest);
  if(!observed)throw Error('NO_FIVE_MINUTE_DATA');
  const coverage={...stats,universeSource:'GATE_CONTRACT_SNAPSHOT',assets:assets.length,inactiveKnown:assets.filter(a=>!a.liveNow).length,
   symbols:new Set(segments.map(x=>x.symbol)).size,months:months.length,pages:done,bars,observed,expected,
-  missing:expected-observed,coveragePct:+(100*observed/expected).toFixed(3),cacheMiB:Math.ceil(cache.bytes/MiB)};
+  archive:get.archive?{...get.archive.stats}:null,missing:expected-observed,coveragePct:+(100*observed/expected).toFixed(3),cacheMiB:Math.ceil(cache.bytes/MiB)};
  saveCache(path.join(dir,'coverage.json'),coverage);
  return {coverage,manifest,assets};
 }
@@ -244,6 +265,14 @@ export class GateHistoryJob{
  }
  save(){saveCache(this.file,this.state)}
  status(){return this.enabled?{...this.state}:{status:'OFF'}}
+ reportFile(){
+  if(!this.enabled||this.state.status!=='DONE'||!this.dir)return null;
+  try{
+   const p=path.join(this.dir,'study.json');
+   if(fs.statSync(p).size>4*MiB)return null;
+   return fs.readFileSync(p,'utf8');
+  }catch{return null}
+ }
  tick(){
   if(!this.enabled||!this.dir||this.state.status==='DONE'||this.state.failures>=4)return false;
   if(this.busy()){
@@ -255,8 +284,8 @@ export class GateHistoryJob{
   const output=path.join(this.dir,'result.json');
   fs.rmSync(this.flag,{force:true});fs.rmSync(output,{force:true});
   this.state.window??=historyWindow(this.now());
-  const {replay,detect,size,currentDayStopPct}=this.payload();
-  saveCache(path.join(this.dir,'input.json'),{window:this.state.window,replay,detect,size,currentDayStopPct});
+  const {replay,detect,size,currentDayStopPct,maxTotalMarginPct}=this.payload();
+  saveCache(path.join(this.dir,'input.json'),{window:this.state.window,replay,detect,size,currentDayStopPct,maxTotalMarginPct});
   this.state.status='RUNNING';this.state.startedAt??=this.now();this.state.error=null;
   this.save();
   let child;
@@ -284,7 +313,13 @@ export class GateHistoryJob{
    buf+=chunk;
    let idx;while((idx=buf.indexOf('\n'))>=0){
     const line=buf.slice(0,idx);buf=buf.slice(idx+1);
-    try{this.state.progress={...JSON.parse(line),at:this.now()}}catch{}
+    try{
+     const prev=this.state.progress,at=this.now();
+     this.state.progress={...JSON.parse(line),at};
+     if(prev?.phase!==this.state.progress.phase||at-(this.lastPing||0)>10*60_000){
+      this.lastPing=at;this.save();this.onDone();
+     }
+    }catch{}
    }
    if(buf.length>8192)buf='';
   });
