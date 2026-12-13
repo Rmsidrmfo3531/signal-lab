@@ -1,0 +1,192 @@
+// Gate 가상 단타 (user 2026-12-14 00:36 KST "Gate 테스트넷에 말고 본넷에 가상으로 천만원을 기준의 달러가 있다고 가정하고
+// 가상 매매를 할 수 있나", "실계좌와 절대로 혼합되어선 안되고 칸도 따로 만들어줘"): a paper account on Gate mainnet public
+// prices. It takes the signals the live Gate scan logs from its start on (entered ones and the ones skipped only for an
+// account reason), runs them with the live Gate package (ladder, exits, limits, 10 % day stop) on Gate public 5m candles,
+// and sizes them on ₩10,000,000 in dollars at the rate read once at its start.
+// Separate from the real account by construction: no key, no order client, no live ledger, balance or day-stop input; its
+// own state file; nothing here is read by an order, a sizing or a safety decision. Off: GATE_PAPER=off.
+import fs from 'node:fs';
+import path from 'node:path';
+import {ladderReplayConfig,selectReplaySignals,normalizeBars,replayCapitalUSD,runExposureReplay,curveDays,curveDrawdownUSD} from './daily_backtest.mjs';
+import {eligibleGateSignals} from './gate_risk_replay.mjs';
+
+export const GATE_PAPER_VERSION=1;
+export const GATE_PAPER_FILE='gate-paper.json';
+export const GATE_PAPER_BARS_FILE='gate-paper-bars.json';
+export const GATE_PAPER_DEFAULTS=Object.freeze({
+ capitalKRW:10_000_000,
+ dayStopPct:10,        // the live Gate day stop (Sung 2026-12-13 "10% 그대로")
+ readGapMs:1100,       // one Gate candle read at a time, about one a second, never while the live scan runs
+ maxReadsPerTick:20,
+ preBarsMs:21*3600000, // ATR(1H) for the ladder spacing reads the 20 hours before a signal
+ maxSignals:20000,
+});
+const BAR=300000,HOUR=3600000,MIN=60000;
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const kstDay=t=>new Date(t+9*HOUR).toISOString().slice(0,10);
+const r2=v=>Number.isFinite(v)?+v.toFixed(2):null;
+const r0=v=>Number.isFinite(v)?Math.round(v):null;
+function readJson(f,d){try{return JSON.parse(fs.readFileSync(f,'utf8'))}catch{return d}}
+function writeJson(f,v){const tmp=f+'.tmp';fs.writeFileSync(tmp,JSON.stringify(v));fs.renameSync(tmp,f)}
+
+/** KRW per USD from public reference-rate sources (no key), the first that answers: {rate, source, at} or null. */
+export async function fetchKrwPerUsd({fetchFn=globalThis.fetch,timeoutMs=10000,now=Date.now}={}){
+ const sources=[
+  ['open.er-api.com','https://open.er-api.com/v6/latest/USD',j=>j?.rates?.KRW],
+  ['frankfurter.app','https://api.frankfurter.app/latest?from=USD&to=KRW',j=>j?.rates?.KRW],
+ ];
+ for(const [source,url,pick] of sources){
+  const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),timeoutMs);
+  try{
+   const res=await fetchFn(url,{signal:ctrl.signal,headers:{'User-Agent':'SignalLab/1.0','Accept':'application/json'}});
+   if(!res?.ok)continue;
+   const rate=Number(pick(await res.json()));
+   if(rate>500&&rate<5000)return {rate:+rate.toFixed(2),source,at:now()};
+  }catch{}finally{clearTimeout(timer)}
+ }
+ return null;
+}
+
+/** The longest a trade of this package can stay open after its entry (ms), with a margin for the runner. */
+const holdSpanMs=cfg=>(Math.max(Number(cfg.maxHoldMin)||0,Number(cfg.fullStepMaxHoldMin)||0)+(Number(cfg.runnerMaxHoldMin)||0)+60)*MIN;
+
+/**
+ * One replay of the paper account: the selected signals (entry at the next Gate 5m open), the live package and day stop on
+ * the normalized capital, every dollar figure scaled to capitalUSD (sizes follow the start capital; no compounding).
+ * bars: Map symbol -> [{t,o,h,l,c}] (closed Gate bars); rates: Map symbol -> Gate taker rate.
+ */
+export function paperRun({config,signals,bars,rates,capitalUSD,krwPerUsd,startedAt,end,dayStopPct=GATE_PAPER_DEFAULTS.dayStopPct,capitalKRW=null}){
+ const cfg=ladderReplayConfig(config,{name:'gate-paper'}),C0=replayCapitalUSD(cfg)??100,k=capitalUSD/C0;
+ const sel=selectReplaySignals(signals,cfg,{maxSignals:GATE_PAPER_DEFAULTS.maxSignals});
+ const usable=[];let waiting=0,missing=0;
+ for(const s of sel.signals){
+  const at=Math.ceil(s.at/BAR)*BAR,rows=bars.get(s.symbol);
+  if(at+BAR>end){waiting++;continue}
+  const entry=rows?.find(b=>b.t===at)?.o;
+  if(!entry||!(rates.get(s.symbol)>0)){missing++;continue}
+  usable.push({...s,entry,at});
+ }
+ const run=runExposureReplay(usable,bars,cfg,{rule:{dayStopPct},capitalUSD:C0,now:end,
+  configForSignal:sig=>({...cfg,takerRate:rates.get(sig.symbol)})});
+ const usd=v=>r2(v*k),krw=v=>r0(v*k*krwPerUsd);
+ const rows=run.rows.filter(Boolean);
+ // A trade still running at the last closed bar is a position; one whose bars stopped early (DATA_END) is left out.
+ const positions=rows.filter(r=>r.open&&r.reason==='OPEN');
+ const closed=rows.filter(r=>!r.open&&r.reason!=='OPEN'&&r.reason!=='DATA_END');
+ const realized=closed.reduce((a,r)=>a+r.net,0),unreal=positions.reduce((a,r)=>a+r.net,0);
+ const wins=closed.filter(r=>r.net>0).length;
+ const equity=C0+realized+unreal;
+ const days=curveDays(run.curve,C0,kstDay(startedAt),kstDay(end-1)).map(d=>({day:d.day,pnlUSD:usd(d.changeUSD),pnlKRW:krw(d.changeUSD),pct:d.pct}));
+ const dd=curveDrawdownUSD(run.curve,C0);
+ let peak=C0,mddPct=0;for(const p of run.curve){if(p.eq>peak)peak=p.eq;const x=(p.eq-peak)/peak*100;if(x<mddPct)mddPct=x}
+ const trade=r=>({symbol:r.symbol,direction:r.direction,at:r.at,exitAt:r.open?null:r.exitAt,reason:r.reason,grade:r.grade,score:r.score,
+  steps:`${r.filled}/${r.stepsPlanned}`,marginUSD:usd(r.marginUSD),pnlUSD:usd(r.net),pnlKRW:krw(r.net),feeUSD:usd(r.feeUSD),fundingUSD:usd(r.fundingUSD),leverage:r.leverage,holdMin:r.holdMin});
+ return {
+  asOf:end,capitalUSD:r2(capitalUSD),capitalKRW:capitalKRW??r0(capitalUSD*krwPerUsd),
+  equityUSD:usd(equity),equityKRW:(capitalKRW??r0(capitalUSD*krwPerUsd))+krw(realized+unreal),pnlUSD:usd(realized+unreal),pnlKRW:krw(realized+unreal),pnlPct:r2((realized+unreal)/C0*100),
+  realizedUSD:usd(realized),unrealizedUSD:usd(unreal),
+  trades:closed.length,wins,winRate:closed.length?r2(wins/closed.length*100):null,
+  maxDrawdownUSD:usd(dd),maxDrawdownPct:r2(mddPct),
+  stopDays:(run.stopDays||[]).map(d=>d.day),skipped:run.skipped,
+  signals:{logged:signals.length,selected:sel.signals.length,waiting,missingBars:missing,replayed:usable.length},
+  positions:positions.map(trade),recent:closed.slice(-40).reverse().map(trade),days,
+ };
+}
+
+export class GatePaperAccount{
+ constructor({directory,config,records,confirmed=()=>[],market,isBusy=()=>false,fetchFn=globalThis.fetch,now=()=>Date.now(),wait=sleep,
+  log=()=>{},enabled=true,capitalKRW=GATE_PAPER_DEFAULTS.capitalKRW,krwPerUsd=null}={}){
+  Object.assign(this,{directory,config,records,confirmed,market,isBusy,fetchFn,now,wait,log,enabled,capitalKRW});
+  this.fixedRate=Number(krwPerUsd)>500&&Number(krwPerUsd)<5000?Number(krwPerUsd):null;
+  this.file=directory?path.join(directory,GATE_PAPER_FILE):null;
+  this.barsFile=directory?path.join(directory,GATE_PAPER_BARS_FILE):null;
+  this.running=false;
+  const s=this.file?readJson(this.file,null):null;
+  this.state=s&&s.version===GATE_PAPER_VERSION?s:{version:GATE_PAPER_VERSION,startedAt:null,capitalKRW:capitalKRW,fx:null,capitalUSD:null,signals:[],result:null,error:null,lastRunAt:null};
+ }
+ save(){if(this.file)try{writeJson(this.file,this.state)}catch(e){this.log('[GATE_PAPER] save',e.message)}}
+ loadBars(){const raw=this.barsFile?readJson(this.barsFile,{}):{};const m=new Map();for(const [s,list] of Object.entries(raw||{}))m.set(s,normalizeBars(list));return m}
+ saveBars(m){if(!this.barsFile)return;const o={};for(const [s,list] of m)o[s]=list.map(b=>[b.t,b.o,b.h,b.l,b.c]);try{writeJson(this.barsFile,o)}catch(e){this.log('[GATE_PAPER] bars',e.message)}}
+ /** Starts the account once: reads the rate (or GATE_PAPER_KRW_PER_USD) and fixes the start capital in dollars. */
+ async ensureStarted(){
+  if(this.state.startedAt)return true;
+  const fx=this.fixedRate?{rate:this.fixedRate,source:'GATE_PAPER_KRW_PER_USD',at:this.now()}:await fetchKrwPerUsd({fetchFn:this.fetchFn,now:this.now});
+  if(!fx){this.state.error='FX_UNAVAILABLE';this.save();return false}
+  this.state={...this.state,startedAt:this.now(),fx,capitalKRW:this.capitalKRW,capitalUSD:+(this.capitalKRW/fx.rate).toFixed(2),error:null};
+  this.save();this.log(`[GATE_PAPER] 시작 ₩${this.capitalKRW.toLocaleString('en-US')} = $${this.state.capitalUSD} (1달러 ${fx.rate}원, ${fx.source})`);
+  return true;
+ }
+ /** New eligible scan-log rows since the start, kept in the account's own list (the log rotates; this list does not). */
+ collect(end){
+  const have=new Set(this.state.signals.map(r=>[r.symbol,r.direction,r.barAt||r.at].join('|')));
+  const rows=eligibleGateSignals(this.records()||[],{from:this.state.startedAt,to:end,confirmed:this.confirmed()||[]});
+  let added=0;
+  for(const r of rows){const key=[r.symbol,r.direction,r.barAt||r.at].join('|');
+   if(have.has(key)){const i=this.state.signals.findIndex(x=>[x.symbol,x.direction,x.barAt||x.at].join('|')===key);if(i>=0&&r.entered&&!this.state.signals[i].entered)this.state.signals[i]=r;continue}
+   have.add(key);this.state.signals.push(r);added++}
+  this.state.signals.sort((a,b)=>a.at-b.at);
+  return added;
+ }
+ /** Reads the Gate candles each signal's window still lacks (oldest need first, a few a tick, never during the live scan). */
+ async readBars(bars,end,cfg){
+  const span=holdSpanMs(cfg),need=new Map();
+  for(const s of this.state.signals){
+   const from=Math.floor((s.at-GATE_PAPER_DEFAULTS.preBarsMs)/BAR)*BAR,to=Math.min(end,Math.ceil(s.at/BAR)*BAR+span);
+   const list=bars.get(s.symbol)||[],first=list[0]?.t??Infinity,last=list.at(-1)?.t??-Infinity;
+   if(first<=from&&last+BAR>=to)continue;
+   const x=need.get(s.symbol);
+   const want=last>=from&&first<=from?last:from;
+   if(!x||want<x)need.set(s.symbol,want);
+  }
+  let reads=0,failed=0;
+  await this.market.loadContracts?.();
+  for(const [symbol,from] of [...need].sort((a,b)=>a[1]-b[1])){
+   if(reads>=GATE_PAPER_DEFAULTS.maxReadsPerTick)break;
+   for(let n=0;n<60&&this.isBusy();n++)await this.wait(1000);
+   if(this.isBusy())break;
+   if(reads)await this.wait(GATE_PAPER_DEFAULTS.readGapMs);
+   reads++;
+   try{
+    const limit=Math.min(2000,Math.ceil((end-from)/BAR)+2);
+    const rows=normalizeBars(await this.market.klines(symbol,'5m',limit)).filter(b=>b.t%BAR===0&&b.t+BAR<=end&&b.l>0&&b.l<=Math.min(b.o,b.c)&&b.h>=Math.max(b.o,b.c));
+    const m=new Map((bars.get(symbol)||[]).map(b=>[b.t,b]));for(const b of rows)m.set(b.t,b);
+    bars.set(symbol,[...m.values()].sort((a,b)=>a.t-b.t));
+   }catch(e){failed++;if(e?.code==='HTTP_429'||e?.status===429)break}
+  }
+  return {reads,failed};
+ }
+ /** Keeps only the candles some signal's window uses. */
+ prune(bars,cfg){
+  const span=holdSpanMs(cfg),wins=new Map();
+  for(const s of this.state.signals){const a=s.at-GATE_PAPER_DEFAULTS.preBarsMs-BAR,b=s.at+span+BAR;(wins.get(s.symbol)||wins.set(s.symbol,[]).get(s.symbol)).push([a,b])}
+  for(const [sym,list] of bars){const w=wins.get(sym);if(!w){bars.delete(sym);continue}bars.set(sym,list.filter(x=>w.some(([a,b])=>x.t>=a&&x.t<=b)))}
+ }
+ async tick(){
+  if(!this.enabled||this.running)return null;
+  this.running=true;
+  try{
+   if(!(await this.ensureStarted()))return null;
+   const end=Math.floor(this.now()/BAR)*BAR,cfg=ladderReplayConfig(this.config(),{name:'gate-paper'});
+   this.collect(end-2*BAR);
+   const bars=this.loadBars();
+   const io=await this.readBars(bars,end,cfg);
+   this.prune(bars,cfg);this.saveBars(bars);
+   const rates=new Map();
+   for(const s of new Set(this.state.signals.map(x=>x.symbol))){const v=Number(this.market.rawContracts?.get?.(s)?.taker_fee_rate);if(v>0&&v<0.01)rates.set(s,v)}
+   this.state.result=paperRun({config:this.config(),signals:this.state.signals,bars,rates,capitalUSD:this.state.capitalUSD,krwPerUsd:this.state.fx.rate,
+    startedAt:this.state.startedAt,end,dayStopPct:GATE_PAPER_DEFAULTS.dayStopPct,capitalKRW:this.state.capitalKRW});
+   this.state.result.reads=io;
+   this.state.lastRunAt=this.now();this.state.error=null;
+   this.save();
+   return this.state.result;
+  }catch(e){this.state.error=String(e?.code||e?.message||'PAPER_FAILED').slice(0,80);this.save();this.log('[GATE_PAPER]',e?.message);return null}
+  finally{this.running=false}
+ }
+ /** For the screen and latest.json: no key, no live-account figure. */
+ status(){
+  const s=this.state;
+  return {venue:'GATEIO',kind:'PAPER',enabled:this.enabled,version:s.version,startedAt:s.startedAt,capitalKRW:s.capitalKRW,
+   fx:s.fx,capitalUSD:s.capitalUSD,lastRunAt:s.lastRunAt,error:s.error,result:s.result,
+   basis:'Gate 본넷 공개 5분봉 · 실계좌 Gate 단타와 같은 신호·조건 · 다음 5분봉 시가 체결 가정 · 실제 주문 없음'};
+ }
+}

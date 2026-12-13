@@ -1,0 +1,89 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {GatePaperAccount,fetchKrwPerUsd,GATE_PAPER_FILE,GATE_PAPER_DEFAULTS} from '../gate_paper.mjs';
+import {scalpGateExecConfig} from '../gateio_scalp_adapter.mjs';
+import {ladderReplayConfig,replayCapitalUSD} from '../daily_backtest.mjs';
+
+const BAR=300000,H=3600000;
+const config=scalpGateExecConfig({SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:'REAL_MONEY_SCALP'});
+const start=Date.parse('2026-12-13T15:00:00Z'); // 00:00 KST
+const sig=(symbol,at,extra={})=>({kind:'MOVE_REVERSAL',at,barAt:Math.floor(at/BAR)*BAR,entered:true,symbol,score:{score:85},plan:{entry:100},direction:'LONG',...extra});
+const okJson=j=>({ok:true,json:async()=>j});
+function bars(from,to,priceAt){const out=[];for(let x=from;x<to;x+=BAR){const p=priceAt(x),q=priceAt(x+BAR);out.push([x,p,Math.max(p,q)*1.001,Math.min(p,q)*0.999,q])}return out}
+function fixture({dir=fs.mkdtempSync(path.join(os.tmpdir(),'gp-')),records=[],priceAt=()=>100}={}){
+ const calls=[];let now=start+60000,busy=false;
+ const raw={loadContracts:async()=>{calls.push('loadContracts')},rawContracts:new Map([['SOLUSDT',{taker_fee_rate:'0.0005'}],['ETHUSDT',{taker_fee_rate:'0.0005'}]]),
+  klines:async(s,iv,n)=>{calls.push(`klines:${s}`);assert.equal(iv,'5m');assert.ok(n<=2000);const end=Math.floor(now/BAR)*BAR;return bars(end-n*BAR,end+BAR,priceAt)}};
+ // Any other property the account touches (an order, a balance, a position) fails the test.
+ const market=new Proxy(raw,{get(o,k){if(!(k in o))throw Error('touched '+String(k));return o[k]}});
+ const fetchFn=async url=>url.includes('er-api')?okJson({rates:{KRW:1350}}):okJson({});
+ const mk=(o={})=>new GatePaperAccount({directory:dir,config:()=>config,records:()=>records,market,fetchFn,now:()=>now,wait:async()=>{},isBusy:()=>busy,...o});
+ return {dir,calls,mk,records,set:x=>{now=x},busy:b=>{busy=b}};
+}
+
+test('the KRW rate: the first source that answers, else the next, else none', async () => {
+ assert.deepEqual((await fetchKrwPerUsd({fetchFn:async u=>okJson({rates:{KRW:1351.2}}),now:()=>5})), {rate:1351.2,source:'open.er-api.com',at:5});
+ const r=await fetchKrwPerUsd({fetchFn:async u=>u.includes('er-api')?{ok:false}:okJson({rates:{KRW:1349}}),now:()=>5});
+ assert.equal(r.source,'frankfurter.app'); assert.equal(r.rate,1349);
+ assert.equal(await fetchKrwPerUsd({fetchFn:async()=>{throw Error('down')}}), null);
+ assert.equal(await fetchKrwPerUsd({fetchFn:async()=>okJson({rates:{KRW:3}})}), null, 'an absurd rate is refused');
+});
+
+test('₩10,000,000 at the start rate; no rate -> nothing read and the start waits', async () => {
+ const f=fixture();
+ const none=f.mk({fetchFn:async()=>{throw Error('down')}});
+ assert.equal(await none.tick(), null);
+ assert.equal(none.status().error, 'FX_UNAVAILABLE'); assert.equal(none.status().startedAt, null); assert.deepEqual(f.calls, []);
+ const a=f.mk(); await a.tick();
+ const s=a.status();
+ assert.equal(s.capitalKRW, 10_000_000); assert.equal(s.fx.rate, 1350); assert.equal(s.capitalUSD, 7407.41);
+ assert.equal(s.kind, 'PAPER'); assert.equal(s.result.equityKRW, 10_000_000); assert.equal(s.result.trades, 0);
+ const fixed=fixture().mk({krwPerUsd:1400}); await fixed.tick();
+ assert.equal(fixed.status().fx.source, 'GATE_PAPER_KRW_PER_USD'); assert.equal(fixed.status().capitalUSD, 7142.86);
+});
+
+test('signals after the start only, on Gate candles, sized on the paper capital; reads only public candles', async () => {
+ const sAt=start+2*H+30000,entryAt=Math.ceil(sAt/BAR)*BAR;
+ // Flat at 100, then +3 % after the entry: the ladder's take profit.
+ const f=fixture({priceAt:x=>x<entryAt?100:Math.min(103,100+(x-entryAt)/BAR)});
+ f.records.push(sig('ETHUSDT',start-H), sig('SOLUSDT',sAt));
+ const a=f.mk(); await a.tick();
+ f.set(entryAt+4*H); const r=await a.tick();
+ assert.equal(r.signals.logged, 1, 'the signal before the start is not taken');
+ assert.equal(r.trades, 1); assert.ok(r.pnlUSD>0); assert.equal(r.recent[0].symbol, 'SOLUSDT');
+ assert.equal(r.equityUSD, +(7407.41+r.pnlUSD).toFixed(2));
+ // Scaled from the normalized replay capital to $7,407.41: the margin is that share of it.
+ const k=7407.41/replayCapitalUSD(ladderReplayConfig(config));
+ assert.ok(r.recent[0].marginUSD>10*k && r.recent[0].marginUSD<=100*k*1.5, String(r.recent[0].marginUSD));
+ assert.ok(f.calls.every(c=>c==='loadContracts'||c==='klines:SOLUSDT'), f.calls.join());
+ assert.ok(Math.abs(r.pnlKRW-r.pnlUSD*1350)<2); assert.equal(r.equityKRW, 10_000_000+r.pnlKRW);
+});
+
+test('a trade still running is a position; the list survives a restart and a rotated scan log', async () => {
+ const sAt=start+H+30000,entryAt=Math.ceil(sAt/BAR)*BAR;
+ const f=fixture({priceAt:x=>x<entryAt?100:99.9});
+ f.records.push(sig('SOLUSDT',sAt));
+ const a=f.mk(); await a.tick();
+ f.set(entryAt+H); let r=await a.tick();
+ assert.equal(r.positions.length, 1); assert.equal(r.positions[0].exitAt, null); assert.ok(r.unrealizedUSD<0);
+ f.records.length=0;
+ const b=f.mk(); r=await b.tick();
+ assert.equal(b.status().startedAt, a.status().startedAt); assert.equal(r.signals.logged, 1); assert.equal(r.positions.length, 1);
+ assert.ok(fs.existsSync(path.join(f.dir, GATE_PAPER_FILE)));
+ assert.doesNotMatch(fs.readFileSync(path.join(f.dir, GATE_PAPER_FILE),'utf8'), /secret|apiKey|API_KEY/i);
+});
+
+test('never reads while the live scan runs, and off means off', async () => {
+ const sAt=start+H+30000;
+ const f=fixture(); f.records.push(sig('SOLUSDT',sAt));
+ const a=f.mk(); await a.tick();
+ f.set(sAt+H); f.busy(true); f.calls.length=0;
+ await a.tick();
+ assert.ok(!f.calls.some(c=>c.startsWith('klines')), 'no candle read during the live scan');
+ const off=fixture().mk({enabled:false});
+ assert.equal(await off.tick(), null); assert.equal(off.status().startedAt, null);
+ assert.equal(GATE_PAPER_DEFAULTS.capitalKRW, 10_000_000);
+});

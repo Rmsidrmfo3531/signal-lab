@@ -16,6 +16,7 @@
     <nav class="nav" aria-label="메뉴">
       <a href="#real" class="navlink active"><span class="navi">●</span><span>실계좌 · 카피</span><span class="navright" id="navRealMode">…</span></a>
       <a href="#live" class="navlink"><span class="navi">◉</span><span id="navLiveLabel">테스트넷 - BingX</span><span class="navright" id="navLiveMode">…</span></a>
+      <a href="#gatepaper" class="navlink"><span class="navi">◌</span><span>가상 - Gate</span><span class="navright" id="navPaperMode">…</span></a>
       <a href="#livegate" class="navlink"><span class="navi">◉</span><span id="navGateLabel">Gate 단타</span><span class="navright" id="navGateMode">…</span></a>
       <a href="#orderflow" class="navlink"><span class="navi">◎</span><span>호가·CVD·청산맵</span><span class="navright">FIRE</span></a>
       <a href="#calendar" class="navlink"><span class="navi">◫</span><span>주요 발표 일정</span><span class="navright" id="navEconBadge">★★★</span></a>
@@ -85,6 +86,16 @@
           <p class="section-note" id="liveSignalDescription">최종 신호가 나오면 손절이 붙은 진입 주문, 목표 3개(40/35/25%), 매물대 분할 추매 주문을 거래소에 넣습니다. <b>긴급 정지</b>는 새 진입만 막고 보유 포지션의 손절 주문은 남겨 둡니다. 미실현 손익은 거래소가 계산한 값을, 없으면 평균 진입가·현재가로 추정해 “추정”으로 표시합니다. 종료 손익은 거래소 정산 기록(실현 손익·수수료·펀딩)을 쓰고, 읽지 못하면 “추정”으로 표시합니다.</p>
           <p class="section-note" id="livePaperExplain">자동 모의매매는 꺼져 있습니다(<code>PAPER_TRADING=on</code>으로 다시 켤 수 있음). 예전 모의 기록은 지우지 않고 보관합니다.</p>
           </details>
+        </div>
+      </section>
+      <section id="gatepaper" class="panel paper-panel live-screen" data-workspace-route="gatepaper" hidden>
+        <div class="live-control" aria-labelledby="gatePaperHeading">
+          <h3 id="gatePaperHeading" class="sr-only">Gate 본넷 가상 매매</h3>
+          <section class="paper-section tn-summary" aria-labelledby="gatePaperPnlHeading">
+            <div class="tn-summary-head"><h4 id="gatePaperPnlHeading">가상 손익 요약 · 실제 주문 없음</h4></div>
+            <div class="paper-metrics live-metrics tn-metrics" id="gatePaperSummary"></div>
+          </section>
+          <div id="gatePaperBody" role="status" aria-live="polite"><p class="empty-small">가상 매매 상태를 불러오는 중입니다.</p></div>
         </div>
       </section>
       <section id="livegate" class="panel paper-panel live-screen" data-workspace-route="livegate" hidden>
@@ -173,6 +184,7 @@
 <script type="module" src="/app.js"></script>
 <script type="module" src="/live_control.js"></script>
 <script type="module" src="/gate_ui.js"></script>
+<script type="module" src="/gate_virtual_ui.js"></script>
 <script type="module" src="/orderflow_ui.js"></script>
 <script type="module" src="/hyperliquid_book_ui.js"></script>
 <script type="module" src="/dominance_ui.js"></script>
@@ -181,7 +193,7 @@
 <script type="module" src="/external_signal_ui.js"></script>
 <script type="module" src="/mini_launcher.js"></script>
 <nav class="mobile-bottom-nav" aria-label="모바일 빠른 이동">
-<a href="#real"><span>●</span>실계좌</a><a href="#live"><span>◉</span>테스트넷 BingX</a><a href="#livegate"><span>◉</span>Gate 단타</a><a href="#orderflow"><span>◎</span>호가·CVD·청산맵</a><a href="#calendar"><span>◫</span>발표 일정</a><a href="#dominance"><span>◐</span>도미넌스</a><a href="#signals"><span>⚡</span>외부신호</a><a href="#crime"><span>◇</span>크라임 후보</a>
+<a href="#real"><span>●</span>실계좌</a><a href="#live"><span>◉</span>테스트넷 BingX</a><a href="#gatepaper"><span>◌</span>가상 Gate</a><a href="#livegate"><span>◉</span>Gate 단타</a><a href="#orderflow"><span>◎</span>호가·CVD·청산맵</a><a href="#calendar"><span>◫</span>발표 일정</a><a href="#dominance"><span>◐</span>도미넌스</a><a href="#signals"><span>⚡</span>외부신호</a><a href="#crime"><span>◇</span>크라임 후보</a>
 </nav>
 </body>
 </html>
