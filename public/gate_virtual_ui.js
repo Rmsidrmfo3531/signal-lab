@@ -1,0 +1,91 @@
+// 가상 - Gate (user 2026-12-14 "칸도 따로 만들어줘 테스트넷-bingx 밑에", "안의 UI는 테스트넷 bingx와 똑같이"): the Gate paper
+// account on its own page, laid out as the 테스트넷 - BingX page (손익 요약, 보유 중, 일별 손익, 종료된 거래, 설명), read only from
+// /api/gate/paper. It shows no real-account figure and has no order or switch button.
+import {pnlCalendarHTML} from './live_control.js';
+
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fin=v=>v!==null&&v!==''&&Number.isFinite(Number(v));
+const money=v=>!fin(v)?'—':`${Number(v)>=0?'+':'−'}$${Math.abs(Number(v)).toFixed(2)}`;
+const usd=v=>!fin(v)?'—':`$${Number(v).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}`;
+const won=v=>!fin(v)?'—':`${Number(v)<0?'−':''}₩${Math.abs(Math.round(Number(v))).toLocaleString('ko-KR')}`;
+const wonSigned=v=>!fin(v)?'—':`${Number(v)>=0?'+':'−'}₩${Math.abs(Math.round(Number(v))).toLocaleString('ko-KR')}`;
+const cls=v=>!fin(v)?'':Number(v)>0?'paper-profit':Number(v)<0?'paper-loss':'';
+const side=d=>d==='LONG'?'<span class="paper-long">롱</span>':d==='SHORT'?'<span class="paper-short">숏</span>':esc(d);
+const kst=t=>fin(t)?new Date(Number(t)+9*3600000).toISOString().slice(5,16).replace('T',' '):'—';
+const kstDay=t=>new Date(Number(t)+9*3600000).toISOString().slice(0,10);
+const REASON_KO={TP:'익절',RUNNER_TRAIL:'러너 트레일링',RUNNER_BREAKEVEN:'러너 본전',RUNNER_TIME:'러너 시간 종료',RUNNER_MAX_HOLD:'최대 보유 시간',
+ MAX_HOLD:'최대 보유 시간',FINAL_LINE:'최종 손절선',EMERGENCY_ROE_STOP:'비상 손절',OPEN:'보유 중'};
+const ERROR_KO={FX_UNAVAILABLE:'환율을 읽지 못해 시작을 기다리는 중'};
+
+/** The sidebar badge. */
+export function paperNavBadge(s){return !s||!s.enabled?'OFF':s.startedAt?'가상':'대기'}
+
+/** 손익 요약: the same tiles as 테스트넷 손익 요약, in dollars with the won figure under it. */
+export function paperSummaryHTML(s){
+ const r=s?.result;
+ if(!s?.startedAt)return `<div><span>시작 잔고</span><strong>${won(s?.capitalKRW??10000000)}</strong><small>${esc(ERROR_KO[s?.error]||'시작 준비 중')}</small></div>`;
+ const now=Date.now(),today=kstDay(now);
+ const todays=(r?.recent||[]).filter(t=>fin(t.exitAt)&&kstDay(t.exitAt)===today);
+ const tw=todays.filter(t=>t.pnlUSD>0).length,tNet=todays.reduce((a,t)=>a+(Number(t.pnlUSD)||0),0);
+ const fx=s.fx?`1달러 ${Number(s.fx.rate).toLocaleString('ko-KR')}원 · ${esc(s.fx.source)} · ${esc(kst(s.fx.at))} 기준`:'';
+ return `<div><span>시작 잔고</span><strong>${won(s.capitalKRW)}</strong><small>${usd(s.capitalUSD)} · ${fx}</small></div>
+ <div><span>현재 잔고 (가상)</span><strong>${r?usd(r.equityUSD):'—'}</strong><small>${r?won(r.equityKRW):'계산 중'}</small></div>
+ <div><span>총 손익 (실현+미실현)</span><strong class="${cls(r?.pnlUSD)}">${r?money(r.pnlUSD):'—'}</strong><small>${r?`${wonSigned(r.pnlKRW)} · ${fin(r.pnlPct)?(r.pnlPct>=0?'+':'')+Number(r.pnlPct).toFixed(2)+'%':''}`:''}</small></div>
+ <div><span>누적 실현 손익 (수수료 반영)</span><strong class="${cls(r?.realizedUSD)}">${r?money(r.realizedUSD):'—'}</strong></div>
+ <div><span>미실현 손익 합계</span><strong class="${cls(r?.unrealizedUSD)}">${r?money(r.unrealizedUSD):'—'}</strong><small>보유 ${esc(r?.positions?.length??0)}건</small></div>
+ <div><span>오늘 매매 (KST 00~24시)</span><strong>${esc(todays.length)}건</strong><small>${tw}승 ${todays.length-tw}패${todays.length?` · <b class="${cls(tNet)}">${money(tNet)}</b>`:''}</small></div>
+ <div><span>거래</span><strong>${esc(r?.trades??0)}건</strong><small>${esc(r?.wins??0)}승 ${esc((r?.trades??0)-(r?.wins??0))}패</small></div>
+ <div><span>승률</span><strong>${fin(r?.winRate)?Number(r.winRate).toFixed(1)+'%':'—'}</strong></div>
+ <div><span>최대 낙폭</span><strong class="${cls(r?.maxDrawdownUSD)}">${fin(r?.maxDrawdownPct)?Number(r.maxDrawdownPct).toFixed(2)+'%':'—'}</strong><small>${r?money(r.maxDrawdownUSD):''}</small></div>`;
+}
+
+function cardHTML(t,{open=false}={}){
+ const grade=t.grade?`<span class="vp-badge tn-scalp-score">${fin(t.score)?esc(t.score)+'점 ':''}${esc(t.grade)}급</span>`:'';
+ return `<article class="paper-trade ${open?'live-position tn-scalp-card':'live-closed'}">
+ <header><b>${esc(t.symbol)}</b>${side(t.direction)}${grade}<span>${fin(t.leverage)?esc(t.leverage)+'배 교차':''} · Gate 가상</span><span>${esc(REASON_KO[t.reason]||t.reason)}</span></header>
+ <div class="paper-trade-values${open?' live-values':''}">
+  <span>${open?'진입':'진입 → 종료'}<b>${esc(kst(t.at))}${open?'':' → '+esc(kst(t.exitAt))}</b></span>
+  <span>추매<b>${esc(t.steps)}</b></span>
+  <span>증거금<b>${usd(t.marginUSD)}</b></span>
+  <span>${open?'미실현 손익':'실현 손익 (수수료 반영)'}<b class="${cls(t.pnlUSD)}">${money(t.pnlUSD)}</b><small>${wonSigned(t.pnlKRW)} · 수수료 ${usd(t.feeUSD)}${fin(t.fundingUSD)&&Number(t.fundingUSD)!==0?' · 펀딩 '+usd(t.fundingUSD):''}</small></span>
+ </div>
+</article>`;
+}
+
+/** The whole page body after the summary. */
+export function paperBodyHTML(s){
+ const r=s?.result;
+ const state=!s?.enabled?'꺼짐 (GATE_PAPER=off)':!s.startedAt?esc(ERROR_KO[s.error]||'시작 준비 중'):`가상 · 실제 주문 없음 · ${esc(kst(s.lastRunAt))} 갱신 · 시작 ${esc(kst(s.startedAt))}${s.error?` · <span class="live-warn-text">갱신 실패 ${esc(s.error)}</span>`:''}`;
+ const sig=r?.signals?`신호 ${esc(r.signals.logged)}개 중 조건 통과 ${esc(r.signals.selected)}개${r.signals.waiting?` · 다음 봉 대기 ${esc(r.signals.waiting)}`:''}${r.signals.missingBars?` · 시세 없음 ${esc(r.signals.missingBars)}`:''}`:'';
+ const stop=r?.stopDays?.length?` · 하루 손실 한도 정지일 ${esc(r.stopDays.join(', '))}`:'';
+ const pos=r?.positions||[],closed=r?.recent||[];
+ const byDay={};for(const d of r?.days||[])if(fin(d.pnlUSD))byDay[d.day]=d.pnlUSD;
+ const cal=s?.startedAt?pnlCalendarHTML({byDay,at:r?.asOf??s.lastRunAt,since:s.startedAt,availableSince:s.startedAt},{subtitle:'가상 · 수수료·펀딩 모형 포함 · 달러'}):'';
+ return `<div class="copy-mode tn-budget" role="status"><span class="copy-chip">가상 - Gate</span> ${state}${sig?` · ${sig}`:''}${stop}</div>
+ <div class="paper-section"><h4>보유 중 <small>${esc(pos.length)}개</small></h4><div class="paper-grid live-grid">${pos.length?pos.map(t=>cardHTML(t,{open:true})).join(''):'<p class="empty-small">보유 중인 가상 포지션이 없습니다.</p>'}</div></div>
+ ${cal?`<div class="paper-section">${cal}</div>`:''}
+ <div class="paper-section"><h4>종료된 거래 <small>최근 ${esc(closed.length)}건</small></h4><div class="paper-grid live-grid live-closed-list">${closed.length?closed.map(t=>cardHTML(t)).join(''):'<p class="empty-small">아직 종료된 가상 거래가 없습니다.</p>'}</div></div>
+ <details class="paper-settings-fold"><summary>설명 · 실계좌와 분리</summary>
+ <p class="section-note"><strong>실제 주문은 나가지 않습니다.</strong> API 키를 쓰지 않고, 실계좌 잔고·포지션·손익·하루 손실 한도·알림과 섞이지 않습니다. 기록은 서버의 별도 파일에만 남습니다.</p>
+ <p class="section-note">매매 조건·진입 조건·추매·익절·손절·보유 시간·동시 보유 수·하루 손실 한도 10%는 실계좌 Gate 단타 설정을 그대로 읽어 씁니다(실계좌 설정이 바뀌면 다음 갱신부터 따라옵니다). 신호는 실계좌 Gate 단타의 5분 검사가 남긴 기록에서 가져오며, 실계좌가 잔고·보유·증거금 이유로 건너뛴 신호도 가상 계좌는 자기 기준으로 판단합니다.</p>
+ <p class="section-note">체결은 신호 다음 Gate 5분봉 시가로 가정하고, 수수료는 Gate 종목별 테이커 수수료, 펀딩은 8시간 모형입니다. 호가 충격·체결 잔량은 반영하지 않습니다. 주문 크기는 시작 잔고 기준으로 고정(복리 없음)입니다. 실계좌 Gate 단타가 꺼져 있으면 5분 검사가 돌지 않아 새 신호도 없습니다.</p>
+ </details>`;
+}
+
+const $=id=>document.getElementById(id);
+async function refresh(){
+ const root=$('gatePaperBody'),sum=$('gatePaperSummary');
+ if(!root||!sum)return;
+ try{
+  const res=await fetch('/api/gate/paper',{cache:'no-store'});
+  const s=await res.json();
+  sum.innerHTML=paperSummaryHTML(s);
+  if(!root.contains(document.activeElement))root.innerHTML=paperBodyHTML(s);
+  if($('navPaperMode'))$('navPaperMode').textContent=paperNavBadge(s);
+ }catch{if(!root.innerHTML)root.innerHTML='<p class="empty-small">가상 매매 상태를 불러오지 못했습니다.</p>'}
+}
+if(typeof document!=='undefined'&&$('gatePaperBody')){
+ void refresh();
+ setInterval(()=>{if(!document.hidden)void refresh()},30000);
+ document.addEventListener('click',e=>{if(e.target?.closest?.('#gatepaper [data-cal-month]'))setTimeout(refresh,50)});
+}

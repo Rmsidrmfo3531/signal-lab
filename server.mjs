@@ -113,6 +113,7 @@ import {LongBacktestJob} from './long_backtest.mjs';
 import {LongStudyJob} from './long_study.mjs';
 import {GateHistoryJob} from './gate_history.mjs';
 import {gateRiskReplay} from './gate_risk_replay.mjs';
+import {GatePaperAccount} from './gate_paper.mjs';
 import {MemoryMonitor,approxJsonBytes,sweepExpiredEntries} from './memory_monitor.mjs';
 import {buildCopyAnalytics,exportCopyTradesCSV} from './copy_analytics.mjs';
 import {displaySymbol} from './public/symbol_display.js';
@@ -2546,6 +2547,21 @@ async function refreshGateReplay(){
  reportsDirty=true;
  if(reportsHour&&!reportsBusy)void uploadReport();
 }
+// Gate 가상 단타 (user 2026-12-14 "본넷에 가상으로 천만원을 기준의 달러가 있다고 가정하고 가상 매매", "실계좌와 절대로 혼합되어선
+// 안되고 칸도 따로", "매매 조건이나 기법 등 그런 것들은 전부 실계좌와 동일하게"): the live Gate package (read each run, so a live setting
+// change follows) on the live scan's logged signals and Gate public candles, sized on ₩10,000,000. No key, no order client,
+// no live balance or ledger; its own files (gate-paper*.json); nothing it computes reaches an order, a size, the day stop or an
+// alert of the real account. Off: GATE_PAPER=off. Rate: GATE_PAPER_KRW_PER_USD, else read once at its start.
+let gatePaper=null;
+if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
+ gatePaper=new GatePaperAccount({directory:storage.dir,config:()=>SCALP_GATE_EXEC,
+  records:()=>scalpGateExec.recentSignals(2),confirmed:()=>[...scalpGateExec.store.open,...scalpGateExec.store.closed.slice(-300)],
+  market:venueQuotes.clients.GATEIO,isBusy:()=>Boolean(scalpGateExec?.scanning||updateJob?.active),
+  krwPerUsd:process.env.GATE_PAPER_KRW_PER_USD||null,log:(...a)=>console.log(...a)});
+ const paperTick=()=>{void gatePaper.tick().catch(e=>console.warn('[GATE_PAPER]',e?.message))};
+ setTimeout(paperTick,75_000).unref?.();
+ setInterval(paperTick,5*60_000).unref?.();
+}
 let gateHistory=null;
 if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
  // A separate public Gate candle cache for the 365-day cross-venue study. No private inputs.
@@ -2631,6 +2647,7 @@ async function uploadReport(force=false){
   if(dailyBacktest)report.dailyBacktest=dailyBacktest.status();
   if(longBacktest)report.longBacktest=longBacktest.status();
   if(longStudy)report.longStudy=longStudy.status();
+  if(gatePaper)report.gatePaper=gatePaper.status();
   if(gateHistory){
    report.gateHistory=gateHistory.status();
    const study=gateHistory.reportFile();
@@ -3883,6 +3900,9 @@ const server=http.createServer(async(req,res)=>{
    if(!scalpLiveExec||SCALP_LIVE_EXEC.mode!=='LIVE')return response(res,409,{error:SCALP_LIVE_EXEC.refused||'SCALP_MODE_OFF'});
    const r=await scalpLiveExec.closePosition(String(body.id||''));
    return response(res,r.ok?200:(r.status||409),r);
+  }
+  if(pathname==='/api/gate/paper'&&req.method==='GET'){
+   return response(res,200,gatePaper?gatePaper.status():{venue:'GATEIO',kind:'PAPER',enabled:false,configured:false});
   }
   if(pathname==='/api/scalp/gate'&&req.method==='GET'){
    if(!scalpGateExec)return response(res,200,{mode:SCALP_GATE_EXEC.mode,refused:SCALP_GATE_EXEC.refused,armed:false,configured:false});

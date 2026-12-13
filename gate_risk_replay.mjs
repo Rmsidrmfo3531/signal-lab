@@ -14,16 +14,18 @@ const scenarios=[
  ['coin5total10Adds',{coinPct:5,budgetPct:10,budgetAdds:true}],
 ];
 const fillKey=r=>[r.symbol,r.direction,r.kind,r.barAt].join('|');
-function eligible(records,end,confirmed){
+/** Gate scan-log rows a replay may take, between from and to (ms): the logged entries and the rows skipped only for an
+ * account or package reason (a separate account can still take them), one per symbol / side / candle, oldest first. */
+export function eligibleGateSignals(records,{from=-Infinity,to=Infinity,confirmed=[]}={}){
  // A timeout can leave UNKNOWN in the immutable scan log even after the ledger reconciles a fill.
  // Match only that exact scan candle, contract, setup and side. Never use the exit or its PnL.
- const filled=new Set(confirmed.filter(p=>p?.barAt>0&&p.filled>0&&p.openedAt>0&&p.openedAt<=end&&
+ const filled=new Set(confirmed.filter(p=>p?.barAt>0&&p.filled>0&&p.openedAt>0&&p.openedAt<=to&&
   ['OPEN','CLOSED'].includes(p.status)&&(!p.trigger||p.trigger==='SCAN')).map(fillKey));
  const unique=new Map();
  for(const raw of records){
   const r=raw?.reason==='UNKNOWN'&&filled.has(fillKey(raw))?{...raw,entered:true,reason:null,recovered:true}:raw;
   if(!r||!['MOVE_REVERSAL','ZONE_REVERSAL'].includes(r.kind)||(r.trigger&&r.trigger!=='SCAN'))continue;
-  if(!/^[A-Z0-9]+USDT$/.test(r.symbol)||!(r.at>=end-6*DAY&&r.at<=end-2*BAR))continue;
+  if(!/^[A-Z0-9]+USDT$/.test(r.symbol)||!(r.at>=from&&r.at<=to))continue;
   if(r.reason&&!['MARGIN_SETUP_FAILED','MAX_OPEN_POSITIONS','SYMBOL_ALREADY_HELD','B_GRADE_SHORT_BLOCKED',
    'SCORE_BELOW_MINIMUM','EU_SESSION_AGAINST_TREND','EU_SESSION_SHORT_MIN_SCORE','SHORT_MOVE_TOO_SMALL'].includes(r.reason))continue;
   if(!r.entered&&!r.reason)continue;
@@ -32,6 +34,7 @@ function eligible(records,end,confirmed){
  }
  return [...unique.values()].sort((a,b)=>a.at-b.at);
 }
+const eligible=(records,end,confirmed)=>eligibleGateSignals(records,{from:end-6*DAY,to:end-2*BAR,confirmed});
 function perSignal(sig,cfg,rates,capital,rule){
  const takerRate=rates.get(sig.symbol);
  const opts={...cfg,takerRate};
