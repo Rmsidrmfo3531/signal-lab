@@ -21,6 +21,9 @@ export const GATE_PAPER_DEFAULTS=Object.freeze({
  preBarsMs:21*3600000, // ATR(1H) for the ladder spacing reads the 20 hours before a signal
  maxSignals:20000,
 });
+/** Live skips that come from the real account's own money (its balance, margin reserve, day stop or a size too small for
+ * it), not from the signal: the paper account has its own capital and day stop, so it still takes these signals. */
+export const GATE_PAPER_ACCOUNT_REASONS=Object.freeze(['ACCOUNT_MARGIN_RESERVE','NO_BALANCE','DAILY_LOSS_LIMIT','QUANTITY_BELOW_MINIMUM']);
 const BAR=300000,HOUR=3600000,MIN=60000;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const kstDay=t=>new Date(t+9*HOUR).toISOString().slice(0,10);
@@ -119,7 +122,7 @@ export class GatePaperAccount{
  /** New eligible scan-log rows since the start, kept in the account's own list (the log rotates; this list does not). */
  collect(end){
   const have=new Set(this.state.signals.map(r=>[r.symbol,r.direction,r.barAt||r.at].join('|')));
-  const rows=eligibleGateSignals(this.records()||[],{from:this.state.startedAt,to:end,confirmed:this.confirmed()||[]});
+  const rows=eligibleGateSignals(this.records()||[],{from:this.state.startedAt,to:end,confirmed:this.confirmed()||[],alsoReasons:GATE_PAPER_ACCOUNT_REASONS});
   let added=0;
   for(const r of rows){const key=[r.symbol,r.direction,r.barAt||r.at].join('|');
    if(have.has(key)){const i=this.state.signals.findIndex(x=>[x.symbol,x.direction,x.barAt||x.at].join('|')===key);if(i>=0&&r.entered&&!this.state.signals[i].entered)this.state.signals[i]=r;continue}

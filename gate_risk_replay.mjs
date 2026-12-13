@@ -16,7 +16,7 @@ const scenarios=[
 const fillKey=r=>[r.symbol,r.direction,r.kind,r.barAt].join('|');
 /** Gate scan-log rows a replay may take, between from and to (ms): the logged entries and the rows skipped only for an
  * account or package reason (a separate account can still take them), one per symbol / side / candle, oldest first. */
-export function eligibleGateSignals(records,{from=-Infinity,to=Infinity,confirmed=[]}={}){
+export function eligibleGateSignals(records,{from=-Infinity,to=Infinity,confirmed=[],alsoReasons=[]}={}){
  // A timeout can leave UNKNOWN in the immutable scan log even after the ledger reconciles a fill.
  // Match only that exact scan candle, contract, setup and side. Never use the exit or its PnL.
  const filled=new Set(confirmed.filter(p=>p?.barAt>0&&p.filled>0&&p.openedAt>0&&p.openedAt<=to&&
@@ -27,7 +27,7 @@ export function eligibleGateSignals(records,{from=-Infinity,to=Infinity,confirme
   if(!r||!['MOVE_REVERSAL','ZONE_REVERSAL'].includes(r.kind)||(r.trigger&&r.trigger!=='SCAN'))continue;
   if(!/^[A-Z0-9]+USDT$/.test(r.symbol)||!(r.at>=from&&r.at<=to))continue;
   if(r.reason&&!['MARGIN_SETUP_FAILED','MAX_OPEN_POSITIONS','SYMBOL_ALREADY_HELD','B_GRADE_SHORT_BLOCKED',
-   'SCORE_BELOW_MINIMUM','EU_SESSION_AGAINST_TREND','EU_SESSION_SHORT_MIN_SCORE','SHORT_MOVE_TOO_SMALL'].includes(r.reason))continue;
+   'SCORE_BELOW_MINIMUM','EU_SESSION_AGAINST_TREND','EU_SESSION_SHORT_MIN_SCORE','SHORT_MOVE_TOO_SMALL'].includes(r.reason)&&!alsoReasons.includes(r.reason))continue;
   if(!r.entered&&!r.reason)continue;
   const key=[r.symbol,r.direction,r.barAt||r.at].join('|');
   if(!unique.has(key)||r.entered)unique.set(key,r);
