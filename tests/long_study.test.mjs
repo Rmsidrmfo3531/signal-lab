@@ -7,9 +7,9 @@ import path from 'node:path';
 import {EventEmitter} from 'node:events';
 import {spawnSync} from 'node:child_process';
 import {
-  pacedGet, mapLimit, readRows, StudyBars, candidateSymbols, monthlyUniverse, halfYearChunks, chunkSegments, stageOneSpecs,
+  pacedGet, mapLimit, readRows, StudyBars, candidateSymbols, monthlyUniverse, halfYearChunks, periodChunks, chunkSegments, stageOneSpecs,
   DETECT_VARIANTS, FILTERS, detectOf, dailySeries, curveDayStats, mergeSeries, seriesMetrics, exposureMetrics, judgeChange,
-  buildCombos, rankCorr, dayIndex, dayOfIndex, runLongStudy, LongStudyJob, LONG_STUDY_VERSION, LONG_STUDY_FILE, PAUSE_EXIT_CODE,
+  buildCombos, rankCorr, dayIndex, dayOfIndex, runLongStudy, LongStudyJob, LONG_STUDY_VERSION, LONG_STUDY_PAUSE_FILE, LONG_STUDY_FILE, PAUSE_EXIT_CODE,
 } from '../long_study.mjs';
 import {CompactBars, barColumns} from '../long_backtest.mjs';
 import {ladderReplayConfig} from '../daily_backtest.mjs';
@@ -95,6 +95,10 @@ test('half-year chunks, holdout from 2025, and read segments per run of months w
   assert.deepEqual(ch.filter(c => c.holdout).map(c => c.id), ['2025H1', '2025H2', '2026H1', '2026H2']);
   assert.equal(ch[0].start, kstMid('2020-01-01')); assert.equal(ch[0].end, kstMid('2020-07-01'));
   assert.equal(ch.at(-1).toDay, '2026-12-12'); assert.deepEqual(ch.at(-1).months, ['2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12']);
+  const q = periodChunks('2020-01-01', '2026-12-12');
+  assert.equal(q.length, 28); assert.deepEqual(q.slice(0, 2).map(c => c.id), ['2020Q1', '2020Q2']);
+  assert.deepEqual(q[1].months, ['2020-04', '2020-05', '2020-06']); assert.equal(q.filter(c => c.holdout)[0].id, '2025Q1');
+  assert.deepEqual(q.at(-1).months, ['2026-10', '2026-11', '2026-12']);
   const universe = {'2020-01': [{s: 'BTCUSDT', rank: 1}, {s: 'AUSDT', rank: 2}], '2020-02': [{s: 'BTCUSDT', rank: 1}], '2020-03': [{s: 'BTCUSDT', rank: 1}, {s: 'AUSDT', rank: 3}]};
   const segs = chunkSegments({...ch[0], months: ['2020-01', '2020-02', '2020-03']}, universe, {readCap: Infinity});
   assert.deepEqual(segs.map(s => [s.symbol, s.from === kstMid(s.from === kstMid('2020-03-01') ? '2020-03-01' : '2020-01-01'), s.to]).map(x => x[0]), ['AUSDT', 'AUSDT', 'BTCUSDT']);
@@ -200,7 +204,7 @@ test('runLongStudy: point-in-time coins, every chunk replayed, combinations from
   const from = Date.parse('2026-03-01T00:00:00Z'), now = Date.parse('2026-08-10T03:00:00Z');
   const symbols = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT', 'DOGEUSDT', 'OLDUSDT'];
   const {get} = fakeStudyBinance({symbols, from: from - 40 * D, to: now, settled: ['OLDUSDT'], unknown: ['GONEUSDT']});
-  const payload = payloadOf({startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 3, randomSamples: 6, gapMs: 0, concurrency: 2});
+  const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 3, randomSamples: 6, gapMs: 0, concurrency: 2});
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lst-'));
   const progress = [];
   const r = await runLongStudy({get, payload, workDir: dir, now, onProgress: p => progress.push(p.phase)});
@@ -243,7 +247,7 @@ test('runLongStudy: point-in-time coins, every chunk replayed, combinations from
 test('runLongStudy stops at a safe point when asked (the nightly window) and a new run goes on from the saved chunks', async () => {
   const from = Date.parse('2026-03-01T00:00:00Z'), now = Date.parse('2026-08-10T03:00:00Z');
   const {get} = fakeStudyBinance({symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'], from: from - 40 * D, to: now});
-  const payload = payloadOf({startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 2, randomSamples: 2, gapMs: 0});
+  const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 2, randomSamples: 2, gapMs: 0});
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lsp-'));
   let reads = 0;
   await assert.rejects(runLongStudy({get, payload, workDir: dir, now, onProgress: p => { if (p.phase === 'READ') reads++; }, shouldPause: () => reads >= 1 && fs.existsSync(path.join(dir, 'chunk-2026H1.json'))}), e => e.code === 'PAUSE');
@@ -257,7 +261,8 @@ test('LongStudyJob: a niced child once per version; a pause or a restart is no t
   let t = Date.parse('2026-12-12T13:00:00Z'); // 22:00 KST
   const spawned = [], prio = [];
   const fakeSpawn = (cmd, args) => { const c = new EventEmitter(); c.pid = 4343; c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); c.kill = () => {}; spawned.push({cmd, args, c}); return c; };
-  const mk = (o = {}) => new LongStudyJob({directory: dir, payload: () => payloadOf(), spawn: fakeSpawn, now: () => t, setPriority: (pid, p) => prio.push([pid, p]), ...o});
+  let busyNow = false;
+  const mk = (o = {}) => new LongStudyJob({directory: dir, payload: () => payloadOf(), spawn: fakeSpawn, now: () => t, setPriority: (pid, p) => prio.push([pid, p]), busy: () => busyNow, ...o});
   const job = mk();
   assert.equal(job.status().status, 'NONE');
   assert.equal(job.tick().started, true);
@@ -271,12 +276,17 @@ test('LongStudyJob: a niced child once per version; a pause or a restart is no t
   assert.equal(job.tick().reason, 'RUNNING');
   spawned[0].c.stdout.emit('data', '{"phase":"READ","chunk":"2021H1","index":3,"of":32}\n');
   assert.equal(job.status().progress.chunk, '2021H1');
+  // The nightly backtest starts: the job asks the child to stop at a safe point through the flag file.
+  const flag = path.join(dir, 'long-study', LONG_STUDY_PAUSE_FILE);
+  assert.ok(!fs.existsSync(flag));
+  busyNow = true;
+  assert.equal(job.tick().reason, 'PAUSING'); assert.ok(fs.existsSync(flag), 'pause flag written');
   spawned[0].c.emit('exit', PAUSE_EXIT_CODE, null);
   assert.equal(job.status().status, 'PAUSED'); assert.equal(job.status().attempts, 0);
-  t = Date.parse('2026-12-12T18:00:00Z'); // 03:00 KST
-  assert.equal(job.tick().reason, 'NIGHTLY_WINDOW');
-  t = Date.parse('2026-12-12T21:00:00Z');
-  assert.equal(job.tick().started, true);
+  assert.equal(job.tick().reason, 'OTHER_JOB');
+  // No fixed night window: at 03:00 KST it starts again as soon as the other job has finished, with the flag cleared.
+  busyNow = false; t = Date.parse('2026-12-12T18:00:00Z');
+  assert.equal(job.tick().started, true); assert.ok(!fs.existsSync(flag), 'pause flag cleared');
   spawned[1].c.emit('exit', null, 'SIGTERM');
   assert.equal(job.status().status, 'INTERRUPTED'); assert.equal(job.status().attempts, 0);
   assert.equal(job.tick().started, true);

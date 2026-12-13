@@ -5,7 +5,7 @@
 //
 // Period: 2020-01-01 KST to the last KST midnight (Binance USDT-M 5m candles start in late 2019).
 // Coins, point in time (less survivorship bias): every USDT perpetual coin contract Binance still lists, delisted ones in
-// settlement included, ranked each month by the previous month's quote volume (1d candles); each month trades the top 30
+// settlement included, ranked each month by the previous month's quote volume (1d candles); each month trades the top 120 (the live Gate scan's count)
 // of that month plus BTC and ETH. A coin is only read and traded in the months it was in that month's list.
 // The period runs in half-year chunks (5m bars of the chunk's coins and months only, so memory stays small), each saved
 // to disk when done, so a restart goes on from the next chunk. Train = 2020-2024, holdout = 2025 onward.
@@ -29,24 +29,26 @@ import {trendReader,detectSymbolSignals,btcDayConditions,CONDITIONS,kstDay,kstMi
 import {prepareReplaySignal,simulateLadderReplay,replayBarRange,applyPortfolioRules,runExposureReplay,replayCapitalUSD} from './daily_backtest.mjs';
 import {STUDY_DIMS,STUDY_CANDIDATES,baselineParams,studyConfig,studySelect,scoreParts,poolConfig} from './strategy_study.mjs';
 
-export const LONG_STUDY_VERSION=1;
+export const LONG_STUDY_VERSION=2;
 export const LONG_STUDY_FILE='long-study-state.json';
 export const LONG_STUDY_DIR='long-study';
 const MIN=60_000,HOUR=3_600_000,DAY=86_400_000,KST_MS=9*HOUR,BAR=5*MIN,H4=4*HOUR;
 const INTERVAL_MS={'5m':BAR,'1h':HOUR,'4h':H4,'1d':DAY};
 export const PAUSE_EXIT_CODE=75;
+export const LONG_STUDY_PAUSE_FILE='pause.flag';
 export const LONG_STUDY_DEFAULTS=Object.freeze({
  startDay:'2020-01-01',
  holdoutFrom:'2025-01-01',
- universeSize:30,
+ chunkMonths:3,             // quarters (6: half years)
+ universeSize:120,         // the live Gate scan's coin count (SCALP_GATE_UNIVERSE_SIZE, user 2026-12-13 "30위만 하면 의미가 없지 않나?")
  always:Object.freeze(['BTCUSDT','ETHUSDT']),
  minHistoryDays:10,        // days of 1d data in the month before, to be ranked
  limit:1000,               // candles per 5m / 1h / 4h read (Binance weight 5)
  dayLimit:1000,
- concurrency:3,            // reads at once
- gapMs:400,                // at most 2.5 reads a second (about 750 weight a minute of 2,400)
+ concurrency:4,            // reads at once
+ gapMs:100,                // start slots; the real pace is set by weightSoftLimit (the IP's own used weight, live reads included)
  weightSoftLimit:1500,     // the IP's used weight (header) above this: wait for the next minute
- maxRequests:80000,
+ maxRequests:300000,
  poolMinScore:55,
  cooldownMs:60*MIN,
  randomSamples:150,
@@ -59,7 +61,6 @@ export const LONG_STUDY_DEFAULTS=Object.freeze({
  maxComboParts:6,
  cacheMinFreeBytes:4e9,    // bars kept on disk for stage 2 only with this much free space
  trendDays:30,trendUpPct:10,trendDownPct:-10,crashPct:-5,pumpPct:5,
- pauseWindow:Object.freeze([150,300]), // 02:30-05:00 KST (the nightly backtest): the child stops at a safe point
 });
 const STABLE=new Set(['USDC','FDUSD','TUSD','BUSD','USDP','DAI','USDE','EUR','PYUSD','USD1','RLUSD','XUSD','BFUSD','USDS','AEUR']);
 const num=v=>{if(v===null||v===undefined||v==='')return null;const n=Number(v);return Number.isFinite(n)?n:null};
@@ -199,19 +200,22 @@ export function monthlyUniverse(monthly,months,{size=LONG_STUDY_DEFAULTS.univers
  }
  return out;
 }
-/** Half-year chunks (January-June, July-December, KST) of [fromDay, toDay]. */
-export function halfYearChunks(fromDay,toDay,holdoutFrom=LONG_STUDY_DEFAULTS.holdoutFrom){
- const out=[],end=dayStart(toDay)+DAY,hs=dayStart(holdoutFrom);
+/** Chunks of `months` calendar months (3: quarters 2020Q1.., 6: halves 2020H1..; KST) of [fromDay, toDay]. Quarters keep a
+ * chunk of 120 coins in about the memory of a half year of 30 (user 2026-12-13 "30위만 하면 의미가 없지 않나?"). */
+export function periodChunks(fromDay,toDay,holdoutFrom=LONG_STUDY_DEFAULTS.holdoutFrom,months=3){
+ const out=[],end=dayStart(toDay)+DAY,hs=dayStart(holdoutFrom),part=x=>Math.floor((Number(x.slice(5,7))-1)/months)+1,tag=months===6?'H':'Q';
  let m=fromDay.slice(0,7);
  while(monthStart(m)<end){
-  const y=m.slice(0,4),h=Number(m.slice(5,7))<=6?1:2,months=[];
-  let x=m;while(months.length<6&&monthStart(x)<end&&(Number(x.slice(5,7))<=6?1:2)===h&&x.slice(0,4)===y){months.push(x);x=nextMonth(x)}
-  const start=Math.max(monthStart(months[0]),dayStart(fromDay)),stop=Math.min(monthStart(nextMonth(months.at(-1))),end);
-  out.push({id:`${y}H${h}`,year:Number(y),start,end:stop,fromDay:kstDay(start),toDay:kstDay(stop-1),months,holdout:start>=hs});
+  const y=m.slice(0,4),h=part(m),list=[];
+  let x=m;while(list.length<months&&monthStart(x)<end&&part(x)===h&&x.slice(0,4)===y){list.push(x);x=nextMonth(x)}
+  const start=Math.max(monthStart(list[0]),dayStart(fromDay)),stop=Math.min(monthStart(nextMonth(list.at(-1))),end);
+  out.push({id:`${y}${tag}${h}`,year:Number(y),start,end:stop,fromDay:kstDay(start),toDay:kstDay(stop-1),months:list,holdout:start>=hs});
   m=x;
  }
  return out;
 }
+/** Half-year chunks (January-June, July-December, KST) of [fromDay, toDay]. */
+export const halfYearChunks=(fromDay,toDay,holdoutFrom=LONG_STUDY_DEFAULTS.holdoutFrom)=>periodChunks(fromDay,toDay,holdoutFrom,6);
 /** A chunk's read segments: each coin's runs of consecutive months in the list, with the 20 h + 60 candles before (the
  * replay's 1H ATR and the first judgement) and 25 h after (the longest hold) to read. */
 export function chunkSegments(chunk,universe,{readCap=Infinity,afterMs=25*HOUR}={}){
@@ -270,6 +274,8 @@ export const FILTERS=Object.freeze({
  noUS:{label:'미국 시간대(23~09시) 신호 제외',group:'session',test:s=>s.session!=='US'},
  top10:{label:'거래대금 상위 10위 코인만',group:'rank',test:s=>s.rank!=null&&s.rank<=10},
  top20:{label:'거래대금 상위 20위 코인만',group:'rank',test:s=>s.rank!=null&&s.rank<=20},
+ top30:{label:'거래대금 상위 30위 코인만',group:'rank',test:s=>s.rank!=null&&s.rank<=30},
+ top60:{label:'거래대금 상위 60위 코인만',group:'rank',test:s=>s.rank!=null&&s.rank<=60},
  maxMove8:{label:'8% 넘는 급변 신호 제외',test:s=>!(Number(s.movePct)>8)},
  noWeekend:{label:'주말(토·일) 신호 제외',test:s=>{const w=new Date(s.at+KST_MS).getUTCDay();return w!==0&&w!==6}},
 });
@@ -324,7 +330,7 @@ const groupOf={
  band:bandOf,side:s=>s.direction,session:s=>s.session,
  trend:s=>s.withTrend===true?'WITH':s.withTrend===false?'AGAINST':'NONE',
  btc:s=>{const b=s.btcTrend4h;if(b!=='up'&&b!=='down')return 'NONE';return (b==='up')===(s.direction==='LONG')?'WITH':'AGAINST'},
- rank:s=>s.rank==null?'NONE':s.rank<=10?'1-10':s.rank<=20?'11-20':'21+',
+ rank:s=>s.rank==null?'NONE':s.rank<=10?'1-10':s.rank<=30?'11-30':s.rank<=60?'31-60':'61+',
  move:s=>{const m=Number(s.movePct);return !Number.isFinite(m)?'NONE':m<3.5?'<3.5':m<5?'3.5-5':m<8?'5-8':'8+'},
 };
 const closedRow=r=>r&&!r.open&&r.reason!=='OPEN'&&r.reason!=='DATA_END';
@@ -705,7 +711,7 @@ export async function runLongStudy({get,payload,workDir,now=Date.now(),onProgres
  if(!U){U=await buildUniverse({get,O,now,onProgress});writeJson(uFile,U)}
  const end=U.end,readCap=Math.min(Math.floor(now/BAR)*BAR,end+26*HOUR);
  const btcTrendAt=trendReader(U.btc4h);
- const chunks=halfYearChunks(O.startDay,kstDay(end-1),O.holdoutFrom);
+ const chunks=periodChunks(O.startDay,kstDay(end-1),O.holdoutFrom,O.chunkMonths===6?6:3);
  const specs=stageOneSpecs(base,O);
  const cacheDir=id=>{const free=freeBytes(workDir);return free!==null&&free>=O.cacheMinFreeBytes?path.join(workDir,'cache',id):null};
  const P={...payload,_btc4h:true};
@@ -744,7 +750,7 @@ export async function runLongStudy({get,payload,workDir,now=Date.now(),onProgres
  const report=aggregateStudy({chunks:results,stage2,specs,combos:combos.combos,conditions:U.conditions,O,C,payload,meta:{
   startedAt,finishedAt:Date.now(),
   period:{from:O.startDay,to:kstDay(end-1),days:Math.round((end-dayStart(O.startDay))/DAY),chunks:chunks.length},
-  basis:'Binance USDT-M 5분봉 · 매달 직전 달 거래대금 상위 30개 + BTC·ETH (그 달에 있던 코인만) · Gate.io 실계좌 단타 설정 · 고정 자본(복리 없음)',
+  basis:`Binance USDT-M 5분봉 · 매달 직전 달 거래대금 상위 ${O.universeSize}개 + BTC·ETH (그 달에 있던 코인만) · Gate.io 실계좌 단타 설정 · 고정 자본(복리 없음)`,
   universe:{candidates:U.candidates,withData:U.withData,everIncluded:U.everIncluded,delistedIncluded:U.everNotTrading.length,delistedList:U.everNotTrading.slice(0,40),
    perMonth:O.universeSize,missingSegments:results.reduce((a,r)=>a+(r.missing?.length||0),0)},
   signals:{records:results.reduce((a,r)=>a+(r.signals?.base?.records||0),0),pool:results.reduce((a,r)=>a+(r.signals?.base?.pool||0),0)},
@@ -780,12 +786,15 @@ export class LongStudyJob{
   if(this.child)return 'RUNNING';
   if(this.state.version===LONG_STUDY_VERSION&&this.state.status==='DONE')return 'DONE';
   if(this.state.version===LONG_STUDY_VERSION&&(this.state.attempts||0)>=this.maxAttempts)return 'MAX_ATTEMPTS';
-  const m=new Date(this.now()+KST_MS),hm=m.getUTCHours()*60+m.getUTCMinutes(),[a,b]=LONG_STUDY_DEFAULTS.pauseWindow;
-  if(hm>=a&&hm<b)return 'NIGHTLY_WINDOW';
   try{if(this.busy())return 'OTHER_JOB'}catch{}
   return null;
  }
+ /** The flag file that asks a running child to stop at a safe point (exit 75): set while another heavy job runs. */
+ get pauseFile(){return this.work?path.join(this.work,LONG_STUDY_PAUSE_FILE):null}
  tick(){
+  // No fixed night window any more (user 2026-12-13 "최대한 빠르게 진행해줘"): the child stops only while the nightly
+  // backtest or the one-year replay actually runs, and starts again once it has finished.
+  if(this.child){let b=false;try{b=Boolean(this.busy())}catch{}if(b){try{fs.writeFileSync(this.pauseFile,'1')}catch{}return {started:false,reason:'PAUSING'}}}
   const why=this.blockReason();if(why)return {started:false,reason:why};
   if(this.state.version!==LONG_STUDY_VERSION){
    this.state={version:LONG_STUDY_VERSION,status:'NONE',attempts:0,runs:0,result:null};
@@ -794,7 +803,7 @@ export class LongStudyJob{
   let payload;try{payload=typeof this.payload==='function'?this.payload():this.payload}catch{payload=null}
   if(!payload?.replay)return {started:false,reason:'NO_CONFIG'};
   const input=path.join(this.dir,'long-study-input.json'),output=path.join(this.dir,'long-study-output.json');
-  try{fs.mkdirSync(this.work,{recursive:true});fs.rmSync(output,{force:true});writeJson(input,payload)}catch{return {started:false,reason:'WRITE_FAILED'}}
+  try{fs.mkdirSync(this.work,{recursive:true});fs.rmSync(output,{force:true});fs.rmSync(this.pauseFile,{force:true});writeJson(input,payload)}catch{return {started:false,reason:'WRITE_FAILED'}}
   this.state.runs=(this.state.runs||0)+1;this.state.status='RUNNING';this.state.startedAt=this.state.startedAt??this.now();this.state.runStartedAt=this.now();this.state.error=null;this.#save();
   const child=this.spawn(process.execPath,[`--max-old-space-size=${this.maxOldSpaceMb}`,this.script,input,output,this.work],{stdio:['ignore','pipe','pipe'],env:{PATH:process.env.PATH,HOME:process.env.HOME,NODE_ENV:'production'}});
   this.child=child;

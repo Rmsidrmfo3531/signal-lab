@@ -1,15 +1,15 @@
 // Child process of the server's multi-year factor study (long_study.mjs LongStudyJob):
 // node scripts/long-study.mjs <input> <output> <workDir>. Reads the payload (the Gate.io real-account replay settings, no
 // keys), runs the study on public Binance candles (chunk results kept in workDir, so a new start goes on from them) and
-// writes the report as JSON. Progress goes to stdout, one JSON line at a time. Between 02:30 and 05:00 KST it stops at a
-// safe point with exit code 75 (the server starts it again after). Replay only: no orders, no account reads.
+// writes the report as JSON. Progress goes to stdout, one JSON line at a time. When the server writes <workDir>/pause.flag
+// (the nightly backtest or the one-year replay is running) it stops at a safe point with exit code 75 (started again after). Replay only: no orders, no account reads.
 import fs from 'node:fs';
-import {pacedGet,runLongStudy,LONG_STUDY_DEFAULTS,PAUSE_EXIT_CODE} from '../long_study.mjs';
+import path from 'node:path';
+import {pacedGet,runLongStudy,PAUSE_EXIT_CODE,LONG_STUDY_PAUSE_FILE} from '../long_study.mjs';
 
 const [input,output,workDir]=process.argv.slice(2);
 const write=obj=>{fs.writeFileSync(output+'.tmp',JSON.stringify(obj));fs.renameSync(output+'.tmp',output)};
-const [a,b]=LONG_STUDY_DEFAULTS.pauseWindow;
-const shouldPause=()=>{const d=new Date(Date.now()+9*3_600_000),hm=d.getUTCHours()*60+d.getUTCMinutes();return hm>=a&&hm<b};
+const shouldPause=()=>{try{return Boolean(workDir)&&fs.existsSync(path.join(workDir,LONG_STUDY_PAUSE_FILE))}catch{return false}};
 try{
  if(!input||!output||!workDir)throw Error('USAGE: long-study.mjs <input> <output> <workDir>');
  const payload=JSON.parse(fs.readFileSync(input,'utf8'));
