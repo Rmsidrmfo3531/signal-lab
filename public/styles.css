@@ -1603,3 +1603,11 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 .btcf-table td.up{color:#86efac}
 .btcf-table td.down{color:#fca5a5}
 .btcf-hl-row{background:rgba(56,189,248,.07)}
+
+/* 가상 - Gate (user 2026-12-14 "이건 이렇게 클 이유가 없어 왼쪽에 조그맣게 놓고 그 밑에 있는 종료된 거래를 바로 오른쪽에 올려줘"):
+   the daily P&L calendar small on the left, the closed trades beside it on the right; stacked on narrow screens. */
+.gp-split{display:grid;grid-template-columns:minmax(280px,360px) minmax(0,1fr);gap:16px;align-items:start}
+.gp-split.gp-split-solo{grid-template-columns:minmax(0,1fr)}
+.gp-split .pnl-cal{margin:0;max-width:360px}
+.gp-closed{min-width:0}.gp-closed>h4{margin-top:0}
+@media(max-width:900px){.gp-split{grid-template-columns:minmax(0,1fr)}.gp-split .pnl-cal{max-width:100%}}

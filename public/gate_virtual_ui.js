@@ -63,8 +63,7 @@ export function paperBodyHTML(s){
  const cal=s?.startedAt?pnlCalendarHTML({byDay,at:r?.asOf??s.lastRunAt,since:s.startedAt,availableSince:s.startedAt},{subtitle:'가상 · 수수료·펀딩 모형 포함 · 달러'}):'';
  return `<div class="copy-mode tn-budget" role="status"><span class="copy-chip">가상 - Gate</span> ${state}${sig?` · ${sig}`:''}${stop}</div>
  <div class="paper-section"><h4>보유 중 <small>${esc(pos.length)}개</small></h4><div class="paper-grid live-grid">${pos.length?pos.map(t=>cardHTML(t,{open:true})).join(''):'<p class="empty-small">보유 중인 가상 포지션이 없습니다.</p>'}</div></div>
- ${cal?`<div class="paper-section">${cal}</div>`:''}
- <div class="paper-section"><h4>종료된 거래 <small>최근 ${esc(closed.length)}건</small></h4><div class="paper-grid live-grid live-closed-list">${closed.length?closed.map(t=>cardHTML(t)).join(''):'<p class="empty-small">아직 종료된 가상 거래가 없습니다.</p>'}</div></div>
+ <div class="paper-section gp-split${cal?'':' gp-split-solo'}">${cal?`<div class="gp-cal">${cal}</div>`:''}<div class="gp-closed"><h4>종료된 거래 <small>최근 ${esc(closed.length)}건</small></h4><div class="paper-grid live-grid live-closed-list">${closed.length?closed.map(t=>cardHTML(t)).join(''):'<p class="empty-small">아직 종료된 가상 거래가 없습니다.</p>'}</div></div></div>
  <details class="paper-settings-fold"><summary>설명 · 실계좌와 분리</summary>
  <p class="section-note"><strong>실제 주문은 나가지 않습니다.</strong> API 키를 쓰지 않고, 실계좌 잔고·포지션·손익·하루 손실 한도·알림과 섞이지 않습니다. 기록은 서버의 별도 파일에만 남습니다.</p>
  <p class="section-note">매매 조건·진입 조건·추매·익절·손절·보유 시간·동시 보유 수·하루 손실 한도 10%는 실계좌 Gate 단타 설정을 그대로 읽어 씁니다(실계좌 설정이 바뀌면 다음 갱신부터 따라옵니다). 신호는 실계좌 Gate 단타의 5분 검사가 남긴 기록에서 가져오며, 실계좌가 잔고·보유·증거금 이유로 건너뛴 신호도 가상 계좌는 자기 기준으로 판단합니다.</p>
