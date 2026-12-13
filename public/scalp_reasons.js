@@ -107,7 +107,7 @@ const G={
  PRE_FUNDING_EXTREME:['limit','펀딩 정산 직전',S=>`펀딩 정산 ${n(S.preFundingWindowMin)}분 이내에 불리한 방향 펀딩비가 ±${n(S.preFundingExtremePct)}%를 넘어 보류합니다.`],
  CATALYST_BULLISH_NO_SHORT:['limit','호재·상장 숏 차단',()=>'최근 48시간 내 호재(양자·ETF·제휴·업그레이드 등) 또는 거래소 상장 뉴스가 확인돼 역추세 숏 진입을 차단합니다.'],
  CATALYST_BEARISH:['limit','악재 롱 차단',()=>'최근 48시간 내 악재(상장폐지·해킹·유의종목·사기 등) 뉴스가 확인돼 역추세 롱 진입을 차단합니다.'],
- UNRESOLVED_ORDER_STATE:['limit','확인 안 된 주문',()=>'결과를 아직 확인하지 못한 주문이 있어 새 진입을 잠시 멈춥니다.'],
+ UNRESOLVED_ORDER_STATE:['limit','확인 안 된 주문',S=>`결과를 아직 확인하지 못한 주문이 있어 새 진입을 멈추고, ${n(S.stuckGlobalMin)}분이 지나면 ${S.stuckLiveScope?'그 종목에 포지션·단타 주문이 없다고 확인된 동안만 ':''}그 종목만 막습니다.`],
  RATE_LIMIT_COOLDOWN:['limit','요청 과다 휴식',()=>'거래소 요청 한도에 닿아 1분 동안 쉬고 있습니다.'],
  // 급변 알림 — pumpAlert (scalp_executor.mjs) and pump_alert.mjs
  PUMP_NO_REVERSAL:['pump','반전 조건 미충족',()=>'알림 코인의 막 닫힌 5분봉이 반전 조건(아래 진입 조건)을 아직 채우지 못했습니다.'],
@@ -194,6 +194,14 @@ const G={
  CLOSE_UNCONFIRMED:['venue','청산 체결 확인 중',()=>'거래소에서 청산 주문과 남은 수량을 확인할 때까지 포지션을 계속 추적합니다.'],
  CLOSE_POSITION_MISMATCH:['venue','청산 잔량 불일치',()=>'거래소 잔량과 단타 장부가 일치할 때까지 추가 청산을 보류합니다.'],
  BAD_POSITIONS_RESPONSE:['venue','포지션 응답 오류',()=>'거래소 전체 포지션 목록 응답이 비정상이라 이번 확인을 건너뜁니다.'],
+ // 고착 해소 (user 2026-12-13 "진행해", SCALP_STUCK_RULES): the stuck notice, the coin reads behind it and a refused close.
+ UNRESOLVED_STUCK:['venue','확인 고착',S=>`진입 결과나 청산 체결 확인이 ${n(S.stuckAlertMin)}분 넘게 풀리지 않아 한 번 알립니다(거래소에 포지션·단타 주문이 없다고 ${n(S.stuckConfirmations)}번 연속 확인되면 ${n(S.stuckClearMin)}분 뒤 장부에서 정리).`],
+ VENUE_FLAT:['venue','거래소 0 확인',()=>'종목별 조회에서 이 방향 포지션과 단타 미체결 주문이 모두 없음을 확인했습니다.'],
+ POSITION_PRESENT:['venue','거래소 포지션 남음',()=>'종목별 조회에서 이 종목 포지션이 아직 거래소에 있어 장부에서 지우지 않습니다.'],
+ OWN_ORDER_OPEN:['venue','단타 주문 남음',()=>'이 종목에 단타가 낸 미체결 주문이 거래소에 남아 있어 장부에서 지우지 않습니다.'],
+ ORDERS_READ_FAILED:['venue','미체결 주문 확인 실패',()=>'이 종목 미체결 주문 목록을 읽지 못해(오류·응답 없음) 장부에서 지우지 않습니다.'],
+ CLOSE_REFUSED:['venue','청산 주문 거부',()=>'거래소가 청산 주문을 받지 않아, 포지션이 0으로 두 번 확인되면 정리하고 남아 있으면 새 주문 없이 기다립니다.'],
+ CLOSE_ORDER_NOT_FOUND:['venue','청산 주문 없음',()=>'보낸 청산 주문을 거래소가 2분 넘게 모른다고 해(테스트넷), 포지션이 0으로 두 번 확인되면 정리합니다.'],
  POSITION_BULK_MISS:['venue','전체 목록 일시 누락',()=>'거래소 전체 포지션 목록에서 빠졌지만 종목별 재확인에서 보유 중으로 확인돼 계속 관리합니다.'],
  VENUE_ERROR_110401:['venue','주문 수량 초과',()=>'청산·목표 주문 수량이 남은 포지션보다 커서 거래소가 거부했습니다.'],
  VENUE_ERROR_80016:['venue','주문 없음',()=>'취소·조회하려는 주문이 거래소에 없습니다.'],
@@ -242,6 +250,7 @@ const G={
  WHALE_SELL_ZONE:['position','고래 매도 매물대 추매',S=>`숏 사다리의 추매 자리가 최근 ${n(S.whaleZoneHours)}시간 고래 매도 매물대(저항)라 4H·1D 강한 매물대처럼 이 추매를 ${n(S.ladderZoneBoost)}배로 넣었습니다.`],
  REJECTIONS_3:['position','3회 이상 막힌 자리',S=>`4시간봉이 ${n(S.ladderZoneMinRejections)}번 이상 닿고 되돌아간 자리라 이 추매를 ${n(S.ladderZoneBoost)}배로 넣었습니다.`],
  NO_STOP:['position','보호 손절 실패',()=>'보호 손절 주문을 걸지 못해 긴급 청산하고 단타를 멈췄습니다.'],
+ STALE_GHOST_CLEARED:['position','유령 포지션 정리',S=>`확인이 ${n(S.stuckClearMin)}분 넘게 풀리지 않았고, 종목별 조회로 거래소 포지션 0·단타 주문 없음을 ${n(S.stuckSpanMin)}분 이상에 걸쳐 ${n(S.stuckConfirmations)}번 연속 확인해 장부에서 정리했습니다(손익은 추정이며 테스트넷은 거래소 자금 내역으로 확정).`],
 };
 /** Codes that mean the same thing to the user share one entry (listed once). */
 export const REASON_ALIASES=Object.freeze({
@@ -251,7 +260,7 @@ export const REASON_ALIASES=Object.freeze({
  ADVERSE_CANDLE:'LADDER_ADD_DELAYED',ADVERSE_CVD:'LADDER_ADD_DELAYED',
  UNKNOWN:'ENTRY_OUTCOME_UNKNOWN',ENTRY_FILL_UNCONFIRMED:'ENTRY_OUTCOME_UNKNOWN',LEVERAGE_NOT_CONFIRMED:'MARGIN_SETUP_FAILED',CROSS_NOT_CONFIRMED:'MARGIN_SETUP_FAILED',
  VENUE_ERROR_101429:'VENUE_POSITION_LIMIT',VENUE_ERROR_100410:'HTTP_429',NO_PROTECTIVE_STOP:'NO_STOP',DAILY_LOSS_CIRCUIT_BREAKER:'DAILY_LOSS_LIMIT',
- FALSE_EXTERNAL_RECOVERED:'POSITION_RECOVERED'});
+ FALSE_EXTERNAL_RECOVERED:'POSITION_RECOVERED',POSITION_READ_FAILED:'POSITION_CHECK_FAILED'});
 
 /** The 8 items of scoreScalpSetup (scalp_reversal.mjs; max = SCALP_SCORE_WEIGHTS) and the orderflow OI/CVD bonuses. */
 export const SCORE_ITEMS=Object.freeze([

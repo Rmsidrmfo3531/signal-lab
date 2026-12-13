@@ -296,6 +296,22 @@ const ladderOrderOf=d=>d&&typeof d==='object'&&'order' in d?d.order:d;
 const LADDER_TERMINAL=new Set(['FILLED','CANCELED','CANCELLED','EXPIRED','REJECTED','FAILED']);
 // An add whose orders cannot be confirmed finished is waited for this long, then the ladder stops adding (no retry).
 const LADDER_PENDING_MAX_MS=10*60000;
+/** 고착 해소 (user 2026-12-13 20:38 "진행해"; ATUSDT testnet 2026-12-11 17:33: a refused runner close left a market exit no
+ * check could resolve, and UNRESOLVED_ORDER_STATE stopped every new entry for two days while BingX showed no position and
+ * no order). An entry whose outcome is unknown, a close not yet confirmed or an add still pending:
+ * - globalMs: until then every new entry waits, as before (the account's state is unsure right after such an order).
+ * - After that the testnet waits on that coin only (it stays held, and its margin stays counted). The real account goes on
+ *   with other coins only while its last check of the coin found no position and no order of the scalp (checked every
+ *   checkEveryMs from globalMs on): a close that cannot be confirmed with the position still there keeps everything stopped.
+ * - alertMs: told once (UNRESOLVED_STUCK).
+ * - clearMs + confirmations reads in a row (first to last at least spanMs apart) of the coin's own position (none on its side)
+ *   and open orders (none of the scalp's): taken out of the ledger (STALE_GHOST_CLEARED). Any failed or odd read starts the
+ *   count again; a position on the venue is never taken out. The real account: twice as long, 3 reads over 10 minutes. */
+export const SCALP_STUCK_RULES=Object.freeze({globalMs:10*60000,alertMs:30*60000,
+ TESTNET:Object.freeze({clearMs:30*60000,checkEveryMs:60000,confirmations:2,spanMs:60000}),
+ LIVE:Object.freeze({clearMs:60*60000,checkEveryMs:5*60000,confirmations:3,spanMs:10*60000})});
+// A venue refusal of an order (nothing was placed): an error code from the venue or an HTTP 4xx answer (408 = no answer).
+const venueRefused=e=>/^(?:VENUE_ERROR_\d+|HTTP_4\d\d)$/.test(String(e?.code||''))&&String(e?.code)!=='HTTP_408';
 // Tick rounding by side: a stop away from the entry (LONG down / SHORT up), a target or a break-even stop
 // on the safe side (target toward the entry, break-even at or beyond the entry in the profit direction).
 const awayMode=d=>d==='SHORT'?'UP':'DOWN',towardMode=d=>d==='SHORT'?'UP':'DOWN',beMode=d=>d==='SHORT'?'DOWN':'UP';
@@ -1249,9 +1265,36 @@ export class ScalpExecutor{
   if(this.#todayStopped()&&!dayStopOnly)return 'DAILY_LOSS_LIMIT';
   // Shared budget: the signal strategy's and the scalp's realized loss today reached the shared limit.
   if(this.budget?.stopped(this.funds?.equity))return 'DAILY_LOSS_LIMIT';
-  if(this.store.open.some(p=>p.marketExit||p.status==='UNKNOWN'||p.id!==ignoreAddId&&(p.scaleIn?.state==='PENDING'&&this.now()-(p.scaleIn.attemptedAt||0)<5*60000||p.ladder?.pending&&this.now()-(p.ladder.pending.attemptedAt||0)<5*60000)))return 'UNRESOLVED_ORDER_STATE';
+  if(this.store.open.some(p=>this.#unresolvedBlocksAll(p,ignoreAddId)))return 'UNRESOLVED_ORDER_STATE';
   if(this.cooldownUntil>this.now())return 'RATE_LIMIT_COOLDOWN';
   return null;
+ }
+ /** Does this position's unresolved order state stop every new entry (UNRESOLVED_ORDER_STATE)? An add pending under 5
+  * minutes, and an unknown entry or an unconfirmed close for SCALP_STUCK_RULES.globalMs: yes, as before. Older: only its
+  * own coin waits (held in the ledger) on the testnet; the real account goes on only while its last check of the coin
+  * (#stuckPass) found it flat with no order of the scalp, so its margin and limits are not in doubt. */
+ #unresolvedBlocksAll(p,ignoreAddId=null){
+  if(p.id!==ignoreAddId&&(p.scaleIn?.state==='PENDING'&&this.now()-(p.scaleIn.attemptedAt||0)<5*60000||p.ladder?.pending&&this.now()-(p.ladder.pending.attemptedAt||0)<5*60000))return true;
+  if(!p.marketExit&&p.status!=='UNKNOWN')return false;
+  const kind=p.marketExit?'CLOSE_UNCONFIRMED':'ENTRY_OUTCOME_UNKNOWN',s=p.stuck?.kind===kind?p.stuck:null;
+  const since=Number(s?.since)>0?Number(s.since):this.#stuckSince(p,kind);
+  if(!(this.now()-since>=SCALP_STUCK_RULES.globalMs))return true;
+  if(this.execMode!=='LIVE')return false;
+  return !(s&&s.lastResult==='VENUE_FLAT'&&Number(s.flatStreak)>=1&&this.now()-(Number(s.lastFlatAt)||0)<=2*SCALP_STUCK_RULES.LIVE.checkEveryMs);
+ }
+ #stuckRules(){return this.execMode==='LIVE'?SCALP_STUCK_RULES.LIVE:SCALP_STUCK_RULES.TESTNET}
+ /** The kind of unresolved state a position is in (a glossary code), or null. */
+ #stuckKind(p){
+  if(!p||p.status==='CLOSED'||p.status==='SUBMITTING')return null;
+  if(p.marketExit)return 'CLOSE_UNCONFIRMED';
+  if(p.status==='UNKNOWN')return 'ENTRY_OUTCOME_UNKNOWN';
+  if(p.ladder?.pending||p.scaleIn?.state==='PENDING'||p.scaleIn?.state==='RESIZE')return 'ORDER_OUTCOME_UNKNOWN';
+  return null;
+ }
+ /** When that state began: the close decision, the entry, the add attempt (kept on file, so a restart keeps the age). */
+ #stuckSince(p,kind){
+  const t=Number(kind==='CLOSE_UNCONFIRMED'?p.marketExit?.at:kind==='ENTRY_OUTCOME_UNKNOWN'?p.createdAt:p.ladder?.pending?.attemptedAt??p.scaleIn?.attemptedAt);
+  return t>0?Math.min(t,this.now()):this.now();
  }
  isDailyStopped(){return this.#todayStopped()}
  arm(){
@@ -4594,12 +4637,26 @@ export class ScalpExecutor{
     if(!(x.remaining>tolerance)||(Math.abs(current.size-x.manualFloor-x.remaining)>tolerance&&!pendingTestnetAdd))
      return this.#marketExitPending(p,'CLOSE_POSITION_MISMATCH');
     const seq=p.exitTries=(p.exitTries||0)+1;
-    x.attempt={clientOrderId:p.id.slice(0,40-('e'+seq).length)+'e'+seq,qty:x.remaining};
+    x.attempt={clientOrderId:p.id.slice(0,40-('e'+seq).length)+'e'+seq,qty:x.remaining,at:this.now()};
     try{this.#save()}catch(e){delete x.attempt;throw e}
-    this.#recordMarketExitOrder(p,orderOf(await this.#placeMarketClose(p,x.attempt.clientOrderId,x.attempt.qty)));
+    let placed;
+    // A refusal by the venue is kept on the attempt (ATUSDT 2026-12-11: VENUE_ERROR_101290): its order never existed, so the
+    // lookup below can never find it and the close waited on it for ever.
+    try{placed=await this.#placeMarketClose(p,x.attempt.clientOrderId,x.attempt.qty)}
+    catch(e){if(venueRefused(e)){x.attempt.refused=String(e.code);this.#save()}throw e}
+    this.#recordMarketExitOrder(p,orderOf(placed));
    }else if(!LADDER_TERMINAL.has(x.attempt.status)||x.attempt.filled==null){
     const a=x.attempt;
-    this.#recordMarketExitOrder(p,orderOf(await this.client.getOrder(p.venueSymbol,{clientOrderId:a.clientOrderId,...(a.orderId?{orderId:a.orderId}:{})})));
+    const gone=await this.#marketExitOrderGone(p,a);
+    if(gone){
+     // Nothing of this attempt can fill any more: two strict flat reads of the coin end the exit, as after a terminal order.
+     // With a position still there no new order is sent: the close waits (told once by UNRESOLVED_STUCK; real account:
+     // every new entry stays stopped).
+     if(!await this.#resolveMarketExitAdd(p))return this.#marketExitPending(p,'CLOSE_UNCONFIRMED');
+     if((await read()).size===0)return this.#confirmFlatMarketExit(p);
+     delete x.flatSeen;
+     return this.#marketExitPending(p,gone);
+    }
    }
 
    const a=x.attempt;
@@ -4625,6 +4682,18 @@ export class ScalpExecutor{
    delete x.attempt;
    this.#marketExitPending(p,'CLOSE_UNCONFIRMED');
   }catch(e){this.#marketExitPending(p,e?.code||e?.message||'CLOSE_UNCONFIRMED')}
+ }
+ /** The exit attempt's order read back by its ids (recorded when found). Returns why it can no longer fill, or null:
+  * CLOSE_REFUSED — the venue refused it when it was sent and has no such order; CLOSE_ORDER_NOT_FOUND — testnet only, the
+  * venue never acknowledged it and has no such order 2 minutes after it was sent. A failed lookup throws as before. */
+ async #marketExitOrderGone(p,a){
+  let o=null;
+  try{o=ladderOrderOf(await this.client.getOrder(p.venueSymbol,{clientOrderId:a.clientOrderId,...(a.orderId?{orderId:a.orderId}:{})}))}
+  catch(e){if(!orderAbsent(e))throw e}
+  if(o&&typeof o==='object'&&(orderId(o)||o.status)){this.#recordMarketExitOrder(p,o);return null}
+  if(a.refused)return 'CLOSE_REFUSED';
+  if(this.execMode==='TESTNET'&&!a.orderId&&this.now()-(Number(a.at??p.marketExit?.at)||0)>=120000)return 'CLOSE_ORDER_NOT_FOUND';
+  return null;
  }
  #confirmFlatMarketExit(p){
   if(p.marketExit.flatSeen)return this.#finishMarketExit(p);
@@ -4660,6 +4729,98 @@ export class ScalpExecutor{
   if(old&&old!==placed){try{await this.client.cancelOrder(p.venueSymbol,old)}catch{}}
   this.#event('STOP_TO_BREAKEVEN',{symbol:p.symbol,direction:p.direction,price:be});
  }
+ /** 고착 해소 (SCALP_STUCK_RULES): each position in an unresolved state is followed (p.stuck, kept on file so a restart
+  * keeps its age, reads and notice); from globalMs on its coin is read every checkEveryMs (#ghostProbe), told once at
+  * alertMs, and taken out of the ledger (#clearGhost) right after a flat read that completes the clear rule. */
+ async #stuckPass(){
+  const rules=this.#stuckRules();
+  for(const p of [...this.store.open]){
+   if(!this.store.open.includes(p))continue;
+   const kind=this.#stuckKind(p);
+   if(!kind){if(p.stuck){delete p.stuck;this.#save()}continue}
+   if(p.stuck?.kind!==kind){p.stuck={kind,since:this.#stuckSince(p,kind),seenAt:this.now(),checks:0,flatStreak:0};this.#save()}
+   const s=p.stuck;
+   let probe=null;
+   if(this.now()-s.since>=SCALP_STUCK_RULES.globalMs&&this.now()-(Number(s.lastCheckAt)||0)>=rules.checkEveryMs&&!this.reserved.has(p.symbol)&&!(this.cooldownUntil>this.now())){
+    this.reconcilingSymbol=p.symbol;
+    try{probe=await this.#ghostProbe(p)}finally{this.reconcilingSymbol=null}
+    s.lastCheckAt=this.now();s.checks=(Number(s.checks)||0)+1;s.lastResult=probe.result;s.lastDetail=probe.detail??null;
+    if(probe.result==='VENUE_FLAT'){s.flatStreak=(Number(s.flatStreak)||0)+1;if(s.flatStreak===1)s.firstFlatAt=s.lastCheckAt;s.lastFlatAt=s.lastCheckAt}
+    else{s.flatStreak=0;delete s.firstFlatAt;delete s.lastFlatAt}
+    this.#save();
+   }
+   const age=this.now()-s.since;
+   // Told once, after this process has followed it for two checks (a state settled by the next checks is not told).
+   if(age>=SCALP_STUCK_RULES.alertMs&&!s.alertedAt&&this.now()-(Number(s.seenAt)||0)>=2*rules.checkEveryMs){
+    s.alertedAt=this.now();this.#save();
+    this.#event('UNRESOLVED_STUCK',{symbol:p.symbol,direction:p.direction,kind,minutes:Math.round(age/60000),reason:s.lastResult??null,
+     detail:p.marketExit?.lastReason??(s.lastDetail==null?null:String(s.lastDetail).slice(0,60)),scope:this.#unresolvedBlocksAll(p)?'ALL':'SYMBOL',
+     clearMin:rules.clearMs/60000,confirmations:rules.confirmations,flatStreak:s.flatStreak||0});
+   }
+   if(probe?.result==='VENUE_FLAT'&&age>=rules.clearMs&&s.flatStreak>=rules.confirmations&&s.lastFlatAt-s.firstFlatAt>=rules.spanMs)await this.#clearGhost(p,kind);
+  }
+ }
+ /** One read of the coin for #stuckPass: its own positions (symbol given) and open orders, both read strictly.
+  * VENUE_FLAT — no position on the scalp's side (in hedge mode a row stating the other side is another lane; in one-way mode any
+  * amount counts) and no order of the scalp; POSITION_PRESENT / OWN_ORDER_OPEN; POSITION_READ_FAILED / ORDERS_READ_FAILED
+  * for a throw, no answer or an answer of another shape. */
+ async #ghostProbe(p){
+  const vs=p.venueSymbol,code=e=>String(e?.code||e?.message||e).slice(0,60);
+  const limited=e=>{if(e?.code==='HTTP_429'||e?.code==='VENUE_ERROR_109429')this.cooldownUntil=this.now()+60000};
+  let rows;
+  try{rows=venueRows(await this.#readPositions(vs))}catch(e){limited(e);return {result:'POSITION_READ_FAILED',detail:code(e)}}
+  if(!rows)return {result:'POSITION_READ_FAILED',detail:'BAD_POSITIONS_RESPONSE'};
+  for(const r of rows){
+   if(!r||typeof r!=='object'||!r.symbol)return {result:'POSITION_READ_FAILED',detail:'BAD_POSITIONS_RESPONSE'};
+   if(r.symbol!==vs)continue;
+   const amt=Number(r.positionAmt);
+   if(r.positionAmt==null||String(r.positionAmt).trim()===''||!Number.isFinite(amt))return {result:'POSITION_READ_FAILED',detail:'BAD_POSITIONS_RESPONSE'};
+   if(amt===0)continue;
+   const side=String(r.positionSide||'').toUpperCase();
+   if(!(p.hedge===true&&(side==='LONG'||side==='SHORT')&&side!==p.direction))return {result:'POSITION_PRESENT',detail:String(amt)};
+  }
+  let orders;
+  try{orders=openOrderRows(await this.client.openOrders(vs))}catch(e){limited(e);this.#gateReadFailed('orders',vs,e);return {result:'ORDERS_READ_FAILED',detail:code(e)}}
+  if(!orders)return {result:'ORDERS_READ_FAILED',detail:'UNEXPECTED_OPEN_ORDERS'};
+  const mine=orders.filter(o=>this.#isOwnOrder(p,o)).length;
+  return mine?{result:'OWN_ORDER_OPEN',detail:String(mine)}:{result:'VENUE_FLAT'};
+ }
+ /** An order of this position: one of its recorded ids, or a client id made from its id (BingX keeps it whole; Gate.io
+  * keeps 't-' + its last 26 characters, which hold the id's last 12 for every tag the scalp uses). */
+ #isOwnOrder(p,o){
+  const list=v=>Array.isArray(v)?v:[];
+  const ids=[p.entryOrderId,p.stopOrderId,p.hardStopOrderId,...list(p.stopIds),...list(p.exitIds),...list(p.tpOrderIds),...list(p.addTargets).flatMap(g=>list(g?.ids)),
+   p.marketExit?.attempt?.orderId,p.unknownOrder?.makerOrderId,p.earlyTakeProfit?.orderId].filter(Boolean);
+  if(hasOrderId(ids,orderId(o)))return true;
+  const cids=[p.marketExit?.attempt?.clientOrderId,p.unknownOrder?.makerClientOrderId,p.ladder?.pending?.clientOrderId,p.ladder?.pending?.makerClientOrderId,p.ladder?.exit?.clientOrderId,p.earlyTakeProfit?.clientOrderId,p.scaleIn?.clientOrderId].filter(Boolean);
+  if(cids.some(c=>sameClientId(o,c)))return true;
+  const cid=String(o?.clientOrderId??o?.clientOrderID??''),key=String(p.id||'');
+  if(!cid||!key)return false;
+  return cid.includes(key)||key.length>=12&&cid.includes(key.slice(-12));
+ }
+ /** Takes a position the venue no longer holds out of the ledger (STALE_GHOST_CLEARED). Never sends or cancels an order
+  * (the reads found none of the scalp's). An entry never booked as filled leaves no trade (as ENTRY_NOT_FILLED); a booked one
+  * is closed by #finish: the fills its known orders report, the rest valued at the last venue mark seen (else the average:
+  * nothing). The testnet then takes the coin's fund flow (#settle) as its result; the real account keeps the estimate,
+  * since a manual trade of that coin in an unknown close window would be mixed in. */
+ async #clearGhost(p,kind){
+  const s=p.stuck,now=this.now();
+  const ghost={kind,since:s.since,clearedAt:now,minutes:Math.round((now-s.since)/60000),checks:s.flatStreak,firstFlatAt:s.firstFlatAt??null,lastFlatAt:s.lastFlatAt??null,
+   intendedReason:p.marketExit?.reason??p.exitReason??null,lastReason:p.marketExit?.lastReason??null,lastSeenAt:pos(p.exchangePosition?.at)??null,
+   restPrice:pos(p.exchangePosition?.markPrice)??pos(p.mark)??pos(p.avg)??null,settle:this.execMode==='LIVE'?'ESTIMATE_ONLY':'EXCHANGE_INCOME'};
+  const booked=pos(p.filled)>0&&pos(p.avg)>0;
+  const tell=extra=>this.#event('STALE_GHOST_CLEARED',{symbol:p.symbol,direction:p.direction,kind,minutes:ghost.minutes,checks:ghost.checks,reason:ghost.intendedReason,booked,...extra});
+  if(!booked){
+   this.store.open=this.store.open.filter(x=>x!==p);this.#save();
+   tell({netUSD:null});return;
+  }
+  // Verified by the reads: no order of a pending add or a market exit is left to wait on.
+  if(p.ladder?.pending)delete p.ladder.pending;
+  await this.#finish(p,'STALE_GHOST_CLEARED',{ghost});
+  this.#save();
+  const row=this.store.closed.findLast(x=>x.id===p.id&&x.closeReason==='STALE_GHOST_CLEARED');
+  tell({netUSD:row?.netUSD??null,estimate:true});
+ }
  /** Routine check: fills, TP1 -> breakeven, time exit, closes, results, the daily loss limit. */
  async reconcile(){
   if(this.reconciling||!this.client)return;this.reconciling=true;this.lastReconcileAt=this.now();
@@ -4674,6 +4835,9 @@ export class ScalpExecutor{
     this.reconcilingSymbol=p.symbol;
     try{await this.#advanceMarketExit(p)}finally{this.reconcilingSymbol=null}
    }
+   // 고착 해소: before the account-wide position read, which may fail, so a coin read of its own still runs.
+   try{await this.#stuckPass()}
+   catch(e){this.#event('RECONCILE_ERROR',{reason:String(e?.code||e?.message||e).slice(0,120),stage:'stuck'})}
    let list=null;
    const hasRecoverableExternal=this.config.mode==='TESTNET'&&this.store.closed.some(x=>x.closeReason==='EXTERNAL'&&!x.realized&&this.now()-(x.closedAt||0)<7*86400000);
    const previousFault=this.gateSyncFault,failures=previousFault?.failures;
@@ -5097,14 +5261,15 @@ export class ScalpExecutor{
   }finally{this.#save()}
  }
  /** Flat on the venue: leftover orders cancelled, the fills read, close reason and estimated result booked. */
- async #finish(p,forced=null,{verifyCleanup=false}={}){
+ async #finish(p,forced=null,{verifyCleanup=false,ghost=null}={}){
   const cl=this.client,vs=p.venueSymbol,targets=new Map(),fills=[];
   for(const group of [{ids:p.tpOrderIds},...(p.addTargets||[])])group.ids.forEach((id,i)=>{if(id)targets.set(id,i)});
   const exits=[...new Set([...p.stopIds,...targets.keys()].filter(Boolean))],ids=[...new Set([...exits,...p.exitIds].filter(Boolean))];
   // 취소 대기 (review 2026-12-01): a stop / take-profit whose cancel fails is no longer forgotten (it could close the next
   // position on this coin). Kept below, once the position has left the open list (#sweepPendingCancels).
+  // A ghost (#clearGhost): its coin's open orders were just read without any of the scalp's, so nothing is cancelled.
   const failedExits=[];
-  for(const id of exits){try{await cl.cancelOrder(vs,id)}catch(e){failedExits.push({id:String(id),kind:p.stopIds.includes(id)?'SL':'TP',error:String(e?.code||e?.message||e)})}}
+  for(const id of ghost?[]:exits){try{await cl.cancelOrder(vs,id)}catch(e){failedExits.push({id:String(id),kind:p.stopIds.includes(id)?'SL':'TP',error:String(e?.code||e?.message||e)})}}
   let stopOrderFilled=false;const tpOrderFilledIds=new Set();
   for(const id of ids){try{const o=orderOf(await cl.getOrder(vs,{orderId:id})),st=String(o?.status||'').toUpperCase(),q=pos(o?.executedQty),price=pos(o?.avgPrice);if(st==='FILLED'){if(p.stopIds.includes(id))stopOrderFilled=true;if(targets.has(id))tpOrderFilledIds.add(targets.get(id))}if(q&&price)fills.push({id,qty:q,price,status:o?.status})}catch{}}
   // Journal: fill prices count as excursions; target fills replace the price seen on the reconcile.
@@ -5121,7 +5286,9 @@ export class ScalpExecutor{
   // On TESTNET (BingX VST), priceOf() reads live mainnet quotes which can diverge sharply from frozen VST prices
   // (e.g. ALLO VST 0.1207 vs mainnet 0.155 -> bogus -$2,284 estimate). Prefer the VST position's own venue mark first.
   const venueMark=pos(p.exchangePosition?.markPrice);
-  const fallbackPx=rest>1e-12?(this.config.mode==='TESTNET'
+  // A ghost closed at an unknown time: the rest at the last venue mark seen (else its average), never today's price.
+  const fallbackPx=rest>1e-12?(ghost?(pos(ghost.restPrice)??pos(p.avg))
+   :this.config.mode==='TESTNET'
    ?(venueMark??pos(p.mark)??pos(await withTimeout(this.priceOf(p.symbol,vs),3000))??p.stop)
    :(pos(await withTimeout(this.priceOf(p.symbol,vs),3000))??venueMark??p.mark??p.stop)):null;
   if(rest>1e-12){const px=fallbackPx;gross+=dir*(px-p.avg)*rest;exitNotional+=px*rest;out+=rest}
@@ -5150,8 +5317,8 @@ export class ScalpExecutor{
   const fee=(p.avg*p.filled+exitNotional)*(p.takerRate||SCALP_EXEC_COSTS.takerRate),r=x=>Math.round(x*1e4)/1e4;
   p.status='CLOSED';p.closedAt=this.now();p.closeReason=reason;p.tpHits=tpFilled;
   if(p.scaleIn?.state==='WATCH')Object.assign(p.scaleIn,{state:'SKIPPED',reason:p.scaleIn.lastReason||reason});
-  const row={...p,estimate:{source:'ESTIMATE',pnlUSD:r(gross),feeUSD:r(-fee),netUSD:r(gross-fee)},netUSD:r(gross-fee),netSource:p.otherSideSeen?'ESTIMATE_OTHER_SIDE':'ESTIMATE',holdMs:p.closedAt-(p.openedAt||p.createdAt)};
-  delete row.marketExit;
+  const row={...p,estimate:{source:'ESTIMATE',pnlUSD:r(gross),feeUSD:r(-fee),netUSD:r(gross-fee)},netUSD:r(gross-fee),netSource:p.otherSideSeen?'ESTIMATE_OTHER_SIDE':'ESTIMATE',holdMs:p.closedAt-(p.openedAt||p.createdAt),...(ghost?{ghost:{...ghost}}:{})};
+  delete row.marketExit;delete row.stuck;
   // R multiple on the actual entry and the initial stop (replaced by the settled result when the journal line is written).
   {const risk=p.scaleIn?.version===SCALP_REPEAT_SCALE_IN.version?dir*(p.scaleIn.initialEntry-p.initialStop)*p.scaleIn.initialQty:dir*(p.avg-p.initialStop)*p.filled;row.rMultiple=risk>0?r((gross-fee)/risk):null}
   const partialSplit=scalpPartialSplit(row);
@@ -5180,10 +5347,13 @@ export class ScalpExecutor{
   * own size and fees stays — as with a hedge position on the other side. Else a manual gain hid a scalp loss from the
   * realized day stop (and a manual loss stopped the scalp). */
  async #settle(x){
-  if(typeof this.client.income!=='function'||x.otherSideSeen||x.manualSeen)return;
+  // A ghost (#clearGhost) on the real account keeps its estimate: it closed at an unknown time, and the coin's fund flow
+  // over its whole life could hold a manual trade.
+  if(typeof this.client.income!=='function'||x.otherSideSeen||x.manualSeen||x.ghost&&this.execMode==='LIVE')return;
   // Manual and scalp apart: the Gate.io account book is per coin, not per owner, so the window is kept tight around the
   // scalp's own entry and close (a manual trade on the same coin just before or after is not booked to the scalp).
-  const apart=this.#manualApart(),from=(x.createdAt||x.closedAt)-(apart?2000:30000),to=Math.min(this.now(),x.closedAt+(apart?10000:120000));
+  // A ghost's window is kept within the last 6.5 days (the venue reads fund flow a week at a time).
+  const apart=this.#manualApart(),from=Math.max((x.createdAt||x.closedAt)-(apart?2000:30000),x.ghost?x.closedAt-6.5*86400000:-Infinity),to=Math.min(this.now(),x.closedAt+(apart?10000:120000));
   const data=await this.client.income({symbol:x.venueSymbol,startTime:from,endTime:to,limit:1000});
   const list=Array.isArray(data)?data:Array.isArray(data?.list)?data.list:Array.isArray(data?.data)?data.data:[];
   x.settleTries=(x.settleTries||0)+1;
@@ -5269,6 +5439,8 @@ export class ScalpExecutor{
     sessionWeighting:c.sessionWeighting!==false,sessionEuMult:c.sessionEuMult??0.5,sessionUsMult:c.sessionUsMult??1.15,euBlockCounterTrend:c.euBlockCounterTrend!==false,
     bounceSizing:c.bounceSizing!==false,bounceThresholdPct:c.bounceThresholdPct??20,bounceHighMult:c.bounceHighMult??1.35,bounceLowMult:c.bounceLowMult??0.8,
     symbolLossCooldownMin:c.symbolLossCooldownMin??120,symbolDailyMaxLosses:c.symbolDailyMaxLosses??2,
+    // 고착 해소 (SCALP_STUCK_RULES): the thresholds of this executor's mode, for the reason glossary.
+    ...(r=>({stuckGlobalMin:SCALP_STUCK_RULES.globalMs/60000,stuckAlertMin:SCALP_STUCK_RULES.alertMs/60000,stuckClearMin:r.clearMs/60000,stuckCheckEveryMin:r.checkEveryMs/60000,stuckConfirmations:r.confirmations,stuckSpanMin:r.spanMs/60000,stuckLiveScope:this.execMode==='LIVE'}))(this.#stuckRules()),
     scaleIn:c.scaleIn===true,scaleInMarginRatio:c.stopLossEnabled===false?null:1,stopLossEnabled:c.stopLossEnabled!==false,repeatedScaleIn:c.scaleIn===true&&c.stopLossEnabled===false&&this.#management()!==SCALP_MANAGEMENTS.LADDER,
     // TRADER_LADDER (scalp_ladder.mjs): the settings the screen and the reason glossary show.
     management:this.#management(),managementConfigured:c.management??SCALP_MANAGEMENTS.LADDER,managementSince:this.managementScope().since,
@@ -5315,6 +5487,11 @@ export class ScalpExecutor{
     dailyLossPct:this.budget?this.budget.dailyLossPct:c.dailyLossPct,dailyRealizedLossPct:this.budget?null:c.dailyRealizedLossPct??null,basisUSD:num(this.funds?.equity),accountAvailableUSD:num(this.funds?.accountAvailable),accountEquityUSD:num(this.funds?.accountEquity),fundsAt:this.funds?.at??null},
    ...(c.mode==='TESTNET'&&!c.stopLossEnabled?{profitHoldTargetMin:SCALP_PROFIT_HOLD_TARGET_MIN,profitCheckStartsMin:0,earlyFallbackMin:c.earlyFallbackMin??PROFIT_ONLY_EARLY_EXIT_MIN,minProfitRoePct:c.minProfitRoePct??SCALP_MIN_PROFIT_ROE_PCT,partialTakeFrac:c.partialTakeFrac??SCALP_PARTIAL_TAKE_FRAC,profitOnlyMaxHoldMin:c.profitOnlyMaxHoldMin??240,minMovePct:c.settings?.minMovePct??null}:{}),
    stopRetirementPending:this.store.open.filter(p=>p.stopRetirementError).length,
+   // 고착 해소 (SCALP_STUCK_RULES): each unresolved position, whether it stops every entry (ALL) or its coin only (SYMBOL),
+   // and the last read of its coin (no order ids).
+   unresolved:this.store.open.filter(p=>this.#stuckKind(p)).map(p=>{const kind=this.#stuckKind(p),s=p.stuck?.kind===kind?p.stuck:null,since=Number(s?.since)>0?Number(s.since):this.#stuckSince(p,kind);
+    return {symbol:p.symbol,direction:p.direction,kind,sinceMin:Math.round((this.now()-since)/60000),scope:this.#unresolvedBlocksAll(p)?'ALL':'SYMBOL',
+     lastReason:short(p.marketExit?.lastReason),checks:Number(s?.checks)||0,flatStreak:Number(s?.flatStreak)||0,lastResult:s?.lastResult??null,lastCheckAt:s?.lastCheckAt??null,alerted:Boolean(s?.alertedAt)}}),
    pendingCancels:this.store.pendingCancels.length, // 취소 대기 (count only, no order ids)
    openAdds:this.store.open.reduce((n,p)=>n+scalpAddCount(p),0),
     ...(c.scaleIn&&!c.stopLossEnabled?{
