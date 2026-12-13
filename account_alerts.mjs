@@ -268,6 +268,31 @@ export function formatDailyReport({day,copyClosed=[],manualClosed=[],dailyByDay=
  return lines.join('\n');
 }
 
+/** Gate.io 하루 손익 (user 2026-12-13 "내일 자정마다 단타로 얼마나 벌었고 수동으로 얼마를 벌었고 총 얼마나 벌었는지 알려줘"):
+ * the KST day's result of the Gate.io real account at midnight. 합계 is Gate's own account book (realized PnL + fees +
+ * funding, scalp and manual together); 단타 is the scalp's own closed trades of that day (net after fees as Gate settled
+ * them); 수동 is the rest (합계 - 단타), because the account book cannot be split by owner. With no account-book value
+ * the total is unknown and only 단타 is shown. Display only: nothing here reads or changes a position or an order. */
+export function formatGateDailyReport({day,scalpClosed=[],manualClosed=[],dailyByDay=null,late=false}){
+ const onDay=list=>(Array.isArray(list)?list:[]).filter(x=>Number(x?.closedAt)>0&&kstDay(x.closedAt)===day);
+ const sc=onDay(scalpClosed).filter(x=>x?.netUSD!=null&&Number.isFinite(Number(x.netUSD)));
+ const scalpNet=Math.round(sc.reduce((a,x)=>a+Number(x.netUSD),0)*100)/100,wins=sc.filter(x=>Number(x.netUSD)>0).length;
+ const manualCount=onDay(manualClosed).length;
+ const total=dailyByDay&&dailyByDay[day]!=null&&Number.isFinite(Number(dailyByDay[day]))?Math.round(Number(dailyByDay[day])*100)/100:null;
+ const manualNet=total==null?null:Math.round((total-scalpNet)*100)/100;
+ const lines=[
+  `📅 <b>하루 손익 · ${escHtml(day)}</b>`,
+  '',
+  `단타: <b>${escHtml(money(scalpNet))}</b> (${sc.length}건${sc.length?` · 승 ${wins}`:''})`,
+  `수동: <b>${escHtml(manualNet==null?'—':money(manualNet))}</b>${manualCount?` (${manualCount}건)`:''}`,
+  `합계: <b>${escHtml(total==null?'—':money(total))}</b>`,
+  '',
+  total==null?'Gate 거래 내역을 읽지 못해 합계와 수동을 계산하지 못했습니다.':'수수료·펀딩 포함 · 합계는 Gate 거래 내역 기준 · 수동은 합계에서 단타를 뺀 값',
+  ...(late?['(자정 직후 거래 내역이 늦게 읽혀 마지막 몇 분 청산분이 빠졌을 수 있습니다)']:[]),
+ ];
+ return lines.join('\n');
+}
+
 export function formatStatusReply({equityUSD,availableUSD,positions=[],copy,marginUsage=null}){
  const list=Array.isArray(positions)?positions:[];
  const totalMargin=list.reduce((s,p)=>s+(Number(p.margin)||0),0);
@@ -354,6 +379,7 @@ export class AccountAlerts{
    skipAlerts:saved?.skipAlerts!==false,
    remoteCommands:saved?.remoteCommands!==false,
    lastDailyReportDay:typeof saved?.lastDailyReportDay==='string'?saved.lastDailyReportDay:null,
+   lastGateDailyReportDay:typeof saved?.lastGateDailyReportDay==='string'?saved.lastGateDailyReportDay:null,
    lastPositionSummaryAt:Number.isFinite(Number(saved?.lastPositionSummaryAt))?Number(saved.lastPositionSummaryAt):null,
    lastPositionSummarySig:typeof saved?.lastPositionSummarySig==='string'?saved.lastPositionSummarySig:null,
    lastPositionSummaryTotal:saved?.lastPositionSummaryTotal!=null&&Number.isFinite(Number(saved?.lastPositionSummaryTotal))?Number(saved.lastPositionSummaryTotal):null,
@@ -421,6 +447,7 @@ export class AccountAlerts{
    skipAlerts:this.store.skipAlerts,
    remoteCommands:this.store.remoteCommands,
    lastDailyReportDay:this.store.lastDailyReportDay,
+   lastGateDailyReportDay:this.store.lastGateDailyReportDay,
    lastPositionSummaryAt:this.store.lastPositionSummaryAt,
   };
  }
@@ -536,6 +563,35 @@ export class AccountAlerts{
   const text=formatDailyReport({day:targetDay,copyClosed,manualClosed,dailyByDay,equityUSD,openCount,liveToday:force});
   await this.sendText(text);
   if(!force){this.store.lastDailyReportDay=targetDay;this.#save()}
+  return {sent:true,day:targetDay,text};
+ }
+
+ /** Gate.io 하루 손익 at 00:00 KST for the day that just ended (formatGateDailyReport), or today so far with force.
+  * daily = the Gate account-book cache's status() ({at, byDay}); refresh() asks it for a fresh read. At midnight the
+  * report waits for a read taken at least freshMs after 00:00 (refresh is asked once), and goes after waitMs anyway,
+  * marked late. Same switch as the daily report (dailyReport). Sent once per day; the day is marked after the send. */
+ async checkGateDailyReport({scalpClosed=[],manualClosed=[],daily=null,refresh=null,now=this.now(),force=false,freshMs=50000,waitMs=5*60000}={}){
+  if(!force&&!this.store.dailyReport)return {sent:false,reason:'DISABLED'};
+  const midnight=Math.floor((now+KST_MS)/86400000)*86400000-KST_MS;
+  const targetDay=force?kstDay(now):kstDay(now-86400000);
+  if(!force&&this.store.lastGateDailyReportDay===targetDay)return {sent:false,reason:'ALREADY_SENT'};
+  if(!force&&this.store.lastGateDailyReportDay===null&&now-midnight>=3600000){
+   // First run: started well after midnight, so yesterday is not sent mid-day; tonight's is the first.
+   this.store.lastGateDailyReportDay=targetDay;this.#save();
+   return {sent:false,reason:'INITIALIZED'};
+  }
+  let late=false;
+  if(!force){
+   const fresh=Number(daily?.at)>=midnight+freshMs;
+   if(!fresh){
+    if(this.gateRefreshAskedFor!==targetDay){this.gateRefreshAskedFor=targetDay;try{refresh?.(midnight-1)}catch{}}
+    if(now-midnight<waitMs)return {sent:false,reason:'WAITING_FOR_READ'};
+    late=true;
+   }
+  }
+  const text=formatGateDailyReport({day:targetDay,scalpClosed,manualClosed,dailyByDay:daily?.byDay??null,late});
+  await this.sendText(text);
+  if(!force){this.store.lastGateDailyReportDay=targetDay;this.#save()}
   return {sent:true,day:targetDay,text};
  }
 
