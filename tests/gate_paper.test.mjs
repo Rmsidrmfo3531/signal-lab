@@ -98,3 +98,20 @@ test('a signal the real account skipped for its own money (no margin left, its d
  assert.equal(r.signals.logged, 1, 'the margin-reserve skip is taken, the wide-spread skip is not');
  assert.equal(r.trades, 1); assert.equal(r.recent[0].symbol, 'SOLUSDT');
 });
+
+test('the paper fill is the open of the bar right after the signal bar, as the live scan orders (user 2026-12-14 HEIUSDT)', async () => {
+ const {paperEntryBar}=await import('../gate_paper.mjs');
+ const close=Date.parse('2026-12-13T16:30:00Z'); // the 01:25-01:30 KST bar closed; the live scan logs at 01:30:08 and orders seconds later
+ assert.equal(paperEntryBar({at:close+8739,barAt:close}), close, 'the 01:30 open, not the 01:35 one');
+ assert.equal(paperEntryBar({at:close+BAR+5000,barAt:close}), close+2*BAR, 'a record written in a later bar keeps the next open after it');
+ assert.equal(paperEntryBar({at:close+8739}), close+BAR, 'no barAt: the next open after the record');
+ assert.equal(paperEntryBar({at:close+8739,barAt:close+1234}), close+BAR, 'a barAt off the 5m grid is not trusted');
+ // In the replay: the price jumps at the second bar, so the fill shows which open was taken.
+ const sAt=start+2*H+8000,closeAt=start+2*H;
+ const f=fixture({priceAt:x=>x<=closeAt?100:x<closeAt+2*BAR?102:102});
+ f.records.push(sig('SOLUSDT',sAt));
+ const a=f.mk(); await a.tick();
+ f.set(closeAt+2*H); const r=await a.tick();
+ const t=[...r.recent,...r.positions][0];
+ assert.equal(t.at, closeAt, 'entered at the bar opening when the signal bar closed');
+});
