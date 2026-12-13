@@ -45,3 +45,22 @@ test('summary and cards render with the testnet classes, dollars and won',async(
  assert.equal(m.paperNavBadge(s),'가상');assert.equal(m.paperNavBadge({enabled:false}),'OFF');
  assert.match(m.paperSummaryHTML({enabled:true,error:'FX_UNAVAILABLE',capitalKRW:10000000}),/환율을 읽지 못해/);
 });
+
+test('the daily P&L calendar sits small on the left with the closed trades beside it (user 2026-12-14 "왼쪽에 조그맣게…종료된 거래를 바로 오른쪽에")',async()=>{
+ globalThis.document=undefined;
+ const m=await import('../public/gate_virtual_ui.js');
+ const now=Date.now();
+ const s={enabled:true,startedAt:now-86400000,lastRunAt:now,result:{asOf:now,positions:[],recent:[{symbol:'ETH_USDT',direction:'SHORT',at:now-7200000,exitAt:now-3600000,reason:'TP',steps:'1/3',marginUSD:200,pnlUSD:5,pnlKRW:6750,feeUSD:1,leverage:10}],
+  days:[{day:new Date(now+9*3600000).toISOString().slice(0,10),pnlUSD:5}]}};
+ const body=m.paperBodyHTML(s);
+ const split=body.match(/<div class="paper-section gp-split">([\s\S]*)<\/div><\/div><\/div>/);
+ assert.ok(split,'calendar and closed trades share one row');
+ const cal=split[1].indexOf('class="gp-cal"'),closed=split[1].indexOf('class="gp-closed"');
+ assert.ok(cal>=0&&closed>cal,'calendar first (left), closed trades after it (right)');
+ assert.match(split[1],/pnl-cal/);assert.match(split[1],/종료된 거래/);
+ const css=readFileSync(new URL('../public/styles.css',import.meta.url),'utf8');
+ assert.match(css,/\.gp-split\{display:grid;grid-template-columns:minmax\(280px,360px\) minmax\(0,1fr\)/);
+ assert.match(css,/\.gp-split \.pnl-cal\{margin:0;max-width:360px\}/);
+ // Without a calendar yet, the closed trades take the whole row.
+ assert.match(m.paperBodyHTML({enabled:true,result:null}),/gp-split gp-split-solo/);
+});
