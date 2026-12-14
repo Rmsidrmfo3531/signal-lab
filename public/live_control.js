@@ -68,7 +68,7 @@ function levelsEditor(p){
 function positionMetricsHTML(p){
  const pf=priceFmt(p),u=p.unrealized,q=p.quantity||{};
  const qty=`${qtyFmt(q.base)} ${esc(p.asset)}${q.unit==='CONTRACT'&&fin(q.venue)?` (${qtyFmt(q.venue)}계약)`:''}`;
- const curNote=p.currentPriceSource==='PAPER_BAR'?'마지막 5분봉 종가':p.currentPriceSource==='EXCHANGE'?'거래소 표시가':p.currentPriceSource==='VENUE_BOOK'?'거래소 호가 중간값':p.currentPriceSource==='VENUE_TICKER'?'거래소 최근 체결가':'시세 대기';
+ const curNote=p.currentPriceSource==='PAPER_LIVE'?'Gate 실시간 시세':p.currentPriceSource==='PAPER_BAR'?'마지막 5분봉 종가':p.currentPriceSource==='EXCHANGE'?'거래소 표시가':p.currentPriceSource==='VENUE_BOOK'?'거래소 호가 중간값':p.currentPriceSource==='VENUE_TICKER'?'거래소 최근 체결가':'시세 대기';
  const pnl=u?`<b class="${pnlClass(u.usd)}">${usd(u.usd)}${fin(u.pct)?` (${Number(u.pct)>=0?'+':''}${Number(u.pct).toFixed(2)}%)`:''}</b><small>${u.source==='EXCHANGE'?'거래소 계산':u.source==='PAPER'?'가상 (평균가·현재가)':'추정 (평균가·현재가)'}${fin(u.pct)?' · 증거금 대비':''}</small>`:'<b>—</b><small>시세 대기</small>';
  return `<span>첫 진입가<b>${pf(p.firstEntryPrice)}</b></span>
   <span>평균 진입가<b>${pf(p.averageEntryPrice)}</b></span>
