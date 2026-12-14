@@ -54,7 +54,18 @@ export async function fetchKrwPerUsd({fetchFn=globalThis.fetch,timeoutMs=10000,n
 const holdSpanMs=cfg=>(Math.max(Number(cfg.maxHoldMin)||0,Number(cfg.fullStepMaxHoldMin)||0)+(Number(cfg.runnerMaxHoldMin)||0)+60)*MIN;
 
 /**
- * One replay of the paper account: the selected signals (entry at the next Gate 5m open), the live package and day stop on
+ * The Gate 5m bar whose open is the paper fill (user 2026-12-14 HEIUSDT: the paper short went in 5 minutes after the live
+ * scan would have). The live scan reads the bar that just closed (barAt = its close) and orders at market seconds later, so
+ * the fill is the open of the bar that starts at barAt when the record was written inside that bar; a record without
+ * barAt, or written later than that, keeps the next open after it.
+ */
+export function paperEntryBar(s){
+ const at=Number(s?.at)||0,close=Number(s?.barAt);
+ if(Number.isFinite(close)&&close>0&&close%BAR===0&&at>=close&&at<close+BAR)return close;
+ return Math.ceil(at/BAR)*BAR;
+}
+/**
+ * One replay of the paper account: the selected signals (entry at the open of the Gate 5m bar right after the signal bar, paperEntryBar), the live package and day stop on
  * the normalized capital, every dollar figure scaled to capitalUSD (sizes follow the start capital; no compounding).
  * bars: Map symbol -> [{t,o,h,l,c}] (closed Gate bars); rates: Map symbol -> Gate taker rate.
  */
@@ -63,7 +74,7 @@ export function paperRun({config,signals,bars,rates,capitalUSD,krwPerUsd,started
  const sel=selectReplaySignals(signals,cfg,{maxSignals:GATE_PAPER_DEFAULTS.maxSignals});
  const usable=[];let waiting=0,missing=0;
  for(const s of sel.signals){
-  const at=Math.ceil(s.at/BAR)*BAR,rows=bars.get(s.symbol);
+  const at=paperEntryBar(s),rows=bars.get(s.symbol);
   if(at+BAR>end){waiting++;continue}
   const entry=rows?.find(b=>b.t===at)?.o;
   if(!entry||!(rates.get(s.symbol)>0)){missing++;continue}
@@ -190,6 +201,6 @@ export class GatePaperAccount{
   const s=this.state;
   return {venue:'GATEIO',kind:'PAPER',enabled:this.enabled,version:s.version,startedAt:s.startedAt,capitalKRW:s.capitalKRW,
    fx:s.fx,capitalUSD:s.capitalUSD,lastRunAt:s.lastRunAt,error:s.error,result:s.result,
-   basis:'Gate 본넷 공개 5분봉 · 실계좌 Gate 단타와 같은 신호·조건 · 다음 5분봉 시가 체결 가정 · 실제 주문 없음'};
+   basis:'Gate 본넷 공개 5분봉 · 실계좌 Gate 단타와 같은 신호·조건 · 신호 봉이 닫힌 직후 5분봉 시가 체결 가정 · 실제 주문 없음'};
  }
 }
