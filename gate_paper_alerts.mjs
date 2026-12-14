@@ -4,6 +4,8 @@
 // position summary, no per-minute message. Every text says 가상 at the top and 실제 주문 없음 at the end, so it never reads as
 // the real account's. Text only: symbol, side, prices, paper dollars and won; no key, no live-account figure.
 
+import {formatPositionsSummary} from './account_alerts.mjs';
+
 export const PAPER_ALERT_LABEL='🧪 [가상 Gate]';
 export const PAPER_ALERT_MAX_PER_TICK=12;
 const SEEN_CLOSED_MAX=600;
@@ -79,4 +81,37 @@ export function paperAlertTexts(events,totals,{max=PAPER_ALERT_MAX_PER_TICK}={})
  const out=events.slice(0,max).map(e=>paperAlertText(e,totals));
  if(events.length>max)out.push(`${PAPER_ALERT_LABEL} 알림 ${events.length-max}건 더 있음 · 가상 - Gate 화면에서 확인\n실제 주문 없음 (가상 매매)`);
  return out;
+}
+
+export const PAPER_SUMMARY_TITLE='🧪 가상 Gate';
+const kstDayOf=t=>new Date(Number(t)+9*3600000).toISOString().slice(0,10);
+// A paper position as a row of the real account's summary (account_alerts.mjs formatPositionsSummary): unrealized, ROI on the
+// paper margin, mark and average, what a partial take already realized, the scalp score and the ladder step / next add.
+const paperSummaryRow=p=>({
+ symbol:p.symbol,direction:p.direction,origin:'scalp',
+ unrealized:fin(p.unrealizedUSD)?Number(p.unrealizedUSD):null,roePct:fin(p.unrealizedPct)?Number(p.unrealizedPct):null,margin:p.openMarginUSD,
+ mark:p.currentPrice,avg:p.averageEntryPrice,
+ realizedOpen:p.runner&&fin(p.realizedOpenUSD)?{netUSD:Number(p.realizedOpenUSD),closes:1}:null,
+ scalpMeta:fin(p.score)||p.grade?{score:fin(p.score)?Number(p.score):null,grade:p.grade||null}:null,
+ scalpLadder:{step:Number(p.filled)||1,of:Number(p.stepsPlanned)||0,
+  runner:p.runner?{bePrice:fin(p.runner?.bePrice)?Number(p.runner.bePrice):null}:null,
+  plannedAdds:!p.runner&&fin(p.nextAddPrice)&&Number(p.nextAddPrice)>0?[{price:Number(p.nextAddPrice)}]:[]},
+});
+
+/**
+ * The hourly paper position summary (user 2026-12-14 19:08 KST "아니면 실시간으로 오게는 하는데 자주는 말고"; 19:15 KST "요약을
+ * 보내줄 때 실계좌 알림 내용 처럼 보내주기만 하면 될 것 같은데"): the real account's 💼 summary (stacked, as the Gate one) with
+ * the title 🧪 가상 Gate, today's (KST) paper realized result, the paper balance and a 가상 line last. Once in each KST hour while
+ * the paper account holds a position, never with none. Prices are the last closed Gate 5m bar's. HTML (bold), like the real one.
+ * @returns {string|null}
+ */
+export function paperSummaryText(result,{now=Date.now()}={}){
+ const list=Array.isArray(result?.positions)?result.positions:[];
+ if(!list.length)return null;
+ const today=kstDayOf(now);
+ const closedToday=(Array.isArray(result?.recent)?result.recent:[]).filter(t=>fin(t?.exitAt)&&kstDayOf(t.exitAt)===today&&fin(t?.pnlUSD));
+ const dayRealized=closedToday.length?closedToday.reduce((a,t)=>a+Number(t.pnlUSD),0):0;
+ const text=formatPositionsSummary(list.map(paperSummaryRow),{dailyPnlUSD:Math.round(dayRealized*100)/100,title:PAPER_SUMMARY_TITLE,layout:'stacked'});
+ const bal=fin(result?.equityKRW)?`잔고 ${won(result.equityKRW)}${fin(result?.pnlUSD)?` (누적 ${usd(result.pnlUSD)})`:''}`:null;
+ return [text,'',...(bal?[bal]:[]),'🧪 가상 매매 · 실제 주문 없음'].join('\n');
 }

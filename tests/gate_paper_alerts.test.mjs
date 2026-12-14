@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {GatePaperAccount} from '../gate_paper.mjs';
-import {paperAlertEvents,paperAlertText,paperAlertTexts,PAPER_ALERT_LABEL} from '../gate_paper_alerts.mjs';
+import {paperAlertEvents,paperAlertText,paperAlertTexts,paperSummaryText,PAPER_ALERT_LABEL} from '../gate_paper_alerts.mjs';
 import {scalpGateExecConfig} from '../gateio_scalp_adapter.mjs';
 
 const BAR=300000,H=3600000;
@@ -61,8 +61,8 @@ test('the paper account sends its entry and close through notify, nothing on its
  const bars=(from,to)=>{const out=[];for(let x=from;x<to;x+=BAR){const p=priceAt(x),q=priceAt(x+BAR);out.push([x,p,Math.max(p,q)*1.001,Math.min(p,q)*0.999,q])}return out};
  const market={loadContracts:async()=>{},rawContracts:new Map([['SOLUSDT',{taker_fee_rate:'0.0005'}]]),klines:async(s,iv,n)=>{const end=Math.floor(now/BAR)*BAR;return bars(end-n*BAR,end+BAR)}};
  const sent=[];
- const mk=()=>new GatePaperAccount({directory:dir,config:()=>config,records:()=>records,market,fetchFn:async()=>({ok:true,json:async()=>({rates:{KRW:1350}})}),
-  now:()=>now,wait:async()=>{},notify:t=>{sent.push(t)}});
+ const mk=(o={summary:false})=>new GatePaperAccount({directory:dir,config:()=>config,records:()=>records,market,fetchFn:async()=>({ok:true,json:async()=>({rates:{KRW:1350}})}),
+  now:()=>now,wait:async()=>{},notify:t=>{sent.push(t)},...o});
  const a=mk();await a.tick();
  assert.deepEqual(sent, []);
  now=entryAt+H;await a.tick();
@@ -73,4 +73,50 @@ test('the paper account sends its entry and close through notify, nothing on its
  assert.match(sent[1], /누적 가상 손익/);
  await mk().tick();
  assert.equal(sent.length, 2, 'a restart sends nothing again');
+});
+
+test('the hourly summary looks like the real account\'s 💼 summary, marked 가상', async () => {
+ assert.equal(paperSummaryText({positions:[]}), null);
+ const now=Date.parse('2026-12-14T10:00:00Z');
+ const t=paperSummaryText({positions:[pos({currentPrice:99,unrealizedUSD:-0.5,unrealizedPct:-1}),
+  pos({key:'ETHUSDT|SHORT|1',symbol:'ETHUSDT',direction:'SHORT',filled:2,currentPrice:90,unrealizedUSD:1.25,unrealizedPct:2.5,realizedOpenUSD:0.75,runner:{bePrice:95}})],
+  recent:[closed({exitAt:now-H,pnlUSD:2}),closed({exitAt:Date.parse('2026-12-13T10:00:00Z'),pnlUSD:9})],unrealizedUSD:0.75,pnlUSD:3,pnlKRW:4000,equityKRW:10004000},{now});
+ const lines=t.split('\n');
+ assert.equal(lines[0], '💼 <b>🧪 가상 Gate 포지션 2개</b>');
+ assert.match(t, /미실현 <b>\+\$0\.75<\/b>/);
+ assert.match(t, /오늘 실현 <b>\+\$2\.00<\/b>/, 'only today (KST) closes');
+ assert.match(t, /🟢 <b>ETHUSDT 숏<\/b>  <b>\+\$1\.25<\/b> \(\+2\.5%\)/);
+ assert.match(t, /부분 실현 \+\$0\.75/);
+ assert.match(t, /🏃 러너 \(추매 끝\) · 본전스탑 \$95/);
+ assert.match(t, /🔴 <b>SOLUSDT 롱<\/b>  <b>−\$0\.50<\/b> \(−1\.0%\)/);
+ assert.match(t, /현재가 \$?99/);
+ assert.match(t, /📍 1\/4단계 · 다음 추매\n└ \$98/);
+ assert.match(t, /🎯 단타 <b>80점\(A급\)<\/b>/);
+ assert.match(t, /잔고 ₩10,004,000 \(누적 \+\$3\.00\)/);
+ assert.equal(lines.at(-1), '🧪 가상 매매 · 실제 주문 없음');
+});
+
+test('the paper account sends one summary an hour while it holds a position', async () => {
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'gps-'));
+ const config=scalpGateExecConfig({SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:'REAL_MONEY_SCALP'});
+ const start=Date.parse('2026-12-13T15:00:00Z'),sAt=start+H+30000,entryAt=Math.floor(sAt/BAR)*BAR;
+ let now=start+60000;const priceAt=x=>x<=entryAt?100:99.9;
+ const records=[{kind:'MOVE_REVERSAL',at:sAt,barAt:entryAt,entered:true,symbol:'SOLUSDT',score:{score:85},plan:{entry:100},direction:'LONG'}];
+ const bars=(from,to)=>{const out=[];for(let x=from;x<to;x+=BAR){const p=priceAt(x),q=priceAt(x+BAR);out.push([x,p,Math.max(p,q)*1.001,Math.min(p,q)*0.999,q])}return out};
+ const market={loadContracts:async()=>{},rawContracts:new Map([['SOLUSDT',{taker_fee_rate:'0.0005'}]]),klines:async(s,iv,n)=>{const end=Math.floor(now/BAR)*BAR;return bars(end-n*BAR,end+BAR)}};
+ const sent=[];
+ const mk=()=>new GatePaperAccount({directory:dir,config:()=>config,records:()=>records,market,fetchFn:async()=>({ok:true,json:async()=>({rates:{KRW:1350}})}),
+  now:()=>now,wait:async()=>{},notify:t=>{sent.push(t)},notifySummary:t=>{sent.push(t);viaSummary.push(t)}});
+ const viaSummary=[];
+ const a=mk();await a.tick();
+ assert.deepEqual(sent, [], 'flat: no summary');
+ now=entryAt+H;await a.tick();
+ assert.equal(sent.filter(t=>t.startsWith('💼')).length, 1);
+ now+=BAR;await a.tick();
+ assert.equal(sent.filter(t=>t.startsWith('💼')).length, 1, 'once in the hour');
+ await mk().tick();
+ assert.equal(sent.filter(t=>t.startsWith('💼')).length, 1, 'a restart in the same hour sends none');
+ now=Math.ceil(now/H)*H+60000;await a.tick();
+ assert.equal(sent.filter(t=>t.startsWith('💼')).length, 2, 'the next hour');
+ assert.deepEqual(viaSummary, sent.filter(t=>t.startsWith('💼')), 'summaries go where the real summary goes, entries do not');
 });
