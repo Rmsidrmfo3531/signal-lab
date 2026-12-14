@@ -268,6 +268,9 @@ export function* historyStream(base,variant={},options={}){
  }
  function step(p,t,blockAdds){
   const m=p.market,j=(t-m.start)/ms,o=m.o[j],d=p.d,tick=p.asset.tick;
+  // A reported minute with zero trades is not a lost quote. Keep the last valuation
+  // but do not fill an order on that minute or force an exit at the following open.
+  if(!o&&m.noTrade?.[j]&&!c.exitAfterEmpty){count(diag,'noTradeMinutes');return}
   if(!o){p.missing=true;count(diag,'missingBar');return}
   if(p.missing){count(diag,'gapExit');sell(p,p.qty,o,t,'FIRST_QUOTE_AFTER_GAP');return}
   const bad=d>0?m.l[j]:m.h[j],good=d>0?m.h[j]:m.l[j],close=m.c[j];
@@ -293,7 +296,7 @@ export function* historyStream(base,variant={},options={}){
     configureExit(p,c);
    }
   }
-  let added=false;
+  let added=false,addQuote=null;
   // The adverse path is first when OHLC cannot resolve the order of a touch and a target.
   if(!profitAtOpen&&p.step<p.units.length){
    levelAt(p,c,t);
@@ -311,14 +314,20 @@ export function* historyStream(base,variant={},options={}){
       if(maker)count(diag,'makerScenario');
       p.units=parts;
       fill(p,qty,px,maker?(c.makerFeeBps??2)/10000:fee,t);
-      added=true;
+      added=true;addQuote=ref;
      }else count(adds,'MIN_ORDER');
     }
    }
   }
   const stopHit=touches(bad,d,p.stop),targetHit=d*(good-p.target)>=0;
   if(stopHit&&targetHit)count(diag,'ambiguousBar');
-  if(!profitAtOpen&&stopHit){sell(p,p.qty,p.stop,t+ms,p.step===p.units.length?'FULL_STOP':'STOP');return}
+  if(!profitAtOpen&&stopHit){
+   // A tighter stop did not exist until the add filled. If the executable quote was
+   // already beyond it, close at that quote with exit slippage, never at a past level.
+   const crossed=added&&touches(addQuote,d,p.stop);
+   if(crossed)count(diag,'crossedOnAdd');
+   sell(p,p.qty,crossed?addQuote:p.stop,t+ms,p.step===p.units.length?'FULL_STOP':'STOP');return
+  }
   if(profitAtOpen||targetHit&&(!added||d*(close-p.target)>=0)){
    const qty=gridDown(p.qty*c.partialPct/100,p.asset.lot);
    const when=profitAtOpen?t:t+ms;

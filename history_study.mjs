@@ -299,7 +299,7 @@ export async function matchedMinuteTape(tape,base,get,{mod=16,all=false,seen,sho
  for(const s of matches){
   if(shouldPause())throw Object.assign(Error('PAUSED'),{code:'PAUSED'});
   const n=base.maxHoldMin+6,end=s.at+n*60000;
-  if(end>tape.to+DAY)continue;
+  if(end>tape.to+DAY){stats.incomplete++;continue}
   let rows;
   try{rows=await get(s.symbol,s.at,end)}catch(e){if(e?.code==='DISK_RESERVE'||e?.code==='PAUSED')throw e;stats.failed++;continue}
   if(rows.length!==n||rows.some((r,i)=>r[0]!==s.at+i*60000||!(r[1]>0&&r[2]>=Math.max(r[1],r[4])&&r[3]>0&&r[3]<=Math.min(r[1],r[4])&&r[4]>0))){
@@ -308,7 +308,8 @@ export async function matchedMinuteTape(tape,base,get,{mod=16,all=false,seen,sho
   const m=s.market,top=rows.slice(0,5),eps=m.asset.tick*1.001;
   if(Math.abs(rows[0][1]-m.o[s.i])>eps||Math.abs(rows[4][4]-m.c[s.i])>eps||
    Math.abs(Math.max(...top.map(r=>r[2]))-m.h[s.i])>eps||Math.abs(Math.min(...top.map(r=>r[3]))-m.l[s.i])>eps){stats.disagree++;continue}
-  const sub={...makePrices(rows.filter(r=>r[5]>0&&r[6]>0),s.at,end,60000),asset:m.asset,parent:m,funding:m.funding,zones:m.zones,trend:m.trend};
+  const sub={...makePrices(rows.filter(r=>r[5]>0&&r[6]>0),s.at,end,60000),asset:m.asset,parent:m,funding:m.funding,zones:m.zones,trend:m.trend,
+   noTrade:Uint8Array.from(rows,r=>r[5]===0&&r[6]===0?1:0)};
   m1.events.push({...s,i:0,market:sub});m5.events.push(s);
   stats.accepted++;stats.bars+=rows.length;
   const month=label(s.at).slice(0,7);
@@ -317,20 +318,25 @@ export async function matchedMinuteTape(tape,base,get,{mod=16,all=false,seen,sho
  }
  return {stats,m1,m5};
 }
-export function minuteStreams(base,until){
- const streams=minuteAlternatives.map(x=>{
-  const g=historyStream(base,x.change,{until,summaryOnly:true});g.next();return {id:x.id,g};
+export function minuteStreams(base,until,{alternatives=minuteAlternatives,onRun,includeTrades=false}={}){
+ const streams=alternatives.map(x=>{
+  const keep=includeTrades&&!!x.detail;
+  const g=historyStream(base,x.change,{until,capital:x.capital??1700,compound:!!x.compound,summaryOnly:!keep,fills:keep});g.next();return {x,g};
  });
  const stats={requested:0,accepted:0,incomplete:0,disagree:0,failed:0,bars:0,months:{}};
  return {
   add(data){
    for(const k of Object.keys(stats))if(k!=='months')stats[k]+=data.stats[k];
    for(const [m,n] of Object.entries(data.stats.months))stats.months[m]=(stats.months[m]||0)+n;
-   for(const {id,g} of streams)g.next(id==='5m'?data.m5:data.m1);
+   for(const {x,g} of streams)g.next(x.id==='5m'?data.m5:data.m1);
   },
   finish(){
    const results={};
-   for(const {id,g} of streams)results[id]=historyMetrics(g.next(null).value);
+   for(const {x,g} of streams){
+    const run=g.next(null).value;
+    results[x.id]=historyMetrics(run);
+    if(onRun)onRun(x,run);
+   }
    return {stats,results};
   }
  };
@@ -339,4 +345,53 @@ export async function minuteComparison(tape,base,get,opts){
  const streams=minuteStreams(base,tape.to);
  streams.add(await matchedMinuteTape(tape,base,get,opts));
  return streams.finish();
+}
+
+// Only the first eligible setup per symbol/hour is read here. These supplementary
+// execution diagnostics never replace or re-rank the frozen 5m selection.
+export function precisionPolicies(base,locked={}){
+ const rows=minuteAlternatives.map(x=>({...x,detail:true}));
+ const include=new Set(['size20','size50','size70','v8','rsi70','coinRiskPct_1','coinRiskPct_2','coinRiskPct_3',
+  'coinRiskPct_5','shortMinMovePct_3.5','fullStepFinalLineRoePct_40','doubleCost','shockCost','risk1','risk2',
+  'same2deep3','zoneBoost_1','maxStages_2','maxStages_3',...Object.values(locked)]);
+ for(const r of historyVariants(base)){
+  if(!include.has(r.id)||r.id==='reference'||rows.some(x=>x.id===r.id))continue;
+  // Do not simulate a longer hold on a window fetched for the baseline deadline.
+  if((r.change.maxHoldMin??base.maxHoldMin)>base.maxHoldMin)continue;
+  rows.push({id:r.id,change:r.change,detail:Object.values(locked).includes(r.id)});
+ }
+ const confirmation={delayMinutes:1,confirm:true};
+ for(const id of ['size50','coinRiskPct_1','coinRiskPct_3','risk1','v8','doubleCost','shockCost']){
+  rows.push({id:'confirm1_'+id,change:{...rows.find(x=>x.id===id).change,...confirmation},detail:id==='coinRiskPct_3'});
+ }
+ rows.push({id:'exitAfterEmpty',change:{exitAfterEmpty:true}});
+ for(const x of rows.filter(x=>['1m','confirm1','coinRiskPct_3','confirm1_coinRiskPct_3','v8'].includes(x.id))){
+  for(const [capital,compound] of [[1700,true],[18000,false],[18000,true]]){
+   rows.push({id:keyOf(x.id,capital,compound),change:x.change,capital,compound});
+  }
+ }
+ return rows;
+}
+
+// Price every candidate on the same minute observations. Re-open the last split
+// with a fresh ledger. The 5m reference for each uses only the same accepted dates.
+export async function replayPrecision({market,get,locked,chunkDays=14,shouldPause=()=>false,onProgress=()=>{},onRun,includeTrades=false}){
+ const w=market.manifest.window,challenge=chronologicalSplits(w)[2],seen=new Map();
+ const alternatives=precisionPolicies(market.config,locked);
+ const create=label=>minuteStreams(market.config,w.to,{alternatives,includeTrades,onRun:(p,r)=>onRun?.(label,p,r)});
+ const year=create('year'),last=create('holdout');
+ let accepted=0,requested=0;
+ for(let from=w.from;from<w.to;){
+  if(shouldPause())throw Object.assign(Error('PAUSED'),{code:'PAUSED'});
+  const to=Math.min(from+chunkDays*DAY,from<challenge.from?challenge.from:w.to);
+  if(!(to>from))throw Error('PRECISION_INTERVAL');
+  const tape=await buildHistoryTape({...market,from,to,shouldPause});
+  const pair=await matchedMinuteTape(tape,market.config,get,{all:true,seen,shouldPause});
+  year.add(pair);if(from>=challenge.from)last.add(pair);
+  requested+=pair.stats.requested;accepted+=pair.stats.accepted;
+  onProgress({phase:'MINUTE_REPLAY',done:(to-w.from)/DAY,total:w.days,requested,accepted});
+  from=to;await new Promise(r=>setImmediate(r));
+ }
+ const out=year.finish();
+ return {...out,scope:'ALL_HOURLY_CANDIDATES',holdout:last.finish(),policies:alternatives};
 }

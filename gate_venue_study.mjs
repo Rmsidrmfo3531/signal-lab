@@ -1,7 +1,7 @@
 // Gate-specific public inputs for the same replay as the Binance control. Never pass a private client to this module.
 import path from 'node:path';
-import {DAY,gatePage,gateReader,readCache,saveCache,historyCache,historyPages,readPage} from './gate_history.mjs';
-import {chronologicalSplits,matchedMinuteTape,minuteStreams,runVenueStudy} from './history_study.mjs';
+import {DAY,HISTORY_VERSION,gatePage,gateReader,readCache,saveCache,historyCache,historyPages,readPage} from './gate_history.mjs';
+import {chronologicalSplits,minuteCandidates,replayPrecision,runVenueStudy} from './history_study.mjs';
 const H4=14400000;
 const safePause=check=>{if(check())throw Object.assign(Error('PAUSED'),{code:'PAUSED'})};
 const bounds=(segments)=>{
@@ -107,6 +107,40 @@ export function gateSource({dir,manifest,assets,get=gateReader(),onProgress=()=>
    return rows;
   }};
 }
+// Group reads by contract and time so a monthly archive is reused, while replaying
+// the resulting observations in time order. Read at most two contracts at once.
+export async function prepareMinuteWindows(windows,read,{onProgress=()=>{},shouldPause=()=>false}={}){
+ const by=new Map(),missing=new Set(),errors={};
+ for(const w of windows){
+  if(!by.has(w.symbol))by.set(w.symbol,[]);
+  by.get(w.symbol).push(w);
+ }
+ const groups=[...by.values()];
+ let index=0,done=0,stop=null;
+ const notify=()=>onProgress({phase:'MINUTE_READ',done,total:windows.length,failed:missing.size,errors:{...errors}});
+ notify();
+ async function worker(){
+  while(!stop&&index<groups.length){
+   const group=groups[index++].sort((a,b)=>a.at-b.at);
+   for(const {symbol,at,end} of group){
+    if(stop)return;
+    try{
+     safePause(shouldPause);
+     await read(symbol,at,end);
+    }catch(e){
+     if(['PAUSED','DISK_RESERVE','HTTP_429','HTTP_418','ARCHIVE_HTTP_429'].includes(e.code)){stop=e;return}
+     const code=String(e.code||'UNAVAILABLE').replace(/[^A-Z0-9_]/g,'').slice(0,40);
+     errors[code]=(errors[code]||0)+1;missing.add(symbol+'@'+at);
+    }
+    if(++done%25===0)notify();
+   }
+  }
+ }
+ await Promise.all([worker(),worker()]);
+ if(stop)throw stop;
+ notify();
+ return {missing,errors};
+}
 export async function gateVenueStudy({dir,data,input,get=gateReader(),onProgress=()=>{},shouldPause=()=>false,cacheOptions,options={}}){
  const {manifest,assets,coverage}=data;
  chronologicalSplits(manifest.window);
@@ -114,11 +148,12 @@ export async function gateVenueStudy({dir,data,input,get=gateReader(),onProgress
  const context=await source.prepare();
  const config={...input.replay,dailyRealizedLossPct:input.currentDayStopPct??10,maxTotalMarginPct:input.maxTotalMarginPct??60};
  const market={source,manifest,assets,detect:input.detect,config};
- const streams=minuteStreams(config,manifest.window.to),seen=new Map();
+ const windows=[],seen=new Map();
  const onTape=async(tape,split)=>{
   if(split.name!=='year')return;
-  const r=await matchedMinuteTape(tape,config,source.minutes,{seen,shouldPause,onProgress,mod:options.mod??16});
-  streams.add(r);
+  for(const s of minuteCandidates(tape,config,{all:true,seen})){
+   windows.push({symbol:s.symbol,at:s.at,end:s.at+(config.maxHoldMin+6)*60000});
+  }
  };
  const onLock=x=>saveCache(path.join(dir,'lock.json'),x);
  const ledgers={};
@@ -128,9 +163,18 @@ export async function gateVenueStudy({dir,data,input,get=gateReader(),onProgress
   }
  }
  const result=await runVenueStudy({market,venue:'GATEIO',chunkDays:14,onTape,onLock,onRun,onProgress,shouldPause,...options});
- const minute=streams.finish();
- const report={schema:1,coverage,context,minute,config,detect:input.detect,ledgers,...result};
- saveCache(path.join(dir,'study.json'),report);
+ const report={schema:2,version:HISTORY_VERSION,coverage,context,config,detect:input.detect,ledgers,...result};
+ const file=path.join(dir,'study.json');
+ saveCache(file,{...report,complete:false,minute:{pending:true,total:windows.length}});
+ const {missing,errors}=await prepareMinuteWindows(windows,source.minutes,{shouldPause,onProgress});
+ const minuteGet=(s,a,b)=>{
+  if(missing.has(s+'@'+a))throw Error('MINUTE_UNAVAILABLE');
+  return source.minutes(s,a,b);
+ };
+ const minute=await replayPrecision({market,get:minuteGet,locked:result.locked,chunkDays:options.chunkDays??14,shouldPause,onProgress});
+ if(minute.stats.requested!==windows.length)throw Error('MINUTE_CANDIDATE_MISMATCH');
+ minute.errors=errors;
+ saveCache(file,{...report,minute,complete:true});
  return {coverage,context,period:result.full,tested:result.tested,locked:result.locked,checks:result.checks,minute:minute.stats,
   reference:result.summary.reference_1700_fixed?.stats,report:'scalp-gate/annual-study.json'};
 }
