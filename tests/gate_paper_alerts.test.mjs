@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {GatePaperAccount} from '../gate_paper.mjs';
-import {paperAlertEvents,paperAlertText,paperAlertTexts,PAPER_ALERT_LABEL} from '../gate_paper_alerts.mjs';
+import {paperAlertEvents,paperAlertText,paperAlertTexts,paperSummaryText,PAPER_ALERT_LABEL} from '../gate_paper_alerts.mjs';
 import {scalpGateExecConfig} from '../gateio_scalp_adapter.mjs';
 
 const BAR=300000,H=3600000;
@@ -61,8 +61,8 @@ test('the paper account sends its entry and close through notify, nothing on its
  const bars=(from,to)=>{const out=[];for(let x=from;x<to;x+=BAR){const p=priceAt(x),q=priceAt(x+BAR);out.push([x,p,Math.max(p,q)*1.001,Math.min(p,q)*0.999,q])}return out};
  const market={loadContracts:async()=>{},rawContracts:new Map([['SOLUSDT',{taker_fee_rate:'0.0005'}]]),klines:async(s,iv,n)=>{const end=Math.floor(now/BAR)*BAR;return bars(end-n*BAR,end+BAR)}};
  const sent=[];
- const mk=()=>new GatePaperAccount({directory:dir,config:()=>config,records:()=>records,market,fetchFn:async()=>({ok:true,json:async()=>({rates:{KRW:1350}})}),
-  now:()=>now,wait:async()=>{},notify:t=>{sent.push(t)}});
+ const mk=(o={summary:false})=>new GatePaperAccount({directory:dir,config:()=>config,records:()=>records,market,fetchFn:async()=>({ok:true,json:async()=>({rates:{KRW:1350}})}),
+  now:()=>now,wait:async()=>{},notify:t=>{sent.push(t)},...o});
  const a=mk();await a.tick();
  assert.deepEqual(sent, []);
  now=entryAt+H;await a.tick();
@@ -73,4 +73,37 @@ test('the paper account sends its entry and close through notify, nothing on its
  assert.match(sent[1], /누적 가상 손익/);
  await mk().tick();
  assert.equal(sent.length, 2, 'a restart sends nothing again');
+});
+
+test('the hourly summary: held positions only, once per hour, none while flat', async () => {
+ assert.equal(paperSummaryText({positions:[]}), null);
+ const t=paperSummaryText({positions:[pos({currentPrice:99,unrealizedUSD:-0.5,unrealizedPct:-1}),pos({symbol:'ETHUSDT',direction:'SHORT',filled:2,runner:{bePrice:1}})],unrealizedUSD:-0.5,pnlUSD:3,pnlKRW:4000,equityKRW:10004000},{now:Date.parse('2026-12-14T10:00:00Z')});
+ assert.match(t, /^📋 🧪 \[가상 Gate\] 보유 2개 · 19:00 기준/);
+ assert.match(t, /• SOLUSDT 롱 1\/4단계 · 평단 100 → 99 · −\$0\.50 \(-1\.0%\)/);
+ assert.match(t, /• ETHUSDT 숏 2\/4단계 · 트레일링/);
+ assert.match(t, /누적 가상 손익 \+\$3\.00 \(\+₩4,000\) · 잔고 ₩10,004,000/);
+ assert.equal(t.split('\n').at(-1), '실제 주문 없음 (가상 매매)');
+});
+
+test('the paper account sends one summary an hour while it holds a position', async () => {
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'gps-'));
+ const config=scalpGateExecConfig({SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:'REAL_MONEY_SCALP'});
+ const start=Date.parse('2026-12-13T15:00:00Z'),sAt=start+H+30000,entryAt=Math.floor(sAt/BAR)*BAR;
+ let now=start+60000;const priceAt=x=>x<=entryAt?100:99.9;
+ const records=[{kind:'MOVE_REVERSAL',at:sAt,barAt:entryAt,entered:true,symbol:'SOLUSDT',score:{score:85},plan:{entry:100},direction:'LONG'}];
+ const bars=(from,to)=>{const out=[];for(let x=from;x<to;x+=BAR){const p=priceAt(x),q=priceAt(x+BAR);out.push([x,p,Math.max(p,q)*1.001,Math.min(p,q)*0.999,q])}return out};
+ const market={loadContracts:async()=>{},rawContracts:new Map([['SOLUSDT',{taker_fee_rate:'0.0005'}]]),klines:async(s,iv,n)=>{const end=Math.floor(now/BAR)*BAR;return bars(end-n*BAR,end+BAR)}};
+ const sent=[];
+ const mk=()=>new GatePaperAccount({directory:dir,config:()=>config,records:()=>records,market,fetchFn:async()=>({ok:true,json:async()=>({rates:{KRW:1350}})}),
+  now:()=>now,wait:async()=>{},notify:t=>{sent.push(t)}});
+ const a=mk();await a.tick();
+ assert.deepEqual(sent, [], 'flat: no summary');
+ now=entryAt+H;await a.tick();
+ assert.equal(sent.filter(t=>t.startsWith('📋')).length, 1);
+ now+=BAR;await a.tick();
+ assert.equal(sent.filter(t=>t.startsWith('📋')).length, 1, 'once in the hour');
+ await mk().tick();
+ assert.equal(sent.filter(t=>t.startsWith('📋')).length, 1, 'a restart in the same hour sends none');
+ now=Math.ceil(now/H)*H+60000;await a.tick();
+ assert.equal(sent.filter(t=>t.startsWith('📋')).length, 2, 'the next hour');
 });

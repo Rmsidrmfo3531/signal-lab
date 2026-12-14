@@ -10,7 +10,7 @@ import path from 'node:path';
 import {ladderReplayConfig,selectReplaySignals,normalizeBars,replayCapitalUSD,runExposureReplay,curveDays,curveDrawdownUSD} from './daily_backtest.mjs';
 import {eligibleGateSignals} from './gate_risk_replay.mjs';
 import {scoreScalpSetup} from './scalp_reversal.mjs';
-import {paperAlertEvents,paperAlertTexts} from './gate_paper_alerts.mjs';
+import {paperAlertEvents,paperAlertTexts,paperSummaryText} from './gate_paper_alerts.mjs';
 
 export const GATE_PAPER_VERSION=1;
 export const GATE_PAPER_FILE='gate-paper.json';
@@ -140,9 +140,10 @@ export function paperRun({config,signals,bars,rates,capitalUSD,krwPerUsd,started
 
 export class GatePaperAccount{
  constructor({directory,config,records,confirmed=()=>[],market,isBusy=()=>false,fetchFn=globalThis.fetch,now=()=>Date.now(),wait=sleep,
-  log=()=>{},enabled=true,capitalKRW=GATE_PAPER_DEFAULTS.capitalKRW,krwPerUsd=null,notify=null}={}){
+  log=()=>{},enabled=true,capitalKRW=GATE_PAPER_DEFAULTS.capitalKRW,krwPerUsd=null,notify=null,summary=true}={}){
   // notify(text): the paper entries / adds / partial takes / closes (gate_paper_alerts.mjs), null = none sent.
   Object.assign(this,{directory,config,records,confirmed,market,isBusy,fetchFn,now,wait,log,enabled,capitalKRW,notify});
+  this.summaryEnabled=summary!==false; // the hourly position summary (with notify)
   this.fixedRate=Number(krwPerUsd)>500&&Number(krwPerUsd)<5000?Number(krwPerUsd):null;
   this.file=directory?path.join(directory,GATE_PAPER_FILE):null;
   this.barsFile=directory?path.join(directory,GATE_PAPER_BARS_FILE):null;
@@ -228,7 +229,14 @@ export class GatePaperAccount{
    const {events,seen}=paperAlertEvents(this.state.alertSeen??null,this.state.result);
    this.state.alertSeen=seen;
    this.save();
-   if(typeof this.notify==='function'&&events.length){for(const t of paperAlertTexts(events,this.state.result)){try{await this.notify(t)}catch(e){this.log('[GATE_PAPER] alert',e?.message)}}}
+   const texts=events.length?paperAlertTexts(events,this.state.result):[];
+   // Hourly summary of the positions still held (user 2026-12-14 "실시간으로 오게는 하는데 자주는 말고"): the first run of each
+   // KST hour with a position, none while flat, none for the hour already sent (a restart sends no second one).
+   const hour=Math.floor(this.now()/HOUR);
+   if(this.summaryEnabled&&this.state.summaryHour!==hour&&(this.state.result.positions||[]).length){
+    const t=paperSummaryText(this.state.result,{now:this.now()});if(t){texts.push(t);this.state.summaryHour=hour;this.save()}
+   }
+   if(typeof this.notify==='function'){for(const t of texts){try{await this.notify(t)}catch(e){this.log('[GATE_PAPER] alert',e?.message)}}}
    return this.state.result;
   }catch(e){this.state.error=String(e?.code||e?.message||'PAPER_FAILED').slice(0,80);this.save();this.log('[GATE_PAPER]',e?.message);return null}
   finally{this.running=false}

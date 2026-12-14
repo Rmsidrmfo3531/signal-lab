@@ -80,3 +80,24 @@ export function paperAlertTexts(events,totals,{max=PAPER_ALERT_MAX_PER_TICK}={})
  if(events.length>max)out.push(`${PAPER_ALERT_LABEL} 알림 ${events.length-max}건 더 있음 · 가상 - Gate 화면에서 확인\n실제 주문 없음 (가상 매매)`);
  return out;
 }
+
+/**
+ * The hourly paper position summary (user 2026-12-14 19:08 KST "아니면 실시간으로 오게는 하는데 자주는 말고"): once in each
+ * KST hour while the paper account holds a position, never with none. Prices are the last closed Gate 5m bar's.
+ * @returns {string|null}
+ */
+export function paperSummaryText(result,{now=Date.now(),max=10}={}){
+ const list=Array.isArray(result?.positions)?result.positions:[];
+ if(!list.length)return null;
+ const at=new Date(now+9*3600000).toISOString().slice(11,16);
+ const lines=[`📋 ${PAPER_ALERT_LABEL} 보유 ${list.length}개 · ${at} 기준`];
+ for(const p of list.slice(0,max)){
+  const pct=fin(p.unrealizedPct)?` (${Number(p.unrealizedPct)>=0?'+':''}${Number(p.unrealizedPct).toFixed(1)}%)`:'';
+  lines.push(`• ${p.symbol} ${SIDE[p.direction]||'롱'} ${p.filled||1}/${p.stepsPlanned||'—'}단계${p.runner?' · 트레일링':''} · 평단 ${px(p.averageEntryPrice)} → ${px(p.currentPrice)} · ${usd(p.unrealizedUSD)}${pct}`);
+ }
+ if(list.length>max)lines.push(`• 외 ${list.length-max}개`);
+ if(fin(result.unrealizedUSD))lines.push(`미실현 합계 ${usd(result.unrealizedUSD)}`);
+ if(fin(result.pnlUSD))lines.push(`누적 가상 손익 ${usd(result.pnlUSD)}${fin(result.pnlKRW)?` (${krw(result.pnlKRW)})`:''} · 잔고 ${won(result.equityKRW)}`);
+ lines.push('실제 주문 없음 (가상 매매)');
+ return lines.join('\n');
+}

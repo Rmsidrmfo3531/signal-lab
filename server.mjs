@@ -2554,8 +2554,9 @@ async function refreshGateReplay(){
 // alert of the real account. Off: GATE_PAPER=off. Rate: GATE_PAPER_KRW_PER_USD, else read once at its start.
 // 가상 매매 알림 (user 2026-12-14 18:51 KST "gate 가상 매매 진행중인데 알림 오게 할 수 있나 단, 실시간 포지션은 안알려줘도 되고
 // 사고 팔고만 알려주면 좋을 것 같은데"): its entries, adds, partial takes and closes go to the trade Telegram chat, each marked
-// 🧪 [가상 Gate] … 실제 주문 없음, at normal priority (a real-account fill always goes first). No position summary. Off:
-// GATE_PAPER_TELEGRAM=off.
+// 🧪 [가상 Gate] … 실제 주문 없음, at normal priority (a real-account fill always goes first). Off: GATE_PAPER_TELEGRAM=off.
+// Plus one summary of the held paper positions an hour, only while one is held (user 2026-12-14 "아니면 실시간으로 오게는
+// 하는데 자주는 말고"); off: GATE_PAPER_SUMMARY=off.
 let gatePaper=null,gatePaperTickers=null;
 if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
  // 가상 보유 중 실시간 시세 (user 2026-12-14 "최대한 실시간으로 보유 중인 포지션에 대한 정보를 실시간으로 받았으면 해"): its own
@@ -2566,7 +2567,7 @@ if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
   records:()=>scalpGateExec.recentSignals(2),confirmed:()=>[...scalpGateExec.store.open,...scalpGateExec.store.closed.slice(-300)],
   market:venueQuotes.clients.GATEIO,isBusy:()=>Boolean(scalpGateExec?.scanning||updateJob?.active),
   krwPerUsd:process.env.GATE_PAPER_KRW_PER_USD||null,log:(...a)=>console.log(...a),
-  notify:process.env.GATE_PAPER_TELEGRAM==='off'?null:text=>sendTradeTelegram(text,TELEGRAM_PRIORITY.NORMAL)});
+  notify:process.env.GATE_PAPER_TELEGRAM==='off'?null:text=>sendTradeTelegram(text,TELEGRAM_PRIORITY.NORMAL),summary:process.env.GATE_PAPER_SUMMARY!=='off'});
  const paperTick=()=>{void gatePaper.tick().catch(e=>console.warn('[GATE_PAPER]',e?.message))
   .finally(()=>{try{gatePaperTickers?.setContracts((gatePaper.state?.result?.positions||[]).map(p=>p.symbol))}catch{}})};
  setTimeout(paperTick,75_000).unref?.();
