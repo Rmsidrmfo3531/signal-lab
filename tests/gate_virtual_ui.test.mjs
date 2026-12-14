@@ -17,7 +17,7 @@ test('the paper page sits right under 테스트넷 - BingX, in the menu, the mob
 
 test('the paper page reads /api/gate/paper and its only write is the paper 전량 청산; no order, key or switch call',()=>{
  const urls=[...ui.matchAll(/fetch\('([^']+)'/g)].map(m=>m[1]);
- assert.deepEqual(urls.sort(),['/api/gate/paper','/api/gate/paper/close']);
+ assert.deepEqual(urls.sort(),['/api/gate/paper','/api/gate/paper/close','/api/gate/paper/live']);
  assert.equal([...ui.matchAll(/method\s*:/g)].length,1);
  assert.match(ui,/fetch\('\/api\/gate\/paper\/close',\{method:'POST'[^]*?confirm:'CLOSE_GATE_PAPER'/);
  assert.doesNotMatch(ui,/\/api\/(?:real|scalp|live|gate\/(?!paper))|data-testnet-close|apiKey|secret/i);
@@ -115,4 +115,35 @@ test('보유 중 is the testnet card with the paper figures, the last line and a
  assert.match(pending,/disabled>청산 예약됨 · 다음 5분봉 시가</);
  // An older result without the card fields still renders the simple card.
  assert.match(m.paperOpenCardHTML({symbol:'X',direction:'LONG',at:now,reason:'OPEN',steps:'1/4',marginUSD:1,pnlUSD:0,pnlKRW:0}),/Gate 가상/);
+});
+
+test('live marks move 보유 중 and the tiles; fills and levels stay the 5m replay (Sung 2026-12-14 "최대한 실시간으로")', async () => {
+ globalThis.document=undefined;
+ const m=await import('../public/gate_virtual_ui.js');
+ const now=Date.now();
+ const pos={symbol:'SOLUSDT',direction:'LONG',averageEntryPrice:100,quantity:10,openMarginUSD:100,unrealizedUSD:-5,unrealizedPct:-5,pnlUSD:-5.5,currentPrice:99.5,
+  tpPrice:101,nextAddPrice:97,linePrice:92.5,key:'k',at:now-60000,steps:'1/4',leverage:10};
+ const res={capitalUSD:7000,positions:[pos,{...pos,symbol:'ETHUSDT',direction:'SHORT'}],unrealizedUSD:-10,pnlUSD:20,pnlPct:0.29,equityUSD:7020,pnlKRW:27000,equityKRW:10027000};
+ const r=m.applyLiveMarks(res,{at:now,marks:{SOLUSDT:{mark:101.2,at:now-1000}}},{krwPerUsd:1350,now});
+ const sol=r.positions[0];
+ assert.equal(sol.currentPrice,101.2);assert.equal(sol.unrealizedUSD,12);assert.equal(sol.unrealizedPct,12);assert.equal(sol.pnlUSD,11.5);assert.equal(sol.liveCross,'TP');
+ assert.equal(r.positions[1],res.positions[1],'no mark: the replay figure stays');
+ assert.equal(r.unrealizedUSD,7);assert.equal(r.pnlUSD,37);assert.equal(r.equityUSD,7037);assert.equal(r.pnlKRW,27000+17*1350);
+ assert.equal(sol.tpPrice,101);assert.equal(sol.nextAddPrice,97);assert.equal(sol.linePrice,92.5);
+ const stale=m.applyLiveMarks(res,{at:now,marks:{SOLUSDT:{mark:101.2,at:now-20000}}},{now});
+ assert.equal(stale,res,'a mark older than 15 s is not used');
+ assert.equal(m.applyLiveMarks(res,{at:now,marks:{SOLUSDT:{mark:96.9,at:now}}},{now}).positions[0].liveCross,'ADD');
+ assert.equal(m.applyLiveMarks(res,{at:now,marks:{SOLUSDT:{mark:92,at:now}}},{now}).positions[0].liveCross,'LINE');
+ const h=m.paperOpenHTML(r);
+ assert.match(h,/Gate 실시간 시세/);assert.match(h,/실시간 시세 · 2초마다/);assert.match(h,/익절가에 닿음 · 다음 5분봉 마감에 반영/);
+ assert.match(m.paperOpenHTML(res),/실시간 시세 대기/);
+});
+
+test('the paper marks come from their own Gate socket, never the live account stream', () => {
+ const server=readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
+ assert.match(server,/gatePaperTickers=new GateTickerStream\(/);
+ assert.match(server,/gatePaperTickers\?\.setContracts\(\(gatePaper\.state\?\.result\?\.positions/);
+ assert.doesNotMatch(server,/gateTickerStream\?\.setContracts\([^)]*gatePaper/);
+ const live=server.slice(server.indexOf("pathname==='/api/gate/paper/live'"),server.indexOf("pathname==='/api/gate/paper/close'"));
+ assert.match(live,/gatePaperTickers/);assert.doesNotMatch(live,/gateTickerStream\b|scalpGateExec|gateAdapter|gateTrade/);
 });

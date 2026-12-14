@@ -68,7 +68,7 @@ export function paperOpenCardHTML(t,{busy=false}={}){
   ladderView:{tpPrice:t.tpPrice,tpNetPct:t.tpNetPct,nextAdd:fin(t.nextAddPrice)?{price:t.nextAddPrice}:null,
    runner:t.runner?{bePrice:t.runner.bePrice,peakPrice:t.runner.peakPrice,trailPct:t.runner.trailPct}:null,
    finalLinePrice:t.linePrice,finalLineRoePct:t.lineRoePct},
-  details:{firstEntryPrice:t.firstEntryPrice,averageEntryPrice:t.averageEntryPrice,currentPrice:t.currentPrice,currentPriceSource:'PAPER_BAR',
+  details:{firstEntryPrice:t.firstEntryPrice,averageEntryPrice:t.averageEntryPrice,currentPrice:t.currentPrice,currentPriceSource:fin(t.liveAt)?'PAPER_LIVE':'PAPER_BAR',
    asset:String(t.symbol||'').replace(/USDT$/,''),quantity:{base:t.quantity},
    unrealized:fin(t.unrealizedUSD)?{usd:t.unrealizedUSD,pct:t.unrealizedPct,source:'PAPER'}:null,
    margin:fin(t.openMarginUSD)?{usd:t.openMarginUSD,source:'PAPER'}:null,
@@ -76,12 +76,41 @@ export function paperOpenCardHTML(t,{busy=false}={}){
    adds:{filled:Math.max(0,(Number(t.filled)||1)-1),max:Math.max(0,(Number(t.stepsPlanned)||1)-1)}}};
  const card=scalpPositionCardHTML(p,{allowClose:false,venueLabel:'Gate 가상'});
  const pending=fin(t.closeRequestedAt);
- const btn=`<div class="tn-close-actions"><small class="muted">진입 ${esc(when(t.at))} · ${esc(held(t.at,Date.now()))}째${fin(t.feeUSD)?` · 수수료 ${usd(t.feeUSD)}`:''}</small><button type="button" class="outline-btn small danger-btn" data-gate-paper-close="${esc(t.key)}" data-symbol="${esc(t.symbol)}" data-direction="${esc(t.direction)}"${pending||busy?' disabled':''}>${pending?'청산 예약됨 · 다음 5분봉 시가':busy?'청산 요청 중…':'전량 청산'}</button></div>`;
+ const cross=t.liveCross&&CROSS_KO[t.liveCross]?`<p class="live-line live-warn-text gp-cross">${esc(CROSS_KO[t.liveCross])}</p>`:'';
+ const btn=`${cross}<div class="tn-close-actions"><small class="muted">진입 ${esc(when(t.at))} · ${esc(held(t.at,Date.now()))}째${fin(t.feeUSD)?` · 수수료 ${usd(t.feeUSD)}`:''}</small><button type="button" class="outline-btn small danger-btn" data-gate-paper-close="${esc(t.key)}" data-symbol="${esc(t.symbol)}" data-direction="${esc(t.direction)}"${pending||busy?' disabled':''}>${pending?'청산 예약됨 · 다음 5분봉 시가':busy?'청산 요청 중…':'전량 청산'}</button></div>`;
  return card.replace(/\s*<\/article>\s*$/,`\n ${btn}\n </article>`);
 }
 
+/**
+ * 실시간 시세 (Sung 2026-12-14 "최대한 실시간으로 보유 중인 포지션에 대한 정보를 실시간으로 받았으면 해"): the paper result with each
+ * open position's 현재가 and 미실현 손익 at the Gate live mark (/api/gate/paper/live), and the 미실현·총 손익·현재 잔고 tiles moved by the
+ * same difference. Fills, exits and the levels (익절, 다음 추매, 마지막 선) stay the 5m replay's; a price already past one is flagged
+ * until the next 5m bar decides it. A mark older than 15 s, or none, leaves the replay's figure.
+ */
+export function applyLiveMarks(result,live,{krwPerUsd=null,now=Date.now()}={}){
+ if(!result||!Array.isArray(result.positions)||!live?.marks)return result;
+ let delta=0,n=0;
+ const positions=result.positions.map(p=>{
+  const m=live.marks[p.symbol],px=Number(m?.mark)||Number(m?.last);
+  if(!(px>0)||!(now-Number(m.at)<=15000)||!fin(p.averageEntryPrice)||!fin(p.quantity))return p;
+  const dir=p.direction==='SHORT'?-1:1,u=dir*(px-Number(p.averageEntryPrice))*Number(p.quantity);
+  const was=fin(p.unrealizedUSD)?Number(p.unrealizedUSD):u;delta+=u-was;n++;
+  const past=v=>fin(v)&&dir*(px-Number(v));
+  const cross=p.runner?null:past(p.linePrice)!==false&&past(p.linePrice)<=0?'LINE':past(p.tpPrice)!==false&&past(p.tpPrice)>=0?'TP':past(p.nextAddPrice)!==false&&past(p.nextAddPrice)<=0?'ADD':null;
+  const r2=v=>+v.toFixed(2);
+  return {...p,currentPrice:px,liveAt:Number(m.at),unrealizedUSD:r2(u),unrealizedPct:fin(p.openMarginUSD)&&p.openMarginUSD>0?r2(u/p.openMarginUSD*100):p.unrealizedPct,
+   pnlUSD:fin(p.pnlUSD)?r2(Number(p.pnlUSD)+u-was):p.pnlUSD,liveCross:cross};
+ });
+ if(!n)return result;
+ const r2=v=>fin(v)?+(Number(v)+delta).toFixed(2):v,k=v=>fin(v)&&fin(krwPerUsd)?Math.round(Number(v)+delta*krwPerUsd):v;
+ return {...result,positions,live:{n,at:live.at},unrealizedUSD:r2(result.unrealizedUSD),pnlUSD:r2(result.pnlUSD),equityUSD:r2(result.equityUSD),
+  pnlKRW:k(result.pnlKRW),equityKRW:k(result.equityKRW),pnlPct:fin(result.pnlPct)&&fin(result.capitalUSD)&&result.capitalUSD>0?+(Number(result.pnlPct)+delta/result.capitalUSD*100).toFixed(2):result.pnlPct};
+}
+const CROSS_KO={TP:'현재가가 익절가에 닿음 · 다음 5분봉 마감에 반영',ADD:'현재가가 다음 추매가에 닿음 · 다음 5분봉 마감에 반영',LINE:'현재가가 마지막 선에 닿음 · 다음 5분봉 마감에 반영'};
+
 const PAGE_SIZE=10;
-let gpPage=0,lastStatus=null;
+let gpPage=0,lastStatus=null,lastLive=null;
+const LIVE_MS=2000;
 const closeBusy=new Set();
 const when=t=>fin(t)?new Date(Number(t)).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'—';
 const held=(a,b)=>{const m=(b-a)/60000;return !(m>=0)?'—':m<90?Math.max(1,Math.round(m))+'분':m<48*60?(+(m/60).toFixed(1))+'시간':(+(m/1440).toFixed(1))+'일'};
@@ -104,6 +133,13 @@ export function paperClosedHTML(closed,{page=gpPage}={}){
  return list+table+pager;
 }
 
+/** 보유 중 (its own box so the live marks redraw only it). */
+export function paperOpenHTML(r){
+ const pos=r?.positions||[],lv=r?.live;
+ const liveNote=pos.length?(lv?`<span class="gp-live on">● 실시간 시세 · ${LIVE_MS/1000}초마다 · ${esc(new Date(Number(lv.at)).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour12:false}))}</span>`:'<span class="gp-live">실시간 시세 대기 · 5분봉 기준 값</span>'):'';
+ return `<h4>보유 중 <small>${esc(pos.length)}개 · 가상</small> ${liveNote}</h4><div class="paper-grid live-grid">${pos.length?pos.map(t=>paperOpenCardHTML(t,{busy:closeBusy.has(t.key)})).join(''):'<p class="empty-small">보유 중인 가상 포지션이 없습니다. 단타 진입을 기다리는 중입니다.</p>'}</div>`;
+}
+
 /** The whole page body after the summary. */
 export function paperBodyHTML(s){
  if(s!==undefined)lastStatus=s;
@@ -122,7 +158,7 @@ export function paperBodyHTML(s){
  const chip=`<span class="copy-chip gp-scan${on?' on':''}">${on?'● 5분봉 신호 반영 중':!s?.enabled?'꺼짐 (GATE_PAPER=off)':esc(ERROR_KO[s?.error]||(s?.startedAt?'갱신 실패':'시작 준비 중'))}</span>`;
  const scanLine=`<div class="copy-mode tn-budget gp-scanline" role="status">${chip} <span class="muted">가상 · 실제 주문 없음</span>${s?.lastRunAt?` · 마지막 갱신 <b>${esc(when(s.lastRunAt))}</b>`:''}${sig?` · ${sig}`:''}${s?.startedAt?` <span class="muted">· 시작 ${esc(when(s.startedAt))}</span>`:''}${s?.error&&s?.startedAt?` · <span class="live-warn-text">갱신 실패 ${esc(s.error)}</span>`:''}</div>`;
  return `${limitLine}${scanLine}
- <div class="paper-section"><h4>보유 중 <small>${esc(pos.length)}개 · 가상</small></h4><div class="paper-grid live-grid">${pos.length?pos.map(t=>paperOpenCardHTML(t,{busy:closeBusy.has(t.key)})).join(''):'<p class="empty-small">보유 중인 가상 포지션이 없습니다. 단타 진입을 기다리는 중입니다.</p>'}</div></div>
+ <div class="paper-section" id="gatePaperOpen">${paperOpenHTML(r)}</div>
  <div class="paper-section gp-split${cal?'':' gp-split-solo'}">${cal?`<div class="gp-cal">${cal}</div>`:''}<div class="gp-closed"><h4>종료된 거래 <small>오늘 ${esc(closed.filter(t=>fin(t.exitAt)&&kstDay(t.exitAt)===today).length)}건(KST) · 총 ${esc(r?.trades??closed.length)}건</small></h4><div class="live-closed-list tn-closed" id="gatePaperClosed">${paperClosedHTML(closed)}</div></div></div>
  <details class="paper-settings-fold"><summary>설명 · 실계좌와 분리</summary>
  <p class="section-note"><strong>실제 주문은 나가지 않습니다.</strong> API 키를 쓰지 않고, 실계좌 잔고·포지션·손익·하루 손실 한도·알림과 섞이지 않습니다. 기록은 서버의 별도 파일에만 남습니다.</p>
@@ -138,14 +174,31 @@ async function refresh(){
  try{
   const res=await fetch('/api/gate/paper',{cache:'no-store'});
   const s=await res.json();
-  sum.innerHTML=paperSummaryHTML(s);
-  if(!root.contains(document.activeElement))root.innerHTML=paperBodyHTML(s);
+  const shown=withLive(s);
+  sum.innerHTML=paperSummaryHTML(shown);
+  if(!root.contains(document.activeElement))root.innerHTML=paperBodyHTML(shown);
+  lastStatus=s;
   if($('navPaperMode'))$('navPaperMode').textContent=paperNavBadge(s);
  }catch{if(!root.innerHTML)root.innerHTML='<p class="empty-small">가상 매매 상태를 불러오지 못했습니다.</p>'}
+}
+const withLive=s=>s?.result&&lastLive?{...s,result:applyLiveMarks(s.result,lastLive,{krwPerUsd:s.fx?.rate})}:s;
+/** Every LIVE_MS while the page is open and a paper position is held: the marks, then 보유 중 and the tiles redrawn. */
+async function refreshLive(){
+ const page=$('gatepaper');
+ if(!lastStatus?.result?.positions?.length||!page||page.hidden||page.offsetParent===null)return;
+ try{
+  const r=await fetch('/api/gate/paper/live',{cache:'no-store'});
+  lastLive=await r.json();
+  const shown=withLive(lastStatus);
+  const sum=$('gatePaperSummary'),box=$('gatePaperOpen');
+  if(sum)sum.innerHTML=paperSummaryHTML(shown);
+  if(box&&!box.contains(document.activeElement))box.innerHTML=paperOpenHTML(shown.result);
+ }catch{}
 }
 if(typeof document!=='undefined'&&$('gatePaperBody')){
  void refresh();
  setInterval(()=>{if(!document.hidden)void refresh()},30000);
+ setInterval(()=>{if(!document.hidden)void refreshLive()},LIVE_MS);
  document.addEventListener('click',e=>{
   if(e.target?.closest?.('#gatepaper [data-cal-month]'))setTimeout(refresh,50);
   const pg=e.target?.closest?.('#gatepaper [data-gp-page]');

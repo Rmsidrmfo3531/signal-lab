@@ -2552,13 +2552,18 @@ async function refreshGateReplay(){
 // change follows) on the live scan's logged signals and Gate public candles, sized on ₩10,000,000. No key, no order client,
 // no live balance or ledger; its own files (gate-paper*.json); nothing it computes reaches an order, a size, the day stop or an
 // alert of the real account. Off: GATE_PAPER=off. Rate: GATE_PAPER_KRW_PER_USD, else read once at its start.
-let gatePaper=null;
+let gatePaper=null,gatePaperTickers=null;
 if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
+ // 가상 보유 중 실시간 시세 (user 2026-12-14 "최대한 실시간으로 보유 중인 포지션에 대한 정보를 실시간으로 받았으면 해"): its own
+ // Gate public ticker socket for the paper positions' coins only, apart from the live account's stream (gateTickerStream) so
+ // the real account's marks, its 1-min summary and its scalp never see a paper coin. Display only. Off: GATE_PAPER_TICKERS=off.
+ gatePaperTickers=new GateTickerStream({enabled:gateTickerStreamEnabled()&&process.env.GATE_PAPER_TICKERS!=='off',log:(...a)=>console.warn('[GATE_PAPER_TICKERS]',...a)});
  gatePaper=new GatePaperAccount({directory:storage.dir,config:()=>SCALP_GATE_EXEC,
   records:()=>scalpGateExec.recentSignals(2),confirmed:()=>[...scalpGateExec.store.open,...scalpGateExec.store.closed.slice(-300)],
   market:venueQuotes.clients.GATEIO,isBusy:()=>Boolean(scalpGateExec?.scanning||updateJob?.active),
   krwPerUsd:process.env.GATE_PAPER_KRW_PER_USD||null,log:(...a)=>console.log(...a)});
- const paperTick=()=>{void gatePaper.tick().catch(e=>console.warn('[GATE_PAPER]',e?.message))};
+ const paperTick=()=>{void gatePaper.tick().catch(e=>console.warn('[GATE_PAPER]',e?.message))
+  .finally(()=>{try{gatePaperTickers?.setContracts((gatePaper.state?.result?.positions||[]).map(p=>p.symbol))}catch{}})};
  setTimeout(paperTick,75_000).unref?.();
  setInterval(paperTick,5*60_000).unref?.();
 }
@@ -2652,6 +2657,7 @@ async function uploadReport(force=false){
   if(longBacktest)report.longBacktest=longBacktest.status();
   if(longStudy)report.longStudy=longStudy.status();
   if(gatePaper)report.gatePaper=gatePaper.status();
+  if(gatePaperTickers)report.gatePaperTickers=gatePaperTickers.status();
   if(gateHistory){
    report.gateHistory=gateHistory.status();
    const study=gateHistory.reportFile();
@@ -3907,6 +3913,13 @@ const server=http.createServer(async(req,res)=>{
   }
   if(pathname==='/api/gate/paper'&&req.method==='GET'){
    return response(res,200,gatePaper?gatePaper.status():{venue:'GATEIO',kind:'PAPER',enabled:false,configured:false});
+  }
+  // 가상 보유 중 실시간 시세: the paper positions' Gate marks from the paper's own public socket (no key, no account figure).
+  if(pathname==='/api/gate/paper/live'&&req.method==='GET'){
+   const held=new Set((gatePaper?.state?.result?.positions||[]).map(p=>p.symbol));
+   const marks={};
+   if(gatePaperTickers)for(const [c,v] of gatePaperTickers.marks){const sym=c.replace('_','');if(held.has(sym)&&gatePaperTickers.openedAt&&Date.now()-v.at<=15000)marks[sym]={mark:v.mark,last:v.last,at:v.at}}
+   return response(res,200,{at:Date.now(),state:gatePaperTickers?.state??'OFF',marks});
   }
   // 가상 - Gate 전량 청산 (user 2026-12-14 "이런식으로 보유중인 것도 자세하게 알려줘야지"): closes one PAPER position only. It
   // touches gate-paper.json and nothing else: no order client, no key, no real-account position or order.

@@ -1616,5 +1616,8 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 #gatepaper .gp-limit,#gatepaper .gp-scanline{margin:0 0 10px}
 #gatepaper .gp-scan{border-color:#2c4a63;color:var(--muted)}
 #gatepaper .gp-scan.on{border-color:rgba(66,206,172,.55);color:#7ee2c5;background:rgba(66,206,172,.08)}
+#gatepaper .gp-live{font-size:12px;font-weight:500;color:var(--muted);margin-left:6px}
+#gatepaper .gp-live.on{color:#7ee2c5}
+#gatepaper .gp-cross{margin:6px 0 0;font-size:12px}
 #gatepaper .tn-closed .copy-table td .gp-won{display:block;font-size:10.5px;color:var(--dim);font-weight:400}
 #gatepaper .tn-closed .copy-table .tn-reason .ls-close-entry{display:block;color:var(--dim);font-size:10.5px;margin-top:2px}
