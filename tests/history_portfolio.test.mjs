@@ -5,7 +5,7 @@ import {makePrices,lastSettled,quoteContext,hoursFromBars,usableBars} from '../h
 import {historyStream,adjustUnits,entryBudget,historyConfig,historyScore,runHistoryPortfolio} from '../history_portfolio.mjs';
 import {blockBootstrap,checkHeldOut,freezeProfiles,chronologicalSplits,historyMetrics,historyVariants,minuteComparison,minuteStreams,matchedMinuteTape,precisionPolicies} from '../history_study.mjs';
 import {scalpGateExecConfig} from '../gateio_scalp_adapter.mjs';
-import {ladderReplayConfig} from '../daily_backtest.mjs';
+import {ladderReplayConfig,v8ComparisonConfig} from '../daily_backtest.mjs';
 
 const gate=scalpGateExecConfig({SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:'REAL_MONEY_SCALP'});
 const base={...ladderReplayConfig(gate),maxTotalMarginPct:60};
@@ -212,4 +212,14 @@ test('two simultaneous Gate positions retain their own snapshot costs through pa
   near(t.fee,t.fills.reduce((n,[,px,q])=>n+px*Math.abs(q)*rate,0));
  }
  near(g.net,g.trades.reduce((n,t)=>n+t.net,0));
+});
+
+test('annual and minute v8 packages match the daily Gate comparison without overriding account limits',()=>{
+ for(const p of [historyVariants(base),precisionPolicies(base)]){
+  const change=p.find(q=>q.id==='v8').change;
+  for(const config of [base,{...base,maxOpen:1,trailPct:.7,shortMinMovePct:0,steps:[5,5]}]){
+   assert.deepEqual({...config,...change,name:'v8'},v8ComparisonConfig(config));
+  }
+  assert.equal(change.trailPct,.4);
+ }
 });

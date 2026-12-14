@@ -2,6 +2,7 @@
 // evaluated on the final split, including losing ones. No executor settings are read or written here.
 import {DAY,KST} from './gate_history.mjs';
 import {buildHistoryTape,makePrices} from './history_signals.mjs';
+import {v8ComparisonConfig} from './daily_backtest.mjs';
 import {historyStream} from './history_portfolio.mjs';
 const round=n=>Number.isFinite(n)?+n.toFixed(5):null;
 const avg=a=>a.length?a.reduce((s,x)=>s+x,0)/a.length:0;
@@ -63,7 +64,9 @@ export function historyVariants(base){
  range('maxHoldMin',[240,480,720,960,1440],'exit');range('fullStepMaxHoldMin',[60,120,240,480],'exit');
  range('breakCut',[.25,.5,1],'exit');add('costBE','exit',{breakEvenCost:true});
  add('extendRunner','exit',{runnerMaxHoldMin:240,trailPct:.5});
- add('v8','combination',{steps:[1,2,3,6],shortMinMovePct:3.5,fullStepFinalLineRoePct:60,delayMinStep:2,fullStepMaxHoldMin:240});
+ // Use exactly the daily comparison's management overrides, preserving the venue sizing limits.
+ const {name:v8Name,...v8}=v8ComparisonConfig({});
+ add(v8Name,'combination',v8);
  add('rsi70','combination',{weights:{rsiExtreme:0},scale:.7});
  // Execution hypotheses, not eligible for policy selection. No L2 tape is inferred from OHLC.
  add('makerTouch','execution',{makerAdd:true},true);
