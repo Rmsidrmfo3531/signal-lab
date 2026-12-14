@@ -9,7 +9,7 @@ import {spawnSync} from 'node:child_process';
 import {
   pacedGet, mapLimit, readRows, StudyBars, candidateSymbols, monthlyUniverse, halfYearChunks, periodChunks, chunkSegments, stageOneSpecs,
   DETECT_VARIANTS, FILTERS, detectOf, dailySeries, curveDayStats, mergeSeries, seriesMetrics, exposureMetrics, judgeChange,
-  buildCombos, rankCorr, dayIndex, dayOfIndex, runLongStudy, LongStudyJob, LONG_STUDY_VERSION, LONG_STUDY_PAUSE_FILE, LONG_STUDY_FILE, PAUSE_EXIT_CODE,
+  buildCombos, rankCorr, dayIndex, dayOfIndex, runLongStudy, LongStudyJob, LONG_STUDY_VERSION, LONG_STUDY_DEFAULTS, LONG_STUDY_PAUSE_FILE, LONG_STUDY_FILE, LONG_STUDY_PART1_FILE, LONG_STUDY_DIR, PAUSE_EXIT_CODE,
 } from '../long_study.mjs';
 import {CompactBars, barColumns} from '../long_backtest.mjs';
 import {ladderReplayConfig, replaySpacing, atr1hFromBars} from '../daily_backtest.mjs';
@@ -89,13 +89,13 @@ test('coins month by month: every USDT perpetual coin (settling ones too), ranke
 });
 
 test('half-year chunks, holdout from 2025, and read segments per run of months with the replay margins', () => {
-  const ch = halfYearChunks('2020-01-01', '2026-12-12');
+  const ch = halfYearChunks('2020-01-01', '2026-12-12', '2025-01-01');
   assert.equal(ch.length, 14);
   assert.deepEqual(ch.map(c => c.id).slice(0, 3), ['2020H1', '2020H2', '2021H1']);
   assert.deepEqual(ch.filter(c => c.holdout).map(c => c.id), ['2025H1', '2025H2', '2026H1', '2026H2']);
   assert.equal(ch[0].start, kstMid('2020-01-01')); assert.equal(ch[0].end, kstMid('2020-07-01'));
   assert.equal(ch.at(-1).toDay, '2026-12-12'); assert.deepEqual(ch.at(-1).months, ['2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12']);
-  const q = periodChunks('2020-01-01', '2026-12-12');
+  const q = periodChunks('2020-01-01', '2026-12-12', '2025-01-01');
   assert.equal(q.length, 28); assert.deepEqual(q.slice(0, 2).map(c => c.id), ['2020Q1', '2020Q2']);
   assert.deepEqual(q[1].months, ['2020-04', '2020-05', '2020-06']); assert.equal(q.filter(c => c.holdout)[0].id, '2025Q1');
   assert.deepEqual(q.at(-1).months, ['2026-10', '2026-11', '2026-12']);
@@ -112,7 +112,7 @@ test('half-year chunks, holdout from 2025, and read segments per run of months w
 });
 
 test('stage 1 settings: the package first, each value of each dimension alone, detection changes, new filters, a fixed random sample', () => {
-  const base = payloadOf().replay, specs = stageOneSpecs(base, {randomSamples: 20, seed: 1});
+  const base = payloadOf().replay, specs = stageOneSpecs(base, {randomSamples: 20, seed: 1, detectVariants: true});
   const B = baselineParams(base);
   assert.equal(specs[0].id, 'base'); assert.deepEqual(specs[0].params, B);
   assert.equal(new Set(specs.map(s => s.id)).size, specs.length);
@@ -123,7 +123,11 @@ test('stage 1 settings: the package first, each value of each dimension alone, d
   assert.equal(specs.find(s => s.id === 'p:weights=noRsi').type, 'remove');
   assert.equal(specs.find(s => s.id === 'd:zoneOff').type, 'remove');
   assert.ok(specs.filter(s => s.kind === 'random').length >= 19);
-  assert.deepEqual(stageOneSpecs(base, {randomSamples: 20, seed: 1}).map(s => s.id), specs.map(s => s.id), 'the same list every chunk');
+  assert.deepEqual(stageOneSpecs(base, {randomSamples: 20, seed: 1, detectVariants: true}).map(s => s.id), specs.map(s => s.id), 'the same list every chunk');
+  // v3 (user 2026-12-14 "신호 규칙 시험 빼기"): by default no detection-rule change, everything else the same.
+  const v3 = stageOneSpecs(base, {randomSamples: 20, seed: 1});
+  assert.ok(!v3.some(s => s.kind === 'detect' || s.detect !== 'base'));
+  assert.deepEqual(v3.map(s => s.id), specs.filter(s => s.kind !== 'detect').map(s => s.id));
   const d = detectOf(payloadOf().detect, 'move4');
   assert.equal(d.settings.minMovePct, 4); assert.equal(d.settings.minMoveAtr, payloadOf().detect.settings.minMoveAtr);
   assert.equal(detectOf(payloadOf().detect, 'zoneOff').zoneSignals, false);
@@ -204,7 +208,7 @@ test('runLongStudy: point-in-time coins, every chunk replayed, combinations from
   const from = Date.parse('2026-03-01T00:00:00Z'), now = Date.parse('2026-08-10T03:00:00Z');
   const symbols = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT', 'DOGEUSDT', 'OLDUSDT'];
   const {get} = fakeStudyBinance({symbols, from: from - 40 * D, to: now, settled: ['OLDUSDT'], unknown: ['GONEUSDT']});
-  const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 3, randomSamples: 6, gapMs: 0, concurrency: 2});
+  const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 3, randomSamples: 6, gapMs: 0, concurrency: 2, detectVariants: true});
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lst-'));
   const progress = [];
   const r = await runLongStudy({get, payload, workDir: dir, now, onProgress: p => progress.push(p.phase)});
@@ -335,7 +339,7 @@ test('the child script writes {ok:false, error} when it cannot run (no network u
 test('a chunk restarted mid-replay (a deploy) goes on from its saved settings and ends with the same numbers', async () => {
   const from = Date.parse('2026-03-01T00:00:00Z'), now = Date.parse('2026-08-10T03:00:00Z');
   const {get} = fakeStudyBinance({symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'], from: from - 40 * D, to: now});
-  const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 2, randomSamples: 4, gapMs: 0, checkpointMs: 0});
+  const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 2, randomSamples: 4, gapMs: 0, checkpointMs: 0, detectPart: false});
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lsc-'));
   const r = await runLongStudy({get, payload, workDir: dir, now});
   const f = path.join(dir, 'chunk-2026H1.json'), whole = JSON.parse(fs.readFileSync(f, 'utf8'));
@@ -384,4 +388,58 @@ test('studyStillPending: the Gate one-year check waits until the multi-year stud
  assert.equal(studyStillPending({enabled:true,status:'DONE',attempts:1}),false);
  assert.equal(studyStillPending({enabled:false,status:'NONE'}),false);
  assert.equal(studyStillPending(null),false);
+});
+
+test('v3 defaults: two years (train 2025, holdout 2026), quarters, detection-rule changes in part 2', () => {
+  assert.equal(LONG_STUDY_VERSION, 3);
+  assert.equal(LONG_STUDY_DEFAULTS.startDay, '2025-01-01');
+  assert.equal(LONG_STUDY_DEFAULTS.holdoutFrom, '2026-01-01');
+  assert.equal(LONG_STUDY_DEFAULTS.detectVariants, false);
+  assert.equal(LONG_STUDY_DEFAULTS.detectPart, true, 'the 21 detection-rule changes run as part 2');
+  const q = periodChunks(LONG_STUDY_DEFAULTS.startDay, '2026-12-13');
+  assert.equal(q.length, 8);
+  assert.deepEqual(q.filter(c => !c.holdout).map(c => c.id), ['2025Q1', '2025Q2', '2025Q3', '2025Q4']);
+  assert.deepEqual(q.filter(c => c.holdout).map(c => c.id), ['2026Q1', '2026Q2', '2026Q3', '2026Q4']);
+});
+
+test('v3 in two parts: part 1 without detection-rule changes is saved and shown first, part 2 adds the 21 changes on the same quarters', async () => {
+  const from = Date.parse('2026-03-01T00:00:00Z'), now = Date.parse('2026-08-10T03:00:00Z');
+  const {get} = fakeStudyBinance({symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'], from: from - 40 * D, to: now});
+  const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 2, randomSamples: 2, gapMs: 0});
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ls2-'));
+  const progress = [];
+  const r = await runLongStudy({get, payload, workDir: dir, now, onProgress: p => progress.push(p)});
+  const p1 = JSON.parse(fs.readFileSync(path.join(dir, LONG_STUDY_PART1_FILE), 'utf8'));
+  assert.equal(p1.ok, true); assert.equal(p1.part, 1);
+  assert.ok(!p1.singles.some(s => s.kind === 'detect'), 'part 1 has no detection-rule change');
+  const i1 = progress.findIndex(p => p.phase === 'PART1_DONE');
+  assert.ok(i1 > 0 && progress.slice(i1 + 1).some(p => p.part === 2 && p.phase === 'READ'), 'part 2 reads after part 1 is out');
+  assert.equal(r.ok, true); assert.equal(r.part, 2);
+  const det = r.singles.filter(s => s.kind === 'detect');
+  assert.equal(det.length, Object.keys(DETECT_VARIANTS).length);
+  assert.equal(r.detectPart.settings, det.length);
+  assert.deepEqual(r.detectPart.base.all, p1.base.all, 'the live rules give the same numbers in both parts');
+  assert.deepEqual(r.base, p1.base); assert.deepEqual(r.dayStops, p1.dayStops);
+  for (const s of p1.singles) assert.ok(r.singles.some(x => x.id === s.id));
+  assert.ok(fs.existsSync(path.join(dir, 'chunk-2026H1-d.json')) && fs.existsSync(path.join(dir, 'chunk-2026H2-d.json')));
+  // Part 2 restarted (a deploy): goes on from its saved quarters, no read.
+  fs.rmSync(path.join(dir, 'chunk-2026H2-d.json'));
+  const before = get.paths.filter(p => p.includes('interval=5m')).length;
+  const again = await runLongStudy({get, payload, workDir: dir, now: now + H});
+  assert.equal(get.paths.filter(p => p.includes('interval=5m')).length, before, 'bars from the cache');
+  assert.deepEqual(again.singles.filter(s => s.kind === 'detect').map(s => s.id), det.map(s => s.id));
+});
+
+test('LongStudyJob shows part 1 while part 2 runs, and not once the study is done', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lsq-'));
+  const spawned = [];
+  const fakeSpawn = () => { const c = new EventEmitter(); c.pid = 4344; c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); c.kill = () => {}; spawned.push(c); return c; };
+  const job = new LongStudyJob({directory: dir, payload: {replay: {steps: [1]}}, spawn: fakeSpawn, setPriority: () => {}});
+  assert.equal(job.tick().started, true);
+  assert.equal(job.status().part1, null);
+  fs.writeFileSync(path.join(dir, LONG_STUDY_DIR, LONG_STUDY_PART1_FILE), JSON.stringify({ok: true, part: 1, base: {x: 1}}));
+  assert.deepEqual(job.status().part1, {ok: true, part: 1, base: {x: 1}});
+  fs.writeFileSync(path.join(dir, 'long-study-output.json'), JSON.stringify({ok: true, part: 2}));
+  spawned[0].emit('exit', 0, null);
+  assert.equal(job.status().status, 'DONE'); assert.equal(job.status().part1, null);
 });

@@ -1991,9 +1991,9 @@ async function runRealPanicFlat(confirm){
  process.once('exit',()=>{try{longBacktest?.stop()}catch{}});
 
  // Multi-year factor study of the same scalp (replay only, user 2026-12-13 07:40 KST "모든 요인들을 다 1년 이상의 백테스트로
- // 검증", "1년보다 길면 길수록 좋다", "오래 걸려도 상관없으니까 신뢰성있게"): Binance public 5m candles from 2020, the most
+ // 검증", "1년보다 길면 길수록 좋다", "오래 걸려도 상관없으니까 신뢰성있게"): Binance public 5m candles, the most
  // traded coins of each month (as many as the live Gate scan, 120) chosen on the month before (delisted coins included), every condition switched one at a time,
- // trained on 2020-2024 and checked on 2025 onward. Once per LONG_STUDY_VERSION in a niced child (scripts/long-study.mjs,
+ // v3 (user 2026-12-14 "기간을 줄여도 돼 1~2년 정도로?", "두 번에 나눠서"): 2025 onward, trained on 2025 and checked on 2026; part 1 (latest.json longStudy.part1) without the 21 detection-rule changes, then part 2 with them. Once per LONG_STUDY_VERSION in a niced child (scripts/long-study.mjs,
  // heap cap, a read every 0.25 s at most, pauses at a Binance weight of 1500/min); stops while the nightly backtest or the one-year replay runs and goes on
  // from its saved quarters. Replay settings only, no key. Live settings unchanged.
  // Report: latest.json longStudy. Off: LONG_STUDY=off.
