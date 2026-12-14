@@ -4,7 +4,10 @@
 // Sung 2026-12-14 "이런식으로 ui 해줘야지" (the 테스트넷 - BingX screen): summary tiles in the testnet order, a limit line and a
 // 5m scan line, 보유 중, then 종료된 거래 as the testnet table (시작·종료·구분·종목·방향·보유·배율·증거금·추매·사유·손익,
 // 10 per page) with the daily P&L calendar small on its left ("왼쪽에 조그맣게 … 종료된 거래를 바로 오른쪽에").
-import {pnlCalendarHTML,TN_BADGE} from './live_control.js';
+// Sung 2026-12-14 "이런식으로 보유중인 것도 자세하게 알려줘야지" (the testnet 보유 중 card): each paper position is the testnet
+// scalp card (첫 진입가·평균 진입가·현재가·수량·미실현·증거금·실현·추매·익절·다음 추매·진입 이유) plus the last line, and its 전량 청산
+// closes the PAPER position only (/api/gate/paper/close; never the testnet or the real-account close).
+import {pnlCalendarHTML,TN_BADGE,scalpPositionCardHTML} from './live_control.js';
 
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fin=v=>v!==null&&v!==''&&Number.isFinite(Number(v));
@@ -17,7 +20,7 @@ const side=d=>d==='LONG'?'<span class="paper-long">롱</span>':d==='SHORT'?'<spa
 const kst=t=>fin(t)?new Date(Number(t)+9*3600000).toISOString().slice(5,16).replace('T',' '):'—';
 const kstDay=t=>new Date(Number(t)+9*3600000).toISOString().slice(0,10);
 const REASON_KO={TP:'익절',RUNNER_TRAIL:'러너 트레일링',RUNNER_BREAKEVEN:'러너 본전',RUNNER_TIME:'러너 시간 종료',RUNNER_MAX_HOLD:'최대 보유 시간',
- MAX_HOLD:'최대 보유 시간',FINAL_LINE:'최종 손절선',EMERGENCY_ROE_STOP:'비상 손절',OPEN:'보유 중'};
+ MAX_HOLD:'최대 보유 시간',FINAL_LINE:'최종 손절선',EMERGENCY_ROE_STOP:'비상 손절',MANUAL_CLOSE:'수동 전량 청산',OPEN:'보유 중'};
 const ERROR_KO={FX_UNAVAILABLE:'환율을 읽지 못해 시작을 기다리는 중'};
 
 /** The sidebar badge. */
@@ -57,8 +60,29 @@ function cardHTML(t,{open=false}={}){
 </article>`;
 }
 
+/** One open paper position as the testnet 보유 중 card (scalpPositionCardHTML, no testnet close button) with a paper-only 전량 청산. */
+export function paperOpenCardHTML(t,{busy=false}={}){
+ if(!fin(t.averageEntryPrice))return cardHTML(t,{open:true});
+ const p={symbol:t.symbol,direction:t.direction,kind:t.kind,trigger:'SCAN',leverage:t.leverage,management:'TRADER_LADDER',status:'OPEN',size:t.quantity,
+  evidence:t.evidence,scalpScore:t.scalpScore||(fin(t.score)?{score:t.score,grade:t.grade}:null),
+  ladderView:{tpPrice:t.tpPrice,tpNetPct:t.tpNetPct,nextAdd:fin(t.nextAddPrice)?{price:t.nextAddPrice}:null,
+   runner:t.runner?{bePrice:t.runner.bePrice,peakPrice:t.runner.peakPrice,trailPct:t.runner.trailPct}:null,
+   finalLinePrice:t.linePrice,finalLineRoePct:t.lineRoePct},
+  details:{firstEntryPrice:t.firstEntryPrice,averageEntryPrice:t.averageEntryPrice,currentPrice:t.currentPrice,currentPriceSource:'PAPER_BAR',
+   asset:String(t.symbol||'').replace(/USDT$/,''),quantity:{base:t.quantity},
+   unrealized:fin(t.unrealizedUSD)?{usd:t.unrealizedUSD,pct:t.unrealizedPct,source:'PAPER'}:null,
+   margin:fin(t.openMarginUSD)?{usd:t.openMarginUSD,source:'PAPER'}:null,
+   realizedOpen:fin(t.realizedOpenUSD)?{usd:t.realizedOpenUSD,source:'PAPER'}:null,
+   adds:{filled:Math.max(0,(Number(t.filled)||1)-1),max:Math.max(0,(Number(t.stepsPlanned)||1)-1)}}};
+ const card=scalpPositionCardHTML(p,{allowClose:false,venueLabel:'Gate 가상'});
+ const pending=fin(t.closeRequestedAt);
+ const btn=`<div class="tn-close-actions"><small class="muted">진입 ${esc(when(t.at))} · ${esc(held(t.at,Date.now()))}째${fin(t.feeUSD)?` · 수수료 ${usd(t.feeUSD)}`:''}</small><button type="button" class="outline-btn small danger-btn" data-gate-paper-close="${esc(t.key)}" data-symbol="${esc(t.symbol)}" data-direction="${esc(t.direction)}"${pending||busy?' disabled':''}>${pending?'청산 예약됨 · 다음 5분봉 시가':busy?'청산 요청 중…':'전량 청산'}</button></div>`;
+ return card.replace(/\s*<\/article>\s*$/,`\n ${btn}\n </article>`);
+}
+
 const PAGE_SIZE=10;
 let gpPage=0,lastStatus=null;
+const closeBusy=new Set();
 const when=t=>fin(t)?new Date(Number(t)).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'—';
 const held=(a,b)=>{const m=(b-a)/60000;return !(m>=0)?'—':m<90?Math.max(1,Math.round(m))+'분':m<48*60?(+(m/60).toFixed(1))+'시간':(+(m/1440).toFixed(1))+'일'};
 const GRADES=['S','A+','A','B+','B'];
@@ -98,7 +122,7 @@ export function paperBodyHTML(s){
  const chip=`<span class="copy-chip gp-scan${on?' on':''}">${on?'● 5분봉 신호 반영 중':!s?.enabled?'꺼짐 (GATE_PAPER=off)':esc(ERROR_KO[s?.error]||(s?.startedAt?'갱신 실패':'시작 준비 중'))}</span>`;
  const scanLine=`<div class="copy-mode tn-budget gp-scanline" role="status">${chip} <span class="muted">가상 · 실제 주문 없음</span>${s?.lastRunAt?` · 마지막 갱신 <b>${esc(when(s.lastRunAt))}</b>`:''}${sig?` · ${sig}`:''}${s?.startedAt?` <span class="muted">· 시작 ${esc(when(s.startedAt))}</span>`:''}${s?.error&&s?.startedAt?` · <span class="live-warn-text">갱신 실패 ${esc(s.error)}</span>`:''}</div>`;
  return `${limitLine}${scanLine}
- <div class="paper-section"><h4>보유 중 <small>${esc(pos.length)}개 · 가상</small></h4><div class="paper-grid live-grid">${pos.length?pos.map(t=>cardHTML(t,{open:true})).join(''):'<p class="empty-small">보유 중인 가상 포지션이 없습니다. 단타 진입을 기다리는 중입니다.</p>'}</div></div>
+ <div class="paper-section"><h4>보유 중 <small>${esc(pos.length)}개 · 가상</small></h4><div class="paper-grid live-grid">${pos.length?pos.map(t=>paperOpenCardHTML(t,{busy:closeBusy.has(t.key)})).join(''):'<p class="empty-small">보유 중인 가상 포지션이 없습니다. 단타 진입을 기다리는 중입니다.</p>'}</div></div>
  <div class="paper-section gp-split${cal?'':' gp-split-solo'}">${cal?`<div class="gp-cal">${cal}</div>`:''}<div class="gp-closed"><h4>종료된 거래 <small>오늘 ${esc(closed.filter(t=>fin(t.exitAt)&&kstDay(t.exitAt)===today).length)}건(KST) · 총 ${esc(r?.trades??closed.length)}건</small></h4><div class="live-closed-list tn-closed" id="gatePaperClosed">${paperClosedHTML(closed)}</div></div></div>
  <details class="paper-settings-fold"><summary>설명 · 실계좌와 분리</summary>
  <p class="section-note"><strong>실제 주문은 나가지 않습니다.</strong> API 키를 쓰지 않고, 실계좌 잔고·포지션·손익·하루 손실 한도·알림과 섞이지 않습니다. 기록은 서버의 별도 파일에만 남습니다.</p>
@@ -126,5 +150,19 @@ if(typeof document!=='undefined'&&$('gatePaperBody')){
   if(e.target?.closest?.('#gatepaper [data-cal-month]'))setTimeout(refresh,50);
   const pg=e.target?.closest?.('#gatepaper [data-gp-page]');
   if(pg&&lastStatus){gpPage=Math.max(0,gpPage+Number(pg.dataset.gpPage));const el=$('gatePaperClosed');if(el)el.innerHTML=paperClosedHTML(lastStatus.result?.recent||[])}
+  const cl=e.target?.closest?.('#gatepaper [data-gate-paper-close]');
+  if(cl)void closePaper(cl);
  });
+}
+async function closePaper(button){
+ const {gatePaperClose:key,symbol,direction}=button.dataset;
+ if(!key||closeBusy.has(key))return;
+ const position=`${symbol} ${direction==='SHORT'?'숏':'롱'}`;
+ if(!confirm(`가상 ${position} 포지션을 전량 청산할까요?\n가상 계좌만 닫히고 실계좌·테스트넷에는 아무 주문도 나가지 않습니다. 다음 5분봉 시가로 청산됩니다.`))return;
+ closeBusy.add(key);button.disabled=true;button.textContent='청산 요청 중…';
+ try{
+  const r=await fetch('/api/gate/paper/close',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key,confirm:'CLOSE_GATE_PAPER'})});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok||d.ok!==true)alert(`${position} · ${d.error==='POSITION_NOT_FOUND'?'이미 종료된 가상 포지션입니다':'청산 요청 실패 ('+(d.error||r.status)+')'}`);
+ }finally{closeBusy.delete(key);button.blur?.();await refresh()}
 }

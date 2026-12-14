@@ -500,6 +500,7 @@ export function ladderReplayStepper(sig,bars,opts={}){
  let qty=steps[0]*unitM*lev/entry,avg=entry,lastFill=entry,filled=1,margin=steps[0]*unitM;
  let feeUSD=entry*qty*fee,fundingUSD=0,realized=0,runner=null,delays=0,stopped=null;
  const fills=[{t:at,px:entry}];
+ const manualCloseAt=Number(opts.manualCloseAt)>0?Number(opts.manualCloseAt):null;
  const row=(reason,exitPx,exitAt,q,extra={})=>{
   const exitFee=exitPx*q*fee;feeUSD+=exitFee;
   const gross=realized+dir*(exitPx-avg)*q;
@@ -515,6 +516,9 @@ export function ladderReplayStepper(sig,bars,opts={}){
   const b=bars[i++];last=b;
   const q=runner?runner.qty:qty;
   if(fundingCrossed(b.t)&&b.t>at)fundingUSD+=cfg.fundingRate*q*b.o;
+  // Gate 가상 only (opts.manualCloseAt, gate_paper.mjs 전량 청산): the paper position closes at the open of the first bar that
+  // starts at or after the press. Unset everywhere else, so no other replay changes.
+  if(manualCloseAt&&b.t>=manualCloseAt)return row('MANUAL_CLOSE',b.o,b.t,q);
   // Hold caps (scalp_executor #manageLadder runs them before the runner): at the first bar open past the cap.
   const cap=holdCap();
   if(b.t>=cap.at)return row(runner?'RUNNER_MAX_HOLD':'MAX_HOLD',b.o,b.t,q,{fullStepCapped:cap.fullStepCapped});
@@ -566,7 +570,18 @@ export function ladderReplayStepper(sig,bars,opts={}){
  };
  const finish=()=>{
   const q=runner?runner.qty:qty;
-  return row('OPEN',last.c,last.t+BAR_MS,q,{open:true});
+  return row('OPEN',last.c,last.t+BAR_MS,q,{open:true,...(opts.openView===true?{openView:openView(q)}:{})});
+ };
+ // Gate 가상 보유 중 card (opts.openView only): the open position after the last bar, as the testnet card shows it. Prices are
+ // the replay's own; money is at the replay capital (the caller scales it).
+ const openView=q=>{
+  const full=filled>=steps.length,lp=full?fullLine:line,mark=last?last.c:entry;
+  return {firstEntry:entry,avg,qty:q,mark,markAt:last?last.t+BAR_MS:null,filled,stepsPlanned:steps.length,
+   marginUSD:runner?margin*q/qty:margin,unrealizedUSD:dir*(mark-avg)*q,realizedUSD:realized-feeUSD-fundingUSD,
+   tpPrice:runner?null:ladderTpPrice({direction:sig.direction,avg,takerRate:fee,tpNetPct:cfg.tpNetPct,reservePct:cfg.reservePct}),tpNetPct:cfg.tpNetPct,
+   nextAddPrice:!runner&&!stopped&&filled<steps.length?lastFill*(1-dir*sp.pct/100):null,spacingPct:sp.pct,
+   linePrice:runner?null:avg*(1-dir*lp),lineRoePct:full?(fullLinePct||cfg.finalLineRoePct):cfg.finalLineRoePct,
+   runner:runner?{bePrice:runner.be,peakPrice:runner.peak,trailPct}:null};
  };
  const state=()=>({filled,qty:runner?runner.qty:qty,avg,margin,feeUSD,fundingUSD,realized,runner:Boolean(runner),stopped:Boolean(stopped),close:last?last.c:entry,t:last?last.t:null});
  return {sig,cfg,dir,at,lev,budget,unitM,steps,fee,plannedMarginUSD:unitM*steps.reduce((a,b)=>a+b,0),
