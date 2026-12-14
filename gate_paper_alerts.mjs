@@ -1,0 +1,82 @@
+// 가상 Gate 매매 알림 (user 2026-12-14 18:51 KST "현재 gate 가상 매매 진행중인데 알림 오게 할 수 있나 단, 실시간 포지션은
+// 안알려줘도 되고 사고 팔고만 알려주면 좋을 것 같은데"): the paper account's entries, ladder adds, partial takes and closes as
+// Telegram text, worked out by comparing each replay (gate_paper.mjs paperRun, every 5 minutes) with the last one. No
+// position summary, no per-minute message. Every text says 가상 at the top and 실제 주문 없음 at the end, so it never reads as
+// the real account's. Text only: symbol, side, prices, paper dollars and won; no key, no live-account figure.
+
+export const PAPER_ALERT_LABEL='🧪 [가상 Gate]';
+export const PAPER_ALERT_MAX_PER_TICK=12;
+const SEEN_CLOSED_MAX=600;
+const SIDE={LONG:'롱',SHORT:'숏'};
+const REASON_KO={TP:'익절',RUNNER_TRAIL:'러너 트레일링',RUNNER_BREAKEVEN:'러너 본전',RUNNER_TIME:'러너 시간 종료',RUNNER_MAX_HOLD:'최대 보유 시간',
+ MAX_HOLD:'최대 보유 시간',FINAL_LINE:'최종 손절선',EMERGENCY_ROE_STOP:'비상 손절',MANUAL_CLOSE:'수동 전량 청산',DAY_STOP:'하루 손실 한도'};
+const fin=v=>Number.isFinite(Number(v))&&v!==null&&v!=='';
+const px=v=>{if(!fin(v))return '—';const x=Number(v),a=Math.abs(x);return a>=1000?x.toLocaleString('en-US',{maximumFractionDigits:2}):a>=1?String(+x.toFixed(4)):String(+x.toPrecision(4))};
+const usd=v=>fin(v)?(Number(v)>=0?'+':'−')+'$'+Math.abs(Number(v)).toFixed(2):'—';
+const krw=v=>fin(v)?(Number(v)>=0?'+':'−')+'₩'+Math.abs(Math.round(Number(v))).toLocaleString('en-US'):'';
+const won=v=>fin(v)?'₩'+Math.round(Number(v)).toLocaleString('en-US'):'—';
+const kst=t=>fin(t)?new Date(Number(t)+9*3600000).toISOString().slice(5,16).replace('T',' '):'—';
+const hold=m=>{const x=Math.max(0,Math.round(Number(m)||0));return x>=60?`${Math.floor(x/60)}시간 ${x%60}분`:`${x}분`};
+// The same key as gate_paper.mjs paperPositionKey (symbol, side, the bar the entry filled at).
+const keyOf=r=>r?.key||`${r?.symbol}|${r?.direction}|${Number(r?.at)}`;
+
+/**
+ * What happened since the last replay: OPEN (a new position), ADD (a ladder step filled), PARTIAL (part taken at the TP, the
+ * rest on a trail), CLOSE (a trade closed). seen = the last replay's {open:{key:{filled,realized}}, closed:[key]}; null = first run:
+ * it records the current state and sends nothing (no flood of old trades). A position that vanished without a close (the
+ * replay moved) is dropped quietly.
+ * @returns {{events:object[], seen:object}}
+ */
+export function paperAlertEvents(seen,result){
+ const positions=Array.isArray(result?.positions)?result.positions:[],recent=Array.isArray(result?.recent)?result.recent:[];
+ const next={open:{},closed:[]};
+ for(const p of positions)next.open[keyOf(p)]={filled:Number(p.filled)||1,runner:Boolean(p.runner)};
+ const closedKeys=recent.map(keyOf);
+ if(!seen||typeof seen!=='object'||!seen.open){next.closed=closedKeys.slice(0,SEEN_CLOSED_MAX);return {events:[],seen:next}}
+ const was=new Set(seen.closed||[]),events=[];
+ // Closes first in time order (recent is newest first), then the open positions in entry order.
+ for(const r of [...recent].reverse()){const k=keyOf(r);if(!was.has(k))events.push({type:'CLOSE',key:k,trade:r,alerted:Boolean(seen.open[k])})}
+ for(const p of [...positions].sort((a,b)=>(a.at||0)-(b.at||0))){
+  const k=keyOf(p),prev=seen.open[k];
+  if(!prev){if(!was.has(k))events.push({type:'OPEN',key:k,position:p});continue}
+  if((Number(p.filled)||1)>prev.filled)events.push({type:'ADD',key:k,position:p,from:prev.filled});
+  // The partial take at the TP (the rest runs on a trail): the replay's runner appears. Fees and funding move the realized
+  // figure too, so that alone is no sign of a take.
+  if(p.runner&&!prev.runner)events.push({type:'PARTIAL',key:k,position:p,amountUSD:fin(p.realizedOpenUSD)?+Number(p.realizedOpenUSD).toFixed(2):null});
+ }
+ next.closed=[...new Set([...closedKeys,...(seen.closed||[])])].slice(0,SEEN_CLOSED_MAX);
+ return {events,seen:next};
+}
+
+/** Telegram text (plain, no parse mode) for one event; totals = the paper account's result (누적 손익, 잔고). */
+export function paperAlertText(ev,totals=null){
+ const x=ev.position||ev.trade||{},side=SIDE[x.direction]||'롱',head=`${PAPER_ALERT_LABEL} ${x.symbol||''}`.trim();
+ const scorePart=fin(x.score)?` · 점수 ${x.score}점${x.grade?`(${x.grade}급)`:''}`:'';
+ const tail='실제 주문 없음 (가상 매매)';
+ if(ev.type==='OPEN'){
+  const steps=fin(x.stepsPlanned)?` · ${x.filled||1}/${x.stepsPlanned}단계`:'';
+  return [`🟢 ${head} ${side} 진입${x.leverage?` ${x.leverage}배`:''}`,
+   `진입가 ${px(x.firstEntryPrice??x.averageEntryPrice)} · ${kst(x.at)} 체결${steps}`,
+   `증거금 $${fin(x.openMarginUSD??x.marginUSD)?Number(x.openMarginUSD??x.marginUSD).toFixed(2):'—'}${scorePart}`,
+   `익절 ${px(x.tpPrice)}${fin(x.nextAddPrice)?` · 다음 추매 ${px(x.nextAddPrice)}`:''}${fin(x.linePrice)?` · 마지막 선 ${px(x.linePrice)}`:''}`,tail].join('\n');
+ }
+ if(ev.type==='ADD')return [`➕ ${head} ${side} 추매 ${x.filled}/${x.stepsPlanned}단계`,
+  `평단 ${px(x.averageEntryPrice)} · 증거금 $${fin(x.openMarginUSD)?Number(x.openMarginUSD).toFixed(2):'—'}`,
+  `익절 ${px(x.tpPrice)}${fin(x.nextAddPrice)?` · 다음 추매 ${px(x.nextAddPrice)}`:''}`,tail].join('\n');
+ if(ev.type==='PARTIAL')return [`💰 ${head} ${side} 일부 익절${fin(ev.amountUSD)?` · 지금까지 확정 ${usd(ev.amountUSD)}`:''}`,
+  `남은 수량은 트레일링${fin(x.runner?.bePrice)?` · 본전 ${px(x.runner.bePrice)}`:''}`,tail].join('\n');
+ const pnl=Number(x.pnlUSD),icon=pnl>0?'✅':pnl<0?'❌':'➖';
+ const lines=[`${icon} ${head} ${side} 청산 ${usd(pnl)}${fin(x.pnlKRW)?` (${krw(x.pnlKRW)})`:''}`,
+  `${REASON_KO[x.reason]||x.reason||'청산'} · 보유 ${hold(x.holdMin)}${x.steps?` · ${x.steps}단계`:''}`,
+  `진입 ${kst(x.at)} → 청산 ${kst(x.exitAt)}`];
+ if(totals&&fin(totals.pnlUSD))lines.push(`누적 가상 손익 ${usd(totals.pnlUSD)}${fin(totals.pnlKRW)?` (${krw(totals.pnlKRW)})`:''} · 잔고 ${won(totals.equityKRW)}`);
+ lines.push(tail);
+ return lines.join('\n');
+}
+
+/** Texts for one tick, at most max (the rest counted in one last line). */
+export function paperAlertTexts(events,totals,{max=PAPER_ALERT_MAX_PER_TICK}={}){
+ const out=events.slice(0,max).map(e=>paperAlertText(e,totals));
+ if(events.length>max)out.push(`${PAPER_ALERT_LABEL} 알림 ${events.length-max}건 더 있음 · 가상 - Gate 화면에서 확인\n실제 주문 없음 (가상 매매)`);
+ return out;
+}
