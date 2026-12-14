@@ -81,12 +81,19 @@ export function historyConfig(base,variant={}){
  return {longMinMovePct:0,zoneBoost:2,zoneLevels:true,scale:1,cooldownHours:1,slipBps:3,feeBps:6,
   dailyRealizedLossPct:10,maxTotalMarginPct:60,...base,...variant};
 }
+// Replays retain the executor's configured TP trigger (c.takerRate), but must
+// expense the contract's published costs. Stress multipliers are relative to
+// the six-basis-point control. No account tier or historical fee is inferred.
+export const hasContractRate=asset=>Number.isFinite(asset?.taker)&&asset.taker>0&&asset.taker<.01;
+function fillRate(c,asset){
+ return c.contractTaker&&hasContractRate(asset)?asset.taker*(c.feeBps/6):c.feeBps/10000;
+}
 export function entryBudget({base,room,score,s,d,c}){
  const {sizeMult,grade}=replaySizing(score,s.session,c,direction(d));
  const side=c.sideMult?.[direction(d)]??1;
  const factor=Math.min(1,c.capShare*sizeMult*side);
  const riskPerDollar=ladderReserve({totalMarginUSD:10000,leverage:s.lev,finalLineRoePct:c.finalLineRoePct,
-  takerRate:c.feeBps/10000,reservePct:Math.max(c.reservePct,2*c.slipBps/10000+c.fundingRate)}).riskUSD/10000;
+  takerRate:fillRate(c,s.market?.asset),reservePct:Math.max(c.reservePct,2*c.slipBps/10000+c.fundingRate)}).riskUSD/10000;
  const raw=Math.max(0,base*c.maxMarginPct/100*factor*c.scale);
  const full=Math.min(raw,room,c.coinRiskPct?base*c.coinRiskPct/100/riskPerDollar:Infinity);
  const unit=full/sum(c.steps),units=c.steps.slice(0,c.maxStages??c.steps.length);
@@ -175,7 +182,6 @@ export function* historyStream(base,variant={},options={}){
  let cash=capital,equity=capital,peak=capital,peakAt=tape.from,mdd=0,ddUsd=0,maxRecoveryMs=0,fees=0,funding=0,tradeN=0;
  const sums={n:0,wins:0,losses:0,gain:0,loss:0,worst:0,lowPct:0,symbol:null,streak:0,maxStreak:0,step4:0,stops:0,boosts:0,forced:0,lastAt:0,lastLoss:false};
  let day=null,dayStart=capital,startCash=capital,soft=false,hard=false,edge=0,exposure=0,unresolved=0;
- const fee=c.feeBps/10000;
  function mark(t){
   equity=cash;
   for(const p of active)equity+=unreal(p);
@@ -201,8 +207,8 @@ export function* historyStream(base,variant={},options={}){
   // unrealised loss again. Subtract entry fees already expensed and anchor carry-over risk to yesterday's mark.
   let committed=0;
   for(const p of active){
-   if(p.runner){committed+=Math.max(0,p.d*(p.mark-stopPx(p))*p.qty+p.mark*p.qty*(fee+c.slipBps/10000));continue}
-   const openToStop=Math.max(0,p.d*(p.mark-p.stop)*p.qty+p.mark*p.qty*(fee+c.slipBps/10000));
+   if(p.runner){committed+=Math.max(0,p.d*(p.mark-stopPx(p))*p.qty+p.mark*p.qty*(p.feeRate+c.slipBps/10000));continue}
+   const openToStop=Math.max(0,p.d*(p.mark-p.stop)*p.qty+p.mark*p.qty*(p.feeRate+c.slipBps/10000));
    committed+=Math.max(openToStop,p.risk+unreal(p)-p.entryFees);
   }
   return {committed,budget:Math.max(0,dayStart-equity+committed)};
@@ -216,7 +222,7 @@ export function* historyStream(base,variant={},options={}){
  }
  function sell(p,q,ref,t,why,limit=false){
   const price=slip(ref,-p.d,limit?0:c.slipBps,p.asset.tick);
-  const cost=q*price*(limit?(c.limitFeeBps??c.feeBps)/10000:fee),gain=p.d*(price-p.avg)*q;
+  const cost=q*price*(limit&&c.limitFeeBps!=null?c.limitFeeBps/10000:p.feeRate),gain=p.d*(price-p.avg)*q;
   cash+=gain-cost;fees+=cost;p.cost+=cost;p.gross+=gain;p.qty-=q;
   if(options.fills)p.fills.push([t,price,-q,why]);
   if(p.qty>p.asset.lot*.01){p.margin=p.qty*p.avg/p.lev;return}
@@ -261,13 +267,18 @@ export function* historyStream(base,variant={},options={}){
   const p={...b,s,market:m,symbol:sym,asset,at:t,d,direction:direction(d),score,step:0,qty:0,avg:0,peakQty:0,mark:ref,
    spacing:spacing.spacingPct,lev:s.lev,cost:0,entryFees:0,funding:0,gross:0,fi:lowerBound(m.funding,t),entryDay:dayStart,
    trail:c.trailAtr&&s.atr?Math.min(1.5,Math.max(.3,c.trailAtr*s.atr)):c.trailPct,boosts:0,fills:options.fills?[]:null};
-  fill(p,q,entry,fee,t);
+  p.feeRate=fillRate(c,asset);
+  if(c.contractTaker)count(diag,hasContractRate(asset)?'contractRateTrades':'fallbackRateTrades');
+  fill(p,q,entry,p.feeRate,t);
   active.push(p);day.entries++;tradeN++;
   day.maxRisk=Math.max(day.maxRisk,(risk.committed+b.risk)/dayStart);
   exposure=Math.max(exposure,(reserved+b.total)/Math.max(.01,equity));return null;
  }
  function step(p,t,blockAdds){
   const m=p.market,j=(t-m.start)/ms,o=m.o[j],d=p.d,tick=p.asset.tick;
+  // A reported minute with zero trades is not a lost quote. Keep the last valuation
+  // but do not fill an order on that minute or force an exit at the following open.
+  if(!o&&m.noTrade?.[j]&&!c.exitAfterEmpty){count(diag,'noTradeMinutes');return}
   if(!o){p.missing=true;count(diag,'missingBar');return}
   if(p.missing){count(diag,'gapExit');sell(p,p.qty,o,t,'FIRST_QUOTE_AFTER_GAP');return}
   const bad=d>0?m.l[j]:m.h[j],good=d>0?m.h[j]:m.l[j],close=m.c[j];
@@ -293,7 +304,7 @@ export function* historyStream(base,variant={},options={}){
     configureExit(p,c);
    }
   }
-  let added=false;
+  let added=false,addQuote=null;
   // The adverse path is first when OHLC cannot resolve the order of a touch and a target.
   if(!profitAtOpen&&p.step<p.units.length){
    levelAt(p,c,t);
@@ -310,15 +321,21 @@ export function* historyStream(base,variant={},options={}){
       if(parts[p.step]>p.units[p.step])p.boosts++;
       if(maker)count(diag,'makerScenario');
       p.units=parts;
-      fill(p,qty,px,maker?(c.makerFeeBps??2)/10000:fee,t);
-      added=true;
+      fill(p,qty,px,maker?(c.makerFeeBps??2)/10000:p.feeRate,t);
+      added=true;addQuote=ref;
      }else count(adds,'MIN_ORDER');
     }
    }
   }
   const stopHit=touches(bad,d,p.stop),targetHit=d*(good-p.target)>=0;
   if(stopHit&&targetHit)count(diag,'ambiguousBar');
-  if(!profitAtOpen&&stopHit){sell(p,p.qty,p.stop,t+ms,p.step===p.units.length?'FULL_STOP':'STOP');return}
+  if(!profitAtOpen&&stopHit){
+   // A tighter stop did not exist until the add filled. If the executable quote was
+   // already beyond it, close at that quote with exit slippage, never at a past level.
+   const crossed=added&&touches(addQuote,d,p.stop);
+   if(crossed)count(diag,'crossedOnAdd');
+   sell(p,p.qty,crossed?addQuote:p.stop,t+ms,p.step===p.units.length?'FULL_STOP':'STOP');return
+  }
   if(profitAtOpen||targetHit&&(!added||d*(close-p.target)>=0)){
    const qty=gridDown(p.qty*c.partialPct/100,p.asset.lot);
    const when=profitAtOpen?t:t+ms;
@@ -327,8 +344,8 @@ export function* historyStream(base,variant={},options={}){
    }
    sell(p,qty,p.target,when,'PARTIAL',true);
    p.runner=when;p.peak=p.target;
-   const beCost=c.breakEvenCost?Math.max(0,(p.cost+p.funding-p.gross)/p.qty):p.avg*(fee+c.reservePct);
-   p.be=(p.avg+d*beCost)/(1-d*(fee+c.slipBps/10000));
+   const beCost=c.breakEvenCost?Math.max(0,(p.cost+p.funding-p.gross)/p.qty):p.avg*(p.feeRate+c.reservePct);
+   p.be=(p.avg+d*beCost)/(1-d*(p.feeRate+c.slipBps/10000));
    // After a partial, assume the new break-even order is already active on an adverse move.
    const s=stopPx(p);
    if(touches(profitAtOpen?bad:close,d,s)){sell(p,p.qty,s,t+ms,'PARTIAL_TRAIL');return}

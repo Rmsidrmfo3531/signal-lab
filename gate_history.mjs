@@ -15,7 +15,7 @@ import {gateKlineRows,isCoinSymbol,VENUE_INTERVAL_MS} from './venue_charts.mjs';
 import {readLimitedJSON} from './bingx_market.mjs';
 
 export const DAY=86_400_000, BAR=300_000, KST=9*3600_000;
-export const HISTORY_VERSION=2;
+export const HISTORY_VERSION=3;
 const PAGE=1998,MiB=1024**2;
 const stable=new Set('USDC FDUSD TUSD BUSD USDP DAI USDE EUR PYUSD USD1 RLUSD XUSD BFUSD USDS AEUR'.split(' '));
 const month=t=>new Date(t).toISOString().slice(0,7);
@@ -266,11 +266,16 @@ export class GateHistoryJob{
  save(){saveCache(this.file,this.state)}
  status(){return this.enabled?{...this.state}:{status:'OFF'}}
  reportFile(){
-  if(!this.enabled||this.state.status!=='DONE'||!this.dir)return null;
+  if(!this.enabled||!this.dir)return null;
+  const pending=this.state.status==='RUNNING'&&['MINUTE_READ','MINUTE_REPLAY'].includes(this.state.progress?.phase);
+  if(!pending&&this.state.status!=='DONE')return null;
   try{
    const p=path.join(this.dir,'study.json');
    if(fs.statSync(p).size>4*MiB)return null;
-   return fs.readFileSync(p,'utf8');
+   const raw=fs.readFileSync(p,'utf8'),report=JSON.parse(raw);
+   if(report.version!==HISTORY_VERSION||report.schema!==2)return null;
+   if(!report.complete&&(!pending||report.minute?.pending!==true))return null;
+   return raw;
   }catch{return null}
  }
  tick(){
@@ -286,7 +291,7 @@ export class GateHistoryJob{
   this.state.window??=historyWindow(this.now());
   const {replay,detect,size,currentDayStopPct,maxTotalMarginPct}=this.payload();
   saveCache(path.join(this.dir,'input.json'),{window:this.state.window,replay,detect,size,currentDayStopPct,maxTotalMarginPct});
-  this.state.status='RUNNING';this.state.startedAt??=this.now();this.state.error=null;
+  this.state.status='RUNNING';this.state.startedAt??=this.now();this.state.error=null;this.state.progress=null;
   this.save();
   let child;
   const finish=(code)=>{

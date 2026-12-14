@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import {DAY,BAR,historyWindow} from '../gate_history.mjs';
 import {makePrices,lastSettled,quoteContext,hoursFromBars,usableBars} from '../history_signals.mjs';
 import {historyStream,adjustUnits,entryBudget,historyConfig,historyScore,runHistoryPortfolio} from '../history_portfolio.mjs';
-import {blockBootstrap,checkHeldOut,freezeProfiles,chronologicalSplits,historyMetrics,historyVariants,minuteComparison} from '../history_study.mjs';
+import {blockBootstrap,checkHeldOut,freezeProfiles,chronologicalSplits,historyMetrics,historyVariants,minuteComparison,minuteStreams,matchedMinuteTape,precisionPolicies} from '../history_study.mjs';
 import {scalpGateExecConfig} from '../gateio_scalp_adapter.mjs';
-import {ladderReplayConfig} from '../daily_backtest.mjs';
+import {ladderReplayConfig,v8ComparisonConfig} from '../daily_backtest.mjs';
 
 const gate=scalpGateExecConfig({SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:'REAL_MONEY_SCALP'});
 const base={...ladderReplayConfig(gate),maxTotalMarginPct:60};
@@ -67,6 +67,23 @@ test('a stop is repriced after adding; a missing quote is never treated as a nor
  near(g.trades[0].net,-g.trades[0].fills.slice(0,-1).reduce((s,[,p,q])=>s+p*q,0)*.075,.05);
  const hole=run(signal({bars:[[100,100,100,100],[0,0,0,0],[95,100,95,97]]}));
  assert.equal(hole.trades[0].why,'FIRST_QUOTE_AFTER_GAP');assert.equal(hole.trades[0].fills.at(-1)[1],95);
+});
+test('a tighter final stop already crossed at the last add cannot fill retroactively',()=>{
+ const config={steps:[10,1],fullStepFinalLineRoePct:20};
+ for(const d of [1,-1]){
+  const touch=d>0?[100,100,96,96]:[100,104,100,104];
+  const r=run(signal({d,bars:[touch]}),config);
+  const trade=r.trades[0];
+  assert.equal(trade.step,2);assert.equal(trade.why,'FULL_STOP');
+  near(trade.fills.at(-1)[1],100-d*3);
+  assert.equal(r.diag.crossedOnAdd,1);
+  // Opening gaps can skip the add level without reaching the previous, wider stop.
+  const gap=d>0?[95,96,94,95]:[105,106,104,105];
+  const q=run(signal({d,bars:[[100,100,100,100],gap]}),{...config,slipBps:10});
+  const last=q.trades[0].fills.at(-1);
+  near(last[1],gap[0]*(1-d*.001));
+  assert.equal(q.diag.crossedOnAdd,1);
+ }
 });
 test('zone allocation conserves the original total, including the observed 2/2/8/2 path',()=>{
  assert.deepEqual(adjustUnits([2,2,4,6],2,2),[2,2,8,2]);
@@ -144,4 +161,65 @@ test('minute execution uses only the completed minute, and conflicting OHLC does
  rows[0][2]=102;
  const mismatch=await minuteComparison(tape([s]),base,async()=>rows,{all:true});
  assert.equal(mismatch.stats.disagree,1);assert.equal(mismatch.results['5m'].trades,0);
+});
+
+test('empty exchange minutes do not fill orders or force liquidation at the next open',async()=>{
+ const s=signal();
+ const rows=Array.from({length:966},(_,i)=>[s.at+i*60000,100,100,100,100,1,100]);
+ rows[7][5]=0;rows[7][6]=0;
+ const pair=await matchedMinuteTape(tape([s]),base,async()=>rows,{all:true});
+ const c=precisionPolicies(base,{defensive:'coinRiskPct_3'});
+ assert.equal(new Set(c.map(v=>v.id)).size,c.length);
+ assert.ok(c.some(v=>v.id==='confirm1_coinRiskPct_3'));
+ const ms=minuteStreams(base,start+DAY,{alternatives:c});
+ ms.add(pair);
+ const out=ms.finish();
+ assert.equal(out.results['1m'].badData,0);
+ assert.equal(out.results.exitAfterEmpty.badData,1);
+ assert.equal(out.results.confirm1.trades,0);
+ assert.equal(out.results['1m_18000_fixed'].trades,1);
+ rows.splice(7,1);
+ const bad=await matchedMinuteTape(tape([s]),base,async()=>rows,{all:true});
+ assert.equal(bad.stats.incomplete,1);
+ assert.equal(bad.m1.events.length+bad.m5.events.length,0);
+});
+test('Gate research charges the contract rate on every leg while keeping the live TP trigger and non-Gate control',()=>{
+ const s=signal({bars:[[100,100,96,96],[96,105,96,103]]});
+ s.market.asset.taker=.00075;
+ const runAt=opts=>run(s,{feeBps:6,...opts});
+ const ref=runAt({}),g=runAt({contractTaker:true}),twice=runAt({contractTaker:true,feeBps:12});
+ const t=g.trades[0],notional=t.fills.reduce((n,[,px,q])=>n+px*Math.abs(q),0);
+ assert.equal(t.step,2);assert.equal(t.why,'TP');
+ assert.deepEqual(t.fills,ref.trades[0].fills);
+ near(g.fees,.00075*notional);near(twice.fees,2*g.fees);near(ref.fees,.0006*notional);
+ near(t.net,t.gross-g.fees);assert.ok(t.risk>ref.trades[0].risk);
+ assert.equal(g.diag.contractRateTrades,1);
+ for(const taker of [null,0,-.001,NaN,.5]){
+  s.market.asset.taker=taker;
+  const missed=runAt({contractTaker:true});
+  near(missed.fees,ref.fees);assert.equal(missed.diag.fallbackRateTrades,1);
+ }
+});
+test('two simultaneous Gate positions retain their own snapshot costs through partial profit and exits',()=>{
+ const bars=[[100,103,99,102],[102,103,100,101]];
+ const a=signal({bars}),b=signal({symbol:'OTHERUSDT',bars});
+ a.market.asset.taker=.00075;b.market.asset.taker=.0005;
+ const g=runHistoryPortfolio(tape([a,b]),base,{...cfg,contractTaker:true,feeBps:6,partialTrail:true},{fills:true});
+ assert.equal(g.trades.length,2);
+ for(const t of g.trades){
+  const rate=t.symbol==='BTCUSDT'?.00075:.0005;
+  assert.equal(t.fills.length,3);
+  near(t.fee,t.fills.reduce((n,[,px,q])=>n+px*Math.abs(q)*rate,0));
+ }
+ near(g.net,g.trades.reduce((n,t)=>n+t.net,0));
+});
+
+test('annual and minute v8 packages match the daily Gate comparison without overriding account limits',()=>{
+ for(const p of [historyVariants(base),precisionPolicies(base)]){
+  const change=p.find(q=>q.id==='v8').change;
+  for(const config of [base,{...base,maxOpen:1,trailPct:.7,shortMinMovePct:0,steps:[5,5]}]){
+   assert.deepEqual({...config,...change,name:'v8'},v8ComparisonConfig(config));
+  }
+  assert.equal(change.trailPct,.4);
+ }
 });
