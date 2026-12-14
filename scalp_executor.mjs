@@ -4720,6 +4720,10 @@ export class ScalpExecutor{
    const half=Number(grid((Number(a.qty)||x.remaining)/2,p.quantityStep||'0.000001','DOWN'));
    if(!(half>0)||half<(Number(p.quantityStep)||0))return false;
    x.chunkQty=half;
+  }else if(limited&&(Number(x.refusedRetries)||0)>0&&!(Number(x.chunkQty)>0)){
+   // The full size was refused before and a rate limit hit after (STRNUSDT: 101208, then 109429): send half next time.
+   const half=Number(grid(x.remaining/2,p.quantityStep||'0.000001','DOWN'));
+   if(half>0&&half>=(Number(p.quantityStep)||0))x.chunkQty=half;
   }
   x.retries=(Number(x.retries)||0)+1;
   delete x.attempt;this.#save();

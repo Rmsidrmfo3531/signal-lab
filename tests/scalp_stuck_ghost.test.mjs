@@ -249,6 +249,17 @@ test('STRNUSDT 2026-12-15 (testnet): a close refused as too big (101208) goes ou
  assert.ok(qs.filter(q=>q<=Math.abs(size)/3).length>=3,'several pieces: '+qs);
 });
 
+test('STRNUSDT shape after the first fix (testnet): full size refused before, then a rate limit -> the next close is half',async()=>{
+ const {v,clock,ex,p}=await stuckClose();
+ const size=Math.abs(v.st('SOL-USDT').amt);
+ p.marketExit.refusedRetries=3;p.marketExit.attempt.refused='VENUE_ERROR_109429';
+ v.knob.refuseClose=false;v.knob.maxCloseQty=size*0.6;
+ for(let i=0;i<40&&ex.store.open.length;i++){clock.t+=15000;await ex.reconcile()}
+ assert.equal(ex.store.open.length,0);assert.equal(v.st('SOL-USDT').amt,0);
+ const qs=closeOrders(v).slice(1).map(c=>Number(c.quantity));
+ assert.ok(qs.length>=2&&qs.every(q=>q<=size*0.6),'only pieces were sent: '+qs);
+});
+
 test('testnet: a close order still open 5 minutes after it was sent is cancelled and sent again for what is left',async()=>{
  const v=venue('TESTNET'),clock={t:T0},events=[];
  const ex=make(v,{clock,dir:tmp(),events});ex.arm();
