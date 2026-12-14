@@ -312,7 +312,7 @@ export const SCALP_STUCK_RULES=Object.freeze({globalMs:10*60000,alertMs:30*60000
  LIVE:Object.freeze({clearMs:60*60000,checkEveryMs:5*60000,confirmations:3,spanMs:10*60000})});
 // Testnet market close retries (#testnetExitRetry): a gone attempt is sent again after retryMs; an order still open after
 // staleMs is asked to cancel; a refusal that is not a rate limit is retried maxRefused times.
-export const SCALP_TESTNET_EXIT_RETRY=Object.freeze({retryMs:60000,staleMs:5*60000,maxRefused:3});
+export const SCALP_TESTNET_EXIT_RETRY=Object.freeze({retryMs:60000,staleMs:5*60000,maxRefused:8});
 const rateLimited=e=>e?.code==='HTTP_429'||e?.code==='VENUE_ERROR_109429';
 // A venue refusal of an order (nothing was placed): an error code from the venue or an HTTP 4xx answer (408 = no answer).
 const venueRefused=e=>/^(?:VENUE_ERROR_\d+|HTTP_4\d\d)$/.test(String(e?.code||''))&&String(e?.code)!=='HTTP_408';
@@ -4641,7 +4641,10 @@ export class ScalpExecutor{
     if(!(x.remaining>tolerance)||(Math.abs(current.size-x.manualFloor-x.remaining)>tolerance&&!pendingTestnetAdd))
      return this.#marketExitPending(p,'CLOSE_POSITION_MISMATCH');
     const seq=p.exitTries=(p.exitTries||0)+1;
-    x.attempt={clientOrderId:p.id.slice(0,40-('e'+seq).length)+'e'+seq,qty:x.remaining,at:this.now()};
+    // Testnet: after the venue refused a close of the whole size (STRNUSDT 2026-12-15: VENUE_ERROR_101208 on 151,731
+    // contracts), the rest goes out in smaller pieces (x.chunkQty, halved on each refusal by #testnetExitRetry).
+    const chunk=this.execMode==='TESTNET'&&Number(x.chunkQty)>0&&Number(x.chunkQty)<x.remaining?Number(x.chunkQty):x.remaining;
+    x.attempt={clientOrderId:p.id.slice(0,40-('e'+seq).length)+'e'+seq,qty:chunk,at:this.now()};
     try{this.#save()}catch(e){delete x.attempt;throw e}
     let placed;
     // A refusal by the venue is kept on the attempt (ATUSDT 2026-12-11: VENUE_ERROR_101290): its order never existed, so the
@@ -4711,7 +4714,13 @@ export class ScalpExecutor{
   if(!(x.remaining>tolerance)||Math.abs(current.size-(x.manualFloor||0)-x.remaining)>tolerance)return false;
   const limited=/^(?:HTTP_429|VENUE_ERROR_109429)$/.test(String(a.refused||''));
   if(a.refused&&!limited&&(Number(x.refusedRetries)||0)>=SCALP_TESTNET_EXIT_RETRY.maxRefused)return false;
-  if(a.refused&&!limited)x.refusedRetries=(Number(x.refusedRetries)||0)+1;
+  if(a.refused&&!limited){
+   x.refusedRetries=(Number(x.refusedRetries)||0)+1;
+   // A refused close goes out again at half its size; nothing smaller than one quantity step is sent.
+   const half=Number(grid((Number(a.qty)||x.remaining)/2,p.quantityStep||'0.000001','DOWN'));
+   if(!(half>0)||half<(Number(p.quantityStep)||0))return false;
+   x.chunkQty=half;
+  }
   x.retries=(Number(x.retries)||0)+1;
   delete x.attempt;this.#save();
   return true;
@@ -5524,7 +5533,8 @@ export class ScalpExecutor{
    // and the last read of its coin (no order ids).
    unresolved:this.store.open.filter(p=>this.#stuckKind(p)).map(p=>{const kind=this.#stuckKind(p),s=p.stuck?.kind===kind?p.stuck:null,since=Number(s?.since)>0?Number(s.since):this.#stuckSince(p,kind);
     return {symbol:p.symbol,direction:p.direction,kind,sinceMin:Math.round((this.now()-since)/60000),scope:this.#unresolvedBlocksAll(p)?'ALL':'SYMBOL',
-     lastReason:short(p.marketExit?.lastReason),checks:Number(s?.checks)||0,flatStreak:Number(s?.flatStreak)||0,lastResult:s?.lastResult??null,lastCheckAt:s?.lastCheckAt??null,alerted:Boolean(s?.alertedAt)}}),
+     lastReason:short(p.marketExit?.lastReason),checks:Number(s?.checks)||0,flatStreak:Number(s?.flatStreak)||0,lastResult:s?.lastResult??null,lastCheckAt:s?.lastCheckAt??null,alerted:Boolean(s?.alertedAt),
+     ...(p.marketExit?{exitRetries:Number(p.marketExit.retries)||0,exitChunkQty:Number(p.marketExit.chunkQty)||null,exitAttemptQty:Number(p.marketExit.attempt?.qty)||null,exitRefused:short(p.marketExit.attempt?.refused)??null}:{})}}),
    pendingCancels:this.store.pendingCancels.length, // 취소 대기 (count only, no order ids)
    openAdds:this.store.open.reduce((n,p)=>n+scalpAddCount(p),0),
     ...(c.scaleIn&&!c.stopLossEnabled?{
