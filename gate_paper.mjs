@@ -15,6 +15,7 @@ export const GATE_PAPER_FILE='gate-paper.json';
 export const GATE_PAPER_BARS_FILE='gate-paper-bars.json';
 export const GATE_PAPER_DEFAULTS=Object.freeze({
  capitalKRW:10_000_000,
+ recentMax:300,        // closed trades kept for the page's 10-per-page list (testnet 종료된 거래)
  dayStopPct:10,        // the live Gate day stop (Sung 2026-12-13 "10% 그대로")
  readGapMs:1100,       // one Gate candle read at a time, about one a second, never while the live scan runs
  maxReadsPerTick:20,
@@ -89,21 +90,25 @@ export function paperRun({config,signals,bars,rates,capitalUSD,krwPerUsd,started
  const closed=rows.filter(r=>!r.open&&r.reason!=='OPEN'&&r.reason!=='DATA_END');
  const realized=closed.reduce((a,r)=>a+r.net,0),unreal=positions.reduce((a,r)=>a+r.net,0);
  const wins=closed.filter(r=>r.net>0).length;
+ const grossWin=closed.reduce((a,r)=>a+(r.net>0?r.net:0),0),grossLoss=closed.reduce((a,r)=>a+(r.net<0?-r.net:0),0);
  const equity=C0+realized+unreal;
  const days=curveDays(run.curve,C0,kstDay(startedAt),kstDay(end-1)).map(d=>({day:d.day,pnlUSD:usd(d.changeUSD),pnlKRW:krw(d.changeUSD),pct:d.pct}));
  const dd=curveDrawdownUSD(run.curve,C0);
  let peak=C0,mddPct=0;for(const p of run.curve){if(p.eq>peak)peak=p.eq;const x=(p.eq-peak)/peak*100;if(x<mddPct)mddPct=x}
  const trade=r=>({symbol:r.symbol,direction:r.direction,at:r.at,exitAt:r.open?null:r.exitAt,reason:r.reason,grade:r.grade,score:r.score,
-  steps:`${r.filled}/${r.stepsPlanned}`,marginUSD:usd(r.marginUSD),pnlUSD:usd(r.net),pnlKRW:krw(r.net),feeUSD:usd(r.feeUSD),fundingUSD:usd(r.fundingUSD),leverage:r.leverage,holdMin:r.holdMin});
+  steps:`${r.filled}/${r.stepsPlanned}`,marginUSD:usd(r.marginUSD),pnlUSD:usd(r.net),pnlKRW:krw(r.net),feeUSD:usd(r.feeUSD),fundingUSD:usd(r.fundingUSD),leverage:r.leverage,holdMin:r.holdMin,
+  kind:r.kind??null,adds:Math.max(0,(Number(r.filled)||1)-1)});
  return {
   asOf:end,capitalUSD:r2(capitalUSD),capitalKRW:capitalKRW??r0(capitalUSD*krwPerUsd),
   equityUSD:usd(equity),equityKRW:(capitalKRW??r0(capitalUSD*krwPerUsd))+krw(realized+unreal),pnlUSD:usd(realized+unreal),pnlKRW:krw(realized+unreal),pnlPct:r2((realized+unreal)/C0*100),
-  realizedUSD:usd(realized),unrealizedUSD:usd(unreal),
+  realizedUSD:usd(realized),realizedKRW:krw(realized),unrealizedUSD:usd(unreal),
   trades:closed.length,wins,winRate:closed.length?r2(wins/closed.length*100):null,
+  // PF over every closed paper trade (null with no loss yet: the page shows ∞ when there are wins).
+  profitFactor:grossLoss>0?r2(grossWin/grossLoss):null,dayStopPct,
   maxDrawdownUSD:usd(dd),maxDrawdownPct:r2(mddPct),
   stopDays:(run.stopDays||[]).map(d=>d.day),skipped:run.skipped,
   signals:{logged:signals.length,selected:sel.signals.length,waiting,missingBars:missing,replayed:usable.length},
-  positions:positions.map(trade),recent:closed.slice(-40).reverse().map(trade),days,
+  positions:positions.map(trade),recent:closed.slice(-GATE_PAPER_DEFAULTS.recentMax).reverse().map(trade),days,
  };
 }
 

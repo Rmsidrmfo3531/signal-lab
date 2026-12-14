@@ -1610,4 +1610,11 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 .gp-split.gp-split-solo{grid-template-columns:minmax(0,1fr)}
 .gp-split .pnl-cal{margin:0;max-width:360px}
 .gp-closed{min-width:0}.gp-closed>h4{margin-top:0}
-@media(max-width:900px){.gp-split{grid-template-columns:minmax(0,1fr)}.gp-split .pnl-cal{max-width:100%}}
+@media(max-width:1280px){.gp-split{grid-template-columns:minmax(0,1fr)}.gp-split .pnl-cal{max-width:360px}}
+@media(max-width:660px){.gp-split .pnl-cal{max-width:100%}}
+/* 가상 - Gate as the 테스트넷 - BingX screen (Sung 2026-12-14 "이런식으로 ui 해줘야지"): limit and scan lines, the closed table. */
+#gatepaper .gp-limit,#gatepaper .gp-scanline{margin:0 0 10px}
+#gatepaper .gp-scan{border-color:#2c4a63;color:var(--muted)}
+#gatepaper .gp-scan.on{border-color:rgba(66,206,172,.55);color:#7ee2c5;background:rgba(66,206,172,.08)}
+#gatepaper .tn-closed .copy-table td .gp-won{display:block;font-size:10.5px;color:var(--dim);font-weight:400}
+#gatepaper .tn-closed .copy-table .tn-reason .ls-close-entry{display:block;color:var(--dim);font-size:10.5px;margin-top:2px}
