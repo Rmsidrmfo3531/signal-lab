@@ -9,7 +9,7 @@ import {spawnSync} from 'node:child_process';
 import {
   pacedGet, mapLimit, readRows, StudyBars, candidateSymbols, monthlyUniverse, halfYearChunks, periodChunks, chunkSegments, stageOneSpecs,
   DETECT_VARIANTS, FILTERS, detectOf, dailySeries, curveDayStats, mergeSeries, seriesMetrics, exposureMetrics, judgeChange,
-  buildCombos, rankCorr, dayIndex, dayOfIndex, runLongStudy, LongStudyJob, LONG_STUDY_VERSION, LONG_STUDY_PAUSE_FILE, LONG_STUDY_FILE, PAUSE_EXIT_CODE,
+  buildCombos, rankCorr, dayIndex, dayOfIndex, runLongStudy, LongStudyJob, LONG_STUDY_VERSION, LONG_STUDY_DEFAULTS, LONG_STUDY_PAUSE_FILE, LONG_STUDY_FILE, PAUSE_EXIT_CODE,
 } from '../long_study.mjs';
 import {CompactBars, barColumns} from '../long_backtest.mjs';
 import {ladderReplayConfig, replaySpacing, atr1hFromBars} from '../daily_backtest.mjs';
@@ -89,13 +89,13 @@ test('coins month by month: every USDT perpetual coin (settling ones too), ranke
 });
 
 test('half-year chunks, holdout from 2025, and read segments per run of months with the replay margins', () => {
-  const ch = halfYearChunks('2020-01-01', '2026-12-12');
+  const ch = halfYearChunks('2020-01-01', '2026-12-12', '2025-01-01');
   assert.equal(ch.length, 14);
   assert.deepEqual(ch.map(c => c.id).slice(0, 3), ['2020H1', '2020H2', '2021H1']);
   assert.deepEqual(ch.filter(c => c.holdout).map(c => c.id), ['2025H1', '2025H2', '2026H1', '2026H2']);
   assert.equal(ch[0].start, kstMid('2020-01-01')); assert.equal(ch[0].end, kstMid('2020-07-01'));
   assert.equal(ch.at(-1).toDay, '2026-12-12'); assert.deepEqual(ch.at(-1).months, ['2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12']);
-  const q = periodChunks('2020-01-01', '2026-12-12');
+  const q = periodChunks('2020-01-01', '2026-12-12', '2025-01-01');
   assert.equal(q.length, 28); assert.deepEqual(q.slice(0, 2).map(c => c.id), ['2020Q1', '2020Q2']);
   assert.deepEqual(q[1].months, ['2020-04', '2020-05', '2020-06']); assert.equal(q.filter(c => c.holdout)[0].id, '2025Q1');
   assert.deepEqual(q.at(-1).months, ['2026-10', '2026-11', '2026-12']);
@@ -112,7 +112,7 @@ test('half-year chunks, holdout from 2025, and read segments per run of months w
 });
 
 test('stage 1 settings: the package first, each value of each dimension alone, detection changes, new filters, a fixed random sample', () => {
-  const base = payloadOf().replay, specs = stageOneSpecs(base, {randomSamples: 20, seed: 1});
+  const base = payloadOf().replay, specs = stageOneSpecs(base, {randomSamples: 20, seed: 1, detectVariants: true});
   const B = baselineParams(base);
   assert.equal(specs[0].id, 'base'); assert.deepEqual(specs[0].params, B);
   assert.equal(new Set(specs.map(s => s.id)).size, specs.length);
@@ -123,7 +123,11 @@ test('stage 1 settings: the package first, each value of each dimension alone, d
   assert.equal(specs.find(s => s.id === 'p:weights=noRsi').type, 'remove');
   assert.equal(specs.find(s => s.id === 'd:zoneOff').type, 'remove');
   assert.ok(specs.filter(s => s.kind === 'random').length >= 19);
-  assert.deepEqual(stageOneSpecs(base, {randomSamples: 20, seed: 1}).map(s => s.id), specs.map(s => s.id), 'the same list every chunk');
+  assert.deepEqual(stageOneSpecs(base, {randomSamples: 20, seed: 1, detectVariants: true}).map(s => s.id), specs.map(s => s.id), 'the same list every chunk');
+  // v3 (user 2026-12-14 "신호 규칙 시험 빼기"): by default no detection-rule change, everything else the same.
+  const v3 = stageOneSpecs(base, {randomSamples: 20, seed: 1});
+  assert.ok(!v3.some(s => s.kind === 'detect' || s.detect !== 'base'));
+  assert.deepEqual(v3.map(s => s.id), specs.filter(s => s.kind !== 'detect').map(s => s.id));
   const d = detectOf(payloadOf().detect, 'move4');
   assert.equal(d.settings.minMovePct, 4); assert.equal(d.settings.minMoveAtr, payloadOf().detect.settings.minMoveAtr);
   assert.equal(detectOf(payloadOf().detect, 'zoneOff').zoneSignals, false);
@@ -204,7 +208,7 @@ test('runLongStudy: point-in-time coins, every chunk replayed, combinations from
   const from = Date.parse('2026-03-01T00:00:00Z'), now = Date.parse('2026-08-10T03:00:00Z');
   const symbols = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT', 'DOGEUSDT', 'OLDUSDT'];
   const {get} = fakeStudyBinance({symbols, from: from - 40 * D, to: now, settled: ['OLDUSDT'], unknown: ['GONEUSDT']});
-  const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 3, randomSamples: 6, gapMs: 0, concurrency: 2});
+  const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 3, randomSamples: 6, gapMs: 0, concurrency: 2, detectVariants: true});
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lst-'));
   const progress = [];
   const r = await runLongStudy({get, payload, workDir: dir, now, onProgress: p => progress.push(p.phase)});
@@ -384,4 +388,15 @@ test('studyStillPending: the Gate one-year check waits until the multi-year stud
  assert.equal(studyStillPending({enabled:true,status:'DONE',attempts:1}),false);
  assert.equal(studyStillPending({enabled:false,status:'NONE'}),false);
  assert.equal(studyStillPending(null),false);
+});
+
+test('v3 defaults: two years (train 2025, holdout 2026), quarters, no detection-rule tests', () => {
+  assert.equal(LONG_STUDY_VERSION, 3);
+  assert.equal(LONG_STUDY_DEFAULTS.startDay, '2025-01-01');
+  assert.equal(LONG_STUDY_DEFAULTS.holdoutFrom, '2026-01-01');
+  assert.equal(LONG_STUDY_DEFAULTS.detectVariants, false);
+  const q = periodChunks(LONG_STUDY_DEFAULTS.startDay, '2026-12-13');
+  assert.equal(q.length, 8);
+  assert.deepEqual(q.filter(c => !c.holdout).map(c => c.id), ['2025Q1', '2025Q2', '2025Q3', '2025Q4']);
+  assert.deepEqual(q.filter(c => c.holdout).map(c => c.id), ['2026Q1', '2026Q2', '2026Q3', '2026Q4']);
 });

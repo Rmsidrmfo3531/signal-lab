@@ -3,17 +3,18 @@
 // 좋다", "오래 걸려도 상관없으니까 신뢰성있게 진행하도록"). Replay only: public Binance USDT-M candles, no keys, no account
 // reads, no orders; nothing here changes a live setting.
 //
-// Period: 2020-01-01 KST to the last KST midnight (Binance USDT-M 5m candles start in late 2019).
+// Period (v3, user 2026-12-14 "기간을 줄여도 돼 1~2년 정도로?"): 2025-01-01 KST to the last KST midnight. v2 ran from 2020-01-01.
 // Coins, point in time (less survivorship bias): every USDT perpetual coin contract Binance still lists, delisted ones in
 // settlement included, ranked each month by the previous month's quote volume (1d candles); each month trades the top 120 (the live Gate scan's count)
 // of that month plus BTC and ETH. A coin is only read and traded in the months it was in that month's list.
 // The period runs in half-year chunks (5m bars of the chunk's coins and months only, so memory stays small), each saved
-// to disk when done, so a restart goes on from the next chunk. Train = 2020-2024, holdout = 2025 onward.
+// to disk when done, so a restart goes on from the next chunk. Train = 2025, holdout = 2026 (v2: 2020-2024 / 2025 onward).
 //
 // Settings compared on the same bars and signals: the live package; every single change of the strategy study's
 // dimensions (score floor, filters, score weights, short size, slots, same side, loss cooldown, ladder steps, TP, partial,
 // trail, final line, size, max hold); its named candidates; detection changes (move floor, zone floor, ATR move, stop ATR,
-// climax volume, RSI, wick, retracement, Fibonacci set); new entry filters (trend only, BTC aligned, sessions, coin rank,
+// climax volume, RSI, wick, retracement, Fibonacci set; only with options.detectVariants, off in v3: user 2026-12-14 "신호
+// 규칙 시험 빼기"); new entry filters (trend only, BTC aligned, sessions, coin rank,
 // big moves, weekends); a seeded random sample of the whole space; day loss limits 5 / 10 / 20 % / none on the package.
 // Combinations are built from the changes that helped on the train years only, then judged on the holdout years and
 // replayed on the train years again (stage 2). Walk-forward by year (pick on the years before, judge on the next) and the
@@ -30,7 +31,7 @@ import {trendReader,detectSymbolSignals,btcDayConditions,CONDITIONS,kstDay,kstMi
 import {prepareReplaySignal,simulateLadderReplay,atr1hFromBars,replayBarRange,applyPortfolioRules,runExposureReplay,replayCapitalUSD} from './daily_backtest.mjs';
 import {STUDY_DIMS,STUDY_CANDIDATES,baselineParams,studyConfig,studySelect,scoreParts,poolConfig} from './strategy_study.mjs';
 
-export const LONG_STUDY_VERSION=2;
+export const LONG_STUDY_VERSION=3; // 3: two years, no detection-rule tests (user 2026-12-14 "19~20은 너무 늦는데", "기간을 줄여도 돼 1~2년 정도로?", "신호 규칙 시험 빼기")
 export const LONG_STUDY_FILE='long-study-state.json';
 export const LONG_STUDY_DIR='long-study';
 const MIN=60_000,HOUR=3_600_000,DAY=86_400_000,KST_MS=9*HOUR,BAR=5*MIN,H4=4*HOUR;
@@ -38,8 +39,9 @@ const INTERVAL_MS={'5m':BAR,'1h':HOUR,'4h':H4,'1d':DAY};
 export const PAUSE_EXIT_CODE=75;
 export const LONG_STUDY_PAUSE_FILE='pause.flag';
 export const LONG_STUDY_DEFAULTS=Object.freeze({
- startDay:'2020-01-01',
- holdoutFrom:'2025-01-01',
+ startDay:'2025-01-01',    // two years (v3); v2 ran from 2020 and would have taken to late December
+ holdoutFrom:'2026-01-01', // train 2025, holdout 2026
+ detectVariants:false,     // the 21 detection-rule changes (DETECT_VARIANTS) were ~80% of a quarter's time; v3 leaves them out
  chunkMonths:3,             // quarters (6: half years)
  checkpointMs:60000,        // a chunk's finished settings are saved at most this often (restart goes on from there)
  universeSize:120,         // the live Gate scan's coin count (SCALP_GATE_UNIVERSE_SIZE, user 2026-12-13 "30위만 하면 의미가 없지 않나?")
@@ -313,12 +315,12 @@ export function paramType(d,v,B){
 function rng(seed){let a=seed>>>0;return ()=>{a=(a+0x6D2B79F5)>>>0;let t=a;t=Math.imul(t^(t>>>15),t|1);t^=t+Math.imul(t^(t>>>7),t|61);return ((t^(t>>>14))>>>0)/4294967296}}
 const sameParams=(a,b)=>Object.keys(STUDY_DIMS).every(k=>String(a[k])===String(b[k]));
 /** Stage 1 settings, the same list in every chunk: id, kind, label, type, detect, params, filters. */
-export function stageOneSpecs(base,{randomSamples=LONG_STUDY_DEFAULTS.randomSamples,seed=LONG_STUDY_DEFAULTS.seed}={}){
+export function stageOneSpecs(base,{randomSamples=LONG_STUDY_DEFAULTS.randomSamples,seed=LONG_STUDY_DEFAULTS.seed,detectVariants=LONG_STUDY_DEFAULTS.detectVariants}={}){
  const B=baselineParams(base),out=[{id:'base',kind:'base',label:'지금 설정',type:'base',detect:'base',params:B,filters:[]}];
  for(const [d,vals] of Object.entries(STUDY_DIMS))for(const v of vals)if(String(v)!==String(B[d]))
   out.push({id:`p:${d}=${v}`,kind:'param',dim:d,value:v,label:paramLabel(d,v),type:paramType(d,v,B),detect:'base',params:{...B,[d]:v},filters:[]});
  for(const c of STUDY_CANDIDATES){const p={...B,...c.change};if(!sameParams(p,B))out.push({id:`c:${c.name}`,kind:'candidate',label:c.label,type:'tune',detect:'base',params:p,filters:[]})}
- for(const [k,v] of Object.entries(DETECT_VARIANTS))out.push({id:`d:${k}`,kind:'detect',dim:'detect',value:k,label:v.label,type:v.type??'tune',detect:k,params:B,filters:[]});
+ if(detectVariants)for(const [k,v] of Object.entries(DETECT_VARIANTS))out.push({id:`d:${k}`,kind:'detect',dim:'detect',value:k,label:v.label,type:v.type??'tune',detect:k,params:B,filters:[]});
  for(const [k,v] of Object.entries(FILTERS))out.push({id:`f:${k}`,kind:'filter',dim:`filter:${k}`,value:k,label:v.label,type:'add',detect:'base',params:B,filters:[k]});
  const rand=rng(seed),pick=a=>a[Math.floor(rand()*a.length)];
  for(let i=0;i<randomSamples;i++){const p={};for(const [d,vals] of Object.entries(STUDY_DIMS))p[d]=pick(vals);if(!sameParams(p,B))out.push({id:`r:${i}`,kind:'random',label:`무작위 ${i+1}`,type:'tune',detect:'base',params:p,filters:[]})}
