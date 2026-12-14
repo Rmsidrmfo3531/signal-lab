@@ -1,6 +1,7 @@
 // Gate-specific public inputs for the same replay as the Binance control. Never pass a private client to this module.
 import path from 'node:path';
 import {DAY,HISTORY_VERSION,gatePage,gateReader,readCache,saveCache,historyCache,historyPages,readPage} from './gate_history.mjs';
+import {hasContractRate} from './history_portfolio.mjs';
 import {chronologicalSplits,minuteCandidates,replayPrecision,runVenueStudy} from './history_study.mjs';
 const H4=14400000;
 const safePause=check=>{if(check())throw Object.assign(Error('PAUSED'),{code:'PAUSED'})};
@@ -146,7 +147,11 @@ export async function gateVenueStudy({dir,data,input,get=gateReader(),onProgress
  chronologicalSplits(manifest.window);
  const source=gateSource({dir,manifest,assets,get,onProgress,shouldPause,cacheOptions});
  const context=await source.prepare();
- const config={...input.replay,dailyRealizedLossPct:input.currentDayStopPct??10,maxTotalMarginPct:input.maxTotalMarginPct??60};
+ const used=new Set(manifest.segments.map(x=>x.symbol));
+ const rates=assets.filter(a=>used.has(a.symbol)&&hasContractRate(a)).map(a=>a.taker);
+ context.fees={source:'GATE_CONTRACT_TAKER_SNAPSHOT',fallbackBps:input.replay.feeBps??6,contracts:used.size,priced:rates.length,
+  min:rates.length?Math.min(...rates):null,max:rates.length?Math.max(...rates):null};
+ const config={...input.replay,contractTaker:true,dailyRealizedLossPct:input.currentDayStopPct??10,maxTotalMarginPct:input.maxTotalMarginPct??60};
  const market={source,manifest,assets,detect:input.detect,config};
  const windows=[],seen=new Map();
  const onTape=async(tape,split)=>{

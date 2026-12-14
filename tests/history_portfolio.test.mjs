@@ -183,3 +183,33 @@ test('empty exchange minutes do not fill orders or force liquidation at the next
  assert.equal(bad.stats.incomplete,1);
  assert.equal(bad.m1.events.length+bad.m5.events.length,0);
 });
+test('Gate research charges the contract rate on every leg while keeping the live TP trigger and non-Gate control',()=>{
+ const s=signal({bars:[[100,100,96,96],[96,105,96,103]]});
+ s.market.asset.taker=.00075;
+ const runAt=opts=>run(s,{feeBps:6,...opts});
+ const ref=runAt({}),g=runAt({contractTaker:true}),twice=runAt({contractTaker:true,feeBps:12});
+ const t=g.trades[0],notional=t.fills.reduce((n,[,px,q])=>n+px*Math.abs(q),0);
+ assert.equal(t.step,2);assert.equal(t.why,'TP');
+ assert.deepEqual(t.fills,ref.trades[0].fills);
+ near(g.fees,.00075*notional);near(twice.fees,2*g.fees);near(ref.fees,.0006*notional);
+ near(t.net,t.gross-g.fees);assert.ok(t.risk>ref.trades[0].risk);
+ assert.equal(g.diag.contractRateTrades,1);
+ for(const taker of [null,0,-.001,NaN,.5]){
+  s.market.asset.taker=taker;
+  const missed=runAt({contractTaker:true});
+  near(missed.fees,ref.fees);assert.equal(missed.diag.fallbackRateTrades,1);
+ }
+});
+test('two simultaneous Gate positions retain their own snapshot costs through partial profit and exits',()=>{
+ const bars=[[100,103,99,102],[102,103,100,101]];
+ const a=signal({bars}),b=signal({symbol:'OTHERUSDT',bars});
+ a.market.asset.taker=.00075;b.market.asset.taker=.0005;
+ const g=runHistoryPortfolio(tape([a,b]),base,{...cfg,contractTaker:true,feeBps:6,partialTrail:true},{fills:true});
+ assert.equal(g.trades.length,2);
+ for(const t of g.trades){
+  const rate=t.symbol==='BTCUSDT'?.00075:.0005;
+  assert.equal(t.fills.length,3);
+  near(t.fee,t.fills.reduce((n,[,px,q])=>n+px*Math.abs(q)*rate,0));
+ }
+ near(g.net,g.trades.reduce((n,t)=>n+t.net,0));
+});

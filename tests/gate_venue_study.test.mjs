@@ -27,7 +27,7 @@ test('end-to-end isolated, resumable 365-day Gate report including selection loc
  let requests=0;
  const get=async(endpoint,q)=>{
   requests++;
-  if(endpoint==='contracts')return [{name:'BTC_USDT',order_size_min:1,order_price_round:'.01',quanto_multiplier:'.001'}];
+  if(endpoint==='contracts')return [{name:'BTC_USDT',order_size_min:1,order_price_round:'.01',quanto_multiplier:'.001',taker_fee_rate:'0.00075'}];
   if(endpoint==='funding_rate')return [{t:q.from+600,r:'.0001'}];
   assert.equal(endpoint,'candlesticks');
   const step={'1d':DAY,'4h':14400000,'5m':BAR,'1m':60000}[q.interval];
@@ -52,6 +52,8 @@ test('end-to-end isolated, resumable 365-day Gate report including selection loc
  assert.equal(study.minute.scope,'ALL_HOURLY_CANDIDATES');
  assert.equal(study.complete,true);
  assert.equal(study.context.fundingSymbols,1);
+ assert.equal(study.config.contractTaker,true);
+ assert.deepEqual(study.context.fees,{source:'GATE_CONTRACT_TAKER_SNAPSHOT',fallbackBps:6,contracts:1,priced:1,min:.00075,max:.00075});
  assert.deepEqual(readCache(path.join(dir,'lock.json')).locked,study.locked);
  fs.mkdirSync(path.join(dir,'.git'));
  await pushReport(dir,{gateHistory:out},{git:async()=>'',files:{[out.report]:JSON.stringify(study)}});
