@@ -3908,6 +3908,16 @@ const server=http.createServer(async(req,res)=>{
   if(pathname==='/api/gate/paper'&&req.method==='GET'){
    return response(res,200,gatePaper?gatePaper.status():{venue:'GATEIO',kind:'PAPER',enabled:false,configured:false});
   }
+  // 가상 - Gate 전량 청산 (user 2026-12-14 "이런식으로 보유중인 것도 자세하게 알려줘야지"): closes one PAPER position only. It
+  // touches gate-paper.json and nothing else: no order client, no key, no real-account position or order.
+  if(pathname==='/api/gate/paper/close'&&req.method==='POST'){
+   const body=await bodyJson(req);
+   if(body?.confirm!=='CLOSE_GATE_PAPER')return response(res,400,{error:'CONFIRM_REQUIRED'});
+   if(!gatePaper)return response(res,409,{error:'PAPER_OFF'});
+   const {status,...r}=gatePaper.closePaper(String(body.key||''));
+   if(r.ok)reportsDirty=true;
+   return response(res,status??200,r);
+  }
   if(pathname==='/api/scalp/gate'&&req.method==='GET'){
    if(!scalpGateExec)return response(res,200,{mode:SCALP_GATE_EXEC.mode,refused:SCALP_GATE_EXEC.refused,armed:false,configured:false});
    const st=await scalpGateExec.liveStatus();

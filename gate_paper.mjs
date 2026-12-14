@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {ladderReplayConfig,selectReplaySignals,normalizeBars,replayCapitalUSD,runExposureReplay,curveDays,curveDrawdownUSD} from './daily_backtest.mjs';
 import {eligibleGateSignals} from './gate_risk_replay.mjs';
+import {scoreScalpSetup} from './scalp_reversal.mjs';
 
 export const GATE_PAPER_VERSION=1;
 export const GATE_PAPER_FILE='gate-paper.json';
@@ -26,6 +27,8 @@ export const GATE_PAPER_DEFAULTS=Object.freeze({
  * it), not from the signal: the paper account has its own capital and day stop, so it still takes these signals. */
 export const GATE_PAPER_ACCOUNT_REASONS=Object.freeze(['ACCOUNT_MARGIN_RESERVE','NO_BALANCE','DAILY_LOSS_LIMIT','QUANTITY_BELOW_MINIMUM']);
 const BAR=300000,HOUR=3600000,MIN=60000;
+/** One paper position's key (symbol, side, the bar its entry filled at): what the page's 전량 청산 sends back. */
+export const paperPositionKey=r=>`${r.symbol}|${r.direction}|${Number(r.at)}`;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const kstDay=t=>new Date(t+9*HOUR).toISOString().slice(0,10);
 const r2=v=>Number.isFinite(v)?+v.toFixed(2):null;
@@ -70,7 +73,7 @@ export function paperEntryBar(s){
  * the normalized capital, every dollar figure scaled to capitalUSD (sizes follow the start capital; no compounding).
  * bars: Map symbol -> [{t,o,h,l,c}] (closed Gate bars); rates: Map symbol -> Gate taker rate.
  */
-export function paperRun({config,signals,bars,rates,capitalUSD,krwPerUsd,startedAt,end,dayStopPct=GATE_PAPER_DEFAULTS.dayStopPct,capitalKRW=null}){
+export function paperRun({config,signals,bars,rates,capitalUSD,krwPerUsd,startedAt,end,dayStopPct=GATE_PAPER_DEFAULTS.dayStopPct,capitalKRW=null,manualCloses={}}){
  const cfg=ladderReplayConfig(config,{name:'gate-paper'}),C0=replayCapitalUSD(cfg)??100,k=capitalUSD/C0;
  const sel=selectReplaySignals(signals,cfg,{maxSignals:GATE_PAPER_DEFAULTS.maxSignals});
  const usable=[];let waiting=0,missing=0;
@@ -79,10 +82,14 @@ export function paperRun({config,signals,bars,rates,capitalUSD,krwPerUsd,started
   if(at+BAR>end){waiting++;continue}
   const entry=rows?.find(b=>b.t===at)?.o;
   if(!entry||!(rates.get(s.symbol)>0)){missing++;continue}
-  usable.push({...s,entry,at});
+  usable.push({...s,entry,at,signalAt:s.at});
  }
+ // The scan record behind each entry (for the card's 진입 이유), by the signal's own time.
+ const recs=new Map((Array.isArray(signals)?signals:[]).map(r=>[`${r.symbol}|${r.direction}|${Number(r.at)}`,r]));
+ const bySig=new Map(usable.map(u=>[paperPositionKey(u),u]));
+ // 전량 청산 on the page (manualCloses: key -> press time): that paper trade closes at the next 5m open, nothing else.
  const run=runExposureReplay(usable,bars,cfg,{rule:{dayStopPct},capitalUSD:C0,now:end,
-  configForSignal:sig=>({...cfg,takerRate:rates.get(sig.symbol)})});
+  configForSignal:sig=>{const mc=Number(manualCloses?.[paperPositionKey(sig)]);return {...cfg,takerRate:rates.get(sig.symbol),openView:true,...(mc>0?{manualCloseAt:mc}:{})}}});
  const usd=v=>r2(v*k),krw=v=>r0(v*k*krwPerUsd);
  const rows=run.rows.filter(Boolean);
  // A trade still running at the last closed bar is a position; one whose bars stopped early (DATA_END) is left out.
@@ -98,6 +105,24 @@ export function paperRun({config,signals,bars,rates,capitalUSD,krwPerUsd,started
  const trade=r=>({symbol:r.symbol,direction:r.direction,at:r.at,exitAt:r.open?null:r.exitAt,reason:r.reason,grade:r.grade,score:r.score,
   steps:`${r.filled}/${r.stepsPlanned}`,marginUSD:usd(r.marginUSD),pnlUSD:usd(r.net),pnlKRW:krw(r.net),feeUSD:usd(r.feeUSD),fundingUSD:usd(r.fundingUSD),leverage:r.leverage,holdMin:r.holdMin,
   kind:r.kind??null,adds:Math.max(0,(Number(r.filled)||1)-1)});
+ // 보유 중 card (the testnet card's cells): prices as replayed, money and quantity at the paper capital.
+ const openCard=r=>{
+  const v=r.openView;if(!v)return trade(r);
+  const u=bySig.get(paperPositionKey(r)),rec=u?recs.get(`${u.symbol}|${u.direction}|${Number(u.signalAt)}`):null;
+  let score=null;
+  if(rec?.evidence){
+   const trend4h=u.trend4h??null;
+   const sc=scoreScalpSetup({direction:r.direction,evidence:rec.evidence,trend4h,btcTrend4h:rec.btcTrend4h??null,netRR:Number(rec.plan?.netRR)||null,config:{minScore:cfg.minScore,scoreTiers:cfg.scoreTiers}});
+   const saved=rec.score&&typeof rec.score==='object'?rec.score:{};
+   const bonus=Object.fromEntries(['oiBonus','cvdBonus','whaleBonus'].filter(k=>Number.isFinite(Number(saved[k]))).map(k=>[k,Number(saved[k])]));
+   score={score:r.score,grade:r.grade,breakdown:{...sc.breakdown,...bonus},summary:`${r.score}점(${r.grade}급) · ${sc.shortBreakdown||''}`};
+  }
+  const mc=Number(manualCloses?.[paperPositionKey(r)]);
+  return {...trade(r),key:paperPositionKey(r),closeRequestedAt:mc>0?mc:null,firstEntryPrice:v.firstEntry,averageEntryPrice:v.avg,currentPrice:v.mark,markAt:v.markAt,quantity:v.qty*k,
+   unrealizedUSD:usd(v.unrealizedUSD),unrealizedPct:v.marginUSD>0?r2(v.unrealizedUSD/v.marginUSD*100):null,openMarginUSD:usd(v.marginUSD),realizedOpenUSD:usd(v.realizedUSD),
+   filled:v.filled,stepsPlanned:v.stepsPlanned,tpPrice:v.tpPrice,tpNetPct:v.tpNetPct,nextAddPrice:v.nextAddPrice,spacingPct:v.spacingPct,
+   linePrice:v.linePrice,lineRoePct:v.lineRoePct,runner:v.runner,scalpScore:score,evidence:rec?.evidence??null,trend4h:u?.trend4h??null};
+ };
  return {
   asOf:end,capitalUSD:r2(capitalUSD),capitalKRW:capitalKRW??r0(capitalUSD*krwPerUsd),
   equityUSD:usd(equity),equityKRW:(capitalKRW??r0(capitalUSD*krwPerUsd))+krw(realized+unreal),pnlUSD:usd(realized+unreal),pnlKRW:krw(realized+unreal),pnlPct:r2((realized+unreal)/C0*100),
@@ -108,7 +133,7 @@ export function paperRun({config,signals,bars,rates,capitalUSD,krwPerUsd,started
   maxDrawdownUSD:usd(dd),maxDrawdownPct:r2(mddPct),
   stopDays:(run.stopDays||[]).map(d=>d.day),skipped:run.skipped,
   signals:{logged:signals.length,selected:sel.signals.length,waiting,missingBars:missing,replayed:usable.length},
-  positions:positions.map(trade),recent:closed.slice(-GATE_PAPER_DEFAULTS.recentMax).reverse().map(trade),days,
+  positions:positions.map(openCard),manualCloses:Object.keys(manualCloses||{}).length,recent:closed.slice(-GATE_PAPER_DEFAULTS.recentMax).reverse().map(trade),days,
  };
 }
 
@@ -122,6 +147,7 @@ export class GatePaperAccount{
   this.running=false;
   const s=this.file?readJson(this.file,null):null;
   this.state=s&&s.version===GATE_PAPER_VERSION?s:{version:GATE_PAPER_VERSION,startedAt:null,capitalKRW:capitalKRW,fx:null,capitalUSD:null,signals:[],result:null,error:null,lastRunAt:null};
+  if(!this.state.manualCloses||typeof this.state.manualCloses!=='object')this.state.manualCloses={};
  }
  save(){if(this.file)try{writeJson(this.file,this.state)}catch(e){this.log('[GATE_PAPER] save',e.message)}}
  loadBars(){const raw=this.barsFile?readJson(this.barsFile,{}):{};const m=new Map();for(const [s,list] of Object.entries(raw||{}))m.set(s,normalizeBars(list));return m}
@@ -193,13 +219,26 @@ export class GatePaperAccount{
    const rates=new Map();
    for(const s of new Set(this.state.signals.map(x=>x.symbol))){const v=Number(this.market.rawContracts?.get?.(s)?.taker_fee_rate);if(v>0&&v<0.01)rates.set(s,v)}
    this.state.result=paperRun({config:this.config(),signals:this.state.signals,bars,rates,capitalUSD:this.state.capitalUSD,krwPerUsd:this.state.fx.rate,
-    startedAt:this.state.startedAt,end,dayStopPct:GATE_PAPER_DEFAULTS.dayStopPct,capitalKRW:this.state.capitalKRW});
+    startedAt:this.state.startedAt,end,dayStopPct:GATE_PAPER_DEFAULTS.dayStopPct,capitalKRW:this.state.capitalKRW,manualCloses:this.state.manualCloses});
    this.state.result.reads=io;
    this.state.lastRunAt=this.now();this.state.error=null;
    this.save();
    return this.state.result;
   }catch(e){this.state.error=String(e?.code||e?.message||'PAPER_FAILED').slice(0,80);this.save();this.log('[GATE_PAPER]',e?.message);return null}
   finally{this.running=false}
+ }
+ /**
+  * 전량 청산 on the 가상 - Gate page (user 2026-12-14 "이런식으로 보유중인 것도 자세하게 알려줘야지", the testnet card with its
+  * 전량 청산 button). Paper only: it writes the press time for that one paper position into this account's own file, and the
+  * next replay closes it at the next Gate 5m open (MANUAL_CLOSE). No order client, no key, nothing of the real account.
+  */
+ closePaper(key,at=this.now()){
+  if(typeof key!=='string'||!key||key.length>120)return {ok:false,status:400,error:'INVALID_POSITION'};
+  const open=(this.state.result?.positions||[]).find(p=>p.key===key);
+  if(!open)return {ok:false,status:404,error:'POSITION_NOT_FOUND'};
+  if(!this.state.manualCloses[key])this.state.manualCloses[key]=at;
+  this.save();
+  return {ok:true,key,closeAt:Math.ceil(this.state.manualCloses[key]/BAR)*BAR,paper:true};
  }
  /** For the screen and latest.json: no key, no live-account figure. */
  status(){

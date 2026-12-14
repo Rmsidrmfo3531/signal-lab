@@ -118,3 +118,31 @@ test('the paper fill is the open of the bar right after the signal bar, as the l
  const t=[...r.recent,...r.positions][0];
  assert.equal(t.at, closeAt, 'entered at the bar opening when the signal bar closed');
 });
+
+test('보유 중 card data like the testnet card, and 전량 청산 closes the paper position only (user 2026-12-14 "이런식으로 보유중인 것도 자세하게 알려줘야지")', async () => {
+ const sAt=start+H+30000,entryAt=Math.floor(sAt/BAR)*BAR; // the bar opening as the signal bar closed (paperEntryBar)
+ const f=fixture({priceAt:x=>x<=entryAt?100:99.5});
+ f.records.push(sig('SOLUSDT',sAt,{evidence:{movePct:4.3,moveAtr:7.5,retracedPct:35,climaxVolumeRatio:9.7,rsiPeak:22,rejection:"WICK",interval:"5m"},withTrend:true,trend4h:'up'}));
+ const a=f.mk(); await a.tick();
+ f.set(entryAt+H); let r=await a.tick();
+ const p=r.positions[0];
+ assert.equal(p.key, `SOLUSDT|LONG|${entryAt}`);
+ assert.equal(p.firstEntryPrice, 100); assert.equal(p.averageEntryPrice, 100); assert.ok(p.currentPrice<100);
+ assert.ok(p.quantity>0); assert.ok(p.openMarginUSD>0); assert.ok(p.unrealizedUSD<0); assert.ok(p.unrealizedPct<0);
+ assert.ok(p.realizedOpenUSD<0, 'the entry fee so far'); assert.equal(p.filled, 1); assert.equal(p.stepsPlanned, 4);
+ assert.ok(p.tpPrice>100); assert.ok(p.nextAddPrice<100); assert.ok(p.linePrice<p.nextAddPrice*1.0001||p.linePrice<100); assert.equal(p.lineRoePct, 75);
+ assert.ok(p.scalpScore?.breakdown && typeof p.scalpScore.breakdown.movePct==='number', 'score items for 진입 이유');
+ assert.equal(p.closeRequestedAt, null);
+ // Money and quantity at the paper capital: margin = qty x avg / leverage.
+ assert.ok(Math.abs(p.quantity*p.averageEntryPrice/p.leverage-p.openMarginUSD)<0.05, `${p.quantity} ${p.openMarginUSD}`);
+ assert.deepEqual(a.closePaper('NOPE|LONG|1'), {ok:false,status:404,error:'POSITION_NOT_FOUND'});
+ const press=entryAt+H+60000; f.set(press);
+ const c=a.closePaper(p.key);
+ assert.equal(c.ok, true); assert.equal(c.paper, true); assert.equal(c.closeAt, entryAt+H+BAR);
+ f.set(entryAt+H+2*BAR); r=await a.tick();
+ assert.equal(r.positions.length, 0);
+ assert.equal(r.recent[0].reason, 'MANUAL_CLOSE'); assert.equal(r.recent[0].exitAt, entryAt+H+BAR, 'closed at the next 5m open');
+ // A restart keeps the press, and the market proxy shows nothing but candles was touched.
+ const b=f.mk(); r=await b.tick(); assert.equal(r.recent[0].reason, 'MANUAL_CLOSE');
+ assert.ok(f.calls.every(x=>x==='loadContracts'||x.startsWith('klines:')), f.calls.join());
+});

@@ -15,10 +15,12 @@ test('the paper page sits right under 테스트넷 - BingX, in the menu, the mob
  assert.match(html,/id="gatePaperSummary"[^>]*>/);
 });
 
-test('the paper page only reads /api/gate/paper and has no order, key or switch call',()=>{
+test('the paper page reads /api/gate/paper and its only write is the paper 전량 청산; no order, key or switch call',()=>{
  const urls=[...ui.matchAll(/fetch\('([^']+)'/g)].map(m=>m[1]);
- assert.deepEqual(urls,['/api/gate/paper']);
- assert.doesNotMatch(ui,/method\s*:|\/api\/(?:real|scalp|gate\/(?!paper))|apiKey|secret/i);
+ assert.deepEqual(urls.sort(),['/api/gate/paper','/api/gate/paper/close']);
+ assert.equal([...ui.matchAll(/method\s*:/g)].length,1);
+ assert.match(ui,/fetch\('\/api\/gate\/paper\/close',\{method:'POST'[^]*?confirm:'CLOSE_GATE_PAPER'/);
+ assert.doesNotMatch(ui,/\/api\/(?:real|scalp|live|gate\/(?!paper))|data-testnet-close|apiKey|secret/i);
  const section=html.slice(html.indexOf('<section id="gatepaper"'),html.indexOf('<section id="livegate"'));
  assert.ok(section.length>100);
  assert.doesNotMatch(section,/<button|<input|<form/);
@@ -89,4 +91,28 @@ test('laid out as the 테스트넷 - BingX screen (Sung 2026-12-14 "이런식으
  const page2=m.paperClosedHTML(recent,{page:1});
  assert.equal((page2.match(/<tr class="tn-scalp">/g)||[]).length, 2);
  assert.match(m.paperClosedHTML([]),/아직 종료된 가상 거래가 없습니다/);
+});
+
+test('보유 중 is the testnet card with the paper figures, the last line and a paper-only 전량 청산 (Sung 2026-12-14 "이런식으로 보유중인 것도 자세하게 알려줘야지")', async () => {
+ globalThis.document=undefined;
+ const m=await import('../public/gate_virtual_ui.js');
+ const now=Date.now();
+ const pos={symbol:'SOLUSDT',direction:'LONG',at:now-3600000,exitAt:null,reason:'OPEN',grade:'B',score:73,steps:'1/4',marginUSD:84.66,pnlUSD:-5.08,pnlKRW:-6854,feeUSD:0.85,fundingUSD:0,leverage:10,holdMin:60,kind:'MOVE_REVERSAL',adds:0,
+  key:'SOLUSDT|LONG|1797177600000',closeRequestedAt:null,firstEntryPrice:100,averageEntryPrice:100,currentPrice:99.5,quantity:8.4656,unrealizedUSD:-4.23,unrealizedPct:-5,openMarginUSD:84.66,realizedOpenUSD:-0.42,
+  filled:1,stepsPlanned:4,tpPrice:100.94047,tpNetPct:0.8,nextAddPrice:97,spacingPct:3,linePrice:92.5,lineRoePct:75,runner:null,
+  scalpScore:{score:73,grade:'B',breakdown:{movePct:20,trend4h:20,btcTrend4h:10,moveAtr:8,retracedPct:7,climaxVolume:5,netRR:0,rsiExtreme:3},summary:'73점(B급)'},
+  evidence:{movePct:4.3,moveAtr:7.5,retracedPct:35,climaxVolumeRatio:9.7,rsiPeak:22,rejection:'WICK',interval:'5m'},trend4h:'up'};
+ const h=m.paperOpenCardHTML(pos);
+ for(const label of ['첫 진입가','평균 진입가','현재가','수량','미실현 손익','증거금','실현 손익','추매','익절','다음 추매','마지막 선','진입 이유'])assert.match(h,new RegExp(label),label);
+ assert.match(h,/<b>100<\/b>/);assert.match(h,/99\.5/);assert.match(h,/마지막 5분봉 종가/);assert.match(h,/8\.4656 SOL/);
+ assert.match(h,/-\$4\.23 \(-5\.00%\)|−\$4\.23 \(-5\.00%\)/);assert.match(h,/\$84\.66/);assert.match(h,/0차 \/ 최대 3차/);
+ assert.match(h,/100\.94/);assert.match(h,/>97</);assert.match(h,/92\.5/);assert.match(h,/−75% ROE/);
+ assert.match(h,/73점 B급/);assert.match(h,/10배 교차 · Gate 가상/);assert.match(h,/5m 급락 −4\.3%/);
+ assert.match(h,/data-gate-paper-close="SOLUSDT\|LONG\|1797177600000"/);assert.match(h,/>전량 청산</);
+ assert.doesNotMatch(h,/data-testnet-close/,'never the testnet close button');
+ assert.match(h,/<\/article>$/);
+ const pending=m.paperOpenCardHTML({...pos,closeRequestedAt:now});
+ assert.match(pending,/disabled>청산 예약됨 · 다음 5분봉 시가</);
+ // An older result without the card fields still renders the simple card.
+ assert.match(m.paperOpenCardHTML({symbol:'X',direction:'LONG',at:now,reason:'OPEN',steps:'1/4',marginUSD:1,pnlUSD:0,pnlKRW:0}),/Gate 가상/);
 });
