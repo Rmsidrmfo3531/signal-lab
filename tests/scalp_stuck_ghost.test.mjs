@@ -53,7 +53,8 @@ function venue(mode='TESTNET'){
    const reason=beforeSend?.();if(reason)throw Object.assign(Error(reason),{code:'ENTRY_NOT_SENT',reason});
    calls.push({op:'order',...p});const s=S(p.symbol),q=Number(p.quantity),sign=p.side==='SELL'?-1:1;
    if(p.type==='MARKET'){
-    if(p.reduceOnly&&knob.refuseClose)throw Object.assign(Error('refused'),{code:'VENUE_ERROR_101290'});
+    if(p.reduceOnly&&knob.refuseClose)throw Object.assign(Error('refused'),{code:knob.refuseCode||'VENUE_ERROR_101290'});
+    if(p.reduceOnly&&knob.closeRests)return {order:add(p,{executedQty:'0'})};
     const px=s.mark||PX;
     if(p.reduceOnly)reduce(s,q);
     else{s.avg=(s.avg*Math.abs(s.amt)+px*q)/(Math.abs(s.amt)+q);s.amt=+(s.amt+sign*q).toFixed(8)}
@@ -207,10 +208,56 @@ test('a refused close (new attempts): flat twice -> finished under its own reaso
  assert.equal(a.ex.store.open.length,0);assert.equal(a.ex.store.closed.at(-1).closeReason,'EMERGENCY_ROE_STOP');
  assert.equal(closeOrders(a.v).length,1);
 
+ // Testnet (user 2026-12-15 "해결해"): a refusal that is not a rate limit is sent again 3 times, a minute apart, then waits.
  const b=await stuckClose();
- for(let i=0;i<10;i++){b.clock.t+=15000;await b.ex.reconcile()}
+ for(let i=0;i<40;i++){b.clock.t+=15000;await b.ex.reconcile()}
  assert.equal(b.ex.store.open[0],b.p);assert.equal(b.p.marketExit.lastReason,'CLOSE_REFUSED');
- assert.equal(closeOrders(b.v).length,1,'a refused close is never sent again by itself');
+ assert.equal(closeOrders(b.v).length,4,'the first close and 3 more, then no more');
+ assert.equal(b.p.marketExit.refusedRetries,3);
+ for(let i=0;i<40;i++){b.clock.t+=15000;await b.ex.reconcile()}
+ assert.equal(closeOrders(b.v).length,4);
+});
+
+test('STRNUSDT 2026-12-15 (testnet): a close refused by a rate limit (109429) is sent again until it goes through',async()=>{
+ const {v,clock,ex,p}=await stuckClose();
+ p.marketExit.attempt.refused='VENUE_ERROR_109429';v.knob.refuseCode='VENUE_ERROR_109429';
+ for(let i=0;i<30;i++){clock.t+=15000;await ex.reconcile()}
+ assert.ok(closeOrders(v).length>4,'a rate limit is not counted against the 3 tries');
+ assert.equal(ex.store.open[0],p,'still held while every close is refused');
+ const sentBefore=closeOrders(v).length;
+ // Never twice inside a minute, and never while the rate-limit pause runs.
+ clock.t+=15000;await ex.reconcile();clock.t+=15000;await ex.reconcile();
+ assert.ok(closeOrders(v).length<=sentBefore+1);
+ v.knob.refuseClose=false;
+ for(let i=0;i<12&&ex.store.open.length;i++){clock.t+=15000;await ex.reconcile()}
+ assert.equal(ex.store.open.length,0,'closed once the venue takes the order');
+ assert.equal(ex.store.closed.at(-1).closeReason,'EMERGENCY_ROE_STOP');
+ assert.equal(v.st('SOL-USDT').amt,0);
+});
+
+test('testnet: a close order still open 5 minutes after it was sent is cancelled and sent again for what is left',async()=>{
+ const v=venue('TESTNET'),clock={t:T0},events=[];
+ const ex=make(v,{clock,dir:tmp(),events});ex.arm();
+ assert.equal((await ex.scan()).entered,1);
+ const p=ex.store.open[0];
+ v.knob.closeRests=true;
+ v.st('SOL-USDT').mark=+(p.avg*.5).toFixed(2);
+ clock.t+=15000;await ex.reconcile();
+ assert.ok(p.marketExit?.attempt?.orderId,'the close order rests on the venue');
+ for(let i=0;i<16;i++){clock.t+=15000;await ex.reconcile()}
+ assert.equal(v.calls.filter(c=>c.op==='cancel'&&c.oid===p.marketExit?.attempt?.orderId).length,0,'under 5 minutes it is waited for');
+ v.knob.closeRests=false;
+ for(let i=0;i<12&&ex.store.open.length;i++){clock.t+=15000;await ex.reconcile()}
+ assert.ok(v.calls.some(c=>c.op==='cancel'),'the resting close was cancelled');
+ assert.equal(closeOrders(v).length,2,'one fresh close for the rest');
+ assert.equal(ex.store.open.length,0);assert.equal(v.st('SOL-USDT').amt,0);
+});
+
+test('real account: a refused close is never sent again by itself, rate limit or not',async()=>{
+ const {v,clock,ex,p}=await stuckClose({live:true});
+ p.marketExit.attempt.refused='VENUE_ERROR_109429';v.knob.refuseCode='VENUE_ERROR_109429';
+ for(let i=0;i<40;i++){clock.t+=15000;await ex.reconcile()}
+ assert.equal(closeOrders(v).length,1);assert.equal(ex.store.open[0],p);
 });
 
 test('a position still on the venue is never taken out of the ledger (hours of checks), and is told once',async()=>{

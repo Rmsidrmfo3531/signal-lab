@@ -310,6 +310,10 @@ const LADDER_PENDING_MAX_MS=10*60000;
 export const SCALP_STUCK_RULES=Object.freeze({globalMs:10*60000,alertMs:30*60000,
  TESTNET:Object.freeze({clearMs:30*60000,checkEveryMs:60000,confirmations:2,spanMs:60000}),
  LIVE:Object.freeze({clearMs:60*60000,checkEveryMs:5*60000,confirmations:3,spanMs:10*60000})});
+// Testnet market close retries (#testnetExitRetry): a gone attempt is sent again after retryMs; an order still open after
+// staleMs is asked to cancel; a refusal that is not a rate limit is retried maxRefused times.
+export const SCALP_TESTNET_EXIT_RETRY=Object.freeze({retryMs:60000,staleMs:5*60000,maxRefused:3});
+const rateLimited=e=>e?.code==='HTTP_429'||e?.code==='VENUE_ERROR_109429';
 // A venue refusal of an order (nothing was placed): an error code from the venue or an HTTP 4xx answer (408 = no answer).
 const venueRefused=e=>/^(?:VENUE_ERROR_\d+|HTTP_4\d\d)$/.test(String(e?.code||''))&&String(e?.code)!=='HTTP_408';
 // Tick rounding by side: a stop away from the entry (LONG down / SHORT up), a target or a break-even stop
@@ -4651,11 +4655,20 @@ export class ScalpExecutor{
     if(gone){
      // Nothing of this attempt can fill any more: two strict flat reads of the coin end the exit, as after a terminal order.
      // With a position still there no new order is sent: the close waits (told once by UNRESOLVED_STUCK; real account:
-     // every new entry stays stopped).
+     // every new entry stays stopped). The testnet sends the close again instead (#testnetExitRetry).
      if(!await this.#resolveMarketExitAdd(p))return this.#marketExitPending(p,'CLOSE_UNCONFIRMED');
-     if((await read()).size===0)return this.#confirmFlatMarketExit(p);
+     const current=await read();
+     if(current.size===0)return this.#confirmFlatMarketExit(p);
      delete x.flatSeen;
+     this.#testnetExitRetry(p,a,current,tolerance);
      return this.#marketExitPending(p,gone);
+    }
+    // A testnet close order still open long after it was sent (STRNUSDT 2026-12-15: a market close that never finished):
+    // asked to cancel once every few minutes; once the venue shows it finished, the remainder goes out with a fresh id below.
+    if(this.execMode==='TESTNET'&&a.orderId&&!LADDER_TERMINAL.has(a.status)&&this.now()-(Number(a.at)||0)>=SCALP_TESTNET_EXIT_RETRY.staleMs
+     &&this.now()-(Number(a.cancelTriedAt)||0)>=SCALP_TESTNET_EXIT_RETRY.staleMs){
+     a.cancelTriedAt=this.now();this.#save();
+     try{await this.client.cancelOrder(p.venueSymbol,a.orderId)}catch(e){if(rateLimited(e))this.cooldownUntil=this.now()+60000}
     }
    }
 
@@ -4681,7 +4694,27 @@ export class ScalpExecutor{
    if(a.filled>0)p.everReduced=true;
    delete x.attempt;
    this.#marketExitPending(p,'CLOSE_UNCONFIRMED');
-  }catch(e){this.#marketExitPending(p,e?.code||e?.message||'CLOSE_UNCONFIRMED')}
+  }catch(e){
+   // A rate limit (109429 / 429) on the testnet: every check of this close waits a minute instead of asking again at once.
+   if(this.execMode==='TESTNET'&&rateLimited(e))this.cooldownUntil=this.now()+60000;
+   this.#marketExitPending(p,e?.code||e?.message||'CLOSE_UNCONFIRMED');
+  }
+ }
+ /** Testnet only (user 2026-12-15 "해결해", STRNUSDT: a close refused by a rate limit left the position open for good): an
+  * attempt that can no longer fill while the position is still there, as much as the close was for, is dropped so the next
+  * check sends the close again with a fresh id. At least retryMs after the attempt, never while rate limited; a refusal
+  * other than a rate limit is retried maxRefused times, then the close waits as before. The real account keeps waiting. */
+ #testnetExitRetry(p,a,current,tolerance){
+  const x=p.marketExit;
+  if(this.execMode!=='TESTNET'||this.cooldownUntil>this.now())return false;
+  if(this.now()-(Number(a.at)||0)<SCALP_TESTNET_EXIT_RETRY.retryMs)return false;
+  if(!(x.remaining>tolerance)||Math.abs(current.size-(x.manualFloor||0)-x.remaining)>tolerance)return false;
+  const limited=/^(?:HTTP_429|VENUE_ERROR_109429)$/.test(String(a.refused||''));
+  if(a.refused&&!limited&&(Number(x.refusedRetries)||0)>=SCALP_TESTNET_EXIT_RETRY.maxRefused)return false;
+  if(a.refused&&!limited)x.refusedRetries=(Number(x.refusedRetries)||0)+1;
+  x.retries=(Number(x.retries)||0)+1;
+  delete x.attempt;this.#save();
+  return true;
  }
  /** The exit attempt's order read back by its ids (recorded when found). Returns why it can no longer fill, or null:
   * CLOSE_REFUSED — the venue refused it when it was sent and has no such order; CLOSE_ORDER_NOT_FOUND — testnet only, the
@@ -4831,7 +4864,7 @@ export class ScalpExecutor{
    try{await this.#sweepPendingCancels();this.pendingSweepError=null}
    catch(e){const why=String(e?.code||e?.message||e).slice(0,120);if(this.pendingSweepError!==why){this.pendingSweepError=why;this.#event('RECONCILE_ERROR',{reason:why,stage:'pendingCancels'})}}
    // A pending market close is checked by symbol even when the bulk positions endpoint is unavailable.
-   for(const p of [...this.store.open])if(p.marketExit&&!this.reserved.has(p.symbol)){
+   for(const p of [...this.store.open])if(p.marketExit&&!this.reserved.has(p.symbol)&&!(this.execMode==='TESTNET'&&this.cooldownUntil>this.now())){
     this.reconcilingSymbol=p.symbol;
     try{await this.#advanceMarketExit(p)}finally{this.reconcilingSymbol=null}
    }
