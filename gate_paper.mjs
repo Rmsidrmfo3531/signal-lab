@@ -140,10 +140,11 @@ export function paperRun({config,signals,bars,rates,capitalUSD,krwPerUsd,started
 
 export class GatePaperAccount{
  constructor({directory,config,records,confirmed=()=>[],market,isBusy=()=>false,fetchFn=globalThis.fetch,now=()=>Date.now(),wait=sleep,
-  log=()=>{},enabled=true,capitalKRW=GATE_PAPER_DEFAULTS.capitalKRW,krwPerUsd=null,notify=null,summary=true}={}){
+  log=()=>{},enabled=true,capitalKRW=GATE_PAPER_DEFAULTS.capitalKRW,krwPerUsd=null,notify=null,notifySummary=null,summary=true}={}){
   // notify(text): the paper entries / adds / partial takes / closes (gate_paper_alerts.mjs), null = none sent.
   Object.assign(this,{directory,config,records,confirmed,market,isBusy,fetchFn,now,wait,log,enabled,capitalKRW,notify});
-  this.summaryEnabled=summary!==false; // the hourly position summary (with notify)
+  this.summaryEnabled=summary!==false; // the hourly position summary
+  this.notifySummary=typeof notifySummary==='function'?notifySummary:null; // where it goes (HTML, as the real summary); else notify
   this.fixedRate=Number(krwPerUsd)>500&&Number(krwPerUsd)<5000?Number(krwPerUsd):null;
   this.file=directory?path.join(directory,GATE_PAPER_FILE):null;
   this.barsFile=directory?path.join(directory,GATE_PAPER_BARS_FILE):null;
@@ -229,14 +230,16 @@ export class GatePaperAccount{
    const {events,seen}=paperAlertEvents(this.state.alertSeen??null,this.state.result);
    this.state.alertSeen=seen;
    this.save();
-   const texts=events.length?paperAlertTexts(events,this.state.result):[];
-   // Hourly summary of the positions still held (user 2026-12-14 "실시간으로 오게는 하는데 자주는 말고"): the first run of each
-   // KST hour with a position, none while flat, none for the hour already sent (a restart sends no second one).
+   const send=typeof this.notify==='function'?this.notify:null;
+   const out=(events.length?paperAlertTexts(events,this.state.result):[]).map(t=>[t,send]);
+   // Hourly summary of the positions still held (user 2026-12-14 "실시간으로 오게는 하는데 자주는 말고"; "실계좌 알림 내용 처럼"):
+   // the first run of each KST hour with a position, none while flat, none for the hour already sent (a restart sends no
+   // second one). It goes where the real summary goes (notifySummary), else with the other paper alerts.
    const hour=Math.floor(this.now()/HOUR);
-   if(this.summaryEnabled&&this.state.summaryHour!==hour&&(this.state.result.positions||[]).length){
-    const t=paperSummaryText(this.state.result,{now:this.now()});if(t){texts.push(t);this.state.summaryHour=hour;this.save()}
+   if(send&&this.summaryEnabled&&this.state.summaryHour!==hour&&(this.state.result.positions||[]).length){
+    const t=paperSummaryText(this.state.result,{now:this.now()});if(t){out.push([t,this.notifySummary||send]);this.state.summaryHour=hour;this.save()}
    }
-   if(typeof this.notify==='function'){for(const t of texts){try{await this.notify(t)}catch(e){this.log('[GATE_PAPER] alert',e?.message)}}}
+   for(const [t,fn] of out){if(!fn)continue;try{await fn(t)}catch(e){this.log('[GATE_PAPER] alert',e?.message)}}
    return this.state.result;
   }catch(e){this.state.error=String(e?.code||e?.message||'PAPER_FAILED').slice(0,80);this.save();this.log('[GATE_PAPER]',e?.message);return null}
   finally{this.running=false}

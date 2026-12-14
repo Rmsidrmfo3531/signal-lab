@@ -1231,6 +1231,8 @@ async function resolveTradeTelegramDestination(){
  })().finally(()=>{scannerChannelCheck=null});
  return scannerChannelCheck;
 }
+// The real account's 💼 summary sender (set below); the paper Gate hourly summary goes the same way (user 2026-12-14 "실계좌 알림 내용 처럼").
+let sendPaperSummaryTelegram=null;
 async function sendTradeTelegram(text,priority=TELEGRAM_PRIORITY.NORMAL){
  if(persisted.notifySettings?.telegramLive===false)return;
  const {chatId:chat_id,paused,error:destErr}=await resolveTradeTelegramDestination();
@@ -1489,6 +1491,7 @@ async function runRealPanicFlat(confirm){
   };
  };
  const sendPosSummaryTelegram=makeTopicTelegramSender(CONFIG.tgPosToken,CONFIG.tgPosChat,'POS',sendAccountAlertTelegram);
+ sendPaperSummaryTelegram=sendPosSummaryTelegram;
  const sendCvdTelegram=makeTopicTelegramSender(CONFIG.tgCvdToken,CONFIG.tgCvdChat,'CVD',sendAccountAlertTelegram);
  const sendOnchainTelegram=makeTopicTelegramSender(CONFIG.tgOnchainToken,CONFIG.tgOnchainChat,'ONCHAIN',sendCvdTelegram);
  if(COPY.mode==='LIVE'){
@@ -2567,7 +2570,8 @@ if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
   records:()=>scalpGateExec.recentSignals(2),confirmed:()=>[...scalpGateExec.store.open,...scalpGateExec.store.closed.slice(-300)],
   market:venueQuotes.clients.GATEIO,isBusy:()=>Boolean(scalpGateExec?.scanning||updateJob?.active),
   krwPerUsd:process.env.GATE_PAPER_KRW_PER_USD||null,log:(...a)=>console.log(...a),
-  notify:process.env.GATE_PAPER_TELEGRAM==='off'?null:text=>sendTradeTelegram(text,TELEGRAM_PRIORITY.NORMAL),summary:process.env.GATE_PAPER_SUMMARY!=='off'});
+  notify:process.env.GATE_PAPER_TELEGRAM==='off'?null:text=>sendTradeTelegram(text,TELEGRAM_PRIORITY.NORMAL),summary:process.env.GATE_PAPER_SUMMARY!=='off',
+  notifySummary:process.env.GATE_PAPER_TELEGRAM==='off'?null:text=>(sendPaperSummaryTelegram||sendTradeTelegram)(text)});
  const paperTick=()=>{void gatePaper.tick().catch(e=>console.warn('[GATE_PAPER]',e?.message))
   .finally(()=>{try{gatePaperTickers?.setContracts((gatePaper.state?.result?.positions||[]).map(p=>p.symbol))}catch{}})};
  setTimeout(paperTick,75_000).unref?.();

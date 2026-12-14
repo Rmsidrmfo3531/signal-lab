@@ -75,14 +75,25 @@ test('the paper account sends its entry and close through notify, nothing on its
  assert.equal(sent.length, 2, 'a restart sends nothing again');
 });
 
-test('the hourly summary: held positions only, once per hour, none while flat', async () => {
+test('the hourly summary looks like the real account\'s 💼 summary, marked 가상', async () => {
  assert.equal(paperSummaryText({positions:[]}), null);
- const t=paperSummaryText({positions:[pos({currentPrice:99,unrealizedUSD:-0.5,unrealizedPct:-1}),pos({symbol:'ETHUSDT',direction:'SHORT',filled:2,runner:{bePrice:1}})],unrealizedUSD:-0.5,pnlUSD:3,pnlKRW:4000,equityKRW:10004000},{now:Date.parse('2026-12-14T10:00:00Z')});
- assert.match(t, /^📋 🧪 \[가상 Gate\] 보유 2개 · 19:00 기준/);
- assert.match(t, /• SOLUSDT 롱 1\/4단계 · 평단 100 → 99 · −\$0\.50 \(-1\.0%\)/);
- assert.match(t, /• ETHUSDT 숏 2\/4단계 · 트레일링/);
- assert.match(t, /누적 가상 손익 \+\$3\.00 \(\+₩4,000\) · 잔고 ₩10,004,000/);
- assert.equal(t.split('\n').at(-1), '실제 주문 없음 (가상 매매)');
+ const now=Date.parse('2026-12-14T10:00:00Z');
+ const t=paperSummaryText({positions:[pos({currentPrice:99,unrealizedUSD:-0.5,unrealizedPct:-1}),
+  pos({key:'ETHUSDT|SHORT|1',symbol:'ETHUSDT',direction:'SHORT',filled:2,currentPrice:90,unrealizedUSD:1.25,unrealizedPct:2.5,realizedOpenUSD:0.75,runner:{bePrice:95}})],
+  recent:[closed({exitAt:now-H,pnlUSD:2}),closed({exitAt:Date.parse('2026-12-13T10:00:00Z'),pnlUSD:9})],unrealizedUSD:0.75,pnlUSD:3,pnlKRW:4000,equityKRW:10004000},{now});
+ const lines=t.split('\n');
+ assert.equal(lines[0], '💼 <b>🧪 가상 Gate 포지션 2개</b>');
+ assert.match(t, /미실현 <b>\+\$0\.75<\/b>/);
+ assert.match(t, /오늘 실현 <b>\+\$2\.00<\/b>/, 'only today (KST) closes');
+ assert.match(t, /🟢 <b>ETHUSDT 숏<\/b>  <b>\+\$1\.25<\/b> \(\+2\.5%\)/);
+ assert.match(t, /부분 실현 \+\$0\.75/);
+ assert.match(t, /🏃 러너 \(추매 끝\) · 본전스탑 \$95/);
+ assert.match(t, /🔴 <b>SOLUSDT 롱<\/b>  <b>−\$0\.50<\/b> \(−1\.0%\)/);
+ assert.match(t, /현재가 \$?99/);
+ assert.match(t, /📍 1\/4단계 · 다음 추매\n└ \$98/);
+ assert.match(t, /🎯 단타 <b>80점\(A급\)<\/b>/);
+ assert.match(t, /잔고 ₩10,004,000 \(누적 \+\$3\.00\)/);
+ assert.equal(lines.at(-1), '🧪 가상 매매 · 실제 주문 없음');
 });
 
 test('the paper account sends one summary an hour while it holds a position', async () => {
@@ -95,15 +106,17 @@ test('the paper account sends one summary an hour while it holds a position', as
  const market={loadContracts:async()=>{},rawContracts:new Map([['SOLUSDT',{taker_fee_rate:'0.0005'}]]),klines:async(s,iv,n)=>{const end=Math.floor(now/BAR)*BAR;return bars(end-n*BAR,end+BAR)}};
  const sent=[];
  const mk=()=>new GatePaperAccount({directory:dir,config:()=>config,records:()=>records,market,fetchFn:async()=>({ok:true,json:async()=>({rates:{KRW:1350}})}),
-  now:()=>now,wait:async()=>{},notify:t=>{sent.push(t)}});
+  now:()=>now,wait:async()=>{},notify:t=>{sent.push(t)},notifySummary:t=>{sent.push(t);viaSummary.push(t)}});
+ const viaSummary=[];
  const a=mk();await a.tick();
  assert.deepEqual(sent, [], 'flat: no summary');
  now=entryAt+H;await a.tick();
- assert.equal(sent.filter(t=>t.startsWith('📋')).length, 1);
+ assert.equal(sent.filter(t=>t.startsWith('💼')).length, 1);
  now+=BAR;await a.tick();
- assert.equal(sent.filter(t=>t.startsWith('📋')).length, 1, 'once in the hour');
+ assert.equal(sent.filter(t=>t.startsWith('💼')).length, 1, 'once in the hour');
  await mk().tick();
- assert.equal(sent.filter(t=>t.startsWith('📋')).length, 1, 'a restart in the same hour sends none');
+ assert.equal(sent.filter(t=>t.startsWith('💼')).length, 1, 'a restart in the same hour sends none');
  now=Math.ceil(now/H)*H+60000;await a.tick();
- assert.equal(sent.filter(t=>t.startsWith('📋')).length, 2, 'the next hour');
+ assert.equal(sent.filter(t=>t.startsWith('💼')).length, 2, 'the next hour');
+ assert.deepEqual(viaSummary, sent.filter(t=>t.startsWith('💼')), 'summaries go where the real summary goes, entries do not');
 });
