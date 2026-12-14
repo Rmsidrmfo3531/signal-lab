@@ -60,6 +60,9 @@ test('signals after the start only, on Gate candles, sized on the paper capital;
  assert.ok(r.recent[0].marginUSD>10*k && r.recent[0].marginUSD<=100*k*1.5, String(r.recent[0].marginUSD));
  assert.ok(f.calls.every(c=>c==='loadContracts'||c==='klines:SOLUSDT'), f.calls.join());
  assert.ok(Math.abs(r.pnlKRW-r.pnlUSD*1350)<2); assert.equal(r.equityKRW, 10_000_000+r.pnlKRW);
+ // The page's testnet tiles and table: PF (no loss yet: null), realized in won, adds and the signal kind per trade.
+ assert.equal(r.profitFactor, null); assert.equal(r.dayStopPct, 10); assert.ok(Math.abs(r.realizedKRW-r.realizedUSD*1350)<2);
+ assert.equal(r.recent[0].adds, 0); assert.equal(r.recent[0].kind, 'MOVE_REVERSAL');
 });
 
 test('a trade still running is a position; the list survives a restart and a rotated scan log', async () => {
