@@ -55,6 +55,7 @@ function venue(mode='TESTNET'){
    if(p.type==='MARKET'){
     if(p.reduceOnly&&knob.refuseClose)throw Object.assign(Error('refused'),{code:knob.refuseCode||'VENUE_ERROR_101290'});
     if(p.reduceOnly&&knob.closeRests)return {order:add(p,{executedQty:'0'})};
+    if(p.reduceOnly&&knob.maxCloseQty&&q>knob.maxCloseQty)throw Object.assign(Error('too big'),{code:'VENUE_ERROR_101208'});
     const px=s.mark||PX;
     if(p.reduceOnly)reduce(s,q);
     else{s.avg=(s.avg*Math.abs(s.amt)+px*q)/(Math.abs(s.amt)+q);s.amt=+(s.amt+sign*q).toFixed(8)}
@@ -208,14 +209,16 @@ test('a refused close (new attempts): flat twice -> finished under its own reaso
  assert.equal(a.ex.store.open.length,0);assert.equal(a.ex.store.closed.at(-1).closeReason,'EMERGENCY_ROE_STOP');
  assert.equal(closeOrders(a.v).length,1);
 
- // Testnet (user 2026-12-15 "해결해"): a refusal that is not a rate limit is sent again 3 times, a minute apart, then waits.
+ // Testnet (user 2026-12-15 "해결해"): a refusal that is not a rate limit is sent again at half its size, a minute apart,
+ // at most 8 times and never below one quantity step, then waits.
  const b=await stuckClose();
- for(let i=0;i<40;i++){b.clock.t+=15000;await b.ex.reconcile()}
+ for(let i=0;i<80;i++){b.clock.t+=15000;await b.ex.reconcile()}
  assert.equal(b.ex.store.open[0],b.p);assert.equal(b.p.marketExit.lastReason,'CLOSE_REFUSED');
- assert.equal(closeOrders(b.v).length,4,'the first close and 3 more, then no more');
- assert.equal(b.p.marketExit.refusedRetries,3);
+ const qs=closeOrders(b.v).map(c=>Number(c.quantity)),sent=qs.length;
+ assert.ok(sent>=2&&sent<=9,'a few smaller tries, then no more: '+qs);
+ for(let i=1;i<qs.length;i++)assert.ok(qs[i]<qs[i-1]&&qs[i]>=0.01,'each try is smaller and at least one step: '+qs);
  for(let i=0;i<40;i++){b.clock.t+=15000;await b.ex.reconcile()}
- assert.equal(closeOrders(b.v).length,4);
+ assert.equal(closeOrders(b.v).length,sent);
 });
 
 test('STRNUSDT 2026-12-15 (testnet): a close refused by a rate limit (109429) is sent again until it goes through',async()=>{
@@ -233,6 +236,17 @@ test('STRNUSDT 2026-12-15 (testnet): a close refused by a rate limit (109429) is
  assert.equal(ex.store.open.length,0,'closed once the venue takes the order');
  assert.equal(ex.store.closed.at(-1).closeReason,'EMERGENCY_ROE_STOP');
  assert.equal(v.st('SOL-USDT').amt,0);
+});
+
+test('STRNUSDT 2026-12-15 (testnet): a close refused as too big (101208) goes out in smaller pieces until flat',async()=>{
+ const {v,clock,ex,p}=await stuckClose();
+ const size=v.st('SOL-USDT').amt;
+ v.knob.refuseClose=false;v.knob.maxCloseQty=Math.abs(size)/3;
+ for(let i=0;i<120&&ex.store.open.length;i++){clock.t+=15000;await ex.reconcile()}
+ assert.equal(ex.store.open.length,0,'closed in pieces');assert.equal(v.st('SOL-USDT').amt,0);
+ assert.equal(ex.store.closed.at(-1).closeReason,'EMERGENCY_ROE_STOP');
+ const qs=closeOrders(v).map(c=>Number(c.quantity));
+ assert.ok(qs.filter(q=>q<=Math.abs(size)/3).length>=3,'several pieces: '+qs);
 });
 
 test('testnet: a close order still open 5 minutes after it was sent is cancelled and sent again for what is left',async()=>{
