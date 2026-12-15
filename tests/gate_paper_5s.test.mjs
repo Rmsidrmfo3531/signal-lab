@@ -174,3 +174,31 @@ test('5-second checks: a new account starts from the check loop alone (tried onc
  g.set(g.now+30000);const t0=b.startTriedAt;await b.check();assert.equal(b.startTriedAt,t0,'not again within a minute');
  g.set(g.now+31000);await b.check();assert.ok(b.startTriedAt>t0);
 });
+
+test('won figures at the latest rate (user 2026-12-15 "실시간으로 바꿔줘"): read again every 10 min, trading stays in dollars', async () => {
+ const close=start+2*H;
+ const f=fixture();
+ f.records.push(sig(close+20*S,close));
+ let live=1400;const urls=[];
+ const fetchFn=async url=>{urls.push(url);return {ok:true,json:async()=>String(url).includes('dunamu')?[{code:'FRX.KRWUSD',basePrice:live}]:{rates:{KRW:1350}}}};
+ const mk=()=>{const a=f.mk();a.fetchFn=fetchFn;return a};
+ const a=mk();await a.tick();
+ const s0=a.status();assert.equal(s0.fx.rate,1350,'the start rate fixes the dollars');const cap=s0.capitalUSD;
+ f.set(close+20*S);await a.check();await new Promise(r=>setImmediate(r));
+ assert.equal(a.status().fxLive.rate,1400);assert.equal(a.status().fxLive.source,'dunamu');
+ await loop(f,a,close+60*S,()=>101);
+ let r=a.status().result;
+ assert.equal(a.status().capitalUSD,cap,'the start capital in dollars is unchanged');
+ assert.equal(r.krwPerUsd,1400);
+ assert.ok(Math.abs(r.equityKRW-r.equityUSD*1400)<=20,`${r.equityKRW} vs ${r.equityUSD}`);
+ assert.ok(Math.abs(r.positions[0].pnlKRW-r.positions[0].pnlUSD*1400)<=10);
+ // Not read again within 10 minutes; then again, and the next replay uses it.
+ const n=urls.filter(u=>u.includes('dunamu')).length;
+ live=1410;await loop(f,a,close+5*60*S,()=>101.2);
+ assert.equal(urls.filter(u=>u.includes('dunamu')).length,n);
+ await loop(f,a,close+11*60*S,()=>101.3);await new Promise(r=>setImmediate(r));await loop(f,a,close+11*60*S+10*S,()=>101.35);
+ assert.equal(a.status().result.krwPerUsd,1410);
+ // A failed read keeps the last rate.
+ const b=mk();b.fetchFn=async()=>{throw Error('down')};
+ assert.equal(b.status().fxLive.rate,1410,'kept on disk');
+});
