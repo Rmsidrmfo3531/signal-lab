@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {applyPortfolioRules} from '../daily_backtest.mjs';
-import {gridPick,slotGridSpecs,slotGridBudgetRuns,holdGridSpecs,HOLD_GRID} from '../slot_grid.mjs';
+import {gridPick,slotGridSpecs,slotGridBudgetRuns,holdGridSpecs,HOLD_GRID,comboGridSpecs,COMBO_GRID} from '../slot_grid.mjs';
 
 const MIN=60_000,T0=Date.UTC(2025,0,1);
 function rnd(seed){let s=seed>>>0;return()=>{s=(s*1664525+1013904223)>>>0;return s/2**32}}
@@ -72,4 +72,19 @@ test('holdGridSpecs: one hold cap changed at a time, the package value left out,
  assert.equal(h.find(x=>x.id==='g:full0').params.fullHoldMin,0);
  assert.equal(h.find(x=>x.id==='g:runner90').label,'러너 보유 1시간 30분');
  assert.ok(slotGridSpecs(B).some(x=>x.id==='g:hold360'));
+});
+
+test('comboGridSpecs: part 1 pick, line −60% and 3 hours after step 4, together and in pairs', ()=>{
+ const B={slots:'3',budgetMult:1,steps:'2-2-4-6',fullStepLine:75,maxHoldMin:960};
+ const c=comboGridSpecs(B);
+ assert.equal(c.length,COMBO_GRID.length);
+ assert.ok(c.every(x=>x.group==='combo'));
+ const all3=c.find(x=>x.id==='c:all3');
+ assert.deepEqual([all3.params.steps,all3.params.fullStepLine,all3.params.fullHoldMin,all3.params.maxHoldMin],['4-2-4-6',60,180,960]);
+ assert.equal(c.find(x=>x.id==='c:all3+hold360').params.maxHoldMin,360);
+ assert.equal(c.find(x=>x.id==='c:line60+full180').params.steps,'2-2-4-6');
+ assert.deepEqual(all3.grid.map(g=>g.id),['c:all3|4/2s3']);
+ assert.ok(slotGridSpecs(B).some(x=>x.id==='c:all3'));
+ const ids=slotGridSpecs(B).flatMap(x=>[x.id,...x.grid.map(g=>g.id)]);
+ assert.equal(new Set(ids).size,ids.length);
 });
