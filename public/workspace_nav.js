@@ -1,21 +1,18 @@
 // Keep each panel mounted while navigating the dashboard.
 const workspaceRoutes = Object.freeze({
-  real: '실계좌 · 카피 매매',
-  live: '테스트넷 - BingX',
   gatepaper: '가상 - Gate',
   livegate: 'Gate 단타',
   orderflow: '호가·CVD·청산맵', // renamed from '수급 · 청산맵' (user 2026-11-25 09:51); the #orderflow hash stays
   calendar: '주요 발표 일정',
   dominance: '도미넌스 · 시장 주도권',
-  signals: '외부 신호 · 수동 매매',
-  crime: '크라임 후보'
+  signals: '외부 신호 · 수동 매매'
 });
-const defaultRoute = 'real';
-// Old bookmarks of the removed 자동 모의매매 page open the 테스트넷 page.
-// Every other old or unknown hash (#overview, #alerts, #chartPanel, #venues, #scanner, #journal, ...) opens 실계좌.
+const defaultRoute = 'livegate';
+// BingX's 실계좌 · 카피 and 테스트넷 pages and 크라임 후보 were removed on 2026-12-16: their old bookmarks (#real, #live,
+// #paper, #crime) and every other old or unknown hash (#overview, #alerts, #chartPanel, #venues, #scanner, #journal, ...)
+// open Gate 단타.
 // #firechart, #cvd and #liquidation also open 호가·CVD·청산맵 (its features' names); #orderflow keeps working.
 const workspaceAliases = Object.freeze({
-  paper: 'live',
   firechart: 'orderflow',
   cvd: 'orderflow',
   liquidation: 'orderflow',

@@ -80,7 +80,8 @@ export function atomicWriteStore(storePath,value){
   flushDirectory(path.dirname(storePath));
  }finally{try{fs.rmSync(tmp,{force:true})}catch{}}
 }
-const COMPANION_LEDGERS=['live-orders.json','copy-store.json','copy-store-live.json','scalp-store.json','scalp-store-live.json','manual-trades-live.json','real-safety.json','real-trailing.json','real-margin-alert.json','account-alerts.json','testnet-budget.json','copy-controls.json','copy-controls-live.json'];
+// The BingX ledgers were retired 2026-12-16 (archived under data/archive/), so a backup no longer carries or restores them.
+const COMPANION_LEDGERS=['account-alerts.json'];
 export function backupStore(storePath,{maxBackups=30}={}){
  if(!fs.existsSync(storePath))return null;
  readStore(storePath);

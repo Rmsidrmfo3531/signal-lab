@@ -226,45 +226,38 @@ test('shared folder: PCs that used it are listed; OneDrive conflict copies are f
  }finally{fs.rmSync(dir,{recursive:true,force:true})}
 });
 
-test('importLegacy respects SIGNAL_LAB_ENV_DIR and backup/restore preserves companion live/copy/scalp ledgers',()=>{
+test('importLegacy respects SIGNAL_LAB_ENV_DIR and backup/restore preserves the account-alerts companion ledger',()=>{
  const old=work(),shared=work(),localEnv=work(),emptyRestore=work();
  try{
   atomicWriteStore(path.join(old,'store.json'),fixture('legacy-p'));
-  atomicWriteStore(path.join(old,'copy-store-live.json'),{version:1,positions:{},closed:[{id:'c1',netUSD:12.5}]});
-  atomicWriteStore(path.join(old,'scalp-store.json'),{version:1,open:[],closed:[{key:'s1',netUSD:4.2}]});
-  atomicWriteStore(path.join(old,'live-orders.json'),{version:1,killSwitch:false,records:[{signalKey:'l1',status:'CLOSED'}]});
-  fs.writeFileSync(path.join(old,'.env'),'BINGX_API_KEY=secret\n');
+  atomicWriteStore(path.join(old,'account-alerts.json'),{version:1,positionSummaryAlerts:true});
+  fs.writeFileSync(path.join(old,'.env'),'GATEIO_API_KEY=secret\n');
 
   const res=importLegacy(old,shared,{env:{SIGNAL_LAB_DATA_DIR:shared,SIGNAL_LAB_ENV_DIR:localEnv}});
   assert.equal(res.migratedEnv,true);
   assert.equal(fs.existsSync(path.join(shared,'.env')),false,'secret .env is never copied into shared folder when SIGNAL_LAB_ENV_DIR is separate');
-  assert.equal(fs.readFileSync(path.join(localEnv,'.env'),'utf8'),'BINGX_API_KEY=secret\n');
-  assert.equal(readStore(path.join(shared,'copy-store-live.json')).closed[0].id,'c1');
+  assert.equal(fs.readFileSync(path.join(localEnv,'.env'),'utf8'),'GATEIO_API_KEY=secret\n');
+  assert.equal(readStore(path.join(shared,'account-alerts.json')).positionSummaryAlerts,true);
 
   const bk=backupStore(path.join(shared,'store.json'));
   const restored=restoreStore(bk,emptyRestore);
-  assert.ok(restored.restoredLedgers?.includes('copy-store-live.json'));
-  assert.ok(restored.restoredLedgers?.includes('scalp-store.json'));
-  assert.ok(restored.restoredLedgers?.includes('live-orders.json'));
-  assert.equal(readStore(path.join(emptyRestore,'copy-store-live.json')).closed[0].netUSD,12.5);
-  assert.equal(readStore(path.join(emptyRestore,'scalp-store.json')).closed[0].netUSD,4.2);
+  assert.ok(restored.restoredLedgers?.includes('account-alerts.json'));
+  assert.equal(readStore(path.join(emptyRestore,'account-alerts.json')).positionSummaryAlerts,true);
  }finally{for(const d of [old,shared,localEnv,emptyRestore])fs.rmSync(d,{recursive:true,force:true})}
 });
 
-test('backup and restore include extended companion ledgers (scalp-store-live, real-safety, real-trailing, copy-controls-live)',()=>{
+
+test('backup and restore no longer carry the retired BingX ledgers (2026-12-16)',()=>{
  const dir=work(),dest=work();
  try{
   atomicWriteStore(path.join(dir,'store.json'),fixture('ext'));
   atomicWriteStore(path.join(dir,'scalp-store-live.json'),{version:1,open:[],closed:[{key:'sl1'}]});
-  atomicWriteStore(path.join(dir,'real-safety.json'),{dailyLossPct:8});
-  atomicWriteStore(path.join(dir,'real-trailing.json'),{enabled:true});
   atomicWriteStore(path.join(dir,'copy-controls-live.json'),{traderBalanceUSD:4000});
   const bk=backupStore(path.join(dir,'store.json'));
   const restored=restoreStore(bk,dest);
-  for(const name of ['scalp-store-live.json','real-safety.json','real-trailing.json','copy-controls-live.json']){
-   assert.ok(restored.restoredLedgers?.includes(name),`missing ${name}`);
-  }
-  assert.equal(readStore(path.join(dest,'copy-controls-live.json')).traderBalanceUSD,4000);
+  for(const name of ['scalp-store-live.json','copy-controls-live.json'])assert.equal(restored.restoredLedgers?.includes(name)??false,false,name);
+  assert.equal(fs.existsSync(path.join(dest,'copy-controls-live.json')),false);
  }finally{for(const d of [dir,dest])fs.rmSync(d,{recursive:true,force:true})}
 });
+
 

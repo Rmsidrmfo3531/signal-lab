@@ -351,7 +351,9 @@ export class AccountAlerts{
  constructor({directory=null,fileName='account-alerts.json',now=()=>Date.now(),log=()=>{},
   sendText=async()=>({ok:false}),sendSummaryText=null,post=null,allowedChatId='',
   getSnapshot=async()=>null,getScalpStatus=async()=>null,getReadiness=async()=>null,getTradeAdvice=null,onControls=null,
-  onPause=async()=>null,onResume=async()=>null,onClose=async()=>null,onPanic=null}={}){
+  onPause=async()=>null,onResume=async()=>null,onClose=async()=>null,onPanic=null,onlyCommands=null}={}){
+  // onlyCommands: when set, every other command answers that it is no longer available (BingX retired 2026-12-16).
+  this.onlyCommands=Array.isArray(onlyCommands)?new Set(onlyCommands.map(c=>String(c).toLowerCase())):null;
   Object.assign(this,{now,log,sendText,sendSummaryText:typeof sendSummaryText==='function'?sendSummaryText:sendText,allowedChatId:String(allowedChatId||'').trim(),getSnapshot,getScalpStatus,getReadiness,getTradeAdvice,onControls,onPause,onResume,onClose,onPanic});
   this.file=directory?path.join(directory,fileName):null;
   const saved=this.file&&fs.existsSync(this.file)?readStore(this.file):null;
@@ -645,6 +647,12 @@ export class AccountAlerts{
   if(!text.startsWith('/'))return null;
   const parts=text.split(/\s+/);
   const cmd=parts[0].split('@')[0].toLowerCase();
+  if(this.onlyCommands&&!this.onlyCommands.has(cmd))return '⚠️ 이 명령은 더 이상 쓰지 않습니다. 쓸 수 있는 명령: /pos · /분석 · /help';
+  if(this.onlyCommands&&(cmd==='/help'||cmd==='/도움'||cmd==='/start'))return [
+   '🤖 Signal Lab 원격 명령어',
+   '/pos [분] — Gate.io 진행 중 포지션 손익 요약 (숫자 입력 시 알림 주기 변경)',
+   '/분석 종목 [배율] [비중%] — 종목 추천 매매·추매라인·손절·익절 (예: /분석 HYPE 10)',
+  ].join('\n');
 
   if(cmd==='/help'||cmd==='/도움'||cmd==='/start'){
    return [

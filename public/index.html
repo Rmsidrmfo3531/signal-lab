@@ -4,20 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#090f18">
-  <meta name="description" content="Signal Lab: BingX live copy trading, testnet strategies, and market release schedules.">
-  <title>Signal Lab — 실계좌 · 테스트넷 · 호가·CVD·청산맵 · 주요 발표 일정</title>
+  <meta name="description" content="Signal Lab: Gate.io scalp and paper trading, order flow, and market release schedules.">
+  <title>Signal Lab — Gate 단타 · 호가·CVD·청산맵 · 주요 발표 일정</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
 <div class="shell">
   <aside class="sidebar" id="sidebar">
-    <a class="brand" href="/" aria-label="Signal Lab 홈"><span class="brand-icon"><span></span></span><span class="brand-copy">SIGNAL<span class="brand-sub">신호 분석 · 테스트넷 매매</span></span></a>
+    <a class="brand" href="/" aria-label="Signal Lab 홈"><span class="brand-icon"><span></span></span><span class="brand-copy">SIGNAL<span class="brand-sub">신호 분석 · Gate 매매</span></span></a>
     <div class="sidebar-label">메뉴</div>
     <nav class="nav" aria-label="메뉴">
-      <a href="#real" class="navlink active"><span class="navi">●</span><span>실계좌 · 카피</span><span class="navright" id="navRealMode">…</span></a>
-      <a href="#live" class="navlink"><span class="navi">◉</span><span id="navLiveLabel">테스트넷 - BingX</span><span class="navright" id="navLiveMode">…</span></a>
       <a href="#gatepaper" class="navlink"><span class="navi">◌</span><span>가상 - Gate</span><span class="navright" id="navPaperMode">…</span></a>
-      <a href="#livegate" class="navlink"><span class="navi">◉</span><span id="navGateLabel">Gate 단타</span><span class="navright" id="navGateMode">…</span></a>
+      <a href="#livegate" class="navlink active"><span class="navi">◉</span><span id="navGateLabel">Gate 단타</span><span class="navright" id="navGateMode">…</span></a>
       <a href="#orderflow" class="navlink"><span class="navi">◎</span><span>호가·CVD·청산맵</span><span class="navright">FIRE</span></a>
       <a href="#calendar" class="navlink"><span class="navi">◫</span><span>주요 발표 일정</span><span class="navright" id="navEconBadge">★★★</span></a>
     </nav>
@@ -25,69 +23,16 @@
     <nav class="nav" aria-label="시장 · 보조 도구">
       <a href="#dominance" class="navlink"><span class="navi">◐</span><span>도미넌스 · 주도권</span><span class="navright" id="navDomBadge">…</span></a>
       <a href="#signals" class="navlink"><span class="navi">⚡</span><span>외부 신호 · 수동</span><span class="navright" id="navExtBadge">수동</span></a>
-      <a href="#crime" class="navlink"><span class="navi">◇</span><span>크라임 후보</span></a>
     </nav>
   </aside>
   <main class="main">
     <header class="topbar">
-      <div class="topbar-left"><button class="mobile-menu" id="menuButton" aria-label="메뉴">☰</button><div class="topbar-identity"><div class="breadcrumb">Signal Lab <span>/</span> <b id="crumbPage">실계좌 · 카피 매매</b></div><span class="app-version" id="appVersion" hidden></span></div></div>
+      <div class="topbar-left"><button class="mobile-menu" id="menuButton" aria-label="메뉴">☰</button><div class="topbar-identity"><div class="breadcrumb">Signal Lab <span>/</span> <b id="crumbPage">Gate 단타</b></div><span class="app-version" id="appVersion" hidden></span></div></div>
       <div class="topbar-right"><div class="dot-status" id="socketStatus"><i class="dot amber"></i><span>연결 대기</span></div><div class="kst-clock" id="clock">--:--:-- KST</div><button class="outline-btn" id="miniHudButton" title="항상 위에 떠 있는 미니 창 열기 (BTC · 실계좌 포지션 · 도미넌스) · Shift+클릭 시 독립 팝업">📌 미니 창</button><button class="outline-btn" id="notificationButton">♧ 알림 켜기</button><button class="outline-btn" id="updateButton" title="신뢰할 수 있는 업데이트 서버를 설정해야 작동합니다">↻ 업데이트 확인</button></div>
     </header>
     <div class="content">
       <div class="banner warning hidden" id="connectBanner" role="alert"><span>⚠</span><div><strong id="errorTitle">시세 연결 오류</strong><div id="errorDetail">바이낸스 접속을 확인하세요.</div></div><button id="dismissError" aria-label="닫기">✕</button></div>
       <div class="banner info hidden" id="updateScheduleBanner" role="status" aria-live="polite"><span>↻</span><div><strong id="updateScheduleTitle">업데이트가 확인되었습니다.</strong><div id="updateScheduleDetail"></div></div><button type="button" class="outline-btn small update-now-btn" id="updateNowButton">지금 업데이트</button></div>
-      <section id="real" class="panel paper-panel live-screen real-screen" data-workspace-route="real">
-        <h3 class="sr-only">실계좌 카피 매매</h3>
-        <div id="realTradePanel" class="real-trade-wrap" hidden></div>
-        <div id="realCopy" role="status" aria-live="polite"><p class="empty-small">실계좌 상태를 불러오는 중입니다.</p></div>
-        <details class="paper-settings-fold real-about"><summary>설명</summary><p class="section-note">실제 돈이 들어가는 BingX 실계좌입니다. 텔레그램 채널 카피 매매만 여기서 돌아가며, 신호 전략(테스트넷)과 원장·잔고·활성화 스위치가 모두 따로입니다. 서버를 다시 켜면 항상 비활성으로 시작합니다. 거래소 포지션은 조회만 하며(주문 없음) 같은 종목·방향의 카피 기록이 있으면 카피, 아니면 수동으로 표시합니다.</p></details>
-      </section>
-      <section id="live" class="panel paper-panel live-screen" data-workspace-route="live">
-        <div id="liveControl" class="live-control" aria-labelledby="liveHeading">
-          <h3 id="liveHeading" class="sr-only">실매매 상태</h3>
-          <section class="paper-section tn-summary" id="testnetSummarySection" aria-labelledby="testnetPnlHeading" hidden>
-            <div class="tn-summary-head"><h4 id="testnetPnlHeading">테스트넷 손익 요약</h4><button type="button" class="outline-btn small" id="testnetResetPnl" title="테스트넷 종료 거래·누적 실현 손익과 오늘 정지 상태를 초기화합니다 (보유 중 포지션과 실계좌 기록은 유지)">누적 손익 초기화</button></div>
-            <div class="paper-metrics live-metrics tn-metrics" id="testnetSummary"></div>
-          </section>
-          <div id="liveModeDetails" hidden>
-            <div class="panel-header live-head"><div id="liveModeBadge" class="live-mode-inline" role="status" aria-live="polite"></div><div class="scan-toolbar"><small id="liveUpdated" class="live-updated"></small><button type="button" class="outline-btn" id="liveRefresh">↻ 갱신</button></div></div>
-            <div id="liveStatus" class="venues-status kv-list live-status-full" role="status" aria-live="polite"></div>
-            <details class="venues-details live-rules-fold"><summary>규칙 보기 <small>전략 · 위험 한도 · 수량 · 동시 포지션</small></summary><div id="liveRules" class="venues-status kv-list live-status-full"></div></details>
-          </div>
-          <div class="live-actions"><button type="button" class="outline-btn" id="liveArm">활성화</button><button type="button" class="outline-btn" id="liveDisarm">비활성화</button><button type="button" class="outline-btn danger-btn live-kill" id="liveKill">긴급 정지</button><button type="button" class="outline-btn" id="liveResetKill">긴급 정지 해제</button><button type="button" class="outline-btn" id="liveTest" hidden title="테스트넷에서만: DOGE 소액 롱을 실제 신호와 같은 순서로 주문하고 5초 뒤 청산">테스트넷 시험 주문</button></div>
-          <div id="testnetBudget" class="copy-mode tn-budget" role="status" aria-live="polite" hidden></div>
-          <details id="testnetBudgetEdit" class="venues-details tn-budget-edit" hidden>
-            <summary>공동 한도 변경</summary>
-            <form id="testnetBudgetForm" class="tn-budget-form">
-              <label>하루 손실·열린 위험 (%) <input name="dailyLossPct" type="number" min="1" max="100" step="any" inputmode="decimal" required></label>
-              <label>공동 증거금 (%) <input name="marginCapPct" type="number" min="1" max="100" step="any" inputmode="decimal" required></label>
-              <label>기준 자본 (USD) <input name="capitalCapUSD" type="number" min="0" max="10000000" step="any" inputmode="decimal" placeholder="3000 (0=전체)"></label>
-              <button type="submit" class="outline-btn small">저장</button>
-              <span id="testnetBudgetMessage" role="status"></span>
-            </form>
-          </details>
-          <div id="scalpScanStatus" class="copy-mode tn-budget tn-scan-status" role="status" aria-live="polite" hidden></div>
-          <div id="liveError" class="venues-status warn" role="alert" hidden></div>
-          <div id="liveTestResult" class="venues-status kv-list live-test-result" role="status" hidden></div>
-          <p id="livePaperNote" class="section-note" hidden><strong>자동 모의매매도 켜져 있습니다</strong> (<code>PAPER_TRADING=on</code>). 모의 기록은 화면에 표시하지 않으며 <a href="/api/paper/export" download>CSV로 내려받을</a> 수 있습니다.</p>
-          <div id="liveReadiness" class="readiness" hidden></div>
-          <div class="paper-section"><h4>보유 중 <small id="livePositionCount">—</small></h4><p id="testnetCloseResult" class="live-line" role="status" hidden></p><div id="livePositions" class="paper-grid live-grid"><p class="empty-small">실매매 상태를 불러오는 중입니다.</p></div></div>
-          <div class="paper-section" id="liveCopySection" hidden><h4>카피 매매 <small id="liveCopyNote">텔레그램 채널 따라가기 · 위 스위치를 따름 · 별도 원장</small></h4><div id="liveCopy"></div></div>
-          <div class="paper-section"><div class="paper-metrics live-metrics" id="liveSummary" hidden></div><h4>종료된 거래 <small id="liveClosedCount">시험 주문 제외</small></h4><div id="liveClosed" class="paper-grid live-grid live-closed-list"><p class="empty-small">아직 종료된 실매매 거래가 없습니다.</p></div></div>
-          <div class="paper-section" id="liveScalpPanel" hidden><h4>되돌림 단타 (테스트넷) <small>5분봉 급락 후 반등 롱 · 급등 후 되돌림 숏 · BingX 테스트넷 전용 · 별도 원장</small></h4><div id="liveScalpOwn"></div></div>
-          <div class="paper-section" id="livePumpSection" hidden><h4>급변 알림 <small>공습경보 뒤 비용 차감 평균 (되돌림·추종, 레버리지 없음)</small></h4><div id="livePump"></div></div>
-          <details class="venues-details" id="liveScalpSection" hidden><summary>단타 신호·진입·건너뜀 <small>유형·방향별 결과 · 규칙 · 진입·건너뛴 이유</small></summary><div id="liveScalp" class="tn-scalp-details"></div></details>
-          <div class="paper-section" id="liveReadySection" hidden><h4>실계좌 준비 점검 <small>테스트넷 결과로 매시간 점검 · 조회 전용 · 충족 시 텔레그램 한 번 (자동 적용 없음)</small></h4><div id="liveReady"></div></div>
-          <details class="venues-details" id="liveReasonSection" hidden><summary>사유 설명 보기 <small>진입·건너뜀 사유와 점수 항목의 뜻 · 지금 설정값 기준</small></summary><div id="liveReasons" class="rz-glossary"></div></details>
-          <details class="venues-details"><summary>최근 진입 제외 사유</summary><ul id="liveSkipped" class="live-skipped"><li>없음</li></ul></details>
-          <details class="venues-details"><summary>전체 주문 기록 (최근 30건)</summary><div class="table-scroll"><table class="venues-table"><thead><tr><th>시각</th><th>거래소</th><th>종목</th><th>방향</th><th>수량</th><th>계획 위험</th><th>상태</th><th>최근 이벤트</th></tr></thead><tbody id="liveRecords"><tr><td colspan="8">주문 기록 없음</td></tr></tbody></table></div></details>
-          <details class="paper-settings-fold"><summary>설명 · 안전 장치</summary>
-          <p class="section-note"><strong>기본 OFF.</strong> <code>.env</code>의 <code>LIVE_TRADING_MODE</code>(OFF·TESTNET·LIVE)와 거래소 API 키가 있어야 하고, 서버를 켤 때마다 여기서 다시 <b>활성화</b>해야 주문이 나갑니다. TESTNET은 거래소의 모의 자금 계정이고, LIVE는 실제 돈이며 <code>LIVE_TRADING_CONFIRM</code>도 필요합니다. API 키는 이 화면에 입력하지 마세요.</p>
-          <p class="section-note" id="liveSignalDescription">최종 신호가 나오면 손절이 붙은 진입 주문, 목표 3개(40/35/25%), 매물대 분할 추매 주문을 거래소에 넣습니다. <b>긴급 정지</b>는 새 진입만 막고 보유 포지션의 손절 주문은 남겨 둡니다. 미실현 손익은 거래소가 계산한 값을, 없으면 평균 진입가·현재가로 추정해 “추정”으로 표시합니다. 종료 손익은 거래소 정산 기록(실현 손익·수수료·펀딩)을 쓰고, 읽지 못하면 “추정”으로 표시합니다.</p>
-          <p class="section-note" id="livePaperExplain">자동 모의매매는 꺼져 있습니다(<code>PAPER_TRADING=on</code>으로 다시 켤 수 있음). 예전 모의 기록은 지우지 않고 보관합니다.</p>
-          </details>
-        </div>
-      </section>
       <section id="gatepaper" class="panel paper-panel live-screen" data-workspace-route="gatepaper" hidden>
         <div class="live-control" aria-labelledby="gatePaperHeading">
           <h3 id="gatePaperHeading" class="sr-only">Gate 본넷 가상 매매</h3>
@@ -98,7 +43,7 @@
           <div id="gatePaperBody" role="status" aria-live="polite"><p class="empty-small">가상 매매 상태를 불러오는 중입니다.</p></div>
         </div>
       </section>
-      <section id="livegate" class="panel paper-panel live-screen" data-workspace-route="livegate" hidden>
+      <section id="livegate" class="panel paper-panel live-screen" data-workspace-route="livegate">
         <div id="gateControl" class="live-control" aria-labelledby="gateHeading">
           <h3 id="gateHeading" class="sr-only">Gate.io 실계좌 단타</h3>
           <div id="gateHead" class="copy-mode live" role="status" aria-live="polite"><p class="empty-small">Gate.io 단타 상태를 불러오는 중입니다.</p></div>
@@ -115,7 +60,7 @@
           <details class="venues-details" id="gateReasonSection" hidden><summary>사유 설명 보기 <small>진입·건너뜀 사유와 점수 항목의 뜻 · 지금 설정값 기준</small></summary><div id="gateReasons" class="rz-glossary"></div></details>
           <details class="paper-settings-fold"><summary>설명 · 안전 장치</summary>
           <p class="section-note"><strong>기본 OFF.</strong> 서버 <code>.env</code>의 <code>SCALP_GATE_MODE=LIVE</code>·<code>SCALP_GATE_CONFIRM</code>과 Gate.io API 키가 있어야 하고, 여기서 <b>시작</b>을 눌러야 실계좌 주문이 나갑니다. API 키는 이 화면에 입력하지 마세요.</p>
-          <p class="section-note">BingX 실계좌 단타와 같은 조건(신호·안전장치·전략)으로 판단하고, 원장·스위치·하루 손실 계산은 따로입니다. 운용 상한은 기본 $300입니다. <b>중지</b>는 새 진입만 막고 보유 포지션의 손절 주문은 남겨 둡니다.</p>
+          <p class="section-note">신호·안전장치·전략으로 판단하고, 원장·스위치·하루 손실 계산은 수동 주문과 따로입니다. 운용 상한은 기본 $300입니다. <b>중지</b>는 새 진입만 막고 보유 포지션의 손절 주문은 남겨 둡니다.</p>
           </details>
         </div>
       </section>
@@ -155,30 +100,11 @@
         </div>
         <details class="ext-bar" id="externalSignalBar" open><summary class="ext-summary"><span class="ext-badge neutral">📥 외부 신호 · 수동 매매 도우미</span><span class="ext-pills"><span class="ext-pill">외부 신호 알림함 불러오는 중…</span></span><span class="ext-chevron">열기 <span aria-hidden="true">▾</span></span></summary></details>
       </section>
-      <section id="crime" class="panel workspace-widget-panel" data-workspace-route="crime" hidden>
-        <h2>크라임 후보</h2>
-        <p id="crimeStatus" class="muted" role="status">후보를 불러오는 중…</p>
-        <div class="crime-rules">
-          <strong id="crimeThreshold">진입 검토 기준 확인 중…</strong>
-          <p>실계좌 롱은 75~79점 $200·2배, 80~84점 $250·3배, 85점 이상 $300·3배(교차·손절 -12%)로 자동 진입합니다. 보유 롱에 위험 경보가 뜨면 수익·손실과 무관하게 50% 시장가 청산 후 잔여 물량에 본전 스탑을 적용합니다.</p>
-          <p>기준 점수 이상이어도 위험 경보, 24시간 상승률 150% 초과, 고래 순매도, 시세 갱신 지연·실패 시 검토를 보류합니다.</p>
-        </div>
-        <section class="crime-holdings">
-          <h3>실계좌 보유 롱 · 위험 경보</h3>
-          <div id="crimeHoldings" aria-live="polite"></div>
-        </section>
-        <section class="crime-candidates" style="margin-top:16px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.1)">
-          <h3>이번 스캔 감지 후보 <span class="muted" style="font-size:0.82rem;font-weight:400">(보유 여부 무관 · 전체 시장 스캔)</span></h3>
-          <div id="crimeCandidates"></div>
-        </section>
-        <details class="crime-history"><summary>최근 알림 조건 충족 기록</summary><div id="crimeHistory"></div></details>
-      </section>
       <footer class="footer"><span>SIGNAL LAB</span><span>매매 위험은 사용자 부담</span></footer>
     </div>
   </main>
 </div>
 <div class="toast-holder" id="toastHolder" aria-live="polite"></div>
-<script type="module" src="/crime_radar_ui.js"></script>
 <script type="module" src="/trade_advisor_ui.js"></script>
 <script type="module" src="/workspace_nav.js"></script>
 <script type="module" src="/app.js"></script>
@@ -193,7 +119,7 @@
 <script type="module" src="/external_signal_ui.js"></script>
 <script type="module" src="/mini_launcher.js"></script>
 <nav class="mobile-bottom-nav" aria-label="모바일 빠른 이동">
-<a href="#real"><span>●</span>실계좌</a><a href="#live"><span>◉</span>테스트넷 BingX</a><a href="#gatepaper"><span>◌</span>가상 Gate</a><a href="#livegate"><span>◉</span>Gate 단타</a><a href="#orderflow"><span>◎</span>호가·CVD·청산맵</a><a href="#calendar"><span>◫</span>발표 일정</a><a href="#dominance"><span>◐</span>도미넌스</a><a href="#signals"><span>⚡</span>외부신호</a><a href="#crime"><span>◇</span>크라임 후보</a>
+<a href="#gatepaper"><span>◌</span>가상 Gate</a><a href="#livegate"><span>◉</span>Gate 단타</a><a href="#orderflow"><span>◎</span>호가·CVD·청산맵</a><a href="#calendar"><span>◫</span>발표 일정</a><a href="#dominance"><span>◐</span>도미넌스</a><a href="#signals"><span>⚡</span>외부신호</a>
 </nav>
 </body>
 </html>

@@ -5,10 +5,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {CopyExecutor,copyConfig,userProtectOrder} from '../copy_executor.mjs';
-import {copyEventText} from '../copy_telegram.mjs';
 import {tagOrigins,ledgerOwnQty} from '../venue_positions.mjs';
 import {RealTrailingManager,userTpSlOnLane} from '../real_trailing.mjs';
-import {ManualLedger} from '../manual_ledger.mjs';
 import {ScalpExecutor,scalpLiveExecConfig,SCALP_LIVE_CONFIRM_TOKEN} from '../scalp_executor.mjs';
 import {scalpEventText} from '../scalp_telegram.mjs';
 import {reasonLabel} from '../public/scalp_reasons.js';
@@ -62,32 +60,6 @@ function copy(v,{audit=false,manualPositions,clock={t:1e12},dir=null}={}){
  return ex;
 }
 const evs=(ex,pred)=>ex.status().events.filter(pred);
-
-test('one-way: opposite-direction manual or TP/SL-protected same-direction manual skips copy entry (MANUAL_FIRST); unprotected same-direction skips order and links ratio',async()=>{
- // Opposite direction (manual LONG vs SHORT copy): strict MANUAL_FIRST skip, never linked
- {const v=laneVenue();v.manual('BOTH',50);const ex=copy(v);
-  const r=await ex.msg(OPEN);
-  assert.equal(r.reason,'MANUAL_FIRST');
-  assert.deepEqual(v.calls.filter(c=>['order','lev','margin','cancel'].includes(c.op)),[],'no leverage, margin mode, order or cancel');
-  assert.match(copyEventText(evs(ex,x=>x.reason==='MANUAL_FIRST')[0]),/수동 포지션 우선 — 카피 진입 건너뜀/);
-  assert.equal(v.lanes.BOTH,50);assert.equal(ex.status().positions.length,0)}
- // Same direction WITH user TP/SL (Option 2): strict MANUAL_FIRST skip, never linked
- {const v=laneVenue();v.manual('BOTH',-30);
-  v.userOrders=[{symbol:'TNSR-USDT',orderId:'u-sl',clientOrderId:'man-sl',type:'STOP_MARKET',side:'BUY',positionSide:'BOTH',closePosition:'true',status:'NEW'}];
-  const ex=copy(v);
-  const r=await ex.msg(OPEN);
-  assert.equal(r.reason,'MANUAL_FIRST');
-  assert.deepEqual(v.calls.filter(c=>['order','lev','margin','cancel'].includes(c.op)),[]);
-  assert.equal(v.lanes.BOTH,-30);assert.equal(ex.status().positions.length,0)}
- // Same direction WITHOUT TP/SL (user 2026-11-26): skips initial entry order/settings and links for ratio-following
- {const v=laneVenue();v.manual('BOTH',-30);const ex=copy(v);
-  const r=await ex.msg(OPEN);
-  assert.equal(r.ok,true);assert.equal(r.skippedEntry,true);assert.equal(r.manualLinked,true);
-  assert.deepEqual(v.calls.filter(c=>['order','lev','margin','cancel'].includes(c.op)),[],'no initial entry order, leverage, margin, or cancel');
-  assert.equal(v.lanes.BOTH,-30,'manual position untouched on initial copy entry');
-  const p=ex.status().positions[0];assert.equal(p.manualLinked,true);assert.equal(p.manualBaseQty,30);assert.equal(p.theirFirstQty,880);
-  assert.match(copyEventText(evs(ex,x=>x.type==='MANUAL_LINKED')[0]),/수동 포지션 비율 연결 \(첫 진입 생략\)/)}
-});
 
 test('the trader\'s later adds of a MANUAL_FIRST-skipped entry (TP/SL protected or opposite side) are not followed until the trader closes; then the next entry is copied',async()=>{
  const v=laneVenue();v.manual('BOTH',-30);
@@ -168,23 +140,6 @@ test('the copy loss limit (emergency flatten) closes only the copy\'s own quanti
  assert.equal(ex.status().killed,true);
  assert.deepEqual(v.reduces().map(c=>c.quantity),['98']);
  assert.equal(v.lanes.BOTH,-40);assert.equal(ex.status().closed[0].closeReason,'COPY_LOSS_LIMIT');
-});
-
-test('an unknown copy quantity sends nothing: the close is held with an alert and the routine check keeps trying',async()=>{
- const v=laneVenue();const ex=copy(v);
- await ex.msg(OPEN);v.manual('BOTH',-40);
- const p=ex.store.positions['TNSRUSDT|SHORT'];delete p.ownQty;p.steps=[{kind:'OPEN',qty:null}]; // e.g. an old record with no quantity
- assert.equal(ledgerOwnQty(p),null);
- const r=await ex.msg(CLOSE);
- assert.equal(r.reason,'COPY_QTY_UNKNOWN');assert.equal(v.reduces().length,0);assert.equal(v.lanes.BOTH,-138);
- const hold=evs(ex,e=>e.type==='MANUAL_PROTECT_HOLD');assert.equal(hold.length,1);
- assert.match(copyEventText(hold[0]),/카피 몫 불명 — 수동 보호로 청산 보류/);
- assert.equal(ex.store.positions['TNSRUSDT|SHORT'].closing.reason,'TRADER_CLOSE');
- await ex.reconcile();await ex.reconcile();
- assert.equal(v.reduces().length,0);assert.equal(evs(ex,e=>e.type==='MANUAL_PROTECT_HOLD').length,1,'alert at most once per 10 min');
- // A known quantity again (e.g. repaired): the held close goes through for our part only.
- p.ownQty=98;await ex.reconcile();
- assert.deepEqual(v.reduces().map(c=>c.quantity),['98']);assert.equal(v.lanes.BOTH,-40);
 });
 
 test('an add whose answer was lost is neither counted as manual nor closed as ours until its order is looked up',async()=>{
@@ -547,97 +502,6 @@ test('RealTrailingManager skips manualLinked (even applyToCopy=true) and cancels
  rt.configure({applyToCopy:true});calls.length=0;
  await rt.evaluate(tagged,1e12+40000,{openOrders:[]});
  assert.equal(calls.length,0,'never acts on manualLinked even when applyToCopy is true');
-});
-
-test('manualLinked settlement recovers pre-link manual opening fill as CONFIRMED and ManualLedger avoids duplicate MIXED_WITH_COPY',async()=>{
- const clock={t:2e12};
- const v=btcLaneVenue();v.manual('BOTH',1);
- const manualOpenAt=clock.t-300000;
- const manualOrder={orderId:'m-open-1',symbol:'BTC-USDT',side:'BUY',positionSide:'BOTH',type:'MARKET',status:'FILLED',executedQty:'1',avgPrice:'100',updateTime:manualOpenAt};
- const copyOrders=[];
- const origPlace=v.client.placeOrder;
- v.client.placeOrder=async p=>{const r=await origPlace(p);if(p.type==='MARKET')copyOrders.push({...r.order,symbol:'BTC-USDT',updateTime:clock.t});return r};
- v.client.allOrders=async()=>({orders:[manualOrder,...copyOrders]});
- v.client.fillHistory=async()=>({fill_orders:[
-  {tradeId:'t1',orderId:'m-open-1',symbol:'BTC-USDT',side:'BUY',filledQty:'1',price:'100',commission:'-0.05',realizedPnl:'0',filledTime:manualOpenAt},
-  ...copyOrders.map((o,i)=>({tradeId:`t${i+2}`,orderId:o.orderId,symbol:'BTC-USDT',side:o.side,filledQty:o.executedQty,price:o.avgPrice,commission:'-0.05',realizedPnl:o.side==='SELL'?'10':'0',filledTime:o.updateTime})),
- ]});
- let ex;
- const ml=new ManualLedger({openReads:1,closeReads:1,now:()=>clock.t,copyRecords:()=>ex?ex.status().positions:[]});
- ex=btcCopy(v,{clock,manualPositions:()=>Object.values(ml.store.positions)});
- // ManualLedger observes user's manual position first and keeps it fresh every 15s
- ml.observe({venuePositions:[{symbol:'BTCUSDT',venueSymbol:'BTC-USDT',direction:'LONG',size:1,avg:100,mark:100,leverage:5,origin:'manual'}],venuePositionsAt:manualOpenAt});
- ml.observe({venuePositions:[{symbol:'BTCUSDT',venueSymbol:'BTC-USDT',direction:'LONG',size:1,avg:100,mark:100,leverage:5,origin:'manual'}],venuePositionsAt:clock.t-1000});
- assert.equal(Object.keys(ml.store.positions).length,1);
- // Copy links it -> ManualLedger hands off cleanly without leaving a frozen mergedIntoCopy row
- assert.equal((await ex.msg(BTC_OPEN('0.1','100'))).manualLinked,true);
- ml.observe({venuePositions:tagOrigins([{symbol:'BTCUSDT',venueSymbol:'BTC-USDT',direction:'LONG',size:1,avg:100,mark:100,leverage:5}],ex.status().positions),venuePositionsAt:clock.t});
- assert.equal(Object.keys(ml.store.positions).length,0,'ManualLedger drops open record on manualLinked handoff');
- // Trader adds (+0.1 -> +1.0) and closes at 105
- assert.equal((await ex.msg(BTC_CHANGE('0.1','0.2'))).ok,true);
- v.mark=105;
- assert.equal((await ex.msg(BTC_CLOSE)).ok,true);
- clock.t+=20000;
- await ex.settle({limit:5});
- const closed=ex.status().closed[0];
- assert.equal(closed.netSource,'EXCHANGE_FILLS','manualLinked trade settles as CONFIRMED');
- assert.equal(closed.settlement.state,'CONFIRMED');
- assert.equal(ml.store.closed.length,0,'no duplicate MIXED_WITH_COPY row in ManualLedger');
-});
-
-test('manualLinked partial close rounding never closes 100% on a partial trim and Telegram formats MANUAL_LINKED/MANUAL_RELEASED/MANUAL_PROTECT_HOLD',async()=>{
- const v=btcLaneVenue();v.manual('BOTH',0.001); // minimum step = 0.001
- const ex=btcCopy(v);
- assert.equal((await ex.msg(BTC_OPEN('0.1','100'))).manualLinked,true);
- // Trader trims 60% (0.1 -> 0.04): 0.0006 would round up to 0.001 (100% close) — manualLinked must skip as tooSmall instead of closing 100%
- const rc=await ex.msg(BTC_CHANGE('0.1','0.04'));
- assert.equal(rc.ok,true);assert.equal(rc.tooSmall,true);
- assert.equal(v.orders().length,0,'partial trim must not round up into a 100% close');
- assert.equal(v.lanes.BOTH,0.001);
- assert.equal(ex.status().positions[0].theirTotal,0.04,'theirTotal updated even when cut is tooSmall');
- // Telegram notification formatting checks
- assert.match(copyEventText({type:'MANUAL_LINKED',symbol:'BTCUSDT',direction:'LONG',mode:'LIVE',qty:1,theirQty:0.1,ratio:10}),/비율 연결/);
- assert.match(copyEventText({type:'MANUAL_RELEASED',symbol:'BTCUSDT',direction:'LONG',mode:'LIVE',detail:'TP/SL 설정'}),/연결 해제/);
- assert.match(copyEventText({type:'MANUAL_PROTECT_HOLD',symbol:'BTCUSDT',direction:'LONG',mode:'LIVE',reason:'MANUAL_FIRST',detail:'TP/SL 보호'}),/수동 TP\/SL 보호/);
- assert.doesNotMatch(copyEventText({type:'MANUAL_PROTECT_HOLD',symbol:'BTCUSDT',direction:'LONG',mode:'LIVE',reason:'MANUAL_FIRST',detail:'TP/SL 보호'}),/카피 몫 불명/);
- assert.match(copyEventText({type:'MANUAL_PROTECT_HOLD',symbol:'BTCUSDT',direction:'LONG',mode:'LIVE',reason:'COPY_ORDERS_UNREADABLE'}),/미체결 주문 조회 실패/);
-});
-
-test('ManualLedger re-adopts a released manualLinked position cleanly as manual without stranded managedPositions or [카피] alerts',async()=>{
- const clock={t:2e12};
- const v=btcLaneVenue();v.manual('BOTH',1);
- let ex;
- const ml=new ManualLedger({openReads:1,closeReads:1,now:()=>clock.t,
-  copyRecords:()=>ex?[...ex.status().positions,...ex.status().closed].map(p=>({...p,alertOrigin:'COPY',alertOwnerId:p.id})):[]});
- ex=btcCopy(v,{clock,manualPositions:()=>Object.values(ml.store.positions)});
- const row={symbol:'BTCUSDT',venueSymbol:'BTC-USDT',direction:'LONG',size:1,avg:100,mark:100,leverage:5};
- // 1) Manual open observed
- ml.observe({venuePositions:[{...row,origin:'manual'}],venuePositionsAt:clock.t});
- assert.equal(Object.keys(ml.store.positions).length,1);
- // 2) Copy links -> handed off to managedPositions with manualLinked:true
- assert.equal((await ex.msg(BTC_OPEN('0.1','100'))).manualLinked,true);
- clock.t+=5000;
- ml.observe({venuePositions:tagOrigins([row],ex.status().positions),venuePositionsAt:clock.t});
- assert.equal(Object.keys(ml.store.positions).length,0);
- assert.equal(ml.store.managedPositions['BTC-USDT|LONG']?.manualLinked,true);
- // 3) User sets manual SL and trader closes -> #releaseManualLinked detaches copy without closing venue position
- v.userOrders=[{symbol:'BTC-USDT',orderId:'u-sl-9',clientOrderId:'man-sl-9',type:'STOP_MARKET',side:'SELL',positionSide:'BOTH',closePosition:'true',status:'NEW'}];
- const rc=await ex.msg(BTC_CLOSE);
- assert.equal(rc.reason,'MANUAL_FIRST');assert.equal(rc.released,true);
- assert.equal(ex.status().positions.length,0);
- // 4) Next ManualLedger observe drops stranded managedPositions and re-adopts cleanly as manual
- clock.t+=5000;
- ml.observe({venuePositions:tagOrigins([row],ex.status().positions),venuePositionsAt:clock.t});
- assert.equal(ml.store.managedPositions['BTC-USDT|LONG'],undefined,'managedPositions cleared on release');
- assert.equal(Object.keys(ml.store.positions).length,1,'re-adopted into manual store.positions');
- assert.equal(ml.store.positions['BTC-USDT|LONG'].origin,'manual');
- // 5) User manually closes on BingX -> recorded as manual close, zero COPY alerts queued
- clock.t+=5000;
- ml.observe({venuePositions:[],venuePositionsAt:clock.t});
- assert.equal(Object.keys(ml.store.positions).length,0);
- assert.equal(ml.store.closed.length,1);
- assert.equal(ml.store.closed[0].origin,'manual');
- assert.equal(ml.store.pendingAlerts.some(a=>a.alertOrigin==='COPY'),false,'no [카피] alerts queued for detached manual close');
 });
 
 test('a shared copy add reconciles its final partial fill after restart before selling only copy units',async()=>{

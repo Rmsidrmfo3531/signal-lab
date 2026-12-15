@@ -373,7 +373,7 @@ test('position summary goes once per clock minute and never drifts through the m
 });
 test('server sends the position summary on the minute (read from :57, send at :00) with a fresh venue read',async()=>{
  const src=(await import('node:fs')).readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
- assert.match(src,/scheduleOnTheMinute\(\{\.\.\.bingxSummaryJob,periodMs:60000,leadMs:3000\}\)/);
- assert.match(src,/if\(gateLive\)scheduleOnTheMinute\(\{\.\.\.gateSummaryJob,periodMs:60000,leadMs:3000\}\)/);
- assert.match(src,/snapshot\(realCopyPositions\(\),realScalpPositions\(\),\{freshAfter:Date\.now\(\)-500\}\)/);
+ // BingX's summary went with BingX on 2026-12-16; the Gate.io summary keeps its minute schedule.
+ assert.match(src,/if\(ALIGNED_SCHEDULE&&gateLive\)scheduleOnTheMinute\(\{\.\.\.gateSummaryJob,periodMs:60000,leadMs:3000\}\)/);
+ assert.doesNotMatch(src,/bingxSummaryJob/);
 });

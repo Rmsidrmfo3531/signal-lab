@@ -2,9 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {summarizeIncome} from '../exchange_pnl.mjs';
 import {createDailyPnl} from '../daily_pnl.mjs';
-import {buildCopyAnalytics,exportCopyTradesCSV} from '../copy_analytics.mjs';
 import {AccountAlerts,formatScalpStatusReply} from '../account_alerts.mjs';
-import {CopyControls} from '../copy_controls.mjs';
 import {CopyExecutor,copyConfig} from '../copy_executor.mjs';
 import {analyticsHTML,copyHTML,scalpDetailsHTML,setAnalyticsOpen,setAnalyticsTab,setScalpSimOpen,resetScalpSimParams} from '../public/live_control.js';
 
@@ -33,111 +31,6 @@ test('exchange_pnl bySymbol includes displaySymbol and daily_pnl caches costSumm
  assert.equal(costs.feesUSD,-43.7785);
  assert.equal(costs.fundingUSD,-0.3903);
  assert.equal(costs.bySymbol.length,2);
-});
-
-test('buildCopyAnalytics fee/funding breakdown, topFeeLeaks, UI rendering, and CSV export',()=>{
- const exchangeCosts={
-  realizedPnlUSD:44.58,feesUSD:-53.13,fundingUSD:-0.83,tradingNetUSD:-9.38,closes:25,
-  bySymbol:[
-   {symbol:'BTC-USDT',displaySymbol:'BTC-USDT',closes:21,pnlUSD:12.41,feeUSD:-43.16,fundingUSD:-0.39,netUSD:-31.14},
-   {symbol:'NCSKSNDK2USD-USDT',displaySymbol:'SNDKUSDT',closes:4,pnlUSD:25.27,feeUSD:-3.8,fundingUSD:-0.42,netUSD:21.05},
-  ],
- };
- const an=buildCopyAnalytics({
-  copyClosed:[{symbol:'SNDKUSDT',direction:'LONG',leverage:20,openedAt:T0-3600000,closedAt:T0-1800000,netUSD:10,pnlUSD:11.5,feeUSD:-1.5,netSource:'EXCHANGE_FILLS'}],
-  manualClosed:[{id:'m1',symbol:'BTCUSDT',direction:'SHORT',leverage:50,openedAt:T0-7200000,closedAt:T0-600000,netUSD:-31.14,pnlUSD:12.41,feeUSD:-43.16,fundingUSD:-0.39,netSource:'EXCHANGE',tags:['스캘핑'],note:'=SUM(1,2) 위험'}],
-  exchangeCosts,
- });
- assert.equal(an.costs.source,'EXCHANGE');
- assert.equal(an.costs.feeTurnedLoss,true);
- assert.equal(an.costs.topFeeLeaks[0].symbol,'BTCUSDT');
- assert.equal(an.costs.topFeeLeaks[0].feeTurnedLoss,true);
- assert.equal(an.costs.topFeeLeaks[1].symbol,'SNDKUSDT');
-
- setAnalyticsOpen(true);
- setAnalyticsTab('symbol');
- const html=analyticsHTML(an);
- assert.match(html,/수수료 · 펀딩비 비중/);
- assert.match(html,/수수료로 손실 전환/);
- assert.match(html,/수수료 누수 Top/);
- assert.match(html,/BTCUSDT/);
- assert.match(html,/<th class="num">수수료<\/th>/);
- setAnalyticsOpen(false);
-
- // CSV export includes BOM, clean symbols, tags, and neutralizes Excel formula injection
- const csv=exportCopyTradesCSV({
-  copyClosed:[{symbol:'NCSKSNDK2USDUSDT',direction:'LONG',leverage:10,adds:1,reduces:0,avg:100,pnlUSD:12,feeUSD:-1.5,netUSD:10.5,netSource:'EXCHANGE_FILLS',closeReason:'TRADER_CLOSE',openedAt:T0-3600000,closedAt:T0-1800000}],
-  manualClosed:[{symbol:'BTCUSDT',direction:'SHORT',leverage:50,adds:0,reduces:0,avg:61500,pnlUSD:12.41,feeUSD:-43.16,fundingUSD:-0.39,netUSD:-31.14,netSource:'EXCHANGE',closeReason:'MANUAL_OR_VENUE_CLOSE',openedAt:T0-7200000,closedAt:T0-600000,tags:['스캘핑','주의'],note:'=HYPERLINK("http://evil")'}],
- });
- assert.ok(csv.startsWith('\uFEFF'));
- assert.match(csv,/"SNDKUSDT","NCSKSNDK2USDUSDT"/);
- assert.match(csv,/"스캘핑, 주의","'=HYPERLINK\(""http:\/\/evil""\)"/);
-
- // copyHTML shows CSV export button on LIVE when closed trades exist
- const cHtml=copyHTML({
-  mode:'LIVE',enabled:true,armed:true,sizing:'BALANCE_RATIO',traderBalanceUSD:20000,maxTotalMarginPct:90,ledgerLossPct:50,
-  funds:{equity:3000,available:2500,at:T0},positions:[],venuePositions:[],venuePositionsAt:T0,
-  closed:[{symbol:'BTCUSDT',direction:'LONG',adds:0,openedAt:T0-60000,closedAt:T0,netUSD:5,netSource:'EXCHANGE_FILLS'}],
- });
- assert.match(cHtml,/href="\/api\/copy\/export" download>CSV 내보내기<\/a>/);
-});
-
-test('Telegram bot commands: /scalp, /size, /block, /unblock work cleanly and enforce auth',async()=>{
- const controls=new CopyControls();
- const alerts=new AccountAlerts({
-  allowedChatId:'777',
-  now:()=>T0,
-  getScalpStatus:async()=>({
-   mode:'TESTNET',armed:true,blocked:null,scanning:false,trendMode:'record',stopLossEnabled:false,repeatedScaleIn:true,
-   open:0,universeCount:80,lastScan:{at:T0-120000,checked:80,failed:0,signals:1,zoneSignals:0,entered:0,error:null},
-  }),
-  onControls:patch=>{
-   if(patch)controls.configure(patch);
-   return {controls:controls.status(),traderBalanceUSD:controls.effectiveTraderBalanceUSD(20000)};
-  },
- });
-
- // Unauthorized user ignored
- assert.equal(await alerts.handleCommand('/scalp','999',T0),null);
-
- // /scalp
- const sc=await alerts.handleCommand('/scalp','777',T0);
- assert.match(sc,/테스트넷 단타 현황/);
- assert.match(sc,/검사 80\/80종목/);
- assert.match(sc,/2분 전/);
-
- // /size
- const szCur=await alerts.handleCommand('/size','777',T0);
- assert.match(szCur,/\$20,000/);
- // 2-step (decision 2026-11-23 (c)): nothing changes until /confirm; before/after and the size factor are shown.
- const confirm=async reply=>alerts.handleCommand('/confirm '+reply.match(/\/confirm (\d{4})/)[1],'777',T0+1000);
- const szHalf=await alerts.handleCommand('/size 0.5x','777',T0);
- assert.match(szHalf,/\$20,000 → 변경 후: \$40,000/);
- assert.match(szHalf,/지금의 0\.50배/);
- assert.equal(controls.effectiveTraderBalanceUSD(20000),20000,'not changed before /confirm');
- assert.match(await confirm(szHalf),/\$40,000로 변경/);
- assert.equal(controls.effectiveTraderBalanceUSD(20000),40000);
- const sz15k=await alerts.handleCommand('/size 15k','777',T0);
- assert.match(sz15k,/\$15,000/);
- assert.match(await confirm(sz15k),/\$15,000로 변경/);
- assert.equal(controls.effectiveTraderBalanceUSD(20000),15000);
- const szBig=await alerts.handleCommand('/size 1000','777',T0);
- assert.match(szBig,/15\.0배로 커지는 큰 변경/);
- assert.match(await alerts.handleCommand('/confirm 0000','777',T0+1000),/일치하지 않습니다/);
- assert.match(await alerts.handleCommand('/confirm '+szBig.match(/\/confirm (\d{4})/)[1],'777',T0+61000),/만료/,'expires after 60 s');
- assert.equal(controls.effectiveTraderBalanceUSD(20000),15000);
- const szBad=await alerts.handleCommand('/size 50','777',T0);
- assert.match(szBad,/1,000 ~ 1,000,000/);
-
- // /block & /unblock with TradFi symbol normalization
- const blk=await alerts.handleCommand('/block NCSKANTHROPIC2USDUSDT','777',T0);
- assert.match(blk,/ANTHROPICUSDT/);
- assert.deepEqual(controls.status().blockedSymbols,['ANTHROPICUSDT']);
- const blkList=await alerts.handleCommand('/block','777',T0);
- assert.match(blkList,/ANTHROPICUSDT/);
- const unblk=await alerts.handleCommand('/unblock anthropic','777',T0);
- assert.match(unblk,/제거했습니다/);
- assert.deepEqual(controls.status().blockedSymbols,[]);
 });
 
 test('scalp simulator defaults sync with live server settings (trendMode=record -> off, stopLossEnabled=false -> minNetRR=0)',()=>{

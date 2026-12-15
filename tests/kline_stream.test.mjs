@@ -247,18 +247,16 @@ test('server wiring: cache-first readers, live 1H/4H closes into the cache, alig
  assert.match(server,/const bars=venueOnly\?\(interval,limit\)=>venueKlines\(symbol,interval,limit\):\(interval,limit\)=>closedKlines\(symbol,interval,limit\)/);
  assert.match(server,/if\(!k\.x\)return;[\s\S]{0,200}if\(KLINE_STREAM_ON\)klineStream\.ingestEvent\(msg\)/);
  assert.match(server,/rows=await closedCandlesFirst\(\{cache:KLINE_STREAM_ON\?klineCache:null,symbol,interval,limit:60/);
- assert.match(server,/closedCandles:KLINE_STREAM_ON&&src==='BINANCE_WS'/);
+ assert.match(server,/closedCandles:KLINE_STREAM_ON&&SCALP_KLINE_SOURCE==='BINANCE_WS'/);
  assert.match(server,/scheduleAligned\(\(\)=>runScan\(\),\{periodMs:CONFIG\.scanMs,offsetMs:2000/);
  assert.match(server,/scheduleAligned\(\(\)=>checkDaily\(\),\{periodMs:60000/);
  assert.match(server,/scheduleAligned\(\(\)=>domTick\(\),\{periodMs:60000/);
- assert.match(server,/scheduleAligned\(\(\)=>scalpExec\.scanDue\(\)/);
- assert.match(server,/sendRealTradeRequest\(\{chat_id,\.\.\.message,_priority:TELEGRAM_PRIORITY\.TRADE\}\)/);
+ assert.match(server,/sendRealTradeRequest\(\{chat_id,text,_priority:priority\}\)/);
  assert.match(server,/report\.alertLatency=\{bar:barLatency\.summary\(\)/);
  assert.match(server,/if\(r\.status===451\|\|r\.status===403\)klineStream\.noteHttpStatus\(r\.status\)/);
- // LIVE and TESTNET scalp both judge on BingX by default (user 2026-12-08); BINANCE_WS is opt-in for the testnet.
- assert.match(server,/SCALP_KLINE_SOURCE=String\(process\.env\.SCALP_KLINE_SOURCE\|\|'BINGX_REST'\)/);
- assert.match(server,/SCALP_TESTNET_KLINE_SOURCE=String\(process\.env\.SCALP_TESTNET_KLINE_SOURCE\?\?process\.env\.SCALP_KLINE_SOURCE\?\?'BINGX_REST'\)/);
- assert.match(server,/\.\.\.scalpKlineHooks\(\{testnet:true\}\)/);
+ // Gate.io's scalp judges on its own REST candles by default; BINANCE_WS stays opt-in (BingX removed 2026-12-16).
+ assert.match(server,/SCALP_KLINE_SOURCE=String\(process\.env\.SCALP_KLINE_SOURCE\|\|'GATE_REST'\)/);
+ assert.doesNotMatch(server,/SCALP_TESTNET_KLINE_SOURCE/);
 });
 
 // ---- 검수 반영 (review 2026-12-06) ----
@@ -304,29 +302,13 @@ test('review: checkDaily runs one at a time (the daily report waits in the Teleg
  const start=server.indexOf(' let dailyBusy=false;'),end=server.indexOf(' cvdSrMonitor=new CvdSrAlertMonitor(');
  assert.ok(start>0&&end>start);
  let calls=0,release;
- const ctx={console,venuePositionsReader:null,realCopyPositions:()=>[],realScalpPositions:()=>[],copyTrader:{store:{closed:[]},funds:null},manualLedger:null,dailyPnl:null,
-  accountAlerts:{checkDailyReport:()=>{calls++;return new Promise(r=>{release=r})}}};
+ const ctx={console,scalpGateExec:{store:{closed:[]}},gateManualLedger:null,gateDailyPnl:{status:()=>({}),afterClose:()=>{}},
+  accountAlerts:{checkGateDailyReport:()=>{calls++;return new Promise(r=>{release=r})}}};
  const vm=await import('node:vm');vm.runInNewContext(server.slice(start,end)+'\nthis.checkDaily=checkDaily;',ctx);
  const first=ctx.checkDaily();await new Promise(r=>setImmediate(r));
  await ctx.checkDaily();assert.equal(calls,1,'the next minute does not start a second report while the first is being sent');
  release({sent:true});await first;
  const again=ctx.checkDaily();await new Promise(r=>setImmediate(r));assert.equal(calls,2,'runs again once the first finished');release({sent:false});await again;
-});
-
-test('review: every trade-ledger notice uses the trade lane, so an entry notice is not overtaken by its own exit',async()=>{
- const server=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
- const line=server.match(/const tradeAlertPriority=[^\n]*/)?.[0];assert.ok(line);
- const tradeAlertPriority=new Function('TELEGRAM_PRIORITY',line+';return tradeAlertPriority')(TELEGRAM_PRIORITY);
- // Signal strategy (live_telegram.mjs), copy and real-account scalp event types, including the safety notices.
- for(const type of ['PROTECTED','PROTECTION_RECOVERED','STOP_TO_BREAKEVEN','PARTIAL_EXIT','SETTLED','KILL_SWITCH','CUT_PENDING','CLOSED','OPENED','DAILY_LOSS_LIMIT','CANCEL_FAILED','ARMED'])
-  assert.equal(tradeAlertPriority(type),TELEGRAM_PRIORITY.TRADE,type);
- const c=clockTimers(1_000_000),sent=[];
- const q=new TelegramPriorityQueue({gapMs:1050,now:c.now,sleep:ms=>new Promise(r=>c.set(r,ms))});
- const send=name=>()=>{sent.push(name);return {ok:true}};
- const p=[q.enqueue(send('info1'),{key:'1|chat'}),q.enqueue(send('info2'),{key:'1|chat'}),
-  q.enqueue(send('PROTECTED'),{key:'1|chat',priority:tradeAlertPriority('PROTECTED')}),q.enqueue(send('SETTLED'),{key:'1|chat',priority:tradeAlertPriority('SETTLED')})];
- await Promise.resolve();await c.advance(10000);await Promise.all(p);
- assert.ok(sent.indexOf('PROTECTED')<sent.indexOf('SETTLED'),sent.join(','));
 });
 
 test('scalp scan priority is opt-in (SCALP_SCAN_PRIORITY=on), so the default scan order and entries are unchanged (review 2026-12-06 H1)',async()=>{

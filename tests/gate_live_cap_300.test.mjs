@@ -30,15 +30,14 @@ test('Gate.io scalp files: always the real-account store, journal and signals',(
  assert.deepEqual(gateScalpFiles('TESTNET'),live);
 });
 
-test('server: Gate.io files by mode, 긴급 정지 and the daily-loss breaker also stop the real-account Gate.io scalp',()=>{
+test('server: Gate.io files by mode, 전체 매매 정지 also stops the real-account Gate.io scalp',()=>{
  const srv=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
  assert.match(srv,/\.\.\.gateScalpFiles\(SCALP_GATE_EXEC\.mode\)/);
  assert.doesNotMatch(srv,/fileName:'scalp-store-gate\.json'/);
- // 긴급 정지: no longer testnet only.
- assert.match(srv,/scalpGateExec\?\.disarm\('KILL_SWITCH'\);return response\(res,200,st\)/);
- assert.doesNotMatch(srv,/SCALP_GATE_EXEC\.mode==='TESTNET'\)scalpGateExec\.disarm\('KILL_SWITCH'\)/);
- // The real-account daily-loss breaker: in a try (scalpGateExec is declared later in the file).
- assert.match(srv,/onTrip:[^\n]*try\{if\(scalpGateExec\?\.armed&&SCALP_GATE_EXEC\.mode==='LIVE'\)scalpGateExec\.disarm\('DAILY_LOSS_CIRCUIT_BREAKER'\)\}catch\{\}/);
+ // BingX's 긴급 정지 (/api/live/kill) and its real-account daily-loss breaker went with BingX on 2026-12-16 (the breaker
+ // read the BingX wallet and was already off). 전체 매매 정지 still stops the real-account Gate.io scalp.
+ assert.match(srv,/function haltAllTrading[^\n]*\n[^\n]*\n\s*try\{if\(scalpGateExec\)\{if\(scalpGateExec\.armed\)stopped\.push\('Gate\.io 단타'\);scalpGateExec\.disarm\('MANUAL'\)\}\}catch\{\}/);
+ assert.doesNotMatch(srv,/\/api\/live\/kill/);
 });
 
 test('ladder sizing on a small real account (per coin 20 %, cap share 0.8, steps 2/2/4/6, 10x): what $13 can and cannot enter',()=>{

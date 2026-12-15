@@ -12,7 +12,7 @@ import os from 'node:os';
 const project=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 async function freePort(){const socket=net.createServer();socket.listen(0,'127.0.0.1');await once(socket,'listening');const port=socket.address().port;await new Promise(resolve=>socket.close(resolve));return port}
 const nap=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-test('paper off by default: stored paper history stays readable (API, CSV) and the 실매매 pane replaces the paper pane', {timeout:16000},async(t)=>{
+test('paper off by default: stored paper history stays readable (API, CSV) and Gate 단타 is the landing page', {timeout:16000},async(t)=>{
  const request=(input,options={})=>fetchLocal(input,{...options,signal:t.signal});
  const port=await freePort(),sandbox=await fs.mkdtemp(path.join(os.tmpdir(),'paper-server-'));
  await fs.cp(project,sandbox,{recursive:true,filter:src=>!['.env','.git','node_modules','.updates','store.json','scanner_diagnostics.txt'].includes(path.basename(src))});
@@ -49,9 +49,9 @@ test('paper off by default: stored paper history stays readable (API, CSV) and t
   const csv=await(await request(`http://127.0.0.1:${port}/api/paper/export`)).text();
   assert.match(csv,/BTCUSDT/);assert.match(csv,/realizedPnLUSD/);
   const html=await(await request(`http://127.0.0.1:${port}/`)).text();
-  assert.match(html,/id="live"/);assert.match(html,/id="liveModeBadge"/);assert.doesNotMatch(html,/id="scanner"|id="scanPageControls"/,'scanner page removed (user 2026-11-17)');
+  assert.match(html,/id="livegate"/);assert.doesNotMatch(html,/id="liveModeBadge"/);assert.doesNotMatch(html,/id="scanner"|id="scanPageControls"/,'scanner page removed (user 2026-11-17)');
   assert.ok(!html.includes('id="paper"')&&!html.includes('id="tradfi"'));
-  assert.match(html,/href="#live"/);assert.doesNotMatch(html,/href="#paper"/);
+  assert.match(html,/href="#livegate"/);assert.doesNotMatch(html,/href="#paper"/);
   const gone=await request(`http://127.0.0.1:${port}/paper_ui.js`);assert.equal(gone.status,404);await gone.arrayBuffer();
   const ui=await(await request(`http://127.0.0.1:${port}/live_control.js`)).text();assert.match(ui,/api\/live\/overview/);
   const css=await(await request(`http://127.0.0.1:${port}/styles.css`)).text();assert.match(css,/max-width:660px/);

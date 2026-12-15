@@ -1,5 +1,8 @@
 # signal-lab 작업 지침
 
+> **2026-12-16: BingX 제거.** 사용자 지시("현재 서버에 있는 bingX와 관련된 모든 것들 지워줘 이제 gateio만 쓰려고 해")로 BingX 실계좌·테스트넷·카피·크라임 후보·펌프 알림·BingX 일일 재생과 그 화면을 지웠습니다. 서버는 처음 켤 때 한 번 `bingx_retire.mjs`로 테스트넷 포지션을 닫고 BingX 기록을 `data/archive/bingx-*.tar.gz`로 묶어 둔 뒤 `.env`의 `BINGX_*` 줄을 지웁니다. 매매는 Gate.io만 씁니다. 아래의 BingX 설명은 옛 기록입니다.
+
+
 Binance 확정 1H·4H 차트로 신호를 분석하고 BingX·Gate.io 호가로 모의(일부 실거래) 매매하는 로컬 Node 22+ 앱입니다. 외부 npm 패키지 없이 동작합니다. 테스트: `npm test`.
 
 ## 작업자 자동 배정 (모델·effort)

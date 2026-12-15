@@ -107,9 +107,7 @@ test('real copy dashboard shows confirmed P&L with settlement details and omits 
 test('real-account page shows each fact once (user 2026-11-18 "활성화됨 부분이 2개"): one 활성화됨 next to its button, one time stamp, rules folded',async()=>{
  const fs=await import('node:fs');
  const {copyHTML}=await import('../public/live_control.js');
- const html=fs.readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
- const real=html.match(/<section id="real"[\s\S]*?<\/section>/)[0];
- assert.doesNotMatch(real,/realModeBadge|활성화됨/,'no second state chip in the page header');
+ assert.doesNotMatch(fs.readFileSync(new URL('../public/index.html',import.meta.url),'utf8'),/<section id="real"/,'the BingX 실계좌 page was removed 2026-12-16');
  const now=Date.now(),vp=[{symbol:'BTCUSDT',origin:'copy',direction:'LONG',size:1,avg:1,mark:1,unrealized:1,leverage:10,margin:1,marginMode:'CROSSED'}];
  const c={mode:'LIVE',enabled:true,armed:true,killed:false,funds:{equity:100,available:80,at:now},positions:[{symbol:'BTCUSDT',direction:'LONG',qty:1,avg:1,leverage:10,openedAt:now}],closed:[],events:[],
   venuePositions:vp,venuePositionsAt:now,venuePositionsError:null,daily:{at:now,since:now-86400000,byDay:{}}};
@@ -132,24 +130,3 @@ test('real-account page shows each fact once (user 2026-11-18 "활성화됨 부�
  assert.match(copyHTML({...c,mode:'TESTNET',enabled:false}),/카피 꺼짐/);
 });
 
-test('incomplete BingX reads preserve a manual position until two confirmed flat reads',async()=>{
- const {ManualLedger}=await import('../manual_ledger.mjs');
- const row={symbol:'ETH-USDT',positionSide:'LONG',positionAmt:'4',avgPrice:'100'};
- let time=10000,rows=[row];
- const reader=createVenuePositionsReader({read:async()=>rows,now:()=>time,ttlMs:0});
- const ledger=new ManualLedger({now:()=>time});
- const poll=async()=>{time+=15000;const snapshot=await reader.snapshot();ledger.observe(snapshot);return snapshot};
- const initial=await poll();
- for(const amount of [undefined,null,' ','bad',false]){
-  rows=[{...row,positionAmt:amount}];
-  const snap=await poll();
-  assert.ok(snap.venuePositionsError);
-  assert.equal(snap.venuePositionsAt,initial.venuePositionsAt);
-  assert.equal(snap.venuePositions[0].size,4);
-  assert.equal(ledger.store.closed.length,0);
- }
- rows=[{...row,positionAmt:'0'}];await poll();
- assert.equal(ledger.store.closed.length,0);
- rows=[];await poll();
- assert.equal(ledger.store.closed.length,1);
-});

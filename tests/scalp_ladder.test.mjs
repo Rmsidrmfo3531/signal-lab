@@ -9,7 +9,6 @@ import {TRADER_LADDER,SCALP_MANAGEMENTS,scalpManagementOf,planLadder,ladderZoneB
 import {TestnetBudget} from '../testnet_budget.mjs';
 import {scalpEventText} from '../scalp_telegram.mjs';
 import {journalLine,scalpMargin,summarizeJournal} from '../scalp_journal.mjs';
-import {evaluateReadiness,readyReplyText} from '../ready_check.mjs';
 import {scalpPositionCardHTML,liveReadinessHTML,testnetClosedHTML,liveScalpCloseHTML,scalpPartialSplitHTML} from '../public/live_control.js';
 import {ladderStepText,reasonInfo} from '../public/scalp_reasons.js';
 
@@ -344,20 +343,6 @@ test('restart: an add whose answer was lost is settled from the position once, n
  assert.equal(adds(v).length,1);assert.equal(q.ladder.filled,2);assert.equal(q.ladder.pending,undefined);
  assert.ok(Math.abs(q.ladder.fills[1].price-p.avg*.97)<.03);assert.equal(again.managementScope().since,T0);
  fs.rmSync(dir,{recursive:true,force:true});
-});
-
-test('readiness counts only TRADER_LADDER trades from the switch time, and says so',()=>{
- const since=T0;
- const row=(m,at,net)=>({direction:'LONG',netUSD:net,closedAt:at,openedAt:at,closeReason:'X',management:m});
- const rows=[...Array.from({length:120},(_,i)=>row('CURRENT',since+i,5)),row('TRADER_LADDER',since-5000,9),row('TRADER_LADDER',since+10,3),row('TRADER_LADDER',since+20,-1)];
- const s=evaluateReadiness({scalpRows:rows,pumpRecords:[],now:since+1e6,scalpScope:{management:'TRADER_LADDER',since}});
- assert.equal(s.groups[0].trades,2);assert.equal(s.groups[0].ready,false);
- assert.match(s.scope.text,/카피식 추매\(TRADER_LADDER\) 거래만/);assert.match(readyReplyText(s),/카피식 추매\(TRADER_LADDER\) 거래만/);
- assert.match(liveReadinessHTML(s),/카피식 추매\(TRADER_LADDER\) 거래만 셉니다/);
- assert.equal(evaluateReadiness({scalpRows:rows,pumpRecords:[]}).groups[0].trades,123);
- // The final line counts as a big loss (A4) like the emergency cut.
- const big=evaluateReadiness({scalpRows:[row('TRADER_LADDER',since+30,2),{...row('TRADER_LADDER',since+40,-50),closeReason:'LADDER_FINAL_LINE'}],pumpRecords:[],scalpScope:{management:'TRADER_LADDER',since}});
- assert.equal(big.groups[0].bigLoss.count,1);assert.equal(big.groups[0].checks.bigLoss,false);
 });
 
 test('glossary and texts: the ladder line, the new exit reasons',()=>{

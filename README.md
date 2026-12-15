@@ -1,5 +1,8 @@
 # Signal Lab — Issue #6 통합 개발판
 
+> **2026-12-16: BingX 제거.** 사용자 지시("현재 서버에 있는 bingX와 관련된 모든 것들 지워줘 이제 gateio만 쓰려고 해")로 BingX 실계좌·테스트넷·카피·크라임 후보·펌프 알림·BingX 일일 재생과 그 화면을 지웠습니다. 서버는 처음 켤 때 한 번 `bingx_retire.mjs`로 테스트넷 포지션을 닫고 BingX 기록을 `data/archive/bingx-*.tar.gz`로 묶어 둔 뒤 `.env`의 `BINGX_*` 줄을 지웁니다. 매매는 Gate.io만 씁니다. 아래의 BingX 설명은 옛 기록입니다.
+
+
 Binance USDT 무기한 선물의 확정 1H·4H **차트**로 분석하고, 실제 매매 대상 거래소인 **BingX·Gate.io**의 공개 시세를 함께 보는 로컬 PC·모바일 대시보드입니다. Binance는 차트 분석 기준으로만 사용합니다. 최신 구현·검증 이력은 [ISSUE6_INTEGRATION_KO.md](ISSUE6_INTEGRATION_KO.md)를 참고하세요. 거래 점수는 승률이 아니며 **새 전략의 실전 성능은 미검증**입니다.
 
 이 버전은 이전 공급자의 네트워크·API·UI·링크 의존성을 제거합니다. 대체 시세 공급자가 없는 **TradFi 수집·스캔·신규 모의 진입은 비활성**입니다. 기존 TradFi 포지션·PNL·매매일지는 보존하지만 시세를 갱신하지 못하므로 마지막 관측값을 현재 가격으로 해석하면 안 됩니다.

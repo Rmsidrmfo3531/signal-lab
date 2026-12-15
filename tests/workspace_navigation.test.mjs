@@ -18,15 +18,17 @@ test('the update completion popup uses the running server state rather than the 
  assert.match(notices[0],/카피 꺼짐 · 신호 전략 켜짐 · 되돌림 단타 꺼짐/);
 });
 // The release calendar occupies the former news position on desktop and mobile.
-const routes=['real','live','gatepaper','livegate','orderflow','calendar','dominance','signals','crime'];
+const routes=['gatepaper','livegate','orderflow','calendar','dominance','signals'];
 
-test('dashboard shows 실계좌·카피 / 테스트넷 / 호가·CVD·청산맵 / 발표 일정 / 도미넌스 / 외부신호',()=>{
+test('dashboard shows 가상 Gate / Gate 단타 / 호가·CVD·청산맵 / 발표 일정 / 도미넌스 / 외부신호',()=>{
  const markers=[...html.matchAll(/<section\b[^>]*data-workspace-route="([^"]+)"/g)].map(x=>x[1]);
  assert.deepEqual(markers,routes);
- for(const id of ['real','realCopy','live','liveControl','liveCopySection','liveScalpSection','orderflow','orderflowRoot','dominance','dominanceBar','calendar','econCalendarBar','signals','externalSignalBar'])
+ for(const id of ['gatepaper','livegate','orderflow','orderflowRoot','dominance','dominanceBar','calendar','econCalendarBar','signals','externalSignalBar'])
   assert.match(html,new RegExp('id="'+id+'"'),'missing view '+id);
  // Removed pages: 대시보드 · 차트 (hero, metrics, chart, quote check, scanner) and 알림 · 시스템.
- for(const id of ['overview','scanner','workGrid','chartPanel','execution','matched','alerts','notifySettings','scanButton','refreshButton','testNotificationButton','journal','journalForm','closeTradeDialog'])
+ for(const id of ['overview','scanner','workGrid','chartPanel','execution','matched','alerts','notifySettings','scanButton','refreshButton','testNotificationButton','journal','journalForm','closeTradeDialog',
+   // BingX pages removed 2026-12-16 (Gate only).
+   'real','realCopy','live','liveCopySection','liveScalpSection','crime'])
   assert.doesNotMatch(html,new RegExp('id="'+id+'"'),'removed view still present: '+id);
  assert.doesNotMatch(html,/class="page-head"|class="metrics"|tradingview|href="#(?:overview|alerts|chartPanel|venues|scanner|journal)"/i);
  // Mobile bottom navigation: all current pages.
@@ -77,34 +79,26 @@ function harness(hash){
  return {sections,links,crumb,window,document,shown,go};
 }
 
-test('default landing is #real; old and unknown hashes redirect to #real',()=>{
+test('default landing is #livegate; old BingX and unknown hashes redirect to #livegate',()=>{
  const h=harness('');
- assert.deepEqual(h.shown(),['real']);assert.equal(h.window.location.hash,'#real');
- assert.equal(h.crumb.textContent,'실계좌 · 카피 매매');assert.equal(h.links[0].attributes['aria-current'],'page');
- for(const old of ['#overview','#alerts','#chartPanel','#venues','#scanner','#not-a-route']){
-  h.go(old);assert.deepEqual(h.shown(),['real'],old);assert.equal(h.window.location.hash,'#real',old);
+ assert.deepEqual(h.shown(),['livegate']);assert.equal(h.window.location.hash,'#livegate');
+ assert.equal(h.crumb.textContent,'Gate 단타');assert.equal(h.links[1].attributes['aria-current'],'page');
+ // BingX 실계좌·카피 / 테스트넷 / 크라임 후보 were removed 2026-12-16: their bookmarks open Gate 단타.
+ for(const old of ['#real','#live','#paper','#crime','#journal','#overview','#alerts','#chartPanel','#venues','#scanner','#not-a-route']){
+  h.go(old);assert.deepEqual(h.shown(),['livegate'],old);assert.equal(h.window.location.hash,'#livegate',old);
  }
- // An old #paper bookmark opens the 테스트넷 page that replaced it.
- h.go('#paper');assert.deepEqual(h.shown(),['live']);assert.equal(h.window.location.hash,'#live');
- h.go('#live');assert.deepEqual(h.shown(),['live']);assert.equal(h.crumb.textContent,'테스트넷 - BingX');
- assert.equal(h.links[1].attributes['aria-current'],'page');assert.equal(h.links[0].attributes['aria-current'],undefined);
- h.go('#livegate');assert.deepEqual(h.shown(),['livegate']);assert.equal(h.crumb.textContent,'Gate 단타');
- assert.equal(h.links[3].attributes['aria-current'],'page');assert.equal(h.links[1].attributes['aria-current'],undefined);
  h.go('#gate');assert.deepEqual(h.shown(),['livegate']);assert.equal(h.window.location.hash,'#livegate');
- h.go('#gatepaper');assert.deepEqual(h.shown(),['gatepaper']);assert.equal(h.crumb.textContent,'가상 - Gate');assert.equal(h.links[2].attributes['aria-current'],'page');
+ h.go('#gatepaper');assert.deepEqual(h.shown(),['gatepaper']);assert.equal(h.crumb.textContent,'가상 - Gate');assert.equal(h.links[0].attributes['aria-current'],'page');
+ assert.equal(h.links[1].attributes['aria-current'],undefined);
  h.go('#orderflow');assert.deepEqual(h.shown(),['orderflow']);assert.equal(h.crumb.textContent,'호가·CVD·청산맵');assert.equal(h.document.title,'Signal Lab · 호가·CVD·청산맵');
- assert.equal(h.links[4].attributes['aria-current'],'page');
- // Links named after the section's features open it too (the #orderflow hash stays the address).
+ assert.equal(h.links[2].attributes['aria-current'],'page');
  for(const alias of ['#firechart','#cvd','#liquidation']){h.go(alias);assert.deepEqual(h.shown(),['orderflow'],alias);assert.equal(h.window.location.hash,'#orderflow',alias);}
  h.go('#news');assert.deepEqual(h.shown(),['calendar']);assert.equal(h.window.location.hash,'#calendar');
- // Separated sidebar tools: dominance, calendar, and signals (+ short aliases).
- h.go('#dominance');assert.deepEqual(h.shown(),['dominance']);assert.equal(h.crumb.textContent,'도미넌스 · 시장 주도권');assert.equal(h.links[6].attributes['aria-current'],'page');
+ h.go('#dominance');assert.deepEqual(h.shown(),['dominance']);assert.equal(h.crumb.textContent,'도미넌스 · 시장 주도권');assert.equal(h.links[4].attributes['aria-current'],'page');
  h.go('#dom');assert.deepEqual(h.shown(),['dominance']);assert.equal(h.window.location.hash,'#dominance');
- h.go('#calendar');assert.deepEqual(h.shown(),['calendar']);assert.equal(h.crumb.textContent,'주요 발표 일정');assert.equal(h.links[5].attributes['aria-current'],'page');
+ h.go('#calendar');assert.deepEqual(h.shown(),['calendar']);assert.equal(h.crumb.textContent,'주요 발표 일정');assert.equal(h.links[3].attributes['aria-current'],'page');
  h.go('#econ');assert.deepEqual(h.shown(),['calendar']);assert.equal(h.window.location.hash,'#calendar');
- h.go('#signals');assert.deepEqual(h.shown(),['signals']);assert.equal(h.crumb.textContent,'외부 신호 · 수동 매매');assert.equal(h.links[7].attributes['aria-current'],'page');
- h.go('#crime');assert.deepEqual(h.shown(),['crime']);assert.equal(h.crumb.textContent,'크라임 후보');assert.equal(h.links[8].attributes['aria-current'],'page');
+ h.go('#signals');assert.deepEqual(h.shown(),['signals']);assert.equal(h.crumb.textContent,'외부 신호 · 수동 매매');assert.equal(h.links[5].attributes['aria-current'],'page');
  h.go('#external');assert.deepEqual(h.shown(),['signals']);assert.equal(h.window.location.hash,'#signals');
- // The removed 매매일지 tab: old #journal bookmarks open 실계좌.
- h.go('#journal');assert.deepEqual(h.shown(),['real']);assert.equal(h.window.location.hash,'#real');assert.equal(h.document.title,'Signal Lab · 실계좌 · 카피 매매');
+ h.go('#journal');assert.equal(h.document.title,'Signal Lab · Gate 단타');
 });
