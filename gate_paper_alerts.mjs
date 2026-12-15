@@ -87,7 +87,20 @@ export const PAPER_SUMMARY_TITLE='🧪 가상 Gate';
 const kstDayOf=t=>new Date(Number(t)+9*3600000).toISOString().slice(0,10);
 // A paper position as a row of the real account's summary (account_alerts.mjs formatPositionsSummary): unrealized, ROI on the
 // paper margin, mark and average, what a partial take already realized, the scalp score and the ladder step / next add.
-const paperSummaryRow=p=>({
+/** 보유 시간 / 최대 보유 시간 (user 2026-12-15 "보유중인 포지션에 대해서 보유 시간 / 최대 보유 시간 이렇게 알려주면 좋겠어"):
+ * "7시간 27분 / 16시간", with the rule in brackets when it is not the plain cap from the entry. Null without a cap. */
+export function paperHoldText(p,{now=Date.now()}={}){
+ const cap=Number(p?.holdCapMin),at=Number(p?.at);
+ if(!(cap>0)||!(at>0))return null;
+ const dur=m=>{m=Math.max(0,Math.round(m));if(m<60)return `${m}분`;const h=Math.floor(m/60),r=m%60;return r?`${h}시간 ${r}분`:`${h}시간`};
+ const heldMin=Math.min(cap,Math.max(Number(p.holdMin)||0,(now-at)/60000));
+ const rule=Number(p.holdCapRuleMin)>0?dur(p.holdCapRuleMin):null;
+ const why=p.holdCapKind==='FULL_STEP'&&rule?` (4단계 다 채움 · 마지막 추매 후 ${rule})`:p.holdCapKind==='RUNNER'&&rule?` (익절 후 남은 물량 ${rule})`:'';
+ return `${dur(heldMin)} / 최대 ${dur(cap)}${why}`;
+}
+
+const paperSummaryRow=(p,now)=>({
+ holdText:paperHoldText(p,{now}),
  symbol:p.symbol,direction:p.direction,origin:'scalp',
  unrealized:fin(p.unrealizedUSD)?Number(p.unrealizedUSD):null,roePct:fin(p.unrealizedPct)?Number(p.unrealizedPct):null,margin:p.openMarginUSD,
  mark:p.currentPrice,avg:p.averageEntryPrice,
@@ -111,7 +124,7 @@ export function paperSummaryText(result,{now=Date.now()}={}){
  const today=kstDayOf(now);
  const closedToday=(Array.isArray(result?.recent)?result.recent:[]).filter(t=>fin(t?.exitAt)&&kstDayOf(t.exitAt)===today&&fin(t?.pnlUSD));
  const dayRealized=closedToday.length?closedToday.reduce((a,t)=>a+Number(t.pnlUSD),0):0;
- const text=formatPositionsSummary(list.map(paperSummaryRow),{dailyPnlUSD:Math.round(dayRealized*100)/100,title:PAPER_SUMMARY_TITLE,layout:'stacked'});
+ const text=formatPositionsSummary(list.map(p=>paperSummaryRow(p,now)),{dailyPnlUSD:Math.round(dayRealized*100)/100,title:PAPER_SUMMARY_TITLE,layout:'stacked'});
  const bal=fin(result?.equityKRW)?`잔고 ${won(result.equityKRW)}${fin(result?.pnlUSD)?` (누적 ${usd(result.pnlUSD)})`:''}`:null;
  return [text,'',...(bal?[bal]:[]),'🧪 가상 매매 · 실제 주문 없음'].join('\n');
 }

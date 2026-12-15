@@ -605,7 +605,15 @@ export function ladderReplayStepper(sig,bars,opts={}){
    tpPrice:runner?null:ladderTpPrice({direction:sig.direction,avg,takerRate:fee,tpNetPct:cfg.tpNetPct,reservePct:cfg.reservePct}),tpNetPct:cfg.tpNetPct,
    nextAddPrice:!runner&&!stopped&&filled<steps.length?lastFill*(1-dir*sp.pct/100):null,spacingPct:sp.pct,
    linePrice:runner?null:avg*(1-dir*lp),lineRoePct:full?(fullLinePct||cfg.finalLineRoePct):cfg.finalLineRoePct,
-   runner:runner?{bePrice:runner.be,peakPrice:runner.peak,trailPct}:null};
+   runner:runner?{bePrice:runner.be,peakPrice:runner.peak,trailPct}:null,...holdCapView()};
+ };
+ // When the open position is closed for time at the latest (user 2026-12-15 "보유 시간 / 최대 보유 시간"): the hold cap, or the
+ // runner's own time limit when that comes first. kind MAX (from the entry), FULL_STEP (after the last add once every step is
+ // filled) or RUNNER (after the partial take); ruleMin is that rule's length.
+ const holdCapView=()=>{
+  const cap=holdCap();let capAt=cap.at,kind=cap.fullStepCapped?'FULL_STEP':'MAX',ruleMin=cap.fullStepCapped?cap.fullStepMaxHoldMin:cap.maxHoldMin;
+  if(runner&&cfg.runnerMaxHoldMin>0){const ra=runner.at+cfg.runnerMaxHoldMin*MIN;if(ra<capAt){capAt=ra;kind='RUNNER';ruleMin=cfg.runnerMaxHoldMin}}
+  return Number.isFinite(capAt)?{holdCapAt:capAt,holdCapMin:Math.round((capAt-at)/MIN),holdCapKind:kind,holdCapRuleMin:ruleMin}:{holdCapAt:null,holdCapMin:null,holdCapKind:null,holdCapRuleMin:null};
  };
  const state=()=>({filled,qty:runner?runner.qty:qty,avg,margin,feeUSD,fundingUSD,realized,runner:Boolean(runner),stopped:Boolean(stopped),close:last?last.c:entry,t:last?last.t:null});
  // Everything a resume (opts.resume) needs to go on from the last replayed bar (Gate 가상's checkpoint).

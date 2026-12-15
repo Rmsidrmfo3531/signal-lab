@@ -202,3 +202,33 @@ test('won figures at the latest rate (user 2026-12-15 "실시간으로 바꿔줘
  const b=mk();b.fetchFn=async()=>{throw Error('down')};
  assert.equal(b.status().fxLive.rate,1410,'kept on disk');
 });
+
+test('보유 시간 / 최대 보유 시간 (user 2026-12-15): each open position carries its time cap, shown on the card and in the hourly summary', async () => {
+ const {paperHoldText,paperSummaryText}=await import('../gate_paper_alerts.mjs');
+ const {holdLine}=await import('../public/gate_virtual_ui.js');
+ const {formatPositionsSummary}=await import('../account_alerts.mjs');
+ const close=start+2*H;
+ const f=fixture();
+ f.records.push(sig(close+20*S,close));
+ const a=f.mk();await a.tick();
+ f.set(close+20*S);await a.check();
+ await loop(f,a,close+60*S,()=>99.9);
+ const p=a.status().result.positions[0];
+ assert.ok(p,'held');
+ // The live Gate setting: 16 h from the entry while steps are left.
+ assert.equal(config.ladderMaxHoldMin,960);
+ assert.equal(p.holdCapMin,960);assert.equal(p.holdCapKind,'MAX');assert.equal(p.holdCapRuleMin,960);assert.equal(p.holdCapAt,p.at+960*60000);
+ const now=p.at+(7*60+27)*60000;
+ assert.equal(paperHoldText(p,{now}),'7시간 27분 / 최대 16시간');
+ assert.equal(holdLine(p,now),'보유 7시간 27분 / 최대 16시간');
+ assert.match(paperSummaryText({...a.status().result,positions:[p]},{now}),/⏱ 보유 7시간 27분 \/ 최대 16시간/);
+ // Never past the cap, minutes under an hour, and the other two rules named.
+ assert.equal(paperHoldText({...p,holdMin:0},{now:p.at+20*H}),'16시간 / 최대 16시간');
+ assert.equal(paperHoldText({...p,holdMin:0},{now:p.at+5*60000}),'5분 / 최대 16시간');
+ assert.equal(paperHoldText({...p,holdCapMin:11*60+20,holdCapKind:'FULL_STEP',holdCapRuleMin:240},{now}),'7시간 27분 / 최대 11시간 20분 (4단계 다 채움 · 마지막 추매 후 4시간)');
+ assert.equal(holdLine({...p,holdCapMin:9*60,holdCapKind:'RUNNER',holdCapRuleMin:120},now),'보유 7시간 27분 / 최대 9시간 (익절 후 남은 물량 2시간)');
+ assert.equal(paperHoldText({...p,holdCapMin:null},{now}),null);
+ // The real account's summary rows carry no holdText, so its message is unchanged.
+ const row={symbol:'SOLUSDT',direction:'LONG',origin:'scalp',unrealized:1,roePct:1,margin:10,mark:100,avg:99};
+ assert.doesNotMatch(formatPositionsSummary([row],{layout:'stacked'}),/⏱/);
+});
