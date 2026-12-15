@@ -56,6 +56,7 @@ function venue(mode='TESTNET'){
     if(p.reduceOnly&&knob.refuseClose)throw Object.assign(Error('refused'),{code:knob.refuseCode||'VENUE_ERROR_101290'});
     if(p.reduceOnly&&knob.closeRests)return {order:add(p,{executedQty:'0'})};
     if(p.reduceOnly&&knob.maxCloseQty&&q>knob.maxCloseQty)throw Object.assign(Error('too big'),{code:'VENUE_ERROR_101208'});
+    if(p.reduceOnly&&knob.maxFillQty&&q>knob.maxFillQty)return {order:add(p,{status:'CANCELED',executedQty:'0'})};
     const px=s.mark||PX;
     if(p.reduceOnly)reduce(s,q);
     else{s.avg=(s.avg*Math.abs(s.amt)+px*q)/(Math.abs(s.amt)+q);s.amt=+(s.amt+sign*q).toFixed(8)}
@@ -260,6 +261,27 @@ test('STRNUSDT shape after the first fix (testnet): full size refused before, th
  assert.ok(qs.length>=2&&qs.every(q=>q<=size*0.6),'only pieces were sent: '+qs);
 });
 
+test('testnet: a close the venue ends with nothing filled goes out in pieces; each step is kept in the status (exitLog)',async()=>{
+ const {v,clock,ex,p}=await stuckClose();
+ const size=Math.abs(v.st('SOL-USDT').amt);
+ v.knob.refuseClose=false;v.knob.maxFillQty=size/3;
+ let seen=null;
+ for(let i=0;i<120&&ex.store.open.length;i++){clock.t+=15000;await ex.reconcile();if(p.marketExit?.log?.length)seen=p.marketExit.log.map(e=>({...e}))}
+ assert.equal(ex.store.open.length,0,'closed in pieces');assert.equal(v.st('SOL-USDT').amt,0);
+ assert.ok(seen&&seen.some(e=>e.step==='send')&&seen.some(e=>e.step==='done_order'&&e.status==='CANCELED'),'the log shows the sends and the empty fills: '+JSON.stringify(seen));
+ assert.ok(seen.every(e=>Number.isFinite(e.at)));
+});
+
+test('testnet exit log: a refusal keeps the venue message (no long tokens); the real account keeps no log',async()=>{
+ const t=await stuckClose();
+ for(let i=0;i<50;i++){t.clock.t+=15000;await t.ex.reconcile()}
+ const u=t.ex.runtimeSummary().unresolved.find(x=>x.symbol==='SOLUSDT');
+ assert.ok(u.exitLog.some(e=>e.step==='send_failed'&&e.code==='VENUE_ERROR_101290'&&e.msg==='refused'),JSON.stringify(u.exitLog));
+ const l=await stuckClose({live:true});
+ for(let i=0;i<8;i++){l.clock.t+=15000;await l.ex.reconcile()}
+ assert.equal(l.p.marketExit.log,undefined);
+});
+
 test('testnet: a close order still open 5 minutes after it was sent is cancelled and sent again for what is left',async()=>{
  const v=venue('TESTNET'),clock={t:T0},events=[];
  const ex=make(v,{clock,dir:tmp(),events});ex.arm();
@@ -274,7 +296,8 @@ test('testnet: a close order still open 5 minutes after it was sent is cancelled
  v.knob.closeRests=false;
  for(let i=0;i<12&&ex.store.open.length;i++){clock.t+=15000;await ex.reconcile()}
  assert.ok(v.calls.some(c=>c.op==='cancel'),'the resting close was cancelled');
- assert.equal(closeOrders(v).length,2,'one fresh close for the rest');
+ const qs=closeOrders(v).map(c=>Number(c.quantity));
+ assert.ok(qs.length>=2&&qs.slice(1).every(q=>q<=qs[0]/2+0.01),'the rest goes out again, in pieces once nothing filled: '+qs);
  assert.equal(ex.store.open.length,0);assert.equal(v.st('SOL-USDT').amt,0);
 });
 
