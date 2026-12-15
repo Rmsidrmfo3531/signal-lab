@@ -27,8 +27,9 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import {spawn as nodeSpawn} from 'node:child_process';
+import {detectScalpReversal} from './scalp_reversal.mjs';
 import {trendReader,detectSymbolSignals,btcDayConditions,CONDITIONS,kstDay,kstMidnight} from './long_backtest.mjs';
-import {prepareReplaySignal,simulateLadderReplay,atr1hFromBars,replayBarRange,applyPortfolioRules,runExposureReplay,replayCapitalUSD} from './daily_backtest.mjs';
+import {prepareReplaySignal,simulateLadderReplay,replayScore,atr1hFromBars,replayBarRange,applyPortfolioRules,runExposureReplay,replayCapitalUSD} from './daily_backtest.mjs';
 import {STUDY_DIMS,STUDY_CANDIDATES,baselineParams,studyConfig,studySelect,scoreParts,poolConfig} from './strategy_study.mjs';
 
 export const LONG_STUDY_VERSION=3; // 3: two years in two parts (user 2026-12-14 "19~20은 너무 늦는데", "기간을 줄여도 돼 1~2년 정도로?", "전부 해야하지 않을까", "두 번에 나눠서")
@@ -329,6 +330,20 @@ export function stageOneSpecs(base,{randomSamples=LONG_STUDY_DEFAULTS.randomSamp
  return out;
 }
 
+/** Part 2's held-score settings (user 2026-12-15 "2부에 넣어줘"): while a trade is held, its score is worked out again at
+ * each closed 5m bar on that coin's own last 60 bars (the same detection and score as an entry, its side only); the first
+ * time it is below 70 the adds stop for good (stopAdds), or the trade closes at the next 5m open (close, for comparison).
+ * Everything else is the live rules. Backtest only: nothing live reads these. */
+export const HELD_SCORE_SPECS=Object.freeze([
+ {key:'score70-adds',label:'보유 중 점수 70 아래면 추매 중단',hold:{min:70,mode:'stopAdds'}},
+ {key:'score70-close',label:'보유 중 점수 70 아래면 청산',hold:{min:70,mode:'close'}},
+]);
+export function heldScoreSpecs(base){
+ const B=baselineParams(base);
+ return HELD_SCORE_SPECS.map(h=>({id:`h:${h.key}`,kind:'hold',dim:'heldScore',value:h.key,label:h.label,type:'add',detect:'base',params:B,filters:[],hold:{...h.hold}}));
+}
+const specConfig=(base,spec)=>{const c=studyConfig(base,spec.params);return spec.hold?{...c,heldScore:{min:spec.hold.min,mode:spec.hold.mode}}:c};
+
 // ---- One chunk ---------------------------------------------------------------------------------------------------------------
 const GROUP_KEYS=['band','side','session','trend','btc','rank','move'];
 const bandOf=s=>{const v=Math.floor(s.score/5)*5;return v>=90?'90+':`${v}-${v+4}`};
@@ -418,12 +433,12 @@ export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendA
   }
   recs.sort((a,b)=>a.at-b.at||(a.symbol<b.symbol?-1:1));
   const pool=[];
-  for(const rec of recs){const p=prepareReplaySignal(rec,pcfg);if(p.ok)pool.push({...p.sig,parts:scoreParts(rec),rank:rec.rank})}
+  for(const rec of recs){const p=prepareReplaySignal(rec,pcfg);if(p.ok)pool.push({...p.sig,parts:scoreParts(rec),rank:rec.rank,netRR:rec.plan?.netRR??null})}
   counts[name]={records:recs.length,pool:pool.length};
   pools.set(name,pool);return pool;
  };
  const selectFor=spec=>{
-  const cfg=studyConfig(base,spec.params);
+  const cfg=specConfig(base,spec);
   let pool=poolOf(spec.detect);
   for(const f of spec.filters||[]){const t=FILTERS[f]?.test;if(t)pool=pool.filter(t)}
   return {cfg,signals:studySelect(pool,cfg,{cooldownMs:O.cooldownMs}).signals};
@@ -431,6 +446,32 @@ export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendA
  let cacheKey=null,cache=new Map(),replays=0;
  // ATR(1H) at a signal depends only on its coin's bars before it (atr1hFromBars), the same in every setting: worked out once.
  const atrMemo=new Map();
+ // Held score (part 2's 'hold' settings): the score at the close of the 5m bar that ends at t, from the coin's 60 bars up to
+ // it, the trade's side only (detectScalpReversal only), its 4H / BTC trend then and the entry's net RR; null without them.
+ const heldMemo=new Map(),setDetect=(detect0.settings)||{};
+ const heldScoreAt=(sig,t,cfg)=>{
+  const mk=`${sig.symbol}|${sig.direction}|${t}|${sig.netRR}`;
+  if(heldMemo.has(mk))return heldMemo.get(mk);
+  let out=null;
+  const seg=segOf.get(sig.symbol)?.find(x=>t>x.readFrom&&t<=x.readTo);
+  const cols=seg?bars.get(seg.key)?.columns():null;
+  if(cols){
+   const T=cols.t,n=cols.n??T.length;let lo=0,hi=n-1,i=-1;
+   while(lo<=hi){const m=(lo+hi)>>1;if(T[m]===t-BAR){i=m;break}if(T[m]<t-BAR)lo=m+1;else hi=m-1}
+   if(i>=59&&T[i]-T[i-59]===59*BAR){
+    const rows=new Array(60);
+    for(let k=0;k<60;k++){const j=i-59+k;rows[k]=[T[j],cols.o[j],cols.h[j],cols.l[j],cols.c[j],cols.v[j],T[j]+BAR-1]}
+    const d=detectScalpReversal(rows,{symbol:sig.symbol,now:t+1000,interval:'5m',settings:setDetect,only:sig.direction});
+    if(d?.evidence){
+     const trend=(trends.get(sig.symbol)??btcTrendAt)(t),btc=sig.symbol==='BTCUSDT'?trend:btcTrendAt(t);
+     const v=replayScore({direction:sig.direction,evidence:d.evidence,trend4h:trend,btcTrend4h:btc,plan:{netRR:sig.netRR}},cfg);
+     out=Number.isFinite(v)?v:null;
+    }
+   }
+  }
+  if(heldMemo.size>200000)heldMemo.clear();
+  heldMemo.set(mk,out);return out;
+ };
  const replayOne=(s,cfg,k)=>{
   if(k!==cacheKey){cacheKey=k;cache=new Map()}
   const ck=`${s.key}|${s.sizeMult}`;
@@ -438,14 +479,14 @@ export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendA
   const b=barsFor(s,cfg);let r=null;
   if(b&&b.length){
    if(s.atr1hPct===undefined){const mk=`${s.symbol}|${s.at}`;let a=atrMemo.get(mk);if(a===undefined){a=atr1hFromBars(b,s.at);a=Number.isFinite(a)?a:null;atrMemo.set(mk,a)}s.atr1hPct=a}
-   r=simulateLadderReplay(s,b,cfg);replays++;
+   r=simulateLadderReplay(s,b,cfg.heldScore?{...cfg,heldScore:{...cfg.heldScore,scoreAt:t=>heldScoreAt(s,t,cfg)}}:cfg);replays++;
   }
   if(r&&r.open&&r.exitAt<readCap-30*MIN)r.reason='DATA_END';
   cache.set(ck,r);return r;
  };
  const series={},groupSums={},poolGroups={};
  // Settings by detection, then by replay key, so the cache serves a whole group.
- const order=specs.map(s=>({s,cfg:studyConfig(base,s.params)})).map(x=>({...x,k:replayKey(x.cfg,x.s.detect)}))
+ const order=specs.map(s=>({s,cfg:specConfig(base,s)})).map(x=>({...x,k:replayKey(x.cfg,x.s.detect)}))
   .sort((a,b)=>(a.s.detect===b.s.detect?0:a.s.detect==='base'?-1:b.s.detect==='base'?1:a.s.detect<b.s.detect?-1:1)||(a.k<b.k?-1:a.k>b.k?1:0));
  let done=0,lastDetect=null;
  // Checkpoint: the finished settings' series are saved along the way, so a restart (a deploy) goes on from there rather than
@@ -469,7 +510,7 @@ export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendA
    for(const g of GROUP_KEYS)sumGroups(groupSums,g,pairs);
   }
   if(Date.now()-savedAt>=O.checkpointMs)savePart();
-  if(++done%10===0||spec.kind==='detect'){onProgress({phase:'REPLAY',chunk:chunk.id,done,of:order.length});await yieldFn()}
+  if(++done%10===0||spec.kind==='detect'||spec.kind==='hold'){onProgress({phase:'REPLAY',chunk:chunk.id,done,of:order.length});await yieldFn()}
  }
  savePart();
  cache=new Map();cacheKey=null;
@@ -789,7 +830,8 @@ export async function runLongStudy({get,payload,workDir,now=Date.now(),onProgres
  report.part=1;
  writeJson(path.join(workDir,LONG_STUDY_PART1_FILE),{...report,finishedAt:Date.now()});
  onProgress({phase:'PART1_DONE',part:1});log('PART1_DONE');
- const dSpecs=[specs[0],...stageOneSpecs(base,{...O,detectVariants:true}).filter(s=>s.kind==='detect')];
+ // The held-score settings ride along in part 2 (user 2026-12-15 "2부에 넣어줘"), reported on their own.
+ const dSpecs=[specs[0],...stageOneSpecs(base,{...O,detectVariants:true}).filter(s=>s.kind==='detect'),...heldScoreSpecs(base)];
  const dResults=[];
  for(const ch of chunks){
   const f=path.join(workDir,`chunk-${ch.id}-d.json`);
@@ -813,15 +855,18 @@ export function detectPartReport(report,{chunks,specs,O,C,meta={}}){
  const T=settingTable(chunks,{C,holdoutIdx,years:allYears}),b=T.get('base');
  if(!b)return {...report,part:2,detectPart:{ok:false,error:'NO_BASE',...meta}};
  const view=x=>({all:brief(x.all),train:brief(x.train),holdout:brief(x.holdout),years:Object.fromEntries(allYears.map(y=>[y,{netPct:x.years[y].netPct,mddPct:x.years[y].mddPct,trades:x.years[y].trades}]))});
- const rows=specs.filter(s=>s.kind==='detect').map(s=>{const x=T.get(s.id);if(!x)return null;const v=judgeChange(x,b,{years:trainYears,C});
+ const rows=specs.filter(s=>s.kind==='detect'||s.kind==='hold').map(s=>{const x=T.get(s.id);if(!x)return null;const v=judgeChange(x,b,{years:trainYears,C});
   return {id:s.id,kind:s.kind,type:s.type,label:s.label,verdict:v.code,yearsBetter:v.yearsBetter,yearsWorse:v.yearsWorse,trainYears:v.years,
    trainScore:r2(scoreOf(x.train,C)),holdoutScore:r2(scoreOf(x.holdout,C)),...view(x)}}).filter(Boolean);
- const singles=[...(report.singles||[]).filter(s=>s.kind!=='detect'),...rows];
+ const singles=[...(report.singles||[]).filter(s=>s.kind!=='detect'&&s.kind!=='hold'),...rows];
+ // The held-score settings on their own (user 2026-12-15: report this condition's result separately), against 지금 설정.
+ const held=rows.filter(r=>r.kind==='hold');
  const rec=code=>singles.filter(s=>s.verdict===code).map(s=>s.id);
  return {...report,part:2,finishedAt:meta.finishedAt??report.finishedAt,singles,
   summary:{...report.summary,confirmed:rec('IMPROVE_CONFIRMED'),safer:rec('SAFER'),trainOnly:rec('TRAIN_ONLY'),worse:rec('WORSE')},
   labels:{...report.labels,...Object.fromEntries(rows.map(r=>[r.id,r.label]))},
-  detectPart:{ok:true,settings:rows.length,base:view(b),...meta}};
+  detectPart:{ok:true,settings:rows.length,base:view(b),...meta},
+  ...(held.length?{heldScore:{base:view(b),settings:held}}:{})};
 }
 
 // ---- The server's job ------------------------------------------------------------------------------------------------------

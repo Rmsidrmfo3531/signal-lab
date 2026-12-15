@@ -2566,16 +2566,21 @@ if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
  // Gate public ticker socket for the paper positions' coins only, apart from the live account's stream (gateTickerStream) so
  // the real account's marks, its 1-min summary and its scalp never see a paper coin. Display only. Off: GATE_PAPER_TICKERS=off.
  gatePaperTickers=new GateTickerStream({enabled:gateTickerStreamEnabled()&&process.env.GATE_PAPER_TICKERS!=='off',log:(...a)=>console.warn('[GATE_PAPER_TICKERS]',...a)});
- gatePaper=new GatePaperAccount({directory:storage.dir,config:()=>SCALP_GATE_EXEC,
+ // marks: the paper's own socket only (gatePaperTickers), never the real account's gateTickerStream.
+ const paperMarks=()=>{const m=new Map();if(gatePaperTickers?.openedAt)for(const [c,v] of gatePaperTickers.marks)if(v?.mark)m.set(c.replace('_',''),{mark:v.mark,at:v.at});return m};
+ gatePaper=new GatePaperAccount({directory:storage.dir,config:()=>SCALP_GATE_EXEC,marks:paperMarks,
   records:()=>scalpGateExec.recentSignals(2),confirmed:()=>[...scalpGateExec.store.open,...scalpGateExec.store.closed.slice(-300)],
   market:venueQuotes.clients.GATEIO,isBusy:()=>Boolean(scalpGateExec?.scanning||updateJob?.active),
   krwPerUsd:process.env.GATE_PAPER_KRW_PER_USD||null,log:(...a)=>console.log(...a),
   notify:process.env.GATE_PAPER_TELEGRAM==='off'?null:text=>sendTradeTelegram(text,TELEGRAM_PRIORITY.NORMAL),summary:process.env.GATE_PAPER_SUMMARY!=='off',
   notifySummary:process.env.GATE_PAPER_TELEGRAM==='off'?null:text=>(sendPaperSummaryTelegram||sendTradeTelegram)(text)});
- const paperTick=()=>{void gatePaper.tick().catch(e=>console.warn('[GATE_PAPER]',e?.message))
-  .finally(()=>{try{gatePaperTickers?.setContracts((gatePaper.state?.result?.positions||[]).map(p=>p.symbol))}catch{}})};
- setTimeout(paperTick,75_000).unref?.();
- setInterval(paperTick,5*60_000).unref?.();
+ // Every 5 seconds (user 2026-12-15 "가상도 5초로 맞춰"): the held paper positions on the Gate mark, and right after each 5m
+ // close the full tick (new signals, candles). The socket follows the held coins.
+ let paperBusy=false,paperWatched=null;
+ const paperTick=()=>{if(paperBusy)return;paperBusy=true;void gatePaper.check().catch(e=>console.warn('[GATE_PAPER]',e?.message))
+  .finally(()=>{paperBusy=false;try{const list=[...new Set((gatePaper.state?.result?.positions||[]).map(p=>p.symbol))].sort(),k=list.join();
+   if(k!==paperWatched){paperWatched=k;gatePaperTickers?.setContracts(list)}}catch{}})};
+ setTimeout(()=>{paperTick();setInterval(paperTick,5000).unref?.()},75_000).unref?.();
 }
 let gateHistory=null;
 /** The multi-year study still has work to do: on, not done, not given up after its tries. */

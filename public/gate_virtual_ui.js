@@ -77,7 +77,7 @@ export function paperOpenCardHTML(t,{busy=false}={}){
  const card=scalpPositionCardHTML(p,{allowClose:false,venueLabel:'Gate 가상'});
  const pending=fin(t.closeRequestedAt);
  const cross=t.liveCross&&CROSS_KO[t.liveCross]?`<p class="live-line live-warn-text gp-cross">${esc(CROSS_KO[t.liveCross])}</p>`:'';
- const btn=`${cross}<div class="tn-close-actions"><small class="muted">진입 ${esc(when(t.at))} · ${esc(held(t.at,Date.now()))}째${fin(t.feeUSD)?` · 수수료 ${usd(t.feeUSD)}`:''}</small><button type="button" class="outline-btn small danger-btn" data-gate-paper-close="${esc(t.key)}" data-symbol="${esc(t.symbol)}" data-direction="${esc(t.direction)}"${pending||busy?' disabled':''}>${pending?'청산 예약됨 · 다음 5분봉 시가':busy?'청산 요청 중…':'전량 청산'}</button></div>`;
+ const btn=`${cross}<div class="tn-close-actions"><small class="muted">진입 ${esc(when(t.at))} · ${esc(held(t.at,Date.now()))}째${fin(t.feeUSD)?` · 수수료 ${usd(t.feeUSD)}`:''}</small><button type="button" class="outline-btn small danger-btn" data-gate-paper-close="${esc(t.key)}" data-symbol="${esc(t.symbol)}" data-direction="${esc(t.direction)}"${pending||busy?' disabled':''}>${pending?'청산 예약됨 · 다음 5초 확인':busy?'청산 요청 중…':'전량 청산'}</button></div>`;
  return card.replace(/\s*<\/article>\s*$/,`\n ${btn}\n </article>`);
 }
 
@@ -106,7 +106,7 @@ export function applyLiveMarks(result,live,{krwPerUsd=null,now=Date.now()}={}){
  return {...result,positions,live:{n,at:live.at},unrealizedUSD:r2(result.unrealizedUSD),pnlUSD:r2(result.pnlUSD),equityUSD:r2(result.equityUSD),
   pnlKRW:k(result.pnlKRW),equityKRW:k(result.equityKRW),pnlPct:fin(result.pnlPct)&&fin(result.capitalUSD)&&result.capitalUSD>0?+(Number(result.pnlPct)+delta/result.capitalUSD*100).toFixed(2):result.pnlPct};
 }
-const CROSS_KO={TP:'현재가가 익절가에 닿음 · 다음 5분봉 마감에 반영',ADD:'현재가가 다음 추매가에 닿음 · 다음 5분봉 마감에 반영',LINE:'현재가가 마지막 선에 닿음 · 다음 5분봉 마감에 반영'};
+const CROSS_KO={TP:'현재가가 익절가에 닿음 · 5초 안에 반영',ADD:'현재가가 다음 추매가에 닿음 · 5초 안에 반영',LINE:'현재가가 마지막 선에 닿음 · 5초 안에 반영'};
 
 const PAGE_SIZE=10;
 let gpPage=0,lastStatus=null,lastLive=null;
@@ -155,7 +155,7 @@ export function paperBodyHTML(s){
  const stopped=(r?.stopDays||[]).includes(today);
  const limitLine=s?.startedAt?`<div class="copy-mode tn-budget gp-limit" role="status"><b>하루 손실 한도 · 오늘 손실 ${usd(todayLoss)} / 한도 ${usd(limit)} (${esc(stopPct)}%)</b>${stopped?' · <span class="live-warn-text">오늘 한도 도달 · 새 진입 멈춤</span>':''} <span class="muted">기준 자본 ${usd(s.capitalUSD)} (${won(s.capitalKRW)}) · 복리 없음${r?.stopDays?.length?` · 한도 정지일 ${esc(r.stopDays.join(', '))}`:''}</span></div>`:'';
  const on=s?.enabled&&s?.startedAt&&!s?.error;
- const chip=`<span class="copy-chip gp-scan${on?' on':''}">${on?'● 5분봉 신호 반영 중':!s?.enabled?'꺼짐 (GATE_PAPER=off)':esc(ERROR_KO[s?.error]||(s?.startedAt?'갱신 실패':'시작 준비 중'))}</span>`;
+ const chip=`<span class="copy-chip gp-scan${on?' on':''}">${on?'● 5초마다 판단 중':!s?.enabled?'꺼짐 (GATE_PAPER=off)':esc(ERROR_KO[s?.error]||(s?.startedAt?'갱신 실패':'시작 준비 중'))}</span>`;
  const scanLine=`<div class="copy-mode tn-budget gp-scanline" role="status">${chip} <span class="muted">가상 · 실제 주문 없음</span>${s?.lastRunAt?` · 마지막 갱신 <b>${esc(when(s.lastRunAt))}</b>`:''}${sig?` · ${sig}`:''}${s?.startedAt?` <span class="muted">· 시작 ${esc(when(s.startedAt))}</span>`:''}${s?.error&&s?.startedAt?` · <span class="live-warn-text">갱신 실패 ${esc(s.error)}</span>`:''}</div>`;
  return `${limitLine}${scanLine}
  <div class="paper-section" id="gatePaperOpen">${paperOpenHTML(r)}</div>
@@ -163,7 +163,7 @@ export function paperBodyHTML(s){
  <details class="paper-settings-fold"><summary>설명 · 실계좌와 분리</summary>
  <p class="section-note"><strong>실제 주문은 나가지 않습니다.</strong> API 키를 쓰지 않고, 실계좌 잔고·포지션·손익·하루 손실 한도와 섞이지 않습니다. 기록은 서버의 별도 파일에만 남습니다. 진입·추매·일부 청산·청산은 텔레그램 매매 알림 채팅에 <strong>🧪 [가상 Gate]</strong> 표시로 옵니다. 보유 중인 가상 포지션이 있으면 1시간에 한 번 요약도 옵니다.</p>
  <p class="section-note">매매 조건·진입 조건·추매·익절·손절·보유 시간·동시 보유 수·하루 손실 한도 10%는 실계좌 Gate 단타 설정을 그대로 읽어 씁니다(실계좌 설정이 바뀌면 다음 갱신부터 따라옵니다). 신호는 실계좌 Gate 단타의 5분 검사가 남긴 기록에서 가져오며, 실계좌가 잔고·보유·증거금 이유로 건너뛴 신호도 가상 계좌는 자기 기준으로 판단합니다.</p>
- <p class="section-note">체결은 신호 봉이 닫힌 직후 시작하는 Gate 5분봉의 시가로 가정하고(실계좌가 시장가로 주문하는 시점), 수수료는 Gate 종목별 테이커 수수료, 펀딩은 8시간 모형입니다. 호가 충격·체결 잔량은 반영하지 않습니다. 주문 크기는 시작 잔고 기준으로 고정(복리 없음)입니다. 실계좌 Gate 단타가 꺼져 있으면 5분 검사가 돌지 않아 새 신호도 없습니다.</p>
+ <p class="section-note">체결은 신호 봉이 닫힌 직후 시작하는 Gate 5분봉의 시가로 가정하고(실계좌가 시장가로 주문하는 시점), 보유 중에는 실계좌처럼 5초마다 Gate 표시가격으로 익절·추매·마지막 선·보유 시간을 판단합니다(그 시세는 저장해 두어 다시 계산해도 같은 결과가 나오고, 실시간 시세가 끊긴 동안은 5분봉으로 판단합니다). 수수료는 Gate 종목별 테이커 수수료, 펀딩은 8시간 모형입니다. 호가 충격·체결 잔량은 반영하지 않습니다. 주문 크기는 시작 잔고 기준으로 고정(복리 없음)입니다. 실계좌 Gate 단타가 꺼져 있으면 5분 검사가 돌지 않아 새 신호도 없습니다.</p>
  </details>`;
 }
 
@@ -211,7 +211,7 @@ async function closePaper(button){
  const {gatePaperClose:key,symbol,direction}=button.dataset;
  if(!key||closeBusy.has(key))return;
  const position=`${symbol} ${direction==='SHORT'?'숏':'롱'}`;
- if(!confirm(`가상 ${position} 포지션을 전량 청산할까요?\n가상 계좌만 닫히고 실계좌·테스트넷에는 아무 주문도 나가지 않습니다. 다음 5분봉 시가로 청산됩니다.`))return;
+ if(!confirm(`가상 ${position} 포지션을 전량 청산할까요?\n가상 계좌만 닫히고 실계좌·테스트넷에는 아무 주문도 나가지 않습니다. 다음 5초 확인 때 그 시세로 청산됩니다(실시간 시세가 끊겨 있으면 다음 5분봉 시가).`))return;
  closeBusy.add(key);button.disabled=true;button.textContent='청산 요청 중…';
  try{
   const r=await fetch('/api/gate/paper/close',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key,confirm:'CLOSE_GATE_PAPER'})});

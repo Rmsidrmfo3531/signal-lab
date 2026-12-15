@@ -417,7 +417,14 @@ test('v3 in two parts: part 1 without detection-rule changes is saved and shown 
   assert.equal(r.ok, true); assert.equal(r.part, 2);
   const det = r.singles.filter(s => s.kind === 'detect');
   assert.equal(det.length, Object.keys(DETECT_VARIANTS).length);
-  assert.equal(r.detectPart.settings, det.length);
+  // The held-score settings (user 2026-12-15 "2부에 넣어줘") ride along in part 2, reported on their own.
+  const held = r.singles.filter(s => s.kind === 'hold');
+  assert.deepEqual(held.map(s => s.id), ['h:score70-adds', 'h:score70-close']);
+  assert.deepEqual(r.heldScore.settings.map(s => s.id), held.map(s => s.id));
+  assert.equal(r.labels['h:score70-adds'], '보유 중 점수 70 아래면 추매 중단');
+  assert.ok(held.every(s => s.all && Number.isFinite(s.all.trades)));
+  assert.ok(!p1.singles.some(s => s.kind === 'hold'), 'not in part 1');
+  assert.equal(r.detectPart.settings, det.length + held.length);
   assert.deepEqual(r.detectPart.base.all, p1.base.all, 'the live rules give the same numbers in both parts');
   assert.deepEqual(r.base, p1.base); assert.deepEqual(r.dayStops, p1.dayStops);
   for (const s of p1.singles) assert.ok(r.singles.some(x => x.id === s.id));

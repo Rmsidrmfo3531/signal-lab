@@ -7,7 +7,7 @@
 // own state file; nothing here is read by an order, a sizing or a safety decision. Off: GATE_PAPER=off.
 import fs from 'node:fs';
 import path from 'node:path';
-import {ladderReplayConfig,selectReplaySignals,normalizeBars,replayCapitalUSD,runExposureReplay,curveDays,curveDrawdownUSD} from './daily_backtest.mjs';
+import {ladderReplayConfig,selectReplaySignals,normalizeBars,replayCapitalUSD,runExposureReplay,curveDays,curveDrawdownUSD,atr1hFromBars} from './daily_backtest.mjs';
 import {eligibleGateSignals} from './gate_risk_replay.mjs';
 import {scoreScalpSetup} from './scalp_reversal.mjs';
 import {paperAlertEvents,paperAlertTexts,paperSummaryText} from './gate_paper_alerts.mjs';
@@ -15,6 +15,7 @@ import {paperAlertEvents,paperAlertTexts,paperSummaryText} from './gate_paper_al
 export const GATE_PAPER_VERSION=1;
 export const GATE_PAPER_FILE='gate-paper.json';
 export const GATE_PAPER_BARS_FILE='gate-paper-bars.json';
+export const GATE_PAPER_TICKS_FILE='gate-paper-ticks.json';
 export const GATE_PAPER_DEFAULTS=Object.freeze({
  capitalKRW:10_000_000,
  recentMax:300,        // closed trades kept for the page's 10-per-page list (testnet 종료된 거래)
@@ -23,6 +24,13 @@ export const GATE_PAPER_DEFAULTS=Object.freeze({
  maxReadsPerTick:20,
  preBarsMs:21*3600000, // ATR(1H) for the ladder spacing reads the 20 hours before a signal
  maxSignals:20000,
+ // 5초 판단 (user 2026-12-15 "가상도 5초로 맞춰"): the held positions are checked on the Gate mark every 5 seconds, as the real
+ // account's ladder checks run. Each check's mark is kept, so every later replay makes the same decision at the same price.
+ sampleMs:5000,
+ markMaxAgeMs:10000,     // a mark older than this is not a check (the socket is behind): that 5m bar falls back to its candle
+ entryChecksSec:Object.freeze([20,50,100]), // after each 5m close: new signals and the entry bar's open (the live scan takes 20-45 s)
+ cutLagMs:2*3600000,    // the replay goes on from a saved point 2 hours back, so a check reads only the last hours
+ cutStepMs:30*60000,
 });
 /** Live skips that come from the real account's own money (its balance, margin reserve, day stop or a size too small for
  * it), not from the signal: the paper account has its own capital and day stop, so it still takes these signals. */
@@ -74,35 +82,80 @@ export function paperEntryBar(s){
  * the normalized capital, every dollar figure scaled to capitalUSD (sizes follow the start capital; no compounding).
  * bars: Map symbol -> [{t,o,h,l,c}] (closed Gate bars); rates: Map symbol -> Gate taker rate.
  */
-export function paperRun({config,signals,bars,rates,capitalUSD,krwPerUsd,startedAt,end,dayStopPct=GATE_PAPER_DEFAULTS.dayStopPct,capitalKRW=null,manualCloses={}}){
+/**
+ * One symbol's bars for the replay: the closed Gate 5m candles, except a 5m period with kept 5-second marks, which is those
+ * marks (one bar each, o = h = l = c, sub) with the entry's own price first when a paper entry opened it; the 5m bar formed
+ * so far rides on each (f) for the 3rd / 4th add's adverse-candle check. The bar still forming has only its marks.
+ */
+export function paperBars(candles,samples,entries,endBar){
+ const out=[],byP=new Map();
+ for(const [t,p] of samples||[]){if(!(p>0))continue;const P=Math.floor(t/BAR)*BAR;(byP.get(P)||byP.set(P,[]).get(P)).push([t,p])}
+ const ent=new Map();for(const e of entries||[])if(e.entry>0)ent.set(e.at,e.entry);
+ const fine=(P,list)=>{
+  const xs=[];if(ent.has(P))xs.push([P,ent.get(P)]);
+  for(const x of list.sort((a,b)=>a[0]-b[0]))if(!xs.length||x[0]>xs.at(-1)[0])xs.push(x);
+  let o=null,h=-Infinity,l=Infinity;
+  for(const [t,p] of xs){if(o===null)o=p;if(p>h)h=p;if(p<l)l=p;out.push({t,o:p,h:p,l:p,c:p,sub:true,f:{o,h,l,c:p}})}
+ };
+ for(const c of candles||[]){if(c.t>=endBar)break;const list=byP.get(c.t);if(list&&list.length){fine(c.t,list);byP.delete(c.t)}else out.push(c)}
+ for(const [P,list] of byP)fine(P,list);
+ if(ent.has(endBar)&&!out.some(b=>b.t===endBar))fine(endBar,[]);
+ return out.sort((a,b)=>a.t-b.t);
+}
+/**
+ * One replay of the paper account: the selected signals (entry at the open of the Gate 5m bar right after the signal bar,
+ * paperEntryBar), the live package and day stop on the normalized capital, every dollar figure scaled to capitalUSD (sizes
+ * follow the start capital; no compounding). bars: Map symbol -> [{t,o,h,l,c}] (closed Gate candles); samples: Map symbol ->
+ * [[t, mark]] (the 5-second checks); entryOpens: key -> the open of an entry bar still forming; rates: Map symbol -> Gate
+ * taker rate. cut / frozen: the saved point the replay goes on from and what was settled before it; cutAt: a new point.
+ */
+export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},rates,capitalUSD,krwPerUsd,startedAt,end,now=end,dayStopPct=GATE_PAPER_DEFAULTS.dayStopPct,capitalKRW=null,manualCloses={},cut=null,frozen=null,cutAt=null}){
  const cfg=ladderReplayConfig(config,{name:'gate-paper'}),C0=replayCapitalUSD(cfg)??100,k=capitalUSD/C0;
  const sel=selectReplaySignals(signals,cfg,{maxSignals:GATE_PAPER_DEFAULTS.maxSignals});
+ const held=new Set((cut?.open||[]).map(o=>paperPositionKey(o.sig)));
  const usable=[];let waiting=0,missing=0;
  for(const s of sel.signals){
   const at=paperEntryBar(s),rows=bars.get(s.symbol);
-  if(at+BAR>end){waiting++;continue}
-  const entry=rows?.find(b=>b.t===at)?.o;
+  if(cut&&at<cut.at)continue; // decided before the saved point (taken or skipped)
+  const key=paperPositionKey({...s,at});if(held.has(key))continue;
+  if(at>end){waiting++;continue}
+  // The entry bar's open as read while it was forming, kept, so the fill never moves; else the closed candle's open.
+  const entry=Number(entryOpens?.[key])||(at<end?rows?.find(b=>b.t===at)?.o:null);
+  if(!entry&&at===end){waiting++;continue}
   if(!entry||!(rates.get(s.symbol)>0)){missing++;continue}
-  usable.push({...s,entry,at,signalAt:s.at});
+  // ATR(1H) for the ladder spacing from the candles only (5-second marks never change it).
+  const atr=rows?.length?atr1hFromBars(rows,at):null;
+  usable.push({...s,entry,at,signalAt:s.at,atr1hPct:Number.isFinite(atr)?atr:null});
  }
+ const series=new Map();
+ const barsOf=sym=>{if(!series.has(sym)){
+  const ents=[...usable,...(cut?.open||[]).map(o=>o.sig)].filter(u=>u.symbol===sym).map(u=>({at:u.at,entry:u.entry}));
+  series.set(sym,paperBars(bars.get(sym)||[],samples.get(sym)||[],ents,end))}return series.get(sym)};
  // The scan record behind each entry (for the card's 진입 이유), by the signal's own time.
  const recs=new Map((Array.isArray(signals)?signals:[]).map(r=>[`${r.symbol}|${r.direction}|${Number(r.at)}`,r]));
- const bySig=new Map(usable.map(u=>[paperPositionKey(u),u]));
- // 전량 청산 on the page (manualCloses: key -> press time): that paper trade closes at the next 5m open, nothing else.
- const run=runExposureReplay(usable,bars,cfg,{rule:{dayStopPct},capitalUSD:C0,now:end,
-  configForSignal:sig=>{const mc=Number(manualCloses?.[paperPositionKey(sig)]);return {...cfg,takerRate:rates.get(sig.symbol),openView:true,...(mc>0?{manualCloseAt:mc}:{})}}});
+ const bySig=new Map([...(cut?.open||[]).map(o=>o.sig),...usable].map(u=>[paperPositionKey(u),u]));
+ // 전량 청산 on the page (manualCloses: key -> press time): that paper trade closes at the next check (5-second mark, or the
+ // next 5m open without one), nothing else.
+ const run=runExposureReplay(usable,null,cfg,{rule:{dayStopPct},capitalUSD:C0,now,barsFor:s=>barsOf(s.symbol),seed:cut,cutAt,
+  configForSignal:sig=>{const mc=Number(manualCloses?.[paperPositionKey(sig)]);return {...cfg,takerRate:rates.get(sig.symbol),openView:true,ladderDelayMs:Number(config?.ladderDelayMs)||30000,...(mc>0?{manualCloseAt:mc}:{})}}});
  const usd=v=>r2(v*k),krw=v=>r0(v*k*krwPerUsd);
- const rows=run.rows.filter(Boolean);
- // A trade still running at the last closed bar is a position; one whose bars stopped early (DATA_END) is left out.
+ const keyOfRow=r=>paperPositionKey(r);
+ const old=Array.isArray(frozen?.rows)?frozen.rows:[];
+ const oldKeys=new Set(old.map(keyOfRow));
+ const rows=[...old,...run.rows.filter(r=>r&&!oldKeys.has(keyOfRow(r)))];
+ // A trade still running at the last check is a position; one whose bars stopped early (DATA_END) is left out.
  const positions=rows.filter(r=>r.open&&r.reason==='OPEN');
- const closed=rows.filter(r=>!r.open&&r.reason!=='OPEN'&&r.reason!=='DATA_END');
+ const closed=rows.filter(r=>!r.open&&r.reason!=='OPEN'&&r.reason!=='DATA_END').sort((a,b)=>a.exitAt-b.exitAt||a.at-b.at);
+ const curve=[...(frozen?.curve||[]).map(([t,eq])=>({t,eq})),...run.curve];
+ const skippedAll={...(frozen?.skipped||{})};for(const [r,n] of Object.entries(run.skipped||{}))skippedAll[r]=(skippedAll[r]||0)+n;
+ const stopDaysAll=[...(frozen?.stopDays||[]),...(run.stopDays||[]).map(d=>d.day)];
  const realized=closed.reduce((a,r)=>a+r.net,0),unreal=positions.reduce((a,r)=>a+r.net,0);
  const wins=closed.filter(r=>r.net>0).length;
  const grossWin=closed.reduce((a,r)=>a+(r.net>0?r.net:0),0),grossLoss=closed.reduce((a,r)=>a+(r.net<0?-r.net:0),0);
  const equity=C0+realized+unreal;
- const days=curveDays(run.curve,C0,kstDay(startedAt),kstDay(end-1)).map(d=>({day:d.day,pnlUSD:usd(d.changeUSD),pnlKRW:krw(d.changeUSD),pct:d.pct}));
- const dd=curveDrawdownUSD(run.curve,C0);
- let peak=C0,mddPct=0;for(const p of run.curve){if(p.eq>peak)peak=p.eq;const x=(p.eq-peak)/peak*100;if(x<mddPct)mddPct=x}
+ const days=curveDays(curve,C0,kstDay(startedAt),kstDay(Math.max(end,now)-1)).map(d=>({day:d.day,pnlUSD:usd(d.changeUSD),pnlKRW:krw(d.changeUSD),pct:d.pct}));
+ const dd=curveDrawdownUSD(curve,C0);
+ let peak=C0,mddPct=0;for(const p of curve){if(p.eq>peak)peak=p.eq;const x=(p.eq-peak)/peak*100;if(x<mddPct)mddPct=x}
  const trade=r=>({symbol:r.symbol,direction:r.direction,at:r.at,exitAt:r.open?null:r.exitAt,reason:r.reason,grade:r.grade,score:r.score,
   steps:`${r.filled}/${r.stepsPlanned}`,marginUSD:usd(r.marginUSD),pnlUSD:usd(r.net),pnlKRW:krw(r.net),feeUSD:usd(r.feeUSD),fundingUSD:usd(r.fundingUSD),leverage:r.leverage,holdMin:r.holdMin,
   kind:r.kind??null,adds:Math.max(0,(Number(r.filled)||1)-1)});
@@ -132,15 +185,26 @@ export function paperRun({config,signals,bars,rates,capitalUSD,krwPerUsd,started
   // PF over every closed paper trade (null with no loss yet: the page shows ∞ when there are wins).
   profitFactor:grossLoss>0?r2(grossWin/grossLoss):null,dayStopPct,
   maxDrawdownUSD:usd(dd),maxDrawdownPct:r2(mddPct),
-  stopDays:(run.stopDays||[]).map(d=>d.day),skipped:run.skipped,
+  stopDays:[...new Set(stopDaysAll)],skipped:skippedAll,
   signals:{logged:signals.length,selected:sel.signals.length,waiting,missingBars:missing,replayed:usable.length},
   positions:positions.map(openCard),manualCloses:Object.keys(manualCloses||{}).length,recent:closed.slice(-GATE_PAPER_DEFAULTS.recentMax).reverse().map(trade),days,
+  // The new saved point (cutAt only) and what is settled before it: kept by the account, not shown.
+  ...(run.cut?{_next:{cut:{...run.cut,closed:undefined},frozen:{
+   rows:[...old,...(run.cut.closed||[]).filter(r=>!oldKeys.has(keyOfRow(r)))],
+   curve:[...(frozen?.curve||[]),...downsample(run.curve.filter(p=>p.t<=run.cut.at))],
+   skipped:Object.fromEntries(Object.entries(run.cut.skipped||{}).reduce((m,[r,n])=>(m.set(r,(m.get(r)||0)+n),m),new Map(Object.entries(frozen?.skipped||{})))),
+   stopDays:[...new Set([...(frozen?.stopDays||[]),...(run.cut.stopDays||[]).map(d=>d.day).filter(Boolean)])],
+  }}}:{}),
  };
 }
+/** Curve points kept for the settled past: the last value of each 5m step (the calendar and the drawdown read these). */
+function downsample(points){const m=new Map();for(const p of points)m.set(Math.ceil(p.t/BAR)*BAR,p.eq);return [...m].sort((a,b)=>a[0]-b[0]).map(([t,eq])=>[t,+eq.toFixed(6)])}
 
 export class GatePaperAccount{
  constructor({directory,config,records,confirmed=()=>[],market,isBusy=()=>false,fetchFn=globalThis.fetch,now=()=>Date.now(),wait=sleep,
-  log=()=>{},enabled=true,capitalKRW=GATE_PAPER_DEFAULTS.capitalKRW,krwPerUsd=null,notify=null,notifySummary=null,summary=true}={}){
+  log=()=>{},enabled=true,capitalKRW=GATE_PAPER_DEFAULTS.capitalKRW,krwPerUsd=null,notify=null,notifySummary=null,summary=true,marks=null}={}){
+  // marks(): Map symbol -> {mark, at} from the paper's own Gate public ticker socket (never the real account's stream).
+  this.marks=typeof marks==='function'?marks:null;
   // notify(text): the paper entries / adds / partial takes / closes (gate_paper_alerts.mjs), null = none sent.
   Object.assign(this,{directory,config,records,confirmed,market,isBusy,fetchFn,now,wait,log,enabled,capitalKRW,notify});
   this.summaryEnabled=summary!==false; // the hourly position summary
@@ -148,11 +212,16 @@ export class GatePaperAccount{
   this.fixedRate=Number(krwPerUsd)>500&&Number(krwPerUsd)<5000?Number(krwPerUsd):null;
   this.file=directory?path.join(directory,GATE_PAPER_FILE):null;
   this.barsFile=directory?path.join(directory,GATE_PAPER_BARS_FILE):null;
-  this.running=false;
+  this.ticksFile=directory?path.join(directory,GATE_PAPER_TICKS_FILE):null;
+  this.running=false;this.bars=null;this.checks=new Set();this.ticksSavedAt=0;this.stateSavedAt=0;
+  this.samples=new Map();
+  if(this.ticksFile){const raw=readJson(this.ticksFile,{});for(const [sym,list] of Object.entries(raw||{}))if(Array.isArray(list))this.samples.set(sym,list.filter(x=>Array.isArray(x)&&x.length===2))}
   const s=this.file?readJson(this.file,null):null;
   this.state=s&&s.version===GATE_PAPER_VERSION?s:{version:GATE_PAPER_VERSION,startedAt:null,capitalKRW:capitalKRW,fx:null,capitalUSD:null,signals:[],result:null,error:null,lastRunAt:null};
   if(!this.state.manualCloses||typeof this.state.manualCloses!=='object')this.state.manualCloses={};
+  if(!this.state.entryOpens||typeof this.state.entryOpens!=='object')this.state.entryOpens={};
  }
+ saveTicks(){if(!this.ticksFile)return;const o={};for(const [s,l] of this.samples)if(l.length)o[s]=l;try{writeJson(this.ticksFile,o);this.ticksSavedAt=this.now()}catch(e){this.log('[GATE_PAPER] ticks',e.message)}}
  save(){if(this.file)try{writeJson(this.file,this.state)}catch(e){this.log('[GATE_PAPER] save',e.message)}}
  loadBars(){const raw=this.barsFile?readJson(this.barsFile,{}):{};const m=new Map();for(const [s,list] of Object.entries(raw||{}))m.set(s,normalizeBars(list));return m}
  saveBars(m){if(!this.barsFile)return;const o={};for(const [s,list] of m)o[s]=list.map(b=>[b.t,b.o,b.h,b.l,b.c]);try{writeJson(this.barsFile,o)}catch(e){this.log('[GATE_PAPER] bars',e.message)}}
@@ -210,38 +279,114 @@ export class GatePaperAccount{
   for(const s of this.state.signals){const a=s.at-GATE_PAPER_DEFAULTS.preBarsMs-BAR,b=s.at+span+BAR;(wins.get(s.symbol)||wins.set(s.symbol,[]).get(s.symbol)).push([a,b])}
   for(const [sym,list] of bars){const w=wins.get(sym);if(!w){bars.delete(sym);continue}bars.set(sym,list.filter(x=>w.some(([a,b])=>x.t>=a&&x.t<=b)))}
  }
+ /** The open of each new entry bar still forming (one Gate read per new entry), kept so the fill never moves. */
+ async readEntryOpens(end){
+  const cfg=ladderReplayConfig(this.config(),{name:'gate-paper'});
+  const sel=selectReplaySignals(this.state.signals,cfg,{maxSignals:GATE_PAPER_DEFAULTS.maxSignals}).signals;
+  let reads=0;
+  for(const s of sel){
+   const at=paperEntryBar(s);if(at!==end)continue;
+   const key=paperPositionKey({...s,at});if(this.state.entryOpens[key])continue;
+   if(this.isBusy()||reads>=5)break;
+   try{reads++;const row=normalizeBars(await this.market.klines(s.symbol,'5m',3)).find(b=>b.t===at);if(row?.o>0)this.state.entryOpens[key]=row.o}catch{}
+  }
+  // Older than two days: the candle's own open is used.
+  for(const k of Object.keys(this.state.entryOpens)){if(Number(k.split('|')[2])<end-2*86400000)delete this.state.entryOpens[k]}
+  return reads;
+ }
+ /** One replay from the saved point on the candles and the kept marks (cutAt: also move the saved point there). */
+ replay({end,now,cutAt=null}){
+  const rates=new Map();
+  for(const s of new Set(this.state.signals.map(x=>x.symbol))){const v=Number(this.market.rawContracts?.get?.(s)?.taker_fee_rate);if(v>0&&v<0.01)rates.set(s,v)}
+  const r=paperRun({config:this.config(),signals:this.state.signals,bars:this.bars||new Map(),samples:this.samples,entryOpens:this.state.entryOpens,rates,
+   capitalUSD:this.state.capitalUSD,krwPerUsd:this.state.fx.rate,startedAt:this.state.startedAt,end,now,dayStopPct:GATE_PAPER_DEFAULTS.dayStopPct,
+   capitalKRW:this.state.capitalKRW,manualCloses:this.state.manualCloses,cut:this.state.cut??null,frozen:this.state.frozen??null,cutAt});
+  const next=r._next;delete r._next;
+  if(next&&next.cut&&!(next.cut.at<=(this.state.cut?.at??-Infinity))){
+   this.state.cut=next.cut;this.state.frozen=next.frozen;
+   // 5-second marks before the saved point are never read again.
+   for(const [sym,l] of this.samples){const k=l.filter(x=>x[0]>=next.cut.at);if(k.length)this.samples.set(sym,k);else this.samples.delete(sym)}
+   this.saveTicks();
+  }
+  return r;
+ }
+ /** After a replay: alerts for what changed, and the hourly summary while a position is held. */
+ async afterReplay(){
+  // What changed since the last replay, kept even with alerts off (turning them on later sends no backlog).
+  const {events,seen}=paperAlertEvents(this.state.alertSeen??null,this.state.result);
+  this.state.alertSeen=seen;
+  const send=typeof this.notify==='function'?this.notify:null;
+  const out=(events.length?paperAlertTexts(events,this.state.result):[]).map(t=>[t,send]);
+  // Hourly summary of the positions still held (user 2026-12-14 "실시간으로 오게는 하는데 자주는 말고"; "실계좌 알림 내용 처럼"):
+  // the first run of each KST hour with a position, none while flat, none for the hour already sent (a restart sends no
+  // second one). It goes where the real summary goes (notifySummary), else with the other paper alerts.
+  const hour=Math.floor(this.now()/HOUR);
+  if(send&&this.summaryEnabled&&this.state.summaryHour!==hour&&(this.state.result.positions||[]).length){
+   const t=paperSummaryText(this.state.result,{now:this.now()});if(t){out.push([t,this.notifySummary||send]);this.state.summaryHour=hour}
+  }
+  this.save();this.stateSavedAt=this.now();
+  for(const [t,fn] of out){if(!fn)continue;try{await fn(t)}catch(e){this.log('[GATE_PAPER] alert',e?.message)}}
+  return events;
+ }
  async tick(){
   if(!this.enabled||this.running)return null;
   this.running=true;
   try{
    if(!(await this.ensureStarted()))return null;
-   const end=Math.floor(this.now()/BAR)*BAR,cfg=ladderReplayConfig(this.config(),{name:'gate-paper'});
-   this.collect(end-2*BAR);
+   const now=this.now(),end=Math.floor(now/BAR)*BAR,cfg=ladderReplayConfig(this.config(),{name:'gate-paper'});
+   this.collect(now);
    const bars=this.loadBars();
    const io=await this.readBars(bars,end,cfg);
-   this.prune(bars,cfg);this.saveBars(bars);
-   const rates=new Map();
-   for(const s of new Set(this.state.signals.map(x=>x.symbol))){const v=Number(this.market.rawContracts?.get?.(s)?.taker_fee_rate);if(v>0&&v<0.01)rates.set(s,v)}
-   this.state.result=paperRun({config:this.config(),signals:this.state.signals,bars,rates,capitalUSD:this.state.capitalUSD,krwPerUsd:this.state.fx.rate,
-    startedAt:this.state.startedAt,end,dayStopPct:GATE_PAPER_DEFAULTS.dayStopPct,capitalKRW:this.state.capitalKRW,manualCloses:this.state.manualCloses});
+   this.prune(bars,cfg);this.saveBars(bars);this.bars=bars;
+   await this.readEntryOpens(end);
+   // Move the saved point to 2 hours back once it is 30 minutes behind that (never before the account's start).
+   const want=Math.floor((now-GATE_PAPER_DEFAULTS.cutLagMs)/BAR)*BAR;
+   const cutAt=want>this.state.startedAt&&want-(this.state.cut?.at??-Infinity)>=GATE_PAPER_DEFAULTS.cutStepMs?want:null;
+   this.state.result=this.replay({end,now,cutAt});
    this.state.result.reads=io;
-   this.state.lastRunAt=this.now();this.state.error=null;
-   // What changed since the last replay, kept even with alerts off (turning them on later sends no backlog).
-   const {events,seen}=paperAlertEvents(this.state.alertSeen??null,this.state.result);
-   this.state.alertSeen=seen;
-   this.save();
-   const send=typeof this.notify==='function'?this.notify:null;
-   const out=(events.length?paperAlertTexts(events,this.state.result):[]).map(t=>[t,send]);
-   // Hourly summary of the positions still held (user 2026-12-14 "실시간으로 오게는 하는데 자주는 말고"; "실계좌 알림 내용 처럼"):
-   // the first run of each KST hour with a position, none while flat, none for the hour already sent (a restart sends no
-   // second one). It goes where the real summary goes (notifySummary), else with the other paper alerts.
-   const hour=Math.floor(this.now()/HOUR);
-   if(send&&this.summaryEnabled&&this.state.summaryHour!==hour&&(this.state.result.positions||[]).length){
-    const t=paperSummaryText(this.state.result,{now:this.now()});if(t){out.push([t,this.notifySummary||send]);this.state.summaryHour=hour;this.save()}
-   }
-   for(const [t,fn] of out){if(!fn)continue;try{await fn(t)}catch(e){this.log('[GATE_PAPER] alert',e?.message)}}
+   this.state.lastRunAt=now;this.state.error=null;
+   await this.afterReplay();
    return this.state.result;
   }catch(e){this.state.error=String(e?.code||e?.message||'PAPER_FAILED').slice(0,80);this.save();this.log('[GATE_PAPER]',e?.message);return null}
+  finally{this.running=false}
+ }
+ /**
+  * The 5-second check (user 2026-12-15 "가상도 5초로 맞춰"): the Gate mark of each held paper coin is kept, and the replay
+  * goes on with it, so the take profit, the adds, the final line and the hold limits act on the price of that moment, as
+  * the real account's ladder checks do every 5 seconds. A few seconds after each 5m close (and twice more) the full tick
+  * runs instead: new signals, the closed candles and the entry bar's open. Nothing here is an order.
+  */
+ async check(){
+  if(!this.enabled||this.running)return null;
+  const now=this.now(),end=Math.floor(now/BAR)*BAR,sec=(now-end)/1000;
+  // Not started yet (a new account, or the FX read failed): the full tick starts it, tried once a minute.
+  if(!this.state.startedAt){if(now-(this.startTriedAt||0)<60000)return null;this.startTriedAt=now;return this.tick()}
+  const due=GATE_PAPER_DEFAULTS.entryChecksSec.find(x=>sec>=x&&!this.checks.has(`${end}|${x}`));
+  if(due!==undefined||!this.bars){for(const x of GATE_PAPER_DEFAULTS.entryChecksSec)if(sec>=x)this.checks.add(`${end}|${x}`);
+   for(const k of this.checks)if(Number(k.split('|')[0])<end)this.checks.delete(k);
+   return this.tick()}
+  const held=new Set((this.state.result?.positions||[]).map(p=>p.symbol));
+  if(!held.size||!this.marks)return null;
+  let marks;try{marks=this.marks()}catch{marks=null}
+  if(!(marks instanceof Map))return null;
+  const t=Math.floor(now/1000)*1000;let added=0;
+  for(const sym of held){
+   const m=marks.get(sym),p=Number(m?.mark);
+   if(!(p>0)||!(now-Number(m.at)<=GATE_PAPER_DEFAULTS.markMaxAgeMs))continue;
+   const l=this.samples.get(sym)||[];if(l.length&&l.at(-1)[0]>=t)continue;
+   l.push([t,p]);this.samples.set(sym,l);added++;
+  }
+  if(!added)return null;
+  this.running=true;
+  try{
+   this.state.result={...this.replay({end,now}),reads:this.state.result?.reads??null};
+   this.state.lastCheckAt=now;
+   const {events}=paperAlertEvents(this.state.alertSeen??null,this.state.result);
+   // A decision (entry, add, take, close) keeps its marks on disk at once; otherwise every 30 s.
+   if(events.length||now-this.ticksSavedAt>=30000)this.saveTicks();
+   if(events.length||this.state.summaryHour!==Math.floor(now/HOUR)||now-this.stateSavedAt>=60000)await this.afterReplay();
+   return this.state.result;
+  }catch(e){this.log('[GATE_PAPER] check',e?.message);return null}
   finally{this.running=false}
  }
  /**
@@ -255,13 +400,17 @@ export class GatePaperAccount{
   if(!open)return {ok:false,status:404,error:'POSITION_NOT_FOUND'};
   if(!this.state.manualCloses[key])this.state.manualCloses[key]=at;
   this.save();
-  return {ok:true,key,closeAt:Math.ceil(this.state.manualCloses[key]/BAR)*BAR,paper:true};
+  // The next 5-second check of that coin (its next 5m open when its marks are not coming in).
+  const live=this.marks&&(()=>{try{const m=this.marks()?.get?.(open.symbol);return m&&this.now()-Number(m.at)<=GATE_PAPER_DEFAULTS.markMaxAgeMs}catch{return false}})();
+  const pressed=this.state.manualCloses[key];
+  return {ok:true,key,closeAt:live?Math.ceil((pressed+1)/1000)*1000+GATE_PAPER_DEFAULTS.sampleMs:Math.ceil(pressed/BAR)*BAR,paper:true};
  }
  /** For the screen and latest.json: no key, no live-account figure. */
  status(){
   const s=this.state;
   return {venue:'GATEIO',kind:'PAPER',enabled:this.enabled,version:s.version,startedAt:s.startedAt,capitalKRW:s.capitalKRW,
    fx:s.fx,capitalUSD:s.capitalUSD,lastRunAt:s.lastRunAt,error:s.error,result:s.result,
-   basis:'Gate 본넷 공개 5분봉 · 실계좌 Gate 단타와 같은 신호·조건 · 신호 봉이 닫힌 직후 5분봉 시가 체결 가정 · 실제 주문 없음'};
+   lastCheckAt:s.lastCheckAt??null,
+   basis:'Gate 본넷 공개 시세 · 실계좌 Gate 단타와 같은 신호·조건 · 신호 봉이 닫힌 직후 5분봉 시가 체결 가정 · 보유 중엔 5초마다 Gate 표시가격으로 익절·추매·손절선 판단 · 실제 주문 없음'};
  }
 }
