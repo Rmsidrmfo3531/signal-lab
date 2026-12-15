@@ -9,7 +9,7 @@ import {spawnSync} from 'node:child_process';
 import {
   pacedGet, mapLimit, readRows, StudyBars, candidateSymbols, monthlyUniverse, halfYearChunks, periodChunks, chunkSegments, stageOneSpecs,
   DETECT_VARIANTS, FILTERS, detectOf, dailySeries, curveDayStats, mergeSeries, seriesMetrics, exposureMetrics, judgeChange,
-  buildCombos, rankCorr, dayIndex, dayOfIndex, runLongStudy, LongStudyJob, LONG_STUDY_VERSION, LONG_STUDY_DEFAULTS, LONG_STUDY_PAUSE_FILE, LONG_STUDY_FILE, LONG_STUDY_PART1_FILE, LONG_STUDY_DIR, PAUSE_EXIT_CODE,
+  buildCombos, rankCorr, dayIndex, dayOfIndex, runLongStudy, LongStudyJob, LONG_STUDY_VERSION, LONG_STUDY_DEFAULTS, LONG_STUDY_PAUSE_FILE, LONG_STUDY_FILE, LONG_STUDY_PART1_FILE, LONG_STUDY_GRID_FILE, LONG_STUDY_DIR, PAUSE_EXIT_CODE,
 } from '../long_study.mjs';
 import {CompactBars, barColumns} from '../long_backtest.mjs';
 import {ladderReplayConfig, replaySpacing, atr1hFromBars} from '../daily_backtest.mjs';
@@ -445,13 +445,47 @@ test('v3 in two parts: part 1 without detection-rule changes is saved and shown 
   assert.ok(JSON.parse(fs.readFileSync(f1, 'utf8')).series['h:score70-close'], 'saved with the quarter');
 });
 
+test('the concurrency / sizing grid runs after part 1 and before part 2, resumes from its quarters and is shown while it runs', async () => {
+  const from = Date.parse('2026-03-01T00:00:00Z'), now = Date.parse('2026-08-10T03:00:00Z');
+  const {get} = fakeStudyBinance({symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'], from: from - 40 * D, to: now});
+  const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 2, randomSamples: 2, gapMs: 0});
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lsg-'));
+  const progress = [];
+  const r = await runLongStudy({get, payload, workDir: dir, now, onProgress: p => progress.push(p)});
+  const i1 = progress.findIndex(p => p.phase === 'PART1_DONE'), ig = progress.findIndex(p => p.phase === 'GRID_DONE');
+  const i2 = progress.findIndex(p => p.part === 2);
+  assert.ok(i1 > 0 && ig > i1 && i2 > ig, 'part 1, then the grid, then part 2');
+  const g = JSON.parse(fs.readFileSync(path.join(dir, LONG_STUDY_GRID_FILE), 'utf8'));
+  assert.equal(g.ok, true); assert.equal(g.done, 2); assert.deepEqual(g.quartersDone, ['2026H1', '2026H2']);
+  assert.deepEqual(r.slotGrid, g, 'kept in the final report');
+  const base = g.rows.find(x => x.id === 'base'), same = g.rows.find(x => x.id === 'g:3/2s3x100');
+  assert.deepEqual(same.all, base.all, 'the grid pick of the live limits = the package');
+  assert.equal(same.taken, base.taken); assert.ok(base.replayed >= base.taken && base.skipped === base.replayed - base.taken);
+  assert.ok(g.rows.length > 200 && g.rows.every(x => x.all && Number.isFinite(x.all.trades)));
+  assert.ok(g.rows.some(x => x.id === 'g:steps224|4/3') && g.rows.some(x => x.id === 'g:size50'));
+  assert.deepEqual(g.budget.map(b => b.key), ['live', 'budget10', 'budget10live', 'budget15', 'budget15live', 'budget25', 'budget25live', 'budget40', 'budget40live']);
+  assert.ok(g.budget.every(b => Number.isFinite(b.intradayMddPct) && b.years['2026']));
+  assert.ok(fs.existsSync(path.join(dir, 'chunk-2026H1-g.json')));
+  // A restart: the grid's quarters come from their files (no replay of the grid), same report.
+  const progress2 = [];
+  const again = await runLongStudy({get, payload, workDir: dir, now: now + H, onProgress: p => progress2.push(p)});
+  assert.ok(!progress2.some(p => p.part === 'grid' && p.phase === 'REPLAY'));
+  assert.deepEqual(again.slotGrid.rows, g.rows);
+  // Off: no grid.
+  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'lsg2-'));
+  const off = await runLongStudy({get, payload: {...payload, options: {...payload.options, slotGrid: false}}, workDir: dir2, now});
+  assert.equal(off.slotGrid, undefined);
+});
+
 test('LongStudyJob shows part 1 while part 2 runs, and not once the study is done', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lsq-'));
   const spawned = [];
   const fakeSpawn = () => { const c = new EventEmitter(); c.pid = 4344; c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); c.kill = () => {}; spawned.push(c); return c; };
   const job = new LongStudyJob({directory: dir, payload: {replay: {steps: [1]}}, spawn: fakeSpawn, setPriority: () => {}});
   assert.equal(job.tick().started, true);
-  assert.equal(job.status().part1, null);
+  assert.equal(job.status().part1, null); assert.equal(job.status().slotGrid, null);
+  fs.writeFileSync(path.join(dir, LONG_STUDY_DIR, LONG_STUDY_GRID_FILE), JSON.stringify({ok: true, done: 1}));
+  assert.deepEqual(job.status().slotGrid, {ok: true, done: 1});
   fs.writeFileSync(path.join(dir, LONG_STUDY_DIR, LONG_STUDY_PART1_FILE), JSON.stringify({ok: true, part: 1, base: {x: 1}}));
   assert.deepEqual(job.status().part1, {ok: true, part: 1, base: {x: 1}});
   fs.writeFileSync(path.join(dir, 'long-study-output.json'), JSON.stringify({ok: true, part: 2}));
