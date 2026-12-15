@@ -839,6 +839,15 @@ export async function runLongStudy({get,payload,workDir,now=Date.now(),onProgres
   if(!r){
    r=await processChunk({...common,onProgress:p=>onProgress({...p,part:2}),chunk:ch,specs:dSpecs,cacheDir:cacheDir(ch.id),exposure:[],dayStops:false,groups:false});
    writeJson(f,r);log('DETECT',ch.id);
+  }else{
+   // A quarter saved before a setting joined part 2 (the held-score settings, 2026-12-15): only the missing settings are
+   // replayed on it (with the live rules beside them), so every setting is measured on the same quarters.
+   const miss=dSpecs.filter(s=>s.id!=='base'&&!r.series?.[s.id]);
+   if(miss.length){
+    const add=await processChunk({...common,onProgress:p=>onProgress({...p,part:2}),chunk:ch,specs:[dSpecs[0],...miss],cacheDir:cacheDir(ch.id),exposure:[],dayStops:false,groups:false});
+    r={...r,series:{...r.series,...Object.fromEntries(miss.map(s=>[s.id,add.series[s.id]]).filter(x=>x[1]))}};
+    writeJson(f,r);log('DETECT_FILL',ch.id,miss.length);
+   }
   }
   dResults.push(r);
  }

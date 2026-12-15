@@ -435,6 +435,14 @@ test('v3 in two parts: part 1 without detection-rule changes is saved and shown 
   const again = await runLongStudy({get, payload, workDir: dir, now: now + H});
   assert.equal(get.paths.filter(p => p.includes('interval=5m')).length, before, 'bars from the cache');
   assert.deepEqual(again.singles.filter(s => s.kind === 'detect').map(s => s.id), det.map(s => s.id));
+  // A quarter saved before the held-score settings joined part 2: only they are replayed on it, with the same numbers.
+  const f1 = path.join(dir, 'chunk-2026H1-d.json'), c1 = JSON.parse(fs.readFileSync(f1, 'utf8'));
+  for (const id of ['h:score70-adds', 'h:score70-close']) delete c1.series[id];
+  fs.writeFileSync(f1, JSON.stringify(c1));
+  const third = await runLongStudy({get, payload, workDir: dir, now: now + 2 * H});
+  assert.deepEqual(third.heldScore, again.heldScore);
+  assert.deepEqual(third.singles.filter(s => s.kind === 'detect'), again.singles.filter(s => s.kind === 'detect'));
+  assert.ok(JSON.parse(fs.readFileSync(f1, 'utf8')).series['h:score70-close'], 'saved with the quarter');
 });
 
 test('LongStudyJob shows part 1 while part 2 runs, and not once the study is done', () => {
