@@ -28,7 +28,7 @@ const ENTRY=Number(crash().at(-1)[4]),PX=+(ENTRY+.02).toFixed(2);
 const contract=(sym,o={})=>({symbol:sym,venueSymbol:sym.replace('USDT','-USDT'),tickSize:'0.01',quantityStep:'0.01',minQuantityBase:'0.01',minNotionalUSDT:2,tradable:true,...o});
 
 /** One-way BingX TESTNET fake, one position per venue symbol. */
-function venue({loseAddReply=false}={}){
+function venue({loseAddReply=false,fillAt=null}={}){
  const st=new Map(),orders=new Map(),calls=[];let id=1;
  const S=vs=>{if(!st.has(vs))st.set(vs,{amt:0,avg:0,mark:0});return st.get(vs)};
  const add=(p,extra={})=>{const o={orderId:String(id++),...p,status:'NEW',...extra};orders.set(o.orderId,o);return o};
@@ -44,7 +44,7 @@ function venue({loseAddReply=false}={}){
    const reason=beforeSend?.();if(reason)throw Object.assign(Error(reason),{code:'ENTRY_NOT_SENT',reason});
    calls.push(p);const s=S(p.symbol),q=Number(p.quantity),sign=p.side==='SELL'?-1:1;
    if(p.type==='MARKET'){
-    const px=s.mark||PX;
+    const px=(!p.reduceOnly&&fillAt?.(s.mark||PX,p))||s.mark||PX;
     if(p.reduceOnly)reduce(s,q);
     else{s.avg=(s.avg*Math.abs(s.amt)+px*q)/(Math.abs(s.amt)+q);s.amt=+(s.amt+sign*q).toFixed(8)}
     const o=add(p,{status:'FILLED',executedQty:String(q),avgPrice:String(px)});
@@ -962,3 +962,28 @@ test('partialSplit: computes partial TP vs runner vs total PnL from exitFills or
  assert.match(tg,/내역: 반익절 \+\$2\.70 · 트레일링 \+\$17\.20 · 총 \+\$19\.90/);
 });
 
+
+// STRNUSDT 2026-12-15 (−$691): the BingX testnet book filled 4.5 % over the checked price on entry and the adds far over the
+// mark, so the "spacing below the last fill" level stayed above the mark and the ladder filled 4/4 in two minutes.
+// SCALP_TESTNET_FILL_GAP: a fill more than 2 % worse than the price checked right before its order stops the adds.
+test('testnet fill gap: an entry filled 4.5 % over the checked price adds nothing more (TESTNET_FILL_GAP); exits unchanged',async()=>{
+ const {v,clock,ex,p}=await opened({venue:{fillAt:(m,o)=>/L\d+n/.test(o.clientOrderId||'')?null:+(PX*1.045).toFixed(2)}});
+ assert.equal(p.ladder.fills[0].ref,p.checkedPrice);assert.ok(p.ladder.fills[0].price>p.checkedPrice*1.04);
+ setMark(v,'SOLUSDT',below(p.avg*.95));clock.t+=10000;await ex.reconcile();
+ assert.equal(adds(v).length,0);assert.equal(p.ladder.state,'STOPPED');assert.equal(p.ladder.lastReason,'TESTNET_FILL_GAP');
+ assert.match(p.ladder.lastDetail,/1단계 체결가가 시세보다 4\.\d% 불리/);
+ assert.match(reasonInfo('TESTNET_FILL_GAP').label,/테스트넷 체결가 차이/);
+ clock.t+=10000;await ex.reconcile();assert.equal(adds(v).length,0);assert.equal(ex.store.open.length,1);
+});
+test('testnet fill gap: an add filled 3 % over the mark stops the next adds; within 2 % the ladder goes on',async()=>{
+ {const {v,clock,ex,p}=await opened({venue:{fillAt:(m,o)=>/L2n/.test(o.clientOrderId||'')?+(m*1.03).toFixed(2):null}});
+  assert.ok(Math.abs(p.ladder.fills[0].price-p.ladder.fills[0].ref)<1e-9);
+  setMark(v,'SOLUSDT',below(p.avg*.97));clock.t+=10000;await ex.reconcile();
+  assert.equal(adds(v).length,1);assert.equal(p.ladder.filled,2);assert.ok(p.ladder.fills[1].ref>0);assert.ok(p.ladder.fills[1].price>p.ladder.fills[1].ref*1.02);
+  setMark(v,'SOLUSDT',below(p.ladder.lastFill*.96));clock.t+=10000;await ex.reconcile();
+  assert.equal(adds(v).length,1);assert.equal(p.ladder.state,'STOPPED');assert.equal(p.ladder.lastReason,'TESTNET_FILL_GAP');assert.match(p.ladder.lastDetail,/^2단계/);}
+ {const {v,clock,ex,p}=await opened({venue:{fillAt:(m,o)=>/L\d+n/.test(o.clientOrderId||'')?+(m*1.015).toFixed(2):null}});
+  setMark(v,'SOLUSDT',below(p.avg*.97));clock.t+=10000;await ex.reconcile();assert.equal(adds(v).length,1);
+  setMark(v,'SOLUSDT',below(p.ladder.lastFill*.96));clock.t+=10000;await ex.reconcile();
+  assert.equal(adds(v).length,2);assert.equal(p.ladder.state,'WATCH');assert.notEqual(p.ladder.lastReason,'TESTNET_FILL_GAP');}
+});

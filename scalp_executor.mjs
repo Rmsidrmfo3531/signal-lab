@@ -313,6 +313,12 @@ export const SCALP_STUCK_RULES=Object.freeze({globalMs:10*60000,alertMs:30*60000
 // Testnet market close retries (#testnetExitRetry): a gone attempt is sent again after retryMs; an order still open after
 // staleMs is asked to cancel; a refusal that is not a rate limit is retried maxRefused times.
 export const SCALP_TESTNET_EXIT_RETRY=Object.freeze({retryMs:60000,staleMs:5*60000,maxRefused:8});
+// Testnet ladder fill gap (user 2026-12-15 STRNUSDT −$691, "bingx만 넣는 거야"): the BingX testnet book can fill far off the
+// real price (entry 0.06573 vs 0.06291 checked, adds 0.0660–0.0667 while the mark was ~0.0622). Each fill keeps the price
+// checked right before its order (ref); once any fill of a ladder is more than maxPct worse than that, the ladder adds no
+// more (STOPPED, TESTNET_FILL_GAP). The exits are unchanged. BingX testnet only: the real accounts never read this.
+export const SCALP_TESTNET_FILL_GAP=Object.freeze({maxPct:2});
+const fillGapPct=(direction,fill,ref)=>fill>0&&ref>0?dirOf(direction)*(fill-ref)/ref*100:null;
 const rateLimited=e=>e?.code==='HTTP_429'||e?.code==='VENUE_ERROR_109429';
 // A venue refusal of an order (nothing was placed): an error code from the venue or an HTTP 4xx answer (408 = no answer).
 const venueRefused=e=>/^(?:VENUE_ERROR_\d+|HTTP_4\d\d)$/.test(String(e?.code||''))&&String(e?.code)!=='HTTP_408';
@@ -4020,8 +4026,19 @@ export class ScalpExecutor{
  /** The first fill is step 1 of the ladder. */
  #ladderOpened(p){
   const L=p.ladder;if(!L||L.filled>0)return;
-  L.filled=1;L.lastFill=p.avg;L.avg=p.avg;L.size=p.filled;L.fills=[{step:1,units:L.units[0],qty:p.filled,price:p.avg,at:this.now(),zone:null,boost:0,executionMode:p.executionMode||null}];
+  L.filled=1;L.lastFill=p.avg;L.avg=p.avg;L.size=p.filled;L.fills=[{step:1,units:L.units[0],qty:p.filled,price:p.avg,at:this.now(),zone:null,boost:0,executionMode:p.executionMode||null,...(this.#testnetFillGapOn()&&pos(p.checkedPrice)?{ref:pos(p.checkedPrice)}:{})}];
   L.state=L.units.length>1?'WATCH':'COMPLETE';
+ }
+ /** The BingX testnet fill-gap check is on (SCALP_TESTNET_FILL_GAP). */
+ #testnetFillGapOn(){
+  return this.execMode==='TESTNET'&&this.config.mode==='TESTNET'&&(this.config.venue||'BINGX')==='BINGX';
+ }
+ /** The worst fill of a testnet ladder past SCALP_TESTNET_FILL_GAP.maxPct from its checked price: {step, pct}, or null. */
+ #testnetFillGap(p){
+  if(!this.#testnetFillGapOn())return null;
+  let worst=null;
+  for(const f of p.ladder?.fills||[]){const g=fillGapPct(p.direction,pos(f?.price),pos(f?.ref));if(g!==null&&g>SCALP_TESTNET_FILL_GAP.maxPct&&(!worst||g>worst.pct))worst={step:f.step,pct:g}}
+  return worst;
  }
  #ladderTp(p){
   const L=p.ladder;
@@ -4385,6 +4402,7 @@ export class ScalpExecutor{
   if(L.state!=='WATCH'||L.pending)return;
   if(L.filled>=L.units.length){L.state='COMPLETE';this.#save();return}
   if(L.retryAfterAt&&nowTs<L.retryAfterAt)return;
+  {const gap=this.#testnetFillGap(p);if(gap){L.state='STOPPED';L.lastReason='TESTNET_FILL_GAP';L.lastDetail=`${gap.step}단계 체결가가 시세보다 ${gap.pct.toFixed(1)}% 불리`;this.#save();return}}
   // Adds pause while new entries are blocked (switch off, day loss stop, kill switch), as the earlier adds did. Real account
   // (user 2026-12-01 "추매만 테스트넷처럼"): the day-loss stop stops new first entries only, an open ladder keeps adding.
   if(this.#blocked(p.id,{ladderAdd:true}))return;
@@ -4469,7 +4487,7 @@ export class ScalpExecutor{
   // through the usual settle (2 min, then tried again). The testnet keeps the market remainder.
   const slipPct=Number(this.config.scaleInRetrySlippagePct)||SCALP_REPEAT_SCALE_IN.retrySlippagePct;
   const iocPrice=this.execMode==='LIVE'&&this.config.scaleInMarketFallback===false?Number(grid(price*(1+dir*slipPct/100),p.tickSize,awayMode(p.direction)))||null:null;
-  L.pending={step:index+1,index,units,plannedUnits:boosted.units,boost:boosted.boost,zone:next.zone,level:next.level,clientOrderId:id,maker,attemptedAt:nowTs,preSize:fresh.size,preAvg:fresh.avg,requestedQty:qty,prevLastFill:L.lastFill,...(iocPrice?{iocPrice}:{})};
+  L.pending={step:index+1,index,units,plannedUnits:boosted.units,boost:boosted.boost,zone:next.zone,level:next.level,clientOrderId:id,maker,attemptedAt:nowTs,preSize:fresh.size,preAvg:fresh.avg,requestedQty:qty,prevLastFill:L.lastFill,...(this.#testnetFillGapOn()?{refPrice:price}:{}),...(iocPrice?{iocPrice}:{})};
   this.#save();
   try{
    if(maker){
@@ -4563,7 +4581,7 @@ export class ScalpExecutor{
   if(pending?.plannedUnits)L.units=[...pending.plannedUnits];
   L.filled++;L.lastFill=fill;L.size=size;if(avg)L.avg=avg;
   L.fills.push({step:L.filled,units:pending?.units??L.units[L.filled-1]??null,qty,price:fill,at:this.now(),zone:pending?.zone?{tf:pending.zone.tf,kind:pending.zone.kind??'VOLUME',low:pending.zone.low,high:pending.zone.high,why:[...(pending.zone.why||[])],at:pending.zone.at,...(pending.zone.kind==='WHALE'?{netUSD:pending.zone.netUSD??null}:{})}:null,
-   boost:pending?.boost||0,executionMode:pending?.executionMode||null,...(adopted?{adopted:true}:{})});
+   boost:pending?.boost||0,executionMode:pending?.executionMode||null,...(adopted?{adopted:true}:{}),...(pos(pending?.refPrice)?{ref:pos(pending.refPrice)}:{})});
   p.filled=+(Number(p.filled||0)+qty).toFixed(12);p.size=size;if(avg)p.avg=avg;p.marginUSD=p.avg*size/p.leverage;
   p.steps.push({kind:'ADD',at:this.now(),qty,avg:p.avg});
   delete L.pending;L.lastReason=null;L.retryAfterAt=null;L.next=null;
