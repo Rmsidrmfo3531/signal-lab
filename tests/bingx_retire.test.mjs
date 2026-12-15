@@ -45,7 +45,7 @@ test('env: every BINGX_ line is removed, other lines and the file mode stay',()=
  assert.deepEqual(bingxEnvNames(fs.readFileSync(env,'utf8')),['BINGX_API_KEY','BINGX_API_SECRET','BINGX_TESTNET_API_KEY']);
  assert.deepEqual(stripBingxEnv(env),['BINGX_API_KEY','BINGX_API_SECRET','BINGX_TESTNET_API_KEY']);
  assert.equal(fs.readFileSync(env,'utf8'),'GATEIO_API_KEY=g\n# BINGX_API_KEY note\nSCALP_GATE_MODE=LIVE\n');
- assert.equal(fs.statSync(env).mode&0o777,0o600);
+ if(process.platform!=='win32')assert.equal(fs.statSync(env).mode&0o777,0o600); // Windows has no POSIX file modes
  assert.deepEqual(stripBingxEnv(env),[]);
  assert.deepEqual(stripBingxEnv(path.join(dir,'missing.env')),[]);
 });

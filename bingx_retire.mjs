@@ -138,7 +138,7 @@ export async function archiveBingxFiles(dir,{now=Date.now(),tar='tar'}={}){
  }
  for(const f of files)fs.rmSync(path.join(dir,f),{force:true});
  for(const f of sessions)fs.rmSync(path.join(dir,f),{force:true});
- return {archive:archive?path.relative(dir,archive):null,bytes,files,sessionsDeleted:sessions.length};
+ return {archive:archive?path.relative(dir,archive).split(path.sep).join('/'):null,bytes,files,sessionsDeleted:sessions.length};
 }
 
 function readMarker(file){try{return JSON.parse(fs.readFileSync(file,'utf8'))}catch{return null}}
