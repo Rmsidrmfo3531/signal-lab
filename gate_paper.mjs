@@ -31,6 +31,7 @@ export const GATE_PAPER_DEFAULTS=Object.freeze({
  entryChecksSec:Object.freeze([20,50,100]), // after each 5m close: new signals and the entry bar's open (the live scan takes 20-45 s)
  cutLagMs:2*3600000,    // the replay goes on from a saved point 2 hours back, so a check reads only the last hours
  cutStepMs:30*60000,
+ fxEveryMs:10*60000, // the won figures' rate, read again (the Dunamu bank rate moves by the minute)
 });
 /** Live skips that come from the real account's own money (its balance, margin reserve, day stop or a size too small for
  * it), not from the signal: the paper account has its own capital and day stop, so it still takes these signals. */
@@ -45,9 +46,12 @@ const r0=v=>Number.isFinite(v)?Math.round(v):null;
 function readJson(f,d){try{return JSON.parse(fs.readFileSync(f,'utf8'))}catch{return d}}
 function writeJson(f,v){const tmp=f+'.tmp';fs.writeFileSync(tmp,JSON.stringify(v));fs.renameSync(tmp,f)}
 
-/** KRW per USD from public reference-rate sources (no key), the first that answers: {rate, source, at} or null. */
-export async function fetchKrwPerUsd({fetchFn=globalThis.fetch,timeoutMs=10000,now=Date.now}={}){
+/** KRW per USD from public reference-rate sources (no key), the first that answers: {rate, source, at} or null.
+ * live (the won figures, user 2026-12-15 "실시간으로 바꿔줘"): the minute-by-minute bank rate (Dunamu, as on Korean finance
+ * pages) first, then the daily reference rates. */
+export async function fetchKrwPerUsd({fetchFn=globalThis.fetch,timeoutMs=10000,now=Date.now,live=false}={}){
  const sources=[
+  ...(live?[['dunamu','https://quotation-api-cdn.dunamu.com/v1/forex/recent?codes=FRX.KRWUSD',j=>Array.isArray(j)?j[0]?.basePrice:null]]:[]),
   ['open.er-api.com','https://open.er-api.com/v6/latest/USD',j=>j?.rates?.KRW],
   ['frankfurter.app','https://api.frankfurter.app/latest?from=USD&to=KRW',j=>j?.rates?.KRW],
  ];
@@ -109,7 +113,7 @@ export function paperBars(candles,samples,entries,endBar){
  * [[t, mark]] (the 5-second checks); entryOpens: key -> the open of an entry bar still forming; rates: Map symbol -> Gate
  * taker rate. cut / frozen: the saved point the replay goes on from and what was settled before it; cutAt: a new point.
  */
-export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},rates,capitalUSD,krwPerUsd,startedAt,end,now=end,dayStopPct=GATE_PAPER_DEFAULTS.dayStopPct,capitalKRW=null,manualCloses={},cut=null,frozen=null,cutAt=null}){
+export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},rates,capitalUSD,krwPerUsd,startKrwPerUsd=krwPerUsd,startedAt,end,now=end,dayStopPct=GATE_PAPER_DEFAULTS.dayStopPct,capitalKRW=null,manualCloses={},cut=null,frozen=null,cutAt=null}){
  const cfg=ladderReplayConfig(config,{name:'gate-paper'}),C0=replayCapitalUSD(cfg)??100,k=capitalUSD/C0;
  const sel=selectReplaySignals(signals,cfg,{maxSignals:GATE_PAPER_DEFAULTS.maxSignals});
  const held=new Set((cut?.open||[]).map(o=>paperPositionKey(o.sig)));
@@ -178,8 +182,9 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
    linePrice:v.linePrice,lineRoePct:v.lineRoePct,runner:v.runner,scalpScore:score,evidence:rec?.evidence??null,trend4h:u?.trend4h??null};
  };
  return {
-  asOf:end,capitalUSD:r2(capitalUSD),capitalKRW:capitalKRW??r0(capitalUSD*krwPerUsd),
-  equityUSD:usd(equity),equityKRW:(capitalKRW??r0(capitalUSD*krwPerUsd))+krw(realized+unreal),pnlUSD:usd(realized+unreal),pnlKRW:krw(realized+unreal),pnlPct:r2((realized+unreal)/C0*100),
+  asOf:end,capitalUSD:r2(capitalUSD),capitalKRW:capitalKRW??r0(capitalUSD*krwPerUsd),krwPerUsd,
+  // Every won figure at krwPerUsd (the latest rate): the start ₩ moved by the rate since the start, plus the P&L in won now.
+  equityUSD:usd(equity),equityKRW:r0((capitalKRW??capitalUSD*startKrwPerUsd)*krwPerUsd/startKrwPerUsd)+krw(realized+unreal),pnlUSD:usd(realized+unreal),pnlKRW:krw(realized+unreal),pnlPct:r2((realized+unreal)/C0*100),
   realizedUSD:usd(realized),realizedKRW:krw(realized),unrealizedUSD:usd(unreal),
   trades:closed.length,wins,winRate:closed.length?r2(wins/closed.length*100):null,
   // PF over every closed paper trade (null with no loss yet: the page shows ∞ when there are wins).
@@ -233,6 +238,14 @@ export class GatePaperAccount{
   this.state={...this.state,startedAt:this.now(),fx,capitalKRW:this.capitalKRW,capitalUSD:+(this.capitalKRW/fx.rate).toFixed(2),error:null};
   this.save();this.log(`[GATE_PAPER] 시작 ₩${this.capitalKRW.toLocaleString('en-US')} = $${this.state.capitalUSD} (1달러 ${fx.rate}원, ${fx.source})`);
   return true;
+ }
+ /** The won figures' rate (user 2026-12-15 "실시간으로 바꿔줘"): read again every fxEveryMs in the background, used by the next
+  * replay. Trading stays in dollars on the start capital; a failed read keeps the last rate. */
+ refreshFx(){
+  if(this.fixedRate||this.fxBusy||!this.state.startedAt)return;
+  const now=this.now();if(now-(this.fxTriedAt||0)<GATE_PAPER_DEFAULTS.fxEveryMs)return;
+  this.fxTriedAt=now;this.fxBusy=true;
+  void fetchKrwPerUsd({fetchFn:this.fetchFn,now:this.now,live:true}).then(fx=>{if(fx){this.state.fxLive=fx;this.save()}}).catch(()=>{}).finally(()=>{this.fxBusy=false});
  }
  /** New eligible scan-log rows since the start, kept in the account's own list (the log rotates; this list does not). */
  collect(end){
@@ -299,7 +312,7 @@ export class GatePaperAccount{
   const rates=new Map();
   for(const s of new Set(this.state.signals.map(x=>x.symbol))){const v=Number(this.market.rawContracts?.get?.(s)?.taker_fee_rate);if(v>0&&v<0.01)rates.set(s,v)}
   const r=paperRun({config:this.config(),signals:this.state.signals,bars:this.bars||new Map(),samples:this.samples,entryOpens:this.state.entryOpens,rates,
-   capitalUSD:this.state.capitalUSD,krwPerUsd:this.state.fx.rate,startedAt:this.state.startedAt,end,now,dayStopPct:GATE_PAPER_DEFAULTS.dayStopPct,
+   capitalUSD:this.state.capitalUSD,krwPerUsd:this.state.fxLive?.rate??this.state.fx.rate,startKrwPerUsd:this.state.fx.rate,startedAt:this.state.startedAt,end,now,dayStopPct:GATE_PAPER_DEFAULTS.dayStopPct,
    capitalKRW:this.state.capitalKRW,manualCloses:this.state.manualCloses,cut:this.state.cut??null,frozen:this.state.frozen??null,cutAt});
   const next=r._next;delete r._next;
   if(next&&next.cut&&!(next.cut.at<=(this.state.cut?.at??-Infinity))){
@@ -358,6 +371,7 @@ export class GatePaperAccount{
   */
  async check(){
   if(!this.enabled||this.running)return null;
+  this.refreshFx();
   const now=this.now(),end=Math.floor(now/BAR)*BAR,sec=(now-end)/1000;
   // Not started yet (a new account, or the FX read failed): the full tick starts it, tried once a minute.
   if(!this.state.startedAt){if(now-(this.startTriedAt||0)<60000)return null;this.startTriedAt=now;return this.tick()}
@@ -409,7 +423,7 @@ export class GatePaperAccount{
  status(){
   const s=this.state;
   return {venue:'GATEIO',kind:'PAPER',enabled:this.enabled,version:s.version,startedAt:s.startedAt,capitalKRW:s.capitalKRW,
-   fx:s.fx,capitalUSD:s.capitalUSD,lastRunAt:s.lastRunAt,error:s.error,result:s.result,
+   fx:s.fx,fxLive:s.fxLive??null,capitalUSD:s.capitalUSD,lastRunAt:s.lastRunAt,error:s.error,result:s.result,
    lastCheckAt:s.lastCheckAt??null,
    basis:'Gate 본넷 공개 시세 · 실계좌 Gate 단타와 같은 신호·조건 · 신호 봉이 닫힌 직후 5분봉 시가 체결 가정 · 보유 중엔 5초마다 Gate 표시가격으로 익절·추매·손절선 판단 · 실제 주문 없음'};
  }

@@ -33,7 +33,9 @@ export function paperSummaryHTML(s){
  const now=Date.now(),today=kstDay(now);
  const todays=(r?.recent||[]).filter(t=>fin(t.exitAt)&&kstDay(t.exitAt)===today);
  const tw=todays.filter(t=>t.pnlUSD>0).length,tNet=todays.reduce((a,t)=>a+(Number(t.pnlUSD)||0),0);
- const fx=s.fx?`1달러 ${Number(s.fx.rate).toLocaleString('ko-KR')}원 · ${esc(s.fx.source)} · ${esc(kst(s.fx.at))} 기준`:'';
+ // Start: the rate that fixed ₩10,000,000 in dollars. Now: the latest rate every won figure on the page uses.
+ const fx=s.fx?`시작 환율 1달러 ${Number(s.fx.rate).toLocaleString('ko-KR')}원`:'';
+ const lf=s.fxLive??s.fx,fxNow=lf?`1달러 ${Number(lf.rate).toLocaleString('ko-KR')}원 · ${esc(lf.source)} · ${esc(kst(lf.at))} 기준${s.fxLive?'':' (시작 환율)'}`:'';
  const pf=fin(r?.profitFactor)?Number(r.profitFactor).toFixed(2):r?.wins?'∞':'—';
  return `<div><span>누적 실현 손익 (수수료 반영)</span><strong class="${cls(r?.realizedUSD)}">${r?money(r.realizedUSD):'—'}</strong><small>${r&&fin(r.realizedKRW)?wonSigned(r.realizedKRW):''}</small></div>
  <div><span>미실현 손익 합계</span><strong class="${cls(r?.unrealizedUSD)}">${r?money(r.unrealizedUSD):'—'}</strong><small>보유 ${esc(r?.positions?.length??0)}건</small></div>
@@ -44,6 +46,7 @@ export function paperSummaryHTML(s){
  <div><span>PF</span><strong>${pf}</strong></div>
  <div><span>시작 잔고</span><strong>${won(s.capitalKRW)}</strong><small>${usd(s.capitalUSD)} · ${fx}</small></div>
  <div><span>현재 잔고 (가상)</span><strong>${r?usd(r.equityUSD):'—'}</strong><small>${r?won(r.equityKRW):'계산 중'}</small></div>
+ <div><span>원화 환율 (실시간)</span><strong>${lf?Number(lf.rate).toLocaleString('ko-KR')+'원':'—'}</strong><small>${fxNow}</small></div>
  <div><span>최대 낙폭</span><strong class="${cls(r?.maxDrawdownUSD)}">${fin(r?.maxDrawdownPct)?Number(r.maxDrawdownPct).toFixed(2)+'%':'—'}</strong><small>${r?money(r.maxDrawdownUSD):''}</small></div>`;
 }
 
@@ -181,7 +184,7 @@ async function refresh(){
   if($('navPaperMode'))$('navPaperMode').textContent=paperNavBadge(s);
  }catch{if(!root.innerHTML)root.innerHTML='<p class="empty-small">가상 매매 상태를 불러오지 못했습니다.</p>'}
 }
-const withLive=s=>s?.result&&lastLive?{...s,result:applyLiveMarks(s.result,lastLive,{krwPerUsd:s.fx?.rate})}:s;
+const withLive=s=>s?.result&&lastLive?{...s,result:applyLiveMarks(s.result,lastLive,{krwPerUsd:s.result.krwPerUsd??s.fxLive?.rate??s.fx?.rate})}:s;
 /** Every LIVE_MS while the page is open and a paper position is held: the marks, then 보유 중 and the tiles redrawn. */
 async function refreshLive(){
  const page=$('gatepaper');
