@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {applyPortfolioRules} from '../daily_backtest.mjs';
-import {gridPick,slotGridSpecs,slotGridBudgetRuns} from '../slot_grid.mjs';
+import {gridPick,slotGridSpecs,slotGridBudgetRuns,holdGridSpecs,HOLD_GRID} from '../slot_grid.mjs';
 
 const MIN=60_000,T0=Date.UTC(2025,0,1);
 function rnd(seed){let s=seed>>>0;return()=>{s=(s*1664525+1013904223)>>>0;return s/2**32}}
@@ -61,4 +61,15 @@ test('slotGridSpecs: the package first with every rule id unique, the base spec 
  assert.ok(ids.length>200);
  assert.ok(s[0].grid.some(g=>g.id==='g:3/2s3x100'));
  assert.ok(slotGridBudgetRuns().some(r=>r.key==='budget25'));
+});
+
+test('holdGridSpecs: one hold cap changed at a time, the package value left out, no cap past 24 hours', ()=>{
+ const B={slots:'3',budgetMult:1,steps:'2-2-4-6',fullStepLine:75,maxHoldMin:960};
+ const h=holdGridSpecs(B);
+ assert.equal(h.length,HOLD_GRID.maxHoldMin.length+HOLD_GRID.fullHoldMin.length+HOLD_GRID.runnerHoldMin.length);
+ assert.ok(!h.some(x=>x.params.maxHoldMin===960&&x.id.startsWith('g:hold')));
+ assert.ok(h.every(x=>x.group==='hold'&&x.grid.length===0&&(x.params.maxHoldMin??0)<=1440));
+ assert.equal(h.find(x=>x.id==='g:full0').params.fullHoldMin,0);
+ assert.equal(h.find(x=>x.id==='g:runner90').label,'러너 보유 1시간 30분');
+ assert.ok(slotGridSpecs(B).some(x=>x.id==='g:hold360'));
 });
