@@ -100,6 +100,26 @@ export function slotGridSpecs(B){
  ];
  for(const [id,label,params] of other)
   out.push(spec(id,`${label} (동시 3 · 추매 중 2)`,params,live.slice(1).map(([T,W])=>rule(`${id}|${T}/${W}`,`${label} · 동시 ${T} · 추매 중 ${W}`,capRule(T,W,3),{group:'withLadder',size:1}))));
+ out.push(...holdGridSpecs(B));
+ return out;
+}
+
+/** Hold-time settings (user 2026-12-15 "유지 시간도 따져서 얼마나 포지션을 유지하는 게 제일 최적일지도"): the whole-ladder
+ * cap (지금 16시간), the cap after the 4th fill (지금 4시간, from the last fill) and the runner's own cap after the partial
+ * take-profit (지금 2시간), one at a time, the rest as they are. 0 = no such cap (the 16-hour cap still holds). The replay
+ * reads bars to 25 hours after a signal, so no cap goes past 24 hours. */
+export const HOLD_GRID=Object.freeze({
+ maxHoldMin:Object.freeze([240,360,480,600,720,840,1080,1200,1440]),
+ fullHoldMin:Object.freeze([60,120,180,360,480,0]),
+ runnerHoldMin:Object.freeze([30,60,90,180,240,0]),
+});
+const hm=m=>m%60?`${Math.floor(m/60)?`${Math.floor(m/60)}시간 `:''}${m%60}분`:`${m/60}시간`;
+export function holdGridSpecs(B){
+ const spec=(id,label,params)=>({id,kind:'grid',group:'hold',label,type:'grid',detect:'base',params,filters:[],grid:[]});
+ const out=[];
+ for(const m of HOLD_GRID.maxHoldMin)if(m!==Number(B.maxHoldMin))out.push(spec(`g:hold${m}`,`최대 보유 ${hm(m)}`,{...B,maxHoldMin:m}));
+ for(const m of HOLD_GRID.fullHoldMin)out.push(spec(`g:full${m}`,m?`4단계 체결 후 보유 ${hm(m)}`:'4단계 체결 후 보유 제한 없음 (최대 보유만)',{...B,fullHoldMin:m}));
+ for(const m of HOLD_GRID.runnerHoldMin)out.push(spec(`g:runner${m}`,m?`러너 보유 ${hm(m)}`:'러너 보유 제한 없음 (최대 보유만)',{...B,runnerHoldMin:m}));
  return out;
 }
 

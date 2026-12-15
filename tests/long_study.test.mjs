@@ -471,6 +471,18 @@ test('the concurrency / sizing grid runs after part 1 and before part 2, resumes
   const again = await runLongStudy({get, payload, workDir: dir, now: now + H, onProgress: p => progress2.push(p)});
   assert.ok(!progress2.some(p => p.part === 'grid' && p.phase === 'REPLAY'));
   assert.deepEqual(again.slotGrid.rows, g.rows);
+  // The hold-time settings are in the grid's table, and a quarter saved before they joined gets only them replayed.
+  const holds = g.rows.filter(x => x.group === 'hold');
+  assert.ok(holds.length >= 20 && holds.some(x => x.id === 'g:hold480') && holds.some(x => x.id === 'g:full0') && holds.some(x => x.id === 'g:runner60'));
+  assert.ok(holds.some(x => JSON.stringify(x.all) !== JSON.stringify(base.all)), 'a hold cap changes the result');
+  const fg = path.join(dir, 'chunk-2026H1-g.json'), cg = JSON.parse(fs.readFileSync(fg, 'utf8'));
+  for (const x of holds) { delete cg.series[x.id]; delete cg.picked[x.id]; }
+  fs.writeFileSync(fg, JSON.stringify(cg));
+  const progress3 = [];
+  const filled = await runLongStudy({get, payload, workDir: dir, now: now + 2 * H, onProgress: p => progress3.push(p)});
+  assert.ok(progress3.some(p => p.part === 'grid' && p.phase === 'REPLAY'), 'the missing settings replayed');
+  assert.deepEqual(filled.slotGrid.rows, g.rows);
+  assert.ok(JSON.parse(fs.readFileSync(fg, 'utf8')).series['g:runner60'], 'saved with the quarter');
   // Off: no grid.
   const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'lsg2-'));
   const off = await runLongStudy({get, payload: {...payload, options: {...payload.options, slotGrid: false}}, workDir: dir2, now});

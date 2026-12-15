@@ -345,7 +345,12 @@ export function heldScoreSpecs(base){
  const B=baselineParams(base);
  return HELD_SCORE_SPECS.map(h=>({id:`h:${h.key}`,kind:'hold',dim:'heldScore',value:h.key,label:h.label,type:'add',detect:'base',params:B,filters:[],hold:{...h.hold}}));
 }
-const specConfig=(base,spec)=>{const c=studyConfig(base,spec.params);return spec.hold?{...c,heldScore:{min:spec.hold.min,mode:spec.hold.mode}}:c};
+// The hold-time grid's own caps (slot_grid.mjs holdGridSpecs): the cap after the 4th fill and the runner's cap, 0 = none.
+const holdCaps=(c,p)=>{const o={...c};
+ if(p?.fullHoldMin!=null&&Number.isFinite(Number(p.fullHoldMin)))o.fullStepMaxHoldMin=Number(p.fullHoldMin);
+ if(p?.runnerHoldMin!=null&&Number.isFinite(Number(p.runnerHoldMin)))o.runnerMaxHoldMin=Number(p.runnerHoldMin);
+ return o};
+const specConfig=(base,spec)=>{const c=holdCaps(studyConfig(base,spec.params),spec.params);return spec.hold?{...c,heldScore:{min:spec.hold.min,mode:spec.hold.mode}}:c};
 
 // ---- One chunk ---------------------------------------------------------------------------------------------------------------
 const GROUP_KEYS=['band','side','session','trend','btc','rank','move'];
@@ -852,6 +857,17 @@ export async function runLongStudy({get,payload,workDir,now=Date.now(),onProgres
    if(!r){
     r=await processChunk({...common,onProgress:p=>onProgress({...p,part:'grid'}),chunk:ch,specs:gSpecs,cacheDir:cacheDir(ch.id),exposure:[],budgetRuns:gRuns,dayStops:false,groups:false});
     writeJson(f,r);log('GRID',ch.id);
+   }else{
+    // A quarter saved before a setting joined the grid (the hold-time settings, 2026-12-15): only the missing settings
+    // are replayed on it, so every setting is measured on the same quarters.
+    const miss=gSpecs.filter(s=>s.id!=='base'&&!r.series?.[s.id]);
+    if(miss.length){
+     const add=await processChunk({...common,onProgress:p=>onProgress({...p,part:'grid'}),chunk:ch,specs:[gSpecs[0],...miss],cacheDir:cacheDir(ch.id),exposure:[],dayStops:false,groups:false});
+     const ids=new Set(miss.flatMap(s=>[s.id,...(s.grid||[]).map(g=>g.id)]));
+     r={...r,series:{...r.series,...Object.fromEntries(miss.map(s=>[s.id,add.series?.[s.id]]).filter(x=>x[1]))},
+      picked:{...(r.picked||{}),...Object.fromEntries(Object.entries(add.picked||{}).filter(([id])=>ids.has(id)))}};
+     writeJson(f,r);log('GRID_FILL',ch.id,miss.length);
+    }
    }
    gRes.push(r);
    report.slotGrid=slotGridReport({chunks:gRes,specs:gSpecs,runs:gRuns,O,C,meta:{quarters:chunks.length,done:gRes.length,at:Date.now()}});
@@ -923,7 +939,7 @@ export function slotGridReport({chunks,specs,runs,O,C,meta={}}){
    replayed:p[0],taken:p[1],skipped:p[0]-p[1],...view(x)}};
  const rows=[];
  for(const s of specs){
-  rows.push(row(s.id,s.label,'ladder',Number(s.params?.budgetMult)||1,null));
+  rows.push(row(s.id,s.label,s.group??'ladder',Number(s.params?.budgetMult)||1,null));
   for(const g of s.grid||[])rows.push(row(g.id,g.label,g.group,g.size,g.rule));
  }
  const expo=key=>{const days=[],stops=[];for(const c of chunks){if(c.exposure?.[key])days.push(...c.exposure[key]);if(c.stopDays?.[key])stops.push(...c.stopDays[key])}days.sort((p,q)=>p[0]-q[0]);return {days,stops}};
