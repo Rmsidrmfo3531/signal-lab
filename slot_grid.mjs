@@ -101,6 +101,7 @@ export function slotGridSpecs(B){
  for(const [id,label,params] of other)
   out.push(spec(id,`${label} (동시 3 · 추매 중 2)`,params,live.slice(1).map(([T,W])=>rule(`${id}|${T}/${W}`,`${label} · 동시 ${T} · 추매 중 ${W}`,capRule(T,W,3),{group:'withLadder',size:1}))));
  out.push(...holdGridSpecs(B));
+ out.push(...comboGridSpecs(B));
  return out;
 }
 
@@ -121,6 +122,22 @@ export function holdGridSpecs(B){
  for(const m of HOLD_GRID.fullHoldMin)out.push(spec(`g:full${m}`,m?`4단계 체결 후 보유 ${hm(m)}`:'4단계 체결 후 보유 제한 없음 (최대 보유만)',{...B,fullHoldMin:m}));
  for(const m of HOLD_GRID.runnerHoldMin)out.push(spec(`g:runner${m}`,m?`러너 보유 ${hm(m)}`:'러너 보유 제한 없음 (최대 보유만)',{...B,runnerHoldMin:m}));
  return out;
+}
+
+/** The combination check (user 2026-12-16 "함께 시험하기"): part 1's pick (first entry 2x, steps 4·2·4·6), the final line
+ * −60% after the 4th step and the 3-hour cap after the 4th fill were each better alone and never run together. Each pair, all
+ * three, all three with a 6-hour whole-ladder cap, and all three under the 4/2 · same side 3 caps. Backtest only. */
+export const COMBO_GRID=Object.freeze([
+ {id:'c:first2',label:'첫 진입 2배 (4·2·4·6)',change:{steps:'4-2-4-6'}},
+ {id:'c:first2+line60',label:'첫 진입 2배 + 최종선 −60%',change:{steps:'4-2-4-6',fullStepLine:60}},
+ {id:'c:first2+full180',label:'첫 진입 2배 + 4단계 후 보유 3시간',change:{steps:'4-2-4-6',fullHoldMin:180}},
+ {id:'c:line60+full180',label:'최종선 −60% + 4단계 후 보유 3시간',change:{fullStepLine:60,fullHoldMin:180}},
+ {id:'c:all3',label:'첫 진입 2배 + 최종선 −60% + 4단계 후 보유 3시간',change:{steps:'4-2-4-6',fullStepLine:60,fullHoldMin:180}},
+ {id:'c:all3+hold360',label:'위 3가지 + 최대 보유 6시간',change:{steps:'4-2-4-6',fullStepLine:60,fullHoldMin:180,maxHoldMin:360}},
+]);
+export function comboGridSpecs(B){
+ return COMBO_GRID.map(c=>({id:c.id,kind:'grid',group:'combo',label:c.label,type:'grid',detect:'base',params:{...B,...c.change},filters:[],
+  grid:c.id==='c:all3'?[{id:'c:all3|4/2s3',label:`${c.label} · 동시 4 · 추매 중 2 · 같은 방향 3`,rule:capRule(4,2,3),group:'combo',size:1}]:[]}));
 }
 
 /** The loss-budget entry caps (runExposureReplay's budgetPct) in place of the count caps: the package as it is, then each

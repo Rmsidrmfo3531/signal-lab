@@ -858,13 +858,13 @@ export async function runLongStudy({get,payload,workDir,now=Date.now(),onProgres
     r=await processChunk({...common,onProgress:p=>onProgress({...p,part:'grid'}),chunk:ch,specs:gSpecs,cacheDir:cacheDir(ch.id),exposure:[],budgetRuns:gRuns,dayStops:false,groups:false});
     writeJson(f,r);log('GRID',ch.id);
    }else{
-    // A quarter saved before a setting joined the grid (the hold-time settings, 2026-12-15): only the missing settings
+    // A quarter saved before a setting joined the grid (the hold-time settings 2026-12-15, the combinations 2026-12-16): only the missing settings
     // are replayed on it, so every setting is measured on the same quarters.
     const miss=gSpecs.filter(s=>s.id!=='base'&&!r.series?.[s.id]);
     if(miss.length){
      const add=await processChunk({...common,onProgress:p=>onProgress({...p,part:'grid'}),chunk:ch,specs:[gSpecs[0],...miss],cacheDir:cacheDir(ch.id),exposure:[],dayStops:false,groups:false});
      const ids=new Set(miss.flatMap(s=>[s.id,...(s.grid||[]).map(g=>g.id)]));
-     r={...r,series:{...r.series,...Object.fromEntries(miss.map(s=>[s.id,add.series?.[s.id]]).filter(x=>x[1]))},
+     r={...r,series:{...r.series,...Object.fromEntries([...ids].map(id=>[id,add.series?.[id]]).filter(x=>x[1]))},
       picked:{...(r.picked||{}),...Object.fromEntries(Object.entries(add.picked||{}).filter(([id])=>ids.has(id)))}};
      writeJson(f,r);log('GRID_FILL',ch.id,miss.length);
     }
