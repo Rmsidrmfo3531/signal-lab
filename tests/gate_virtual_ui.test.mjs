@@ -113,6 +113,19 @@ test('보유 중 is the testnet card with the paper figures, the last line and a
  assert.match(h,/<\/article>$/);
  const pending=m.paperOpenCardHTML({...pos,closeRequestedAt:now});
  assert.match(pending,/disabled>청산 예약됨 · 다음 5초 확인</);
+ // 남은 시간 badge right after "10배 교차 · Gate 가상", colored by how near the limit is (Sung 2026-12-15); not in the bottom row.
+ const capped={...pos,holdCapAt:now+(7*60+42)*60000+30000,holdCapMin:960,holdCapKind:'MAX',holdCapRuleMin:960};
+ const hb=m.paperOpenCardHTML(capped);
+ assert.match(hb,/10배 교차 · Gate 가상<\/span><span class="vp-badge gp-hold gp-hold-ok"[^>]*>⏱ 남은 시간 07:42<\/span>/);
+ assert.doesNotMatch(hb.slice(hb.indexOf('gp-foot')),/남은 시간/,'the bottom row has no 남은 시간');
+ assert.match(hb,/class="tn-close-actions gp-foot"><small class="muted">진입 [^<]*째 · 수수료 \$0\.85<\/small><button/);
+ assert.match(m.paperOpenCardHTML({...capped,holdCapAt:now+90*60000+30000}),/gp-hold-warn[^>]*>⏱ 남은 시간 01:30/);
+ assert.match(m.paperOpenCardHTML({...capped,holdCapAt:now+10*60000+5000,holdCapKind:'FULL_STEP',holdCapRuleMin:240}),/gp-hold-hot[^>]*>⏱ 남은 시간 00:10 · 4단계 기준/);
+ assert.doesNotMatch(h,/gp-hold/,'no badge without a limit');
+ // Runner (no more adds): 🏃 러너 (추매 끝) in the 추매 cell, as the Telegram summary.
+ const run=m.paperOpenCardHTML({...capped,filled:2,runner:{bePrice:100.2,peakPrice:101.5,trailPct:0.3}});
+ assert.match(run,/<span>추매<b>1차 \/ 최대 3차<\/b><small class="gp-runner">🏃 러너 \(추매 끝\)<\/small>/);
+ assert.doesNotMatch(hb,/gp-runner/);
  // An older result without the card fields still renders the simple card.
  assert.match(m.paperOpenCardHTML({symbol:'X',direction:'LONG',at:now,reason:'OPEN',steps:'1/4',marginUSD:1,pnlUSD:0,pnlKRW:0}),/Gate 가상/);
 });
