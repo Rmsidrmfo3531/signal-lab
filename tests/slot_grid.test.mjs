@@ -88,3 +88,19 @@ test('comboGridSpecs: part 1 pick, line −60% and 3 hours after step 4, togethe
  const ids=slotGridSpecs(B).flatMap(x=>[x.id,...x.grid.map(g=>g.id)]);
  assert.equal(new Set(ids).size,ids.length);
 });
+
+test('long-size check (user 2026-12-16 "그럼 롱은?"): long x with short 0.5, one ratio, each side alone; the replay config carries it',async()=>{
+ const {sideSizeGridSpecs,SIDE_SIZE_GRID,slotGridSpecs}=await import('../slot_grid.mjs');
+ const {studyConfig,baselineParams}=await import('../strategy_study.mjs');
+ const base={steps:[2,2,4,6],maxOpen:3,maxOpenWhenAdding:2,maxSameSide:3,sideMult:{SHORT:0.5},minScore:70,tpNetPct:0.8,partialPct:20,trailPct:0.3,maxHoldMin:960};
+ const B=baselineParams(base);
+ const specs=sideSizeGridSpecs(B);
+ assert.equal(specs.length,SIDE_SIZE_GRID.length);
+ assert.ok(slotGridSpecs(B).some(s=>s.id==='s:L150'),'the grid carries the long-size settings');
+ const cfg=id=>studyConfig(base,specs.find(s=>s.id===id).params);
+ assert.deepEqual(cfg('s:L150').sideMult,{SHORT:0.5,LONG:1.5});
+ assert.deepEqual(cfg('s:L100S100').sideMult,{SHORT:1,LONG:1});
+ assert.deepEqual(cfg('s:longOnly').sides,['LONG']);assert.deepEqual(cfg('s:shortOnly').sides,['SHORT']);
+ // The package itself is unchanged: no LONG multiplier, both sides.
+ const b=studyConfig(base,B);assert.deepEqual(b.sideMult,{SHORT:0.5});assert.deepEqual(b.sides,['LONG','SHORT']);
+});

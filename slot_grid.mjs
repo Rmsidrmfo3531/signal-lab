@@ -102,6 +102,7 @@ export function slotGridSpecs(B){
   out.push(spec(id,`${label} (동시 3 · 추매 중 2)`,params,live.slice(1).map(([T,W])=>rule(`${id}|${T}/${W}`,`${label} · 동시 ${T} · 추매 중 ${W}`,capRule(T,W,3),{group:'withLadder',size:1}))));
  out.push(...holdGridSpecs(B));
  out.push(...comboGridSpecs(B));
+ out.push(...sideSizeGridSpecs(B));
  return out;
 }
 
@@ -150,4 +151,22 @@ export function slotGridBudgetRuns(){
   out.push({key:`budget${p}live`,label:`손실 예산 ${p}% · 지금 종목 수 한도`,over:{},rule:{budgetPct:p}});
  }
  return out;
+}
+
+/** The long-size check (user 2026-12-16 "그럼 롱은? 롱은 결과가 달라져?", "지금 당장해줘 2부에 넣지 말고 왜냐면 둘 다 비슷하면
+ * 증거금도 똑같은 비율도 넣는 게 더 좋으니까"): the LONG budget multiplier with the SHORT one as it is (0.5), long and short at
+ * one ratio, and each side alone. The multiplier goes on the grade x session size before the 1 / capShare cap, as in the replay,
+ * so a high grade at 1.25x / 1.5x is clipped at that cap. Backtest only. */
+export const SIDE_SIZE_GRID=Object.freeze([
+ {id:'s:L50',label:'롱 0.5배 · 숏 0.5배 (같은 비율)',change:{longMult:0.5}},
+ {id:'s:L75',label:'롱 0.75배 · 숏 0.5배',change:{longMult:0.75}},
+ {id:'s:L125',label:'롱 1.25배 · 숏 0.5배',change:{longMult:1.25}},
+ {id:'s:L150',label:'롱 1.5배 · 숏 0.5배',change:{longMult:1.5}},
+ {id:'s:L75S75',label:'롱 0.75배 · 숏 0.75배 (같은 비율)',change:{longMult:0.75,shortMult:0.75}},
+ {id:'s:L100S100',label:'롱 1배 · 숏 1배 (같은 비율)',change:{longMult:1,shortMult:1}},
+ {id:'s:longOnly',label:'롱만 매매 (숏 끔)',change:{longOnly:true}},
+ {id:'s:shortOnly',label:'숏만 매매 (롱 끔)',change:{shortOnly:true}},
+]);
+export function sideSizeGridSpecs(B){
+ return SIDE_SIZE_GRID.map(c=>({id:c.id,kind:'grid',group:'sideSize',label:c.label,type:'grid',detect:'base',params:{...B,...c.change},filters:[],grid:[]}));
 }
