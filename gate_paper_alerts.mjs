@@ -46,6 +46,10 @@ export function paperAlertEvents(seen,result){
   // figure too, so that alone is no sign of a take.
   if(p.runner&&!prev.runner)events.push({type:'PARTIAL',key:k,position:p,amountUSD:fin(p.realizedOpenUSD)?+Number(p.realizedOpenUSD).toFixed(2):null});
  }
+ // An entry sent before that a later replay no longer holds and never closed (2026-12-15 JOEUSDT/LABUSDT: taken at one check,
+ // skipped at the next by the open-position limit): one correction, so the chat matches the page.
+ const now=new Set(closedKeys);
+ for(const k of Object.keys(seen.open)){if(next.open[k]||now.has(k)||was.has(k))continue;const [symbol,direction,at]=k.split('|');events.push({type:'VOID',key:k,position:{symbol,direction,at:Number(at)}})}
  next.closed=[...new Set([...closedKeys,...(seen.closed||[])])].slice(0,SEEN_CLOSED_MAX);
  return {events,seen:next};
 }
@@ -65,6 +69,7 @@ export function paperAlertText(ev,totals=null){
  if(ev.type==='ADD')return [`➕ ${head} ${side} 추매 ${x.filled}/${x.stepsPlanned}단계`,
   `평단 ${px(x.averageEntryPrice)} · 증거금 $${fin(x.openMarginUSD)?Number(x.openMarginUSD).toFixed(2):'—'}`,
   `익절 ${px(x.tpPrice)}${fin(x.nextAddPrice)?` · 다음 추매 ${px(x.nextAddPrice)}`:''}`,tail].join('\n');
+ if(ev.type==='VOID')return [`↩️ ${head} ${side} 진입 취소`,`${kst(x.at)} 진입 알림은 무효입니다 · 다시 계산한 결과 들어가지 않은 진입입니다 (동시 보유 한도 등)`,tail].join('\n');
  if(ev.type==='PARTIAL')return [`💰 ${head} ${side} 일부 익절${fin(ev.amountUSD)?` · 지금까지 확정 ${usd(ev.amountUSD)}`:''}`,
   `남은 수량은 트레일링${fin(x.runner?.bePrice)?` · 본전 ${px(x.runner.bePrice)}`:''}`,tail].join('\n');
  const pnl=Number(x.pnlUSD),icon=pnl>0?'✅':pnl<0?'❌':'➖';
