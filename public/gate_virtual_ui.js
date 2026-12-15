@@ -80,7 +80,7 @@ export function paperOpenCardHTML(t,{busy=false}={}){
  const card=scalpPositionCardHTML(p,{allowClose:false,venueLabel:'Gate 가상'});
  const pending=fin(t.closeRequestedAt);
  const cross=t.liveCross&&CROSS_KO[t.liveCross]?`<p class="live-line live-warn-text gp-cross">${esc(CROSS_KO[t.liveCross])}</p>`:'';
- const btn=`${cross}<div class="tn-close-actions"><small class="muted">진입 ${esc(when(t.at))} · ${esc(held(t.at,Date.now()))}째${fin(t.feeUSD)?` · 수수료 ${usd(t.feeUSD)}`:''}</small><button type="button" class="outline-btn small danger-btn" data-gate-paper-close="${esc(t.key)}" data-symbol="${esc(t.symbol)}" data-direction="${esc(t.direction)}"${pending||busy?' disabled':''}>${pending?'청산 예약됨 · 다음 5초 확인':busy?'청산 요청 중…':'전량 청산'}</button></div>`;
+ const btn=`${cross}<div class="tn-close-actions"><small class="muted">진입 ${esc(when(t.at))} · ${esc(held(t.at,Date.now()))}째${holdLine(t,Date.now())?' · '+esc(holdLine(t,Date.now())):''}${fin(t.feeUSD)?` · 수수료 ${usd(t.feeUSD)}`:''}</small><button type="button" class="outline-btn small danger-btn" data-gate-paper-close="${esc(t.key)}" data-symbol="${esc(t.symbol)}" data-direction="${esc(t.direction)}"${pending||busy?' disabled':''}>${pending?'청산 예약됨 · 다음 5초 확인':busy?'청산 요청 중…':'전량 청산'}</button></div>`;
  return card.replace(/\s*<\/article>\s*$/,`\n ${btn}\n </article>`);
 }
 
@@ -116,6 +116,16 @@ let gpPage=0,lastStatus=null,lastLive=null;
 const LIVE_MS=2000;
 const closeBusy=new Set();
 const when=t=>fin(t)?new Date(Number(t)).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'—';
+// 남은 시간 (Sung 2026-12-15 "차라리 남은 시간을 표시 하면 좋겠따 07:27 이런식으로"): as gate_paper_alerts paperHoldText, on the page's clock.
+export function holdLine(t,now=Date.now()){
+ const capAt=Number(t?.holdCapAt);
+ if(!(capAt>0))return null;
+ const m=Math.max(0,Math.floor((capAt-now)/60000)),hhmm=`${String(Math.floor(m/60)).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`;
+ const dur=x=>{x=Math.round(x);const h=Math.floor(x/60),r=x%60;return h?(r?`${h}시간 ${r}분`:`${h}시간`):`${r}분`};
+ const rule=Number(t.holdCapRuleMin)>0?dur(t.holdCapRuleMin):null;
+ const why=t.holdCapKind==='FULL_STEP'&&rule?` (마지막 추매 후 ${rule})`:t.holdCapKind==='RUNNER'&&rule?` (익절 후 남은 물량 ${rule})`:'';
+ return `남은 시간 ${hhmm}${why}`;
+}
 const held=(a,b)=>{const m=(b-a)/60000;return !(m>=0)?'—':m<90?Math.max(1,Math.round(m))+'분':m<48*60?(+(m/60).toFixed(1))+'시간':(+(m/1440).toFixed(1))+'일'};
 const GRADES=['S','A+','A','B+','B'];
 const scoreBadge=t=>{if(!fin(t.score)&&!t.grade)return '';const g=t.grade||'';const gc=GRADES.includes(g)?' grade-'+g.toLowerCase().replace('+','-plus'):'';

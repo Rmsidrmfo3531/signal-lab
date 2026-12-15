@@ -202,3 +202,33 @@ test('won figures at the latest rate (user 2026-12-15 "실시간으로 바꿔줘
  const b=mk();b.fetchFn=async()=>{throw Error('down')};
  assert.equal(b.status().fxLive.rate,1410,'kept on disk');
 });
+
+test('남은 보유 시간 (user 2026-12-15): each open position carries its time cap, shown on the card and in the hourly summary', async () => {
+ const {paperHoldText,paperSummaryText}=await import('../gate_paper_alerts.mjs');
+ const {holdLine}=await import('../public/gate_virtual_ui.js');
+ const {formatPositionsSummary}=await import('../account_alerts.mjs');
+ const close=start+2*H;
+ const f=fixture();
+ f.records.push(sig(close+20*S,close));
+ const a=f.mk();await a.tick();
+ f.set(close+20*S);await a.check();
+ await loop(f,a,close+60*S,()=>99.9);
+ const p=a.status().result.positions[0];
+ assert.ok(p,'held');
+ // The live Gate setting: 16 h from the entry while steps are left.
+ assert.equal(config.ladderMaxHoldMin,960);
+ assert.equal(p.holdCapMin,960);assert.equal(p.holdCapKind,'MAX');assert.equal(p.holdCapRuleMin,960);assert.equal(p.holdCapAt,p.at+960*60000);
+ // 남은 시간 as HH:MM until the limit (Sung "차라리 남은 시간을 표시 하면 좋겠따 07:27 이런식으로").
+ const now=p.holdCapAt-(7*60+27)*60000-30000;
+ assert.equal(paperHoldText(p,{now}),'07:27');
+ assert.match(holdLine(p,now),/^남은 시간 07:27$/);
+ assert.match(paperSummaryText({...a.status().result,positions:[p]},{now}),/⏱ 남은 시간 07:27/);
+ assert.equal(paperHoldText(p,{now:p.at+5*60000}),'15:55');
+ assert.equal(paperHoldText(p,{now:p.holdCapAt+60000}),'00:00','never below zero');
+ assert.equal(paperHoldText({...p,holdCapKind:'FULL_STEP',holdCapRuleMin:240},{now}),'07:27 (마지막 추매 후 4시간)');
+ assert.equal(holdLine({...p,holdCapKind:'RUNNER',holdCapRuleMin:120},now),'남은 시간 07:27 (익절 후 남은 물량 2시간)');
+ assert.equal(paperHoldText({...p,holdCapAt:null},{now}),null);
+ // The real account's summary rows carry no holdText, so its message is unchanged.
+ const row={symbol:'SOLUSDT',direction:'LONG',origin:'scalp',unrealized:1,roePct:1,margin:10,mark:100,avg:99};
+ assert.doesNotMatch(formatPositionsSummary([row],{layout:'stacked'}),/⏱/);
+});

@@ -154,6 +154,8 @@ export function formatPositionCellStacked(p){
   if(scTxt)lines.push(`🎯 단타 <b>${escHtml(scTxt)}</b>`);
   if(sm.reason)lines.push(`└ ${escHtml(sm.reason)}`);
  }
+ // Gate 가상 only (holdText, user 2026-12-15): 남은 시간 until the hold limit. Real-account rows never carry it.
+ if(typeof p?.holdText==='string'&&p.holdText)lines.push(`⏱ 남은 시간 ${escHtml(p.holdText)}`);
  const sl=p?.origin==='scalp'?p?.scalpLadder:null;
  if(sl){
   const fmtP=v=>Number.isFinite(Number(v))&&Number(v)>0?`$${+Number(v).toPrecision(5)}`:'—';
