@@ -31,7 +31,8 @@ export const GATE_PAPER_DEFAULTS=Object.freeze({
  entryChecksSec:Object.freeze([20,50,100]), // after each 5m close: new signals and the entry bar's open (the live scan takes 20-45 s)
  cutLagMs:2*3600000,    // the replay goes on from a saved point 2 hours back, so a check reads only the last hours
  cutStepMs:30*60000,
- fxEveryMs:10*60000, // the won figures' rate, read again (the Dunamu bank rate moves by the minute)
+ fxEveryMs:60000, // the won figures' rate, read again each minute from a minute-level source (user 2026-12-15 "다른 출처 넣기")
+ fxDailyEveryMs:10*60000, // ... and every 10 min while only a daily reference rate answers
 });
 /** Live skips that come from the real account's own money (its balance, margin reserve, day stop or a size too small for
  * it), not from the signal: the paper account has its own capital and day stop, so it still takes these signals. */
@@ -49,20 +50,33 @@ function writeJson(f,v){const tmp=f+'.tmp';fs.writeFileSync(tmp,JSON.stringify(v
 /** KRW per USD from public reference-rate sources (no key), the first that answers: {rate, source, at} or null.
  * live (the won figures, user 2026-12-15 "실시간으로 바꿔줘"): the minute-by-minute bank rate (Dunamu, as on Korean finance
  * pages) first, then the daily reference rates. */
+const fxNum=v=>v==null?NaN:Number(String(v).replace(/,/g,''));
+/** The minute-level USD/KRW sources (live: the paper's won figures), tried in order before the daily reference rates. */
+export const FX_LIVE_SOURCES=Object.freeze([
+ ['dunamu','https://quotation-api-cdn.dunamu.com/v1/forex/recent?codes=FRX.KRWUSD',j=>Array.isArray(j)?j[0]?.basePrice:null],
+ ['yahoo','https://query1.finance.yahoo.com/v8/finance/chart/KRW=X?interval=1m&range=1d',j=>j?.chart?.result?.[0]?.meta?.regularMarketPrice],
+ ['naver','https://api.stock.naver.com/marketindex/exchange/FX_USDKRW',j=>j?.exchangeInfo?.closePrice??j?.closePrice],
+ ['naver-m','https://m.stock.naver.com/front-api/marketIndex/productDetail?category=exchange&reutersCode=FX_USDKRW',j=>j?.result?.closePrice],
+]);
+const FX_BROWSER_UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
+/** USD/KRW: with live, the minute-level sources first (user 2026-12-15 "다른 출처 넣기"), then the daily reference rates.
+ * misses: which sources failed and why, so the report shows it. */
 export async function fetchKrwPerUsd({fetchFn=globalThis.fetch,timeoutMs=10000,now=Date.now,live=false}={}){
  const sources=[
-  ...(live?[['dunamu','https://quotation-api-cdn.dunamu.com/v1/forex/recent?codes=FRX.KRWUSD',j=>Array.isArray(j)?j[0]?.basePrice:null]]:[]),
-  ['open.er-api.com','https://open.er-api.com/v6/latest/USD',j=>j?.rates?.KRW],
-  ['frankfurter.app','https://api.frankfurter.app/latest?from=USD&to=KRW',j=>j?.rates?.KRW],
+  ...(live?FX_LIVE_SOURCES.map(x=>[...x,true]):[]),
+  ['open.er-api.com','https://open.er-api.com/v6/latest/USD',j=>j?.rates?.KRW,false],
+  ['frankfurter.app','https://api.frankfurter.app/latest?from=USD&to=KRW',j=>j?.rates?.KRW,false],
  ];
- for(const [source,url,pick] of sources){
+ const misses=[];
+ for(const [source,url,pick,browser] of sources){
   const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),timeoutMs);
   try{
-   const res=await fetchFn(url,{signal:ctrl.signal,headers:{'User-Agent':'SignalLab/1.0','Accept':'application/json'}});
-   if(!res?.ok)continue;
-   const rate=Number(pick(await res.json()));
-   if(rate>500&&rate<5000)return {rate:+rate.toFixed(2),source,at:now()};
-  }catch{}finally{clearTimeout(timer)}
+   const res=await fetchFn(url,{signal:ctrl.signal,headers:{'User-Agent':browser?FX_BROWSER_UA:'SignalLab/1.0','Accept':'application/json'}});
+   if(!res?.ok){misses.push({source,why:`HTTP ${res?.status??'?'}`});continue}
+   const rate=fxNum(pick(await res.json()));
+   if(rate>500&&rate<5000)return {rate:+rate.toFixed(2),source,at:now(),...(misses.length?{misses}:{})};
+   misses.push({source,why:'NO_RATE'});
+  }catch(e){misses.push({source,why:e?.name==='AbortError'?'TIMEOUT':String(e?.code||e?.message||'ERROR').slice(0,60)})}finally{clearTimeout(timer)}
  }
  return null;
 }
@@ -244,7 +258,8 @@ export class GatePaperAccount{
   * replay. Trading stays in dollars on the start capital; a failed read keeps the last rate. */
  refreshFx(){
   if(this.fixedRate||this.fxBusy||!this.state.startedAt)return;
-  const now=this.now();if(now-(this.fxTriedAt||0)<GATE_PAPER_DEFAULTS.fxEveryMs)return;
+  const now=this.now(),daily=!this.state.fxLive||['open.er-api.com','frankfurter.app'].includes(this.state.fxLive.source);
+  if(now-(this.fxTriedAt||0)<(daily?GATE_PAPER_DEFAULTS.fxDailyEveryMs:GATE_PAPER_DEFAULTS.fxEveryMs))return;
   this.fxTriedAt=now;this.fxBusy=true;
   void fetchKrwPerUsd({fetchFn:this.fetchFn,now:this.now,live:true}).then(fx=>{if(fx){this.state.fxLive=fx;this.save()}}).catch(()=>{}).finally(()=>{this.fxBusy=false});
  }
