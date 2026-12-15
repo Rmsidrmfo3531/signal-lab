@@ -253,3 +253,27 @@ test('minute-level USD/KRW sources (user 2026-12-15 "다른 출처 넣기"): tri
  const s2=await fetchKrwPerUsd({fetchFn:async url=>({ok:true,json:async()=>url.includes('er-api')?body.er:{}})});
  assert.equal(s2.source,'open.er-api.com');
 });
+
+test('held positions whose prices stop just before a new entry still count for the open-position limit (2026-12-15 JOEUSDT/LABUSDT); a dropped entry gets one correction alert', async () => {
+ const {paperRun}=await import('../gate_paper.mjs');
+ const {paperAlertEvents,paperAlertText}=await import('../gate_paper_alerts.mjs');
+ const end=Date.parse('2026-12-15T09:05:00Z');
+ const s=(symbol,close)=>({kind:'MOVE_REVERSAL',at:close+20*S,barAt:close,entered:true,symbol,score:{score:85},plan:{entry:100},direction:'LONG'});
+ const syms=['AAAUSDT','BBBUSDT','CCCUSDT','DDDUSDT'];
+ const signals=[s('AAAUSDT',end-2*H),s('BBBUSDT',end-H),s('CCCUSDT',end-30*60*S),s('DDDUSDT',end)];
+ const bars=new Map(),rates=new Map();
+ for(const x of syms){const l=[];for(let t=end-6*H;t<end;t+=BAR)l.push({t,o:100,h:100.05,l:99.95,c:100});bars.set(x,l);rates.set(x,0.0005)}
+ const entryOpens={[`DDDUSDT|LONG|${end}`]:100};
+ const run=samples=>paperRun({config,signals,bars,samples,entryOpens,rates,capitalUSD:7544,krwPerUsd:1330,startedAt:end-3*H,end,now:end+20*S});
+ // Three held (the live limit is 3): the 4th entry is skipped whether or not the held coins have a price past its moment.
+ const before=run(new Map());
+ const after=run(new Map(syms.slice(0,3).map(x=>[x,[[end+5*S,100]]])));
+ for(const r of [before,after]){assert.deepEqual(r.positions.map(p=>p.symbol).sort(),syms.slice(0,3));assert.equal(r.skipped.MAX_OPEN_POSITIONS,1)}
+ // An entry alerted before and gone from a later replay without a close: one correction.
+ const k=`DDDUSDT|LONG|${end}`;
+ const {events}=paperAlertEvents({open:{[k]:{filled:1,runner:false}},closed:[]},after);
+ const v=events.filter(e=>e.type==='VOID');assert.equal(v.length,1);assert.equal(v[0].key,k);
+ assert.match(paperAlertText(v[0]),/DDDUSDT 롱 진입 취소/);assert.match(paperAlertText(v[0]),/실제 주문 없음/);
+ // A close is still a close, not a correction.
+ assert.equal(paperAlertEvents({open:{[k]:{filled:1}},closed:[]},{positions:[],recent:[{symbol:'DDDUSDT',direction:'LONG',at:end,exitAt:end+H,pnlUSD:1}]}).events[0].type,'CLOSE');
+});

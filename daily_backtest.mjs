@@ -778,7 +778,7 @@ const mtmOf=(st,s)=>s.realized-s.feeUSD-s.fundingUSD+st.dir*(s.close-s.avg)*s.qt
  *   over its start value, so the limit keeps the same ratio to the trade sizes as on the real account.
  * Budget and pause read what was known at the open T of the decision's bar: a trade that closes in that bar is still open
  * there with its state before it; D = today's (KST) closed trades closed before T. */
-export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=null,now=Date.now(),barsFor=null,configForSignal=null,seed=null,cutAt=null}={}){
+export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=null,now=Date.now(),barsFor=null,configForSignal=null,seed=null,cutAt=null,heldOpenRows=false}={}){
  const C=pos(capitalUSD)??replayCapitalUSD(cfg)??REPLAY_BASE_BUDGET_USD;
  // The candidates in time order; each one's stepper (and its bars) is made only when it is the next one to decide (memory,
  // 2026-12-09: before, every signal's stepper was made up front). A signal without a stepper is skipped exactly as before
@@ -828,7 +828,10 @@ export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=n
  };
  // A closed trade keeps its row and its stepper's scalars (the budget reads them while it is still open at T); its bars go.
  const close=(tr,r)=>{if(r.open&&r.exitAt<now-30*MIN)r.reason='DATA_END';tr.row=r;closedNet+=r.net;tr.st.release?.()};
- const view=tr=>tr.row??{symbol:tr.st.sig.symbol,direction:tr.st.sig.direction,at:tr.st.at,exitAt:Infinity,fillTimes:tr.st.fillTimes(),runnerAt:tr.st.runnerAt(),net:NaN};
+ // heldOpenRows (Gate 가상 only, 2026-12-15 JOEUSDT/LABUSDT): a trade still held whose prices simply stop at the last check
+ // (open, not DATA_END) stays held for the entry rules; else a new entry at a moment past its last price saw it as gone.
+ const view=tr=>tr.row?(heldOpenRows&&tr.row.open&&tr.row.reason!=='DATA_END'?{...tr.row,exitAt:Infinity}:tr.row)
+  :{symbol:tr.st.sig.symbol,direction:tr.st.sig.direction,at:tr.st.at,exitAt:Infinity,fillTimes:tr.st.fillTimes(),runnerAt:tr.st.runnerAt(),net:NaN};
  // Known at T: closed (not an open-at-end row) with its exit bar over by T, today (KST).
  const dayLossAt=T=>{const day=kstDay(T);let net=0;for(const tr of trades){const r=tr.row;if(r&&!r.open&&knownAt(r)<=T&&kstDay(r.exitAt)===day)net+=r.net}return Math.max(0,-net)};
  const openAt=(T,t)=>trades.filter(tr=>(tr.st?tr.st.at:tr.row.at)<=t&&(!tr.row||knownAt(tr.row)>T));

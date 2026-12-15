@@ -29,10 +29,12 @@ test('first run records and sends nothing; then a new position, an add, a partia
  assert.deepEqual(events, [], 'a close is sent once');
 });
 
-test('a trade opened and closed between two runs still gets its close; a position the replay dropped goes quietly', () => {
+test('a trade opened and closed between two runs still gets its close; a position the replay dropped gets one correction (2026-12-15, was quiet)', () => {
  let {seen}=paperAlertEvents(null,{positions:[pos()],recent:[]});
- const {events}=paperAlertEvents(seen,{positions:[],recent:[closed({symbol:'XRPUSDT',at:5000})]});
- assert.deepEqual(events.map(e=>[e.type,e.key,e.alerted]), [['CLOSE','XRPUSDT|LONG|5000',false]]);
+ const p=pos(),k=`${p.symbol}|${p.direction}|${p.at}`;
+ const r=paperAlertEvents(seen,{positions:[],recent:[closed({symbol:'XRPUSDT',at:5000})]});
+ assert.deepEqual(r.events.map(e=>[e.type,e.key]), [['CLOSE','XRPUSDT|LONG|5000'],['VOID',k]]);
+ assert.equal(paperAlertEvents(r.seen,{positions:[],recent:[closed({symbol:'XRPUSDT',at:5000})]}).events.length,0,'once');
 });
 
 test('texts say 가상 first and 실제 주문 없음 last, never a summary; long bursts are capped', () => {
