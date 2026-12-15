@@ -1095,7 +1095,43 @@ export function scalpScanStatusHTML(s,{now=Date.now()}={}){
 }
 
 /** One open scalp position as a card next to the signal cards (badge 단타). */
-export function scalpPositionCardHTML(p,{allowClose=false,budget=null,venueLabel='BingX'}={}){
+/**
+ * 보유 시간 제한까지 남은 시간 (Sung 2026-12-15 "남은 시간을 표시 하면 좋겠따 07:27 이런식으로", "10배 교차 … 옆에 표시해주고 잘 보이게
+ * 색이라도 넣어줘", "테스트넷이든 실계좌든 … 모두 적용해줘야지 똑같이"): the time the position is closed for time at the latest.
+ * p.holdCap {at, kind, ruleMin} (Gate 가상), else the ladder view's closeBy (16 h from the entry, or the full-step cap) and the
+ * runner's own time limit, whichever comes first. Display only.
+ */
+export function scalpHoldCap(p){
+ if(p?.holdCap&&fin(p.holdCap.at))return {at:Number(p.holdCap.at),kind:p.holdCap.kind||'MAX',ruleMin:fin(p.holdCap.ruleMin)?Number(p.holdCap.ruleMin):null};
+ const lv=p?.management==='TRADER_LADDER'?p.ladderView:null;
+ if(!lv)return null;
+ let at=fin(lv.closeBy)?Number(lv.closeBy):Infinity,kind=lv.closeByFullStep?'FULL_STEP':'MAX',ruleMin=lv.closeByFullStep?null:(fin(lv.maxHoldMin)?Number(lv.maxHoldMin):null);
+ const r=lv.runner;
+ if(r&&fin(r.at)&&Number(r.maxHoldMin)>0){const ra=Number(r.at)+Number(r.maxHoldMin)*60000;if(ra<at){at=ra;kind='RUNNER';ruleMin=Number(r.maxHoldMin)}}
+ return Number.isFinite(at)?{at,kind,ruleMin}:null;
+}
+const holdHHMM=ms=>{const m=Math.max(0,Math.floor(ms/60000));return `${String(Math.floor(m/60)).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`};
+const holdDur=x=>{x=Math.round(x);const h=Math.floor(x/60),r=x%60;return h?(r?`${h}시간 ${r}분`:`${h}시간`):`${r}분`};
+/** Runner (no more adds): "🏃 러너 (추매 끝)" in the 추매 cell, as the Telegram summary (Sung 2026-12-15). */
+function scalpAddsRunner(html,runner){return runner?html.replace(/(<span>추매<b>[^<]*<\/b>)/,'$1<small class="gp-runner">🏃 러너 (추매 끝)</small>'):html}
+/** The card's bottom row: 진입 time and how long held on the left, the close button (if any) on the right, centred on one line. */
+function scalpCardFoot(p,footer,closeBtn){
+ if(!footer)return closeBtn;
+ const at=Number(p.openedAt??p.createdAt),info=at>0?`<small class="muted">진입 ${esc(tnWhen(at))} · ${esc(lsHeld(Date.now()-at))}째</small>`:'';
+ if(!info&&!closeBtn)return '';
+ const btn=closeBtn?closeBtn.replace(/^<div class="tn-close-actions">/,'').replace(/<\/div>$/,''):'';
+ return `<div class="tn-close-actions gp-foot">${info}${btn}</div>`;
+}
+/** The header badge: green, amber under 2 h, red under 30 min; the basis named when it is not the cap from the entry. */
+export function scalpHoldBadgeHTML(p,now=Date.now()){
+ const cap=scalpHoldCap(p);if(!cap)return '';
+ const left=cap.at-now,m=left/60000,tone=m<30?'hot':m<120?'warn':'ok';
+ const basis=cap.kind==='FULL_STEP'?' · 4단계 기준':cap.kind==='RUNNER'?' · 러너 기준':'';
+ const rule=cap.ruleMin?holdDur(cap.ruleMin):null;
+ const why=cap.kind==='FULL_STEP'?`4단계 다 채움 · 마지막 추매 후${rule?' '+rule:''}`:cap.kind==='RUNNER'?`익절 후 남은 물량${rule?' '+rule:''}`:`진입 후${rule?' '+rule:''}`;
+ return `<span class="vp-badge gp-hold gp-hold-${tone}" title="${esc(why)} · 이 시간이 지나면 보유 시간 제한으로 정리 (${esc(tnWhen(cap.at))})">⏱ 남은 시간 ${holdHHMM(left)}${basis}</span>`;
+}
+export function scalpPositionCardHTML(p,{allowClose=false,budget=null,venueLabel='BingX',footer=true}={}){
  const px=v=>fin(v)?esc(+Number(v).toPrecision(6)):'—';
  const tgt=(p.targets||[]).map((t,i)=>p.parts?.[i]>0?`<i class="tn-tp${p.tpDone?.[i]?' paper-profit':''}">${px(t)}</i>`:null).filter(Boolean).join(' · ')||'—'; // <i>: the card styles every <span> as a cell
  const sc=tnScaleOf(p,budget);
@@ -1127,16 +1163,16 @@ export function scalpPositionCardHTML(p,{allowClose=false,budget=null,venueLabel
  const entryChips=!hasCustomWhy&&p.scalpScore?.breakdown?liveScalpReasonHTML(p,{}):'';
  const entryWhyLine=!hasCustomWhy&&(entrySummary||entryChips)?`<p class="copy-rules tn-zone tn-entry-why">진입 이유 · ${entrySummary?`<b>${esc(entrySummary)}</b>`:''}${entrySummary&&entryChips?' · ':''}${entryChips}</p>`:'';
  return `<article class="paper-trade live-position tn-scalp-card${status?' live-warn':''}">
- <header><b>${esc(p.symbol)}</b>${p.trigger==='BOX_RETEST'||p.trigger==='CRIME_RADAR'||p.trigger==='PUMP_ALERT'||p.trigger==='PUMP_FADE_QUICK'||p.trigger==='SWEEP_DIV'||p.kind==='ZONE_REVERSAL'||p.kind==='SWEEP_DIV'?scalpBadge(p.kind,p.trigger,p.pumpQuick?.holdMin):''}${side(p.direction||'LONG')}${runnerBadge}${scoreBadge}${scaleBadge}${ofJump}<span>${fin(p.leverage)?esc(p.leverage)+'배 교차':'배율 —'} · ${esc(venueLabel)}</span>${status?`<span class="live-state s-${esc(status)}">${esc(LIVE_STATUS[status]??status)}</span>`:''}</header>
+ <header><b>${esc(p.symbol)}</b>${p.trigger==='BOX_RETEST'||p.trigger==='CRIME_RADAR'||p.trigger==='PUMP_ALERT'||p.trigger==='PUMP_FADE_QUICK'||p.trigger==='SWEEP_DIV'||p.kind==='ZONE_REVERSAL'||p.kind==='SWEEP_DIV'?scalpBadge(p.kind,p.trigger,p.pumpQuick?.holdMin):''}${side(p.direction||'LONG')}${runnerBadge}${scoreBadge}${scaleBadge}${ofJump}<span>${fin(p.leverage)?esc(p.leverage)+'배 교차':'배율 —'} · ${esc(venueLabel)}</span>${scalpHoldBadgeHTML(p)}${status?`<span class="live-state s-${esc(status)}">${esc(LIVE_STATUS[status]??status)}</span>`:''}</header>
  <div class="paper-trade-values live-values">
-  ${positionMetricsHTML(details)}
+  ${scalpAddsRunner(positionMetricsHTML(details),runner)}
   ${lv?(runner?`<span>본전 스탑<b>${px(runner.bePrice)}</b><small>반익절 완료 · 추매 종료</small></span>
   <span class="tp-cell">트레일링 청산<b>${fin(trailPx)?px(trailPx):'—'}</b><small>${fin(runner.peakPrice)?`${isShort?'저점':'고점'} ${px(runner.peakPrice)} 대비 ${esc(runner.trailPct)}%`:`${esc(runner.trailPct)}% 추적`}</small></span>`:`<span class="tp-cell">익절<b>${px(lv.tpPrice)}</b><small>평단 +${esc(lv.tpNetPct)}% (수수료 뺀)</small></span>
   ${fin(nextAdd)&&Number(nextAdd)>0?`<span>다음 추매<b>${px(nextAdd)}</b></span>`:''}${fin(lv.finalLinePrice)?`<span>마지막 선<b>${px(lv.finalLinePrice)}</b>${fin(lv.finalLineRoePct)?`<small>−${esc(lv.finalLineRoePct)}% ROE (비상 손절)</small>`:''}</span>`:''}`):`${p.stopLossEnabled===false?'<span>자동 손절<b>없음</b></span>':`<span>손절가<b>${px(p.stop)}</b>${p.breakevenMoved?'<small>1차 목표 뒤 본전</small>':''}</span>`}
   <span class="tp-cell">목표<b>${tgt}</b></span>
   <span>${p.stopLossEnabled===false?'한도 계산 위험':'위험'}<b>${tnUsd(riskVal)}</b></span>`}
  </div>${p.sweepDiv?(()=>{const sw=p.sweepDiv,tierKo=sw.tier==='TOP'?'⭐ 최우수':sw.tier==='STRONG'?'✅ 우수':'✅ 유효',emaKo=sw.belowEma200===true?'EMA200 아래 하락추세':sw.belowEma200===false?'EMA200 위':'';return `<p class="copy-rules tn-zone">스윕·다이버전스 · ${esc(sw.tfLabel||'4H')} ${tierKo}${emaKo?` · ${emaKo}`:''}${fin(sw.rsiPrev)&&fin(sw.rsiNow)?` · RSI ${esc(sw.rsiPrev)}→${esc(sw.rsiNow)}`:''}${fin(sw.sweepLevel)?` · 기준선 ${px(sw.sweepLevel)}`:''}${fin(sw.riskPct)?` · 손절 +${esc(Number(sw.riskPct).toFixed(2))}%`:''} · 2R 고정 익절</p>`})():''}${p.twoPct?(()=>{const sh=p.direction==='SHORT',tpLbl=p.twoPct.tpSource==='ATH_BREAKOUT_RR'?'신고점 돌파 목표':p.twoPct.tpSource==='ATL_BREAKDOWN_RR'?'신저점 이탈 목표':sh?'일봉(1D) 지지':'일봉(1D) 저항';return `<p class="copy-rules tn-zone">15m 2% 매매법 · 기준 ${sh?'음봉':'양봉'} ${fin(p.twoPct.baseCandle?.bodyPct)?`${sh?'−':'+'}${esc(Number(p.twoPct.baseCandle.bodyPct).toFixed(1))}%`:'—'}${fin(p.twoPct.stopDistPct)?` · ${sh?'윗꼬리':'아래꼬리'} 손절 ${sh?'+':'−'}${esc(Number(p.twoPct.stopDistPct).toFixed(2))}%`:''} · ${tpLbl}${fin(p.twoPct.netRR)?` · 손익비 1:${esc(Number(p.twoPct.netRR).toFixed(2))}`:''}</p>`})():''}${p.kind==='ZONE_REVERSAL'&&p.zone?.tf?`<p class="copy-rules tn-zone">매물대 반전 · ${esc(String(p.zone.tf).toUpperCase())} 매물대 ${px(p.zone.low)}~${px(p.zone.high)}${fin(p.zone.sharePct)?` · 거래량 ${esc(Number(p.zone.sharePct).toFixed(1))}% · ${esc(p.zone.rank)}위`:''}${fin(p.zone.distPct)&&p.zone.distPct>0?` · ${esc(Number(p.zone.distPct).toFixed(2))}% 거리`:''}</p>`:''}${entryWhyLine}
- ${allowClose&&!p.marketExitPending&&p.status==='OPEN'&&p.size>0&&p.id?testnetCloseButton('scalp',p.id,p):''}
+ ${scalpCardFoot(p,footer,allowClose&&!p.marketExitPending&&p.status==='OPEN'&&p.size>0&&p.id?testnetCloseButton('scalp',p.id,p):'')}
  </article>`;
 }
 
