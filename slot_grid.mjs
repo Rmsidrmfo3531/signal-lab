@@ -1,0 +1,116 @@
+// Concurrency / sizing grid of the multi-year study (user 2026-12-15 "추매중일 때 동시 2종목 하면 너무 순환이 없지 않나",
+// "먼저 돌리기", "최대한 경우의 수를 생각해서 알려줘 정말 생각할 수 있는 최대한의 경우의 수"). Backtest only: nothing live
+// reads this. Each ladder replay (one per size / line / step set) is picked again under many entry rules, so the grid costs
+// a few replays and a few hundred cheap picks per quarter.
+import {kstDay} from './long_backtest.mjs';
+
+const MIN=60_000;
+
+/**
+ * The trades an entry rule takes from replayed rows, the same as daily_backtest's applyPortfolioRules (portfolioSkipReason)
+ * with the rule's limits in place of the package's, plus:
+ *  maxOpen (0 = none), whenAdding (cap while a ladder is adding; 0 = none), deepStep (the fill that makes a ladder "adding",
+ *  2 = the package), maxSameSide (0 = none, also lowered to whenAdding while adding, as the package), maxLong / maxShort (per
+ *  side, also lowered while adding), runnersCount (a runner keeps its slot), priority 'score' (signals of the same bar by
+ *  score, highest first; else their order), and the package's loss cooldown / daily losses per coin (cfg).
+ * Kept linear: the open trades only, losses per coin as they close.
+ * @param {Array<object>} rows replayed trades ({symbol, direction, at, exitAt, fillTimes, runnerAt, net, open, score?})
+ * @param {object} rule
+ * @param {object} cfg the replay config (symbolLossCooldownMin, symbolDailyMaxLosses)
+ */
+export function gridPick(rows,rule,cfg={}){
+ const prio=rule.priority==='score';
+ const idx=rows.map((r,i)=>[r,i]);
+ idx.sort((a,b)=>a[0].at-b[0].at||(prio?(Number(b[0].score)||0)-(Number(a[0].score)||0):0)||a[1]-b[1]);
+ const maxOpen=Number(rule.maxOpen)||0,deepCap=Number(rule.whenAdding)||0,deepStep=Math.max(1,Number(rule.deepStep)||2);
+ const maxSide=Number(rule.maxSameSide)||0,maxL=Number(rule.maxLong)||0,maxS=Number(rule.maxShort)||0,runners=Boolean(rule.runnersCount);
+ const coolMin=Number(cfg.symbolLossCooldownMin)||0,maxDay=Number(cfg.symbolDailyMaxLosses)||0;
+ const taken=[],losses=new Map();let open=[];
+ for(const [r] of idx){
+  const t=r.at;
+  if(open.length){
+   const keep=[];
+   for(const x of open){if(t<x.exitAt){keep.push(x);continue}
+    if(!x.open&&x.net<0){let l=losses.get(x.symbol);if(!l){l=[];losses.set(x.symbol,l)}l.push(x.exitAt)}}
+   open=keep;
+  }
+  if(open.some(x=>x.symbol===r.symbol))continue;
+  const active=runners?open:open.filter(x=>!(x.runnerAt!=null&&x.runnerAt<=t));
+  const deep=active.some(x=>Array.isArray(x.fillTimes)&&x.fillTimes.length>=deepStep&&x.fillTimes[deepStep-1]<=t);
+  const cap=v=>deep&&deepCap>0?Math.min(v,deepCap):v;
+  if(maxOpen>0&&active.length>=cap(maxOpen))continue;
+  const same=active.filter(x=>x.direction===r.direction).length;
+  if(maxSide>0&&same>=cap(maxSide))continue;
+  const sideMax=r.direction==='LONG'?maxL:maxS;
+  if(sideMax>0&&same>=cap(sideMax))continue;
+  if(coolMin>0||maxDay>0){
+   const l=losses.get(r.symbol);
+   if(l&&l.length){
+    const day=kstDay(t);let dayLosses=0,last=0;
+    for(const e of l){if(e>t)continue;if(kstDay(e)===day)dayLosses++;if(e>last)last=e}
+    if(maxDay>0&&dayLosses>=maxDay)continue;
+    if(coolMin>0&&last>0&&t-last<coolMin*MIN)continue;
+   }
+  }
+  taken.push(r);open.push(r);
+ }
+ return taken;
+}
+
+const SIZES=[1,0.85,0.75,0.6,0.5];
+const sizeTag=z=>`${Math.round(z*100)}`;
+const sizeLabel=z=>z===1?'크기 1배':`크기 ${z}배`;
+/** The rule of a total cap T and an adding cap W, same side at most min(3, T) (the package) or T. */
+const capRule=(T,W,side)=>({maxOpen:T,whenAdding:W,deepStep:2,maxSameSide:side});
+
+/**
+ * The grid's replay settings (each a long-study spec with its rules in .grid) from the package's params B.
+ * The base spec is the package (3 at once, 2 while adding, size 1) and carries the size-1 rules.
+ */
+export function slotGridSpecs(B){
+ const out=[];
+ const spec=(id,label,params,grid)=>({id,kind:'grid',label,type:'grid',detect:'base',params,filters:[],grid});
+ const rule=(id,label,r,extra={})=>({id,label,rule:r,...extra});
+ const pairs=[];for(let T=2;T<=6;T++)for(let W=1;W<=Math.min(T,5);W++)pairs.push([T,W]);
+ const live=[[3,2],[4,3],[5,3]];
+ for(const z of SIZES){
+  const g=[],zt=sizeTag(z),zl=sizeLabel(z);
+  for(const [T,W] of pairs){
+   const sides=[...new Set([Math.min(3,T),T])];
+   for(const S of sides){
+    const sl=S===T?(T>3?' · 같은 방향 제한 없음':''):' · 같은 방향 3';
+    g.push(rule(`g:${T}/${W}s${S}x${zt}`,`동시 ${T} · 추매 중 ${W}${sl} · ${zl}`,capRule(T,W,S),{group:'caps',size:z}));
+   }
+  }
+  if(z>=0.75)for(const [T,W] of [[3,2],[4,2],[4,3],[5,3]])for(const d of [3,4])
+   g.push(rule(`g:${T}/${W}d${d}x${zt}`,`동시 ${T} · 추매 중 ${W} (${d}단계 체결부터 추매 중) · ${zl}`,{...capRule(T,W,Math.min(3,T)),deepStep:d},{group:'deepStep',size:z}));
+  if(z===1||z===0.75){
+   for(const [T,W] of live){
+    g.push(rule(`g:${T}/${W}rnx${zt}`,`동시 ${T} · 추매 중 ${W} · 러너도 보유 수에 셈 · ${zl}`,{...capRule(T,W,Math.min(3,T)),runnersCount:true},{group:'runners',size:z}));
+    g.push(rule(`g:${T}/${W}scx${zt}`,`동시 ${T} · 추매 중 ${W} · 같은 봉 신호는 점수 순 · ${zl}`,{...capRule(T,W,Math.min(3,T)),priority:'score'},{group:'priority',size:z}));
+   }
+   for(const [T,W,L,S] of [[3,2,2,1],[3,2,3,1],[3,2,2,2],[4,3,3,1],[4,3,3,2],[4,3,2,2]])
+    g.push(rule(`g:${T}/${W}L${L}S${S}x${zt}`,`동시 ${T} · 추매 중 ${W} · 롱 최대 ${L} · 숏 최대 ${S} · ${zl}`,{maxOpen:T,whenAdding:W,deepStep:2,maxSameSide:0,maxLong:L,maxShort:S},{group:'sides',size:z}));
+  }
+  out.push(spec(z===1?'base':`g:size${zt}`,z===1?'지금 설정':`${zl} (동시 3 · 추매 중 2)`,z===1?{...B}:{...B,budgetMult:z},g));
+ }
+ const other=[
+  ['g:line60','최종선 −60%',{...B,fullStepLine:60}],['g:line90','최종선 −90%',{...B,fullStepLine:90}],
+  ['g:steps224','사다리 2-2-4 (3단계)',{...B,steps:'2-2-4'}],['g:steps1236','사다리 1-2-3-6',{...B,steps:'1-2-3-6'}],
+ ];
+ for(const [id,label,params] of other)
+  out.push(spec(id,`${label} (동시 3 · 추매 중 2)`,params,live.slice(1).map(([T,W])=>rule(`${id}|${T}/${W}`,`${label} · 동시 ${T} · 추매 중 ${W}`,capRule(T,W,3),{group:'withLadder',size:1}))));
+ return out;
+}
+
+/** The loss-budget entry caps (runExposureReplay's budgetPct) in place of the count caps: the package as it is, then each
+ * budget with no count cap (6 at once, no adding cap, same side 6) and with the package's counts. */
+export const SLOT_GRID_BUDGETS=Object.freeze([10,15,25,40]);
+export function slotGridBudgetRuns(){
+ const out=[{key:'live',label:'지금 설정 (종목 수 한도)',over:{},rule:{}}];
+ for(const p of SLOT_GRID_BUDGETS){
+  out.push({key:`budget${p}`,label:`손실 예산 ${p}% · 종목 수 한도 없음`,over:{maxOpen:6,maxOpenWhenAdding:0,maxSameSide:6},rule:{budgetPct:p}});
+  out.push({key:`budget${p}live`,label:`손실 예산 ${p}% · 지금 종목 수 한도`,over:{},rule:{budgetPct:p}});
+ }
+ return out;
+}

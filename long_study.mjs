@@ -31,9 +31,12 @@ import {detectScalpReversal} from './scalp_reversal.mjs';
 import {trendReader,detectSymbolSignals,btcDayConditions,CONDITIONS,kstDay,kstMidnight} from './long_backtest.mjs';
 import {prepareReplaySignal,simulateLadderReplay,replayScore,atr1hFromBars,replayBarRange,applyPortfolioRules,runExposureReplay,replayCapitalUSD} from './daily_backtest.mjs';
 import {STUDY_DIMS,STUDY_CANDIDATES,baselineParams,studyConfig,studySelect,scoreParts,poolConfig} from './strategy_study.mjs';
+import {gridPick,slotGridSpecs,slotGridBudgetRuns} from './slot_grid.mjs';
 
 export const LONG_STUDY_VERSION=3; // 3: two years in two parts (user 2026-12-14 "19~20은 너무 늦는데", "기간을 줄여도 돼 1~2년 정도로?", "전부 해야하지 않을까", "두 번에 나눠서")
 export const LONG_STUDY_PART1_FILE='report-part1.json';
+/** The concurrency / sizing grid's report (slot_grid.mjs), written after each quarter while it runs (before part 2). */
+export const LONG_STUDY_GRID_FILE='report-grid.json';
 export const LONG_STUDY_FILE='long-study-state.json';
 export const LONG_STUDY_DIR='long-study';
 const MIN=60_000,HOUR=3_600_000,DAY=86_400_000,KST_MS=9*HOUR,BAR=5*MIN,H4=4*HOUR;
@@ -387,7 +390,7 @@ const replayKey=(cfg,detect)=>detect+'|'+JSON.stringify(Object.keys(cfg).sort().
  * day-stop / exposure runs, and return the daily series (no bars). specs: the settings; exposure: ids replayed with the live
  * entry rules and the current day stop (runExposureReplay); dayStops: true for the package's day-stop comparison.
  */
-export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendAt,readCap,now,cacheDir=null,exposure=[],dayStops=true,groups=true,
+export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendAt,readCap,now,cacheDir=null,exposure=[],dayStops=true,groups=true,budgetRuns=[],
  onProgress=()=>{},yieldFn=()=>new Promise(r=>setImmediate(r)),shouldPause=()=>false}){
  const t0=Date.now(),base=payload.replay,detect0=payload.detect||{},C=replayCapitalUSD(base)??100;
  const segs=chunkSegments(chunk,universe,{readCap});
@@ -484,7 +487,7 @@ export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendA
   if(r&&r.open&&r.exitAt<readCap-30*MIN)r.reason='DATA_END';
   cache.set(ck,r);return r;
  };
- const series={},groupSums={},poolGroups={};
+ const series={},groupSums={},poolGroups={},picked={};
  // Settings by detection, then by replay key, so the cache serves a whole group.
  const order=specs.map(s=>({s,cfg:specConfig(base,s)})).map(x=>({...x,k:replayKey(x.cfg,x.s.detect)}))
   .sort((a,b)=>(a.s.detect===b.s.detect?0:a.s.detect==='base'?-1:b.s.detect==='base'?1:a.s.detect<b.s.detect?-1:1)||(a.k<b.k?-1:a.k>b.k?1:0));
@@ -493,9 +496,9 @@ export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendA
  // replaying the whole chunk again. Keyed by the chunk and the exact settings, so a different list starts afresh.
  const partFile=cacheDir?path.join(cacheDir,`partial-${crypto.createHash('sha1').update(JSON.stringify([chunk.id,specs.map(s=>[s.id,s.detect,s.params,s.filters||null]),groups,dayStops,exposure])).digest('hex').slice(0,16)}.json`):null;
  const part=partFile?readJson(partFile,null):null;
- if(part&&part.chunk===chunk.id&&part.series){Object.assign(series,part.series);Object.assign(groupSums,part.groupSums||{});Object.assign(counts,part.counts||{});replays=part.replays||0}
+ if(part&&part.chunk===chunk.id&&part.series){Object.assign(series,part.series);Object.assign(groupSums,part.groupSums||{});Object.assign(counts,part.counts||{});Object.assign(picked,part.picked||{});replays=part.replays||0}
  let savedAt=Date.now();
- const savePart=()=>{if(!partFile)return;try{writeJson(partFile,{chunk:chunk.id,series,groupSums,counts,replays})}catch{}savedAt=Date.now()};
+ const savePart=()=>{if(!partFile)return;try{writeJson(partFile,{chunk:chunk.id,series,groupSums,counts,picked,replays})}catch{}savedAt=Date.now()};
  for(const {s:spec,k} of order){
   if(lastDetect!==null&&spec.detect!==lastDetect&&lastDetect!=='base')pools.delete(lastDetect); // a variant's signals go once its settings are done
   lastDetect=spec.detect;
@@ -503,6 +506,13 @@ export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendA
   const {cfg,signals}=selectFor(spec);
   const rows=[];for(const s of signals){const r=replayOne(s,cfg,k);if(r)rows.push(r)}
   const taken=applyPortfolioRules(rows,cfg).rows;
+  // The grid's entry rules on the same replayed trades (slot_grid.mjs); picked = [replayed trades, taken].
+  if(spec.grid){
+   const sc=new Map(signals.map(s=>[`${s.symbol}|${s.direction}|${s.at}`,s.score]));
+   for(const r of rows)if(r.score===undefined)r.score=sc.get(`${r.symbol}|${r.direction}|${r.at}`)??null;
+   for(const g of spec.grid){const tk=gridPick(rows,g.rule,cfg);series[g.id]=dailySeries(tk);picked[g.id]=[rows.length,tk.length]}
+  }
+  picked[spec.id]=[rows.length,taken.length];
   series[spec.id]=dailySeries(taken);
   if(groups&&spec.id==='base'){
    const bySig=new Map(signals.map(s=>[`${s.symbol}|${s.direction}|${s.at}`,s]));
@@ -525,9 +535,9 @@ export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendA
  }
  // The live entry rules side by side (runExposureReplay): the package's day stops, and the exposure ids at the current one.
  const runs={},stops={};
- const runFor=async(spec,pct,key)=>{
-  const {cfg,signals}=selectFor(spec);
-  const run=runExposureReplay(signals,null,cfg,{rule:pct===null?{}:{dayStopPct:pct,dayStopBase:'CAPITAL'},capitalUSD:C,now:readCap,barsFor:(s,c)=>barsFor(s,c)});
+ const runFor=async(spec,pct,key,over=null,extra={})=>{
+  const sel=selectFor(spec),cfg=over?{...sel.cfg,...over}:sel.cfg,signals=sel.signals;
+  const run=runExposureReplay(signals,null,cfg,{rule:{...(pct===null?{}:{dayStopPct:pct,dayStopBase:'CAPITAL'}),...extra},capitalUSD:C,now:readCap,barsFor:(s,c)=>barsFor(s,c)});
   runs[key]=curveDayStats(run.curve,C);
   stops[key]=(run.stopDays||[]).map(d=>[dayIndex(d.at),r4(d.lossUSD)]);
   run.curve.length=0;
@@ -536,9 +546,11 @@ export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendA
  const baseSpec=specs.find(s=>s.id==='base');
  if(dayStops&&baseSpec)for(const p of O.dayStopPcts)await runFor(baseSpec,p,p===null?'off':`stop${p}`);
  for(const id of exposure){const sp=specs.find(s=>s.id===id);if(sp)await runFor(sp,O.currentDayStopPct,`x:${id}`)}
+ // The grid's loss-budget runs (slot_grid.mjs slotGridBudgetRuns): the package's signals, the current day stop.
+ for(const b of budgetRuns){if(shouldPause()){const e=Error('PAUSE');e.code='PAUSE';throw e}if(baseSpec){onProgress({phase:'BUDGET',chunk:chunk.id,key:b.key});await runFor(baseSpec,O.currentDayStopPct,`b:${b.key}`,b.over,b.rule)}}
  const coins=new Set(segs.map(s=>s.symbol));
  const res={id:chunk.id,from:chunk.fromDay,to:chunk.toDay,holdout:chunk.holdout,coins:coins.size,segments:segs.length,missing,signals:counts,replays,
-  series,exposure:runs,stopDays:stops,groups:groups?{trades:groupSums,signals:poolGroups}:null,ms:Date.now()-t0};
+  series,picked,exposure:runs,stopDays:stops,groups:groups?{trades:groupSums,signals:poolGroups}:null,ms:Date.now()-t0};
  bars.clear();pools.clear();
  return res;
 }
@@ -830,6 +842,23 @@ export async function runLongStudy({get,payload,workDir,now=Date.now(),onProgres
  report.part=1;
  writeJson(path.join(workDir,LONG_STUDY_PART1_FILE),{...report,finishedAt:Date.now()});
  onProgress({phase:'PART1_DONE',part:1});log('PART1_DONE');
+ // The concurrency / sizing grid first (user 2026-12-15 "먼저 돌리기", "최대한 경우의 수를 생각해서 알려줘"): every quarter
+ // once, its report rewritten after each one (latest.json longStudy.slotGrid), then part 2 goes on from its saved quarters.
+ if(O.slotGrid!==false){
+  const gSpecs=slotGridSpecs(specs[0].params),gRuns=slotGridBudgetRuns(),gRes=[];
+  for(const ch of chunks){
+   const f=path.join(workDir,`chunk-${ch.id}-g.json`);
+   let r=readJson(f,null);
+   if(!r){
+    r=await processChunk({...common,onProgress:p=>onProgress({...p,part:'grid'}),chunk:ch,specs:gSpecs,cacheDir:cacheDir(ch.id),exposure:[],budgetRuns:gRuns,dayStops:false,groups:false});
+    writeJson(f,r);log('GRID',ch.id);
+   }
+   gRes.push(r);
+   report.slotGrid=slotGridReport({chunks:gRes,specs:gSpecs,runs:gRuns,O,C,meta:{quarters:chunks.length,done:gRes.length,at:Date.now()}});
+   writeJson(path.join(workDir,LONG_STUDY_GRID_FILE),report.slotGrid);
+  }
+  onProgress({phase:'GRID_DONE',part:'grid'});log('GRID_DONE');
+ }
  // The held-score settings ride along in part 2 (user 2026-12-15 "2부에 넣어줘"), reported on their own.
  const dSpecs=[specs[0],...stageOneSpecs(base,{...O,detectVariants:true}).filter(s=>s.kind==='detect'),...heldScoreSpecs(base)];
  const dResults=[];
@@ -876,6 +905,34 @@ export function detectPartReport(report,{chunks,specs,O,C,meta={}}){
   labels:{...report.labels,...Object.fromEntries(rows.map(r=>[r.id,r.label]))},
   detectPart:{ok:true,settings:rows.length,base:view(b),...meta},
   ...(held.length?{heldScore:{base:view(b),settings:held}}:{})};
+}
+
+/** The concurrency / sizing grid (slot_grid.mjs): every setting and entry rule against 지금 설정 on the quarters done so far,
+ * with its replayed and taken trades, and the loss-budget runs (intraday drawdown, the current day stop). */
+export function slotGridReport({chunks,specs,runs,O,C,meta={}}){
+ const holdoutIdx=dayIndex(dayStart(O.holdoutFrom));
+ const allYears=[...new Set(chunks.map(c=>c.id.slice(0,4)).map(Number))].sort();
+ const trainYears=allYears.filter(y=>dayIndex(dayStart(`${y}-01-01`))<holdoutIdx);
+ const T=settingTable(chunks,{C,holdoutIdx,years:allYears}),b=T.get('base');
+ if(!b)return {ok:false,error:'NO_BASE',...meta};
+ const picked={};for(const c of chunks)for(const [id,v] of Object.entries(c.picked||{})){const p=picked[id]??=[0,0];p[0]+=v[0];p[1]+=v[1]}
+ const view=x=>({all:brief(x.all),train:brief(x.train),holdout:brief(x.holdout),years:Object.fromEntries(allYears.map(y=>[y,{netPct:x.years[y].netPct,mddPct:x.years[y].mddPct,worstDayPct:x.years[y].worstDayPct,trades:x.years[y].trades}]))});
+ const row=(id,label,group,size,rule)=>{const x=T.get(id);if(!x)return null;const p=picked[id]??[0,0];
+  const v=trainYears.length?judgeChange(x,b,{years:trainYears,C}).code:null;
+  return {id,label,group,size,rule,verdict:v,trainScore:r2(scoreOf(x.train,C)),holdoutScore:r2(scoreOf(x.holdout,C)),allScore:r2(scoreOf(x.all,C)),
+   replayed:p[0],taken:p[1],skipped:p[0]-p[1],...view(x)}};
+ const rows=[];
+ for(const s of specs){
+  rows.push(row(s.id,s.label,'ladder',Number(s.params?.budgetMult)||1,null));
+  for(const g of s.grid||[])rows.push(row(g.id,g.label,g.group,g.size,g.rule));
+ }
+ const expo=key=>{const days=[],stops=[];for(const c of chunks){if(c.exposure?.[key])days.push(...c.exposure[key]);if(c.stopDays?.[key])stops.push(...c.stopDays[key])}days.sort((p,q)=>p[0]-q[0]);return {days,stops}};
+ const budget=(runs||[]).map(r=>{const e=expo(`b:${r.key}`);if(!e.days.length)return null;
+  return {key:r.key,label:r.label,...exposureMetrics(e.days,C,e.stops),
+   years:Object.fromEntries(allYears.map(y=>{const [a,z]=yearRange(y);const m=exposureMetrics(e.days,C,e.stops,a,z);return [y,{netPct:m.netPct,intradayMddPct:m.intradayMddPct,worstDayPct:m.worstDay?.pct??null,stopDays:m.stopDays}]}))}}).filter(Boolean);
+ return {ok:true,...meta,quartersDone:chunks.map(c=>c.id),capitalUSD:C,
+  basis:'1부와 같은 신호·같은 봉 · 사다리 재생 1번을 진입 규칙마다 다시 고름 · 하루 손실 정지 없음 (budget만 지금 10% 정지 포함, 장중 낙폭)',
+  base:view(b),rows:rows.filter(Boolean),budget};
 }
 
 // ---- The server's job ------------------------------------------------------------------------------------------------------
@@ -962,7 +1019,15 @@ export class LongStudyJob{
   const s=this.state,mine=s.version===LONG_STUDY_VERSION;
   return {version:LONG_STUDY_VERSION,enabled:this.enabled,status:this.child?'RUNNING':mine?s.status:'NONE',attempts:mine?s.attempts||0:0,runs:mine?s.runs||0:0,
    startedAt:s.startedAt??null,finishedAt:s.finishedAt??null,error:s.error??null,progress:this.child?this.progress:null,
-   result:mine?s.result??null:null,part1:mine&&s.status!=='DONE'?this.#part1():null};
+   result:mine?s.result??null:null,part1:mine&&s.status!=='DONE'?this.#part1():null,slotGrid:mine&&s.status!=='DONE'?this.#grid():null};
+ }
+ /** The grid's report while the study runs (null before its first quarter), read again only when the file changes. */
+ #grid(){
+  if(!this.work)return null;
+  const f=path.join(this.work,LONG_STUDY_GRID_FILE);
+  let m;try{m=fs.statSync(f).mtimeMs}catch{return null}
+  if(this._g?.m!==m)this._g={m,r:readJson(f,null)};
+  return this._g.r;
  }
  /** Part 1's report while part 2 runs (null before it is out), read again only when the file changes. */
  #part1(){
