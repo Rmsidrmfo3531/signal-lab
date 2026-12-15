@@ -4649,9 +4649,11 @@ export class ScalpExecutor{
     let placed;
     // A refusal by the venue is kept on the attempt (ATUSDT 2026-12-11: VENUE_ERROR_101290): its order never existed, so the
     // lookup below can never find it and the close waited on it for ever.
+    this.#exitLog(p,'send',{qty:x.attempt.qty,size:current.size});
     try{placed=await this.#placeMarketClose(p,x.attempt.clientOrderId,x.attempt.qty)}
-    catch(e){if(venueRefused(e)){x.attempt.refused=String(e.code);this.#save()}throw e}
+    catch(e){this.#exitLog(p,'send_failed',{qty:x.attempt.qty,code:e?.code,msg:e?.message});if(venueRefused(e)){x.attempt.refused=String(e.code);this.#save()}throw e}
     this.#recordMarketExitOrder(p,orderOf(placed));
+    this.#exitLog(p,'sent',{qty:x.attempt.qty,status:x.attempt.status??null,filled:x.attempt.filled??null,id:Boolean(x.attempt.orderId)});
    }else if(!LADDER_TERMINAL.has(x.attempt.status)||x.attempt.filled==null){
     const a=x.attempt;
     const gone=await this.#marketExitOrderGone(p,a);
@@ -4661,6 +4663,7 @@ export class ScalpExecutor{
      // every new entry stays stopped). The testnet sends the close again instead (#testnetExitRetry).
      if(!await this.#resolveMarketExitAdd(p))return this.#marketExitPending(p,'CLOSE_UNCONFIRMED');
      const current=await read();
+     this.#exitLog(p,'gone',{why:gone,qty:a.qty,size:current.size});
      if(current.size===0)return this.#confirmFlatMarketExit(p);
      delete x.flatSeen;
      this.#testnetExitRetry(p,a,current,tolerance);
@@ -4671,14 +4674,16 @@ export class ScalpExecutor{
     if(this.execMode==='TESTNET'&&a.orderId&&!LADDER_TERMINAL.has(a.status)&&this.now()-(Number(a.at)||0)>=SCALP_TESTNET_EXIT_RETRY.staleMs
      &&this.now()-(Number(a.cancelTriedAt)||0)>=SCALP_TESTNET_EXIT_RETRY.staleMs){
      a.cancelTriedAt=this.now();this.#save();
-     try{await this.client.cancelOrder(p.venueSymbol,a.orderId)}catch(e){if(rateLimited(e))this.cooldownUntil=this.now()+60000}
+     this.#exitLog(p,'cancel_stale',{qty:a.qty,status:a.status??null});
+     try{await this.client.cancelOrder(p.venueSymbol,a.orderId)}catch(e){this.#exitLog(p,'cancel_failed',{code:e?.code,msg:e?.message});if(rateLimited(e))this.cooldownUntil=this.now()+60000}
     }
    }
 
    const a=x.attempt;
-   if(!LADDER_TERMINAL.has(a.status))return this.#marketExitPending(p,'CLOSE_UNCONFIRMED');
-   if(!await this.#resolveMarketExitAdd(p))return this.#marketExitPending(p,'CLOSE_UNCONFIRMED');
+   if(!LADDER_TERMINAL.has(a.status)){this.#exitLog(p,'wait_order',{qty:a.qty,status:a.status??null,filled:a.filled??null,id:Boolean(a.orderId)});return this.#marketExitPending(p,'CLOSE_UNCONFIRMED')}
+   if(!await this.#resolveMarketExitAdd(p)){this.#exitLog(p,'wait_add',{});return this.#marketExitPending(p,'CLOSE_UNCONFIRMED')}
    const current=await read();
+   this.#exitLog(p,'done_order',{qty:a.qty,status:a.status,filled:a.filled??null,size:current.size});
    if(current.size===0){
     // A complete reported fill and a flat position corroborate each other. For an inconsistent or incomplete receipt,
     // require a second symbol-specific flat snapshot on the next check before changing the ledger.
@@ -4695,11 +4700,18 @@ export class ScalpExecutor{
    x.remaining=p.size=remaining;
    if(p.ladder)p.ladder.size=remaining;
    if(a.filled>0)p.everReduced=true;
+   // Testnet: a close that ended with less than it asked for (STRNUSDT 2026-12-15: a market close finished with nothing
+   // filled, again and again) — the rest goes out in pieces: what did fill, or half of what was asked when nothing did.
+   if(this.execMode==='TESTNET'&&a.filled<Number(a.qty)-tolerance){
+    const piece=Number(grid(a.filled>tolerance?a.filled:Number(a.qty)/2,p.quantityStep||'0.000001','DOWN'));
+    if(piece>0&&piece>=(Number(p.quantityStep)||0)&&!(Number(x.chunkQty)>0&&Number(x.chunkQty)<=piece))x.chunkQty=piece;
+   }
    delete x.attempt;
    this.#marketExitPending(p,'CLOSE_UNCONFIRMED');
   }catch(e){
    // A rate limit (109429 / 429) on the testnet: every check of this close waits a minute instead of asking again at once.
    if(this.execMode==='TESTNET'&&rateLimited(e))this.cooldownUntil=this.now()+60000;
+   this.#exitLog(p,'error',{code:e?.code,msg:e?.message});
    this.#marketExitPending(p,e?.code||e?.message||'CLOSE_UNCONFIRMED');
   }
  }
@@ -4709,11 +4721,12 @@ export class ScalpExecutor{
   * other than a rate limit is retried maxRefused times, then the close waits as before. The real account keeps waiting. */
  #testnetExitRetry(p,a,current,tolerance){
   const x=p.marketExit;
-  if(this.execMode!=='TESTNET'||this.cooldownUntil>this.now())return false;
-  if(this.now()-(Number(a.at)||0)<SCALP_TESTNET_EXIT_RETRY.retryMs)return false;
-  if(!(x.remaining>tolerance)||Math.abs(current.size-(x.manualFloor||0)-x.remaining)>tolerance)return false;
+  if(this.execMode!=='TESTNET')return false;
+  if(this.cooldownUntil>this.now()){this.#exitLog(p,'retry_wait',{why:'cooldown'});return false}
+  if(this.now()-(Number(a.at)||0)<SCALP_TESTNET_EXIT_RETRY.retryMs){this.#exitLog(p,'retry_wait',{why:'minute'});return false}
+  if(!(x.remaining>tolerance)||Math.abs(current.size-(x.manualFloor||0)-x.remaining)>tolerance){this.#exitLog(p,'retry_stop',{why:'size_mismatch',size:current.size,remaining:x.remaining});return false}
   const limited=/^(?:HTTP_429|VENUE_ERROR_109429)$/.test(String(a.refused||''));
-  if(a.refused&&!limited&&(Number(x.refusedRetries)||0)>=SCALP_TESTNET_EXIT_RETRY.maxRefused)return false;
+  if(a.refused&&!limited&&(Number(x.refusedRetries)||0)>=SCALP_TESTNET_EXIT_RETRY.maxRefused){this.#exitLog(p,'retry_stop',{why:'max_refused'});return false}
   if(a.refused&&!limited){
    x.refusedRetries=(Number(x.refusedRetries)||0)+1;
    // A refused close goes out again at half its size; nothing smaller than one quantity step is sent.
@@ -4726,8 +4739,21 @@ export class ScalpExecutor{
    if(half>0&&half>=(Number(p.quantityStep)||0))x.chunkQty=half;
   }
   x.retries=(Number(x.retries)||0)+1;
+  this.#exitLog(p,'retry',{chunk:Number(x.chunkQty)||null,refused:a.refused??null});
   delete x.attempt;this.#save();
   return true;
+ }
+ /** Testnet only (user 2026-12-15 "기록 남기게 고쳐"): the last steps of a market close, kept on the close itself and shown in
+  * the status (unresolved[].exitLog), so a close the venue never takes shows why. */
+ #exitLog(p,step,info={}){
+  if(this.execMode!=='TESTNET'||!p.marketExit)return;
+  const x=p.marketExit,log=x.log||(x.log=[]);
+  const e={step,at:this.now()};
+  for(const [k,v] of Object.entries(info))if(v!=null&&v!=='')e[k]=k==='msg'?String(v).replace(/[A-Za-z0-9]{24,}/g,'#').slice(0,120):typeof v==='number'||typeof v==='boolean'?v:String(v).slice(0,40);
+  // A step seen before with the same details moves to the end and counts up, so a loop stays a few lines.
+  const key=v=>JSON.stringify({...v,at:0,n:0}),i=log.findIndex(v=>key(v)===key(e));
+  if(i>=0){const [old]=log.splice(i,1);e.n=(Number(old.n)||1)+1}
+  log.push(e);if(log.length>16)log.splice(0,log.length-16);
  }
  /** The exit attempt's order read back by its ids (recorded when found). Returns why it can no longer fill, or null:
   * CLOSE_REFUSED — the venue refused it when it was sent and has no such order; CLOSE_ORDER_NOT_FOUND — testnet only, the
@@ -4735,8 +4761,9 @@ export class ScalpExecutor{
  async #marketExitOrderGone(p,a){
   let o=null;
   try{o=ladderOrderOf(await this.client.getOrder(p.venueSymbol,{clientOrderId:a.clientOrderId,...(a.orderId?{orderId:a.orderId}:{})}))}
-  catch(e){if(!orderAbsent(e))throw e}
-  if(o&&typeof o==='object'&&(orderId(o)||o.status)){this.#recordMarketExitOrder(p,o);return null}
+  catch(e){if(!orderAbsent(e)){this.#exitLog(p,'lookup_failed',{code:e?.code,msg:e?.message});throw e}}
+  if(o&&typeof o==='object'&&(orderId(o)||o.status)){this.#recordMarketExitOrder(p,o);this.#exitLog(p,'lookup',{status:a.status??null,filled:a.filled??null,id:Boolean(a.orderId)});return null}
+  this.#exitLog(p,'lookup_none',{refused:a.refused??null});
   if(a.refused)return 'CLOSE_REFUSED';
   if(this.execMode==='TESTNET'&&!a.orderId&&this.now()-(Number(a.at??p.marketExit?.at)||0)>=120000)return 'CLOSE_ORDER_NOT_FOUND';
   return null;
@@ -4877,6 +4904,7 @@ export class ScalpExecutor{
    try{await this.#sweepPendingCancels();this.pendingSweepError=null}
    catch(e){const why=String(e?.code||e?.message||e).slice(0,120);if(this.pendingSweepError!==why){this.pendingSweepError=why;this.#event('RECONCILE_ERROR',{reason:why,stage:'pendingCancels'})}}
    // A pending market close is checked by symbol even when the bulk positions endpoint is unavailable.
+   for(const p of [...this.store.open])if(p.marketExit&&!this.reserved.has(p.symbol)&&this.execMode==='TESTNET'&&this.cooldownUntil>this.now())this.#exitLog(p,'skip_cooldown',{});
    for(const p of [...this.store.open])if(p.marketExit&&!this.reserved.has(p.symbol)&&!(this.execMode==='TESTNET'&&this.cooldownUntil>this.now())){
     this.reconcilingSymbol=p.symbol;
     try{await this.#advanceMarketExit(p)}finally{this.reconcilingSymbol=null}
@@ -5538,7 +5566,8 @@ export class ScalpExecutor{
    unresolved:this.store.open.filter(p=>this.#stuckKind(p)).map(p=>{const kind=this.#stuckKind(p),s=p.stuck?.kind===kind?p.stuck:null,since=Number(s?.since)>0?Number(s.since):this.#stuckSince(p,kind);
     return {symbol:p.symbol,direction:p.direction,kind,sinceMin:Math.round((this.now()-since)/60000),scope:this.#unresolvedBlocksAll(p)?'ALL':'SYMBOL',
      lastReason:short(p.marketExit?.lastReason),checks:Number(s?.checks)||0,flatStreak:Number(s?.flatStreak)||0,lastResult:s?.lastResult??null,lastCheckAt:s?.lastCheckAt??null,alerted:Boolean(s?.alertedAt),
-     ...(p.marketExit?{exitRetries:Number(p.marketExit.retries)||0,exitChunkQty:Number(p.marketExit.chunkQty)||null,exitAttemptQty:Number(p.marketExit.attempt?.qty)||null,exitRefused:short(p.marketExit.attempt?.refused)??null}:{})}}),
+     ...(p.marketExit?{exitRetries:Number(p.marketExit.retries)||0,exitChunkQty:Number(p.marketExit.chunkQty)||null,exitAttemptQty:Number(p.marketExit.attempt?.qty)||null,exitRefused:short(p.marketExit.attempt?.refused)??null,
+      exitLog:(p.marketExit.log||[]).slice(-12).map(e=>({...e,...(e.msg?{msg:short(e.msg)}:{})}))}:{})}}),
    pendingCancels:this.store.pendingCancels.length, // 취소 대기 (count only, no order ids)
    openAdds:this.store.open.reduce((n,p)=>n+scalpAddCount(p),0),
     ...(c.scaleIn&&!c.stopLossEnabled?{
