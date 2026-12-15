@@ -81,7 +81,7 @@ test('laid out as the 테스트넷 - BingX screen (Sung 2026-12-14 "이런식으
  assert.match(sum,/<span>PF<\/span><strong>0\.56<\/strong>/);
  const body=m.paperBodyHTML(s);
  assert.match(body,/하루 손실 한도 · 오늘 손실 \$0\.00 \/ 한도 \$754\.40 \(10%\)/);
- assert.match(body,/● 5분봉 신호 반영 중/);
+ assert.match(body,/● 5초마다 판단 중/);
  assert.ok(body.indexOf('gp-limit')<body.indexOf('gp-scanline')&&body.indexOf('gp-scanline')<body.indexOf('보유 중')&&body.indexOf('보유 중')<body.indexOf('종료된 거래'));
  assert.match(body,/총 12건 · 1 \/ 2쪽/);
  assert.equal((body.match(/<tr class="tn-scalp">/g)||[]).length, 10, '10 rows per page');
@@ -112,7 +112,7 @@ test('보유 중 is the testnet card with the paper figures, the last line and a
  assert.doesNotMatch(h,/data-testnet-close/,'never the testnet close button');
  assert.match(h,/<\/article>$/);
  const pending=m.paperOpenCardHTML({...pos,closeRequestedAt:now});
- assert.match(pending,/disabled>청산 예약됨 · 다음 5분봉 시가</);
+ assert.match(pending,/disabled>청산 예약됨 · 다음 5초 확인</);
  // An older result without the card fields still renders the simple card.
  assert.match(m.paperOpenCardHTML({symbol:'X',direction:'LONG',at:now,reason:'OPEN',steps:'1/4',marginUSD:1,pnlUSD:0,pnlKRW:0}),/Gate 가상/);
 });
@@ -135,14 +135,14 @@ test('live marks move 보유 중 and the tiles; fills and levels stay the 5m rep
  assert.equal(m.applyLiveMarks(res,{at:now,marks:{SOLUSDT:{mark:96.9,at:now}}},{now}).positions[0].liveCross,'ADD');
  assert.equal(m.applyLiveMarks(res,{at:now,marks:{SOLUSDT:{mark:92,at:now}}},{now}).positions[0].liveCross,'LINE');
  const h=m.paperOpenHTML(r);
- assert.match(h,/Gate 실시간 시세/);assert.match(h,/실시간 시세 · 2초마다/);assert.match(h,/익절가에 닿음 · 다음 5분봉 마감에 반영/);
+ assert.match(h,/Gate 실시간 시세/);assert.match(h,/실시간 시세 · 2초마다/);assert.match(h,/익절가에 닿음 · 5초 안에 반영/);
  assert.match(m.paperOpenHTML(res),/실시간 시세 대기/);
 });
 
 test('the paper marks come from their own Gate socket, never the live account stream', () => {
  const server=readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
  assert.match(server,/gatePaperTickers=new GateTickerStream\(/);
- assert.match(server,/gatePaperTickers\?\.setContracts\(\(gatePaper\.state\?\.result\?\.positions/);
+ assert.match(server,/gatePaper\.state\?\.result\?\.positions\|\|\[\]\)\.map\(p=>p\.symbol\)[\s\S]{0,200}gatePaperTickers\?\.setContracts\(list\)/);
  assert.doesNotMatch(server,/gateTickerStream\?\.setContracts\([^)]*gatePaper/);
  const live=server.slice(server.indexOf("pathname==='/api/gate/paper/live'"),server.indexOf("pathname==='/api/gate/paper/close'"));
  assert.match(live,/gatePaperTickers/);assert.doesNotMatch(live,/gateTickerStream\b|scalpGateExec|gateAdapter|gateTrade/);
