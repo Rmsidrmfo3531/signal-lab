@@ -1621,12 +1621,13 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 #gatepaper .gp-cross{margin:6px 0 0;font-size:12px}
 #gatepaper .tn-closed .copy-table td .gp-won{display:block;font-size:10.5px;color:var(--dim);font-weight:400}
 #gatepaper .tn-closed .copy-table .tn-reason .ls-close-entry{display:block;color:var(--dim);font-size:10.5px;margin-top:2px}
-/* Gate 가상 보유 중 card (Sung 2026-12-15): 남은 시간 badge in the header, the runner note in 추매, a tidy bottom row. */
-#gatepaper .vp-badge.gp-hold{font-size:12px;padding:2px 9px;margin-left:8px;font-variant-numeric:tabular-nums;white-space:nowrap}
-#gatepaper .vp-badge.gp-hold-ok{background:rgba(66,206,172,.14);color:#7ee2c5;border-color:rgba(66,206,172,.55)}
-#gatepaper .vp-badge.gp-hold-warn{background:rgba(242,196,109,.16);color:#f2c46d;border-color:rgba(242,196,109,.6)}
-#gatepaper .vp-badge.gp-hold-hot{background:rgba(255,99,99,.16);color:#ff8a8a;border-color:rgba(255,99,99,.6)}
-#gatepaper .gp-runner{display:block;color:#c9b2ff;font-weight:600}
-#gatepaper .tn-close-actions.gp-foot{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-top:10px}
-#gatepaper .tn-close-actions.gp-foot>small{flex:1 1 220px;min-width:0;line-height:1.5}
-#gatepaper .tn-close-actions.gp-foot>button{flex:0 0 auto;margin-left:auto}
+/* 단타 보유 중 cards, Gate 가상 · 테스트넷 BingX · 실계좌 Gate (Sung 2026-12-15 "모두 적용해줘야지 똑같이"): 남은 시간 badge in the header,
+   the runner note in 추매, a tidy bottom row. */
+.vp-badge.gp-hold{font-size:12px;padding:2px 9px;margin-left:8px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.vp-badge.gp-hold-ok{background:rgba(66,206,172,.14);color:#7ee2c5;border-color:rgba(66,206,172,.55)}
+.vp-badge.gp-hold-warn{background:rgba(242,196,109,.16);color:#f2c46d;border-color:rgba(242,196,109,.6)}
+.vp-badge.gp-hold-hot{background:rgba(255,99,99,.16);color:#ff8a8a;border-color:rgba(255,99,99,.6)}
+.gp-runner{display:block;color:#c9b2ff;font-weight:600}
+.tn-close-actions.gp-foot{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-top:10px}
+.tn-close-actions.gp-foot>small{flex:1 1 220px;min-width:0;line-height:1.5}
+.tn-close-actions.gp-foot>button{flex:0 0 auto;margin-left:auto}

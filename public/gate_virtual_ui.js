@@ -68,6 +68,7 @@ export function paperOpenCardHTML(t,{busy=false}={}){
  if(!fin(t.averageEntryPrice))return cardHTML(t,{open:true});
  const p={symbol:t.symbol,direction:t.direction,kind:t.kind,trigger:'SCAN',leverage:t.leverage,management:'TRADER_LADDER',status:'OPEN',size:t.quantity,
   evidence:t.evidence,scalpScore:t.scalpScore||(fin(t.score)?{score:t.score,grade:t.grade}:null),
+  holdCap:fin(t.holdCapAt)?{at:t.holdCapAt,kind:t.holdCapKind,ruleMin:t.holdCapRuleMin}:null,
   ladderView:{tpPrice:t.tpPrice,tpNetPct:t.tpNetPct,nextAdd:fin(t.nextAddPrice)?{price:t.nextAddPrice}:null,
    runner:t.runner?{bePrice:t.runner.bePrice,peakPrice:t.runner.peakPrice,trailPct:t.runner.trailPct}:null,
    finalLinePrice:t.linePrice,finalLineRoePct:t.lineRoePct},
@@ -77,15 +78,11 @@ export function paperOpenCardHTML(t,{busy=false}={}){
    margin:fin(t.openMarginUSD)?{usd:t.openMarginUSD,source:'PAPER'}:null,
    realizedOpen:fin(t.realizedOpenUSD)?{usd:t.realizedOpenUSD,source:'PAPER'}:null,
    adds:{filled:Math.max(0,(Number(t.filled)||1)-1),max:Math.max(0,(Number(t.stepsPlanned)||1)-1)}}};
- const card=scalpPositionCardHTML(p,{allowClose:false,venueLabel:'Gate 가상'});
+ const card=scalpPositionCardHTML(p,{allowClose:false,venueLabel:'Gate 가상',footer:false});
  const pending=fin(t.closeRequestedAt);
  const cross=t.liveCross&&CROSS_KO[t.liveCross]?`<p class="live-line live-warn-text gp-cross">${esc(CROSS_KO[t.liveCross])}</p>`:'';
  const btn=`${cross}<div class="tn-close-actions gp-foot"><small class="muted">진입 ${esc(when(t.at))} · ${esc(held(t.at,Date.now()))}째${fin(t.feeUSD)?` · 수수료 ${usd(t.feeUSD)}`:''}</small><button type="button" class="outline-btn small danger-btn" data-gate-paper-close="${esc(t.key)}" data-symbol="${esc(t.symbol)}" data-direction="${esc(t.direction)}"${pending||busy?' disabled':''}>${pending?'청산 예약됨 · 다음 5초 확인':busy?'청산 요청 중…':'전량 청산'}</button></div>`;
- // 남은 시간 badge right after "10배 교차 · Gate 가상" (Sung "10배 교차 · Gate 가상 여기 옆에 표시해주고 잘 보이게 색이라도 넣어줘").
- const withBadge=card.replace('· Gate 가상</span>',`· Gate 가상</span>${holdBadgeHTML(t)}`);
- // Runner (no more adds): said in the 추매 cell too, as the Telegram summary's "🏃 러너 (추매 끝)" (Sung 2026-12-15).
- const withRunner=t.runner?withBadge.replace(/(<span>추매<b>[^<]*<\/b>)/,'$1<small class="gp-runner">🏃 러너 (추매 끝)</small>'):withBadge;
- return withRunner.replace(/\s*<\/article>\s*$/,`\n ${btn}\n </article>`);
+ return card.replace(/\s*<\/article>\s*$/,`\n ${btn}\n </article>`);
 }
 
 /**
@@ -129,15 +126,6 @@ export function holdLine(t,now=Date.now()){
  const rule=Number(t.holdCapRuleMin)>0?dur(t.holdCapRuleMin):null;
  const why=t.holdCapKind==='FULL_STEP'&&rule?` (마지막 추매 후 ${rule})`:t.holdCapKind==='RUNNER'&&rule?` (익절 후 남은 물량 ${rule})`:'';
  return `남은 시간 ${hhmm}${why}`;
-}
-/** The header badge: 남은 시간 HH:MM until the hold limit, green, amber under 2 h, red under 30 min. */
-export function holdBadgeHTML(t,now=Date.now()){
- const capAt=Number(t?.holdCapAt);
- if(!(capAt>0))return '';
- const m=Math.max(0,Math.floor((capAt-now)/60000)),hhmm=`${String(Math.floor(m/60)).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`;
- const tone=m<30?'hot':m<120?'warn':'ok';
- const basis=t.holdCapKind==='FULL_STEP'?' · 4단계 기준':t.holdCapKind==='RUNNER'?' · 러너 기준':'';
- return `<span class="vp-badge gp-hold gp-hold-${tone}" title="${esc(holdLine(t,now)||'')} · 이 시간이 지나면 보유 시간 제한으로 정리">⏱ 남은 시간 ${hhmm}${basis}</span>`;
 }
 const held=(a,b)=>{const m=(b-a)/60000;return !(m>=0)?'—':m<90?Math.max(1,Math.round(m))+'분':m<48*60?(+(m/60).toFixed(1))+'시간':(+(m/1440).toFixed(1))+'일'};
 const GRADES=['S','A+','A','B+','B'];

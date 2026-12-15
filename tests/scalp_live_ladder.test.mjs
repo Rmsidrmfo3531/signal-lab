@@ -230,6 +230,8 @@ test('the day-loss stop (user 2026-12-01 10:19: closed trades only, 5 % of the a
  v.setMark(+(q.ladder.tpPrice+.05).toFixed(2));
  clock.t+=10000;await ex3.reconcile();
  assert.ok(q.ladder.runner,'50% partial TP1 activated runner');
+ {const rv=(await ex3.liveStatus()).positions.find(x=>x.id===q.id)?.ladderView?.runner; // 남은 시간 badge (Sung 2026-12-15): the runner's own clock
+  assert.equal(rv?.at,q.ladder.runner.at);assert.equal(rv?.maxHoldMin,q.ladder.runner.maxHoldMin??null);}
  v.setMark(+(q.ladder.runner.bePrice-.05).toFixed(2));
  clock.t+=10000;await ex3.reconcile();
  assert.equal(ex3.store.open.length,0);assert.equal(ex3.store.closed.at(-1).closeReason,'LADDER_RUNNER_TRAIL');
