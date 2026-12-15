@@ -336,6 +336,8 @@ test('ladder adds on the real account: fresh balance each time; the 20 % free ma
  assert.ok(Number(ioc[0].price)>=mk&&Number(ioc[0].price)<=mk*1.011+1e-9,`IOC ${ioc[0].price} vs mark ${mk}`);
  assert.equal(sent.filter(c=>c.type==='MARKET').length,0,'never a market add on the real account');
  assert.equal(p.ladder.filled,2);assert.ok(p.avg<p.ladder.fills[0].price);
+ // The testnet fill-gap check (SCALP_TESTNET_FILL_GAP) never reaches the real account: no checked price kept on its fills.
+ assert.ok(p.ladder.fills.every(f=>!('ref' in f)));assert.notEqual(p.ladder.lastReason,'TESTNET_FILL_GAP');
  // The venue stop follows the new average.
  await new Promise(r=>setImmediate(r));
  assert.ok(p.hardStopPrice<firstStop,'venue stop moved down with the average');
