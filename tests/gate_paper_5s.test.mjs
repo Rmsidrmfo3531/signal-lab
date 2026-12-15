@@ -175,7 +175,7 @@ test('5-second checks: a new account starts from the check loop alone (tried onc
  g.set(g.now+31000);await b.check();assert.ok(b.startTriedAt>t0);
 });
 
-test('won figures at the latest rate (user 2026-12-15 "실시간으로 바꿔줘"): read again every 10 min, trading stays in dollars', async () => {
+test('won figures at the latest rate (user 2026-12-15 "실시간으로 바꿔줘"): read again each minute, trading stays in dollars', async () => {
  const close=start+2*H;
  const f=fixture();
  f.records.push(sig(close+20*S,close));
@@ -192,11 +192,12 @@ test('won figures at the latest rate (user 2026-12-15 "실시간으로 바꿔줘
  assert.equal(r.krwPerUsd,1400);
  assert.ok(Math.abs(r.equityKRW-r.equityUSD*1400)<=20,`${r.equityKRW} vs ${r.equityUSD}`);
  assert.ok(Math.abs(r.positions[0].pnlKRW-r.positions[0].pnlUSD*1400)<=10);
- // Not read again within 10 minutes; then again, and the next replay uses it.
+ // A minute-level source is read again each minute (user "다른 출처 넣기"), not sooner; the next replay uses it.
  const n=urls.filter(u=>u.includes('dunamu')).length;
- live=1410;await loop(f,a,close+5*60*S,()=>101.2);
+ live=1410;await loop(f,a,close+75*S,()=>101.2);
  assert.equal(urls.filter(u=>u.includes('dunamu')).length,n);
- await loop(f,a,close+11*60*S,()=>101.3);await new Promise(r=>setImmediate(r));await loop(f,a,close+11*60*S+10*S,()=>101.35);
+ await loop(f,a,close+90*S,()=>101.3);await new Promise(r=>setImmediate(r));await loop(f,a,close+100*S,()=>101.35);
+ assert.equal(urls.filter(u=>u.includes('dunamu')).length,n+1);
  assert.equal(a.status().result.krwPerUsd,1410);
  // A failed read keeps the last rate.
  const b=mk();b.fetchFn=async()=>{throw Error('down')};
@@ -231,4 +232,24 @@ test('남은 보유 시간 (user 2026-12-15): each open position carries its tim
  // The real account's summary rows carry no holdText, so its message is unchanged.
  const row={symbol:'SOLUSDT',direction:'LONG',origin:'scalp',unrealized:1,roePct:1,margin:10,mark:100,avg:99};
  assert.doesNotMatch(formatPositionsSummary([row],{layout:'stacked'}),/⏱/);
+});
+
+test('minute-level USD/KRW sources (user 2026-12-15 "다른 출처 넣기"): tried in order, each miss recorded, then the daily rates', async () => {
+ const {fetchKrwPerUsd,FX_LIVE_SOURCES}=await import('../gate_paper.mjs');
+ assert.deepEqual(FX_LIVE_SOURCES.map(x=>x[0]),['dunamu','yahoo','naver','naver-m']);
+ const body={dunamu:[{basePrice:1401.5}],yahoo:{chart:{result:[{meta:{regularMarketPrice:1402.25}}]}},
+  naver:{exchangeInfo:{closePrice:'1,403.50'}},'naver-m':{result:{closePrice:'1,404.00'}},er:{rates:{KRW:1350}}};
+ const run=async ok=>{const seen=[];const r=await fetchKrwPerUsd({live:true,fetchFn:async(url,o)=>{
+  const k=url.includes('dunamu')?'dunamu':url.includes('yahoo')?'yahoo':url.includes('m.stock.naver')?'naver-m':url.includes('naver')?'naver':'er';
+  seen.push([k,o.headers['User-Agent']]);if(!ok.includes(k))return {ok:false,status:403};return {ok:true,json:async()=>body[k]}}});return {r,seen}};
+ let {r,seen}=await run(['dunamu','yahoo','naver','naver-m','er']);
+ assert.equal(r.rate,1401.5);assert.equal(r.source,'dunamu');assert.equal(r.misses,undefined);
+ assert.match(seen[0][1],/Mozilla/,'a browser user agent for the live sources');
+ ({r}=await run(['yahoo','er']));assert.equal(r.source,'yahoo');assert.equal(r.rate,1402.25);assert.deepEqual(r.misses,[{source:'dunamu',why:'HTTP 403'}]);
+ ({r}=await run(['naver','er']));assert.equal(r.rate,1403.5,'comma figures read');
+ ({r}=await run(['naver-m','er']));assert.equal(r.rate,1404);
+ ({r,seen}=await run(['er']));assert.equal(r.source,'open.er-api.com');assert.equal(r.misses.length,4);assert.equal(seen.at(-1)[1],'SignalLab/1.0');
+ // Without live (the start rate), only the daily rates.
+ const s2=await fetchKrwPerUsd({fetchFn:async url=>({ok:true,json:async()=>url.includes('er-api')?body.er:{}})});
+ assert.equal(s2.source,'open.er-api.com');
 });

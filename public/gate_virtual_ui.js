@@ -35,7 +35,7 @@ export function paperSummaryHTML(s){
  const tw=todays.filter(t=>t.pnlUSD>0).length,tNet=todays.reduce((a,t)=>a+(Number(t.pnlUSD)||0),0);
  // Start: the rate that fixed ₩10,000,000 in dollars. Now: the latest rate every won figure on the page uses.
  const fx=s.fx?`시작 환율 1달러 ${Number(s.fx.rate).toLocaleString('ko-KR')}원`:'';
- const lf=s.fxLive??s.fx,fxNow=lf?`1달러 ${Number(lf.rate).toLocaleString('ko-KR')}원 · ${esc(lf.source)} · ${esc(kst(lf.at))} 기준${s.fxLive?'':' (시작 환율)'}`:'';
+ const lf=s.fxLive??s.fx,fxNow=lf?`1달러 ${Number(lf.rate).toLocaleString('ko-KR')}원 · ${esc(lf.source)} · ${esc(kst(lf.at))} 기준${s.fxLive?(['open.er-api.com','frankfurter.app'].includes(lf.source)?' (하루 1번 바뀌는 기준 환율)':''):' (시작 환율)'}`:'';
  const pf=fin(r?.profitFactor)?Number(r.profitFactor).toFixed(2):r?.wins?'∞':'—';
  return `<div><span>누적 실현 손익 (수수료 반영)</span><strong class="${cls(r?.realizedUSD)}">${r?money(r.realizedUSD):'—'}</strong><small>${r&&fin(r.realizedKRW)?wonSigned(r.realizedKRW):''}</small></div>
  <div><span>미실현 손익 합계</span><strong class="${cls(r?.unrealizedUSD)}">${r?money(r.unrealizedUSD):'—'}</strong><small>보유 ${esc(r?.positions?.length??0)}건</small></div>
