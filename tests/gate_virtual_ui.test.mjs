@@ -85,7 +85,8 @@ test('laid out as the 테스트넷 - BingX screen (Sung 2026-12-14 "이런식으
  assert.ok(body.indexOf('gp-limit')<body.indexOf('gp-scanline')&&body.indexOf('gp-scanline')<body.indexOf('보유 중')&&body.indexOf('보유 중')<body.indexOf('종료된 거래'));
  assert.match(body,/총 12건 · 1 \/ 2쪽/);
  assert.equal((body.match(/<tr class="tn-scalp">/g)||[]).length, 10, '10 rows per page');
- assert.match(body,/단타·급변<\/span> <span class="vp-badge tn-scalp-score grade-b-plus">78점 B\+급<\/span>/);
+ assert.match(body,/<span class="vp-badge tn-scalp-score grade-b-plus">78점 B\+급<\/span>/);
+ assert.doesNotMatch(body,/단타·급변/,'redundant 단타·급변 badge omitted on virtual Gate closed trades');
  assert.match(body,/비상 손절/);assert.match(body,/<b>1회<\/b>/);
  assert.doesNotMatch(body,/삭제|data-scalp-delete|data-live-delete/, 'no delete on the paper list');
  const page2=m.paperClosedHTML(recent,{page:1});
