@@ -1612,15 +1612,15 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 .gp-closed{min-width:0}.gp-closed>h4{margin-top:0}
 @media(max-width:1280px){.gp-split{grid-template-columns:minmax(0,1fr)}.gp-split .pnl-cal{max-width:360px}}
 @media(max-width:660px){.gp-split .pnl-cal{max-width:100%}}
-/* 가상 - Gate as the 테스트넷 - BingX screen (Sung 2026-12-14 "이런식으로 ui 해줘야지"): limit and scan lines, the closed table. */
-#gatepaper .gp-limit,#gatepaper .gp-scanline{margin:0 0 10px}
-#gatepaper .gp-scan{border-color:#2c4a63;color:var(--muted)}
-#gatepaper .gp-scan.on{border-color:rgba(66,206,172,.55);color:#7ee2c5;background:rgba(66,206,172,.08)}
-#gatepaper .gp-live{font-size:12px;font-weight:500;color:var(--muted);margin-left:6px}
-#gatepaper .gp-live.on{color:#7ee2c5}
-#gatepaper .gp-cross{margin:6px 0 0;font-size:12px}
-#gatepaper .tn-closed .copy-table td .gp-won{display:block;font-size:10.5px;color:var(--dim);font-weight:400}
-#gatepaper .tn-closed .copy-table .tn-reason .ls-close-entry{display:block;color:var(--dim);font-size:10.5px;margin-top:2px}
+/* 가상 - Gate 및 실계좌 Gate 단타 공통 (Sung 2026-12-14 / 2026-12-17): limit and scan lines, live badge, closed table. */
+#gatepaper .gp-limit,#gatepaper .gp-scanline,#livegate .gp-limit,#livegate .gp-scanline{margin:0 0 10px}
+#gatepaper .gp-scan,#livegate .gp-scan{border-color:#2c4a63;color:var(--muted)}
+#gatepaper .gp-scan.on,#livegate .gp-scan.on{border-color:rgba(66,206,172,.55);color:#7ee2c5;background:rgba(66,206,172,.08)}
+#gatepaper .gp-live,#livegate .gp-live{font-size:12px;font-weight:500;color:var(--muted);margin-left:6px}
+#gatepaper .gp-live.on,#livegate .gp-live.on{color:#7ee2c5}
+#gatepaper .gp-cross,#livegate .gp-cross{margin:6px 0 0;font-size:12px}
+#gatepaper .tn-closed .copy-table td .gp-won,#livegate .tn-closed .copy-table td .gp-won{display:block;font-size:10.5px;color:var(--dim);font-weight:400}
+#gatepaper .tn-closed .copy-table .tn-reason .ls-close-entry,#livegate .tn-closed .copy-table .tn-reason .ls-close-entry{display:block;color:var(--dim);font-size:10.5px;margin-top:2px}
 /* 단타 보유 중 cards, Gate 가상 · 테스트넷 BingX · 실계좌 Gate (Sung 2026-12-15 "모두 적용해줘야지 똑같이"): 남은 시간 badge in the header,
    the runner note in 추매, a tidy bottom row. */
 .vp-badge.gp-hold{font-size:12px;padding:2px 9px;margin-left:8px;font-variant-numeric:tabular-nums;white-space:nowrap}
