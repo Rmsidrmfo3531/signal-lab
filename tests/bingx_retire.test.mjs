@@ -76,7 +76,7 @@ test('full run: testnet closed, records archived then deleted, keys removed afte
  assert.equal(m.archive.archive,'archive/bingx-20261216-0900.tar.gz');
  assert.deepEqual(m.archive.files,['copy-store-live.json','scalp-journal.jsonl','scalp-store.json']);
  assert.equal(m.archive.sessionsDeleted,1);
- const listed=execFileSync('tar',['-tzf',path.join(dir,m.archive.archive)]).toString().trim().split('\n').sort();
+ const listed=execFileSync('tar',['-tzf',path.join(dir,m.archive.archive)]).toString().trim().split(/\r?\n/).sort();
  assert.deepEqual(listed,['copy-store-live.json','scalp-journal.jsonl','scalp-store.json']);
  assert.deepEqual(bingxFiles(dir),[]);
  for(const f of ['scalp-store-gate-live.json','store.json'])assert.ok(fs.existsSync(path.join(dir,f)),f+' kept');

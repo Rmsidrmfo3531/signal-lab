@@ -42,7 +42,7 @@ test('scalpLatency: a gate block only while the Gate.io scalp runs; testnet / li
 });
 
 test('server: the upload carries scalpGate, ledgers.scalpGate and the scalp-gate/ files, read only',()=>{
- const srv=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
+ const srv=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8').replace(/\r\n/g,'\n'); // Windows checkouts may be CRLF
  assert.match(srv,/scalpGate:pack\(gateScalpFiles\('LIVE'\)\.fileName\)/);
  assert.match(srv,/scalpReportFiles\(\{journalFile:scalpGateExec\.journalFile,signalsFile:scalpGateExec\.signalsFile,dir:'scalp-gate'\}\)/);
  assert.match(srv,/report\.scalpGate=await gateScalpReport\(gateExport\?\.summary\?\?null\)/);
