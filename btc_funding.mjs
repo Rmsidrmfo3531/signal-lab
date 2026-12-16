@@ -79,16 +79,6 @@ export const BTC_FUNDING_EXCHANGES=[
   },
  },
  {
-  id:'BINGX',label:'BingX',labelKo:'빙엑스',intervalH:8,
-  async read(opt){
-   const [t,p]=await Promise.all([
-    fetchJson('https://open-api.bingx.com/openApi/swap/v2/quote/ticker?symbol=BTC-USDT',opt),
-    fetchJson('https://open-api.bingx.com/openApi/swap/v2/quote/premiumIndex?symbol=BTC-USDT',opt),
-   ]);
-   return {vol24hUSD:num(t?.data?.quoteVolume),fundingPct:num(p?.data?.lastFundingRate)!=null?num(p.data.lastFundingRate)*100:null,mark:num(p?.data?.markPrice),nextFundingAt:num(p?.data?.nextFundingTime)};
-  },
- },
- {
   id:'DERIBIT',label:'Deribit',labelKo:'데리빗',intervalH:8,
   async read(opt){
    const r=await fetchJson('https://www.deribit.com/api/v2/public/ticker?instrument_name=BTC-PERPETUAL',opt);

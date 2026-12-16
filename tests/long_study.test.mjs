@@ -482,7 +482,7 @@ test('the concurrency / sizing grid runs after part 1 and before part 2, resumes
   // The long-size settings and the best combination's day-stop runs (2026-12-16) join a saved quarter the same way.
   const sides = g.rows.filter(x => x.group === 'sideSize');
   assert.ok(sides.some(x => x.id === 's:L150') && sides.some(x => x.id === 's:shortOnly'));
-  assert.ok(combos.some(x => x.id === 'c:best|4/3L2S2') && combos.some(x => x.id === 'c:best+L100S100'));
+  assert.ok(combos.some(x => x.id === 'c:best|4/3L2S2') && combos.some(x => x.id === 'c:best+L100S100') && combos.some(x => x.id === 'c:best+S75') && combos.some(x => x.id === 'c:best+L125S100'));
   const bestStop = g.budget.find(b => b.key === 'best');
   assert.notDeepEqual(bestStop, {...g.budget.find(b => b.key === 'live'), key: 'best', label: bestStop.label}, 'the best combination is replayed, not the package');
   for (const x of [...holds, ...combos, ...sides]) { delete cg.series[x.id]; delete cg.picked[x.id]; }

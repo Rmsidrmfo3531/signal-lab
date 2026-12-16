@@ -138,6 +138,12 @@ export const COMBO_GRID=Object.freeze([
  // The best combination with the long and short sizes at one ratio (user 2026-12-16 "같이 돌려줘").
  {id:'c:best+L75S75',label:'최고 조합 (3가지 + 보유 6시간) · 롱·숏 0.75배',change:{steps:'4-2-4-6',fullStepLine:60,fullHoldMin:180,maxHoldMin:360,longMult:0.75,shortMult:0.75}},
  {id:'c:best+L100S100',label:'최고 조합 (3가지 + 보유 6시간) · 롱·숏 1배',change:{steps:'4-2-4-6',fullStepLine:60,fullHoldMin:180,maxHoldMin:360,longMult:1,shortMult:1}},
+ // Short 0.5 / 0.75 / 1x on the best combination, with the long as it is (1x) and at 1.25x (user 2026-12-16 "롱 크기 시험 +
+ // 최고 조합 추가 시험 때 같이 비교를 해"). Backtest only; live sizes unchanged.
+ {id:'c:best+S75',label:'최고 조합 · 롱 1배 · 숏 0.75배',change:{steps:'4-2-4-6',fullStepLine:60,fullHoldMin:180,maxHoldMin:360,shortMult:0.75}},
+ {id:'c:best+L125',label:'최고 조합 · 롱 1.25배 · 숏 0.5배',change:{steps:'4-2-4-6',fullStepLine:60,fullHoldMin:180,maxHoldMin:360,longMult:1.25}},
+ {id:'c:best+L125S75',label:'최고 조합 · 롱 1.25배 · 숏 0.75배',change:{steps:'4-2-4-6',fullStepLine:60,fullHoldMin:180,maxHoldMin:360,longMult:1.25,shortMult:0.75}},
+ {id:'c:best+L125S100',label:'최고 조합 · 롱 1.25배 · 숏 1배',change:{steps:'4-2-4-6',fullStepLine:60,fullHoldMin:180,maxHoldMin:360,longMult:1.25,shortMult:1}},
 ]);
 export function comboGridSpecs(B){
  return COMBO_GRID.map(c=>({id:c.id,kind:'grid',group:'combo',label:c.label,type:'grid',detect:'base',params:{...B,...c.change},filters:[],
@@ -173,6 +179,7 @@ export const SIDE_SIZE_GRID=Object.freeze([
  {id:'s:L150',label:'롱 1.5배 · 숏 0.5배',change:{longMult:1.5}},
  {id:'s:L75S75',label:'롱 0.75배 · 숏 0.75배 (같은 비율)',change:{longMult:0.75,shortMult:0.75}},
  {id:'s:L100S100',label:'롱 1배 · 숏 1배 (같은 비율)',change:{longMult:1,shortMult:1}},
+ {id:'s:S75',label:'롱 1배 · 숏 0.75배',change:{shortMult:0.75}},
  {id:'s:longOnly',label:'롱만 매매 (숏 끔)',change:{longOnly:true}},
  {id:'s:shortOnly',label:'숏만 매매 (롱 끔)',change:{shortOnly:true}},
 ]);

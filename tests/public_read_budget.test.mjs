@@ -41,7 +41,7 @@ test('P0-4: depth?limit=1000 weighs 50 and orderflow/firechart respect shared Pu
  budget.rateLimited(429,'60');
  const called=[];
  const fetcher=async u=>{called.push(u);return {ok:true,status:200,json:async()=>({bids:[],asks:[]})}};
- await fetchFirechartExtras('BTCUSDT',{needTrades:true,budget,fetcher,gateContract:'BTC_USDT',bingxSymbol:'BTC-USDT'});
+ await fetchFirechartExtras('BTCUSDT',{needTrades:true,budget,fetcher,gateContract:'BTC_USDT'});
  assert.equal(called.filter(u=>u.includes('fapi.binance.com')).length,0,'Binance calls skipped while PublicReadBudget is in 429 cooldown');
 });
 

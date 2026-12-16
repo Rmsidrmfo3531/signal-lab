@@ -3,7 +3,8 @@ import { summarizeBingxWhaleCvd } from './crime_radar.mjs';
 import { fetchSymbolCvdSr, CVD_SR_TIMEFRAMES, CVD_SR_CORE_MIN, CVD_SR_STRONG_ENTER } from './cvd_sr.mjs';
 
 const BINANCE_BASE = 'https://fapi.binance.com/fapi/v1';
-const BINGX_BASE = 'https://open-api.bingx.com/openApi/swap/v2/quote';
+// Fallback when Binance has no such coin or refuses the host: Gate.io (BingX was retired 2026-12-16).
+const GATE_BASE = 'https://api.gateio.ws/api/v4/futures/usdt';
 
 export function normalizeAdvisorSymbol(raw) {
   const clean = String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
@@ -347,7 +348,7 @@ function summarizeCvdSrForAdvisor(cvdSr, price) {
 export function buildTradeAdvice({
   symbol,
   venueSymbol,
-  source = 'BINGX',
+  source = 'GATEIO',
   ticker,
   oiUSD = 0,
   fundingRate = 0,
@@ -596,7 +597,7 @@ export function buildTradeAdvice({
     symbol,
     venueSymbol,
     at: Date.now(),
-    market: { source: source || 'BINGX', price: fmtPrice(price), chg24hPct, high24h, low24h, vol24hUSD, oiUSD: oi, oiVolRatioPct, fundingPct },
+    market: { source: source || 'GATEIO', price: fmtPrice(price), chg24hPct, high24h, low24h, vol24hUSD, oiUSD: oi, oiVolRatioPct, fundingPct },
     timeframes: { m15: tf15, h1: tf1h, h4: tf4h },
     trendStructure,
     volumeProfile: { poc4d: vp15.poc, poc8d: vp1h.poc },
@@ -687,35 +688,44 @@ export async function fetchAndAdviseSymbol({
     });
   }
 
-  // 2) Fallback to BingX perpetual futures (for BingX-only listings or Binance geo-restricted hosts)
-  const q = encodeURIComponent(norm.venueSymbol);
-  const [t, oi, prem, k15m, k1h, k4h, tr, btcT, cvdSr] = await Promise.all([
-    getJson(`${BINGX_BASE}/ticker?symbol=${q}`),
-    getJson(`${BINGX_BASE}/openInterest?symbol=${q}`),
-    getJson(`${BINGX_BASE}/premiumIndex?symbol=${q}`),
-    getJson(`${BINGX_BASE}/klines?symbol=${q}&interval=15m&limit=300`),
-    getJson(`${BINGX_BASE}/klines?symbol=${q}&interval=1h&limit=200`),
-    getJson(`${BINGX_BASE}/klines?symbol=${q}&interval=4h&limit=120`),
-    getJson(`${BINGX_BASE}/trades?symbol=${q}&limit=1000`),
-    getJson(`${BINGX_BASE}/ticker?symbol=BTC-USDT`),
+  // 2) Fallback to Gate.io perpetual futures (coins not on Binance, or a Binance-restricted host). Sizes are contracts:
+  // x quanto_multiplier for coins; a trade's size is signed (+ taker buy, − taker sell).
+  const gc = encodeURIComponent(norm.symbol.replace(/USDT$/, '_USDT'));
+  const [gt, ginfo, gk15m, gk1h, gk4h, gtr, gBtc, cvdSr] = await Promise.all([
+    getJson(`${GATE_BASE}/tickers?contract=${gc}`),
+    getJson(`${GATE_BASE}/contracts/${gc}`),
+    getJson(`${GATE_BASE}/candlesticks?contract=${gc}&interval=15m&limit=300`),
+    getJson(`${GATE_BASE}/candlesticks?contract=${gc}&interval=1h&limit=200`),
+    getJson(`${GATE_BASE}/candlesticks?contract=${gc}&interval=4h&limit=120`),
+    getJson(`${GATE_BASE}/trades?contract=${gc}&limit=1000`),
+    getJson(`${GATE_BASE}/tickers?contract=BTC_USDT`),
     cvdSrPromise,
   ]);
-  if (!t?.data?.lastPrice) {
-    return { ok: false, error: 'SYMBOL_NOT_FOUND', message: `Binance·BingX 무기한 선물에서 ${norm.symbol} 시세를 찾지 못했습니다` };
+  const t = Array.isArray(gt) ? gt[0] : null;
+  const last = Number(t?.last);
+  if (!(last > 0)) {
+    return { ok: false, error: 'SYMBOL_NOT_FOUND', message: `Binance·Gate.io 무기한 선물에서 ${norm.symbol} 시세를 찾지 못했습니다` };
   }
+  const mult = Number(ginfo?.quanto_multiplier) > 0 ? Number(ginfo.quanto_multiplier) : 1;
+  const gateKl = rows => (Array.isArray(rows) ? rows : []).map(k => ({ time: Number(k?.t) * 1000, open: Number(k?.o), high: Number(k?.h), low: Number(k?.l), close: Number(k?.c), volume: Number(k?.v) * mult }));
+  const gateTrades = (Array.isArray(gtr) ? gtr : []).map(x => {
+    const size = Number(x?.size);
+    return { time: Math.round(Number(x?.create_time_ms) || Number(x?.create_time) * 1000), price: Number(x?.price), qty: Math.abs(size) * mult, isBuyerMaker: size < 0 };
+  });
+  const quoteVol = r => Number(r?.volume_24h_quote) || Number(r?.volume_24h_settle) || 0;
   return buildTradeAdvice({
     symbol: norm.symbol,
     venueSymbol: norm.venueSymbol,
-    source: 'BINGX',
-    ticker: t.data,
-    oiUSD: Number(oi?.data?.openInterest) || 0,
-    fundingRate: Number(prem?.data?.lastFundingRate) || 0,
-    klines15m: k15m?.data || [],
-    klines1h: k1h?.data || [],
-    klines4h: k4h?.data || [],
-    trades: tr?.data || [],
+    source: 'GATEIO',
+    ticker: { lastPrice: last, priceChangePercent: Number(t.change_percentage) || 0, highPrice: Number(t.high_24h) || 0, lowPrice: Number(t.low_24h) || 0, quoteVolume: quoteVol(t) },
+    oiUSD: (Number(t.total_size) || 0) * mult * (Number(t.mark_price) || last),
+    fundingRate: Number(t.funding_rate) || 0,
+    klines15m: gateKl(gk15m),
+    klines1h: gateKl(gk1h),
+    klines4h: gateKl(gk4h),
+    trades: gateTrades,
     cvdSr,
-    btcQuoteVolume24h: Number(btcT?.data?.quoteVolume) || 2_000_000_000,
+    btcQuoteVolume24h: quoteVol(Array.isArray(gBtc) ? gBtc[0] : null) || 2_000_000_000,
     leverage,
     availableUSD,
     equityUSD,
