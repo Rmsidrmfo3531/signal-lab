@@ -1640,3 +1640,4 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 .gp-pnl-split{display:block;margin-top:2px;font-size:11px;line-height:1.35;color:var(--muted);font-weight:400;white-space:nowrap;font-variant-numeric:tabular-nums}
 .gp-pnl-split b{font-weight:600}
 .copy-list .gp-pnl-split{flex-basis:100%;text-align:right;white-space:normal}
+.copy-chip.gp-combo{background:rgba(167,139,250,.16);color:#c4b5fd;border-color:rgba(167,139,250,.45)}

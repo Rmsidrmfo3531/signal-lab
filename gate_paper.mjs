@@ -17,6 +17,21 @@ export const GATE_PAPER_VERSION=1;
 export const GATE_PAPER_FILE='gate-paper.json';
 export const GATE_PAPER_BARS_FILE='gate-paper-bars.json';
 export const GATE_PAPER_TICKS_FILE='gate-paper-ticks.json';
+/** Gate 가상 only rule sets (user 2026-12-16 "먼저 넣어봐야지 물론 1번 결과를 보고 진행해"): the long study's best combination
+ * (slot grid c:best+S75: first entry 2x 4·2·4·6, final line −60% after the 4th fill, 3 h after the 4th fill, max hold 6 h,
+ * short 0.75x; 2 years +1,657% vs +1,008% now, drawdown −52% vs −53%, better in both years) applied to the paper entries
+ * from the moment it is switched on; trades opened before keep their rules. The real account never reads these.
+ * Off: GATE_PAPER_COMBO=live. */
+export const PAPER_COMBOS=Object.freeze({
+ 'best-s75':Object.freeze({label:'최고 조합 · 숏 0.75배',detail:'첫 진입 2배(4·2·4·6) · 4단계 후 최종선 −60% · 4단계 후 보유 3시간 · 최대 보유 6시간 · 숏 0.75배',
+  apply:c=>({...c,steps:[4,2,4,6],fullStepFinalLineRoePct:60,fullStepMaxHoldMin:180,maxHoldMin:360,sideMult:{...(c.sideMult||{}),SHORT:0.75}})}),
+});
+export const GATE_PAPER_COMBO_DEFAULT='best-s75';
+/** The rules of one paper entry: the package's, or the combination's when the entry is at or after combo.from. */
+export function paperSignalConfig(c,sig,combo){
+ const k=combo?.key,from=Number(combo?.from);
+ return k&&PAPER_COMBOS[k]&&Number.isFinite(from)&&Number(sig?.at)>=from?PAPER_COMBOS[k].apply(c):c;
+}
 export const GATE_PAPER_DEFAULTS=Object.freeze({
  capitalKRW:10_000_000,
  recentMax:300,        // closed trades kept for the page's 10-per-page list (testnet 종료된 거래)
@@ -131,7 +146,7 @@ export function paperBars(candles,samples,entries,endBar){
  * [[t, mark]] (the 5-second checks); entryOpens: key -> the open of an entry bar still forming; rates: Map symbol -> Gate
  * taker rate. cut / frozen: the saved point the replay goes on from and what was settled before it; cutAt: a new point.
  */
-export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},rates,capitalUSD,krwPerUsd,startKrwPerUsd=krwPerUsd,startedAt,end,now=end,dayStopPct=GATE_PAPER_DEFAULTS.dayStopPct,capitalKRW=null,manualCloses={},cut=null,frozen=null,cutAt=null,compound=GATE_PAPER_DEFAULTS.compound}){
+export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},rates,capitalUSD,krwPerUsd,startKrwPerUsd=krwPerUsd,startedAt,end,now=end,dayStopPct=GATE_PAPER_DEFAULTS.dayStopPct,capitalKRW=null,manualCloses={},cut=null,frozen=null,cutAt=null,compound=GATE_PAPER_DEFAULTS.compound,combo=null}){
  const cfg=ladderReplayConfig(config,{name:'gate-paper'}),C0=replayCapitalUSD(cfg)??100,k=capitalUSD/C0;
  const sel=selectReplaySignals(signals,cfg,{maxSignals:GATE_PAPER_DEFAULTS.maxSignals});
  const held=new Set((cut?.open||[]).map(o=>paperPositionKey(o.sig)));
@@ -159,7 +174,7 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
  // 전량 청산 on the page (manualCloses: key -> press time): that paper trade closes at the next check (5-second mark, or the
  // next 5m open without one), nothing else.
  const run=runExposureReplay(usable,null,cfg,{rule:{dayStopPct},capitalUSD:C0,now,barsFor:s=>barsOf(s.symbol),seed:cut,cutAt,heldOpenRows:true,compound,
-  configForSignal:sig=>{const mc=Number(manualCloses?.[paperPositionKey(sig)]);return {...cfg,takerRate:rates.get(sig.symbol),openView:true,ladderDelayMs:Number(config?.ladderDelayMs)||5000,...(mc>0?{manualCloseAt:mc}:{})}}});
+  configForSignal:sig=>{const mc=Number(manualCloses?.[paperPositionKey(sig)]);return {...paperSignalConfig(cfg,sig,combo),takerRate:rates.get(sig.symbol),openView:true,ladderDelayMs:Number(config?.ladderDelayMs)||5000,...(mc>0?{manualCloseAt:mc}:{})}}});
  const usd=v=>r2(v*k),krw=v=>r0(v*k*krwPerUsd);
  const keyOfRow=r=>paperPositionKey(r);
  const old=Array.isArray(frozen?.rows)?frozen.rows:[];
@@ -209,6 +224,7 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
   realizedUSD:usd(realized),realizedKRW:krw(realized),unrealizedUSD:usd(unreal),
   // 복리: the balance the next entry is sized from (start + closed PnL); the start capital when compounding is off.
   compound:Boolean(compound),sizingUSD:usd(compound?C0+realized:C0),
+  combo:combo&&PAPER_COMBOS[combo.key]?{key:combo.key,label:PAPER_COMBOS[combo.key].label,detail:PAPER_COMBOS[combo.key].detail,from:Number(combo.from)}:null,
   trades:closed.length,wins,winRate:closed.length?r2(wins/closed.length*100):null,
   // PF over every closed paper trade (null with no loss yet: the page shows ∞ when there are wins).
   profitFactor:grossLoss>0?r2(grossWin/grossLoss):null,dayStopPct,
@@ -230,7 +246,8 @@ function downsample(points){const m=new Map();for(const p of points)m.set(Math.c
 
 export class GatePaperAccount{
  constructor({directory,config,records,confirmed=()=>[],market,isBusy=()=>false,fetchFn=globalThis.fetch,now=()=>Date.now(),wait=sleep,
-  log=()=>{},enabled=true,capitalKRW=GATE_PAPER_DEFAULTS.capitalKRW,krwPerUsd=null,notify=null,notifySummary=null,summary=true,marks=null}={}){
+  log=()=>{},enabled=true,capitalKRW=GATE_PAPER_DEFAULTS.capitalKRW,krwPerUsd=null,notify=null,notifySummary=null,summary=true,marks=null,combo=null}={}){
+  this.comboKey=combo&&PAPER_COMBOS[combo]?combo:null; // null (GATE_PAPER_COMBO=live): the package's rules for every entry
   // marks(): Map symbol -> {mark, at} from the paper's own Gate public ticker socket (never the real account's stream).
   this.marks=typeof marks==='function'?marks:null;
   // notify(text): the paper entries / adds / partial takes / closes (gate_paper_alerts.mjs), null = none sent.
@@ -332,12 +349,18 @@ export class GatePaperAccount{
   return reads;
  }
  /** One replay from the saved point on the candles and the kept marks (cutAt: also move the saved point there). */
+ /** The combination in force and since when (saved, so a restart keeps the same switch time); null = the package's rules. */
+ comboState(now){
+  if(!this.comboKey){return null}
+  if(this.state.combo?.key!==this.comboKey)this.state.combo={key:this.comboKey,from:Number(now)||this.now()};
+  return this.state.combo;
+ }
  replay({end,now,cutAt=null}){
   const rates=new Map();
   for(const s of new Set(this.state.signals.map(x=>x.symbol))){const v=Number(this.market.rawContracts?.get?.(s)?.taker_fee_rate);if(v>0&&v<0.01)rates.set(s,v)}
   const r=paperRun({config:this.config(),signals:this.state.signals,bars:this.bars||new Map(),samples:this.samples,entryOpens:this.state.entryOpens,rates,
    capitalUSD:this.state.capitalUSD,krwPerUsd:this.state.fxLive?.rate??this.state.fx.rate,startKrwPerUsd:this.state.fx.rate,startedAt:this.state.startedAt,end,now,dayStopPct:GATE_PAPER_DEFAULTS.dayStopPct,
-   capitalKRW:this.state.capitalKRW,manualCloses:this.state.manualCloses,cut:this.state.cut??null,frozen:this.state.frozen??null,cutAt});
+   capitalKRW:this.state.capitalKRW,manualCloses:this.state.manualCloses,cut:this.state.cut??null,frozen:this.state.frozen??null,cutAt,combo:this.comboState(now)});
   const next=r._next;delete r._next;
   if(next&&next.cut&&!(next.cut.at<=(this.state.cut?.at??-Infinity))){
    this.state.cut=next.cut;this.state.frozen=next.frozen;
