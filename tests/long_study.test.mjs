@@ -10,7 +10,9 @@ import {
   pacedGet, mapLimit, readRows, StudyBars, candidateSymbols, monthlyUniverse, halfYearChunks, periodChunks, chunkSegments, stageOneSpecs,
   DETECT_VARIANTS, FILTERS, detectOf, dailySeries, curveDayStats, mergeSeries, seriesMetrics, exposureMetrics, judgeChange,
   buildCombos, rankCorr, dayIndex, dayOfIndex, runLongStudy, LongStudyJob, LONG_STUDY_VERSION, LONG_STUDY_DEFAULTS, LONG_STUDY_PAUSE_FILE, LONG_STUDY_FILE, LONG_STUDY_PART1_FILE, LONG_STUDY_GRID_FILE, LONG_STUDY_DIR, PAUSE_EXIT_CODE,
+  bestPlusSpecs, BEST_PLUS_SPECS, LONG_STUDY_PART3, LONG_STUDY_P3_FILE,
 } from '../long_study.mjs';
+import {COMBO_GRID} from '../slot_grid.mjs';
 import {CompactBars, barColumns} from '../long_backtest.mjs';
 import {ladderReplayConfig, replaySpacing, atr1hFromBars} from '../daily_backtest.mjs';
 import {STUDY_DIMS, baselineParams} from '../strategy_study.mjs';
@@ -529,4 +531,73 @@ test('LongStudyJob shows part 1 while part 2 runs, and not once the study is don
   fs.writeFileSync(path.join(dir, 'long-study-output.json'), JSON.stringify({ok: true, part: 2}));
   spawned[0].emit('exit', 0, null);
   assert.equal(job.status().status, 'DONE'); assert.equal(job.status().part1, null);
+});
+
+test('part 3 (user 2026-12-16 "돌려"): the best combination with RSI 35 and with all four detection changes', async () => {
+  // Several detection changes at once, left to right; one unknown name refuses the whole.
+  const d0 = payloadOf().detect, d = detectOf(d0, 'rsi35+retraced05+wick025+moveAtr2');
+  assert.equal(d.settings.rsiExtreme, 35); assert.equal(d.settings.maxRetracedBeforeEntry, 0.5);
+  assert.equal(d.settings.wickShare, 0.25); assert.equal(d.settings.minMoveAtr, 2);
+  assert.equal(d.settings.minMovePct, d0.settings.minMovePct, 'the rest as live');
+  assert.deepEqual(detectOf(d0, 'rsi35'), {...d0, settings: {...d0.settings, rsiExtreme: 35}});
+  assert.throws(() => detectOf(d0, 'rsi35+nope'), /UNKNOWN_DETECT_nope/);
+  const base = payloadOf().replay, specs = bestPlusSpecs(base), best = COMBO_GRID.find(c => c.id === 'c:all3+hold360');
+  assert.deepEqual(specs.map(s => s.id), ['base', 'c:best', 'b:rsi35', 'b:all4']);
+  for (const s of specs.slice(1)) for (const [k, v] of Object.entries(best.change)) assert.equal(s.params[k], v, `${s.id} ${k}`);
+  assert.equal(specs[0].detect, 'base'); assert.equal(specs[1].detect, 'base');
+  assert.deepEqual(specs.slice(2).map(s => s.detect), BEST_PLUS_SPECS.map(x => x.detect));
+  // Run after part 2 on the same quarters, saved per quarter, shown while it runs, kept in the final report.
+  const from = Date.parse('2026-03-01T00:00:00Z'), now = Date.parse('2026-08-10T03:00:00Z');
+  const {get} = fakeStudyBinance({symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'], from: from - 40 * D, to: now});
+  const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 2, randomSamples: 2, gapMs: 0});
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ls3-'));
+  const progress = [];
+  const r = await runLongStudy({get, payload, workDir: dir, now, onProgress: p => progress.push(p)});
+  const i2 = progress.findIndex(p => p.phase === 'PART2_DONE'), i3 = progress.findIndex(p => p.part === 3);
+  assert.ok(i2 > 0 && i3 > i2, 'part 3 after part 2');
+  assert.equal(r.ok, true); assert.equal(r.part, 2, 'part 2 numbers stay where they were');
+  const bp = r.bestPlus;
+  assert.equal(bp.ok, true); assert.equal(bp.v, LONG_STUDY_PART3); assert.deepEqual(bp.quartersDone, ['2026H1', '2026H2']);
+  assert.deepEqual(bp.settings.map(s => s.id), ['b:rsi35', 'b:all4']);
+  assert.ok(bp.settings.every(s => s.all && Number.isFinite(s.all.trades) && 'verdict' in s && 'verdictVsOld' in s));
+  assert.equal(bp.best.id, 'c:best'); assert.ok(Number.isFinite(bp.best.all.trades));
+  assert.deepEqual(bp.old.all, r.detectPart.base.all, 'the old live rules give the same numbers as in part 2');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, LONG_STUDY_P3_FILE), 'utf8')), bp);
+  assert.ok(fs.existsSync(path.join(dir, 'chunk-2026H1-p3.json')) && fs.existsSync(path.join(dir, 'chunk-2026H2-p3.json')));
+  // Started again: every part from its saved quarters, no read, same part 3.
+  const before = get.paths.length;
+  const again = await runLongStudy({get, payload, workDir: dir, now: now + H});
+  assert.equal(get.paths.length, before, 'nothing read again');
+  assert.deepEqual({...again.bestPlus, at: 0}, {...bp, at: 0});
+  // Off: no part 3.
+  const off = await runLongStudy({get, payload: payloadOf({...payload.options, bestPlus: false}), workDir: dir, now: now + 2 * H});
+  assert.equal(off.bestPlus, undefined);
+});
+
+test('LongStudyJob runs a study done at part 2 once more for part 3, then stays done', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lsp3-'));
+  const spawned = [];
+  const fakeSpawn = () => { const c = new EventEmitter(); c.pid = 4345; c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); c.kill = () => {}; spawned.push(c); return c; };
+  const old = {ok: true, part: 2, singles: [{id: 'd:rsi35'}]};
+  fs.mkdirSync(path.join(dir, LONG_STUDY_DIR), {recursive: true});
+  fs.writeFileSync(path.join(dir, LONG_STUDY_DIR, 'chunk-2025Q1-d.json'), '{}');
+  fs.writeFileSync(path.join(dir, LONG_STUDY_FILE), JSON.stringify({version: LONG_STUDY_VERSION, status: 'DONE', attempts: 2, runs: 22, startedAt: 5, result: old}));
+  const mk = () => new LongStudyJob({directory: dir, payload: {replay: {steps: [1]}}, spawn: fakeSpawn, setPriority: () => {}});
+  const job = mk();
+  assert.equal(job.status().status, 'DONE'); assert.equal(job.wantsPart3(), true);
+  assert.equal(job.tick().started, true);
+  assert.ok(fs.existsSync(path.join(dir, LONG_STUDY_DIR, 'chunk-2025Q1-d.json')), 'saved quarters kept');
+  const st = job.status();
+  assert.equal(st.status, 'RUNNING'); assert.equal(st.attempts, 0); assert.equal(st.runs, 23); assert.equal(st.startedAt, 5);
+  assert.deepEqual(st.result, old, 'part 2 stays shown while part 3 runs');
+  assert.equal(st.bestPlus, null);
+  fs.writeFileSync(path.join(dir, LONG_STUDY_DIR, LONG_STUDY_P3_FILE), JSON.stringify({ok: true, v: LONG_STUDY_PART3, done: 1}));
+  assert.deepEqual(job.status().bestPlus, {ok: true, v: LONG_STUDY_PART3, done: 1});
+  fs.writeFileSync(path.join(dir, 'long-study-output.json'), JSON.stringify({...old, bestPlus: {ok: true, v: LONG_STUDY_PART3, done: 8}}));
+  spawned[0].emit('exit', 0, null);
+  assert.equal(job.status().status, 'DONE'); assert.equal(job.status().result.bestPlus.done, 8); assert.equal(job.status().bestPlus, null);
+  assert.equal(job.tick().reason, 'DONE'); assert.equal(mk().tick().reason, 'DONE');
+  // A done study without part 2 (an older shape) is left as it is.
+  fs.writeFileSync(path.join(dir, LONG_STUDY_FILE), JSON.stringify({version: LONG_STUDY_VERSION, status: 'DONE', result: {ok: true}}));
+  assert.equal(mk().tick().reason, 'DONE');
 });

@@ -31,7 +31,7 @@ import {detectScalpReversal} from './scalp_reversal.mjs';
 import {trendReader,detectSymbolSignals,btcDayConditions,CONDITIONS,kstDay,kstMidnight} from './long_backtest.mjs';
 import {prepareReplaySignal,simulateLadderReplay,replayScore,atr1hFromBars,replayBarRange,applyPortfolioRules,runExposureReplay,replayCapitalUSD} from './daily_backtest.mjs';
 import {STUDY_DIMS,STUDY_CANDIDATES,baselineParams,studyConfig,studySelect,scoreParts,poolConfig} from './strategy_study.mjs';
-import {gridPick,slotGridSpecs,slotGridBudgetRuns} from './slot_grid.mjs';
+import {gridPick,slotGridSpecs,slotGridBudgetRuns,COMBO_GRID} from './slot_grid.mjs';
 import {zoneBook} from './backtest.mjs';
 import {strongZones} from './scalp_ladder.mjs';
 
@@ -39,6 +39,10 @@ export const LONG_STUDY_VERSION=3; // 3: two years in two parts (user 2026-12-14
 export const LONG_STUDY_PART1_FILE='report-part1.json';
 /** The concurrency / sizing grid's report (slot_grid.mjs), written after each quarter while it runs (before part 2). */
 export const LONG_STUDY_GRID_FILE='report-grid.json';
+/** Part 3 (user 2026-12-16 "돌려"): the live best combination with the detection rules part 2 found better in both years, its
+ * report written after each quarter while it runs. A study already DONE at part 2 runs it once (LONG_STUDY_PART3 bumps it). */
+export const LONG_STUDY_PART3=1;
+export const LONG_STUDY_P3_FILE='report-best-plus.json';
 export const LONG_STUDY_FILE='long-study-state.json';
 export const LONG_STUDY_DIR='long-study';
 const MIN=60_000,HOUR=3_600_000,DAY=86_400_000,KST_MS=9*HOUR,BAR=5*MIN,H4=4*HOUR;
@@ -273,8 +277,24 @@ export const DETECT_VARIANTS=Object.freeze({
 });
 export function detectOf(detect,name){
  if(!name||name==='base')return detect;
- const v=DETECT_VARIANTS[name];if(!v)throw Error('UNKNOWN_DETECT_'+name);
- return {...detect,...(v.zone||{}),settings:{...(detect.settings||{}),...(v.set||{})}};
+ // Several changes at once: 'rsi35+wick025' (part 3), applied left to right.
+ let out=detect;
+ for(const k of String(name).split('+')){const v=DETECT_VARIANTS[k];if(!v)throw Error('UNKNOWN_DETECT_'+k);
+  out={...out,...(v.zone||{}),settings:{...(out.settings||{}),...(v.set||{})}}}
+ return out;
+}
+/** Part 3: the live best combination (slot_grid COMBO_GRID c:all3+hold360) alone, with RSI 35, and with all four detection
+ * changes part 2 found better in both years (user 2026-12-16 "돌려"). Each is judged against the best combination. */
+export const BEST_PLUS_SPECS=Object.freeze([
+ {key:'rsi35',label:'최고 조합 + RSI 35',detect:'rsi35'},
+ {key:'all4',label:'최고 조합 + RSI 35 · 되돌림 50% · 꼬리 25% · ATR 급변 2배',detect:'rsi35+retraced05+wick025+moveAtr2'},
+]);
+export function bestPlusSpecs(base){
+ const B=baselineParams(base),best=COMBO_GRID.find(c=>c.id==='c:all3+hold360');
+ const P={...B,...best.change};
+ return [{id:'base',kind:'base',label:'지금 설정 (예전)',type:'base',detect:'base',params:B,filters:[]},
+  {id:'c:best',kind:'best',label:best.label,type:'best',detect:'base',params:P,filters:[]},
+  ...BEST_PLUS_SPECS.map(x=>({id:`b:${x.key}`,kind:'bestPlus',label:x.label,type:'combo',detect:x.detect,params:P,filters:[]}))];
 }
 const SESSION_OF={noAsia:'ASIA',noEurope:'EUROPE',noUS:'US'};
 /** New entry conditions, applied to the signals before the package's own filters. */
@@ -956,8 +976,44 @@ export async function runLongStudy({get,payload,workDir,now=Date.now(),onProgres
   }
   dResults.push(r);
  }
- return detectPartReport(report,{chunks:dResults,specs:dSpecs,O,C,meta:{finishedAt:Date.now(),
+ const out=detectPartReport(report,{chunks:dResults,specs:dSpecs,O,C,meta:{finishedAt:Date.now(),
   chunks:dResults.map(r=>({id:r.id,signals:r.signals?.base?.records??null,minutes:Math.round((r.ms||0)/MIN)}))}});
+ if(O.bestPlus===false||!out.detectPart?.ok)return out;
+ // Part 3 (user 2026-12-16 "돌려"): the best combination with part 2's better detection rules, each quarter saved as it is
+ // done and the report rewritten after it (latest.json longStudy.bestPlus while it runs, result.bestPlus once done).
+ onProgress({phase:'PART2_DONE',part:2});log('PART2_DONE');
+ const pSpecs=bestPlusSpecs(base),pRes=[];
+ for(const ch of chunks){
+  const f=path.join(workDir,`chunk-${ch.id}-p3.json`);
+  let r=readJson(f,null);
+  if(!r){
+   r=await processChunk({...common,onProgress:p=>onProgress({...p,part:3}),chunk:ch,specs:pSpecs,cacheDir:cacheDir(ch.id),exposure:[],dayStops:false,groups:false});
+   writeJson(f,r);log('BEST_PLUS',ch.id);
+  }
+  pRes.push(r);
+  out.bestPlus=bestPlusReport({chunks:pRes,specs:pSpecs,O,C,meta:{quarters:chunks.length,done:pRes.length,at:Date.now(),
+   chunks:pRes.map(x=>({id:x.id,signals:x.signals?.base?.records??null,minutes:Math.round((x.ms||0)/MIN)}))}});
+  writeJson(path.join(workDir,LONG_STUDY_P3_FILE),out.bestPlus);
+ }
+ return {...out,finishedAt:Date.now()};
+}
+
+/** Part 3 into the report: the best combination against the old live rules, and each addition against the best combination
+ * (same verdicts as part 1's singles, with the best combination as the reference). */
+export function bestPlusReport({chunks,specs,O,C,meta={}}){
+ const holdoutIdx=dayIndex(dayStart(O.holdoutFrom));
+ const allYears=[...new Set(chunks.map(c=>c.id.slice(0,4)).map(Number))].sort();
+ const trainYears=allYears.filter(y=>dayIndex(dayStart(`${y}-01-01`))<holdoutIdx);
+ const T=settingTable(chunks,{C,holdoutIdx,years:allYears}),b=T.get('base'),best=T.get('c:best');
+ if(!b||!best)return {ok:false,v:LONG_STUDY_PART3,error:'NO_BASE',...meta};
+ const view=x=>({all:brief(x.all),train:brief(x.train),holdout:brief(x.holdout),years:Object.fromEntries(allYears.map(y=>[y,{netPct:x.years[y].netPct,mddPct:x.years[y].mddPct,worstDayPct:x.years[y].worstDayPct,trades:x.years[y].trades}]))});
+ const judge=(x,ref)=>trainYears.length?judgeChange(x,ref,{years:trainYears,C}):null;
+ const rows=specs.filter(s=>s.kind==='bestPlus').map(s=>{const x=T.get(s.id);if(!x)return null;const v=judge(x,best),w=judge(x,b);
+  return {id:s.id,label:s.label,detect:s.detect,verdict:v?.code??null,yearsBetter:v?.yearsBetter??null,yearsWorse:v?.yearsWorse??null,
+   verdictVsOld:w?.code??null,trainScore:r2(scoreOf(x.train,C)),holdoutScore:r2(scoreOf(x.holdout,C)),...view(x)}}).filter(Boolean);
+ const vb=judge(best,b);
+ return {ok:true,v:LONG_STUDY_PART3,quartersDone:chunks.map(c=>c.id),old:view(b),
+  best:{id:'c:best',label:specs.find(s=>s.id==='c:best')?.label??null,verdictVsOld:vb?.code??null,...view(best)},settings:rows,...meta};
 }
 
 /** Part 2 into the report: every detection-rule change against the live rules on its own quarters (same verdicts as part 1's
@@ -1046,11 +1102,13 @@ export class LongStudyJob{
  blockReason(){
   if(!this.enabled)return 'OFF';
   if(this.child)return 'RUNNING';
-  if(this.state.version===LONG_STUDY_VERSION&&this.state.status==='DONE')return 'DONE';
+  if(this.state.version===LONG_STUDY_VERSION&&this.state.status==='DONE'&&!this.wantsPart3())return 'DONE';
   if(this.state.version===LONG_STUDY_VERSION&&(this.state.attempts||0)>=this.maxAttempts)return 'MAX_ATTEMPTS';
   try{if(this.busy())return 'OTHER_JOB'}catch{}
   return null;
  }
+ /** A study DONE at part 2 without part 3 (added 2026-12-16): run once more; its saved quarters are read back, only part 3 is new. */
+ wantsPart3(){const r=this.state?.result;return this.state.status==='DONE'&&r?.ok===true&&r.part===2&&r.bestPlus?.v!==LONG_STUDY_PART3}
  /** The flag file that asks a running child to stop at a safe point (exit 75): set while another heavy job runs. */
  get pauseFile(){return this.work?path.join(this.work,LONG_STUDY_PAUSE_FILE):null}
  tick(){
@@ -1066,6 +1124,7 @@ export class LongStudyJob{
   }
   let payload;try{payload=typeof this.payload==='function'?this.payload():this.payload}catch{payload=null}
   if(!payload?.replay)return {started:false,reason:'NO_CONFIG'};
+  if(this.wantsPart3()){this.state.attempts=0;this.state.part3StartedAt=this.now();this.log('PART3')}
   const input=path.join(this.dir,'long-study-input.json'),output=path.join(this.dir,'long-study-output.json');
   try{fs.mkdirSync(this.work,{recursive:true});fs.rmSync(output,{force:true});fs.rmSync(this.pauseFile,{force:true});writeJson(input,payload)}catch{return {started:false,reason:'WRITE_FAILED'}}
   this.state.runs=(this.state.runs||0)+1;this.state.status='RUNNING';this.state.startedAt=this.state.startedAt??this.now();this.state.runStartedAt=this.now();this.state.error=null;this.#save();
@@ -1097,7 +1156,16 @@ export class LongStudyJob{
   const s=this.state,mine=s.version===LONG_STUDY_VERSION;
   return {version:LONG_STUDY_VERSION,enabled:this.enabled,status:this.child?'RUNNING':mine?s.status:'NONE',attempts:mine?s.attempts||0:0,runs:mine?s.runs||0:0,
    startedAt:s.startedAt??null,finishedAt:s.finishedAt??null,error:s.error??null,progress:this.child?this.progress:null,
-   result:mine?s.result??null:null,part1:mine&&s.status!=='DONE'?this.#part1():null,slotGrid:mine&&s.status!=='DONE'?this.#grid():null};
+   result:mine?s.result??null:null,part1:mine&&s.status!=='DONE'?this.#part1():null,slotGrid:mine&&s.status!=='DONE'?this.#grid():null,
+   part3StartedAt:mine?s.part3StartedAt??null:null,bestPlus:mine&&s.status!=='DONE'?this.#file('_p3',LONG_STUDY_P3_FILE):null};
+ }
+ /** A report file the child rewrites while it runs, read again only when it changes. */
+ #file(memo,name){
+  if(!this.work)return null;
+  const f=path.join(this.work,name);
+  let m;try{m=fs.statSync(f).mtimeMs}catch{return null}
+  if(this[memo]?.m!==m)this[memo]={m,r:readJson(f,null)};
+  return this[memo].r;
  }
  /** The grid's report while the study runs (null before its first quarter), read again only when the file changes. */
  #grid(){
