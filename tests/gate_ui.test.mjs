@@ -75,23 +75,26 @@ test('Gate 실계좌 UI mirrors 가상 Gate: summary tiles, day-limit line, gp-s
  assert.match(sec,/id="gateSplit"[^>]*gp-split|class="paper-section gp-split[^"]*" id="gateSplit"/);
  assert.ok(sec.indexOf('id="gateDaily"')>0&&sec.indexOf('id="gateLiveClosed"')>sec.indexOf('id="gateDaily"'),'calendar left, closed trades right');
 
- const now=Date.now();
+ const now=Date.parse('2026-12-17T06:00:00+09:00');
  const st={
   configured:true,mode:'LIVE',armed:true,
   funds:{equity:42.5,available:38.2,accountEquity:50.1,accountAvailable:45.0},
-  stats:{trades:12,wins:11,winRatePct:91.7,profitFactor:2.45,netUSD:17.55,todayTrades:3,todayWins:2,todayNetUSD:-1.25},
+  stats:{trades:12,wins:11,winRatePct:91.7,profitFactor:2.45,netUSD:18.0,grossProfitUSD:22.0,grossLossUSD:4.0,todayTrades:3,todayWins:2,todayNetUSD:-1.25},
+  closed:[{closedAt:Date.parse('2026-12-14T10:00:00+09:00')},{closedAt:now-3600000}],
   positions:[{symbol:'SOLUSDT',size:2,details:{unrealized:{usd:1.45}}}],
   settings:{dailyRealizedLossPct:10,ladderSteps:[4,2,4,6],ladderFullStepFinalLineRoePct:60,ladderFullStepMaxHoldHours:3,ladderMaxHoldHours:6,ladderShortSizeMult:0.5}
  };
- const sum=gateSummaryHTML(st);
- const order=['누적 실현 손익','미실현 손익 합계','총 손익','오늘 매매','거래','승률','PF','현재 잔고','진입 크기 기준'].map(t=>sum.indexOf(t));
+ const sum=gateSummaryHTML(st,{now});
+ const order=['누적 실현 손익','미실현 손익 합계','총 손익','오늘 매매','거래','승률','PF','건당 평균 손익','일 평균 손익','현재 잔고','진입 크기 기준'].map(t=>sum.indexOf(t));
  assert.ok(order.every((x,i)=>x>=0&&(i===0||x>order[i-1])),'summary tile order matches virtual Gate: '+order.join());
- assert.match(sum,/\+\$17\.55/);
+ assert.match(sum,/\+\$18\.00/);
  assert.match(sum,/\+\$1\.45/);
- assert.match(sum,/\+\$19\.00/);
+ assert.match(sum,/\+\$19\.45/);
  assert.match(sum,/2승 1패/);
  assert.match(sum,/91\.7%/);
  assert.match(sum,/2\.45/);
+ assert.match(sum,/<span>건당 평균 손익<\/span><strong class="paper-profit">\+\$1\.50<\/strong><small>익절 \+\$2\.00 · 손절 −\$4\.00<\/small>/);
+ assert.match(sum,/<span>일 평균 손익<\/span><strong class="paper-profit">\+\$4\.50<\/strong><small>4일 기준<\/small>/);
  assert.match(sum,/\$50\.10/);
  assert.match(gateSummaryHTML({configured:false,mode:'OFF'}),/꺼짐/);
 

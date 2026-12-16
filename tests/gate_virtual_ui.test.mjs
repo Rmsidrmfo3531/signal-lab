@@ -76,9 +76,11 @@ test('laid out as the 테스트넷 - BingX screen (Sung 2026-12-14 "이런식으
   result:{asOf:now,equityUSD:7500,equityKRW:9940000,pnlUSD:-44,pnlKRW:-58000,pnlPct:-0.58,realizedUSD:-44,realizedKRW:-58000,unrealizedUSD:0,trades:12,wins:11,winRate:91.7,profitFactor:0.56,dayStopPct:10,
    maxDrawdownUSD:-99,maxDrawdownPct:-1.3,stopDays:[],signals:{logged:50,selected:12,waiting:0,missingBars:0},positions:[],recent,days:[]}};
  const sum=m.paperSummaryHTML(s);
- const order=['누적 실현 손익','미실현 손익 합계','총 손익','오늘 매매','거래','승률','PF'].map(t=>sum.indexOf(t));
+ const order=['누적 실현 손익','미실현 손익 합계','총 손익','오늘 매매','거래','승률','PF','건당 평균 손익','일 평균 손익'].map(t=>sum.indexOf(t));
  assert.ok(order.every((x,i)=>x>=0&&(i===0||x>order[i-1])), 'the testnet tile order: '+order.join());
  assert.match(sum,/<span>PF<\/span><strong>0\.56<\/strong>/);
+ assert.match(sum,/<span>건당 평균 손익<\/span><strong class="paper-loss">−\$3\.67<\/strong><small>−₩4,833 · 익절 \+\$5\.00 · 손절 −\$99\.01<\/small>/);
+ assert.match(sum,/<span>일 평균 손익<\/span><strong class="paper-loss">−\$14\.67<\/strong><small>−₩19,333 · 3일 기준<\/small>/);
  const body=m.paperBodyHTML(s);
  assert.match(body,/하루 손실 한도 · 오늘 손실 \$0\.00 \/ 한도 \$754\.40 \(10%\)/);
  // The real account's way (Sung 2026-12-16 "실계좌처럼 맞춰"): the replay's limit on the day's highest paper balance.

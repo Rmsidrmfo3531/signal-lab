@@ -143,7 +143,7 @@ const feeNote=t=>{
 };
 
 /** 실계좌 손익 요약 타일 (가상 Gate 손익 요약과 같은 구성·순서). */
-export function gateSummaryHTML(s){
+export function gateSummaryHTML(s,{now=Date.now()}={}){
  if(!s)return '<p class="empty-small">Gate.io 단타 상태를 불러오는 중입니다.</p>';
  if(!s.configured||s.mode!=='LIVE'){
   return `<div><span>Gate 단타</span><strong>꺼짐</strong><small>${esc(REFUSED_KO[s.refused]||'SCALP_GATE_MODE=LIVE 필요')}</small></div>`;
@@ -154,17 +154,29 @@ export function gateSummaryHTML(s){
  const unreal=uVals.length?uVals.reduce((a,b)=>a+b,0):open.length?null:0;
  const totalPnl=unreal!==null?realized+unreal:null;
  const todayTrades=Number(st.todayTrades)||0,todayWins=Number(st.todayWins)||0,todayNet=fin(st.todayNetUSD)?Number(st.todayNetUSD):0;
- const trades=Number(st.trades)||0,wins=Number(st.wins)||0;
+ const trades=Number(st.trades)||0,wins=Number(st.wins)||0,losses=Math.max(0,trades-wins);
  const pf=fin(st.profitFactor)?Number(st.profitFactor).toFixed(2):wins>0?'∞':'—';
+ const avgTrade=trades>0?realized/trades:null;
+ const avgBits=[];
+ if(wins>0&&fin(st.grossProfitUSD))avgBits.push(`익절 ${money(Number(st.grossProfitUSD)/wins)}`);
+ if(losses>0&&fin(st.grossLossUSD))avgBits.push(`손절 ${money(-Math.abs(Number(st.grossLossUSD))/losses)}`);
+ const closed=Array.isArray(s.closed)?s.closed:[];
+ const closedTimes=closed.map(t=>Number(t.closedAt??t.openedAt??t.createdAt)).filter(t=>Number.isFinite(t)&&t>0);
+ const kstDayNum=t=>Math.floor((Number(t)+9*3600000)/86400000);
+ const firstAt=closedTimes.length?Math.min(...closedTimes):null;
+ const dayCount=firstAt?Math.max(1,kstDayNum(now)-kstDayNum(firstAt)+1):(trades>0?1:0);
+ const avgDay=dayCount>0&&trades>0?realized/dayCount:null;
  const f=s.funds||{},acctEq=f.accountEquity??f.equity,acctAvail=f.accountAvailable??f.available,sizingEq=f.equity;
  const cap=Number(s.settings?.balanceCapUSD)>0?Number(s.settings.balanceCapUSD):null;
  return `<div><span>누적 실현 손익 (수수료 반영)</span><strong class="${pnlCls(realized)}">${money(realized)}</strong><small>Gate 실계좌 단타 기준</small></div>
  <div><span>미실현 손익 합계</span><strong class="${pnlCls(unreal)}">${money(unreal)}</strong><small>보유 ${esc(open.length)}건</small></div>
  <div><span>총 손익 (실현+미실현)</span><strong class="${pnlCls(totalPnl)}">${money(totalPnl)}</strong><small>${trades?`실현 ${money(realized)}`:''}</small></div>
  <div><span>오늘 매매 (KST 00~24시)</span><strong>${esc(todayTrades)}건</strong><small>${todayWins}승 ${Math.max(0,todayTrades-todayWins)}패${todayTrades?` · <b class="${pnlCls(todayNet)}">${money(todayNet)}</b>`:''}</small></div>
- <div><span>거래</span><strong>${esc(trades)}건</strong><small>${esc(wins)}승 ${esc(Math.max(0,trades-wins))}패</small></div>
+ <div><span>거래</span><strong>${esc(trades)}건</strong><small>${esc(wins)}승 ${esc(losses)}패</small></div>
  <div><span>승률</span><strong>${fin(st.winRatePct)?Number(st.winRatePct).toFixed(1)+'%':'—'}</strong></div>
  <div><span>PF</span><strong>${pf}</strong></div>
+ <div><span>건당 평균 손익</span><strong class="${pnlCls(avgTrade)}">${money(avgTrade)}</strong><small>${avgBits.join(' · ')}</small></div>
+ <div><span>일 평균 손익</span><strong class="${pnlCls(avgDay)}">${money(avgDay)}</strong><small>${dayCount>0&&trades>0?`${dayCount}일 기준`:''}</small></div>
  <div><span>현재 잔고 (실계좌)</span><strong>${usdFmt(acctEq)}</strong><small>${fin(acctAvail)?`사용 가능 ${usdFmt(acctAvail)}`:'잔고 확인 중'}</small></div>
  <div><span>진입 크기 기준 (복리)</span><strong>${usdFmt(sizingEq)}</strong><small>${cap?`상한 ${usdFmt(cap)}`:'계좌 가용 잔고 기준'}</small></div>`;
 }
