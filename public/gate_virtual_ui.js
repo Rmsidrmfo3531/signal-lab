@@ -172,12 +172,14 @@ export function paperBodyHTML(s){
  const pos=r?.positions||[],closed=r?.recent||[];
  const byDay={};for(const d of r?.days||[])if(fin(d.pnlUSD))byDay[d.day]=d.pnlUSD;
  const cal=s?.startedAt?pnlCalendarHTML({byDay,at:r?.asOf??s.lastRunAt,since:s.startedAt,availableSince:s.startedAt},{subtitle:'가상 · 수수료·펀딩 모형 포함 · 달러'}):'';
- // 하루 손실 한도 line (the testnet 공동 한도 line): today's realized loss against the day stop on the start capital.
- const today=kstDay(Date.now()),todayPnl=(r?.days||[]).find(d=>d.day===today)?.pnlUSD;
- const stopPct=fin(r?.dayStopPct)?Number(r.dayStopPct):10,limit=fin(s?.capitalUSD)?s.capitalUSD*stopPct/100:null;
- const todayLoss=fin(todayPnl)&&todayPnl<0?-todayPnl:0;
- const stopped=(r?.stopDays||[]).includes(today);
- const limitLine=s?.startedAt?`<div class="copy-mode tn-budget gp-limit" role="status"><b>하루 손실 한도 · 오늘 손실 ${usd(todayLoss)} / 한도 ${usd(limit)} (${esc(stopPct)}%)</b>${stopped?' · <span class="live-warn-text">오늘 한도 도달 · 새 진입 멈춤</span>':''} <span class="muted">기준 자본 ${usd(s.capitalUSD)} (${won(s.capitalKRW)}) · 복리 없음${r?.stopDays?.length?` · 한도 정지일 ${esc(r.stopDays.join(', '))}`:''}</span></div>`:'';
+ // 하루 손실 한도 line (the testnet 공동 한도 line), the real account's way (Sung 2026-12-16 "실계좌처럼 맞춰"): today's closed loss
+ // against 10% of the day's highest paper balance, as the replay decides it (result.dayLimit); older results fall back to the start capital.
+ const today=kstDay(Date.now()),dl=r?.dayLimit&&r.dayLimit.day===today?r.dayLimit:null,todayPnl=(r?.days||[]).find(d=>d.day===today)?.pnlUSD;
+ const stopPct=fin(r?.dayStopPct)?Number(r.dayStopPct):10,limit=dl?dl.limitUSD:fin(s?.capitalUSD)?s.capitalUSD*stopPct/100:null;
+ const todayLoss=dl?dl.lossUSD:fin(todayPnl)&&todayPnl<0?-todayPnl:0;
+ const stopped=dl?Boolean(dl.stopped):(r?.stopDays||[]).includes(today);
+ const basis=dl?`기준: 오늘 가장 높았던 가상 잔고 ${usd(dl.baseUSD)} · 실계좌와 같은 방식(실현 손실 기준)`:`기준 자본 ${usd(s?.capitalUSD)} (${won(s?.capitalKRW)})`;
+ const limitLine=s?.startedAt?`<div class="copy-mode tn-budget gp-limit" role="status"><b>하루 손실 한도 · 오늘 손실 ${usd(todayLoss)} / 한도 ${usd(limit)} (${esc(stopPct)}%)</b>${stopped?' · <span class="live-warn-text">오늘 한도 도달 · 새 진입 멈춤</span>':''} <span class="muted">${basis}${r?.stopDays?.length?` · 한도 정지일 ${esc(r.stopDays.join(', '))}`:''}</span></div>`:'';
  const on=s?.enabled&&s?.startedAt&&!s?.error;
  const chip=`<span class="copy-chip gp-scan${on?' on':''}">${on?'● 5초마다 판단 중':!s?.enabled?'꺼짐 (GATE_PAPER=off)':esc(ERROR_KO[s?.error]||(s?.startedAt?'갱신 실패':'시작 준비 중'))}</span>`;
  const scanLine=`<div class="copy-mode tn-budget gp-scanline" role="status">${chip} <span class="muted">가상 · 실제 주문 없음</span>${s?.lastRunAt?` · 마지막 갱신 <b>${esc(when(s.lastRunAt))}</b>`:''}${sig?` · ${sig}`:''}${s?.startedAt?` <span class="muted">· 시작 ${esc(when(s.startedAt))}</span>`:''}${r?.combo?` · <span class="copy-chip gp-combo" title="${esc(r.combo.detail||'')}">${esc(r.combo.label)} · ${esc(when(r.combo.from))}부터 진입</span>`:''}${r?.liveAdds?` · <span class="copy-chip gp-combo gp-liveadds" title="${esc(r.liveAdds.detail||'')}">${esc(r.liveAdds.label)} · ${esc(when(r.liveAdds.from))}부터 진입</span>`:''}${s?.error&&s?.startedAt?` · <span class="live-warn-text">갱신 실패 ${esc(s.error)}</span>`:''}</div>`;
@@ -185,9 +187,9 @@ export function paperBodyHTML(s){
  <div class="paper-section" id="gatePaperOpen">${paperOpenHTML(r)}</div>
  <div class="paper-section gp-split${cal?'':' gp-split-solo'}">${cal?`<div class="gp-cal">${cal}</div>`:''}<div class="gp-closed"><h4>종료된 거래 <small>오늘 ${esc(closed.filter(t=>fin(t.exitAt)&&kstDay(t.exitAt)===today).length)}건(KST) · 총 ${esc(r?.trades??closed.length)}건</small></h4><div class="live-closed-list tn-closed" id="gatePaperClosed">${paperClosedHTML(closed)}</div></div></div>
  <details class="paper-settings-fold"><summary>설명 · 실계좌와 분리</summary>
- <p class="section-note"><strong>실제 주문은 나가지 않습니다.</strong> API 키를 쓰지 않고, 실계좌 잔고·포지션·손익·하루 손실 한도와 섞이지 않습니다. 기록은 서버의 별도 파일에만 남습니다. 진입·추매·일부 청산·청산은 텔레그램 매매 알림 채팅에 <strong>🧪 [가상 Gate]</strong> 표시로 옵니다. 보유 중인 가상 포지션이 있으면 1시간에 한 번 요약도 옵니다.</p>
- <p class="section-note">매매 조건·진입 조건·추매·익절·손절·보유 시간·동시 보유 수·하루 손실 한도 10%는 실계좌 Gate 단타 설정을 그대로 읽어 씁니다(실계좌 설정이 바뀌면 다음 갱신부터 따라옵니다). 신호는 실계좌 Gate 단타의 5분 검사가 남긴 기록에서 가져오며, 실계좌가 잔고·보유·증거금 이유로 건너뛴 신호도 가상 계좌는 자기 기준으로 판단합니다.</p>
- <p class="section-note">체결은 신호 봉이 닫힌 직후 시작하는 Gate 5분봉의 시가로 가정하고(실계좌가 시장가로 주문하는 시점), 보유 중에는 실계좌처럼 5초마다 Gate 표시가격으로 익절·추매·마지막 선·보유 시간을 판단합니다(그 시세는 저장해 두어 다시 계산해도 같은 결과가 나오고, 실시간 시세가 끊긴 동안은 5분봉으로 판단합니다). 수수료는 Gate 종목별 테이커 수수료, 펀딩은 8시간 모형입니다. 호가 충격·체결 잔량은 반영하지 않습니다. 주문 크기는 시작 잔고 기준으로 고정(복리 없음)입니다. 실계좌 Gate 단타가 꺼져 있으면 5분 검사가 돌지 않아 새 신호도 없습니다.</p>
+ <p class="section-note"><strong>실제 주문은 나가지 않습니다.</strong> API 키를 쓰지 않고, 실계좌 잔고·포지션·손익·하루 손실 한도와 섞이지 않습니다. 기록은 서버의 별도 파일에만 남습니다. 진입·추매·일부 청산·청산은 텔레그램 매매 알림 채팅에 <strong>🧪 [가상 Gate]</strong> 표시로 옵니다. 보유 중인 가상 포지션이 있으면 실계좌처럼 1분마다 요약도 따로 옵니다.</p>
+ <p class="section-note">매매 조건·진입 조건·추매·익절·손절·보유 시간·동시 보유 수·하루 손실 한도 10%는 실계좌 Gate 단타 설정을 읽어 씁니다(실계좌 설정이 바뀌면 다음 갱신부터 따라옵니다).${r?.combo?` 단, 위에 보라색으로 표시한 조합(${esc(r.combo.label)})은 가상 계좌에만 넣은 것이라 그 부분은 실계좌와 다를 수 있습니다.`:''} 신호는 실계좌 Gate 단타의 5분 검사가 남긴 기록에서 가져오며, 실계좌가 잔고·보유·증거금 이유로 건너뛴 신호도 가상 계좌는 자기 기준으로 판단합니다.</p>
+ <p class="section-note">체결은 신호 봉이 닫힌 직후 시작하는 Gate 5분봉의 시가로 가정하고(실계좌가 시장가로 주문하는 시점), 보유 중에는 실계좌처럼 5초마다 Gate 표시가격으로 익절·추매·마지막 선·보유 시간을 판단합니다(그 시세는 저장해 두어 다시 계산해도 같은 결과가 나오고, 실시간 시세가 끊긴 동안은 5분봉으로 판단합니다). 수수료는 Gate 종목별 테이커 수수료, 펀딩은 8시간 모형입니다. 호가 충격·체결 잔량은 반영하지 않습니다. ${r?.compound?'주문 크기는 시작 잔고에 실현 손익을 더한 잔고 기준(복리)입니다.':'주문 크기는 시작 잔고 기준으로 고정(복리 없음)입니다.'} 실계좌 Gate 단타가 꺼져 있으면 5분 검사가 돌지 않아 새 신호도 없습니다.</p>
  </details>`;
 }
 

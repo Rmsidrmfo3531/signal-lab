@@ -196,6 +196,12 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
    const la=liveAdds&&Number.isFinite(Number(liveAdds.from))&&Number(sig.at)>=Number(liveAdds.from)?paperAddInputs(addLog,sig.symbol,sig.direction):null;
    return {...paperSignalConfig(cfg,sig,combo),takerRate:rates.get(sig.symbol),openView:true,ladderDelayMs:Number(config?.ladderDelayMs)||5000,...(mc>0?{manualCloseAt:mc}:{}),...(la?{addZones:la.addZones,cvdAt:la.cvdAt}:{})}}});
  const usd=v=>r2(v*k),krw=v=>r0(v*k*krwPerUsd);
+ const dayLimitOf=()=>{
+  const today=kstDay(Math.max(end,now));let prevEq=C0,peakToday=-Infinity;
+  for(const p of curve){const d=kstDay(p.t);if(d<today)prevEq=p.eq;else if(d===today&&p.eq>peakToday)peakToday=p.eq}
+  const base=Math.max(prevEq,peakToday),loss=Math.max(0,-closed.filter(r=>kstDay(r.exitAt)===today).reduce((a,r)=>a+r.net,0));
+  return {day:today,baseUSD:usd(base),limitUSD:usd(base*dayStopPct/100),lossUSD:usd(loss),stopped:stopDaysAll.includes(today)};
+ };
  const keyOfRow=r=>paperPositionKey(r);
  const old=Array.isArray(frozen?.rows)?frozen.rows:[];
  const oldKeys=new Set(old.map(keyOfRow));
@@ -249,6 +255,9 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
   trades:closed.length,wins,winRate:closed.length?r2(wins/closed.length*100):null,
   // PF over every closed paper trade (null with no loss yet: the page shows ∞ when there are wins).
   profitFactor:grossLoss>0?r2(grossWin/grossLoss):null,dayStopPct,
+  // 하루 손실 한도 as the replay decides it, the real account's way (user 2026-12-16 "실계좌처럼 맞춰"): today's (KST) closed
+  // loss against dayStopPct of the day's highest account value (yesterday's last value or today's highest, whichever is higher).
+  dayLimit:dayLimitOf(),
   maxDrawdownUSD:usd(dd),maxDrawdownPct:r2(mddPct),
   stopDays:[...new Set(stopDaysAll)],skipped:skippedAll,
   signals:{logged:signals.length,selected:sel.signals.length,waiting,missingBars:missing,replayed:usable.length},

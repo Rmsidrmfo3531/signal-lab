@@ -40,7 +40,7 @@ export function scalpEventText(e){
    const L=e.ladder;
    // The real-account SHORT cut (SCALP_LIVE_SHORT_SIZE_MULT, user 2026-12-08 23:45): next to the grade / session sizing.
    const sidePart=Number(L.sideMult)>0&&Number(L.sideMult)<1?` · 숏 ${+Number(L.sideMult).toFixed(4)}x`:'';
-   return `🟢 ${head} ${side(e)} ${e.leverage}배 진입 · 카피식 추매${e.trigger==='PUMP_ALERT'?' · 공습·2% (급변 알림)':''}${e.kind==='ZONE_REVERSAL'?` · 매물대 반전(4H/1D)${zoneText(e.zone)}`:''}\n${ladderStepText(L,{fmt})}\n사다리 ${(L.units||[]).join('·')}단위 · 1단위 $${Number(L.unitMarginUSD||0).toFixed(2)} · 간격 ${L.spacingPct}% · 예약 증거금 $${Number(L.reserveMarginUSD||0).toFixed(2)}\n익절 ${fmt(L.tpPrice)} (평단 +${L.tpNetPct}% 수수료 뺀) · 마지막 선 −${L.finalLineRoePct}% ROE · 최대 ${Math.round((Number(L.maxHoldMin)||0)/60)}시간\n${e.direction==='SHORT'?'급등':'급락'} ${e.movePct??'—'}% · 거래량 ${e.volumeX??'—'}배${scorePart}${sessPart}${sidePart}${ofPart}${execPart}`;
+   return `🟢 ${head} ${side(e)} ${e.leverage}배 진입 · 카피식 추매${e.trigger==='PUMP_ALERT'?' · 공습·2% (급변 알림)':''}${e.kind==='ZONE_REVERSAL'?` · 매물대 반전(4H/1D)${zoneText(e.zone)}`:''}\n${ladderStepText(L,{fmt})}\n사다리 ${(L.units||[]).join('·')}단위 · 1단위 $${Number(L.unitMarginUSD||0).toFixed(2)} · 간격 ${L.spacingPct}% · 예약 증거금 $${Number(L.reserveMarginUSD||0).toFixed(2)}\n익절 ${fmt(L.tpPrice)} (평단 +${L.tpNetPct}% 수수료 뺀) · 마지막 선 −${L.finalLineRoePct}% ROE${Number(L.fullStepFinalLineRoePct)>0&&Number(L.fullStepFinalLineRoePct)<Number(L.finalLineRoePct)?`(다 찬 뒤 −${L.fullStepFinalLineRoePct}%)`:''} · 최대 ${+((Number(L.maxHoldMin)||0)/60).toFixed(1)}시간${Number(L.fullStepMaxHoldMin)>0&&Number(L.fullStepMaxHoldMin)<Number(L.maxHoldMin)?`(다 찬 뒤 ${+(Number(L.fullStepMaxHoldMin)/60).toFixed(1)}시간)`:''}\n${e.direction==='SHORT'?'급등':'급락'} ${e.movePct??'—'}% · 거래량 ${e.volumeX??'—'}배${scorePart}${sessPart}${sidePart}${ofPart}${execPart}`;
   }
   if(e.trigger==='PUMP_FADE_QUICK'&&e.pumpQuick){
    const q=e.pumpQuick,alertKo=q.alertDir==='UP'?'급등':'급락',delay=Number(q.delayMs)>=0?` · 알림 뒤 ${Math.round(Number(q.delayMs)/1000)}초`:'';
@@ -106,7 +106,7 @@ export function scalpEventText(e){
   return `${Number(e.netUSD)>0?'✅':Number(e.netUSD)<0?'🔻':'⚪'} ${head} ${side(e)} 청산${quickPart} · ${scalpReasonKo(e.reason)}${trailPart}${scorePart}\n손익 ${usd(e.netUSD)}${roePart} (수수료 포함 추정) · 목표 ${e.tp||0}개${addPart} · 보유 ${mins(e.holdMs)}${splitLine}`;
  }
  if(e.type==='DAILY_LOSS_LIMIT')return e.shared?`⛔ [테스트넷] 하루 손실 한도 도달 (신호+단타 ${usd(e.lossUSD)})\n오늘(한국 시간)은 신호 전략·단타 모두 신규 진입과 추매를 멈췄습니다.`
-  :`⛔ ${label} 하루 손실 한도 도달 (${usd(e.lossUSD)})\n오늘은 신규 진입과 추매를 멈췄습니다.`;
+  :`⛔ ${label} 하루 손실 한도 도달 (${usd(e.lossUSD)})\n${isLive?'오늘(한국 시간)은 새 진입을 멈췄습니다. 이미 열린 포지션의 추매·청산은 계속합니다.':'오늘은 신규 진입과 추매를 멈췄습니다.'}`;
  // Gate 2026-12-12: a stop written against a balance read as about $0 (money moved out) is taken back once the real balance reads back.
  if(e.type==='DAILY_LOSS_LIMIT_CLEARED')return `✅ ${label} 하루 손실 한도 정지 해제 (오늘 확정 ${usd(e.lossUSD)})\n잔고가 잘못 읽혀(약 $0) 걸린 정지라 실제 잔고 기준으로 다시 계산했고, 한도 안이라 신규 진입을 다시 시작합니다.`;
  if(e.type==='REARM_FAILED')return `⚠️ ${label} 하루 손실 한도 정지는 풀었지만 다시 켜지 못했습니다${e.reason?` (${scalpReasonKo(e.reason)})`:''} — 대시보드에서 켜 주세요.`;

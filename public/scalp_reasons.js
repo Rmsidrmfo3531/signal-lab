@@ -83,7 +83,7 @@ const G={
  UPDATING:['limit','업데이트 중',()=>'프로그램 업데이트 중이라 잠시 새 진입을 멈췄습니다.'],
  GATE_CLOSED:['limit','진입 잠김',()=>'서버의 상위 안전 확인이 지금 새 진입을 막고 있습니다.'],
  LIVE_MODE_OFF:['limit','테스트넷 꺼짐',()=>'신호 전략과 단타가 모두 꺼져 있어 켤 수 있는 전략이 없습니다.'],
- DAILY_LOSS_LIMIT:['limit','하루 손실 한도',S=>`오늘(한국 시간) 손실이 잔고의 ${n(S.dailyLossPct)}%에 닿아 그날은 새 진입·추매를 멈춥니다${S.sharedBudget?'(신호 전략과 공동)':''}.`],
+ DAILY_LOSS_LIMIT:['limit','하루 손실 한도',S=>fin(S?.dailyRealizedLossPct)&&!S.sharedBudget?`오늘(한국 시간) 확정 손실이 오늘 가장 높았던 잔고의 ${n(S.dailyRealizedLossPct)}%에 닿아 그날은 새 진입을 멈춥니다. 이미 열린 포지션의 추매·청산은 계속합니다.`:`오늘(한국 시간) 손실이 잔고의 ${n(S.dailyLossPct)}%에 닿아 그날은 새 진입·추매를 멈춥니다${S.sharedBudget?'(신호 전략과 공동)':''}.`],
  OPEN_RISK_LIMIT:['limit','열린 위험 한도',S=>`오늘 손실 + 열린 포지션 손절 위험 + 새 거래 위험의 합이 잔고의 ${n(S.dailyLossPct)}%를 넘습니다.`],
  TESTNET_MARGIN_CAP:['limit','공동 증거금 한도',S=>`신호 전략과 단타의 증거금 합계가 잔고의 ${n(S.maxTotalMarginPct)}%를 넘게 됩니다.`],
  MARGIN_CAP:['limit','증거금 한도',S=>`포지션당 잔고의 ${n(S.maxMarginPct)}%·전체 ${n(S.maxTotalMarginPct)}%·여유 증거금 90% 안에서 주문할 여유가 없습니다.`],
@@ -111,7 +111,7 @@ const G={
  RATE_LIMIT_COOLDOWN:['limit','요청 과다 휴식',()=>'거래소 요청 한도에 닿아 1분 동안 쉬고 있습니다.'],
  // 급변 알림 — pumpAlert (scalp_executor.mjs) and pump_alert.mjs
  PUMP_NO_REVERSAL:['pump','반전 조건 미충족',()=>'알림 코인의 막 닫힌 5분봉이 반전 조건(아래 진입 조건)을 아직 채우지 못했습니다.'],
- PUMP_NOT_ON_BINGX:['pump','BingX에 없는 종목',()=>'알림 코인이 BingX 선물 목록에 없거나 거래 중지·주식형 종목입니다.'],
+ PUMP_NOT_ON_BINGX:['pump','거래소에 없는 종목',()=>'알림 코인이 거래소 선물 목록에 없거나 거래 중지·주식형 종목입니다.'],
  PUMP_CANDLES_STALE:['pump','새 5분봉 없음',()=>'알림 뒤 막 닫힌 5분봉을 아직 받지 못했습니다.'],
  PUMP_CANDLES_FAILED:['pump','5분봉 조회 실패',()=>'알림 코인의 5분봉을 거래소에서 읽지 못했습니다.'],
  PUMP_UNIVERSE_UNAVAILABLE:['pump','종목 목록 없음',()=>'BTC 급변 방어에 쓰는 종목 목록을 아직 받지 못했습니다.'],
@@ -143,7 +143,7 @@ const G={
  CRIME_SCAN_STALE:['entry','크라임 신호 만료',()=>'최근 스캔의 주문 가능 시간이 지났습니다.'],
  CRIME_FLIP_UNCONFIRMED:['entry','숏 전환 보류',()=>'크라임 롱의 체결 수량과 현재 보유량 또는 주문 가능 상태를 확인해야 합니다.'],
  CRIME_TOP:['entry','크라임 위험 경보 청산',()=>'위험 경보에 따라 크라임 롱을 청산했습니다.'],
- BOX_RETEST_NOT_COMMON:['entry','박스 리테스트 공통 종목 제외',()=>'바이낸스와 BingX 양쪽의 거래 가능 무기한 계약을 다시 확인해야 합니다.'],
+ BOX_RETEST_NOT_COMMON:['entry','박스 리테스트 공통 종목 제외',()=>'바이낸스와 거래소 양쪽의 거래 가능 무기한 계약을 다시 확인해야 합니다.'],
  BOX_RETEST_STALE:['entry','박스 리테스트 신호 만료',()=>'1시간봉이 마감된 뒤 주문 가능 시간이 지났습니다.'],
  BOX_RETEST_INVALID:['entry','박스 리테스트 가격 오류',()=>'진입·손절·익절 가격 관계를 확인할 수 없습니다.'],
  BOX_RETEST_MAX_OPEN:['limit','박스 리테스트 동시 진입 제한',()=>'박스 리테스트 포지션 한도에 도달했습니다.'],
@@ -151,7 +151,7 @@ const G={
  SWEEP_DIV_INVALID:['entry','스윕 신호 오류',()=>'스윕·다이버전스 신호의 종목 또는 기본 정보가 올바르지 않습니다.'],
  SWEEP_DIV_TIER_FILTERED:['entry','스윕 등급 제외',()=>'검증된 상위 등급(4H 최우수·우수, 1H 하락추세)이 아니라 진입하지 않았습니다.'],
  SWEEP_DIV_INVALID_LEVELS:['entry','스윕 가격 오류',()=>'스윕·다이버전스 진입가·손절가·2R 목표가 관계가 올바르지 않습니다.'],
- SWEEP_NOT_ON_BINGX:['venue','BingX 미상장',()=>'스윕·다이버전스 감지 종목이 BingX 선물 목록에 없어 진입하지 않았습니다.'],
+ SWEEP_NOT_ON_BINGX:['venue','거래소 미상장',()=>'스윕·다이버전스 감지 종목이 거래소 선물 목록에 없어 진입하지 않았습니다.'],
  SCAN_BUSY:['limit','스캔 진행 중',()=>'정기 5분봉 스캔이 실행 중이라 충돌을 피하기 위해 이번 진입을 건너뛰었습니다.'],
  // 거래소 — data, contract and order problems
  SCALP_INTERVAL_UNSUPPORTED:['venue','지원 안 하는 봉',()=>'1분·5분·15분봉이 아닌 봉은 반전 판정을 하지 않습니다.'],
@@ -175,9 +175,9 @@ const G={
  MANUAL_ORDERS_UNREADABLE:['venue','수동 주문 확인 실패',()=>'실계좌 미체결 주문을 읽지 못해 수동 포지션 보호를 확인할 수 없어 건너뜁니다.'],
  VENUE_POSITION_LIMIT:['venue','거래소 포지션 한도',()=>'거래소에서 이 종목에 더 열 수 있는 수량이 모자랍니다.'],
  MARGIN_SETUP_FAILED:['venue','레버리지 설정 실패',S=>`교차 증거금·${n(S.leverage)}배 레버리지 설정을 거래소에서 확인하지 못했습니다.`],
- BINGX_POSITION_MODE_UNKNOWN:['venue','포지션 모드 확인 실패',()=>'BingX 계정이 단방향인지 헤지인지 읽지 못해 진입하지 않습니다.'],
+ BINGX_POSITION_MODE_UNKNOWN:['venue','포지션 모드 확인 실패',()=>'거래소 계정이 단방향인지 헤지인지 읽지 못해 진입하지 않습니다.'],
  BINGX_HEDGE_MODE:['venue','헤지 모드(옛 기록)',()=>'예전 버전이 헤지 모드라 건너뛴 기록입니다(지금은 헤지 모드도 지원).'],
- CREDENTIALS_MISSING:['venue','API 키 없음',()=>'BingX 테스트넷 API 키가 없어 주문할 수 없습니다.'],
+ CREDENTIALS_MISSING:['venue','API 키 없음',()=>'거래소 API 키가 없어 주문할 수 없습니다.'],
  ENTRY_REJECTED:['venue','진입 주문 거부',()=>'거래소가 진입 주문을 받지 않았습니다.'],
  ENTRY_SETUP_FAILED:['venue','진입 준비 오류',()=>'주문을 준비하는 중에 오류가 나 진입하지 않았습니다.'],
  ENTRY_NOT_SENT:['venue','주문 보내기 전 중단',()=>'주문을 보내기 직전 다시 확인했더니 막혀서 보내지 않았습니다.'],
@@ -288,7 +288,7 @@ export function reasonInfo(code,S={}){
  const e=entry(raw),s=S||{};
  if(e)return {code:e.code,cat:e.cat,label:e.label,desc:e.desc(s)};
  // A venue's own reason may follow the code ("HTTP_400: CONTRACT_NOT_FOUND (GET /futures/usdt/positions)"): shown after the label.
- const ve=/^VENUE_ERROR_(\d+)(?::\s*(.+))?$/.exec(raw);if(ve)return {code:raw,cat:'venue',label:`거래소 오류 ${ve[1]}${ve[2]?` · ${ve[2]}`:''}`,desc:`BingX가 오류 코드 ${ve[1]}로 요청을 거부했습니다.${ve[2]?` 거래소 설명: ${ve[2]}`:''}`};
+ const ve=/^VENUE_ERROR_(\d+)(?::\s*(.+))?$/.exec(raw);if(ve)return {code:raw,cat:'venue',label:`거래소 오류 ${ve[1]}${ve[2]?` · ${ve[2]}`:''}`,desc:`거래소가 오류 코드 ${ve[1]}로 요청을 거부했습니다.${ve[2]?` 거래소 설명: ${ve[2]}`:''}`};
  const h=/^HTTP_(\d{3})(?::\s*(.+)|\s+(\(.+\)))?$/.exec(raw);if(h){const why=h[2]||h[3]||'';return {code:raw,cat:'venue',label:`거래소 응답 ${h[1]}${why?` · ${why}`:''}`,desc:`거래소가 HTTP ${h[1]} 오류로 답했습니다.${why?` 거래소 설명: ${why}`:''}`}}
  return null;
 }

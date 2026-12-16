@@ -81,6 +81,15 @@ test('laid out as the 테스트넷 - BingX screen (Sung 2026-12-14 "이런식으
  assert.match(sum,/<span>PF<\/span><strong>0\.56<\/strong>/);
  const body=m.paperBodyHTML(s);
  assert.match(body,/하루 손실 한도 · 오늘 손실 \$0\.00 \/ 한도 \$754\.40 \(10%\)/);
+ // The real account's way (Sung 2026-12-16 "실계좌처럼 맞춰"): the replay's limit on the day's highest paper balance.
+ const today=new Date(now+9*3600000).toISOString().slice(0,10);
+ const peakBody=m.paperBodyHTML({...s,result:{...s.result,compound:true,dayLimit:{day:today,baseUSD:8533.82,limitUSD:853.38,lossUSD:107.86,stopped:false}}});
+ assert.match(peakBody,/하루 손실 한도 · 오늘 손실 \$107\.86 \/ 한도 \$853\.38 \(10%\)/);
+ assert.match(peakBody,/오늘 가장 높았던 가상 잔고 \$8,533\.82 · 실계좌와 같은 방식/);
+ assert.doesNotMatch(peakBody,/복리 없음/);
+ assert.match(peakBody,/실현 손익을 더한 잔고 기준\(복리\)/);
+ const stoppedBody=m.paperBodyHTML({...s,result:{...s.result,dayLimit:{day:today,baseUSD:8000,limitUSD:800,lossUSD:812,stopped:true}}});
+ assert.match(stoppedBody,/오늘 한도 도달 · 새 진입 멈춤/);
  assert.match(body,/● 5초마다 판단 중/);
  assert.ok(body.indexOf('gp-limit')<body.indexOf('gp-scanline')&&body.indexOf('gp-scanline')<body.indexOf('보유 중')&&body.indexOf('보유 중')<body.indexOf('종료된 거래'));
  assert.match(body,/총 12건 · 1 \/ 2쪽/);

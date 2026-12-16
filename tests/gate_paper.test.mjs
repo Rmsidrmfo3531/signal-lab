@@ -65,6 +65,13 @@ test('signals after the start only, on Gate candles, sized on the paper capital;
  assert.equal(r.recent[0].adds, 0); assert.equal(r.recent[0].kind, 'MOVE_REVERSAL');
  // Compound (user 2026-12-16 "복리로 바꿔"): the next entry sizes on start + realized.
  assert.equal(r.compound, true); assert.equal(r.sizingUSD, +(7407.41+r.realizedUSD).toFixed(2));
+ // 하루 손실 한도 the real account's way (Sung 2026-12-16 "실계좌처럼 맞춰"): 10% of the day's highest paper balance, not of
+ // the start capital; today's closed loss against it.
+ const dl=r.dayLimit;
+ assert.equal(dl.day, new Date(entryAt+4*H+9*H).toISOString().slice(0,10));
+ assert.ok(dl.baseUSD>=r.equityUSD-0.01 && dl.baseUSD>7407.41, JSON.stringify(dl));
+ assert.ok(Math.abs(dl.limitUSD-dl.baseUSD*0.1)<0.02); assert.ok(dl.limitUSD>740.74, 'above the start-capital limit after a win');
+ assert.equal(dl.lossUSD, 0); assert.equal(dl.stopped, false);
 });
 
 test('a trade still running is a position; the list survives a restart and a rotated scan log', async () => {

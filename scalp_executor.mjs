@@ -5551,7 +5551,9 @@ export class ScalpExecutor{
     ladderSteps:[...(c.ladderSteps??TRADER_LADDER.steps)],ladderTotalUnits:(c.ladderSteps??TRADER_LADDER.steps).reduce((s,v)=>s+Number(v||0),0),ladderCapShare:c.ladderCapShare??TRADER_LADDER.capShare??1,
     ladderShortSizeMult:this.execMode==='LIVE'?scalpLadderSideMult(c,'SHORT'):1,ladderSpacingMinPct:c.ladderSpacingMinPct??TRADER_LADDER.spacingMinPct,ladderSpacingAtrMult:c.ladderSpacingAtrMult??TRADER_LADDER.spacingAtrMult,
     ladderTpNetPct:c.ladderTpNetPct??TRADER_LADDER.tpNetPct,pumpLadderTpNetPct:c.pumpLadderTpNetPct??2,ladderMaxHoldMin:c.ladderMaxHoldMin??TRADER_LADDER.maxHoldMin,ladderMaxHoldHours:+((c.ladderMaxHoldMin??TRADER_LADDER.maxHoldMin)/60).toFixed(1),
-    ladderFullStepMaxHoldHours:+((c.ladderFullStepMaxHoldMin??TRADER_LADDER.fullStepMaxHoldMin)/60).toFixed(1),euShortMinScore:Number(c.euShortMinScore)||0,
+    ladderFullStepMaxHoldHours:+((c.ladderFullStepMaxHoldMin??TRADER_LADDER.fullStepMaxHoldMin)/60).toFixed(1),
+    // Screen text only (2026-12-16 UI audit): the partial take and the runner the ladder really uses.
+    ladderPartialTrail:c.ladderPartialTrail===true,ladderPartialPct:c.ladderPartialPct??null,ladderTrailPct:c.ladderTrailPct??null,ladderRunnerMaxHoldMin:c.ladderRunnerMaxHoldMin??null,euShortMinScore:Number(c.euShortMinScore)||0,
     shortMinMovePct:Number(c.shortMinMovePct)||0,crimeGuardMode:c.crimeGuardMode??'off',crimeGuardMinScore:Number(c.crimeGuardMinScore)||75,ladderDelayMinStep:Number(c.ladderDelayMinStep??(this.execMode==='LIVE'?3:2)),ladderDelayMs:Number(c.ladderDelayMs)||5000,
     ladderFinalLineRoePct:c.emergencyStopRoePct??75,ladderFullStepFinalLineRoePct:c.ladderFullStepFinalLineRoePct??(this.execMode==='LIVE'?(c.emergencyStopRoePct??75):TRADER_LADDER.fullStepFinalLineRoePct),ladderZoneTouchPct:TRADER_LADDER.zoneTouchPct,ladderZoneMinRejections:TRADER_LADDER.zoneMinRejections,ladderZoneBoost:TRADER_LADDER.zoneBoost,ladderSource:{...TRADER_LADDER.source}},
    pumpWatch:[...this.pumpWatch.values()].map(w=>({symbol:w.symbol,direction:w.direction,until:w.until,tries:w.tries,lastReason:w.lastReason??null})),
