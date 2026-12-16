@@ -2,6 +2,7 @@
 // Korean labels of its skip and close reasons. Entries, closes, the first target and problems only:
 // nothing per scan. Text only: symbol, prices and results — never keys or order ids.
 import {REASON_ALIASES,REASON_CODES,reasonLabel,ladderStepText} from './public/scalp_reasons.js';
+import {btcShockNotice} from './btc_shock_exit.mjs';
 export const SCALP_LABEL='[되돌림 단타·테스트넷]';
 export const SCALP_LIVE_LABEL='[단타]';
 // Korean labels: the shared glossary (public/scalp_reasons.js, the same short labels the #live screen shows).
@@ -77,6 +78,9 @@ export function scalpEventText(e){
   return `➕ ${head} ${side(e)} 카피식 추매 ${e.step}/${e.of}단계${z}${e.adopted?' · 늦게 확인된 체결':''}\n수량 +${fmt(e.qty)} · 체결가 ${fmt(e.price)} · 평단 ${fmt(e.prevAvg)} → ${fmt(e.avg)}\n${ladderStepText(view,{fmt})} · 익절 ${fmt(e.tpPrice)}`;
  }
  // Manual first (user 2026-11-25, real account): a manual position shares the lane / our own size is unknown.
+ // BTC 급변 청산 (Sung 2026-12-16 "청산 하기 전에 텔레그램으로 주의로 알림"): the 주의 notice and the 청산 시작 notice; each
+ // position's own close follows as CLOSED (BTC 급변 청산).
+ if(e.type==='BTC_SHOCK_WARN'||e.type==='BTC_SHOCK_EXIT_START')return btcShockNotice(e.type==='BTC_SHOCK_WARN'?'WARN':'START',e.direction,e.shock,(e.symbols||[]).map(symbol=>({symbol})),{label});
  if(e.type==='MANUAL_FIRST')return `🛡 ${head} ${side(e)} 수동 포지션 우선 — 단타는 자기 수량만 관리${e.detail?` (${e.detail})`:''}`;
  if(e.type==='MANUAL_PROTECT_HOLD')return `🛡 ${head} ${side(e)} 단타 몫 불명 — 수동 보호로 청산 보류`;
  if(e.type==='POSITION_RECOVERED')return `🔄 ${head} ${side(e)} 거래소 포지션 복구 — 오인 종료(EXTERNAL) 해제 · 수량 ${fmt(e.qty)} · 평단 ${fmt(e.entry)}`;

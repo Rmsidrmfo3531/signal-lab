@@ -20,7 +20,7 @@ const side=d=>d==='LONG'?'<span class="paper-long">롱</span>':d==='SHORT'?'<spa
 const kst=t=>fin(t)?new Date(Number(t)+9*3600000).toISOString().slice(5,16).replace('T',' '):'—';
 const kstDay=t=>new Date(Number(t)+9*3600000).toISOString().slice(0,10);
 const REASON_KO={TP:'익절',RUNNER_TRAIL:'러너 트레일링',RUNNER_BREAKEVEN:'러너 본전',RUNNER_TIME:'러너 시간 종료',RUNNER_MAX_HOLD:'최대 보유 시간',
- MAX_HOLD:'최대 보유 시간',FINAL_LINE:'최종 손절선',EMERGENCY_ROE_STOP:'비상 손절',MANUAL_CLOSE:'수동 전량 청산',OPEN:'보유 중'};
+ MAX_HOLD:'최대 보유 시간',FINAL_LINE:'최종 손절선',EMERGENCY_ROE_STOP:'비상 손절',MANUAL_CLOSE:'수동 전량 청산',BTC_SHOCK_EXIT:'BTC 급변 청산',OPEN:'보유 중'};
 const ERROR_KO={FX_UNAVAILABLE:'환율을 읽지 못해 시작을 기다리는 중'};
 
 /** The sidebar badge. */
@@ -179,7 +179,7 @@ export function paperBodyHTML(s){
  const limitLine=s?.startedAt?`<div class="copy-mode tn-budget gp-limit" role="status"><b>하루 손실 한도 · 오늘 손실 ${usd(todayLoss)} / 한도 ${usd(limit)} (${esc(stopPct)}%)</b>${stopped?' · <span class="live-warn-text">오늘 한도 도달 · 새 진입 멈춤</span>':''} <span class="muted">기준 자본 ${usd(s.capitalUSD)} (${won(s.capitalKRW)}) · 복리 없음${r?.stopDays?.length?` · 한도 정지일 ${esc(r.stopDays.join(', '))}`:''}</span></div>`:'';
  const on=s?.enabled&&s?.startedAt&&!s?.error;
  const chip=`<span class="copy-chip gp-scan${on?' on':''}">${on?'● 5초마다 판단 중':!s?.enabled?'꺼짐 (GATE_PAPER=off)':esc(ERROR_KO[s?.error]||(s?.startedAt?'갱신 실패':'시작 준비 중'))}</span>`;
- const scanLine=`<div class="copy-mode tn-budget gp-scanline" role="status">${chip} <span class="muted">가상 · 실제 주문 없음</span>${s?.lastRunAt?` · 마지막 갱신 <b>${esc(when(s.lastRunAt))}</b>`:''}${sig?` · ${sig}`:''}${s?.startedAt?` <span class="muted">· 시작 ${esc(when(s.startedAt))}</span>`:''}${r?.combo?` · <span class="copy-chip gp-combo" title="${esc(r.combo.detail||'')}">${esc(r.combo.label)} · ${esc(when(r.combo.from))}부터 진입</span>`:''}${r?.liveAdds?` · <span class="copy-chip gp-combo gp-liveadds" title="${esc(r.liveAdds.detail||'')}">${esc(r.liveAdds.label)} · ${esc(when(r.liveAdds.from))}부터 진입</span>`:''}${s?.error&&s?.startedAt?` · <span class="live-warn-text">갱신 실패 ${esc(s.error)}</span>`:''}</div>`;
+ const scanLine=`<div class="copy-mode tn-budget gp-scanline" role="status">${chip} <span class="muted">가상 · 실제 주문 없음</span>${s?.lastRunAt?` · 마지막 갱신 <b>${esc(when(s.lastRunAt))}</b>`:''}${sig?` · ${sig}`:''}${s?.startedAt?` <span class="muted">· 시작 ${esc(when(s.startedAt))}</span>`:''}${r?.combo?` · <span class="copy-chip gp-combo" title="${esc(r.combo.detail||'')}">${esc(r.combo.label)} · ${esc(when(r.combo.from))}부터 진입</span>`:''}${r?.liveAdds?` · <span class="copy-chip gp-combo gp-liveadds" title="${esc(r.liveAdds.detail||'')}">${esc(r.liveAdds.label)} · ${esc(when(r.liveAdds.from))}부터 진입</span>`:''}${r?.btcShock?` · <span class="copy-chip gp-combo gp-btcshock" title="${esc(r.btcShock.detail||'')}">${esc(r.btcShock.label)} · ${esc(when(r.btcShock.from))}부터</span>`:''}${s?.error&&s?.startedAt?` · <span class="live-warn-text">갱신 실패 ${esc(s.error)}</span>`:''}</div>`;
  return `${limitLine}${scanLine}
  <div class="paper-section" id="gatePaperOpen">${paperOpenHTML(r)}</div>
  <div class="paper-section gp-split${cal?'':' gp-split-solo'}">${cal?`<div class="gp-cal">${cal}</div>`:''}<div class="gp-closed"><h4>종료된 거래 <small>오늘 ${esc(closed.filter(t=>fin(t.exitAt)&&kstDay(t.exitAt)===today).length)}건(KST) · 총 ${esc(r?.trades??closed.length)}건</small></h4><div class="live-closed-list tn-closed" id="gatePaperClosed">${paperClosedHTML(closed)}</div></div></div>

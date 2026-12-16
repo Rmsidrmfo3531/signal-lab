@@ -527,6 +527,7 @@ export function ladderReplayStepper(sig,bars,opts={}){
   if(ZA&&Array.isArray(R.units)){steps=[...R.units];zoneAdds=Number(R.zoneAdds)||0}
   if(R.trailPct!=null)trailPct=Number(R.trailPct)}
  const manualCloseAt=Number(opts.manualCloseAt)>0?Number(opts.manualCloseAt):null;
+ const shockCloseAt=Number(opts.shockCloseAt)>0?Number(opts.shockCloseAt):null;
  const row=(reason,exitPx,exitAt,q,extra={})=>{
   const exitFee=exitPx*q*fee;feeUSD+=exitFee;
   const gross=realized+dir*(exitPx-avg)*q;
@@ -547,6 +548,8 @@ export function ladderReplayStepper(sig,bars,opts={}){
   // Gate 가상 only (opts.manualCloseAt, gate_paper.mjs 전량 청산): the paper position closes at the open of the first bar that
   // starts at or after the press. Unset everywhere else, so no other replay changes.
   if(manualCloseAt&&b.t>=manualCloseAt)return row('MANUAL_CLOSE',b.o,b.t,q);
+  // Gate 가상 only (opts.shockCloseAt, BTC 급변 청산 Sung 2026-12-16): the same, at the BTC 5m close that crossed the line.
+  if(shockCloseAt&&b.t>=shockCloseAt)return row('BTC_SHOCK_EXIT',b.o,b.t,q);
   if(HS&&!heldLow&&!runner&&b.t>at&&b.t%BAR_MS===0&&!(HS.mode!=='close'&&filled>=steps.length)){
    const raw=HS.scoreAt(b.t),sc=raw==null?NaN:Number(raw);
    if(Number.isFinite(sc)&&sc<Number(HS.min)){heldLow={at:b.t,score:sc};if(HS.mode==='close')return row('HELD_SCORE_CLOSE',b.o,b.t,q,{heldScore:{...heldLow}})}

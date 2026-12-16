@@ -1297,6 +1297,8 @@ if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
   // read live from Gate like the real account. GATE_PAPER_LIVE_ADDS=off keeps the plain fixed-step adds.
   addInputs:process.env.GATE_PAPER_LIVE_ADDS==='off'?null:{zoneCandles:(s,i,l)=>venueQuotes.clients.GATEIO.klines(s,i,l),
    orderflow:s=>fetchOrderflow(s,{interval:'5m',budget:publicReadBudget}),whaleZones:(s,o)=>scalpWhaleZones(s,o)},
+  // BTC 급변 청산 on the paper (Sung 2026-12-16): scalp-only paper ledger, the 주의 / 청산 시작 notices with the other paper alerts.
+  btcShock:process.env.GATE_PAPER_BTC_SHOCK_EXIT==='off'?null:{limits:{}},
   notifySummary:process.env.GATE_PAPER_TELEGRAM==='off'?null:text=>(sendPaperSummaryTelegram||sendTradeTelegram)(text)});
  // Every 5 seconds (user 2026-12-15 "가상도 5초로 맞춰"): the held paper positions on the Gate mark, and right after each 5m
  // close the full tick (new signals, candles). The socket follows the held coins.

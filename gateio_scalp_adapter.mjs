@@ -1,5 +1,6 @@
 // Gate.io USDT-settled perpetual futures adapter for ScalpExecutor.
 // Translates ScalpExecutor's base-asset client contract to Gate.io's contract-based API (GateTradeClient + GateMarketData).
+import {btcShockLimits} from './btc_shock_exit.mjs';
 import {scalpExecConfig,scalpLiveExecConfig,SCALP_LIVE_CONFIRM_TOKEN} from './scalp_executor.mjs';
 import {canonicalSymbol} from './venue_market_data.mjs';
 
@@ -49,11 +50,25 @@ export const GATE_LIVE_STABLE=Object.freeze({ladderMaxHoldMin:960,ladderTrailPct
 export const GATE_LIVE_BEST=Object.freeze({ladderSteps:Object.freeze([4,2,4,6]),ladderFullStepFinalLineRoePct:60,ladderFullStepMaxHoldMin:180,ladderMaxHoldMin:360});
 /** The config the real-account executor runs with: scalpGateExecConfig's plus GATE_LIVE_BEST on LIVE. Studies, the paper
  * account and the replays keep scalpGateExecConfig's (the stable package) as their baseline, so a running study is not
- * changed. SCALP_GATE_BEST_COMBO=off goes back to the stable combination. */
+ * changed. SCALP_GATE_BEST_COMBO=off goes back to the stable combination. On LIVE it also carries BTC 급변 청산 when on. */
 export function gateLiveRunConfig(cfg,env=process.env){
- if(cfg?.mode!=='LIVE'||String(env?.SCALP_GATE_BEST_COMBO??'').trim().toLowerCase()==='off')return cfg;
- return {...cfg,ladderSteps:[...GATE_LIVE_BEST.ladderSteps],ladderFullStepFinalLineRoePct:GATE_LIVE_BEST.ladderFullStepFinalLineRoePct,
+ if(cfg?.mode!=='LIVE')return cfg;
+ const shock=gateBtcShockExitConfig(env);
+ const best=String(env?.SCALP_GATE_BEST_COMBO??'').trim().toLowerCase()==='off'?null:{ladderSteps:[...GATE_LIVE_BEST.ladderSteps],ladderFullStepFinalLineRoePct:GATE_LIVE_BEST.ladderFullStepFinalLineRoePct,
   ladderFullStepMaxHoldMin:GATE_LIVE_BEST.ladderFullStepMaxHoldMin,ladderMaxHoldMin:GATE_LIVE_BEST.ladderMaxHoldMin,bestCombo:true};
+ if(!best&&!shock)return cfg;
+ return {...cfg,...(best||{}),...(shock?{btcShockExit:shock}:{})};
+}
+// BTC 급변 청산 on the real account (Sung 2026-12-16 "1. 단타만 해줘 2. 지금 현재 비트코인이 급락한 정도면 청산하는데 청산
+// 하기 전에 텔레그램으로 주의로 알림 알려줘"): off until Sung confirms the lines (SCALP_GATE_BTC_SHOCK_EXIT=on turns it on;
+// SCALP_GATE_BTC_SHOCK_{5M,15M,1H,4H}_PCT move a line, 0 = that window off). Scalp positions only.
+export const GATE_LIVE_BTC_SHOCK_DEFAULT='off';
+export function gateBtcShockExitConfig(env=process.env,def=GATE_LIVE_BTC_SHOCK_DEFAULT){
+ const v=String(env?.SCALP_GATE_BTC_SHOCK_EXIT??def).trim().toLowerCase()||def;
+ if(!['on','true','1','yes'].includes(v))return null;
+ const n=k=>{const raw=String(env?.[k]??'').trim();if(!raw)return undefined;const x=Number(raw);return Number.isFinite(x)&&x>=0&&x<=50?x:undefined};
+ const over={m5:n('SCALP_GATE_BTC_SHOCK_5M_PCT'),m15:n('SCALP_GATE_BTC_SHOCK_15M_PCT'),h1:n('SCALP_GATE_BTC_SHOCK_1H_PCT'),h4:n('SCALP_GATE_BTC_SHOCK_4H_PCT')};
+ return {on:true,limits:btcShockLimits(Object.fromEntries(Object.entries(over).filter(([,x])=>x!==undefined)))};
 }
 
 /** Dedicated opt-in Gate.io scalp config (default OFF).

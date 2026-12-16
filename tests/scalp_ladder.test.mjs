@@ -62,12 +62,12 @@ function venue({loseAddReply=false,fillAt=null}={}){
 const rise=o=>crash(o).map(r=>[r[0],String(200-r[1]),String(200-r[3]),String(200-r[2]),String(200-r[4]),r[5],r[6],r[7]]);
 const down4h=now=>up4h(now).map(r=>{const c=200-(Number(r[4])-50);return [r[0],String(c),String(c+.2),String(c-.2),String(c),'1000',r[6],'1']});
 const PX_S=+(Number(rise().at(-1)[4])-.02).toFixed(2);
-function make(v,{clock={t:T0},symbols=['SOLUSDT'],funds={equity:10000,available:9000},budget=null,dir=null,config={},contracts=null,rows=crash,trend=up4h,px=PX}={}){
+function make(v,{clock={t:T0},symbols=['SOLUSDT'],funds={equity:10000,available:9000},budget=null,dir=null,config={},contracts=null,rows=crash,trend=up4h,px=PX,btc=null}={}){
  const cmap=new Map(symbols.map(s=>[s,contracts?.[s]??contract(s)]));
  const b=Math.floor(clock.t/I);
  return new ScalpExecutor({config:{...scalpExecConfig({}),minScore:0,makerEntry:false,makerExit:false,ladderPartialTrail:false,dailyLossPct:20,...config},client:v.client,
   contracts:async()=>cmap,tickers:async()=>symbols.map(s=>({symbol:s.replace('USDT','-USDT'),quoteVolume:'90000000'})),
-  candles:async(s,iv)=>iv==='5m'?[...rows(),[b*I,'100','100','100','100','1',b*I+I-1,'1']]:iv==='1h'?hourly(clock.t):trend(clock.t),
+  candles:async(s,iv)=>btc&&s==='BTCUSDT'?btc(clock.t):iv==='5m'?[...rows(),[b*I,'100','100','100','100','1',b*I+I-1,'1']]:iv==='1h'?hourly(clock.t):trend(clock.t),
   zoneCandles:async()=>[],priceOf:async()=>px,markOf:async()=>px,balance:async()=>funds,gate:()=>({ok:true}),isBusy:()=>false,directory:dir,now:()=>clock.t,budget});
 }
 const tmp=()=>fs.mkdtempSync(path.join(os.tmpdir(),'scalp-ladder-'));
@@ -971,4 +971,28 @@ test('testnet fill gap: an add filled 3 % over the mark stops the next adds; wit
   setMark(v,'SOLUSDT',below(p.avg*.97));clock.t+=10000;await ex.reconcile();assert.equal(adds(v).length,1);
   setMark(v,'SOLUSDT',below(p.ladder.lastFill*.96));clock.t+=10000;await ex.reconcile();
   assert.equal(adds(v).length,2);assert.equal(p.ladder.state,'WATCH');assert.notEqual(p.ladder.lastReason,'TESTNET_FILL_GAP');}
+});
+
+// BTC 급변 청산 (Sung 2026-12-16): closed Gate BTC 5m bars; the 주의 notice, then 청산 시작, then the scalp LONG at market.
+const btcSeries=pct=>now=>{const last=Math.floor(now/I)*I-I,rows=[];let p=45000;const step=(1+pct/100)**(1/48);
+ for(let i=0;i<60;i++){const t=last-(59-i)*I,o=p,c=i>=12?p*step:p;rows.push([t,String(o),String(Math.max(o,c)*1.0004),String(Math.min(o,c)*0.9996),String(c),'1',t+I-1]);p=c}return rows};
+test('BTC 급변 청산: off by default; on, a −1.9 % 4h move sends 주의 and a −2.72 % one closes the scalp LONG (BTC_SHOCK_EXIT)',async()=>{
+ const S={pct:-2.72},btc=now=>btcSeries(S.pct)(now);
+ {const {v,clock,ex}=await opened({btc});assert.equal(ex.store.open.length,1);
+  clock.t+=I;await ex.reconcile();assert.equal(ex.store.open.length,1,'off: nothing closed');assert.equal(ex.runtimeSummary().btcShockExit.on,false);}
+ S.pct=0;
+ const {v,clock,ex,p}=await opened({btc,config:{btcShockExit:{on:true,limits:{}}}});
+ assert.equal(ex.store.open.length,1);const seen=[];ex.onEvent=e=>seen.push(e);
+ S.pct=-1.9;clock.t+=I;await ex.reconcile();
+ assert.equal(ex.store.open.length,1);const w=seen.filter(e=>e.type==='BTC_SHOCK_WARN');
+ assert.equal(w.length,1);assert.deepEqual(w[0].symbols,['SOLUSDT']);assert.match(scalpEventText(w[0]),/주의/);
+ clock.t+=10000;await ex.reconcile();assert.equal(seen.filter(e=>e.type==='BTC_SHOCK_WARN').length,1,'one 주의 per hour');
+ S.pct=-2.72;clock.t+=I;await ex.reconcile();
+ const types=seen.map(e=>e.type),start=types.indexOf('BTC_SHOCK_EXIT_START'),close=types.indexOf('BTC_SHOCK_EXIT');
+ assert.ok(start>=0&&close>start,types.join(','));
+ assert.equal(ex.store.open.length,0);const x=ex.store.closed[0];
+ assert.equal(x.closeReason,'BTC_SHOCK_EXIT');assert.equal(x.closeMeta.window,'h4');assert.ok(x.closeMeta.btcPct<=-2.5);
+ assert.ok(v.calls.some(c=>c.reduceOnly&&c.type==='MARKET'),'closed at market, reduce-only (own size only)');
+ const st=ex.runtimeSummary().btcShockExit;assert.equal(st.on,true);assert.equal(st.state.fire.LONG.window,'h4');assert.ok(st.blockUntil.LONG>clock.t);
+ assert.ok(p);
 });

@@ -40,6 +40,7 @@ import {createHash} from 'node:crypto';
 import {atomicWriteStore,readStore} from './persistence.mjs';
 import {roundDecimalToStep} from './decimal_grid.mjs';
 import {scalpReasonKo} from './scalp_telegram.mjs';
+import {btcShockState,btcShockDayMoves,btcShockLimits,BTC_SHOCK_BAR_MS} from './btc_shock_exit.mjs';
 import {livePositionView} from './live_overview.mjs';
 import {evaluateScalpOrderflowBoost,evaluateScalpSqueezeGuard} from './orderflow.mjs';
 import {evaluateWhaleCvdBonus,whaleCvdRecord,whaleCvdSummaryKo,whaleScaleMode,WHALE_CVD_DEFAULTS} from './whale_cvd.mjs';
@@ -2640,6 +2641,9 @@ export class ScalpExecutor{
   if(!fixedExit(det)&&this.config.euBlockCounterTrend!==false&&this.cur?.withTrend===false&&scalpSessionMultiplier(this.now(),this.config).session==='EUROPE'){
    return skip('EU_SESSION_AGAINST_TREND')('유럽장(17~23 KST) 4H 역추세 진입 차단');
   }
+  // BTC 급변 청산 (Sung 2026-12-16): no new entry on the side it just closed while the move lasts (+ blockMin).
+  if(u.symbol!=='BTCUSDT'&&this.#btcShockCfg()){await this.#btcShockRead();const until=Number(this.btcShockBlock?.[det.direction])||0;
+   if(until>this.now()){const x=this.btcShockLive?.state?.fire?.[det.direction];return skip('BTC_SHOCK_EXIT_BLOCK')(x?`BTC ${x.label} ${x.pct}%`:undefined)}}
   if(u.symbol!=='BTCUSDT'&&this.config.btcGuard!==false){
    const shock=await this.#btcShock(Math.floor(this.now()/I5));
    if(shock){
@@ -4119,6 +4123,57 @@ export class ScalpExecutor{
   L.zones={bucket:b4||b1?b:null,at:now,list,...(b4||b1?{}:{retryAt:now+5*60000})};
   return list;
  }
+ /** BTC 급변 청산 settings in force (config.btcShockExit {on, limits}); null = off. */
+ #btcShockCfg(){const c=this.config.btcShockExit;return c&&c.on===true?{...c,limits:btcShockLimits(c.limits)}:null}
+ /** The closed-bar BTC read (Gate BTCUSDT 5m, once per new 5m close, retried every 10 s while it lags). Also keeps the side
+  * blocks: a crossed line holds new entries on that side back for limits.blockMin after the last closed bar that crossed. */
+ async #btcShockRead(){
+  const c=this.#btcShockCfg();if(!c||typeof this.candles!=='function')return null;
+  const now=this.now(),want=Math.floor(now/BTC_SHOCK_BAR_MS)*BTC_SHOCK_BAR_MS-BTC_SHOCK_BAR_MS,S=this.btcShockLive;
+  if(S?.state&&S.state.barAt>=want)return S.state;
+  if(S&&now-(Number(S.triedAt)||0)<10_000)return S.state??null;
+  this.btcShockLive={...(S||{}),triedAt:now};
+  let rows=null;
+  try{rows=await withTimeout(Promise.resolve().then(()=>this.candles('BTCUSDT','5m',300)),5000)}catch{rows=null}
+  const state=rows?btcShockState(rows,now,c.limits,{release:Number(this.config.btcGuardRelease5mPct??SCALP_BTC_GUARD_RELEASE_5M_PCT)}):null;
+  if(!state)return S?.state??null;
+  this.btcShockBlock??={};
+  for(const dir of ['LONG','SHORT'])if(state.fire[dir])this.btcShockBlock[dir]=Math.max(Number(this.btcShockBlock[dir])||0,state.at+c.limits.blockMin*60000);
+  this.btcShockLive={triedAt:now,readAt:now,state,dayMoves:btcShockDayMoves(rows,now)};
+  return state;
+ }
+ /** Positions a BTC move would close: scalp positions of that side only (the store holds no manual position), opened before the decision. */
+ #btcShockHeld(dir,at){return this.store.open.filter(p=>p.direction===dir&&p.symbol!=='BTCUSDT'&&p.status==='OPEN'&&!p.marketExit&&!p.exitReason&&(Number(p.openedAt??p.createdAt)||0)<at)}
+ /** Once per reconcile: the 주의 notice (a line nearly reached, once per side per warnGapMin) and the 청산 시작 notice (once per
+  * crossing bar), each only while a scalp position on that side is held, sent before any of them is closed. */
+ async #btcShockSweep(){
+  const c=this.#btcShockCfg();if(!c)return;
+  const st=await this.#btcShockRead();if(!st)return;
+  const now=this.now();this.btcShockNotes??={};
+  if(now-st.at>BTC_SHOCK_BAR_MS)return;
+  for(const dir of ['LONG','SHORT']){
+   const held=this.#btcShockHeld(dir,st.at);if(!held.length)continue;
+   const fire=st.fire[dir],warn=st.warn[dir];
+   if(fire){if(this.btcShockNotes['F'+dir]!==st.at){this.btcShockNotes['F'+dir]=st.at;this.#event('BTC_SHOCK_EXIT_START',{direction:dir,shock:{...fire},symbols:held.map(p=>p.symbol),at:st.at})}}
+   else if(warn&&now-(Number(this.btcShockNotes['W'+dir])||0)>=c.limits.warnGapMin*60000){this.btcShockNotes['W'+dir]=now;this.#event('BTC_SHOCK_WARN',{direction:dir,shock:{...warn},symbols:held.map(p=>p.symbol),at:st.at})}
+  }
+ }
+ /** BTC 급변 청산 of one scalp position: its side's line crossed on the last closed BTC 5m bar (read within that bar), the position
+  * opened before it. A pending ladder add is cancelled first (as the final line does), then the whole own size at market. */
+ async #btcShockExit(p){
+  if(!this.#btcShockCfg())return false;
+  const st=this.btcShockLive?.state;
+  if(!st||p.symbol==='BTCUSDT'||p.marketExit||p.status!=='OPEN'||this.now()-st.at>BTC_SHOCK_BAR_MS)return false;
+  const fire=st.fire?.[p.direction];
+  if(!fire||!((Number(p.openedAt??p.createdAt)||0)<st.at))return false;
+  const L=isLadder(p)?p.ladder:null;
+  if(L?.pending)await this.#ladderCancelAttempt(p,L.pending);
+  p.exitReason='BTC_SHOCK_EXIT';
+  p.closeMeta={window:fire.window,btcPct:fire.pct,limitPct:fire.limit,btcAt:st.at,...(L?{step:L.filled,of:L.units.length}:{})};
+  this.#event('BTC_SHOCK_EXIT',{symbol:p.symbol,direction:p.direction,window:fire.window,btcPct:fire.pct,limitPct:fire.limit});
+  await this.#emergency(p,'BTC_SHOCK_EXIT');
+  return true;
+ }
  /** Reconcile step for a TRADER_LADDER position: final line, max hold, take profit on the average, the next add. */
  async #manageLadder(p,{size,mark,row}){
   const L=p.ladder,dir=dirOf(p.direction),step=Number(p.quantityStep)||0;
@@ -4145,6 +4200,8 @@ export class ScalpExecutor{
   p.riskUSD=ladderHeldRisk(p);
   // The final line runs whatever else is unresolved (review 2026-11-24: it used to wait for the take-profit lookup).
   if(await this.#ladderFinalLine(p,{size,mark,avg:p.avg}))return;
+  // BTC 급변 청산 (Sung 2026-12-16): a BTC dump past the line closes this scalp LONG (a pump, a SHORT) at market.
+  if(await this.#btcShockExit(p))return;
   const lev=Math.max(1,Number(p.leverage)||10),roePct=mark>0&&p.avg>0?dir*(mark-p.avg)/p.avg*lev*100:null;
   // Hold caps: 24 h from the entry; once every step is filled, 8 h from the last fill (#479 counted the 8 h from the entry,
   // so a last step filled after 8 h was closed at once). fullStepCapped only when the 8 h cap is the one that closes it.
@@ -4958,6 +5015,8 @@ export class ScalpExecutor{
      // A confirmed nonzero single read can still trigger protective exits below.
     }
    }
+   // BTC 급변 청산 (Sung 2026-12-16): the closed-bar BTC read and its notices, before any position is managed.
+   try{await this.#btcShockSweep()}catch(e){this.#event('RECONCILE_ERROR',{reason:String(e?.code||e?.message||e).slice(0,120),stage:'btcShock'})}
    let unrealized=0;
    for(const p of [...this.store.open]){
     // An entry still being placed (its stop / targets not yet sent) is left to the entry path.
@@ -4971,7 +5030,7 @@ export class ScalpExecutor{
      // skipped for up to 2 minutes, longer while the position read failed).
      if(isLadder(p)&&p.ladder.pending){
       await this.#ladderSettle(p);
-      if(p.ladder.pending&&p.status==='OPEN'){const {size,row}=positionOf(currentList,p.venueSymbol,p.direction,p.hedge===true);await this.#ladderFinalLine(p,{size,mark:pos(row?.markPrice),avg:pos(row?.avgPrice)})}
+      if(p.ladder.pending&&p.status==='OPEN'){const {size,row}=positionOf(currentList,p.venueSymbol,p.direction,p.hedge===true);if(!await this.#ladderFinalLine(p,{size,mark:pos(row?.markPrice),avg:pos(row?.avgPrice)}))await this.#btcShockExit(p)}
       continue;
      }
      if(p.scaleIn?.state==='PENDING'||p.scaleIn?.state==='RESIZE'){
@@ -5115,6 +5174,7 @@ export class ScalpExecutor{
      p.tpDone.forEach((ok,i)=>{if(ok&&!p.tpFills[i])p.tpFills[i]={at:this.now(),price:mark??null,qty:parts[i],seen:'RECONCILE'}});
      if(p.earlyTakeProfit||p.exitReason==='EARLY_TAKE_PROFIT')continue;
      if(isLadder(p)){await this.#manageLadder(p,{size,mark,row});continue}
+     if(await this.#btcShockExit(p))continue;
      if(noStop){
       if(Number(this.config.hardStopRoePct)>0){await this.#ensureHardStop(p)}
       else if(!await this.#retireStop(p))continue;
@@ -5583,6 +5643,9 @@ export class ScalpExecutor{
    repeatedScaleIn:c.scaleIn&&!c.stopLossEnabled&&this.#management()!==SCALP_MANAGEMENTS.LADDER,management:this.#management(),open:this.store.open.length,
    pumpQuick:{on:this.#pumpQuickOn(),sides:[...(c.pumpQuickSides||[])],holdMin:c.pumpQuickHoldMin??PUMP_QUICK_DEFAULTS.holdMin,tpPct:c.pumpQuickTpPct??PUMP_QUICK_DEFAULTS.tpPct,slPct:c.pumpQuickSlPct??PUMP_QUICK_DEFAULTS.slPct,marginUSD:c.pumpQuickMarginUSD??PUMP_QUICK_DEFAULTS.marginUSD,leverage:c.pumpQuickLeverage??PUMP_QUICK_DEFAULTS.leverage,open:this.store.open.filter(isPumpQuick).length},
    ...(this.gateSyncFault?{gateSync:{since:this.gateSyncFault.since,failures:this.gateSyncFault.failures,lastCode:this.gateSyncFault.lastCode}}:{}),
+   // BTC 급변 청산 (Sung 2026-12-16): whether it is on, its lines, the last closed-bar BTC read, the biggest moves of the last 24 h.
+   btcShockExit:(()=>{const b=this.#btcShockCfg();if(!b)return {on:false};const L=this.btcShockLive;
+    return {on:true,limits:b.limits,state:L?.state?{at:L.state.at,pct:L.state.pct,fire:L.state.fire,warn:L.state.warn}:null,dayMoves:L?.dayMoves??null,blockUntil:{...(this.btcShockBlock||{})}}})(),
    ladderPositions:this.store.open.filter(isLadder).map(p=>({symbol:p.symbol,direction:p.direction,step:p.ladder.filled,of:p.ladder.units.length,state:p.ladder.state,lastReason:short(p.ladder.lastReason),lastDetail:short(p.ladder.lastDetail),pending:Boolean(p.ladder.pending),
     ...(c.venue==='GATEIO'?{hardStopPrice:pos(p.hardStopPrice),hardStopSeenAt:pos(p.hardStopSeenAt),positionSeenAt:pos(p.exchangePosition?.at)}:{}),
     initialMarginUSD:num(p.initialMarginUSD),unitMarginUSD:num(p.ladder.unitMarginUSD),reserveMarginUSD:num(p.ladder.reserveMarginUSD),reserveRiskUSD:num(p.ladder.reserveRiskUSD),capitalBasisUSD:num(p.capitalBasisUSD),

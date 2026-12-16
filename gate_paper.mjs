@@ -13,7 +13,8 @@ import {scoreScalpSetup} from './scalp_reversal.mjs';
 import {ladderTpPrice,strongZones} from './scalp_ladder.mjs';
 import {zoneBook,ZONE_PROFILES} from './backtest.mjs';
 import {buildWhaleZones,whaleLadderZones,whaleSnapshotUsable,whaleZoneLookbackMs,WHALE_ZONE_DEFAULTS} from './whale_zones.mjs';
-import {paperAlertEvents,paperAlertTexts,paperSummaryText} from './gate_paper_alerts.mjs';
+import {paperAlertEvents,paperAlertTexts,paperSummaryText,PAPER_ALERT_LABEL} from './gate_paper_alerts.mjs';
+import {btcShockState,btcShockDayMoves,btcShockLimits,btcShockNotice,BTC_SHOCK_BAR_MS} from './btc_shock_exit.mjs';
 
 export const GATE_PAPER_VERSION=1;
 export const GATE_PAPER_FILE='gate-paper.json';
@@ -61,6 +62,9 @@ export const GATE_PAPER_DEFAULTS=Object.freeze({
  whaleEveryMs:15*60000,  // 고래 매물대 read again every 15 min (the real account's storeTtlMs)
 });
 /** The real account's add rules on the paper (Sung 2026-12-16 "둘 다 지금 하고"): the label the page shows. */
+// BTC 급변 청산 on the paper (Sung 2026-12-16 "테스트넷과 실계좌 둘 다", "1. 단타만 해줘 2. 지금 현재 비트코인이 급락한 정도면
+// 청산하는데 청산 하기 전에 텔레그램으로 주의로 알림 알려줘"): GATE_PAPER_BTC_SHOCK_EXIT=off turns it off.
+export const PAPER_BTC_SHOCK=Object.freeze({label:'BTC 급변 청산',detail:'BTC 5분봉이 닫힐 때 5분·15분·1시간·4시간 기준 폭을 넘어 급락하면 롱, 급등하면 숏을 다음 체크에 청산 (그 뒤 같은 방향 진입 30분 보류)'});
 export const PAPER_LIVE_ADDS=Object.freeze({label:'실계좌 추매 규칙 (매물대·CVD)',
  detail:'4시간·1일 매물대와 고래 매물대에서 2배 추매, 실시간 CVD가 반대로 강하면 3·4단계 추매 대기 (실계좌와 같은 규칙, 그때 읽은 값을 기록해 씀)'});
 /** The recorded add inputs of one paper ladder (state.addLog[symbol|direction]): {addZones(t), cvdAt(t)} for the replay. Before
@@ -163,14 +167,16 @@ export function paperBars(candles,samples,entries,endBar){
  * [[t, mark]] (the 5-second checks); entryOpens: key -> the open of an entry bar still forming; rates: Map symbol -> Gate
  * taker rate. cut / frozen: the saved point the replay goes on from and what was settled before it; cutAt: a new point.
  */
-export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},rates,capitalUSD,krwPerUsd,startKrwPerUsd=krwPerUsd,startedAt,end,now=end,dayStopPct=GATE_PAPER_DEFAULTS.dayStopPct,capitalKRW=null,manualCloses={},cut=null,frozen=null,cutAt=null,compound=GATE_PAPER_DEFAULTS.compound,combo=null,liveAdds=null,addLog=null}){
+export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},rates,capitalUSD,krwPerUsd,startKrwPerUsd=krwPerUsd,startedAt,end,now=end,dayStopPct=GATE_PAPER_DEFAULTS.dayStopPct,capitalKRW=null,manualCloses={},cut=null,frozen=null,cutAt=null,compound=GATE_PAPER_DEFAULTS.compound,combo=null,liveAdds=null,addLog=null,btcShock=null}){
  const cfg=ladderReplayConfig(config,{name:'gate-paper'}),C0=replayCapitalUSD(cfg)??100,k=capitalUSD/C0;
  const sel=selectReplaySignals(signals,cfg,{maxSignals:GATE_PAPER_DEFAULTS.maxSignals});
  const held=new Set((cut?.open||[]).map(o=>paperPositionKey(o.sig)));
- const usable=[];let waiting=0,missing=0;
+ const usable=[];let waiting=0,missing=0,btcBlocked=0;
  for(const s of sel.signals){
   const at=paperEntryBar(s),rows=bars.get(s.symbol);
   if(cut&&at<cut.at)continue; // decided before the saved point (taken or skipped)
+  // BTC 급변 청산: no new entry on the side it just closed while the move lasts (the block windows kept by the account).
+  if(btcShock&&(btcShock.blocks||[]).some(w=>w.dir===s.direction&&at>=w.from&&at<w.to)){btcBlocked++;continue}
   const key=paperPositionKey({...s,at});if(held.has(key))continue;
   if(at>end){waiting++;continue}
   // The entry bar's open as read while it was forming, kept, so the fill never moves; else the closed candle's open.
@@ -194,7 +200,8 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
   configForSignal:sig=>{const mc=Number(manualCloses?.[paperPositionKey(sig)]);
    // 실계좌 추매 규칙 for entries from its switch time: the recorded zones (×2 step) and CVD readings of that ladder.
    const la=liveAdds&&Number.isFinite(Number(liveAdds.from))&&Number(sig.at)>=Number(liveAdds.from)?paperAddInputs(addLog,sig.symbol,sig.direction):null;
-   return {...paperSignalConfig(cfg,sig,combo),takerRate:rates.get(sig.symbol),openView:true,ladderDelayMs:Number(config?.ladderDelayMs)||5000,...(mc>0?{manualCloseAt:mc}:{}),...(la?{addZones:la.addZones,cvdAt:la.cvdAt}:{})}}});
+   const sc=Number(btcShock?.closes?.[paperPositionKey(sig)]?.at);
+   return {...paperSignalConfig(cfg,sig,combo),takerRate:rates.get(sig.symbol),openView:true,ladderDelayMs:Number(config?.ladderDelayMs)||5000,...(mc>0?{manualCloseAt:mc}:{}),...(sc>0?{shockCloseAt:sc}:{}),...(la?{addZones:la.addZones,cvdAt:la.cvdAt}:{})}}});
  const usd=v=>r2(v*k),krw=v=>r0(v*k*krwPerUsd);
  const keyOfRow=r=>paperPositionKey(r);
  const old=Array.isArray(frozen?.rows)?frozen.rows:[];
@@ -251,7 +258,9 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
   profitFactor:grossLoss>0?r2(grossWin/grossLoss):null,dayStopPct,
   maxDrawdownUSD:usd(dd),maxDrawdownPct:r2(mddPct),
   stopDays:[...new Set(stopDaysAll)],skipped:skippedAll,
-  signals:{logged:signals.length,selected:sel.signals.length,waiting,missingBars:missing,replayed:usable.length},
+  signals:{logged:signals.length,selected:sel.signals.length,waiting,missingBars:missing,replayed:usable.length,btcBlocked},
+  // BTC 급변 청산 (Sung 2026-12-16): on / since when, its lines, the last closed-bar BTC read and the last 24 h's biggest moves.
+  btcShock:btcShock?{label:PAPER_BTC_SHOCK.label,detail:PAPER_BTC_SHOCK.detail,from:Number(btcShock.from)||null,limits:btcShock.limits??null,last:btcShock.last??null,dayMoves:btcShock.dayMoves??null,closes:Object.keys(btcShock.closes||{}).length}:null,
   positions:positions.map(openCard),manualCloses:Object.keys(manualCloses||{}).length,recent:closed.slice(-GATE_PAPER_DEFAULTS.recentMax).reverse().map(trade),days,
   // The new saved point (cutAt only) and what is settled before it: kept by the account, not shown.
   ...(run.cut?{_next:{cut:{...run.cut,closed:undefined},frozen:{
@@ -267,7 +276,9 @@ function downsample(points){const m=new Map();for(const p of points)m.set(Math.c
 
 export class GatePaperAccount{
  constructor({directory,config,records,confirmed=()=>[],market,isBusy=()=>false,fetchFn=globalThis.fetch,now=()=>Date.now(),wait=sleep,
-  log=()=>{},enabled=true,capitalKRW=GATE_PAPER_DEFAULTS.capitalKRW,krwPerUsd=null,notify=null,notifySummary=null,summary=true,marks=null,combo=null,addInputs=null}={}){
+  log=()=>{},enabled=true,capitalKRW=GATE_PAPER_DEFAULTS.capitalKRW,krwPerUsd=null,notify=null,notifySummary=null,summary=true,marks=null,combo=null,addInputs=null,btcShock=null}={}){
+  // btcShock {limits}: BTC 급변 청산 on (lines as btc_shock_exit.mjs); null = off.
+  this.btcShockCfg=btcShock&&typeof btcShock==='object'?{limits:btcShockLimits(btcShock.limits)}:null;
   this.comboKey=combo&&PAPER_COMBOS[combo]?combo:null; // null (GATE_PAPER_COMBO=live): the package's rules for every entry
   // addInputs {zoneCandles(symbol, interval, limit), whaleZones(symbol, o), orderflow(symbol)}: the real account's add inputs,
   // read for the paper's own held ladders (public market data only). null: the paper adds at the fixed spacing.
@@ -456,7 +467,7 @@ export class GatePaperAccount{
   for(const s of new Set(this.state.signals.map(x=>x.symbol))){const v=Number(this.market.rawContracts?.get?.(s)?.taker_fee_rate);if(v>0&&v<0.01)rates.set(s,v)}
   const r=paperRun({config:this.config(),signals:this.state.signals,bars:this.bars||new Map(),samples:this.samples,entryOpens:this.state.entryOpens,rates,
    capitalUSD:this.state.capitalUSD,krwPerUsd:this.state.fxLive?.rate??this.state.fx.rate,startKrwPerUsd:this.state.fx.rate,startedAt:this.state.startedAt,end,now,dayStopPct:GATE_PAPER_DEFAULTS.dayStopPct,
-   capitalKRW:this.state.capitalKRW,manualCloses:this.state.manualCloses,cut:this.state.cut??null,frozen:this.state.frozen??null,cutAt,combo:this.comboState(now),liveAdds:this.liveAddsState(now),addLog:this.state.addLog});
+   capitalKRW:this.state.capitalKRW,manualCloses:this.state.manualCloses,cut:this.state.cut??null,frozen:this.state.frozen??null,cutAt,combo:this.comboState(now),liveAdds:this.liveAddsState(now),addLog:this.state.addLog,btcShock:this.btcShockCfg?this.state.btcShock??null:null});
   const next=r._next;delete r._next;
   if(next&&next.cut&&!(next.cut.at<=(this.state.cut?.at??-Infinity))){
    this.state.cut=next.cut;this.state.frozen=next.frozen;
@@ -484,6 +495,37 @@ export class GatePaperAccount{
   for(const [t,fn] of out){if(!fn)continue;try{await fn(t)}catch(e){this.log('[GATE_PAPER] alert',e?.message)}}
   return events;
  }
+ /**
+  * BTC 급변 청산 (Sung 2026-12-16): once per new BTC 5m close (the full tick right after it), the closed Gate BTCUSDT bars.
+  * A line crossed: each held paper position on that side gets that close time as its close (the replay closes it at the next
+  * check, BTC_SHOCK_EXIT), new entries on that side wait blockMin, and the 청산 시작 notice goes first. A line nearly reached
+  * (warnFrac) with a position on that side: the 주의 notice, once per side per warnGapMin. Returns the notices to send.
+  */
+ async btcShockCheck(now){
+  const c=this.btcShockCfg;if(!c||!this.market?.klines)return [];
+  const S=this.state.btcShock??={from:now,closes:{},blocks:[],notes:{},last:null,dayMoves:null};
+  S.limits=c.limits;S.closes??={};S.blocks??=[];S.notes??={};
+  const want=Math.floor(now/BTC_SHOCK_BAR_MS)*BTC_SHOCK_BAR_MS-BTC_SHOCK_BAR_MS;
+  if(Number(S.last?.barAt)>=want)return [];
+  const rows=normalizeBars(await this.market.klines('BTCUSDT','5m',300));
+  const st=btcShockState(rows,now,c.limits);if(!st||st.barAt<want)return [];
+  S.last={at:st.at,barAt:st.barAt,price:st.price,pct:st.pct,fire:st.fire,warn:st.warn};S.dayMoves=btcShockDayMoves(rows,now);
+  const out=[],held=this.state.result?.positions||[];
+  for(const dir of ['LONG','SHORT']){
+   const fire=st.fire[dir],warn=st.warn[dir];
+   const mine=held.filter(p=>p.direction===dir&&p.symbol!=='BTCUSDT'&&p.key&&!S.closes[p.key]&&Number(p.at)<st.at&&Number(st.at)>=Number(S.from));
+   if(fire){
+    const last=S.blocks.at(-1);
+    if(last&&last.dir===dir&&last.to>=st.at)last.to=st.at+c.limits.blockMin*60000;else S.blocks.push({dir,from:st.at,to:st.at+c.limits.blockMin*60000});
+    if(mine.length){for(const p of mine)S.closes[p.key]={at:st.at,window:fire.window,pct:fire.pct,limit:fire.limit};out.push(btcShockNotice('START',dir,fire,mine,{label:PAPER_ALERT_LABEL})+' (가상, 실제 주문 없음)')}
+   }else if(warn&&mine.length&&now-(Number(S.notes['W'+dir])||0)>=c.limits.warnGapMin*60000){S.notes['W'+dir]=now;out.push(btcShockNotice('WARN',dir,warn,mine,{label:PAPER_ALERT_LABEL})+' (가상, 실제 주문 없음)')}
+  }
+  // Kept a week: the replay re-reads only the last hours from its saved point.
+  const old=now-7*86400000;S.blocks=S.blocks.filter(w=>w.to>=old);
+  for(const [k,v] of Object.entries(S.closes))if(Number(v?.at)<old)delete S.closes[k];
+  this.save();
+  return out;
+ }
  async tick(){
   if(!this.enabled||this.running)return null;
   this.running=true;
@@ -495,6 +537,8 @@ export class GatePaperAccount{
    const io=await this.readBars(bars,end,cfg);
    this.prune(bars,cfg);this.saveBars(bars);this.bars=bars;
    await this.readEntryOpens(end);
+   const shockNotes=await this.btcShockCheck(now).catch(e=>{this.log('[GATE_PAPER] btc shock',e?.message);return []});
+   for(const t of shockNotes){if(typeof this.notify==='function')try{await this.notify(t)}catch(e){this.log('[GATE_PAPER] alert',e?.message)}}
    // Move the saved point to 2 hours back once it is 30 minutes behind that (never before the account's start).
    const want=Math.floor((now-GATE_PAPER_DEFAULTS.cutLagMs)/BAR)*BAR;
    const cutAt=want>this.state.startedAt&&want-(this.state.cut?.at??-Infinity)>=GATE_PAPER_DEFAULTS.cutStepMs?want:null;

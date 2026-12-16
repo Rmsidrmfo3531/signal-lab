@@ -11,7 +11,7 @@ export const PAPER_ALERT_MAX_PER_TICK=12;
 const SEEN_CLOSED_MAX=600;
 const SIDE={LONG:'롱',SHORT:'숏'};
 const REASON_KO={TP:'익절',RUNNER_TRAIL:'러너 트레일링',RUNNER_BREAKEVEN:'러너 본전',RUNNER_TIME:'러너 시간 종료',RUNNER_MAX_HOLD:'최대 보유 시간',
- MAX_HOLD:'최대 보유 시간',FINAL_LINE:'최종 손절선',EMERGENCY_ROE_STOP:'비상 손절',MANUAL_CLOSE:'수동 전량 청산',DAY_STOP:'하루 손실 한도'};
+ MAX_HOLD:'최대 보유 시간',FINAL_LINE:'최종 손절선',EMERGENCY_ROE_STOP:'비상 손절',MANUAL_CLOSE:'수동 전량 청산',DAY_STOP:'하루 손실 한도',BTC_SHOCK_EXIT:'BTC 급변 청산'};
 const fin=v=>Number.isFinite(Number(v))&&v!==null&&v!=='';
 const px=v=>{if(!fin(v))return '—';const x=Number(v),a=Math.abs(x);return a>=1000?x.toLocaleString('en-US',{maximumFractionDigits:2}):a>=1?String(+x.toFixed(4)):String(+x.toPrecision(4))};
 const usd=v=>fin(v)?(Number(v)>=0?'+':'−')+'$'+Math.abs(Number(v)).toFixed(2):'—';

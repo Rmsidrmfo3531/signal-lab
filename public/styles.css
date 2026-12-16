@@ -1642,3 +1642,4 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 .copy-list .gp-pnl-split{flex-basis:100%;text-align:right;white-space:normal}
 .copy-chip.gp-combo{background:rgba(167,139,250,.16);color:#c4b5fd;border-color:rgba(167,139,250,.45)}
 .copy-chip.gp-combo.gp-liveadds{background:rgba(45,212,191,.14);color:#5eead4;border-color:rgba(45,212,191,.45)}
+.copy-chip.gp-combo.gp-btcshock{background:rgba(251,146,60,.14);color:#fdba74;border-color:rgba(251,146,60,.45)}

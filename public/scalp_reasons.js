@@ -102,6 +102,7 @@ const G={
  EU_SESSION_AGAINST_TREND:['limit','유럽장 역추세 차단',()=>'유럽 세션(한국 17~23시)에서는 4시간 추세 반대 방향 진입을 차단합니다.'],
  EU_SESSION_SHORT_MIN_SCORE:['limit','유럽장 숏 점수 미달',S=>Number(S.euShortMinScore)>0?`유럽 세션(한국 17~23시)에서는 숏 진입 기준 점수를 ${n(S.euShortMinScore)}점으로 올려 추세 돌파 손실을 줄입니다(SCALP_EU_SHORT_MIN_SCORE).`:'유럽 세션(한국 17~23시) 숏 점수 하한(SCALP_EU_SHORT_MIN_SCORE)을 켜면 그 점수 미만 숏을 막습니다. 기본은 꺼짐입니다.'],
  B_GRADE_SHORT_BLOCKED:['limit','B급 숏 차단',()=>'백테스트에서 적자였던 B급(70~74점) 숏 진입은 차단하고 B급 롱과 B+급 이상만 허용합니다.'],
+ BTC_SHOCK_EXIT_BLOCK:['limit','BTC 급변 청산 뒤 대기',()=>'BTC 급변으로 같은 방향 단타를 청산한 직후라, 움직임이 이어지는 동안(+30분) 같은 방향 새 진입을 보류합니다.'],
  BTC_DUMP_GUARD:['limit','BTC 급변 방어',S=>`BTC가 5분(실시간 포함)·15분 급락(롱 보류) 또는 급등(숏 보류) 중입니다. 긴 꼬리·되돌림 휩쏘로 판별되거나 직전 5분봉이 ${n(S.btcGuardRelease5mPct)}% 이상 반전하면 경계를 해제합니다.`],
  SHORT_SQUEEZE_GUARD:['limit','스퀴즈 위험 보류',S=>`펀딩비가 ±${n(S.squeezeFundingPct)}% 넘게 쏠리고 30분 미결제약정이 ${n(S.squeezeOiChange30mPct)}% 넘게 늘어 반대로 튈 위험이 큽니다.`],
  PRE_FUNDING_EXTREME:['limit','펀딩 정산 직전',S=>`펀딩 정산 ${n(S.preFundingWindowMin)}분 이내에 불리한 방향 펀딩비가 ±${n(S.preFundingExtremePct)}%를 넘어 보류합니다.`],
@@ -232,6 +233,8 @@ const G={
  PUMP_QUICK_TIME_EXIT:['position','역매매 시간 정리',S=>`알림 역매매 최대 보유 ${n(S.pumpQuickHoldMin)}분이 지나 시장가로 정리했습니다.`],
  TIME_STOP:['position','보유 시간 만료',S=>`최대 보유 시간(${n(S.maxHoldMin,'2시간')}${fin(S.maxHoldMin)?'분':''})이 지나 청산했습니다.`],
  MAX_HOLD_EXIT:['position','손실 장기화 컷',S=>`손실 상태로 ${n(S.profitOnlyMaxHoldMin)}분 넘게 보유해 정리했습니다.`],
+ // BTC 급변 청산 (Sung 2026-12-16): scalp positions only, on closed BTC 5m bars.
+ BTC_SHOCK_EXIT:['position','BTC 급변 청산',()=>'BTC가 5분·15분·1시간·4시간 기준 폭을 넘어 급락(롱)·급등(숏)해 단타 포지션을 시장가로 청산했습니다. 수동 포지션은 건드리지 않습니다.'],
  EMERGENCY_ROE_STOP:['position','비상 손절',S=>`손실이 −${n(S.emergencyStopRoePct)}% ROE에 닿아 비상 청산했습니다.`],
  EARLY_TAKE_PROFIT:['position','조기 익절',()=>'비용을 넘는 수익에서 일찍 이익을 확정했습니다.'],
  EXTERNAL:['position','외부 청산',()=>'거래소에서 직접(수동·강제) 닫힌 포지션입니다.'],
