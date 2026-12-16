@@ -267,7 +267,7 @@ function downsample(points){const m=new Map();for(const p of points)m.set(Math.c
 
 export class GatePaperAccount{
  constructor({directory,config,records,confirmed=()=>[],market,isBusy=()=>false,fetchFn=globalThis.fetch,now=()=>Date.now(),wait=sleep,
-  log=()=>{},enabled=true,capitalKRW=GATE_PAPER_DEFAULTS.capitalKRW,krwPerUsd=null,notify=null,notifySummary=null,summary=true,marks=null,combo=null,addInputs=null}={}){
+  log=()=>{},enabled=true,capitalKRW=GATE_PAPER_DEFAULTS.capitalKRW,krwPerUsd=null,notify=null,notifySummary=null,summary=true,summaryOnMinute=false,marks=null,combo=null,addInputs=null}={}){
   this.comboKey=combo&&PAPER_COMBOS[combo]?combo:null; // null (GATE_PAPER_COMBO=live): the package's rules for every entry
   // addInputs {zoneCandles(symbol, interval, limit), whaleZones(symbol, o), orderflow(symbol)}: the real account's add inputs,
   // read for the paper's own held ladders (public market data only). null: the paper adds at the fixed spacing.
@@ -277,6 +277,9 @@ export class GatePaperAccount{
   // notify(text): the paper entries / adds / partial takes / closes (gate_paper_alerts.mjs), null = none sent.
   Object.assign(this,{directory,config,records,confirmed,market,isBusy,fetchFn,now,wait,log,enabled,capitalKRW,notify});
   this.summaryEnabled=summary!==false; // the hourly position summary
+  // summaryOnMinute (Sung 2026-12-16 "가상매매도 그냥 포지션 실계좌처럼 실시간으로 알려줘"): the summary goes out each minute
+  // from the server's own on-the-minute job (summaryText), like the real 💼 one, and not hourly from afterReplay.
+  this.summaryOnMinute=summaryOnMinute===true;
   this.notifySummary=typeof notifySummary==='function'?notifySummary:null; // where it goes (HTML, as the real summary); else notify
   this.fixedRate=Number(krwPerUsd)>500&&Number(krwPerUsd)<5000?Number(krwPerUsd):null;
   this.file=directory?path.join(directory,GATE_PAPER_FILE):null;
@@ -477,12 +480,30 @@ export class GatePaperAccount{
   // the first run of each KST hour with a position, none while flat, none for the hour already sent (a restart sends no
   // second one). It goes where the real summary goes (notifySummary), else with the other paper alerts.
   const hour=Math.floor(this.now()/HOUR);
-  if(send&&this.summaryEnabled&&this.state.summaryHour!==hour&&(this.state.result.positions||[]).length){
+  if(send&&this.summaryEnabled&&!this.summaryOnMinute&&this.state.summaryHour!==hour&&(this.state.result.positions||[]).length){
    const t=paperSummaryText(this.state.result,{now:this.now()});if(t){out.push([t,this.notifySummary||send]);this.state.summaryHour=hour}
   }
   this.save();this.stateSavedAt=this.now();
   for(const [t,fn] of out){if(!fn)continue;try{await fn(t)}catch(e){this.log('[GATE_PAPER] alert',e?.message)}}
   return events;
+ }
+ /** The held paper positions' summary text now (null while flat or off): each position's unrealized moved to the paper's
+  * own live Gate mark when it came in after the last replay (the same move on the same quantity), so the minute summary
+  * reads the price of that moment like the real one. Display only: nothing is saved or decided here. */
+ summaryText({now=this.now()}={}){
+  if(!this.enabled||!this.summaryEnabled)return null;
+  const r=this.state?.result;const list=Array.isArray(r?.positions)?r.positions:[];
+  if(!list.length)return null;
+  let marks=null;if(this.marks){try{marks=this.marks()}catch{marks=null}}
+  const fresh=p=>{
+   const m=marks instanceof Map?marks.get(p.symbol):null,mk=Number(m?.mark),at=Number(m?.at);
+   const old=Number(p.currentPrice),q=Number(p.quantity);
+   if(!(mk>0)||!(old>0)||!(q>0)||!(now-at<=GATE_PAPER_DEFAULTS.markMaxAgeMs)||(Number(p.markAt)>0&&at<=Number(p.markAt)))return p;
+   const u=Number(p.unrealizedUSD);if(!Number.isFinite(u))return p;
+   const nu=u+(mk-old)*q*(p.direction==='SHORT'?-1:1),mg=Number(p.openMarginUSD);
+   return {...p,currentPrice:mk,markAt:at,unrealizedUSD:Math.round(nu*100)/100,unrealizedPct:mg>0?Math.round(nu/mg*10000)/100:p.unrealizedPct};
+  };
+  return paperSummaryText({...r,positions:list.map(fresh)},{now});
  }
  async tick(){
   if(!this.enabled||this.running)return null;

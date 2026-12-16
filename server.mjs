@@ -1279,6 +1279,10 @@ async function refreshGateReplay(){
 // Plus one summary of the held paper positions an hour, only while one is held (user 2026-12-14 "아니면 실시간으로 오게는
 // 하는데 자주는 말고"); off: GATE_PAPER_SUMMARY=off.
 let gatePaper=null,gatePaperTickers=null;
+// 가상 포지션 요약 1분마다 (Sung 2026-12-16 "가상매매도 그냥 포지션 실계좌처럼 실시간으로 알려줘"): like the real 💼 summary, each
+// minute while a paper position is held, on the same /pos switch and period, as its own 🧪 가상 Gate message 1.5 s after the
+// real one so the two never merge. GATE_PAPER_SUMMARY=hourly keeps the old once-an-hour summary; off sends none.
+const paperSummaryOnMinute=process.env.GATE_PAPER_SUMMARY!=='hourly'&&process.env.GATE_PAPER_SUMMARY!=='off';
 if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
  // 가상 보유 중 실시간 시세 (user 2026-12-14 "최대한 실시간으로 보유 중인 포지션에 대한 정보를 실시간으로 받았으면 해"): its own
  // Gate public ticker socket for the paper positions' coins only, apart from the live account's stream (gateTickerStream) so
@@ -1290,7 +1294,7 @@ if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
   records:()=>scalpGateExec.recentSignals(2),confirmed:()=>[...scalpGateExec.store.open,...scalpGateExec.store.closed.slice(-300)],
   market:venueQuotes.clients.GATEIO,isBusy:()=>Boolean(scalpGateExec?.scanning||updateJob?.active),
   krwPerUsd:process.env.GATE_PAPER_KRW_PER_USD||null,log:(...a)=>console.log(...a),
-  notify:process.env.GATE_PAPER_TELEGRAM==='off'?null:text=>sendTradeTelegram(text,TELEGRAM_PRIORITY.NORMAL),summary:process.env.GATE_PAPER_SUMMARY!=='off',
+  notify:process.env.GATE_PAPER_TELEGRAM==='off'?null:text=>sendTradeTelegram(text,TELEGRAM_PRIORITY.NORMAL),summary:process.env.GATE_PAPER_SUMMARY!=='off',summaryOnMinute:paperSummaryOnMinute,
   // 최고 조합 on the paper only (Sung 2026-12-16 "먼저 넣어봐야지"): GATE_PAPER_COMBO=live keeps the package's rules.
   combo:process.env.GATE_PAPER_COMBO==='live'?null:(process.env.GATE_PAPER_COMBO||GATE_PAPER_COMBO_DEFAULT),
   // Live's add rules on the paper only (Sung 2026-12-16 "둘 다 지금 하고"): 4H·1D·whale zone adds and the CVD add delay,
@@ -1305,6 +1309,22 @@ if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
   .finally(()=>{paperBusy=false;try{const list=[...new Set((gatePaper.state?.result?.positions||[]).map(p=>p.symbol))].sort(),k=list.join();
    if(k!==paperWatched){paperWatched=k;gatePaperTickers?.setContracts(list)}}catch{}})};
  setTimeout(()=>{paperTick();setInterval(paperTick,5000).unref?.()},75_000).unref?.();
+ if(paperSummaryOnMinute&&process.env.GATE_PAPER_TELEGRAM!=='off'){
+  let paperSummarySlot=null,paperSummaryBusy=false;
+  scheduleAligned(async()=>{
+   if(paperSummaryBusy)return;paperSummaryBusy=true;
+   try{
+    const st=accountAlerts?.store;
+    if(st&&!st.positionSummaryAlerts)return;
+    const at=Date.now(),every=Math.max(1,Number(st?.positionSummaryIntervalMin)||1)*60000,slot=Math.floor(at/every);
+    if(slot===paperSummarySlot)return;
+    const text=gatePaper.summaryText({now:at});if(!text)return;
+    paperSummarySlot=slot;
+    await (sendPaperSummaryTelegram||sendTradeTelegram)(text);
+   }catch(e){console.warn('[GATE_PAPER] summary',e?.message)}
+   finally{paperSummaryBusy=false}
+  },{periodMs:60000,offsetMs:1500,enabled:ALIGNED_SCHEDULE});
+ }
 }
 let gateHistory=null;
 /** The multi-year study still has work to do: on, not done, not given up after its tries. */

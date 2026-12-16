@@ -122,3 +122,31 @@ test('the paper account sends one summary an hour while it holds a position', as
  assert.equal(sent.filter(t=>t.startsWith('💼')).length, 2, 'the next hour');
  assert.deepEqual(viaSummary, sent.filter(t=>t.startsWith('💼')), 'summaries go where the real summary goes, entries do not');
 });
+
+test('minute mode (Sung 2026-12-16 "가상매매도 그냥 포지션 실계좌처럼 실시간으로"): no hourly summary; summaryText on the live mark', async () => {
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'gpm-'));
+ const config=scalpGateExecConfig({SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:'REAL_MONEY_SCALP'});
+ const start=Date.parse('2026-12-13T15:00:00Z'),sAt=start+H+30000,entryAt=Math.floor(sAt/BAR)*BAR;
+ let now=start+60000;const priceAt=x=>x<=entryAt?100:99.9;
+ const records=[{kind:'MOVE_REVERSAL',at:sAt,barAt:entryAt,entered:true,symbol:'SOLUSDT',score:{score:85},plan:{entry:100},direction:'LONG'}];
+ const bars=(from,to)=>{const out=[];for(let x=from;x<to;x+=BAR){const p=priceAt(x),q=priceAt(x+BAR);out.push([x,p,Math.max(p,q)*1.001,Math.min(p,q)*0.999,q])}return out};
+ const market={loadContracts:async()=>{},rawContracts:new Map([['SOLUSDT',{taker_fee_rate:'0.0005'}]]),klines:async(s,iv,n)=>{const end=Math.floor(now/BAR)*BAR;return bars(end-n*BAR,end+BAR)}};
+ const sent=[];let live=null;
+ const a=new GatePaperAccount({directory:dir,config:()=>config,records:()=>records,market,fetchFn:async()=>({ok:true,json:async()=>({rates:{KRW:1350}})}),
+  now:()=>now,wait:async()=>{},notify:t=>{sent.push(t)},summaryOnMinute:true,marks:()=>live?new Map([['SOLUSDT',live]]):new Map()});
+ await a.tick();
+ assert.equal(a.summaryText({now}), null, 'flat: none');
+ now=entryAt+H;await a.tick();
+ assert.equal(sent.filter(t=>t.startsWith('💼')).length, 0, 'no hourly summary in minute mode');
+ const t1=a.summaryText({now});
+ assert.match(t1, /^💼 <b>🧪 가상 Gate 포지션 1개<\/b>/);
+ assert.match(t1, /🧪 가상 매매 · 실제 주문 없음$/);
+ const p=a.state.result.positions[0];
+ live={mark:Number(p.currentPrice)*1.01,at:now+1000};
+ const moved=Number(p.unrealizedUSD)+(live.mark-Number(p.currentPrice))*Number(p.quantity);
+ const t2=a.summaryText({now:now+2000});
+ const sign=moved>=0?'\\+':'−';
+ assert.match(t2, new RegExp(`미실현 <b>${sign}\\$${Math.abs(moved).toFixed(2).replace('.','\\.')}</b>`), 'unrealized moved to the live mark');
+ live={mark:Number(p.currentPrice)*1.01,at:now-120000};
+ assert.equal(a.summaryText({now}), t1, 'a stale mark is not used');
+});
