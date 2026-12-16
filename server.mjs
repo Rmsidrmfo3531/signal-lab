@@ -1292,6 +1292,10 @@ if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
   notify:process.env.GATE_PAPER_TELEGRAM==='off'?null:text=>sendTradeTelegram(text,TELEGRAM_PRIORITY.NORMAL),summary:process.env.GATE_PAPER_SUMMARY!=='off',
   // 최고 조합 on the paper only (Sung 2026-12-16 "먼저 넣어봐야지"): GATE_PAPER_COMBO=live keeps the package's rules.
   combo:process.env.GATE_PAPER_COMBO==='live'?null:(process.env.GATE_PAPER_COMBO||GATE_PAPER_COMBO_DEFAULT),
+  // Live's add rules on the paper only (Sung 2026-12-16 "둘 다 지금 하고"): 4H·1D·whale zone adds and the CVD add delay,
+  // read live from Gate like the real account. GATE_PAPER_LIVE_ADDS=off keeps the plain fixed-step adds.
+  addInputs:process.env.GATE_PAPER_LIVE_ADDS==='off'?null:{zoneCandles:(s,i,l)=>venueQuotes.clients.GATEIO.klines(s,i,l),
+   orderflow:s=>fetchOrderflow(s,{interval:'5m',budget:publicReadBudget}),whaleZones:(s,o)=>scalpWhaleZones(s,o)},
   notifySummary:process.env.GATE_PAPER_TELEGRAM==='off'?null:text=>(sendPaperSummaryTelegram||sendTradeTelegram)(text)});
  // Every 5 seconds (user 2026-12-15 "가상도 5초로 맞춰"): the held paper positions on the Gate mark, and right after each 5m
  // close the full tick (new signals, candles). The socket follows the held coins.

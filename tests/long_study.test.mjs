@@ -502,6 +502,13 @@ test('the concurrency / sizing grid runs after part 1 and before part 2, resumes
   assert.deepEqual(filled.slotGrid.budget, g.budget, 'the day-stop runs filled to the same numbers');
   assert.ok(JSON.parse(fs.readFileSync(fg, 'utf8')).series['g:runner60'], 'saved with the quarter');
   assert.ok(JSON.parse(fs.readFileSync(fg, 'utf8')).series['c:all3|4/2s3'], 'a combination\'s own cap rule saved too');
+  // A grid row missing while its setting is saved (c:best|4/3L2S2 on c:all3+hold360, 2026-12-16) is filled too.
+  const cg2 = JSON.parse(fs.readFileSync(fg, 'utf8'));
+  assert.ok(cg2.series['c:all3+hold360']);
+  delete cg2.series['c:best|4/3L2S2']; delete cg2.series['c:best+S75|4/3L2S2']; fs.writeFileSync(fg, JSON.stringify(cg2));
+  const refilled = await runLongStudy({get, payload, workDir: dir, now: now + 3 * H, onProgress: () => {}});
+  assert.deepEqual(refilled.slotGrid.rows, g.rows, 'grid row refilled to the same numbers');
+  assert.ok(JSON.parse(fs.readFileSync(fg, 'utf8')).series['c:best|4/3L2S2'] && g.rows.some(x => x.id === 'c:best+S75|4/3L2S2'));
   // Off: no grid.
   const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'lsg2-'));
   const off = await runLongStudy({get, payload: {...payload, options: {...payload.options, slotGrid: false}}, workDir: dir2, now});

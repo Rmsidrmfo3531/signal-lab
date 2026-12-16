@@ -907,7 +907,9 @@ export async function runLongStudy({get,payload,workDir,now=Date.now(),onProgres
    }else{
     // A quarter saved before a setting joined the grid (the hold-time settings 2026-12-15, the combinations 2026-12-16): only the missing settings
     // are replayed on it, so every setting is measured on the same quarters.
-    const miss=gSpecs.filter(s=>s.id!=='base'&&!r.series?.[s.id]);
+    // A grid row added to a setting already measured (the best combination with 4 / 3 / long 2 / short 2, 2026-12-16) counts as
+    // missing too, so it is filled the same way.
+    const miss=gSpecs.filter(s=>s.id!=='base'&&(!r.series?.[s.id]||(s.grid||[]).some(g=>!r.series?.[g.id])));
     // Day-stop runs added later (the best combination with the 10% day stop, 2026-12-16) are filled the same way, with the
     // setting each one replays.
     const missB=gRuns.filter(b=>!r.exposure?.[`b:${b.key}`]);

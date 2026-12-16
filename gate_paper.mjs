@@ -10,7 +10,9 @@ import path from 'node:path';
 import {ladderReplayConfig,selectReplaySignals,normalizeBars,replayCapitalUSD,runExposureReplay,curveDays,curveDrawdownUSD,atr1hFromBars} from './daily_backtest.mjs';
 import {eligibleGateSignals} from './gate_risk_replay.mjs';
 import {scoreScalpSetup} from './scalp_reversal.mjs';
-import {ladderTpPrice} from './scalp_ladder.mjs';
+import {ladderTpPrice,strongZones} from './scalp_ladder.mjs';
+import {zoneBook,ZONE_PROFILES} from './backtest.mjs';
+import {buildWhaleZones,whaleLadderZones,whaleSnapshotUsable,whaleZoneLookbackMs,WHALE_ZONE_DEFAULTS} from './whale_zones.mjs';
 import {paperAlertEvents,paperAlertTexts,paperSummaryText} from './gate_paper_alerts.mjs';
 
 export const GATE_PAPER_VERSION=1;
@@ -52,7 +54,22 @@ export const GATE_PAPER_DEFAULTS=Object.freeze({
  cutStepMs:30*60000,
  fxEveryMs:60000, // the won figures' rate, read again each minute from a minute-level source (user 2026-12-15 "다른 출처 넣기")
  fxDailyEveryMs:10*60000, // ... and every 10 min while only a daily reference rate answers
+ // 실계좌 추매 규칙 on the paper (Sung 2026-12-16 "둘 다 지금 하고"): the add zones and the live CVD, read while a paper ladder
+ // is held and kept, so every later replay adds at the same place.
+ cvdMaxAgeMs:30000,      // a CVD reading older than this is not used for a check
+ cvdNearPct:0.5,         // the CVD is read from this close to the next add (the real account reads it at the add)
+ whaleEveryMs:15*60000,  // 고래 매물대 read again every 15 min (the real account's storeTtlMs)
 });
+/** The real account's add rules on the paper (Sung 2026-12-16 "둘 다 지금 하고"): the label the page shows. */
+export const PAPER_LIVE_ADDS=Object.freeze({label:'실계좌 추매 규칙 (매물대·CVD)',
+ detail:'4시간·1일 매물대와 고래 매물대에서 2배 추매, 실시간 CVD가 반대로 강하면 3·4단계 추매 대기 (실계좌와 같은 규칙, 그때 읽은 값을 기록해 씀)'});
+/** The recorded add inputs of one paper ladder (state.addLog[symbol|direction]): {addZones(t), cvdAt(t)} for the replay. Before
+ * the first zone record the add is at the spacing; a CVD reading counts for cvdMaxAgeMs. */
+export function paperAddInputs(log,symbol,direction){
+ const e=log?.[`${symbol}|${direction}`],z=Array.isArray(e?.z)?e.z:[],c=Array.isArray(e?.c)?e.c:[];
+ const at=(list,t)=>{let lo=0,hi=list.length;while(lo<hi){const m=(lo+hi)>>1;if(Number(list[m][0])<=t)lo=m+1;else hi=m}return lo?list[lo-1]:null};
+ return {addZones:t=>at(z,t)?.[1]||[],cvdAt:t=>{const x=at(c,t);return x&&t-Number(x[0])<=GATE_PAPER_DEFAULTS.cvdMaxAgeMs?Number(x[1]):null}};
+}
 /** Live skips that come from the real account's own money (its balance, margin reserve, day stop or a size too small for
  * it), not from the signal: the paper account has its own capital and day stop, so it still takes these signals. */
 export const GATE_PAPER_ACCOUNT_REASONS=Object.freeze(['ACCOUNT_MARGIN_RESERVE','NO_BALANCE','DAILY_LOSS_LIMIT','QUANTITY_BELOW_MINIMUM']);
@@ -146,7 +163,7 @@ export function paperBars(candles,samples,entries,endBar){
  * [[t, mark]] (the 5-second checks); entryOpens: key -> the open of an entry bar still forming; rates: Map symbol -> Gate
  * taker rate. cut / frozen: the saved point the replay goes on from and what was settled before it; cutAt: a new point.
  */
-export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},rates,capitalUSD,krwPerUsd,startKrwPerUsd=krwPerUsd,startedAt,end,now=end,dayStopPct=GATE_PAPER_DEFAULTS.dayStopPct,capitalKRW=null,manualCloses={},cut=null,frozen=null,cutAt=null,compound=GATE_PAPER_DEFAULTS.compound,combo=null}){
+export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},rates,capitalUSD,krwPerUsd,startKrwPerUsd=krwPerUsd,startedAt,end,now=end,dayStopPct=GATE_PAPER_DEFAULTS.dayStopPct,capitalKRW=null,manualCloses={},cut=null,frozen=null,cutAt=null,compound=GATE_PAPER_DEFAULTS.compound,combo=null,liveAdds=null,addLog=null}){
  const cfg=ladderReplayConfig(config,{name:'gate-paper'}),C0=replayCapitalUSD(cfg)??100,k=capitalUSD/C0;
  const sel=selectReplaySignals(signals,cfg,{maxSignals:GATE_PAPER_DEFAULTS.maxSignals});
  const held=new Set((cut?.open||[]).map(o=>paperPositionKey(o.sig)));
@@ -174,7 +191,10 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
  // 전량 청산 on the page (manualCloses: key -> press time): that paper trade closes at the next check (5-second mark, or the
  // next 5m open without one), nothing else.
  const run=runExposureReplay(usable,null,cfg,{rule:{dayStopPct},capitalUSD:C0,now,barsFor:s=>barsOf(s.symbol),seed:cut,cutAt,heldOpenRows:true,compound,
-  configForSignal:sig=>{const mc=Number(manualCloses?.[paperPositionKey(sig)]);return {...paperSignalConfig(cfg,sig,combo),takerRate:rates.get(sig.symbol),openView:true,ladderDelayMs:Number(config?.ladderDelayMs)||5000,...(mc>0?{manualCloseAt:mc}:{})}}});
+  configForSignal:sig=>{const mc=Number(manualCloses?.[paperPositionKey(sig)]);
+   // 실계좌 추매 규칙 for entries from its switch time: the recorded zones (×2 step) and CVD readings of that ladder.
+   const la=liveAdds&&Number.isFinite(Number(liveAdds.from))&&Number(sig.at)>=Number(liveAdds.from)?paperAddInputs(addLog,sig.symbol,sig.direction):null;
+   return {...paperSignalConfig(cfg,sig,combo),takerRate:rates.get(sig.symbol),openView:true,ladderDelayMs:Number(config?.ladderDelayMs)||5000,...(mc>0?{manualCloseAt:mc}:{}),...(la?{addZones:la.addZones,cvdAt:la.cvdAt}:{})}}});
  const usd=v=>r2(v*k),krw=v=>r0(v*k*krwPerUsd);
  const keyOfRow=r=>paperPositionKey(r);
  const old=Array.isArray(frozen?.rows)?frozen.rows:[];
@@ -213,7 +233,7 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
   const mc=Number(manualCloses?.[paperPositionKey(r)]);
   return {...trade(r),key:paperPositionKey(r),closeRequestedAt:mc>0?mc:null,firstEntryPrice:v.firstEntry,averageEntryPrice:v.avg,currentPrice:v.mark,markAt:v.markAt,quantity:v.qty*k,
    unrealizedUSD:usd(v.unrealizedUSD),unrealizedPct:v.marginUSD>0?r2(v.unrealizedUSD/v.marginUSD*100):null,openMarginUSD:usd(v.marginUSD),realizedOpenUSD:usd(v.realizedUSD),
-   filled:v.filled,stepsPlanned:v.stepsPlanned,tpPrice:v.tpPrice,tpNetPct:v.tpNetPct,nextAddPrice:v.nextAddPrice,spacingPct:v.spacingPct,
+   filled:v.filled,stepsPlanned:v.stepsPlanned,tpPrice:v.tpPrice,tpNetPct:v.tpNetPct,nextAddPrice:v.nextAddPrice,nextAddZone:v.nextAddZone??null,zoneAdds:v.zoneAdds??null,lastFillPrice:v.lastFill??null,spacingPct:v.spacingPct,
    linePrice:v.linePrice,lineRoePct:v.lineRoePct,runner:v.runner,addWaitUntil:v.addWaitUntil??null,addDelays:v.addDelays??0,
    holdCapAt:v.holdCapAt??null,holdCapMin:v.holdCapMin??null,holdCapKind:v.holdCapKind??null,holdCapRuleMin:v.holdCapRuleMin??null,scalpScore:score,evidence:rec?.evidence??null,trend4h:u?.trend4h??null};
  };
@@ -225,6 +245,7 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
   // 복리: the balance the next entry is sized from (start + closed PnL); the start capital when compounding is off.
   compound:Boolean(compound),sizingUSD:usd(compound?C0+realized:C0),
   combo:combo&&PAPER_COMBOS[combo.key]?{key:combo.key,label:PAPER_COMBOS[combo.key].label,detail:PAPER_COMBOS[combo.key].detail,from:Number(combo.from)}:null,
+  liveAdds:liveAdds&&Number.isFinite(Number(liveAdds.from))?{label:PAPER_LIVE_ADDS.label,detail:PAPER_LIVE_ADDS.detail,from:Number(liveAdds.from)}:null,
   trades:closed.length,wins,winRate:closed.length?r2(wins/closed.length*100):null,
   // PF over every closed paper trade (null with no loss yet: the page shows ∞ when there are wins).
   profitFactor:grossLoss>0?r2(grossWin/grossLoss):null,dayStopPct,
@@ -246,8 +267,11 @@ function downsample(points){const m=new Map();for(const p of points)m.set(Math.c
 
 export class GatePaperAccount{
  constructor({directory,config,records,confirmed=()=>[],market,isBusy=()=>false,fetchFn=globalThis.fetch,now=()=>Date.now(),wait=sleep,
-  log=()=>{},enabled=true,capitalKRW=GATE_PAPER_DEFAULTS.capitalKRW,krwPerUsd=null,notify=null,notifySummary=null,summary=true,marks=null,combo=null}={}){
+  log=()=>{},enabled=true,capitalKRW=GATE_PAPER_DEFAULTS.capitalKRW,krwPerUsd=null,notify=null,notifySummary=null,summary=true,marks=null,combo=null,addInputs=null}={}){
   this.comboKey=combo&&PAPER_COMBOS[combo]?combo:null; // null (GATE_PAPER_COMBO=live): the package's rules for every entry
+  // addInputs {zoneCandles(symbol, interval, limit), whaleZones(symbol, o), orderflow(symbol)}: the real account's add inputs,
+  // read for the paper's own held ladders (public market data only). null: the paper adds at the fixed spacing.
+  this.addInputs=addInputs&&typeof addInputs==='object'?addInputs:null;this.zoneMemo=new Map();this.gathering=false;
   // marks(): Map symbol -> {mark, at} from the paper's own Gate public ticker socket (never the real account's stream).
   this.marks=typeof marks==='function'?marks:null;
   // notify(text): the paper entries / adds / partial takes / closes (gate_paper_alerts.mjs), null = none sent.
@@ -265,6 +289,7 @@ export class GatePaperAccount{
   this.state=s&&s.version===GATE_PAPER_VERSION?s:{version:GATE_PAPER_VERSION,startedAt:null,capitalKRW:capitalKRW,fx:null,capitalUSD:null,signals:[],result:null,error:null,lastRunAt:null};
   if(!this.state.manualCloses||typeof this.state.manualCloses!=='object')this.state.manualCloses={};
   if(!this.state.entryOpens||typeof this.state.entryOpens!=='object')this.state.entryOpens={};
+  if(!this.state.addLog||typeof this.state.addLog!=='object')this.state.addLog={};
  }
  saveTicks(){if(!this.ticksFile)return;const o={};for(const [s,l] of this.samples)if(l.length)o[s]=l;try{writeJson(this.ticksFile,o);this.ticksSavedAt=this.now()}catch(e){this.log('[GATE_PAPER] ticks',e.message)}}
  save(){if(this.file)try{writeJson(this.file,this.state)}catch(e){this.log('[GATE_PAPER] save',e.message)}}
@@ -355,12 +380,83 @@ export class GatePaperAccount{
   if(this.state.combo?.key!==this.comboKey)this.state.combo={key:this.comboKey,from:Number(now)||this.now()};
   return this.state.combo;
  }
+ /** 실계좌 추매 규칙 in force and since when (saved once); null without its inputs. */
+ liveAddsState(now){
+  if(!this.addInputs){return null}
+  if(!Number.isFinite(Number(this.state.liveAdds?.from)))this.state.liveAdds={from:Number(now)||this.now()};
+  return this.state.liveAdds;
+ }
+ /** Strong 4H / 1D volume zones of a coin now (scalp_ladder.mjs strongZones on Gate candles, the executor's #ladderVolumeZones),
+  * read once per 4H candle; null when the candles could not be read. */
+ async volumeZones(symbol,direction,now){
+  const b=Math.floor(now/(4*3600000)),k=`${symbol}|${b}`;
+  let m=this.zoneMemo.get(k);
+  if(!m){
+   const read=async iv=>{const rows=await this.addInputs.zoneCandles(symbol,iv,ZONE_PROFILES[iv].candles+2);
+    return (Array.isArray(rows)?rows:[]).filter(r=>Array.isArray(r)&&Number.isFinite(Number(r[0]))&&Number.isFinite(Number(r[6]))).sort((a,c)=>Number(a[0])-Number(c[0]))};
+   const tick=this.market?.rawContracts?.get?.(symbol)?.order_price_round;
+   if(!(Number(tick)>0))return null;
+   const r4=await read('4h'),r1=await read('1d');
+   if(!r4.length&&!r1.length)return null;
+   m={b4:zoneBook(r4,{symbol,tickSize:String(tick),interval:'4h'}),b1:zoneBook(r1,{symbol,tickSize:String(tick),interval:'1d'}),r4};
+   for(const key of this.zoneMemo.keys())if(Number(key.split('|')[1])<b)this.zoneMemo.delete(key);
+   this.zoneMemo.set(k,m);
+  }
+  return strongZones({zones4h:m.b4(now),zones1d:m.b1(now),rows4h:m.r4.filter(r=>Number(r[6])<now).slice(-180),direction});
+ }
+ /** 고래 매물대 on the ladder's side now (the executor's #ladderWhaleZones); [] when the read is not usable. */
+ async whaleZonesNow(symbol,direction,price,now){
+  if(this.config()?.whaleCvd===false||typeof this.addInputs.whaleZones!=='function')return [];
+  const snap=await Promise.resolve().then(()=>this.addInputs.whaleZones(symbol,{lookbackMs:whaleZoneLookbackMs(this.config()?.whaleZoneHours),endMs:now,direction,
+   scale:this.config()?.whaleCvdScale??'auto',maxPages:this.config()?.whaleZoneMaxPages??WHALE_ZONE_DEFAULTS.maxPages,deadlineMs:3500})).catch(()=>null);
+  if(!whaleSnapshotUsable(snap).usable)return [];
+  const zr=buildWhaleZones(snap,{price});
+  return zr?whaleLadderZones(zr,direction):[];
+ }
+ /**
+  * The real account's add inputs for each held paper ladder from the switch time (Sung 2026-12-16 "둘 다 지금 하고"): its strong
+  * zones (4H / 1D once per 4H candle, 고래 every 15 min) and, near the next 3rd / 4th add, the live CVD every check. Each
+  * reading is kept with its time (state.addLog), so the replay decides with what was known then. Public data only.
+  */
+ async gatherAddInputs(now=this.now()){
+  if(!this.addInputs||this.gathering||!this.state.liveAdds)return 0;
+  const from=Number(this.state.liveAdds.from),log=this.state.addLog;
+  const held=(this.state.result?.positions||[]).filter(p=>Number(p.at)>=from&&!p.runner&&Number(p.filled)<Number(p.stepsPlanned));
+  const keys=new Set((this.state.result?.positions||[]).map(p=>`${p.symbol}|${p.direction}`));
+  for(const k of Object.keys(log))if(!keys.has(k)&&Math.max(Number(log[k].z?.at(-1)?.[0])||0,Number(log[k].c?.at(-1)?.[0])||0)<(Number(this.state.cut?.at)||0)-3600000)delete log[k];
+  if(!held.length)return 0;
+  this.gathering=true;let n=0;
+  try{
+   for(const p of held){
+    if(this.isBusy())break;
+    const k=`${p.symbol}|${p.direction}`,e=log[k]??={z:[],c:[]},b=Math.floor(now/(4*3600000)),d=p.direction==='SHORT'?-1:1;
+    if(e.zb!==b||now-(Number(e.wAt)||0)>=GATE_PAPER_DEFAULTS.whaleEveryMs){
+     let vol=e.zb===b?e.vol:await this.volumeZones(p.symbol,p.direction,now).catch(()=>null);
+     if(vol){e.zb=b;e.vol=vol}else vol=e.vol||[];
+     const whale=await this.whaleZonesNow(p.symbol,p.direction,Number(p.lastFillPrice)||Number(p.averageEntryPrice),now);e.wAt=now;
+     const list=[...vol,...whale].map(z=>({low:z.low,high:z.high,tf:z.tf,kind:z.kind??'VOLUME',why:[...(z.why||[])]}));
+     if(JSON.stringify(e.z.at(-1)?.[1]??null)!==JSON.stringify(list)){e.z.push([now,list]);n++}
+     if(e.z.length>60)e.z.splice(0,e.z.length-60);
+    }
+    // The CVD near the next 3rd / 4th add (the real account reads it at the add).
+    const next=Number(p.nextAddPrice),mark=Number(p.currentPrice);
+    if(typeof this.addInputs.orderflow==='function'&&Number(p.filled)+1>=(Number(this.config()?.ladderDelayMinStep)||3)&&next>0&&mark>0&&d*(mark-next*(1+d*GATE_PAPER_DEFAULTS.cvdNearPct/100))<=0&&now-(Number(e.cAt)||0)>=GATE_PAPER_DEFAULTS.sampleMs){
+     e.cAt=now;
+     const of=await Promise.resolve().then(()=>this.addInputs.orderflow(p.symbol)).catch(()=>null);
+     const v=of?.ok?Number(of.cvd?.lastDeltaNorm):NaN;
+     if(Number.isFinite(v)){e.c.push([now,+v.toFixed(4)]);n++}
+     if(e.c.length>1500)e.c.splice(0,e.c.length-1500);
+    }
+   }
+  }finally{this.gathering=false}
+  return n;
+ }
  replay({end,now,cutAt=null}){
   const rates=new Map();
   for(const s of new Set(this.state.signals.map(x=>x.symbol))){const v=Number(this.market.rawContracts?.get?.(s)?.taker_fee_rate);if(v>0&&v<0.01)rates.set(s,v)}
   const r=paperRun({config:this.config(),signals:this.state.signals,bars:this.bars||new Map(),samples:this.samples,entryOpens:this.state.entryOpens,rates,
    capitalUSD:this.state.capitalUSD,krwPerUsd:this.state.fxLive?.rate??this.state.fx.rate,startKrwPerUsd:this.state.fx.rate,startedAt:this.state.startedAt,end,now,dayStopPct:GATE_PAPER_DEFAULTS.dayStopPct,
-   capitalKRW:this.state.capitalKRW,manualCloses:this.state.manualCloses,cut:this.state.cut??null,frozen:this.state.frozen??null,cutAt,combo:this.comboState(now)});
+   capitalKRW:this.state.capitalKRW,manualCloses:this.state.manualCloses,cut:this.state.cut??null,frozen:this.state.frozen??null,cutAt,combo:this.comboState(now),liveAdds:this.liveAddsState(now),addLog:this.state.addLog});
   const next=r._next;delete r._next;
   if(next&&next.cut&&!(next.cut.at<=(this.state.cut?.at??-Infinity))){
    this.state.cut=next.cut;this.state.frozen=next.frozen;
@@ -406,6 +502,7 @@ export class GatePaperAccount{
    this.state.result.reads=io;
    this.state.lastRunAt=now;this.state.error=null;
    await this.afterReplay();
+   void this.gatherAddInputs(now).catch(e=>this.log('[GATE_PAPER] add inputs',e?.message));
    return this.state.result;
   }catch(e){this.state.error=String(e?.code||e?.message||'PAPER_FAILED').slice(0,80);this.save();this.log('[GATE_PAPER]',e?.message);return null}
   finally{this.running=false}
@@ -446,6 +543,7 @@ export class GatePaperAccount{
    // A decision (entry, add, take, close) keeps its marks on disk at once; otherwise every 30 s.
    if(events.length||now-this.ticksSavedAt>=30000)this.saveTicks();
    if(events.length||this.state.summaryHour!==Math.floor(now/HOUR)||now-this.stateSavedAt>=60000)await this.afterReplay();
+   void this.gatherAddInputs(now).catch(e=>this.log('[GATE_PAPER] add inputs',e?.message));
    return this.state.result;
   }catch(e){this.log('[GATE_PAPER] check',e?.message);return null}
   finally{this.running=false}

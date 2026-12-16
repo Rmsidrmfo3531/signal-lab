@@ -486,6 +486,10 @@ export function ladderReplayStepper(sig,bars,opts={}){
  // the next add goes to a strong zone between half the spacing and the spacing (ladderNextAdd) at double units taken from the
  // last steps (ladderZoneBoost), as the executor's #ladderAdd. Unset everywhere else, so no other replay changes.
  const ZA=typeof opts.addZones==='function'?opts.addZones:null;
+ // The CVD add delay (Gate 가상 only, opts.cvdAt(t) -> the live CVD's lastDeltaNorm recorded then, or null): the executor's
+ // ADVERSE_CVD check beside the 5m candle check, on 5-second bars. Unset everywhere else.
+ const CV=typeof opts.cvdAt==='function'?opts.cvdAt:null;
+ const flowAt=t=>{if(!CV)return null;const v=Number(CV(t));return Number.isFinite(v)?{ok:true,cvd:{lastDeltaNorm:v}}:null};
  let zoneAdds=0;
  if(ZA)steps=[...steps];
  const unitM=budget/(baseSteps.reduce((a,b)=>a+b,0)||1);
@@ -571,7 +575,7 @@ export function ladderReplayStepper(sig,bars,opts={}){
    if(b.sub&&b.t<delayUntil)break;
    // The 3rd / 4th add waits on a strong adverse 5m candle: on 5-second bars the 5m candle formed so far (b.f), as the
    // executor reads the latest Gate 5m candle at that moment.
-   if(cfg.delayAdverse&&shouldDelayLadderAdd({direction:sig.direction,filled,bar:b.sub&&b.f?b.f:b,minStep:cfg.delayMinStep}).delay){delays++;if(b.sub)delayUntil=b.t+(pos(cfg.ladderDelayMs)??5000);break}
+   if(cfg.delayAdverse&&shouldDelayLadderAdd({direction:sig.direction,filled,bar:b.sub&&b.f?b.f:b,orderflow:b.sub?flowAt(b.t):null,minStep:cfg.delayMinStep}).delay){delays++;if(b.sub)delayUntil=b.t+(pos(cfg.ladderDelayMs)??5000);break}
    if(heldLow&&HS.mode!=='close'){stopped={at:b.t,step:filled+1,skippedSteps:steps.length-filled,heldScore:heldLow.score};break}
    // Alternatives only: an add held by the gate stops the ladder here (the default "skipped step and every later one").
    if(addGate&&addGate({t:b.t,step:filled+1,entryBar:b.t<=at})===false){stopped={at:b.t,step:filled+1,skippedSteps:steps.length-filled};break}
@@ -610,12 +614,21 @@ export function ladderReplayStepper(sig,bars,opts={}){
  };
  // Gate 가상 보유 중 card (opts.openView only): the open position after the last bar, as the testnet card shows it. Prices are
  // the replay's own; money is at the replay capital (the caller scales it).
+ // The next add as the card shows it: the zone level (and its units) when zone adds are on (opts.addZones), else the spacing.
+ const nextView=()=>{
+  if(!ZA)return {price:lastFill*(1-dir*sp.pct/100),zone:null};
+  const nx=ladderNextAdd({direction:sig.direction,lastFill,spacingPct:sp.pct,zones:ZA(last?last.t:at)||[]});
+  if(!nx)return {price:lastFill*(1-dir*sp.pct/100),zone:null};
+  const z=nx.zone?{tf:nx.zone.tf,kind:nx.zone.kind??'VOLUME',low:nx.zone.low,high:nx.zone.high,at:nx.zone.at,boost:opts.zoneBoost!==false?ladderZoneBoost(steps,filled).boost:0}:null;
+  return {price:nx.level,zone:z};
+ };
  const openView=q=>{
   const full=filled>=steps.length,lp=full?fullLine:line,mark=last?last.c:entry;
-  return {firstEntry:entry,avg,qty:q,mark,markAt:last?(last.sub?last.t:last.t+BAR_MS):null,filled,stepsPlanned:steps.length,
+  return {firstEntry:entry,avg,lastFill,qty:q,mark,markAt:last?(last.sub?last.t:last.t+BAR_MS):null,filled,stepsPlanned:steps.length,
    marginUSD:runner?margin*q/qty:margin,unrealizedUSD:dir*(mark-avg)*q,realizedUSD:realized-feeUSD-fundingUSD,
    tpPrice:runner?null:ladderTpPrice({direction:sig.direction,avg,takerRate:fee,tpNetPct:cfg.tpNetPct,reservePct:cfg.reservePct}),tpNetPct:cfg.tpNetPct,
-   nextAddPrice:!runner&&!stopped&&filled<steps.length?lastFill*(1-dir*sp.pct/100):null,spacingPct:sp.pct,
+   nextAddPrice:!runner&&!stopped&&filled<steps.length?nextView().price:null,spacingPct:sp.pct,
+   ...(ZA&&!runner&&!stopped&&filled<steps.length&&nextView().zone?{nextAddZone:nextView().zone}:{}),...(ZA?{zoneAdds}:{}),
    linePrice:runner?null:avg*(1-dir*lp),lineRoePct:full?(fullLinePct||cfg.finalLineRoePct):cfg.finalLineRoePct,
    runner:runner?{bePrice:runner.be,peakPrice:runner.peak,trailPct}:null,
    // Gate 가상 only (5-second bars): the next add held by a strong adverse 5m candle, tried again at addWaitUntil.
