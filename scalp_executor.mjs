@@ -1041,6 +1041,17 @@ export function scalpPartialSplit(x){
  return {partialUSD,runnerUSD,totalUSD,takePct,runnerKind};
 }
 
+/** The ladder's prices for the server report (record only): first entry, average, each fill (price, qty, time, the zone that
+ * pulled it in) and the next add (price, zone, units), the TP and the add wait. Empty without a ladder view. */
+export function ladderReportPrices(v){
+ if(!v)return {};
+ const fills=Array.isArray(v.fills)?v.fills:[];
+ return {firstEntryPrice:pos(fills[0]?.price)??null,avgPrice:pos(v.avg)??null,lastFillPrice:pos(v.lastFill)??null,spacingPct:num(v.spacingPct),
+  fills:fills.map(f=>({step:f.step??null,qty:num(f.qty),price:pos(f.price)??null,at:pos(f.at)??null,zone:f.zone?{tf:f.zone.tf??null,kind:f.zone.kind??'VOLUME'}:null,boost:Number(f.boost)||0})),
+  nextAddPrice:pos(v.nextAdd?.price)??null,nextAddUnits:num(v.nextAdd?.units),nextAddZone:v.nextAdd?.zone?{tf:v.nextAdd.zone.tf??null,kind:v.nextAdd.zone.kind??'VOLUME',at:v.nextAdd.zone.at??null}:null,
+  tpPrice:pos(v.tpPrice)??null,finalLineRoePct:num(v.finalLineRoePct),...(pos(v.addWaitUntil)?{addWaitUntil:Number(v.addWaitUntil)}:{})};
+}
+
 /** Two order ids name the same order: equal, or the same long number where one was saved after being read as a number and
  * lost its last digits (Gate.io int64 ids before 2026-12-11; 'tr:' trigger prefix kept). */
 export function sameOrderId(a,b){
@@ -5574,7 +5585,9 @@ export class ScalpExecutor{
    ...(this.gateSyncFault?{gateSync:{since:this.gateSyncFault.since,failures:this.gateSyncFault.failures,lastCode:this.gateSyncFault.lastCode}}:{}),
    ladderPositions:this.store.open.filter(isLadder).map(p=>({symbol:p.symbol,direction:p.direction,step:p.ladder.filled,of:p.ladder.units.length,state:p.ladder.state,lastReason:short(p.ladder.lastReason),lastDetail:short(p.ladder.lastDetail),pending:Boolean(p.ladder.pending),
     ...(c.venue==='GATEIO'?{hardStopPrice:pos(p.hardStopPrice),hardStopSeenAt:pos(p.hardStopSeenAt),positionSeenAt:pos(p.exchangePosition?.at)}:{}),
-    initialMarginUSD:num(p.initialMarginUSD),unitMarginUSD:num(p.ladder.unitMarginUSD),reserveMarginUSD:num(p.ladder.reserveMarginUSD),reserveRiskUSD:num(p.ladder.reserveRiskUSD),capitalBasisUSD:num(p.capitalBasisUSD)})),
+    initialMarginUSD:num(p.initialMarginUSD),unitMarginUSD:num(p.ladder.unitMarginUSD),reserveMarginUSD:num(p.ladder.reserveMarginUSD),reserveRiskUSD:num(p.ladder.reserveRiskUSD),capitalBasisUSD:num(p.capitalBasisUSD),
+    // Record only (Sung 2026-12-16 "기록해줘"): the real fills and the next add price, so the report can be compared with Gate 가상.
+    ...ladderReportPrices(this.#ladderView(p))})),
    // The size basis in force and the last balance read (2026-12-01: remote check of the real-account scalp's sizing).
    sizing:{capitalBasis:c.capitalBasis||'EQUITY',balanceCapUSD:Number(c.balanceCapUSD)>0?Number(c.balanceCapUSD):null,maxMarginPct:c.maxMarginPct,maxTotalMarginPct:this.budget?this.budget.marginCapPct:c.maxTotalMarginPct,
     dailyLossPct:this.budget?this.budget.dailyLossPct:c.dailyLossPct,dailyRealizedLossPct:this.budget?null:c.dailyRealizedLossPct??null,basisUSD:num(this.funds?.equity),accountAvailableUSD:num(this.funds?.accountAvailable),accountEquityUSD:num(this.funds?.accountEquity),fundsAt:this.funds?.at??null},
