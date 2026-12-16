@@ -4066,7 +4066,7 @@ export class ScalpExecutor{
    plannedAdds:ladderPlannedAdds(p),
    runner:L.runner?{bePrice:pos(L.runner.bePrice),trailPct:L.runner.trailPct??null,peakPrice:pos(L.runner.peakPrice),at:pos(L.runner.at),maxHoldMin:pos(L.runner.maxHoldMin)}:null,
    tpPrice:pos(L.tpPrice)??this.#ladderTp(p),tpNetPct:L.tpNetPct,finalLineRoePct:activeFinalLine,...(pos(L.fullStepFinalLineRoePct)?{fullStepFinalLineRoePct:Number(L.fullStepFinalLineRoePct)}:{}),maxHoldMin:L.maxHoldMin,closeBy:Number.isFinite(hold.at)?hold.at:null,...(hold.fullStepCapped?{closeByFullStep:true}:{}),
-   state:L.state,lastReason:L.lastReason??null,pending:Boolean(L.pending),unitMarginUSD:L.unitMarginUSD,reserveMarginUSD:L.reserveMarginUSD,reserveRiskUSD:L.reserveRiskUSD,
+   state:L.state,lastReason:L.lastReason??null,...(L.lastReason==='LADDER_ADD_DELAYED'&&pos(L.retryAfterAt)?{addWaitUntil:Number(L.retryAfterAt)}:{}),pending:Boolean(L.pending),unitMarginUSD:L.unitMarginUSD,reserveMarginUSD:L.reserveMarginUSD,reserveRiskUSD:L.reserveRiskUSD,
    // The real-account SHORT cut this ladder was planned with (absent on ladders planned without one, e.g. before 2026-12-08).
    ...(pos(L.sideMult)&&L.sideMult<1?{sideMult:L.sideMult}:{}),
    fills:(L.fills||[]).map(f=>({step:f.step,units:f.units,qty:f.qty,price:f.price,at:f.at,zone:f.zone?{tf:f.zone.tf,kind:f.zone.kind??'VOLUME',why:[...(f.zone.why||[])]}:null,boost:f.boost||0}))};

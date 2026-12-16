@@ -1122,6 +1122,39 @@ function scalpCardFoot(p,footer,closeBtn){
  const btn=closeBtn?closeBtn.replace(/^<div class="tn-close-actions">/,'').replace(/<\/div>$/,''):'';
  return `<div class="tn-close-actions gp-foot">${info}${btn}</div>`;
 }
+/** Near badges beside 남은 시간 (Sung 2026-12-16 "남은 시간 옆에 추매 직전 표시나 청산 직전 표시도 나오면 좋겠어", "이런 UI는
+ * 실계좌도 포함이야"): the Gate real-account and 가상 Gate cards alike. Display only.
+ * 추매 직전: the price within 0.5% of the next add (추매 가격 도달 once there; 추매 대기 while a strong adverse 5m candle holds it).
+ * 청산 직전: within 0.3% of the take profit or the runner's trailing stop, within 1% of the final line, or under 30 min of hold left. */
+export const SCALP_NEAR={addPct:0.5,tpPct:0.3,trailPct:0.3,linePct:1,holdMin:30};
+export function scalpNearBadgesHTML(p,now=Date.now()){
+ const lv=p?.management==='TRADER_LADDER'?p.ladderView:null;
+ const mark=Number(p?.details?.currentPrice??p?.mark);
+ if(!lv||!(mark>0)||p.marketExitPending)return '';
+ const dir=p.direction==='SHORT'?-1:1,pct=v=>Number(v)>0?dir*(mark-Number(v))/mark*100:null; // >0: the price on the profit side of v
+ const f=x=>`${Math.max(0,x).toFixed(2)}%`,out=[];
+ const r=lv.runner;
+ const nextAdd=r?null:lv.nextAdd?.price;
+ if(Number(nextAdd)>0){
+  const d=pct(nextAdd); // the add is below a LONG (above a SHORT): d > 0 until it is reached
+  const wait=Number(lv.addWaitUntil)>now-6000;
+  if(d<=0)out.push(wait?`<span class="vp-badge gp-near gp-near-add" title="다음 추매가에 닿았지만 5분봉이 반대로 강하게 움직이는 중이라 잠시 대기 · 짧게 다시 확인">⏸ 추매 대기 (5분봉 급변)</span>`
+   :`<span class="vp-badge gp-near gp-near-add" title="현재가가 다음 추매가에 닿음">➕ 추매 가격 도달</span>`);
+  else if(d<=SCALP_NEAR.addPct)out.push(`<span class="vp-badge gp-near gp-near-add" title="현재가가 다음 추매가에서 ${f(d)} 남음 (기준 ${SCALP_NEAR.addPct}% 이내)">➕ 추매 직전 ${f(d)}</span>`);
+ }
+ const exits=[];
+ if(r){const tr=Number(r.peakPrice)>0&&Number(r.trailPct)>0?Number(r.peakPrice)*(dir<0?1+Number(r.trailPct)/100:1-Number(r.trailPct)/100):null;
+  const s=Number(r.bePrice)>0?(dir>0?Math.max(Number(r.bePrice),tr||0):Math.min(Number(r.bePrice),tr||Infinity)):tr;
+  const d=s>0?pct(s):null; // distance from the price down (LONG) / up (SHORT) to the stop
+  if(d!==null&&d<=SCALP_NEAR.trailPct)exits.push({tone:'tp',text:`러너 정리까지 ${f(d)}`,why:`트레일링·본전 스탑 ${f(d)} 이내 (기준 ${SCALP_NEAR.trailPct}%)`});
+ }else if(Number(lv.tpPrice)>0){const d=-pct(lv.tpPrice);if(d<=SCALP_NEAR.tpPct)exits.push({tone:'tp',text:`익절까지 ${f(d)}`,why:`익절가 ${f(d)} 이내 (기준 ${SCALP_NEAR.tpPct}%)`})}
+ if(!r&&Number(lv.finalLinePrice)>0){const d=pct(lv.finalLinePrice);if(d<=SCALP_NEAR.linePct)exits.push({tone:'line',text:`마지막 선까지 ${f(d)}`,why:`비상 손절선 ${f(d)} 이내 (기준 ${SCALP_NEAR.linePct}%)`})}
+ const cap=scalpHoldCap(p);
+ if(cap){const m=(cap.at-now)/60000;if(m<=SCALP_NEAR.holdMin)exits.push({tone:'time',text:`시간 ${holdHHMM(cap.at-now)}`,why:`보유 시간 제한까지 ${Math.max(0,Math.ceil(m))}분 (기준 ${SCALP_NEAR.holdMin}분)`})}
+ if(exits.length){const order={line:0,tp:1,time:2};exits.sort((a,b)=>order[a.tone]-order[b.tone]);const e=exits[0];
+  out.push(`<span class="vp-badge gp-near gp-near-${e.tone}" title="${esc(exits.map(x=>x.why).join(' · '))}">🚪 청산 직전 · ${esc(e.text)}</span>`)}
+ return out.join('');
+}
 /** The header badge: green, amber under 2 h, red under 30 min; the basis named when it is not the cap from the entry. */
 export function scalpHoldBadgeHTML(p,now=Date.now()){
  const cap=scalpHoldCap(p);if(!cap)return '';
@@ -1163,7 +1196,7 @@ export function scalpPositionCardHTML(p,{allowClose=false,budget=null,venueLabel
  const entryChips=!hasCustomWhy&&p.scalpScore?.breakdown?liveScalpReasonHTML(p,{}):'';
  const entryWhyLine=!hasCustomWhy&&(entrySummary||entryChips)?`<p class="copy-rules tn-zone tn-entry-why">진입 이유 · ${entrySummary?`<b>${esc(entrySummary)}</b>`:''}${entrySummary&&entryChips?' · ':''}${entryChips}</p>`:'';
  return `<article class="paper-trade live-position tn-scalp-card${status?' live-warn':''}">
- <header><b>${esc(p.symbol)}</b>${p.trigger==='BOX_RETEST'||p.trigger==='CRIME_RADAR'||p.trigger==='PUMP_ALERT'||p.trigger==='PUMP_FADE_QUICK'||p.trigger==='SWEEP_DIV'||p.kind==='ZONE_REVERSAL'||p.kind==='SWEEP_DIV'?scalpBadge(p.kind,p.trigger,p.pumpQuick?.holdMin):''}${side(p.direction||'LONG')}${runnerBadge}${scoreBadge}${scaleBadge}${ofJump}<span>${fin(p.leverage)?esc(p.leverage)+'배 교차':'배율 —'} · ${esc(venueLabel)}</span>${scalpHoldBadgeHTML(p)}${status?`<span class="live-state s-${esc(status)}">${esc(LIVE_STATUS[status]??status)}</span>`:''}</header>
+ <header><b>${esc(p.symbol)}</b>${p.trigger==='BOX_RETEST'||p.trigger==='CRIME_RADAR'||p.trigger==='PUMP_ALERT'||p.trigger==='PUMP_FADE_QUICK'||p.trigger==='SWEEP_DIV'||p.kind==='ZONE_REVERSAL'||p.kind==='SWEEP_DIV'?scalpBadge(p.kind,p.trigger,p.pumpQuick?.holdMin):''}${side(p.direction||'LONG')}${runnerBadge}${scoreBadge}${scaleBadge}${ofJump}<span>${fin(p.leverage)?esc(p.leverage)+'배 교차':'배율 —'} · ${esc(venueLabel)}</span>${scalpHoldBadgeHTML(p)}${scalpNearBadgesHTML(p)}${status?`<span class="live-state s-${esc(status)}">${esc(LIVE_STATUS[status]??status)}</span>`:''}</header>
  <div class="paper-trade-values live-values">
   ${scalpAddsRunner(positionMetricsHTML(details),runner)}
   ${lv?(runner?`<span>본전 스탑<b>${px(runner.bePrice)}</b><small>반익절 완료 · 추매 종료</small></span>

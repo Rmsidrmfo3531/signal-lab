@@ -72,7 +72,7 @@ export function paperOpenCardHTML(t,{busy=false}={}){
   holdCap:fin(t.holdCapAt)?{at:t.holdCapAt,kind:t.holdCapKind,ruleMin:t.holdCapRuleMin}:null,
   ladderView:{tpPrice:t.tpPrice,tpNetPct:t.tpNetPct,nextAdd:fin(t.nextAddPrice)?{price:t.nextAddPrice}:null,
    runner:t.runner?{bePrice:t.runner.bePrice,peakPrice:t.runner.peakPrice,trailPct:t.runner.trailPct}:null,
-   finalLinePrice:t.linePrice,finalLineRoePct:t.lineRoePct},
+   finalLinePrice:t.linePrice,finalLineRoePct:t.lineRoePct,addWaitUntil:t.addWaitUntil??null},
   details:{firstEntryPrice:t.firstEntryPrice,averageEntryPrice:t.averageEntryPrice,currentPrice:t.currentPrice,currentPriceSource:fin(t.liveAt)?'PAPER_LIVE':'PAPER_BAR',
    asset:String(t.symbol||'').replace(/USDT$/,''),quantity:{base:t.quantity},
    unrealized:fin(t.unrealizedUSD)?{usd:t.unrealizedUSD,pct:t.unrealizedPct,source:'PAPER'}:null,
