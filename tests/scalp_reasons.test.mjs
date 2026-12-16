@@ -48,9 +48,9 @@ test('every reason literal in scalp_reversal / scalp_executor / scalp_ladder / t
  assert.deepEqual([...new Set(missing)],[]);
 });
 
-test('reason codes from the helpers the scalp calls (squeeze guard, maker entry, position mode, pump alerts) are covered',()=>{
+test('reason codes from the helpers the scalp calls (squeeze guard, maker entry, position mode) are covered',()=>{
  const missing=[];
- for(const f of ['orderflow.mjs','maker_order.mjs','bingx_position_mode.mjs','pump_alert.mjs']){
+ for(const f of ['orderflow.mjs','maker_order.mjs','bingx_position_mode.mjs']){
   for(const [,code] of src(f).matchAll(/(?:reason|code)\s*:\s*'([A-Z][A-Z0-9_]{3,})'|\|\|\s*'(?:PUMP_[A-Z_]+)'/g))if(code&&!reasonInfo(code))missing.push(`${f}: ${code}`);
  }
  // 고래 CVD (whale_cvd.mjs, user 2026-11-25): every result code and the six FireCharts series have an entry.

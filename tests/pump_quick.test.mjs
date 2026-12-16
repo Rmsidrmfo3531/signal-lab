@@ -6,8 +6,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {ScalpExecutor,scalpExecConfig,scalpLiveExecConfig,planPumpQuick,pumpQuickClientId,pumpQuickSides,PUMP_QUICK_DEFAULTS,SCALP_LIVE_CONFIRM_TOKEN,SCALP_EXEC_COSTS} from '../scalp_executor.mjs';
 import {scalpEventText,scalpReasonKo} from '../scalp_telegram.mjs';
-import {evaluateReadiness,scalpGroupReadiness,readinessMessage,readyReplyText,READY_GROUPS} from '../ready_check.mjs';
-import {summarizePumpAlerts,PumpAlertBook} from '../pump_alert.mjs';
 import {journalLine,summarizeJournal} from '../scalp_journal.mjs';
 import {testnetStats} from '../live_overview.mjs';
 import {scalpBadge,testnetSummaryHTML,pumpAlertsHTML} from '../public/live_control.js';
@@ -216,54 +214,11 @@ test('real account: the live scalp config forces it off whatever the env says, a
  {const v=venue();const {ex}=make({v});ex.arm();v.client.mode='LIVE';
   const r=await ex.pumpAlert(ALERT);assert.notEqual(r.entered,true);assert.equal(orders(v).length,0)}
  assert.throws(()=>new ScalpExecutor({config:{...scalpExecConfig({}),mode:'LIVE'}}),/SCALP_TESTNET_ONLY/);
- // Server: pump alerts reach the testnet scalp only (SCALP_EXEC TESTNET with a TESTNET client), never the live scalp.
+ // Server: pump alerts went with BingX on 2026-12-16; the real-account Gate.io scalp never takes them.
  const server=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
- // The BingX testnet scalp and the Gate.io scalp on its TESTNET only (user 2026-12-11 "아예 전부 똑같게").
- // Only the BingX testnet scalp takes pump alerts (the Gate.io testnet was removed; the real-account Gate.io scalp never does).
- assert.match(server,/const toBingx=SCALP_EXEC\.mode==='TESTNET'&&scalpClient\?\.mode==='TESTNET';\r?\n\s*if\(!toBingx\)return null;\r?\n\s*return alert=>scalpExec\.pumpAlert\(alert\);/);
+ assert.doesNotMatch(server,/\.pumpAlert\(/);
  assert.doesNotMatch(server,/scalpGateExec\??\.pumpAlert/);
  assert.doesNotMatch(server,/scalpLiveExec\??\.pumpAlert/);
-});
-
-test('stats and readiness: quick-fade trades are counted apart and never reach the scalp / TRADER_LADDER figures or rows',async()=>{
- const {ex,clock}=make();ex.arm();await ex.pumpAlert({...ALERT,at:T0});
- clock.t=ex.store.open[0].deadline;await ex.reconcile();
- ex.store.closed.push({symbol:'ETHUSDT',direction:'SHORT',kind:'MOVE_REVERSAL',trigger:'SCAN',management:'TRADER_LADDER',openedAt:T0,closedAt:T0+60000,closeReason:'LADDER_TAKE_PROFIT',netUSD:3});
- const st=ex.stats();
- assert.equal(st.trades,1,'the scalp total leaves the quick fade out');assert.equal(st.byManagement.TRADER_LADDER.trades,1);assert.equal(st.byManagement.CURRENT.trades,0);
- assert.equal(st.bySide.LONG.trades,0);assert.equal(st.byKind.MOVE_REVERSAL.trades,1);
- assert.equal(st.pumpQuick.trades,1);assert.equal(st.pumpQuick.bySide.LONG.trades,1);assert.equal(st.byTrigger.PUMP_FADE_QUICK.trades,1);
- assert.equal(ex.readinessRows().length,1);assert.equal(ex.readinessRows()[0].management,'TRADER_LADDER');
- const quickRows=ex.pumpQuickReadinessRows();assert.equal(quickRows.length,1);assert.equal(quickRows[0].management,'PUMP_QUICK');
- const sum=evaluateReadiness({scalpRows:[...ex.readinessRows(),...quickRows],quickRows,scalpScope:null});
- assert.equal(sum.groups.find(g=>g.group==='SCALP_ALL').trades,1,'a quick row passed as a scalp row is dropped');
- assert.equal(sum.groups.find(g=>g.group==='PUMP_QUICK').trades,1);assert.ok(READY_GROUPS.includes('PUMP_QUICK'));
- const scoped=evaluateReadiness({scalpRows:ex.readinessRows(),quickRows,scalpScope:ex.managementScope()});
- assert.equal(scoped.groups.find(g=>g.group==='SCALP_ALL').trades,1);
- // Testnet total: signal + scalp + quick; the scalp figure without it.
- const tn=testnetStats({records:[],mode:'TESTNET',scalpStats:st});
- assert.equal(tn.scalp.trades,1);assert.equal(tn.pumpQuick.trades,1);assert.equal(tn.all.trades,2);
- assert.match(testnetSummaryHTML(tn,{scalpOnly:true}),/알림 역매매/);
- // Journal line and the reports summary.
- const q=ex.store.closed.find(x=>x.trigger==='PUMP_FADE_QUICK'),line=journalLine(q);
- assert.equal(line.trigger,'PUMP_FADE_QUICK');assert.equal(line.management,'PUMP_QUICK');assert.equal(line.pumpQuick.holdMin,5);
- const js=summarizeJournal([{...line,exit:{...line.exit,reason:'PUMP_QUICK_TIME_EXIT'}},{...journalLine(ex.store.closed[1]),exit:{reason:'LADDER_TAKE_PROFIT'}}]);
- assert.equal(js.all.trades,1);assert.equal(js.pumpQuick.all.trades,1);assert.equal(js.byTrigger.PUMP_FADE_QUICK.trades,1);assert.equal(js.byManagement.PUMP_QUICK,undefined);
-});
-
-test('readiness group PUMP_QUICK: the scalp criteria unchanged (100 trades, PF 1.3, both halves, big loss 5x), its own label, no TRADER_LADDER scope line',()=>{
- const T=Date.parse('2026-12-01T00:00:00Z');
- const rows=n=>Array.from({length:n},(_,i)=>({direction:'LONG',closedAt:T+i*60000,closeReason:(i+1)%4===0?'STOP':'ALL_TARGETS',netUSD:(i+1)%4===0?-1:2,management:'PUMP_QUICK'}));
- const g99=scalpGroupReadiness(rows(99),{group:'PUMP_QUICK'}),g100=scalpGroupReadiness(rows(100),{group:'PUMP_QUICK'});
- assert.equal(g99.ready,false);assert.equal(g99.checks.trades,false);assert.equal(g100.ready,true);
- assert.equal(g100.minTrades,100);assert.equal(g100.minProfitFactor,1.3);assert.equal(g100.bigLoss.max,5);
- const losing=scalpGroupReadiness(rows(100).map((x,i)=>i<50?{...x,netUSD:-Math.abs(x.netUSD)}:x),{group:'PUMP_QUICK'});
- assert.equal(losing.checks.halves,false);assert.equal(losing.ready,false);
- assert.match(g100.line,/^알림 역매매 100\/100건/);
- const m=readinessMessage(g100,{scope:{management:'TRADER_LADDER',since:T}});
- assert.match(m,/알림 역매매\(체결\)/);assert.doesNotMatch(m,/카피식 추매/);
- const s=evaluateReadiness({scalpRows:[],pumpRecords:[],quickRows:rows(10)});
- assert.match(readyReplyText(s),/알림 역매매 10\/100건/);assert.match(readyReplyText(s),/알림 역매매 기준: 단타 기준과 같음/);
 });
 
 test('screen badge and pump panel: "알림 역매매·N분" on the quick fade, its figures on the pump-alert panel',()=>{
@@ -275,23 +230,6 @@ test('screen badge and pump panel: "알림 역매매·N분" on the quick fade, i
  assert.match(pumpAlertsHTML({count:0,byHorizon:{},quick:{on:false}}),/알림 역매매 \(꺼짐\)/);
 });
 
-test('pump-alert book: the alert keeps the trigger of its decision; the summary splits by arrow and gives the fade excursion quantiles and per-alert 5 / 15-min fade',()=>{
- const book=new PumpAlertBook({now:()=>T0});
- const r=book.record({id:1,chat:'bot',date:T0,text:'🚨 공습경보 SOLUSDT\n변동성 11.6% ↓\nlow 96 ↔ high 108.4\n현재 96.5 (틱 492)'});
- assert.equal(r.recorded,true);
- book.attachScalp(r.key,{entered:true,trigger:'PUMP_FADE_QUICK'});assert.equal(book.find(r.key).scalp.trigger,'PUMP_FADE_QUICK');
- const h=(net,mfe,mae)=>({fade:{netPct:net,mfePct:mfe,maePct:mae},follow:{netPct:-net-.34,mfePct:mae,maePct:mfe}});
- const recs=[{at:1,symbol:'A',dir:'DOWN',track:{horizons:{5:h(2,3,1),15:h(1,4,2)}},scalp:{entered:true,trigger:'PUMP_FADE_QUICK'}},
-  {at:2,symbol:'B',dir:'UP',track:{horizons:{5:h(-1,1,3),15:h(-2,1,5)}}},{at:3,symbol:'C',dir:'DOWN',track:{horizons:{5:h(0,2,2)}}}];
- const s=summarizePumpAlerts(recs,{now:10});
- assert.deepEqual([s.byDir.DOWN[5].n,s.byDir.DOWN[5].fadeNetPct,s.byDir.UP[5].fadeNetPct],[2,1,-1]);
- assert.deepEqual([s.fadeExcursion[5].n,s.fadeExcursion[5].mfeP50,s.fadeExcursion[5].maeP50],[3,2,2]);
- assert.equal(s.fadeExcursion[15].n,2);
- const a=s.recent.find(x=>x.symbol==='A');assert.deepEqual(a.fade[5],{net:2,mfe:3,mae:1});assert.equal(a.scalpTrigger,'PUMP_FADE_QUICK');
- assert.deepEqual(s.recent.find(x=>x.symbol==='C').fade,{5:{net:0,mfe:2,mae:2}});
-});
-
-// Review 2026-12-01 (signal-reviewer): failures around the venue must never leave a quick-fade position unmanaged.
 test('lost entry answer: the market-only entry is never dropped on a PostOnly child it did not send; the fill is recovered with its stop, target and deadline',async()=>{
  const v=venue({realGetOrder:true,lostEntry:true}),{ex,clock}=make({v});ex.arm();
  const r=await ex.pumpAlert({...ALERT,at:T0});

@@ -8,9 +8,9 @@ import {VENUES} from './venue_market_data.mjs';
 const positive=value=>typeof value==='number'&&Number.isFinite(value)&&value>0;
 
 export function parsePaperVenues(value){
- const list=String(value??'').split(',').map(x=>x.trim().toUpperCase()).filter(x=>VENUES.includes(x));
- // Empty or unknown values fall back to BingX only (Gate.io on hold, 2026-11-12).
- return list.length?[...new Set(list)]:['BINGX'];
+ // Gate.io only since BingX was retired (2026-12-16): a leftover BINGX entry is dropped, empty falls back to Gate.io.
+ const list=String(value??'').split(',').map(x=>x.trim().toUpperCase()).filter(x=>VENUES.includes(x)&&x!=='BINGX');
+ return list.length?[...new Set(list)]:['GATEIO'];
 }
 
 /** Venue contract + book in the shape the verified sizing model expects.

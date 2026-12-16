@@ -292,7 +292,7 @@ test('smart no-restart classification and non-blocking update UX (1+2)',async()=
  assert.equal(applied.uiChanged,true);
  assert.deepEqual(applied.changedFiles,['public/app.js','public/styles.css']);
 
- // Non-blocking banner CSS & deferred live.updating in server.mjs
+ // Non-blocking banner CSS & deferred update pause (updateGate) in server.mjs
  const css=fs.readFileSync(new URL('../public/styles.css',import.meta.url),'utf8');
  const appJs=fs.readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
  const server=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
@@ -301,6 +301,6 @@ test('smart no-restart classification and non-blocking update UX (1+2)',async()=
  assert.doesNotMatch(appJs,/aria-modal/);
  assert.match(appJs,/ended\.state==='applied'&&ended\.noRestart/);
  const fn=server.slice(server.indexOf('async function runGitUpdate('),server.indexOf('function updateNotice('));
- assert.ok(fn.indexOf('result.restartRequired===false')<fn.indexOf('live.updating=true'),'live.updating pause is deferred until after no-restart check');
+ assert.ok(fn.indexOf('result.restartRequired===false')<fn.indexOf('updateGate.updating=true'),'the update pause is deferred until after no-restart check');
 });
 

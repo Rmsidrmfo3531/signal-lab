@@ -20,6 +20,9 @@ export const GATE_PAPER_DEFAULTS=Object.freeze({
  capitalKRW:10_000_000,
  recentMax:300,        // closed trades kept for the page's 10-per-page list (testnet 종료된 거래)
  dayStopPct:10,        // the live Gate day stop (Sung 2026-12-13 "10% 그대로")
+ // 복리 (user 2026-12-16 "복리로 바꿔"): each new entry sized from the start capital plus the closed PnL so far, as the real
+ // account sizes from its balance. Trades opened before keep their size.
+ compound:true,
  readGapMs:1100,       // one Gate candle read at a time, about one a second, never while the live scan runs
  maxReadsPerTick:20,
  preBarsMs:21*3600000, // ATR(1H) for the ladder spacing reads the 20 hours before a signal
@@ -97,7 +100,7 @@ export function paperEntryBar(s){
 }
 /**
  * One replay of the paper account: the selected signals (entry at the open of the Gate 5m bar right after the signal bar, paperEntryBar), the live package and day stop on
- * the normalized capital, every dollar figure scaled to capitalUSD (sizes follow the start capital; no compounding).
+ * the normalized capital, every dollar figure scaled to capitalUSD (sizes compound from the start capital plus closed PnL since 2026-12-16, user "복리로 바꿔").
  * bars: Map symbol -> [{t,o,h,l,c}] (closed Gate bars); rates: Map symbol -> Gate taker rate.
  */
 /**
@@ -123,11 +126,11 @@ export function paperBars(candles,samples,entries,endBar){
 /**
  * One replay of the paper account: the selected signals (entry at the open of the Gate 5m bar right after the signal bar,
  * paperEntryBar), the live package and day stop on the normalized capital, every dollar figure scaled to capitalUSD (sizes
- * follow the start capital; no compounding). bars: Map symbol -> [{t,o,h,l,c}] (closed Gate candles); samples: Map symbol ->
+ * compound: start capital plus closed PnL at each entry, since 2026-12-16). bars: Map symbol -> [{t,o,h,l,c}] (closed Gate candles); samples: Map symbol ->
  * [[t, mark]] (the 5-second checks); entryOpens: key -> the open of an entry bar still forming; rates: Map symbol -> Gate
  * taker rate. cut / frozen: the saved point the replay goes on from and what was settled before it; cutAt: a new point.
  */
-export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},rates,capitalUSD,krwPerUsd,startKrwPerUsd=krwPerUsd,startedAt,end,now=end,dayStopPct=GATE_PAPER_DEFAULTS.dayStopPct,capitalKRW=null,manualCloses={},cut=null,frozen=null,cutAt=null}){
+export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},rates,capitalUSD,krwPerUsd,startKrwPerUsd=krwPerUsd,startedAt,end,now=end,dayStopPct=GATE_PAPER_DEFAULTS.dayStopPct,capitalKRW=null,manualCloses={},cut=null,frozen=null,cutAt=null,compound=GATE_PAPER_DEFAULTS.compound}){
  const cfg=ladderReplayConfig(config,{name:'gate-paper'}),C0=replayCapitalUSD(cfg)??100,k=capitalUSD/C0;
  const sel=selectReplaySignals(signals,cfg,{maxSignals:GATE_PAPER_DEFAULTS.maxSignals});
  const held=new Set((cut?.open||[]).map(o=>paperPositionKey(o.sig)));
@@ -154,7 +157,7 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
  const bySig=new Map([...(cut?.open||[]).map(o=>o.sig),...usable].map(u=>[paperPositionKey(u),u]));
  // 전량 청산 on the page (manualCloses: key -> press time): that paper trade closes at the next check (5-second mark, or the
  // next 5m open without one), nothing else.
- const run=runExposureReplay(usable,null,cfg,{rule:{dayStopPct},capitalUSD:C0,now,barsFor:s=>barsOf(s.symbol),seed:cut,cutAt,heldOpenRows:true,
+ const run=runExposureReplay(usable,null,cfg,{rule:{dayStopPct},capitalUSD:C0,now,barsFor:s=>barsOf(s.symbol),seed:cut,cutAt,heldOpenRows:true,compound,
   configForSignal:sig=>{const mc=Number(manualCloses?.[paperPositionKey(sig)]);return {...cfg,takerRate:rates.get(sig.symbol),openView:true,ladderDelayMs:Number(config?.ladderDelayMs)||30000,...(mc>0?{manualCloseAt:mc}:{})}}});
  const usd=v=>r2(v*k),krw=v=>r0(v*k*krwPerUsd);
  const keyOfRow=r=>paperPositionKey(r);
@@ -201,6 +204,8 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
   // Every won figure at krwPerUsd (the latest rate): the start ₩ moved by the rate since the start, plus the P&L in won now.
   equityUSD:usd(equity),equityKRW:r0((capitalKRW??capitalUSD*startKrwPerUsd)*krwPerUsd/startKrwPerUsd)+krw(realized+unreal),pnlUSD:usd(realized+unreal),pnlKRW:krw(realized+unreal),pnlPct:r2((realized+unreal)/C0*100),
   realizedUSD:usd(realized),realizedKRW:krw(realized),unrealizedUSD:usd(unreal),
+  // 복리: the balance the next entry is sized from (start + closed PnL); the start capital when compounding is off.
+  compound:Boolean(compound),sizingUSD:usd(compound?C0+realized:C0),
   trades:closed.length,wins,winRate:closed.length?r2(wins/closed.length*100):null,
   // PF over every closed paper trade (null with no loss yet: the page shows ∞ when there are wins).
   profitFactor:grossLoss>0?r2(grossWin/grossLoss):null,dayStopPct,

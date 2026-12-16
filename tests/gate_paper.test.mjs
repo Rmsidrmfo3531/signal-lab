@@ -63,6 +63,8 @@ test('signals after the start only, on Gate candles, sized on the paper capital;
  // The page's testnet tiles and table: PF (no loss yet: null), realized in won, adds and the signal kind per trade.
  assert.equal(r.profitFactor, null); assert.equal(r.dayStopPct, 10); assert.ok(Math.abs(r.realizedKRW-r.realizedUSD*1350)<2);
  assert.equal(r.recent[0].adds, 0); assert.equal(r.recent[0].kind, 'MOVE_REVERSAL');
+ // Compound (user 2026-12-16 "복리로 바꿔"): the next entry sizes on start + realized.
+ assert.equal(r.compound, true); assert.equal(r.sizingUSD, +(7407.41+r.realizedUSD).toFixed(2));
 });
 
 test('a trade still running is a position; the list survives a restart and a rotated scan log', async () => {

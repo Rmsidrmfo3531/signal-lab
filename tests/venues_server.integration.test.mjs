@@ -13,7 +13,7 @@ const project=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 async function freePort(){const socket=net.createServer();socket.listen(0,'127.0.0.1');await once(socket,'listening');const port=socket.address().port;await new Promise(resolve=>socket.close(resolve));return port}
 const nap=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
-test('/api/venues returns BingX and Gate.io public quotes read-only, with listing and tradability per venue',{timeout:40000},async(t)=>{
+test('/api/venues returns Gate.io public quotes read-only (BingX removed 2026-12-16), with listing and tradability per venue',{timeout:40000},async(t)=>{
  const port=await freePort(),sandbox=await fs.mkdtemp(path.join(os.tmpdir(),'venues-server-'));
  await fs.cp(project,sandbox,{recursive:true,filter:src=>!['.env','.git','node_modules','.updates','store.json','scanner_diagnostics.txt'].includes(path.basename(src))});
  const child=trackChild(spawn(process.execPath,['--import','./tests/mock_runtime.mjs','server.mjs'],{
@@ -32,12 +32,12 @@ test('/api/venues returns BingX and Gate.io public quotes read-only, with listin
   assert.equal(data.mode,'PUBLIC_READ_ONLY');assert.equal(data.ordersEnabled,false);assert.equal(data.accountAccess,false);assert.equal(data.chartReference,'BINANCE');
   assert.deepEqual(data.rows.map(r=>r.symbol),['BTCUSDT','ETHUSDT','SOLUSDT']);
   const [btc,,sol]=data.rows;
-  assert.equal(btc.venues.BINGX.book.ok,true);assert.equal(btc.venues.BINGX.book.bid,80999.5);assert.equal(btc.venues.BINGX.book.ask,81000.5,'lowest ask even if listed later');
+  // BingX was removed on 2026-12-16: it is never read, only Gate.io is quoted.
+  assert.equal(btc.venues.BINGX.book,null);assert.equal(btc.venues.BINGX.error,'NOT_USED');
   assert.equal(btc.venues.GATEIO.book.ok,true);assert.equal(btc.venues.GATEIO.contract.quantityUnit,'CONTRACT');
-  assert.equal(typeof btc.crossVenueMidBps,'number');assert.equal(typeof btc.binanceChartPrice,'number','Binance chart price as reference');
-  assert.equal(sol.venues.BINGX.contract.tradable,false);assert.deepEqual(sol.venues.BINGX.contract.reasons,['VENUE_API_TRADING_DISABLED']);
+  assert.equal(typeof btc.binanceChartPrice,'number','Binance chart price as reference');
   assert.equal(sol.venues.GATEIO.error,'NOT_LISTED');
-  assert.equal(data.venues.BINGX.state,'connected');assert.equal(data.venues.GATEIO.state,'connected');
+  assert.equal(data.venues.GATEIO.state,'connected');
 
 
   const post=await request('/api/venues',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});

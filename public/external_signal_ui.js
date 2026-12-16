@@ -1,6 +1,6 @@
 // External signal alert inbox & manual-order helper bar on the main dashboard.
 // NEVER executes automatic orders: parses pasted text or opt-in secret-authenticated official webhooks,
-// delivers browser/sound/Telegram alerts, and prefills the #real BingX manual order ticket for user confirmation.
+// delivers browser/sound/Telegram alerts, and prefills the Gate.io manual order ticket (#livegate) for user confirmation.
 
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const kstClock=t=>t?new Date(t).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'}):'—';
@@ -194,7 +194,7 @@ export function renderExternalSignalBarHTML(inbox,{parsed=null,webhookOrigin=''}
   <summary class="ext-summary" data-ext-summary-slot="1">${renderExternalSignalSummaryHTML(inbox)}</summary>
   <div class="ext-body">
    <div class="ext-top-note">
-    <p><b>자동 주문 없음 · 수동 확인 전용:</b> 공부방(<code>ggang-study.fly.dev</code>)·텔레그램·카톡 등에서 받은 신호 문구를 붙여넣거나 공식 웹훅으로 수신하면 종목·방향·진입가·손절(SL)·익절(TP)·배율을 자동 파싱해 <b>브라우저/사운드 + 텔레그램 알림</b>을 띄우고, 버튼 한 번으로 <b>실계좌 BingX 수동 주문창</b>에 채워 넣습니다.</p>
+    <p><b>자동 주문 없음 · 수동 확인 전용:</b> 공부방(<code>ggang-study.fly.dev</code>)·텔레그램·카톡 등에서 받은 신호 문구를 붙여넣거나 공식 웹훅으로 수신하면 종목·방향·진입가·손절(SL)·익절(TP)·배율을 자동 파싱해 <b>브라우저/사운드 + 텔레그램 알림</b>을 띄우고, 버튼 한 번으로 <b>Gate 단타 페이지의 Gate 수동 주문창</b>에 채워 넣습니다.</p>
    </div>
    <div class="ext-compose">
     <div class="ext-compose-row">
@@ -256,7 +256,7 @@ if(typeof document!=='undefined'&&typeof window!=='undefined'){
     return false;
    }
    window.__signalLabPendingRealOrder=detail;
-   if(location.hash!=='#real')location.hash='#real';
+   if(location.hash!=='#livegate')location.hash='#livegate';
    window.dispatchEvent(new CustomEvent('signal-lab:prefill-real-trade',{detail}));
    setFeedback(`✅ ${detail.symbol} ${detail.side==='LONG'?'롱':'숏'} 수동 주문창 입력 완료 (자동 주문 없음 — 확인 후 직접 주문)`);
    return true;

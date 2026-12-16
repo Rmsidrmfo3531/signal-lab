@@ -42,12 +42,12 @@ test('scalpLatency: a gate block only while the Gate.io scalp runs; testnet / li
 });
 
 test('server: the upload carries scalpGate, ledgers.scalpGate and the scalp-gate/ files, read only',()=>{
- const srv=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
- assert.match(srv,/scalpGate:pack\(gateScalpFiles\('LIVE'\)\.fileName,null\)/);
+ const srv=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8').replace(/\r\n/g,'\n'); // Windows checkouts may be CRLF
+ assert.match(srv,/scalpGate:pack\(gateScalpFiles\('LIVE'\)\.fileName\)/);
  assert.match(srv,/scalpReportFiles\(\{journalFile:scalpGateExec\.journalFile,signalsFile:scalpGateExec\.signalsFile,dir:'scalp-gate'\}\)/);
  assert.match(srv,/report\.scalpGate=await gateScalpReport\(gateExport\?\.summary\?\?null\)/);
- assert.match(srv,/files:\{\.\.\.\(scalpExport\?\.files\?\?\{\}\),\.\.\.\(gateExport\?\.files\?\?\{\}\)\}/);
- const fn=srv.slice(srv.indexOf('async function gateScalpReport('),srv.indexOf('async function exchangeReport('));
+ assert.match(srv,/files:\{\.\.\.\(gateExport\?\.files\?\?\{\}\)\}/);
+ const fn=srv.slice(srv.indexOf('async function gateScalpReport('),srv.indexOf('\n}\n',srv.indexOf('async function gateScalpReport(')));
  assert.ok(fn.length>100);
  // Reads only: no arming, closing, ordering or settings call in the report block.
  assert.doesNotMatch(fn,/\.(arm|disarm|close\w*|configure|clearDailyStop|reset\w*|delete\w*|placeOrder|order)\(/);

@@ -3,7 +3,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {CopyExecutor,copyConfig} from '../copy_executor.mjs';
-import {copyEventText} from '../copy_telegram.mjs';
 import {userTpSlOnLane} from '../real_trailing.mjs';
 
 const OPEN='📌 포지션 진입\n━━━━━━━━━━━━━━━━\n🪙 TNSRUSDT  🔴 Short  ×5\n━━━━━━━━━━━━━━━━\n진입가　0.05296 USDT\n현재가　0.05100 USDT\n수량　　880　마진 9.01 USDT\n손익　　🟢 +1.72 USDT';
@@ -188,39 +187,6 @@ test('testnet is unchanged: the whole lane is the copy\'s (closed whole), no MAN
  assert.equal((await msg(CLOSE)).ok,true);assert.equal(v.lanes.BOTH,0,'as before: the whole lane is closed on the testnet');
  v.manual('BOTH',-30);assert.equal((await msg(OPEN)).reason,'VENUE_POSITION_EXISTS');
 });
-
-test('after the deploy: an older open copy (no ownQty) is split from its steps; a lane bigger than its fills is told once, and the close takes the steps only',async()=>{
- const v=laneVenue();const ex=copy(v);
- await ex.msg(OPEN);
- const p=ex.store.positions['TNSRUSDT|SHORT'];delete p.ownQty;delete p.qtyStep;p.steps=[{kind:'OPEN',qty:98}];
- await ex.reconcile();
- assert.equal(p.ownQty,98);assert.equal(p.ownQtySource,'STEPS');assert.equal(ex.status().events.filter(e=>e.type==='MANUAL_ON_LANE').length,0,'fills = venue: nothing to tell');
- v.manual('BOTH',-40);await ex.reconcile();await ex.reconcile();
- const told=ex.status().events.filter(e=>e.type==='MANUAL_ON_LANE');assert.equal(told.length,1,'told once');
- assert.equal(told[0].manualQty,40);assert.equal(told[0].ownQty,98);
- assert.match(copyEventText(told[0]),/같은 자리에 수동 40 확인 — 카피는 자기 수량 98만 관리/);
- assert.match(copyEventText(told[0]),/이전 체결 기록으로 계산/);
- v.manual('BOTH',40);await ex.reconcile(); // the user closed his 40 again
- const again=ex.status().events.filter(e=>e.type==='MANUAL_ON_LANE');assert.equal(again.length,2);
- assert.match(copyEventText(again[0]),/수동 몫이 0이 되었습니다 \(이전 40\)/);
- assert.equal((await ex.msg(CLOSE)).ok,true);assert.equal(v.lanes.BOTH,0);
-});
-
-for(const hedge of [false,true]){
- const lane=hedge?'SHORT':'BOTH',sign=hedge?1:-1;
- test(`${hedge?'hedge':'one-way'}, no manual position: entry, adds, cuts, close and the next entry follow the trader on the whole lane`,async()=>{
-  const v=laneVenue({hedge});const ex=copy(v);
-  assert.equal((await ex.msg(OPEN)).ok,true);
-  assert.equal((await ex.msg(CHANGE(880,1760))).ok,true);
-  assert.equal((await ex.msg(CHANGE(1760,1320))).ok,true);
-  assert.equal((await ex.msg(CHANGE(1320,2640))).ok,true);
-  await ex.reconcile();
-  const p=ex.status().positions[0];assert.equal(p.qty,Math.abs(v.lanes[lane]));assert.equal(p.ownQty,p.qty);assert.equal(p.manualQty,0);
-  assert.equal(ex.status().events.filter(e=>/MANUAL/.test(e.type+(e.reason||''))).length,0);
-  assert.equal((await ex.msg(CLOSE)).ok,true);assert.equal(v.lanes[lane],0,'nothing left on the venue');
-  assert.equal((await ex.msg(OPEN)).ok,true,'the next trader position is copied');assert.equal(v.lanes[lane],sign*98);
- });
-}
 
 test('a real-trailing lock stop (optr) on the copy\'s own lane does not block the copy\'s adds as a user TP / SL',async()=>{
  const v=laneVenue();const ex=copy(v,{audit:true});

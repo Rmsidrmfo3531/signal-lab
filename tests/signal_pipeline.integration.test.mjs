@@ -50,7 +50,8 @@ test('synthetic markets: rising/falling breakouts, retests and a 90-point setup 
   assert.ok(requests.some(r=>r.interval==='15m'),'volume profile reads 15m candles');
   // Order-book reads (Gate.io /order_book) are market data; any order placement path is forbidden.
   assert.ok(requests.every(r=>!/\/orders?(?:\/|$)|\/trade\/order/.test(r.path)),'no exchange order endpoint');
-  assert.ok(requests.some(r=>r.host==='open-api.bingx.com')&&requests.some(r=>r.host==='api.gateio.ws'),'execution venues quoted');
+  assert.ok(requests.some(r=>r.host==='api.gateio.ws'),'execution venue quoted');
+  assert.ok(requests.every(r=>r.host!=='open-api.bingx.com'),'BingX is no longer read (removed 2026-12-16)');
  }finally{await app.close()}
 });
 
@@ -60,7 +61,7 @@ test('synthetic end to end: LONG three profile targets with breakeven/restart, t
   await app.start();await app.get('/api/analyze?symbol=BTCUSDT');
   const results=await app.get('/api/results');assert.equal(results.signals.length,1);assert.equal(results.signals[0].direction,'LONG');
   let paper=await until(()=>app.get('/api/paper'),p=>p.openCount===1,{label:'fresh final LONG must open a profile-managed paper position'});
-  const long=paper.open[0];assert.equal(long.direction,'LONG');assert.equal(long.executionVenue,'BINGX','tie on price keeps the first configured venue');assert.equal(long.venueSymbol,'BTC-USDT');assert.equal(long.managementVersion,'VOLUME_PROFILE_V1');
+  const long=paper.open[0];assert.equal(long.direction,'LONG');assert.equal(long.executionVenue,'GATEIO','Gate.io is the only paper venue since BingX was removed (2026-12-16)');assert.equal(long.venueSymbol,'BTC_USDT');assert.equal(long.managementVersion,'VOLUME_PROFILE_V1');
   assert.ok(long.entryFill>ENTRY,'long fill includes spread and slippage');assert.ok(long.feesUSD>0);
   assert.ok(long.targetPlan?.profileEvidence,'the entry preserves the supplied 15m-candle profile evidence');
   // Manual stop/TP edit through the API: a wrong-side stop is refused, a tighter stop is stored and survives.
@@ -69,7 +70,6 @@ test('synthetic end to end: LONG three profile targets with breakeven/restart, t
   const tighter=Number((long.stop+0.5).toFixed(2)),edited=await post({key:long.key,stop:tighter,targets:long.targets});
   assert.equal(edited.status,200,JSON.stringify(edited.body));assert.equal(edited.body.changed,true);assert.equal(edited.body.live.live,false,'live trading is off');
   assert.equal((await app.get('/api/paper')).open[0].stop,tighter);
-  const scalp=await app.get('/api/scalp');assert.equal(scalp.enabled,true);assert.equal(scalp.mode,'PAPER_ONLY','scalp mode never trades live');
   await app.write({prices:{BTCUSDT:long.targets[0]+.02}});
   paper=await until(()=>app.get('/api/paper'),p=>p.open[0]?.exitedPct===40);
   const partial=paper.open[0];assert.equal(partial.closeParts.length,1);assert.equal(partial.closeParts[0].targetNumber,1);
@@ -89,7 +89,8 @@ test('synthetic end to end: LONG three profile targets with breakeven/restart, t
   assert.ok(Math.abs(closedLong.realizedGrossUSD-closedLong.feesUSD-closedLong.realizedPnLUSD)<1e-7);
   // A separate market regime uses BTC's own down-trending 4H context. An ETH
   // short must not borrow a bullish BTC context merely to satisfy this test.
-  await app.write({scenarios:{BTCUSDT:'breakout-short'},prices:{BTCUSDT:ENTRY}});await nap(90);
+  // Gate.io is the only venue now (BingX removed 2026-12-16): its book is reused for 3 s, so wait past that for the new price.
+  await app.write({scenarios:{BTCUSDT:'breakout-short'},prices:{BTCUSDT:ENTRY}});await nap(3200);
   const shortAnalysis=await app.get('/api/analyze?symbol=BTCUSDT');assert.equal(shortAnalysis.direction,'SHORT');assert.equal(shortAnalysis.qualified,true);
   paper=await until(()=>app.get('/api/paper'),p=>p.openCount===1);const short=paper.open[0];assert.equal(short.direction,'SHORT');assert.ok(short.entryFill<ENTRY);
   await app.write({prices:{BTCUSDT:short.initialStop+.5}});

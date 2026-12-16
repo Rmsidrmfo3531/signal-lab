@@ -102,6 +102,7 @@ export function slotGridSpecs(B){
   out.push(spec(id,`${label} (동시 3 · 추매 중 2)`,params,live.slice(1).map(([T,W])=>rule(`${id}|${T}/${W}`,`${label} · 동시 ${T} · 추매 중 ${W}`,capRule(T,W,3),{group:'withLadder',size:1}))));
  out.push(...holdGridSpecs(B));
  out.push(...comboGridSpecs(B));
+ out.push(...sideSizeGridSpecs(B));
  return out;
 }
 
@@ -134,10 +135,15 @@ export const COMBO_GRID=Object.freeze([
  {id:'c:line60+full180',label:'최종선 −60% + 4단계 후 보유 3시간',change:{fullStepLine:60,fullHoldMin:180}},
  {id:'c:all3',label:'첫 진입 2배 + 최종선 −60% + 4단계 후 보유 3시간',change:{steps:'4-2-4-6',fullStepLine:60,fullHoldMin:180}},
  {id:'c:all3+hold360',label:'위 3가지 + 최대 보유 6시간',change:{steps:'4-2-4-6',fullStepLine:60,fullHoldMin:180,maxHoldMin:360}},
+ // The best combination with the long and short sizes at one ratio (user 2026-12-16 "같이 돌려줘").
+ {id:'c:best+L75S75',label:'최고 조합 (3가지 + 보유 6시간) · 롱·숏 0.75배',change:{steps:'4-2-4-6',fullStepLine:60,fullHoldMin:180,maxHoldMin:360,longMult:0.75,shortMult:0.75}},
+ {id:'c:best+L100S100',label:'최고 조합 (3가지 + 보유 6시간) · 롱·숏 1배',change:{steps:'4-2-4-6',fullStepLine:60,fullHoldMin:180,maxHoldMin:360,longMult:1,shortMult:1}},
 ]);
 export function comboGridSpecs(B){
  return COMBO_GRID.map(c=>({id:c.id,kind:'grid',group:'combo',label:c.label,type:'grid',detect:'base',params:{...B,...c.change},filters:[],
-  grid:c.id==='c:all3'?[{id:'c:all3|4/2s3',label:`${c.label} · 동시 4 · 추매 중 2 · 같은 방향 3`,rule:capRule(4,2,3),group:'combo',size:1}]:[]}));
+  grid:c.id==='c:all3'?[{id:'c:all3|4/2s3',label:`${c.label} · 동시 4 · 추매 중 2 · 같은 방향 3`,rule:capRule(4,2,3),group:'combo',size:1}]
+   // The best combination with the caps that were better alone (4 at once, 3 while adding, long / short at most 2 each).
+   :c.id==='c:all3+hold360'?[{id:'c:best|4/3L2S2',label:`${c.label} · 동시 4 · 추매 중 3 · 롱·숏 각 최대 2`,rule:{maxOpen:4,whenAdding:3,deepStep:2,maxSameSide:0,maxLong:2,maxShort:2},group:'combo',size:1}]:[]}));
 }
 
 /** The loss-budget entry caps (runExposureReplay's budgetPct) in place of the count caps: the package as it is, then each
@@ -149,5 +155,27 @@ export function slotGridBudgetRuns(){
   out.push({key:`budget${p}`,label:`손실 예산 ${p}% · 종목 수 한도 없음`,over:{maxOpen:6,maxOpenWhenAdding:0,maxSameSide:6},rule:{budgetPct:p}});
   out.push({key:`budget${p}live`,label:`손실 예산 ${p}% · 지금 종목 수 한도`,over:{},rule:{budgetPct:p}});
  }
+ // The best combination under the 10% day stop (user 2026-12-16 "같이 돌려줘"), as it is and with 4 at once, 3 while adding,
+ // at most 2 on one side.
+ out.push({key:'best',label:'최고 조합 (3가지 + 보유 6시간) · 하루 10% 정지',spec:'c:all3+hold360',over:{},rule:{}});
+ out.push({key:'best4L2S2',label:'최고 조합 · 동시 4 · 추매 중 3 · 롱·숏 각 최대 2 · 하루 10% 정지',spec:'c:all3+hold360',over:{maxOpen:4,maxOpenWhenAdding:3,maxSameSide:2},rule:{}});
  return out;
+}
+
+/** The long-size check (user 2026-12-16 "그럼 롱은? 롱은 결과가 달라져?", "지금 당장해줘 2부에 넣지 말고 왜냐면 둘 다 비슷하면
+ * 증거금도 똑같은 비율도 넣는 게 더 좋으니까"): the LONG budget multiplier with the SHORT one as it is (0.5), long and short at
+ * one ratio, and each side alone. The multiplier goes on the grade x session size before the 1 / capShare cap, as in the replay,
+ * so a high grade at 1.25x / 1.5x is clipped at that cap. Backtest only. */
+export const SIDE_SIZE_GRID=Object.freeze([
+ {id:'s:L50',label:'롱 0.5배 · 숏 0.5배 (같은 비율)',change:{longMult:0.5}},
+ {id:'s:L75',label:'롱 0.75배 · 숏 0.5배',change:{longMult:0.75}},
+ {id:'s:L125',label:'롱 1.25배 · 숏 0.5배',change:{longMult:1.25}},
+ {id:'s:L150',label:'롱 1.5배 · 숏 0.5배',change:{longMult:1.5}},
+ {id:'s:L75S75',label:'롱 0.75배 · 숏 0.75배 (같은 비율)',change:{longMult:0.75,shortMult:0.75}},
+ {id:'s:L100S100',label:'롱 1배 · 숏 1배 (같은 비율)',change:{longMult:1,shortMult:1}},
+ {id:'s:longOnly',label:'롱만 매매 (숏 끔)',change:{longOnly:true}},
+ {id:'s:shortOnly',label:'숏만 매매 (롱 끔)',change:{shortOnly:true}},
+]);
+export function sideSizeGridSpecs(B){
+ return SIDE_SIZE_GRID.map(c=>({id:c.id,kind:'grid',group:'sideSize',label:c.label,type:'grid',detect:'base',params:{...B,...c.change},filters:[],grid:[]}));
 }

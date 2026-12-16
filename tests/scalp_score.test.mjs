@@ -253,40 +253,6 @@ test('unified 2.5%+ score gate enters high-confluence 3% move without 4H/1D zone
  assert.equal(st2.byGrade.S.trades,1,'no total: the saved letter');
 });
 
-test('What-If simulator filters by minScore, retroactively scores legacy rows, and unlocks SCORE_BELOW_MINIMUM',async()=>{
- const {simulateScalpSignals,normalizeSimParams}=await import('../scalp_simulator.mjs');
- const now=Date.parse('2026-11-22T10:00:00Z');
- const signals=[
-  // High score trade (80점): win +$30
-  {at:now-100000,barAt:now-120000,symbol:'AUSDT',direction:'LONG',kind:'MOVE_REVERSAL',entered:true,reason:null,evidence:{movePct:5.5,moveAtr:3.8,retracedPct:20,climaxVolumeRatio:6,rsiPeak:19},trend4h:'up',btcTrend4h:'up',withTrend:true,plan:{netRR:1.4}},
-  // Low score legacy trade (30점): loss -$20
-  {at:now-200000,barAt:now-220000,symbol:'BUSDT',direction:'LONG',kind:'MOVE_REVERSAL',entered:true,reason:null,evidence:{movePct:3.0,moveAtr:7.0,retracedPct:8,climaxVolumeRatio:3.2,rsiPeak:24},trend4h:'down',btcTrend4h:'down',withTrend:false,plan:{netRR:0.9}},
-  // Previously blocked by SCORE_BELOW_MINIMUM at 60점 (unlocks when minScore=60). The simulator re-scores the recorded inputs
-  // (review 2026-11-25), so they must give 60: 20 (4.2%) + 10 + 10 + 13 (ATR 5x) + 4 (6%) + 3 (3.5x) + 0 (RR 0.8) + 0 (RSI 70).
-  // (The earlier inputs scored 70 on the 5-point steps and 75 on the curves; only the saved 60 kept them blocked.)
-  {at:now-300000,barAt:now-320000,symbol:'CUSDT',direction:'SHORT',kind:'MOVE_REVERSAL',entered:false,reason:'SCORE_BELOW_MINIMUM',score:{score:60,grade:'C'},evidence:{movePct:4.2,moveAtr:5.0,retracedPct:6,climaxVolumeRatio:3.5,rsiPeak:70},trend4h:'range',withTrend:null,plan:{netRR:0.8}},
- ];
- assert.equal(scoreScalpSetup({direction:'SHORT',evidence:signals[2].evidence,trend4h:'range',netRR:0.8}).score,60);
- const trades=[
-  {symbol:'AUSDT',direction:'LONG',barAt:now-120000,kind:'MOVE_REVERSAL',evidence:signals[0].evidence,trend4h:'up',btcTrend4h:'up',withTrend:true,plan:{tp1NetR:1.4},exit:{at:now-50000},pnl:{netUSD:30,r:2.0}},
-  {symbol:'BUSDT',direction:'LONG',barAt:now-220000,kind:'MOVE_REVERSAL',evidence:signals[1].evidence,trend4h:'down',btcTrend4h:'down',withTrend:false,plan:{tp1NetR:0.9},exit:{at:now-150000},pnl:{netUSD:-20,r:-1.3}},
- ];
-
- assert.equal(normalizeSimParams({minScore:120}).minScore,100);
- // At minScore=65: drops losing BUSDT (-$20), keeping winning AUSDT (+$30), CUSDT stays blocked
- const s65=simulateScalpSignals({signals,trades,params:{days:7,minMovePct:2.5,trendMode:'off',zoneSignals:true,minNetRR:0,minScore:65},now,includePresets:false});
- assert.equal(s65.simulated.trades,1);
- assert.equal(s65.simulated.netUSD,30);
- assert.equal(s65.simulated.removedTrades,1);
- assert.equal(s65.simulated.removedNetUSD,-20);
- assert.equal(s65.simulated.unlockedSignals,0);
-
- // At minScore=60: unlocks CUSDT (SCORE_BELOW_MINIMUM)
- const s60=simulateScalpSignals({signals,trades,params:{days:7,minMovePct:2.5,trendMode:'off',zoneSignals:true,minNetRR:0,minScore:60},now,includePresets:false});
- assert.equal(s60.simulated.unlockedSignals,1);
- assert.equal(s60.simulated.unlockedByReason.SCORE_BELOW_MINIMUM,1);
-});
-
 test('redundant against-trend 50% sizing is omitted when 100-point scoring is active',()=>{
  const details=scalpDetailsHTML({
   mode:'TESTNET',credentials:true,armed:true,

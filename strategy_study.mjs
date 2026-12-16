@@ -124,7 +124,8 @@ export function studyConfig(base,p){
  const steps=STEP_SETS[p.steps]??String(p.steps).split('-').map(Number);
  const line=Number(p.fullStepLine),baseLine=num(base.finalLineRoePct)??75;
  const cfg={...base,minScore:p.minScore,euBlockCounterTrend:p.euBlock,blockBShort:p.blockBShort,shortMinMovePct:p.shortMinMove,
-  sides:p.longOnly?['LONG']:['LONG','SHORT'],sideMult:{...(base.sideMult||{}),SHORT:p.shortMult},
+  // longMult / shortOnly: the long-size check (slot_grid.mjs SIDE_SIZE_GRID); unset = the package's own.
+  sides:p.longOnly?['LONG']:p.shortOnly?['SHORT']:['LONG','SHORT'],sideMult:{...(base.sideMult||{}),SHORT:p.shortMult,...(num(p.longMult)>0?{LONG:num(p.longMult)}:{})},
   maxOpen:slot.maxOpen,maxOpenWhenAdding:slot.whenAdding,maxSameSide:Math.min(slot.maxOpen,Number(p.maxSameSide)||slot.maxOpen),
   symbolLossCooldownMin:p.lossCooldownMin,steps,tpNetPct:p.tpNetPct,partialPct:p.partialPct,partialTrail:p.partialPct>0&&p.partialPct<100,
   trailPct:atr?(num(base.trailPct)??0.5):Number(trail),maxHoldMin:p.maxHoldMin,scoreWeights:WEIGHT_SETS[p.weights]??{}};

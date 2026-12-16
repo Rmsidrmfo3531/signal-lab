@@ -1470,7 +1470,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
             note: `📌 FireCharts ${wallLabel} ${sideKo}$${fmtPx(limitPrice)} 지정가 자동 입력 완료 (수량 확인 후 주문하세요)`,
           };
           window.__signalLabPendingRealOrder = detail;
-          window.location.hash = '#real';
+          window.location.hash = '#livegate';
           window.dispatchEvent(new CustomEvent('signal-lab:prefill-real-trade', { detail }));
         }
         return;

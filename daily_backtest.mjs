@@ -778,8 +778,12 @@ const mtmOf=(st,s)=>s.realized-s.feeUSD-s.fundingUSD+st.dir*(s.close-s.avg)*s.qt
  *   over its start value, so the limit keeps the same ratio to the trade sizes as on the real account.
  * Budget and pause read what was known at the open T of the decision's bar: a trade that closes in that bar is still open
  * there with its state before it; D = today's (KST) closed trades closed before T. */
-export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=null,now=Date.now(),barsFor=null,configForSignal=null,seed=null,cutAt=null,heldOpenRows=false}={}){
+export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=null,now=Date.now(),barsFor=null,configForSignal=null,seed=null,cutAt=null,heldOpenRows=false,compound=false}={}){
  const C=pos(capitalUSD)??replayCapitalUSD(cfg)??REPLAY_BASE_BUDGET_USD;
+ // compound (Gate 가상 only, user 2026-12-16 "복리로 바꿔"): each new entry's budget x (capital + closed PnL so far) / capital,
+ // as the real account sizes from its balance at the entry. The factor rides on the signal (compoundScale), so a trade resumed
+ // from a saved cut keeps the size it was opened with. Unset everywhere else: sizes follow the fixed capital.
+ const cfgFor=s=>{const c=configForSignal?configForSignal(s,cfg):cfg,m=num(s?.compoundScale);return m>0?{...c,postCapBudgetMult:(pos(c.postCapBudgetMult)??1)*m}:c};
  // The candidates in time order; each one's stepper (and its bars) is made only when it is the next one to decide (memory,
  // 2026-12-09: before, every signal's stepper was made up front). A signal without a stepper is skipped exactly as before
  // (it was left out of the list), so the decisions, the steps and the curve do not change. barsFor(sig, cfg): the bars of
@@ -787,7 +791,7 @@ export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=n
  const getBars=typeof barsFor==='function'?s=>barsFor(s,cfg):s=>barsBySymbol?.get?.(s.symbol);
  const sorted=[...(Array.isArray(signals)?signals:[])].sort((a,b)=>(Number(a.at)||0)-(Number(b.at)||0));
  let si=0,head=null;
- const peek=()=>{while(!head&&si<sorted.length){const s=sorted[si++],b=getBars(s);head=b?ladderReplayStepper(s,b,configForSignal?configForSignal(s,cfg):cfg):null}return head};
+ const peek=()=>{while(!head&&si<sorted.length){const s=sorted[si++],b=getBars(s);head=b?ladderReplayStepper(s,b,cfgFor(s)):null}return head};
  const limit=pos(rule.budgetPct)?rule.budgetPct/100*C:null,pause=pos(rule.softPausePct)?-rule.softPausePct/100*C:null;
  const trades=[],skipped={},blocked=[],curve=[],addBlocks=[];
  let open=[],closedNet=0;
@@ -806,7 +810,7 @@ export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=n
   for(const r of seed.rows||[])trades.push({seed:true,row:r,st:null});
   for(const o of seed.open||[]){
    const s=o.sig,b=getBars(s);if(!b)continue;
-   const st=ladderReplayStepper(s,b,{...(configForSignal?configForSignal(s,cfg):cfg),resume:o.snap});
+   const st=ladderReplayStepper(s,b,{...cfgFor(s),resume:o.snap});
    if(!st)continue;
    const tr={st,row:null,asOf:st.state()};trades.push(tr);
    if(st.hasNext())open.push(tr);else{tr.row=st.finish();if(tr.row.open&&tr.row.exitAt<now-30*MIN)tr.row.reason='DATA_END'}
@@ -853,8 +857,10 @@ export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=n
   for(const tr of open)if(tr.st.nextT()===T)step(tr,gateFor(tr));
   open=open.filter(tr=>!tr.row);
   while(peek()&&Math.floor(head.at/BAR_MS)*BAR_MS===T){
-   const st=head,t=st.at,r={symbol:st.sig.symbol,direction:st.sig.direction,at:t};
+   let st=head;const t=st.at,r={symbol:st.sig.symbol,direction:st.sig.direction,at:t};
    head=null;
+   // The compound factor at this entry (the stepper was made before the trades closed since): made again with it.
+   if(compound){const sig={...st.sig,compoundScale:+Math.max(0.05,(C+closedNet)/C).toFixed(6)},b=getBars(sig),s2=b?ladderReplayStepper(sig,b,cfgFor(sig)):null;if(!s2)continue;st=s2}
    // Only the trades that can bear on this entry (open, or closed within keepMs: today's losses and the loss cooldown);
    // the rules read nothing older, so the decisions are the same as on every trade (a year's replay stays fast).
    const views=[];for(const x of trades)if(!x.row||x.row.exitAt>t-keepMs)views.push(view(x));

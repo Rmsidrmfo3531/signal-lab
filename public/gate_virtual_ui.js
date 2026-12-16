@@ -46,6 +46,7 @@ export function paperSummaryHTML(s){
  <div><span>PF</span><strong>${pf}</strong></div>
  <div><span>시작 잔고</span><strong>${won(s.capitalKRW)}</strong><small>${usd(s.capitalUSD)} · ${fx}</small></div>
  <div><span>현재 잔고 (가상)</span><strong>${r?usd(r.equityUSD):'—'}</strong><small>${r?won(r.equityKRW):'계산 중'}</small></div>
+ <div><span>진입 크기 기준 (${r?.compound===false?'고정':'복리'})</span><strong>${r&&fin(r.sizingUSD)?usd(r.sizingUSD):'—'}</strong><small>${r?.compound===false?'시작 잔고 고정':'시작 잔고 + 실현 손익'}</small></div>
  <div><span>원화 환율 (실시간)</span><strong>${lf?Number(lf.rate).toLocaleString('ko-KR')+'원':'—'}</strong><small>${fxNow}</small></div>
  <div><span>최대 낙폭</span><strong class="${cls(r?.maxDrawdownUSD)}">${fin(r?.maxDrawdownPct)?Number(r.maxDrawdownPct).toFixed(2)+'%':'—'}</strong><small>${r?money(r.maxDrawdownUSD):''}</small></div>`;
 }

@@ -1,8 +1,7 @@
-// On-demand BingX/Gate.io public quote service for the dashboard. Nothing polls in
+// On-demand Gate.io public quote service for the dashboard. Nothing polls in
 // the background: a snapshot is built only when /api/venues is requested, with
 // short caches so repeated page refreshes stay inside each venue's rate limit.
 import {VENUES,compareVenues} from './venue_market_data.mjs';
-import {BingXMarketData} from './bingx_market.mjs';
 import {GateMarketData} from './gateio_market.mjs';
 
 export const MAX_VENUE_SYMBOLS=6;
@@ -15,7 +14,8 @@ export function parseVenueSymbols(value,fallback=[]){
 
 export class VenueQuoteService{
  constructor({clients,now=Date.now,bookTtlMs=5000}={}){
-  this.clients=clients??{BINGX:new BingXMarketData({now}),GATEIO:new GateMarketData({now})};
+  // Gate.io only: BingX was retired 2026-12-16.
+  this.clients=clients??{GATEIO:new GateMarketData({now})};
   Object.assign(this,{now,bookTtlMs});this.books=new Map();this.pending=null;
   this.status=Object.fromEntries(VENUES.map(v=>[v,{state:'idle',contractsAt:0,contractCount:0,lastSuccessAt:0,error:null}]));
  }
@@ -40,7 +40,8 @@ export class VenueQuoteService{
   this.pending=(async()=>{
    const rows=[];
    for(const symbol of parseVenueSymbols(symbols.join(','))){
-    const [bingx,gateio]=await Promise.all([this.#venueRow('BINGX',symbol),this.#venueRow('GATEIO',symbol)]);
+    const none={contract:null,book:null,error:'NOT_USED'};
+    const [bingx,gateio]=await Promise.all([this.clients.BINGX?this.#venueRow('BINGX',symbol):none,this.#venueRow('GATEIO',symbol)]);
     rows.push(compareVenues(symbol,{bingx,gateio,binancePrice:binancePrice(symbol)}));
    }
    return {mode:'PUBLIC_READ_ONLY',ordersEnabled:false,accountAccess:false,apiKeysUsed:false,chartReference:'BINANCE',

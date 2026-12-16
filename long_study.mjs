@@ -552,7 +552,7 @@ export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendA
  if(dayStops&&baseSpec)for(const p of O.dayStopPcts)await runFor(baseSpec,p,p===null?'off':`stop${p}`);
  for(const id of exposure){const sp=specs.find(s=>s.id===id);if(sp)await runFor(sp,O.currentDayStopPct,`x:${id}`)}
  // The grid's loss-budget runs (slot_grid.mjs slotGridBudgetRuns): the package's signals, the current day stop.
- for(const b of budgetRuns){if(shouldPause()){const e=Error('PAUSE');e.code='PAUSE';throw e}if(baseSpec){onProgress({phase:'BUDGET',chunk:chunk.id,key:b.key});await runFor(baseSpec,O.currentDayStopPct,`b:${b.key}`,b.over,b.rule)}}
+ for(const b of budgetRuns){if(shouldPause()){const e=Error('PAUSE');e.code='PAUSE';throw e}const sp=b.spec?specs.find(s=>s.id===b.spec):baseSpec;if(sp){onProgress({phase:'BUDGET',chunk:chunk.id,key:b.key});await runFor(sp,O.currentDayStopPct,`b:${b.key}`,b.over,b.rule)}}
  const coins=new Set(segs.map(s=>s.symbol));
  const res={id:chunk.id,from:chunk.fromDay,to:chunk.toDay,holdout:chunk.holdout,coins:coins.size,segments:segs.length,missing,signals:counts,replays,
   series,picked,exposure:runs,stopDays:stops,groups:groups?{trades:groupSums,signals:poolGroups}:null,ms:Date.now()-t0};
@@ -861,12 +861,19 @@ export async function runLongStudy({get,payload,workDir,now=Date.now(),onProgres
     // A quarter saved before a setting joined the grid (the hold-time settings 2026-12-15, the combinations 2026-12-16): only the missing settings
     // are replayed on it, so every setting is measured on the same quarters.
     const miss=gSpecs.filter(s=>s.id!=='base'&&!r.series?.[s.id]);
-    if(miss.length){
-     const add=await processChunk({...common,onProgress:p=>onProgress({...p,part:'grid'}),chunk:ch,specs:[gSpecs[0],...miss],cacheDir:cacheDir(ch.id),exposure:[],dayStops:false,groups:false});
+    // Day-stop runs added later (the best combination with the 10% day stop, 2026-12-16) are filled the same way, with the
+    // setting each one replays.
+    const missB=gRuns.filter(b=>!r.exposure?.[`b:${b.key}`]);
+    if(miss.length||missB.length){
+     const need=[...miss];for(const b of missB){const sp=b.spec&&gSpecs.find(s=>s.id===b.spec);if(sp&&sp.id!=='base'&&!need.includes(sp))need.push(sp)}
+     const add=await processChunk({...common,onProgress:p=>onProgress({...p,part:'grid'}),chunk:ch,specs:[gSpecs[0],...need],cacheDir:cacheDir(ch.id),exposure:[],budgetRuns:missB,dayStops:false,groups:false});
      const ids=new Set(miss.flatMap(s=>[s.id,...(s.grid||[]).map(g=>g.id)]));
+     const bKeys=new Set(missB.map(b=>`b:${b.key}`));
+     const pickB=o=>Object.fromEntries(Object.entries(o||{}).filter(([k])=>bKeys.has(k)));
      r={...r,series:{...r.series,...Object.fromEntries([...ids].map(id=>[id,add.series?.[id]]).filter(x=>x[1]))},
-      picked:{...(r.picked||{}),...Object.fromEntries(Object.entries(add.picked||{}).filter(([id])=>ids.has(id)))}};
-     writeJson(f,r);log('GRID_FILL',ch.id,miss.length);
+      picked:{...(r.picked||{}),...Object.fromEntries(Object.entries(add.picked||{}).filter(([id])=>ids.has(id)))},
+      exposure:{...(r.exposure||{}),...pickB(add.exposure)},stopDays:{...(r.stopDays||{}),...pickB(add.stopDays)}};
+     writeJson(f,r);log('GRID_FILL',ch.id,miss.length,missB.length);
     }
    }
    gRes.push(r);

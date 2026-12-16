@@ -5,7 +5,6 @@ import {parseCopyMessage} from '../copy_parser.mjs';
 import {CopyExecutor,copyConfig as copyConfigRaw} from '../copy_executor.mjs';
 // The copy loss limit is off by default since 2026-11-23 (user "다 없애 필요없어"); these tests exercise it at 50 %.
 const copyConfig=(env={},mode)=>copyConfigRaw({COPY_LEDGER_LOSS_PCT:'50',...env},mode);
-import {copyEventText} from '../copy_telegram.mjs';
 
 const OPEN='📌 포지션 진입\n━━━━━━━━━━━━━━━━\n🪙 TNSRUSDT  🔴 Short  ×5\n━━━━━━━━━━━━━━━━\n진입가　0.05296 USDT\n현재가　0.05100 USDT\n수량　　880　마진 9.01 USDT\n손익　　🟢 +1.72 USDT';
 const CHANGE=(a,b)=>`📊 포지션 변경\n━━━━━━━━━━━━━━━━\n🪙 TNSRUSDT  🔴 Short\n━━━━━━━━━━━━━━━━\n수량　　${a} → ${b}\n현재가　0.05300 USDT\n손익　　🔴 -0.51 USDT`;
@@ -263,20 +262,6 @@ test('copy: the protective stop closing it is booked; an error is reported, not 
  assert.equal(copyConfig({},'LIVE').enabled,false);assert.equal(copyConfig({COPY_TRADING:'off'},'TESTNET').enabled,false);
 });
 
-test('copy: ledger survives a restart; notices read well',async()=>{
- const dir=fs.mkdtempSync(path.join(os.tmpdir(),'copy-'));const v=venue();
- const a=new CopyExecutor({config:copyConfig({COPY_SIZING:'FIRST_1USD',COPY_STOPS:'on'},'TESTNET'),client:v.client,contractOf:async()=>contract,balance:async()=>({equity:400,available:300}),directory:dir,now:()=>1e12});
- await a.handle({id:1,date:1e12,text:OPEN});
- const b=new CopyExecutor({config:copyConfig({COPY_SIZING:'FIRST_1USD',COPY_STOPS:'on'},'TESTNET'),client:v.client,contractOf:async()=>contract,balance:async()=>({equity:400,available:300}),directory:dir,now:()=>1e12});
- assert.equal(b.status().positions.length,1);assert.equal((await b.handle({id:1,date:1e12,text:OPEN})).duplicate,true);
- assert.match(copyEventText({type:'OPENED',symbol:'TNSRUSDT',direction:'SHORT',leverage:5,qty:98,avg:.051,stop:1.07}),/^\[카피\] · TNSRUSDT 숏 5배 진입 \(테스트넷\)/);
- assert.match(copyEventText({type:'CLOSED',symbol:'TNSRUSDT',reason:'TRADER_CLOSE',netUSD:-.12,theirPnlUSD:1.72,adds:1}),/^\[카피\][\s\S]+손익 −\$0\.12 .* 트레이더 \+\$1\.72/);
- for(const ev of [{type:'ARMED'},{type:'COPY_COOLDOWN_TRIGGERED',reason:'연속 손실'},{type:'DEFERRED_FOR_UPDATE',symbol:'BTCUSDT'},{type:'ERROR',symbol:'BTCUSDT',kind:'OPEN',reason:'ERR'},{type:'COPY_LOSS_LIMIT'},{type:'STOP_NOT_SET',symbol:'BTCUSDT',reason:'HTTP_429'}]){
-  assert.match(copyEventText(ev),/^\[카피\]/,`${ev.type} must start with [카피]`);
- }
- fs.rmSync(dir,{recursive:true,force:true});
-});
-
 test('copy review fixes: new stop before the old is cancelled; no stop at all -> closed; failed close retried; ledger loss limit; small cuts follow',async()=>{
  let v=venue(),ex=make(v);await ex.handle({id:1,date:1e12,text:OPEN});
  await ex.handle({id:2,date:1e12,text:CHANGE(880,1760)});
@@ -520,18 +505,7 @@ test('copy entries need 90 % of the free margin; a venue minimum above 5 $ of ma
  assert.equal((await ex2.handle({id:1,date:1e12,text:card})).reason,'MIN_ORDER_TOO_LARGE');assert.equal(v2.size,0);
 });
 
-test('copy: the position mode is read before any setting or order; unreadable -> skipped, one-way unchanged',async()=>{
- const v=venue();v.client.positionMode=async()=>{throw Object.assign(Error('down'),{code:'NETWORK_UNREACHABLE'})};
- const ex=make(v);const r=await ex.handle({id:1,date:1e12,text:OPEN});
- assert.equal(r.reason,'BINGX_POSITION_MODE_UNKNOWN');assert.equal(v.size,0);assert.equal(v.calls.length,0);
- assert.equal(copyEventText(ex.status().events[0]).includes('BINGX_POSITION_MODE_UNKNOWN'),false,'shown in Korean');
- const v2=venue();v2.client.positionMode=async()=>({dualSidePosition:false});const ex2=make(v2);await ex2.handle({id:1,date:1e12,text:OPEN});assert.ok(v2.size>0);
- const open=v2.calls.find(c=>c.op==='order'&&c.type==='MARKET');assert.equal(open.positionSide,'BOTH');assert.equal(ex2.status().positions[0].hedge,false);
- const v3=venue();v3.client.positionMode=async()=>({});assert.equal((await make(v3).handle({id:1,date:1e12,text:OPEN})).reason,'BINGX_POSITION_MODE_UNKNOWN','a mode not stated is not guessed');
-});
-
-// Hedge (dual-side) account (user 2026-11-17): one row per side with a positive amount; BingX refuses
-// reduceOnly and positionSide BOTH there.
+const OPEN_LONG=OPEN.replace('🔴 Short','🟢 Long'),CLOSE_LONG=CLOSE.replace('🔴 Short','🟢 Long');
 function hedgeVenue(){
  const calls=[],pos={LONG:{amt:0,avg:0},SHORT:{amt:0,avg:0}};let id=1;
  const client={positionMode:async()=>({dualSidePosition:true}),
@@ -545,7 +519,6 @@ function hedgeVenue(){
   cancelOrder:async(s,o)=>{calls.push({op:'cancel',o});return {}}};
  return {client,calls,pos};
 }
-const OPEN_LONG=OPEN.replace('🔴 Short','🟢 Long'),CLOSE_LONG=CLOSE.replace('🔴 Short','🟢 Long');
 
 test('copy hedge mode: orders carry positionSide LONG / SHORT and no reduceOnly; both sides of a coin can be copied',async()=>{
  const v=hedgeVenue(),ex=make(v);
@@ -726,19 +699,6 @@ test('copy stops off by default (user 2026-11-13, testnet): no exchange stop, no
  v.unreal='-210';await ex.reconcile();assert.equal(v.size,0,'ledger loss limit still closes');
 });
 
-test('real-money copy only with COPY_MODE=LIVE and the confirm phrase; notices use the direction marker',async()=>{
- const {COPY_LIVE_PHRASE}=await import('../copy_executor.mjs');
- assert.equal(copyConfig({COPY_MODE:'LIVE'},'TESTNET').mode,'TESTNET','no phrase: stays testnet');
- assert.equal(copyConfig({COPY_MODE:'LIVE',COPY_LIVE_CONFIRM:'yes'},'OFF').enabled,false);
- const cfg=copyConfig({COPY_MODE:'LIVE',COPY_LIVE_CONFIRM:COPY_LIVE_PHRASE},'TESTNET');assert.equal(cfg.mode,'LIVE');assert.equal(cfg.enabled,true);
- const v=venue();let ex;ex=new CopyExecutor({config:cfg,client:v.client,contractOf:async()=>contract,gate:()=>ex.armed?{ok:true}:{ok:false,reason:'COPY_DISARMED'},balance:async()=>({equity:400,available:300}),now:()=>1e12});
- assert.equal(ex.status().armed,false);await ex.handle({id:1,date:1e12,text:OPEN});assert.equal(v.size,0);
- ex.arm();await ex.handle({id:2,date:1e12+1,text:OPEN.replace('TNSRUSDT','TNSRUSDT')});
- assert.match(copyEventText({type:'OPENED',mode:'LIVE',symbol:'TNSRUSDT',direction:'SHORT',leverage:5,qty:1}),
-  /^카피 \| 신규 진입\nTNSRUSDT · 🔴 숏 · 5배/);
- assert.doesNotMatch(copyEventText({type:'ARMED',mode:'LIVE'}),/실계좌/);
-});
-
 test('copy MIN_ORDER: the minimum is met at the venue price, a 101400 minimum is retried once, a refused entry leaves no ledger row',async()=>{
  const mk=(v,markOf)=>new CopyExecutor({config:copyConfig({COPY_SIZING:'MIN_ORDER'},'TESTNET'),client:v.client,contractOf:async()=>contract,markOf,balance:async()=>({equity:400,available:300}),now:()=>1e12});
  // Card 0.051, venue 0.0485: 2 USDT x 1.05 / 0.0485 = 43.3 -> 44 coins (the card price alone gave 42).
@@ -833,61 +793,6 @@ function flaky(v,{fail=1,filledFirst=false,match=p=>p.type==='MARKET'&&!p.reduce
  return attempts;
 }
 const gone=async(ex)=>{await ex.reconcile();await ex.reconcile()};
-
-test('copy (2026-11-17): after a CONFIRMED manual close the next trader add enters late and the next entry card enters',async()=>{
- const {externalClose}=await import('../copy_executor.mjs');
- const v=bx(),ex=mk(v);await ex.handle({id:1,date:1e12,text:OPEN});v.manualClose();await gone(ex);
- const row=ex.status().closed[0];assert.equal(row.closeReason,'STOP_OR_EXTERNAL');assert.equal(row.closeEvidence.kind,'MANUAL_CLOSE');assert.equal(externalClose(row),true);
- const r=await ex.handle({id:2,date:1e12+60000,text:chgS(880,1760)});
- assert.equal(r.ok,true,JSON.stringify(ex.status().events.slice(0,3)));assert.ok(v.size>0);
- const late=ex.status().events.find(x=>x.type==='LATE_ENTRY');assert.equal(late.cause,'COPY_CLOSED_EXTERNALLY');
- const opened=ex.status().events.find(x=>x.type==='OPENED');assert.equal(opened.late,true);assert.equal(opened.refollow,true);
- assert.match(copyEventText(opened),/다시 진입/);
- const {copyHTML}=await import('../public/live_control.js');
- assert.match(copyHTML({mode:'LIVE',enabled:true,positions:[],closed:[],events:[late]}),/바깥 청산됨 .*트레이더 추매에 다시 따라 들어감/);
- // Found gone when a card came (read twice), confirmed manual: a new entry card enters.
- const v2=bx(),ex2=mk(v2);await ex2.handle({id:1,date:1e12,text:OPEN});v2.manualClose();
- assert.equal((await ex2.handle({id:2,date:1e12+60000,text:chgS(880,1760)})).reason,'POSITION_GONE');
- assert.equal((await ex2.handle({id:3,date:1e12+120000,text:OPEN.replace('0.05296','0.05100')})).ok,true);assert.ok(v2.size>0);
- // A cut after it is not followed; an existing venue position still blocks the re-entry.
- const v3=bx(),ex3=mk(v3);await ex3.handle({id:1,date:1e12,text:OPEN});v3.manualClose();await gone(ex3);
- assert.equal((await ex3.handle({id:2,date:1e12+60000,text:chgS(1760,880)})).reason,'NOT_COPIED');assert.equal(v3.size,0);
- v3.setSize(500);assert.equal((await ex3.handle({id:3,date:1e12+60000,text:chgS(880,1760)})).reason,'VENUE_POSITION_EXISTS');assert.equal(v3.size,500);
-});
-
-test('copy (2026-11-17 review): liquidation, ADL, unconfirmed, a failed history query, ours or our stop keep blocking',async()=>{
- const {externalClose}=await import('../copy_executor.mjs');
- for(const r of ['COPY_LOSS_LIMIT','LOSS_CAP_REACHED','NO_STOP','ZONE_BREAK_VOLUME','TRADER_CLOSE','LIQUIDATION','ADL','SOMETHING_NEW'])assert.equal(externalClose({closeReason:r,closeEvidence:{kind:'MANUAL_CLOSE'}}),false,r);
- assert.equal(externalClose({closeReason:'POSITION_GONE'}),false,'no evidence: blocks');
- assert.equal(externalClose({closeReason:'POSITION_GONE',closeEvidence:{kind:'MANUAL_CLOSE'},closing:{reason:'COPY_LOSS_LIMIT'}}),false,'our close under way');
- assert.equal(externalClose({closeReason:'STOP_OR_EXTERNAL',stopOrderId:'7',stop:.07,closeEvidence:{kind:'MANUAL_CLOSE'}}),false,'our exchange stop may have filled');
- const blocked=async(ex,v)=>{assert.equal((await ex.handle({id:2,date:1e12+60000,text:chgS(880,1760)})).reason,'NOT_COPIED');
-  assert.equal(ex.status().events.find(x=>x.reason==='NOT_COPIED').cause,'OUR_COPY_CLOSED');
-  assert.equal((await ex.handle({id:3,date:1e12+120000,text:OPEN.replace('0.05296','0.05100')})).reason,'OUR_COPY_CLOSED');assert.equal(v.size,0)};
- // R6: vanished with nothing in the history (liquidation-like): unconfirmed, blocked, labelled so.
- let v=bx(),ex=mk(v);await ex.handle({id:1,date:1e12,text:OPEN});v.setSize(0);await gone(ex);
- assert.equal(ex.status().closed[0].closeEvidence.kind,'UNCONFIRMED');await blocked(ex,v);
- const {copyHTML}=await import('../public/live_control.js');
- assert.match(copyHTML({mode:'LIVE',enabled:true,positions:[],closed:[],events:ex.status().events}),/확인 불가로 다시 따라가지 않음/);
- // Only our own ('cp…') orders in the history: unconfirmed.
- v=bx();ex=mk(v);await ex.handle({id:1,date:1e12,text:OPEN});v.client.placeOrder({symbol:'TNSR-USDT',side:'BUY',positionSide:'BOTH',type:'MARKET',quantity:'98',reduceOnly:'true',clientOrderId:'cpdeadbeef'});await gone(ex);
- assert.equal(ex.status().closed[0].closeEvidence.kind,'UNCONFIRMED');
- // A BingX force order: LIQUIDATION, blocked, "강제청산".
- v=bx();ex=mk(v);await ex.handle({id:1,date:1e12,text:OPEN});v.liquidate();await gone(ex);
- const liq=ex.status().closed[0];assert.equal(liq.closeReason,'LIQUIDATION');await blocked(ex,v);
- assert.match(copyEventText(ex.status().events.find(e=>e.type==='CLOSED')),/강제청산/);
- // A manual close the history query cannot confirm (query failed): blocked.
- v=bx({history:'fail'});ex=mk(v);await ex.handle({id:1,date:1e12,text:OPEN});v.manualClose();await gone(ex);
- assert.equal(ex.status().closed[0].closeEvidence.kind,'UNCONFIRMED');await blocked(ex,v);
- // Ledger loss limit, then resume: blocked.
- v=bx();ex=mk(v);await ex.handle({id:1,date:1e12,text:OPEN});v.unreal='-210';await ex.reconcile();
- assert.equal(ex.status().closed[0].closeReason,'COPY_LOSS_LIMIT');ex.resume();await blocked(ex,v);
- // Emergency close (no stop could be placed), and a manual-looking close while our exchange stop was on.
- const v4=venue(),ex4=make(v4);v4.failStop='VENUE_ERROR_101204';await ex4.handle({id:1,date:1e12,text:OPEN});assert.equal(ex4.status().closed[0].closeReason,'NO_STOP');
- assert.equal((await ex4.handle({id:2,date:1e12+60000,text:chgS(880,1760)})).reason,'NOT_COPIED');assert.equal(v4.size,0);
- v=bx();ex=mk(v,{stops:true});await ex.handle({id:1,date:1e12,text:OPEN});v.manualClose();await gone(ex);
- assert.equal(ex.status().closed[0].closeEvidence.kind,'HAD_STOP');await blocked(ex,v);
-});
 
 test('copy (2026-11-17): an entry or add lost to a network failure is sent again with the same clientOrderId, once filled',async()=>{
  const v=bx(),ex=mk(v),waits=[];ex.sleep=async ms=>{waits.push(ms)};let tries=flaky(v);
@@ -1066,25 +971,6 @@ test('copy review N2, N4: no add into a position being closed; a refused emergen
  t+=600000;await ex.reconcile();assert.equal(notices(),2);
 });
 
-test('copy review N3, adopt: an entry whose answer was lost is looked up before it is dropped or taken over',async()=>{
- // Filled but its answer lost (lookup down while sending), then liquidated before the check: booked LIQUIDATION, blocked.
- let v=bx2({lookup:'network'}),ex=mk(v);flaky(v,{fail:1,filledFirst:true});await ex.handle({id:1,date:1e12,text:OPEN});
- const getOrder=async(s,{clientOrderId})=>{const o=v.hist.find(x=>x.clientOrderId===clientOrderId);if(!o)throw Object.assign(Error('order not exist'),{code:'VENUE_ERROR_80016'});return {order:o}};
- v.client.getOrder=getOrder;v.liquidateAsMarket();await gone(ex);
- assert.equal(ex.status().closed.length,1);assert.equal(ex.status().closed[0].closeReason,'LIQUIDATION');
- assert.equal((await ex.handle({id:2,date:1e12+60000,text:chgS(880,1760)})).reason,'NOT_COPIED');assert.equal(v.size,0);
- // Lookup still failing at the check: not dropped silently either (classified, unconfirmed -> blocks).
- v=bx2({lookup:'network'});ex=mk(v);flaky(v,{fail:1,filledFirst:true});await ex.handle({id:1,date:1e12,text:OPEN});v.setSize(0);await gone(ex);
- assert.equal(ex.status().closed[0].closeEvidence.kind,'UNCONFIRMED');assert.ok(!ex.status().events.some(e=>e.type==='ENTRY_NOT_FILLED'));
- // BingX says the entry order does not exist and nothing is on the venue: dropped (ENTRY_NOT_FILLED), no closed row.
- v=bx2({lookup:'network'});ex=mk(v);flaky(v,{fail:1});await ex.handle({id:1,date:1e12,text:OPEN});v.client.getOrder=getOrder;await gone(ex);
- assert.equal(ex.status().closed.length,0);assert.equal(ex.status().positions.length,0);assert.ok(ex.status().events.some(e=>e.type==='ENTRY_NOT_FILLED'));
- // A venue position whose entry order does not exist (a manual position): not adopted, left alone, reported.
- v=bx2({lookup:'network'});ex=mk(v);flaky(v,{fail:1});await ex.handle({id:1,date:1e12,text:OPEN});v.client.getOrder=getOrder;v.setSize(500);
- await ex.reconcile();assert.equal(ex.status().positions.length,0);assert.equal(v.size,500);
- const e=ex.status().events.find(x=>x.type==='UNCONFIRMED_ADOPT');assert.equal(e.reason,'ENTRY_ORDER_NOT_FOUND');assert.match(copyEventText(e),/직접 확인/);
-});
-
 test('real copy does not dispatch a pending entry or add after a stop, and still follows a close',async()=>{
  for(const [kind,stop] of [['entry','disarm'],['add','disarm'],['entry','global kill reset']]){
   const v=venue(),waiting=Promise.withResolvers(),resume=Promise.withResolvers();
@@ -1185,300 +1071,6 @@ test('hedge-mode copy settlement recovers manual adds and closes on the isolated
   }
  }
 });
-
-test('BingX LIVE partial cuts settle the original order across restart',async t=>{
- const {copyHTML}=await import('../public/live_control.js');
- for(const outcome of ['FILLED','CANCELED','LOST_RECEIPT','UNFILLED','REJECTED_ONCE','MANUAL_FLAT','TRADER_CLOSE']){
-  await t.test(outcome,async t=>{
-   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'copy-cut-'));
-   t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
-   const v=venue(),place=v.client.placeOrder,lookups=[];
-   let clientOrderId,cutSent=false,visible=true,reject=outcome==='REJECTED_ONCE';
-   let status='PARTIALLY_FILLED',filled=outcome==='UNFILLED'?0:24;
-   v.client.openOrders=async()=>({orders:[]});
-   v.client.getOrder=async (symbol,key)=>{
-    assert.equal(symbol,'TNSR-USDT');lookups.push(key);
-    if(!visible)throw Object.assign(Error('order not visible yet'),{code:'VENUE_ERROR_80016'});
-    return {order:{orderId:'cut-49',clientOrderId,status,executedQty:filled}};
-   };
-   v.client.placeOrder=async params=>{
-    if(!params.reduceOnly||params.type!=='MARKET')return place(params);
-    if(reject){reject=false;throw Object.assign(Error('rate limit'),{code:'HTTP_429'})}
-    if(cutSent&&outcome==='TRADER_CLOSE'){
-     assert.equal(params.quantity,'49','close only the copy once the partial order has settled');
-     const receipt=await place(params);
-     return {order:{...receipt.order,status:'FILLED',executedQty:49}};
-    }
-    assert.equal(cutSent,false,'never resubmit a cut after a partial or ambiguous receipt');
-    cutSent=true;clientOrderId=params.clientOrderId;
-    assert.equal(params.quantity,'49');v.setSize(v.size-filled);
-    if(outcome==='LOST_RECEIPT')throw Object.assign(Error('timeout'),{code:'TIMEOUT'});
-    return {order:{orderId:'cut-49',status,executedQty:filled}};
-   };
-   const config=copyConfig({COPY_MODE:'LIVE',COPY_LIVE_CONFIRM:'REAL_MONEY_COPY'});
-   const start=()=>new CopyExecutor({config,directory,client:v.client,contractOf:async()=>contract,
-    balance:async()=>({equity:3000,available:3000}),auditOrders:true,now:()=>1e12,goneRecheckMs:0});
-   let ex=start();
-   const card=(id,text)=>ex.handle({id,date:1e12+id,text});
-   const position=()=>ex.status().positions[0];
-   const half=CHANGE(656,328);
-   await ex.reconcile();
-   assert.equal((await card(1,OPEN.replace('880','656'))).ok,true);
-   assert.equal(v.size,98);
-   assert.equal((await card(2,half)).ok,!['LOST_RECEIPT','REJECTED_ONCE'].includes(outcome));
-   if(outcome==='REJECTED_ONCE'){
-    assert.equal(v.size,98);
-    await ex.reconcile(); // Definite rejection can be retried; ambiguous receipts cannot.
-    lookups.length=0;
-   }
-   assert.equal(v.size,98-filled);
-
-   if(outcome==='LOST_RECEIPT')visible=false;
-   ex=start();await ex.reconcile();
-   assert.deepEqual(lookups[0],outcome==='LOST_RECEIPT'?{clientOrderId}:{orderId:'cut-49'});
-   assert.match(copyHTML(ex.status()),/부분청산 체결 확인 중/);
-   assert.equal((await card(3,half)).already,true);
-   visible=true;
-   if(outcome==='MANUAL_FLAT'){
-    v.setSize(0);await ex.reconcile();await ex.reconcile();
-    assert.equal(ex.status().positions.length,0);
-    assert.equal((await card(4,half)).reason,'NOT_COPIED');
-    return;
-   }
-   if(outcome==='TRADER_CLOSE'){
-    v.setSize(114); // The user opened a manual 40 alongside our remaining copy 74.
-    assert.equal((await card(4,CLOSE)).reason,'CUT_PENDING');
-    assert.equal(v.size,114);
-    status='FILLED';filled=49;v.setSize(89);
-    await ex.reconcile();
-    assert.equal(v.size,40);assert.equal(ex.status().positions.length,0);
-    return;
-   }
-   const canceled=['CANCELED','UNFILLED'].includes(outcome);
-   status=canceled?'CANCELED':'FILLED';
-   if(!canceled){filled=49;v.setSize(49)}
-   await ex.reconcile();await ex.reconcile();
-   const reductions=position().steps.filter(s=>s.kind==='REDUCE');
-   assert.deepEqual(reductions.map(s=>s.qty),filled?[filled]:[]);
-   assert.equal(position().qty,v.size);
-   assert.equal(position().auditQty,v.size);
-   assert.deepEqual(ex.auditStatus().lanes[0].issues,[]);
-   assert.equal((await card(4,half)).already,true);
-   if(canceled){
-    assert.match(copyHTML(ex.status()),new RegExp(`부분청산 목표 미달.*목표 잔량 49개 · 확인 잔량 ${v.size}개`));
-    const alerts=ex.status().events.filter(e=>e.type==='CUT_INCOMPLETE');
-    assert.equal(alerts.length,1);
-    assert.match(copyEventText(alerts[0]),new RegExp(`49개 중 ${filled}개 체결`));
-   }else{
-    assert.equal(position().cutOrder,undefined);
-    assert.equal((await card(5,CHANGE(328,656))).ok,true);
-    assert.ok(v.size>49);
-   }
-  });
- }
-});
-
-test('Astra audit regressions: idempotent partial reduce, exact partial fill qty, entry/kill restart recovery, 201+ trade PnL, and LiveExecutor mode isolation',async()=>{
- const {copyStats}=await import('../public/live_control.js');
- const {LiveExecutor}=await import('../live_executor.mjs');
-
- // 1) Partial reduce idempotency & partial fill exact executedQty
- {
-  const v=venue();
-  const ex=make(v,{config:{stops:true}});
-  await ex.handle({id:1,date:1e12,text:OPEN}); // opens 98
-  assert.equal(v.size,98);
-  // Make the post-cut #protect position read fail once, then retry the same reduction message
-  const origPos=v.client.positions;
-  let posCalls=0;
-  v.client.positions=async(...a)=>{
-   posCalls++;
-   if(posCalls===2)throw Object.assign(Error('timeout'),{code:'NETWORK_UNREACHABLE'});
-   return origPos(...a);
-  };
-  await ex.handle({id:2,date:1e12+1000,text:CHANGE(880,440)});
-  v.client.positions=origPos;
-  //Even if the same reduction is retried, it must NOT sell another half
-  await ex.handle({id:3,date:1e12+2000,text:CHANGE(880,440)});
-  assert.equal(v.size,49,'position stays at 49, never double-reduced');
-
-  // Partial fill: 49 requested, only 24 filled -> step records 24
-  const v2=venue();
-  const origPlace=v2.client.placeOrder;
-  v2.client.placeOrder=async p=>{
-   if(p.type==='MARKET'&&p.reduceOnly){
-    v2.setSize(v2.size-24);
-    return {order:{orderId:'partial-24',avgPrice:'0.051',executedQty:'24',status:'PARTIALLY_FILLED'}};
-   }
-   return origPlace(p);
-  };
-  const ex2=make(v2,{config:{stops:false}});
-  await ex2.handle({id:10,date:1e12,text:OPEN});
-  await ex2.handle({id:11,date:1e12+1000,text:CHANGE(880,440)});
-  const redStep=ex2.store.positions['TNSRUSDT|SHORT'].steps.find(s=>s.kind==='REDUCE');
-  assert.equal(redStep.qty,24,'records actual filled 24 rather than requested 49');
- }
-
- // 2) Entry crash before response & COPY_LOSS_LIMIT restart with 2 open positions
- {
-  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'copy-audit-'));
-  try{
-   const v=venue();
-   v.client.positionMode=async()=>({dualSidePosition:false});
-   const origPlace=v.client.placeOrder;
-   let lastCid=null;
-   v.client.placeOrder=async p=>{
-    lastCid=p.clientOrderId;
-    await origPlace(p);
-    throw Object.assign(Error('simulated crash before response'),{code:'NETWORK_UNREACHABLE'});
-   };
-   const ex1=new CopyExecutor({config:copyConfig({COPY_SIZING:'FIRST_1USD'},'TESTNET'),client:v.client,contractOf:async()=>contract,balance:async()=>({equity:400,available:300}),directory:dir,retryDelaysMs:[],now:()=>1e12});
-   await ex1.handle({id:1,date:1e12,text:OPEN});
-   // Restart from disk: entryCids is persisted on disk even though placeOrder threw before returning!
-   v.client.placeOrder=origPlace;
-   v.client.getOrder=async(s,{clientOrderId})=>clientOrderId===lastCid?{order:{orderId:'1',clientOrderId,status:'FILLED',executedQty:'98',avgPrice:'0.051'}}:null;
-   const ex2=new CopyExecutor({config:copyConfig({COPY_SIZING:'FIRST_1USD'},'TESTNET'),client:v.client,contractOf:async()=>contract,balance:async()=>({equity:400,available:300}),directory:dir,now:()=>1e12+5000});
-   await ex2.reconcile();
-   assert.equal(ex2.status().positions.length,1);
-   await ex2.handle({id:2,date:1e12+6000,text:CLOSE});
-   assert.equal(v.size,0,'restarted executor adopts filled entry from disk entryCids and closes it on trader CLOSE');
-  }finally{fs.rmSync(dir,{recursive:true,force:true})}
- }
-
- // 3) 201 closed trades (-$500 first, then 200 x +$1 = -$300 net)
- {
-  const v=venue(),ex=make(v);
-  ex.store.closed=[
-   {id:'c0',symbol:'BTCUSDT',direction:'LONG',openedAt:1000,closedAt:2000,netUSD:-500,netSource:'EXCHANGE_FILLS'},
-   ...Array.from({length:200},(_,i)=>({id:'c'+(i+1),symbol:'BTCUSDT',direction:'LONG',openedAt:3000+i*10,closedAt:3005+i*10,netUSD:1,netSource:'EXCHANGE_FILLS'})),
-  ];
-  const st=copyStats(ex.status(),{confirmedOnly:true});
-  assert.equal(st.all.n,201);
-  assert.equal(st.all.net,-300,'cumulative PnL includes trade #1 (-$500) + 200*(+$1) = -$300');
- }
-
- // 4) LiveExecutor: TESTNET records never touch LIVE client, {positions:[...]} is unwrapped, and 300 closed trades never prune an old OPEN record
- {
-  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'live-audit-'));
-  try{
-   fs.writeFileSync(path.join(dir,'live-orders.json'),JSON.stringify({
-    version:1,killSwitch:false,deletedKeys:[],archived:[],
-    records:[
-     {signalKey:'tn-open',symbol:'BTCUSDT',venueSymbol:'BTC-USDT',venue:'BINGX',mode:'TESTNET',direction:'LONG',status:'OPEN',stop:90,targets:[110,115,120],quantity:{total:10,parts:[4,3.5,2.5],riskUSD:10},plannedRiskUSD:10,events:[]},
-     ...Array.from({length:305},(_,i)=>({signalKey:'c'+i,symbol:'ETHUSDT',venueSymbol:'ETH-USDT',venue:'BINGX',mode:'TESTNET',direction:'LONG',status:'CLOSED',closedAt:1000+i,plannedRiskUSD:5,events:[]})),
-    ],
-   }));
-   let liveOrdersSent=0;
-   const liveClient={positions:async()=>({positions:[{symbol:'BTC-USDT',positionAmt:'4',avgPrice:'100'}]}),openOrders:async()=>({orders:[]}),placeOrder:async()=>{liveOrdersSent++;return {order:{orderId:'1'}}},cancelOrder:async()=>({})};
-   const exLive=new LiveExecutor({config:{mode:'LIVE',liveConfirmed:false,venues:['BINGX']},clients:{BINGX:liveClient},directory:dir});
-   await exLive.reconcile();
-   assert.equal(liveOrdersSent,0,'TESTNET records never trigger orders on LIVE client');
-
-   // On TESTNET, the old OPEN record is preserved across 305 closed records and {positions:[...]} keeps it open
-   let cancelled=0;
-   const tnClient={positions:async()=>({positions:[{symbol:'BTC-USDT',positionAmt:'10',avgPrice:'100'}]}),openOrders:async()=>({orders:[]}),placeOrder:async()=>({order:{orderId:'s1'}}),cancelOrder:async()=>{cancelled++;return {}}};
-   const exTn=new LiveExecutor({config:{mode:'TESTNET',venues:['BINGX']},clients:{BINGX:tnClient},directory:dir});
-   exTn.store.records[0].stopOrderId='stop-1';
-   exTn.store.records[0].recovery='DONE';
-   await exTn.reconcile();
-   assert.equal(cancelled,0,'{positions:[...]} payload is unwrapped and never treated as size 0');
-   assert.equal(exTn.budgetSource().openRisk(),10,'old OPEN record is never pruned by 300+ newer CLOSED records');
-  }finally{fs.rmSync(dir,{recursive:true,force:true})}
- }
-});
-
-test('fast copy execution: instant MARKET default, skips unused zonesOf, deduplicates balance read, caches setup, skips redundant post-fill/close polls, and prioritizes BingX orders',async()=>{
- const {BingXTradeClient}=await import('../live_clients.mjs');
- const {CopyControls}=await import('../copy_controls.mjs');
-
- // 1) LIVE config defaults to instant MARKET (makerFirst: false) for lowest latency
- const liveCfg=copyConfig({COPY_MODE:'LIVE',COPY_LIVE_CONFIRM:'REAL_MONEY_COPY'},'OFF');
- assert.equal(liveCfg.makerFirst,false,'LIVE copy defaults to instant market');
- assert.equal(liveCfg.makerWaitMs,1000,'makerWaitMs lowered to 1000ms when opted in');
-
- // 2) Fast entry & close path: 0 zonesOf calls, 1 balance read, cached setup on 2nd entry, 0ms recheck sleep on FILLED close
- let zonesCalls=0,balCalls=0,posCalls=0,modeCalls=0,levReadCalls=0,marginSetCalls=0,levSetCalls=0,sleepCalls=0;
- let amt=0,oid=1;
- const client={
-  positionMode:async()=>{modeCalls++;return {dualSidePosition:true}},
-  leverage:async()=>{levReadCalls++;return {maxLongLeverage:20,maxShortLeverage:20}},
-  setMarginType:async()=>{marginSetCalls++;return {}},
-  setLeverage:async()=>{levSetCalls++;return {}},
-  positions:async()=>{posCalls++;return amt>0?[{symbol:'TNSR-USDT',positionSide:'SHORT',positionAmt:String(amt),avgPrice:'0.051',markPrice:'0.051',unrealizedProfit:'0.4'}]:[]},
-  placeOrder:async p=>{
-   const q=Number(p.quantity);
-   if(p.side==='SELL')amt=+(amt+q).toFixed(6);
-   else amt=Math.max(0,+(amt-q).toFixed(6));
-   return {order:{orderId:String(oid++),status:'FILLED',executedQty:String(q),avgPrice:'0.051'}};
-  },
-  cancelOrder:async()=>({}),
- };
- const controls=new CopyControls();
- const ex=new CopyExecutor({
-  config:liveCfg,client,controls,
-  contractOf:async()=>contract,
-  markOf:async()=>0.051,
-  zonesOf:async()=>{zonesCalls++;return [{priceLow:0.04,priceHigh:0.045}]},
-  balance:async()=>{balCalls++;return {equity:2000,available:1500}},
-  gate:()=>({ok:true}),
-  sleep:async()=>{sleepCalls++},
-  now:()=>1e12,
- });
- // Entry #1
- const r1=await ex.handle({id:1,date:1e12,text:OPEN});
- assert.equal(r1.ok,true);
- assert.equal(typeof r1.execMs,'number');
- assert.equal(zonesCalls,0,'zonesOf skipped completely when stops=false');
- assert.equal(balCalls,1,'single balance read per entry (no duplicate in #orderMargin)');
- assert.equal(posCalls,1,'post-fill positions() skipped when FILLED receipt carries qty+avg');
- assert.equal(ex.status().executionMode,'INSTANT');
- assert.match(copyEventText(ex.status().events.find(e=>e.type==='OPENED')),/⚡ \d+\.\d{2}초/);
-
- // Close #1: FILLED full close completes immediately without extra positions() or 1000ms recheck sleep
- const posBeforeClose=posCalls;
- const rc=await ex.handle({id:2,date:1e12+1000,text:CLOSE});
- assert.equal(rc.ok,true);
- assert.equal(posCalls,posBeforeClose+1,'only pre-close positions() read, no post-close recheck');
- assert.equal(sleepCalls,0,'zero 1000ms #recheck sleep on confirmed FILLED close');
-
- // Entry #2 on same symbol/side/leverage reuses cached positionMode, maxLeverage, setMarginType, setLeverage
- const r2=await ex.handle({id:3,date:1e12+2000,text:OPEN});
- assert.equal(r2.ok,true);
- assert.equal(modeCalls,1,'positionMode cached');
- assert.equal(levReadCalls,1,'maxLeverage cached');
- assert.equal(marginSetCalls,1,'setMarginType cached');
- assert.equal(levSetCalls,1,'setLeverage cached');
-
- // Runtime toggle switches to MAKER_FIRST cleanly
- controls.configure({executionMode:'MAKER_FIRST'});
- assert.equal(ex.status().executionMode,'MAKER_FIRST');
-
- // 3) BingXTradeClient priority lane: POST order jumps ahead of queued GET reads
- const prevGap=process.env.BINGX_MIN_INTERVAL_MS;
- process.env.BINGX_MIN_INTERVAL_MS='15';
- try{
-  const order=[];
-  const mockFetch=async(url,init)=>{
-   const tag=init.method==='POST'?'POST':'GET';
-   order.push(`${tag}:${new URL(url).pathname.split('/').pop()}`);
-   return new Response(JSON.stringify({code:0,data:{}}),{status:200,headers:{'content-type':'application/json'}});
-  };
-  const bx=new BingXTradeClient({apiKey:'k',secret:'s',mode:'TESTNET',fetcher:mockFetch});
-  // Queue 3 GETs and then immediately dispatch a POST order
-  const p1=bx.positions();
-  const p2=bx.balance();
-  const p3=bx.openOrders('BTC-USDT');
-  const pOrder=bx.placeOrder({symbol:'BTC-USDT',side:'BUY',type:'MARKET',quantity:'1'});
-  await Promise.all([p1,p2,p3,pOrder]);
-  // First GET starts immediately; POST jumps ahead of the remaining queued GETs!
-  assert.equal(order[0],'GET:positions');
-  assert.equal(order[1],'POST:order','POST order preempts queued GET reads');
- }finally{
-  if(prevGap===undefined)delete process.env.BINGX_MIN_INTERVAL_MS;
-  else process.env.BINGX_MIN_INTERVAL_MS=prevGap;
- }
-});
-
 
 test('copy loss limit is off by default (user 2026-11-23 "다 없애 필요없어"): a deep open loss closes nothing and does not stop the copy',async()=>{
  assert.equal(copyConfigRaw({},'TESTNET').ledgerLossPct,0);

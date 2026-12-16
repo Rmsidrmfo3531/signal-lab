@@ -463,7 +463,7 @@ test('the concurrency / sizing grid runs after part 1 and before part 2, resumes
   assert.equal(same.taken, base.taken); assert.ok(base.replayed >= base.taken && base.skipped === base.replayed - base.taken);
   assert.ok(g.rows.length > 200 && g.rows.every(x => x.all && Number.isFinite(x.all.trades)));
   assert.ok(g.rows.some(x => x.id === 'g:steps224|4/3') && g.rows.some(x => x.id === 'g:size50'));
-  assert.deepEqual(g.budget.map(b => b.key), ['live', 'budget10', 'budget10live', 'budget15', 'budget15live', 'budget25', 'budget25live', 'budget40', 'budget40live']);
+  assert.deepEqual(g.budget.map(b => b.key), ['live', 'budget10', 'budget10live', 'budget15', 'budget15live', 'budget25', 'budget25live', 'budget40', 'budget40live', 'best', 'best4L2S2']);
   assert.ok(g.budget.every(b => Number.isFinite(b.intradayMddPct) && b.years['2026']));
   assert.ok(fs.existsSync(path.join(dir, 'chunk-2026H1-g.json')));
   // A restart: the grid's quarters come from their files (no replay of the grid), same report.
@@ -479,12 +479,20 @@ test('the concurrency / sizing grid runs after part 1 and before part 2, resumes
   const combos = g.rows.filter(x => x.group === 'combo');
   assert.ok(combos.some(x => x.id === 'c:all3') && combos.some(x => x.id === 'c:all3|4/2s3'));
   assert.ok(combos.some(x => JSON.stringify(x.all) !== JSON.stringify(base.all)), 'a combination changes the result');
-  for (const x of [...holds, ...combos]) { delete cg.series[x.id]; delete cg.picked[x.id]; }
+  // The long-size settings and the best combination's day-stop runs (2026-12-16) join a saved quarter the same way.
+  const sides = g.rows.filter(x => x.group === 'sideSize');
+  assert.ok(sides.some(x => x.id === 's:L150') && sides.some(x => x.id === 's:shortOnly'));
+  assert.ok(combos.some(x => x.id === 'c:best|4/3L2S2') && combos.some(x => x.id === 'c:best+L100S100'));
+  const bestStop = g.budget.find(b => b.key === 'best');
+  assert.notDeepEqual(bestStop, {...g.budget.find(b => b.key === 'live'), key: 'best', label: bestStop.label}, 'the best combination is replayed, not the package');
+  for (const x of [...holds, ...combos, ...sides]) { delete cg.series[x.id]; delete cg.picked[x.id]; }
+  delete cg.exposure['b:best']; delete cg.exposure['b:best4L2S2']; delete cg.stopDays['b:best']; delete cg.stopDays['b:best4L2S2'];
   fs.writeFileSync(fg, JSON.stringify(cg));
   const progress3 = [];
   const filled = await runLongStudy({get, payload, workDir: dir, now: now + 2 * H, onProgress: p => progress3.push(p)});
   assert.ok(progress3.some(p => p.part === 'grid' && p.phase === 'REPLAY'), 'the missing settings replayed');
   assert.deepEqual(filled.slotGrid.rows, g.rows);
+  assert.deepEqual(filled.slotGrid.budget, g.budget, 'the day-stop runs filled to the same numbers');
   assert.ok(JSON.parse(fs.readFileSync(fg, 'utf8')).series['g:runner60'], 'saved with the quarter');
   assert.ok(JSON.parse(fs.readFileSync(fg, 'utf8')).series['c:all3|4/2s3'], 'a combination\'s own cap rule saved too');
   // Off: no grid.

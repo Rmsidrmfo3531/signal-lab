@@ -163,7 +163,7 @@ export function renderMiniHudHTML(state,{standalone=false}={}){
  if(!real.ready){
   posBody=`<div class="mh-empty">실계좌 포지션 불러오는 중…</div>`;
  }else if(real.mode!=='LIVE'){
-  posBody=`<div class="mh-empty">실계좌(BingX LIVE)가 연결되어 있지 않습니다.</div>`;
+  posBody=`<div class="mh-empty">BingX 실계좌 표시는 BingX 삭제(2026-12-16)로 꺼졌습니다. Gate 포지션은 Gate 단타 페이지에서 확인하세요.</div>`;
  }else if(!posCount){
   posBody=`<div class="mh-empty">보유 중인 실계좌 포지션이 없습니다.</div>`;
  }else{

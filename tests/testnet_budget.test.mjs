@@ -4,7 +4,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {TestnetBudget,testnetDailyLossPct,testnetMarginCapPct,armTestnet,disarmTestnet,testnetSwitch,kstDay} from '../testnet_budget.mjs';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
-import {LiveExecutor} from '../live_executor.mjs';
 import {ScalpExecutor,scalpExecConfig} from '../scalp_executor.mjs';
 import {liveConfig} from '../live_orders.mjs';
 import {testnetStats} from '../live_overview.mjs';
@@ -93,45 +92,6 @@ test('budget edits apply immediately and reload, and leave a previously reached 
  }finally{fs.rmSync(dir,{recursive:true,force:true})}
 });
 
-test('signal strategy source: KST day of the close, open risk and margin of active records (tests left out)',()=>{
- const ex=new LiveExecutor({config:liveCfg(),clients:{},now:()=>NOW});
- ex.store.records.push(
-  {signalKey:'a',symbol:'AUSDT',mode:'TESTNET',status:'CLOSED',closedAt:Date.parse('2026-11-16T15:30:00Z'),plannedRiskUSD:30,realized:{source:'EXCHANGE',netUSD:-12}},
-  {signalKey:'b',symbol:'BUSDT',mode:'TESTNET',status:'CLOSED',closedAt:Date.parse('2026-11-16T14:30:00Z'),plannedRiskUSD:30,realized:{source:'EXCHANGE',netUSD:-99}},
-  {signalKey:'t',symbol:'TUSDT',mode:'TESTNET',status:'CLOSED',test:true,closedAt:NOW,plannedRiskUSD:30},
-  {signalKey:'o',symbol:'OUSDT',mode:'TESTNET',status:'OPEN',plannedRiskUSD:25,leverage:10,position:{size:2,entryPrice:100,unrealizedPnLUSD:-3},quantity:{total:2},venueContract:{quantityUnit:'BASE_ASSET'},
-   adds:[{qty:2,price:95,filled:false},{qty:4,price:90,cancelled:true}]});
- const src=ex.budgetSource();
- assert.equal(src.realizedToday('2026-11-17'),-12,'00:30 KST is today, 23:30 KST yesterday is not; test orders never count');
- assert.equal(src.openRisk(),25);assert.equal(src.usedMargin(),(2*100+2*95)/10);assert.equal(src.unrealized(),-3);
-});
-
-function scalpFake(){return new ScalpExecutor({config:scalpExecConfig({}),client:{mode:'TESTNET'},now:()=>NOW})}
-test('one switch: 활성화 arms the signal strategy and the scalp, 비활성화 turns both off; the kill switch refuses both',()=>{
- const live=new LiveExecutor({config:liveCfg(),clients:{},now:()=>NOW}),scalp=scalpFake();
- let t=armTestnet({live,scalp});assert.equal(live.armed,true);assert.equal(scalp.armed,true);assert.equal(t.armed,true);assert.equal(t.partial,false);
- t=disarmTestnet({live,scalp});assert.equal(live.armed,false);assert.equal(scalp.armed,false);assert.equal(t.armed,false);
- // One on alone (old scalp route): shown as partly on.
- scalp.arm();assert.deepEqual([testnetSwitch({live,scalp}).armed,testnetSwitch({live,scalp}).partial],[false,true]);scalp.disarm();
- live.kill('TEST');assert.throws(()=>armTestnet({live,scalp}),/KILL_SWITCH_ON/);assert.equal(scalp.armed,false);
- live.resetKill();
- // A scalp that cannot run is reported, the signal strategy still turns on.
- const noKey=new ScalpExecutor({config:scalpExecConfig({}),now:()=>NOW});t=armTestnet({live,scalp:noKey});assert.equal(live.armed,true);assert.equal(t.scalpError,'CREDENTIALS_MISSING');assert.equal(t.scalp,null);
- // Signal strategy OFF: the scalp alone; nothing that can run -> LIVE_MODE_OFF as before.
- const off=new LiveExecutor({config:liveCfg({mode:'OFF'}),clients:{},now:()=>NOW});
- assert.throws(()=>armTestnet({live:off,scalp:noKey}),/LIVE_MODE_OFF/);
- const s2=scalpFake();assert.equal(armTestnet({live:off,scalp:s2}).armed,true);assert.equal(s2.armed,true);
-});
-
-test('LIVE paths untouched: the one switch refuses a LIVE signal executor and changes nothing',()=>{
- const live=new LiveExecutor({config:liveCfg({mode:'LIVE',liveConfirmed:true}),clients:{},now:()=>NOW,budget:new TestnetBudget({})}),scalp=scalpFake();
- assert.equal(live.budget,null,'a LIVE executor never takes the testnet budget');
- assert.throws(()=>armTestnet({live,scalp}),/NOT_TESTNET/);assert.throws(()=>disarmTestnet({live,scalp}),/NOT_TESTNET/);
- assert.equal(live.armed,false);assert.equal(scalp.armed,false);
- const l=liveConfig({LIVE_TRADING_MODE:'LIVE',TESTNET_DAILY_LOSS_PCT:'30'});assert.deepEqual([l.riskProfile,l.dailyMaxLossPct],['CURRENT',60]);
-});
-
-// ---- One testnet screen ----
 const sigClosed=i=>({mode:'TESTNET',signalKey:'s'+i,symbol:'S'+i+'USDT',direction:'LONG',createdAt:NOW-(i+2)*3600000,closedAt:NOW-i*600000*2,closeReasonKo:'거래소에서 청산됨 (익절·손절)',realized:{source:i%3?'EXCHANGE':'ESTIMATE',netUSD:i%2?2:-1},deletable:i===4});
 const scClosed=i=>({id:'c'+i,symbol:'C'+i+'USDT',direction:i%2?'SHORT':'LONG',openedAt:NOW-(i*2+1)*600000-1800000,closedAt:NOW-(i*2+1)*600000,closeReasonKo:'손절',netUSD:i%2?-0.5:1.5,netSource:'ESTIMATE'});
 test('merged 종료된 거래: both strategies newest first, badges 신호 / 단타, 10 per page with the copy page\'s pager',()=>{
@@ -217,63 +177,11 @@ const sigRow=(extra={})=>({symbol:'ETHUSDT',executionVenue:'BINGX',venueSymbol:'
 const zones10=[97,94,91,88,85,82].map(p=>({priceLow:p-.3,priceHigh:p+.3}));
 const hybridSig=sigRow({entry:100,score:95,marketCap:3e8,paperAddInputs:{atr:1,takerRate:.0005,zoneSets:[{label:'15분봉 3일',zones:zones10}]}});
 
-test('an existing testnet signal keeps its stop and targets when signal entries are disabled',async()=>{
- const m=mockBingX(),ex=new LiveExecutor({config:cfg10({testnetSignalEntries:false}),clients:{BINGX:m.client},now:()=>T10});
- const p={signalKey:'old',clientOrderId:'old',symbol:'ETHUSDT',venueSymbol:'ETH-USDT',venue:'BINGX',mode:'TESTNET',direction:'LONG',hedge:true,
-  status:'OPEN',quantity:{total:.2},position:{size:.2,entryPrice:100.02},stop:98,stopOrderId:'9001',targetOrderIds:['9002'],
-  adds:[{orderId:'9003',qty:.2,price:95}],events:[]};
- ex.store.records.push(p);
- assert.throws(()=>ex.arm(),/TESTNET_SIGNAL_DISABLED/);
- assert.deepEqual(await ex.onSignal(sigRow(),{signalKey:'new'}),{sent:false,reasons:['TESTNET_SIGNAL_DISABLED']});
- await ex.reconcile();
- assert.deepEqual(m.canceled,['9003']);assert.equal(p.adds[0].cancelled,true);
- assert.equal(p.status,'OPEN');assert.equal(p.stopOrderId,'9001');assert.deepEqual(p.targetOrderIds,['9002']);
- assert.deepEqual(m.orders,[]);
-});
-
-test('M1: a stricter signal profile (CONSERVATIVE 3 %) is never loosened to the shared 15 %',async()=>{
- assert.equal(liveConfig({LIVE_TRADING_MODE:'TESTNET',LIVE_RISK_PROFILE:'conservative'}).dailyMaxLossPct,3);
- const cfg=cfg10({sizing:'BALANCE',unitPct:.19,maxLossPct:1,maxAdds:7,dailyMaxLossPct:3,maxOpen:4,maxPerDirection:2,strategyProfile:'HYBRID',hybridMaxAdds:3,riskProfile:'CONSERVATIVE'});
- const old={signalKey:'old',clientOrderId:'old',symbol:'BTCUSDT',venue:'BINGX',mode:'TESTNET',direction:'SHORT',status:'OPEN',plannedRiskUSD:25,day:'2026-11-09',leverage:10,quantity:{total:0.001},stopOrderId:'x',events:[{type:'PROTECTED'}]};
- for(const budget of [null,new TestnetBudget({dailyLossPct:15,now:()=>T10})]){
-  const m=mockBingX({positionAmt:()=>'0.01'}),ex=new LiveExecutor({config:cfg,clients:{BINGX:m.client},now:()=>T10,budget});ex.store.records.push({...old});
-  budget?.register('signal',ex.budgetSource()).register('scalp',{realizedToday:()=>0,openRisk:()=>0,usedMargin:()=>0});
-  ex.arm();const r=await ex.onSignal(hybridSig,{signalKey:'m1'+Boolean(budget)});
-  assert.equal(r.sent,false);assert.ok(r.reasons.includes('OPEN_RISK_LIMIT'),'25 + ~10 > 3 % of 1,000 '+(budget?'with':'without')+' the budget: '+JSON.stringify(r.reasons));
- }
-});
-
-test('L6: the shared budget also applies with RISK_USD sizing',async()=>{
- const budget=new TestnetBudget({dailyLossPct:15,now:()=>T10}),m=mockBingX({positionAmt:()=>'0.20'});
- const ex=new LiveExecutor({config:cfg10({sizing:'RISK_USD',maxOpen:4,maxPerDirection:2}),clients:{BINGX:m.client},now:()=>T10,budget});
- budget.register('signal',ex.budgetSource()).register('scalp',{realizedToday:()=>0,openRisk:()=>149,usedMargin:()=>0});ex.arm();
- const r=await ex.onSignal(sigRow(),{signalKey:'l6'});assert.equal(r.sent,false);assert.ok(r.reasons.includes('OPEN_RISK_LIMIT'),JSON.stringify(r.reasons));
-});
-
-test('M4: a trade closed today cannot be deleted, and deleted (archived) trades still count today',()=>{
- const ex=new LiveExecutor({config:liveCfg(),clients:{},now:()=>NOW});
- ex.store.records.push({signalKey:'y',symbol:'AUSDT',mode:'TESTNET',status:'CLOSED',day:'2026-11-16',createdAt:NOW-20*3600000,closedAt:NOW-3600000,plannedRiskUSD:30,realized:{source:'EXCHANGE',netUSD:-30}});
- assert.equal(ex.deleteBlock(ex.store.records[0]),'TODAY_COUNTS_FOR_DAILY_RISK','entered yesterday, closed today: kept');
- assert.equal(ex.deleteRecord('y').ok,false);assert.equal(ex.budgetSource().realizedToday('2026-11-17'),-30);
- ex.store.archived.push({signalKey:'z',symbol:'BUSDT',mode:'TESTNET',status:'CLOSED',closedAt:NOW-1800000,realized:{source:'EXCHANGE',netUSD:-12}},
-  {signalKey:'w',symbol:'CUSDT',mode:'LIVE',status:'CLOSED',closedAt:NOW-1800000,realized:{source:'EXCHANGE',netUSD:-99}});
- assert.equal(ex.budgetSource().realizedToday('2026-11-17'),-42,'archived TESTNET record of today counted, LIVE one not');
- ex.store.records[0].closedAt=NOW-30*3600000;assert.equal(ex.deleteBlock(ex.store.records[0]),null,'closed yesterday: deletable');
-});
-
 test('M2: no offset between strategies — a signal win never lets the scalp lose past the limit',()=>{
  const b=new TestnetBudget({dailyLossPct:15,now:()=>NOW}).register('signal',{realizedToday:()=>900,openRisk:()=>0,usedMargin:()=>0}).register('scalp',{realizedToday:()=>-1500,openRisk:()=>0,usedMargin:()=>0});
  assert.equal(b.check({equity:10000,newRiskUSD:50}).reason,'DAILY_LOSS_LIMIT','scalp -1,500 = 15 % of 10,000 whatever the signal won');
  const c=new TestnetBudget({dailyLossPct:15,now:()=>NOW}).register('signal',{realizedToday:()=>900}).register('scalp',{realizedToday:()=>-1000});
  assert.equal(c.snapshot(10000).lossUSD,1000);assert.equal(c.check({equity:10000,newRiskUSD:50}).ok,true);
-});
-
-test('M5: an unsettled signal close counts as the estimate from its fills (planned loss only without fills), marked provisional',()=>{
- const ex=new LiveExecutor({config:liveCfg(),clients:{},now:()=>NOW});
- ex.store.records.push({signalKey:'tp',symbol:'AUSDT',direction:'LONG',mode:'TESTNET',status:'CLOSED',closeReason:'POSITION_FLAT',day:'2026-11-17',createdAt:NOW-3600000,closedAt:NOW-10000,plannedRiskUSD:30,exits:[{qty:1,price:110,at:NOW-10000}],position:{entryPrice:100,size:0}});
- const src=ex.budgetSource(),v=src.realizedToday('2026-11-17');assert.ok(v>9&&v<10,'+10 minus fees by its exits: '+v);assert.equal(src.provisionalToday('2026-11-17'),true);
- delete ex.store.records[0].exits;assert.equal(src.realizedToday('2026-11-17'),-30,'no fills: the planned loss');
- ex.store.records[0].realized={source:'EXCHANGE',netUSD:9.5};assert.equal(src.realizedToday('2026-11-17'),9.5);assert.equal(src.provisionalToday('2026-11-17'),false);
 });
 
 test('L3: the merged testnet list shows only TESTNET signal records, no test orders',()=>{
@@ -316,7 +224,6 @@ test('M3: without the shared screen (signal strategy LIVE) the scalp keeps its o
  const sc=new ScalpExecutor({config:scalpExecConfig({}),client:{mode:'TESTNET'},now:()=>NOW});
  const h=scalpHTML(sc.status());assert.match(h,/data-scalp-arm/);assert.match(h,/○ 꺼짐/);
  sc.arm();assert.match(scalpHTML(sc.status()),/data-scalp-disarm/);
- const html=fs.readFileSync(new URL('../public/index.html',import.meta.url),'utf8');assert.match(html,/id="liveScalpPanel"/);assert.match(html,/id="liveScalpOwn"/);
 });
 
 // Scalp harness (as tests/scalp_executor.test.mjs).
@@ -354,44 +261,12 @@ const scalpMake=(v,{clock,funds,budget})=>new ScalpExecutor({config:{...scalpExe
  candles:async(s,iv)=>iv==='5m'?[...crash(),[BUCKET*I,'100','100','100','100','1',BUCKET*I+I-1,'1']]:up4h(clock.t),priceOf:async()=>PX,markOf:async()=>101,
  balance:async()=>funds,gate:()=>({ok:true}),isBusy:()=>false,directory:null,now:()=>clock.t,budget});
 
-test('M5: the scalp check never writes a day stop from a placeholder (unsettled signal close); it looks again later',async()=>{
- const clock={t:T0},funds={equity:1000,available:900},budget=new TestnetBudget({dailyLossPct:15,now:()=>clock.t});
- const live=new LiveExecutor({config:liveCfg(),clients:{},now:()=>clock.t}),day=kstDay(clock.t);
- live.store.records.push(
-  {signalKey:'l1',symbol:'L1USDT',mode:'TESTNET',status:'CLOSED',day,closedAt:clock.t-3600000,plannedRiskUSD:30,realized:{source:'EXCHANGE',netUSD:-55}},
-  {signalKey:'l2',symbol:'L2USDT',mode:'TESTNET',status:'CLOSED',day,closedAt:clock.t-3000000,plannedRiskUSD:30,realized:{source:'EXCHANGE',netUSD:-55}},
-  {signalKey:'tp',symbol:'TPUSDT',mode:'TESTNET',status:'CLOSED',day,closedAt:clock.t-20000,plannedRiskUSD:30,position:{entryPrice:100,size:0}}); // no fills read: placeholder -30
- const v=venue(),ex=scalpMake(v,{clock,funds,budget});budget.register('signal',live.budgetSource()).register('scalp',ex.budgetSource());
- ex.arm();await ex.scan();assert.equal(ex.store.open.length,1);
- // -110 - 30 (placeholder) - 10.5 (scalp open) = -150.5: reached only with the placeholder.
- v.mark=v.avg-10.5/ex.store.open[0].size;clock.t+=30000;await ex.reconcile();
- assert.equal(ex.store.dailyStop,null,'not written from a placeholder');assert.equal(budget.storedStop(),null);
- live.store.records[2].realized={source:'EXCHANGE',netUSD:25};clock.t+=30000;await ex.reconcile();
- assert.equal(budget.storedStop(),null,'settled: -85 - 10.5, far from the limit');assert.equal(budget.check({equity:1000,newRiskUSD:1}).ok,true);
- // Final values that do reach it: written once, both stopped, the switch stays on.
- live.store.records[2].realized={source:'EXCHANGE',netUSD:-40};clock.t+=30000;await ex.reconcile();
- assert.equal(budget.storedStop()?.day,day);assert.equal(ex.store.dailyStop.shared,true);assert.equal(ex.armed,true);
-});
-
 test('L4: a scalp entry being placed counts its risk once (the reservation is dropped when it enters the ledger)',async()=>{
  const clock={t:T0},funds={equity:10000,available:9000},budget=new TestnetBudget({dailyLossPct:15,now:()=>clock.t});let seen=null;
  const v=venue({onMarket:()=>{seen=budget.snapshot(10000).by.scalp}}),ex=scalpMake(v,{clock,funds,budget});budget.register('scalp',ex.budgetSource());
  ex.arm();await ex.scan();const risk=ex.store.open[0].riskUSD;
  assert.ok(Math.abs(seen.openRiskUSD-risk)<1,`once during placeOrder: ${seen.openRiskUSD} vs ${risk}`);
  assert.ok(Math.abs(budget.snapshot(10000).by.scalp.openRiskUSD-risk)<1e-6);
-});
-
-test('confirmed signal leverage is included before sending the entry against the shared margin cap',async()=>{
- const mock=mockBingX({maxLeverage:5});
- const budget=new TestnetBudget({now:()=>T10}).register('scalp',{usedMargin:()=>297.5});
- const ex=new LiveExecutor({config:cfg10({sizing:'RISK_USD'}),clients:{BINGX:mock.client},now:()=>T10,budget});
- budget.register('signal',ex.budgetSource());
- ex.arm();
- const result=await ex.onSignal(sigRow({entry:100,leverage:10}),{signalKey:'capped-leverage'});
- assert.deepEqual(result,{sent:false,reasons:['TESTNET_MARGIN_CAP']});
- assert.equal(mock.orders.length,0);
- assert.equal(ex.store.records.length,0);
- assert.equal(budget.snapshot().marginUSD,297.5);
 });
 
 test('scalp sizing uses the remaining shared margin on the lower account basis',async()=>{
@@ -427,24 +302,6 @@ test('testnet scalp stops entry after preparation, before adding a sent ID',asyn
   assert.equal(ex.store.open.length,0);
   assert.equal(ex.reservedRisk.size,0);
  }
-});
-
-test('the shared margin cap is checked again before placing resting adds after the entry fills',async()=>{
- const mock=mockBingX({positionAmt:()=>'0.20'});
- let scalpMargin=0;
- const budget=new TestnetBudget({now:()=>T10}).register('scalp',{usedMargin:()=>scalpMargin});
- const cfg=cfg10({sizing:'BALANCE',unitPct:.19,maxLossPct:1,maxAdds:7,dailyMaxLossPct:3,maxOpen:4,maxPerDirection:2,
-  strategyProfile:'HYBRID',hybridMaxAdds:3,riskProfile:'CONSERVATIVE'});
- const ex=new LiveExecutor({config:cfg,clients:{BINGX:mock.client},now:()=>T10,budget});
- budget.register('signal',ex.budgetSource());
- const openOrders=mock.client.openOrders.bind(mock.client);
- mock.client.openOrders=(...args)=>{scalpMargin=299;return openOrders(...args)};
- ex.arm();
- assert.equal((await ex.onSignal(hybridSig,{signalKey:'margin-after-entry'})).status,'OPEN');
- const record=ex.store.records[0];
- assert.ok(record.stopOrderId);
- assert.ok(record.adds.length>0&&record.adds.every(add=>add.skipped&&!add.orderId));
- assert.ok(record.events.some(e=>e.type==='ADDS_SKIPPED'&&e.reason==='TESTNET_MARGIN_CAP'));
 });
 
 test('testnet $3,000 capitalCapUSD scales legacy VST positions/closes proportionally while keeping $3k-capped trades 1:1',()=>{

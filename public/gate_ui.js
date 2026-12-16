@@ -138,6 +138,8 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
    const mgHtml=gateManualHTML(mg),mgEl=$('gateManual');
    if(mgEl&&!mgEl.contains(document.activeElement)){mgEl.hidden=!mgHtml;mgEl.innerHTML=mgHtml}
    if(mg&&!tradeCtrl&&$('gateTradePanel'))tradeCtrl=createRealTradeController($('gateTradePanel'),{venue:'GATEIO',onOrderDone:()=>void load()});
+   // A coin sent from 외부 신호 or FireCharts fills this form only (no order is placed); BingX's form was removed 2026-12-16.
+   if(tradeCtrl&&window.__signalLabPendingRealOrder){const pending=window.__signalLabPendingRealOrder;window.__signalLabPendingRealOrder=null;setTimeout(()=>tradeCtrl.prefill(pending),40)}
    const dp=await fetch('/api/real/gate/daily-pnl',{cache:'no-store',signal:AbortSignal.timeout(12000)}).then(x=>x.ok?x.json():null).catch(()=>null);
    lastDaily=dp;renderDaily();
    const mt=await fetch('/api/real/gate/manual-trades',{cache:'no-store',signal:AbortSignal.timeout(12000)}).then(x=>x.ok?x.json():null).catch(()=>null);
@@ -220,4 +222,9 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
  setInterval(()=>{if(visible())void load()},5000);
  setInterval(()=>{if(!visible()&&!document.hidden)void load()},60000);
  window.addEventListener('hashchange',()=>{if(visible())void load()});
+ window.addEventListener('signal-lab:prefill-real-trade',e=>{
+  const detail=e?.detail||window.__signalLabPendingRealOrder;if(!detail)return;
+  if(tradeCtrl){window.__signalLabPendingRealOrder=null;setTimeout(()=>tradeCtrl.prefill(detail),40)}
+  else{window.__signalLabPendingRealOrder=detail;void load()}
+ });
 }

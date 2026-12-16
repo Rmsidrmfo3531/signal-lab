@@ -49,7 +49,7 @@ function liveNotice(n){
  const {title,body,tag,merged,renotify,playSound}=liveNoticeMerger.merge(n,Date.now());
  if(!merged)toast(title);
  if('Notification' in window&&Notification.permission==='granted'){
-  try{const x=new Notification(title,{body,tag,renotify,requireInteraction:/문제|긴급/.test(title)});x.onclick=()=>{window.focus();const targetHash=n.hash||(n.type==='EXTERNAL_SIGNAL'?'#real':'#live');if(n.prefill&&n.prefill.symbol){window.__signalLabPendingRealOrder=n.prefill;if(location.hash!==targetHash)location.hash=targetHash;window.dispatchEvent(new CustomEvent('signal-lab:prefill-real-trade',{detail:n.prefill}))}else{location.hash=targetHash}x.close()}}catch{}
+  try{const x=new Notification(title,{body,tag,renotify,requireInteraction:/문제|긴급/.test(title)});x.onclick=()=>{window.focus();const targetHash=n.hash||(n.prefill&&n.prefill.symbol?'#livegate':n.type==='EXTERNAL_SIGNAL'?'#signals':'#livegate');if(n.prefill&&n.prefill.symbol){window.__signalLabPendingRealOrder=n.prefill;if(location.hash!==targetHash)location.hash=targetHash;window.dispatchEvent(new CustomEvent('signal-lab:prefill-real-trade',{detail:n.prefill}))}else{location.hash=targetHash}x.close()}}catch{}
  }
  if(playSound&&notifyOn('sound'))try{ping()}catch{}
 }

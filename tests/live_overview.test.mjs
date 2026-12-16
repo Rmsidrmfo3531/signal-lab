@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {LiveExecutor} from '../live_executor.mjs';
 import {liveConfig} from '../live_orders.mjs';
 import {livePositionView,liveClosedView,liveSummary,liveOverview,liveReasonKo,checkLiveLevels} from '../live_overview.mjs';
 import {priceFmt,priceDecimals} from '../public/price_format.js';
@@ -99,44 +98,6 @@ function fakeBingX({income=()=>[]}={}){
   cancelOrder:async()=>({}),openOrders:async()=>({orders:[]}),balance:async()=>[{asset:'USDT',equity:'321.5'}],
   income:async q=>{state.incomeCalls++;return income(q,state)}}};
 }
-
-test('executor observation: position snapshot, first entry, exits and the venue settlement after the close (read only)',async()=>{
- let now=NOW;const fake=fakeBingX({income:(q,s)=>s.incomeCalls<2?[]:[{symbol:'DOGE-USDT',incomeType:'REALIZED_PNL',income:'0.9',time:NOW+40000},{symbol:'DOGE-USDT',incomeType:'TRADING_FEE',income:'-0.05',time:NOW+40000},
-  {symbol:'DOGE-USDT',incomeType:'FUNDING_FEE',income:'-0.01',time:NOW+41000},{symbol:'BTC-USDT',incomeType:'REALIZED_PNL',income:'50',time:NOW+41000},{symbol:'DOGE-USDT',incomeType:'REALIZED_PNL',income:'7',time:NOW-7200000}]});
- const ex=new LiveExecutor({config:liveConfig({LIVE_TRADING_MODE:'TESTNET'}),clients:{BINGX:fake.client},directory:tmp(),now:()=>now,priceOf:()=>0.204});
- const record=openRecord({firstEntryPrice:undefined});ex.store.records.push(record);
- await ex.reconcile();
- assert.deepEqual({...record.position},{size:100,entryPrice:0.2,markPrice:0.205,markSource:'EXCHANGE',unrealizedPnLUSD:0.5,marginUSD:null,realizedPnLUSD:null,at:now});
- assert.equal(record.firstEntryPrice,0.2,'first entry read from the first position check');
- assert.equal(await ex.accountBalance('BINGX'),321.5);
- // TP1 (40) fills: an exit is noted, and the existing breakeven logic still runs.
- now+=15000;fake.state.amt=60;fake.state.mark=0.21;await ex.reconcile();
- assert.deepEqual(record.exits,[{qty:40,price:0.21,at:now}]);assert.equal(record.breakevenMoved,true);
- // Flat: the record closes, the venue fund flow is read until it lists the trade.
- now+=15000;fake.state.amt=0;await ex.reconcile();
- assert.equal(record.status,'CLOSED');assert.equal(record.exits.length,2);assert.equal(record.exits[1].price,0.204,'flat: the public price at detection');
- now+=15000;await ex.reconcile();assert.equal(fake.state.incomeCalls,0,'no read until SETTLE_DELAY_MS after the close (a late final fill)');
- now+=135000;await ex.reconcile();
- assert.equal(record.realized,undefined,'no settlement listed yet: no number');
- now+=15000;await ex.reconcile();
- assert.deepEqual({...record.realized,at:undefined},{source:'EXCHANGE',pnlUSD:0.9,feeUSD:-0.05,fundingUSD:-0.01,netUSD:0.84,at:undefined},'only this symbol and this trade\'s lifetime');
- const calls=fake.state.incomeCalls;now+=15000;await ex.reconcile();assert.equal(fake.state.incomeCalls,calls,'settled once');
- const saved=JSON.parse(fs.readFileSync(ex.file,'utf8'));assert.equal(saved.records[0].realized.netUSD,0.84);
-});
-
-test('executor settlement falls back to a marked estimate when the venue never lists it',async()=>{
- let now=NOW;const fake=fakeBingX({income:()=>{throw Object.assign(Error('down'),{code:'HTTP_500'})}});
- const ex=new LiveExecutor({config:liveConfig({LIVE_TRADING_MODE:'TESTNET'}),clients:{BINGX:fake.client},directory:tmp(),now:()=>now,priceOf:()=>null});
- const record=openRecord({adds:[]});ex.store.records.push(record);
- await ex.reconcile();now+=15000;fake.state.amt=0;fake.state.mark=0.21;await ex.reconcile();
- assert.equal(record.status,'CLOSED');assert.deepEqual(record.exits.map(e=>[e.qty,e.price]),[[100,0.205]],'no public price: the last venue mark');
- now+=150000;for(let i=0;i<5;i++){now+=15000;await ex.reconcile()}
- assert.equal(record.realized.source,'ESTIMATE');assert.equal(record.settleAttempts,4);
- const fee=(0.2+0.205)*100*record.realized.takerRate;
- assert.ok(Math.abs(record.realized.netUSD-(0.5-fee))<1e-3);assert.ok(record.realized.feeUSD<0);
- // Test trades are never settled into the totals.
- const t=openRecord({signalKey:'TEST:1',test:true,status:'CLOSED',closedAt:now});ex.store.records.push(t);await ex.reconcile();assert.equal(t.realized,undefined);
-});
 
 test('BingX fund-flow read is a signed GET with only the given parameters',async()=>{
  const {BingXTradeClient,LIVE_HOSTS}=await import('../live_clients.mjs');const seen=[];
