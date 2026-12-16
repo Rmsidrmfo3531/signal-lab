@@ -50,7 +50,7 @@ import path from 'node:path';
 import {buildStudyPool,runStrategyStudy,STUDY_DIMS} from './strategy_study.mjs';
 import {scoreScalpSetup,scalpScoreGrade,SCALP_SCORE_DEFAULTS,SCALP_SCORE_TIERS,SCALP_SCORE_TIER_MULTS} from './scalp_reversal.mjs';
 import {WHALE_ZONE_RULE} from './whale_zones.mjs';
-import {TRADER_LADDER,SCALP_MANAGEMENTS,atrPct,ladderSpacing,ladderTpPrice,shouldDelayLadderAdd,ladderHoldDeadline,ladderReserve} from './scalp_ladder.mjs';
+import {TRADER_LADDER,SCALP_MANAGEMENTS,atrPct,ladderSpacing,ladderTpPrice,shouldDelayLadderAdd,ladderHoldDeadline,ladderReserve,ladderNextAdd,ladderZoneBoost} from './scalp_ladder.mjs';
 import {SCALP_EXEC_COSTS,scalpExecConfig,scalpLiveExecConfig,scalpAdaptiveLeverage,scalpScoreTierMultiplier,scalpLadderSideMult} from './scalp_executor.mjs';
 import {memoryPeakTracker} from './memory_monitor.mjs';
 
@@ -480,7 +480,14 @@ export function ladderReplayStepper(sig,bars,opts={}){
  const planned=REPLAY_BASE_BUDGET_USD*(postCap?capped*postCap:capped);
  // Optional research cap on the full ladder, before dividing the budget among all steps.
  const budget=Math.min(planned,pos(cfg.fullMarginCapUSD)??Infinity);
- const baseSteps=cfg.steps,steps=Array.isArray(cfg.stepsBySide?.[sig.direction])?cfg.stepsBySide[sig.direction]:baseSteps;
+ const baseSteps=cfg.steps;
+ let steps=Array.isArray(cfg.stepsBySide?.[sig.direction])?cfg.stepsBySide[sig.direction]:baseSteps;
+ // 4H / 1D zone adds (long study part 2 only, opts.addZones(t) -> the coin's strong zones then, scalp_ladder.mjs strongZones):
+ // the next add goes to a strong zone between half the spacing and the spacing (ladderNextAdd) at double units taken from the
+ // last steps (ladderZoneBoost), as the executor's #ladderAdd. Unset everywhere else, so no other replay changes.
+ const ZA=typeof opts.addZones==='function'?opts.addZones:null;
+ let zoneAdds=0;
+ if(ZA)steps=[...steps];
  const unitM=budget/(baseSteps.reduce((a,b)=>a+b,0)||1);
  const fee=cfg.takerRate,line=cfg.finalLineRoePct/100/lev;
  // The line once every step is filled: the executor's #ladderFinalLine (−line % ROE on the average and the position margin,
@@ -513,6 +520,7 @@ export function ladderReplayStepper(sig,bars,opts={}){
  let heldLow=null;
  if(R){({qty,avg,lastFill,filled,margin,feeUSD,fundingUSD,realized,delays}=R);runner=R.runner?{...R.runner}:null;stopped=R.stopped?{...R.stopped}:null;
   fills=(R.fills||[]).map(f=>({...f}));delayUntil=Number(R.delayUntil)||0;heldLow=R.heldLow?{...R.heldLow}:null;
+  if(ZA&&Array.isArray(R.units)){steps=[...R.units];zoneAdds=Number(R.zoneAdds)||0}
   if(R.trailPct!=null)trailPct=Number(R.trailPct)}
  const manualCloseAt=Number(opts.manualCloseAt)>0?Number(opts.manualCloseAt):null;
  const row=(reason,exitPx,exitAt,q,extra={})=>{
@@ -521,7 +529,7 @@ export function ladderReplayStepper(sig,bars,opts={}){
   return {at,exitAt,symbol:sig.symbol,direction:sig.direction,session,grade:sig.grade??null,score:num(sig.score),source:sig.source??null,kind:sig.kind??null,
    reason,net:+(gross-feeUSD-fundingUSD).toFixed(4),feeUSD:+feeUSD.toFixed(4),fundingUSD:+fundingUSD.toFixed(4),filled,stepsPlanned:steps.length,
    budgetUSD:+budget.toFixed(4),marginUSD:+margin.toFixed(4),leverage:lev,spacingPct:sp.pct,spacingSource:sp.source,
-   holdMin:Math.round((exitAt-at)/MIN),fillTimes:fills.map(f=>f.t),runnerAt:runner?.at??null,partial:Boolean(runner),...(opts.openView===true&&runner&&Number.isFinite(runner.partialNet)?{partialNetUSD:+runner.partialNet.toFixed(4)}:{}),delays,...(trailAtrMult?{trailPct,trailSource}:{}),...extra,...(stopped?{addsStopped:{...stopped}}:{})};
+   holdMin:Math.round((exitAt-at)/MIN),fillTimes:fills.map(f=>f.t),runnerAt:runner?.at??null,partial:Boolean(runner),...(opts.openView===true&&runner&&Number.isFinite(runner.partialNet)?{partialNetUSD:+runner.partialNet.toFixed(4)}:{}),delays,...(trailAtrMult?{trailPct,trailSource}:{}),...extra,...(stopped?{addsStopped:{...stopped}}:{}),...(ZA?{zoneAdds}:{})};
  };
  // 24 h from the entry, 8 h from the last fill once every step is filled: the earlier one (the executor's #ladderHold).
  const holdCap=()=>ladderHoldDeadline({openedAt:at,maxHoldMin:cfg.maxHoldMin,fullStepMaxHoldMin:cfg.fullStepMaxHoldMin,full:filled>=steps.length,lastFillAt:fills.at(-1).t});
@@ -557,7 +565,8 @@ export function ladderReplayStepper(sig,bars,opts={}){
   const adv=dir>0?b.l:b.h,fav=dir>0?b.h:b.l;
   let addedThisBar=false;
   while(filled<steps.length&&!stopped){
-   const np=lastFill*(1-dir*sp.pct/100);
+   const nx=ZA?ladderNextAdd({direction:sig.direction,lastFill,spacingPct:sp.pct,zones:ZA(b.t)||[]}):null;
+   const np=nx?nx.level:lastFill*(1-dir*sp.pct/100);
    if(dir*(adv-np)>0)break;
    if(b.sub&&b.t<delayUntil)break;
    // The 3rd / 4th add waits on a strong adverse 5m candle: on 5-second bars the 5m candle formed so far (b.f), as the
@@ -567,6 +576,7 @@ export function ladderReplayStepper(sig,bars,opts={}){
    // Alternatives only: an add held by the gate stops the ladder here (the default "skipped step and every later one").
    if(addGate&&addGate({t:b.t,step:filled+1,entryBar:b.t<=at})===false){stopped={at:b.t,step:filled+1,skippedSteps:steps.length-filled};break}
    const px=dir*(b.o-np)<0?b.o:np;
+   if(nx?.zone){if(opts.zoneBoost!==false){const z=ladderZoneBoost(steps,filled);if(z.boost>0)steps=z.units}zoneAdds++}
    const addM=steps[filled]*unitM,addQ=addM*lev/px;
    avg=(avg*qty+px*addQ)/(qty+addQ);qty+=addQ;margin+=addM;lastFill=px;filled++;feeUSD+=px*addQ*fee;
    fills.push({t:b.t,px});addedThisBar=true;
@@ -622,7 +632,7 @@ export function ladderReplayStepper(sig,bars,opts={}){
  const state=()=>({filled,qty:runner?runner.qty:qty,avg,margin,feeUSD,fundingUSD,realized,runner:Boolean(runner),stopped:Boolean(stopped),close:last?last.c:entry,t:last?last.t:null});
  // Everything a resume (opts.resume) needs to go on from the last replayed bar (Gate 가상's checkpoint).
  const snapshot=()=>({qty,avg,lastFill,filled,margin,feeUSD,fundingUSD,realized,delays,runner:runner?{...runner}:null,stopped:stopped?{...stopped}:null,
-  fills:fills.map(f=>({...f})),delayUntil,heldLow:heldLow?{...heldLow}:null,trailPct,lastT:last?last.t:at-1,lastC:last?last.c:entry,lastSub:Boolean(last?.sub)});
+  fills:fills.map(f=>({...f})),delayUntil,heldLow:heldLow?{...heldLow}:null,trailPct,...(ZA?{units:[...steps],zoneAdds}:{}),lastT:last?last.t:at-1,lastC:last?last.c:entry,lastSub:Boolean(last?.sub)});
  return {sig,cfg,dir,at,lev,budget,unitM,steps,fee,plannedMarginUSD:unitM*steps.reduce((a,b)=>a+b,0),
   linePct:cfg.finalLineRoePct,fullLinePct:fullLinePct||cfg.finalLineRoePct,
   hasNext:()=>bars!==null&&i<bars.length,nextT:()=>bars!==null&&i<bars.length?bars[i].t:null,step,finish,state,snapshot,initial:state(),
