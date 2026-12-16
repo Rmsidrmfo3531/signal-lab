@@ -521,7 +521,7 @@ export function ladderReplayStepper(sig,bars,opts={}){
   return {at,exitAt,symbol:sig.symbol,direction:sig.direction,session,grade:sig.grade??null,score:num(sig.score),source:sig.source??null,kind:sig.kind??null,
    reason,net:+(gross-feeUSD-fundingUSD).toFixed(4),feeUSD:+feeUSD.toFixed(4),fundingUSD:+fundingUSD.toFixed(4),filled,stepsPlanned:steps.length,
    budgetUSD:+budget.toFixed(4),marginUSD:+margin.toFixed(4),leverage:lev,spacingPct:sp.pct,spacingSource:sp.source,
-   holdMin:Math.round((exitAt-at)/MIN),fillTimes:fills.map(f=>f.t),runnerAt:runner?.at??null,partial:Boolean(runner),delays,...(trailAtrMult?{trailPct,trailSource}:{}),...extra,...(stopped?{addsStopped:{...stopped}}:{})};
+   holdMin:Math.round((exitAt-at)/MIN),fillTimes:fills.map(f=>f.t),runnerAt:runner?.at??null,partial:Boolean(runner),...(opts.openView===true&&runner&&Number.isFinite(runner.partialNet)?{partialNetUSD:+runner.partialNet.toFixed(4)}:{}),delays,...(trailAtrMult?{trailPct,trailSource}:{}),...extra,...(stopped?{addsStopped:{...stopped}}:{})};
  };
  // 24 h from the entry, 8 h from the last fill once every step is filled: the earlier one (the executor's #ladderHold).
  const holdCap=()=>ladderHoldDeadline({openedAt:at,maxHoldMin:cfg.maxHoldMin,fullStepMaxHoldMin:cfg.fullStepMaxHoldMin,full:filled>=steps.length,lastFillAt:fills.at(-1).t});
@@ -584,7 +584,9 @@ export function ladderReplayStepper(sig,bars,opts={}){
    const q1=qty*pp/100;
    realized+=dir*(tp-avg)*q1;feeUSD+=tp*q1*fee;
    const be=avg*(1+dir*(2*fee+cfg.reservePct));
-   runner={qty:qty-q1,be,peak:addedThisBar?b.c:fav,at:b.t};
+   // partialNet: what the partial take made after its own entry + exit fees (the executor's scalpPartialSplit); on the row
+   // as partialNetUSD for Gate 가상 only (opts.openView), so every other replay row stays as it was.
+   runner={qty:qty-q1,be,peak:addedThisBar?b.c:fav,at:b.t,partialNet:dir*(tp-avg)*q1-(avg+tp)*q1*fee};
    // The bar's extreme came after the TP touch; a close back beyond the trail from it means the trail was hit in this bar.
    const tr=dir>0?runner.peak*(1-trailPct/100):runner.peak*(1+trailPct/100),s=dir>0?Math.max(be,tr):Math.min(be,tr);
    if(!addedThisBar&&dir*(b.c-s)<=0)return row((dir>0?s>be:s<be)?'RUNNER_TRAIL':'RUNNER_BREAKEVEN',s,b.t,runner.qty);

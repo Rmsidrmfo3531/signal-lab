@@ -662,6 +662,14 @@ export function liveScalpOpenHTML(ls,{now=Date.now()}={}){
  return `${head}<ul class="copy-list only-mob ls-open">${views.map(row).join('')}</ul>${scrollCopyTable(table,'실계좌 단타 보유 포지션')}`;
 }
 const RUNNER_SPLIT_LABEL={trail:'트레일링',breakeven:'본전청산',time:'시간청산',remainder:'잔여청산'};
+// Sung 2026-12-16 "수익 부분에 조그맣게 부분 익절로 얼마 벌었고, 러너 트레일링으로 얼마 벌었는지": the small line under 손익
+// (Gate 가상 and 실계좌 종료 거래). runnerKind: trail / breakeven / time / remainder, or a paper close reason.
+const PNL_SPLIT_RUNNER={trail:'러너 트레일링',RUNNER_TRAIL:'러너 트레일링',breakeven:'러너 본전',RUNNER_BREAKEVEN:'러너 본전',time:'러너 시간 종료',RUNNER_TIME:'러너 시간 종료'};
+export function pnlSplitSmallHTML(ps){
+ if(!ps||!fin(ps.partialUSD)||!fin(ps.runnerUSD))return '';
+ const lbl=PNL_SPLIT_RUNNER[ps.runnerKind]||'러너 나머지';
+ return `<small class="gp-pnl-split">부분 익절 <b class="${tnCls(ps.partialUSD)}">${tnMoney(ps.partialUSD)}</b> · ${lbl} <b class="${tnCls(ps.runnerUSD)}">${tnMoney(ps.runnerUSD)}</b></small>`;
+}
 /** Partial-TP vs runner vs total realized PnL line shown under close reason when partial TP1 triggered. */
 export function scalpPartialSplitHTML(x){
  const ps=x?.partialSplit;
@@ -670,12 +678,12 @@ export function scalpPartialSplitHTML(x){
  return `<small class="ls-close-split">반익절 <b class="${tnCls(ps.partialUSD)}">${tnMoney(ps.partialUSD)}</b> · ${runnerLbl} <b class="${tnCls(ps.runnerUSD)}">${tnMoney(ps.runnerUSD)}</b> · 총 <b class="${tnCls(ps.totalUSD)}">${tnMoney(ps.totalUSD)}</b></small>`;
 }
 /** A live scalp close in 최근 종료: adds with the final ladder step, close reason, partial/runner split, and concise entry reason. */
-export function liveScalpCloseHTML(x,S={}){
+export function liveScalpCloseHTML(x,S={},{split=true}={}){
  const L=x?.ladder,step=L&&Array.isArray(L.units)&&fin(L.filled)?`${Number(L.filled)}/${L.units.length} 단계`:'';
  const adds=fin(x?.adds)?Number(x.adds):L&&fin(L.filled)?Math.max(0,Number(L.filled)-1):0;
  const info=x?.closeReason?reasonInfo(x.closeReason,S):null,label=x?.closeReasonKo||info?.label||x?.closeReason||'';
  const why=label?(info?tipHTML(label,info.desc,`rz rz-c-${info.cat}`):esc(label)):'';
- const splitNote=scalpPartialSplitHTML(x);
+ const splitNote=split?scalpPartialSplitHTML(x):'';
  const entryWhy=scalpEntrySummaryText(x);
  return `<span class="ls-close"><span class="ls-close-step">추매 ${esc(adds)}회${step?` · 최종 ${esc(step)}`:''}</span>${why?`<span class="ls-close-why">${why}</span>`:''}${splitNote}${entryWhy?`<small class="ls-close-entry">진입 · ${esc(entryWhy)}</small>`:''}</span>`;
 }
@@ -883,7 +891,7 @@ export function copyHTML(c){
  };
  const lsS=c.liveScalp?.settings||{};
  const scalpCloseBadge=x=>isScalp(x)?scalpScoreBadgeHTML(x.scalpScore??x.score,lsS):'';
- const done=x=>`<li class="${isMan(x)?'vp-manual':''}"><span class="muted">${when(x.closedAt)}</span>${symTag(x.symbol)}${manBadge(x)}${scalpCloseBadge(x)}${side(x.direction)}${isScalp(x)?liveScalpCloseHTML(x,lsS):`<span>추매 ${esc(x.adds||0)}회</span>`}<span class="muted">${held(x.openedAt,x.closedAt)}</span>${x.theirPnlUSD!=null?`<small>트레이더 ${money(x.theirPnlUSD)}</small>`:''}${settlement(x)}<b class="${cls(netOf(x))} end">${result(x)}${netDetail(x,money)}</b>${manualMemo(x)}</li>`;
+ const done=x=>`<li class="${isMan(x)?'vp-manual':''}"><span class="muted">${when(x.closedAt)}</span>${symTag(x.symbol)}${manBadge(x)}${scalpCloseBadge(x)}${side(x.direction)}${isScalp(x)?liveScalpCloseHTML(x,lsS,{split:false}):`<span>추매 ${esc(x.adds||0)}회</span>`}<span class="muted">${held(x.openedAt,x.closedAt)}</span>${x.theirPnlUSD!=null?`<small>트레이더 ${money(x.theirPnlUSD)}</small>`:''}${settlement(x)}<b class="${cls(netOf(x))} end">${result(x)}${netDetail(x,money)}</b>${isScalp(x)?pnlSplitSmallHTML(x.partialSplit):''}${manualMemo(x)}</li>`;
  // Entry failures and skips under the closes (user 2026-11-17 "코인 종목 / 롱,숏 / 진입 실패 이유"), 10 per page.
  const notesAll=(c.events||[]).filter(e=>['SKIPPED','ADD_SKIPPED','ERROR','STOP_NOT_SET','LATE_ENTRY','MANUAL_PROTECT_HOLD','MANUAL_ON_LANE','MANUAL_LINKED','MANUAL_RELEASED'].includes(e.type));
  // Collapsed by default, 5 per page (user 2026-11-18 "진입 실패·건너뜀 부분 너무 차지하는 비율이 크다").
@@ -898,7 +906,7 @@ export function copyHTML(c){
  const hasTheir=shown.some(x=>x.theirPnlUSD!=null);
  // Fits the panel without sideways scrolling (user 2026-12-01 "한눈에 보이도록 해줘 끝부분이 잘려있어"): fixed layout,
  // wrapping cells, no 트레이더 손익 column when no row has one.
- const closedTable=`<table class="copy-table only-desk closed-fit"><thead><tr><th>종료</th><th>종목</th><th>방향</th><th>추매 · 사유</th><th>보유 시간</th>${hasTheir?'<th class="num">트레이더 손익</th>':''}<th class="num">내 손익 <small>(수수료 포함)</small></th></tr></thead><tbody>${shown.map(x=>`<tr class="${isMan(x)?'vp-manual':''}"><td class="muted">${when(x.closedAt)}</td><td>${symTag(x.symbol)} ${manBadge(x)}${scalpCloseBadge(x)?` ${scalpCloseBadge(x)}`:''}${manualMemo(x)}</td><td>${side(x.direction)}</td><td class="${isScalp(x)?'ls-close-cell':'num'}">${isScalp(x)?liveScalpCloseHTML(x,lsS):`${esc(x.adds||0)}회`}</td><td class="muted">${held(x.openedAt,x.closedAt)}</td>${hasTheir?`<td class="num">${x.theirPnlUSD!=null?money(x.theirPnlUSD):'—'}</td>`:''}<td class="num"><b class="${cls(netOf(x))}">${result(x)}</b>${netDetail(x,money)}${settlement(x)?`<br>${settlement(x)}`:''}</td></tr>`).join('')}</tbody></table>`;
+ const closedTable=`<table class="copy-table only-desk closed-fit"><thead><tr><th>종료</th><th>종목</th><th>방향</th><th>추매 · 사유</th><th>보유 시간</th>${hasTheir?'<th class="num">트레이더 손익</th>':''}<th class="num">내 손익 <small>(수수료 포함)</small></th></tr></thead><tbody>${shown.map(x=>`<tr class="${isMan(x)?'vp-manual':''}"><td class="muted">${when(x.closedAt)}</td><td>${symTag(x.symbol)} ${manBadge(x)}${scalpCloseBadge(x)?` ${scalpCloseBadge(x)}`:''}${manualMemo(x)}</td><td>${side(x.direction)}</td><td class="${isScalp(x)?'ls-close-cell':'num'}">${isScalp(x)?liveScalpCloseHTML(x,lsS,{split:false}):`${esc(x.adds||0)}회`}</td><td class="muted">${held(x.openedAt,x.closedAt)}</td>${hasTheir?`<td class="num">${x.theirPnlUSD!=null?money(x.theirPnlUSD):'—'}</td>`:''}<td class="num"><b class="${cls(netOf(x))}">${result(x)}</b>${netDetail(x,money)}${isScalp(x)?pnlSplitSmallHTML(x.partialSplit):''}${settlement(x)?`<br>${settlement(x)}`:''}</td></tr>`).join('')}</tbody></table>`;
  // One time stamp per panel: the real-account page's (3 s refresh); the testnet page has its header time.
  const fresh=open.map(p=>p.markAt).filter(Boolean),updated=Math.max(f?.at||0,Number(c.venuePositionsAt)||0,...fresh);
  const deferredNote=c.deferredEntries>0?`<p class="copy-stamp">⏳ 업데이트 대기 중인 카피 신호 ${esc(c.deferredEntries)}건 (재시작 직후 처리)</p>`:'';

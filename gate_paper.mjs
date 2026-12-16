@@ -10,6 +10,7 @@ import path from 'node:path';
 import {ladderReplayConfig,selectReplaySignals,normalizeBars,replayCapitalUSD,runExposureReplay,curveDays,curveDrawdownUSD,atr1hFromBars} from './daily_backtest.mjs';
 import {eligibleGateSignals} from './gate_risk_replay.mjs';
 import {scoreScalpSetup} from './scalp_reversal.mjs';
+import {ladderTpPrice} from './scalp_ladder.mjs';
 import {paperAlertEvents,paperAlertTexts,paperSummaryText} from './gate_paper_alerts.mjs';
 
 export const GATE_PAPER_VERSION=1;
@@ -177,9 +178,11 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
  const days=curveDays(curve,C0,kstDay(startedAt),kstDay(Math.max(end,now)-1)).map(d=>({day:d.day,pnlUSD:usd(d.changeUSD),pnlKRW:krw(d.changeUSD),pct:d.pct}));
  const dd=curveDrawdownUSD(curve,C0);
  let peak=C0,mddPct=0;for(const p of curve){if(p.eq>peak)peak=p.eq;const x=(p.eq-peak)/peak*100;if(x<mddPct)mddPct=x}
+ // 부분 익절 / 러너 (Sung 2026-12-16): the partial take's net and the rest of the trade, at the paper capital.
+ const partSplit=r=>{const p=paperPartialNetUSD(r,cfg,rates.get(r.symbol));if(p===null)return {};const pu=usd(p);return {partialUSD:pu,runnerUSD:r2(usd(r.net)-pu)}};
  const trade=r=>({symbol:r.symbol,direction:r.direction,at:r.at,exitAt:r.open?null:r.exitAt,reason:r.reason,grade:r.grade,score:r.score,
   steps:`${r.filled}/${r.stepsPlanned}`,marginUSD:usd(r.marginUSD),pnlUSD:usd(r.net),pnlKRW:krw(r.net),feeUSD:usd(r.feeUSD),fundingUSD:usd(r.fundingUSD),leverage:r.leverage,holdMin:r.holdMin,
-  kind:r.kind??null,adds:Math.max(0,(Number(r.filled)||1)-1)});
+  kind:r.kind??null,adds:Math.max(0,(Number(r.filled)||1)-1),...partSplit(r)});
  // 보유 중 card (the testnet card's cells): prices as replayed, money and quantity at the paper capital.
  const openCard=r=>{
   const v=r.openView;if(!v)return trade(r);
@@ -448,4 +451,19 @@ export class GatePaperAccount{
    lastCheckAt:s.lastCheckAt??null,
    basis:'Gate 본넷 공개 시세 · 실계좌 Gate 단타와 같은 신호·조건 · 신호 봉이 닫힌 직후 5분봉 시가 체결 가정 · 보유 중엔 5초마다 Gate 표시가격으로 익절·추매·손절선 판단 · 실제 주문 없음'};
  }
+}
+
+/** What a closed paper trade's partial take made, after its own entry + exit fees (null: no partial take). New rows carry it
+ * (partialNetUSD); rows from before 2026-12-16 get it from the same TP arithmetic: the partial takes partialPct % of the
+ * position (marginUSD x leverage) at the TP price, a fixed ratio of the average. */
+export function paperPartialNetUSD(r,cfg,rate){
+ if(!r||r.partial!==true)return null;
+ if(r.partialNetUSD!=null&&Number.isFinite(Number(r.partialNetUSD)))return Number(r.partialNetUSD);
+ const pp=Number(cfg?.partialPct)||0,lev=Number(r.leverage),m=Number(r.marginUSD);
+ const fee=Number(rate)>0?Number(rate):Number(cfg?.takerRate);
+ if(!(pp>0&&pp<100&&lev>0&&m>0&&fee>=0))return null;
+ const ratio=ladderTpPrice({direction:r.direction,avg:1,takerRate:fee,tpNetPct:cfg?.tpNetPct,reservePct:cfg?.reservePct});
+ if(!(ratio>0))return null;
+ const notional=m*lev*pp/100,dir=r.direction==='SHORT'?-1:1;
+ return dir*(ratio-1)*notional-(1+ratio)*notional*fee;
 }

@@ -1636,3 +1636,7 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 .tn-close-actions.gp-foot{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-top:10px}
 .tn-close-actions.gp-foot>small{flex:1 1 220px;min-width:0;line-height:1.5}
 .tn-close-actions.gp-foot>button{flex:0 0 auto;margin-left:auto}
+/* 종료된 거래 손익 아래: 부분 익절 / 러너 금액 (Gate 가상·실계좌) */
+.gp-pnl-split{display:block;margin-top:2px;font-size:11px;line-height:1.35;color:var(--muted);font-weight:400;white-space:nowrap;font-variant-numeric:tabular-nums}
+.gp-pnl-split b{font-weight:600}
+.copy-list .gp-pnl-split{flex-basis:100%;text-align:right;white-space:normal}

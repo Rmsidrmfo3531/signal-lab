@@ -7,7 +7,7 @@
 // Sung 2026-12-14 "이런식으로 보유중인 것도 자세하게 알려줘야지" (the testnet 보유 중 card): each paper position is the testnet
 // scalp card (첫 진입가·평균 진입가·현재가·수량·미실현·증거금·실현·추매·익절·다음 추매·진입 이유) plus the last line, and its 전량 청산
 // closes the PAPER position only (/api/gate/paper/close; never the testnet or the real-account close).
-import {pnlCalendarHTML,TN_BADGE,scalpPositionCardHTML} from './live_control.js';
+import {pnlCalendarHTML,TN_BADGE,scalpPositionCardHTML,pnlSplitSmallHTML} from './live_control.js';
 
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fin=v=>v!==null&&v!==''&&Number.isFinite(Number(v));
@@ -141,7 +141,8 @@ const scoreBadge=t=>{if(!fin(t.score)&&!t.grade)return '';const g=t.grade||'';co
  return ` <span class="vp-badge tn-scalp-score${gc}">${fin(t.score)?esc(t.score)+'점':''}${g?`${fin(t.score)?' ':''}${esc(g)}급`:''}</span>`};
 const addsCell=t=>{const a=fin(t.adds)?Number(t.adds):null;return a===null?'—':a>0?`<b>${a}회</b>`:'<span class="muted">0회</span>'};
 const reasonText=t=>esc(REASON_KO[t.reason]||t.reason||'');
-const pnlCell=t=>`<b class="${cls(t.pnlUSD)}">${money(t.pnlUSD)}</b><small class="gp-won">${wonSigned(t.pnlKRW)}</small>`;
+const paperSplit=t=>pnlSplitSmallHTML(fin(t.partialUSD)&&fin(t.runnerUSD)?{partialUSD:t.partialUSD,runnerUSD:t.runnerUSD,runnerKind:t.reason}:null);
+const pnlCell=t=>`<b class="${cls(t.pnlUSD)}">${money(t.pnlUSD)}</b><small class="gp-won">${wonSigned(t.pnlKRW)}</small>${paperSplit(t)}`;
 const feeNote=t=>`<small class="ls-close-entry">수수료 ${usd(t.feeUSD)}${fin(t.fundingUSD)&&Number(t.fundingUSD)!==0?' · 펀딩 '+usd(t.fundingUSD):''}${t.steps?` · ${esc(t.steps)}단계`:''}</small>`;
 
 /** 종료된 거래: the 테스트넷 - BingX table (desktop) and list (phone), 10 per page, no delete button. */
@@ -150,7 +151,7 @@ export function paperClosedHTML(closed,{page=gpPage}={}){
  const pages=Math.max(1,Math.ceil(closed.length/PAGE_SIZE)),p=Math.min(Math.max(0,page|0),pages-1),shown=closed.slice(p*PAGE_SIZE,p*PAGE_SIZE+PAGE_SIZE);
  const tag=t=>`${TN_BADGE.scalp}${scoreBadge(t)}`;
  const table=`<div class="copy-table-scroll" role="region" aria-label="가상 Gate 종료 거래" tabindex="0"><table class="copy-table only-desk"><thead><tr><th>시작</th><th>종료</th><th>구분</th><th>종목</th><th>방향</th><th>보유</th><th>배율</th><th class="num">증거금</th><th class="num">추매</th><th>사유</th><th class="num">손익</th></tr></thead><tbody>${shown.map(t=>`<tr class="tn-scalp"><td class="muted">${when(t.at)}</td><td class="muted">${when(t.exitAt)}</td><td>${tag(t)}</td><td><b>${esc(t.symbol)}</b></td><td>${side(t.direction)}</td><td class="muted">${held(t.at,t.exitAt)}</td><td>${fin(t.leverage)?esc(t.leverage)+'배':'—'}</td><td class="num">${usd(t.marginUSD)}</td><td class="num">${addsCell(t)}</td><td class="tn-reason">${reasonText(t)}${feeNote(t)}</td><td class="num">${pnlCell(t)}</td></tr>`).join('')}</tbody></table></div>`;
- const list=`<ul class="copy-list only-mob">${shown.map(t=>`<li class="tn-scalp"><span class="muted">${when(t.at)} → ${when(t.exitAt)}</span><b>${esc(t.symbol)}</b>${tag(t)}${side(t.direction)}<span>${reasonText(t)}</span><span class="muted">${held(t.at,t.exitAt)}</span><span>${fin(t.leverage)?esc(t.leverage)+'배':'—'}</span><span>추매 ${fin(t.adds)?esc(t.adds):'—'}회</span><small>증거금 ${usd(t.marginUSD)}</small><b class="${cls(t.pnlUSD)} end">${money(t.pnlUSD)}</b></li>`).join('')}</ul>`;
+ const list=`<ul class="copy-list only-mob">${shown.map(t=>`<li class="tn-scalp"><span class="muted">${when(t.at)} → ${when(t.exitAt)}</span><b>${esc(t.symbol)}</b>${tag(t)}${side(t.direction)}<span>${reasonText(t)}</span><span class="muted">${held(t.at,t.exitAt)}</span><span>${fin(t.leverage)?esc(t.leverage)+'배':'—'}</span><span>추매 ${fin(t.adds)?esc(t.adds):'—'}회</span><small>증거금 ${usd(t.marginUSD)}</small><b class="${cls(t.pnlUSD)} end">${money(t.pnlUSD)}</b>${paperSplit(t)}</li>`).join('')}</ul>`;
  const pager=pages>1?`<div class="copy-pager"><button type="button" class="outline-btn small" data-gp-page="-1"${p===0?' disabled':''}>‹ 이전</button><span class="muted">총 ${closed.length}건 · ${p+1} / ${pages}쪽</span><button type="button" class="outline-btn small" data-gp-page="1"${p>=pages-1?' disabled':''}>다음 ›</button></div>`:'';
  return list+table+pager;
 }
