@@ -1776,7 +1776,7 @@ test('pump alert: a coin BingX does not list is skipped with a recorded reason; 
   const r=await ex.pumpAlert({...ALERT_DOWN,symbol:'NVDAUSDT'});
   assert.equal(r.reason,'PUMP_NOT_ON_BINGX');assert.equal(placed(v,'MARKET').length,0);
   const s=ex.store.skips.at(-1);assert.deepEqual([s.symbol,s.reason,s.trigger],['NVDAUSDT','PUMP_NOT_ON_BINGX','PUMP_ALERT']);
-  assert.equal(scalpReasonKo('PUMP_NOT_ON_BINGX'),'BingX에 없는 종목')}
+  assert.equal(scalpReasonKo('PUMP_NOT_ON_BINGX'),'거래소에 없는 종목')}
  {const NC={...SOL,symbol:'NVDAUSDT',venueSymbol:'NCSKNVDA2USD-USDT'};
   const {v,ex}=pumpMake({contracts:new Map([['SOLUSDT',SOL],['BTCUSDT',BTC_C],['NVDAUSDT',NC]])});ex.arm();
   assert.equal((await ex.pumpAlert({...ALERT_DOWN,symbol:'NVDAUSDT'})).reason,'PUMP_NOT_ON_BINGX');assert.equal(placed(v,'MARKET').length,0)}
