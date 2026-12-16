@@ -127,7 +127,7 @@ test('5-second checks: an add fills at the mark when it reaches the add level; t
  assert.equal(q.filled,2,'held while the 5m candle so far is a strong adverse one');
  assert.ok(q.addWaitUntil>f.now-30*S&&q.addWaitUntil<=f.now+30*S,'the wait and its retry time are on the position');assert.ok(q.addDelays>=1);
  const {crossText}=await import('../public/gate_virtual_ui.js');
- assert.match(crossText({...q,liveCross:'ADD'},f.now),/추매 대기 \(실계좌와 같은 규칙\) · 30초마다 다시 확인/);
+ assert.match(crossText({...q,liveCross:'ADD'},f.now),/추매 대기 \(실계좌와 같은 규칙\) · 5초마다 다시 확인/);
  assert.equal(crossText({...q,addWaitUntil:null,liveCross:'ADD'},f.now),'현재가가 다음 추매가에 닿음 · 5초 안에 반영');
  // It is tried again after 30 s; the price back above the 3rd level by then keeps it at 2.
  await loop(f,a,b2+60*S,()=>lvl3*1.01);
@@ -280,4 +280,10 @@ test('held positions whose prices stop just before a new entry still count for t
  assert.match(paperAlertText(v[0]),/DDDUSDT 롱 진입 취소/);assert.match(paperAlertText(v[0]),/실제 주문 없음/);
  // A close is still a close, not a correction.
  assert.equal(paperAlertEvents({open:{[k]:{filled:1}},closed:[]},{positions:[],recent:[{symbol:'DDDUSDT',direction:'LONG',at:end,exitAt:end+H,pnlUSD:1}]}).events[0].type,'CLOSE');
+});
+
+test('add-delay recheck is 5 s for the Gate real account and 가상 Gate (Sung 2026-12-16 "둘 다 5초로")', async () => {
+ const {scalpGateExecConfig}=await import('../gateio_scalp_adapter.mjs');
+ assert.equal(scalpGateExecConfig({SCALP_GATE_MODE:'LIVE'}).ladderDelayMs,5000);
+ assert.equal(scalpGateExecConfig({SCALP_GATE_MODE:'LIVE',SCALP_LADDER_DELAY_MS:'30000'}).ladderDelayMs,30000,'still settable');
 });

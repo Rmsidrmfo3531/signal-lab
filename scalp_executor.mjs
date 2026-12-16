@@ -529,7 +529,8 @@ export function scalpExecConfig(env=process.env){
   // Delay 2nd/3rd/4th ladder adds by 30s when 5m candle is an adverse marubozu (>65% body) or real-time CVD explodes against us.
   ladderDelayAdverse:!['off','false','0','no'].includes(String(env.SCALP_LADDER_DELAY_ADVERSE??'on').trim().toLowerCase()),
   ladderDelayMinStep:n('SCALP_LADDER_DELAY_MIN_STEP',2,2,4),
-  ladderDelayMs:n('SCALP_LADDER_DELAY_MS',30000,5000,180000),
+  // 5 s since 2026-12-16 (Sung "둘 다 5초로": the Gate real account and 가상 Gate; was 30 s, never tested as a length).
+  ladderDelayMs:n('SCALP_LADDER_DELAY_MS',5000,5000,180000),
   // 4H/1H high sweep + RSI(14) bearish divergence (TESTNET separate category SWEEP_DIV; never on LIVE).
   sweepDivTrade:!['off','false','0','no'].includes(String(env.SCALP_SWEEP_DIV??'on').trim().toLowerCase()),
   sweepDivTiers:(String(env.SCALP_SWEEP_DIV_TIERS||'TOP,STRONG,VALID').split(',').map(s=>s.trim().toUpperCase()).filter(Boolean)),
@@ -4431,7 +4432,7 @@ export class ScalpExecutor{
    const latestBar=Array.isArray(bars5m)&&bars5m.length?bars5m[bars5m.length-1]:null;
    const chk=shouldDelayLadderAdd({direction:p.direction,filled:L.filled,bar:latestBar,orderflow:ofSnap,minStep:delayMinStep});
    if(chk.delay){
-    L.lastReason='LADDER_ADD_DELAYED';L.lastDetail=chk.detail;L.retryAfterAt=nowTs+(Number(this.config.ladderDelayMs)||30000);
+    L.lastReason='LADDER_ADD_DELAYED';L.lastDetail=chk.detail;L.retryAfterAt=nowTs+(Number(this.config.ladderDelayMs)||5000);
     return;
    }
   }
@@ -5540,7 +5541,7 @@ export class ScalpExecutor{
     ladderShortSizeMult:this.execMode==='LIVE'?scalpLadderSideMult(c,'SHORT'):1,ladderSpacingMinPct:c.ladderSpacingMinPct??TRADER_LADDER.spacingMinPct,ladderSpacingAtrMult:c.ladderSpacingAtrMult??TRADER_LADDER.spacingAtrMult,
     ladderTpNetPct:c.ladderTpNetPct??TRADER_LADDER.tpNetPct,pumpLadderTpNetPct:c.pumpLadderTpNetPct??2,ladderMaxHoldMin:c.ladderMaxHoldMin??TRADER_LADDER.maxHoldMin,ladderMaxHoldHours:+((c.ladderMaxHoldMin??TRADER_LADDER.maxHoldMin)/60).toFixed(1),
     ladderFullStepMaxHoldHours:+((c.ladderFullStepMaxHoldMin??TRADER_LADDER.fullStepMaxHoldMin)/60).toFixed(1),euShortMinScore:Number(c.euShortMinScore)||0,
-    shortMinMovePct:Number(c.shortMinMovePct)||0,crimeGuardMode:c.crimeGuardMode??'off',crimeGuardMinScore:Number(c.crimeGuardMinScore)||75,ladderDelayMinStep:Number(c.ladderDelayMinStep??(this.execMode==='LIVE'?3:2)),
+    shortMinMovePct:Number(c.shortMinMovePct)||0,crimeGuardMode:c.crimeGuardMode??'off',crimeGuardMinScore:Number(c.crimeGuardMinScore)||75,ladderDelayMinStep:Number(c.ladderDelayMinStep??(this.execMode==='LIVE'?3:2)),ladderDelayMs:Number(c.ladderDelayMs)||5000,
     ladderFinalLineRoePct:c.emergencyStopRoePct??75,ladderFullStepFinalLineRoePct:c.ladderFullStepFinalLineRoePct??(this.execMode==='LIVE'?(c.emergencyStopRoePct??75):TRADER_LADDER.fullStepFinalLineRoePct),ladderZoneTouchPct:TRADER_LADDER.zoneTouchPct,ladderZoneMinRejections:TRADER_LADDER.zoneMinRejections,ladderZoneBoost:TRADER_LADDER.zoneBoost,ladderSource:{...TRADER_LADDER.source}},
    pumpWatch:[...this.pumpWatch.values()].map(w=>({symbol:w.symbol,direction:w.direction,until:w.until,tries:w.tries,lastReason:w.lastReason??null})),
    pumpQuickQueue:[...this.quickQueue.values()].map(q=>({symbol:q.symbol,direction:q.direction,alertAt:q.alertAt})),

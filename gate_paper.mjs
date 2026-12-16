@@ -158,7 +158,7 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
  // 전량 청산 on the page (manualCloses: key -> press time): that paper trade closes at the next check (5-second mark, or the
  // next 5m open without one), nothing else.
  const run=runExposureReplay(usable,null,cfg,{rule:{dayStopPct},capitalUSD:C0,now,barsFor:s=>barsOf(s.symbol),seed:cut,cutAt,heldOpenRows:true,compound,
-  configForSignal:sig=>{const mc=Number(manualCloses?.[paperPositionKey(sig)]);return {...cfg,takerRate:rates.get(sig.symbol),openView:true,ladderDelayMs:Number(config?.ladderDelayMs)||30000,...(mc>0?{manualCloseAt:mc}:{})}}});
+  configForSignal:sig=>{const mc=Number(manualCloses?.[paperPositionKey(sig)]);return {...cfg,takerRate:rates.get(sig.symbol),openView:true,ladderDelayMs:Number(config?.ladderDelayMs)||5000,...(mc>0?{manualCloseAt:mc}:{})}}});
  const usd=v=>r2(v*k),krw=v=>r0(v*k*krwPerUsd);
  const keyOfRow=r=>paperPositionKey(r);
  const old=Array.isArray(frozen?.rows)?frozen.rows:[];

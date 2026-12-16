@@ -562,7 +562,7 @@ export function ladderReplayStepper(sig,bars,opts={}){
    if(b.sub&&b.t<delayUntil)break;
    // The 3rd / 4th add waits on a strong adverse 5m candle: on 5-second bars the 5m candle formed so far (b.f), as the
    // executor reads the latest Gate 5m candle at that moment.
-   if(cfg.delayAdverse&&shouldDelayLadderAdd({direction:sig.direction,filled,bar:b.sub&&b.f?b.f:b,minStep:cfg.delayMinStep}).delay){delays++;if(b.sub)delayUntil=b.t+(pos(cfg.ladderDelayMs)??30000);break}
+   if(cfg.delayAdverse&&shouldDelayLadderAdd({direction:sig.direction,filled,bar:b.sub&&b.f?b.f:b,minStep:cfg.delayMinStep}).delay){delays++;if(b.sub)delayUntil=b.t+(pos(cfg.ladderDelayMs)??5000);break}
    if(heldLow&&HS.mode!=='close'){stopped={at:b.t,step:filled+1,skippedSteps:steps.length-filled,heldScore:heldLow.score};break}
    // Alternatives only: an add held by the gate stops the ladder here (the default "skipped step and every later one").
    if(addGate&&addGate({t:b.t,step:filled+1,entryBar:b.t<=at})===false){stopped={at:b.t,step:filled+1,skippedSteps:steps.length-filled};break}

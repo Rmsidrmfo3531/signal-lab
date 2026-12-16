@@ -116,7 +116,7 @@ const CROSS_KO={TP:'현재가가 익절가에 닿음 · 5초 안에 반영',ADD:
 // real account's rule: body over 65% and range 0.5% or more against the position) says so, with its 30-second retry.
 export function crossText(t,now=Date.now()){
  if(t?.liveCross==='ADD'&&fin(t.addWaitUntil)&&Number(t.addWaitUntil)>now-6000)
-  return '현재가가 다음 추매가에 닿음 · 5분봉이 반대로 강하게 움직이는 중이라 추매 대기 (실계좌와 같은 규칙) · 30초마다 다시 확인';
+  return '현재가가 다음 추매가에 닿음 · 5분봉이 반대로 강하게 움직이는 중이라 추매 대기 (실계좌와 같은 규칙) · 5초마다 다시 확인';
  return CROSS_KO[t?.liveCross]||'';
 }
 
