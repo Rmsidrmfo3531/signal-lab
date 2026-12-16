@@ -41,6 +41,20 @@ export function gateScalpFiles(){
 }
 
 export const GATE_LIVE_STABLE=Object.freeze({ladderMaxHoldMin:960,ladderTrailPct:0.3,ladderPartialPct:20});
+/** 최고 조합 on the real account (Sung 2026-12-16 12:33 KST "최고 조합만 넣어", after the 2-year long study: +1,342% / DD −45% /
+ * worst day −16% vs +1,008% / −53% / −19%, better in both years; with the 10% day stop +1,185% vs +889%): first entry 2x
+ * (steps 4·2·4·6), final line −60% once all 4 steps are filled, 3 h after the 4th step, at most 6 h. Short stays 0.5x and the
+ * 20% / 60% / 3-at-once limits, the day stop and cross two-way mode are unchanged. New entries only: an open ladder keeps
+ * the steps, hold caps and final line it was planned with (its ladder record). */
+export const GATE_LIVE_BEST=Object.freeze({ladderSteps:Object.freeze([4,2,4,6]),ladderFullStepFinalLineRoePct:60,ladderFullStepMaxHoldMin:180,ladderMaxHoldMin:360});
+/** The config the real-account executor runs with: scalpGateExecConfig's plus GATE_LIVE_BEST on LIVE. Studies, the paper
+ * account and the replays keep scalpGateExecConfig's (the stable package) as their baseline, so a running study is not
+ * changed. SCALP_GATE_BEST_COMBO=off goes back to the stable combination. */
+export function gateLiveRunConfig(cfg,env=process.env){
+ if(cfg?.mode!=='LIVE'||String(env?.SCALP_GATE_BEST_COMBO??'').trim().toLowerCase()==='off')return cfg;
+ return {...cfg,ladderSteps:[...GATE_LIVE_BEST.ladderSteps],ladderFullStepFinalLineRoePct:GATE_LIVE_BEST.ladderFullStepFinalLineRoePct,
+  ladderFullStepMaxHoldMin:GATE_LIVE_BEST.ladderFullStepMaxHoldMin,ladderMaxHoldMin:GATE_LIVE_BEST.ladderMaxHoldMin,bestCombo:true};
+}
 
 /** Dedicated opt-in Gate.io scalp config (default OFF).
  * LIVE requires BOTH SCALP_GATE_MODE=LIVE AND SCALP_GATE_CONFIRM=REAL_MONEY_SCALP. TESTNET was removed (2026-12-11): it now
