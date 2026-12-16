@@ -9,7 +9,7 @@ import {gateDailyRead,gateIncomeRows,gateDayBreakdown,GATE_CLOSE_EVENTS} from '.
 import {GateManualLedger} from './gate_manual_ledger.mjs';
 import {buildBingxMarketList,REAL_CHART_INTERVALS} from './real_manual_trade.mjs';
 import {ScalpExecutor,scalpLiveExecConfig} from './scalp_executor.mjs';
-import {GateScalpAdapter,scalpGateExecConfig,gateScalpFiles} from './gateio_scalp_adapter.mjs';
+import {GateScalpAdapter,scalpGateExecConfig,gateScalpFiles,gateLiveRunConfig} from './gateio_scalp_adapter.mjs';
 import {scalpEventText} from './scalp_telegram.mjs';
 import {scalpReportFiles,scalpLatencyReport} from './scalp_journal.mjs';
 import {randomUUID,randomBytes,timingSafeEqual} from 'node:crypto';
@@ -412,7 +412,8 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
   // Binance-listed coins. Prices, books and orders stay on Gate.io.
   // Coins only on the real account (the testnet-only stock / index perpetuals were removed with the Gate.io testnet).
   const gateIsTradfi=()=>false;
-  scalpGateExec=new ScalpExecutor({config:SCALP_GATE_EXEC,client:gateAdapter,
+  // 최고 조합 on the real account only (Sung 2026-12-16 "최고 조합만 넣어"); the studies and the paper keep SCALP_GATE_EXEC.
+  scalpGateExec=new ScalpExecutor({config:gateLiveRunConfig(SCALP_GATE_EXEC),client:gateAdapter,
    // The real account's own files (gateScalpFiles); the old testnet files are never read.
    ...gateScalpFiles(SCALP_GATE_EXEC.mode),
    // 박스 리테스트 never applied to Gate.io (its scanner ran only with the BingX testnet scalp, now removed).
