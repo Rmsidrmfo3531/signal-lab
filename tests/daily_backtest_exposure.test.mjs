@@ -408,3 +408,23 @@ test('v7 report: every v6 value, the Telegram digest (byte for byte) and every r
     assert.match(x.budget.reserveRiskUSD, /남은 예약 추매 포함/);
   }
 });
+
+test('compound (Gate 가상, user 2026-12-16 "복리로 바꿔"): the next entry is sized on capital + closed PnL; off = fixed; a trade resumed from a cut keeps its size', () => {
+  const win = t0 => flatFrom([bar(t0, 100, 100.05, 99.95, 100), bar(t0 + B, 100, 103, 99.9, 102.5)], t0 + 2 * B, 102.5, 12 * 30);
+  const bars = new Map(Object.entries({AUSDT: win(T0), BUSDT: flat(T0 + 3 * H)}));
+  const list = [sig('AUSDT', 'LONG', T0), sig('BUSDT', 'LONG', T0 + 3 * H)];
+  const go = opts => runExposureReplay(list, bars, live(), {capitalUSD: C, now: NOW, ...opts});
+  const fixed = go({}), comp = go({compound: true});
+  const [a, b] = comp.rows;
+  assert.ok(a.net > 0, 'the first trade wins');
+  near(fixed.rows[1].budgetUSD, 100, 'off: fixed budget');
+  near(a.budgetUSD, 100, 'nothing closed before the first entry');
+  near(b.budgetUSD, 100 * (C + a.net) / C, 'second entry sized on capital + closed PnL', 1e-3);
+  // Cut while BUSDT is held, then resume: the same rows (its size rides on the saved signal).
+  const cutAt = T0 + 5 * H, first = go({compound: true, cutAt});
+  assert.ok(first.cut.open.some(o => o.sig.symbol === 'BUSDT' && o.sig.compoundScale > 1), 'the held trade keeps its factor in the cut');
+  const resumed = runExposureReplay([], bars, live(), {capitalUSD: C, now: NOW, compound: true, seed: first.cut});
+  const got = resumed.rows.find(r => r.symbol === 'BUSDT');
+  near(got.budgetUSD, b.budgetUSD, 'resumed size');
+  near(got.net, b.net, 'resumed net');
+});
