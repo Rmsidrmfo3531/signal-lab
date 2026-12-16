@@ -1,7 +1,7 @@
 // Per-symbol Derivatives Orderflow & Estimated Liquidation Map engine.
 // Primary: Binance Futures public API (deepest global liquidity; works directly in KR/EU/Asia).
 // Automatic fallback: Gate.io Futures contract_stats (exact 5m taker buy/sell, OI, L/S, real liquidations)
-// and BingX Swap public endpoints (covers BingX-only altcoins & geo-restricted environments).
+// (Gate.io covers coins not on Binance and Binance-restricted hosts; BingX was retired 2026-12-16).
 
 import {
   FIRECHART_RANGES,
@@ -35,11 +35,6 @@ export function gateContractFor(symbol) {
   if (base === '1000BONK') return 'BONK_USDT';
   if (base === '1000LUNC') return 'LUNC_USDT';
   return `${base}_USDT`;
-}
-
-export function bingxSymbolFor(symbol) {
-  const s = normalizeOrderflowSymbol(symbol);
-  return `${s.slice(0, -4)}-USDT`;
 }
 
 const num = (v, fb = 0) => {
@@ -731,57 +726,6 @@ async function fetchFromGate(symbol, interval, limit, { fetcher, gateBase }) {
   });
 }
 
-async function fetchFromBingX(symbol, interval, limit, { fetcher, bingxBase }) {
-  const sym = normalizeOrderflowSymbol(symbol);
-  const bxSym = bingxSymbolFor(sym);
-  const [klRes, oiRes, premRes, tradesRes] = await Promise.all([
-    fetchJson(`${bingxBase}/openApi/swap/v3/quote/klines?symbol=${encodeURIComponent(bxSym)}&interval=${interval}&limit=${limit}`, { fetcher, timeoutMs: 5000 }),
-    fetchJson(`${bingxBase}/openApi/swap/v2/quote/openInterest?symbol=${encodeURIComponent(bxSym)}`, { fetcher, timeoutMs: 4000 }).catch(() => ({})),
-    fetchJson(`${bingxBase}/openApi/swap/v2/quote/premiumIndex?symbol=${encodeURIComponent(bxSym)}`, { fetcher, timeoutMs: 4000 }).catch(() => ({})),
-    fetchJson(`${bingxBase}/openApi/swap/v2/quote/trades?symbol=${encodeURIComponent(bxSym)}&limit=100`, { fetcher, timeoutMs: 4000 }).catch(() => ({})),
-  ]);
-
-  const rows = Array.isArray(klRes?.data) ? klRes.data : [];
-  if (rows.length < 4) throw new Error('BINGX_EMPTY_KLINES');
-
-  // Estimate taker buy/sell from candle body position (and exact recent trades for latest bar)
-  let recentBuy = 0, recentSell = 0;
-  if (Array.isArray(tradesRes?.data)) {
-    for (const tr of tradesRes.data) {
-      const q = num(tr.quoteQty) || num(tr.price) * num(tr.qty);
-      if (tr.isBuyerMaker) recentSell += q; else recentBuy += q;
-    }
-  }
-  const sortedRows = [...rows].sort((a, b) => num(a.time) - num(b.time));
-  const candles = sortedRows.map((k, idx) => {
-    const o = num(k.open), h = num(k.high), l = num(k.low), c = num(k.close), v = num(k.volume);
-    const quote = v * c;
-    let buyFrac = h > l ? Math.min(0.85, Math.max(0.15, (c - l) / (h - l))) : 0.5;
-    if (idx === sortedRows.length - 1 && recentBuy + recentSell > 0) {
-      buyFrac = recentBuy / (recentBuy + recentSell);
-    }
-    return { t: num(k.time), o, h, l, c, v, q: quote, buyVol: quote * buyFrac, sellVol: quote * (1 - buyFrac) };
-  });
-
-  const mark = num(premRes?.data?.markPrice) || (candles.at(-1)?.c ?? 0);
-  const oiQty = num(oiRes?.data?.openInterest);
-  const oiUsd = oiQty > 0 ? (oiQty * mark > 1e12 ? oiQty : oiQty * mark) : null;
-
-  return analyzeOrderflowSeries({
-    symbol: sym,
-    interval,
-    source: 'BINGX',
-    candles,
-    funding: {
-      markPrice: mark,
-      indexPrice: num(premRes?.data?.indexPrice) || mark,
-      lastFundingRate: premRes?.data?.lastFundingRate != null ? num(premRes.data.lastFundingRate) : null,
-      nextFundingTime: num(premRes?.data?.nextFundingTime, null),
-      openInterestUsd: oiUsd,
-    },
-  });
-}
-
 export async function fetchOrderflow(symbol, opts = {}) {
   const sym = normalizeOrderflowSymbol(symbol);
   const interval = Object.hasOwn(VALID_INTERVALS, opts.interval) ? opts.interval : '5m';
@@ -790,7 +734,6 @@ export async function fetchOrderflow(symbol, opts = {}) {
   const fetcher = opts.fetcher || fetch;
   const binanceBase = opts.binanceBase || 'https://fapi.binance.com';
   const gateBase = opts.gateBase || 'https://api.gateio.ws';
-  const bingxBase = opts.bingxBase || 'https://open-api.bingx.com';
 
   const key = `${sym}|${interval}|${limit}`;
   const hit = cache.get(key);
@@ -816,15 +759,6 @@ export async function fetchOrderflow(symbol, opts = {}) {
     return data;
   } catch (e) {
     errors.push(`GATEIO:${e.message}`);
-  }
-
-  try {
-    const data = await fetchFromBingX(sym, interval, limit, { fetcher, bingxBase });
-    cache.set(key, { at: Date.now(), data });
-    if (cache.size > 120) cache.delete(cache.keys().next().value);
-    return data;
-  } catch (e) {
-    errors.push(`BINGX:${e.message}`);
   }
 
   throw new Error(`ORDERFLOW_UNAVAILABLE (${errors.join(', ')})`);
@@ -980,14 +914,12 @@ export async function fetchOrderflowWithFirechart(symbol, opts = {}) {
     fetchOrderflow(sym, { ...opts, interval: rangeDef.interval, limit: rangeDef.limit }),
     fetchFirechartExtras(sym, {
       gateContract: gateContractFor(sym),
-      bingxSymbol: bingxSymbolFor(sym),
       needTrades: rangeDef.useRealTrades,
       skipBinance: Boolean(opts.skipBinance) || Date.now() < binanceBlockedUntil,
       fetcher: opts.fetcher,
       budget: opts.budget || null,
       binanceBase: opts.binanceBase,
       gateBase: opts.gateBase,
-      bingxBase: opts.bingxBase,
     }),
   ]);
 

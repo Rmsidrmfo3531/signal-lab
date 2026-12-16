@@ -100,6 +100,7 @@ test('long-size check (user 2026-12-16 "그럼 롱은?"): long x with short 0.5,
  const cfg=id=>studyConfig(base,specs.find(s=>s.id===id).params);
  assert.deepEqual(cfg('s:L150').sideMult,{SHORT:0.5,LONG:1.5});
  assert.deepEqual(cfg('s:L100S100').sideMult,{SHORT:1,LONG:1});
+ assert.deepEqual(cfg('s:S75').sideMult,{SHORT:0.75});
  assert.deepEqual(cfg('s:longOnly').sides,['LONG']);assert.deepEqual(cfg('s:shortOnly').sides,['SHORT']);
  // The package itself is unchanged: no LONG multiplier, both sides.
  const b=studyConfig(base,B);assert.deepEqual(b.sideMult,{SHORT:0.5});assert.deepEqual(b.sides,['LONG','SHORT']);

@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import {
   normalizeOrderflowSymbol,
   gateContractFor,
-  bingxSymbolFor,
   analyzeOrderflowSeries,
   detectCvdDivergence,
   estimateLiquidationMap,
@@ -25,12 +24,11 @@ function makeCandles(count, fn) {
   });
 }
 
-test('symbol normalization maps Binance, Gate.io (1000PEPE), and BingX formats cleanly', () => {
+test('symbol normalization maps Binance, and Gate.io (1000PEPE) formats cleanly', () => {
   assert.equal(normalizeOrderflowSymbol('btc'), 'BTCUSDT');
   assert.equal(normalizeOrderflowSymbol('SOL-USDT'), 'SOLUSDT');
   assert.equal(gateContractFor('1000PEPEUSDT'), 'PEPE_USDT');
   assert.equal(gateContractFor('SOLUSDT'), 'SOL_USDT');
-  assert.equal(bingxSymbolFor('ETHUSDT'), 'ETH-USDT');
 });
 
 test('analyzeOrderflowSeries computes CVD, bullish divergence, OI flush, ratios, funding, liquidations, and estimated liquidation map', () => {

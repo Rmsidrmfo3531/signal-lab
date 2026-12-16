@@ -3,7 +3,7 @@
 // "CVD를 UI 등 수정했으면 해"): 주황 $100~$1000 (새우) · 초록 $1000~$10000 · 빨강 $10K~$100K · 보라 $100K~$1M ·
 // 갈색 $1M~$10M (고래) · 파랑 All Orders. Display and analytics only — no trading decision reads this module.
 // Pure math helpers are exported for unit tests; live fetchers pull real L2 orderbooks and signed trades
-// from Binance Futures (primary) with automatic Gate.io / BingX fallback, and accumulate live L2 snapshots in memory.
+// from Binance Futures (primary) with automatic Gate.io fallback (BingX retired 2026-12-16), and accumulate live L2 snapshots in memory.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -535,18 +535,16 @@ async function fetchJson(url, { fetcher = fetch, timeoutMs = 4500, budget = null
 
 /**
  * Fetch real L2 orderbook depth + (optionally) 1,000 real signed trades from Binance (primary)
- * or Gate.io / BingX fallback.
+ * or Gate.io fallback.
  */
 export async function fetchFirechartExtras(symbol, {
   gateContract,
-  bingxSymbol,
   needTrades = false,
   skipBinance = false,
   fetcher = fetch,
   budget = null,
   binanceBase = 'https://fapi.binance.com',
   gateBase = 'https://api.gateio.ws',
-  bingxBase = 'https://open-api.bingx.com',
 } = {}) {
   let orderbook = null;
   let trades = [];
@@ -608,34 +606,6 @@ export async function fetchFirechartExtras(symbol, {
             isBuy: sz > 0,
           };
         });
-      }
-    } catch {}
-  }
-
-  // 3) Final Fallback: BingX Swap (500-level depth + 100 trades)
-  if (!orderbook && bingxSymbol) {
-    try {
-      const [depthRes, trRes] = await Promise.all([
-        fetchJson(`${bingxBase}/openApi/swap/v2/quote/depth?symbol=${encodeURIComponent(bingxSymbol)}&limit=500`, { fetcher, timeoutMs: 4200 }),
-        needTrades
-          ? fetchJson(`${bingxBase}/openApi/swap/v2/quote/trades?symbol=${encodeURIComponent(bingxSymbol)}&limit=100`, { fetcher, timeoutMs: 4000 }).catch(() => ({}))
-          : Promise.resolve({}),
-      ]);
-      const d = depthRes?.data;
-      if (d && (Array.isArray(d.bids) || Array.isArray(d.asks))) {
-        orderbook = {
-          bids: (d.bids || []).map(([p, q]) => ({ p: num(p), usd: num(p) * num(q) })),
-          asks: (d.asks || []).map(([p, q]) => ({ p: num(p), usd: num(p) * num(q) })),
-        };
-        source = 'BINGX';
-      }
-      if (Array.isArray(trRes?.data) && trRes.data.length) {
-        trades = trRes.data.map(tr => ({
-          t: num(tr.time || tr.ts),
-          price: num(tr.price),
-          quoteUsd: num(tr.quoteQty) || num(tr.price) * num(tr.qty),
-          isBuy: !tr.isBuyerMaker,
-        }));
       }
     } catch {}
   }
