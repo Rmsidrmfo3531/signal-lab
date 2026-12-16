@@ -81,7 +81,7 @@ export function paperOpenCardHTML(t,{busy=false}={}){
    adds:{filled:Math.max(0,(Number(t.filled)||1)-1),max:Math.max(0,(Number(t.stepsPlanned)||1)-1)}}};
  const card=scalpPositionCardHTML(p,{allowClose:false,venueLabel:'Gate 가상',footer:false});
  const pending=fin(t.closeRequestedAt);
- const cross=t.liveCross&&CROSS_KO[t.liveCross]?`<p class="live-line live-warn-text gp-cross">${esc(CROSS_KO[t.liveCross])}</p>`:'';
+ const cross=t.liveCross&&CROSS_KO[t.liveCross]?`<p class="live-line live-warn-text gp-cross">${esc(crossText(t))}</p>`:'';
  const btn=`${cross}<div class="tn-close-actions gp-foot"><small class="muted">진입 ${esc(when(t.at))} · ${esc(held(t.at,Date.now()))}째${fin(t.feeUSD)?` · 수수료 ${usd(t.feeUSD)}`:''}</small><button type="button" class="outline-btn small danger-btn" data-gate-paper-close="${esc(t.key)}" data-symbol="${esc(t.symbol)}" data-direction="${esc(t.direction)}"${pending||busy?' disabled':''}>${pending?'청산 예약됨 · 다음 5초 확인':busy?'청산 요청 중…':'전량 청산'}</button></div>`;
  return card.replace(/\s*<\/article>\s*$/,`\n ${btn}\n </article>`);
 }
@@ -112,6 +112,13 @@ export function applyLiveMarks(result,live,{krwPerUsd=null,now=Date.now()}={}){
   pnlKRW:k(result.pnlKRW),equityKRW:k(result.equityKRW),pnlPct:fin(result.pnlPct)&&fin(result.capitalUSD)&&result.capitalUSD>0?+(Number(result.pnlPct)+delta/result.capitalUSD*100).toFixed(2):result.pnlPct};
 }
 const CROSS_KO={TP:'현재가가 익절가에 닿음 · 5초 안에 반영',ADD:'현재가가 다음 추매가에 닿음 · 5초 안에 반영',LINE:'현재가가 마지막 선에 닿음 · 5초 안에 반영'};
+// Sung 2026-12-16 "가상 매매에 이런 메시지가 뜨는데 왜 바로 반영을 안해?": an add held by a strong adverse 5m candle (the
+// real account's rule: body over 65% and range 0.5% or more against the position) says so, with its 30-second retry.
+export function crossText(t,now=Date.now()){
+ if(t?.liveCross==='ADD'&&fin(t.addWaitUntil)&&Number(t.addWaitUntil)>now-6000)
+  return '현재가가 다음 추매가에 닿음 · 5분봉이 반대로 강하게 움직이는 중이라 추매 대기 (실계좌와 같은 규칙) · 30초마다 다시 확인';
+ return CROSS_KO[t?.liveCross]||'';
+}
 
 const PAGE_SIZE=10;
 let gpPage=0,lastStatus=null,lastLive=null;

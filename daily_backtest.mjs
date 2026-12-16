@@ -605,7 +605,9 @@ export function ladderReplayStepper(sig,bars,opts={}){
    tpPrice:runner?null:ladderTpPrice({direction:sig.direction,avg,takerRate:fee,tpNetPct:cfg.tpNetPct,reservePct:cfg.reservePct}),tpNetPct:cfg.tpNetPct,
    nextAddPrice:!runner&&!stopped&&filled<steps.length?lastFill*(1-dir*sp.pct/100):null,spacingPct:sp.pct,
    linePrice:runner?null:avg*(1-dir*lp),lineRoePct:full?(fullLinePct||cfg.finalLineRoePct):cfg.finalLineRoePct,
-   runner:runner?{bePrice:runner.be,peakPrice:runner.peak,trailPct}:null,...holdCapView()};
+   runner:runner?{bePrice:runner.be,peakPrice:runner.peak,trailPct}:null,
+   // Gate 가상 only (5-second bars): the next add held by a strong adverse 5m candle, tried again at addWaitUntil.
+   addWaitUntil:!runner&&!stopped&&filled<steps.length&&delayUntil>0&&last&&delayUntil>last.t?delayUntil:null,addDelays:delays,...holdCapView()};
  };
  // When the open position is closed for time at the latest (user 2026-12-15 "보유 시간 / 최대 보유 시간"): the hold cap, or the
  // runner's own time limit when that comes first. kind MAX (from the entry), FULL_STEP (after the last add once every step is

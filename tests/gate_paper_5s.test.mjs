@@ -125,6 +125,10 @@ test('5-second checks: an add fills at the mark when it reaches the add level; t
  await loop(f,a,b2+20*S,t=>t<b2+10*S?lvl2*0.999:lvl3*0.995);
  q=a.status().result.positions[0];
  assert.equal(q.filled,2,'held while the 5m candle so far is a strong adverse one');
+ assert.ok(q.addWaitUntil>f.now-30*S&&q.addWaitUntil<=f.now+30*S,'the wait and its retry time are on the position');assert.ok(q.addDelays>=1);
+ const {crossText}=await import('../public/gate_virtual_ui.js');
+ assert.match(crossText({...q,liveCross:'ADD'},f.now),/추매 대기 \(실계좌와 같은 규칙\) · 30초마다 다시 확인/);
+ assert.equal(crossText({...q,addWaitUntil:null,liveCross:'ADD'},f.now),'현재가가 다음 추매가에 닿음 · 5초 안에 반영');
  // It is tried again after 30 s; the price back above the 3rd level by then keeps it at 2.
  await loop(f,a,b2+60*S,()=>lvl3*1.01);
  assert.equal(a.status().result.positions[0].filled,2);
