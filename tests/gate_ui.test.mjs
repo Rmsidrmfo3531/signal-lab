@@ -65,3 +65,64 @@ test('Gate page: 보유 중 sits right under the Gate 단타 switch line, and it
  const card=gatePositionsHTML({positions:[{symbol:'SOLUSDT',venueSymbol:'SOL_USDT',side:'LONG',direction:'LONG',entryPrice:150,quantity:3,size:3,leverage:10,openedAt:Date.now()}]});
  assert.match(card,/10배 교차 · Gate\.io/);assert.doesNotMatch(card,/· BingX/);
 });
+
+test('Gate 실계좌 UI mirrors 가상 Gate: summary tiles, day-limit line, gp-split calendar + 10-per-page closed trades without 단타·급변 badge',async()=>{
+ const {gateSummaryHTML,gateLimitLineHTML,gateClosedTradesHTML}=await import('../public/gate_ui.js');
+ const html=read('public/index.html');
+ const sec=html.slice(html.indexOf('<section id="livegate"'),html.indexOf('<section id="orderflow"'));
+ assert.match(sec,/id="gateSummary"/);
+ assert.match(sec,/id="gateLimitLine"/);
+ assert.match(sec,/id="gateSplit"[^>]*gp-split|class="paper-section gp-split[^"]*" id="gateSplit"/);
+ assert.ok(sec.indexOf('id="gateDaily"')>0&&sec.indexOf('id="gateLiveClosed"')>sec.indexOf('id="gateDaily"'),'calendar left, closed trades right');
+
+ const now=Date.now();
+ const st={
+  configured:true,mode:'LIVE',armed:true,
+  funds:{equity:42.5,available:38.2,accountEquity:50.1,accountAvailable:45.0},
+  stats:{trades:12,wins:11,winRatePct:91.7,profitFactor:2.45,netUSD:17.55,todayTrades:3,todayWins:2,todayNetUSD:-1.25},
+  positions:[{symbol:'SOLUSDT',size:2,details:{unrealized:{usd:1.45}}}],
+  settings:{dailyRealizedLossPct:10,ladderSteps:[4,2,4,6],ladderFullStepFinalLineRoePct:60,ladderFullStepMaxHoldHours:3,ladderMaxHoldHours:6,ladderShortSizeMult:0.5}
+ };
+ const sum=gateSummaryHTML(st);
+ const order=['누적 실현 손익','미실현 손익 합계','총 손익','오늘 매매','거래','승률','PF','현재 잔고','진입 크기 기준'].map(t=>sum.indexOf(t));
+ assert.ok(order.every((x,i)=>x>=0&&(i===0||x>order[i-1])),'summary tile order matches virtual Gate: '+order.join());
+ assert.match(sum,/\+\$17\.55/);
+ assert.match(sum,/\+\$1\.45/);
+ assert.match(sum,/\+\$19\.00/);
+ assert.match(sum,/2승 1패/);
+ assert.match(sum,/91\.7%/);
+ assert.match(sum,/2\.45/);
+ assert.match(sum,/\$50\.10/);
+ assert.match(gateSummaryHTML({configured:false,mode:'OFF'}),/꺼짐/);
+
+ const lim=gateLimitLineHTML(st,{now});
+ assert.match(lim,/하루 손실 한도 · 오늘 손실 \$1\.25 \/ 한도 \$5\.01 \(10%\)/);
+ assert.match(lim,/4·2·4·6 · 최종 −60% · 보유 3h\/6h · 숏 0\.5배/);
+ const limStopped=gateLimitLineHTML({...st,dayStopPaused:true,dailyStop:{day:new Date(now+9*3600000).toISOString().slice(0,10),lossUSD:-5.2,equity:50.1,pct:10}},{now});
+ assert.match(limStopped,/오늘 한도 도달 · 새 진입 멈춤/);
+ assert.equal(gateLimitLineHTML({configured:false,mode:'OFF'}),'');
+
+ const closed=Array.from({length:12},(_,i)=>({
+  symbol:`T${i}USDT`,direction:i%2?'LONG':'SHORT',
+  openedAt:now-(i+2)*3600000,closedAt:now-(i+1)*3600000,
+  leverage:10,adds:i?0:2,margin:{totalUSD:12.34},feeUSD:0.05,fundingUSD:0,
+  ladder:{filled:i?1:3,units:[4,2,4,6]},
+  scalpScore:{score:81,grade:'A'},
+  closeReason:i?'LADDER_RUNNER_TRAIL':'LADDER_FINAL_LINE',
+  closeReasonKo:i?'러너 트레일링':'최종 손절선',
+  netUSD:i?1.25:-2.5,
+  partialSplit:i?{partialUSD:0.35,runnerUSD:0.9,runnerKind:'trail'}:null
+ }));
+ const page1=gateClosedTradesHTML(closed,{page:0});
+ assert.equal((page1.match(/<tr class="tn-scalp">/g)||[]).length,10,'10 rows per page');
+ assert.match(page1,/총 12건 · 1 \/ 2쪽/);
+ assert.match(page1,/<span class="vp-badge tn-scalp-score grade-a">81점 A급<\/span>/);
+ assert.doesNotMatch(page1,/단타·급변/,'no redundant 단타·급변 badge');
+ assert.match(page1,/부분 익절/);
+ assert.match(page1,/러너 트레일링/);
+ assert.match(page1,/3\/4단계/);
+ assert.doesNotMatch(page1,/삭제|data-scalp-delete|data-live-delete/,'no delete button');
+ const page2=gateClosedTradesHTML(closed,{page:1});
+ assert.equal((page2.match(/<tr class="tn-scalp">/g)||[]).length,2);
+ assert.match(gateClosedTradesHTML([]),/아직 종료된 실계좌 단타 거래가 없습니다/);
+});

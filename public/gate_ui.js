@@ -2,7 +2,7 @@
 // with the Gate.io testnet (user 2026-12-11 "테스트넷 gate 도 지워줘 안쓸거니까"): head with its switch, scan status,
 // read-only position cards, the scalp details and the reason glossary. Also the Gate 트레일링 switch and the Gate 수동 주문
 // switch with its order panel (the BingX real-account terminal, real_trade.js, on /api/real/gate/trade/*).
-import {scalpScanStatusHTML,scalpPositionCardHTML,scalpDetailsHTML,pnlCalendarHTML,setCalMonth} from './live_control.js';
+import {scalpScanStatusHTML,scalpPositionCardHTML,scalpDetailsHTML,pnlCalendarHTML,setCalMonth,pnlSplitSmallHTML} from './live_control.js';
 import {reasonGlossaryHTML,bindReasonTips} from './scalp_reasons.js';
 import {createRealTradeController} from './real_trade.js';
 
@@ -114,6 +114,97 @@ export function gateDayDetailHTML(d){
 }
 const ymShift=(ym,n)=>{const [y,m]=ym.split('-').map(Number),d=new Date(Date.UTC(y,m-1+n,1));return d.toISOString().slice(0,7)};
 const kstMonth=t=>new Date(t+9*3600000).toISOString().slice(0,7);
+const kstDay=t=>new Date(t+9*3600000).toISOString().slice(0,10);
+const fin=v=>v!==null&&v!==undefined&&v!==''&&Number.isFinite(Number(v));
+const money=v=>!fin(v)?'—':`${Number(v)>=0?'+':'−'}$${Math.abs(Number(v)).toFixed(2)}`;
+const usdFmt=v=>!fin(v)?'—':`$${Number(v).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}`;
+const pnlCls=v=>!fin(v)?'':Number(v)>0?'paper-profit':Number(v)<0?'paper-loss':'';
+const sideSpan=d=>d==='LONG'?'<span class="paper-long">롱</span>':d==='SHORT'?'<span class="paper-short">숏</span>':esc(d);
+const whenKst=t=>fin(t)?new Date(Number(t)).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'—';
+const heldSpan=(a,b)=>{const m=(b-a)/60000;return !(m>=0)?'—':m<90?Math.max(1,Math.round(m))+'분':m<48*60?(+(m/60).toFixed(1))+'시간':(+(m/1440).toFixed(1))+'일'};
+const GRADES=['S','A+','A','B+','B'];
+const PAGE_SIZE=10;
+
+const scoreBadge=t=>{
+ const sc=t?.scalpScore?.score??t?.score,gr=t?.scalpScore?.grade??t?.grade??'';
+ if(!fin(sc)&&!gr)return '';
+ const gc=GRADES.includes(gr)?' grade-'+gr.toLowerCase().replace('+','-plus'):'';
+ return `<span class="vp-badge tn-scalp-score${gc}">${fin(sc)?esc(sc)+'점':''}${gr?`${fin(sc)?' ':''}${esc(gr)}급`:''}</span>`;
+};
+const marginOf=t=>fin(t?.margin?.totalUSD)?Number(t.margin.totalUSD):fin(t?.marginUSD)?Number(t.marginUSD):fin(t?.initialMarginUSD)?Number(t.initialMarginUSD):null;
+const addsCell=t=>{const a=fin(t?.adds)?Number(t.adds):null;return a===null?'—':a>0?`<b>${a}회</b>`:'<span class="muted">0회</span>'};
+const stepsOf=t=>t?.steps||(t?.ladder&&Array.isArray(t.ladder.units)&&fin(t.ladder.filled)?`${t.ladder.filled}/${t.ladder.units.length}`:null);
+const feeNote=t=>{
+ const parts=[];
+ if(fin(t?.feeUSD))parts.push(`수수료 ${usdFmt(Math.abs(Number(t.feeUSD)))}`);
+ if(fin(t?.fundingUSD)&&Number(t.fundingUSD)!==0)parts.push(`펀딩 ${usdFmt(Number(t.fundingUSD))}`);
+ const st=stepsOf(t);if(st)parts.push(`${esc(st)}단계`);
+ return parts.length?`<small class="ls-close-entry">${parts.join(' · ')}</small>`:'';
+};
+
+/** 실계좌 손익 요약 타일 (가상 Gate 손익 요약과 같은 구성·순서). */
+export function gateSummaryHTML(s){
+ if(!s)return '<p class="empty-small">Gate.io 단타 상태를 불러오는 중입니다.</p>';
+ if(!s.configured||s.mode!=='LIVE'){
+  return `<div><span>Gate 단타</span><strong>꺼짐</strong><small>${esc(REFUSED_KO[s.refused]||'SCALP_GATE_MODE=LIVE 필요')}</small></div>`;
+ }
+ const st=s.stats||{},open=openOf(s);
+ const realized=fin(st.netUSD)?Number(st.netUSD):0;
+ const uVals=open.map(p=>fin(p?.details?.unrealized?.usd)?Number(p.details.unrealized.usd):fin(p?.unrealized)?Number(p.unrealized):null).filter(v=>v!==null);
+ const unreal=uVals.length?uVals.reduce((a,b)=>a+b,0):open.length?null:0;
+ const totalPnl=unreal!==null?realized+unreal:null;
+ const todayTrades=Number(st.todayTrades)||0,todayWins=Number(st.todayWins)||0,todayNet=fin(st.todayNetUSD)?Number(st.todayNetUSD):0;
+ const trades=Number(st.trades)||0,wins=Number(st.wins)||0;
+ const pf=fin(st.profitFactor)?Number(st.profitFactor).toFixed(2):wins>0?'∞':'—';
+ const f=s.funds||{},acctEq=f.accountEquity??f.equity,acctAvail=f.accountAvailable??f.available,sizingEq=f.equity;
+ const cap=Number(s.settings?.balanceCapUSD)>0?Number(s.settings.balanceCapUSD):null;
+ return `<div><span>누적 실현 손익 (수수료 반영)</span><strong class="${pnlCls(realized)}">${money(realized)}</strong><small>Gate 실계좌 단타 기준</small></div>
+ <div><span>미실현 손익 합계</span><strong class="${pnlCls(unreal)}">${money(unreal)}</strong><small>보유 ${esc(open.length)}건</small></div>
+ <div><span>총 손익 (실현+미실현)</span><strong class="${pnlCls(totalPnl)}">${money(totalPnl)}</strong><small>${trades?`실현 ${money(realized)}`:''}</small></div>
+ <div><span>오늘 매매 (KST 00~24시)</span><strong>${esc(todayTrades)}건</strong><small>${todayWins}승 ${Math.max(0,todayTrades-todayWins)}패${todayTrades?` · <b class="${pnlCls(todayNet)}">${money(todayNet)}</b>`:''}</small></div>
+ <div><span>거래</span><strong>${esc(trades)}건</strong><small>${esc(wins)}승 ${esc(Math.max(0,trades-wins))}패</small></div>
+ <div><span>승률</span><strong>${fin(st.winRatePct)?Number(st.winRatePct).toFixed(1)+'%':'—'}</strong></div>
+ <div><span>PF</span><strong>${pf}</strong></div>
+ <div><span>현재 잔고 (실계좌)</span><strong>${usdFmt(acctEq)}</strong><small>${fin(acctAvail)?`사용 가능 ${usdFmt(acctAvail)}`:'잔고 확인 중'}</small></div>
+ <div><span>진입 크기 기준 (복리)</span><strong>${usdFmt(sizingEq)}</strong><small>${cap?`상한 ${usdFmt(cap)}`:'계좌 가용 잔고 기준'}</small></div>`;
+}
+
+/** 하루 손실 한도 및 적용 조합 줄 (가상 Gate의 .gp-limit과 같은 구성). */
+export function gateLimitLineHTML(s,{now=Date.now()}={}){
+ if(!s?.configured||s.mode!=='LIVE')return '';
+ const S=s.settings||{};
+ const pct=fin(S.dailyRealizedLossPct)?Number(S.dailyRealizedLossPct):fin(S.dailyLossPct)?Number(S.dailyLossPct):10;
+ const today=kstDay(now),ds=s.dailyStop?.day===today?s.dailyStop:null;
+ const base=fin(ds?.equity)?Number(ds.equity):Math.max(Number(s.funds?.accountEquity)||0,Number(s.funds?.equity)||0)||null;
+ const limit=base?base*pct/100:null;
+ const todayNet=fin(s.stats?.todayNetUSD)?Number(s.stats.todayNetUSD):0;
+ const todayLoss=fin(ds?.lossUSD)?Math.abs(Number(ds.lossUSD)):(todayNet<0?-todayNet:0);
+ const stopped=Boolean(ds)||s.dayStopPaused===true;
+ const steps=Array.isArray(S.ladderSteps)&&S.ladderSteps.length?S.ladderSteps.join('·'):null;
+ const fullLine=fin(S.ladderFullStepFinalLineRoePct)?`−${Number(S.ladderFullStepFinalLineRoePct)}%`:null;
+ const holdTxt=fin(S.ladderFullStepMaxHoldHours)&&fin(S.ladderMaxHoldHours)?`${Number(S.ladderFullStepMaxHoldHours)}h/${Number(S.ladderMaxHoldHours)}h`:null;
+ const shortTxt=fin(S.ladderShortSizeMult)&&Number(S.ladderShortSizeMult)<1?`숏 ${Number(S.ladderShortSizeMult)}배`:null;
+ const comboBits=[steps,fullLine?`최종 ${fullLine}`:null,holdTxt?`보유 ${holdTxt}`:null,shortTxt].filter(Boolean);
+ const comboChip=comboBits.length?` · <span class="copy-chip gp-combo">${esc(comboBits.join(' · '))}</span>`:'';
+ return `<b>하루 손실 한도 · 오늘 손실 ${usdFmt(todayLoss)} / 한도 ${usdFmt(limit)} (${esc(pct)}%)</b>${stopped?' · <span class="live-warn-text">오늘 한도 도달 · 새 진입 멈춤</span>':''} <span class="muted">기준: 오늘 순자산 ${usdFmt(base)} · 실현 손실 기준 (열린 포지션 추매·청산 계속)</span>${comboChip}`;
+}
+
+/** 종료된 실계좌 단타 거래: 가상 Gate 종료된 거래(paperClosedHTML)와 동일한 10건 페이지네이션 테이블·모바일 리스트 (단타·급변 배지 없음). */
+export function gateClosedTradesHTML(closed,{page=0}={}){
+ const list=Array.isArray(closed)?closed:[];
+ if(!list.length)return '<p class="empty-small">아직 종료된 실계좌 단타 거래가 없습니다.</p>';
+ const pages=Math.max(1,Math.ceil(list.length/PAGE_SIZE)),p=Math.min(Math.max(0,page|0),pages-1),shown=list.slice(p*PAGE_SIZE,p*PAGE_SIZE+PAGE_SIZE);
+ const tag=t=>scoreBadge(t);
+ const reason=t=>esc(t.closeReasonKo||t.closeReason||'');
+ const split=t=>pnlSplitSmallHTML(t.partialSplit||null);
+ const pnlCell=t=>`<b class="${pnlCls(t.netUSD)}">${money(t.netUSD)}</b>${split(t)}`;
+ const openAt=t=>t.openedAt??t.createdAt;
+ const table=`<div class="copy-table-scroll" role="region" aria-label="Gate 실계좌 종료 거래" tabindex="0"><table class="copy-table only-desk"><thead><tr><th>시작</th><th>종료</th><th>구분</th><th>종목</th><th>방향</th><th>보유</th><th>배율</th><th class="num">증거금</th><th class="num">추매</th><th>사유</th><th class="num">손익</th></tr></thead><tbody>${shown.map(t=>`<tr class="tn-scalp"><td class="muted">${whenKst(openAt(t))}</td><td class="muted">${whenKst(t.closedAt)}</td><td>${tag(t)||'<span class="muted">—</span>'}</td><td><b>${esc(t.symbol)}</b></td><td>${sideSpan(t.direction)}</td><td class="muted">${heldSpan(openAt(t),t.closedAt)}</td><td>${fin(t.leverage)?esc(t.leverage)+'배':'—'}</td><td class="num">${usdFmt(marginOf(t))}</td><td class="num">${addsCell(t)}</td><td class="tn-reason">${reason(t)}${feeNote(t)}</td><td class="num">${pnlCell(t)}</td></tr>`).join('')}</tbody></table></div>`;
+ const mob=`<ul class="copy-list only-mob">${shown.map(t=>`<li class="tn-scalp"><span class="muted">${whenKst(openAt(t))} → ${whenKst(t.closedAt)}</span><b>${esc(t.symbol)}</b>${tag(t)}${sideSpan(t.direction)}<span>${reason(t)}</span><span class="muted">${heldSpan(openAt(t),t.closedAt)}</span><span>${fin(t.leverage)?esc(t.leverage)+'배':'—'}</span><span>추매 ${fin(t.adds)?esc(t.adds):'—'}회</span><small>증거금 ${usdFmt(marginOf(t))}</small><b class="${pnlCls(t.netUSD)} end">${money(t.netUSD)}</b>${split(t)}</li>`).join('')}</ul>`;
+ const pager=pages>1?`<div class="copy-pager"><button type="button" class="outline-btn small" data-gl-page="-1"${p===0?' disabled':''}>‹ 이전</button><span class="muted">총 ${list.length}건 · ${p+1} / ${pages}쪽</span><button type="button" class="outline-btn small" data-gl-page="1"${p>=pages-1?' disabled':''}>다음 ›</button></div>`:'';
+ return mob+table+pager;
+}
+
 export function gatePositionsHTML(s){
  const open=openOf(s);
  if(open.length)return open.map(p=>scalpPositionCardHTML(p,{allowClose:false,budget:null,venueLabel:'Gate.io'})).join('');
@@ -122,7 +213,7 @@ export function gatePositionsHTML(s){
 
 if(typeof document!=='undefined'&&document.getElementById('livegate')){
  const $=id=>document.getElementById(id);
- let busy=false,last=null,actionBusy=false,tradeCtrl=null,lastDaily=null;
+ let busy=false,last=null,actionBusy=false,tradeCtrl=null,lastDaily=null,glPage=0;
  const visible=()=>location.hash==='#livegate'&&!document.hidden;
  const fail=e=>{const el=$('gateError');if(el){el.hidden=false;el.textContent='Gate.io 요청 실패: '+e.message}};
  async function load(){
@@ -161,16 +252,35 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
   }catch(e){d={date,error:e?.name==='TimeoutError'?'TIMEOUT':'NETWORK'}}
   if(id===dayReq){el.innerHTML=gateDayDetailHTML(d);el.scrollIntoView?.({block:'nearest',behavior:'smooth'})}
  }
- function renderDaily(){const html=gateDailyHTML(lastDaily),el=$('gateDaily');if(el){el.hidden=!html;el.innerHTML=html}}
+ function renderDaily(){
+  const html=gateDailyHTML(lastDaily),el=$('gateDaily'),wrap=$('gateDailyWrap'),split=$('gateSplit');
+  if(el){el.hidden=!html;el.innerHTML=html}
+  if(wrap)wrap.hidden=!html;
+  if(split)split.classList.toggle('gp-split-solo',!html);
+ }
+ function renderClosed(s){
+  const closed=Array.isArray(s?.closed)?s.closed:[];
+  const today=kstDay(Date.now());
+  const todayCount=fin(s?.stats?.todayTrades)?Number(s.stats.todayTrades):closed.filter(t=>fin(t.closedAt)&&kstDay(t.closedAt)===today).length;
+  const totalCount=Math.max(Number(s?.stats?.trades)||0,closed.length);
+  if($('gateLiveClosedCount'))$('gateLiveClosedCount').textContent=s?.configured?`오늘 ${todayCount}건(KST) · 총 ${totalCount}건`:'—';
+  const el=$('gateLiveClosed');
+  if(el&&!el.contains(document.activeElement))el.innerHTML=s?.configured?gateClosedTradesHTML(closed,{page:glPage}):'<p class="empty-small">Gate.io 단타가 꺼져 있습니다.</p>';
+ }
  const show=(id,html)=>{const el=$(id);if(!el)return null;el.hidden=!html;return el};
  function render(s){
   if($('navGateMode'))$('navGateMode').textContent=gateNavBadge(s);
+  const sum=$('gateSummary');
+  if(sum&&!sum.contains(document.activeElement))sum.innerHTML=gateSummaryHTML(s);
   const head=$('gateHead');
   if(head&&!head.contains(document.activeElement))head.innerHTML=gateHeadHTML(s);
+  const lim=gateLimitLineHTML(s),limEl=show('gateLimitLine',lim);if(limEl&&lim)limEl.innerHTML=lim;
   const scan=s?.configured?scalpScanStatusHTML(s):'',scanEl=show('gateScanStatus',scan);if(scanEl&&scan)scanEl.innerHTML=scan;
   const n=openOf(s).length;
-  if($('gatePositionCount'))$('gatePositionCount').textContent=s?.configured?`단타 ${n}개`:'—';
+  if($('gatePositionCount'))$('gatePositionCount').textContent=s?.configured?`${n}개 · 실계좌`:'—';
+  if($('gateLiveNote'))$('gateLiveNote').innerHTML=s?.configured&&n>0?'<span class="gp-live on">● 실시간 시세 · 5초마다</span>':'';
   if($('gatePositions'))$('gatePositions').innerHTML=s?.configured?gatePositionsHTML(s):'<p class="empty-small">Gate.io 단타가 꺼져 있습니다.</p>';
+  renderClosed(s);
   const details=s?.configured?scalpDetailsHTML(s):'';
   if($('gateDetailsSection'))$('gateDetailsSection').hidden=!details;
   if(details&&$('gateDetails')&&!$('gateDetails').contains(document.activeElement))$('gateDetails').innerHTML=details;
@@ -204,6 +314,14 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
    const on=mgBtn.dataset.gateManualPage==='on';
    if(on&&!window.confirm('Gate 수동 주문(실계좌)을 켤까요?\n· 패널에서 주문할 때마다 실제 자금으로 Gate.io에 주문이 나갑니다 (주문마다 한 번 더 확인)\n· 교차 마진(단방향·양방향 모두), Gate 단타가 들고 있는 종목은 주문하지 않습니다'))return;
    void action(mgBtn,'/api/real/gate/trade/switch',{enabled:on});return;
+  }
+  const pg=e.target.closest('#livegate [data-gl-page]');
+  if(pg&&last){
+   const list=Array.isArray(last.closed)?last.closed:[];
+   const maxPage=Math.max(0,Math.ceil(list.length/PAGE_SIZE)-1);
+   glPage=Math.min(maxPage,Math.max(0,glPage+Number(pg.dataset.glPage)));
+   const el=$('gateLiveClosed');if(el)el.innerHTML=gateClosedTradesHTML(list,{page:glPage});
+   return;
   }
   const dayCell=e.target.closest('#gateDaily [data-cal-date]');
   if(dayCell){void showDay(dayCell.dataset.calDate);return}
