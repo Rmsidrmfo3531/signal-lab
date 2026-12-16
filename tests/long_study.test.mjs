@@ -424,7 +424,13 @@ test('v3 in two parts: part 1 without detection-rule changes is saved and shown 
   assert.equal(r.labels['h:score70-adds'], '보유 중 점수 70 아래면 추매 중단');
   assert.ok(held.every(s => s.all && Number.isFinite(s.all.trades)));
   assert.ok(!p1.singles.some(s => s.kind === 'hold'), 'not in part 1');
-  assert.equal(r.detectPart.settings, det.length + held.length);
+  // The 4H / 1D zone-add settings (user 2026-12-16 "진행해") ride along in part 2 too, reported on their own.
+  const zone = r.singles.filter(s => s.kind === 'zone');
+  assert.deepEqual(zone.map(s => s.id), ['z:zone-4h1d', 'z:zone-4h1d-same']);
+  assert.deepEqual(r.zoneAdd.settings.map(s => s.id), zone.map(s => s.id));
+  assert.ok(zone.every(s => s.all && Number.isFinite(s.all.trades)));
+  assert.ok(!p1.singles.some(s => s.kind === 'zone'), 'not in part 1');
+  assert.equal(r.detectPart.settings, det.length + held.length + zone.length);
   assert.deepEqual(r.detectPart.base.all, p1.base.all, 'the live rules give the same numbers in both parts');
   assert.deepEqual(r.base, p1.base); assert.deepEqual(r.dayStops, p1.dayStops);
   for (const s of p1.singles) assert.ok(r.singles.some(x => x.id === s.id));
@@ -437,10 +443,11 @@ test('v3 in two parts: part 1 without detection-rule changes is saved and shown 
   assert.deepEqual(again.singles.filter(s => s.kind === 'detect').map(s => s.id), det.map(s => s.id));
   // A quarter saved before the held-score settings joined part 2: only they are replayed on it, with the same numbers.
   const f1 = path.join(dir, 'chunk-2026H1-d.json'), c1 = JSON.parse(fs.readFileSync(f1, 'utf8'));
-  for (const id of ['h:score70-adds', 'h:score70-close']) delete c1.series[id];
+  for (const id of ['h:score70-adds', 'h:score70-close', 'z:zone-4h1d']) delete c1.series[id];
   fs.writeFileSync(f1, JSON.stringify(c1));
   const third = await runLongStudy({get, payload, workDir: dir, now: now + 2 * H});
   assert.deepEqual(third.heldScore, again.heldScore);
+  assert.deepEqual(third.zoneAdd, again.zoneAdd);
   assert.deepEqual(third.singles.filter(s => s.kind === 'detect'), again.singles.filter(s => s.kind === 'detect'));
   assert.ok(JSON.parse(fs.readFileSync(f1, 'utf8')).series['h:score70-close'], 'saved with the quarter');
 });
@@ -495,6 +502,13 @@ test('the concurrency / sizing grid runs after part 1 and before part 2, resumes
   assert.deepEqual(filled.slotGrid.budget, g.budget, 'the day-stop runs filled to the same numbers');
   assert.ok(JSON.parse(fs.readFileSync(fg, 'utf8')).series['g:runner60'], 'saved with the quarter');
   assert.ok(JSON.parse(fs.readFileSync(fg, 'utf8')).series['c:all3|4/2s3'], 'a combination\'s own cap rule saved too');
+  // A grid row missing while its setting is saved (c:best|4/3L2S2 on c:all3+hold360, 2026-12-16) is filled too.
+  const cg2 = JSON.parse(fs.readFileSync(fg, 'utf8'));
+  assert.ok(cg2.series['c:all3+hold360']);
+  delete cg2.series['c:best|4/3L2S2']; delete cg2.series['c:best+S75|4/3L2S2']; fs.writeFileSync(fg, JSON.stringify(cg2));
+  const refilled = await runLongStudy({get, payload, workDir: dir, now: now + 3 * H, onProgress: () => {}});
+  assert.deepEqual(refilled.slotGrid.rows, g.rows, 'grid row refilled to the same numbers');
+  assert.ok(JSON.parse(fs.readFileSync(fg, 'utf8')).series['c:best|4/3L2S2'] && g.rows.some(x => x.id === 'c:best+S75|4/3L2S2'));
   // Off: no grid.
   const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'lsg2-'));
   const off = await runLongStudy({get, payload: {...payload, options: {...payload.options, slotGrid: false}}, workDir: dir2, now});

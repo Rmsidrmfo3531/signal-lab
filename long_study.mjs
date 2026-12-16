@@ -32,6 +32,8 @@ import {trendReader,detectSymbolSignals,btcDayConditions,CONDITIONS,kstDay,kstMi
 import {prepareReplaySignal,simulateLadderReplay,replayScore,atr1hFromBars,replayBarRange,applyPortfolioRules,runExposureReplay,replayCapitalUSD} from './daily_backtest.mjs';
 import {STUDY_DIMS,STUDY_CANDIDATES,baselineParams,studyConfig,studySelect,scoreParts,poolConfig} from './strategy_study.mjs';
 import {gridPick,slotGridSpecs,slotGridBudgetRuns} from './slot_grid.mjs';
+import {zoneBook} from './backtest.mjs';
+import {strongZones} from './scalp_ladder.mjs';
 
 export const LONG_STUDY_VERSION=3; // 3: two years in two parts (user 2026-12-14 "19~20은 너무 늦는데", "기간을 줄여도 돼 1~2년 정도로?", "전부 해야하지 않을까", "두 번에 나눠서")
 export const LONG_STUDY_PART1_FILE='report-part1.json';
@@ -345,12 +347,53 @@ export function heldScoreSpecs(base){
  const B=baselineParams(base);
  return HELD_SCORE_SPECS.map(h=>({id:`h:${h.key}`,kind:'hold',dim:'heldScore',value:h.key,label:h.label,type:'add',detect:'base',params:B,filters:[],hold:{...h.hold}}));
 }
+/** Part 2's zone-add settings (user 2026-12-16 "진행해", after "그럼 추매하는 구간이 어떤 게 좋은 거지"): the next add goes to a
+ * strong 4H / 1D volume zone between half the spacing and the spacing (the executor's ladderNextAdd), at double units
+ * (ladderZoneBoost, the live way) or at the same units, against the fixed spacing every other setting uses. Zones from the
+ * coin's 4H candles closed before that moment (1D = six 4H candles); the 고래 매물대 has no history, so it is not in it.
+ * Everything else is the live rules. Backtest only: nothing live reads these. */
+export const ZONE_ADD_SPECS=Object.freeze([
+ {key:'zone-4h1d',label:'4시간·1일 매물대 추매 (실계좌 방식 · 2배)',boost:true},
+ {key:'zone-4h1d-same',label:'4시간·1일 매물대 자리에서 추매 (크기 그대로)',boost:false},
+]);
+export function zoneAddSpecs(base){
+ const B=baselineParams(base);
+ return ZONE_ADD_SPECS.map(z=>({id:`z:${z.key}`,kind:'zone',dim:'zoneAdd',value:z.key,label:z.label,type:'add',detect:'base',params:B,filters:[],zoneAdd:{boost:z.boost}}));
+}
+/** 1D rows from 4H rows (UTC days of six 4H candles), in the [t, o, h, l, c, v, closeTime] row form. */
+export function dailyFrom4h(rows){
+ const D=86400000,out=[];let cur=null;
+ for(const r of Array.isArray(rows)?rows:[]){
+  const d=Math.floor(Number(r[0])/D)*D;
+  if(!cur||cur.d!==d){if(cur&&cur.n===6)out.push([cur.d,cur.o,cur.h,cur.l,cur.c,cur.v,cur.d+D-1]);cur={d,o:+r[1],h:+r[2],l:+r[3],c:+r[4],v:+r[5],n:1};continue}
+  cur.h=Math.max(cur.h,+r[2]);cur.l=Math.min(cur.l,+r[3]);cur.c=+r[4];cur.v+=+r[5];cur.n++;
+ }
+ if(cur&&cur.n===6)out.push([cur.d,cur.o,cur.h,cur.l,cur.c,cur.v,cur.d+D-1]);
+ return out;
+}
+// A price grid for the volume profile (no exchange tick size here): a power of ten five places below the lowest price.
+const studyTick=rows=>{let lo=Infinity;for(const r of rows)if(+r[3]>0&&+r[3]<lo)lo=+r[3];if(!Number.isFinite(lo))return null;
+ const e=Math.floor(Math.log10(lo))-5;return e>=0?'1'+'0'.repeat(e):'0.'+'0'.repeat(-e-1)+'1'};
+/** The strong zones of one coin at time t for one side, read again once per 4H candle (the executor's #ladderVolumeZones). */
+export function studyZoneReader(rows4h,symbol='STUDYUSDT'){
+ const h4=Array.isArray(rows4h)?rows4h:[];if(!h4.length)return ()=>[];
+ const tick=studyTick(h4);if(!tick)return ()=>[];
+ const d1=dailyFrom4h(h4),sym=/^[A-Z0-9]{2,24}USDT$/.test(String(symbol))?symbol:'STUDYUSDT',b4=zoneBook(h4,{symbol:sym,tickSize:tick,interval:'4h'}),b1=zoneBook(d1,{symbol:sym,tickSize:tick,interval:'1d'}),memo=new Map();
+ return (t,direction)=>{
+  const k=`${Math.floor(t/(4*3600000))}|${direction}`;if(memo.has(k))return memo.get(k);
+  let end=0;{let lo=0,hi=h4.length;while(lo<hi){const m=(lo+hi)>>1;if(Number(h4[m][6])<t)lo=m+1;else hi=m}end=lo}
+  let list=[];
+  try{list=strongZones({zones4h:b4(t),zones1d:b1(t),rows4h:h4.slice(Math.max(0,end-180),end),direction})}catch{list=[]}
+  if(memo.size>5000)memo.clear();
+  memo.set(k,list);return list;
+ };
+}
 // The hold-time grid's own caps (slot_grid.mjs holdGridSpecs): the cap after the 4th fill and the runner's cap, 0 = none.
 const holdCaps=(c,p)=>{const o={...c};
  if(p?.fullHoldMin!=null&&Number.isFinite(Number(p.fullHoldMin)))o.fullStepMaxHoldMin=Number(p.fullHoldMin);
  if(p?.runnerHoldMin!=null&&Number.isFinite(Number(p.runnerHoldMin)))o.runnerMaxHoldMin=Number(p.runnerHoldMin);
  return o};
-const specConfig=(base,spec)=>{const c=holdCaps(studyConfig(base,spec.params),spec.params);return spec.hold?{...c,heldScore:{min:spec.hold.min,mode:spec.hold.mode}}:c};
+const specConfig=(base,spec)=>{const c=holdCaps(studyConfig(base,spec.params),spec.params);const h=spec.hold?{...c,heldScore:{min:spec.hold.min,mode:spec.hold.mode}}:c;return spec.zoneAdd?{...h,zoneAdds:{boost:spec.zoneAdd.boost!==false}}:h};
 
 // ---- One chunk ---------------------------------------------------------------------------------------------------------------
 const GROUP_KEYS=['band','side','session','trend','btc','rank','move'];
@@ -395,11 +438,11 @@ const replayKey=(cfg,detect)=>detect+'|'+JSON.stringify(Object.keys(cfg).sort().
  * day-stop / exposure runs, and return the daily series (no bars). specs: the settings; exposure: ids replayed with the live
  * entry rules and the current day stop (runExposureReplay); dayStops: true for the package's day-stop comparison.
  */
-export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendAt,readCap,now,cacheDir=null,exposure=[],dayStops=true,groups=true,budgetRuns=[],
+export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendAt,btc4hRows=null,readCap,now,cacheDir=null,exposure=[],dayStops=true,groups=true,budgetRuns=[],
  onProgress=()=>{},yieldFn=()=>new Promise(r=>setImmediate(r)),shouldPause=()=>false}){
  const t0=Date.now(),base=payload.replay,detect0=payload.detect||{},C=replayCapitalUSD(base)??100;
  const segs=chunkSegments(chunk,universe,{readCap});
- const bars=new Map(),trends=new Map(),missing=[];
+ const bars=new Map(),trends=new Map(),rows4h=new Map(),missing=[];
  if(cacheDir)fs.mkdirSync(cacheDir,{recursive:true});
  // 4H trend rows per coin: 310 candles before its first segment to its last.
  const bySym=new Map();for(const s of segs){const x=bySym.get(s.symbol);if(!x)bySym.set(s.symbol,{from:s.from,to:s.to});else{x.from=Math.min(x.from,s.from);x.to=Math.max(x.to,s.to)}}
@@ -414,6 +457,7 @@ export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendA
     let h4=tf?readJson(tf,null):null;
     if(!h4){const w=bySym.get(s.symbol);h4=s.symbol==='BTCUSDT'&&payload._btc4h?null:await readRows(get,s.symbol,'4h',w.from-310*H4,w.to,{limit:O.limit,concurrency:O.concurrency});if(tf&&h4)writeJson(tf,h4)}
     trends.set(s.symbol,h4?trendReader(h4):btcTrendAt);
+    rows4h.set(s.symbol,h4??(s.symbol==='BTCUSDT'?btc4hRows:null));
    }
    let b=null;
    if(file&&fs.existsSync(file)){try{b=StudyBars.fromBuffer(fs.readFileSync(file))}catch{b=null}}
@@ -480,6 +524,8 @@ export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendA
   if(heldMemo.size>200000)heldMemo.clear();
   heldMemo.set(mk,out);return out;
  };
+ // Zone adds (part 2's 'zone' settings): one strong-zone reader per coin from its 4H rows.
+ const zoneReaders=new Map(),zoneReaderOf=sym=>{if(!zoneReaders.has(sym))zoneReaders.set(sym,studyZoneReader(rows4h.get(sym),sym));return zoneReaders.get(sym)};
  const replayOne=(s,cfg,k)=>{
   if(k!==cacheKey){cacheKey=k;cache=new Map()}
   const ck=`${s.key}|${s.sizeMult}`;
@@ -487,7 +533,8 @@ export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendA
   const b=barsFor(s,cfg);let r=null;
   if(b&&b.length){
    if(s.atr1hPct===undefined){const mk=`${s.symbol}|${s.at}`;let a=atrMemo.get(mk);if(a===undefined){a=atr1hFromBars(b,s.at);a=Number.isFinite(a)?a:null;atrMemo.set(mk,a)}s.atr1hPct=a}
-   r=simulateLadderReplay(s,b,cfg.heldScore?{...cfg,heldScore:{...cfg.heldScore,scoreAt:t=>heldScoreAt(s,t,cfg)}}:cfg);replays++;
+   const zr=cfg.zoneAdds?zoneReaderOf(s.symbol):null;
+   r=simulateLadderReplay(s,b,cfg.heldScore?{...cfg,heldScore:{...cfg.heldScore,scoreAt:t=>heldScoreAt(s,t,cfg)}}:zr?{...cfg,addZones:t=>zr(t,s.direction),zoneBoost:cfg.zoneAdds.boost}:cfg);replays++;
   }
   if(r&&r.open&&r.exitAt<readCap-30*MIN)r.reason='DATA_END';
   cache.set(ck,r);return r;
@@ -794,7 +841,7 @@ export async function runLongStudy({get,payload,workDir,now=Date.now(),onProgres
  const specs=stageOneSpecs(base,O);
  const cacheDir=id=>{const free=freeBytes(workDir);return free!==null&&free>=O.cacheMinFreeBytes?path.join(workDir,'cache',id):null};
  const P={...payload,_btc4h:true};
- const common={universe:U.universe,get,payload:P,O,btcTrendAt,readCap,now,onProgress,yieldFn,shouldPause};
+ const common={universe:U.universe,get,payload:P,O,btcTrendAt,btc4hRows:U.btc4h,readCap,now,onProgress,yieldFn,shouldPause};
  const cFile=path.join(workDir,'combos.json');
  const results=[];
  let combos=readJson(cFile,null);
@@ -860,7 +907,9 @@ export async function runLongStudy({get,payload,workDir,now=Date.now(),onProgres
    }else{
     // A quarter saved before a setting joined the grid (the hold-time settings 2026-12-15, the combinations 2026-12-16): only the missing settings
     // are replayed on it, so every setting is measured on the same quarters.
-    const miss=gSpecs.filter(s=>s.id!=='base'&&!r.series?.[s.id]);
+    // A grid row added to a setting already measured (the best combination with 4 / 3 / long 2 / short 2, 2026-12-16) counts as
+    // missing too, so it is filled the same way.
+    const miss=gSpecs.filter(s=>s.id!=='base'&&(!r.series?.[s.id]||(s.grid||[]).some(g=>!r.series?.[g.id])));
     // Day-stop runs added later (the best combination with the 10% day stop, 2026-12-16) are filled the same way, with the
     // setting each one replays.
     const missB=gRuns.filter(b=>!r.exposure?.[`b:${b.key}`]);
@@ -883,15 +932,19 @@ export async function runLongStudy({get,payload,workDir,now=Date.now(),onProgres
   onProgress({phase:'GRID_DONE',part:'grid'});log('GRID_DONE');
  }
  // The held-score settings ride along in part 2 (user 2026-12-15 "2부에 넣어줘"), reported on their own.
- const dSpecs=[specs[0],...stageOneSpecs(base,{...O,detectVariants:true}).filter(s=>s.kind==='detect'),...heldScoreSpecs(base)];
+ const dSpecs=[specs[0],...stageOneSpecs(base,{...O,detectVariants:true}).filter(s=>s.kind==='detect'),...heldScoreSpecs(base),...zoneAddSpecs(base)];
+ // The zone-add settings (2026-12-16) are filled in after each quarter, so a quarter already under way keeps its saved
+ // progress (its checkpoint is keyed by the settings it runs).
+ const runSpecs=dSpecs.filter(s=>s.kind!=='zone');
  const dResults=[];
  for(const ch of chunks){
   const f=path.join(workDir,`chunk-${ch.id}-d.json`);
   let r=readJson(f,null);
   if(!r){
-   r=await processChunk({...common,onProgress:p=>onProgress({...p,part:2}),chunk:ch,specs:dSpecs,cacheDir:cacheDir(ch.id),exposure:[],dayStops:false,groups:false});
+   r=await processChunk({...common,onProgress:p=>onProgress({...p,part:2}),chunk:ch,specs:runSpecs,cacheDir:cacheDir(ch.id),exposure:[],dayStops:false,groups:false});
    writeJson(f,r);log('DETECT',ch.id);
-  }else{
+  }
+  {
    // A quarter saved before a setting joined part 2 (the held-score settings, 2026-12-15): only the missing settings are
    // replayed on it (with the live rules beside them), so every setting is measured on the same quarters.
    const miss=dSpecs.filter(s=>s.id!=='base'&&!r.series?.[s.id]);
@@ -916,18 +969,20 @@ export function detectPartReport(report,{chunks,specs,O,C,meta={}}){
  const T=settingTable(chunks,{C,holdoutIdx,years:allYears}),b=T.get('base');
  if(!b)return {...report,part:2,detectPart:{ok:false,error:'NO_BASE',...meta}};
  const view=x=>({all:brief(x.all),train:brief(x.train),holdout:brief(x.holdout),years:Object.fromEntries(allYears.map(y=>[y,{netPct:x.years[y].netPct,mddPct:x.years[y].mddPct,trades:x.years[y].trades}]))});
- const rows=specs.filter(s=>s.kind==='detect'||s.kind==='hold').map(s=>{const x=T.get(s.id);if(!x)return null;const v=judgeChange(x,b,{years:trainYears,C});
+ const rows=specs.filter(s=>s.kind==='detect'||s.kind==='hold'||s.kind==='zone').map(s=>{const x=T.get(s.id);if(!x)return null;const v=judgeChange(x,b,{years:trainYears,C});
   return {id:s.id,kind:s.kind,type:s.type,label:s.label,verdict:v.code,yearsBetter:v.yearsBetter,yearsWorse:v.yearsWorse,trainYears:v.years,
    trainScore:r2(scoreOf(x.train,C)),holdoutScore:r2(scoreOf(x.holdout,C)),...view(x)}}).filter(Boolean);
- const singles=[...(report.singles||[]).filter(s=>s.kind!=='detect'&&s.kind!=='hold'),...rows];
+ const singles=[...(report.singles||[]).filter(s=>s.kind!=='detect'&&s.kind!=='hold'&&s.kind!=='zone'),...rows];
  // The held-score settings on their own (user 2026-12-15: report this condition's result separately), against 지금 설정.
- const held=rows.filter(r=>r.kind==='hold');
+ const held=rows.filter(r=>r.kind==='hold'),zone=rows.filter(r=>r.kind==='zone');
  const rec=code=>singles.filter(s=>s.verdict===code).map(s=>s.id);
  return {...report,part:2,finishedAt:meta.finishedAt??report.finishedAt,singles,
   summary:{...report.summary,confirmed:rec('IMPROVE_CONFIRMED'),safer:rec('SAFER'),trainOnly:rec('TRAIN_ONLY'),worse:rec('WORSE')},
   labels:{...report.labels,...Object.fromEntries(rows.map(r=>[r.id,r.label]))},
   detectPart:{ok:true,settings:rows.length,base:view(b),...meta},
-  ...(held.length?{heldScore:{base:view(b),settings:held}}:{})};
+  ...(held.length?{heldScore:{base:view(b),settings:held}}:{}),
+  // The 4H / 1D zone-add settings on their own (user 2026-12-16 "진행해"), against the fixed spacing of 지금 설정.
+  ...(zone.length?{zoneAdd:{base:view(b),settings:zone}}:{})};
 }
 
 /** The concurrency / sizing grid (slot_grid.mjs): every setting and entry rule against 지금 설정 on the quarters done so far,

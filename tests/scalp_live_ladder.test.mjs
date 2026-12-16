@@ -298,6 +298,10 @@ test('entry: the testnet ladder through the same code (40 % ceiling, LIVE capSha
  assert.deepEqual(sum.open[0].ladder.units,[2,2,4,6]);assert.ok(Math.abs(sum.open[0].ladder.unitMarginUSD-512/14)<1e-4);assert.equal(sum.open[0].ladder.reserveMarginUSD,512);assert.ok(sum.open[0].ladder.firstFillMarginUSD>72);
  const rt=ex.runtimeSummary();assert.equal(rt.sizing.capitalBasis,'AVAILABLE');assert.equal(rt.sizing.basisUSD,1600);assert.equal(rt.sizing.accountEquityUSD,2000);assert.equal(rt.sizing.maxMarginPct,40);assert.equal(rt.management,'TRADER_LADDER');
  assert.ok(Math.abs(rt.ladderPositions[0].initialMarginUSD-(512*2/14))<.3);
+ // Record only (Sung 2026-12-16 "기록해줘"): the real fill prices and the next add price in the report.
+ const lp=rt.ladderPositions[0];
+ assert.equal(lp.firstEntryPrice,p.ladder.fills[0].price);assert.equal(lp.avgPrice,p.avg);assert.equal(lp.fills.length,1);assert.equal(lp.fills[0].price,p.ladder.fills[0].price);
+ assert.ok(lp.nextAddPrice>0&&lp.nextAddPrice<p.avg,'LONG next add below the entry');assert.ok(lp.tpPrice>p.avg);
 });
 
 test('the basis is the available margin capped at $2,500 by default; SCALP_LIVE_CAPITAL_CAP_USD=0 uncapped and explicit values override it',async()=>{

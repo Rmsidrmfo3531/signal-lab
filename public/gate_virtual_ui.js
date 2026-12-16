@@ -7,7 +7,7 @@
 // Sung 2026-12-14 "이런식으로 보유중인 것도 자세하게 알려줘야지" (the testnet 보유 중 card): each paper position is the testnet
 // scalp card (첫 진입가·평균 진입가·현재가·수량·미실현·증거금·실현·추매·익절·다음 추매·진입 이유) plus the last line, and its 전량 청산
 // closes the PAPER position only (/api/gate/paper/close; never the testnet or the real-account close).
-import {pnlCalendarHTML,TN_BADGE,scalpPositionCardHTML} from './live_control.js';
+import {pnlCalendarHTML,TN_BADGE,scalpPositionCardHTML,pnlSplitSmallHTML} from './live_control.js';
 
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fin=v=>v!==null&&v!==''&&Number.isFinite(Number(v));
@@ -70,9 +70,9 @@ export function paperOpenCardHTML(t,{busy=false}={}){
  const p={symbol:t.symbol,direction:t.direction,kind:t.kind,trigger:'SCAN',leverage:t.leverage,management:'TRADER_LADDER',status:'OPEN',size:t.quantity,
   evidence:t.evidence,scalpScore:t.scalpScore||(fin(t.score)?{score:t.score,grade:t.grade}:null),
   holdCap:fin(t.holdCapAt)?{at:t.holdCapAt,kind:t.holdCapKind,ruleMin:t.holdCapRuleMin}:null,
-  ladderView:{tpPrice:t.tpPrice,tpNetPct:t.tpNetPct,nextAdd:fin(t.nextAddPrice)?{price:t.nextAddPrice}:null,
+  ladderView:{tpPrice:t.tpPrice,tpNetPct:t.tpNetPct,nextAdd:fin(t.nextAddPrice)?{price:t.nextAddPrice,...(t.nextAddZone?{zone:t.nextAddZone}:{})}:null,
    runner:t.runner?{bePrice:t.runner.bePrice,peakPrice:t.runner.peakPrice,trailPct:t.runner.trailPct}:null,
-   finalLinePrice:t.linePrice,finalLineRoePct:t.lineRoePct},
+   finalLinePrice:t.linePrice,finalLineRoePct:t.lineRoePct,addWaitUntil:t.addWaitUntil??null},
   details:{firstEntryPrice:t.firstEntryPrice,averageEntryPrice:t.averageEntryPrice,currentPrice:t.currentPrice,currentPriceSource:fin(t.liveAt)?'PAPER_LIVE':'PAPER_BAR',
    asset:String(t.symbol||'').replace(/USDT$/,''),quantity:{base:t.quantity},
    unrealized:fin(t.unrealizedUSD)?{usd:t.unrealizedUSD,pct:t.unrealizedPct,source:'PAPER'}:null,
@@ -81,7 +81,7 @@ export function paperOpenCardHTML(t,{busy=false}={}){
    adds:{filled:Math.max(0,(Number(t.filled)||1)-1),max:Math.max(0,(Number(t.stepsPlanned)||1)-1)}}};
  const card=scalpPositionCardHTML(p,{allowClose:false,venueLabel:'Gate 가상',footer:false});
  const pending=fin(t.closeRequestedAt);
- const cross=t.liveCross&&CROSS_KO[t.liveCross]?`<p class="live-line live-warn-text gp-cross">${esc(CROSS_KO[t.liveCross])}</p>`:'';
+ const cross=t.liveCross&&CROSS_KO[t.liveCross]?`<p class="live-line live-warn-text gp-cross">${esc(crossText(t))}</p>`:'';
  const btn=`${cross}<div class="tn-close-actions gp-foot"><small class="muted">진입 ${esc(when(t.at))} · ${esc(held(t.at,Date.now()))}째${fin(t.feeUSD)?` · 수수료 ${usd(t.feeUSD)}`:''}</small><button type="button" class="outline-btn small danger-btn" data-gate-paper-close="${esc(t.key)}" data-symbol="${esc(t.symbol)}" data-direction="${esc(t.direction)}"${pending||busy?' disabled':''}>${pending?'청산 예약됨 · 다음 5초 확인':busy?'청산 요청 중…':'전량 청산'}</button></div>`;
  return card.replace(/\s*<\/article>\s*$/,`\n ${btn}\n </article>`);
 }
@@ -112,6 +112,13 @@ export function applyLiveMarks(result,live,{krwPerUsd=null,now=Date.now()}={}){
   pnlKRW:k(result.pnlKRW),equityKRW:k(result.equityKRW),pnlPct:fin(result.pnlPct)&&fin(result.capitalUSD)&&result.capitalUSD>0?+(Number(result.pnlPct)+delta/result.capitalUSD*100).toFixed(2):result.pnlPct};
 }
 const CROSS_KO={TP:'현재가가 익절가에 닿음 · 5초 안에 반영',ADD:'현재가가 다음 추매가에 닿음 · 5초 안에 반영',LINE:'현재가가 마지막 선에 닿음 · 5초 안에 반영'};
+// Sung 2026-12-16 "가상 매매에 이런 메시지가 뜨는데 왜 바로 반영을 안해?": an add held by a strong adverse 5m candle (the
+// real account's rule: body over 65% and range 0.5% or more against the position) says so, with its 30-second retry.
+export function crossText(t,now=Date.now()){
+ if(t?.liveCross==='ADD'&&fin(t.addWaitUntil)&&Number(t.addWaitUntil)>now-6000)
+  return '현재가가 다음 추매가에 닿음 · 5분봉이 반대로 강하게 움직이는 중이라 추매 대기 (실계좌와 같은 규칙) · 5초마다 다시 확인';
+ return CROSS_KO[t?.liveCross]||'';
+}
 
 const PAGE_SIZE=10;
 let gpPage=0,lastStatus=null,lastLive=null;
@@ -134,7 +141,8 @@ const scoreBadge=t=>{if(!fin(t.score)&&!t.grade)return '';const g=t.grade||'';co
  return ` <span class="vp-badge tn-scalp-score${gc}">${fin(t.score)?esc(t.score)+'점':''}${g?`${fin(t.score)?' ':''}${esc(g)}급`:''}</span>`};
 const addsCell=t=>{const a=fin(t.adds)?Number(t.adds):null;return a===null?'—':a>0?`<b>${a}회</b>`:'<span class="muted">0회</span>'};
 const reasonText=t=>esc(REASON_KO[t.reason]||t.reason||'');
-const pnlCell=t=>`<b class="${cls(t.pnlUSD)}">${money(t.pnlUSD)}</b><small class="gp-won">${wonSigned(t.pnlKRW)}</small>`;
+const paperSplit=t=>pnlSplitSmallHTML(fin(t.partialUSD)&&fin(t.runnerUSD)?{partialUSD:t.partialUSD,runnerUSD:t.runnerUSD,runnerKind:t.reason}:null);
+const pnlCell=t=>`<b class="${cls(t.pnlUSD)}">${money(t.pnlUSD)}</b><small class="gp-won">${wonSigned(t.pnlKRW)}</small>${paperSplit(t)}`;
 const feeNote=t=>`<small class="ls-close-entry">수수료 ${usd(t.feeUSD)}${fin(t.fundingUSD)&&Number(t.fundingUSD)!==0?' · 펀딩 '+usd(t.fundingUSD):''}${t.steps?` · ${esc(t.steps)}단계`:''}</small>`;
 
 /** 종료된 거래: the 테스트넷 - BingX table (desktop) and list (phone), 10 per page, no delete button. */
@@ -143,7 +151,7 @@ export function paperClosedHTML(closed,{page=gpPage}={}){
  const pages=Math.max(1,Math.ceil(closed.length/PAGE_SIZE)),p=Math.min(Math.max(0,page|0),pages-1),shown=closed.slice(p*PAGE_SIZE,p*PAGE_SIZE+PAGE_SIZE);
  const tag=t=>`${TN_BADGE.scalp}${scoreBadge(t)}`;
  const table=`<div class="copy-table-scroll" role="region" aria-label="가상 Gate 종료 거래" tabindex="0"><table class="copy-table only-desk"><thead><tr><th>시작</th><th>종료</th><th>구분</th><th>종목</th><th>방향</th><th>보유</th><th>배율</th><th class="num">증거금</th><th class="num">추매</th><th>사유</th><th class="num">손익</th></tr></thead><tbody>${shown.map(t=>`<tr class="tn-scalp"><td class="muted">${when(t.at)}</td><td class="muted">${when(t.exitAt)}</td><td>${tag(t)}</td><td><b>${esc(t.symbol)}</b></td><td>${side(t.direction)}</td><td class="muted">${held(t.at,t.exitAt)}</td><td>${fin(t.leverage)?esc(t.leverage)+'배':'—'}</td><td class="num">${usd(t.marginUSD)}</td><td class="num">${addsCell(t)}</td><td class="tn-reason">${reasonText(t)}${feeNote(t)}</td><td class="num">${pnlCell(t)}</td></tr>`).join('')}</tbody></table></div>`;
- const list=`<ul class="copy-list only-mob">${shown.map(t=>`<li class="tn-scalp"><span class="muted">${when(t.at)} → ${when(t.exitAt)}</span><b>${esc(t.symbol)}</b>${tag(t)}${side(t.direction)}<span>${reasonText(t)}</span><span class="muted">${held(t.at,t.exitAt)}</span><span>${fin(t.leverage)?esc(t.leverage)+'배':'—'}</span><span>추매 ${fin(t.adds)?esc(t.adds):'—'}회</span><small>증거금 ${usd(t.marginUSD)}</small><b class="${cls(t.pnlUSD)} end">${money(t.pnlUSD)}</b></li>`).join('')}</ul>`;
+ const list=`<ul class="copy-list only-mob">${shown.map(t=>`<li class="tn-scalp"><span class="muted">${when(t.at)} → ${when(t.exitAt)}</span><b>${esc(t.symbol)}</b>${tag(t)}${side(t.direction)}<span>${reasonText(t)}</span><span class="muted">${held(t.at,t.exitAt)}</span><span>${fin(t.leverage)?esc(t.leverage)+'배':'—'}</span><span>추매 ${fin(t.adds)?esc(t.adds):'—'}회</span><small>증거금 ${usd(t.marginUSD)}</small><b class="${cls(t.pnlUSD)} end">${money(t.pnlUSD)}</b>${paperSplit(t)}</li>`).join('')}</ul>`;
  const pager=pages>1?`<div class="copy-pager"><button type="button" class="outline-btn small" data-gp-page="-1"${p===0?' disabled':''}>‹ 이전</button><span class="muted">총 ${closed.length}건 · ${p+1} / ${pages}쪽</span><button type="button" class="outline-btn small" data-gp-page="1"${p>=pages-1?' disabled':''}>다음 ›</button></div>`:'';
  return list+table+pager;
 }
@@ -171,7 +179,7 @@ export function paperBodyHTML(s){
  const limitLine=s?.startedAt?`<div class="copy-mode tn-budget gp-limit" role="status"><b>하루 손실 한도 · 오늘 손실 ${usd(todayLoss)} / 한도 ${usd(limit)} (${esc(stopPct)}%)</b>${stopped?' · <span class="live-warn-text">오늘 한도 도달 · 새 진입 멈춤</span>':''} <span class="muted">기준 자본 ${usd(s.capitalUSD)} (${won(s.capitalKRW)}) · 복리 없음${r?.stopDays?.length?` · 한도 정지일 ${esc(r.stopDays.join(', '))}`:''}</span></div>`:'';
  const on=s?.enabled&&s?.startedAt&&!s?.error;
  const chip=`<span class="copy-chip gp-scan${on?' on':''}">${on?'● 5초마다 판단 중':!s?.enabled?'꺼짐 (GATE_PAPER=off)':esc(ERROR_KO[s?.error]||(s?.startedAt?'갱신 실패':'시작 준비 중'))}</span>`;
- const scanLine=`<div class="copy-mode tn-budget gp-scanline" role="status">${chip} <span class="muted">가상 · 실제 주문 없음</span>${s?.lastRunAt?` · 마지막 갱신 <b>${esc(when(s.lastRunAt))}</b>`:''}${sig?` · ${sig}`:''}${s?.startedAt?` <span class="muted">· 시작 ${esc(when(s.startedAt))}</span>`:''}${s?.error&&s?.startedAt?` · <span class="live-warn-text">갱신 실패 ${esc(s.error)}</span>`:''}</div>`;
+ const scanLine=`<div class="copy-mode tn-budget gp-scanline" role="status">${chip} <span class="muted">가상 · 실제 주문 없음</span>${s?.lastRunAt?` · 마지막 갱신 <b>${esc(when(s.lastRunAt))}</b>`:''}${sig?` · ${sig}`:''}${s?.startedAt?` <span class="muted">· 시작 ${esc(when(s.startedAt))}</span>`:''}${r?.combo?` · <span class="copy-chip gp-combo" title="${esc(r.combo.detail||'')}">${esc(r.combo.label)} · ${esc(when(r.combo.from))}부터 진입</span>`:''}${r?.liveAdds?` · <span class="copy-chip gp-combo gp-liveadds" title="${esc(r.liveAdds.detail||'')}">${esc(r.liveAdds.label)} · ${esc(when(r.liveAdds.from))}부터 진입</span>`:''}${s?.error&&s?.startedAt?` · <span class="live-warn-text">갱신 실패 ${esc(s.error)}</span>`:''}</div>`;
  return `${limitLine}${scanLine}
  <div class="paper-section" id="gatePaperOpen">${paperOpenHTML(r)}</div>
  <div class="paper-section gp-split${cal?'':' gp-split-solo'}">${cal?`<div class="gp-cal">${cal}</div>`:''}<div class="gp-closed"><h4>종료된 거래 <small>오늘 ${esc(closed.filter(t=>fin(t.exitAt)&&kstDay(t.exitAt)===today).length)}건(KST) · 총 ${esc(r?.trades??closed.length)}건</small></h4><div class="live-closed-list tn-closed" id="gatePaperClosed">${paperClosedHTML(closed)}</div></div></div>

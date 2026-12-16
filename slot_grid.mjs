@@ -149,7 +149,9 @@ export function comboGridSpecs(B){
  return COMBO_GRID.map(c=>({id:c.id,kind:'grid',group:'combo',label:c.label,type:'grid',detect:'base',params:{...B,...c.change},filters:[],
   grid:c.id==='c:all3'?[{id:'c:all3|4/2s3',label:`${c.label} · 동시 4 · 추매 중 2 · 같은 방향 3`,rule:capRule(4,2,3),group:'combo',size:1}]
    // The best combination with the caps that were better alone (4 at once, 3 while adding, long / short at most 2 each).
-   :c.id==='c:all3+hold360'?[{id:'c:best|4/3L2S2',label:`${c.label} · 동시 4 · 추매 중 3 · 롱·숏 각 최대 2`,rule:{maxOpen:4,whenAdding:3,deepStep:2,maxSameSide:0,maxLong:2,maxShort:2},group:'combo',size:1}]:[]}));
+   :c.id==='c:all3+hold360'?[{id:'c:best|4/3L2S2',label:`${c.label} · 동시 4 · 추매 중 3 · 롱·숏 각 최대 2`,rule:{maxOpen:4,whenAdding:3,deepStep:2,maxSameSide:0,maxLong:2,maxShort:2},group:'combo',size:1}]
+   // The paper's pick (short 0.75x) with the same caps (user 2026-12-16 "둘 다 지금 하고 … 최종 판단"), for the live recommendation.
+   :c.id==='c:best+S75'?[{id:'c:best+S75|4/3L2S2',label:`${c.label} · 동시 4 · 추매 중 3 · 롱·숏 각 최대 2`,rule:{maxOpen:4,whenAdding:3,deepStep:2,maxSameSide:0,maxLong:2,maxShort:2},group:'combo',size:1}]:[]}));
 }
 
 /** The loss-budget entry caps (runExposureReplay's budgetPct) in place of the count caps: the package as it is, then each

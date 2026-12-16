@@ -529,7 +529,8 @@ export function scalpExecConfig(env=process.env){
   // Delay 2nd/3rd/4th ladder adds by 30s when 5m candle is an adverse marubozu (>65% body) or real-time CVD explodes against us.
   ladderDelayAdverse:!['off','false','0','no'].includes(String(env.SCALP_LADDER_DELAY_ADVERSE??'on').trim().toLowerCase()),
   ladderDelayMinStep:n('SCALP_LADDER_DELAY_MIN_STEP',2,2,4),
-  ladderDelayMs:n('SCALP_LADDER_DELAY_MS',30000,5000,180000),
+  // 5 s since 2026-12-16 (Sung "둘 다 5초로": the Gate real account and 가상 Gate; was 30 s, never tested as a length).
+  ladderDelayMs:n('SCALP_LADDER_DELAY_MS',5000,5000,180000),
   // 4H/1H high sweep + RSI(14) bearish divergence (TESTNET separate category SWEEP_DIV; never on LIVE).
   sweepDivTrade:!['off','false','0','no'].includes(String(env.SCALP_SWEEP_DIV??'on').trim().toLowerCase()),
   sweepDivTiers:(String(env.SCALP_SWEEP_DIV_TIERS||'TOP,STRONG,VALID').split(',').map(s=>s.trim().toUpperCase()).filter(Boolean)),
@@ -1038,6 +1039,17 @@ export function scalpPartialSplit(x){
  const cr=String(x?.closeReason||'');
  const runnerKind=cr==='LADDER_RUNNER_TRAIL'?'trail':cr==='LADDER_RUNNER_BREAKEVEN'?'breakeven':cr==='LADDER_RUNNER_TIME'?'time':'remainder';
  return {partialUSD,runnerUSD,totalUSD,takePct,runnerKind};
+}
+
+/** The ladder's prices for the server report (record only): first entry, average, each fill (price, qty, time, the zone that
+ * pulled it in) and the next add (price, zone, units), the TP and the add wait. Empty without a ladder view. */
+export function ladderReportPrices(v){
+ if(!v)return {};
+ const fills=Array.isArray(v.fills)?v.fills:[];
+ return {firstEntryPrice:pos(fills[0]?.price)??null,avgPrice:pos(v.avg)??null,lastFillPrice:pos(v.lastFill)??null,spacingPct:num(v.spacingPct),
+  fills:fills.map(f=>({step:f.step??null,qty:num(f.qty),price:pos(f.price)??null,at:pos(f.at)??null,zone:f.zone?{tf:f.zone.tf??null,kind:f.zone.kind??'VOLUME'}:null,boost:Number(f.boost)||0})),
+  nextAddPrice:pos(v.nextAdd?.price)??null,nextAddUnits:num(v.nextAdd?.units),nextAddZone:v.nextAdd?.zone?{tf:v.nextAdd.zone.tf??null,kind:v.nextAdd.zone.kind??'VOLUME',at:v.nextAdd.zone.at??null}:null,
+  tpPrice:pos(v.tpPrice)??null,finalLineRoePct:num(v.finalLineRoePct),...(pos(v.addWaitUntil)?{addWaitUntil:Number(v.addWaitUntil)}:{})};
 }
 
 /** Two order ids name the same order: equal, or the same long number where one was saved after being read as a number and
@@ -4065,7 +4077,7 @@ export class ScalpExecutor{
    plannedAdds:ladderPlannedAdds(p),
    runner:L.runner?{bePrice:pos(L.runner.bePrice),trailPct:L.runner.trailPct??null,peakPrice:pos(L.runner.peakPrice),at:pos(L.runner.at),maxHoldMin:pos(L.runner.maxHoldMin)}:null,
    tpPrice:pos(L.tpPrice)??this.#ladderTp(p),tpNetPct:L.tpNetPct,finalLineRoePct:activeFinalLine,...(pos(L.fullStepFinalLineRoePct)?{fullStepFinalLineRoePct:Number(L.fullStepFinalLineRoePct)}:{}),maxHoldMin:L.maxHoldMin,closeBy:Number.isFinite(hold.at)?hold.at:null,...(hold.fullStepCapped?{closeByFullStep:true}:{}),
-   state:L.state,lastReason:L.lastReason??null,pending:Boolean(L.pending),unitMarginUSD:L.unitMarginUSD,reserveMarginUSD:L.reserveMarginUSD,reserveRiskUSD:L.reserveRiskUSD,
+   state:L.state,lastReason:L.lastReason??null,...(L.lastReason==='LADDER_ADD_DELAYED'&&pos(L.retryAfterAt)?{addWaitUntil:Number(L.retryAfterAt)}:{}),pending:Boolean(L.pending),unitMarginUSD:L.unitMarginUSD,reserveMarginUSD:L.reserveMarginUSD,reserveRiskUSD:L.reserveRiskUSD,
    // The real-account SHORT cut this ladder was planned with (absent on ladders planned without one, e.g. before 2026-12-08).
    ...(pos(L.sideMult)&&L.sideMult<1?{sideMult:L.sideMult}:{}),
    fills:(L.fills||[]).map(f=>({step:f.step,units:f.units,qty:f.qty,price:f.price,at:f.at,zone:f.zone?{tf:f.zone.tf,kind:f.zone.kind??'VOLUME',why:[...(f.zone.why||[])]}:null,boost:f.boost||0}))};
@@ -4431,7 +4443,7 @@ export class ScalpExecutor{
    const latestBar=Array.isArray(bars5m)&&bars5m.length?bars5m[bars5m.length-1]:null;
    const chk=shouldDelayLadderAdd({direction:p.direction,filled:L.filled,bar:latestBar,orderflow:ofSnap,minStep:delayMinStep});
    if(chk.delay){
-    L.lastReason='LADDER_ADD_DELAYED';L.lastDetail=chk.detail;L.retryAfterAt=nowTs+(Number(this.config.ladderDelayMs)||30000);
+    L.lastReason='LADDER_ADD_DELAYED';L.lastDetail=chk.detail;L.retryAfterAt=nowTs+(Number(this.config.ladderDelayMs)||5000);
     return;
    }
   }
@@ -5540,7 +5552,7 @@ export class ScalpExecutor{
     ladderShortSizeMult:this.execMode==='LIVE'?scalpLadderSideMult(c,'SHORT'):1,ladderSpacingMinPct:c.ladderSpacingMinPct??TRADER_LADDER.spacingMinPct,ladderSpacingAtrMult:c.ladderSpacingAtrMult??TRADER_LADDER.spacingAtrMult,
     ladderTpNetPct:c.ladderTpNetPct??TRADER_LADDER.tpNetPct,pumpLadderTpNetPct:c.pumpLadderTpNetPct??2,ladderMaxHoldMin:c.ladderMaxHoldMin??TRADER_LADDER.maxHoldMin,ladderMaxHoldHours:+((c.ladderMaxHoldMin??TRADER_LADDER.maxHoldMin)/60).toFixed(1),
     ladderFullStepMaxHoldHours:+((c.ladderFullStepMaxHoldMin??TRADER_LADDER.fullStepMaxHoldMin)/60).toFixed(1),euShortMinScore:Number(c.euShortMinScore)||0,
-    shortMinMovePct:Number(c.shortMinMovePct)||0,crimeGuardMode:c.crimeGuardMode??'off',crimeGuardMinScore:Number(c.crimeGuardMinScore)||75,ladderDelayMinStep:Number(c.ladderDelayMinStep??(this.execMode==='LIVE'?3:2)),
+    shortMinMovePct:Number(c.shortMinMovePct)||0,crimeGuardMode:c.crimeGuardMode??'off',crimeGuardMinScore:Number(c.crimeGuardMinScore)||75,ladderDelayMinStep:Number(c.ladderDelayMinStep??(this.execMode==='LIVE'?3:2)),ladderDelayMs:Number(c.ladderDelayMs)||5000,
     ladderFinalLineRoePct:c.emergencyStopRoePct??75,ladderFullStepFinalLineRoePct:c.ladderFullStepFinalLineRoePct??(this.execMode==='LIVE'?(c.emergencyStopRoePct??75):TRADER_LADDER.fullStepFinalLineRoePct),ladderZoneTouchPct:TRADER_LADDER.zoneTouchPct,ladderZoneMinRejections:TRADER_LADDER.zoneMinRejections,ladderZoneBoost:TRADER_LADDER.zoneBoost,ladderSource:{...TRADER_LADDER.source}},
    pumpWatch:[...this.pumpWatch.values()].map(w=>({symbol:w.symbol,direction:w.direction,until:w.until,tries:w.tries,lastReason:w.lastReason??null})),
    pumpQuickQueue:[...this.quickQueue.values()].map(q=>({symbol:q.symbol,direction:q.direction,alertAt:q.alertAt})),
@@ -5573,7 +5585,9 @@ export class ScalpExecutor{
    ...(this.gateSyncFault?{gateSync:{since:this.gateSyncFault.since,failures:this.gateSyncFault.failures,lastCode:this.gateSyncFault.lastCode}}:{}),
    ladderPositions:this.store.open.filter(isLadder).map(p=>({symbol:p.symbol,direction:p.direction,step:p.ladder.filled,of:p.ladder.units.length,state:p.ladder.state,lastReason:short(p.ladder.lastReason),lastDetail:short(p.ladder.lastDetail),pending:Boolean(p.ladder.pending),
     ...(c.venue==='GATEIO'?{hardStopPrice:pos(p.hardStopPrice),hardStopSeenAt:pos(p.hardStopSeenAt),positionSeenAt:pos(p.exchangePosition?.at)}:{}),
-    initialMarginUSD:num(p.initialMarginUSD),unitMarginUSD:num(p.ladder.unitMarginUSD),reserveMarginUSD:num(p.ladder.reserveMarginUSD),reserveRiskUSD:num(p.ladder.reserveRiskUSD),capitalBasisUSD:num(p.capitalBasisUSD)})),
+    initialMarginUSD:num(p.initialMarginUSD),unitMarginUSD:num(p.ladder.unitMarginUSD),reserveMarginUSD:num(p.ladder.reserveMarginUSD),reserveRiskUSD:num(p.ladder.reserveRiskUSD),capitalBasisUSD:num(p.capitalBasisUSD),
+    // Record only (Sung 2026-12-16 "기록해줘"): the real fills and the next add price, so the report can be compared with Gate 가상.
+    ...ladderReportPrices(this.#ladderView(p))})),
    // The size basis in force and the last balance read (2026-12-01: remote check of the real-account scalp's sizing).
    sizing:{capitalBasis:c.capitalBasis||'EQUITY',balanceCapUSD:Number(c.balanceCapUSD)>0?Number(c.balanceCapUSD):null,maxMarginPct:c.maxMarginPct,maxTotalMarginPct:this.budget?this.budget.marginCapPct:c.maxTotalMarginPct,
     dailyLossPct:this.budget?this.budget.dailyLossPct:c.dailyLossPct,dailyRealizedLossPct:this.budget?null:c.dailyRealizedLossPct??null,basisUSD:num(this.funds?.equity),accountAvailableUSD:num(this.funds?.accountAvailable),accountEquityUSD:num(this.funds?.accountEquity),fundsAt:this.funds?.at??null},
