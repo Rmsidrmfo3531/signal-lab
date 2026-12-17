@@ -43,6 +43,10 @@ export const LONG_STUDY_GRID_FILE='report-grid.json';
  * report written after each quarter while it runs. A study already DONE at part 2 runs it once (LONG_STUDY_PART3 bumps it). */
 export const LONG_STUDY_PART3=1;
 export const LONG_STUDY_P3_FILE='report-best-plus.json';
+/** Part 4 (user 2026-12-17 "유지 시간을 줄이면 어떻게 되는지 백테스트 진행해줘", "보유 시간을 늘리는 것도"): the live best
+ * combination with shorter and longer hold caps, on the same quarters, after part 3 (latest.json longStudy.holdSweep while it runs, result.holdSweep once done). */
+export const LONG_STUDY_PART4=1;
+export const LONG_STUDY_P4_FILE='report-hold-sweep.json';
 export const LONG_STUDY_FILE='long-study-state.json';
 export const LONG_STUDY_DIR='long-study';
 const MIN=60_000,HOUR=3_600_000,DAY=86_400_000,KST_MS=9*HOUR,BAR=5*MIN,H4=4*HOUR;
@@ -295,6 +299,27 @@ export function bestPlusSpecs(base){
  return [{id:'base',kind:'base',label:'지금 설정 (예전)',type:'base',detect:'base',params:B,filters:[]},
   {id:'c:best',kind:'best',label:best.label,type:'best',detect:'base',params:P,filters:[]},
   ...BEST_PLUS_SPECS.map(x=>({id:`b:${x.key}`,kind:'bestPlus',label:x.label,type:'combo',detect:x.detect,params:P,filters:[]}))];
+}
+/** Part 4: the best combination (max hold 6h, 3h after the 4th fill) with a shorter or longer max hold, or a shorter hold after the 4th
+ * fill, each judged against the best combination. A max hold at or under 3h leaves the 3h-after-step-4 cap with nothing to do. */
+export const HOLD_SWEEP_SPECS=Object.freeze([
+ {key:'hold60',label:'최고 조합 · 최대 보유 1시간',change:{maxHoldMin:60}},
+ {key:'hold120',label:'최고 조합 · 최대 보유 2시간',change:{maxHoldMin:120}},
+ {key:'hold180',label:'최고 조합 · 최대 보유 3시간',change:{maxHoldMin:180}},
+ {key:'hold240',label:'최고 조합 · 최대 보유 4시간',change:{maxHoldMin:240}},
+ {key:'hold300',label:'최고 조합 · 최대 보유 5시간',change:{maxHoldMin:300}},
+ // Longer too (user 2026-12-17 "보유 시간을 늘리는 것도 어떻게 되는지 알려줘").
+ {key:'hold480',label:'최고 조합 · 최대 보유 8시간',change:{maxHoldMin:480}},
+ {key:'hold600',label:'최고 조합 · 최대 보유 10시간',change:{maxHoldMin:600}},
+ {key:'hold720',label:'최고 조합 · 최대 보유 12시간',change:{maxHoldMin:720}},
+ {key:'hold960',label:'최고 조합 · 최대 보유 16시간',change:{maxHoldMin:960}},
+ {key:'hold1440',label:'최고 조합 · 최대 보유 24시간',change:{maxHoldMin:1440}},
+ {key:'full60',label:'최고 조합 · 4단계 체결 후 보유 1시간',change:{fullHoldMin:60}},
+ {key:'full120',label:'최고 조합 · 4단계 체결 후 보유 2시간',change:{fullHoldMin:120}},
+]);
+export function holdSweepSpecs(base){
+ const [b,best]=bestPlusSpecs(base);
+ return [b,best,...HOLD_SWEEP_SPECS.map(x=>({id:`h4:${x.key}`,kind:'bestPlus',label:x.label,type:'combo',detect:'base',params:{...best.params,...x.change},filters:[]}))];
 }
 const SESSION_OF={noAsia:'ASIA',noEurope:'EUROPE',noUS:'US'};
 /** New entry conditions, applied to the signals before the package's own filters. */
@@ -995,24 +1020,40 @@ export async function runLongStudy({get,payload,workDir,now=Date.now(),onProgres
    chunks:pRes.map(x=>({id:x.id,signals:x.signals?.base?.records??null,minutes:Math.round((x.ms||0)/MIN)}))}});
   writeJson(path.join(workDir,LONG_STUDY_P3_FILE),out.bestPlus);
  }
+ if(O.holdSweep===false)return {...out,finishedAt:Date.now()};
+ // Part 4 (user 2026-12-17 "유지 시간을 줄이면 어떻게 되는지 백테스트 진행해줘"): shorter hold caps on the best combination.
+ onProgress({phase:'PART3_DONE',part:3});log('PART3_DONE');
+ const hSpecs=holdSweepSpecs(base),hRes=[];
+ for(const ch of chunks){
+  const f=path.join(workDir,`chunk-${ch.id}-p4.json`);
+  let r=readJson(f,null);
+  if(!r){
+   r=await processChunk({...common,onProgress:p=>onProgress({...p,part:4}),chunk:ch,specs:hSpecs,cacheDir:cacheDir(ch.id),exposure:[],dayStops:false,groups:false});
+   writeJson(f,r);log('HOLD_SWEEP',ch.id);
+  }
+  hRes.push(r);
+  out.holdSweep=bestPlusReport({chunks:hRes,specs:hSpecs,O,C,v:LONG_STUDY_PART4,meta:{quarters:chunks.length,done:hRes.length,at:Date.now(),
+   chunks:hRes.map(x=>({id:x.id,signals:x.signals?.base?.records??null,minutes:Math.round((x.ms||0)/MIN)}))}});
+  writeJson(path.join(workDir,LONG_STUDY_P4_FILE),out.holdSweep);
+ }
  return {...out,finishedAt:Date.now()};
 }
 
 /** Part 3 into the report: the best combination against the old live rules, and each addition against the best combination
  * (same verdicts as part 1's singles, with the best combination as the reference). */
-export function bestPlusReport({chunks,specs,O,C,meta={}}){
+export function bestPlusReport({chunks,specs,O,C,v=LONG_STUDY_PART3,meta={}}){
  const holdoutIdx=dayIndex(dayStart(O.holdoutFrom));
  const allYears=[...new Set(chunks.map(c=>c.id.slice(0,4)).map(Number))].sort();
  const trainYears=allYears.filter(y=>dayIndex(dayStart(`${y}-01-01`))<holdoutIdx);
  const T=settingTable(chunks,{C,holdoutIdx,years:allYears}),b=T.get('base'),best=T.get('c:best');
- if(!b||!best)return {ok:false,v:LONG_STUDY_PART3,error:'NO_BASE',...meta};
+ if(!b||!best)return {ok:false,v,error:'NO_BASE',...meta};
  const view=x=>({all:brief(x.all),train:brief(x.train),holdout:brief(x.holdout),years:Object.fromEntries(allYears.map(y=>[y,{netPct:x.years[y].netPct,mddPct:x.years[y].mddPct,worstDayPct:x.years[y].worstDayPct,trades:x.years[y].trades}]))});
  const judge=(x,ref)=>trainYears.length?judgeChange(x,ref,{years:trainYears,C}):null;
  const rows=specs.filter(s=>s.kind==='bestPlus').map(s=>{const x=T.get(s.id);if(!x)return null;const v=judge(x,best),w=judge(x,b);
   return {id:s.id,label:s.label,detect:s.detect,verdict:v?.code??null,yearsBetter:v?.yearsBetter??null,yearsWorse:v?.yearsWorse??null,
    verdictVsOld:w?.code??null,trainScore:r2(scoreOf(x.train,C)),holdoutScore:r2(scoreOf(x.holdout,C)),...view(x)}}).filter(Boolean);
  const vb=judge(best,b);
- return {ok:true,v:LONG_STUDY_PART3,quartersDone:chunks.map(c=>c.id),old:view(b),
+ return {ok:true,v,quartersDone:chunks.map(c=>c.id),old:view(b),
   best:{id:'c:best',label:specs.find(s=>s.id==='c:best')?.label??null,verdictVsOld:vb?.code??null,...view(best)},settings:rows,...meta};
 }
 
@@ -1108,7 +1149,7 @@ export class LongStudyJob{
   return null;
  }
  /** A study DONE at part 2 without part 3 (added 2026-12-16): run once more; its saved quarters are read back, only part 3 is new. */
- wantsPart3(){const r=this.state?.result;return this.state.status==='DONE'&&r?.ok===true&&r.part===2&&r.bestPlus?.v!==LONG_STUDY_PART3}
+ wantsPart3(){const r=this.state?.result;return this.state.status==='DONE'&&r?.ok===true&&r.part===2&&(r.bestPlus?.v!==LONG_STUDY_PART3||r.holdSweep?.v!==LONG_STUDY_PART4)}
  /** The flag file that asks a running child to stop at a safe point (exit 75): set while another heavy job runs. */
  get pauseFile(){return this.work?path.join(this.work,LONG_STUDY_PAUSE_FILE):null}
  tick(){
@@ -1124,7 +1165,8 @@ export class LongStudyJob{
   }
   let payload;try{payload=typeof this.payload==='function'?this.payload():this.payload}catch{payload=null}
   if(!payload?.replay)return {started:false,reason:'NO_CONFIG'};
-  if(this.wantsPart3()){this.state.attempts=0;this.state.part3StartedAt=this.now();this.log('PART3')}
+  if(this.wantsPart3()){const p4=this.state.result?.bestPlus?.v===LONG_STUDY_PART3;this.state.attempts=0;
+   if(p4){this.state.part4StartedAt=this.now();this.log('PART4')}else{this.state.part3StartedAt=this.now();this.log('PART3')}}
   const input=path.join(this.dir,'long-study-input.json'),output=path.join(this.dir,'long-study-output.json');
   try{fs.mkdirSync(this.work,{recursive:true});fs.rmSync(output,{force:true});fs.rmSync(this.pauseFile,{force:true});writeJson(input,payload)}catch{return {started:false,reason:'WRITE_FAILED'}}
   this.state.runs=(this.state.runs||0)+1;this.state.status='RUNNING';this.state.startedAt=this.state.startedAt??this.now();this.state.runStartedAt=this.now();this.state.error=null;this.#save();
@@ -1157,7 +1199,8 @@ export class LongStudyJob{
   return {version:LONG_STUDY_VERSION,enabled:this.enabled,status:this.child?'RUNNING':mine?s.status:'NONE',attempts:mine?s.attempts||0:0,runs:mine?s.runs||0:0,
    startedAt:s.startedAt??null,finishedAt:s.finishedAt??null,error:s.error??null,progress:this.child?this.progress:null,
    result:mine?s.result??null:null,part1:mine&&s.status!=='DONE'?this.#part1():null,slotGrid:mine&&s.status!=='DONE'?this.#grid():null,
-   part3StartedAt:mine?s.part3StartedAt??null:null,bestPlus:mine&&s.status!=='DONE'?this.#file('_p3',LONG_STUDY_P3_FILE):null};
+   part3StartedAt:mine?s.part3StartedAt??null:null,bestPlus:mine&&s.status!=='DONE'?this.#file('_p3',LONG_STUDY_P3_FILE):null,
+   part4StartedAt:mine?s.part4StartedAt??null:null,holdSweep:mine&&s.status!=='DONE'?this.#file('_p4',LONG_STUDY_P4_FILE):null};
  }
  /** A report file the child rewrites while it runs, read again only when it changes. */
  #file(memo,name){

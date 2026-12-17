@@ -11,6 +11,7 @@ import {
   DETECT_VARIANTS, FILTERS, detectOf, dailySeries, curveDayStats, mergeSeries, seriesMetrics, exposureMetrics, judgeChange,
   buildCombos, rankCorr, dayIndex, dayOfIndex, runLongStudy, LongStudyJob, LONG_STUDY_VERSION, LONG_STUDY_DEFAULTS, LONG_STUDY_PAUSE_FILE, LONG_STUDY_FILE, LONG_STUDY_PART1_FILE, LONG_STUDY_GRID_FILE, LONG_STUDY_DIR, PAUSE_EXIT_CODE,
   bestPlusSpecs, BEST_PLUS_SPECS, LONG_STUDY_PART3, LONG_STUDY_P3_FILE,
+  holdSweepSpecs, HOLD_SWEEP_SPECS, LONG_STUDY_PART4, LONG_STUDY_P4_FILE,
 } from '../long_study.mjs';
 import {COMBO_GRID} from '../slot_grid.mjs';
 import {CompactBars, barColumns} from '../long_backtest.mjs';
@@ -593,11 +594,65 @@ test('LongStudyJob runs a study done at part 2 once more for part 3, then stays 
   assert.equal(st.bestPlus, null);
   fs.writeFileSync(path.join(dir, LONG_STUDY_DIR, LONG_STUDY_P3_FILE), JSON.stringify({ok: true, v: LONG_STUDY_PART3, done: 1}));
   assert.deepEqual(job.status().bestPlus, {ok: true, v: LONG_STUDY_PART3, done: 1});
-  fs.writeFileSync(path.join(dir, 'long-study-output.json'), JSON.stringify({...old, bestPlus: {ok: true, v: LONG_STUDY_PART3, done: 8}}));
+  fs.writeFileSync(path.join(dir, 'long-study-output.json'), JSON.stringify({...old, bestPlus: {ok: true, v: LONG_STUDY_PART3, done: 8}, holdSweep: {ok: true, v: LONG_STUDY_PART4, done: 8}}));
   spawned[0].emit('exit', 0, null);
   assert.equal(job.status().status, 'DONE'); assert.equal(job.status().result.bestPlus.done, 8); assert.equal(job.status().bestPlus, null);
+  assert.equal(job.status().holdSweep, null);
   assert.equal(job.tick().reason, 'DONE'); assert.equal(mk().tick().reason, 'DONE');
   // A done study without part 2 (an older shape) is left as it is.
   fs.writeFileSync(path.join(dir, LONG_STUDY_FILE), JSON.stringify({version: LONG_STUDY_VERSION, status: 'DONE', result: {ok: true}}));
   assert.equal(mk().tick().reason, 'DONE');
+});
+
+test('part 4 (user 2026-12-17 "유지 시간을 줄이면 어떻게 되는지 백테스트 진행해줘"): shorter hold caps on the best combination', async () => {
+  const base = payloadOf().replay, specs = holdSweepSpecs(base), best = COMBO_GRID.find(c => c.id === 'c:all3+hold360');
+  assert.deepEqual(specs.map(s => s.id), ['base', 'c:best', ...HOLD_SWEEP_SPECS.map(x => `h4:${x.key}`)]);
+  assert.ok(specs.every(s => s.detect === 'base'), 'live detection in every setting');
+  for (const s of specs.slice(2)) {
+    const x = HOLD_SWEEP_SPECS.find(h => `h4:${h.key}` === s.id);
+    for (const [k, v] of Object.entries({...best.change, ...x.change})) assert.equal(s.params[k], v, `${s.id} ${k}`);
+  }
+  assert.deepEqual(HOLD_SWEEP_SPECS.filter(x => x.change.maxHoldMin).map(x => x.change.maxHoldMin), [60, 120, 180, 240, 300, 480, 600, 720, 960, 1440], 'shorter and longer than 6h');
+  const from = Date.parse('2026-03-01T00:00:00Z'), now = Date.parse('2026-08-10T03:00:00Z');
+  const {get} = fakeStudyBinance({symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'], from: from - 40 * D, to: now});
+  const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 2, randomSamples: 2, gapMs: 0});
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ls4-'));
+  const progress = [];
+  const r = await runLongStudy({get, payload, workDir: dir, now, onProgress: p => progress.push(p)});
+  const i3 = progress.findIndex(p => p.phase === 'PART3_DONE'), i4 = progress.findIndex(p => p.part === 4);
+  assert.ok(i3 > 0 && i4 > i3, 'part 4 after part 3');
+  const hs = r.holdSweep;
+  assert.equal(hs.ok, true); assert.equal(hs.v, LONG_STUDY_PART4); assert.deepEqual(hs.quartersDone, ['2026H1', '2026H2']);
+  assert.deepEqual(hs.settings.map(s => s.id), HOLD_SWEEP_SPECS.map(x => `h4:${x.key}`));
+  assert.ok(hs.settings.every(s => s.all && Number.isFinite(s.all.trades) && 'verdict' in s));
+  assert.deepEqual(hs.best.all, r.bestPlus.best.all, 'the best combination gives the same numbers as in part 3');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, LONG_STUDY_P4_FILE), 'utf8')), hs);
+  const before = get.paths.length;
+  const again = await runLongStudy({get, payload, workDir: dir, now: now + H});
+  assert.equal(get.paths.length, before, 'nothing read again');
+  assert.deepEqual({...again.holdSweep, at: 0}, {...hs, at: 0});
+  const off = await runLongStudy({get, payload: payloadOf({...payload.options, holdSweep: false}), workDir: dir, now: now + 2 * H});
+  assert.equal(off.holdSweep, undefined);
+});
+
+test('LongStudyJob runs a study done at part 3 once more for part 4', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lsp4-'));
+  const spawned = [];
+  const fakeSpawn = () => { const c = new EventEmitter(); c.pid = 4346; c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); c.kill = () => {}; spawned.push(c); return c; };
+  const old = {ok: true, part: 2, bestPlus: {ok: true, v: LONG_STUDY_PART3, done: 8}};
+  fs.mkdirSync(path.join(dir, LONG_STUDY_DIR), {recursive: true});
+  fs.writeFileSync(path.join(dir, LONG_STUDY_FILE), JSON.stringify({version: LONG_STUDY_VERSION, status: 'DONE', attempts: 1, runs: 23, startedAt: 5, part3StartedAt: 7, result: old}));
+  const mk = () => new LongStudyJob({directory: dir, payload: {replay: {steps: [1]}}, spawn: fakeSpawn, setPriority: () => {}});
+  const job = mk();
+  assert.equal(job.wantsPart3(), true);
+  assert.equal(job.tick().started, true);
+  const st = job.status();
+  assert.equal(st.status, 'RUNNING'); assert.equal(st.part3StartedAt, 7, 'part 3 start kept'); assert.ok(st.part4StartedAt > 0);
+  assert.deepEqual(st.result, old, 'part 3 stays shown while part 4 runs'); assert.equal(st.holdSweep, null);
+  fs.writeFileSync(path.join(dir, LONG_STUDY_DIR, LONG_STUDY_P4_FILE), JSON.stringify({ok: true, v: LONG_STUDY_PART4, done: 1}));
+  assert.deepEqual(job.status().holdSweep, {ok: true, v: LONG_STUDY_PART4, done: 1});
+  fs.writeFileSync(path.join(dir, 'long-study-output.json'), JSON.stringify({...old, holdSweep: {ok: true, v: LONG_STUDY_PART4, done: 8}}));
+  spawned[0].emit('exit', 0, null);
+  assert.equal(job.status().status, 'DONE'); assert.equal(job.status().result.holdSweep.done, 8);
+  assert.equal(job.tick().reason, 'DONE'); assert.equal(mk().tick().reason, 'DONE');
 });
