@@ -145,6 +145,15 @@ export class WhaleTradeStore{
  summary(){return [...this.entries.values()].map(e=>({symbol:e.symbol,whaleTrades:e.whale.length,minutes:e.minutes.size,firstAt:e.firstAt,lastAt:e.lastAt,reachedStart:e.reachedStart,pages:e.pages,usedAt:e.usedAt}))}
  /** Only what is in memory (no read): the last snapshot of a symbol, or null. */
  peek(symbol){return this.entries.get(String(symbol||'').toUpperCase())?.snapshot??null}
+ /** Zero-network snapshot for non-blocking scalp entries: returns full cached snapshot (with whaleTrades) if warm & fresh, else cache miss. */
+ peekSnapshot(symbol,{lookbackMs=whaleZoneLookbackMs(),endMs=null,maxStaleMs=WHALE_ZONE_DEFAULTS.maxStaleMs}={}){
+  const sym=String(symbol||'').toUpperCase(),e=this.entries.get(sym);
+  if(!e||e.lastId==null)return {ok:false,error:'cache_miss'};
+  const t0=this.now(),end=fin(endMs)?Number(endMs):t0,look=clamp(Number(lookbackMs)||whaleZoneLookbackMs(),3600_000,24*3600_000),start=end-look;
+  const snap=snapshotOf(e,{startMs:start,endMs:end,cached:true});
+  if(snap.staleMs>maxStaleMs)return {ok:false,error:'cache_miss'};
+  return snap;
+ }
  /**
   * request(route) -> parsed JSON (the server's budgetedPublicRead: weight reserved, cooldown, timeout); throws on failure.
   * budget() -> PublicReadBudget.snapshot(), optional: no page when above (100 − reservePct) % or in a cooldown.

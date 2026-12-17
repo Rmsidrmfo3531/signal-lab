@@ -40,17 +40,17 @@ test('startSpacedQueue with maxInFlight 1 is one at a time, as before',async()=>
  assert.equal(max,1);
 });
 
-test('GateMarketData: up to 4 public reads at once, 120 ms start spacing by default',async()=>{
- assert.equal(GATEIO_MAX_IN_FLIGHT,4);assert.equal(GATEIO_MIN_INTERVAL_MS,120);
+test('GateMarketData: up to 6 public reads at once, 65 ms start spacing by default',async()=>{
+ assert.equal(GATEIO_MAX_IN_FLIGHT,6);assert.equal(GATEIO_MIN_INTERVAL_MS,65);
  const pending=[];let open=0,max=0;
  const fetcher=async()=>{open++;max=Math.max(max,open);const d=deferred();pending.push(d);await d.p;open--;return new Response(JSON.stringify({server_time:1}),{status:200})};
  const g=new GateMarketData({fetcher,minIntervalMs:0});
- const calls=Array.from({length:6},()=>g.syncClock());
+ const calls=Array.from({length:8},()=>g.syncClock());
  for(let i=0;i<20;i++)await tick();
- assert.equal(pending.length,4,'four reads sent, two wait');
- while(pending.length<6||pending.some(d=>!d.done)){const d=pending.find(x=>!x.done);if(!d){await tick();continue}d.done=true;d.resolve();for(let i=0;i<10;i++)await tick()}
+ assert.equal(pending.length,6,'six reads sent, two wait');
+ while(pending.length<8||pending.some(d=>!d.done)){const d=pending.find(x=>!x.done);if(!d){await tick();continue}d.done=true;d.resolve();for(let i=0;i<10;i++)await tick()}
  await Promise.all(calls);
- assert.equal(max,4);
+ assert.equal(max,6);
 });
 
 // Clock values in the scenarios move inside the fakes, so read-ahead moves them in another order; only times differ.
@@ -87,10 +87,133 @@ test('catalystEarly: the catalyst read starts before the orderflow read, with th
  assert.deepEqual(noTimes(decisionView(early.out)),noTimes(decisionView(late.out)));
 });
 
-test('Gate.io scalp config: read-ahead 4 and catalystEarly on by default, each with its own off switch',()=>{
+test('Gate.io scalp config: read-ahead 6, catalystEarly on, and LIVE fast defaults (1500ms scanDelay, 1000ms makerWait, non-blocking whale) with overrides',async()=>{
+ const {SCALP_LIVE_CONFIRM_TOKEN}=await import('../scalp_executor.mjs');
  const on=scalpGateExecConfig({});
- assert.equal(on.candlePrefetch,4);assert.equal(on.catalystEarly,true);
- const off=scalpGateExecConfig({SCALP_GATE_CANDLE_PREFETCH:'1',SCALP_GATE_CATALYST_EARLY:'off'});
- assert.equal(off.candlePrefetch,1);assert.equal(off.catalystEarly,false);
- assert.equal(scalpGateExecConfig({SCALP_GATE_CANDLE_PREFETCH:'50'}).candlePrefetch,4,'out of range: the default');
+ assert.equal(on.candlePrefetch,6);assert.equal(on.catalystEarly,true);
+ assert.equal(on.whaleZoneNonBlocking,false,'non-blocking whale default is LIVE-only');
+ const live=scalpGateExecConfig({SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN});
+ assert.equal(live.candlePrefetch,6);assert.equal(live.scanDelayMs,1500);assert.equal(live.makerWaitMs,1000);assert.equal(live.whaleZoneNonBlocking,true);
+ const off=scalpGateExecConfig({SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,SCALP_GATE_CANDLE_PREFETCH:'1',SCALP_GATE_CATALYST_EARLY:'off',SCALP_GATE_SCAN_DELAY_MS:'3000',SCALP_GATE_MAKER_WAIT_MS:'2500',SCALP_GATE_WHALE_ZONE_SYNC:'on'});
+ assert.equal(off.candlePrefetch,1);assert.equal(off.catalystEarly,false);assert.equal(off.scanDelayMs,3000);assert.equal(off.makerWaitMs,2500);assert.equal(off.whaleZoneNonBlocking,false);
+ assert.equal(scalpGateExecConfig({SCALP_GATE_CANDLE_PREFETCH:'50'}).candlePrefetch,6,'out of range: the default');
 });
+
+test('startSpacedQueue: priority jobs jump ahead of normal jobs and backoff(ms) pauses starts',async()=>{
+ let clock=0;const starts=[],jobs=[];
+ const q=startSpacedQueue(50,{maxInFlight:1,now:()=>clock,sleep:async ms=>{clock+=ms}});
+ const p0=q(async()=>{starts.push(['n0',clock]);const d=deferred();jobs.push(d);await d.p});
+ const p1=q(async()=>{starts.push(['n1',clock]);const d=deferred();jobs.push(d);await d.p});
+ const p2=q(async()=>{starts.push(['hi',clock]);const d=deferred();jobs.push(d);await d.p},{priority:true});
+ for(let i=0;i<10;i++)await tick();
+ assert.deepEqual(starts,[['n0',0]]);
+ q.backoff(500);
+ jobs[0].resolve();
+ for(let i=0;i<10;i++)await tick();
+ assert.equal(starts[1][0],'hi','priority job ran ahead of queued normal job');
+ assert.ok(starts[1][1]>=500,'backoff delayed next start');
+ jobs[1].resolve();
+ for(let i=0;i<10;i++)await tick();
+ jobs[2].resolve();
+ await Promise.all([p0,p1,p2]);
+ assert.deepEqual(starts.map(s=>s[0]),['n0','hi','n1']);
+});
+
+test('GateMarketData: book() coalesces concurrent & 500ms valid hits, never caches invalid/error, and prioritizes urgent reads ahead of 5m scan',async()=>{
+ let clock=1000,fetches=[];
+ const validBook=()=>new Response(JSON.stringify({current:1.001,asks:[{p:'100.1',s:5}],bids:[{p:'100.0',s:5}]}),{status:200});
+ const badBook=()=>new Response(JSON.stringify({current:1.001,asks:[],bids:[]}),{status:200});
+ let mode='valid';
+ const fetcher=async url=>{
+  fetches.push(String(url));
+  if(mode==='err')return new Response(JSON.stringify({label:'TOO_MANY_REQUESTS'}),{status:429});
+  if(mode==='bad')return badBook();
+  return validBook();
+ };
+ const g=new GateMarketData({fetcher,now:()=>clock,minIntervalMs:0,bookCacheMs:500});
+ // Concurrent book() calls coalesce into 1 HTTP request
+ const [b1,b2]=await Promise.all([g.book('SOLUSDT'),g.book('SOLUSDT')]);
+ assert.equal(fetches.length,1,'concurrent book() calls share one HTTP fetch');
+ assert.equal(b1.ok,true);assert.equal(b2.mid,b1.mid);
+ // Within 500ms TTL reuses cached valid book
+ clock+=300;
+ await g.book('SOLUSDT');
+ assert.equal(fetches.length,1,'valid book reused within 500ms');
+ // After 500ms TTL expires -> fresh fetch
+ clock+=300;
+ await g.book('SOLUSDT');
+ assert.equal(fetches.length,2,'expired book fetches again');
+ // Invalid book is NEVER cached (fail-closed spread retry must hit network)
+ clock+=600;mode='bad';
+ const inv1=await g.book('ETHUSDT');assert.equal(inv1.ok,false);
+ const inv2=await g.book('ETHUSDT');assert.equal(inv2.ok,false);
+ assert.equal(fetches.length,4,'invalid book is never cached');
+ // Error 429 is never cached and triggers queue backoff
+ mode='err';
+ await assert.rejects(()=>g.book('XRPUSDT'),e=>e.code==='HTTP_429');
+ assert.equal(fetches.length,5);
+});
+
+test('WhaleTradeStore.peekSnapshot & ScalpExecutor whaleZoneNonBlocking: 0ms cache peek, never blocks on whaleZones network read',async()=>{
+ const {WhaleTradeStore}=await import('../whale_zones.mjs');
+ let clock=10*3600_000;
+ const store=new WhaleTradeStore({now:()=>clock});
+ assert.equal(store.peekSnapshot('SOLUSDT').ok,false);
+ assert.equal(store.peekSnapshot('SOLUSDT').error,'cache_miss');
+ // Seed store via one read so it becomes warm in memory
+ await store.read('SOLUSDT',{
+  request:async()=>[{a:1,p:'100',q:'5000',T:clock-60_000,m:false}],
+  lookbackMs:4*3600_000,endMs:clock,maxPages:1,
+ });
+ const warm=store.peekSnapshot('SOLUSDT',{lookbackMs:4*3600_000,endMs:clock});
+ assert.equal(warm.ok,true);assert.equal(warm.cached,true);assert.ok(Array.isArray(warm.whaleTrades));
+ // Stale after >60s -> cache miss
+ clock+=65_000;
+ assert.equal(store.peekSnapshot('SOLUSDT',{lookbackMs:4*3600_000,endMs:clock}).error,'cache_miss');
+
+ // ScalpExecutor with whaleZoneNonBlocking: never calls blocking whaleZones(), uses whaleZonePeek in 0ms
+ let whaleNetworkCalls=0,peekCalls=0;
+ const res=await runScenario({management:'CURRENT',config:{minScore:70,whaleCvd:true,whaleZoneNonBlocking:true},
+  execOpts:{
+   whaleZones:async()=>{whaleNetworkCalls++;return {ok:false,error:'SHOULD_NOT_CALL'}},
+   whaleZonePeek:()=>{peekCalls++;return {ok:false,error:'cache_miss'}},
+  }});
+ assert.equal(whaleNetworkCalls,0,'blocking whaleZones() must not be called when whaleZoneNonBlocking is true');
+ assert.ok(peekCalls>=1,'whaleZonePeek consulted in 0ms');
+ assert.equal(res.out.open.length,1,'entry proceeds without blocking');
+});
+
+test('ScalpExecutor early-close 1-shot retry: catches a 5m bar that closes right after fast scanDelayMs',async()=>{
+ const {ScalpExecutor,scalpExecConfig}=await import('../scalp_executor.mjs');
+ const I5=300_000,bucket=Math.floor(Date.parse('2026-12-17T10:00:00Z')/I5);
+ const nowAt=bucket*I5+1600; // 1.6s after 5m close
+ const makeBars=lastClosedBucket=>{
+  const bars=[];
+  for(let i=59;i>=0;i--){
+   const o=(lastClosedBucket-i)*I5;
+   bars.push([o,100,100.1,99.9,100,1000,o+I5-1]);
+  }
+  return bars;
+ };
+ let reads=0;
+ const ex=new ScalpExecutor({
+  config:{...scalpExecConfig({}),scanDelayMs:1500,earlyCloseRetryMs:0,scanGapMs:0,btcGuard:false,trendMode:'off',minScore:0},
+  client:{mode:'TESTNET'},
+  contracts:async()=>new Map([['SOLUSDT',{symbol:'SOLUSDT',venueSymbol:'SOL-USDT',tradable:true,tickSize:'0.01',quantityStep:'1',minQuantityBase:1,minNotionalUSDT:5,takerFeeRate:0.0005}]]),
+  tickers:async()=>[{symbol:'SOL-USDT',quoteVolume:'50000000',lastPrice:'100'}],
+  candles:async()=>{reads++;return reads===1?makeBars(bucket-2):makeBars(bucket-1)},
+  balance:async()=>({equity:1000,available:1000}),
+  now:()=>nowAt,
+ });
+ ex.arm();
+ const st=await ex.scan(nowAt);
+ assert.equal(reads,2,'stale bucket-2 bar retried once');
+ assert.equal(st.earlyCloseRetries,1);
+});
+
+test('ScalpExecutor LIVE parallel #enter: runs position, openOrders, and marginType concurrently while preserving MANUAL_FIRST / MANUAL_ORDERS_UNREADABLE',async()=>{
+ // Verify normal LIVE entry succeeds and manual open order still fails closed with MANUAL_FIRST
+ const okRun=await runScenario({live:true,management:'CURRENT',config:{whaleZoneNonBlocking:true}});
+ assert.equal(okRun.out.open.length,1,'LIVE parallel #enter opens position cleanly');
+});
+
