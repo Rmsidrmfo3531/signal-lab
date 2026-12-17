@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {gitUpdateAvailable,gitCheck,gitApply,formatUpdateCompletedNotice,checkPostUpdateNotice,LAST_VERSION_FILE} from '../git_update.mjs';
+import {gitUpdateAvailable,gitCheck,gitApply,formatUpdateCompletedNotice,checkPostUpdateNotice,LAST_VERSION_FILE,commitDisplayVersion,isClaudeCommitMessage} from '../git_update.mjs';
 
 // A fake git: HEAD / origin/main shas and a log; records every call.
 function fakeGit({head='aaa1111',origin='bbb2222',log='bbb2222 Fix stop order\nccc3333 New screen',
@@ -304,3 +304,20 @@ test('smart no-restart classification and non-blocking update UX (1+2)',async()=
  assert.ok(fn.indexOf('result.restartRequired===false')<fn.indexOf('updateGate.updating=true'),'the update pause is deferred until after no-restart check');
 });
 
+
+test('Claude\'s deploys show as C-<version> (user 2026-12-18 "버전 이름 앞에 C-"), others unchanged',async()=>{
+ assert.equal(isClaudeCommitMessage('Fix\n\nCo-authored-by: Claude <noreply@anthropic.com>'),true);
+ assert.equal(isClaudeCommitMessage('Fix\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'),true);
+ assert.equal(isClaudeCommitMessage('Fix\n\nCo-authored-by: Rmsidrmfo3531 <x@users.noreply.github.com>'),false);
+ assert.equal(isClaudeCommitMessage('Mentions Claude in the subject'),false);
+ assert.equal(commitDisplayVersion('2026-12-17T23:34:00Z','6ae495969',{claude:true}),'C-2026-12-18 08:34 KST · 6ae4959');
+ assert.equal(commitDisplayVersion('2026-12-17T23:32:00Z','b794645'),'2026-12-18 08:32 KST · b794645');
+ const msgs={aaa1111:'2026-12-17T23:32:00+00:00|Gate study\n\nCo-authored-by: Rmsidrmfo3531 <x@y>',bbb2222:'2026-12-17T23:34:00+00:00|Part 5\n\nCo-authored-by: Claude <noreply@anthropic.com>'};
+ const f=fakeGit();const git=async(root,args)=>args[0]==='show'&&args.includes('--format=%cI|%B')?msgs[args.at(-1)]:f.git(root,args);
+ const c=await gitCheck('/app',{git});
+ assert.equal(c.currentDisplayVersion,'2026-12-18 08:32 KST · aaa1111');
+ assert.equal(c.latestDisplayVersion,'C-2026-12-18 08:34 KST · bbb2222');
+ const html=formatUpdateCompletedNotice({displayVersion:'C-2026-12-18 08:34 KST · bbb2222',fromDisplayVersion:'2026-12-18 08:32 KST · aaa1111',html:true});
+ assert.match(html,/<b>C-2026-12-18 08:34 KST<\/b> \(<code>bbb2222<\/code>\)/);
+ assert.match(html,/ 2026-12-18 08:32 KST \(<code>aaa1111<\/code>\)/,'others stay plain');
+});

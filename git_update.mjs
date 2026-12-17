@@ -18,18 +18,30 @@ export function displayVersionOf(info){
 // The version shown in the header is the running commit (user 2026-11-24 "이 부분에 있는 버전이 업데이트할 때마다 변경되어있지
 // 않아 수정해줘"): its commit time in KST plus the short hash, so every update changes it without editing package.json.
 const KST_MS=9*3600000;
-export function commitDisplayVersion(iso,sha){
+// Claude's deploys (user 2026-12-18 "다음 업데이트 이후론 버전 이름 앞에 C-를 붙이도록 해 각 어떤 모델이 적용을 했는지 알아보기
+// 위함이야"): a commit whose message carries the "Co-authored-by: Claude" trailer shows as "C-<time> KST · <hash>". Other
+// sessions' commits keep their name as before.
+export const CLAUDE_VERSION_PREFIX='C-';
+export function isClaudeCommitMessage(msg){return /^co-authored-by:\s*claude\b/im.test(String(msg||''))}
+export function commitDisplayVersion(iso,sha,{claude=false}={}){
  const t=Date.parse(String(iso||'').trim()),h=String(sha||'').trim().slice(0,7);
  if(!Number.isFinite(t)||!h)return null;
- const d=new Date(t+KST_MS).toISOString();return `${d.slice(0,10)} ${d.slice(11,16)} KST · ${h}`;
+ const d=new Date(t+KST_MS).toISOString();return `${claude?CLAUDE_VERSION_PREFIX:''}${d.slice(0,10)} ${d.slice(11,16)} KST · ${h}`;
 }
 /** The running checkout's version, read synchronously at boot; null outside a git checkout. */
 export function headDisplayVersionSync(root){
  if(!fs.existsSync(path.join(root,'.git')))return null;
- try{const [iso,sha]=String(execFileSync('git',['-C',root,'show','-s','--format=%cI|%h','HEAD'],{timeout:5000,stdio:['ignore','pipe','ignore']})).trim().split('|');return commitDisplayVersion(iso,sha)}catch{return null}
+ try{
+  const out=String(execFileSync('git',['-C',root,'show','-s','--format=%cI|%h|%B','HEAD'],{timeout:5000,stdio:['ignore','pipe','ignore']}));
+  const [iso,sha,...rest]=out.split('|');
+  return commitDisplayVersion(iso.trim(),sha.trim(),{claude:isClaudeCommitMessage(rest.join('|'))});
+ }catch{return null}
 }
 async function versionAt(root,git,commit){
- try{const v=commitDisplayVersion(await git(root,['show','-s','--format=%cI',commit]),commit);if(v)return v}catch{}
+ try{
+  const out=await git(root,['show','-s','--format=%cI|%B',commit]),i=out.indexOf('|');
+  const v=commitDisplayVersion(i<0?out:out.slice(0,i),commit,{claude:i>=0&&isClaudeCommitMessage(out.slice(i+1))});if(v)return v;
+ }catch{}
  try{return displayVersionOf(JSON.parse(await git(root,['show',commit+':package.json'])))}catch{return null}
 }
 
@@ -247,7 +259,8 @@ function splitDisplayVersion(disp,fallbackSha=''){
 function formatVersionPiece(disp,fallbackSha,html){
  const {label,sha}=splitDisplayVersion(disp,fallbackSha);
  if(!label&&!sha)return '';
- const safeLabel=html?escHtml(label):label;
+ // Claude's version names in bold (Telegram has no colours; the web page shows them bold and orange).
+ const safeLabel=html?(label.startsWith(CLAUDE_VERSION_PREFIX)?`<b>${escHtml(label)}</b>`:escHtml(label)):label;
  const safeSha=sha?(html?`<code>${escHtml(sha)}</code>`:sha):'';
  if(safeLabel&&safeSha)return `${safeLabel} (${safeSha})`;
  return safeLabel||safeSha;

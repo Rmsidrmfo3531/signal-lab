@@ -11,11 +11,13 @@ async function json(url,options){const res=await fetch(url,{cache:'no-store',...
 function banner(title,detail){$('errorTitle').textContent=title;$('errorDetail').textContent=detail;$('connectBanner').classList.remove('hidden')}
 function clearBanner(){$('connectBanner').classList.add('hidden')}
 const appVersionText=info=>info?.displayVersion||(info?.version?'v'+info.version:'');
+// Claude's deploys start with "C-" (user 2026-12-18): bold and orange ("색은 진한 글씨와 주황색으로 표시"); others as before.
+function paintAppVersion(){const el=$('appVersion');if(el)el.classList.toggle('claude-version',/^C-/.test(el.textContent||''))}
 function setAppVersion(info){
  const version=appVersionText(info);
  const label=$('appVersion');
  if(!label||!version)return;
- label.textContent=version;label.hidden=false;
+ label.textContent=version;label.hidden=false;paintAppVersion();
 }
 // Update state goes to the topbar update button's tooltip.
 function updateStatusText(info){
@@ -206,7 +208,7 @@ async function trackRunningUpdate(initial={}){
      finished=true;clearInterval(anim);
      if(ended.state==='applied'&&ended.noRestart){
       const running=ended.toDisplayVersion||appVersionText(p)||to;
-      if(running&&$('appVersion'))$('appVersion').textContent=running;
+      if(running&&$('appVersion')){$('appVersion').textContent=running;paintAppVersion()}
       if(ended.uiChanged){
        setUpdate({pct:100,label:'화면 갱신 중 (무중단)',done:true});
        try{sessionStorage.setItem('updateDone',JSON.stringify({fromDisplayVersion:from||null,toDisplayVersion:running||null,appliedAt:p.bootId||null,auto:source==='auto'}))}catch{}
@@ -290,7 +292,7 @@ async function runGitUpdate(){
     if(applied?.noRestart){
      finished=true;clearInterval(anim);
      const running=applied.toDisplayVersion||to;
-     if(running&&$('appVersion'))$('appVersion').textContent=running;
+     if(running&&$('appVersion')){$('appVersion').textContent=running;paintAppVersion()}
      if(applied.uiChanged){
       setUpdate({pct:100,label:'화면 갱신 중 (무중단)',done:true});
       try{sessionStorage.setItem('updateDone',JSON.stringify({fromDisplayVersion:applied.fromDisplayVersion||from,toDisplayVersion:running||to,appliedAt:check.bootId||null}))}catch{}
