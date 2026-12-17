@@ -161,11 +161,30 @@ export function formatPositionCellStacked(p){
   const fmtP=v=>Number.isFinite(Number(v))&&Number(v)>0?`$${+Number(v).toPrecision(5)}`:'—';
   if(sl.runner){
    lines.push(`🏃 러너 (추매 끝)${sl.runner.bePrice?` · 본전스탑 ${escHtml(fmtP(sl.runner.bePrice))}`:''}`);
-  }else if(Array.isArray(sl.plannedAdds)&&sl.plannedAdds.length){
-   lines.push(`📍 ${sl.step}/${sl.of}단계 · 다음 추매`);
-   lines.push(`└ ${escHtml(sl.plannedAdds.map(a=>`${a.zone?'⚡':''}${fmtP(a.price)}`).join(' → '))}`);
-  }else if(sl.of>0&&sl.step>=sl.of){
-   lines.push(`📍 ${sl.step}/${sl.of}단계 · 추매 완료`);
+   const pk=Number(sl.runner.peakPrice),tr=Number(sl.runner.trailPct),be=Number(sl.runner.bePrice);
+   if(pk>0&&tr>0){
+    const dir=p?.direction==='SHORT'?-1:1;
+    const raw=dir>0?pk*(1-tr/100):pk*(1+tr/100);
+    const stop=be>0?(dir>0?Math.max(be,raw):Math.min(be,raw)):raw;
+    lines.push(`└ 트레일 스탑 ${escHtml(fmtP(stop))} (${dir>0?'고점':'저점'} ${escHtml(fmtP(pk))} · ${escHtml(String(+tr.toFixed(2)))}%)`);
+   }
+  }else{
+   if(Array.isArray(sl.plannedAdds)&&sl.plannedAdds.length){
+    lines.push(`📍 ${sl.step}/${sl.of}단계 · 다음 추매`);
+    lines.push(`└ ${escHtml(sl.plannedAdds.map(a=>`${a.zone?'⚡':''}${fmtP(a.price)}`).join(' → '))}`);
+   }else if(sl.of>0&&sl.step>=sl.of){
+    lines.push(`📍 ${sl.step}/${sl.of}단계 · 추매 완료`);
+   }
+   const tp=Number(sl.tpPrice),mk=Number(p?.mark);
+   if(tp>0){
+    const dir=p?.direction==='SHORT'?-1:1;
+    const hit=mk>0&&dir*(mk-tp)>=0;
+    lines.push(hit
+     ?`🏃 러너 전환 대기 · 익절가 ${escHtml(fmtP(tp))} 도달`
+     :`⏳ 러너 전 (일반 보유) · 익절가 ${escHtml(fmtP(tp))}`);
+   }else if(sl.of>0){
+    lines.push('⏳ 러너 전 (일반 보유)');
+   }
   }
  }
  return lines.join('\n');
