@@ -935,8 +935,8 @@ function exposureRuleSkip({st,r,T,views,rule,cfg,limit,pause,known,dayLoss}){
   const deepCap=Number(cfg.maxOpenWhenAdding)||0,eff=deep&&deepCap>0?Math.min(n,deepCap):n;
   if(active.filter(x=>x.direction===r.direction).length>=eff)return {reason:'ALT_MAX_SAME_SIDE'};
  }
- const d=Number(rule.blockSideDepth)||0;
- if(d>0&&active.some(x=>x.direction===r.direction&&Array.isArray(x.fillTimes)&&x.fillTimes.length>=d&&x.fillTimes[d-1]<=t))return {reason:'ALT_SIDE_DEPTH'};
+ const d=Number(rule.blockSideDepth)||0,dFrom=Number(rule.blockSideDepthFrom);
+ if(d>0&&!(Number.isFinite(dFrom)&&t<dFrom)&&active.some(x=>x.direction===r.direction&&Array.isArray(x.fillTimes)&&x.fillTimes.length>=d&&x.fillTimes[d-1]<=t))return {reason:'ALT_SIDE_DEPTH'};
  if(pause!==null||limit!==null){
   const list=known();
   if(pause!==null){const u=list.reduce((a,x)=>a+unrealOf(x.st,x.asOf),0);if(u<=pause+1e-9)return {reason:'ALT_SOFT_PAUSE',unrealizedUSD:r4(u)}}
