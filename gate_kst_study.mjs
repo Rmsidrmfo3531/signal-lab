@@ -82,7 +82,8 @@ export function streamCase(def,config,window){
  g.next();
  return {feed:tape=>g.next(tape),finish(){
   const run=g.next(null).value,metrics=sweepMetrics(run);
-  const row={...def,...metrics,capped:run.skips.CAP||0,filtered:(run.skips.HOUR||0)+(run.skips.WEEK||0),
+  // sweepMetrics.slots counts rejected attempts. Keep the tested cap separately.
+  const row={...def,...metrics,slotLimit:slots??config.maxOpen,capped:run.skips.CAP||0,filtered:(run.skips.HOUR||0)+(run.skips.WEEK||0),
    volumeSkips:run.skips.VOLUME_DAY||0,liquidity:run.skips.IMPACT||0,perDay:round(metrics.trades/365)};
   if(counts){
    row.bins=counts.bins;
