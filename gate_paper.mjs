@@ -165,9 +165,9 @@ export function paperBars(candles,samples,entries,endBar){
  */
 export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},rates,capitalUSD,krwPerUsd,startKrwPerUsd=krwPerUsd,startedAt,end,now=end,dayStopPct=GATE_PAPER_DEFAULTS.dayStopPct,capitalKRW=null,manualCloses={},cut=null,frozen=null,cutAt=null,compound=GATE_PAPER_DEFAULTS.compound,combo=null,liveAdds=null,addLog=null}){
  const cfg=ladderReplayConfig(config,{name:'gate-paper'}),C0=replayCapitalUSD(cfg)??100,k=capitalUSD/C0;
- const sel=selectReplaySignals(signals,cfg,{maxSignals:GATE_PAPER_DEFAULTS.maxSignals});
+ const sel=selectReplaySignals(signals,cfg,{maxSignals:GATE_PAPER_DEFAULTS.maxSignals,recordExcluded:true});
  const held=new Set((cut?.open||[]).map(o=>paperPositionKey(o.sig)));
- const usable=[];let waiting=0,missing=0;
+ const usable=[],missingSkips=[];let waiting=0,missing=0;
  for(const s of sel.signals){
   const at=paperEntryBar(s),rows=bars.get(s.symbol);
   if(cut&&at<cut.at)continue; // decided before the saved point (taken or skipped)
@@ -176,7 +176,13 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
   // The entry bar's open as read while it was forming, kept, so the fill never moves; else the closed candle's open.
   const entry=Number(entryOpens?.[key])||(at<end?rows?.find(b=>b.t===at)?.o:null);
   if(!entry&&at===end){waiting++;continue}
-  if(!entry||!(rates.get(s.symbol)>0)){missing++;continue}
+  if(!entry||!(rates.get(s.symbol)>0)){
+   missing++;
+   missingSkips.push({at,symbol:s.symbol,direction:s.direction,reason:'PRICE_UNAVAILABLE',kind:s.kind??null,
+    ...(Number.isFinite(Number(s.score))?{score:Number(s.score)}:{}),...(s.grade?{grade:s.grade}:{}),
+    ...(Number.isFinite(Number(s.movePct))?{movePct:Number(s.movePct)}:{}),detail:'5분봉 시세 또는 수수료 정보 없음'});
+   continue;
+  }
   // ATR(1H) for the ladder spacing from the candles only (5-second marks never change it).
   const atr=rows?.length?atr1hFromBars(rows,at):null;
   usable.push({...s,entry,at,signalAt:s.at,atr1hPct:Number.isFinite(atr)?atr:null});
@@ -190,7 +196,7 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
  const bySig=new Map([...(cut?.open||[]).map(o=>o.sig),...usable].map(u=>[paperPositionKey(u),u]));
  // 전량 청산 on the page (manualCloses: key -> press time): that paper trade closes at the next check (5-second mark, or the
  // next 5m open without one), nothing else.
- const run=runExposureReplay(usable,null,cfg,{rule:{dayStopPct},capitalUSD:C0,now,barsFor:s=>barsOf(s.symbol),seed:cut,cutAt,heldOpenRows:true,compound,
+ const run=runExposureReplay(usable,null,cfg,{rule:{dayStopPct},capitalUSD:C0,now,barsFor:s=>barsOf(s.symbol),seed:cut,cutAt,heldOpenRows:true,compound,recordSkips:true,
   configForSignal:sig=>{const mc=Number(manualCloses?.[paperPositionKey(sig)]);
    // 실계좌 추매 규칙 for entries from its switch time: the recorded zones (×2 step) and CVD readings of that ladder.
    const la=liveAdds&&Number.isFinite(Number(liveAdds.from))&&Number(sig.at)>=Number(liveAdds.from)?paperAddInputs(addLog,sig.symbol,sig.direction):null;
@@ -211,6 +217,24 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
  const closed=rows.filter(r=>!r.open&&r.reason!=='OPEN'&&r.reason!=='DATA_END').sort((a,b)=>a.exitAt-b.exitAt||a.at-b.at);
  const curve=[...(frozen?.curve||[]).map(([t,eq])=>({t,eq})),...run.curve];
  const skippedAll={...(frozen?.skipped||{})};for(const [r,n] of Object.entries(run.skipped||{}))skippedAll[r]=(skippedAll[r]||0)+n;
+ // Combined skip reasons (portfolio + signal filter + missing bars) for the UI's 진입 실패·건너뜀 section.
+ const normReason=r=>r==='ALT_DAY_STOP'?'DAILY_LOSS_LIMIT':r;
+ const skipCountsMap=new Map();
+ const addCount=(r,n)=>{if(!r||!(n>0)||r==='MAX_SIGNALS')return;const k=normReason(r);skipCountsMap.set(k,(skipCountsMap.get(k)||0)+n)};
+ for(const [r,n] of Object.entries(skippedAll))addCount(r,n);
+ for(const [r,n] of Object.entries(sel.excluded||{}))addCount(r,n);
+ if(missing>0)addCount('PRICE_UNAVAILABLE',missing);
+ const skipCounts=[...skipCountsMap.entries()].map(([reason,count])=>({reason,count})).sort((a,b)=>b.count-a.count);
+ const mergeSkips=(...lists)=>{
+  const seen=new Map();
+  for(const list of lists)for(const x of list||[]){
+   if(!x||!x.symbol||!x.reason)continue;
+   const reason=normReason(x.reason),at=Number(x.at)||0;
+   seen.set(`${x.symbol}|${x.direction||''}|${at}|${reason}`,{...x,at,reason});
+  }
+  return [...seen.values()].sort((a,b)=>b.at-a.at||(a.symbol<b.symbol?-1:1));
+ };
+ const skips=mergeSkips(frozen?.skipLog,run.skipLog,sel.excludedList,missingSkips).slice(0,20);
  const stopDaysAll=[...(frozen?.stopDays||[]),...(run.stopDays||[]).map(d=>d.day)];
  const realized=closed.reduce((a,r)=>a+r.net,0),unreal=positions.reduce((a,r)=>a+r.net,0);
  const wins=closed.filter(r=>r.net>0).length;
@@ -259,7 +283,7 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
   // loss against dayStopPct of the day's highest account value (yesterday's last value or today's highest, whichever is higher).
   dayLimit:dayLimitOf(),
   maxDrawdownUSD:usd(dd),maxDrawdownPct:r2(mddPct),
-  stopDays:[...new Set(stopDaysAll)],skipped:skippedAll,
+  stopDays:[...new Set(stopDaysAll)],skipped:skippedAll,skipCounts,skips,
   signals:{logged:signals.length,selected:sel.signals.length,waiting,missingBars:missing,replayed:usable.length},
   positions:positions.map(openCard),manualCloses:Object.keys(manualCloses||{}).length,recent:closed.slice(-GATE_PAPER_DEFAULTS.recentMax).reverse().map(trade),days,
   // The new saved point (cutAt only) and what is settled before it: kept by the account, not shown.
@@ -267,6 +291,7 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
    rows:[...old,...(run.cut.closed||[]).filter(r=>!oldKeys.has(keyOfRow(r)))],
    curve:[...(frozen?.curve||[]),...downsample(run.curve.filter(p=>p.t<=run.cut.at))],
    skipped:Object.fromEntries(Object.entries(run.cut.skipped||{}).reduce((m,[r,n])=>(m.set(r,(m.get(r)||0)+n),m),new Map(Object.entries(frozen?.skipped||{})))),
+   skipLog:mergeSkips(frozen?.skipLog,run.cut.skipLog).slice(0,60),
    stopDays:[...new Set([...(frozen?.stopDays||[]),...(run.cut.stopDays||[]).map(d=>d.day).filter(Boolean)])],
   }}}:{}),
  };

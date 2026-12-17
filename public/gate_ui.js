@@ -3,7 +3,7 @@
 // read-only position cards, the scalp details and the reason glossary. Also the Gate 트레일링 switch and the Gate 수동 주문
 // switch with its order panel (the BingX real-account terminal, real_trade.js, on /api/real/gate/trade/*).
 import {scalpScanStatusHTML,scalpPositionCardHTML,scalpDetailsHTML,pnlCalendarHTML,setCalMonth,pnlSplitSmallHTML} from './live_control.js';
-import {reasonGlossaryHTML,bindReasonTips} from './scalp_reasons.js';
+import {reasonHTML,skipRowHTML,reasonGlossaryHTML,bindReasonTips} from './scalp_reasons.js';
 import {createRealTradeController} from './real_trade.js';
 
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -217,6 +217,17 @@ export function gateClosedTradesHTML(closed,{page=0}={}){
  return mob+table+pager;
 }
 
+/** 실계좌 진입 실패·건너뜀 사유 요약 및 최근 종목 목록 (사유 클릭 시 설명 툴팁). */
+export function gateSkipsHTML(s){
+ if(!s?.configured)return '';
+ const S=s.settings||{};
+ const counts=(Array.isArray(s.skipCounts)?s.skipCounts:[]).filter(c=>c&&Number(c.count)>0).slice(0,8);
+ const skips=(Array.isArray(s.skips)?s.skips:[]).slice(0,15);
+ const pills=counts.length?`<p class="copy-rules">${counts.map(c=>`${reasonHTML(c.reason,S)} ${esc(c.count)}회`).join(' · ')}</p>`:'';
+ const list=skips.length?`<ul class="copy-list rz-list">${skips.map(x=>skipRowHTML(x,S,whenKst)).join('')}</ul>`:'<p class="empty-small">최근 진입 실패·건너뛴 종목이 없습니다.</p>';
+ return `<h4>진입 실패·건너뜀 <small>최근 ${esc(skips.length)}건 · 사유를 누르면 설명</small></h4>${pills}${list}`;
+}
+
 export function gatePositionsHTML(s){
  const open=openOf(s);
  if(open.length)return open.map(p=>scalpPositionCardHTML(p,{allowClose:false,budget:null,venueLabel:'Gate.io'})).join('');
@@ -293,13 +304,15 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
   if($('gateLiveNote'))$('gateLiveNote').innerHTML=s?.configured&&n>0?'<span class="gp-live on">● 실시간 시세 · 5초마다</span>':'';
   if($('gatePositions'))$('gatePositions').innerHTML=s?.configured?gatePositionsHTML(s):'<p class="empty-small">Gate.io 단타가 꺼져 있습니다.</p>';
   renderClosed(s);
+  const skipsHtml=gateSkipsHTML(s),skipsEl=show('gateSkipsBox',skipsHtml);
+  if(skipsEl&&skipsHtml&&!skipsEl.contains(document.activeElement))skipsEl.innerHTML=skipsHtml;
   const details=s?.configured?scalpDetailsHTML(s):'';
   if($('gateDetailsSection'))$('gateDetailsSection').hidden=!details;
   if(details&&$('gateDetails')&&!$('gateDetails').contains(document.activeElement))$('gateDetails').innerHTML=details;
   const g=s?.configured&&s.settings?reasonGlossaryHTML(s.settings):'';
   if($('gateReasonSection'))$('gateReasonSection').hidden=!g;
   if(g&&$('gateReasons')&&$('gateReasons').dataset.html!==g){$('gateReasons').innerHTML=g;$('gateReasons').dataset.html=g}
-  try{bindReasonTips($('livegate'))}catch{}
+  try{bindReasonTips(document)}catch{}
  }
  const post=async(path,body)=>{
   const r=await fetch(path,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})}),d=await r.json().catch(()=>({}));

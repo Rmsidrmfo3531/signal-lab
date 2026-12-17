@@ -99,6 +99,7 @@ const G={
  SYMBOL_HELD_BY_OTHER_STRATEGY:['limit','다른 전략 보유',()=>'신호 전략이나 카피가 같은 종목을 갖고 있어 겹치지 않게 건너뜁니다.'],
  PENDING_CANCEL_ORDERS:['limit','취소 대기 주문',()=>'이 종목에서 닫힌 단타의 손절·익절 주문이 거래소에서 사라진 것을 아직 확인하지 못해, 새 포지션이 그 주문에 닫히지 않도록 진입을 건너뜁니다.'],
  SYMBOL_LOSS_COOLDOWN:['limit','종목 손실 휴식',S=>`이 종목에서 손실 뒤 ${n(S.symbolLossCooldownMin)}분 동안, 또는 오늘 ${n(S.symbolDailyMaxLosses)}번 지면 자정까지 쉽니다.`],
+ SIGNAL_COOLDOWN:['limit','종목 신호 휴식',()=>'같은 종목에서 직전 신호 후 1시간 이내에 다시 발생한 중복 신호라 건너뜁니다.'],
  EU_SESSION_AGAINST_TREND:['limit','유럽장 역추세 차단',()=>'유럽 세션(한국 17~23시)에서는 4시간 추세 반대 방향 진입을 차단합니다.'],
  EU_SESSION_SHORT_MIN_SCORE:['limit','유럽장 숏 점수 미달',S=>Number(S.euShortMinScore)>0?`유럽 세션(한국 17~23시)에서는 숏 진입 기준 점수를 ${n(S.euShortMinScore)}점으로 올려 추세 돌파 손실을 줄입니다(SCALP_EU_SHORT_MIN_SCORE).`:'유럽 세션(한국 17~23시) 숏 점수 하한(SCALP_EU_SHORT_MIN_SCORE)을 켜면 그 점수 미만 숏을 막습니다. 기본은 꺼짐입니다.'],
  B_GRADE_SHORT_BLOCKED:['limit','B급 숏 차단',()=>'백테스트에서 적자였던 B급(70~74점) 숏 진입은 차단하고 B급 롱과 B+급 이상만 허용합니다.'],
@@ -261,6 +262,7 @@ export const REASON_ALIASES=Object.freeze({
  ADVERSE_CANDLE:'LADDER_ADD_DELAYED',ADVERSE_CVD:'LADDER_ADD_DELAYED',
  UNKNOWN:'ENTRY_OUTCOME_UNKNOWN',ENTRY_FILL_UNCONFIRMED:'ENTRY_OUTCOME_UNKNOWN',LEVERAGE_NOT_CONFIRMED:'MARGIN_SETUP_FAILED',CROSS_NOT_CONFIRMED:'MARGIN_SETUP_FAILED',
  VENUE_ERROR_101429:'VENUE_POSITION_LIMIT',VENUE_ERROR_100410:'HTTP_429',NO_PROTECTIVE_STOP:'NO_STOP',DAILY_LOSS_CIRCUIT_BREAKER:'DAILY_LOSS_LIMIT',
+ ALT_DAY_STOP:'DAILY_LOSS_LIMIT',SYMBOL_DAILY_LOSSES:'SYMBOL_LOSS_COOLDOWN',COOLDOWN:'SIGNAL_COOLDOWN',NO_ENTRY_PRICE:'PRICE_UNAVAILABLE',
  FALSE_EXTERNAL_RECOVERED:'POSITION_RECOVERED',POSITION_READ_FAILED:'POSITION_CHECK_FAILED'});
 
 /** The 8 items of scoreScalpSetup (scalp_reversal.mjs; max = SCALP_SCORE_WEIGHTS) and the orderflow OI/CVD bonuses. */

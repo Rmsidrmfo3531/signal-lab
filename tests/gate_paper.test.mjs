@@ -155,3 +155,38 @@ test('보유 중 card data like the testnet card, and 전량 청산 closes the p
  const b=f.mk(); r=await b.tick(); assert.equal(r.recent[0].reason, 'MANUAL_CLOSE');
  assert.ok(f.calls.every(x=>x==='loadContracts'||x.startsWith('klines:')), f.calls.join());
 });
+
+test('paper replay records per-symbol skips and counts (signal filter + portfolio limit) and preserves them across checkpoints', async () => {
+ const sAt=start+2*H+30000,entryAt=Math.floor(sAt/BAR)*BAR;
+ // Flat price so SOLUSDT stays open while a later SOLUSDT signal arrives after the 1h cooldown -> SYMBOL_ALREADY_HELD.
+ const f=fixture({priceAt:()=>100});
+ f.records.push(
+  sig('SOLUSDT',sAt,{score:{score:85,grade:'A'}}),
+  // Low score signal -> excluded by selectReplaySignals as SCORE_BELOW_MINIMUM.
+  sig('ETHUSDT',sAt+BAR,{entered:false,reason:'SCORE_BELOW_MINIMUM',score:{score:61,grade:'C',breakdown:{movePct:10}}}),
+  // Second SOLUSDT signal within 1h cooldown -> COOLDOWN.
+  sig('SOLUSDT',sAt+20*60000,{score:{score:84,grade:'A'}}),
+  // Third SOLUSDT signal after 1h cooldown while SOLUSDT is still open -> portfolio skip SYMBOL_ALREADY_HELD.
+  sig('SOLUSDT',sAt+70*60000,{score:{score:84,grade:'A'}}),
+ );
+ const a=f.mk(); await a.tick();
+ f.set(entryAt+4*H); const r=await a.tick();
+ assert.ok(Array.isArray(r.skipCounts)&&r.skipCounts.length>=3, JSON.stringify(r.skipCounts));
+ assert.ok(Array.isArray(r.skips)&&r.skips.length>=3, JSON.stringify(r.skips));
+ const ethSkip=r.skips.find(x=>x.symbol==='ETHUSDT'&&x.reason==='SCORE_BELOW_MINIMUM');
+ assert.ok(ethSkip, 'filtered signal recorded with symbol and reason: '+JSON.stringify(r.skips));
+ assert.equal(ethSkip.score, 61);
+ assert.deepEqual(ethSkip.breakdown, {movePct:10});
+ const cdSkip=r.skips.find(x=>x.symbol==='SOLUSDT'&&x.reason==='COOLDOWN');
+ assert.ok(cdSkip, 'cooldown skip recorded: '+JSON.stringify(r.skips));
+ const heldSkip=r.skips.find(x=>x.symbol==='SOLUSDT'&&x.reason==='SYMBOL_ALREADY_HELD');
+ assert.ok(heldSkip, 'portfolio skip recorded with symbol and reason: '+JSON.stringify(r.skips));
+ assert.ok(r.skipCounts.some(c=>c.reason==='SCORE_BELOW_MINIMUM'&&c.count===1));
+ assert.ok(r.skipCounts.some(c=>c.reason==='COOLDOWN'&&c.count===1));
+ assert.ok(r.skipCounts.some(c=>c.reason==='SYMBOL_ALREADY_HELD'&&c.count===1));
+ // Checkpoint persistence: advancing time past cutLagMs keeps the portfolio skip in frozen.skipLog.
+ f.set(entryAt+5*H);
+ const r2=await a.tick();
+ assert.ok(r2.skips.some(x=>x.symbol==='SOLUSDT'&&x.reason==='SYMBOL_ALREADY_HELD'), 'skip preserved after checkpoint');
+});
+

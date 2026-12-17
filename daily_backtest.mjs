@@ -382,18 +382,28 @@ export function prepareReplaySignal(rec,cfg){
   ...(rsi?{scoreFull:full,rsiPts:rsi.pts,rescore:rsi.method}:{})}};
 }
 /** Signals of one package after its filters and the per-symbol cooldown (v1 rule), newest maxSignals. */
-export function selectReplaySignals(records,cfg,{cooldownMs=DAILY_BACKTEST_DEFAULTS.cooldownMs,maxSignals=DAILY_BACKTEST_DEFAULTS.maxSignals}={}){
- const excluded={},out=[],lastAt=new Map();
+export function selectReplaySignals(records,cfg,{cooldownMs=DAILY_BACKTEST_DEFAULTS.cooldownMs,maxSignals=DAILY_BACKTEST_DEFAULTS.maxSignals,recordExcluded=false}={}){
+ const excluded={},excludedList=[],out=[],lastAt=new Map();
+ const pushEx=(rec,reason,sig=null)=>{
+  if(!recordExcluded)return;
+  const sc=sig?.score??num(rec?.score?.score)??num(rec?.score);
+  const gr=sig?.grade??rec?.score?.grade??null;
+  const mv=sig?.movePct??num(rec?.evidence?.movePct);
+  excludedList.push({at:Number(rec?.at)||0,symbol:rec?.symbol??'',direction:rec?.direction??null,reason,kind:rec?.kind??null,
+   ...(sc!==null?{score:sc}:{}),...(gr?{grade:gr}:{}),...(mv!==null?{movePct:mv}:{}),
+   ...(rec?.score?.breakdown&&typeof rec.score.breakdown==='object'?{breakdown:rec.score.breakdown}:{}),
+   ...(rec?.detail?{detail:String(rec.detail).slice(0,160)}:{})});
+ };
  for(const rec of records){
   const p=prepareReplaySignal(rec,cfg);
-  if(!p.ok){excluded[p.reason]=(excluded[p.reason]||0)+1;continue}
+  if(!p.ok){excluded[p.reason]=(excluded[p.reason]||0)+1;pushEx(rec,p.reason);continue}
   const prev=lastAt.get(p.sig.symbol);
-  if(prev!=null&&p.sig.at-prev<cooldownMs){excluded.COOLDOWN=(excluded.COOLDOWN||0)+1;continue}
+  if(prev!=null&&p.sig.at-prev<cooldownMs){excluded.COOLDOWN=(excluded.COOLDOWN||0)+1;pushEx(rec,'COOLDOWN',p.sig);continue}
   lastAt.set(p.sig.symbol,p.sig.at);out.push(p.sig);
  }
  const signals=out.length>maxSignals?out.slice(-maxSignals):out;
  if(out.length>maxSignals)excluded.MAX_SIGNALS=out.length-maxSignals;
- return {signals,excluded};
+ return recordExcluded?{signals,excluded,excludedList:excludedList.slice(-60)}:{signals,excluded};
 }
 /** v1 entry point kept: the signals the real-account package replays (array). */
 export function loadRecentScalpSignals(directory,{lookbackDays=14,minScore=null,now=Date.now(),cooldownMs=DAILY_BACKTEST_DEFAULTS.cooldownMs,maxSignals=DAILY_BACKTEST_DEFAULTS.maxSignals,config=null}={}){
@@ -805,7 +815,7 @@ const mtmOf=(st,s)=>s.realized-s.feeUSD-s.fundingUSD+st.dir*(s.close-s.avg)*s.qt
  *   over its start value, so the limit keeps the same ratio to the trade sizes as on the real account.
  * Budget and pause read what was known at the open T of the decision's bar: a trade that closes in that bar is still open
  * there with its state before it; D = today's (KST) closed trades closed before T. */
-export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=null,now=Date.now(),barsFor=null,configForSignal=null,seed=null,cutAt=null,heldOpenRows=false,compound=false}={}){
+export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=null,now=Date.now(),barsFor=null,configForSignal=null,seed=null,cutAt=null,heldOpenRows=false,compound=false,recordSkips=false}={}){
  const C=pos(capitalUSD)??replayCapitalUSD(cfg)??REPLAY_BASE_BUDGET_USD;
  // compound (Gate 가상 only, user 2026-12-16 "복리로 바꿔"): each new entry's budget x (capital + closed PnL so far) / capital,
  // as the real account sizes from its balance at the entry. The factor rides on the signal (compoundScale), so a trade resumed
@@ -820,7 +830,14 @@ export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=n
  let si=0,head=null;
  const peek=()=>{while(!head&&si<sorted.length){const s=sorted[si++],b=getBars(s);head=b?ladderReplayStepper(s,b,cfgFor(s)):null}return head};
  const limit=pos(rule.budgetPct)?rule.budgetPct/100*C:null,pause=pos(rule.softPausePct)?-rule.softPausePct/100*C:null;
- const trades=[],skipped={},blocked=[],curve=[],addBlocks=[];
+ const trades=[],skipped={},blocked=[],curve=[],addBlocks=[],skipLog=[];
+ const logSkip=(sig,at,reason)=>{
+  if(!recordSkips)return;
+  skipLog.push({at,symbol:sig.symbol,direction:sig.direction,reason,kind:sig.kind??null,
+   ...(num(sig.score)!==null?{score:num(sig.score)}:{}),...(sig.grade?{grade:sig.grade}:{}),
+   ...(num(sig.movePct)!==null?{movePct:num(sig.movePct)}:{})});
+  if(skipLog.length>120)skipLog.splice(0,skipLog.length-120);
+ };
  let open=[],closedNet=0;
  // Day stop (rule.dayStopPct only): the day stopped and the day's highest account value (the curve's 5m closes).
  const keepMs=Math.max(DAY+HOUR,((Number(cfg?.symbolLossCooldownMin)||0)+60)*MIN);
@@ -845,6 +862,7 @@ export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=n
  }
  let cut=null;
  const takeCut=at=>({at,closedNet,day:{stopDay,peakDay,peakEq,lastEq,dayStartEq},stopDays:stopDays.map(d=>({...d})),skipped:{...skipped},
+  ...(recordSkips?{skipLog:skipLog.slice(-60)}:{}),
   open:trades.filter(tr=>!tr.row&&tr.st).map(tr=>({sig:tr.st.sig,snap:tr.st.snapshot()})),
   rows:trades.filter(tr=>tr.row&&!tr.row.open&&knownAt(tr.row)>at-keepMs).map(tr=>tr.row),
   closed:trades.filter(tr=>tr.row&&!tr.seed).map(tr=>tr.row)});
@@ -892,9 +910,9 @@ export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=n
    // the rules read nothing older, so the decisions are the same as on every trade (a year's replay stays fast).
    const views=[];for(const x of trades)if(!x.row||x.row.exitAt>t-keepMs)views.push(view(x));
    const why=portfolioSkipReason(r,views,cfg);
-   if(why){skipped[why]=(skipped[why]||0)+1;continue}
+   if(why){skipped[why]=(skipped[why]||0)+1;logSkip(st.sig,t,why);continue}
    const alt=(dayStop!==null?dayStopCheck(T):null)??exposureRuleSkip({st,r,T,views,rule,cfg,limit,pause,known:()=>openAt(T,t),dayLoss:()=>dayLossAt(T)});
-   if(alt){skipped[alt.reason]=(skipped[alt.reason]||0)+1;blocked.push({key:rowKey(r),...r,...alt});continue}
+   if(alt){skipped[alt.reason]=(skipped[alt.reason]||0)+1;blocked.push({key:rowKey(r),...r,...alt});logSkip(st.sig,t,alt.reason);continue}
    const tr={st,row:null,asOf:st.initial};
    trades.push(tr);open.push(tr);
    while(!tr.row&&tr.st.hasNext()&&tr.st.nextT()<=T)step(tr,gateFor(tr));
@@ -905,7 +923,7 @@ export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=n
   if(dayStop!==null){const d=kstDay(T);if(peakDay!==d){peakDay=d;dayStartEq=lastEq;peakEq=Math.max(lastEq,eq)}else if(eq>peakEq)peakEq=eq;lastEq=eq}
  }
  if(cutAt!==null&&!cut)cut=takeCut(cutAt);
- return {rows:trades.filter(tr=>!tr.seed).map(tr=>tr.row),skipped,blocked,addBlocks,curve,capitalUSD:C,...(dayStop!==null?{stopDays}:{}),...(cutAt!==null?{cut}:{})};
+ return {rows:trades.filter(tr=>!tr.seed).map(tr=>tr.row),skipped,blocked,addBlocks,curve,capitalUSD:C,...(recordSkips?{skipLog:skipLog.slice(-60)}:{}),...(dayStop!==null?{stopDays}:{}),...(cutAt!==null?{cut}:{})};
 }
 /** The alternative's own entry rule (after the package's): {reason, ...detail} or null. */
 function exposureRuleSkip({st,r,T,views,rule,cfg,limit,pause,known,dayLoss}){
