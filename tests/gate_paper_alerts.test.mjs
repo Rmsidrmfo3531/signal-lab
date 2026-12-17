@@ -150,3 +150,18 @@ test('minute mode (Sung 2026-12-16 "가상매매도 그냥 포지션 실계좌�
  live={mark:Number(p.currentPrice)*1.01,at:now-120000};
  assert.equal(a.summaryText({now}), t1, 'a stale mark is not used');
 });
+
+test('stacked summary always shows runner status: 러너 전, 러너 전환 대기 (TP crossed), and 러너 + trail stop', () => {
+ const now=Date.parse('2026-12-18T00:00:00Z');
+ const t=paperSummaryText({positions:[
+  pos({symbol:'AAAUSDT',direction:'LONG',currentPrice:100.3,tpPrice:101,unrealizedUSD:1.5,unrealizedPct:3}),
+  pos({key:'BBBUSDT|LONG|2',symbol:'BBBUSDT',direction:'LONG',currentPrice:101.2,tpPrice:101,unrealizedUSD:6,unrealizedPct:12}),
+  pos({key:'CCCUSDT|SHORT|3',symbol:'CCCUSDT',direction:'SHORT',filled:2,currentPrice:90,unrealizedUSD:10,unrealizedPct:20,realizedOpenUSD:2.5,runner:{bePrice:95,peakPrice:90,trailPct:0.3}}),
+  pos({key:'DDDUSDT|LONG|4',symbol:'DDDUSDT',direction:'LONG',filled:1,currentPrice:105,unrealizedUSD:12,unrealizedPct:24,realizedOpenUSD:3,runner:{bePrice:100.2,peakPrice:105,trailPct:0.3}}),
+ ],recent:[],unrealizedUSD:29.5,pnlUSD:30,equityKRW:10040000},{now});
+ assert.match(t,/⏳ 러너 전 \(일반 보유\) · 익절가 \$101/);
+ assert.match(t,/🏃 러너 전환 대기 · 익절가 \$101 도달/);
+ assert.match(t,/🏃 러너 \(추매 끝\) · 본전스탑 \$95\n└ 트레일 스탑 \$90\.27 \(저점 \$90 · 0\.3%\)/);
+ assert.match(t,/🏃 러너 \(추매 끝\) · 본전스탑 \$100\.2\n└ 트레일 스탑 \$104\.69 \(고점 \$105 · 0\.3%\)/);
+});
+

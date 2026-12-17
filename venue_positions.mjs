@@ -131,6 +131,7 @@ export function tagOrigins(rows,copyPositions=[],scalpPositions=[]){
    const L=s.ladder;
    const scalpLadder=L?{
     step:L.filled,of:Array.isArray(L.units)?L.units.length:0,state:L.state??null,spacingPct:L.spacingPct??null,
+    tpPrice:!L.runner&&(Number(L.tpPrice)>0?Number(L.tpPrice):Number(s.takeProfit)>0?Number(s.takeProfit):null),
     runner:L.runner?{bePrice:L.runner.bePrice??null,trailPct:L.runner.trailPct??null,peakPrice:L.runner.peakPrice??null}:null,
     plannedAdds:ladderPlannedAdds(s),
    }:null;

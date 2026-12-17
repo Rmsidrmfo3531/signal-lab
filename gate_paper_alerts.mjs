@@ -113,7 +113,8 @@ const paperSummaryRow=(p,now)=>({
  realizedOpen:p.runner&&fin(p.realizedOpenUSD)?{netUSD:Number(p.realizedOpenUSD),closes:1}:null,
  scalpMeta:fin(p.score)||p.grade?{score:fin(p.score)?Number(p.score):null,grade:p.grade||null}:null,
  scalpLadder:{step:Number(p.filled)||1,of:Number(p.stepsPlanned)||0,
-  runner:p.runner?{bePrice:fin(p.runner?.bePrice)?Number(p.runner.bePrice):null}:null,
+  tpPrice:!p.runner&&fin(p.tpPrice)&&Number(p.tpPrice)>0?Number(p.tpPrice):null,
+  runner:p.runner?{bePrice:fin(p.runner?.bePrice)?Number(p.runner.bePrice):null,peakPrice:fin(p.runner?.peakPrice)?Number(p.runner.peakPrice):null,trailPct:fin(p.runner?.trailPct)?Number(p.runner.trailPct):null}:null,
   plannedAdds:!p.runner&&fin(p.nextAddPrice)&&Number(p.nextAddPrice)>0?[{price:Number(p.nextAddPrice)}]:[]},
 });
 
