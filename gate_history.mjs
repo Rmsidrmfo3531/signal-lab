@@ -262,7 +262,7 @@ export class GateHistoryJob{
   }
   this.file=this.dir&&path.join(this.dir,'state.json');this.child=null;
   this.flag=this.dir&&path.join(this.dir,'pause.flag');
-  Object.assign(this,{enabled,now,onDone,busy,spawnFn,priority,payload,script});
+  Object.assign(this,{paperSweep,enabled,now,onDone,busy,spawnFn,priority,payload,script});
   const state=this.file&&readCache(this.file);
   this.state=state?.version===HISTORY_VERSION?state:{version:HISTORY_VERSION,status:'NEW',failures:0,window:state?.window??null};
   if(this.state.status==='RUNNING')this.state.status='INTERRUPTED';
@@ -276,7 +276,13 @@ export class GateHistoryJob{
   try{
    const p=path.join(this.dir,'study.json');
    if(fs.statSync(p).size>4*MiB)return null;
-   const raw=fs.readFileSync(p,'utf8'),report=JSON.parse(raw);
+   let raw=fs.readFileSync(p,'utf8'),report=JSON.parse(raw);
+   // The first paper sweep passed serialized JSON to saveCache. Unwrap that format once.
+   if(this.paperSweep&&typeof report==='string'){
+    raw=report;
+    report=JSON.parse(raw);
+   }
+   if(this.paperSweep&&(report.venue!=='GATEIO'||!Array.isArray(report.rows)||report.complete!==true))return null;
    if(report.version!==HISTORY_VERSION||report.schema!==2)return null;
    if(!report.complete&&(!pending||report.minute?.pending!==true))return null;
    return raw;
