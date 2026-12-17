@@ -9,9 +9,16 @@ const clock=t=>t?new Date(t).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',h
 function setVersionMessage(node,message,version){
  const start=version?message.indexOf(version):-1;
  if(start<0){node.textContent=message;return}
- const strong=document.createElement('strong');
- strong.className='version-highlight';strong.textContent=version;
- node.replaceChildren(message.slice(0,start),strong,message.slice(start+version.length));
+ // Preserve the release string for comparisons. CSS uppercases just the model mark.
+ const parts=[];
+ let cursor=0;
+ for(const match of version.matchAll(/\bCo(?=-\d{4}-\d{2}-\d{2}\b)/gi)){
+  const i=start+match.index,strong=document.createElement('strong');
+  strong.className='version-highlight';strong.textContent=match[0];
+  parts.push(message.slice(cursor,i),strong);
+  cursor=i+match[0].length;
+ }
+ node.replaceChildren(...parts,message.slice(cursor));
 }
 function toast(message,error=false,version=''){const node=document.createElement('div');node.className='toast'+(error?' error':'');setVersionMessage(node,message,version);$('toastHolder').prepend(node);setTimeout(()=>node.remove(),6000)}
 async function json(url,options){const res=await fetch(url,{cache:'no-store',...options});const data=await res.json().catch(()=>({}));if(!res.ok)throw Error(data.error||`HTTP ${res.status}`);return data}
@@ -22,7 +29,8 @@ function setAppVersion(info){
  const version=appVersionText(info);
  const label=$('appVersion');
  if(!label||!version)return;
- label.textContent=version;label.hidden=false;
+ if(label.textContent!==version)setVersionMessage(label,version,version);
+ label.hidden=false;
 }
 // Update state goes to the topbar update button's tooltip.
 function updateStatusText(info){
@@ -146,7 +154,7 @@ function updateModal(){
 function setUpdate({title,version,label,pct,note,done=false,error=false}){
  const m=updateModal();m.classList.toggle('error',error);m.classList.toggle('done',done);
  if(title!==undefined)m.querySelector('.update-title').textContent=title;
- if(version!==undefined){const v=m.querySelector('.update-version');v.textContent=version;v.hidden=!version}
+ if(version!==undefined){const v=m.querySelector('.update-version');setVersionMessage(v,version,version);v.hidden=!version}
  if(label!==undefined)m.querySelector('.update-label').textContent=label;
  if(pct!==undefined){const v=Math.max(0,Math.min(100,pct));m.querySelector('.update-bar i').style.width=v.toFixed(1)+'%';m.querySelector('.update-pct').textContent=v.toFixed(1)+'%'}
  if(note!==undefined)m.querySelector('.update-note').textContent=note;
@@ -213,7 +221,7 @@ async function trackRunningUpdate(initial={}){
      finished=true;clearInterval(anim);
      if(ended.state==='applied'&&ended.noRestart){
       const running=ended.toDisplayVersion||appVersionText(p)||to;
-      if(running&&$('appVersion'))$('appVersion').textContent=running;
+      if(running)setAppVersion({displayVersion:running});
       if(ended.uiChanged){
        setUpdate({pct:100,label:'화면 갱신 중 (무중단)',done:true});
        try{sessionStorage.setItem('updateDone',JSON.stringify({fromDisplayVersion:from||null,toDisplayVersion:running||null,appliedAt:p.bootId||null,auto:source==='auto'}))}catch{}
@@ -297,7 +305,7 @@ async function runGitUpdate(){
     if(applied?.noRestart){
      finished=true;clearInterval(anim);
      const running=applied.toDisplayVersion||to;
-     if(running&&$('appVersion'))$('appVersion').textContent=running;
+     if(running)setAppVersion({displayVersion:running});
      if(applied.uiChanged){
       setUpdate({pct:100,label:'화면 갱신 중 (무중단)',done:true});
       try{sessionStorage.setItem('updateDone',JSON.stringify({fromDisplayVersion:applied.fromDisplayVersion||from,toDisplayVersion:running||to,appliedAt:check.bootId||null}))}catch{}

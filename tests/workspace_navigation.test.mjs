@@ -102,3 +102,24 @@ test('default landing is #livegate; old BingX and unknown hashes redirect to #li
  h.go('#external');assert.deepEqual(h.shown(),['signals']);assert.equal(h.window.location.hash,'#signals');
  h.go('#journal');assert.equal(h.document.title,'Signal Lab · Gate 단타');
 });
+
+test('only the Codex letters are highlighted, including when the running version changes',()=>{
+ const label={
+  replaceChildren(...parts){this.parts=parts;this.textContent=parts.map(p=>p.textContent??p).join('')},
+  marks(){return this.parts.filter(p=>p.className==='version-highlight').map(p=>p.textContent)}
+ };
+ const ctx=vm.createContext({document:{createElement:()=>({})},$:()=>label});
+ vm.runInContext(appJs.slice(appJs.indexOf('function setVersionMessage('),appJs.indexOf('function updateStatusText(')),ctx);
+ const version='Co-2026-12-18 08:52 KST · 19d5536';
+ ctx.setAppVersion({displayVersion:version});
+ assert.equal(label.textContent,version);
+ assert.deepEqual(label.marks(),['Co']);
+ const line=version+' → '+version.replace('19d5536','123abcd');
+ ctx.setVersionMessage(label,'새 버전 '+line,line);
+ assert.deepEqual(label.marks(),['Co','Co']);
+ assert.equal(label.textContent,'새 버전 '+line);
+ ctx.setAppVersion({displayVersion:version.slice(3)});
+ assert.deepEqual(label.marks(),[]);
+ assert.equal(label.textContent,version.slice(3));
+ assert.match(css,/\.version-highlight\{[^}]*text-transform:uppercase/);
+});
