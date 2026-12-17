@@ -27,12 +27,19 @@ export const GATE_PAPER_TICKS_FILE='gate-paper-ticks.json';
 export const PAPER_COMBOS=Object.freeze({
  'best-s75':Object.freeze({label:'최고 조합 · 숏 0.75배',detail:'첫 진입 2배(4·2·4·6) · 4단계 후 최종선 −60% · 4단계 후 보유 3시간 · 최대 보유 6시간 · 숏 0.75배',
   apply:c=>({...c,steps:[4,2,4,6],fullStepFinalLineRoePct:60,fullStepMaxHoldMin:180,maxHoldMin:360,sideMult:{...(c.sideMult||{}),SHORT:0.75}})}),
+ 'best-s75-v2':Object.freeze({label:'최고 조합 v2 · 숏 0.75배',detail:'첫 진입 2배(4·2·4·6) · 추매 최소 간격 4% · 숏 급변 ≥5% · 3단계 물림 시 같은 방향 차단 · 4단계 후 최종선 −60% · 보유 3h/6h · 숏 0.75배',
+  shortMinMovePct:5,blockSideDepth:3,
+  apply:c=>({...c,steps:[4,2,4,6],spacingMinPct:4,shortMinMovePct:5,fullStepFinalLineRoePct:60,fullStepMaxHoldMin:180,maxHoldMin:360,sideMult:{...(c.sideMult||{}),SHORT:0.75}})}),
 });
-export const GATE_PAPER_COMBO_DEFAULT='best-s75';
-/** The rules of one paper entry: the package's, or the combination's when the entry is at or after combo.from. */
+export const GATE_PAPER_COMBO_DEFAULT='best-s75-v2';
+/** The rules of one paper entry: follows combo -> combo.prev so older entries keep the combo they were opened with. */
 export function paperSignalConfig(c,sig,combo){
- const k=combo?.key,from=Number(combo?.from);
- return k&&PAPER_COMBOS[k]&&Number.isFinite(from)&&Number(sig?.at)>=from?PAPER_COMBOS[k].apply(c):c;
+ const at=Number(sig?.at);
+ for(let cur=combo;cur;cur=cur.prev){
+  const k=cur?.key,from=Number(cur?.from);
+  if(k&&PAPER_COMBOS[k]&&Number.isFinite(from)&&at>=from)return PAPER_COMBOS[k].apply(c);
+ }
+ return c;
 }
 export const GATE_PAPER_DEFAULTS=Object.freeze({
  capitalKRW:10_000_000,
@@ -167,11 +174,18 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
  const cfg=ladderReplayConfig(config,{name:'gate-paper'}),C0=replayCapitalUSD(cfg)??100,k=capitalUSD/C0;
  const sel=selectReplaySignals(signals,cfg,{maxSignals:GATE_PAPER_DEFAULTS.maxSignals,recordExcluded:true});
  const held=new Set((cut?.open||[]).map(o=>paperPositionKey(o.sig)));
- const usable=[],missingSkips=[];let waiting=0,missing=0;
+ const usable=[],missingSkips=[],comboSkips=[];let waiting=0,missing=0;
  for(const s of sel.signals){
   const at=paperEntryBar(s),rows=bars.get(s.symbol);
   if(cut&&at<cut.at)continue; // decided before the saved point (taken or skipped)
   const key=paperPositionKey({...s,at});if(held.has(key))continue;
+  const scfg=paperSignalConfig(cfg,{...s,at},combo);
+  if(Number(scfg.shortMinMovePct)>0&&s.direction==='SHORT'&&s.movePct!=null&&Number.isFinite(Number(s.movePct))&&Number(s.movePct)<Number(scfg.shortMinMovePct)){
+   comboSkips.push({at,symbol:s.symbol,direction:s.direction,reason:'SHORT_MOVE_TOO_SMALL',kind:s.kind??null,
+    ...(Number.isFinite(Number(s.score))?{score:Number(s.score)}:{}),...(s.grade?{grade:s.grade}:{}),
+    movePct:Number(s.movePct),detail:`${Number(s.movePct).toFixed(1)}% < ${scfg.shortMinMovePct}%`});
+   continue;
+  }
   if(at>end){waiting++;continue}
   // The entry bar's open as read while it was forming, kept, so the fill never moves; else the closed candle's open.
   const entry=Number(entryOpens?.[key])||(at<end?rows?.find(b=>b.t===at)?.o:null);
@@ -194,9 +208,11 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
  // The scan record behind each entry (for the card's 진입 이유), by the signal's own time.
  const recs=new Map((Array.isArray(signals)?signals:[]).map(r=>[`${r.symbol}|${r.direction}|${Number(r.at)}`,r]));
  const bySig=new Map([...(cut?.open||[]).map(o=>o.sig),...usable].map(u=>[paperPositionKey(u),u]));
+ const comboSpec=combo&&PAPER_COMBOS[combo.key]?PAPER_COMBOS[combo.key]:null;
+ const replayRule={dayStopPct,...(Number(comboSpec?.blockSideDepth)>0&&Number.isFinite(Number(combo?.from))?{blockSideDepth:Number(comboSpec.blockSideDepth),blockSideDepthFrom:Number(combo.from)}:{})};
  // 전량 청산 on the page (manualCloses: key -> press time): that paper trade closes at the next check (5-second mark, or the
  // next 5m open without one), nothing else.
- const run=runExposureReplay(usable,null,cfg,{rule:{dayStopPct},capitalUSD:C0,now,barsFor:s=>barsOf(s.symbol),seed:cut,cutAt,heldOpenRows:true,compound,recordSkips:true,
+ const run=runExposureReplay(usable,null,cfg,{rule:replayRule,capitalUSD:C0,now,barsFor:s=>barsOf(s.symbol),seed:cut,cutAt,heldOpenRows:true,compound,recordSkips:true,
   configForSignal:sig=>{const mc=Number(manualCloses?.[paperPositionKey(sig)]);
    // 실계좌 추매 규칙 for entries from its switch time: the recorded zones (×2 step) and CVD readings of that ladder.
    const la=liveAdds&&Number.isFinite(Number(liveAdds.from))&&Number(sig.at)>=Number(liveAdds.from)?paperAddInputs(addLog,sig.symbol,sig.direction):null;
@@ -217,12 +233,13 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
  const closed=rows.filter(r=>!r.open&&r.reason!=='OPEN'&&r.reason!=='DATA_END').sort((a,b)=>a.exitAt-b.exitAt||a.at-b.at);
  const curve=[...(frozen?.curve||[]).map(([t,eq])=>({t,eq})),...run.curve];
  const skippedAll={...(frozen?.skipped||{})};for(const [r,n] of Object.entries(run.skipped||{}))skippedAll[r]=(skippedAll[r]||0)+n;
- // Combined skip reasons (portfolio + signal filter + missing bars) for the UI's 진입 실패·건너뜀 section.
- const normReason=r=>r==='ALT_DAY_STOP'?'DAILY_LOSS_LIMIT':r;
+ // Combined skip reasons (portfolio + signal filter + combo filter + missing bars) for the UI's 진입 실패·건너뜀 section.
+ const normReason=r=>r==='ALT_DAY_STOP'?'DAILY_LOSS_LIMIT':r==='ALT_SIDE_DEPTH'?'DEEP_SAME_SIDE_BLOCKED':r;
  const skipCountsMap=new Map();
  const addCount=(r,n)=>{if(!r||!(n>0)||r==='MAX_SIGNALS')return;const k=normReason(r);skipCountsMap.set(k,(skipCountsMap.get(k)||0)+n)};
  for(const [r,n] of Object.entries(skippedAll))addCount(r,n);
  for(const [r,n] of Object.entries(sel.excluded||{}))addCount(r,n);
+ for(const x of comboSkips)addCount(x.reason,1);
  if(missing>0)addCount('PRICE_UNAVAILABLE',missing);
  const skipCounts=[...skipCountsMap.entries()].map(([reason,count])=>({reason,count})).sort((a,b)=>b.count-a.count);
  const mergeSkips=(...lists)=>{
@@ -234,7 +251,7 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
   }
   return [...seen.values()].sort((a,b)=>b.at-a.at||(a.symbol<b.symbol?-1:1));
  };
- const skips=mergeSkips(frozen?.skipLog,run.skipLog,sel.excludedList,missingSkips).slice(0,20);
+ const skips=mergeSkips(frozen?.skipLog,run.skipLog,sel.excludedList,comboSkips,missingSkips).slice(0,20);
  const stopDaysAll=[...(frozen?.stopDays||[]),...(run.stopDays||[]).map(d=>d.day)];
  const realized=closed.reduce((a,r)=>a+r.net,0),unreal=positions.reduce((a,r)=>a+r.net,0);
  const wins=closed.filter(r=>r.net>0).length;
@@ -267,6 +284,12 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
    linePrice:v.linePrice,lineRoePct:v.lineRoePct,runner:v.runner,addWaitUntil:v.addWaitUntil??null,addDelays:v.addDelays??0,
    holdCapAt:v.holdCapAt??null,holdCapMin:v.holdCapMin??null,holdCapKind:v.holdCapKind??null,holdCapRuleMin:v.holdCapRuleMin??null,scalpScore:score,evidence:rec?.evidence??null,trend4h:u?.trend4h??null};
  };
+ const cutComboSkips=run.cut?comboSkips.filter(x=>x.at<run.cut.at):[];
+ const frozenSkippedMap=new Map(Object.entries(frozen?.skipped||{}));
+ if(run.cut){
+  for(const [r,n] of Object.entries(run.cut.skipped||{}))frozenSkippedMap.set(r,(frozenSkippedMap.get(r)||0)+n);
+  for(const x of cutComboSkips)frozenSkippedMap.set(x.reason,(frozenSkippedMap.get(x.reason)||0)+1);
+ }
  return {
   asOf:end,capitalUSD:r2(capitalUSD),capitalKRW:capitalKRW??r0(capitalUSD*krwPerUsd),krwPerUsd,
   // Every won figure at krwPerUsd (the latest rate): the start ₩ moved by the rate since the start, plus the P&L in won now.
@@ -274,7 +297,7 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
   realizedUSD:usd(realized),realizedKRW:krw(realized),unrealizedUSD:usd(unreal),
   // 복리: the balance the next entry is sized from (start + closed PnL); the start capital when compounding is off.
   compound:Boolean(compound),sizingUSD:usd(compound?C0+realized:C0),
-  combo:combo&&PAPER_COMBOS[combo.key]?{key:combo.key,label:PAPER_COMBOS[combo.key].label,detail:PAPER_COMBOS[combo.key].detail,from:Number(combo.from)}:null,
+  combo:comboSpec?{key:combo.key,label:comboSpec.label,detail:comboSpec.detail,from:Number(combo.from),...(comboSpec.shortMinMovePct>0?{shortMinMovePct:comboSpec.shortMinMovePct}:{})}:null,
   liveAdds:liveAdds&&Number.isFinite(Number(liveAdds.from))?{label:PAPER_LIVE_ADDS.label,detail:PAPER_LIVE_ADDS.detail,from:Number(liveAdds.from)}:null,
   trades:closed.length,wins,winRate:closed.length?r2(wins/closed.length*100):null,
   // PF over every closed paper trade (null with no loss yet: the page shows ∞ when there are wins).
@@ -290,8 +313,8 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
   ...(run.cut?{_next:{cut:{...run.cut,closed:undefined},frozen:{
    rows:[...old,...(run.cut.closed||[]).filter(r=>!oldKeys.has(keyOfRow(r)))],
    curve:[...(frozen?.curve||[]),...downsample(run.curve.filter(p=>p.t<=run.cut.at))],
-   skipped:Object.fromEntries(Object.entries(run.cut.skipped||{}).reduce((m,[r,n])=>(m.set(r,(m.get(r)||0)+n),m),new Map(Object.entries(frozen?.skipped||{})))),
-   skipLog:mergeSkips(frozen?.skipLog,run.cut.skipLog).slice(0,60),
+   skipped:Object.fromEntries(frozenSkippedMap),
+   skipLog:mergeSkips(frozen?.skipLog,run.cut.skipLog,cutComboSkips).slice(0,60),
    stopDays:[...new Set([...(frozen?.stopDays||[]),...(run.cut.stopDays||[]).map(d=>d.day).filter(Boolean)])],
   }}}:{}),
  };
@@ -414,7 +437,10 @@ export class GatePaperAccount{
  /** The combination in force and since when (saved, so a restart keeps the same switch time); null = the package's rules. */
  comboState(now){
   if(!this.comboKey){return null}
-  if(this.state.combo?.key!==this.comboKey)this.state.combo={key:this.comboKey,from:Number(now)||this.now()};
+  if(this.state.combo?.key!==this.comboKey){
+   const prev=this.state.combo?.key&&PAPER_COMBOS[this.state.combo.key]?this.state.combo:null;
+   this.state.combo={key:this.comboKey,from:Number(now)||this.now(),...(prev?{prev}:{})};
+  }
   return this.state.combo;
  }
  /** 실계좌 추매 규칙 in force and since when (saved once); null without its inputs. */

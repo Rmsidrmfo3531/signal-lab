@@ -188,7 +188,7 @@ export function paperOpenHTML(r){
 
 /** 가상 매매 진입 실패·건너뜀 사유 요약 및 최근 종목 목록 (사유 클릭 시 설명 툴팁). */
 export function paperSkipsHTML(r){
- const S=fin(r?.dayStopPct)?{dailyRealizedLossPct:Number(r.dayStopPct)}:{};
+ const S={...(fin(r?.dayStopPct)?{dailyRealizedLossPct:Number(r.dayStopPct)}:{}),...(fin(r?.combo?.shortMinMovePct)?{shortMinMovePct:Number(r.combo.shortMinMovePct)}:{})};
  const counts=Array.isArray(r?.skipCounts)
   ?r.skipCounts.filter(c=>c&&Number(c.count)>0).slice(0,8)
   :Object.entries(r?.skipped||{}).filter(([,n])=>Number(n)>0).map(([reason,count])=>({reason,count:Number(count)})).sort((a,b)=>b.count-a.count).slice(0,8);

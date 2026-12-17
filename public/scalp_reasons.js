@@ -95,6 +95,7 @@ const G={
  NO_BALANCE:['limit','잔고 확인 실패',()=>'테스트넷 잔고를 읽지 못했거나 오래된 값이라 주문 크기를 정할 수 없습니다.'],
  MAX_OPEN_POSITIONS:['limit','동시 보유 한도',S=>`동시에 가질 수 있는 단타 포지션 수(${fin(S.maxOpen)&&Number(S.maxOpen)>0?n(S.maxOpen)+'개':'제한 없음'})를 채웠습니다.`],
  MAX_SAME_SIDE:['limit','같은 방향 한도',S=>`같은 방향(롱 또는 숏)으로 동시에 보유할 수 있는 최대 종목 수(${n(S.maxSameSide)}개)를 채웠습니다.`],
+ DEEP_SAME_SIDE_BLOCKED:['limit','3단계 같은방향 차단',()=>'같은 방향에 이미 3단계 이상 추매가 진행된 포지션이 있어 동시 몰림 손실을 막으려 신규 진입을 보류합니다.'],
  SYMBOL_ALREADY_HELD:['limit','같은 종목 보유 중',()=>'이 종목을 이미 단타로 갖고 있거나 진입 중입니다(종목당 1개).'],
  SYMBOL_HELD_BY_OTHER_STRATEGY:['limit','다른 전략 보유',()=>'신호 전략이나 카피가 같은 종목을 갖고 있어 겹치지 않게 건너뜁니다.'],
  PENDING_CANCEL_ORDERS:['limit','취소 대기 주문',()=>'이 종목에서 닫힌 단타의 손절·익절 주문이 거래소에서 사라진 것을 아직 확인하지 못해, 새 포지션이 그 주문에 닫히지 않도록 진입을 건너뜁니다.'],
@@ -262,7 +263,7 @@ export const REASON_ALIASES=Object.freeze({
  ADVERSE_CANDLE:'LADDER_ADD_DELAYED',ADVERSE_CVD:'LADDER_ADD_DELAYED',
  UNKNOWN:'ENTRY_OUTCOME_UNKNOWN',ENTRY_FILL_UNCONFIRMED:'ENTRY_OUTCOME_UNKNOWN',LEVERAGE_NOT_CONFIRMED:'MARGIN_SETUP_FAILED',CROSS_NOT_CONFIRMED:'MARGIN_SETUP_FAILED',
  VENUE_ERROR_101429:'VENUE_POSITION_LIMIT',VENUE_ERROR_100410:'HTTP_429',NO_PROTECTIVE_STOP:'NO_STOP',DAILY_LOSS_CIRCUIT_BREAKER:'DAILY_LOSS_LIMIT',
- ALT_DAY_STOP:'DAILY_LOSS_LIMIT',SYMBOL_DAILY_LOSSES:'SYMBOL_LOSS_COOLDOWN',COOLDOWN:'SIGNAL_COOLDOWN',NO_ENTRY_PRICE:'PRICE_UNAVAILABLE',
+ ALT_DAY_STOP:'DAILY_LOSS_LIMIT',ALT_SIDE_DEPTH:'DEEP_SAME_SIDE_BLOCKED',SYMBOL_DAILY_LOSSES:'SYMBOL_LOSS_COOLDOWN',COOLDOWN:'SIGNAL_COOLDOWN',NO_ENTRY_PRICE:'PRICE_UNAVAILABLE',
  FALSE_EXTERNAL_RECOVERED:'POSITION_RECOVERED',POSITION_READ_FAILED:'POSITION_CHECK_FAILED'});
 
 /** The 8 items of scoreScalpSetup (scalp_reversal.mjs; max = SCALP_SCORE_WEIGHTS) and the orderflow OI/CVD bonuses. */
