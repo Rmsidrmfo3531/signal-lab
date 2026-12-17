@@ -118,6 +118,9 @@ const kstDay=t=>new Date(t+9*3600000).toISOString().slice(0,10);
 const fin=v=>v!==null&&v!==undefined&&v!==''&&Number.isFinite(Number(v));
 const money=v=>!fin(v)?'—':`${Number(v)>=0?'+':'−'}$${Math.abs(Number(v)).toFixed(2)}`;
 const usdFmt=v=>!fin(v)?'—':`$${Number(v).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}`;
+const won=v=>!fin(v)?'—':`${Number(v)<0?'−':''}₩${Math.abs(Math.round(Number(v))).toLocaleString('ko-KR')}`;
+const wonSigned=v=>!fin(v)?'—':`${Number(v)>=0?'+':'−'}₩${Math.abs(Math.round(Number(v))).toLocaleString('ko-KR')}`;
+const kstShort=t=>fin(t)?new Date(Number(t)+9*3600000).toISOString().slice(5,16).replace('T',' '):'—';
 const pnlCls=v=>!fin(v)?'':Number(v)>0?'paper-profit':Number(v)<0?'paper-loss':'';
 const sideSpan=d=>d==='LONG'?'<span class="paper-long">롱</span>':d==='SHORT'?'<span class="paper-short">숏</span>':esc(d);
 const whenKst=t=>fin(t)?new Date(Number(t)).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'—';
@@ -142,7 +145,7 @@ const feeNote=t=>{
  return parts.length?`<small class="ls-close-entry">${parts.join(' · ')}</small>`:'';
 };
 
-/** 실계좌 손익 요약 타일 (가상 Gate 손익 요약과 같은 구성·순서). */
+/** 실계좌 손익 요약 타일 (가상 Gate 손익 요약과 같은 14개 구성·순서·원화 환산). */
 export function gateSummaryHTML(s,{now=Date.now()}={}){
  if(!s)return '<p class="empty-small">Gate.io 단타 상태를 불러오는 중입니다.</p>';
  if(!s.configured||s.mode!=='LIVE'){
@@ -163,22 +166,52 @@ export function gateSummaryHTML(s,{now=Date.now()}={}){
  const closed=Array.isArray(s.closed)?s.closed:[];
  const closedTimes=closed.map(t=>Number(t.closedAt??t.openedAt??t.createdAt)).filter(t=>Number.isFinite(t)&&t>0);
  const kstDayNum=t=>Math.floor((Number(t)+9*3600000)/86400000);
- const firstAt=closedTimes.length?Math.min(...closedTimes):null;
+ const firstAt=fin(st.firstAt)&&Number(st.firstAt)>0?Number(st.firstAt):(closedTimes.length?Math.min(...closedTimes):null);
  const dayCount=firstAt?Math.max(1,kstDayNum(now)-kstDayNum(firstAt)+1):(trades>0?1:0);
  const avgDay=dayCount>0&&trades>0?realized/dayCount:null;
  const f=s.funds||{},acctEq=f.accountEquity??f.equity,acctAvail=f.accountAvailable??f.available,sizingEq=f.equity;
  const cap=Number(s.settings?.balanceCapUSD)>0?Number(s.settings.balanceCapUSD):null;
- return `<div><span>누적 실현 손익 (수수료 반영)</span><strong class="${pnlCls(realized)}">${money(realized)}</strong><small>Gate 실계좌 단타 기준</small></div>
+ const lf=s.fxLive??s.fx??null;
+ const fxRate=fin(lf?.rate)&&Number(lf.rate)>0?Number(lf.rate):null;
+ const toKrw=v=>fin(v)&&fxRate?Number(v)*fxRate:null;
+ const fxNow=lf&&fxRate?`1달러 ${fxRate.toLocaleString('ko-KR')}원${lf.source?` · ${esc(lf.source)}`:''}${fin(lf.at)?` · ${esc(kstShort(lf.at))} 기준`:''}${['open.er-api.com','frankfurter.app'].includes(lf.source)?' (하루 1번 바뀌는 기준 환율)':''}`:'';
+ let startUSD=null,startLabel='';
+ if(fin(s.startBalanceUSD)&&Number(s.startBalanceUSD)>0){startUSD=Number(s.startBalanceUSD);startLabel='설정 기준'}
+ else if(fin(acctEq)&&totalPnl!==null&&(Number(acctEq)-totalPnl)>0){startUSD=Number(acctEq)-totalPnl;startLabel='현재 잔고 − 총 손익 기준'}
+ else if(fin(st.firstCapitalUSD)&&Number(st.firstCapitalUSD)>0){startUSD=Number(st.firstCapitalUSD);startLabel='첫 거래 기준'}
+ const realKRW=toKrw(realized),totalKRW=toKrw(totalPnl),avgTradeKRW=toKrw(avgTrade),avgDayKRW=toKrw(avgDay),startKRW=toKrw(startUSD),acctKRW=toKrw(acctEq);
+ const pnlPct=totalPnl!==null&&startUSD>0?(totalPnl/startUSD)*100:null;
+ const totalSub=[totalKRW!==null?wonSigned(totalKRW):'',pnlPct!==null?`${pnlPct>=0?'+':''}${pnlPct.toFixed(2)}%`:''].filter(Boolean).join(' · ')||(trades?`실현 ${money(realized)}`:'');
+ const avgTradeSub=[avgTradeKRW!==null?wonSigned(avgTradeKRW):'',...avgBits].filter(Boolean).join(' · ');
+ const avgDaySub=[avgDayKRW!==null?wonSigned(avgDayKRW):'',dayCount>0&&trades>0?`${dayCount}일 기준`:''].filter(Boolean).join(' · ');
+ const startSub=startUSD!==null?[startKRW!==null?won(startKRW):'',startLabel].filter(Boolean).join(' · '):'잔고 확인 중';
+ const acctSub=[acctKRW!==null?won(acctKRW):'',fin(acctAvail)?`사용 가능 ${usdFmt(acctAvail)}`:(!fin(acctEq)?'잔고 확인 중':'')].filter(Boolean).join(' · ');
+ let maxDdUSD=fin(st.maxDrawdownUSD)?Number(st.maxDrawdownUSD):null;
+ let peakAtDd=fin(st.maxDrawdownPeakUSD)?Number(st.maxDrawdownPeakUSD):0;
+ if(maxDdUSD===null&&closed.length){
+  const ordered=[...closed].filter(t=>fin(t?.netUSD)).sort((a,b)=>(Number(a.closedAt??a.openedAt??a.createdAt)||0)-(Number(b.closedAt??b.openedAt??b.createdAt)||0));
+  if(ordered.length){
+   let cum=0,peak=0,ddMin=0,ddPeak=0;
+   for(const t of ordered){cum+=Number(t.netUSD);if(cum>peak)peak=cum;const dd=cum-peak;if(dd<ddMin){ddMin=dd;ddPeak=peak}}
+   maxDdUSD=+ddMin.toFixed(2);peakAtDd=+ddPeak.toFixed(2);
+  }
+ }
+ const ddBase=startUSD>0?startUSD+peakAtDd:(fin(acctEq)&&Number(acctEq)>0?Number(acctEq):null);
+ const maxDdPct=maxDdUSD!==null&&ddBase>0?(maxDdUSD/ddBase)*100:null;
+ return `<div><span>누적 실현 손익 (수수료 반영)</span><strong class="${pnlCls(realized)}">${money(realized)}</strong><small>${realKRW!==null?wonSigned(realKRW):'Gate 실계좌 단타 기준'}</small></div>
  <div><span>미실현 손익 합계</span><strong class="${pnlCls(unreal)}">${money(unreal)}</strong><small>보유 ${esc(open.length)}건</small></div>
- <div><span>총 손익 (실현+미실현)</span><strong class="${pnlCls(totalPnl)}">${money(totalPnl)}</strong><small>${trades?`실현 ${money(realized)}`:''}</small></div>
+ <div><span>총 손익 (실현+미실현)</span><strong class="${pnlCls(totalPnl)}">${money(totalPnl)}</strong><small>${totalSub}</small></div>
  <div><span>오늘 매매 (KST 00~24시)</span><strong>${esc(todayTrades)}건</strong><small>${todayWins}승 ${Math.max(0,todayTrades-todayWins)}패${todayTrades?` · <b class="${pnlCls(todayNet)}">${money(todayNet)}</b>`:''}</small></div>
  <div><span>거래</span><strong>${esc(trades)}건</strong><small>${esc(wins)}승 ${esc(losses)}패</small></div>
  <div><span>승률</span><strong>${fin(st.winRatePct)?Number(st.winRatePct).toFixed(1)+'%':'—'}</strong></div>
  <div><span>PF</span><strong>${pf}</strong></div>
- <div><span>건당 평균 손익</span><strong class="${pnlCls(avgTrade)}">${money(avgTrade)}</strong><small>${avgBits.join(' · ')}</small></div>
- <div><span>일 평균 손익</span><strong class="${pnlCls(avgDay)}">${money(avgDay)}</strong><small>${dayCount>0&&trades>0?`${dayCount}일 기준`:''}</small></div>
- <div><span>현재 잔고 (실계좌)</span><strong>${usdFmt(acctEq)}</strong><small>${fin(acctAvail)?`사용 가능 ${usdFmt(acctAvail)}`:'잔고 확인 중'}</small></div>
- <div><span>진입 크기 기준 (복리)</span><strong>${usdFmt(sizingEq)}</strong><small>${cap?`상한 ${usdFmt(cap)}`:'계좌 가용 잔고 기준'}</small></div>`;
+ <div><span>건당 평균 손익</span><strong class="${pnlCls(avgTrade)}">${money(avgTrade)}</strong><small>${avgTradeSub}</small></div>
+ <div><span>일 평균 손익</span><strong class="${pnlCls(avgDay)}">${money(avgDay)}</strong><small>${avgDaySub}</small></div>
+ <div><span>시작 잔고</span><strong>${startUSD!==null?usdFmt(startUSD):'—'}</strong><small>${startSub}</small></div>
+ <div><span>현재 잔고 (실계좌)</span><strong>${usdFmt(acctEq)}</strong><small>${acctSub}</small></div>
+ <div><span>진입 크기 기준 (복리)</span><strong>${usdFmt(sizingEq)}</strong><small>${cap?`상한 ${usdFmt(cap)}`:'계좌 가용 잔고 기준'}</small></div>
+ <div><span>원화 환율 (실시간)</span><strong>${fxRate?fxRate.toLocaleString('ko-KR')+'원':'—'}</strong><small>${fxNow||'환율 확인 중'}</small></div>
+ <div><span>최대 낙폭</span><strong class="${pnlCls(maxDdUSD)}">${fin(maxDdPct)?Number(maxDdPct).toFixed(2)+'%':(maxDdUSD!==null?money(maxDdUSD):'—')}</strong><small>${maxDdUSD!==null?money(maxDdUSD):''}</small></div>`;
 }
 
 /** 하루 손실 한도 및 적용 조합 줄 (가상 Gate의 .gp-limit과 같은 구성). */

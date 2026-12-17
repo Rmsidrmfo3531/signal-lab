@@ -5551,7 +5551,17 @@ export class ScalpExecutor{
   const wins=scaled.filter(r=>r.net>0),gross=wins.reduce((t,r)=>t+r.net,0),loss=-scaled.filter(r=>r.net<0).reduce((t,r)=>t+r.net,0);
   const today=kstDay(this.now()),reasons={};for(const x of list)reasons[x.closeReason]=(reasons[x.closeReason]||0)+1;
   const todayRows=scaled.filter(r=>kstDay(r.x.closedAt)===today);
+  const ordered=[...scaled].sort((a,b)=>(Number(a.x.closedAt??a.x.openedAt)||0)-(Number(b.x.closedAt??b.x.openedAt)||0));
+  let cum=0,peak=0,maxDd=0,peakAtDd=0,firstAt=null,firstCapitalUSD=null;
+  for(const r of ordered){
+   const ts=Number(r.x.closedAt??r.x.openedAt);
+   if(Number.isFinite(ts)&&ts>0&&(firstAt===null||ts<firstAt))firstAt=ts;
+   if(firstCapitalUSD===null){const cap=pos(r.x.capitalBasisUSD);if(cap)firstCapitalUSD=+cap.toFixed(2)}
+   cum+=r.net;if(cum>peak)peak=cum;
+   const dd=cum-peak;if(dd<maxDd){maxDd=dd;peakAtDd=peak}
+  }
   return {trades:n,wins:wins.length,grossProfitUSD:+gross.toFixed(2),grossLossUSD:+loss.toFixed(2),winRatePct:n?+(wins.length/n*100).toFixed(1):null,profitFactor:loss>0?+(gross/loss).toFixed(2):null,netUSD:+scaled.reduce((t,r)=>t+r.net,0).toFixed(2),
+   maxDrawdownUSD:n?+maxDd.toFixed(2):null,maxDrawdownPeakUSD:n?+peakAtDd.toFixed(2):null,firstAt,firstCapitalUSD,
    todayTrades:todayRows.length,todayWins:todayRows.filter(r=>r.net>0).length,
    todayNetUSD:+todayRows.reduce((t,r)=>t+r.net,0).toFixed(2),closeReasons:reasons};
  }

@@ -84,7 +84,7 @@ import {LongBacktestJob} from './long_backtest.mjs';
 import {LongStudyJob,studyStillPending} from './long_study.mjs';
 import {GateHistoryJob} from './gate_history.mjs';
 import {gateRiskReplay} from './gate_risk_replay.mjs';
-import {GatePaperAccount,GATE_PAPER_COMBO_DEFAULT} from './gate_paper.mjs';
+import {GatePaperAccount,GATE_PAPER_COMBO_DEFAULT,fetchKrwPerUsd} from './gate_paper.mjs';
 import {MemoryMonitor,approxJsonBytes,sweepExpiredEntries} from './memory_monitor.mjs';
 import {displaySymbol} from './public/symbol_display.js';
 import {selectVenueOnlyCoins,venueVolumes,parseMarketCaps,screenByMarketCap,marketCapFor} from './venue_charts.mjs';
@@ -1279,7 +1279,17 @@ async function refreshGateReplay(){
 // 🧪 [가상 Gate] … 실제 주문 없음, at normal priority (a real-account fill always goes first). Off: GATE_PAPER_TELEGRAM=off.
 // Plus one summary of the held paper positions an hour, only while one is held (user 2026-12-14 "아니면 실시간으로 오게는
 // 하는데 자주는 말고"); off: GATE_PAPER_SUMMARY=off.
-let gatePaper=null,gatePaperTickers=null;
+let gatePaper=null,gatePaperTickers=null,liveFxCache=null,liveFxTriedAt=0,liveFxBusy=false;
+const liveFxForGate=()=>{
+ const pfx=gatePaper?.state?.fxLive??gatePaper?.state?.fx??null;
+ if(pfx)return pfx;
+ const now=Date.now();
+ if(!liveFxBusy&&(!liveFxCache||now-liveFxTriedAt>=5*60_000)){
+  liveFxTriedAt=now;liveFxBusy=true;
+  void fetchKrwPerUsd({live:true}).then(fx=>{if(fx)liveFxCache=fx}).catch(()=>{}).finally(()=>{liveFxBusy=false});
+ }
+ return liveFxCache;
+};
 // 가상 포지션 요약 1분마다 (Sung 2026-12-16 "가상매매도 그냥 포지션 실계좌처럼 실시간으로 알려줘"): like the real 💼 summary, each
 // minute while a paper position is held, on the same /pos switch and period, as its own 🧪 가상 Gate message 1.5 s after the
 // real one so the two never merge. GATE_PAPER_SUMMARY=hourly keeps the old once-an-hour summary; off sends none.
@@ -2584,7 +2594,8 @@ const server=http.createServer(async(req,res)=>{
   if(pathname==='/api/scalp/gate'&&req.method==='GET'){
    if(!scalpGateExec)return response(res,200,{mode:SCALP_GATE_EXEC.mode,refused:SCALP_GATE_EXEC.refused,armed:false,configured:false});
    const st=await scalpGateExec.liveStatus();
-   return response(res,200,{...st,configured:true});
+   const fxLive=liveFxForGate();
+   return response(res,200,{...st,configured:true,fxLive});
   }
   if(pathname==='/api/scalp/gate/arm'&&req.method==='POST'){
    const body=await bodyJson(req);
