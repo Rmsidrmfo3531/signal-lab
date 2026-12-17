@@ -129,3 +129,32 @@ test('Gate 실계좌 UI mirrors 가상 Gate: summary tiles, day-limit line, gp-s
  assert.equal((page2.match(/<tr class="tn-scalp">/g)||[]).length,2);
  assert.match(gateClosedTradesHTML([]),/아직 종료된 실계좌 단타 거래가 없습니다/);
 });
+
+test('Gate 실계좌 진입 실패·건너뜀: shows skip counts, symbols and Korean reason tooltips',async()=>{
+ const {gateSkipsHTML}=await import('../public/gate_ui.js');
+ const html=read('public/index.html');
+ const sec=html.slice(html.indexOf('<section id="livegate"'),html.indexOf('<section id="orderflow"'));
+ assert.ok(sec.indexOf('id="gateSkipsBox"')>sec.indexOf('id="gateSplit"'),'#gateSkipsBox sits below #gateSplit');
+ assert.equal(gateSkipsHTML({configured:false,mode:'OFF'}),'');
+ const now=Date.parse('2026-12-17T06:00:00+09:00');
+ const st={
+  configured:true,mode:'LIVE',armed:true,
+  settings:{minScore:70,maxSpreadPct:0.25,maxOpen:3},
+  skipCounts:[{reason:'SCORE_BELOW_MINIMUM',count:4},{reason:'SPREAD_TOO_WIDE',count:2}],
+  skips:[
+   {at:now-60000,symbol:'SOLUSDT',direction:'SHORT',reason:'B_GRADE_SHORT_BLOCKED',movePct:4.2},
+   {at:now-120000,symbol:'ETHUSDT',direction:'LONG',reason:'SPREAD_TOO_WIDE',movePct:3.8,detail:'0.31% > 0.25%'},
+  ]
+ };
+ const out=gateSkipsHTML(st);
+ assert.match(out,/진입 실패·건너뜀/);
+ assert.match(out,/최근 2건/);
+ assert.match(out,/점수 미달<\/span> 4회/);
+ assert.match(out,/호가 스프레드 큼<\/span> 2회/);
+ assert.match(out,/<b>SOLUSDT<\/b>/);
+ assert.match(out,/B급 숏 차단/);
+ assert.match(out,/<b>ETHUSDT<\/b>/);
+ assert.match(out,/data-tip="/);
+ assert.match(gateSkipsHTML({configured:true,mode:'LIVE',skipCounts:[],skips:[]}),/최근 진입 실패·건너뛴 종목이 없습니다/);
+});
+

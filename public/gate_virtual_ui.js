@@ -8,6 +8,7 @@
 // scalp card (첫 진입가·평균 진입가·현재가·수량·미실현·증거금·실현·추매·익절·다음 추매·진입 이유) plus the last line, and its 전량 청산
 // closes the PAPER position only (/api/gate/paper/close; never the testnet or the real-account close).
 import {pnlCalendarHTML,scalpPositionCardHTML,pnlSplitSmallHTML} from './live_control.js';
+import {reasonHTML,skipRowHTML,bindReasonTips} from './scalp_reasons.js';
 
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fin=v=>v!==null&&v!==''&&Number.isFinite(Number(v));
@@ -185,6 +186,18 @@ export function paperOpenHTML(r){
  return `<h4>보유 중 <small>${esc(pos.length)}개 · 가상</small> ${liveNote}</h4><div class="paper-grid live-grid">${pos.length?pos.map(t=>paperOpenCardHTML(t,{busy:closeBusy.has(t.key)})).join(''):'<p class="empty-small">보유 중인 가상 포지션이 없습니다. 단타 진입을 기다리는 중입니다.</p>'}</div>`;
 }
 
+/** 가상 매매 진입 실패·건너뜀 사유 요약 및 최근 종목 목록 (사유 클릭 시 설명 툴팁). */
+export function paperSkipsHTML(r){
+ const S=fin(r?.dayStopPct)?{dailyRealizedLossPct:Number(r.dayStopPct)}:{};
+ const counts=Array.isArray(r?.skipCounts)
+  ?r.skipCounts.filter(c=>c&&Number(c.count)>0).slice(0,8)
+  :Object.entries(r?.skipped||{}).filter(([,n])=>Number(n)>0).map(([reason,count])=>({reason,count:Number(count)})).sort((a,b)=>b.count-a.count).slice(0,8);
+ const skips=Array.isArray(r?.skips)?r.skips.slice(0,15):[];
+ const pills=counts.length?`<p class="copy-rules">${counts.map(c=>`${reasonHTML(c.reason,S)} ${esc(c.count)}회`).join(' · ')}</p>`:'';
+ const list=skips.length?`<ul class="copy-list rz-list">${skips.map(x=>skipRowHTML(x,S,when)).join('')}</ul>`:'<p class="empty-small">최근 진입 실패·건너뛴 종목이 없습니다.</p>';
+ return `<h4>진입 실패·건너뜀 <small>최근 ${esc(skips.length)}건 · 사유를 누르면 설명</small></h4>${pills}${list}`;
+}
+
 /** The whole page body after the summary. */
 export function paperBodyHTML(s){
  if(s!==undefined)lastStatus=s;
@@ -207,6 +220,7 @@ export function paperBodyHTML(s){
  return `${limitLine}${scanLine}
  <div class="paper-section" id="gatePaperOpen">${paperOpenHTML(r)}</div>
  <div class="paper-section gp-split${cal?'':' gp-split-solo'}">${cal?`<div class="gp-cal">${cal}</div>`:''}<div class="gp-closed"><h4>종료된 거래 <small>오늘 ${esc(closed.filter(t=>fin(t.exitAt)&&kstDay(t.exitAt)===today).length)}건(KST) · 총 ${esc(r?.trades??closed.length)}건</small></h4><div class="live-closed-list tn-closed" id="gatePaperClosed">${paperClosedHTML(closed)}</div></div></div>
+ <div class="paper-section" id="gatePaperSkips">${paperSkipsHTML(r)}</div>
  <details class="paper-settings-fold"><summary>설명 · 실계좌와 분리</summary>
  <p class="section-note"><strong>실제 주문은 나가지 않습니다.</strong> API 키를 쓰지 않고, 실계좌 잔고·포지션·손익·하루 손실 한도와 섞이지 않습니다. 기록은 서버의 별도 파일에만 남습니다. 진입·추매·일부 청산·청산은 텔레그램 매매 알림 채팅에 <strong>🧪 [가상 Gate]</strong> 표시로 옵니다. 보유 중인 가상 포지션이 있으면 실계좌처럼 1분마다 요약도 따로 옵니다.</p>
  <p class="section-note">매매 조건·진입 조건·추매·익절·손절·보유 시간·동시 보유 수·하루 손실 한도 10%는 실계좌 Gate 단타 설정을 읽어 씁니다(실계좌 설정이 바뀌면 다음 갱신부터 따라옵니다).${r?.combo?` 단, 위에 보라색으로 표시한 조합(${esc(r.combo.label)})은 가상 계좌에만 넣은 것이라 그 부분은 실계좌와 다를 수 있습니다.`:''} 신호는 실계좌 Gate 단타의 5분 검사가 남긴 기록에서 가져오며, 실계좌가 잔고·보유·증거금 이유로 건너뛴 신호도 가상 계좌는 자기 기준으로 판단합니다.</p>
@@ -243,6 +257,7 @@ async function refreshLive(){
  }catch{}
 }
 if(typeof document!=='undefined'&&$('gatePaperBody')){
+ try{bindReasonTips(document)}catch{}
  void refresh();
  setInterval(()=>{if(!document.hidden)void refresh()},30000);
  setInterval(()=>{if(!document.hidden)void refreshLive()},LIVE_MS);

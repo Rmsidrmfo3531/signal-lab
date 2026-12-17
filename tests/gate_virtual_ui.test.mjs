@@ -172,3 +172,36 @@ test('the paper marks come from their own Gate socket, never the live account st
  const live=server.slice(server.indexOf("pathname==='/api/gate/paper/live'"),server.indexOf("pathname==='/api/gate/paper/close'"));
  assert.match(live,/gatePaperTickers/);assert.doesNotMatch(live,/gateTickerStream\b|scalpGateExec|gateAdapter|gateTrade/);
 });
+
+test('가상 Gate 진입 실패·건너뜀: renders skip counts, symbols, Korean reason tooltips and fallback',async()=>{
+ globalThis.document=undefined;
+ const m=await import('../public/gate_virtual_ui.js');
+ const now=Date.parse('2026-12-17T06:00:00+09:00');
+ const res={
+  asOf:now,dayStopPct:10,positions:[],recent:[],days:[],
+  skipCounts:[{reason:'MAX_OPEN_POSITIONS',count:5},{reason:'SIGNAL_COOLDOWN',count:2}],
+  skips:[
+   {at:now-60000,symbol:'XRPUSDT',direction:'LONG',reason:'MAX_OPEN_POSITIONS',movePct:4.1},
+   {at:now-180000,symbol:'DOGEUSDT',direction:'SHORT',reason:'B_GRADE_SHORT_BLOCKED',movePct:3.7},
+  ]
+ };
+ const h=m.paperSkipsHTML(res);
+ assert.match(h,/진입 실패·건너뜀/);
+ assert.match(h,/최근 2건/);
+ assert.match(h,/동시 보유 한도<\/span> 5회/);
+ assert.match(h,/종목 신호 휴식<\/span> 2회/);
+ assert.match(h,/<b>XRPUSDT<\/b>/);
+ assert.match(h,/<b>DOGEUSDT<\/b>/);
+ assert.match(h,/B급 숏 차단/);
+ assert.match(h,/data-tip="/);
+ // Older saved state without skipCounts falls back to skipped counts map and empty row message.
+ const fallback=m.paperSkipsHTML({skipped:{DAILY_LOSS_LIMIT:3},dayStopPct:10});
+ assert.match(fallback,/하루 손실 한도<\/span> 3회/);
+ assert.match(fallback,/10%/);
+ assert.match(fallback,/최근 진입 실패·건너뛴 종목이 없습니다/);
+ // Placed inside paperBodyHTML right after 종료된 거래.
+ const body=m.paperBodyHTML({enabled:true,startedAt:now-86400000,capitalKRW:10000000,capitalUSD:7400,fx:{rate:1350,source:'open.er-api.com',at:now-86400000},lastRunAt:now,result:res});
+ assert.ok(body.indexOf('id="gatePaperSkips"')>body.indexOf('종료된 거래'),'#gatePaperSkips sits after 종료된 거래');
+ assert.match(body,/<b>XRPUSDT<\/b>/);
+});
+
