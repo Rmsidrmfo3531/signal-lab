@@ -47,6 +47,7 @@ function eligible(s,c,score){
  if(c.minRR&&!(s.rr>=c.minRR))return 'RR';
  if(c.minTurn&&!(s.turnover>=c.minTurn))return 'TURNOVER';
  if(c.maxRank&&s.rank>c.maxRank)return 'RANK';
+ if(c.minQuoteDay&&!(s.quoteDay>=c.minQuoteDay))return 'VOLUME_DAY';
  if(c.minBody&&!(s.body>=c.minBody))return 'BODY';
  if(c.flow&&(s.flow==null||s.flow*s.d<0))return 'FLOW';
  if(c.fundingGuard&&(s.rate==null||s.rate*s.d>=.001))return 'FUNDING';
@@ -94,7 +95,7 @@ export function entryBudget({base,room,score,s,d,c}){
  const factor=Math.min(1,c.capShare*sizeMult*side);
  const riskPerDollar=ladderReserve({totalMarginUSD:10000,leverage:s.lev,finalLineRoePct:c.finalLineRoePct,
   takerRate:fillRate(c,s.market?.asset),reservePct:Math.max(c.reservePct,2*c.slipBps/10000+c.fundingRate)}).riskUSD/10000;
- const raw=Math.max(0,base*c.maxMarginPct/100*factor*c.scale);
+ const raw=Math.max(0,base*c.maxMarginPct/100*factor*c.scale*(c.entryScale?.(s.at)??1));
  const full=Math.min(raw,room,c.coinRiskPct?base*c.coinRiskPct/100/riskPerDollar:Infinity);
  const unit=full/sum(c.steps),units=c.steps.slice(0,c.maxStages??c.steps.length);
  const total=unit*sum(units);
@@ -243,6 +244,7 @@ export function* historyStream(base,variant={},options={}){
   sums.streak=net<0?sums.streak+1:0;sums.maxStreak=Math.max(sums.streak,sums.maxStreak);
   sums.step4+=Number(p.step>=4);sums.stops+=Number(why.includes('STOP'));
   sums.boosts+=p.boosts;sums.forced+=Number(why==='SPLIT_MARK');sums.lastAt=t;sums.lastLoss=net<0;
+  options.onExit?.(p,net,t,why);
   if(!options.summaryOnly)trades.push({symbol:p.symbol,direction:p.direction,at:p.at,exitAt:t,step:p.step,why,score:p.score,grade:p.grade,net,gross:p.gross,fee:p.cost,funding:p.funding,
    pct:100*net/p.entryDay,session:p.s.session,zoneAdds:p.boosts,hold:(t-p.at)/60000,regime:p.s.btcMonth==null?'UNKNOWN':p.s.btcMonth>10?'UP':p.s.btcMonth< -10?'DOWN':'RANGE',
    ...(options.fills?{fills:p.fills,rate:p.s.rate,rank:p.s.rank,move:p.s.move,atr:p.s.atr,volume:p.s.vol,risk:p.risk,scoreParts:p.s.points}:{} )});
@@ -251,6 +253,10 @@ export function* historyStream(base,variant={},options={}){
  function open(order,t){
   const {s,d,j,score}=order,m=s.market,sym=s.symbol;
   if(hard||soft||!(equity>0)){day.blocked++;return 'DAY_PAUSE'}
+  if(c.entryGate){
+   const reason=c.entryGate(t);
+   if(reason)return reason;
+  }
   if(active.some(p=>p.symbol===sym))return 'HELD';
   if((cool.get(sym)??0)>t||c.symbolDailyMaxLosses>0&&(losses.get(sym)||0)>=c.symbolDailyMaxLosses)return 'LOSS_COOLDOWN';
   if(c.afterLoss&&sums.lastLoss&&t-sums.lastAt<c.afterLoss*60000)return 'ACCOUNT_COOLDOWN';
@@ -266,7 +272,7 @@ export function* historyStream(base,variant={},options={}){
   const risk=dailyRisk();
   if(c.totalRiskPct&&risk.committed+b.risk>dayStart*c.totalRiskPct/100)return 'RISK';
   if(c.budgetPct&&risk.budget+b.risk>dayStart*c.budgetPct/100)return 'BUDGET';
-  const asset=m.asset,ref=m.o[j],entry=slip(ref,d,c.slipBps,asset.tick);
+  const asset=m.asset,ref=m.o[j],entry=slip(ref,d,c.entrySlipBps??c.slipBps,asset.tick);
   if(c.turnShare&&!(s.turnover>0&&b.total*s.lev<=s.turnover*c.turnShare))return 'IMPACT';
   const q=stepQuantity(b.unit*b.units[0],s.lev,entry,asset);
   if(!q||q*entry/s.lev>room+1e-8)return 'MIN_ORDER';
@@ -279,6 +285,7 @@ export function* historyStream(base,variant={},options={}){
   if(c.contractTaker)count(diag,hasContractRate(asset)?'contractRateTrades':'fallbackRateTrades');
   fill(p,q,entry,p.feeRate,t);
   active.push(p);day.entries++;tradeN++;
+  c.onEntry?.(t);
   day.maxRisk=Math.max(day.maxRisk,(risk.committed+b.risk)/dayStart);
   exposure=Math.max(exposure,(reserved+b.total)/Math.max(.01,equity));return null;
  }

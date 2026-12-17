@@ -60,6 +60,13 @@ function corr(rows,btc,t){
  const d=(xx-x*x/24)*(yy-y*y/24);
  return d>0?(xy-x*y/24)/Math.sqrt(d):null;
 }
+// Estimate trailing notional only from bars closed before the entry. A missing
+// bar contributes no volume. Never extrapolate the candidate's next candle.
+export function quoteDay(rows,at){
+ let total=0;
+ for(let j=lowerBound(rows,at-DAY);j<rows.length&&rows[j][0]<at;j++)total+=rows[j][6];
+ return total;
+}
 export function quoteContext(rows,at){
  const end=lowerBound(rows,at);
  if(end<12||rows[end-12][0]!==at-HOUR||rows[end-1][0]!==at-BAR)return {flow:null,turnover:null};
@@ -134,7 +141,7 @@ function markSignal(r,market,btc,rows,h1,ctx,detect,config,rank){
 /** Precompute a chronological split. source.bars(segment,start,end) must return closed 5m data,
  * source.context(symbol) -> {h4,day,funding}. Funding rows use [settlementMs,decimalRate,markPrice?].
  * Ranking membership is external, frozen BEFORE reading the trading month. */
-export async function buildHistoryTape({source,manifest,assets,from,to,detect,config,onProgress=()=>{},shouldPause=()=>false}){
+export async function buildHistoryTape({source,manifest,assets,from,to,detect,config,project,onProgress=()=>{},shouldPause=()=>false}){
  const index=new Map(assets.map(a=>[a.symbol,a])),events=[];
  const stats={symbols:0,segments:0,eligibleBars:0,observedBars:0,missingSegments:0,rawSignals:0,noFunding:0,rawInactive:0};
  const ranks=new Map(manifest.months.map(m=>[m.month,new Map(m.symbols.map((s,i)=>[s,i+1]))]));
@@ -167,7 +174,11 @@ export async function buildHistoryTape({source,manifest,assets,from,to,detect,co
     const rank=ranks.get(new Date(r.at).toISOString().slice(0,7))?.get(symbol);
     if(!rank)throw Error('OUTSIDE_UNIVERSE');
     const sig=markSignal(r,market,btc,rows,hour,ctx,detect,config,rank);
-    if(sig)events.push(sig);
+    if(sig){
+     if(config.quoteDay)sig.quoteDay=quoteDay(rows,sig.at);
+     const result=project?project(sig):sig;
+     if(result)events.push(result);
+    }
    }
   }
   if(stats.segments%10===0){onProgress({phase:'SIGNALS',done:stats.segments,total:set.length,events:events.length});await new Promise(r=>setImmediate(r))}

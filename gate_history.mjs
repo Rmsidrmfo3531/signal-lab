@@ -253,16 +253,16 @@ export async function collectGateHistory({dir,get=gateReader(),window=historyWin
 
 // The server starts a private, low-priority worker. No order or private account object crosses this boundary.
 export class GateHistoryJob{
- constructor({directory,paperSweep=false,enabled=true,now=Date.now,onDone=()=>{},busy=()=>false,spawnFn=spawn,priority=os.setPriority,
+ constructor({directory,paperSweep=false,kstStudy=false,enabled=true,now=Date.now,onDone=()=>{},busy=()=>false,spawnFn=spawn,priority=os.setPriority,
   payload=()=>({}),script=fileURLToPath(new URL('./scripts/gate-history.mjs',import.meta.url))}={}){
   this.dir=directory&&path.join(directory,'gate-history');
-  if(paperSweep&&this.dir){
+  if((paperSweep||kstStudy)&&this.dir){
    this.paperWindow=readCache(path.join(this.dir,'universe.json'))?.window;
-   this.dir=path.join(this.dir,'paper-sweep-v1');
+   this.dir=path.join(this.dir,kstStudy?'kst-study-v1':'paper-sweep-v1');
   }
   this.file=this.dir&&path.join(this.dir,'state.json');this.child=null;
   this.flag=this.dir&&path.join(this.dir,'pause.flag');
-  Object.assign(this,{paperSweep,enabled,now,onDone,busy,spawnFn,priority,payload,script});
+  Object.assign(this,{paperSweep,kstStudy,enabled,now,onDone,busy,spawnFn,priority,payload,script});
   const state=this.file&&readCache(this.file);
   this.state=state?.version===HISTORY_VERSION?state:{version:HISTORY_VERSION,status:'NEW',failures:0,window:state?.window??null};
   if(this.state.status==='RUNNING')this.state.status='INTERRUPTED';
@@ -271,7 +271,7 @@ export class GateHistoryJob{
  status(){return this.enabled?{...this.state}:{status:'OFF'}}
  reportFile(){
   if(!this.enabled||!this.dir)return null;
-  const pending=this.state.status==='RUNNING'&&['MINUTE_READ','MINUTE_REPLAY'].includes(this.state.progress?.phase);
+  const pending=this.state.status==='RUNNING'&&(this.kstStudy||['MINUTE_READ','MINUTE_REPLAY'].includes(this.state.progress?.phase));
   if(!pending&&this.state.status!=='DONE')return null;
   try{
    const p=path.join(this.dir,'study.json');
@@ -284,7 +284,10 @@ export class GateHistoryJob{
    }
    if(this.paperSweep&&(report.venue!=='GATEIO'||!Array.isArray(report.rows)||report.complete!==true))return null;
    if(report.version!==HISTORY_VERSION||report.schema!==2)return null;
-   if(!report.complete&&(!pending||report.minute?.pending!==true))return null;
+   if(this.kstStudy){
+    if(report.venue!=='GATEIO'||!Array.isArray(report.rows)||!report.rows.length)return null;
+    if(report.complete!==true&&!(pending&&report.complete===false))return null;
+   }else if(!report.complete&&(!pending||report.minute?.pending!==true))return null;
    return raw;
   }catch{return null}
  }

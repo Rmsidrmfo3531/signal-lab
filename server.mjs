@@ -1327,7 +1327,7 @@ if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
   },{periodMs:60000,offsetMs:1500,enabled:ALIGNED_SCHEDULE});
  }
 }
-let gateHistory=null,gatePaperSweep=null;
+let gateHistory=null,gatePaperSweep=null,gateKstStudy=null;
 /** The multi-year study still has work to do: on, not done, not given up after its tries. */
 function longStudyPending(){try{return studyStillPending(longStudy?.status?.())}catch{return false}}
 if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
@@ -1349,13 +1349,19 @@ if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
    busy:()=>gateHistory.state.status!=='DONE'||gateHistory.busy(),payload:gateHistory.payload,
    onDone:()=>{reportsDirty=true},
   });
+  if(process.env.GATE_KST_STUDY!=='off')gateKstStudy=new GateHistoryJob({
+   directory:storage.dir,kstStudy:true,script:path.join(__dirname,'scripts','gate-kst.mjs'),
+   busy:()=>gatePaperSweep.state.status!=='DONE'||gatePaperSweep.busy(),payload:gateHistory.payload,
+   onDone:()=>{reportsDirty=true},
+  });
   const historyTick=()=>{try{
    if(gateHistory.tick())reportsDirty=true;
    if(gatePaperSweep.tick())reportsDirty=true;
+   if(gateKstStudy?.tick())reportsDirty=true;
   }catch{console.warn('[GATE_HISTORY] unavailable')}};
   setTimeout(historyTick,90_000).unref?.();
   setInterval(historyTick,120_000).unref?.();
-  process.once('exit',()=>{try{gateHistory.stop();gatePaperSweep.stop()}catch{}});
+  process.once('exit',()=>{try{gateHistory.stop();gatePaperSweep.stop();gateKstStudy?.stop()}catch{}});
  }
  setTimeout(()=>{void refreshGateReplay()},12000).unref?.();
  setInterval(()=>{void refreshGateReplay()},6*3600000).unref?.();
@@ -1402,6 +1408,11 @@ async function uploadReport(force=false){
     report.gatePaperSweep=gatePaperSweep.status();
     const sweep=gatePaperSweep.reportFile();
     if(sweep&&gateExport?.files)gateExport.files['scalp-gate/paper-sweep.json']=sweep;
+   }
+   if(gateKstStudy){
+    report.gateKstStudy=gateKstStudy.status();
+    const kstReport=gateKstStudy.reportFile();
+    if(kstReport&&gateExport?.files)gateExport.files['scalp-gate/kst-study.json']=kstReport;
    }
    const study=gateHistory.reportFile();
    if(study&&gateExport?.files)gateExport.files['scalp-gate/annual-study.json']=study;
