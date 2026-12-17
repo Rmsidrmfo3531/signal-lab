@@ -6,11 +6,12 @@ let gitUpdate=false; // set once /api/update says this server updates from GitHu
 const app={market:[],marketMap:new Map(),status:null,stream:null};
 const fmt=(x)=>{const v=Number(x);if(!Number.isFinite(v)||v<=0)return '—';if(v>=1000)return v.toLocaleString('en-US',{maximumFractionDigits:2});if(v>=1)return v.toLocaleString('en-US',{maximumFractionDigits:4});if(v>=.01)return v.toFixed(5);return v>=.0001?v.toFixed(7):v.toFixed(Math.min(14,Math.max(8,Math.ceil(-Math.log10(v))+5))).replace(/0+$/,'').replace(/\.$/,'')};
 const clock=t=>t?new Date(t).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'}):'—';
+const isGeminiVersion=v=>{const s=String(v||'').trim();const tail=s.includes('→')?s.split('→').pop().trim():s;return tail.startsWith('G-')};
 function setVersionMessage(node,message,version){
  const start=version?message.indexOf(version):-1;
  if(start<0){node.textContent=message;return}
  const strong=document.createElement('strong');
- strong.className='version-highlight';strong.textContent=version;
+ strong.className='version-highlight'+(isGeminiVersion(version)?' version-gemini':'');strong.textContent=version;
  node.replaceChildren(message.slice(0,start),strong,message.slice(start+version.length));
 }
 function toast(message,error=false,version=''){const node=document.createElement('div');node.className='toast'+(error?' error':'');setVersionMessage(node,message,version);$('toastHolder').prepend(node);setTimeout(()=>node.remove(),6000)}
@@ -22,7 +23,7 @@ function setAppVersion(info){
  const version=appVersionText(info);
  const label=$('appVersion');
  if(!label||!version)return;
- label.textContent=version;label.hidden=false;
+ label.textContent=version;label.classList.toggle('version-gemini',isGeminiVersion(version));label.hidden=false;
 }
 // Update state goes to the topbar update button's tooltip.
 function updateStatusText(info){
@@ -146,7 +147,7 @@ function updateModal(){
 function setUpdate({title,version,label,pct,note,done=false,error=false}){
  const m=updateModal();m.classList.toggle('error',error);m.classList.toggle('done',done);
  if(title!==undefined)m.querySelector('.update-title').textContent=title;
- if(version!==undefined){const v=m.querySelector('.update-version');v.textContent=version;v.hidden=!version}
+ if(version!==undefined){const v=m.querySelector('.update-version');v.textContent=version;v.classList.toggle('version-gemini',isGeminiVersion(version));v.hidden=!version}
  if(label!==undefined)m.querySelector('.update-label').textContent=label;
  if(pct!==undefined){const v=Math.max(0,Math.min(100,pct));m.querySelector('.update-bar i').style.width=v.toFixed(1)+'%';m.querySelector('.update-pct').textContent=v.toFixed(1)+'%'}
  if(note!==undefined)m.querySelector('.update-note').textContent=note;
@@ -213,7 +214,7 @@ async function trackRunningUpdate(initial={}){
      finished=true;clearInterval(anim);
      if(ended.state==='applied'&&ended.noRestart){
       const running=ended.toDisplayVersion||appVersionText(p)||to;
-      if(running&&$('appVersion'))$('appVersion').textContent=running;
+      if(running)setAppVersion({displayVersion:running});
       if(ended.uiChanged){
        setUpdate({pct:100,label:'화면 갱신 중 (무중단)',done:true});
        try{sessionStorage.setItem('updateDone',JSON.stringify({fromDisplayVersion:from||null,toDisplayVersion:running||null,appliedAt:p.bootId||null,auto:source==='auto'}))}catch{}
@@ -297,7 +298,7 @@ async function runGitUpdate(){
     if(applied?.noRestart){
      finished=true;clearInterval(anim);
      const running=applied.toDisplayVersion||to;
-     if(running&&$('appVersion'))$('appVersion').textContent=running;
+     if(running)setAppVersion({displayVersion:running});
      if(applied.uiChanged){
       setUpdate({pct:100,label:'화면 갱신 중 (무중단)',done:true});
       try{sessionStorage.setItem('updateDone',JSON.stringify({fromDisplayVersion:applied.fromDisplayVersion||from,toDisplayVersion:running||to,appliedAt:check.bootId||null}))}catch{}
