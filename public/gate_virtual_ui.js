@@ -27,16 +27,35 @@ const ERROR_KO={FX_UNAVAILABLE:'환율을 읽지 못해 시작을 기다리는 �
 export function paperNavBadge(s){return !s||!s.enabled?'OFF':s.startedAt?'가상':'대기'}
 
 /** 손익 요약: the same tiles as 테스트넷 손익 요약, in dollars with the won figure under it. */
-export function paperSummaryHTML(s){
+export function paperSummaryHTML(s,{now=Date.now()}={}){
  const r=s?.result;
  if(!s?.startedAt)return `<div><span>시작 잔고</span><strong>${won(s?.capitalKRW??10000000)}</strong><small>${esc(ERROR_KO[s?.error]||'시작 준비 중')}</small></div>`;
- const now=Date.now(),today=kstDay(now);
- const todays=(r?.recent||[]).filter(t=>fin(t.exitAt)&&kstDay(t.exitAt)===today);
+ const today=kstDay(now);
+ const rec=Array.isArray(r?.recent)?r.recent:[];
+ const todays=rec.filter(t=>fin(t.exitAt)&&kstDay(t.exitAt)===today);
  const tw=todays.filter(t=>t.pnlUSD>0).length,tNet=todays.reduce((a,t)=>a+(Number(t.pnlUSD)||0),0);
  // Start: the rate that fixed ₩10,000,000 in dollars. Now: the latest rate every won figure on the page uses.
  const fx=s.fx?`시작 환율 1달러 ${Number(s.fx.rate).toLocaleString('ko-KR')}원`:'';
  const lf=s.fxLive??s.fx,fxNow=lf?`1달러 ${Number(lf.rate).toLocaleString('ko-KR')}원 · ${esc(lf.source)} · ${esc(kst(lf.at))} 기준${s.fxLive?(['open.er-api.com','frankfurter.app'].includes(lf.source)?' (하루 1번 바뀌는 기준 환율)':''):' (시작 환율)'}`:'';
  const pf=fin(r?.profitFactor)?Number(r.profitFactor).toFixed(2):r?.wins?'∞':'—';
+ const trades=Number(r?.trades)||0,realUSD=fin(r?.realizedUSD)?Number(r.realizedUSD):null;
+ const realKRW=fin(r?.realizedKRW)?Number(r.realizedKRW):(realUSD!==null&&fin(lf?.rate)?realUSD*Number(lf.rate):null);
+ const avgTradeUSD=trades>0&&realUSD!==null?realUSD/trades:null;
+ const avgTradeKRW=trades>0&&realKRW!==null?realKRW/trades:null;
+ let avgSplit='';
+ if(trades>0&&rec.length>=trades){
+  const wRows=rec.filter(t=>Number(t.pnlUSD)>0),lRows=rec.filter(t=>Number(t.pnlUSD)<0);
+  const bits=[];
+  if(wRows.length)bits.push(`익절 ${money(wRows.reduce((a,t)=>a+Number(t.pnlUSD),0)/wRows.length)}`);
+  if(lRows.length)bits.push(`손절 ${money(lRows.reduce((a,t)=>a+Number(t.pnlUSD),0)/lRows.length)}`);
+  avgSplit=bits.join(' · ');
+ }
+ const kstDayNum=t=>Math.floor((Number(t)+9*3600000)/86400000);
+ const dayCount=Array.isArray(r?.days)&&r.days.length?r.days.length:(trades>0&&fin(s.startedAt)?Math.max(1,kstDayNum(now)-kstDayNum(s.startedAt)+1):0);
+ const avgDayUSD=dayCount>0&&realUSD!==null?realUSD/dayCount:null;
+ const avgDayKRW=dayCount>0&&realKRW!==null?realKRW/dayCount:null;
+ const avgTradeSub=[avgTradeKRW!==null?wonSigned(avgTradeKRW):'',avgSplit].filter(Boolean).join(' · ');
+ const avgDaySub=[avgDayKRW!==null?wonSigned(avgDayKRW):'',dayCount>0?`${dayCount}일 기준`:''].filter(Boolean).join(' · ');
  return `<div><span>누적 실현 손익 (수수료 반영)</span><strong class="${cls(r?.realizedUSD)}">${r?money(r.realizedUSD):'—'}</strong><small>${r&&fin(r.realizedKRW)?wonSigned(r.realizedKRW):''}</small></div>
  <div><span>미실현 손익 합계</span><strong class="${cls(r?.unrealizedUSD)}">${r?money(r.unrealizedUSD):'—'}</strong><small>보유 ${esc(r?.positions?.length??0)}건</small></div>
  <div><span>총 손익 (실현+미실현)</span><strong class="${cls(r?.pnlUSD)}">${r?money(r.pnlUSD):'—'}</strong><small>${r?`${wonSigned(r.pnlKRW)} · ${fin(r.pnlPct)?(r.pnlPct>=0?'+':'')+Number(r.pnlPct).toFixed(2)+'%':''}`:''}</small></div>
@@ -44,6 +63,8 @@ export function paperSummaryHTML(s){
  <div><span>거래</span><strong>${esc(r?.trades??0)}건</strong><small>${esc(r?.wins??0)}승 ${esc((r?.trades??0)-(r?.wins??0))}패</small></div>
  <div><span>승률</span><strong>${fin(r?.winRate)?Number(r.winRate).toFixed(1)+'%':'—'}</strong></div>
  <div><span>PF</span><strong>${pf}</strong></div>
+ <div><span>건당 평균 손익</span><strong class="${cls(avgTradeUSD)}">${money(avgTradeUSD)}</strong><small>${avgTradeSub}</small></div>
+ <div><span>일 평균 손익</span><strong class="${cls(avgDayUSD)}">${money(avgDayUSD)}</strong><small>${avgDaySub}</small></div>
  <div><span>시작 잔고</span><strong>${won(s.capitalKRW)}</strong><small>${usd(s.capitalUSD)} · ${fx}</small></div>
  <div><span>현재 잔고 (가상)</span><strong>${r?usd(r.equityUSD):'—'}</strong><small>${r?won(r.equityKRW):'계산 중'}</small></div>
  <div><span>진입 크기 기준 (${r?.compound===false?'고정':'복리'})</span><strong>${r&&fin(r.sizingUSD)?usd(r.sizingUSD):'—'}</strong><small>${r?.compound===false?'시작 잔고 고정':'시작 잔고 + 실현 손익'}</small></div>
