@@ -253,9 +253,13 @@ export async function collectGateHistory({dir,get=gateReader(),window=historyWin
 
 // The server starts a private, low-priority worker. No order or private account object crosses this boundary.
 export class GateHistoryJob{
- constructor({directory,enabled=true,now=Date.now,onDone=()=>{},busy=()=>false,spawnFn=spawn,priority=os.setPriority,
+ constructor({directory,paperSweep=false,enabled=true,now=Date.now,onDone=()=>{},busy=()=>false,spawnFn=spawn,priority=os.setPriority,
   payload=()=>({}),script=fileURLToPath(new URL('./scripts/gate-history.mjs',import.meta.url))}={}){
   this.dir=directory&&path.join(directory,'gate-history');
+  if(paperSweep&&this.dir){
+   this.paperWindow=readCache(path.join(this.dir,'universe.json'))?.window;
+   this.dir=path.join(this.dir,'paper-sweep-v1');
+  }
   this.file=this.dir&&path.join(this.dir,'state.json');this.child=null;
   this.flag=this.dir&&path.join(this.dir,'pause.flag');
   Object.assign(this,{enabled,now,onDone,busy,spawnFn,priority,payload,script});
@@ -288,7 +292,7 @@ export class GateHistoryJob{
   fs.mkdirSync(this.dir,{recursive:true});
   const output=path.join(this.dir,'result.json');
   fs.rmSync(this.flag,{force:true});fs.rmSync(output,{force:true});
-  this.state.window??=historyWindow(this.now());
+  this.state.window??=this.paperWindow??historyWindow(this.now());
   const {replay,detect,size,currentDayStopPct,maxTotalMarginPct}=this.payload();
   saveCache(path.join(this.dir,'input.json'),{window:this.state.window,replay,detect,size,currentDayStopPct,maxTotalMarginPct});
   this.state.status='RUNNING';this.state.startedAt??=this.now();this.state.error=null;this.state.progress=null;

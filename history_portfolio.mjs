@@ -178,6 +178,10 @@ export function* historyStream(base,variant={},options={}){
  const c=historyConfig(base,variant),capital=options.capital??1700,compound=Boolean(options.compound);
  if(!(capital>0)||!(c.scale>0)||!(c.steps?.length>0)||c.steps.some(v=>!(v>0)))throw Error('BAD_REPLAY_BUDGET');
  const skips={},diag={},adds={},trades=[],days=[],active=[],cool=new Map(),losses=new Map();
+ // Optional paper-account day stop. Use the KST day of the closing fill,
+ // including a close marked at the next midnight at the end of a bar.
+ let peakToday=capital;
+ const settled=new Map();
  const signalClock=new Map();let deferred=[],candidateCount=0;
  let cash=capital,equity=capital,peak=capital,peakAt=tape.from,mdd=0,ddUsd=0,maxRecoveryMs=0,fees=0,funding=0,tradeN=0;
  const sums={n:0,wins:0,losses:0,gain:0,loss:0,worst:0,lowPct:0,symbol:null,streak:0,maxStreak:0,step4:0,stops:0,boosts:0,forced:0,lastAt:0,lastLoss:false};
@@ -189,7 +193,7 @@ export function* historyStream(base,variant={},options={}){
   mdd=Math.min(mdd,100*(equity/peak-1));ddUsd=Math.min(ddUsd,equity-peak);
   day.low=Math.min(day.low,equity);day.high=Math.max(day.high,equity);
   day.peak=Math.max(day.peak,equity);day.dd=Math.min(day.dd,100*(equity/day.peak-1));
-  if(c.dailyRealizedLossPct>0&&cash-startCash<=-dayStart*c.dailyRealizedLossPct/100){hard=true;day.hard=true}
+  if(!c.paperDayStop&&c.dailyRealizedLossPct>0&&cash-startCash<=-dayStart*c.dailyRealizedLossPct/100){hard=true;day.hard=true}
   if(c.dayLimit&&equity-dayStart<=-dayStart*c.dayLimit/100){hard=true;day.hard=true}
   if(c.softPct){
    let negative=0;for(const p of active)negative+=Math.min(0,unreal(p));
@@ -227,6 +231,10 @@ export function* historyStream(base,variant={},options={}){
   if(options.fills)p.fills.push([t,price,-q,why]);
   if(p.qty>p.asset.lot*.01){p.margin=p.qty*p.avg/p.lev;return}
   const net=p.gross-p.cost-p.funding;
+  if(c.paperDayStop){
+   const key=Math.floor((t+KST)/DAY);
+   settled.set(key,(settled.get(key)||0)+net);
+  }
   if(net<0){cool.set(p.symbol,t+c.symbolLossCooldownMin*60000);losses.set(p.symbol,1+(losses.get(p.symbol)||0))}
   day.exits++;
   sums.n++;sums.wins+=Number(net>0);sums.losses+=Number(net<0);
@@ -362,7 +370,7 @@ export function* historyStream(base,variant={},options={}){
  for(let t=tape.from;t<boundary;){
   if(!day||(t+KST)%DAY===0){
    if(day)endDay(t);
-   dayStart=Math.max(.0001,equity);startCash=cash;hard=false;losses.clear();
+   dayStart=Math.max(.0001,equity);peakToday=dayStart;startCash=cash;hard=false;losses.clear();
    day={low:equity,high:equity,peak:equity,dd:0,hard:false,soft:false,blocked:0,maxRisk:0,entries:0,exits:0};
   }
   for(const p of active){
@@ -371,6 +379,10 @@ export function* historyStream(base,variant={},options={}){
    const pay=fundingAt(p,t,c,diag,ms);cash-=pay;p.funding+=pay;funding+=pay;
   }
   mark(t);
+  if(c.paperDayStop&&c.dailyRealizedLossPct>0&&t%BAR===0){
+   peakToday=Math.max(equity,peakToday);
+   if((settled.get(Math.floor((t+KST)/DAY))||0)<=-peakToday*c.dailyRealizedLossPct/100){hard=true;day.hard=true}
+  }
   while(edge<candidates.length&&candidates[edge].at===t){
    const why=open(candidates[edge++],t);
    if(why)count(skips,why);else mark(t);

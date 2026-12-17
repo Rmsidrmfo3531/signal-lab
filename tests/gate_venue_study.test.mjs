@@ -7,6 +7,7 @@ import {BAR,DAY,historyWindow,collectGateHistory,readCache} from '../gate_histor
 import {gateVenueStudy,fetchFunding,fundingRows,supplementalPages,prepareMinuteWindows} from '../gate_venue_study.mjs';
 import {ladderReplayConfig} from '../daily_backtest.mjs';
 import {scalpGateExecConfig} from '../gateio_scalp_adapter.mjs';
+import {cachedPaperStudy,sweepCases} from '../gate_paper_sweep.mjs';
 import {pushReport} from '../reports_push.mjs';
 const window=historyWindow(Date.UTC(2026,11,13));
 const c=scalpGateExecConfig({SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:'REAL_MONEY_SCALP'});
@@ -58,6 +59,10 @@ test('end-to-end isolated, resumable 365-day Gate report including selection loc
  fs.mkdirSync(path.join(dir,'.git'));
  await pushReport(dir,{gateHistory:out},{git:async()=>'',files:{[out.report]:JSON.stringify(study)}});
  assert.equal(readCache(path.join(dir,out.report)).tested,1);
+ const paper=await cachedPaperStudy({dir,input,cases:sweepCases().slice(0,2)});
+ assert.equal(paper.coverage.requested,0);assert.equal(paper.rows.length,2);
+ assert.equal(paper.rows[0].minute,null);assert.equal(paper.rows[0].annual.ret,0);
+ assert.deepEqual(readCache(path.join(dir,'study.json')),study);
  await run();assert.equal(n,requests);
 });
 
