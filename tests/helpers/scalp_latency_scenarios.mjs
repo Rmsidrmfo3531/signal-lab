@@ -70,7 +70,7 @@ export function withoutLatency(x){
 // quietCoins / config / readDelay (tests/scalp_scan_prefetch.test.mjs only; the baseline scenarios pass none): extra coins
 // with flat candles (never a signal) after SOL, config fields laid over the built config (e.g. candlePrefetch), and a
 // real wait inside each 5m candle read so reads can overlap; timeline records 'read:SYMBOL' / 'call:method' in order.
-export async function runScenario({live=false,management,postOnlyFill=false,cache=false,env:extra={},balance={equity:2000,available:1600},quietCoins=0,config:over={},readDelay=0}={}){
+export async function runScenario({live=false,management,postOnlyFill=false,cache=false,env:extra={},balance={equity:2000,available:1600},quietCoins=0,config:over={},readDelay=0,execOpts={}}={}){
  const clock={t:T0},calls=[],events=[],alerts=[],judged=[],timeline=[];
  const reads={now:0,max:0};
  const v=fakeVenue({mode:live?'LIVE':'TESTNET',postOnlyFill,clock});
@@ -105,7 +105,8 @@ export async function runScenario({live=false,management,postOnlyFill=false,cach
   checkCatalyst:async()=>{timeline.push('catalyst');clock.t+=50;return {checked:true,kind:'NEUTRAL',headlines:[]}},
   now:()=>clock.t,log:()=>{},onEvent:e=>events.push(e),
   onBarAlert:r=>alerts.push(r),onCacheJudge:e=>judged.push(e),
-  ...(cache?{closedCandles:async()=>withCandleSource(bx,'BINGX_WS')}:{})});
+  ...(cache?{closedCandles:async()=>withCandleSource(bx,'BINGX_WS')}:{}),
+  ...execOpts});
  ex.arm();
  const st=await ex.scan();
  await tick();await tick();

@@ -1074,7 +1074,7 @@ export function sameClientId(o,cid){
 export function hasOrderId(ids,id){if(id==null)return false;for(const x of ids)if(sameOrderId(x,id))return true;return false}
 export class ScalpExecutor{
  #liveFundsPending=null;
- constructor({config,client=null,tradfiUniverse=null,contracts=async()=>new Map(),tickers=async()=>[],tickersFresh=null,candles=async()=>[],trendCandles=null,zoneCandles=null,orderflow=null,whaleZones=null,checkCatalyst=null,crimeRadarOf=null,priceOf=async()=>null,markOf=async()=>null,bookOf=null,
+ constructor({config,client=null,tradfiUniverse=null,contracts=async()=>new Map(),tickers=async()=>[],tickersFresh=null,candles=async()=>[],trendCandles=null,zoneCandles=null,orderflow=null,whaleZones=null,whaleZonePeek=null,checkCatalyst=null,crimeRadarOf=null,priceOf=async()=>null,markOf=async()=>null,bookOf=null,
   balance=async()=>null,isBusy=()=>false,gate=()=>({ok:true}),boxRetestEligible=()=>false,directory=null,fileName='scalp-store.json',journalFileName=SCALP_JOURNAL_FILE,signalsFileName=SCALP_SIGNALS_FILE,now=()=>Date.now(),log=()=>{},onEvent=()=>{},budget=null,
   closedCandles=null,scanPriority=null,onBarAlert=null,onCacheJudge=null,cacheVolumeTolerance=0}){
   const isLiveAllowed=config?.mode==='LIVE'&&config?.allowLive===true;
@@ -1082,7 +1082,7 @@ export class ScalpExecutor{
   const expectedClientMode=isLiveAllowed?'LIVE':'TESTNET';
   if(client&&client.mode!==expectedClientMode)throw err('SCALP_TESTNET_ONLY',500);
   this.execMode=isLiveAllowed?'LIVE':'TESTNET';
-  Object.assign(this,{config,client,tradfiUniverse,contracts,tickers,tickersFresh,candles,orderflow,whaleZones,checkCatalyst,crimeRadarOf,priceOf,markOf,bookOf,balance,isBusy,gate,boxRetestEligible,now,log,onEvent});
+  Object.assign(this,{config,client,tradfiUniverse,contracts,tickers,tickersFresh,candles,orderflow,whaleZones,whaleZonePeek:typeof whaleZonePeek==='function'?whaleZonePeek:null,checkCatalyst,crimeRadarOf,priceOf,markOf,bookOf,balance,isBusy,gate,boxRetestEligible,now,log,onEvent});
   // 알림 지연 개선 (user 2026-12-06 16:43): data path and order only, no decision rule.
   // closedCandles(symbol, interval, count): the `count` closed candles (REST row form) from a closed-candle cache, or
   // null -> the paced REST read as before. scanPriority(symbol): a recent range % used only to read likely movers
@@ -1517,6 +1517,17 @@ export class ScalpExecutor{
      return {t,closed,det,kind,watched,zone};
     };
     let jd=judge(rows);
+    // Early-close safety retry when scanDelayMs < 3000 (e.g. Gate LIVE 1500ms): if the venue has not published
+    // the just-closed (bucket-1)*I5 candle yet (latest closed bar is bucket-2), wait briefly and re-read once.
+    if(src==='REST'&&!jd.det&&Number(this.config.scanDelayMs)<3000&&this.now()-bucket*I5<3500&&jd.closed.length&&Number(jd.closed.at(-1)[0])===(bucket-2)*I5){
+     const retryWait=Math.max(0,Math.min(1500,Number(this.config.earlyCloseRetryMs??400)));
+     if(retryWait>0)await sleep(retryWait);
+     try{
+      const retryRows=await this.candles(u.symbol,'5m',61);
+      st.earlyCloseRetries=(st.earlyCloseRetries||0)+1;
+      jd=judge(retryRows);
+     }catch(e){if(e?.code==='HTTP_429'){st.error='HTTP_429';this.cooldownUntil=this.now()+60000;break}}
+    }
     // BingX stream-cache candles (review 2026-12-07; user approval 2026-12-07 "같은 BingX 데이터, 판단 무변경"): a coin that is a
     // signal / entry candidate on the cache candles is read again over BingX REST (the same paced 61-candle read as before)
     // and judged again with the same functions BEFORE any record, notice or order; only that REST result is used, so every
@@ -2285,10 +2296,18 @@ export class ScalpExecutor{
   * Never throws and never waits more than whaleZoneTimeoutMs (default 5 s; inner paging deadline 3.5 s). */
  async #whaleZoneFor(u,det,entry){
   const end=this.now(),lookbackMs=whaleZoneLookbackMs(this.config.whaleZoneHours);
-  const {outerMs,deadlineMs}=this.#whaleZoneTimeouts();
-  const read=Promise.resolve().then(()=>this.whaleZones(u.symbol,{lookbackMs,endMs:end,direction:det.direction,scale:this.config.whaleCvdScale??'auto',maxPages:this.config.whaleZoneMaxPages??WHALE_ZONE_DEFAULTS.maxPages,deadlineMs}))
-   .catch(e=>({ok:false,error:String(e?.code||e?.message||e).slice(0,80)}));
-  const [snap,atr]=await Promise.all([withTimeout(read,outerMs,{ok:false,error:`timeout ${outerMs/1000}s`}),this.#atr1h(u.symbol).catch(()=>null)]);
+  let snap,atr;
+  if(this.config.whaleZoneNonBlocking===true){
+   let peeked=null;
+   try{peeked=typeof this.whaleZonePeek==='function'?this.whaleZonePeek(u.symbol,{lookbackMs,endMs:end}):null}catch{}
+   snap=peeked&&typeof peeked==='object'?peeked:{ok:false,error:'non_blocking_fast'};
+   atr=await this.#atr1h(u.symbol).catch(()=>null);
+  }else{
+   const {outerMs,deadlineMs}=this.#whaleZoneTimeouts();
+   const read=Promise.resolve().then(()=>this.whaleZones(u.symbol,{lookbackMs,endMs:end,direction:det.direction,scale:this.config.whaleCvdScale??'auto',maxPages:this.config.whaleZoneMaxPages??WHALE_ZONE_DEFAULTS.maxPages,deadlineMs}))
+    .catch(e=>({ok:false,error:String(e?.code||e?.message||e).slice(0,80)}));
+   [snap,atr]=await Promise.all([withTimeout(read,outerMs,{ok:false,error:`timeout ${outerMs/1000}s`}),this.#atr1h(u.symbol).catch(()=>null)]);
+  }
   const zr=buildWhaleZones(snap,{price:entry,atrPct:atr});
   const ev=evaluateWhaleZoneBonus(snap,zr,{direction:det.direction,entry,atrPct:atr,bonus:this.config.whaleCvdBonus??WHALE_ZONE_DEFAULTS.bonus});
   // Comparison only: the PR #316 window rule on the same trades (review M3: it includes the spike itself).
@@ -2635,13 +2654,26 @@ export class ScalpExecutor{
  async #precheck(u,det){
   const skip=reason=>detail=>{this.#skip(u.symbol,reason,detail);return {entered:false,reason}};
   // The quick fade skips the 4H read (its edge was measured without it, and the read would delay a 5-minute trade).
-  if(this.config.trendMode!=='off'&&!det.pumpQuick){const trend=await this.#trend(u.symbol);if(this.cur){this.cur.trend4h=trend;this.cur.withTrend=trend==null||trend==='range'?null:trendAllows(det.direction,trend)}
-   if(!fixedExit(det)&&this.config.trendMode==='on'&&!trendAllows(det.direction,trend))return skip(trend===null?'TREND_4H_UNAVAILABLE':'AGAINST_4H_TREND')(trend)}
+  const wantTrend=this.config.trendMode!=='off'&&!det.pumpQuick;
+  const wantBtc=u.symbol!=='BTCUSDT'&&this.config.btcGuard!==false;
+  const parallelBtc=wantTrend&&wantBtc&&this.config.trendMode!=='on';
+  let trend=null,btcPromise=null;
+  if(parallelBtc){
+   btcPromise=this.#btcShock(Math.floor(this.now()/I5));
+   trend=await this.#trend(u.symbol);
+  }else if(wantTrend){
+   trend=await this.#trend(u.symbol);
+  }
+  if(wantTrend){
+   if(this.cur){this.cur.trend4h=trend;this.cur.withTrend=trend==null||trend==='range'?null:trendAllows(det.direction,trend)}
+   if(!fixedExit(det)&&this.config.trendMode==='on'&&!trendAllows(det.direction,trend))return skip(trend===null?'TREND_4H_UNAVAILABLE':'AGAINST_4H_TREND')(trend);
+  }
   if(!fixedExit(det)&&this.config.euBlockCounterTrend!==false&&this.cur?.withTrend===false&&scalpSessionMultiplier(this.now(),this.config).session==='EUROPE'){
+   btcPromise?.catch?.(()=>{});
    return skip('EU_SESSION_AGAINST_TREND')('유럽장(17~23 KST) 4H 역추세 진입 차단');
   }
-  if(u.symbol!=='BTCUSDT'&&this.config.btcGuard!==false){
-   const shock=await this.#btcShock(Math.floor(this.now()/I5));
+  if(wantBtc){
+   const shock=await (btcPromise??this.#btcShock(Math.floor(this.now()/I5)));
    if(shock){
     const release=Number(this.config.btcGuardRelease5mPct??SCALP_BTC_GUARD_RELEASE_5M_PCT);
     const guard=evaluateBtcShockGuard(shock,det.direction,{release});
@@ -2735,19 +2767,36 @@ export class ScalpExecutor{
   // user's -> MANUAL_FIRST (testnet keeps VENUE_POSITION_EXISTS); so is a user TP / SL / reduce-only order on the coin.
   const live=this.config.mode==='LIVE';
   const exclusive=Boolean(det.crime||det.boxRetest);
-  let otherSide=false;{const now=await this.#position(vs,d,hedge,{strict:exclusive});if(now.any>0||(exclusive&&now.other>0))return skip(live?'MANUAL_FIRST':'VENUE_POSITION_EXISTS',`${now.signed}`);otherSide=now.other>0}
-  if(exclusive){
-   const orders=await cl.openOrders(vs);
-   const list=orders?.orders??orders;
-   if(!Array.isArray(list)||list.length)return skip('VENUE_ORDERS_EXIST');
-  }
-  if(live&&typeof cl.openOrders==='function'){
-   let orders;try{orders=await this.#openOrders(vs)}catch{return skip('MANUAL_ORDERS_UNREADABLE')}
-   const userOrder=(Array.isArray(orders)?orders:[]).find(o=>o?.symbol===vs&&(String(o.reduceOnly).toLowerCase()==='true'||String(o.closePosition).toLowerCase()==='true'||/STOP|TAKE_PROFIT|TRAILING/i.test(String(o.type||''))));
-   if(userOrder)return skip('MANUAL_FIRST',`사용자 ${String(userOrder.type||'').toUpperCase()} 주문`);
+  let otherSide=false,prefetchedMargin=null,hasPrefetchedMargin=false;
+  if(live&&!exclusive){
+   const [now,openRes,m]=await Promise.all([
+    this.#position(vs,d,hedge,{strict:false}),
+    typeof cl.openOrders==='function'?this.#openOrders(vs).then(orders=>({ok:true,orders}),()=>({ok:false})):Promise.resolve(null),
+    cl.marginType(vs).catch(()=>null),
+   ]);
+   if(now.any>0)return skip('MANUAL_FIRST',`${now.signed}`);
+   otherSide=now.other>0;
+   if(openRes){
+    if(!openRes.ok)return skip('MANUAL_ORDERS_UNREADABLE');
+    const userOrder=(Array.isArray(openRes.orders)?openRes.orders:[]).find(o=>o?.symbol===vs&&(String(o.reduceOnly).toLowerCase()==='true'||String(o.closePosition).toLowerCase()==='true'||/STOP|TAKE_PROFIT|TRAILING/i.test(String(o.type||''))));
+    if(userOrder)return skip('MANUAL_FIRST',`사용자 ${String(userOrder.type||'').toUpperCase()} 주문`);
+   }
+   prefetchedMargin=m;hasPrefetchedMargin=true;
+  }else{
+   {const now=await this.#position(vs,d,hedge,{strict:exclusive});if(now.any>0||(exclusive&&now.other>0))return skip(live?'MANUAL_FIRST':'VENUE_POSITION_EXISTS',`${now.signed}`);otherSide=now.other>0}
+   if(exclusive){
+    const orders=await cl.openOrders(vs);
+    const list=orders?.orders??orders;
+    if(!Array.isArray(list)||list.length)return skip('VENUE_ORDERS_EXIST');
+   }
+   if(live&&typeof cl.openOrders==='function'){
+    let orders;try{orders=await this.#openOrders(vs)}catch{return skip('MANUAL_ORDERS_UNREADABLE')}
+    const userOrder=(Array.isArray(orders)?orders:[]).find(o=>o?.symbol===vs&&(String(o.reduceOnly).toLowerCase()==='true'||String(o.closePosition).toLowerCase()==='true'||/STOP|TAKE_PROFIT|TRAILING/i.test(String(o.type||''))));
+    if(userOrder)return skip('MANUAL_FIRST',`사용자 ${String(userOrder.type||'').toUpperCase()} 주문`);
+   }
   }
   try{
-   const m=await cl.marginType(vs).catch(()=>null);
+   const m=hasPrefetchedMargin?prefetchedMargin:await cl.marginType(vs).catch(()=>null);
    // Hedge: a position on the other side shares the symbol's margin mode; it is never switched under it.
    if(live&&otherSide&&m?.marginType!=='CROSSED')return skip('MANUAL_FIRST','반대쪽 포지션의 마진 모드를 바꾸지 않음');
    if(m?.marginType!=='CROSSED'){await cl.setMarginType(vs,'CROSSED');const again=await cl.marginType(vs);if(again?.marginType!=='CROSSED')throw err('CROSS_NOT_CONFIRMED')}

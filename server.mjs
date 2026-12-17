@@ -424,6 +424,7 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    zoneCandles:(symbol,interval,limit)=>venueQuotes.clients.GATEIO.klines(symbol,interval,limit),
    orderflow:symbol=>gateIsTradfi(symbol)?null:fetchOrderflow(symbol,{interval:'5m',budget:publicReadBudget}),
    whaleZones:(symbol,o)=>gateIsTradfi(symbol)?{ok:false,error:'TRADFI_NO_BINANCE_DATA'}:scalpWhaleZones(symbol,o),
+   whaleZonePeek:(symbol,o)=>gateIsTradfi(symbol)?null:whaleTradeStore.peekSnapshot(symbol,o),
    checkCatalyst:symbol=>gateIsTradfi(symbol)?null:fetchCrimeCatalyst(symbol,{newsItems:state.news||[]}),
    // The crime radar read BingX data only and is gone with BingX; Gate.io only observed it (crimeGuardMode observe).
    crimeRadarOf:()=>null,

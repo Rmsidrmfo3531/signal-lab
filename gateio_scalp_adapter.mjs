@@ -100,11 +100,13 @@ export function scalpGateExecConfig(env=process.env){
   // (user 2026-12-11 "아예 전부 똑같게"): universe, spread and pre-funding guards, and the strategy switches (pump alerts,
   // pump quick entry, sweep divergence, crime radar) all follow the base config.
   universeSize:n('SCALP_GATE_UNIVERSE_SIZE',base.universeSize,10,400),
-  // 단타 신호 지연 (user 2026-12-12 21:21 KST "신호 알림도 줄여줘"): the scan reads its 5m candles ahead, 4 at a time (the
-  // Gate.io public client keeps its 120 ms start spacing), and the catalyst read runs beside the orderflow read. Timing
-  // only: the same reads, judge, score, checks and orders. SCALP_GATE_CANDLE_PREFETCH=1 reads one by one as before.
-  candlePrefetch:n('SCALP_GATE_CANDLE_PREFETCH',4,1,8),
+  // 단타 신호 지연 개선: Gate.io 실계좌 스캔 가속 (candlePrefetch 6, scanDelayMs 1500, makerWaitMs 1000, 고래 매물대 비블로킹 캐시 전용).
+  // 모든 항목은 환경변수로 개별 복원 가능.
+  candlePrefetch:n('SCALP_GATE_CANDLE_PREFETCH',6,1,8),
   catalystEarly:env.SCALP_GATE_CATALYST_EARLY!=='off',
+  scanDelayMs:n('SCALP_GATE_SCAN_DELAY_MS',mode==='LIVE'?1500:base.scanDelayMs,500,10000),
+  makerWaitMs:n('SCALP_GATE_MAKER_WAIT_MS',mode==='LIVE'?1000:base.makerWaitMs,200,10000),
+  whaleZoneNonBlocking:env.SCALP_GATE_WHALE_ZONE_SYNC==='on'?false:mode==='LIVE',
   maxSpreadPct:n('SCALP_GATE_MAX_SPREAD_PCT',base.maxSpreadPct,0,5),
   preFundingWindowMin:n('SCALP_GATE_PRE_FUNDING_WINDOW_MIN',base.preFundingWindowMin,0,60),
   preFundingExtremePct:n('SCALP_GATE_PRE_FUNDING_EXTREME_PCT',base.preFundingExtremePct,0,5),
