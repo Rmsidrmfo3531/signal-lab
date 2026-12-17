@@ -43,8 +43,8 @@ export const LONG_STUDY_GRID_FILE='report-grid.json';
  * report written after each quarter while it runs. A study already DONE at part 2 runs it once (LONG_STUDY_PART3 bumps it). */
 export const LONG_STUDY_PART3=1;
 export const LONG_STUDY_P3_FILE='report-best-plus.json';
-/** Part 4 (user 2026-12-17 "유지 시간을 줄이면 어떻게 되는지 백테스트 진행해줘"): the live best combination with shorter hold
- * caps, on the same quarters, after part 3 (latest.json longStudy.holdSweep while it runs, result.holdSweep once done). */
+/** Part 4 (user 2026-12-17 "유지 시간을 줄이면 어떻게 되는지 백테스트 진행해줘", "보유 시간을 늘리는 것도"): the live best
+ * combination with shorter and longer hold caps, on the same quarters, after part 3 (latest.json longStudy.holdSweep while it runs, result.holdSweep once done). */
 export const LONG_STUDY_PART4=1;
 export const LONG_STUDY_P4_FILE='report-hold-sweep.json';
 export const LONG_STUDY_FILE='long-study-state.json';
@@ -300,7 +300,7 @@ export function bestPlusSpecs(base){
   {id:'c:best',kind:'best',label:best.label,type:'best',detect:'base',params:P,filters:[]},
   ...BEST_PLUS_SPECS.map(x=>({id:`b:${x.key}`,kind:'bestPlus',label:x.label,type:'combo',detect:x.detect,params:P,filters:[]}))];
 }
-/** Part 4: the best combination (max hold 6h, 3h after the 4th fill) with a shorter max hold, or a shorter hold after the 4th
+/** Part 4: the best combination (max hold 6h, 3h after the 4th fill) with a shorter or longer max hold, or a shorter hold after the 4th
  * fill, each judged against the best combination. A max hold at or under 3h leaves the 3h-after-step-4 cap with nothing to do. */
 export const HOLD_SWEEP_SPECS=Object.freeze([
  {key:'hold60',label:'최고 조합 · 최대 보유 1시간',change:{maxHoldMin:60}},
@@ -308,6 +308,12 @@ export const HOLD_SWEEP_SPECS=Object.freeze([
  {key:'hold180',label:'최고 조합 · 최대 보유 3시간',change:{maxHoldMin:180}},
  {key:'hold240',label:'최고 조합 · 최대 보유 4시간',change:{maxHoldMin:240}},
  {key:'hold300',label:'최고 조합 · 최대 보유 5시간',change:{maxHoldMin:300}},
+ // Longer too (user 2026-12-17 "보유 시간을 늘리는 것도 어떻게 되는지 알려줘").
+ {key:'hold480',label:'최고 조합 · 최대 보유 8시간',change:{maxHoldMin:480}},
+ {key:'hold600',label:'최고 조합 · 최대 보유 10시간',change:{maxHoldMin:600}},
+ {key:'hold720',label:'최고 조합 · 최대 보유 12시간',change:{maxHoldMin:720}},
+ {key:'hold960',label:'최고 조합 · 최대 보유 16시간',change:{maxHoldMin:960}},
+ {key:'hold1440',label:'최고 조합 · 최대 보유 24시간',change:{maxHoldMin:1440}},
  {key:'full60',label:'최고 조합 · 4단계 체결 후 보유 1시간',change:{fullHoldMin:60}},
  {key:'full120',label:'최고 조합 · 4단계 체결 후 보유 2시간',change:{fullHoldMin:120}},
 ]);

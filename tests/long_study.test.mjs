@@ -612,7 +612,7 @@ test('part 4 (user 2026-12-17 "유지 시간을 줄이면 어떻게 되는지 �
     const x = HOLD_SWEEP_SPECS.find(h => `h4:${h.key}` === s.id);
     for (const [k, v] of Object.entries({...best.change, ...x.change})) assert.equal(s.params[k], v, `${s.id} ${k}`);
   }
-  assert.deepEqual(HOLD_SWEEP_SPECS.filter(x => x.change.maxHoldMin).map(x => x.change.maxHoldMin), [60, 120, 180, 240, 300], 'all shorter than 6h');
+  assert.deepEqual(HOLD_SWEEP_SPECS.filter(x => x.change.maxHoldMin).map(x => x.change.maxHoldMin), [60, 120, 180, 240, 300, 480, 600, 720, 960, 1440], 'shorter and longer than 6h');
   const from = Date.parse('2026-03-01T00:00:00Z'), now = Date.parse('2026-08-10T03:00:00Z');
   const {get} = fakeStudyBinance({symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'], from: from - 40 * D, to: now});
   const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 2, randomSamples: 2, gapMs: 0});
