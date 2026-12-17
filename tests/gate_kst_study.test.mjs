@@ -55,6 +55,14 @@ test('entry caps, volume and ranks leave management intact, replay survives slic
  split.feed(restoreTape(packTape({from:cut,to:window.to,events:events.slice(3)})));
  assert.deepEqual(split.finish(),r);
 });
+test('the requested slot limit survives even when the skipped entry count is zero',()=>{
+ const window={from:start,to:start+365*DAY};
+ const run=streamCase(cases(120).find(x=>x.slots===4),config,window);
+ run.feed({...window,events:[]});
+ const result=run.finish();
+ assert.equal(result.slotLimit,4);
+ assert.equal(result.slots,0);
+});
 test('partial exports are isolated and never publish empty studies',t=>{
  const directory=temp(t),job=new GateHistoryJob({directory,kstStudy:true});
  fs.mkdirSync(job.dir,{recursive:true});job.state.status='RUNNING';

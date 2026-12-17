@@ -221,6 +221,9 @@ test('header version follows the running commit: commit time in KST + short hash
  const {commitDisplayVersion,gitCheck}=await import('../git_update.mjs');
  assert.equal(commitDisplayVersion('2026-11-24T14:05:09Z','506c88536fee'),'2026-11-24 23:05 KST · 506c885');
  assert.equal(commitDisplayVersion('bad','abc1234'),null);assert.equal(commitDisplayVersion('2026-11-24T14:05:09Z',''),null);
+ assert.equal(commitDisplayVersion('2026-11-24T14:05:09Z','506c88536fee','[Co] feat: x'),'Co-2026-11-24 23:05 KST · 506c885');
+ for(const subject of ['feat: mention [Co]','Co-authored-by: someone','[Co]x','Revert "[Co] feat: x"'])
+  assert.equal(commitDisplayVersion('2026-11-24T14:05:09Z','506c88536fee',subject),'2026-11-24 23:05 KST · 506c885');
  const times={aaa1111:'2026-11-23T05:56:00Z',bbb2222:'2026-11-24T14:05:00Z'};
  const git=async(root,args)=>{
   if(args[0]==='fetch')return '';
@@ -232,6 +235,12 @@ test('header version follows the running commit: commit time in KST + short hash
  const c=await gitCheck('/x',{git});
  assert.equal(c.currentDisplayVersion,'2026-11-23 14:56 KST · aaa1111');
  assert.equal(c.latestDisplayVersion,'2026-11-24 23:05 KST · bbb2222');
+ times.bbb2222+='\r\n[Co] feat: x';
+ const marked=await gitCheck('/x',{git});
+ assert.equal(marked.latestDisplayVersion,'Co-2026-11-24 23:05 KST · bbb2222');
+ assert.equal(marked.currentDisplayVersion,c.currentDisplayVersion);
+ const {parseCommitSubject}=await import('../git_update.mjs');
+ assert.deepEqual(parseCommitSubject('[Co] feat: x (#123)'),parseCommitSubject('feat: x (#123)'));
 });
 
 test('scheduled update banner formats remaining minutes/seconds and wires SSE + /api/update',async()=>{

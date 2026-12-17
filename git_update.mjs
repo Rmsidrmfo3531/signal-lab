@@ -18,18 +18,25 @@ export function displayVersionOf(info){
 // The version shown in the header is the running commit (user 2026-11-24 "이 부분에 있는 버전이 업데이트할 때마다 변경되어있지
 // 않아 수정해줘"): its commit time in KST plus the short hash, so every update changes it without editing package.json.
 const KST_MS=9*3600000;
-export function commitDisplayVersion(iso,sha){
+// Squash commits from different tools share the same GitHub account. Only the
+// release commit's explicit subject marker identifies a Codex release.
+const CODEX_MARKER='[Co] ';
+export function commitDisplayVersion(iso,sha,subject=''){
  const t=Date.parse(String(iso||'').trim()),h=String(sha||'').trim().slice(0,7);
  if(!Number.isFinite(t)||!h)return null;
- const d=new Date(t+KST_MS).toISOString();return `${d.slice(0,10)} ${d.slice(11,16)} KST · ${h}`;
+ const prefix=subject.startsWith(CODEX_MARKER)?'Co-':'';
+ const d=new Date(t+KST_MS).toISOString();return `${prefix}${d.slice(0,10)} ${d.slice(11,16)} KST · ${h}`;
 }
 /** The running checkout's version, read synchronously at boot; null outside a git checkout. */
 export function headDisplayVersionSync(root){
  if(!fs.existsSync(path.join(root,'.git')))return null;
- try{const [iso,sha]=String(execFileSync('git',['-C',root,'show','-s','--format=%cI|%h','HEAD'],{timeout:5000,stdio:['ignore','pipe','ignore']})).trim().split('|');return commitDisplayVersion(iso,sha)}catch{return null}
+ try{const [iso,sha,subject]=String(execFileSync('git',['-C',root,'show','-s','--format=%cI%n%h%n%s','HEAD'],{timeout:5000,stdio:['ignore','pipe','ignore']})).trim().split(/\r?\n/);return commitDisplayVersion(iso,sha,subject)}catch{return null}
 }
 async function versionAt(root,git,commit){
- try{const v=commitDisplayVersion(await git(root,['show','-s','--format=%cI',commit]),commit);if(v)return v}catch{}
+ try{
+  const [iso,subject]=(await git(root,['show','-s','--format=%cI%n%s',commit])).split(/\r?\n/);
+  const v=commitDisplayVersion(iso,commit,subject);if(v)return v;
+ }catch{}
  try{return displayVersionOf(JSON.parse(await git(root,['show',commit+':package.json'])))}catch{return null}
 }
 
@@ -156,6 +163,7 @@ const UPDATE_STATE_KO={
 /** Parse a git commit subject into Korean category badge, clean body text, and optional PR tag. */
 export function parseCommitSubject(raw){
  let text=String(typeof raw==='string'?raw:raw?.subject||'').replace(/\s+/g,' ').trim();
+ if(text.startsWith(CODEX_MARKER))text=text.slice(CODEX_MARKER.length);
  if(!text)return null;
  let pr='';
  const prMatch=text.match(/\s*\((#\d+)\)\s*$/);
