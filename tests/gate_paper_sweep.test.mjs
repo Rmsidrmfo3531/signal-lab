@@ -72,3 +72,21 @@ test('separate state and priority gate for sweep worker',t=>{
  busy=true;sweep.tick();assert.ok(fs.existsSync(sweep.flag));assert.ok(!fs.existsSync(main.flag));
  child.emit('exit',75);assert.equal(sweep.status().status,'PAUSED');
 });
+
+test('export completed paper sweeps from both cache formats without another run',t=>{
+ const directory=temp(t),job=new GateHistoryJob({directory,paperSweep:true});
+ fs.mkdirSync(job.dir,{recursive:true});
+ job.state.status='DONE';
+ const file=path.join(job.dir,'study.json');
+ const valid={schema:2,version:job.state.version,venue:'GATEIO',complete:true,rows:[{id:'v2'}]};
+ for(const value of [Buffer.from(JSON.stringify(valid)),JSON.stringify(valid)]){
+  saveCache(file,value);
+  assert.deepEqual(JSON.parse(job.reportFile()),valid);
+ }
+ for(const value of ['junk',JSON.stringify({...valid,version:-1}),JSON.stringify({...valid,complete:false}),
+  JSON.stringify({...valid,rows:null}),JSON.stringify({...valid,venue:'OTHER'}),JSON.stringify(JSON.stringify(valid))]){
+  saveCache(file,value);
+  assert.equal(job.reportFile(),null);
+ }
+ assert.equal(job.tick(),false);
+});

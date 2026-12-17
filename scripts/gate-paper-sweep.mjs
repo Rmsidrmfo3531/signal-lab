@@ -26,7 +26,7 @@ try{
  }
  const raw=JSON.stringify(study);
  if(Buffer.byteLength(raw)>4*1024*1024)throw Error('SWEEP_SIZE');
- saveCache(path.join(dir,'study.json'),raw);
+ saveCache(path.join(dir,'study.json'),Buffer.from(raw));
  saveCache(output,{coverage:study.coverage,cases:study.rows.length,runs:study.runs,
   window:study.window,nominees:study.nominees,report:'scalp-gate/paper-sweep.json',
   fixedSymbols:study.snapshot.symbols?.filter(x=>x.listed).length??0,fixedError:study.snapshot.error??null});
