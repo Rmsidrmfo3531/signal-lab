@@ -6,7 +6,14 @@ let gitUpdate=false; // set once /api/update says this server updates from GitHu
 const app={market:[],marketMap:new Map(),status:null,stream:null};
 const fmt=(x)=>{const v=Number(x);if(!Number.isFinite(v)||v<=0)return '—';if(v>=1000)return v.toLocaleString('en-US',{maximumFractionDigits:2});if(v>=1)return v.toLocaleString('en-US',{maximumFractionDigits:4});if(v>=.01)return v.toFixed(5);return v>=.0001?v.toFixed(7):v.toFixed(Math.min(14,Math.max(8,Math.ceil(-Math.log10(v))+5))).replace(/0+$/,'').replace(/\.$/,'')};
 const clock=t=>t?new Date(t).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'}):'—';
-function toast(message,error=false){const node=document.createElement('div');node.className='toast'+(error?' error':'');node.textContent=message;$('toastHolder').prepend(node);setTimeout(()=>node.remove(),6000)}
+function setVersionMessage(node,message,version){
+ const start=version?message.indexOf(version):-1;
+ if(start<0){node.textContent=message;return}
+ const strong=document.createElement('strong');
+ strong.className='version-highlight';strong.textContent=version;
+ node.replaceChildren(message.slice(0,start),strong,message.slice(start+version.length));
+}
+function toast(message,error=false,version=''){const node=document.createElement('div');node.className='toast'+(error?' error':'');setVersionMessage(node,message,version);$('toastHolder').prepend(node);setTimeout(()=>node.remove(),6000)}
 async function json(url,options){const res=await fetch(url,{cache:'no-store',...options});const data=await res.json().catch(()=>({}));if(!res.ok)throw Error(data.error||`HTTP ${res.status}`);return data}
 function banner(title,detail){$('errorTitle').textContent=title;$('errorDetail').textContent=detail;$('connectBanner').classList.remove('hidden')}
 function clearBanner(){$('connectBanner').classList.add('hidden')}
@@ -83,7 +90,7 @@ function renderUpdateSchedule(){
  const info=formatUpdateSchedule(scheduledUpdate,Date.now());
  if(!info){box.classList.add('hidden');return}
  $('updateScheduleTitle').textContent=info.title;
- $('updateScheduleDetail').textContent=info.detail;
+ setVersionMessage($('updateScheduleDetail'),info.detail,scheduledUpdate.latestDisplayVersion);
  box.classList.remove('hidden');
 }
 function setUpdateButtonBusy(busy,{source='button',pct=null}={}){
@@ -118,7 +125,7 @@ function showCompletedUpdate(info){
  const state=runtime?[`카피 ${runtime.copy?'켜짐':'꺼짐'}`,`신호 전략 ${runtime.signal?'켜짐':'꺼짐'}`,`되돌림 단타 ${runtime.scalp?'켜짐':'꺼짐'}`].join(' · '):'';
  const versionLine=version?(done?.fromDisplayVersion&&done.fromDisplayVersion!==version?done.fromDisplayVersion+' → ':'')+version:'';
  const message=['✅ 업데이트 완료',versionLine,at>0&&Number.isFinite(at)?'서버 적용 '+updateTime.format(at)+' KST':'',state].filter(Boolean).join(' · ');
- toast(message);
+ toast(message,false,versionLine);
 }
 json('/api/update').then(u=>{
  updateBoot=u;setAppVersion(u);gitUpdate=u.git===true;
@@ -213,7 +220,7 @@ async function trackRunningUpdate(initial={}){
        setTimeout(()=>location.reload(),400);
       }else{
        document.getElementById('updateModal')?.remove();
-       toast(`✅ 무중단 업데이트 완료 (서버 재시작 없음)${running?' · '+running:''}`);
+       toast(`✅ 무중단 업데이트 완료 (서버 재시작 없음)${running?' · '+running:''}`,false,running);
       }
      }else if(ended.state==='postponed'){
       document.getElementById('updateModal')?.remove();
@@ -260,7 +267,7 @@ async function runGitUpdate(){
  if('scheduledUpdate' in check){scheduledUpdate=check.scheduledUpdate||null;renderUpdateSchedule()}
  const from=check.currentDisplayVersion||appVersionText(updateBoot)||$('appVersion')?.textContent;
  const to=check.latestDisplayVersion;
- if(check.state==='current'){toast(['최신 버전 사용 중',from].filter(Boolean).join(' · '));return}
+ if(check.state==='current'){toast(['최신 버전 사용 중',from].filter(Boolean).join(' · '),false,from);return}
  if(check.state!=='available'){setUpdate({title:'업데이트를 확인하지 못했습니다',version:from||'',label:'',pct:0,note:check.message||'',error:true});return}
  const list=check.changes.map(c=>'· '+c.subject).join('\n');
  const versionLine=[from,to].filter(Boolean).join(' → ');
@@ -297,7 +304,7 @@ async function runGitUpdate(){
       setTimeout(()=>location.reload(),400);
      }else{
       document.getElementById('updateModal')?.remove();
-      toast(`✅ 무중단 업데이트 완료 (서버 재시작 없음)${running?' · '+running:''}`);
+      toast(`✅ 무중단 업데이트 완료 (서버 재시작 없음)${running?' · '+running:''}`,false,running);
      }
      return;
     }

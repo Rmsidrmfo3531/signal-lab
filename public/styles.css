@@ -255,7 +255,9 @@ body{font-size:13.5px;line-height:1.55;background:var(--bg);-webkit-font-smoothi
 .topbar{border-bottom:1px solid var(--line-soft);background:rgba(11,17,27,.88);backdrop-filter:blur(8px)}
 .topbar-left{display:flex;align-items:center;gap:10px;min-width:0}
 .topbar-identity{display:grid;gap:4px}
-.app-version{color:#9bb0c5;font:11px "DM Mono",monospace;white-space:nowrap}
+.app-version{font:11px "DM Mono",monospace;white-space:nowrap}
+.app-version,.update-version,.version-highlight{color:#fff;font-weight:700}
+@media(min-width:761px){.topbar{flex-wrap:wrap;height:auto;min-height:69px;gap:8px}.topbar-right{margin-left:auto}}
 .breadcrumb{font-family:inherit;letter-spacing:0;font-size:12px;color:var(--muted)}
 
 /* Panels and cards */
@@ -377,7 +379,7 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 .update-modal{position:fixed;right:18px;bottom:18px;z-index:1000;width:min(380px,calc(100vw - 24px));pointer-events:none}
 .update-card{pointer-events:auto;width:100%;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 16px;box-shadow:0 14px 40px rgba(0,0,0,.45)}
 .update-title{display:block;font-size:14px;margin-bottom:8px}
-.update-version{margin:-4px 0 8px;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.update-version{margin:-4px 0 8px;font-size:12px;overflow-wrap:anywhere}
 .update-bar{height:8px;border-radius:999px;background:var(--panel-deep);border:1px solid var(--line-soft);overflow:hidden}
 .update-bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#3d7fe0,var(--accent));transition:width .1s linear}
 .update-modal.done .update-bar i{background:var(--up)}.update-modal.error .update-bar i{background:var(--down)}
