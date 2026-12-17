@@ -1326,7 +1326,7 @@ if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
   },{periodMs:60000,offsetMs:1500,enabled:ALIGNED_SCHEDULE});
  }
 }
-let gateHistory=null;
+let gateHistory=null,gatePaperSweep=null;
 /** The multi-year study still has work to do: on, not done, not given up after its tries. */
 function longStudyPending(){try{return studyStillPending(longStudy?.status?.())}catch{return false}}
 if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
@@ -1341,10 +1341,20 @@ if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
     currentDayStopPct:c.dailyRealizedLossPct??10,maxTotalMarginPct:c.maxTotalMarginPct,size:c.universeSize}},
    onDone:()=>{reportsDirty=true},
   });
-  const historyTick=()=>{try{if(gateHistory.tick())reportsDirty=true}catch{console.warn('[GATE_HISTORY] unavailable')}};
+  // Replay the cache and public fixed-list archives after both studies. Keep the
+  // original annual report, job state, pause flags and paper account independent.
+  gatePaperSweep=new GateHistoryJob({
+   directory:storage.dir,paperSweep:true,script:path.join(__dirname,'scripts','gate-paper-sweep.mjs'),
+   busy:()=>gateHistory.state.status!=='DONE'||gateHistory.busy(),payload:gateHistory.payload,
+   onDone:()=>{reportsDirty=true},
+  });
+  const historyTick=()=>{try{
+   if(gateHistory.tick())reportsDirty=true;
+   if(gatePaperSweep.tick())reportsDirty=true;
+  }catch{console.warn('[GATE_HISTORY] unavailable')}};
   setTimeout(historyTick,90_000).unref?.();
   setInterval(historyTick,120_000).unref?.();
-  process.once('exit',()=>{try{gateHistory.stop()}catch{}});
+  process.once('exit',()=>{try{gateHistory.stop();gatePaperSweep.stop()}catch{}});
  }
  setTimeout(()=>{void refreshGateReplay()},12000).unref?.();
  setInterval(()=>{void refreshGateReplay()},6*3600000).unref?.();
@@ -1387,6 +1397,11 @@ async function uploadReport(force=false){
   if(gatePaperTickers)report.gatePaperTickers=gatePaperTickers.status();
   if(gateHistory){
    report.gateHistory=gateHistory.status();
+   if(gatePaperSweep){
+    report.gatePaperSweep=gatePaperSweep.status();
+    const sweep=gatePaperSweep.reportFile();
+    if(sweep&&gateExport?.files)gateExport.files['scalp-gate/paper-sweep.json']=sweep;
+   }
    const study=gateHistory.reportFile();
    if(study&&gateExport?.files)gateExport.files['scalp-gate/annual-study.json']=study;
   }

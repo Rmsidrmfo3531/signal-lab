@@ -223,3 +223,11 @@ test('annual and minute v8 packages match the daily Gate comparison without over
   assert.equal(change.trailPct,.4);
  }
 });
+
+test('paper day stop books a closed loss and never blocks a protective exit',()=>{
+ const bars=[[100,100,80,82]];
+ const first=signal({bars}),next=signal({time:start+5*BAR,symbol:'ETHUSDT'});
+ const r=runHistoryPortfolio(tape([first,next]),base,{...cfg,paperDayStop:true,dailyRealizedLossPct:0.01});
+ assert.equal(r.days[0].hard,true);assert.equal(r.skips.DAY_PAUSE,1);
+ assert.equal(r.trades.length,1);assert.ok(r.trades[0].net<0);
+});
