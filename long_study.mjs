@@ -29,7 +29,7 @@ import crypto from 'node:crypto';
 import {spawn as nodeSpawn} from 'node:child_process';
 import {detectScalpReversal} from './scalp_reversal.mjs';
 import {trendReader,detectSymbolSignals,btcDayConditions,CONDITIONS,kstDay,kstMidnight} from './long_backtest.mjs';
-import {prepareReplaySignal,simulateLadderReplay,replayScore,atr1hFromBars,replayBarRange,applyPortfolioRules,runExposureReplay,replayCapitalUSD} from './daily_backtest.mjs';
+import {prepareReplaySignal,simulateLadderReplay,replayScore,atr1hFromBars,replayBarRange,applyPortfolioRules,portfolioSkipReason,runExposureReplay,replayCapitalUSD} from './daily_backtest.mjs';
 import {STUDY_DIMS,STUDY_CANDIDATES,baselineParams,studyConfig,studySelect,scoreParts,poolConfig} from './strategy_study.mjs';
 import {gridPick,slotGridSpecs,slotGridBudgetRuns,COMBO_GRID} from './slot_grid.mjs';
 import {zoneBook} from './backtest.mjs';
@@ -47,9 +47,16 @@ export const LONG_STUDY_P3_FILE='report-best-plus.json';
  * combination with shorter and longer hold caps, on the same quarters, after part 3 (latest.json longStudy.holdSweep while it runs, result.holdSweep once done). */
 export const LONG_STUDY_PART4=1;
 export const LONG_STUDY_P4_FILE='report-hold-sweep.json';
+/** Part 5 (user 2026-12-18 "백테스트 더 진행해볼게 있는데 1. 오전 오후 시간 매매 횟수 관련 2. 종목 범위 늘리기"): the live best
+ * combination by KST time of day (hours, 6-hour windows, entry caps per window or day), with a wider coin list (top 150 / 200 /
+ * 300 / every coin), and the 7h/3h and 8h/1h hold caps, after part 4, month by month on every coin of the month (latest.json
+ * longStudy.part5 while it runs, result.part5 once done). */
+export const LONG_STUDY_PART5=1;
+export const LONG_STUDY_P5_FILE='report-part5.json';
 export const LONG_STUDY_FILE='long-study-state.json';
 export const LONG_STUDY_DIR='long-study';
 const MIN=60_000,HOUR=3_600_000,DAY=86_400_000,KST_MS=9*HOUR,BAR=5*MIN,H4=4*HOUR;
+const kstHour=t=>new Date(t+KST_MS).getUTCHours();
 const INTERVAL_MS={'5m':BAR,'1h':HOUR,'4h':H4,'1d':DAY};
 export const PAUSE_EXIT_CODE=75;
 export const LONG_STUDY_PAUSE_FILE='pause.flag';
@@ -223,7 +230,7 @@ export function monthlyUniverse(monthly,months,{size=LONG_STUDY_DEFAULTS.univers
 /** Chunks of `months` calendar months (3: quarters 2020Q1.., 6: halves 2020H1..; KST) of [fromDay, toDay]. Quarters keep a
  * chunk of 120 coins in about the memory of a half year of 30 (user 2026-12-13 "30위만 하면 의미가 없지 않나?"). */
 export function periodChunks(fromDay,toDay,holdoutFrom=LONG_STUDY_DEFAULTS.holdoutFrom,months=3){
- const out=[],end=dayStart(toDay)+DAY,hs=dayStart(holdoutFrom),part=x=>Math.floor((Number(x.slice(5,7))-1)/months)+1,tag=months===6?'H':'Q';
+ const out=[],end=dayStart(toDay)+DAY,hs=dayStart(holdoutFrom),part=x=>Math.floor((Number(x.slice(5,7))-1)/months)+1,tag=months===6?'H':months===1?'M':'Q';
  let m=fromDay.slice(0,7);
  while(monthStart(m)<end){
   const y=m.slice(0,4),h=part(m),list=[];
@@ -321,6 +328,43 @@ export function holdSweepSpecs(base){
  const [b,best]=bestPlusSpecs(base);
  return [b,best,...HOLD_SWEEP_SPECS.map(x=>({id:`h4:${x.key}`,kind:'bestPlus',label:x.label,type:'combo',detect:'base',params:{...best.params,...x.change},filters:[]}))];
 }
+/** Part 5: on the best combination, the coin list (the reference is today's top 120, c:best), KST time of day and entry caps,
+ * and two hold caps others suggested (7h/3h, 8h/1h after the 4th fill), each judged against c:best. */
+export const PART5_SPECS=Object.freeze([
+ {key:'u:top150',group:'universe',label:'거래대금 상위 150위',filters:['rank150']},
+ {key:'u:top200',group:'universe',label:'거래대금 상위 200위',filters:['rank200']},
+ {key:'u:top300',group:'universe',label:'거래대금 상위 300위',filters:['rank300']},
+ {key:'u:all',group:'universe',label:'모든 코인 (그 달 거래된 USDT 무기한 전부)',filters:[]},
+ {key:'t:noDawn',group:'time',label:'새벽(0~6시) 진입 안 함',filters:['rank120','noDawn']},
+ {key:'t:noMorning',group:'time',label:'오전(6~12시) 진입 안 함',filters:['rank120','noMorning']},
+ {key:'t:noAfternoon',group:'time',label:'오후(12~18시) 진입 안 함',filters:['rank120','noAfternoon']},
+ {key:'t:noEvening',group:'time',label:'저녁(18~24시) 진입 안 함',filters:['rank120','noEvening']},
+ {key:'t:amOnly',group:'time',label:'0~12시에만 진입',filters:['rank120','amOnly']},
+ {key:'t:pmOnly',group:'time',label:'12~24시에만 진입',filters:['rank120','pmOnly']},
+ {key:'n:6h2',group:'count',label:'6시간 구간마다 새 진입 최대 2건',filters:['rank120'],cap:{per:'6h',max:2}},
+ {key:'n:6h3',group:'count',label:'6시간 구간마다 새 진입 최대 3건',filters:['rank120'],cap:{per:'6h',max:3}},
+ {key:'n:6h4',group:'count',label:'6시간 구간마다 새 진입 최대 4건',filters:['rank120'],cap:{per:'6h',max:4}},
+ {key:'n:6h6',group:'count',label:'6시간 구간마다 새 진입 최대 6건',filters:['rank120'],cap:{per:'6h',max:6}},
+ {key:'n:day8',group:'count',label:'하루 새 진입 최대 8건',filters:['rank120'],cap:{per:'day',max:8}},
+ {key:'n:day12',group:'count',label:'하루 새 진입 최대 12건',filters:['rank120'],cap:{per:'day',max:12}},
+ {key:'n:day16',group:'count',label:'하루 새 진입 최대 16건',filters:['rank120'],cap:{per:'day',max:16}},
+ {key:'h:7h3h',group:'hold',label:'최대 보유 7시간 · 4단계 후 3시간',filters:['rank120'],change:{maxHoldMin:420}},
+ {key:'h:8h1h',group:'hold',label:'최대 보유 8시간 · 4단계 후 1시간',filters:['rank120'],change:{maxHoldMin:480,fullHoldMin:60}},
+ // Other sessions' 1-year Gate candidates (2026-12-18), checked on this 2-year basis.
+ {key:'v:top120v2m',group:'universe',label:'상위 120위 + 24시간 거래대금 $2M 이상',filters:['rank120','vol2m']},
+ {key:'v:top200v2m',group:'universe',label:'상위 200위 + 24시간 거래대금 $2M 이상',filters:['rank200','vol2m']},
+ {key:'n:am1pm3',group:'count',label:'오전(0~12시) 새 진입 최대 1건 · 오후(12~24시) 최대 3건',filters:['rank120'],cap:{per:'half',max:{am:1,pm:3}}},
+ {key:'t:noUS2',group:'time',label:'21~23시(미국장 앞) 진입 안 함',filters:['rank120','noUS2']},
+ {key:'t:noUS3',group:'time',label:'21~24시 진입 안 함',filters:['rank120','noUS3']},
+ {key:'z:us05',group:'time',label:'21~24시 진입은 크기 0.5배',filters:['rank120'],sizeBy:[[21,24,0.5]]},
+ {key:'z:am08pm12',group:'time',label:'오전 진입 크기 0.8배 · 오후 1.2배',filters:['rank120'],sizeBy:[[0,12,0.8],[12,24,1.2]]},
+ {key:'x:bundle',group:'bundle',label:'묶음: 상위 200위+$2M · 오전1/오후3 · 21~24시 0.5배 · 7시간/3시간',filters:['rank200','vol2m'],cap:{per:'half',max:{am:1,pm:3}},sizeBy:[[21,24,0.5]],change:{maxHoldMin:420}},
+]);
+export function part5Specs(base){
+ const [,best]=bestPlusSpecs(base);
+ return [{...best,label:'최고 조합 (지금 · 상위 120위)',filters:['rank120']},
+  ...PART5_SPECS.map(x=>({id:x.key,kind:'part5',group:x.group,label:x.label,type:'combo',detect:'base',params:x.change?{...best.params,...x.change}:best.params,filters:x.filters,...(x.cap?{cap:x.cap}:{}),...(x.sizeBy?{sizeBy:x.sizeBy}:{})}))];
+}
 const SESSION_OF={noAsia:'ASIA',noEurope:'EUROPE',noUS:'US'};
 /** New entry conditions, applied to the signals before the package's own filters. */
 export const FILTERS=Object.freeze({
@@ -336,6 +380,25 @@ export const FILTERS=Object.freeze({
  maxMove8:{label:'8% 넘는 급변 신호 제외',test:s=>!(Number(s.movePct)>8)},
  noWeekend:{label:'주말(토·일) 신호 제외',test:s=>{const w=new Date(s.at+KST_MS).getUTCDay();return w!==0&&w!==6}},
 });
+/** Part 5's entry filters, kept apart from FILTERS (part 1's stage-1 settings are built from FILTERS). */
+export const PART5_FILTERS=Object.freeze({
+ // Part 5: the month's rank by the previous month's volume (BTC / ETH always in, as in the live list), and KST time windows.
+ rank120:{label:'거래대금 상위 120위 (지금)',group:'rankWide',test:s=>inTop(s,120)},
+ rank150:{label:'거래대금 상위 150위',group:'rankWide',test:s=>inTop(s,150)},
+ rank200:{label:'거래대금 상위 200위',group:'rankWide',test:s=>inTop(s,200)},
+ rank300:{label:'거래대금 상위 300위',group:'rankWide',test:s=>inTop(s,300)},
+ noDawn:{label:'새벽(0~6시) 진입 안 함',group:'kstWindow',test:s=>kstHour(s.at)>=6},
+ noMorning:{label:'오전(6~12시) 진입 안 함',group:'kstWindow',test:s=>{const h=kstHour(s.at);return h<6||h>=12}},
+ noAfternoon:{label:'오후(12~18시) 진입 안 함',group:'kstWindow',test:s=>{const h=kstHour(s.at);return h<12||h>=18}},
+ noEvening:{label:'저녁(18~24시) 진입 안 함',group:'kstWindow',test:s=>kstHour(s.at)<18},
+ amOnly:{label:'0~12시에만 진입',group:'kstWindow',test:s=>kstHour(s.at)<12},
+ pmOnly:{label:'12~24시에만 진입',group:'kstWindow',test:s=>kstHour(s.at)>=12},
+ noUS2:{label:'21~23시(미국장 앞) 진입 안 함',group:'kstWindow',test:s=>{const h=kstHour(s.at);return h<21||h>=23}},
+ noUS3:{label:'21~24시(미국장 앞뒤) 진입 안 함',group:'kstWindow',test:s=>kstHour(s.at)<21},
+ // 24h quote volume at the signal (Binance 5m bars: sum of volume x close over the 288 bars up to it); unknown passes.
+ vol2m:{label:'24시간 거래대금 $2M 이상',test:s=>s.vol24USD==null||Number(s.vol24USD)>=2e6},
+});
+function inTop(s,n){return (s.rank!=null&&s.rank<=n)||LONG_STUDY_DEFAULTS.always.includes(s.symbol)}
 const DIM_LABEL={minScore:'최소 점수',euBlock:'유럽 시간 역추세 차단',blockBShort:'B등급 숏 차단',shortMinMove:'숏 최소 급변',weights:'점수 가중치',shortMult:'숏 크기',
  longOnly:'롱만',slots:'동시 보유 수',maxSameSide:'같은 방향 최대',lossCooldownMin:'손실 후 같은 코인 쉬는 시간',steps:'사다리 단계',tpNetPct:'익절 목표',partialPct:'부분 익절',
  trail:'추적 익절',fullStepLine:'4단계 후 최종선',budgetMult:'1건 크기',maxHoldMin:'최대 보유'};
@@ -449,7 +512,25 @@ const groupOf={
  btc:s=>{const b=s.btcTrend4h;if(b!=='up'&&b!=='down')return 'NONE';return (b==='up')===(s.direction==='LONG')?'WITH':'AGAINST'},
  rank:s=>s.rank==null?'NONE':s.rank<=10?'1-10':s.rank<=30?'11-30':s.rank<=60?'31-60':'61+',
  move:s=>{const m=Number(s.movePct);return !Number.isFinite(m)?'NONE':m<3.5?'<3.5':m<5?'3.5-5':m<8?'5-8':'8+'},
+ // Part 5: KST entry hour and 6-hour window, and the wider rank bands.
+ hour:s=>String(kstHour(s.at)).padStart(2,'0'),
+ window:s=>['dawn','morning','afternoon','evening'][Math.floor(kstHour(s.at)/6)],
+ rankWide:s=>s.rank==null?'NONE':s.rank<=120?'1-120':s.rank<=150?'121-150':s.rank<=200?'151-200':s.rank<=300?'201-300':'301+',
 };
+export const PART5_GROUP_KEYS=Object.freeze(['hour','window','side','rankWide']);
+/** At most cap.max new entries per KST 6-hour window ('6h'), KST day ('day') or KST half day ('half': cap.max {am, pm}, 0~12 / 12~24),
+ * on top of the package's entry rules. */
+export function applyEntryCap(rows,cfg,cap){
+ const winOf=t=>cap.per==='day'?kstDay(t):cap.per==='half'?`${kstDay(t)}|${kstHour(t)<12?'am':'pm'}`:`${kstDay(t)}|${Math.floor(kstHour(t)/6)}`;
+ const maxOf=t=>typeof cap.max==='object'?Number(cap.max[kstHour(t)<12?'am':'pm'])||0:cap.max;
+ const taken=[],count=new Map();
+ for(const r of [...rows].sort((a,b)=>a.at-b.at)){
+  if(portfolioSkipReason(r,taken,cfg))continue;
+  const w=winOf(r.at),n=count.get(w)||0;if(n>=maxOf(r.at))continue;
+  count.set(w,n+1);taken.push(r);
+ }
+ return taken;
+}
 const closedRow=r=>r&&!r.open&&r.reason!=='OPEN'&&r.reason!=='DATA_END';
 /** Closed trades by KST exit day: [dayIndex, net, trades, wins, grossWin, grossLoss, worstTrade, finalLines]. */
 export function dailySeries(rows){
@@ -483,7 +564,7 @@ const replayKey=(cfg,detect)=>detect+'|'+JSON.stringify(Object.keys(cfg).sort().
  * day-stop / exposure runs, and return the daily series (no bars). specs: the settings; exposure: ids replayed with the live
  * entry rules and the current day stop (runExposureReplay); dayStops: true for the package's day-stop comparison.
  */
-export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendAt,btc4hRows=null,readCap,now,cacheDir=null,exposure=[],dayStops=true,groups=true,budgetRuns=[],
+export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendAt,btc4hRows=null,readCap,now,cacheDir=null,exposure=[],dayStops=true,groups=true,budgetRuns=[],groupsIds=null,groupKeys=PART5_GROUP_KEYS,
  onProgress=()=>{},yieldFn=()=>new Promise(r=>setImmediate(r)),shouldPause=()=>false}){
  const t0=Date.now(),base=payload.replay,detect0=payload.detect||{},C=replayCapitalUSD(base)??100;
  const segs=chunkSegments(chunk,universe,{readCap});
@@ -526,19 +607,29 @@ export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendA
   for(const s of segs){
    const b=bars.get(s.key);if(!b)continue;
    const found=detectSymbolSignals({symbol:s.symbol,cols:b.columns(),from:s.from,to:s.to,detect:det,trendAt:trends.get(s.symbol)??btcTrendAt,btcTrendAt});
-   for(const r of found){r.rank=s.ranks[monthOf(r.at)]??null;recs.push(r)}
+   const cols=b.columns(),T=cols.t,nb=cols.n??T.length;
+   for(const r of found){
+    r.rank=s.ranks[monthOf(r.at)]??null;
+    // 24h quote volume up to the signal bar (the 288 5m bars closing at or before it); null without a full day of bars.
+    let lo=0,hi=nb-1,i=-1;while(lo<=hi){const m=(lo+hi)>>1;if(T[m]===r.at-BAR){i=m;break}if(T[m]<r.at-BAR)lo=m+1;else hi=m-1}
+    if(i>=287&&T[i]-T[i-287]===287*BAR){let q=0;for(let j=i-287;j<=i;j++)q+=cols.v[j]*cols.c[j];r.vol24USD=q}else r.vol24USD=null;
+    recs.push(r);
+   }
   }
   recs.sort((a,b)=>a.at-b.at||(a.symbol<b.symbol?-1:1));
   const pool=[];
-  for(const rec of recs){const p=prepareReplaySignal(rec,pcfg);if(p.ok)pool.push({...p.sig,parts:scoreParts(rec),rank:rec.rank,netRR:rec.plan?.netRR??null})}
+  for(const rec of recs){const p=prepareReplaySignal(rec,pcfg);if(p.ok)pool.push({...p.sig,parts:scoreParts(rec),rank:rec.rank,netRR:rec.plan?.netRR??null,vol24USD:rec.vol24USD??null})}
   counts[name]={records:recs.length,pool:pool.length};
   pools.set(name,pool);return pool;
  };
  const selectFor=spec=>{
   const cfg=specConfig(base,spec);
   let pool=poolOf(spec.detect);
-  for(const f of spec.filters||[]){const t=FILTERS[f]?.test;if(t)pool=pool.filter(t)}
-  return {cfg,signals:studySelect(pool,cfg,{cooldownMs:O.cooldownMs}).signals};
+  for(const f of spec.filters||[]){const t=(FILTERS[f]??PART5_FILTERS[f])?.test;if(t)pool=pool.filter(t)}
+  let signals=studySelect(pool,cfg,{cooldownMs:O.cooldownMs}).signals;
+  // Part 5 sizing by KST hour: [fromHour, toHour, mult] rows scale the signal's own size (tier x session).
+  if(spec.sizeBy)signals=signals.map(x=>{const h=kstHour(x.at),r=spec.sizeBy.find(([a,b])=>h>=a&&h<b);return r?{...x,sizeMult:+((Number(x.sizeMult)||1)*r[2]).toFixed(4)}:x});
+  return {cfg,signals};
  };
  let cacheKey=null,cache=new Map(),replays=0;
  // ATR(1H) at a signal depends only on its coin's bars before it (atr1hFromBars), the same in every setting: worked out once.
@@ -584,25 +675,25 @@ export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendA
   if(r&&r.open&&r.exitAt<readCap-30*MIN)r.reason='DATA_END';
   cache.set(ck,r);return r;
  };
- const series={},groupSums={},poolGroups={},picked={};
+ const series={},groupSums={},poolGroups={},picked={},groupsById={};
  // Settings by detection, then by replay key, so the cache serves a whole group.
  const order=specs.map(s=>({s,cfg:specConfig(base,s)})).map(x=>({...x,k:replayKey(x.cfg,x.s.detect)}))
   .sort((a,b)=>(a.s.detect===b.s.detect?0:a.s.detect==='base'?-1:b.s.detect==='base'?1:a.s.detect<b.s.detect?-1:1)||(a.k<b.k?-1:a.k>b.k?1:0));
  let done=0,lastDetect=null;
  // Checkpoint: the finished settings' series are saved along the way, so a restart (a deploy) goes on from there rather than
  // replaying the whole chunk again. Keyed by the chunk and the exact settings, so a different list starts afresh.
- const partFile=cacheDir?path.join(cacheDir,`partial-${crypto.createHash('sha1').update(JSON.stringify([chunk.id,specs.map(s=>[s.id,s.detect,s.params,s.filters||null]),groups,dayStops,exposure])).digest('hex').slice(0,16)}.json`):null;
+ const partFile=cacheDir?path.join(cacheDir,`partial-${crypto.createHash('sha1').update(JSON.stringify([chunk.id,specs.map(s=>[s.id,s.detect,s.params,s.filters||null,...(s.cap?[s.cap]:[]),...(s.sizeBy?[s.sizeBy]:[])]),groups,dayStops,exposure,...(groupsIds?[groupsIds]:[])])).digest('hex').slice(0,16)}.json`):null;
  const part=partFile?readJson(partFile,null):null;
- if(part&&part.chunk===chunk.id&&part.series){Object.assign(series,part.series);Object.assign(groupSums,part.groupSums||{});Object.assign(counts,part.counts||{});Object.assign(picked,part.picked||{});replays=part.replays||0}
+ if(part&&part.chunk===chunk.id&&part.series){Object.assign(series,part.series);Object.assign(groupSums,part.groupSums||{});Object.assign(counts,part.counts||{});Object.assign(picked,part.picked||{});Object.assign(groupsById,part.groupsById||{});replays=part.replays||0}
  let savedAt=Date.now();
- const savePart=()=>{if(!partFile)return;try{writeJson(partFile,{chunk:chunk.id,series,groupSums,counts,picked,replays})}catch{}savedAt=Date.now()};
+ const savePart=()=>{if(!partFile)return;try{writeJson(partFile,{chunk:chunk.id,series,groupSums,counts,picked,groupsById,replays})}catch{}savedAt=Date.now()};
  for(const {s:spec,k} of order){
   if(lastDetect!==null&&spec.detect!==lastDetect&&lastDetect!=='base')pools.delete(lastDetect); // a variant's signals go once its settings are done
   lastDetect=spec.detect;
   if(series[spec.id]){done++;continue}
   const {cfg,signals}=selectFor(spec);
   const rows=[];for(const s of signals){const r=replayOne(s,cfg,k);if(r)rows.push(r)}
-  const taken=applyPortfolioRules(rows,cfg).rows;
+  const taken=spec.cap?applyEntryCap(rows,cfg,spec.cap):applyPortfolioRules(rows,cfg).rows;
   // The grid's entry rules on the same replayed trades (slot_grid.mjs); picked = [replayed trades, taken].
   if(spec.grid){
    const sc=new Map(signals.map(s=>[`${s.symbol}|${s.direction}|${s.at}`,s.score]));
@@ -615,6 +706,12 @@ export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendA
    const bySig=new Map(signals.map(s=>[`${s.symbol}|${s.direction}|${s.at}`,s]));
    const pairs=taken.map(r=>[bySig.get(`${r.symbol}|${r.direction}|${r.at}`),r]).filter(p=>p[0]);
    for(const g of GROUP_KEYS)sumGroups(groupSums,g,pairs);
+  }
+  // Part 5: the chosen settings' trades by group (KST hour and window, side, wider rank bands).
+  if(groupsIds?.includes(spec.id)){
+   const bySig=new Map(signals.map(s=>[`${s.symbol}|${s.direction}|${s.at}`,s]));
+   const pairs=taken.map(r=>[bySig.get(`${r.symbol}|${r.direction}|${r.at}`),r]).filter(p=>p[0]);
+   const acc=groupsById[spec.id]={};for(const g of groupKeys)sumGroups(acc,g,pairs);
   }
   if(Date.now()-savedAt>=O.checkpointMs)savePart();
   if(++done%10===0||spec.kind==='detect'||spec.kind==='hold'){onProgress({phase:'REPLAY',chunk:chunk.id,done,of:order.length});await yieldFn()}
@@ -647,7 +744,7 @@ export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendA
  for(const b of budgetRuns){if(shouldPause()){const e=Error('PAUSE');e.code='PAUSE';throw e}const sp=b.spec?specs.find(s=>s.id===b.spec):baseSpec;if(sp){onProgress({phase:'BUDGET',chunk:chunk.id,key:b.key});await runFor(sp,O.currentDayStopPct,`b:${b.key}`,b.over,b.rule)}}
  const coins=new Set(segs.map(s=>s.symbol));
  const res={id:chunk.id,from:chunk.fromDay,to:chunk.toDay,holdout:chunk.holdout,coins:coins.size,segments:segs.length,missing,signals:counts,replays,
-  series,picked,exposure:runs,stopDays:stops,groups:groups?{trades:groupSums,signals:poolGroups}:null,ms:Date.now()-t0};
+  series,picked,exposure:runs,stopDays:stops,groups:groups?{trades:groupSums,signals:poolGroups}:null,...(groupsIds?{groupsById}:{}),ms:Date.now()-t0};
  bars.clear();pools.clear();
  return res;
 }
@@ -1036,7 +1133,54 @@ export async function runLongStudy({get,payload,workDir,now=Date.now(),onProgres
    chunks:hRes.map(x=>({id:x.id,signals:x.signals?.base?.records??null,minutes:Math.round((x.ms||0)/MIN)}))}});
   writeJson(path.join(workDir,LONG_STUDY_P4_FILE),out.holdSweep);
  }
+ if(O.part5===false)return {...out,finishedAt:Date.now()};
+ // Part 5 (user 2026-12-18 "1. 오전 오후 시간 매매 횟수 관련 2. 종목 범위 늘리기"): every coin of each month (ranked as in part 1),
+ // month by month so the wider list's bars stay small in memory; each month's bar cache goes once the month is saved.
+ onProgress({phase:'PART4_DONE',part:4});log('PART4_DONE');
+ const wFile=path.join(workDir,'universe-wide.json');
+ let W=readJson(wFile,null);
+ if(!W){W=await buildUniverse({get,O:{...O,universeSize:Infinity},now,onProgress:p=>onProgress({...p,part:5})});writeJson(wFile,W)}
+ const mChunks=periodChunks(O.startDay,kstDay(end-1),O.holdoutFrom,1);
+ const fSpecs=part5Specs(base),fRes=[];
+ for(const ch of mChunks){
+  const f=path.join(workDir,`chunk-${ch.id}-p5.json`);
+  let r=readJson(f,null);
+  if(!r){
+   const cd=cacheDir(`p5-${ch.id}`);
+   r=await processChunk({...common,universe:W.universe,onProgress:p=>onProgress({...p,part:5}),chunk:ch,specs:fSpecs,cacheDir:cd,exposure:[],dayStops:false,groups:false,groupsIds:['c:best','u:all']});
+   writeJson(f,r);log('PART5',ch.id);
+   if(cd){try{fs.rmSync(cd,{recursive:true,force:true})}catch{}}
+  }
+  fRes.push(r);
+  out.part5=part5Report({chunks:fRes,specs:fSpecs,O,C,meta:{months:mChunks.length,done:fRes.length,at:Date.now(),
+   coinsPerMonth:Object.fromEntries(W.months.filter(m=>mChunks.some(c=>c.months.includes(m))).map(m=>[m,W.universe[m]?.length??0])),
+   chunks:fRes.map(x=>({id:x.id,coins:x.coins,signals:x.signals?.base?.records??null,minutes:Math.round((x.ms||0)/MIN)}))}});
+  writeJson(path.join(workDir,LONG_STUDY_P5_FILE),out.part5);
+ }
  return {...out,finishedAt:Date.now()};
+}
+
+/** Part 5 into the report: each setting against the best combination on today's top 120 (same verdicts as part 1's singles,
+ * 2025 train / 2026 check), and the best combination's trades by KST hour and 6-hour window, each year apart. */
+export function part5Report({chunks,specs,O,C,meta={}}){
+ const holdoutIdx=dayIndex(dayStart(O.holdoutFrom));
+ const allYears=[...new Set(chunks.map(c=>c.id.slice(0,4)).map(Number))].sort();
+ const trainYears=allYears.filter(y=>dayIndex(dayStart(`${y}-01-01`))<holdoutIdx);
+ const T=settingTable(chunks,{C,holdoutIdx,years:allYears}),best=T.get('c:best');
+ if(!best)return {ok:false,v:LONG_STUDY_PART5,error:'NO_BASE',...meta};
+ const view=x=>({all:brief(x.all),train:brief(x.train),holdout:brief(x.holdout),years:Object.fromEntries(allYears.map(y=>[y,{netPct:x.years[y].netPct,mddPct:x.years[y].mddPct,worstDayPct:x.years[y].worstDayPct,trades:x.years[y].trades}]))});
+ const rows=specs.filter(s=>s.kind==='part5').map(s=>{const x=T.get(s.id);if(!x)return null;const v=trainYears.length?judgeChange(x,best,{years:trainYears,C}):null;
+  return {id:s.id,group:s.group,label:s.label,verdict:v?.code??null,yearsBetter:v?.yearsBetter??null,yearsWorse:v?.yearsWorse??null,
+   trainScore:r2(scoreOf(x.train,C)),holdoutScore:r2(scoreOf(x.holdout,C)),...view(x)}}).filter(Boolean);
+ // Groups per year: [trades, wins, net, gross win, gross loss] summed over the months of each year.
+ const groupsOf=id=>{const by={all:{}};for(const c of chunks){const g=c.groupsById?.[id];if(!g)continue;const y=c.id.slice(0,4);
+   for(const [k,a] of Object.entries(g))for(const key of ['all',y]){const acc=(by[key]??={});const x=acc[k]??=[0,0,0,0,0];for(let i=0;i<5;i++)x[i]+=a[i]}}
+  return Object.fromEntries(Object.entries(by).map(([y,acc])=>[y,Object.fromEntries(Object.entries(acc).sort().map(([k,a])=>[k,{trades:a[0],winRatePct:a[0]?r2(a[1]/a[0]*100):null,
+   netUSD:r2(a[2]),netPct:r2(a[2]/C*100),avgUSD:a[0]?r2(a[2]/a[0]):null,profitFactor:a[4]>0?r2(a[3]/a[4]):null}]))]))};
+ return {ok:true,v:LONG_STUDY_PART5,monthsDone:chunks.map(c=>c.id),capitalUSD:C,
+  basis:'Binance USDT-M 5분봉 · 매달 직전 달 거래대금 순위 · 한 달씩 나눠 재생 (월 경계에서 보유 중 거래는 이어지지 않음) · 신호 봉 마감 직후 다음 5분봉 시가에 진입 (실계좌 체결 지연은 넣지 않음) · 고정 자본(복리 없음) · 하루 손실 정지 없음',
+  best:{id:'c:best',label:specs.find(s=>s.id==='c:best')?.label??null,...view(best)},settings:rows,
+  groups:{best:groupsOf('c:best'),all:groupsOf('u:all')},...meta};
 }
 
 /** Part 3 into the report: the best combination against the old live rules, and each addition against the best combination
@@ -1149,7 +1293,7 @@ export class LongStudyJob{
   return null;
  }
  /** A study DONE at part 2 without part 3 (added 2026-12-16): run once more; its saved quarters are read back, only part 3 is new. */
- wantsPart3(){const r=this.state?.result;return this.state.status==='DONE'&&r?.ok===true&&r.part===2&&(r.bestPlus?.v!==LONG_STUDY_PART3||r.holdSweep?.v!==LONG_STUDY_PART4)}
+ wantsPart3(){const r=this.state?.result;return this.state.status==='DONE'&&r?.ok===true&&r.part===2&&(r.bestPlus?.v!==LONG_STUDY_PART3||r.holdSweep?.v!==LONG_STUDY_PART4||r.part5?.v!==LONG_STUDY_PART5)}
  /** The flag file that asks a running child to stop at a safe point (exit 75): set while another heavy job runs. */
  get pauseFile(){return this.work?path.join(this.work,LONG_STUDY_PAUSE_FILE):null}
  tick(){
@@ -1165,8 +1309,8 @@ export class LongStudyJob{
   }
   let payload;try{payload=typeof this.payload==='function'?this.payload():this.payload}catch{payload=null}
   if(!payload?.replay)return {started:false,reason:'NO_CONFIG'};
-  if(this.wantsPart3()){const p4=this.state.result?.bestPlus?.v===LONG_STUDY_PART3;this.state.attempts=0;
-   if(p4){this.state.part4StartedAt=this.now();this.log('PART4')}else{this.state.part3StartedAt=this.now();this.log('PART3')}}
+  if(this.wantsPart3()){const r=this.state.result,p4=r?.bestPlus?.v===LONG_STUDY_PART3,p5=p4&&r?.holdSweep?.v===LONG_STUDY_PART4;this.state.attempts=0;
+   if(p5){this.state.part5StartedAt=this.now();this.log('PART5')}else if(p4){this.state.part4StartedAt=this.now();this.log('PART4')}else{this.state.part3StartedAt=this.now();this.log('PART3')}}
   const input=path.join(this.dir,'long-study-input.json'),output=path.join(this.dir,'long-study-output.json');
   try{fs.mkdirSync(this.work,{recursive:true});fs.rmSync(output,{force:true});fs.rmSync(this.pauseFile,{force:true});writeJson(input,payload)}catch{return {started:false,reason:'WRITE_FAILED'}}
   this.state.runs=(this.state.runs||0)+1;this.state.status='RUNNING';this.state.startedAt=this.state.startedAt??this.now();this.state.runStartedAt=this.now();this.state.error=null;this.#save();
@@ -1200,7 +1344,8 @@ export class LongStudyJob{
    startedAt:s.startedAt??null,finishedAt:s.finishedAt??null,error:s.error??null,progress:this.child?this.progress:null,
    result:mine?s.result??null:null,part1:mine&&s.status!=='DONE'?this.#part1():null,slotGrid:mine&&s.status!=='DONE'?this.#grid():null,
    part3StartedAt:mine?s.part3StartedAt??null:null,bestPlus:mine&&s.status!=='DONE'?this.#file('_p3',LONG_STUDY_P3_FILE):null,
-   part4StartedAt:mine?s.part4StartedAt??null:null,holdSweep:mine&&s.status!=='DONE'?this.#file('_p4',LONG_STUDY_P4_FILE):null};
+   part4StartedAt:mine?s.part4StartedAt??null:null,holdSweep:mine&&s.status!=='DONE'?this.#file('_p4',LONG_STUDY_P4_FILE):null,
+   part5StartedAt:mine?s.part5StartedAt??null:null,part5:mine&&s.status!=='DONE'?this.#file('_p5',LONG_STUDY_P5_FILE):null};
  }
  /** A report file the child rewrites while it runs, read again only when it changes. */
  #file(memo,name){
