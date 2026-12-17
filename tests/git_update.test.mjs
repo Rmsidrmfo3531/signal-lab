@@ -222,7 +222,8 @@ test('header version follows the running commit: commit time in KST + short hash
  assert.equal(commitDisplayVersion('2026-11-24T14:05:09Z','506c88536fee'),'2026-11-24 23:05 KST · 506c885');
  assert.equal(commitDisplayVersion('bad','abc1234'),null);assert.equal(commitDisplayVersion('2026-11-24T14:05:09Z',''),null);
  assert.equal(commitDisplayVersion('2026-11-24T14:05:09Z','506c88536fee','[Co] feat: x'),'Co-2026-11-24 23:05 KST · 506c885');
- for(const subject of ['feat: mention [Co]','Co-authored-by: someone','[Co]x','Revert "[Co] feat: x"'])
+ assert.equal(commitDisplayVersion('2026-11-24T14:05:09Z','506c88536fee','[G] feat: x'),'G-2026-11-24 23:05 KST · 506c885');
+ for(const subject of ['feat: mention [Co]','feat: mention [G]','Co-authored-by: someone','[Co]x','[G]x','Revert "[Co] feat: x"','Revert "[G] feat: x"'])
   assert.equal(commitDisplayVersion('2026-11-24T14:05:09Z','506c88536fee',subject),'2026-11-24 23:05 KST · 506c885');
  const times={aaa1111:'2026-11-23T05:56:00Z',bbb2222:'2026-11-24T14:05:00Z'};
  const git=async(root,args)=>{
@@ -239,8 +240,14 @@ test('header version follows the running commit: commit time in KST + short hash
  const marked=await gitCheck('/x',{git});
  assert.equal(marked.latestDisplayVersion,'Co-2026-11-24 23:05 KST · bbb2222');
  assert.equal(marked.currentDisplayVersion,c.currentDisplayVersion);
+ times.bbb2222='2026-11-24T14:05:00Z\r\n[G] feat: y';
+ const gMarked=await gitCheck('/x',{git});
+ assert.equal(gMarked.latestDisplayVersion,'G-2026-11-24 23:05 KST · bbb2222');
  const {parseCommitSubject}=await import('../git_update.mjs');
  assert.deepEqual(parseCommitSubject('[Co] feat: x (#123)'),parseCommitSubject('feat: x (#123)'));
+ assert.deepEqual(parseCommitSubject('[G] feat: x (#123)'),parseCommitSubject('feat: x (#123)'));
+ const css=fs.readFileSync(new URL('../public/styles.css',import.meta.url),'utf8');
+ assert.match(css,/\.app-version\.version-gemini[^{]*\{[^}]*color:#38bdf8/);
 });
 
 test('scheduled update banner formats remaining minutes/seconds and wires SSE + /api/update',async()=>{
