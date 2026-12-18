@@ -631,9 +631,8 @@ function haltAllTrading(reason='MANUAL'){
   if(!gateLive)return null;
   const v=await gateSummaryJob.prepare();
   if(!v)return null;
-  const {marks}=summaryMarks(v.rest,v.restAt,gateTickerStream);
   const daily=gateDailyPnl?.status();
-  return {positions:gateSummaryFigures(gateSummaryRows(v.rows),marks),dailyByDay:daily?.byDay??null,dailySettling:daily?.settling===true};
+  return {positions:gateSummaryAt(v),dailyByDay:daily?.byDay??null,dailySettling:daily?.settling===true};
  };
  accountAlerts=new AccountAlerts({
   directory:storage.dir,
@@ -669,10 +668,11 @@ function haltAllTrading(reason='MANUAL'){
  // The figures are worked out at the send itself (user 2026-12-12 20:57 KST "실시간으로 빠르고 정확하게 … 텔레그램에"):
  // the positions and REST tickers read ~3 s before :00 give size, entry and margin; the mark of each coin is the live one
  // from Gate.io's public WebSocket at that instant when it came in after the REST read (else the REST one, as before).
- const gateSummaryAt=(v,{at,source})=>{
+ // Both /pos and the minute job join the current ladder at send time. Only scheduled sends update diagnostics.
+ const gateSummaryAt=(v,{at,source}={})=>{
   const {marks,live}=summaryMarks(v.rest,v.restAt,gateTickerStream);
-  const positions=gateSummaryFigures(v.rows,marks);
-  gateSummaryLast={at,sentAt:Date.now(),source,rows:positions.length,liveMarks:live,readAt:v.readAt??null,restMarksAt:v.restAt||null};
+  const positions=gateSummaryFigures(gateSummaryRows(v.rows),marks);
+  if(at!=null)gateSummaryLast={at,sentAt:Date.now(),source,rows:positions.length,liveMarks:live,readAt:v.readAt??null,restMarksAt:v.restAt||null};
   return positions;
  };
  const gateSummaryJob={
