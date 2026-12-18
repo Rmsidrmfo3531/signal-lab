@@ -22,9 +22,10 @@ setting it up or restarting it never restarts trading or the long backtest. One-
 (asks for the Telegram phone number and the code Telegram sends, typed on the server itself, then starts the service
 and sends a "연결됨" message to the destination chat). Check: journalctl -u signal-lab-copy -n 20 --no-pager
 Send a test message only (no Telegram login needed):  ... copy_listener.py --test
+Pick the watched room from the logged-in account's own list (as root):  ... copy_listener.py --room
 After an automatic update changes this file, the running service notices within a minute and restarts into it.
 """
-import asyncio, getpass, hashlib, html, json, os, re, shutil, subprocess, sys, time, urllib.request, uuid
+import asyncio, getpass, hashlib, html, json, os, re, shutil, subprocess, sys, time, unicodedata, urllib.request, uuid
 
 os.umask(0o077)  # the Telethon session file (and its -journal) stays readable only by the service user
 
@@ -236,6 +237,57 @@ def write_state(**kw):
         pass
 
 
+def _norm(text):
+    return re.sub(r'\s+', '', unicodedata.normalize('NFC', str(text or '')).lower())
+
+
+def _dialog_ids(d, utils):
+    ent = getattr(d, 'entity', None)
+    out = set()
+    try:
+        out.add(int(utils.get_peer_id(ent)))
+    except Exception:
+        pass
+    for v in (getattr(d, 'id', None), getattr(ent, 'id', None)):
+        if isinstance(v, int):
+            out.update({v, -v, int('-100' + str(abs(v)))})
+    return out
+
+
+def match_dialogs(raw, dialogs, utils):
+    """[(peer_id, title)] of the dialogs that WATCH_CHATS entry `raw` names: an id (with or without -100), @username or title part."""
+    name = str(raw or '').strip().lstrip('@')
+    out = []
+    for d in dialogs:
+        ent = getattr(d, 'entity', None)
+        title = str(getattr(d, 'name', None) or getattr(ent, 'title', None) or '')
+        if name.lstrip('-').isdigit():
+            hit = int(name) in _dialog_ids(d, utils)
+        else:
+            user = str(getattr(ent, 'username', None) or '')
+            hit = bool(_norm(name)) and (_norm(name) in _norm(title) or _norm(name) == _norm(user))
+        if hit:
+            try:
+                out.append((utils.get_peer_id(ent), title or name))
+            except Exception:
+                pass
+    return out
+
+
+def room_candidates(missing, dialogs, limit=15):
+    """Group/channel titles of the account, closest to the missing names first (shared letters), for the user to pick."""
+    want = set(''.join(_norm(m) for m in missing if not m.lstrip('-@').isdigit()))
+    rooms = []
+    for d in dialogs:
+        if not (getattr(d, 'is_group', False) or getattr(d, 'is_channel', False)):
+            continue
+        title = str(getattr(d, 'name', None) or '').strip()
+        if title and title not in rooms:
+            rooms.append(title)
+    rooms.sort(key=lambda t: -len(want & set(_norm(t))))
+    return rooms[:limit]
+
+
 # ---- 수신 ---------------------------------------------------------------------------------------------------------------
 class Watcher:
     """Holds the watched chat ids and the send queue. `client` is a Telethon client (or a test fake)."""
@@ -247,40 +299,56 @@ class Watcher:
         self.queue = asyncio.Queue(maxsize=200)
         self.forwarded = 0
 
-    async def resolve_chats(self, retry_sec=600):
-        """WATCH_CHATS by id, @username, or part of a dialog title. Never exits on failure; retries every 10 min."""
+    async def resolve_chats(self, retry_sec=600, notify=True):
+        """WATCH_CHATS by id, @username, or part of a dialog title. Never exits on failure; retries every 10 min.
+
+        A fresh login session knows no chats yet, so an id or name is matched against the account's own dialog list
+        (all of it, archived included), not only through get_entity. When a room is still missing, one Telegram note
+        lists the account's group/channel names that look closest, so the user can say which room is meant."""
         pending = list(self.cfg['chats'])
+        noted = False
         while pending:
             left, dialogs = [], None
             for raw in pending:
-                name = raw.lstrip('@')
-                try:
-                    ent = await self.client.get_entity(int(name) if name.lstrip('-').isdigit() else name)
-                    pid = self.utils.get_peer_id(ent)
-                    self.ids[pid] = str(getattr(ent, 'title', None) or getattr(ent, 'username', None) or raw)
-                    log(f'방 감시 시작: {self.ids[pid]} (id={pid})')
-                    continue
-                except Exception:
-                    pass
+                name = raw.strip().lstrip('@')
                 try:
                     if dialogs is None:
-                        dialogs = await self.client.get_dialogs(limit=300)
-                    needle = raw.lower()
-                    matched = [d for d in dialogs if needle in str(getattr(d, 'name', '') or '').lower()]
-                    for d in matched:
-                        pid = self.utils.get_peer_id(d.entity)
-                        self.ids[pid] = str(d.name or raw)
-                        log(f'방 감시 시작(제목 일치): {d.name} (id={pid})')
-                    if not matched:
-                        log(f"'{raw}' 방을 찾지 못함 ({max(1, retry_sec // 60)}분 뒤 다시 찾음)")
-                        left.append(raw)
+                        dialogs = list(await self.client.get_dialogs(limit=None))
+                    matched = match_dialogs(raw, dialogs, self.utils)
                 except Exception as e:
-                    log(f"'{raw}' 확인 실패 ({max(1, retry_sec // 60)}분 뒤 다시 찾음): {type(e).__name__}")
+                    log(f"대화 목록 확인 실패: {type(e).__name__}")
+                    matched = []
+                if not matched:
+                    try:
+                        ent = await self.client.get_entity(int(name) if name.lstrip('-').isdigit() else name)
+                        matched = [(self.utils.get_peer_id(ent),
+                                    str(getattr(ent, 'title', None) or getattr(ent, 'username', None) or raw))]
+                    except Exception:
+                        pass
+                for pid, title in matched:
+                    self.ids[pid] = title
+                    log(f'방 감시 시작: {title} (id={pid})')
+                if not matched:
+                    log(f"'{raw}' 방을 찾지 못함 ({max(1, retry_sec // 60)}분 뒤 다시 찾음)")
                     left.append(raw)
             pending = left
             write_state(rooms=sorted(self.ids.values()), roomsMissing=pending, at=now_ms())
+            if pending and notify and not noted:
+                noted = True
+                await self.note_missing(pending, dialogs or [])
             if pending:
                 await asyncio.sleep(retry_sec)
+
+    async def note_missing(self, missing, dialogs):
+        lines = room_candidates(missing, dialogs)
+        text = ('⚠️ 수호랑 감시 방을 아직 못 찾았습니다 · 찾는 이름: ' + html.escape(', '.join(missing)) + '\n'
+                + ('이 계정이 들어가 있는 단체방·채널 중 비슷한 곳:\n' + '\n'.join('· ' + html.escape(x) for x in lines)
+                   if lines else '이 계정이 들어가 있는 단체방·채널이 없습니다. 수호랑 방에 들어가 있는 계정으로 로그인했는지 확인해 주세요.')
+                + '\n방을 고르려면 서버에서: python3 ' + SCRIPT + ' --room')
+        try:
+            await asyncio.get_running_loop().run_in_executor(None, send_text, self.cfg, text, self.post)
+        except Exception as e:
+            log(f'방 후보 알림 전송 실패: {type(e).__name__}')
 
     async def on_message(self, event):
         try:
@@ -396,10 +464,12 @@ async def run(login_mode=False):
         await interactive_login(client)  # phone, login code, 2-step password if set: typed here on the server only
         w = Watcher(cfg, client, utils)
         try:
-            await asyncio.wait_for(w.resolve_chats(retry_sec=1), timeout=10)
+            await asyncio.wait_for(w.resolve_chats(retry_sec=1, notify=False), timeout=20)
         except asyncio.TimeoutError:
             pass
         print('로그인 완료 · 감시 방:', ', '.join(w.ids.values()) or '아직 못 찾음 (서비스가 10분마다 다시 찾습니다)', flush=True)
+        if not w.ids:
+            print('방 고르기: sudo python3 ' + SCRIPT + ' --room', flush=True)
         await client.disconnect()
         return
     await client.connect()
@@ -632,6 +702,65 @@ def setup():
     print('\n설정 완료. 텔레그램에 "✅ 수호랑 채팅 전달 연결됨" 메시지가 오면 정상입니다.', flush=True)
 
 
+PICK_FILE = os.path.join(DATA, 'watch-room-pick.json')
+
+
+async def pick_room(ask=input):
+    """Runs as signallab: lists the account's groups/channels and writes the chosen peer id to PICK_FILE."""
+    from telethon import TelegramClient, utils
+    cfg = load_config()
+    client = TelegramClient(SESSION, cfg['apiId'], cfg['apiHash'])
+    await client.connect()
+    if not await client.is_user_authorized():
+        await client.disconnect()
+        sys.exit('텔레그램 로그인이 먼저 필요합니다: sudo python3 ' + SCRIPT + ' --setup')
+    dialogs = [d for d in await client.get_dialogs(limit=None) if getattr(d, 'is_group', False) or getattr(d, 'is_channel', False)]
+    await client.disconnect()
+    order = room_candidates(cfg['chats'] or ['수호랑'], dialogs, limit=len(dialogs) or 1)
+    rooms = []
+    for title in order:
+        for d in dialogs:
+            if str(getattr(d, 'name', '') or '').strip() == title:
+                rooms.append((utils.get_peer_id(d.entity), title))
+                break
+    if not rooms:
+        sys.exit('이 계정이 들어가 있는 단체방·채널이 없습니다.')
+    for i, (_, title) in enumerate(rooms[:40], 1):
+        print(f'{i:>2}. {title}')
+    while True:
+        raw = ask('수호랑 채팅이 올라오는 방 번호: ').strip()
+        if raw.isdigit() and 1 <= int(raw) <= min(len(rooms), 40):
+            break
+        print('목록의 번호를 넣어 주세요.')
+    pid, title = rooms[int(raw) - 1]
+    with open(PICK_FILE, 'w', encoding='utf-8') as f:
+        json.dump({'id': pid, 'title': title}, f, ensure_ascii=False)
+
+
+def choose_room():
+    """Root: pick the watched room from the logged-in account's list, save WATCH_CHATS as its id, restart the forwarder only."""
+    if os.geteuid() != 0:
+        sys.exit('root로 실행해 주세요: sudo python3 ' + SCRIPT + ' --room')
+    subprocess.run(['systemctl', 'stop', SERVICE], check=False)
+    try:
+        os.remove(PICK_FILE)
+    except FileNotFoundError:
+        pass
+    subprocess.run(['sudo', '-u', 'signallab', 'env', f'SIGNAL_LAB_DATA_DIR={DATA}', os.path.join(VENV, 'bin', 'python'),
+                    SCRIPT, '--pick-room'])
+    try:
+        with open(PICK_FILE, encoding='utf-8') as f:
+            pick = json.load(f)
+        os.remove(PICK_FILE)
+    except (FileNotFoundError, ValueError):
+        subprocess.run(['systemctl', 'start', SERVICE], check=False)
+        sys.exit('방을 고르지 않았습니다. 감시 방은 그대로입니다.')
+    set_env_line(ENV_FILE, 'WATCH_CHATS', str(pick['id']))
+    shutil.chown(ENV_FILE, 'signallab', 'signallab')
+    subprocess.run(['systemctl', 'restart', SERVICE], check=False)
+    print(f"감시 방을 '{pick['title']}' 으로 바꿨습니다. 텔레그램에 \"✅ 수호랑 채팅 전달 연결됨\" 이 다시 오면 정상입니다.", flush=True)
+
+
 def test_send():
     cfg = load_config()
     miss = missing_settings(cfg, need_login=False)
@@ -647,5 +776,9 @@ if __name__ == '__main__':
         setup()
     elif arg == '--test':
         test_send()
+    elif arg == '--room':
+        choose_room()
+    elif arg == '--pick-room':
+        asyncio.run(pick_room())
     else:
         asyncio.run(run(login_mode=(arg == '--login')))

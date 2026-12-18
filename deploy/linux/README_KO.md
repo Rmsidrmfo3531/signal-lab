@@ -54,6 +54,8 @@ python3 /opt/signallab/app/deploy/linux/copy_listener.py --setup
 텔레그램에 "✅ 수호랑 채팅 전달 연결됨" 메시지가 오면 정상입니다. 상태: `journalctl -u signal-lab-copy -n 20 --no-pager`.
 봇 시험만: `python3 /opt/signallab/app/deploy/linux/copy_listener.py --test`. 이후 이 파일이 업데이트되면 1분 안에 스스로 새 코드로 다시 시작합니다.
 
+감시 방을 못 찾으면 텔레그램에 "⚠️ 수호랑 감시 방을 아직 못 찾았습니다"와 비슷한 방 목록이 한 번 옵니다. 방 고르기: `python3 /opt/signallab/app/deploy/linux/copy_listener.py --room` (root, 번호로 고르면 감시 방을 저장하고 전달 서비스만 다시 시작).
+
 ## 급변 알림(공습경보) 수신 (2026-11-24, BingX와 함께 제거됨)
 카피 수신 서비스(`signal-lab-copy`)가 텔레그램 봇 `@ggangalt2_bot`의 공습경보도 함께 받아 서버로 보냅니다(테스트넷 단타·기록용).
 자동 업데이트는 서버(`signal-lab`)만 다시 시작하고 수신 서비스는 다시 시작하지 않으므로, 이 기능이 처음 들어온 뒤 한 번만 아래를 실행합니다.
