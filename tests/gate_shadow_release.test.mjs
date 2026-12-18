@@ -61,7 +61,7 @@ test('Gate paper comparison — identical inputs yield A, C50, D with distinct e
  assert.deepEqual(books.map(b=>b.capitalUSD),[capitalUSD,capitalUSD,capitalUSD]);
  assert.equal(s.books.C50.open.find(p=>p.symbol==='T121USDT').isTail,true);
  const html=shadowComparisonHTML(s,state.at);
- assert.match(html,/9,200,000/);assert.match(html,/우선 검증/);assert.match(html,/T151USDT/);
+ assert.match(html,/9,200,000/);assert.match(html,/우선 검증/);assert.doesNotMatch(html,/T151USDT/);assert.match(shadowComparisonHTML(s,state.at,{id:'D'}),/T151USDT/);
  assert.equal(shadowComparisonHTML({enabled:false}),'');
  assert.deepEqual(fs.readdirSync(dir),[GATE_UNIVERSE_SHADOW_FILE]);
  const next=run({capitalUSD:100,startFx:null});
@@ -116,4 +116,41 @@ test('a burst in the expansion group can displace an A signal and is attributed 
  assert.equal(A.openCount,1);assert.equal(C50.openCount,2);
  assert.equal(D.openCount,2);assert.equal(D.missedBase.byScan,1);
  assert.equal(D.missedBase.bySlot,0);
+});
+
+test('Gate comparison uses paper components with no close actions, distinct tabs and its own monthly view',async()=>{
+ const {runner,state}=await seeded(null);
+ const before=JSON.stringify(runner.store);
+ const s=runner.status({historyBook:'C50'});
+ assert.equal(JSON.stringify(runner.store),before);
+ assert.ok(s.books.C50.open[0].qty>0);
+ assert.equal(s.books.C50.open[0].holdCapAt,s.books.C50.open[0].openedAt+360*60000);
+ s.startedAt=Date.UTC(2026,10,4);
+ const html=shadowComparisonHTML(s,state.at,{month:'2026-11'});
+ assert.equal(html.match(/data-gu-book=/g).length,3);
+ assert.match(html,/data-gu-book="C50" aria-pressed="true"/);
+ for(const part of ['tn-metrics','tn-scalp-card','거래소 호가 중간값','A 대비 총손익 차이','gateCompareClosed','data-cal-ym="2026-11"','T121USDT'])assert.ok(html.includes(part),part);
+ assert.doesNotMatch(html,/data-gate-paper-close|data-testnet-close|T151USDT|NaN|undefined/);
+ const base=shadowComparisonHTML(s,state.at,{id:'A'});
+ assert.match(base,/data-cal-ym="2026-12"/);
+ assert.doesNotMatch(base,/T121USDT|T151USDT/);
+});
+
+test('only the selected book expands to 500 closed trades, counts use the daily ledger across pages',async()=>{
+ const {runner,state}=await seeded(null);
+ for(const b of Object.values(runner.store.books)){
+  b.closed=Array.from({length:501},(_,i)=>({symbol:'COIN'+i+'USDT',netUSD:1,openedAt:state.at-60000,closedAt:state.at,steps:1,direction:'SHORT',reason:'TP'}));
+  b.trades=b.wins=501;
+  b.byDay['2026-12-18']={wins:501,trades:501,netUSD:501};
+ }
+ const lengths=s=>Object.values(s.books).map(b=>b.recentClosed.length);
+ assert.deepEqual(lengths(runner.status()),[20,20,20]);
+ assert.deepEqual(lengths(runner.status({historyBook:'unknown'})),[20,20,20]);
+ const s=runner.status({historyBook:'C50'});
+ assert.deepEqual(lengths(s),[20,500,20]);
+ const html=shadowComparisonHTML(s,state.at,{page:1});
+ assert.match(html,/501승 0패/);
+ assert.match(html,/COIN490USDT/);
+ assert.doesNotMatch(html,/COIN500USDT|NaN|undefined/);
+ assert.match(html,/2 \/ 50쪽/);
 });

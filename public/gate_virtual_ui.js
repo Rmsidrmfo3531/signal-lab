@@ -20,7 +20,7 @@ const cls=v=>!fin(v)?'':Number(v)>0?'paper-profit':Number(v)<0?'paper-loss':'';
 const side=d=>d==='LONG'?'<span class="paper-long">롱</span>':d==='SHORT'?'<span class="paper-short">숏</span>':esc(d);
 const kst=t=>fin(t)?new Date(Number(t)+9*3600000).toISOString().slice(5,16).replace('T',' '):'—';
 const kstDay=t=>new Date(Number(t)+9*3600000).toISOString().slice(0,10);
-const REASON_KO={TP:'익절',RUNNER_TRAIL:'러너 트레일링',RUNNER_BREAKEVEN:'러너 본전',RUNNER_TIME:'러너 시간 종료',RUNNER_MAX_HOLD:'최대 보유 시간',
+const REASON_KO={TP_BELOW_MIN_REMAINDER:'최소 수량 미달 · 전량 익절',TP:'익절',RUNNER_TRAIL:'러너 트레일링',RUNNER_BREAKEVEN:'러너 본전',RUNNER_TIME:'러너 시간 종료',RUNNER_MAX_HOLD:'최대 보유 시간',
  MAX_HOLD:'최대 보유 시간',FINAL_LINE:'최종 손절선',EMERGENCY_ROE_STOP:'비상 손절',MANUAL_CLOSE:'수동 전량 청산',OPEN:'보유 중'};
 const ERROR_KO={FX_UNAVAILABLE:'환율을 읽지 못해 시작을 기다리는 중'};
 
@@ -34,15 +34,18 @@ export function paperSummaryHTML(s,{now=Date.now()}={}){
  const today=kstDay(now);
  const rec=Array.isArray(r?.recent)?r.recent:[];
  const todays=rec.filter(t=>fin(t.exitAt)&&kstDay(t.exitAt)===today);
- const tw=todays.filter(t=>t.pnlUSD>0).length,tNet=todays.reduce((a,t)=>a+(Number(t.pnlUSD)||0),0);
+ const todayCount=r?.todayTotals?.trades??todays.length;
+ const tw=r?.todayTotals?.wins??todays.filter(t=>t.pnlUSD>0).length;
+ const tNet=r?.todayTotals?.netUSD??todays.reduce((a,t)=>a+(Number(t.pnlUSD)||0),0);
  // Start: the rate that fixed ₩10,000,000 in dollars. Now: the latest rate every won figure on the page uses.
  const fx=s.fx?`시작 환율 1달러 ${Number(s.fx.rate).toLocaleString('ko-KR')}원`:'';
  const lf=s.fxLive??s.fx,fxNow=lf?`1달러 ${Number(lf.rate).toLocaleString('ko-KR')}원 · ${esc(lf.source)} · ${esc(kst(lf.at))} 기준${s.fxLive?(['open.er-api.com','frankfurter.app'].includes(lf.source)?' (하루 1번 바뀌는 기준 환율)':''):' (시작 환율)'}`:'';
  const pf=fin(r?.profitFactor)?Number(r.profitFactor).toFixed(2):r?.wins?'∞':'—';
  const trades=Number(r?.trades)||0,realUSD=fin(r?.realizedUSD)?Number(r.realizedUSD):null;
  const realKRW=fin(r?.realizedKRW)?Number(r.realizedKRW):(realUSD!==null&&fin(lf?.rate)?realUSD*Number(lf.rate):null);
- const avgTradeUSD=trades>0&&realUSD!==null?realUSD/trades:null;
- const avgTradeKRW=trades>0&&realKRW!==null?realKRW/trades:null;
+ const closedUSD=fin(r?.closedNetUSD)?Number(r.closedNetUSD):realUSD;
+ const avgTradeUSD=trades>0&&closedUSD!==null?closedUSD/trades:null;
+ const avgTradeKRW=s?.comparison&&fin(avgTradeUSD)?avgTradeUSD*lf.rate:trades>0&&realKRW!==null?realKRW/trades:null;
  let avgSplit='';
  if(trades>0&&rec.length>=trades){
   const wRows=rec.filter(t=>Number(t.pnlUSD)>0),lRows=rec.filter(t=>Number(t.pnlUSD)<0);
@@ -52,7 +55,7 @@ export function paperSummaryHTML(s,{now=Date.now()}={}){
   avgSplit=bits.join(' · ');
  }
  const kstDayNum=t=>Math.floor((Number(t)+9*3600000)/86400000);
- const dayCount=Array.isArray(r?.days)&&r.days.length?r.days.length:(trades>0&&fin(s.startedAt)?Math.max(1,kstDayNum(now)-kstDayNum(s.startedAt)+1):0);
+ const dayCount=s?.comparison?Math.max(1,kstDayNum(now)-kstDayNum(s.startedAt)+1):Array.isArray(r?.days)&&r.days.length?r.days.length:(trades>0&&fin(s.startedAt)?Math.max(1,kstDayNum(now)-kstDayNum(s.startedAt)+1):0);
  const avgDayUSD=dayCount>0&&realUSD!==null?realUSD/dayCount:null;
  const avgDayKRW=dayCount>0&&realKRW!==null?realKRW/dayCount:null;
  const avgTradeSub=[avgTradeKRW!==null?wonSigned(avgTradeKRW):'',avgSplit].filter(Boolean).join(' · ');
@@ -60,7 +63,7 @@ export function paperSummaryHTML(s,{now=Date.now()}={}){
  return `<div><span>누적 실현 손익 (수수료 반영)</span><strong class="${cls(r?.realizedUSD)}">${r?money(r.realizedUSD):'—'}</strong><small>${r&&fin(r.realizedKRW)?wonSigned(r.realizedKRW):''}</small></div>
  <div><span>미실현 손익 합계</span><strong class="${cls(r?.unrealizedUSD)}">${r?money(r.unrealizedUSD):'—'}</strong><small>보유 ${esc(r?.positions?.length??0)}건</small></div>
  <div><span>총 손익 (실현+미실현)</span><strong class="${cls(r?.pnlUSD)}">${r?money(r.pnlUSD):'—'}</strong><small>${r?`${wonSigned(r.pnlKRW)} · ${fin(r.pnlPct)?(r.pnlPct>=0?'+':'')+Number(r.pnlPct).toFixed(2)+'%':''}`:''}</small></div>
- <div><span>오늘 매매 (KST 00~24시)</span><strong>${esc(todays.length)}건</strong><small>${tw}승 ${todays.length-tw}패${todays.length?` · <b class="${cls(tNet)}">${money(tNet)}</b>`:''}</small></div>
+ <div><span>오늘 매매 (KST 00~24시)</span><strong>${esc(todayCount)}건</strong><small>${tw}승 ${todayCount-tw}패${todayCount||tNet?` · <b class="${cls(tNet)}">${money(tNet)}</b>`:''}</small></div>
  <div><span>거래</span><strong>${esc(r?.trades??0)}건</strong><small>${esc(r?.wins??0)}승 ${esc((r?.trades??0)-(r?.wins??0))}패</small></div>
  <div><span>승률</span><strong>${fin(r?.winRate)?Number(r.winRate).toFixed(1)+'%':'—'}</strong></div>
  <div><span>PF</span><strong>${pf}</strong></div>
@@ -68,9 +71,9 @@ export function paperSummaryHTML(s,{now=Date.now()}={}){
  <div><span>일 평균 손익</span><strong class="${cls(avgDayUSD)}">${money(avgDayUSD)}</strong><small>${avgDaySub}</small></div>
  <div><span>시작 잔고</span><strong>${won(s.capitalKRW)}</strong><small>${usd(s.capitalUSD)} · ${fx}</small></div>
  <div><span>현재 잔고 (가상)</span><strong>${r?usd(r.equityUSD):'—'}</strong><small>${r?won(r.equityKRW):'계산 중'}</small></div>
- <div><span>진입 크기 기준 (${r?.compound===false?'고정':'복리'})</span><strong>${r&&fin(r.sizingUSD)?usd(r.sizingUSD):'—'}</strong><small>${r?.compound===false?'시작 잔고 고정':'시작 잔고 + 실현 손익'}</small></div>
- <div><span>원화 환율 (실시간)</span><strong>${lf?Number(lf.rate).toLocaleString('ko-KR')+'원':'—'}</strong><small>${fxNow}</small></div>
- <div><span>최대 낙폭</span><strong class="${cls(r?.maxDrawdownUSD)}">${fin(r?.maxDrawdownPct)?Number(r.maxDrawdownPct).toFixed(2)+'%':'—'}</strong><small>${r?money(r.maxDrawdownUSD):''}</small></div>`;
+ <div><span>진입 크기 기준 (${r?.compound===false?'고정':'복리'})</span><strong>${r&&fin(r.sizingUSD)?usd(r.sizingUSD):'—'}</strong><small>${s.comparison?'보유 손익 포함 순자산':r?.compound===false?'시작 잔고 고정':'시작 잔고 + 실현 손익'}</small></div>
+ <div><span>원화 환율 (${s.comparison?'시작 시 고정':'실시간'})</span><strong>${lf?Number(lf.rate).toLocaleString('ko-KR')+'원':'—'}</strong><small>${fxNow}</small></div>
+ <div><span>최대 낙폭</span><strong class="${cls(r?.maxDrawdownUSD)}">${fin(r?.maxDrawdownPct)?Number(r.maxDrawdownPct).toFixed(2)+'%':'—'}</strong><small>${s.comparison?'보유 손익 포함':r?money(r.maxDrawdownUSD):''}</small></div>`;
 }
 
 function cardHTML(t,{open=false}={}){
@@ -87,7 +90,7 @@ function cardHTML(t,{open=false}={}){
 }
 
 /** One open paper position as the testnet 보유 중 card (scalpPositionCardHTML, no testnet close button) with a paper-only 전량 청산. */
-export function paperOpenCardHTML(t,{busy=false}={}){
+export function paperOpenCardHTML(t,{busy=false,readOnly=false}={}){
  if(!fin(t.averageEntryPrice))return cardHTML(t,{open:true});
  const p={symbol:t.symbol,direction:t.direction,kind:t.kind,trigger:'SCAN',leverage:t.leverage,management:'TRADER_LADDER',status:'OPEN',size:t.quantity,
   evidence:t.evidence,scalpScore:t.scalpScore||(fin(t.score)?{score:t.score,grade:t.grade}:null),
@@ -95,7 +98,7 @@ export function paperOpenCardHTML(t,{busy=false}={}){
   ladderView:{tpPrice:t.tpPrice,tpNetPct:t.tpNetPct,nextAdd:fin(t.nextAddPrice)?{price:t.nextAddPrice,...(t.nextAddZone?{zone:t.nextAddZone}:{})}:null,
    runner:t.runner?{bePrice:t.runner.bePrice,peakPrice:t.runner.peakPrice,trailPct:t.runner.trailPct}:null,
    finalLinePrice:t.linePrice,finalLineRoePct:t.lineRoePct,addWaitUntil:t.addWaitUntil??null},
-  details:{firstEntryPrice:t.firstEntryPrice,averageEntryPrice:t.averageEntryPrice,currentPrice:t.currentPrice,currentPriceSource:fin(t.liveAt)?'PAPER_LIVE':'PAPER_BAR',
+  details:{firstEntryPrice:t.firstEntryPrice,averageEntryPrice:t.averageEntryPrice,currentPrice:t.currentPrice,currentPriceSource:readOnly?'VENUE_BOOK':fin(t.liveAt)?'PAPER_LIVE':'PAPER_BAR',
    asset:String(t.symbol||'').replace(/USDT$/,''),quantity:{base:t.quantity},
    unrealized:fin(t.unrealizedUSD)?{usd:t.unrealizedUSD,pct:t.unrealizedPct,source:'PAPER'}:null,
    margin:fin(t.openMarginUSD)?{usd:t.openMarginUSD,source:'PAPER'}:null,
@@ -104,7 +107,9 @@ export function paperOpenCardHTML(t,{busy=false}={}){
  const card=scalpPositionCardHTML(p,{allowClose:false,venueLabel:'Gate 가상',footer:false});
  const pending=fin(t.closeRequestedAt);
  const cross=t.liveCross&&CROSS_KO[t.liveCross]?`<p class="live-line live-warn-text gp-cross">${esc(crossText(t))}</p>`:'';
- const btn=`${cross}<div class="tn-close-actions gp-foot"><small class="muted">진입 ${esc(when(t.at))} · ${esc(held(t.at,Date.now()))}째${fin(t.feeUSD)?` · 수수료 ${usd(t.feeUSD)}`:''}</small><button type="button" class="outline-btn small danger-btn" data-gate-paper-close="${esc(t.key)}" data-symbol="${esc(t.symbol)}" data-direction="${esc(t.direction)}"${pending||busy?' disabled':''}>${pending?'청산 예약됨 · 다음 5초 확인':busy?'청산 요청 중…':'전량 청산'}</button></div>`;
+ const action=readOnly?'':`<button type="button" class="outline-btn small danger-btn" data-gate-paper-close="${esc(t.key)}" data-symbol="${esc(t.symbol)}" data-direction="${esc(t.direction)}"${pending||busy?' disabled':''}>${pending?'청산 예약됨 · 다음 5초 확인':busy?'청산 요청 중…':'전량 청산'}</button>`;
+ const status=t.quotePending?'<small class="live-warn-text">호가 확인 대기</small>':'';
+ const btn=`${cross}<div class="tn-close-actions gp-foot"><small class="muted">진입 ${esc(when(t.at))} · ${esc(held(t.at,Date.now()))}째${fin(t.feeUSD)?` · 수수료 ${usd(t.feeUSD)}`:''}</small>${status}${action}</div>`;
  return card.replace(/\s*<\/article>\s*$/,`\n ${btn}\n </article>`);
 }
 
@@ -180,10 +185,10 @@ export function paperClosedHTML(closed,{page=gpPage}={}){
 }
 
 /** 보유 중 (its own box so the live marks redraw only it). */
-export function paperOpenHTML(r){
+export function paperOpenHTML(r,{readOnly=false}={}){
  const pos=r?.positions||[],lv=r?.live;
- const liveNote=pos.length?(lv?`<span class="gp-live on">● 실시간 시세 · ${LIVE_MS/1000}초마다 · ${esc(new Date(Number(lv.at)).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour12:false}))}</span>`:'<span class="gp-live">실시간 시세 대기 · 5분봉 기준 값</span>'):'';
- return `<h4>보유 중 <small>${esc(pos.length)}개 · 가상</small> ${liveNote}</h4><div class="paper-grid live-grid">${pos.length?pos.map(t=>paperOpenCardHTML(t,{busy:closeBusy.has(t.key)})).join(''):'<p class="empty-small">보유 중인 가상 포지션이 없습니다. 단타 진입을 기다리는 중입니다.</p>'}</div>`;
+ const liveNote=pos.length?(readOnly?'<span class="gp-live">공개 호가 기준 · 15초마다 점검</span>':lv?`<span class="gp-live on">● 실시간 시세 · ${LIVE_MS/1000}초마다 · ${esc(new Date(Number(lv.at)).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour12:false}))}</span>`:'<span class="gp-live">실시간 시세 대기 · 5분봉 기준 값</span>'):'';
+ return `<h4>보유 중 <small>${esc(pos.length)}개 · 가상</small> ${liveNote}</h4><div class="paper-grid live-grid">${pos.length?pos.map(t=>paperOpenCardHTML(t,{busy:closeBusy.has(t.key),readOnly})).join(''):'<p class="empty-small">보유 중인 가상 포지션이 없습니다. 단타 진입을 기다리는 중입니다.</p>'}</div>`;
 }
 
 /** 가상 매매 진입 실패·건너뜀 사유 요약 및 최근 종목 목록 (사유 클릭 시 설명 툴팁). */
@@ -198,28 +203,40 @@ export function paperSkipsHTML(r){
  return `<h4>진입 실패·건너뜀 <small>최근 ${esc(skips.length)}건 · 사유를 누르면 설명</small></h4>${pills}${list}`;
 }
 
+function paperLimitHTML(s,now=Date.now()){
+ const r=s?.result;
+ // 하루 손실 한도 line (the testnet 공동 한도 line), the real account's way (Sung 2026-12-16 "실계좌처럼 맞춰"): today's closed loss
+ // against 10% of the day's highest paper balance, as the replay decides it (result.dayLimit); older results fall back to the start capital.
+ const today=kstDay(now),dl=r?.dayLimit&&r.dayLimit.day===today?r.dayLimit:null,todayPnl=(r?.days||[]).find(d=>d.day===today)?.pnlUSD;
+ const stopPct=fin(r?.dayStopPct)?Number(r.dayStopPct):10,limit=dl?dl.limitUSD:fin(s?.capitalUSD)?s.capitalUSD*stopPct/100:null;
+ const todayLoss=dl?dl.lossUSD:fin(todayPnl)&&todayPnl<0?-todayPnl:0;
+ const stopped=dl?Boolean(dl.stopped):(r?.stopDays||[]).includes(today);
+ const basis=dl?`기준: 오늘 가장 높았던 가상 잔고 ${usd(dl.baseUSD)} · 실계좌와 같은 방식(실현 손실 기준)`:`기준 자본 ${usd(s?.capitalUSD)} (${won(s?.capitalKRW)})`;
+ return s?.startedAt?`<div class="copy-mode tn-budget gp-limit" role="status"><b>하루 손실 한도 · 오늘 손실 ${usd(todayLoss)} / 한도 ${usd(limit)} (${esc(stopPct)}%)</b>${stopped?' · <span class="live-warn-text">오늘 한도 도달 · 새 진입 멈춤</span>':''} <span class="muted">${basis}${r?.stopDays?.length?` · 한도 정지일 ${esc(r.stopDays.join(', '))}`:''}</span></div>`:'';
+}
+
+function paperHistoryHTML(s,{id='gatePaperClosed',page=gpPage,now=Date.now(),selectedMonth}={}){
+ const r=s?.result,closed=r?.recent||[],today=kstDay(now);
+ const byDay={};for(const d of r?.days||[])if(fin(d.pnlUSD))byDay[d.day]=d.pnlUSD;
+ const subtitle=s?.comparison?'가상 비교 · 수수료 포함 · 펀딩 제외 · 달러':'가상 · 수수료·펀딩 모형 포함 · 달러';
+ const cal=s?.startedAt?pnlCalendarHTML({byDay,at:r?.asOf??s.lastRunAt,since:s.startedAt,availableSince:s.startedAt},{subtitle,now,selectedMonth}):'';
+ const todayCount=r?.todayTotals?.trades??closed.filter(t=>fin(t.exitAt)&&kstDay(t.exitAt)===today).length;
+ const truncated=closed.length<r?.trades?` · 최근 ${closed.length}건 표시`:'';
+ return `<div class="paper-section gp-split${cal?'':' gp-split-solo'}">${cal?`<div class="gp-cal">${cal}</div>`:''}<div class="gp-closed"><h4>종료된 거래 <small>오늘 ${esc(todayCount)}건(KST) · 총 ${esc(r?.trades??closed.length)}건${truncated}</small></h4><div class="live-closed-list tn-closed" id="${id}">${paperClosedHTML(closed,{page})}</div></div></div>`;
+}
+
 /** The whole page body after the summary. */
 export function paperBodyHTML(s){
  if(s!==undefined)lastStatus=s;
  const r=s?.result;
  const sig=r?.signals?`신호 ${esc(r.signals.logged)}개 중 조건 통과 ${esc(r.signals.selected)}개${r.signals.waiting?` · 다음 봉 대기 ${esc(r.signals.waiting)}`:''}${r.signals.missingBars?` · 시세 없음 ${esc(r.signals.missingBars)}`:''}`:'';
- const pos=r?.positions||[],closed=r?.recent||[];
- const byDay={};for(const d of r?.days||[])if(fin(d.pnlUSD))byDay[d.day]=d.pnlUSD;
- const cal=s?.startedAt?pnlCalendarHTML({byDay,at:r?.asOf??s.lastRunAt,since:s.startedAt,availableSince:s.startedAt},{subtitle:'가상 · 수수료·펀딩 모형 포함 · 달러'}):'';
- // 하루 손실 한도 line (the testnet 공동 한도 line), the real account's way (Sung 2026-12-16 "실계좌처럼 맞춰"): today's closed loss
- // against 10% of the day's highest paper balance, as the replay decides it (result.dayLimit); older results fall back to the start capital.
- const today=kstDay(Date.now()),dl=r?.dayLimit&&r.dayLimit.day===today?r.dayLimit:null,todayPnl=(r?.days||[]).find(d=>d.day===today)?.pnlUSD;
- const stopPct=fin(r?.dayStopPct)?Number(r.dayStopPct):10,limit=dl?dl.limitUSD:fin(s?.capitalUSD)?s.capitalUSD*stopPct/100:null;
- const todayLoss=dl?dl.lossUSD:fin(todayPnl)&&todayPnl<0?-todayPnl:0;
- const stopped=dl?Boolean(dl.stopped):(r?.stopDays||[]).includes(today);
- const basis=dl?`기준: 오늘 가장 높았던 가상 잔고 ${usd(dl.baseUSD)} · 실계좌와 같은 방식(실현 손실 기준)`:`기준 자본 ${usd(s?.capitalUSD)} (${won(s?.capitalKRW)})`;
- const limitLine=s?.startedAt?`<div class="copy-mode tn-budget gp-limit" role="status"><b>하루 손실 한도 · 오늘 손실 ${usd(todayLoss)} / 한도 ${usd(limit)} (${esc(stopPct)}%)</b>${stopped?' · <span class="live-warn-text">오늘 한도 도달 · 새 진입 멈춤</span>':''} <span class="muted">${basis}${r?.stopDays?.length?` · 한도 정지일 ${esc(r.stopDays.join(', '))}`:''}</span></div>`:'';
+ const limitLine=paperLimitHTML(s);
  const on=s?.enabled&&s?.startedAt&&!s?.error;
  const chip=`<span class="copy-chip gp-scan${on?' on':''}">${on?'● 5초마다 판단 중':!s?.enabled?'꺼짐 (GATE_PAPER=off)':esc(ERROR_KO[s?.error]||(s?.startedAt?'갱신 실패':'시작 준비 중'))}</span>`;
  const scanLine=`<div class="copy-mode tn-budget gp-scanline" role="status">${chip} <span class="muted">가상 · 실제 주문 없음</span>${s?.lastRunAt?` · 마지막 갱신 <b>${esc(when(s.lastRunAt))}</b>`:''}${sig?` · ${sig}`:''}${s?.startedAt?` <span class="muted">· 시작 ${esc(when(s.startedAt))}</span>`:''}${r?.combo?` · <span class="copy-chip gp-combo" title="${esc(r.combo.detail||'')}">${esc(r.combo.label)} · ${esc(when(r.combo.from))}부터 진입</span>`:''}${r?.liveAdds?` · <span class="copy-chip gp-combo gp-liveadds" title="${esc(r.liveAdds.detail||'')}">${esc(r.liveAdds.label)} · ${esc(when(r.liveAdds.from))}부터 진입</span>`:''}${s?.error&&s?.startedAt?` · <span class="live-warn-text">갱신 실패 ${esc(s.error)}</span>`:''}</div>`;
  return `${limitLine}${scanLine}
  <div class="paper-section" id="gatePaperOpen">${paperOpenHTML(r)}</div>
- <div class="paper-section gp-split${cal?'':' gp-split-solo'}">${cal?`<div class="gp-cal">${cal}</div>`:''}<div class="gp-closed"><h4>종료된 거래 <small>오늘 ${esc(closed.filter(t=>fin(t.exitAt)&&kstDay(t.exitAt)===today).length)}건(KST) · 총 ${esc(r?.trades??closed.length)}건</small></h4><div class="live-closed-list tn-closed" id="gatePaperClosed">${paperClosedHTML(closed)}</div></div></div>
+ ${paperHistoryHTML(s)}
  <div class="paper-section" id="gatePaperSkips">${paperSkipsHTML(r)}</div>
  <details class="paper-settings-fold"><summary>설명 · 실계좌와 분리</summary>
  <p class="section-note"><strong>실제 주문은 나가지 않습니다.</strong> API 키를 쓰지 않고, 실계좌 잔고·포지션·손익·하루 손실 한도와 섞이지 않습니다. 기록은 서버의 별도 파일에만 남습니다. 진입·추매·일부 청산·청산은 텔레그램 매매 알림 채팅에 <strong>🧪 [가상 Gate]</strong> 표시로 옵니다. 보유 중인 가상 포지션이 있으면 실계좌처럼 1분마다 요약도 따로 옵니다.</p>
@@ -229,46 +246,153 @@ export function paperBodyHTML(s){
 }
 
 const $=id=>document.getElementById(id);
-// A separate, read-only experiment. All three ledgers use the same fixed KRW conversion.
-export function shadowComparisonHTML(s,now=Date.now()){
- if(!s?.enabled)return '';
- const fx=Number(s.startFx?.rate);
- if(!s.books||!(fx>0)){
-  const state={FX_PENDING:'시작 환율 확인 중',INIT_FAILED:'장부를 불러오지 못했습니다. 기존 기록은 보존됩니다.'};
-  return '<h4>종목 범위 비교 · 가상 전용</h4><p class="section-note">'+esc(state[s.reason]||'독립 가상장부 준비 중')+'</p>';
- }
- const rows=[['A','기준','상위 120위'],['C50','우선 검증','121~200위 중 24시간 거래대금 50만 USDT 이상 추가'],['D','전체 확장','상위 200위']];
- const when=s.lastScanAt?esc(kst(s.lastScanAt))+' KST':'첫 5분봉 대기';
- const msg=!s.ok?'저장 오류':s.error?'시세 재확인 중':s.lastScanAt&&now-s.lastScanAt>650000?'스캔 지연':s.lastScan?.failed||s.lastScan?.staleBars?'일부 시세 누락':'';
- const metric=(title,value)=>'<div><dt>'+title+'</dt><dd>'+value+'</dd></div>';
- const signed=v=>'<span class="'+cls(v)+'">'+wonSigned(v*fx)+'</span>';
- const cards=rows.map(([id,label,sub])=>{
-  const b=s.books[id],d=b.vsA;
-  const am=Object.entries(b.hoursKst||{}).reduce((sum,[h,v])=>sum+(+h<12?v.entries:0),0);
-  const positions=(b.open||[]).map(p=>'<li>'+esc(p.symbol)+' '+side(p.direction)+' · '+esc(p.steps)+'단 '+signed(p.unrealizedUSD)+(p.quotePending?' · 호가 확인 중':'')+'</li>').join('');
-  return `<article class="gu-card${id==='C50'?' gu-primary':''}">
-   <header><b>${id}</b><span>${label}</span><small>${esc(s.eligible?.[id]??'—')}종목</small></header>
-   <p>${sub}</p>
-   <div class="gu-net"><strong>${signed(b.netUSD)}</strong> <span class="${cls(b.netPct)}">${b.netPct>0?'+':''}${Number(b.netPct).toFixed(2)}%</span></div>
-   <dl>
-    ${metric('A 대비 순손익',d?signed(d.equityDiffUSD):'기준')}
-    ${metric('보유 / 종료',esc(b.openCount)+' / '+esc(b.trades)+'건')}
-    ${metric('오전 / 오후 진입',am+' / '+(b.trades+b.openCount-am)+'건')}
-    ${metric('최대 낙폭',Number(b.intradayMddPct).toFixed(2)+'%')}
-    ${metric('4단 진입 / 최종 손절',esc(b.fullSteps)+' / '+esc(b.finalStops)+'건')}
-    ${metric('수수료 / 슬리피지',won(b.costs.feesUSD*fx)+' / '+won(b.costs.estSlipUSD*fx))}
-    ${metric('호가 잔량 부족',esc(b.rejections.depthShortfall)+'회')}
-    ${d?metric('확장 종목 종료 손익',signed(d.newTailNetUSD))+metric('놓친 A 거래 손익',signed(d.lostBaseNetUSD)):''}
-   </dl>
-   ${positions?'<ul>'+positions+'</ul>':''}
-   ${b.dayStop?'<small>일일 손실 한도 도달</small>':''}
-  </article>`;
- }).join('');
- return `<div class="gu-heading"><h4>종목 범위 비교 <small>가상 전용</small></h4><span>${msg?'<b>'+msg+' · </b>':''}${when}</span></div>
- <p class="gu-note">각 ${won(s.capitalUSD*fx)} · ${usd(s.capitalUSD)}로 시작 · 관심종목 공통 포함 · 보유 손익 포함</p>
- <div class="gu-grid">${cards}</div>
- <p class="gu-note">시작 ${esc(kst(s.startedAt))} KST · 시작 환율 ${fx.toLocaleString('ko-KR')}원 고정 · 5분봉 마감 45초 후 시세로 비교 · 펀딩비 제외</p>`;
+// Public comparison ledgers have their own controls, fixed FX and clock. They never become the paper close target.
+const BOOKS=[
+ ['A','기준','거래대금 상위 120위'],
+ ['C50','우선 검증','121~200위 중 24시간 거래대금 50만 USDT 이상 추가'],
+ ['D','전체 확장','거래대금 상위 200위'],
+];
+const SKIP_LABELS={scanMiss:'스캔 제외',maxOpen:'동시 보유 한도',dupSymbol:'이미 보유',dayStop:'하루 손실 한도',spreadTooWide:'스프레드 초과',
+ bookMissing:'호가 미확인',addSpreadRejected:'추매 스프레드 초과',depthShortfall:'호가 잔량 부족',cooldown:'손실 후 대기',
+ plan:'최소 주문 수량',belowScore:'진입 조건 미충족',addDelayed:'추매 대기',marginCap:'증거금 한도'};
+
+export function comparisonAccount(s,id,now=Date.now()){
+ const b=s?.books?.[id],fx=Number(s?.startFx?.rate);
+ if(!BOOKS.some(([k])=>k===id)||!b||!(fx>0)||!s.startedAt)return null;
+ const today=kstDay(now),todayTotals=b.byDay?.[today]??{trades:0,wins:0,netUSD:0};
+ const positions=b.open.map(p=>({
+  ...p,at:p.openedAt,firstEntryPrice:p.entry,averageEntryPrice:p.avg,currentPrice:p.mark,
+  filled:p.steps,quantity:p.qty,openMarginUSD:p.marginUSD,runner:p.runnerView,
+  unrealizedPct:p.marginUSD>0?100*p.unrealizedUSD/p.marginUSD:null,
+  tpNetPct:s.rules?.tpNetPct,
+ }));
+ const recent=b.recentClosed.map(t=>({...t,at:t.openedAt,exitAt:t.closedAt,adds:Math.max(0,t.steps-1),pnlUSD:t.netUSD,pnlKRW:t.netUSD*fx}));
+ const days=Object.entries(b.byDay||{}).map(([day,d])=>({day,pnlUSD:d.netUSD}));
+ const equityUSD=s.capitalUSD+b.netUSD;
+ return {comparison:true,enabled:true,startedAt:s.startedAt,capitalUSD:s.capitalUSD,capitalKRW:Math.round(s.capitalUSD*fx),fx:s.startFx,
+  result:{positions,recent,days,todayTotals,asOf:now,closedNetUSD:b.closedNetUSD,
+   trades:b.trades,wins:b.wins,winRate:b.winRatePct,profitFactor:(b.grossLossUSD===0||b.grossLossUSD==null&&b.pf===99)?null:b.pf,
+   realizedUSD:b.realizedUSD,realizedKRW:b.realizedUSD*fx,unrealizedUSD:b.unrealizedUSD,
+   pnlUSD:b.netUSD,pnlKRW:b.netUSD*fx,pnlPct:b.netPct,equityUSD,equityKRW:equityUSD*fx,sizingUSD:equityUSD,
+   maxDrawdownPct:b.intradayMddPct,dayStopPct:s.rules?.dailyRealizedLossPct,stopDays:b.dayStop?.day===today?[today]:[]}};
 }
+function comparisonDetails(b){
+ const d=b.vsA,hours=Object.entries(b.hoursKst||{});
+ const entries=(am)=>hours.reduce((sum,[h,v])=>sum+((Number(h)<12)===am?v.entries:0),0);
+ const skips=Object.entries(SKIP_LABELS).filter(([key])=>b.rejections[key]>0)
+  .map(([key,label])=>`${label} <b>${esc(b.rejections[key])}회</b>`).join(' · ');
+ return `<div class="paper-section gu-details"><h4>검증 내역 <small>시작 이후 누적 · 한국 시간</small></h4>
+ <p class="copy-rules">오전 진입 <b>${entries(true)}건</b> · 오후 진입 <b>${entries(false)}건</b> · 4단 진입 <b>${esc(b.fullSteps)}건</b> · 최종 손절 <b>${esc(b.finalStops)}건</b></p>
+ <p class="copy-rules">수수료 <b>${usd(b.costs.feesUSD)}</b> · 예상 슬리피지 <b>${usd(b.costs.estSlipUSD)}</b> · 호가 잔량 부족 <b>${esc(b.rejections.depthShortfall)}회</b></p>
+ ${d?`<p class="copy-rules">확장 종목 종료 손익 <b>${money(d.newTailNetUSD)}</b> · 놓친 A 거래 손익 <b>${money(d.lostBaseNetUSD)}</b></p>`:''}
+ <h4>진입 실패·건너뜀 <small>시세 점검과 추매 보류 포함</small></h4>
+ <p class="copy-rules">${skips||'기록된 거절 사유가 없습니다.'}</p></div>`;
+}
+export function shadowComparisonHTML(s,now=Date.now(),{id='C50',page=0,month=null}={}){
+ if(!s?.enabled)return '';
+ const account=comparisonAccount(s,id,now);
+ if(!account){
+  const state={FX_PENDING:'시작 환율 확인 중',INIT_FAILED:'장부를 불러오지 못했습니다. 기존 기록은 보존됩니다.'};
+  return '<p class="empty-small">'+esc(state[s.reason]||'독립 가상장부 준비 중')+'</p>';
+ }
+ const b=s.books[id],fx=account.fx.rate;
+ const diff=b.vsA?.equityDiffUSD;
+ const relative=fin(diff)?`<strong class="${cls(diff)}">${money(diff)}</strong><small>${wonSigned(diff*fx)}</small>`:'<strong>기준</strong><small>상위 120위와 관심종목</small>';
+ const choices=BOOKS.map(([key,label])=>{
+  const item=s.books[key],value=item.netUSD;
+  return `<button type="button" class="gu-choice" data-gu-book="${key}" aria-pressed="${key===id}" aria-controls="gateCompareDetail">
+   <span class="gu-label"><b>${key}</b> ${label}</span><span class="gu-count">${esc(s.eligible?.[key]??'—')}종목</span>
+   <strong class="${cls(value)}">${wonSigned(value*fx)}</strong>
+   <span class="gu-return ${cls(item.netPct)}">${item.netPct>0?'+':''}${Number(item.netPct).toFixed(2)}%</span>
+  </button>`;
+ }).join('');
+ const msg=!s.ok?'저장 오류':s.error?'시세 재확인 중':s.lastScanAt&&now-s.lastScanAt>650000?'스캔 지연':s.lastScan?.failed||s.lastScan?.staleBars?'일부 시세 누락':'';
+ const scan=s.lastScanAt?`마지막 스캔 ${esc(kst(s.lastScanAt))} KST`:'첫 5분봉 대기';
+ const rule=BOOKS.find(([key])=>key===id)[2];
+ return `<div class="gu-choices" role="group" aria-label="가상 장부 선택 · 총손익">${choices}</div>
+ <div id="gateCompareDetail">
+  <section class="paper-section tn-summary">
+   <div class="tn-summary-head"><h4>${id} 가상 손익 요약 · 실제 주문 없음</h4><span class="gu-condition">${rule} · 관심종목 공통 포함</span></div>
+   <div class="paper-metrics live-metrics tn-metrics">${paperSummaryHTML(account,{now})}
+    <div><span>A 대비 총손익 차이</span>${relative}</div>
+   </div>
+  </section>
+  ${paperLimitHTML(account,now)}
+  <div class="copy-mode tn-budget gp-scanline" role="status"><span class="copy-chip gp-scan${msg?'':' on'}">${msg||'5분마다 검사'}</span>
+    ${scan} · 시작 ${esc(kst(s.startedAt))} KST · 보유 점검 15초 · 펀딩비 제외</div>
+  <div class="paper-section">${paperOpenHTML(account.result,{readOnly:true})}</div>
+  ${paperHistoryHTML(account,{id:'gateCompareClosed',page,now,selectedMonth:month})}
+  ${comparisonDetails(b)}
+  <details class="paper-settings-fold"><summary>비교 기준 · 가상 전용</summary>
+   <p class="section-note">세 장부 모두 ${won(account.capitalKRW)}에서 시작합니다. 관심종목은 공통으로 포함하고 30분마다 거래대금 순위를 갱신합니다. C50은 120위까지 유지하고 121~200위 중 직전 24시간 거래대금이 50만 USDT 이상인 종목만 추가합니다.</p>
+   <p class="section-note">5분봉 마감 45초 후에 검사를 시작합니다. 모의 체결가에는 호가에 따른 슬리피지가 반영됩니다. 수수료는 포함하고 펀딩비는 제외합니다. 공정한 비교를 위해 수동 청산은 지원하지 않습니다.</p>
+  </details>
+ </div>`;
+}
+
+function bindComparison(root){
+ let id='C50',page=0,month=null,data=null,activeRequest=null;
+ const notice=$('gateCompareNotice'),badge=$('navCompareMode');
+ const visible=()=>location.hash==='#gatecompare'&&!document.hidden;
+ const render=()=>{
+  const details=root.querySelector('.paper-settings-fold')?.open;
+  const current=root.contains(document.activeElement)?document.activeElement:null;
+  const focus=current?.closest('[data-gu-book],[data-gp-page],[data-cal-month]');
+  root.innerHTML=shadowComparisonHTML(data,Date.now(),{id,page,month})||'<p class="empty-small">가상 비교가 꺼져 있습니다.</p>';
+  if(details)root.querySelector('.paper-settings-fold')?.setAttribute('open','');
+  if(focus){
+   const attr=['data-gu-book','data-gp-page','data-cal-month'].find(a=>focus.hasAttribute(a));
+   const target=[...root.querySelectorAll('['+attr+']')].find(el=>el.getAttribute(attr)===focus.getAttribute(attr));
+   target?.focus({preventScroll:true});
+  }
+ };
+ async function load(){
+  if(!visible()||activeRequest)return;
+  const request=new AbortController();
+  activeRequest=request;
+  const timer=setTimeout(()=>request.abort(),12000);
+  try{
+   const res=await fetch('/api/shadow/gate/universe?book='+id,{cache:'no-store',signal:request.signal});
+   if(!res.ok)throw Error('HTTP');
+   const next=await res.json();
+   if(request!==activeRequest)return;
+   data=next;
+   notice.hidden=true;
+   badge.textContent=data.enabled?id:'OFF';
+   render();
+  }catch{
+   if(request!==activeRequest)return;
+   notice.hidden=false;
+   notice.textContent=data?'갱신 실패 · 마지막으로 받은 장부를 표시합니다.':'가상 비교 장부를 불러오지 못했습니다. 자동으로 다시 시도합니다.';
+   if(!data)root.innerHTML='';
+  }finally{
+   clearTimeout(timer);
+   if(request===activeRequest)activeRequest=null;
+  }
+ }
+ function cancel(){activeRequest?.abort();activeRequest=null}
+ root.addEventListener('click',e=>{
+  const tab=e.target.closest('[data-gu-book]'),pg=e.target.closest('[data-gp-page]'),cm=e.target.closest('[data-cal-month]');
+  if(tab&&id!==tab.dataset.guBook){
+   cancel();id=tab.dataset.guBook;badge.textContent=id;page=0;month=null;
+   render();void load();
+  }else if(pg){
+   page=Math.max(0,page+Number(pg.dataset.gpPage));render();
+  }else if(cm){
+   // Keep this calendar independent from the original Gate and paper calendars.
+   e.stopPropagation();
+   const [y,m]=cm.closest('.pnl-cal').querySelector('[data-cal-ym]').dataset.calYm.split('-').map(Number);
+   month=new Date(Date.UTC(y,m-1+Number(cm.dataset.calMonth),1)).toISOString().slice(0,7);
+   render();
+  }
+ });
+ const sync=()=>{if(visible())void load();else cancel()};
+ window.addEventListener('hashchange',sync);
+ document.addEventListener('visibilitychange',sync);
+ setInterval(load,15000);
+ sync();
+}
+if(typeof document!=='undefined'&&$('gateUniverseComparison'))bindComparison($('gateUniverseComparison'));
 
 async function refresh(){
  const root=$('gatePaperBody'),sum=$('gatePaperSummary');
@@ -280,11 +404,6 @@ async function refresh(){
   sum.innerHTML=paperSummaryHTML(shown);
   if(!root.contains(document.activeElement))root.innerHTML=paperBodyHTML(shown);
   lastStatus=s;
-  const comparison=$('gateUniverseComparison');
-  if(comparison){
-   comparison.innerHTML=shadowComparisonHTML(s.universeShadow);
-   comparison.hidden=!comparison.innerHTML;
-  }
   if($('navPaperMode'))$('navPaperMode').textContent=paperNavBadge(s);
  }catch{if(!root.innerHTML)root.innerHTML='<p class="empty-small">가상 매매 상태를 불러오지 못했습니다.</p>'}
 }

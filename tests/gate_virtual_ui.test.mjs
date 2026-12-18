@@ -19,7 +19,7 @@ test('Gate 단타 sits 1st and 가상 - Gate sits right under it, in the menu, t
 
 test('the paper page reads /api/gate/paper and its only write is the paper 전량 청산; no order, key or switch call',()=>{
  const urls=[...ui.matchAll(/fetch\('([^']+)'/g)].map(m=>m[1]);
- assert.deepEqual(urls.sort(),['/api/gate/paper','/api/gate/paper/close','/api/gate/paper/live']);
+ assert.deepEqual(urls.sort(),['/api/gate/paper','/api/gate/paper/close','/api/gate/paper/live','/api/shadow/gate/universe?book=']);
  assert.equal([...ui.matchAll(/method\s*:/g)].length,1);
  assert.match(ui,/fetch\('\/api\/gate\/paper\/close',\{method:'POST'[^]*?confirm:'CLOSE_GATE_PAPER'/);
  assert.doesNotMatch(ui,/\/api\/(?:real|scalp|live|gate\/(?!paper))|data-testnet-close|apiKey|secret/i);
@@ -207,3 +207,12 @@ test('가상 Gate 진입 실패·건너뜀: renders skip counts, symbols, Korean
  assert.match(body,/<b>XRPUSDT<\/b>/);
 });
 
+
+test('가상 비교 has its own panel immediately after 가상 - Gate in both navigation bars',()=>{
+ assert.match(html,/href="#gatepaper" class="navlink"[^]*?<\/a>\s*<a href="#gatecompare" class="navlink"/);
+ assert.match(html,/mobile-bottom-nav[^]*?href="#gatepaper"[^]*?<\/a>\s*<a href="#gatecompare"/);
+ const paper=html.indexOf('<section id="gatepaper"'),comparison=html.indexOf('<section id="gatecompare"');
+ assert.ok(comparison>paper);
+ assert.doesNotMatch(html.slice(paper,comparison),/gateUniverseComparison/);
+ assert.match(html.slice(comparison,html.indexOf('<section id="orderflow"')),/id="gateUniverseComparison"/);
+});
