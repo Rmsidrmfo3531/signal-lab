@@ -498,6 +498,24 @@ async def run(login_mode=False):
         return
     client = TelegramClient(SESSION, cfg['apiId'], cfg['apiHash'])
     if login_mode:
+        await client.connect()
+        if await client.is_user_authorized() and await session_is_bot(client):
+            # An earlier try logged in with the bot token; a bot can't read the user's rooms, so start over.
+            print('지금은 봇으로 로그인되어 있어 지우고 휴대폰 번호로 다시 로그인합니다.', flush=True)
+            try:
+                await client.log_out()
+            except Exception:
+                pass
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+            for suffix in ('.session', '.session-journal'):
+                try:
+                    os.remove(SESSION + suffix)
+                except FileNotFoundError:
+                    pass
+            client = TelegramClient(SESSION, cfg['apiId'], cfg['apiHash'])
         await interactive_login(client)  # phone, login code, 2-step password if set: typed here on the server only
         w = Watcher(cfg, client, utils)
         try:
@@ -513,6 +531,16 @@ async def run(login_mode=False):
     if not await client.is_user_authorized():
         log('텔레그램 로그인이 필요합니다 (python3 ' + SCRIPT + ' --setup) — 1시간 뒤 다시 확인')
         write_state(status='LOGIN_NEEDED', at=now_ms())
+        await client.disconnect()
+        await asyncio.sleep(3600)
+        return
+    if await session_is_bot(client):
+        log('봇으로 로그인되어 있어 방을 읽을 수 없습니다 (python3 ' + SCRIPT + ' --setup) — 1시간 뒤 다시 확인')
+        write_state(status='BOT_SESSION', at=now_ms())
+        try:
+            await asyncio.get_running_loop().run_in_executor(None, send_text, cfg, html.escape(BOT_SESSION_TEXT))
+        except Exception:
+            pass
         await client.disconnect()
         await asyncio.sleep(3600)
         return
@@ -582,6 +610,17 @@ def code_place(sent):
     return SENT_CODE_PLACES.get(kind, kind or '알 수 없음')
 
 
+async def session_is_bot(client):
+    try:
+        return bool(getattr(await client.get_me(), 'bot', False))
+    except Exception:
+        return False
+
+
+BOT_SESSION_TEXT = ('⚠️ 수호랑 전달이 사람 계정이 아니라 봇으로 로그인되어 있어 방을 읽을 수 없습니다. '
+                    '서버에서 다시 설정해 주세요: python3 ' + SCRIPT + ' --setup (휴대폰 번호로 로그인, 봇 토큰 아님)')
+
+
 async def interactive_login(client, ask=input, ask_secret=getpass.getpass):
     """Like Telethon's start(), but says where Telegram sent the code, accepts 010-... numbers, and resends on Enter."""
     from telethon import errors
@@ -590,7 +629,11 @@ async def interactive_login(client, ask=input, ask_secret=getpass.getpass):
         print('이미 로그인되어 있습니다.', flush=True)
         return
     while True:
-        phone = normalize_phone(ask('텔레그램 휴대폰 번호 (예: 010-1234-5678): '))
+        raw = ask('텔레그램 휴대폰 번호 (예: 010-1234-5678): ')
+        if re.search(r'[A-Za-z:]', raw or ''):
+            print('휴대폰 번호를 넣어 주세요. 봇 토큰으로는 방을 읽을 수 없습니다.', flush=True)
+            continue
+        phone = normalize_phone(raw)
         if not phone:
             continue
         try:
@@ -751,6 +794,9 @@ async def pick_room(ask=input):
     if not await client.is_user_authorized():
         await client.disconnect()
         sys.exit('텔레그램 로그인이 먼저 필요합니다: sudo python3 ' + SCRIPT + ' --setup')
+    if await session_is_bot(client):
+        await client.disconnect()
+        sys.exit('지금은 봇으로 로그인되어 있습니다. 먼저 다시 설정해 주세요: sudo python3 ' + SCRIPT + ' --setup (휴대폰 번호로 로그인)')
     dialogs = [d for d in await client.get_dialogs(limit=None) if getattr(d, 'is_group', False) or getattr(d, 'is_channel', False)]
     await client.disconnect()
     order = room_candidates(cfg['chats'] or ['수호랑'], dialogs, limit=len(dialogs) or 1)

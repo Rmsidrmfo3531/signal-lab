@@ -218,6 +218,23 @@ asyncio.run(main())
  assert.equal(r.status,0,r.stderr||r.stdout);
 });
 
+test('a bot session is recognised (a bot cannot read the user\'s rooms) and the warning names the setup command',()=>{
+ const r=py(`
+class Me:
+    def __init__(self, bot): self.bot = bot
+class C:
+    def __init__(self, bot): self.b = bot
+    async def get_me(self): return Me(self.b)
+class Broken:
+    async def get_me(self): raise ConnectionError()
+assert asyncio.run(mod.session_is_bot(C(True))) is True
+assert asyncio.run(mod.session_is_bot(C(False))) is False
+assert asyncio.run(mod.session_is_bot(Broken())) is False
+assert '봇으로 로그인' in mod.BOT_SESSION_TEXT and '--setup' in mod.BOT_SESSION_TEXT
+`);
+ assert.equal(r.status,0,r.stderr||r.stdout);
+});
+
 test('a failed send is retried, and a dead bot never crashes the worker',()=>{
  const r=py(`
 calls = []
@@ -307,7 +324,7 @@ class Client:
         log.append(('sign', 'code' if code else 'pw'))
         if code == '11111': raise errs.PhoneCodeInvalidError()
         if code: raise errs.SessionPasswordNeededError()
-answers = iter(['099', '010-1234-5678', '', '11111', '22 222'])
+answers = iter(['123456789:AAHbotTokenXYZ', '099', '010-1234-5678', '', '11111', '22 222'])
 asyncio.run(mod.interactive_login(Client(), ask=lambda p: next(answers), ask_secret=lambda p: 'pw-secret'))
 assert log == [('send', '+8299'), ('send', '+821012345678'), ('send', '+821012345678'), ('sign', 'code'), ('sign', 'code'), ('sign', 'pw')], log
 `);
@@ -316,6 +333,8 @@ assert log == [('send', '+8299'), ('send', '+821012345678'), ('send', '+82101234
  assert.match(r.stdout,/"Telegram" 대화방/);
  assert.match(r.stdout,/코드가 맞지 않습니다/);
  assert.match(r.stdout,/텔레그램 로그인 완료/);
+ assert.match(r.stdout,/봇 토큰으로는 방을 읽을 수 없습니다/);
+ assert.doesNotMatch(r.stdout,/AAHbotTokenXYZ/);
  assert.doesNotMatch(r.stdout,/pw-secret|22222/);
 });
 }
