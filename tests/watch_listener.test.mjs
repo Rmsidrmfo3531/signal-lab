@@ -121,6 +121,64 @@ assert photos == [('T', '42', b'JPEG', '')], photos
  assert.equal(r.status,0,r.stderr||r.stdout);
 });
 
+test('room lookup: a saved id works on a fresh login, titles ignore spaces, and a missing room sends one list to pick from',()=>{
+ const r=py(`
+class Ent:
+    def __init__(self, i, title, username=None): self.id, self.title, self.username = i, title, username
+class Dlg:
+    def __init__(self, i, name, group=True, username=None):
+        self.entity, self.name, self.is_group, self.is_channel = Ent(i, name, username), name, group, False
+        self.id = -1000000000000 - i if group else i
+class Utils:
+    @staticmethod
+    def get_peer_id(e): return -1000000000000 - e.id
+dialogs = [Dlg(555, '수호랑이 소통방'), Dlg(666, '코인 잡담방'), Dlg(777, '친구', group=False), Dlg(888, '수 호 랑 공지', username='suho_notice')]
+# 1) ids as the old setup may have saved them: marked -100..., bare, and @username, without any get_entity cache
+assert mod.match_dialogs(str(-1000000000555), dialogs, Utils) == [(-1000000000555, '수호랑이 소통방')]
+assert mod.match_dialogs('555', dialogs, Utils) == [(-1000000000555, '수호랑이 소통방')]
+assert mod.match_dialogs('@suho_notice', dialogs, Utils) == [(-1000000000888, '수 호 랑 공지')]
+# 2) title part, case/space-insensitive
+assert [t for _, t in mod.match_dialogs('수호랑이소통방', dialogs, Utils)] == ['수호랑이 소통방']
+assert [t for _, t in mod.match_dialogs('수호랑', dialogs, Utils)] == ['수호랑이 소통방', '수 호 랑 공지']
+assert mod.match_dialogs('없는방', dialogs, Utils) == []
+# 3) candidates: groups/channels only, closest first
+c = mod.room_candidates(['수호랑방'], dialogs)
+assert '친구' not in c and c[0] in ('수호랑이 소통방', '수 호 랑 공지'), c
+class Client:
+    def __init__(self): self.calls = 0
+    async def get_entity(self, x): raise ValueError('Could not find the input entity')
+    async def get_dialogs(self, limit=None):
+        assert limit is None
+        self.calls += 1
+        return dialogs
+sent = []
+def post(token, method, payload): sent.append(payload['text']); return 200
+async def main():
+    cfg = mod.load_config({'WATCH_BOT_TOKEN': 'T', 'WATCH_DEST_CHAT_ID': '42', 'WATCH_CHATS': '-1000000000555'})
+    w = mod.Watcher(cfg, Client(), Utils, post=post)
+    await w.resolve_chats(retry_sec=0)
+    assert w.ids == {-1000000000555: '수호랑이 소통방'}, w.ids
+    assert sent == []
+    cfg2 = mod.load_config({'WATCH_BOT_TOKEN': 'T', 'WATCH_DEST_CHAT_ID': '42', 'WATCH_CHATS': '없는방'})
+    cl = Client()
+    w2 = mod.Watcher(cfg2, cl, Utils, post=post)
+    task = asyncio.create_task(w2.resolve_chats(retry_sec=0.01))
+    await asyncio.sleep(0.2)
+    task.cancel()
+    assert cl.calls >= 2 and w2.ids == {}
+    assert len(sent) == 1, sent
+    assert '찾는 이름: 없는방' in sent[0] and '수호랑이 소통방' in sent[0] and '친구' not in sent[0] and '--room' in sent[0], sent[0]
+    sent.clear()
+    w3 = mod.Watcher(cfg2, Client(), Utils, post=post)
+    t3 = asyncio.create_task(w3.resolve_chats(retry_sec=0.01, notify=False))
+    await asyncio.sleep(0.05)
+    t3.cancel()
+    assert sent == []
+asyncio.run(main())
+`);
+ assert.equal(r.status,0,r.stderr||r.stdout);
+});
+
 test('a failed send is retried, and a dead bot never crashes the worker',()=>{
  const r=py(`
 calls = []
