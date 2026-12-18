@@ -57,11 +57,13 @@ export const GATE_CLOSE_EVENTS=new Set(['CLOSED','PARTIAL_EXIT','PARTIAL_TAKE_PR
 /** One KST day of the Gate.io account book by coin, for the Gate page calendar (user 2026-12-11 "만들기": tap a day to see
  * what it was): {date, symbols:[{symbol, realizedUSD, feeUSD, fundingUSD, netUSD, closes, firstAt, lastAt}], netUSD}.
  * closes counts realized-PnL rows. Read-only; throws on a bad date or an unreadable page. */
-export async function gateDayBreakdown(tradeClient,date,{now=Date.now()}={}){
+export async function gateDayBreakdown(tradeClient,date,{now=Date.now(),minSince=null}={}){
  if(!/^\d{4}-\d{2}-\d{2}$/.test(String(date||'')))throw fail('INVALID_DATE');
- const start=Date.parse(`${date}T00:00:00+09:00`);
- if(!Number.isFinite(start)||start>now)throw fail('INVALID_DATE');
- const end=Math.min(now,start+DAY-1);
+ const dayStart=Date.parse(`${date}T00:00:00+09:00`);
+ if(!Number.isFinite(dayStart)||dayStart>now)throw fail('INVALID_DATE');
+ const end=Math.min(now,dayStart+DAY-1);
+ if(Number.isFinite(minSince)&&end<minSince)return {date,symbols:[],netUSD:0,rows:0};
+ const start=Number.isFinite(minSince)?Math.max(dayStart,minSince):dayStart;
  const rows=await gateIncomeRows(tradeClient,{since:start,now:end});
  const by=new Map(),r4=x=>Math.round(x*1e4)/1e4;
  for(const r of rows){

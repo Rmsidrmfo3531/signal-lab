@@ -35,15 +35,24 @@ export class GateManualLedger{
  /** incomeRows(since, now) -> account-book rows in the BingX income shape ({symbol, incomeType, income, time});
   * scalpRecords() -> the Gate scalp's open and closed trades ({symbol, openedAt, closedAt}). */
  constructor({directory=null,fileName=GATE_MANUAL_LEDGER_FILE,incomeRows=null,scalpRecords=()=>[],now=()=>Date.now(),log=()=>{},
-  feeRate=0.0005,openReads=2,closeReads=2,settleDelayMs=20000,settleDeadlineMs=5*60000,preMs=60000,postMs=120000}={}){
-  Object.assign(this,{incomeRows,scalpRecords,now,log,feeRate,openReads,closeReads,settleDelayMs,settleDeadlineMs,preMs,postMs});
+  feeRate=0.0005,openReads=2,closeReads=2,settleDelayMs=20000,settleDeadlineMs=5*60000,preMs=60000,postMs=120000,resetAt=null}={}){
+  Object.assign(this,{incomeRows,scalpRecords,now,log,feeRate,openReads,closeReads,settleDelayMs,settleDeadlineMs,preMs,postMs,resetAt});
   this.file=directory?path.join(directory,fileName):null;
   let saved=null;
   // An unreadable file stops the ledger from writing (the old records are left on disk as they are), never the server.
   try{saved=this.file&&fs.existsSync(this.file)?readStore(this.file):null}catch(e){log(`[GATE_MANUAL] file unreadable ${e?.code||e?.message}`);this.file=null;this.unreadable=true}
   this.store={origin:'manual',account:'GATEIO_LIVE',positions:saved?.positions||{},closed:Array.isArray(saved?.closed)?saved.closed:[],
-   events:Array.isArray(saved?.events)?saved.events:[],claimed:Array.isArray(saved?.claimed)?saved.claimed:[],since:Number.isFinite(saved?.since)?saved.since:now()};
+   events:Array.isArray(saved?.events)?saved.events:[],claimed:Array.isArray(saved?.claimed)?saved.claimed:[],since:Number.isFinite(saved?.since)?saved.since:now(),
+   resetAt:Number.isFinite(saved?.resetAt)?saved.resetAt:null};
   this.lastReadAt=0;this.started=false;this.candidates=new Map();this.settling=null;
+  if(Number.isFinite(resetAt)&&resetAt>0&&this.store.resetAt!==resetAt){
+   const keepClosed=x=>(Number(x?.openedAt??x?.closedAt)||0)>=resetAt;
+   this.store.closed=this.store.closed.filter(keepClosed);
+   this.store.events=this.store.events.filter(x=>(Number(x?.at)||0)>=resetAt);
+   this.store.since=Math.max(Number(this.store.since)||0,resetAt);
+   this.store.resetAt=resetAt;
+   this.#save();
+  }
  }
  #save(){
   if(!this.file)return;

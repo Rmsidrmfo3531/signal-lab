@@ -475,7 +475,7 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    gateTickerStream=new GateTickerStream({enabled:gateTickerStreamEnabled(),onTick:tick=>scalpGateExec?.onLivePriceTick?.(tick),log:(...a)=>console.warn('[GATE_TICKERS]',...a)});
    // Gate 하루 손익 달력 (gate_daily_pnl.mjs): Gate.io's account book per KST day, scalp and manual together, read in
    // the background at most every 5 min (again right after a close); display only, never a trading decision.
-   gateDailyPnl=createDailyPnl({read:gateDailyRead(gateTrade),log:(...a)=>console.warn('[GATE_PNL]',...a)});
+   gateDailyPnl=createDailyPnl({read:gateDailyRead(gateTrade),resetAt:SCALP_GATE_EXEC.historyResetAt??null,log:(...a)=>console.warn('[GATE_PNL]',...a)});
    gateDailyPnl.start();
    gateCloseWatch=createPositionCloseWatcher({onClose:at=>{gateDailyPnl.afterClose(at)}});
    // Gate 트레일링 is gone (user 2026-12-12 "수동은 내가 알아서 tp sl 추매 다 할테니까 수동은 절대 건들지마"): nothing
@@ -484,7 +484,7 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    // Gate 수동 매매 기록 (gate_manual_ledger.mjs, user 2026-12-11 "매매에 대한 기록도 추가해줘야지 똑같이" / "넣어줘"):
    // positions opened by hand on the Gate.io real account, recorded with a 수동 tag and settled from the account book.
    // Read-only (no orders); it reads the position list every 5 s unless another reader (the trailing) just did.
-   gateManualLedger=new GateManualLedger({directory:storage.dir,incomeRows:(since,now)=>gateIncomeRows(gateTrade,{since,now}),
+   gateManualLedger=new GateManualLedger({directory:storage.dir,resetAt:SCALP_GATE_EXEC.historyResetAt??null,incomeRows:(since,now)=>gateIncomeRows(gateTrade,{since,now}),
     scalpRecords:()=>[...(scalpGateExec.store.open||[]),...(scalpGateExec.store.closed||[]).slice(-300)],log:(...a)=>console.log(...a)});
    let gateManualBusy=false,gateManualSettleAt=0,gateManualLastError=null;
    setInterval(async()=>{
@@ -2660,7 +2660,7 @@ const server=http.createServer(async(req,res)=>{
    const hit=gateDayCache.get(date),today=new Date(Date.now()+9*3600000).toISOString().slice(0,10);
    if(hit&&Date.now()-hit.at<(date===today?60000:600000))return response(res,200,{ok:true,...hit.value,cachedAt:hit.at});
    try{
-    const value=await gateDayBreakdown(gateLive.trade,date);
+    const value=await gateDayBreakdown(gateLive.trade,date,{minSince:SCALP_GATE_EXEC.historyResetAt??null});
     gateDayCache.set(date,{at:Date.now(),value});
     if(gateDayCache.size>40)gateDayCache.delete(gateDayCache.keys().next().value);
     return response(res,200,{ok:true,...value});

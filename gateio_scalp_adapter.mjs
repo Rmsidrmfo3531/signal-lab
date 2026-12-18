@@ -41,6 +41,15 @@ export function gateScalpFiles(){
 }
 
 export const GATE_LIVE_STABLE=Object.freeze({ladderMaxHoldMin:960,ladderTrailPct:0.3,ladderPartialPct:20});
+/** 실계좌 920만원 입금 기준(2026-12-18 13:00 KST) 이전의 소액 테스트 기록·누적/일일 손익 초기화 기준 시각. */
+export const GATE_LIVE_HISTORY_RESET_AT=Date.parse('2026-12-18T13:00:00+09:00');
+const parseResetAt=(raw,fallback)=>{
+ if(raw==null||String(raw).trim()==='')return fallback;
+ const s=String(raw).trim();
+ if(/^(?:off|none|0)$/i.test(s))return null;
+ const n=Number(s);if(Number.isFinite(n)&&n>0)return n;
+ const p=Date.parse(s);return Number.isFinite(p)&&p>0?p:fallback;
+};
 /** 최고 조합 on the real account (Sung 2026-12-16 12:33 KST "최고 조합만 넣어", after the 2-year long study: +1,342% / DD −45% /
  * worst day −16% vs +1,008% / −53% / −19%, better in both years; with the 10% day stop +1,185% vs +889%): first entry 2x
  * (steps 4·2·4·6), final line −60% once all 4 steps are filled, 3 h after the 4th step, at most 6 h. Short stays 0.5x and the
@@ -111,6 +120,7 @@ export function scalpGateExecConfig(env=process.env){
   ladderRestingTp:env.SCALP_GATE_RESTING_TP==='off'?false:mode==='LIVE',
   ladderTpMarketFallback:env.SCALP_GATE_TP_MARKET_FALLBACK==='off'?false:mode==='LIVE',
   whaleZoneNonBlocking:env.SCALP_GATE_WHALE_ZONE_SYNC==='on'?false:mode==='LIVE',
+  historyResetAt:mode==='LIVE'?parseResetAt(env.GATE_LIVE_RESET_AT,GATE_LIVE_HISTORY_RESET_AT):null,
   maxSpreadPct:n('SCALP_GATE_MAX_SPREAD_PCT',base.maxSpreadPct,0,5),
   preFundingWindowMin:n('SCALP_GATE_PRE_FUNDING_WINDOW_MIN',base.preFundingWindowMin,0,60),
   preFundingExtremePct:n('SCALP_GATE_PRE_FUNDING_EXTREME_PCT',base.preFundingExtremePct,0,5),
