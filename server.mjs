@@ -450,7 +450,7 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    gate:()=>updateGate.updating||updateGate.paused?{ok:false,reason:'UPDATING'}:{ok:true},
    directory:storage.dir,log:(...a)=>console.log('[SCALP:GATE]',...a),
    // Every event to the trade Telegram (real account).
-   onEvent:ev=>{if(GATE_CLOSE_EVENTS.has(ev?.type))gateDailyPnl?.afterClose(Date.now());const t=scalpEventText(ev);if(t)void sendTradeTelegram(`[Gate.io] ${t}`)},
+   onEvent:ev=>{if(ev?.type==='OPENED'){try{gateTickerStream?.setContracts([...(lastGateRows||[]).map(r=>r?.venueSymbol||r?.symbol),...scalpGateExec.heldSymbols()])}catch{}}if(GATE_CLOSE_EVENTS.has(ev?.type))gateDailyPnl?.afterClose(Date.now());const t=scalpEventText(ev);if(t)void sendTradeTelegram(`[Gate.io] ${t}`)},
    ...gateScalpKlineHooks(),
    budget:null});
   const syncGateKlineSubs=()=>{try{if(gateKlineStream?.enabled&&scalpGateExec?.universe?.length)gateKlineStream.setContracts(scalpGateExec.universe.map(u=>u.symbol))}catch{}};
@@ -463,7 +463,7 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
     const rows=tagGateOrigins(gatePositionRows(await gateAdapter.positions()),scalpGateExec.heldSymbols()),at=Date.now();
     gateCloseWatch?.observe({venuePositions:rows,venuePositionsAt:at});
     gatePositionsReadAt=at;lastGateRows=rows;
-    try{gateTickerStream?.setContracts(rows.map(r=>r?.venueSymbol||r?.symbol))}catch{}
+    try{gateTickerStream?.setContracts(rows.map(r=>r?.venueSymbol||r?.symbol).concat(scalpGateExec.heldSymbols()))}catch{}
     try{gateManualLedger?.observe(rows,at)}catch(e){console.warn('[GATE_MANUAL]',e?.message)}
     return rows;
    };
@@ -471,8 +471,8 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    gateLive={adapter:gateAdapter,trade:gateTrade,market:venueQuotes.clients.GATEIO,readPositions:readGatePositions,
     lastPositions:()=>lastGateRows?{rows:lastGateRows,at:gatePositionsReadAt}:null};
    gateManual=new GateManualSwitch({directory:storage.dir});
-   // Live mark prices of what the account holds, for the 1-min summary (gate_ticker_stream.mjs, display only).
-   gateTickerStream=new GateTickerStream({enabled:gateTickerStreamEnabled(),log:(...a)=>console.warn('[GATE_TICKERS]',...a)});
+   // Live mark/last prices of what the account holds: powers both 1-min summary and ~100ms event-driven scalp TP/runner/stop checks.
+   gateTickerStream=new GateTickerStream({enabled:gateTickerStreamEnabled(),onTick:tick=>scalpGateExec?.onLivePriceTick?.(tick),log:(...a)=>console.warn('[GATE_TICKERS]',...a)});
    // Gate 하루 손익 달력 (gate_daily_pnl.mjs): Gate.io's account book per KST day, scalp and manual together, read in
    // the background at most every 5 min (again right after a close); display only, never a trading decision.
    gateDailyPnl=createDailyPnl({read:gateDailyRead(gateTrade),log:(...a)=>console.warn('[GATE_PNL]',...a)});
