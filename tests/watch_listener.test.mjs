@@ -52,6 +52,9 @@ assert mod.is_watch_topic_match('롱 모두 정리') is True
 assert mod.is_watch_topic_match('62.1k 돌파 못하면 다시 하방') is True
 assert mod.is_watch_topic_match('일단 좀 더 지켜보겠습니다') is True
 assert mod.is_watch_topic_match('네프콘 적정 구독료 의견 주세요') is False
+assert mod.is_watch_topic_match('네프콘 구독 링크 공유합니다') is False
+assert mod.is_watch_topic_match('네프콘 브리핑 보신 분들은 아시겠지만, 내일이 중요합니다. 단기 반등 랠리는 사실상 내일 결정납니다.') is True
+assert mod.is_watch_topic_match('앤트로픽의 나스닥 100 편입 선물 옵션 동시만기 내일 밤 미국증시 변동성이 꽤나 클겁니다. 그 와중에 비트코인이 어떻게 움직이는지 봐야 합니다.') is True
 assert mod.is_watch_topic_match('국장은 경쟁력이 없어서 줄였어요') is False
 assert mod.is_watch_topic_match('ㅋㅋㅋㅋㅋ') is False
 assert mod.is_watch_topic_match('감사합니다!') is False
