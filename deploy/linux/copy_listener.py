@@ -621,6 +621,17 @@ BOT_SESSION_TEXT = ('⚠️ 수호랑 전달이 사람 계정이 아니라 봇�
                     '서버에서 다시 설정해 주세요: python3 ' + SCRIPT + ' --setup (휴대폰 번호로 로그인, 봇 토큰 아님)')
 
 
+def _drop_typeahead():
+    """Discards keys already waiting on the terminal (e.g. the extra newline a web console sends), so the code prompt
+    only takes what is typed after it. No-op when stdin isn't a terminal."""
+    try:
+        import termios
+        if sys.stdin.isatty():
+            termios.tcflush(sys.stdin, termios.TCIFLUSH)
+    except Exception:
+        pass
+
+
 async def interactive_login(client, ask=input, ask_secret=getpass.getpass):
     """Like Telethon's start(), but says where Telegram sent the code, accepts 010-... numbers, and resends on Enter."""
     from telethon import errors
@@ -653,8 +664,12 @@ async def interactive_login(client, ask=input, ask_secret=getpass.getpass):
             sys.exit('텔레그램이 이 계정의 로그인 이메일을 먼저 등록하라고 합니다. 휴대폰 텔레그램 앱 → 설정 → 개인정보 및 보안 →'
                      ' 로그인 이메일을 등록한 뒤 다시 실행해 주세요.')
         print(f'코드를 보냈습니다 → {place}', flush=True)
-        code = ask('받은 코드 (안 왔으면 그냥 Enter = 다시 보내기): ').strip().replace(' ', '')
+        _drop_typeahead()
+        code = ask('받은 코드 5자리 (안 왔으면 r 입력 후 Enter = 다시 보내기): ').strip().replace(' ', '').replace('-', '')
         if not code:
+            # A browser console can send an extra empty line with Enter; never resend on that alone.
+            continue
+        if code.lower() in ('r', 'resend', '다시'):
             try:
                 sent = await client.send_code_request(phone)
             except errors.FloodWaitError as e:

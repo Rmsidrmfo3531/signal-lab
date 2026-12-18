@@ -255,7 +255,7 @@ class Client:
         return Sent()
     async def sign_in(self, phone=None, code=None, password=None):
         log.append(('sign', code))
-answers = iter(['010-0000-0000', '', '12345'])
+answers = iter(['010-0000-0000', '', 'r', '', '12345'])
 asyncio.run(mod.interactive_login(Client(), ask=lambda p: next(answers), ask_secret=lambda p: ''))
 assert log == ['send', 'send', ('sign', '12345')], log
 `);
@@ -353,7 +353,7 @@ class Client:
         log.append(('sign', 'code' if code else 'pw'))
         if code == '11111': raise errs.PhoneCodeInvalidError()
         if code: raise errs.SessionPasswordNeededError()
-answers = iter(['123456789:AAHbotTokenXYZ', '099', '010-1234-5678', '', '11111', '22 222'])
+answers = iter(['123456789:AAHbotTokenXYZ', '099', '010-1234-5678', '', 'r', '11111', '22 222'])
 asyncio.run(mod.interactive_login(Client(), ask=lambda p: next(answers), ask_secret=lambda p: 'pw-secret'))
 assert log == [('send', '+8299'), ('send', '+821012345678'), ('send', '+821012345678'), ('sign', 'code'), ('sign', 'code'), ('sign', 'pw')], log
 `);
