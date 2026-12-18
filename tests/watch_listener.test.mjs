@@ -1,0 +1,171 @@
+// 수호랑 채팅 전달 (deploy/linux/copy_listener.py), restored 2026-12-18 on Sung's "다시 진행해 알림 받아야하니끼".
+// Forwarding only: no BingX, no copy trading, no call to the Signal Lab server.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+
+const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
+const LISTENER=path.join(ROOT,'deploy/linux/copy_listener.py');
+const PY=process.platform==='win32'?null:(()=>{const r=spawnSync('python3',['--version'],{encoding:'utf8'});return r.status===0?'python3':null})();
+const py=(code,env={})=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'watch-'));
+ const head=`
+import importlib.util, sys, asyncio
+spec = importlib.util.spec_from_file_location('copy_listener', ${JSON.stringify(LISTENER)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+`;
+ const r=spawnSync(PY,['-c',head+code],{encoding:'utf8',env:{PATH:process.env.PATH,PYTHONDONTWRITEBYTECODE:'1',SIGNAL_LAB_DATA_DIR:dir,...env}});
+ fs.rmSync(dir,{recursive:true,force:true});
+ return r;
+};
+
+test('copy_listener.py is forwarding only: no BingX, copy trading or server calls',()=>{
+ const src=fs.readFileSync(LISTENER,'utf8');
+ // Code only: the docstring (which explains the history) and comments are left out.
+ const code=src.slice(src.indexOf('"""',src.indexOf('"""')+3)+3).split('\n').map(l=>l.replace(/#.*$/,'')).join('\n');
+ assert.doesNotMatch(code,/bingx|\/api\/copy|\/api\/pump|COPY_CHANNEL_ID|127\.0\.0\.1/i);
+ assert.match(src,/https:\/\/api\.telegram\.org\/bot/);
+ assert.match(src,/Restart=always/);
+ assert.match(src,/watch'\)\s*#\s*Telethon adds \.session/,'session file is watch.session (copy.session* was removed with BingX)');
+});
+
+if(PY){
+test('copy_listener.py compiles and imports without Telethon',()=>{
+ const r=py('assert callable(mod.setup) and callable(mod.run)\n');
+ assert.equal(r.status,0,r.stderr);
+});
+
+test('watch filters keep coin/position calls and chart photos, drop chatter and promo',()=>{
+ const r=py(`
+assert mod.matches_watch_sender('수호랑', 'suhorang', 123, ['수호랑']) is True
+assert mod.matches_watch_sender('다른사람', 'other', 456, ['수호랑']) is False
+assert mod.matches_watch_sender('이름없음', 'suho_kr', 789, ['@suho_kr']) is True
+assert mod.matches_watch_sender('누구든', '', 1, []) is True
+assert mod.is_watch_topic_match('', has_photo=True) is True
+assert mod.is_watch_topic_match('비트코인 차트입니다. 58k 스윕 후 반등 기대', has_photo=True) is True
+assert mod.is_watch_topic_match('롱 모두 정리') is True
+assert mod.is_watch_topic_match('62.1k 돌파 못하면 다시 하방') is True
+assert mod.is_watch_topic_match('일단 좀 더 지켜보겠습니다') is True
+assert mod.is_watch_topic_match('네프콘 적정 구독료 의견 주세요') is False
+assert mod.is_watch_topic_match('국장은 경쟁력이 없어서 줄였어요') is False
+assert mod.is_watch_topic_match('ㅋㅋㅋㅋㅋ') is False
+assert mod.is_watch_topic_match('감사합니다!') is False
+assert mod.is_watch_topic_match('맛점하세요~') is False
+assert mod.is_watch_topic_match('굿모닝 비트코인 90k 체크해보세요') is True
+hdr, full = mod.format_watch_message({'sender': '수호랑', 'text': '주인이 있는 코인들은 <양자내성>'})
+assert hdr == '' and full == '주인이 있는 코인들은 &lt;양자내성&gt;'
+`);
+ assert.equal(r.status,0,r.stderr||r.stdout);
+});
+
+test('settings: bot and chat fall back to the main Telegram settings; missing ones are named',()=>{
+ const r=py(`
+cfg = mod.load_config({'TELEGRAM_API_ID': '12', 'TELEGRAM_API_HASH': 'h', 'TELEGRAM_BOT_TOKEN': 'b', 'TELEGRAM_CHAT_ID': '9',
+                       'WATCH_CHATS': '수호랑이 소통방, -100777', 'WATCH_SENDERS': '수호랑'})
+assert cfg['botToken'] == 'b' and cfg['destChat'] == '9' and cfg['chats'] == ['수호랑이 소통방', '-100777'] and cfg['senders'] == ['수호랑']
+assert mod.missing_settings(cfg) == []
+cfg2 = mod.load_config({'WATCH_BOT_TOKEN': 'w', 'TELEGRAM_BOT_TOKEN': 'b'})
+assert cfg2['botToken'] == 'w'
+assert mod.missing_settings(cfg2) == ['TELEGRAM_API_ID', 'TELEGRAM_API_HASH', 'WATCH_DEST_CHAT_ID', 'WATCH_CHATS']
+assert mod.missing_settings(cfg2, need_login=False) == ['WATCH_DEST_CHAT_ID']
+`);
+ assert.equal(r.status,0,r.stderr||r.stdout);
+});
+
+test('watcher: finds the room by title, forwards only the watched sender, and sends through the bot',()=>{
+ const r=py(`
+class Ent:
+    def __init__(self, i, name): self.id, self.title = i, name
+class Dlg:
+    def __init__(self, i, name): self.entity, self.name = Ent(i, name), name
+class Utils:
+    @staticmethod
+    def get_peer_id(e): return e.id
+class Client:
+    async def get_entity(self, x): raise ValueError('no such username')
+    async def get_dialogs(self, limit=None): return [Dlg(-100555, '수호랑이 소통방'), Dlg(-100666, '다른 방')]
+    async def download_media(self, msg, file=None): return b'JPEG'
+class Sender:
+    def __init__(self, first, uid): self.first_name, self.id = first, uid
+class Msg:
+    def __init__(self, text, photo=None): self.message, self.photo, self.id = text, photo, 1
+class Ev:
+    def __init__(self, chat, sender, msg): self.chat_id, self._s, self.message = chat, sender, msg
+    async def get_sender(self): return self._s
+sent, photos = [], []
+def post(token, method, payload): sent.append((token, method, payload)); return 200
+def photo(token, chat, data, caption): photos.append((token, chat, data, caption)); return 200
+cfg = mod.load_config({'TELEGRAM_API_ID': '1', 'TELEGRAM_API_HASH': 'h', 'WATCH_BOT_TOKEN': 'T', 'WATCH_DEST_CHAT_ID': '42',
+                       'WATCH_CHATS': '수호랑', 'WATCH_SENDERS': '수호랑'})
+async def main():
+    w = mod.Watcher(cfg, Client(), Utils, post=post, photo=photo)
+    await w.resolve_chats(retry_sec=0)
+    assert w.ids == {-100555: '수호랑이 소통방'}, w.ids
+    assert await w.on_message(Ev(-100555, Sender('수호랑', 7), Msg('BTC 62k 지지 확인 후 롱'))) is True
+    assert await w.on_message(Ev(-100555, Sender('다른사람', 8), Msg('BTC 롱'))) is False
+    assert await w.on_message(Ev(-100666, Sender('수호랑', 7), Msg('BTC 롱'))) is False
+    assert await w.on_message(Ev(-100555, Sender('수호랑', 7), Msg('맛점하세요~'))) is False
+    assert await w.on_message(Ev(-100555, Sender('수호랑', 7), Msg('', photo=object()))) is True
+    while not w.queue.empty():
+        assert await w.send_one(w.queue.get_nowait(), retry_wait=0) is True
+    assert w.forwarded == 2
+asyncio.run(main())
+assert sent == [('T', 'sendMessage', {'chat_id': '42', 'text': 'BTC 62k 지지 확인 후 롱', 'parse_mode': 'HTML', 'disable_web_page_preview': True})], sent
+assert photos == [('T', '42', b'JPEG', '')], photos
+`);
+ assert.equal(r.status,0,r.stderr||r.stdout);
+});
+
+test('a failed send is retried, and a dead bot never crashes the worker',()=>{
+ const r=py(`
+calls = []
+def post(token, method, payload):
+    calls.append(1)
+    if len(calls) < 2: raise OSError('network')
+    return 200
+cfg = mod.load_config({'WATCH_BOT_TOKEN': 'T', 'WATCH_DEST_CHAT_ID': '42'})
+async def main():
+    w = mod.Watcher(cfg, None, None, post=post)
+    assert await w.send_one({'text': '롱 진입', 'photoBytes': None}, retry_wait=0) is True
+    def dead(*a): raise OSError('down')
+    w2 = mod.Watcher(cfg, None, None, post=dead)
+    assert await w2.send_one({'text': '롱 진입', 'photoBytes': None}, retry_wait=0) is False
+asyncio.run(main())
+assert len(calls) == 2
+`);
+ assert.equal(r.status,0,r.stderr||r.stdout);
+});
+
+test('without settings the service idles instead of crash-looping',()=>{
+ const r=py(`
+slept = []
+async def fake_sleep(s): slept.append(s)
+asyncio.sleep = fake_sleep
+mod.ENV_FILE = '/nonexistent/.env'
+asyncio.run(mod.run())
+assert slept == [3600], slept
+`);
+ assert.equal(r.status,0,r.stderr||r.stdout);
+ assert.match(r.stdout,/설정이 비어 있어 쉽니다/);
+ assert.doesNotMatch(r.stdout,/TOKEN=|hash=/i);
+});
+
+test('setup keeps every other .env line and changes only the asked one',()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'watch-env-'));
+ const envPath=path.join(dir,'.env');
+ fs.writeFileSync(envPath,'SCALP_GATE_MODE=LIVE\n# WATCH_CHATS=old\nWATCH_CHATS=a\nTELEGRAM_CHAT_ID=1\n');
+ const r=py(`
+mod.set_env_line(${JSON.stringify(envPath)}, 'WATCH_CHATS', '수호랑')
+mod.set_env_line(${JSON.stringify(envPath)}, 'WATCH_SENDERS', '수호랑')
+`);
+ assert.equal(r.status,0,r.stderr);
+ assert.equal(fs.readFileSync(envPath,'utf8'),'SCALP_GATE_MODE=LIVE\n# WATCH_CHATS=old\nWATCH_CHATS=수호랑\nTELEGRAM_CHAT_ID=1\nWATCH_SENDERS=수호랑\n');
+ assert.equal(fs.statSync(envPath).mode&0o777,0o600);
+ fs.rmSync(dir,{recursive:true,force:true});
+});
+}
