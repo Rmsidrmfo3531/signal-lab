@@ -31,9 +31,9 @@ export function gateContractOf(sym){
 }
 
 export class GateTickerStream{
- constructor({WebSocketImpl=globalThis.WebSocket,url=GATE_TICKER_STREAM_URL,enabled=true,now=()=>Date.now(),
+ constructor({WebSocketImpl=globalThis.WebSocket,url=GATE_TICKER_STREAM_URL,enabled=true,now=()=>Date.now(),onTick=null,
   setTimer=(fn,ms)=>{const t=setTimeout(fn,ms);t.unref?.();return t},clearTimer=t=>clearTimeout(t),log=()=>{},...opts}={}){
-  Object.assign(this,{WebSocketImpl,url,enabled,now,setTimer,clearTimer,log,o:{...GATE_TICKER_STREAM_DEFAULTS,...opts}});
+  Object.assign(this,{WebSocketImpl,url,enabled,now,onTick:typeof onTick==='function'?onTick:null,setTimer,clearTimer,log,o:{...GATE_TICKER_STREAM_DEFAULTS,...opts}});
   this.contracts=new Set();this.subscribed=new Set();this.marks=new Map();
   this.ws=null;this.openedAt=0;this.lastMessageAt=0;this.attempt=0;this.retryTimer=null;this.pingTimer=null;this.watchdog=null;
   this.c={opens:0,reconnects:0,openFailures:0,pushes:0,updates:0,badFrames:0,subErrors:0};
@@ -120,7 +120,9 @@ export class GateTickerStream{
    const c=gateContractOf(r?.contract);if(!c||!this.contracts.has(c))continue;
    const mark=pos(r.mark_price),last=pos(r.last);if(!mark&&!last)continue;
    const prev=this.marks.get(c);
-   this.marks.set(c,{mark:mark??prev?.mark??null,last:last??prev?.last??null,at,exchangeAt:Number(r.t)||null});n++;
+   const nextMark=mark??prev?.mark??null,nextLast=last??prev?.last??null;
+   this.marks.set(c,{mark:nextMark,last:nextLast,at,exchangeAt:Number(r.t)||null});n++;
+   if(this.onTick){try{this.onTick({symbol:c.replace(/_USDT$/,'USDT'),contract:c,mark:nextMark,last:nextLast,at})}catch{}}
   }
   this.c.updates+=n;
   return n;

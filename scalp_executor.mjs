@@ -1099,6 +1099,7 @@ export class ScalpExecutor{
   // 4H / 1D candles for the volume zones (BingX public market data, the scan's paced queue); cached per symbol and
   // timeframe until the next candle of that timeframe closes.
   this.zoneCandles=zoneCandles??((symbol,interval,limit)=>this.candles(symbol,interval,limit));this.zoneCache=new Map();this.dailyCache=new Map();
+  this.liveTicks=new Map();this.lastFastReconcileAt=0;
   this.file=directory?path.join(directory,fileName):null;
   const saved=this.file&&fs.existsSync(this.file)?readStore(this.file):null;
   this.store={open:Array.isArray(saved?.open)?saved.open:[],closed:Array.isArray(saved?.closed)?saved.closed:[],events:Array.isArray(saved?.events)?saved.events:[],
@@ -1372,6 +1373,61 @@ export class ScalpExecutor{
   const bucket=Math.floor(now/I5);
   if(this.armed&&!this.scanning&&this.lastScanBucket!==bucket&&now-bucket*I5>=this.config.scanDelayMs)return this.scan(now);
   return null;
+ }
+ /** Fresh live WS ticker prices for a symbol (within 5 s), or null. */
+ #freshLiveTick(symbol){
+  const t=this.liveTicks?.get(String(symbol||'').toUpperCase());
+  if(!t||this.now()-t.at>5000)return null;
+  return t;
+ }
+ /** Event-driven ~100ms WebSocket ticker handler for open ladder positions: bypasses the 5 s reconcile timer
+  * whenever live mark/last hits TP, runner trail/breakeven, final-line stop, or next add level (600ms throttle). */
+ onLivePriceTick({symbol,mark=null,last=null,at=this.now()}={}){
+  const sym=String(symbol||'').toUpperCase();
+  const mk=pos(mark),ls=pos(last);
+  if(!sym||(!mk&&!ls))return false;
+  this.liveTicks.set(sym,{mark:mk,last:ls,at});
+  const p=this.store.open.find(x=>x.symbol===sym&&x.status==='OPEN'&&isLadder(x));
+  if(!p)return false;
+  const L=p.ladder,dir=dirOf(p.direction);
+  const favPx=dir>0?Math.max(mk||0,ls||0):Math.min(mk||Infinity,ls||Infinity);
+  const advPx=dir>0?Math.min(mk||Infinity,ls||Infinity):Math.max(mk||0,ls||0);
+  if(!(favPx>0&&Number.isFinite(favPx))||!(advPx>0&&Number.isFinite(advPx)))return false;
+  let urgent=false;
+  // 1) Final line / emergency ROE stop (mark-based, matching venue liquidation/stop basis)
+  const checkMark=mk??ls;
+  if(checkMark>0&&p.avg>0){
+   const lev=Math.max(1,Number(p.leverage)||10);
+   const roePct=dir*(checkMark-p.avg)/p.avg*lev*100;
+   const baseLine=Number(L.finalLineRoePct)||Number(this.config.emergencyStopRoePct)||0;
+   const fullLine=L.filled>=L.units.length&&pos(L.fullStepFinalLineRoePct)?Number(L.fullStepFinalLineRoePct):0;
+   const line=fullLine&&baseLine?Math.min(fullLine,baseLine):fullLine||baseLine;
+   if(line>0&&roePct<=-line)urgent=true;
+  }
+  // 2) Runner peak update + trail / breakeven touch
+  if(!urgent&&L.runner){
+   const r=L.runner;
+   if(dir>0?favPx>r.peakPrice:favPx<r.peakPrice)r.peakPrice=favPx;
+   const trailRaw=dir>0?r.peakPrice*(1-r.trailPct/100):r.peakPrice*(1+r.trailPct/100);
+   const trailStop=dir>0?Math.max(r.bePrice,trailRaw):Math.min(r.bePrice,trailRaw);
+   if(dir*(advPx-trailStop)<=0)urgent=true;
+  }
+  // 3) TP touch (either triggers server #ladderTakeProfit or detects instant fill of L.restingTp -> runner!)
+  if(!urgent&&!L.runner){
+   const tp=pos(L.tpPrice)??this.#ladderTp(p);
+   if(tp>0&&dir*(favPx-tp)>=0)urgent=true;
+  }
+  // 4) Next ladder add level touched
+  if(!urgent&&L.state==='WATCH'&&!L.pending&&L.filled<L.units.length){
+   const nextPx=pos(L.next?.price);
+   if(nextPx>0&&dir*(advPx-nextPx)<=0)urgent=true;
+  }
+  if(!urgent)return false;
+  const nowTs=this.now();
+  if(this.reconciling||!this.client||nowTs-this.lastFastReconcileAt<600)return false;
+  this.lastFastReconcileAt=nowTs;
+  void this.reconcile().catch(e=>this.log?.('[SCALP] fast reconcile',sym,e?.message));
+  return true;
  }
  /** Held / watchlist / recheck coins first, then (with scanPriority) coins whose last closed 5m candles already moved,
   * then the rest in the order given. The set of coins is not changed, only the order. */
@@ -4178,6 +4234,8 @@ export class ScalpExecutor{
   // A take-profit order whose answer was lost: its outcome first, so its fill is booked before the size is compared
   // (a partial fill was taken as a reduction here and then subtracted again: a phantom late add, review 2026-11-24).
   if(L.exit){await this.#ladderExitCheck(p);if(p.status!=='OPEN')return}
+  // Check pre-placed resting exchange TP order before comparing size so a filled partial TP immediately activates the runner.
+  if(L.restingTp){const done=await this.#checkLadderRestingTp(p,mark);if(done||p.status!=='OPEN')return;size=Math.min(size,L.size)}
   // Real account, manual first: more on the lane than the ladder booked is the user's, never adopted as a step (the
   // reconcile clamps it to p.size already; this also covers a p.size that followed a lane read after an own exit).
   if(this.#manualApart()&&!L.exit&&size>L.size+step/2){
@@ -4200,6 +4258,7 @@ export class ScalpExecutor{
   // so a last step filled after 8 h was closed at once). fullStepCapped only when the 8 h cap is the one that closes it.
   const opened=p.openedAt??p.createdAt,hold=this.#ladderHold(p);
   if(this.now()>=hold.at){
+   await this.#cancelLadderRestingTp(p);
    const holdMin=Math.round((this.now()-(Number(opened)||hold.fullStepFrom))/60000);
    const fullStepCapped=hold.fullStepCapped,maxHoldMin=fullStepCapped?hold.fullStepMaxHoldMin:hold.maxHoldMin;
    const full=fullStepCapped?{fullStepCapped:true,sinceLastFillMin:Math.round((this.now()-hold.fullStepFrom)/60000)}:{};
@@ -4214,6 +4273,7 @@ export class ScalpExecutor{
   if(await this.#ladderTakeProfit(p,mark,size))return;
   if(this.config.venue==='GATEIO'&&!protectedOk)return;
   await this.#ladderAdd(p,mark);
+  if(p.status==='OPEN'&&!L.runner&&!L.exit&&!L.pending)await this.#ensureLadderRestingTp(p,mark,L.size);
  }
  /** The final line: -finalLineRoePct % ROE on the position margin (venue average and mark), closed at market. After the
   * last step it is the user's "(나) 마지막 선에서 정리"; before it, the existing emergency line. true when it fired.
@@ -4226,6 +4286,7 @@ export class ScalpExecutor{
   const fullLine=L.filled>=L.units.length&&pos(L.fullStepFinalLineRoePct)?Number(L.fullStepFinalLineRoePct):0;
   const line=fullLine&&baseLine?Math.min(fullLine,baseLine):fullLine||baseLine;
   if(!(line>0&&roePct!==null&&roePct<=-line))return false;
+  await this.#cancelLadderRestingTp(p);
   const pending=L.pending||null;
   if(pending)await this.#ladderCancelAttempt(p,pending);
   const reason=L.filled>=L.units.length?'LADDER_FINAL_LINE':'EMERGENCY_ROE_STOP';
@@ -4234,44 +4295,151 @@ export class ScalpExecutor{
   await this.#emergency(p,reason);
   return true;
  }
- /** Whole position (or 50% partial TP1 when ladderPartialTrail is enabled and splittable) at the average + tpNetPct % net of fees:
-  * when makerExit !== false, tries a reduce-only PostOnly limit at/above tp first and falls back to IOC ONLY for the unfilled remainder. */
- async #ladderTakeProfit(p,mark,size){
-  const L=p.ladder,dir=dirOf(p.direction),tp=this.#ladderTp(p);
-  L.tpPrice=tp;
-  if(!(tp>0&&mark>0&&dir*(mark-tp)>=0))return false;
-  const fullQty=Number(grid(size,p.quantityStep,'DOWN'));if(!(fullQty>0))return false;
-  let qty=fullQty,isPartial=false,takePct=100;
+ /** Compute partial (20%) vs full TP quantity for a ladder position. */
+ #ladderTpSplit(p,size,refPrice){
+  const L=p.ladder,fullQty=Number(grid(size,p.quantityStep,'DOWN'));
+  if(!(fullQty>0))return {qty:0,isPartial:false,takePct:100};
   if(this.config.ladderPartialTrail===true&&!L.runner){
    const wantPct=Number(this.#ladderRules(L).ladderPartialPct)||50;
    const partQty=Number(grid(fullQty*(wantPct/100),p.quantityStep,'DOWN'));
    const leftQty=Number(grid(Math.max(0,Number((fullQty-partQty).toPrecision(12))),p.quantityStep,'DOWN'));
    const minQ=Number(p.minQty)||0,minNot=Number(p.minNotional)||0;
-   if(partQty>0&&leftQty>0&&partQty>=minQ&&leftQty>=minQ&&(partQty*mark)>=minNot&&(leftQty*mark)>=minNot){
-    qty=partQty;isPartial=true;takePct=wantPct;
+   if(partQty>0&&leftQty>0&&partQty>=minQ&&leftQty>=minQ&&(partQty*refPrice)>=minNot&&(leftQty*refPrice)>=minNot){
+    return {qty:partQty,isPartial:true,takePct:wantPct};
    }
   }
+  return {qty:fullQty,isPartial:false,takePct:100};
+ }
+ /** Check if a pre-placed resting exchange TP order filled (or partially filled) and immediately activate runner / finish. */
+ async #checkLadderRestingTp(p,mark){
+  const L=p.ladder,rt=L.restingTp;
+  if(!rt||typeof this.client?.getOrder!=='function')return false;
+  let o=null;
+  try{o=orderOf(await this.client.getOrder(p.venueSymbol,{orderId:rt.orderId,clientOrderId:rt.clientOrderId}))}
+  catch(e){if(orderAbsent(e)){delete L.restingTp;this.#save()}return false}
+  if(!o)return false;
+  const st=String(o.status||'').toUpperCase(),step=Number(p.quantityStep)||0;
+  const filled=pos(o.executedQty)??0,booked=Number(rt.bookedQty)||0,delta=Math.max(0,+(filled-booked).toFixed(12));
+  const terminal=['FILLED','CANCELED','CANCELLED','EXPIRED','REJECTED','FAILED'].includes(st);
+  if(delta>step/2){
+   const oid=orderId(o)??rt.orderId;
+   if(oid&&!p.exitIds.includes(oid))p.exitIds.push(oid);
+   noteExitKind(p,oid,'MAKER');
+   L.size=Math.max(0,+(L.size-delta).toFixed(12));
+   rt.bookedQty=filled;
+   this.#ladderOwnSize(p);
+   p.everReduced=true;
+   this.#save();
+  }
+  if(terminal){
+   delete L.restingTp;
+   this.#save();
+   if(filled>step/2){
+    const fillPx=pos(o.avgPrice)??rt.price??mark;
+    if(rt.partial&&L.size>step/2){
+     await this.#activateLadderRunner(p,pos(mark)??fillPx,filled,Number(rt.partialPct)||20,fillPx);
+     return true;
+    }
+    if(L.size<=step/2){
+     p.exitReason='LADDER_TAKE_PROFIT';this.#save();
+     const nowPos=await this.#position(p.venueSymbol,p.direction,p.hedge===true).catch(()=>null);
+     if(!nowPos||!(nowPos.size>0)||this.#ladderOwnGone(p))await this.#finish(p,'LADDER_TAKE_PROFIT');
+     return true;
+    }
+   }
+  }
+  return false;
+ }
+ /** Cancel any active resting exchange TP order before modifying TP, taking profit on server, or closing. */
+ async #cancelLadderRestingTp(p){
+  const L=p.ladder,rt=L.restingTp;
+  if(!rt)return false;
+  if(typeof this.client?.cancelOrder==='function'){
+   try{await this.client.cancelOrder(p.venueSymbol,rt.orderId??undefined,{clientOrderId:rt.clientOrderId})}catch{}
+  }
+  const done=await this.#checkLadderRestingTp(p,pos(p.mark)??rt.price);
+  if(L.restingTp){delete L.restingTp;this.#save()}
+  return done;
+ }
+ /** Keep a resting reduceOnly PostOnly TP limit order on the exchange so even a 1ms chart touch fills at maker fee (0.02%). */
+ async #ensureLadderRestingTp(p,mark,size){
+  if(this.config.ladderRestingTp!==true)return;
+  if(typeof this.client?.placeOrder!=='function'||typeof this.client?.getOrder!=='function'||typeof this.client?.cancelOrder!=='function')return;
+  const L=p.ladder,dir=dirOf(p.direction),tp=this.#ladderTp(p);
+  if(!(tp>0&&size>0))return;
+  L.tpPrice=tp;
+  const tick=pos(p.tickSize)||0,step=Number(p.quantityStep)||0;
+  const live=this.#freshLiveTick(p.symbol);
+  const favPx=live?(dir>0?Math.max(mark||0,live.mark||0,live.last||0):Math.min(mark||Infinity,live.mark||Infinity,live.last||Infinity)):mark;
+  // Already at or past TP: let #ladderTakeProfit execute immediately rather than resting.
+  if(favPx>0&&dir*(favPx-tp)>=0)return;
+  const {qty,isPartial,takePct}=this.#ladderTpSplit(p,size,tp);
+  if(!(qty>0))return;
+  const rt=L.restingTp;
+  if(rt&&Math.abs(rt.price-tp)<=tick/2&&Math.abs(rt.qty-qty)<=step/2&&rt.partial===isPartial)return;
+  if(rt){
+   const filled=await this.#cancelLadderRestingTp(p);
+   if(filled||p.status!=='OPEN'||L.runner)return;
+  }
+  const n=L.restingTpSeq=(L.restingTpSeq||0)+1,cid=(p.id+'lt'+n).slice(0,40);
+  const side=closeSide(p.direction),posSide=positionSideFor({hedge:p.hedge===true,direction:p.direction});
+  const tpStr=grid(tp,p.tickSize,beMode(p.direction))??String(tp);
+  try{
+   const res=orderOf(await this.client.placeOrder(forMode({symbol:p.venueSymbol,side,positionSide:posSide,
+    type:'LIMIT',timeInForce:'PostOnly',price:tpStr,quantity:String(qty),reduceOnly:'true',clientOrderId:cid},p.hedge===true)));
+   const st=String(res?.status||'NEW').toUpperCase(),oid=orderId(res);
+   if(st==='FILLED'){
+    const fQty=pos(res?.executedQty)??qty,fPx=pos(res?.avgPrice)??tp;
+    if(oid&&!p.exitIds.includes(oid))p.exitIds.push(oid);
+    noteExitKind(p,oid,'MAKER');
+    L.size=Math.max(0,+(L.size-fQty).toFixed(12));this.#ladderOwnSize(p);p.everReduced=true;
+    if(isPartial&&L.size>step/2)await this.#activateLadderRunner(p,pos(mark)??fPx,fQty,takePct,fPx);
+    else if(L.size<=step/2){p.exitReason='LADDER_TAKE_PROFIT';this.#save();await this.#finish(p,'LADDER_TAKE_PROFIT')}
+    return;
+   }
+   if(oid&&!['CANCELED','CANCELLED','EXPIRED','REJECTED','FAILED'].includes(st)){
+    L.restingTp={orderId:oid,clientOrderId:cid,price:Number(tpStr),qty,partial:isPartial,partialPct:takePct,bookedQty:0,at:this.now()};
+    this.#save();
+   }
+  }catch{}
+ }
+ /** Whole position (or 20%/50% partial TP1 when ladderPartialTrail is enabled and splittable) at the average + tpNetPct % net of fees:
+  * when makerExit !== false, tries a reduce-only PostOnly limit at/above tp first and falls back to MARKET (when above fee-net
+  * breakeven and ladderTpMarketFallback is on) or IOC for the unfilled remainder. */
+ async #ladderTakeProfit(p,mark,size){
+  const L=p.ladder,dir=dirOf(p.direction),tp=this.#ladderTp(p);
+  L.tpPrice=tp;
+  const live=this.#freshLiveTick(p.symbol);
+  const triggerPx=live?(dir>0?Math.max(mark||0,live.mark||0,live.last||0):Math.min(mark||Infinity,live.mark||Infinity,live.last||Infinity)):mark;
+  if(!(tp>0&&triggerPx>0&&dir*(triggerPx-tp)>=0))return false;
+  if(L.restingTp){
+   const alreadyDone=await this.#cancelLadderRestingTp(p);
+   if(alreadyDone||p.status!=='OPEN'||L.runner)return true;
+   size=Math.min(size,L.size);
+  }
+  const {qty,isPartial,takePct}=this.#ladderTpSplit(p,size,triggerPx);
+  if(!(qty>0))return false;
   const n=L.exitTries=(L.exitTries||0)+1,cid=(p.id+'lx'+n).slice(0,40);
   const side=closeSide(p.direction),posSide=positionSideFor({hedge:p.hedge===true,direction:p.direction});
   // First attempt uses exact tp; on unfilled retries (thin alt spread), allow a 1-tick marketable buffer if strictly above fee-net breakeven.
   let limitPrice=tp;
   const tick=pos(p.tickSize);
-  if(n>=2&&tick&&p.avg>0){
-   const fee=Math.max(p.takerRate||0,SCALP_EXEC_COSTS.takerRate);
-   const reserve=Number(L.reservePct)||0;
-   const be=p.avg*(1+dir*(2*fee+reserve));
+  const fee=Math.max(p.takerRate||0,SCALP_EXEC_COSTS.takerRate);
+  const reserve=Number(L.reservePct)||0;
+  const be=p.avg>0?p.avg*(1+dir*(2*fee+reserve)):0;
+  if(n>=2&&tick&&be>0){
    const buf=Number(grid(tp-dir*tick,p.tickSize,dir>0?'DOWN':'UP'));
    if(buf>0&&dir*(buf-be)>0)limitPrice=buf;
   }
   let remQty=qty,makerFilledTotal=0;
-  // Maker-first profit exit: try PostOnly (0.02% fee) for makerExitWaitMs, then cancel & IOC only the unfilled remainder.
+  // Maker-first profit exit: try PostOnly (0.02% fee) for makerExitWaitMs, then cancel & fallback only for the unfilled remainder.
   if(this.config.makerExit!==false&&typeof this.client.getOrder==='function'&&typeof this.client.cancelOrder==='function'){
-   const rawMakerPx=makerLimitPrice({side,markPrice:mark,tickSize:p.tickSize});
+   const rawMakerPx=makerLimitPrice({side,markPrice:triggerPx,tickSize:p.tickSize});
    const safeMakerPx=rawMakerPx>0?(dir>0?Math.max(rawMakerPx,tp):Math.min(rawMakerPx,tp)):tp;
    const makerPxStr=safeMakerPx>0?(grid(safeMakerPx,p.tickSize,beMode(p.direction))??String(safeMakerPx)):null;
    if(makerPxStr){
     const makerCid=(cid.slice(0,39)+'p');
-    L.exit={clientOrderId:makerCid,qty,price:Number(makerPxStr),at:this.now(),maker:true,partial:isPartial,partialPct:takePct,mark};this.#save();
+    L.exit={clientOrderId:makerCid,qty,price:Number(makerPxStr),at:this.now(),maker:true,partial:isPartial,partialPct:takePct,mark:triggerPx};this.#save();
     let makerRes=null,makerRejected=false;
     try{
      makerRes=orderOf(await this.client.placeOrder(forMode({symbol:p.venueSymbol,side,positionSide:posSide,
@@ -4289,7 +4457,7 @@ export class ScalpExecutor{
      const TERMINAL=new Set(['FILLED','CANCELED','CANCELLED','EXPIRED','REJECTED','FAILED']);
      let latest=makerRes,status=String(latest?.status||'NEW').toUpperCase(),oid=orderId(latest);
      const waitMs=Math.max(0,Number(this.config.makerExitWaitMs??1200));
-     const pollMs=Math.max(20,Math.min(300,waitMs||20));
+     const pollMs=Math.max(20,Math.min(250,waitMs||20));
      const deadline=Date.now()+waitMs;
      const readOrder=async()=>{
       const fresh=orderOf(await this.client.getOrder(p.venueSymbol,{clientOrderId:makerCid,...(oid?{orderId:oid}:{})}));
@@ -4320,7 +4488,7 @@ export class ScalpExecutor{
      delete L.exit;
      if(!(remQty>0)){
       if(isPartial){
-       await this.#activateLadderRunner(p,mark,makerFilled,takePct,pos(latest?.avgPrice));
+       await this.#activateLadderRunner(p,triggerPx,makerFilled,takePct,pos(latest?.avgPrice));
        return true;
       }
       p.exitReason='LADDER_TAKE_PROFIT';
@@ -4334,11 +4502,16 @@ export class ScalpExecutor{
     }
    }
   }
-  L.exit={clientOrderId:cid,qty:remQty,price:limitPrice,at:this.now(),partial:isPartial,partialPct:takePct,priorFilled:makerFilledTotal,mark};this.#save();
+  const latestTick=this.#freshLiveTick(p.symbol);
+  const nowPx=latestTick?(dir>0?Math.max(latestTick.last||0,latestTick.mark||0):Math.min(latestTick.last||Infinity,latestTick.mark||Infinity)):triggerPx;
+  const useMarket=this.config.ladderTpMarketFallback===true&&be>0&&nowPx>0&&dir*(nowPx-be)>0;
+  L.exit={clientOrderId:cid,qty:remQty,price:useMarket?nowPx:limitPrice,at:this.now(),partial:isPartial,partialPct:takePct,priorFilled:makerFilledTotal,mark:nowPx};this.#save();
   let o;
   try{
-   o=orderOf(await this.client.placeOrder(forMode({symbol:p.venueSymbol,side,positionSide:posSide,
-    type:'LIMIT',timeInForce:'IOC',price:String(limitPrice),quantity:String(remQty),reduceOnly:'true',clientOrderId:cid},p.hedge===true)));
+   const orderParams=useMarket
+    ?{symbol:p.venueSymbol,side,positionSide:posSide,type:'MARKET',quantity:String(remQty),reduceOnly:'true',clientOrderId:cid}
+    :{symbol:p.venueSymbol,side,positionSide:posSide,type:'LIMIT',timeInForce:'IOC',price:String(limitPrice),quantity:String(remQty),reduceOnly:'true',clientOrderId:cid};
+   o=orderOf(await this.client.placeOrder(forMode(orderParams,p.hedge===true)));
   }catch(e){
    if(e?.code==='HTTP_429'||e?.code==='VENUE_ERROR_109429')this.cooldownUntil=this.now()+60000;
    // A refusal from the venue: nothing was placed. Anything else (no answer): looked up by its id at the next check.
@@ -4400,12 +4573,15 @@ export class ScalpExecutor{
  async #ladderRunnerManage(p,mark,size){
   const L=p.ladder,r=L.runner,dir=dirOf(p.direction);
   if(!(r&&mark>0))return;
-  if(dir>0?mark>r.peakPrice:mark<r.peakPrice){r.peakPrice=mark;this.#save()}
+  const live=this.#freshLiveTick(p.symbol);
+  const favPx=live?(dir>0?Math.max(mark,live.mark||0,live.last||0):Math.min(mark,live.mark||Infinity,live.last||Infinity)):mark;
+  const advPx=live?(dir>0?Math.min(mark,live.mark||Infinity,live.last||Infinity):Math.max(mark,live.mark||0,live.last||0)):mark;
+  if(dir>0?favPx>r.peakPrice:favPx<r.peakPrice){r.peakPrice=favPx;this.#save()}
   const trailRaw=dir>0?r.peakPrice*(1-r.trailPct/100):r.peakPrice*(1+r.trailPct/100);
   const trailStop=dir>0?Math.max(r.bePrice,trailRaw):Math.min(r.bePrice,trailRaw);
   const isTrailHigher=dir>0?trailRaw>r.bePrice:trailRaw<r.bePrice;
   let reason=null;
-  if(dir*(mark-trailStop)<=0)reason=isTrailHigher?'LADDER_RUNNER_TRAIL':'LADDER_RUNNER_BREAKEVEN';
+  if(dir*(advPx-trailStop)<=0)reason=isTrailHigher?'LADDER_RUNNER_TRAIL':'LADDER_RUNNER_BREAKEVEN';
   else if(r.maxHoldMin>0&&this.now()-r.at>=r.maxHoldMin*60000)reason='LADDER_RUNNER_TIME';
   if(!reason)return;
   const lev=Math.max(1,Number(p.leverage)||10);
@@ -5132,9 +5308,11 @@ export class ScalpExecutor{
         size=verified.size;row=verified.row;other=verified.other||0;mark=pos(row?.markPrice);p.zeroSeen=0;
         this.#event('POSITION_BULK_MISS',{symbol:p.symbol,direction:p.direction,qty:size});
        }else{
+        if(!p.exitReason&&isLadder(p)&&p.ladder?.restingTp&&await this.#checkLadderRestingTp(p,p.mark))continue;
         await this.#finish(p,!p.exitReason&&isLadder(p)&&p.ladder?.runner?'LADDER_RUNNER_BREAKEVEN':undefined);continue;
        }
       }else{
+       if(!p.exitReason&&isLadder(p)&&p.ladder?.restingTp&&await this.#checkLadderRestingTp(p,p.mark))continue;
        await this.#finish(p);continue;
       }
      }
@@ -5418,7 +5596,8 @@ export class ScalpExecutor{
  async #finish(p,forced=null,{verifyCleanup=false,ghost=null}={}){
   const cl=this.client,vs=p.venueSymbol,targets=new Map(),fills=[];
   for(const group of [{ids:p.tpOrderIds},...(p.addTargets||[])])group.ids.forEach((id,i)=>{if(id)targets.set(id,i)});
-  const exits=[...new Set([...p.stopIds,...targets.keys()].filter(Boolean))],ids=[...new Set([...exits,...p.exitIds].filter(Boolean))];
+  const restingTpId=p.ladder?.restingTp?.orderId??null;
+  const exits=[...new Set([...p.stopIds,...targets.keys(),...(restingTpId?[restingTpId]:[])].filter(Boolean))],ids=[...new Set([...exits,...p.exitIds].filter(Boolean))];
   // 취소 대기 (review 2026-12-01): a stop / take-profit whose cancel fails is no longer forgotten (it could close the next
   // position on this coin). Kept below, once the position has left the open list (#sweepPendingCancels).
   // A ghost (#clearGhost): its coin's open orders were just read without any of the scalp's, so nothing is cancelled.
