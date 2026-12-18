@@ -1646,3 +1646,22 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 .copy-list .gp-pnl-split{flex-basis:100%;text-align:right;white-space:normal}
 .copy-chip.gp-combo{background:rgba(167,139,250,.16);color:#c4b5fd;border-color:rgba(167,139,250,.45)}
 .copy-chip.gp-combo.gp-liveadds{background:rgba(45,212,191,.14);color:#5eead4;border-color:rgba(45,212,191,.45)}
+
+/* Gate paper universe comparison */
+.gu-comparison{container-type:inline-size;min-width:0}
+.gu-heading,.gu-card header,.gu-card dl>div,.gu-net{display:flex;align-items:baseline;gap:8px;justify-content:space-between;flex-wrap:wrap}
+.gu-heading span,.gu-note,.gu-card p,.gu-card small,.gu-card dt{font-size:12px;color:var(--muted)}
+.gu-heading h4 small,.gu-primary header span{color:var(--cyan)}
+.gu-heading span b{color:var(--amber)}
+.gu-note{line-height:1.6;margin:8px 0}
+.gu-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.gu-card{padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--panel-deep);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.gu-card.gu-primary{border-color:#328982;background:linear-gradient(150deg,#10323988,transparent 68%),var(--panel-deep)}
+.gu-card header b{font-size:19px}
+.gu-card header small{margin-left:auto}
+.gu-card p{margin:6px 0;min-height:3em;line-height:1.5;word-break:keep-all}
+.gu-net strong{font-size:21px}
+.gu-card dl,.gu-card ul{padding:10px 0 0;margin:12px 0 0;border-top:1px solid var(--line)}
+.gu-card dl>div,.gu-card li{padding:4px 0;list-style:none}
+.gu-card dd{margin:0;font-weight:600}
+@container (max-width:850px){.gu-grid{grid-template-columns:1fr}.gu-card p{min-height:0}.gu-card.gu-primary{order:-1}}

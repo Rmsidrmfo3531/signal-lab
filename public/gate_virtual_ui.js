@@ -229,6 +229,47 @@ export function paperBodyHTML(s){
 }
 
 const $=id=>document.getElementById(id);
+// A separate, read-only experiment. All three ledgers use the same fixed KRW conversion.
+export function shadowComparisonHTML(s,now=Date.now()){
+ if(!s?.enabled)return '';
+ const fx=Number(s.startFx?.rate);
+ if(!s.books||!(fx>0)){
+  const state={FX_PENDING:'시작 환율 확인 중',INIT_FAILED:'장부를 불러오지 못했습니다. 기존 기록은 보존됩니다.'};
+  return '<h4>종목 범위 비교 · 가상 전용</h4><p class="section-note">'+esc(state[s.reason]||'독립 가상장부 준비 중')+'</p>';
+ }
+ const rows=[['A','기준','상위 120위'],['C50','우선 검증','121~200위 중 24시간 거래대금 50만 USDT 이상 추가'],['D','전체 확장','상위 200위']];
+ const when=s.lastScanAt?esc(kst(s.lastScanAt))+' KST':'첫 5분봉 대기';
+ const msg=!s.ok?'저장 오류':s.error?'시세 재확인 중':s.lastScanAt&&now-s.lastScanAt>650000?'스캔 지연':s.lastScan?.failed||s.lastScan?.staleBars?'일부 시세 누락':'';
+ const metric=(title,value)=>'<div><dt>'+title+'</dt><dd>'+value+'</dd></div>';
+ const signed=v=>'<span class="'+cls(v)+'">'+wonSigned(v*fx)+'</span>';
+ const cards=rows.map(([id,label,sub])=>{
+  const b=s.books[id],d=b.vsA;
+  const am=Object.entries(b.hoursKst||{}).reduce((sum,[h,v])=>sum+(+h<12?v.entries:0),0);
+  const positions=(b.open||[]).map(p=>'<li>'+esc(p.symbol)+' '+side(p.direction)+' · '+esc(p.steps)+'단 '+signed(p.unrealizedUSD)+(p.quotePending?' · 호가 확인 중':'')+'</li>').join('');
+  return `<article class="gu-card${id==='C50'?' gu-primary':''}">
+   <header><b>${id}</b><span>${label}</span><small>${esc(s.eligible?.[id]??'—')}종목</small></header>
+   <p>${sub}</p>
+   <div class="gu-net"><strong>${signed(b.netUSD)}</strong> <span class="${cls(b.netPct)}">${b.netPct>0?'+':''}${Number(b.netPct).toFixed(2)}%</span></div>
+   <dl>
+    ${metric('A 대비 순손익',d?signed(d.equityDiffUSD):'기준')}
+    ${metric('보유 / 종료',esc(b.openCount)+' / '+esc(b.trades)+'건')}
+    ${metric('오전 / 오후 진입',am+' / '+(b.trades+b.openCount-am)+'건')}
+    ${metric('최대 낙폭',Number(b.intradayMddPct).toFixed(2)+'%')}
+    ${metric('4단 진입 / 최종 손절',esc(b.fullSteps)+' / '+esc(b.finalStops)+'건')}
+    ${metric('수수료 / 슬리피지',won(b.costs.feesUSD*fx)+' / '+won(b.costs.estSlipUSD*fx))}
+    ${metric('호가 잔량 부족',esc(b.rejections.depthShortfall)+'회')}
+    ${d?metric('확장 종목 종료 손익',signed(d.newTailNetUSD))+metric('놓친 A 거래 손익',signed(d.lostBaseNetUSD)):''}
+   </dl>
+   ${positions?'<ul>'+positions+'</ul>':''}
+   ${b.dayStop?'<small>일일 손실 한도 도달</small>':''}
+  </article>`;
+ }).join('');
+ return `<div class="gu-heading"><h4>종목 범위 비교 <small>가상 전용</small></h4><span>${msg?'<b>'+msg+' · </b>':''}${when}</span></div>
+ <p class="gu-note">각 ${won(s.capitalUSD*fx)} · ${usd(s.capitalUSD)}로 시작 · 관심종목 공통 포함 · 보유 손익 포함</p>
+ <div class="gu-grid">${cards}</div>
+ <p class="gu-note">시작 ${esc(kst(s.startedAt))} KST · 시작 환율 ${fx.toLocaleString('ko-KR')}원 고정 · 5분봉 마감 45초 후 시세로 비교 · 펀딩비 제외</p>`;
+}
+
 async function refresh(){
  const root=$('gatePaperBody'),sum=$('gatePaperSummary');
  if(!root||!sum)return;
@@ -239,6 +280,11 @@ async function refresh(){
   sum.innerHTML=paperSummaryHTML(shown);
   if(!root.contains(document.activeElement))root.innerHTML=paperBodyHTML(shown);
   lastStatus=s;
+  const comparison=$('gateUniverseComparison');
+  if(comparison){
+   comparison.innerHTML=shadowComparisonHTML(s.universeShadow);
+   comparison.hidden=!comparison.innerHTML;
+  }
   if($('navPaperMode'))$('navPaperMode').textContent=paperNavBadge(s);
  }catch{if(!root.innerHTML)root.innerHTML='<p class="empty-small">가상 매매 상태를 불러오지 못했습니다.</p>'}
 }

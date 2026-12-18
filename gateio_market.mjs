@@ -93,6 +93,12 @@ export class GateMarketData{
   const rows=gateKlineRows(data,interval,{multiplier:this.contracts?.get(symbol)?.contractSizeBase??1});
   if(!rows)throw new VenueHttpError('KLINES_SCHEMA');return rows;
  }
+ /** A deeper public snapshot for the separate paper simulator. Bypass the live five-level cache. */
+ async depthBook(symbol){
+  const data=await this.#get(PATHS.book,{contract:venueSymbol('GATEIO',symbol),limit:'20'},{priority:true});
+  const t=this.now();
+  return normalizeBook('GATEIO',data,{receivedAt:t,now:t,clockOffsetMs:this.clockOffsetMs});
+ }
  /** Priority order-book read with in-flight deduplication and short valid-only cache (never caches errors or invalid bid/ask). */
  async book(symbol,{fresh=false}={}){
   const key=String(symbol||'').toUpperCase(),t=this.now();
