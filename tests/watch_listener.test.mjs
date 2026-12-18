@@ -179,6 +179,62 @@ asyncio.run(main())
  assert.equal(r.status,0,r.stderr||r.stdout);
 });
 
+test('room lookup: a stale group number falls back to the room name, and an unreadable list is said plainly with the account',()=>{
+ const r=py(`
+class Ent:
+    def __init__(self, i, title): self.id, self.title, self.username = i, title, None
+class Dlg:
+    def __init__(self, i, name): self.entity, self.name, self.is_group, self.is_channel, self.id = Ent(i, name), name, True, False, -1000000000000 - i
+class Utils:
+    @staticmethod
+    def get_peer_id(e): return -1000000000000 - e.id
+class Me:
+    first_name, last_name, username, phone = '성', None, 'sung', '821012345678'
+class Client:
+    def __init__(self, fail=False): self.fail = fail
+    async def get_entity(self, x): raise ValueError('Could not find the input entity')
+    async def get_me(self): return Me()
+    async def get_dialogs(self, limit=None, folder=None):
+        if self.fail: raise ConnectionError('boom')
+        return [Dlg(555, '수호랑이 소통방'), Dlg(666, '코인 잡담방')]
+sent = []
+def post(token, method, payload): sent.append(payload['text']); return 200
+async def main():
+    cfg = mod.load_config({'WATCH_BOT_TOKEN': 'T', 'WATCH_DEST_CHAT_ID': '42', 'WATCH_CHATS': '-5141470885'})
+    w = mod.Watcher(cfg, Client(), Utils, post=post)
+    await w.resolve_chats(retry_sec=0)
+    assert w.ids == {-1000000000555: '수호랑이 소통방'}, w.ids
+    assert sent == []
+    w2 = mod.Watcher(cfg, Client(fail=True), Utils, post=post)
+    t = asyncio.create_task(w2.resolve_chats(retry_sec=0.01))
+    await asyncio.sleep(0.2)
+    t.cancel()
+    assert len(sent) == 1, sent
+    assert '대화 목록을 읽지 못했습니다' in sent[0] and 'ConnectionError' in sent[0], sent[0]
+    assert '로그인 계정: 성 @sung · 번호 끝 5678' in sent[0] and '821012345678' not in sent[0], sent[0]
+    assert '단체방·채널이 없습니다' not in sent[0]
+asyncio.run(main())
+`);
+ assert.equal(r.status,0,r.stderr||r.stdout);
+});
+
+test('a bot session is recognised (a bot cannot read the user\'s rooms) and the warning names the setup command',()=>{
+ const r=py(`
+class Me:
+    def __init__(self, bot): self.bot = bot
+class C:
+    def __init__(self, bot): self.b = bot
+    async def get_me(self): return Me(self.b)
+class Broken:
+    async def get_me(self): raise ConnectionError()
+assert asyncio.run(mod.session_is_bot(C(True))) is True
+assert asyncio.run(mod.session_is_bot(C(False))) is False
+assert asyncio.run(mod.session_is_bot(Broken())) is False
+assert '봇으로 로그인' in mod.BOT_SESSION_TEXT and '--setup' in mod.BOT_SESSION_TEXT
+`);
+ assert.equal(r.status,0,r.stderr||r.stdout);
+});
+
 test('a failed send is retried, and a dead bot never crashes the worker',()=>{
  const r=py(`
 calls = []
@@ -268,7 +324,7 @@ class Client:
         log.append(('sign', 'code' if code else 'pw'))
         if code == '11111': raise errs.PhoneCodeInvalidError()
         if code: raise errs.SessionPasswordNeededError()
-answers = iter(['099', '010-1234-5678', '', '11111', '22 222'])
+answers = iter(['123456789:AAHbotTokenXYZ', '099', '010-1234-5678', '', '11111', '22 222'])
 asyncio.run(mod.interactive_login(Client(), ask=lambda p: next(answers), ask_secret=lambda p: 'pw-secret'))
 assert log == [('send', '+8299'), ('send', '+821012345678'), ('send', '+821012345678'), ('sign', 'code'), ('sign', 'code'), ('sign', 'pw')], log
 `);
@@ -277,6 +333,8 @@ assert log == [('send', '+8299'), ('send', '+821012345678'), ('send', '+82101234
  assert.match(r.stdout,/"Telegram" 대화방/);
  assert.match(r.stdout,/코드가 맞지 않습니다/);
  assert.match(r.stdout,/텔레그램 로그인 완료/);
+ assert.match(r.stdout,/봇 토큰으로는 방을 읽을 수 없습니다/);
+ assert.doesNotMatch(r.stdout,/AAHbotTokenXYZ/);
  assert.doesNotMatch(r.stdout,/pw-secret|22222/);
 });
 }

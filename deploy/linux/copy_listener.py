@@ -36,6 +36,7 @@ VENV = os.path.join(BASE, 'copy-venv')
 SERVICE = 'signal-lab-copy'
 SESSION = os.path.join(DATA, 'watch')  # Telethon adds .session
 STATE_FILE = os.path.join(DATA, 'watch-listener-state.json')
+TITLE_FALLBACK = os.environ.get('WATCH_TITLE_FALLBACK', '수호랑')  # room-name part tried when a saved room number is not found
 SCRIPT = os.path.abspath(__file__)
 
 
@@ -306,18 +307,19 @@ class Watcher:
         (all of it, archived included), not only through get_entity. When a room is still missing, one Telegram note
         lists the account's group/channel names that look closest, so the user can say which room is meant."""
         pending = list(self.cfg['chats'])
-        noted = False
+        noted = None  # None: not yet; 'err': sent while the list could not be read; 'ok': sent with the real list
         while pending:
-            left, dialogs = [], None
+            left = []
+            dialogs, err = await self.load_dialogs()
             for raw in pending:
                 name = raw.strip().lstrip('@')
-                try:
-                    if dialogs is None:
-                        dialogs = list(await self.client.get_dialogs(limit=None))
-                    matched = match_dialogs(raw, dialogs, self.utils)
-                except Exception as e:
-                    log(f"대화 목록 확인 실패: {type(e).__name__}")
-                    matched = []
+                matched = match_dialogs(raw, dialogs, self.utils) if dialogs else []
+                if not matched and dialogs and name.lstrip('-').isdigit():
+                    # A saved number can go stale (a group upgraded to a supergroup gets a new -100 id), so fall back
+                    # to the room name. The sender filter still forwards only the watched sender's messages.
+                    matched = match_dialogs(TITLE_FALLBACK, dialogs, self.utils)
+                    if matched:
+                        log(f"번호 {raw} 로는 못 찾아 방 이름 '{TITLE_FALLBACK}' 으로 찾음")
                 if not matched:
                     try:
                         ent = await self.client.get_entity(int(name) if name.lstrip('-').isdigit() else name)
@@ -332,19 +334,54 @@ class Watcher:
                     log(f"'{raw}' 방을 찾지 못함 ({max(1, retry_sec // 60)}분 뒤 다시 찾음)")
                     left.append(raw)
             pending = left
-            write_state(rooms=sorted(self.ids.values()), roomsMissing=pending, at=now_ms())
-            if pending and notify and not noted:
-                noted = True
-                await self.note_missing(pending, dialogs or [])
+            write_state(rooms=sorted(self.ids.values()), roomsMissing=pending, dialogsRead=len(dialogs),
+                        dialogsError=err, at=now_ms())
+            if pending and notify and noted != 'ok' and not (noted == 'err' and err):
+                noted = 'err' if err else 'ok'
+                await self.note_missing(pending, dialogs, err)
             if pending:
                 await asyncio.sleep(retry_sec)
 
-    async def note_missing(self, missing, dialogs):
+    async def load_dialogs(self):
+        """([dialogs], error name or ''). Reads the whole list; if that fails, the main and archive folders one by one."""
+        try:
+            return list(await self.client.get_dialogs(limit=None)), ''
+        except Exception as e:
+            first = type(e).__name__
+            log(f'대화 목록 읽기 실패: {first} — 폴더별로 다시 읽음')
+        out, err = [], first
+        for folder in (0, 1):
+            try:
+                out += list(await self.client.get_dialogs(limit=500, folder=folder))
+            except Exception as e:
+                err = f'{first}/{type(e).__name__}'
+                log(f'대화 목록(폴더 {folder}) 읽기 실패: {type(e).__name__}')
+        return out, ('' if out else err)
+
+    async def account_label(self):
+        try:
+            me = await self.client.get_me()
+            name = ' '.join(x for x in (getattr(me, 'first_name', None), getattr(me, 'last_name', None)) if x) or '이름 없음'
+            user = getattr(me, 'username', None)
+            phone = str(getattr(me, 'phone', '') or '')
+            return name + (f' @{user}' if user else '') + (f' · 번호 끝 {phone[-4:]}' if len(phone) >= 4 else '')
+        except Exception as e:
+            return f'확인 실패 ({type(e).__name__})'
+
+    async def note_missing(self, missing, dialogs, err=''):
         lines = room_candidates(missing, dialogs)
-        text = ('⚠️ 수호랑 감시 방을 아직 못 찾았습니다 · 찾는 이름: ' + html.escape(', '.join(missing)) + '\n'
-                + ('이 계정이 들어가 있는 단체방·채널 중 비슷한 곳:\n' + '\n'.join('· ' + html.escape(x) for x in lines)
-                   if lines else '이 계정이 들어가 있는 단체방·채널이 없습니다. 수호랑 방에 들어가 있는 계정으로 로그인했는지 확인해 주세요.')
-                + '\n방을 고르려면 서버에서: python3 ' + SCRIPT + ' --room')
+        groups = sum(1 for d in dialogs if getattr(d, 'is_group', False) or getattr(d, 'is_channel', False))
+        head = ('⚠️ 수호랑 감시 방을 아직 못 찾았습니다 · 찾는 이름: ' + html.escape(', '.join(missing)) + '\n'
+                + '로그인 계정: ' + html.escape(await self.account_label()) + '\n')
+        if err:
+            body = f'대화 목록을 읽지 못했습니다 (오류: {html.escape(err)}). 10분 뒤 다시 읽고, 읽히면 방 목록을 보내 드립니다.'
+        elif lines:
+            body = (f'대화 {len(dialogs)}개 중 단체방·채널 {groups}개. 비슷한 곳:\n'
+                    + '\n'.join('· ' + html.escape(x) for x in lines))
+        else:
+            body = (f'대화 {len(dialogs)}개를 읽었는데 단체방·채널이 없습니다. '
+                    '수호랑 방에 들어가 있는 계정으로 로그인했는지 확인해 주세요.')
+        text = head + body + '\n방을 고르려면 서버에서: python3 ' + SCRIPT + ' --room'
         try:
             await asyncio.get_running_loop().run_in_executor(None, send_text, self.cfg, text, self.post)
         except Exception as e:
@@ -461,6 +498,24 @@ async def run(login_mode=False):
         return
     client = TelegramClient(SESSION, cfg['apiId'], cfg['apiHash'])
     if login_mode:
+        await client.connect()
+        if await client.is_user_authorized() and await session_is_bot(client):
+            # An earlier try logged in with the bot token; a bot can't read the user's rooms, so start over.
+            print('지금은 봇으로 로그인되어 있어 지우고 휴대폰 번호로 다시 로그인합니다.', flush=True)
+            try:
+                await client.log_out()
+            except Exception:
+                pass
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+            for suffix in ('.session', '.session-journal'):
+                try:
+                    os.remove(SESSION + suffix)
+                except FileNotFoundError:
+                    pass
+            client = TelegramClient(SESSION, cfg['apiId'], cfg['apiHash'])
         await interactive_login(client)  # phone, login code, 2-step password if set: typed here on the server only
         w = Watcher(cfg, client, utils)
         try:
@@ -476,6 +531,16 @@ async def run(login_mode=False):
     if not await client.is_user_authorized():
         log('텔레그램 로그인이 필요합니다 (python3 ' + SCRIPT + ' --setup) — 1시간 뒤 다시 확인')
         write_state(status='LOGIN_NEEDED', at=now_ms())
+        await client.disconnect()
+        await asyncio.sleep(3600)
+        return
+    if await session_is_bot(client):
+        log('봇으로 로그인되어 있어 방을 읽을 수 없습니다 (python3 ' + SCRIPT + ' --setup) — 1시간 뒤 다시 확인')
+        write_state(status='BOT_SESSION', at=now_ms())
+        try:
+            await asyncio.get_running_loop().run_in_executor(None, send_text, cfg, html.escape(BOT_SESSION_TEXT))
+        except Exception:
+            pass
         await client.disconnect()
         await asyncio.sleep(3600)
         return
@@ -545,6 +610,17 @@ def code_place(sent):
     return SENT_CODE_PLACES.get(kind, kind or '알 수 없음')
 
 
+async def session_is_bot(client):
+    try:
+        return bool(getattr(await client.get_me(), 'bot', False))
+    except Exception:
+        return False
+
+
+BOT_SESSION_TEXT = ('⚠️ 수호랑 전달이 사람 계정이 아니라 봇으로 로그인되어 있어 방을 읽을 수 없습니다. '
+                    '서버에서 다시 설정해 주세요: python3 ' + SCRIPT + ' --setup (휴대폰 번호로 로그인, 봇 토큰 아님)')
+
+
 async def interactive_login(client, ask=input, ask_secret=getpass.getpass):
     """Like Telethon's start(), but says where Telegram sent the code, accepts 010-... numbers, and resends on Enter."""
     from telethon import errors
@@ -553,7 +629,11 @@ async def interactive_login(client, ask=input, ask_secret=getpass.getpass):
         print('이미 로그인되어 있습니다.', flush=True)
         return
     while True:
-        phone = normalize_phone(ask('텔레그램 휴대폰 번호 (예: 010-1234-5678): '))
+        raw = ask('텔레그램 휴대폰 번호 (예: 010-1234-5678): ')
+        if re.search(r'[A-Za-z:]', raw or ''):
+            print('휴대폰 번호를 넣어 주세요. 봇 토큰으로는 방을 읽을 수 없습니다.', flush=True)
+            continue
+        phone = normalize_phone(raw)
         if not phone:
             continue
         try:
@@ -714,6 +794,9 @@ async def pick_room(ask=input):
     if not await client.is_user_authorized():
         await client.disconnect()
         sys.exit('텔레그램 로그인이 먼저 필요합니다: sudo python3 ' + SCRIPT + ' --setup')
+    if await session_is_bot(client):
+        await client.disconnect()
+        sys.exit('지금은 봇으로 로그인되어 있습니다. 먼저 다시 설정해 주세요: sudo python3 ' + SCRIPT + ' --setup (휴대폰 번호로 로그인)')
     dialogs = [d for d in await client.get_dialogs(limit=None) if getattr(d, 'is_group', False) or getattr(d, 'is_channel', False)]
     await client.disconnect()
     order = room_candidates(cfg['chats'] or ['수호랑'], dialogs, limit=len(dialogs) or 1)
