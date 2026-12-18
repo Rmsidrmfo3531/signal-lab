@@ -235,6 +235,35 @@ assert '봇으로 로그인' in mod.BOT_SESSION_TEXT and '--setup' in mod.BOT_SE
  assert.equal(r.status,0,r.stderr||r.stdout);
 });
 
+test('login: Enter with no code when Telegram has no resend left keeps the first code instead of crashing',()=>{
+ const r=py(`
+import types as T
+errs = T.SimpleNamespace(**{n: type(n, (Exception,), {}) for n in ['PhoneNumberInvalidError', 'FloodWaitError', 'SessionPasswordNeededError',
+    'PasswordHashInvalidError', 'PhoneCodeInvalidError', 'PhoneCodeEmptyError', 'PhoneCodeExpiredError']})
+SendCodeUnavailableError = type('SendCodeUnavailableError', (Exception,), {})
+sys.modules['telethon'] = T.SimpleNamespace(errors=errs)
+class SentCodeTypeApp: pass
+class Sent:
+    type = SentCodeTypeApp()
+log = []
+class Client:
+    async def connect(self): pass
+    async def is_user_authorized(self): return False
+    async def send_code_request(self, phone):
+        log.append('send')
+        if len(log) > 1: raise SendCodeUnavailableError()
+        return Sent()
+    async def sign_in(self, phone=None, code=None, password=None):
+        log.append(('sign', code))
+answers = iter(['010-0000-0000', '', '12345'])
+asyncio.run(mod.interactive_login(Client(), ask=lambda p: next(answers), ask_secret=lambda p: ''))
+assert log == ['send', 'send', ('sign', '12345')], log
+`);
+ assert.equal(r.status,0,r.stderr||r.stdout);
+ assert.match(r.stdout,/이미 받은 가장 최근 코드를 넣어 주세요/);
+ assert.match(r.stdout,/텔레그램 로그인 완료/);
+});
+
 test('a failed send is retried, and a dead bot never crashes the worker',()=>{
  const r=py(`
 calls = []
