@@ -15,6 +15,7 @@ import {createTelegramNetworkRecovery} from './telegram_transport.mjs';
 import {displaySymbol} from './public/symbol_display.js';
 import {reasonLabel} from './public/scalp_reasons.js';
 import {tradeNet,ownerOf,SETTLED_SOURCES} from './pnl_attribution.mjs';
+import {GATE_FLAT_SETTLE_WAIT_MS,GATE_FLAT_STALE_MS,GATE_FLAT_RECENT_MS,summarizeGateRealized,formatGateFlatAlert} from './gate_flat_alert.mjs';
 
 export const ACCOUNT_ALERTS_DEFAULTS=Object.freeze({
  riskAlerts:true,
@@ -366,6 +367,19 @@ export function formatScalpStatusReply(rt,{now=Date.now()}={}){
  return ['⚡ 테스트넷 단타 현황',`상태: ${state}`,rules,scanLine].join('\n');
 }
 
+const finiteOrNull=v=>v!=null&&Number.isFinite(Number(v))?Number(v):null;
+function sanitizeVenueFlat(raw){
+ const out={};
+ if(!raw||typeof raw!=='object'||Array.isArray(raw))return out;
+ for(const [venue,v] of Object.entries(raw)){
+  if(!v||typeof v!=='object')continue;
+  const p=v.pending&&typeof v.pending==='object'&&finiteOrNull(v.pending.since)!=null&&finiteOrNull(v.pending.lastSeenAt)!=null
+   ?{since:Number(v.pending.since),lastSeenAt:Number(v.pending.lastSeenAt)}:null;
+  out[venue]={seenAt:finiteOrNull(v.seenAt),sig:typeof v.sig==='string'&&v.sig?v.sig:null,count:finiteOrNull(v.count)??0,pending:p};
+ }
+ return out;
+}
+
 export class AccountAlerts{
  constructor({directory=null,fileName='account-alerts.json',now=()=>Date.now(),log=()=>{},
   sendText=async()=>({ok:false}),sendSummaryText=null,post=null,allowedChatId='',
@@ -407,6 +421,8 @@ export class AccountAlerts{
    lastPositionSummarySig:typeof saved?.lastPositionSummarySig==='string'?saved.lastPositionSummarySig:null,
    lastPositionSummaryTotal:saved?.lastPositionSummaryTotal!=null&&Number.isFinite(Number(saved?.lastPositionSummaryTotal))?Number(saved.lastPositionSummaryTotal):null,
    lastUpdateId:Number.isSafeInteger(saved?.lastUpdateId)?saved.lastUpdateId:null,
+   // 포지션 모두 종료 (checkAllClosed): per venue, the last successful read that saw a position, kept across a restart.
+   venueFlat:sanitizeVenueFlat(saved?.venueFlat),
   };
   this.bootAt=this.now();
   this.riskSent=new Map(); // key -> {at, armed}
@@ -656,6 +672,56 @@ export class AccountAlerts{
   }
   this.#save();
   return {sent:true,count:list.length,text};
+ }
+
+ /** 포지션 모두 종료 (user 2026-12-18 "포지션 모두 종료되면 텔레그램 알림에 누적 실현, 오늘 실현, 매매 횟수로 알림주고 원화도
+  * 표시해줘", 19:15 환율 줄 없음, 19:16 "진행"): one message when the venue goes from one or more positions to none.
+  * positions: the list of a SUCCESSFUL read only (the caller never passes a failed read; anything not an array is NO_READ and
+  * changes nothing). The previous state is the last successful read that saw a position (kept on disk, so a close during a
+  * restart is still told unless that read is older than staleMs). On the change to none: refresh() asks the account book
+  * for a re-read, then the alert waits (up to waitMs, on the next calls) while the ledgers still hold an open record or a
+  * close since lastSeenAt - recentMs is not final; past waitMs it goes with the estimates, marked (정산 대기 포함). A
+  * position seen again while waiting cancels it; no positions afterwards sends nothing more until one is seen again.
+  * Same switch as the 1-min summary (positionSummaryAlerts) and the same channel (sendSummaryText).
+  * ledger() -> {trades (gate_flat_alert.mjs gateFlatTrades), openCount}; krwPerUsd() -> a rate or null (no won figure).
+  * Display only: reads the ledgers and sends a message; never reads or changes a position or an order. */
+ async checkAllClosed({venue='GATEIO',positions,now=this.now(),ledger=()=>({trades:[],openCount:0}),refresh=null,krwPerUsd=null,
+  resetAt=null,waitMs=GATE_FLAT_SETTLE_WAIT_MS,staleMs=GATE_FLAT_STALE_MS,recentMs=GATE_FLAT_RECENT_MS}={}){
+  if(!Array.isArray(positions))return {sent:false,reason:'NO_READ'};
+  const all=(this.store.venueFlat??={});
+  const st=(all[venue]??={seenAt:null,sig:null,count:0,pending:null});
+  const rate=()=>{try{return typeof krwPerUsd==='function'?krwPerUsd():krwPerUsd}catch{return null}};
+  if(positions.length){
+   const hadPending=Boolean(st.pending);
+   st.seenAt=now;st.count=positions.length;st.pending=null;
+   st.sig=positions.map(p=>`${displaySymbol(p?.symbol||p?.venueSymbol||'')}|${String(p?.direction||p?.side||'').toUpperCase()}`).sort().join(',')||'?';
+   this.#save();
+   rate(); // keeps the (throttled) won-rate cache warm while positions are open, so the alert has one at once
+   return {sent:false,reason:hadPending?'REOPENED':'OPEN'};
+  }
+  if(!st.pending){
+   if(!st.sig)return {sent:false,reason:'FLAT'};
+   const lastSeenAt=st.seenAt;
+   st.sig=null;st.count=0;
+   if(!(Number.isFinite(lastSeenAt)&&now-lastSeenAt<=staleMs)){this.#save();return {sent:false,reason:'STALE'}}
+   st.pending={since:now,lastSeenAt};
+   this.#save();
+   try{refresh?.(now)}catch{}
+  }
+  if(now-st.pending.since>staleMs){st.pending=null;this.#save();return {sent:false,reason:'STALE'}}
+  if(!this.store.positionSummaryAlerts){st.pending=null;this.#save();return {sent:false,reason:'DISABLED'}}
+  let l;try{l=ledger()||{}}catch{l={}}
+  const trades=Array.isArray(l.trades)?l.trades:[],openCount=Math.max(0,Number(l.openCount)||0);
+  const waitingFrom=st.pending.lastSeenAt-recentMs;
+  const waiting=openCount>0||trades.some(t=>!t.final&&t.closedAt>=waitingFrom);
+  if(waiting&&now-st.pending.since<waitMs)return {sent:false,reason:'WAITING_SETTLE'};
+  st.pending=null;this.#save();
+  const s=summarizeGateRealized(trades,{now,resetAt,waitingFrom});
+  // A close the ledgers have not written yet (an open record left): both lines may miss it.
+  if(openCount>0){s.total.settling=true;s.today.settling=true}
+  const text=formatGateFlatAlert({total:s.total,today:s.today,krwPerUsd:rate()});
+  await this.sendSummaryText(text);
+  return {sent:true,text,settling:waiting};
  }
 
  /** #6 Execute a single authorized Telegram command and return reply text. */
