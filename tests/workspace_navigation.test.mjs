@@ -18,9 +18,9 @@ test('the update completion popup uses the running server state rather than the 
  assert.match(notices[0],/카피 꺼짐 · 신호 전략 켜짐 · 되돌림 단타 꺼짐/);
 });
 // The release calendar occupies the former news position on desktop and mobile.
-const routes=['gatepaper','livegate','orderflow','calendar','dominance','signals'];
+const routes=['livegate','gatepaper','orderflow','calendar','dominance','signals'];
 
-test('dashboard shows 가상 Gate / Gate 단타 / 호가·CVD·청산맵 / 발표 일정 / 도미넌스 / 외부신호',()=>{
+test('dashboard shows Gate 단타 / 가상 Gate / 호가·CVD·청산맵 / 발표 일정 / 도미넌스 / 외부신호',()=>{
  const markers=[...html.matchAll(/<section\b[^>]*data-workspace-route="([^"]+)"/g)].map(x=>x[1]);
  assert.deepEqual(markers,routes);
  for(const id of ['gatepaper','livegate','orderflow','orderflowRoot','dominance','dominanceBar','calendar','econCalendarBar','signals','externalSignalBar'])
@@ -82,14 +82,14 @@ function harness(hash){
 test('default landing is #livegate; old BingX and unknown hashes redirect to #livegate',()=>{
  const h=harness('');
  assert.deepEqual(h.shown(),['livegate']);assert.equal(h.window.location.hash,'#livegate');
- assert.equal(h.crumb.textContent,'Gate 단타');assert.equal(h.links[1].attributes['aria-current'],'page');
+ assert.equal(h.crumb.textContent,'Gate 단타');assert.equal(h.links[0].attributes['aria-current'],'page');
  // BingX 실계좌·카피 / 테스트넷 / 크라임 후보 were removed 2026-12-16: their bookmarks open Gate 단타.
  for(const old of ['#real','#live','#paper','#crime','#journal','#overview','#alerts','#chartPanel','#venues','#scanner','#not-a-route']){
   h.go(old);assert.deepEqual(h.shown(),['livegate'],old);assert.equal(h.window.location.hash,'#livegate',old);
  }
  h.go('#gate');assert.deepEqual(h.shown(),['livegate']);assert.equal(h.window.location.hash,'#livegate');
- h.go('#gatepaper');assert.deepEqual(h.shown(),['gatepaper']);assert.equal(h.crumb.textContent,'가상 - Gate');assert.equal(h.links[0].attributes['aria-current'],'page');
- assert.equal(h.links[1].attributes['aria-current'],undefined);
+ h.go('#gatepaper');assert.deepEqual(h.shown(),['gatepaper']);assert.equal(h.crumb.textContent,'가상 - Gate');assert.equal(h.links[1].attributes['aria-current'],'page');
+ assert.equal(h.links[0].attributes['aria-current'],undefined);
  h.go('#orderflow');assert.deepEqual(h.shown(),['orderflow']);assert.equal(h.crumb.textContent,'호가·CVD·청산맵');assert.equal(h.document.title,'Signal Lab · 호가·CVD·청산맵');
  assert.equal(h.links[2].attributes['aria-current'],'page');
  for(const alias of ['#firechart','#cvd','#liquidation']){h.go(alias);assert.deepEqual(h.shown(),['orderflow'],alias);assert.equal(h.window.location.hash,'#orderflow',alias);}

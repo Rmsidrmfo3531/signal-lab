@@ -1131,7 +1131,30 @@ export class ScalpExecutor{
   // Ids already written: a restart between writing a line and saving the ledger must not write it twice.
   this.journalIds=new Set(written.map(x=>x?.id).filter(Boolean));
   this.journalMem=[];this.cur=null;this.btcCache=null;
-  try{this.#flushJournal();this.#purgeCorruptedEvaaBugRecord();this.#repairCorruptedAlloVstRecord();this.#save()}catch(e){this.log?.('[SCALP] journal start',e.message)}
+  try{this.#flushJournal();this.#purgeCorruptedEvaaBugRecord();this.#repairCorruptedAlloVstRecord();this.#applyHistoryReset();this.#save()}catch(e){this.log?.('[SCALP] journal start',e.message)}
+ }
+ #applyHistoryReset(){
+  const cut=Number(this.config.historyResetAt);
+  if(!(cut>0))return 0;
+  const key=`historyReset_${cut}`;
+  if(this.store.migrations?.[key])return 0;
+  const keepClosed=x=>(Number(x?.openedAt??x?.createdAt??x?.closedAt)||0)>=cut;
+  const keepJournal=x=>(Number(x?.entry?.at??x?.openedAt??x?.exit?.at??x?.closedAt)||0)>=cut;
+  const beforeClosed=this.store.closed.length;
+  this.store.closed=this.store.closed.filter(keepClosed);
+  const removedClosed=beforeClosed-this.store.closed.length;
+  const removedJournal=this.#rewriteJournal(keepJournal);
+  this.store.skips=this.store.skips.filter(x=>(Number(x?.at)||0)>=cut);
+  const counts={};
+  for(const s of this.store.skips){if(s?.reason)counts[s.reason]=(counts[s.reason]||0)+1}
+  this.store.skipCounts=counts;
+  this.store.events=this.store.events.filter(x=>(Number(x?.at)||0)>=cut);
+  if(this.store.dailyStop&&(Number(this.store.dailyStop.at)||0)<cut){this.store.dailyStop=null;this.store.dayStopPaused=false}
+  if(this.store.dayEquity&&((Number(this.store.dayEquity.at)||0)<cut||(this.store.dayEquity.day&&this.store.dayEquity.day<kstDay(cut)))){this.store.dayEquity=null}
+  this.store.migrations??={};
+  this.store.migrations[key]={at:this.now(),cut,removedClosed,removedJournal};
+  if(removedClosed>0||removedJournal>0)this.log?.(`[SCALP] history reset (<${new Date(cut).toISOString()}): removed closed=${removedClosed}, journal=${removedJournal}`);
+  return removedClosed+removedJournal;
  }
  #journalRowOf(x){
   return {kind:x.kind||SCALP_KINDS.MOVE,trigger:x.trigger||SCALP_TRIGGERS.SCAN,management:x.management||SCALP_MANAGEMENTS.CURRENT,openedAt:x.entry?.at??null,direction:x.direction,netUSD:x.pnl?.netUSD??null,closedAt:x.exit?.at??null,closeReason:x.exit?.reason??null,scaleIn:x.scaleIn,scoreGrade:x.score?.grade??x.scalpScore?.grade??null,scoreTotal:x.score?.score??x.scalpScore?.score??null,whaleBonus:whaleKey(x.score??x.scalpScore),whaleSplit:whaleSplitOf(x.score??x.scalpScore),capitalBasisUSD:pos(x.capitalBasisUSD)??null,initialRiskUSD:pos(x.plan?.riskUSD)??null,initialMarginUSD:pos(x.plan?.marginUSD??x.margin?.initialUSD)??null};

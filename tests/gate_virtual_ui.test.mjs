@@ -6,11 +6,13 @@ import {readFileSync} from 'node:fs';
 const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
 const ui=readFileSync(new URL('../public/gate_virtual_ui.js',import.meta.url),'utf8');
 
-test('the paper page sits right under 테스트넷 - BingX, in the menu, the mobile bar and the page order',()=>{
- const nav=[...html.matchAll(/<a href="#([a-z]+)" class="navlink"/g)].map(m=>m[1]);
- assert.equal(nav[nav.indexOf('live')+1],'gatepaper');
+test('Gate 단타 sits 1st and 가상 - Gate sits right under it, in the menu, the mobile bar and the page order',()=>{
+ const nav=[...html.matchAll(/<a href="#([a-z]+)" class="navlink\b/g)].map(m=>m[1]);
+ assert.equal(nav[0],'livegate');
+ assert.equal(nav[nav.indexOf('livegate')+1],'gatepaper');
  const pages=[...html.matchAll(/data-workspace-route="([a-z]+)"/g)].map(m=>m[1]);
- assert.equal(pages[pages.indexOf('live')+1],'gatepaper');
+ assert.equal(pages[0],'livegate');
+ assert.equal(pages[pages.indexOf('livegate')+1],'gatepaper');
  assert.match(html,/<script type="module" src="\/gate_virtual_ui\.js"><\/script>/);
  assert.match(html,/id="gatePaperSummary"[^>]*>/);
 });
@@ -21,7 +23,7 @@ test('the paper page reads /api/gate/paper and its only write is the paper 전�
  assert.equal([...ui.matchAll(/method\s*:/g)].length,1);
  assert.match(ui,/fetch\('\/api\/gate\/paper\/close',\{method:'POST'[^]*?confirm:'CLOSE_GATE_PAPER'/);
  assert.doesNotMatch(ui,/\/api\/(?:real|scalp|live|gate\/(?!paper))|data-testnet-close|apiKey|secret/i);
- const section=html.slice(html.indexOf('<section id="gatepaper"'),html.indexOf('<section id="livegate"'));
+ const section=html.slice(html.indexOf('<section id="gatepaper"'),html.indexOf('<section id="orderflow"'));
  assert.ok(section.length>100);
  assert.doesNotMatch(section,/<button|<input|<form/);
 });
