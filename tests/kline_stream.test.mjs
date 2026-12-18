@@ -315,3 +315,11 @@ test('scalp scan priority is opt-in (SCALP_SCAN_PRIORITY=on), so the default sca
  const src=(await import('node:fs')).readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
  assert.match(src,/scanPriority:KLINE_STREAM_ON&&String\(process\.env\.SCALP_SCAN_PRIORITY\|\|'off'\)\.trim\(\)\.toLowerCase\(\)==='on'\?/);
 });
+
+test('Gate.io real-account scalp alerts go as trade priority; the paper (가상 Gate) messages stay normal (user 2026-12-18)',async()=>{
+ const src=(await import('node:fs')).readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
+ // The live scalp's onEvent: every ledger event to the trade Telegram at TRADE, so a fill is never queued behind paper messages.
+ assert.match(src,/const t=scalpEventText\(ev\);if\(t\)void sendTradeTelegram\(`\[Gate\.io\] \$\{t\}`,TELEGRAM_PRIORITY\.TRADE\)/);
+ // The paper account keeps NORMAL.
+ assert.match(src,/notify:gatePaperTelegramOn\?text=>sendTradeTelegram\(text,TELEGRAM_PRIORITY\.NORMAL\)/);
+});

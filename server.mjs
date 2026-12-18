@@ -308,6 +308,9 @@ const telegramLane=(token,chat)=>{let id=telegramBotIds.get(token);if(id==null){
 // position's messages keep their order (FIFO within a priority): by type name, the signal strategy's entry notice
 // PROTECTED, the copy's CUT_PENDING and the safety notices KILL_SWITCH / DAILY_LOSS_LIMIT / CANCEL_FAILED were information
 // messages while the exits that follow them (SETTLED, PARTIAL_EXIT, CLOSED, ...) were trade messages and could be sent
+// before them. Gate.io real-account scalp (user 2026-12-18 "현재 매매에 대한 모든 알림이 실시간으로 오고 있는지 검증"): every
+// event of that ledger goes as TELEGRAM_PRIORITY.TRADE, so a fill is never queued behind the 🧪 가상 Gate (paper) messages
+// that share the same bot and chat (those stay NORMAL). Delivery order only: nothing that trades is read or changed.
 let rawMarketTickers=[];
 let marketStatsReceivedAt=0,marketStatsPending=null;
 const profiles=new VolumeProfileCollector({request:url=>binance(url,0)});
@@ -451,7 +454,7 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    gate:()=>updateGate.updating||updateGate.paused?{ok:false,reason:'UPDATING'}:{ok:true},
    directory:storage.dir,log:(...a)=>console.log('[SCALP:GATE]',...a),
    // Every event to the trade Telegram (real account).
-   onEvent:ev=>{if(ev?.type==='OPENED'){try{gateTickerStream?.setContracts([...(lastGateRows||[]).map(r=>r?.venueSymbol||r?.symbol),...scalpGateExec.heldSymbols()])}catch{}}if(GATE_CLOSE_EVENTS.has(ev?.type))gateDailyPnl?.afterClose(Date.now());const t=scalpEventText(ev);if(t)void sendTradeTelegram(`[Gate.io] ${t}`)},
+   onEvent:ev=>{if(ev?.type==='OPENED'){try{gateTickerStream?.setContracts([...(lastGateRows||[]).map(r=>r?.venueSymbol||r?.symbol),...scalpGateExec.heldSymbols()])}catch{}}if(GATE_CLOSE_EVENTS.has(ev?.type))gateDailyPnl?.afterClose(Date.now());const t=scalpEventText(ev);if(t)void sendTradeTelegram(`[Gate.io] ${t}`,TELEGRAM_PRIORITY.TRADE)},
    ...gateScalpKlineHooks(),
    budget:null});
   const syncGateKlineSubs=()=>{try{if(gateKlineStream?.enabled&&scalpGateExec?.universe?.length)gateKlineStream.setContracts(scalpGateExec.universe.map(u=>u.symbol))}catch{}};
