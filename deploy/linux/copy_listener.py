@@ -36,6 +36,7 @@ VENV = os.path.join(BASE, 'copy-venv')
 SERVICE = 'signal-lab-copy'
 SESSION = os.path.join(DATA, 'watch')  # Telethon adds .session
 STATE_FILE = os.path.join(DATA, 'watch-listener-state.json')
+TITLE_FALLBACK = os.environ.get('WATCH_TITLE_FALLBACK', '수호랑')  # room-name part tried when a saved room number is not found
 SCRIPT = os.path.abspath(__file__)
 
 
@@ -306,18 +307,19 @@ class Watcher:
         (all of it, archived included), not only through get_entity. When a room is still missing, one Telegram note
         lists the account's group/channel names that look closest, so the user can say which room is meant."""
         pending = list(self.cfg['chats'])
-        noted = False
+        noted = None  # None: not yet; 'err': sent while the list could not be read; 'ok': sent with the real list
         while pending:
-            left, dialogs = [], None
+            left = []
+            dialogs, err = await self.load_dialogs()
             for raw in pending:
                 name = raw.strip().lstrip('@')
-                try:
-                    if dialogs is None:
-                        dialogs = list(await self.client.get_dialogs(limit=None))
-                    matched = match_dialogs(raw, dialogs, self.utils)
-                except Exception as e:
-                    log(f"대화 목록 확인 실패: {type(e).__name__}")
-                    matched = []
+                matched = match_dialogs(raw, dialogs, self.utils) if dialogs else []
+                if not matched and dialogs and name.lstrip('-').isdigit():
+                    # A saved number can go stale (a group upgraded to a supergroup gets a new -100 id), so fall back
+                    # to the room name. The sender filter still forwards only the watched sender's messages.
+                    matched = match_dialogs(TITLE_FALLBACK, dialogs, self.utils)
+                    if matched:
+                        log(f"번호 {raw} 로는 못 찾아 방 이름 '{TITLE_FALLBACK}' 으로 찾음")
                 if not matched:
                     try:
                         ent = await self.client.get_entity(int(name) if name.lstrip('-').isdigit() else name)
@@ -332,19 +334,54 @@ class Watcher:
                     log(f"'{raw}' 방을 찾지 못함 ({max(1, retry_sec // 60)}분 뒤 다시 찾음)")
                     left.append(raw)
             pending = left
-            write_state(rooms=sorted(self.ids.values()), roomsMissing=pending, at=now_ms())
-            if pending and notify and not noted:
-                noted = True
-                await self.note_missing(pending, dialogs or [])
+            write_state(rooms=sorted(self.ids.values()), roomsMissing=pending, dialogsRead=len(dialogs),
+                        dialogsError=err, at=now_ms())
+            if pending and notify and noted != 'ok' and not (noted == 'err' and err):
+                noted = 'err' if err else 'ok'
+                await self.note_missing(pending, dialogs, err)
             if pending:
                 await asyncio.sleep(retry_sec)
 
-    async def note_missing(self, missing, dialogs):
+    async def load_dialogs(self):
+        """([dialogs], error name or ''). Reads the whole list; if that fails, the main and archive folders one by one."""
+        try:
+            return list(await self.client.get_dialogs(limit=None)), ''
+        except Exception as e:
+            first = type(e).__name__
+            log(f'대화 목록 읽기 실패: {first} — 폴더별로 다시 읽음')
+        out, err = [], first
+        for folder in (0, 1):
+            try:
+                out += list(await self.client.get_dialogs(limit=500, folder=folder))
+            except Exception as e:
+                err = f'{first}/{type(e).__name__}'
+                log(f'대화 목록(폴더 {folder}) 읽기 실패: {type(e).__name__}')
+        return out, ('' if out else err)
+
+    async def account_label(self):
+        try:
+            me = await self.client.get_me()
+            name = ' '.join(x for x in (getattr(me, 'first_name', None), getattr(me, 'last_name', None)) if x) or '이름 없음'
+            user = getattr(me, 'username', None)
+            phone = str(getattr(me, 'phone', '') or '')
+            return name + (f' @{user}' if user else '') + (f' · 번호 끝 {phone[-4:]}' if len(phone) >= 4 else '')
+        except Exception as e:
+            return f'확인 실패 ({type(e).__name__})'
+
+    async def note_missing(self, missing, dialogs, err=''):
         lines = room_candidates(missing, dialogs)
-        text = ('⚠️ 수호랑 감시 방을 아직 못 찾았습니다 · 찾는 이름: ' + html.escape(', '.join(missing)) + '\n'
-                + ('이 계정이 들어가 있는 단체방·채널 중 비슷한 곳:\n' + '\n'.join('· ' + html.escape(x) for x in lines)
-                   if lines else '이 계정이 들어가 있는 단체방·채널이 없습니다. 수호랑 방에 들어가 있는 계정으로 로그인했는지 확인해 주세요.')
-                + '\n방을 고르려면 서버에서: python3 ' + SCRIPT + ' --room')
+        groups = sum(1 for d in dialogs if getattr(d, 'is_group', False) or getattr(d, 'is_channel', False))
+        head = ('⚠️ 수호랑 감시 방을 아직 못 찾았습니다 · 찾는 이름: ' + html.escape(', '.join(missing)) + '\n'
+                + '로그인 계정: ' + html.escape(await self.account_label()) + '\n')
+        if err:
+            body = f'대화 목록을 읽지 못했습니다 (오류: {html.escape(err)}). 10분 뒤 다시 읽고, 읽히면 방 목록을 보내 드립니다.'
+        elif lines:
+            body = (f'대화 {len(dialogs)}개 중 단체방·채널 {groups}개. 비슷한 곳:\n'
+                    + '\n'.join('· ' + html.escape(x) for x in lines))
+        else:
+            body = (f'대화 {len(dialogs)}개를 읽었는데 단체방·채널이 없습니다. '
+                    '수호랑 방에 들어가 있는 계정으로 로그인했는지 확인해 주세요.')
+        text = head + body + '\n방을 고르려면 서버에서: python3 ' + SCRIPT + ' --room'
         try:
             await asyncio.get_running_loop().run_in_executor(None, send_text, self.cfg, text, self.post)
         except Exception as e:
