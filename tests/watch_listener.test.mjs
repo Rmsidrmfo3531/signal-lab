@@ -169,3 +169,56 @@ mod.set_env_line(${JSON.stringify(envPath)}, 'WATCH_SENDERS', '수호랑')
  fs.rmSync(dir,{recursive:true,force:true});
 });
 }
+
+if(PY){
+test('login: Korean numbers typed without +82 work, and the code\'s place is named',()=>{
+ const r=py(`
+assert mod.normalize_phone('010-1234-5678') == '+821012345678'
+assert mod.normalize_phone('01012345678') == '+821012345678'
+assert mod.normalize_phone('+82 10 1234 5678') == '+821012345678'
+assert mod.normalize_phone('821012345678') == '+821012345678'
+assert mod.normalize_phone('0082 10 1234 5678') == '+821012345678'
+assert mod.normalize_phone('') == ''
+class SentCodeTypeApp: pass
+class SentCodeTypeSetUpEmailRequired: pass
+class Sent:
+    def __init__(self, t): self.type = t
+assert '"Telegram" 대화방' in mod.code_place(Sent(SentCodeTypeApp()))
+assert mod.code_place(Sent(SentCodeTypeSetUpEmailRequired())) is None
+`);
+ assert.equal(r.status,0,r.stderr||r.stdout);
+});
+
+test('login: wrong number asks again, Enter resends, 2-step password, never echoes secrets',()=>{
+ const r=py(`
+import types as T
+errs = T.SimpleNamespace(**{n: type(n, (Exception,), {}) for n in ['PhoneNumberInvalidError', 'FloodWaitError', 'SessionPasswordNeededError',
+    'PasswordHashInvalidError', 'PhoneCodeInvalidError', 'PhoneCodeEmptyError', 'PhoneCodeExpiredError']})
+sys.modules['telethon'] = T.SimpleNamespace(errors=errs)
+class SentCodeTypeApp: pass
+class Sent:
+    type = SentCodeTypeApp()
+log = []
+class Client:
+    async def connect(self): pass
+    async def is_user_authorized(self): return False
+    async def send_code_request(self, phone):
+        log.append(('send', phone))
+        if phone == '+8299': raise errs.PhoneNumberInvalidError()
+        return Sent()
+    async def sign_in(self, phone=None, code=None, password=None):
+        log.append(('sign', 'code' if code else 'pw'))
+        if code == '11111': raise errs.PhoneCodeInvalidError()
+        if code: raise errs.SessionPasswordNeededError()
+answers = iter(['099', '010-1234-5678', '', '11111', '22 222'])
+asyncio.run(mod.interactive_login(Client(), ask=lambda p: next(answers), ask_secret=lambda p: 'pw-secret'))
+assert log == [('send', '+8299'), ('send', '+821012345678'), ('send', '+821012345678'), ('sign', 'code'), ('sign', 'code'), ('sign', 'pw')], log
+`);
+ assert.equal(r.status,0,r.stderr||r.stdout);
+ assert.match(r.stdout,/번호 형식이 맞지 않습니다/);
+ assert.match(r.stdout,/"Telegram" 대화방/);
+ assert.match(r.stdout,/코드가 맞지 않습니다/);
+ assert.match(r.stdout,/텔레그램 로그인 완료/);
+ assert.doesNotMatch(r.stdout,/pw-secret|22222/);
+});
+}

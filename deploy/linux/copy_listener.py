@@ -393,7 +393,7 @@ async def run(login_mode=False):
         return
     client = TelegramClient(SESSION, cfg['apiId'], cfg['apiHash'])
     if login_mode:
-        await client.start()  # asks for the phone number, the login code and a 2-step password if set (typed here only)
+        await interactive_login(client)  # phone, login code, 2-step password if set: typed here on the server only
         w = Watcher(cfg, client, utils)
         try:
             await asyncio.wait_for(w.resolve_chats(retry_sec=1), timeout=10)
@@ -436,6 +436,93 @@ async def run(login_mode=False):
     finally:
         for t in tasks:
             t.cancel()
+
+
+# ---- 텔레그램 로그인 (user 2026-12-18 "텔레그램 앱으로 메시지가 안와") ---------------------------------------------------
+def normalize_phone(raw):
+    """'010-1234-5678' -> '+821012345678' (a Korean number typed without the country code); '+82 10 ...' kept."""
+    s = str(raw or '').strip()
+    digits = re.sub(r'\D', '', s)
+    if not digits:
+        return ''
+    if s.startswith('+') or s.startswith('00'):
+        return '+' + digits.lstrip('0') if s.startswith('00') else '+' + digits
+    if digits.startswith('82'):
+        return '+' + digits
+    if digits.startswith('0'):
+        return '+82' + digits[1:]
+    return '+' + digits
+
+
+SENT_CODE_PLACES = {
+    'SentCodeTypeApp': '텔레그램 앱 안의 "Telegram" 대화방(파란 체크 표시)입니다. 문자나 알림이 아니라 그 대화방을 열어 보세요',
+    'SentCodeTypeSms': '휴대폰 문자(SMS)',
+    'SentCodeTypeSmsWord': '휴대폰 문자(SMS)',
+    'SentCodeTypeSmsPhrase': '휴대폰 문자(SMS)',
+    'SentCodeTypeFirebaseSms': '휴대폰 문자(SMS)',
+    'SentCodeTypeFragmentSms': 'Fragment 번호의 문자',
+    'SentCodeTypeEmailCode': '텔레그램에 등록해 둔 로그인 이메일',
+    'SentCodeTypeCall': '전화(음성으로 코드를 불러 줌)',
+    'SentCodeTypeFlashCall': '걸려 왔다 끊기는 전화(그 번호 끝자리가 코드)',
+    'SentCodeTypeMissedCall': '걸려 왔다 끊기는 전화(그 번호 끝자리가 코드)',
+}
+
+
+def code_place(sent):
+    kind = type(getattr(sent, 'type', None)).__name__
+    if kind == 'SentCodeTypeSetUpEmailRequired':
+        return None
+    return SENT_CODE_PLACES.get(kind, kind or '알 수 없음')
+
+
+async def interactive_login(client, ask=input, ask_secret=getpass.getpass):
+    """Like Telethon's start(), but says where Telegram sent the code, accepts 010-... numbers, and resends on Enter."""
+    from telethon import errors
+    await client.connect()
+    if await client.is_user_authorized():
+        print('이미 로그인되어 있습니다.', flush=True)
+        return
+    while True:
+        phone = normalize_phone(ask('텔레그램 휴대폰 번호 (예: 010-1234-5678): '))
+        if not phone:
+            continue
+        try:
+            sent = await client.send_code_request(phone)
+            break
+        except errors.PhoneNumberInvalidError:
+            print(f'번호 형식이 맞지 않습니다 ({phone}). 다시 넣어 주세요.', flush=True)
+        except errors.FloodWaitError as e:
+            sys.exit(f'텔레그램이 잠시 막았습니다. {int(getattr(e, "seconds", 0)) // 60 + 1}분 뒤 다시 실행해 주세요.')
+    while True:
+        place = code_place(sent)
+        if place is None:
+            sys.exit('텔레그램이 이 계정의 로그인 이메일을 먼저 등록하라고 합니다. 휴대폰 텔레그램 앱 → 설정 → 개인정보 및 보안 →'
+                     ' 로그인 이메일을 등록한 뒤 다시 실행해 주세요.')
+        print(f'코드를 보냈습니다 → {place}', flush=True)
+        code = ask('받은 코드 (안 왔으면 그냥 Enter = 다시 보내기): ').strip().replace(' ', '')
+        if not code:
+            try:
+                sent = await client.send_code_request(phone)
+            except errors.FloodWaitError as e:
+                sys.exit(f'텔레그램이 잠시 막았습니다. {int(getattr(e, "seconds", 0)) // 60 + 1}분 뒤 다시 실행해 주세요.')
+            continue
+        try:
+            await client.sign_in(phone, code=code)
+            break
+        except errors.SessionPasswordNeededError:
+            while True:
+                try:
+                    await client.sign_in(password=ask_secret('2단계 비밀번호 (화면에 보이지 않습니다): '))
+                    break
+                except errors.PasswordHashInvalidError:
+                    print('비밀번호가 맞지 않습니다. 다시 넣어 주세요.', flush=True)
+            break
+        except (errors.PhoneCodeInvalidError, errors.PhoneCodeEmptyError):
+            print('코드가 맞지 않습니다. 다시 넣어 주세요.', flush=True)
+        except errors.PhoneCodeExpiredError:
+            print('코드가 만료되어 새로 보냅니다.', flush=True)
+            sent = await client.send_code_request(phone)
+    print('텔레그램 로그인 완료', flush=True)
 
 
 # ---- 한 번만 하는 설정 (root) -------------------------------------------------------------------------------------------
