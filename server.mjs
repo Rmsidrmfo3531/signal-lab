@@ -1353,7 +1353,7 @@ if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
  }
 }
 let gateUniverseShadow=null;
-if(scalpGateExec&&SCALP_GATE_EXEC.mode==='LIVE'&&process.env.GATE_UNIVERSE_SHADOW!=='off'){
+if(scalpGateExec&&SCALP_GATE_EXEC.mode==='LIVE'&&['on','true','1','yes'].includes(String(process.env.GATE_UNIVERSE_SHADOW||'').trim().toLowerCase())){
  // Independent read-only shadow runner (A / C50 / D): uses public Gate market endpoints only (zero trade client / API keys),
  // runs 45s after each 5m bar close and yields whenever the live scalp is scanning so it never contends with live orders.
  const shadowPublicJson=async url=>{const r=await fetch(url,{signal:AbortSignal.timeout(12000)});if(!r.ok)throw Error(`HTTP_${r.status}`);return r.json()};
