@@ -87,6 +87,9 @@ import {LongStudyJob,studyStillPending} from './long_study.mjs';
 import {GateHistoryJob} from './gate_history.mjs';
 import {gateRiskReplay} from './gate_risk_replay.mjs';
 import {GatePaperAccount,GATE_PAPER_COMBO_DEFAULT,fetchKrwPerUsd} from './gate_paper.mjs';
+import {GateUniverseShadow} from './gate_universe_shadow.mjs';
+import {GATE_UNIVERSE_SHADOW_FILE,shadowRules} from './gate_universe_shadow.mjs';
+import {GateMarketData} from './gateio_market.mjs';
 import {MemoryMonitor,approxJsonBytes,sweepExpiredEntries} from './memory_monitor.mjs';
 import {displaySymbol} from './public/symbol_display.js';
 import {selectVenueOnlyCoins,venueVolumes,parseMarketCaps,screenByMarketCap,marketCapFor} from './venue_charts.mjs';
@@ -1379,6 +1382,59 @@ if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
   },{periodMs:60000,offsetMs:1500,enabled:ALIGNED_SCHEDULE});
  }
 }
+let gateUniverseShadow=null,shadowError=null;
+const shadowEnabled=!!gatePaper&&['on','true','1','yes'].includes(String(process.env.GATE_UNIVERSE_SHADOW??'on').trim().toLowerCase());
+function shadowSnapshot(){
+ if(!shadowEnabled)return {ok:false,enabled:false,reason:'SHADOW_DISABLED'};
+ if(!gateUniverseShadow)return {ok:false,enabled:true,reason:shadowError||'STARTING'};
+ return {...gateUniverseShadow.status(),error:shadowError};
+}
+if(shadowEnabled){
+ // Independent rate limiter, clock and book cache. No account hook, order transport or shared trading queue.
+ const busy=()=>Boolean(scalpGateExec?.scanning||updateGate.updating||updateGate.paused||updateJob?.active);
+ const market=new GateMarketData({minIntervalMs:140,maxInFlight:2,timeoutMs:4500,bookCacheMs:0});
+ let starting=false,firstScan=true;
+ const startShadow=async()=>{
+  if(starting||gateUniverseShadow||busy())return;
+  starting=true;
+  try{
+   const current=gatePaper.state?.fxLive;
+   const resume=fs.existsSync(path.join(storage.dir,GATE_UNIVERSE_SHADOW_FILE));
+   const fx=resume?null:current?.rate>0&&Date.now()-current.at<86400000?current:await fetchKrwPerUsd({live:true});
+   if(!resume&&!(Number.isFinite(fx?.rate)&&fx.rate>0)){shadowError='FX_PENDING';return}
+   const startFx=resume?null:{rate:fx.rate,source:fx.source,at:fx.at};
+   gateUniverseShadow=new GateUniverseShadow({
+    directory:storage.dir,capitalUSD:resume?undefined:9_200_000/startFx.rate,startFx,
+    rules:shadowRules(gateLiveRunConfig(SCALP_GATE_EXEC)),watchlist:SCALP_GATE_EXEC.watchlist,
+    market:{
+     contracts:async()=>{await market.loadContracts({force:true});return [...market.rawContracts.values()]},
+     tickers:()=>market.tickers(),klines:(s,i,l)=>market.klines(s,i,l),book:s=>market.depthBook(s),
+    },
+    isLiveBusy:busy,liveLastScan:()=>scalpGateExec?.lastScan??null,
+    log:(...a)=>console.warn(...a),
+   });
+   shadowError=null;
+   if(!busy())await gateUniverseShadow.refreshUniverse();
+  }catch(e){shadowError=gateUniverseShadow?'RANK_PENDING':'INIT_FAILED';console.warn('[GATE_SHADOW] init',e.message)}
+  finally{starting=false}
+ };
+ const completed=r=>{
+  if(!r?.ok)return;
+  shadowError=null;
+  if(firstScan){
+   firstScan=false;reportsDirty=true;
+   if(reportsHour&&!reportsBusy)void uploadReport();
+  }
+ };
+ const failed=e=>{shadowError='SCAN_FAILED';console.warn('[GATE_SHADOW] scan',e.message)};
+ // Always use the same 45s observation delay, even when general-purpose aligned timers are off.
+ scheduleAligned(()=>{if(gateUniverseShadow&&!starting)void gateUniverseShadow.scan().then(completed).catch(failed)},{periodMs:5*60000,offsetMs:45_000});
+ setInterval(()=>{
+  if(!gateUniverseShadow){void startShadow();return}
+  void gateUniverseShadow.reconcile().catch(e=>console.warn('[GATE_SHADOW] reconcile',e.message));
+ },15_000).unref?.();
+ setTimeout(()=>void startShadow(),8_000).unref?.();
+}
 let gateHistory=null,gatePaperSweep=null,gateKstStudy=null;
 /** The multi-year study still has work to do: on, not done, not given up after its tries. */
 function longStudyPending(){try{return studyStillPending(longStudy?.status?.())}catch{return false}}
@@ -1453,6 +1509,7 @@ async function uploadReport(force=false){
   if(longBacktest)report.longBacktest=longBacktest.status();
   if(longStudy)report.longStudy=longStudy.status();
   if(gatePaper)report.gatePaper=gatePaper.status();
+  if(shadowEnabled)report.gateUniverseShadow=shadowSnapshot();
   if(gatePaperTickers)report.gatePaperTickers=gatePaperTickers.status();
   if(gateHistory){
    report.gateHistory=gateHistory.status();
@@ -2615,7 +2672,7 @@ const server=http.createServer(async(req,res)=>{
   }
   // Paper scalp scanner state, plus the testnet reversal-scalp executor (scalp_executor.mjs) under `testnet`.
   if(pathname==='/api/gate/paper'&&req.method==='GET'){
-   return response(res,200,gatePaper?gatePaper.status():{venue:'GATEIO',kind:'PAPER',enabled:false,configured:false});
+   return response(res,200,gatePaper?{...gatePaper.status(),universeShadow:shadowSnapshot()}:{venue:'GATEIO',kind:'PAPER',enabled:false,configured:false});
   }
   // 가상 보유 중 실시간 시세: the paper positions' Gate marks from the paper's own public socket (no key, no account figure).
   if(pathname==='/api/gate/paper/live'&&req.method==='GET'){
@@ -2639,6 +2696,9 @@ const server=http.createServer(async(req,res)=>{
    const st=await scalpGateExec.liveStatus();
    const fxLive=liveFxForGate();
    return response(res,200,{...st,configured:true,fxLive});
+  }
+  if(pathname==='/api/shadow/gate/universe'&&req.method==='GET'){
+   return response(res,200,shadowSnapshot());
   }
   if(pathname==='/api/scalp/gate/arm'&&req.method==='POST'){
    const body=await bodyJson(req);
