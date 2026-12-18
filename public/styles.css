@@ -176,6 +176,11 @@
 /* Workspace page routing: preserve mounted DOM/stream subscriptions while hiding other panels. */
 .content > [data-workspace-route][hidden]{display:none!important}
 .navlink[aria-current="page"],.mobile-bottom-nav a[aria-current="page"]{color:#c9e7ff;background:#1c3952}
+.navi{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;flex-shrink:0}
+.nav-svg{width:17px;height:17px;display:block}
+.mobile-bottom-nav a span{display:inline-flex;align-items:center;justify-content:center;height:18px}
+.mobile-bottom-nav .nav-svg{width:16px;height:16px}
+.navi-live{color:#34d399}.navi-paper{color:#a78bfa}.navi-fire{color:#fb923c}.navi-cal{color:#38bdf8}.navi-dom{color:#facc15}.navi-sig{color:#f472b6}
 
 /* Status lists, tables and folds shared by the 테스트넷 / 실계좌 screens. */
 .venues-status{padding:12px 20px;border-block:1px solid #2c4357;background:#102236;color:#c9d8e8;font-size:12px;line-height:1.7;overflow-wrap:anywhere}.venues-status.warn{background:#362a21;color:#f1c18d;border-color:#71553b}

@@ -162,3 +162,32 @@ test('Gate 실계좌 진입 실패·건너뜀: shows skip counts, symbols and Ko
  assert.match(gateSkipsHTML({configured:true,mode:'LIVE',skipCounts:[],skips:[]}),/최근 진입 실패·건너뛴 종목이 없습니다/);
 });
 
+test('Gate 실계좌 기록 초기화: UI button, daily_pnl setResetAt, and gateDayBreakdown resetAt cutoff',async()=>{
+ const html=read('public/index.html');
+ assert.match(html,/id="gateLiveResetHistory"[^>]*data-gate-live-reset/);
+ const {createDailyPnl}=await import('../daily_pnl.mjs');
+ const now=Date.parse('2026-12-18T13:00:00+09:00');
+ const resetAt=Date.parse('2026-12-18T12:50:00+09:00');
+ const seen=[];
+ const dp=createDailyPnl({
+  now:()=>now,
+  read:async(since)=>{seen.push(since);return {byDay:{'2026-12-17':5,'2026-12-18':10}}},
+  minGapMs:0,
+ });
+ await dp.refresh();
+ assert.equal(dp.status().byDay['2026-12-17'],5);
+ dp.setResetAt(resetAt);
+ await dp.refresh();
+ assert.equal(dp.status().resetAt,resetAt);
+ assert.equal(dp.status().byDay['2026-12-17'],undefined);
+ assert.ok(seen.at(-1)>=resetAt);
+ const {gateDayBreakdown}=await import('../gate_daily_pnl.mjs');
+ let capturedFrom=null;
+ const client={accountBook:async({from})=>{capturedFrom=Number(from)*1000;return []}};
+ await gateDayBreakdown(client,'2026-12-18',{now,resetAt});
+ assert.equal(capturedFrom,resetAt);
+ const preDay=await gateDayBreakdown(client,'2026-12-17',{now,resetAt});
+ assert.deepEqual(preDay,{date:'2026-12-17',symbols:[],netUSD:0,rows:0});
+});
+
+
