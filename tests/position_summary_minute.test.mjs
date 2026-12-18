@@ -103,6 +103,7 @@ test('stacked layout: one fact per line, no exchange name, nothing split mid-val
  assert.ok(lines.includes('현재가 $0.00681'));
  assert.ok(lines.includes('진입가 $0.0067238'));
  assert.ok(lines.includes('🎯 단타 <b>80점(A급)</b>'));
+ assert.doesNotMatch(t,/5m 급등|4H 하락/);
  assert.ok(lines.includes('└ $0.00702 → $0.00724'));
  assert.ok(!/Gate|│|^ /m.test(t));
  assert.equal(f([],{dailyPnlUSD:2.26,layout:'stacked'}),'💼 <b>포지션 없음</b>\n오늘 실현 <b>+$2.26</b>');
@@ -111,4 +112,40 @@ test('stacked layout: one fact per line, no exchange name, nothing split mid-val
 test('Gate per-minute job sends the stacked layout without an exchange name', ()=>{
  const src=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
  assert.match(src,/venue:'GATEIO',layout:'stacked'\}\)/);
+});
+
+test('Gate holdings use the earliest actual deadline for the live ladder and runner at send time',async()=>{
+ const {ScalpExecutor,scalpExecConfig}=await import('../scalp_executor.mjs');
+ const {tagOrigins}=await import('../venue_positions.mjs');
+ const {gateSummaryFigures}=await import('../gate_position_actions.mjs');
+ const ex=new ScalpExecutor({config:scalpExecConfig({})});
+ const start=Date.UTC(2026,11,19),min=60000;
+ const row={venueSymbol:'H-USDT',direction:'SHORT',symbol:'HUSDT',size:20,mark:1,avg:1};
+ const ladder={units:[4,2,4,6],filled:3,maxHoldMin:360,entryRules:{ladderFullStepMaxHoldMin:180},tpPrice:0.98};
+ const pos={...row,status:'OPEN',openedAt:start,ladder};
+ const message=(minutes,positions=[pos])=>{
+  const rows=tagOrigins([row],[],positions,p=>ex.positionHoldUntil(p));
+  return formatPositionsSummary(gateSummaryFigures(rows),{layout:'stacked',now:start+minutes*min});
+ };
+ assert.match(message(85),/남은 유지 시간 <b>4시간 35분/);
+ assert.match(message(85),/💰 익절가 \$0.98/);
+ assert.doesNotMatch(message(85,[]),/남은 유지 시간/);
+ ladder.filled=4;ladder.fills=[{at:start+90*min}];
+ assert.match(message(100),/남은 유지 시간 <b>2시간 50분/);
+ ladder.runner={at:start+100*min,maxHoldMin:120};
+ assert.match(message(101),/남은 유지 시간 <b>1시간 59분/);
+ ladder.runner.at=start+210*min;
+ assert.match(message(240),/남은 유지 시간 <b>30분/);
+ ladder.fills[0].at=start+250*min;ladder.runner.at=start+300*min;
+ assert.match(message(359.5),/1분 미만/);
+ assert.match(message(360),/기한 도달/);
+});
+
+test('initial ladder alert includes the full setup once and adds do not repeat it',async()=>{
+ const {scalpEventText}=await import('../scalp_telegram.mjs');
+ const ev={type:'OPENED',management:'TRADER_LADDER',symbol:'HUSDT',direction:'SHORT',score:83,grade:'A',leverage:10,ladder:{step:1,of:4,units:[4,2,4,6]},entryReason:'5m 급등 +3.7% 되돌림 31%(꼬리) · 4H 하락 · CVD 강한반전',orderflowSummary:'CVD 강한반전'};
+ const msg=scalpEventText(ev);
+ assert.ok(msg.includes(ev.entryReason));
+ assert.equal(msg.split(ev.orderflowSummary).length,2);
+ assert.doesNotMatch(scalpEventText({...ev,type:"LADDER_ADD",qty:1,step:2,of:4}),/되돌림 31%|CVD 강한반전/);
 });

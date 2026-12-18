@@ -647,7 +647,7 @@ test('Strategy E (LIVE default): 30% partial TP1 at +0.8% activates runner with 
  }
 });
 
-test('scalp positions expose entry reason, score, and grade across venue_positions, Telegram /pos, #real, and #live UI',async()=>{
+test('scalp positions retain reasons in the UI and only score and grade in Telegram holdings',async()=>{
  const {tagOrigins,scalpEntryMeta}=await import('../venue_positions.mjs');
  const {formatPositionCell}=await import('../account_alerts.mjs');
  const {venuePositionsHTML,copyHTML,scalpPositionCardHTML,testnetClosedHTML,setTestnetPage}=await import('../public/live_control.js');
@@ -668,7 +668,8 @@ test('scalp positions expose entry reason, score, and grade across venue_positio
  assert.equal(tagged[0].origin,'scalp');assert.equal(tagged[0].scalpMeta.score,84);assert.equal(tagged[0].scalpMeta.grade,'A');
  // 2) Telegram /pos formatPositionCell
  const tg=formatPositionCell(tagged[0]);
- assert.match(tg,/🎯 단타 <b>84점\(A급\)<\/b> · 5m 급락 −13\.6% 되돌림 29%\(꼬리\) · 4H 상승 · CVD 강한반전 \+36%/);
+ assert.ok(tg.includes('🎯 단타 <b>84점(A급)</b>'));
+ assert.doesNotMatch(tg,/5m 급락|CVD 강한반전/);
  assert.match(tg,/📍 단타 1\/4단계 · 추매 예정/);
  // 3) #real Open (venuePositionsHTML)
  const vpHtml=venuePositionsHTML({mode:'LIVE',venuePositions:tagged,liveScalp:{mode:'LIVE',positions:[scalpPos],settings:{}}},[]);
