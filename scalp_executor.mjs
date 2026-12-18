@@ -1076,7 +1076,7 @@ export class ScalpExecutor{
  #liveFundsPending=null;
  constructor({config,client=null,tradfiUniverse=null,contracts=async()=>new Map(),tickers=async()=>[],tickersFresh=null,candles=async()=>[],trendCandles=null,zoneCandles=null,orderflow=null,whaleZones=null,whaleZonePeek=null,checkCatalyst=null,crimeRadarOf=null,priceOf=async()=>null,markOf=async()=>null,bookOf=null,
   balance=async()=>null,isBusy=()=>false,gate=()=>({ok:true}),boxRetestEligible=()=>false,directory=null,fileName='scalp-store.json',journalFileName=SCALP_JOURNAL_FILE,signalsFileName=SCALP_SIGNALS_FILE,now=()=>Date.now(),log=()=>{},onEvent=()=>{},budget=null,
-  closedCandles=null,scanPriority=null,onBarAlert=null,onCacheJudge=null,cacheVolumeTolerance=0}){
+  closedCandles=null,scanPriority=null,onBarAlert=null,onCacheJudge=null,onRestCandles=null,cacheVolumeTolerance=0}){
   const isLiveAllowed=config?.mode==='LIVE'&&config?.allowLive===true;
   if(!SCALP_EXEC_MODES.includes(config?.mode)&&!isLiveAllowed)throw err('SCALP_TESTNET_ONLY',500);
   const expectedClientMode=isLiveAllowed?'LIVE':'TESTNET';
@@ -1088,8 +1088,9 @@ export class ScalpExecutor{
   // null -> the paced REST read as before. scanPriority(symbol): a recent range % used only to read likely movers
   // first. onBarAlert(row): candle close -> signal / entry time. All three absent: the scan is exactly as before.
   this.closedCandles=typeof closedCandles==='function'?closedCandles:null;this.scanPriority=typeof scanPriority==='function'?scanPriority:null;this.onBarAlert=typeof onBarAlert==='function'?onBarAlert:null;
-  // onCacheJudge(event): report hook for the BingX stream-cache candidate re-check (counts, cache invalidation); no decision.
+  // onCacheJudge(event): report hook for the stream-cache candidate re-check (counts, cache invalidation); no decision.
   this.onCacheJudge=typeof onCacheJudge==='function'?onCacheJudge:null;
+  this.onRestCandles=typeof onRestCandles==='function'?onRestCandles:null;
   // cacheVolumeTolerance (BingX stream cache, 2026-12-09): the cache's volumes may differ from REST by up to this share. A
   // coin whose cache candles fail only the volume-climax rule, and pass it with the rule lowered by (1 - tolerance)^2, is
   // re-judged on REST like a candidate (the rule itself is unchanged: only the REST judgement decides). 0: as before.
@@ -1488,14 +1489,15 @@ export class ScalpExecutor{
     let rows=null,src='REST';
     // 단타 지연 계측 (user 2026-12-08, 측정만): this coin's turn, record only (never read for a decision or a wait).
     const candleReqAt=this.now();
-    if(this.closedCandles&&!u.signalSymbol&&!u.venueOnly){try{const hit=await this.closedCandles(u.symbol,'5m',60);if(Array.isArray(hit)&&hit.length===60){rows=hit;src=hit.source==='BINGX_WS'?'BINGX_WS':'WS'}}catch{}}
-    // The cache's venue (BINGX_WS: the same BingX candles from the BingX market WebSocket) is a report label only.
+    if(this.closedCandles&&!u.signalSymbol&&!u.venueOnly){try{const hit=await this.closedCandles(u.symbol,'5m',60);if(Array.isArray(hit)&&hit.length===60){rows=hit;src=hit.source==='BINGX_WS'||hit.source==='GATE_WS'?hit.source:'WS'}}catch{}}
+    // The cache's venue (BINGX_WS / GATE_WS: same-venue candles from market WebSocket) is a report label only.
     if(src!=='REST'){st.wsBars++;st.wsSource=src}
     else{
     try{rows=ahead?await ahead.take(seq):await this.#paced(()=>this.candles(u.symbol,'5m',61),st)}
     // Other read failures are counted and shown (2026-11-16: a missing 5m interval failed every read silently).
     catch(e){if(e?.code==='HTTP_429'){st.error='HTTP_429';this.cooldownUntil=this.now()+60000;break}st.failed=(st.failed||0)+1;st.lastFailure=e?.code||e?.message||'READ_FAILED';continue}
     st.restBars++;
+    if(this.onRestCandles&&Array.isArray(rows))try{this.onRestCandles(u.symbol,'5m',rows)}catch{}
     }
     const candleSeenAt=this.now();st.readMs=(st.readMs||0)+(candleSeenAt-candleReqAt);let confirmReqAt=null,confirmDoneAt=null;
     st.checked++;this.#markChecked(u.symbol);
@@ -1525,17 +1527,15 @@ export class ScalpExecutor{
      try{
       const retryRows=await this.candles(u.symbol,'5m',61);
       st.earlyCloseRetries=(st.earlyCloseRetries||0)+1;
+      if(this.onRestCandles&&Array.isArray(retryRows))try{this.onRestCandles(u.symbol,'5m',retryRows)}catch{}
       jd=judge(retryRows);
      }catch(e){if(e?.code==='HTTP_429'){st.error='HTTP_429';this.cooldownUntil=this.now()+60000;break}}
     }
-    // BingX stream-cache candles (review 2026-12-07; user approval 2026-12-07 "같은 BingX 데이터, 판단 무변경"): a coin that is a
-    // signal / entry candidate on the cache candles is read again over BingX REST (the same paced 61-candle read as before)
-    // and judged again with the same functions BEFORE any record, notice or order; only that REST result is used, so every
-    // signal and entry equals the REST path. Different candles are counted and that coin's cache is dropped (onCacheJudge).
-    // A coin that is not a candidate on the cache candles is not read again (possible misses: the sampled re-reads), except a
-    // volume near-miss (2026-12-09): only the volume-climax rule failed and the cache volumes may be short by up to
-    // cacheVolumeTolerance, so it is read again over REST and judged there like a candidate.
-    if(src==='BINGX_WS'){
+    // Same-venue WS stream-cache candles (BINGX_WS / GATE_WS): a coin that is a signal / entry candidate on the cache
+    // candles is read again over REST and judged again with the same functions BEFORE any record, notice or order; only
+    // that REST result is used, so every signal and entry equals the REST path. Non-candidates skip REST (0ms), except
+    // volume near-misses within cacheVolumeTolerance which are re-judged over REST too.
+    if(src==='BINGX_WS'||src==='GATE_WS'){
      const nearMiss=!jd.det?.ok&&this.#volumeNearMiss(u.symbol,jd);
      if(!jd.det?.ok&&!nearMiss){st.cacheNonCandidates=(st.cacheNonCandidates||0)+1;this.#cacheJudge({type:'NON_CANDIDATE',symbol:u.symbol,interval:'5m'})}
      else{
@@ -1544,6 +1544,7 @@ export class ScalpExecutor{
       try{rest=await this.#paced(()=>this.candles(u.symbol,'5m',61),st)}
       catch(e){st.confirmFailed=(st.confirmFailed||0)+1;if(e?.code==='HTTP_429'){st.error='HTTP_429';this.cooldownUntil=this.now()+60000;break}st.failed=(st.failed||0)+1;st.lastFailure=e?.code||e?.message||'READ_FAILED';continue}
       confirmDoneAt=this.now();
+      if(this.onRestCandles&&Array.isArray(rest))try{this.onRestCandles(u.symbol,'5m',rest)}catch{}
       st.confirmReads=(st.confirmReads||0)+1;
       const jr=judge(rest),cmp=sameClosedCandles(jd.closed,jr.closed,this.cacheVolumeTolerance),changed=judgeKey(jd)!==judgeKey(jr);
       if(!cmp.equal)st.confirmMismatched=(st.confirmMismatched||0)+1;
