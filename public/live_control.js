@@ -537,13 +537,14 @@ function pnlCurve(points,label){
  <text x="${left}" y="97">${shortDay(points[0].date)}</text><text x="${right}" y="97" text-anchor="end">${shortDay(points.at(-1).date)}</text>
  </svg></figure>`;
 }
-export function pnlCalendarHTML(daily,{now=Date.now(),subtitle='거래소 기준 · 카피+수동 · 수수료·펀딩 포함'}={}){
+export function pnlCalendarHTML(daily,{now=Date.now(),selectedMonth=calMonth,subtitle='거래소 기준 · 카피+수동 · 수수료·펀딩 포함'}={}){
  if(!daily||typeof daily!=='object')return '';
  const today=kstDate(now),currentMonth=today.slice(0,7),resetDay=fin(daily.resetAt)?kstDate(Number(daily.resetAt)):null;
  const loaded=fin(daily.at),sinceDay=fin(daily.since)?kstDate(Number(daily.since)):null,lastDay=loaded?kstDate(Number(daily.at)):null;
  const earliest=fin(daily.availableSince)?kstDate(Number(daily.availableSince)):resetDay;
  const floor=(earliest??sinceDay)?.slice(0,7)??ymShift(currentMonth,-1);
- const ym=calMonth&&calMonth<currentMonth?(calMonth<floor?floor:calMonth):currentMonth;
+ const selected=/^\d{4}-(0[1-9]|1[0-2])$/.test(selectedMonth)?selectedMonth:null;
+ const ym=selected&&selected<currentMonth?(selected<floor?floor:selected):currentMonth;
  const [year,month]=ym.split('-').map(Number);
  const covered=date=>loaded&&(!sinceDay||date>=sinceDay)&&(!resetDay||date>=resetDay)&&date<=today&&date<=lastDay;
  const byDay=daily.byDay&&typeof daily.byDay==='object'?daily.byDay:{};

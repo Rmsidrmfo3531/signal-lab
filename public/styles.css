@@ -1617,14 +1617,14 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 @media(max-width:1280px){.gp-split{grid-template-columns:minmax(0,1fr)}.gp-split .pnl-cal{max-width:360px}}
 @media(max-width:660px){.gp-split .pnl-cal{max-width:100%}}
 /* 가상 - Gate 및 실계좌 Gate 단타 공통 (Sung 2026-12-14 / 2026-12-17): limit and scan lines, live badge, closed table. */
-#gatepaper .gp-limit,#gatepaper .gp-scanline,#livegate .gp-limit,#livegate .gp-scanline{margin:0 0 10px}
-#gatepaper .gp-scan,#livegate .gp-scan{border-color:#2c4a63;color:var(--muted)}
-#gatepaper .gp-scan.on,#livegate .gp-scan.on{border-color:rgba(66,206,172,.55);color:#7ee2c5;background:rgba(66,206,172,.08)}
-#gatepaper .gp-live,#livegate .gp-live{font-size:12px;font-weight:500;color:var(--muted);margin-left:6px}
-#gatepaper .gp-live.on,#livegate .gp-live.on{color:#7ee2c5}
-#gatepaper .gp-cross,#livegate .gp-cross{margin:6px 0 0;font-size:12px}
-#gatepaper .tn-closed .copy-table td .gp-won,#livegate .tn-closed .copy-table td .gp-won{display:block;font-size:10.5px;color:var(--dim);font-weight:400}
-#gatepaper .tn-closed .copy-table .tn-reason .ls-close-entry,#livegate .tn-closed .copy-table .tn-reason .ls-close-entry{display:block;color:var(--dim);font-size:10.5px;margin-top:2px}
+:is(#gatepaper,#gatecompare) .gp-limit,:is(#gatepaper,#gatecompare) .gp-scanline,#livegate .gp-limit,#livegate .gp-scanline{margin:0 0 10px}
+:is(#gatepaper,#gatecompare) .gp-scan,#livegate .gp-scan{border-color:#2c4a63;color:var(--muted)}
+:is(#gatepaper,#gatecompare) .gp-scan.on,#livegate .gp-scan.on{border-color:rgba(66,206,172,.55);color:#7ee2c5;background:rgba(66,206,172,.08)}
+:is(#gatepaper,#gatecompare) .gp-live,#livegate .gp-live{font-size:12px;font-weight:500;color:var(--muted);margin-left:6px}
+:is(#gatepaper,#gatecompare) .gp-live.on,#livegate .gp-live.on{color:#7ee2c5}
+:is(#gatepaper,#gatecompare) .gp-cross,#livegate .gp-cross{margin:6px 0 0;font-size:12px}
+:is(#gatepaper,#gatecompare) .tn-closed .copy-table td .gp-won,#livegate .tn-closed .copy-table td .gp-won{display:block;font-size:10.5px;color:var(--dim);font-weight:400}
+:is(#gatepaper,#gatecompare) .tn-closed .copy-table .tn-reason .ls-close-entry,#livegate .tn-closed .copy-table .tn-reason .ls-close-entry{display:block;color:var(--dim);font-size:10.5px;margin-top:2px}
 /* 단타 보유 중 cards, Gate 가상 · 테스트넷 BingX · 실계좌 Gate (Sung 2026-12-15 "모두 적용해줘야지 똑같이"): 남은 시간 badge in the header,
    the runner note in 추매, a tidy bottom row. */
 .vp-badge.gp-hold{font-size:12px;padding:2px 9px;margin-left:8px;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -1647,21 +1647,26 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 .copy-chip.gp-combo{background:rgba(167,139,250,.16);color:#c4b5fd;border-color:rgba(167,139,250,.45)}
 .copy-chip.gp-combo.gp-liveadds{background:rgba(45,212,191,.14);color:#5eead4;border-color:rgba(45,212,191,.45)}
 
-/* Gate paper universe comparison */
-.gu-comparison{container-type:inline-size;min-width:0}
-.gu-heading,.gu-card header,.gu-card dl>div,.gu-net{display:flex;align-items:baseline;gap:8px;justify-content:space-between;flex-wrap:wrap}
-.gu-heading span,.gu-note,.gu-card p,.gu-card small,.gu-card dt{font-size:12px;color:var(--muted)}
-.gu-heading h4 small,.gu-primary header span{color:var(--cyan)}
-.gu-heading span b{color:var(--amber)}
-.gu-note{line-height:1.6;margin:8px 0}
-.gu-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
-.gu-card{padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--panel-deep);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-.gu-card.gu-primary{border-color:#328982;background:linear-gradient(150deg,#10323988,transparent 68%),var(--panel-deep)}
-.gu-card header b{font-size:19px}
-.gu-card header small{margin-left:auto}
-.gu-card p{margin:6px 0;min-height:3em;line-height:1.5;word-break:keep-all}
-.gu-net strong{font-size:21px}
-.gu-card dl,.gu-card ul{padding:10px 0 0;margin:12px 0 0;border-top:1px solid var(--line)}
-.gu-card dl>div,.gu-card li{padding:4px 0;list-style:none}
-.gu-card dd{margin:0;font-weight:600}
-@container (max-width:850px){.gu-grid{grid-template-columns:1fr}.gu-card p{min-height:0}.gu-card.gu-primary{order:-1}}
+/* Gate paper comparison uses the same account, calendar, table and position components. */
+.gu-choices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:0 0 16px}
+.gu-choice{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:8px 10px;text-align:left;padding:13px 16px;background:var(--panel-deep);color:var(--text);border:1px solid var(--line);border-radius:12px;font-variant-numeric:tabular-nums;transition:background .15s,border-color .15s}
+.gu-choice:hover{border-color:#476681}
+.gu-choice:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.gu-choice[aria-pressed=true]{border-color:var(--accent);background:#132a43;box-shadow:inset 3px 0 var(--accent)}
+.gu-choice[aria-pressed=true] .gu-label{color:#aad2ff}
+.gu-choice strong{font-size:clamp(15px,1.5vw,20px);overflow-wrap:anywhere}
+.gu-label,.gu-count,.gu-condition{color:var(--muted);font-size:12px;font-weight:500}
+.gu-label b{color:var(--text);font-size:16px;margin-right:5px}
+.gu-count,.gu-return{text-align:right}
+.gu-condition{line-height:1.6;word-break:keep-all}
+#gatecompare .tn-summary-head{flex-wrap:wrap;gap:6px 16px}
+#gatecompare .gu-details h4:not(:first-child){margin-top:15px}
+#gateCompareNotice{color:var(--amber)}
+@media(max-width:760px){
+ .gu-choices{gap:6px;margin-bottom:12px}
+ .gu-choice{grid-template-columns:minmax(0,1fr);gap:5px 0;padding:10px 4px;text-align:center;align-content:start}
+ .gu-choice[aria-pressed=true]{box-shadow:inset 0 2px var(--accent)}
+ .gu-label b{display:block;margin:0 0 4px}
+ .gu-count,.gu-return{text-align:center;font-size:11px}
+ .gu-choice strong{font-size:clamp(11px,3.1vw,16px)}
+}

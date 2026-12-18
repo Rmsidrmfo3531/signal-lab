@@ -243,7 +243,28 @@ function emptyBook(id,capitalUSD,now){
  };
 }
 
-function bookSummary(b,baseBook=null){
+// Display fields only. Never modify the persisted open positions while preparing a snapshot.
+function positionSummary(p,rules){
+ const count=p.units?.length??rules.steps.length;
+ const full=p.steps>=count;
+ const cap=ladderHoldDeadline({openedAt:p.openedAt,full,lastFillAt:p.fullStepAt,
+  maxHoldMin:rules.maxHoldMin,fullStepMaxHoldMin:rules.fullStepMaxHoldMin});
+ const line=full?rules.fullStepFinalLineRoePct:rules.emergencyStopRoePct;
+ const dir=p.direction==='LONG'?1:-1;
+ return {
+  symbol:p.symbol,direction:p.direction,isTail:p.isTail,rank:p.rank,entry:p.entry,score:p.score,grade:p.grade,
+  leverage:p.leverage,latencyMs:p.latencyMs,avg:p.avg,mark:p.mark,steps:p.steps,stepsPlanned:count,qty:p.qty,
+  marginUSD:r2(p.marginUSD),unrealizedUSD:r2(p.unrealizedUSD),feeUSD:p.feeUSD,realizedOpenUSD:r4(openNet(p)-p.unrealizedUSD),
+  tpPrice:p.runner?null:p.tpPrice,nextAddPrice:p.runner||full?null:p.nextAddPx,
+  holdCapAt:p.runner?p.runner.at+rules.runnerMaxHoldMin*60000:cap.at,
+  holdCapKind:p.runner?'RUNNER':cap.fullStepCapped?'FULL_STEP':'MAX',
+  holdCapRuleMin:p.runner?rules.runnerMaxHoldMin:cap.fullStepCapped?rules.fullStepMaxHoldMin:rules.maxHoldMin,
+  linePrice:p.leverage>0?p.avg*(1-dir*line/(100*p.leverage)):null,lineRoePct:line,
+  runner:Boolean(p.runner),runnerView:p.runner?{bePrice:p.runner.be,peakPrice:p.runner.peak,trailPct:rules.trailPct}:null,
+  quotePending:Boolean(p.quotePending),openedAt:p.openedAt,
+ };
+}
+function bookSummary(b,baseBook,rules,history=false){
  const C0=b.capitalUSD||6800;
  const unreal=b.open.reduce((s,p)=>s+(Number(p.unrealizedUSD)||0),0);
  const totalNet=equity(b)-C0;
@@ -265,8 +286,9 @@ function bookSummary(b,baseBook=null){
    zeroAddedPct:r2(b.slotObs.zeroAdded/b.slotObs.samples*100),
   }:null,
   byDay:b.byDay,hoursKst:b.hoursKst,fullSteps:b.fullSteps,finalStops:b.finalStops,dayStop:b.dayStop,
-  open:b.open.map(p=>({symbol:p.symbol,direction:p.direction,isTail:p.isTail,rank:p.rank,entry:p.entry,score:p.score,grade:p.grade,leverage:p.leverage,latencyMs:p.latencyMs,avg:p.avg,mark:p.mark,steps:p.steps,marginUSD:r2(p.marginUSD),unrealizedUSD:r2(p.unrealizedUSD),runner:Boolean(p.runner),quotePending:Boolean(p.quotePending),openedAt:p.openedAt})),
-  recentClosed:b.closed.slice(-20).reverse(),
+  open:b.open.map(p=>positionSummary(p,rules)),
+  grossLossUSD:b.grossLossUSD,
+  recentClosed:b.closed.slice(history?-MAX_CLOSED_DISPLAY:-20).reverse(),
  };
  if(baseBook&&baseBook.id!==b.id){
   const d=b.comparison;
@@ -792,6 +814,7 @@ export class GateUniverseShadow{
       b.closed.push({
        key:p.key,symbol:p.symbol,direction:p.direction,isTail:p.isTail,rank:p.rank,
        openedAt:p.openedAt,closedAt:t,reason:closeReason,steps:p.steps,
+       leverage:lev,score:p.score,grade:p.grade,marginUSD:p.marginUSD,
        entry:p.entry,avg:p.avg,exit:exitPx,netUSD:r4(netUSD),
        feeUSD:totalTradeFee,estSlipUSD:r4(p.estSlipUSD+cost.estSlipUSD),
        entrySpreadBps:p.entrySpreadBps,entryDepth25bpUSD:p.entryDepth25bpUSD,latencyMs:p.latencyMs,
@@ -814,7 +837,7 @@ export class GateUniverseShadow{
   }
  }
  /** Read-only status snapshot for /api/shadow/gate/universe. */
- status(){
+ status({historyBook=null}={}){
   const li=this.store.loadImpact;
   const baseA=this.store.books.A;
   return {
@@ -829,7 +852,7 @@ export class GateUniverseShadow{
     qv200USD:this.universe.qv200?r2(this.universe.qv200):null,
    }:null,
    rules:this.rules,
-   books:Object.fromEntries(SHADOW_CONDITIONS.map(cd=>[cd.id,bookSummary(this.store.books[cd.id],baseA)])),
+   books:Object.fromEntries(SHADOW_CONDITIONS.map(cd=>[cd.id,bookSummary(this.store.books[cd.id],baseA,this.rules,historyBook===cd.id)])),
    loadImpact:{
     shadowScans:li.shadowScans,
     shadowScanAvgMs:li.shadowScans?r2(li.shadowScanMsSum/li.shadowScans):null,

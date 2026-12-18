@@ -1384,10 +1384,10 @@ if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
 }
 let gateUniverseShadow=null,shadowError=null;
 const shadowEnabled=!!gatePaper&&['on','true','1','yes'].includes(String(process.env.GATE_UNIVERSE_SHADOW??'on').trim().toLowerCase());
-function shadowSnapshot(){
+function shadowSnapshot(historyBook=null){
  if(!shadowEnabled)return {ok:false,enabled:false,reason:'SHADOW_DISABLED'};
  if(!gateUniverseShadow)return {ok:false,enabled:true,reason:shadowError||'STARTING'};
- return {...gateUniverseShadow.status(),error:shadowError};
+ return {...gateUniverseShadow.status({historyBook}),error:shadowError};
 }
 if(shadowEnabled){
  // Independent rate limiter, clock and book cache. No account hook, order transport or shared trading queue.
@@ -2698,7 +2698,7 @@ const server=http.createServer(async(req,res)=>{
    return response(res,200,{...st,configured:true,fxLive});
   }
   if(pathname==='/api/shadow/gate/universe'&&req.method==='GET'){
-   return response(res,200,shadowSnapshot());
+   return response(res,200,shadowSnapshot(url.searchParams.get('book')));
   }
   if(pathname==='/api/scalp/gate/arm'&&req.method==='POST'){
    const body=await bodyJson(req);
