@@ -118,7 +118,7 @@ export function scalpEntryMeta(s){
  * or manual (anything else). A one-way row holding a copy and a manual entry in the same direction counts as copy;
  * such a row carries manualQty (venue size minus the copy ledger's own quantity, at least half a lot step) so the
  * automated tools leave it alone (manual first, user 2026-11-25). manualQty null: the copy's own quantity is unknown. */
-export function tagOrigins(rows,copyPositions=[],scalpPositions=[]){
+export function tagOrigins(rows,copyPositions=[],scalpPositions=[],holdUntil=null){
  const openCopy=(Array.isArray(copyPositions)?copyPositions:[]).filter(p=>p?.status==='OPEN');
  const openScalp=(Array.isArray(scalpPositions)?scalpPositions:[]).filter(p=>p?.status==='OPEN');
  return (rows||[]).map(r=>{
@@ -134,6 +134,7 @@ export function tagOrigins(rows,copyPositions=[],scalpPositions=[]){
     tpPrice:!L.runner&&(Number(L.tpPrice)>0?Number(L.tpPrice):Number(s.takeProfit)>0?Number(s.takeProfit):null),
     runner:L.runner?{bePrice:L.runner.bePrice??null,trailPct:L.runner.trailPct??null,peakPrice:L.runner.peakPrice??null}:null,
     plannedAdds:ladderPlannedAdds(s),
+    ...(holdUntil?{holdUntil:holdUntil(s)}:{}),
    }:null;
    const scalpMeta=scalpEntryMeta(s);
    return {...r,origin:'scalp',...(s.symbol?{symbol:s.symbol}:{}),...(s.openedAt?{openedAt:s.openedAt}:{}),...(scalpLadder?{scalpLadder}:{}),...(scalpMeta?{scalpMeta}:{})};

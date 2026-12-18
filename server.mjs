@@ -633,7 +633,7 @@ function haltAllTrading(reason='MANUAL'){
   if(!v)return null;
   const {marks}=summaryMarks(v.rest,v.restAt,gateTickerStream);
   const daily=gateDailyPnl?.status();
-  return {positions:gateSummaryFigures(v.rows,marks),dailyByDay:daily?.byDay??null,dailySettling:daily?.settling===true};
+  return {positions:gateSummaryFigures(gateSummaryRows(v.rows),marks),dailyByDay:daily?.byDay??null,dailySettling:daily?.settling===true};
  };
  accountAlerts=new AccountAlerts({
   directory:storage.dir,
@@ -663,7 +663,7 @@ function haltAllTrading(reason='MANUAL'){
  };
  const gateSummaryRows=rows=>(Array.isArray(rows)?rows:[]).map(r=>{
   if(r?.origin!=='scalp')return r;
-  const [t]=tagOrigins([r],[],scalpGateExec?.store?.open||[]);
+  const [t]=tagOrigins([r],[],scalpGateExec?.store?.open||[],p=>scalpGateExec.positionHoldUntil(p));
   return t?.origin==='scalp'?t:r;
  });
  // The figures are worked out at the send itself (user 2026-12-12 20:57 KST "실시간으로 빠르고 정확하게 … 텔레그램에"):
@@ -681,10 +681,10 @@ function haltAllTrading(reason='MANUAL'){
   prepare:async()=>{
    if(!gateLive)return null;
    const [rows,marks]=await Promise.all([gateLive.readPositions(),readGateSummaryMarks()]);
-   return {rows:gateSummaryRows(rows),rest:marks,restAt:marks.size?gateSummaryMarks.at:0,readAt:Date.now()};
+   return {rows,rest:marks,restAt:marks.size?gateSummaryMarks.at:0,readAt:Date.now()};
   },
   cached:()=>{const c=gateLive?.lastPositions?.();if(!c?.rows)return null;const fresh=Date.now()-gateSummaryMarks.at<30000;
-   return {value:{rows:gateSummaryRows(c.rows),rest:fresh?gateSummaryMarks.map:new Map(),restAt:fresh?gateSummaryMarks.at:0,readAt:c.at},at:c.at}},
+   return {value:{rows:c.rows,rest:fresh?gateSummaryMarks.map:new Map(),restAt:fresh?gateSummaryMarks.at:0,readAt:c.at},at:c.at}},
   send:async(value,{at,source})=>{
    if(gateSummaryBusy||!accountAlerts)return;
    gateSummaryBusy=true;

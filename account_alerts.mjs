@@ -103,7 +103,7 @@ function propPadSuffix(s,targetWidth){
  return EN_SPACE.repeat(en)+THIN_SPACE.repeat(thin);
 }
 
-export function formatPositionCell(p){
+export function formatPositionCell(p,now=Date.now()){
  const r=positionRowParts(p);
  const symRaw=r.sym||'—';
  const sidePart=r.side?` · ${r.side}`:'';
@@ -116,12 +116,8 @@ export function formatPositionCell(p){
  // Partial closes of a still-open position, after fees and funding (user 2026-11-30, BTW).
  const realized=roNet!=null&&(ro.closes>0||roNet!==0)?` │ 실현 ${escHtml(tabMinus(`${roNet>=0?'+':'-'}$${Math.abs(roNet).toFixed(2)}`))}`:'';
  const line2=`   <b>${escHtml(pnl)}</b>${roe?` │ ${escHtml(roe)}`:''}${realized}`;
- const sm=p?.origin==='scalp'?p?.scalpMeta:null;
- let metaLine='';
- if(sm&&(Number.isFinite(Number(sm.score))||sm.grade||sm.reason)){
-  const scTxt=sm.score!=null&&Number.isFinite(Number(sm.score))?`${Number(sm.score)}점${sm.grade?`(${sm.grade}급)`:''}`:(sm.grade?`${sm.grade}급`:'');
-  metaLine=`\n   🎯 단타${scTxt?` <b>${escHtml(scTxt)}</b>`:''}${sm.reason?` · ${escHtml(sm.reason)}`:''}`;
- }
+ const score=summaryScore(p);
+ const metaLine=score?'\n   '+score:'';
  const sl=p?.origin==='scalp'?p?.scalpLadder:null;
  let line3='';
  if(sl){
@@ -135,12 +131,30 @@ export function formatPositionCell(p){
    line3=`\n   📍 단타 ${sl.step}/${sl.of}단계 · 추매 완료`;
   }
  }
- return `${line1}\n${line2}${metaLine}${line3}`;
+ const hold=summaryHold(p,now);
+ return `${line1}\n${line2}${metaLine}${line3}${hold?'\n   '+hold:''}`;
+}
+
+// Entry alerts retain the setup explanation. Repeated position summaries keep only the score and grade.
+function summaryScore(p){
+ const sm=p?.origin==='scalp'?p.scalpMeta:null;
+ if(!sm)return '';
+ const grade=sm.grade?sm.grade+'급':'';
+ const text=sm.score!=null&&Number.isFinite(Number(sm.score))?Number(sm.score)+'점'+(grade?'('+grade+')':''):grade;
+ return text?'🎯 단타 <b>'+escHtml(text)+'</b>':'';
+}
+function summaryHold(p,now){
+ if(typeof p?.holdText==='string'&&p.holdText)return '⏱ 남은 시간 '+escHtml(p.holdText);
+ const at=p?.origin==='scalp'?p.scalpLadder?.holdUntil:null;
+ if(!Number.isFinite(at)||at<=0)return '';
+ const ms=at-now,m=Math.floor(ms/60000),h=Math.floor(m/60);
+ const text=ms<=0?'기한 도달':m<1?'1분 미만':[h?h+'시간':'',m%60?m%60+'분':''].filter(Boolean).join(' ');
+ return '⏱ 남은 유지 시간 <b>'+text+'</b>';
 }
 
 // Stacked layout (user 2026-12-11 "이런식으로 나오니까 보기가 힘든데 가시성 좋게"): on a phone the one-line
 // "현재가 │ 진입가" row wrapped mid-value. One fact per short line, no leading indent, so nothing breaks in the middle.
-export function formatPositionCellStacked(p){
+export function formatPositionCellStacked(p,now=Date.now()){
  const r=positionRowParts(p);
  const head=`${r.dot} <b>${escHtml(r.sym||'—')}${r.side?` ${r.side}`:''}</b>`;
  const pnl=r.u!=null?`<b>${escHtml(tabMinus(r.pnl))}</b>${r.roe?` (${escHtml(tabMinus(r.roe))})`:''}`:'';
@@ -149,14 +163,8 @@ export function formatPositionCellStacked(p){
  if(r.entry)lines.push(`진입가 ${escHtml(r.entry)}`);
  const ro=p?.realizedOpen,roNet=ro&&ro.netUSD!=null&&String(ro.netUSD).trim()!==''&&Number.isFinite(Number(ro.netUSD))?Number(ro.netUSD):null;
  if(roNet!=null&&(ro.closes>0||roNet!==0))lines.push(`부분 실현 ${escHtml(tabMinus(`${roNet>=0?'+':'-'}$${Math.abs(roNet).toFixed(2)}`))}`);
- const sm=p?.origin==='scalp'?p?.scalpMeta:null;
- if(sm&&(Number.isFinite(Number(sm.score))||sm.grade||sm.reason)){
-  const scTxt=sm.score!=null&&Number.isFinite(Number(sm.score))?`${Number(sm.score)}점${sm.grade?`(${sm.grade}급)`:''}`:(sm.grade?`${sm.grade}급`:'');
-  if(scTxt)lines.push(`🎯 단타 <b>${escHtml(scTxt)}</b>`);
-  if(sm.reason)lines.push(`└ ${escHtml(sm.reason)}`);
- }
- // Gate 가상 only (holdText, user 2026-12-15): 남은 시간 until the hold limit. Real-account rows never carry it.
- if(typeof p?.holdText==='string'&&p.holdText)lines.push(`⏱ 남은 시간 ${escHtml(p.holdText)}`);
+ const score=summaryScore(p);
+ if(score)lines.push(score);
  const sl=p?.origin==='scalp'?p?.scalpLadder:null;
  if(sl){
   const fmtP=v=>Number.isFinite(Number(v))&&Number(v)>0?`$${+Number(v).toPrecision(5)}`:'—';
@@ -182,26 +190,28 @@ export function formatPositionCellStacked(p){
     const hit=mk>0&&dir*(mk-tp)>=0;
     lines.push(hit
      ?`🏃 러너 전환 대기 · 익절가 ${escHtml(fmtP(tp))} 도달`
-     :`⏳ 러너 전 (일반 보유) · 익절가 ${escHtml(fmtP(tp))}`);
+     :sl.holdUntil?`💰 익절가 ${escHtml(fmtP(tp))}`:`⏳ 러너 전 (일반 보유) · 익절가 ${escHtml(fmtP(tp))}`);
    }else if(sl.of>0){
     lines.push('⏳ 러너 전 (일반 보유)');
    }
   }
  }
+ const hold=summaryHold(p,now);
+ if(hold)lines.push(hold);
  return lines.join('\n');
 }
 
-export function formatPositionsTable(positions=[]){
+export function formatPositionsTable(positions=[],now=Date.now()){
  const list=Array.isArray(positions)?positions:[];
- return list.map(p=>formatPositionCell(p)).join('\n\n');
+ return list.map(p=>formatPositionCell(p,now)).join('\n\n');
 }
 
 // dailySettling (daily_pnl.mjs status().settling): a close was just seen and the exchange income has not moved yet, so
 // today's figure may not include it (user 2026-12-08). The figure itself is never estimated.
 export const DAILY_SETTLING_NOTE=' (방금 청산분 정산 대기)';
-export function formatPositionsSummary(positions=[],{dailyPnlUSD=null,dailySettling=false,title=null,layout=null}={}){
+export function formatPositionsSummary(positions=[],{dailyPnlUSD=null,dailySettling=false,title=null,layout=null,now=Date.now()}={}){
  const list=Array.isArray(positions)?positions:[];
- if(layout==='stacked')return formatPositionsSummaryStacked(list,{dailyPnlUSD,dailySettling,title});
+ if(layout==='stacked')return formatPositionsSummaryStacked(list,{dailyPnlUSD,dailySettling,title,now});
  const dayVal=dailyPnlUSD!=null&&String(dailyPnlUSD).trim()!==''&&Number.isFinite(Number(dailyPnlUSD))?Number(dailyPnlUSD):null;
  const fmtSigned=v=>`${v>=0?'+':'−'}$${Math.abs(v).toFixed(2)}`;
  const note=dailySettling===true?DAILY_SETTLING_NOTE:'';
@@ -220,11 +230,11 @@ export function formatPositionsSummary(positions=[],{dailyPnlUSD=null,dailySettl
   const combined=hasTotal?` · 미실현 포함 <b>${fmtSigned(dayVal+totalVal)}</b>`:'';
   lines.push(`📅 오늘 실현 <b>${fmtSigned(dayVal)}</b>${note}${combined}`);
  }
- lines.push('',formatPositionsTable(sorted));
+ lines.push('',formatPositionsTable(sorted,now));
  return lines.join('\n');
 }
 
-function formatPositionsSummaryStacked(list,{dailyPnlUSD=null,dailySettling=false,title=null}={}){
+function formatPositionsSummaryStacked(list,{dailyPnlUSD=null,dailySettling=false,title=null,now=Date.now()}={}){
  const dayVal=dailyPnlUSD!=null&&String(dailyPnlUSD).trim()!==''&&Number.isFinite(Number(dailyPnlUSD))?Number(dailyPnlUSD):null;
  const fmtSigned=v=>`${v>=0?'+':'−'}$${Math.abs(v).toFixed(2)}`;
  const note=dailySettling===true?DAILY_SETTLING_NOTE:'';
@@ -243,7 +253,7 @@ function formatPositionsSummaryStacked(list,{dailyPnlUSD=null,dailySettling=fals
   lines.push(`오늘 실현 <b>${fmtSigned(dayVal)}</b>${note}`);
   if(hasTotal)lines.push(`오늘 합계 <b>${fmtSigned(dayVal+totalVal)}</b>`);
  }
- for(const p of sorted)lines.push('',formatPositionCellStacked(p));
+ for(const p of sorted)lines.push('',formatPositionCellStacked(p,now));
  return lines.join('\n');
 }
 
@@ -666,7 +676,7 @@ export class AccountAlerts{
   const resolvedDayPnl=dailyPnlUSD!=null&&Number.isFinite(Number(dailyPnlUSD))
    ?Number(dailyPnlUSD)
    :(dailyByDay&&Number.isFinite(Number(dailyByDay[dayKey]))?Number(dailyByDay[dayKey]):null);
-  const text=formatPositionsSummary(list,{dailyPnlUSD:resolvedDayPnl,dailySettling:resolvedDayPnl!=null&&dailySettling===true,title,layout});
+  const text=formatPositionsSummary(list,{dailyPnlUSD:resolvedDayPnl,dailySettling:resolvedDayPnl!=null&&dailySettling===true,title,layout,now});
   await this.sendSummaryText(text);
   if(vs)Object.assign(vs,{at:now,sig,total});
   else{
