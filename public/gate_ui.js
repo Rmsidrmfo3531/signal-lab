@@ -328,6 +328,8 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
   if($('navGateMode'))$('navGateMode').textContent=gateNavBadge(s);
   const sum=$('gateSummary');
   if(sum&&!sum.contains(document.activeElement))sum.innerHTML=gateSummaryHTML(s);
+  const resetBtn=$('gateLiveResetHistory');
+  if(resetBtn)resetBtn.hidden=!(s?.configured&&s.mode==='LIVE');
   const head=$('gateHead');
   if(head&&!head.contains(document.activeElement))head.innerHTML=gateHeadHTML(s);
   const lim=gateLimitLineHTML(s),limEl=show('gateLimitLine',lim);if(limEl&&lim)limEl.innerHTML=lim;
@@ -355,10 +357,13 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
  async function action(btn,path,body){
   if(actionBusy)return;actionBusy=true;if(btn)btn.disabled=true;
   try{await post(path,body)}catch(e){fail(e)}
-  finally{actionBusy=false;await load()}
+  finally{actionBusy=false;if(btn)btn.disabled=false;await load()}
  }
  const confirmArm=()=>window.confirm('Gate.io 되돌림 단타(실계좌)를 켤까요?\n· Gate.io USDT 선물 실계좌로 주문이 나갑니다 (단방향·양방향 모드 모두)\n· 스프레드·펀딩비 가드와 거래소 비상스탑이 적용됩니다');
+ const confirmReset=()=>window.confirm('실계좌 Gate 단타 종료 기록·누적 손익·하루 손익 달력을 초기화할까요?\n\n· 기존 기록은 data/archive 폴더에 자동 백업됩니다\n· 보유 중인 포지션과 API 설정은 건드리지 않습니다\n· 지금 시각부터 새 잔고 기준으로 집계가 시작됩니다');
  $('livegate').addEventListener('click',e=>{
+  const resetHist=e.target.closest('[data-gate-live-reset]');
+  if(resetHist){if(confirmReset()){glPage=0;const d=$('gateDayDetail');if(d){d.hidden=true;d.innerHTML=''}void action(resetHist,'/api/scalp/gate/reset-history',{confirm:'RESET_GATE_LIVE_HISTORY'})}return}
   const arm=e.target.closest('[data-gate-page-arm]');
   if(arm){if(confirmArm())void action(arm,'/api/scalp/gate/arm',{confirm:'SCALP_GATE_ARM'});return}
   const tr=e.target.closest('[data-gate-trailing-page]');

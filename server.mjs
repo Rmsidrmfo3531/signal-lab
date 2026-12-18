@@ -462,7 +462,7 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    gateTickerStream=new GateTickerStream({enabled:gateTickerStreamEnabled(),log:(...a)=>console.warn('[GATE_TICKERS]',...a)});
    // Gate 하루 손익 달력 (gate_daily_pnl.mjs): Gate.io's account book per KST day, scalp and manual together, read in
    // the background at most every 5 min (again right after a close); display only, never a trading decision.
-   gateDailyPnl=createDailyPnl({read:gateDailyRead(gateTrade),log:(...a)=>console.warn('[GATE_PNL]',...a)});
+   gateDailyPnl=createDailyPnl({read:gateDailyRead(gateTrade),resetAt:scalpGateExec?.store?.resetAt??null,log:(...a)=>console.warn('[GATE_PNL]',...a)});
    gateDailyPnl.start();
    gateCloseWatch=createPositionCloseWatcher({onClose:at=>{gateDailyPnl.afterClose(at)}});
    // Gate 트레일링 is gone (user 2026-12-12 "수동은 내가 알아서 tp sl 추매 다 할테니까 수동은 절대 건들지마"): nothing
@@ -2607,6 +2607,16 @@ const server=http.createServer(async(req,res)=>{
   if(pathname==='/api/scalp/gate/disarm'&&req.method==='POST'){
    return response(res,200,scalpGateExec?scalpGateExec.disarm():{mode:SCALP_GATE_EXEC.mode,armed:false});
   }
+  if(pathname==='/api/scalp/gate/reset-history'&&req.method==='POST'){
+   const body=await bodyJson(req);
+   if(body?.confirm!=='RESET_GATE_LIVE_HISTORY')return response(res,400,{error:'CONFIRM_REQUIRED'});
+   if(!scalpGateExec||SCALP_GATE_EXEC.mode!=='LIVE')return response(res,409,{error:'SCALP_GATE_NOT_LIVE'});
+   const resReset=scalpGateExec.resetHistory();
+   gateDailyPnl?.setResetAt(resReset.resetAt);
+   gateDayCache.clear();
+   reportsDirty=true;
+   return response(res,200,{ok:true,removed:resReset.removed,resetAt:resReset.resetAt,archivedTo:resReset.archivedTo,status:{...resReset.status,configured:true,fxLive:liveFxForGate()}});
+  }
   if(pathname==='/api/trading/halt-all'&&req.method==='POST'){const resHalt=haltAllTrading('MANUAL_UI');void sendTradeTelegram('⛔ 전체 자동매매 정지 (수동 버튼)\nGate 단타 · Gate 수동 주문이 모두 중지되었습니다.');return response(res,200,resHalt);}
   if(pathname==='/api/account/alerts'&&req.method==='GET'){
    if(!accountAlerts)return response(res,404,{error:'ACCOUNT_ALERTS_UNAVAILABLE'});
@@ -2645,7 +2655,7 @@ const server=http.createServer(async(req,res)=>{
    const hit=gateDayCache.get(date),today=new Date(Date.now()+9*3600000).toISOString().slice(0,10);
    if(hit&&Date.now()-hit.at<(date===today?60000:600000))return response(res,200,{ok:true,...hit.value,cachedAt:hit.at});
    try{
-    const value=await gateDayBreakdown(gateLive.trade,date);
+    const value=await gateDayBreakdown(gateLive.trade,date,{resetAt:scalpGateExec?.store?.resetAt??null});
     gateDayCache.set(date,{at:Date.now(),value});
     if(gateDayCache.size>40)gateDayCache.delete(gateDayCache.keys().next().value);
     return response(res,200,{ok:true,...value});

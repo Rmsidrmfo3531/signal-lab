@@ -51,6 +51,7 @@ export function createDailyPnl({client,resetAt=null,read=null,now=()=>Date.now()
    },
   };
  });
+ let resetCutoff=resetAt!=null&&Number.isFinite(Number(resetAt))?Number(resetAt):null;
  let byDay={},costs=null,costsAt=null,at=null,from=null,error=null,errorAt=null,lastFull=0,busy=null,timer=null;
  // Re-reads after a close: due times (epoch ms), one timer for the earliest, a follow-up flag for a read in flight.
  let due=[],dueTimer=null,again=false,lastStart=-Infinity,settling=null;
@@ -72,7 +73,7 @@ export function createDailyPnl({client,resetAt=null,read=null,now=()=>Date.now()
   busy=(async()=>{
    const t=now();lastStart=t;
    const full=at===null||t-lastFull>=fullEvery||from===null;
-   const fullStart=dailySince(t,resetAt),recentStart=Math.max(fullStart,kstMidnight(t)-DAY);
+   const fullStart=dailySince(t,resetCutoff),recentStart=Math.max(fullStart,kstMidnight(t)-DAY);
    if(fullStart>t)return;
    const start=full?fullStart:Math.max(from,recentStart);
    const result=await readDays(start,t);
@@ -131,16 +132,23 @@ export function createDailyPnl({client,resetAt=null,read=null,now=()=>Date.now()
   }
   return [...due];
  }
+ function setResetAt(ts){
+  resetCutoff=Number.isFinite(Number(ts))&&Number(ts)>0?Number(ts):null;
+  byDay={};costs=null;costsAt=null;at=null;from=null;error=null;errorAt=null;lastFull=0;settling=null;
+  kick();
+  return resetCutoff;
+ }
  return {
   refresh,
   afterClose,
+  setResetAt,
   /** {at, since, byDay, error, errorAt}: the last good days (at = when they were read) and the last error, if any.
    * settling (only while true): a close was seen and today's value has not changed since (at most settleMs). */
   status:()=>{
-   const t=now(),start=dailySince(t,resetAt),first=kstDay(start),last=kstDay(t);
+   const t=now(),start=dailySince(t,resetCutoff),first=kstDay(start),last=kstDay(t);
    if(settling&&(t-settling.at>settleMs||settling.day!==last))settling=null;
    return {at,since:from===null?null:Math.max(from,start),byDay:Object.fromEntries(Object.entries(byDay).filter(([day])=>day>=first&&day<=last)),
-    error,errorAt,...(Number.isFinite(resetAt)?{resetAt,availableSince:start}:{}),...(settling?{settling:true}:{})};
+    error,errorAt,...(Number.isFinite(resetCutoff)?{resetAt:resetCutoff,availableSince:start}:{}),...(settling?{settling:true}:{})};
   },
   /** Exchange-level realized PnL, trading fees, funding, and per-symbol totals from the last full income read. */
   costSummary:()=>costs?{...costs,bySymbol:Array.isArray(costs.bySymbol)?costs.bySymbol.map(x=>({...x})):[],at:costsAt,since:from}:null,

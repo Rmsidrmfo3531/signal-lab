@@ -1103,6 +1103,7 @@ export class ScalpExecutor{
   this.store={open:Array.isArray(saved?.open)?saved.open:[],closed:Array.isArray(saved?.closed)?saved.closed:[],events:Array.isArray(saved?.events)?saved.events:[],
    skipCounts:saved?.skipCounts||{},skips:Array.isArray(saved?.skips)?saved.skips:[],sent:Array.isArray(saved?.sent)?saved.sent:[],dailyStop:saved?.dailyStop||null,
    autoRearm:saved?.autoRearm===true,userPaused:saved?.userPaused===true,dayStopPaused:saved?.dayStopPaused===true,
+   resetAt:Number.isFinite(Number(saved?.resetAt))&&Number(saved.resetAt)>0?Number(saved.resetAt):null,
    dayEquity:saved?.dayEquity&&typeof saved.dayEquity==='object'?{...saved.dayEquity}:null,
    managementSince:saved?.managementSince&&typeof saved.managementSince==='object'?{...saved.managementSince}:{},
    migrations:saved?.migrations&&typeof saved.migrations==='object'?{...saved.migrations}:{},
@@ -1233,19 +1234,34 @@ export class ScalpExecutor{
   if(this.store.dailyStop){this.store.dailyStop=null;this.#save()}
   return this.status();
  }
- resetHistory(){
+ resetHistory({archiveDir=null}={}){
   const removed=Math.max(this.store.closed.length,this.journalRows.length);
+  const resetAt=this.now();
+  let archivedTo=null;
+  const targetArchive=archiveDir||(this.file?path.join(path.dirname(this.file),'archive',`scalp-reset-${new Date(resetAt+9*3600000).toISOString().slice(0,19).replace(/[:T]/g,'-')}`):null);
+  if(targetArchive&&(this.file||this.journalFile)){
+   try{
+    fs.mkdirSync(targetArchive,{recursive:true});
+    let copied=0;
+    if(this.file&&fs.existsSync(this.file)){fs.copyFileSync(this.file,path.join(targetArchive,path.basename(this.file)));copied++}
+    if(this.journalFile&&fs.existsSync(this.journalFile)){fs.copyFileSync(this.journalFile,path.join(targetArchive,path.basename(this.journalFile)));copied++}
+    if(copied>0)archivedTo=targetArchive;
+   }catch{}
+  }
   this.store.closed=[];
   this.store.events=[];
   this.store.skips=[];
   this.store.skipCounts={};
   this.store.dailyStop=null;
+  this.store.dayStopPaused=false;
+  this.store.dayEquity=null;
+  this.store.resetAt=resetAt;
   this.journalRows=[];
   this.journalIds=new Set();
   this.journalMem=[];
   if(this.journalFile){try{fs.rmSync(this.journalFile,{force:true})}catch{}}
   this.#save();
-  return {removed,status:this.status()};
+  return {removed,resetAt,archivedTo,status:this.status()};
  }
  /** Delete one closed TESTNET scalp trade from both store.closed and scalp-journal.jsonl so it is excluded from cumulative PnL. */
  deleteClosedTrade(id){
@@ -5619,7 +5635,7 @@ export class ScalpExecutor{
    pumpQuickQueue:[...this.quickQueue.values()].map(q=>({symbol:q.symbol,direction:q.direction,alertAt:q.alertAt})),
    // 취소 대기 per coin (no order ids): new entries on these coins wait until the venue no longer lists the orders.
    pendingCancels:[...this.store.pendingCancels.reduce((m,x)=>{const k=x.symbol||x.venueSymbol,g=m.get(k)||{symbol:k,count:0,since:x.at};g.count++;g.since=Math.min(g.since,x.at);m.set(k,g);return m},new Map()).values()],
-   universe:{count:this.universe.length,watchlist:this.config.watchlist,refreshedAt:this.universeAt||null,top:this.universe.slice(0,12).map(u=>u.symbol)},lastScan:this.lastScan,coverage:this.coverageStatus(),funds:this.funds,dailyStop:this.store.dailyStop,dayStopPaused:this.store.dayStopPaused===true,
+   universe:{count:this.universe.length,watchlist:this.config.watchlist,refreshedAt:this.universeAt||null,top:this.universe.slice(0,12).map(u=>u.symbol)},lastScan:this.lastScan,coverage:this.coverageStatus(),funds:this.funds,dailyStop:this.store.dailyStop,dayStopPaused:this.store.dayStopPaused===true,resetAt:this.store.resetAt??null,
    blockedKo:scalpReasonKo(this.#blocked()),positions:this.store.open.map(({steps,exchangePosition,marketExit,...p})=>({...p,...(marketExit?{marketExitPending:true}:{}),details:scalpPositionDetails({...p,steps,exchangePosition},this.now(),this.config.venue||'BINGX'),...(isLadder(p)?{ladderView:this.#ladderView(p)}:{})})),
    closed:this.store.closed.slice(-SCREEN_CLOSED).reverse().map(({steps,exchangePosition,...x})=>{const partialSplit=x.partialSplit??scalpPartialSplit(x);return {...x,adds:scalpAddCount({steps,...x}),margin:scalpMargin(x),closeReasonKo:scalpCloseReasonLabel(x),...(partialSplit?{partialSplit}:{})}}),stats:this.stats(),
    scoreSummary:this.#scoreSummary(),
