@@ -57,6 +57,7 @@ import {startKeepAwake} from './windows_keep_awake.mjs';
 import {paperTelegramText} from './paper_telegram.mjs';
 import {tagOrigins} from './venue_positions.mjs';
 import {AccountAlerts} from './account_alerts.mjs';
+import {gateFlatTrades} from './gate_flat_alert.mjs';
 import {gatePositionRows,tagGateOrigins,gateSummaryFigures,gateTickerMarks} from './gate_position_actions.mjs';
 import {GateTickerStream,gateTickerStreamEnabled,summaryMarks} from './gate_ticker_stream.mjs';
 import {GateKlineStream,gateKlineStreamEnabled,GATE_KLINE_STREAM_DEFAULTS} from './gate_kline_stream.mjs';
@@ -667,11 +668,22 @@ function haltAllTrading(reason='MANUAL'){
   send:async(value,{at,source})=>{
    if(gateSummaryBusy||!accountAlerts)return;
    gateSummaryBusy=true;
+   let flatPositions=null;
    try{
     const positions=gateSummaryAt(value,{at,source});
+    flatPositions=positions;
     const daily=gateDailyPnl?.status();
     await accountAlerts.checkPositionSummary({positions,dailyByDay:daily?.byDay??null,dailySettling:daily?.settling===true,now:at,venue:'GATEIO',layout:'stacked'});
    }catch(e){console.warn('[ALERTS] gate summary',e.message)}
+   // 포지션 모두 종료 (user 2026-12-18 19:16 "진행"): value only ever comes from a successful position read (prepare throws on a
+   // failed one and runOnTheMinute then sends nothing, or the last good list of the last 30 s), so an empty list here is a
+   // real "no positions". Reads the ledgers' closed trades only; nothing that trades is touched.
+   try{
+    if(Array.isArray(value?.rows)&&Array.isArray(flatPositions))await accountAlerts.checkAllClosed({venue:'GATEIO',positions:flatPositions,now:at,
+     resetAt:SCALP_GATE_EXEC.historyResetAt??null,refresh:when=>gateDailyPnl?.afterClose(when),krwPerUsd:()=>liveFxForGate()?.rate??null,
+     ledger:()=>({trades:gateFlatTrades({scalpJournal:scalpGateExec?.journalRows??[],scalpClosed:scalpGateExec?.store?.closed??[],manualClosed:gateManualLedger?.store?.closed??[]}),
+      openCount:(scalpGateExec?.store?.open?.length||0)+Object.keys(gateManualLedger?.store?.positions||{}).length})});
+   }catch(e){console.warn('[ALERTS] gate all closed',e.message)}
    finally{gateSummaryBusy=false}
   },
  };
