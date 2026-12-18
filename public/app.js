@@ -6,12 +6,12 @@ let gitUpdate=false; // set once /api/update says this server updates from GitHu
 const app={market:[],marketMap:new Map(),status:null,stream:null};
 const fmt=(x)=>{const v=Number(x);if(!Number.isFinite(v)||v<=0)return '—';if(v>=1000)return v.toLocaleString('en-US',{maximumFractionDigits:2});if(v>=1)return v.toLocaleString('en-US',{maximumFractionDigits:4});if(v>=.01)return v.toFixed(5);return v>=.0001?v.toFixed(7):v.toFixed(Math.min(14,Math.max(8,Math.ceil(-Math.log10(v))+5))).replace(/0+$/,'').replace(/\.$/,'')};
 const clock=t=>t?new Date(t).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'}):'—';
-// Only the prefix part is styled large & bold: CL- (orange) for Claude, Ne- (sky-blue) for Neon.
-const VERSION_PREFIX_CLASS={'CL-':'version-claude','Ne-':'version-neon'};
+// Codex displays CO in uppercase, leaving the hyphen and the stored Co- version string intact.
+const VERSION_PREFIX_CLASS={'Co':'version-codex','CL-':'version-claude','Ne-':'version-neon'};
 function versionNodes(text){
  const out=[],s=String(text??'');
  let last=0;
- for(const m of s.matchAll(/(?:^|\s)(CL-|Ne-)/g)){
+ for(const m of s.matchAll(/(?:^|\s)(Co(?=-)|CL-|Ne-)/g)){
   const tag=m[1],at=m.index+m[0].length-tag.length;
   if(at>last)out.push(s.slice(last,at));
   const span=document.createElement('span');
@@ -24,9 +24,7 @@ function versionNodes(text){
 function setVersionMessage(node,message,version){
  const start=version?message.indexOf(version):-1;
  if(start<0){node.textContent=message;return}
- const strong=document.createElement('strong');
- strong.className='version-highlight';strong.replaceChildren(...versionNodes(version));
- node.replaceChildren(message.slice(0,start),strong,message.slice(start+version.length));
+ node.replaceChildren(message.slice(0,start),...versionNodes(version),message.slice(start+version.length));
 }
 function toast(message,error=false,version=''){const node=document.createElement('div');node.className='toast'+(error?' error':'');setVersionMessage(node,message,version);$('toastHolder').prepend(node);setTimeout(()=>node.remove(),6000)}
 async function json(url,options){const res=await fetch(url,{cache:'no-store',...options});const data=await res.json().catch(()=>({}));if(!res.ok)throw Error(data.error||`HTTP ${res.status}`);return data}
@@ -37,7 +35,8 @@ function setAppVersion(info){
  const version=appVersionText(info);
  const label=$('appVersion');
  if(!label||!version)return;
- label.replaceChildren(...versionNodes(version));label.hidden=false;
+ if(label.textContent!==version)label.replaceChildren(...versionNodes(version));
+ label.hidden=false;
 }
 // Update state goes to the topbar update button's tooltip.
 function updateStatusText(info){
