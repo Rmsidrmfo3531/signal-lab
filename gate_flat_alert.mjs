@@ -9,8 +9,12 @@
 import {SETTLED_SOURCES} from './pnl_attribution.mjs';
 
 const KST_MS=9*3600000;
-/** The longest the alert waits for the last closes to settle (scalp / manual ledger) before it goes with estimates. */
-export const GATE_FLAT_SETTLE_WAIT_MS=2*60000;
+/** The longest the alert waits for the last closes to settle (scalp / manual ledger) before it goes with estimates.
+ * 4 min (user 2026-12-18 20:07 KST "4분으로 하고"): the scalp's first account-book settle is 150 s after its close
+ * (scalp_executor.mjs SETTLE_DELAY_MS) at its next check (every 60 s with nothing open), the manual ledger's every 15 s;
+ * the wait is re-checked on each successful position read (~5 s, server.mjs readGatePositions), so a settled figure is
+ * sent as soon as it is in, and only past 4 min does the alert go with estimates. Stays well under GATE_FLAT_STALE_MS. */
+export const GATE_FLAT_SETTLE_WAIT_MS=4*60000;
 /** A saved "positions were open" older than this is not turned into an alert (a server that was down for long). */
 export const GATE_FLAT_STALE_MS=30*60000;
 /** Closes this long before the last read that still saw a position count as "the last closes" waited for. */

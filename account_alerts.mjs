@@ -381,6 +381,10 @@ function sanitizeVenueFlat(raw){
 }
 
 export class AccountAlerts{
+ // 포지션 모두 종료 (checkAllClosed), in memory only: per venue, the read time of the newest read taken in (an older read that
+ // arrives later is ignored) and when "positions seen" was last written to disk (written on a change, else once a minute).
+ #flatReadAt=new Map();
+ #flatSavedAt=new Map();
  constructor({directory=null,fileName='account-alerts.json',now=()=>Date.now(),log=()=>{},
   sendText=async()=>({ok:false}),sendSummaryText=null,post=null,allowedChatId='',
   getSnapshot=async()=>null,getScalpStatus=async()=>null,getReadiness=async()=>null,getTradeAdvice=null,onControls=null,
@@ -683,19 +687,30 @@ export class AccountAlerts{
   * close since lastSeenAt - recentMs is not final; past waitMs it goes with the estimates, marked (정산 대기 포함). A
   * position seen again while waiting cancels it; no positions afterwards sends nothing more until one is seen again.
   * Same switch as the 1-min summary (positionSummaryAlerts) and the same channel (sendSummaryText).
+  * Callers (user 2026-12-18 20:07 KST "적용이 안된 것 같은데?": a scalp that opened and closed between two :00 summaries was
+  * never seen, so no alert): every successful Gate.io position read (~5 s) and the :00 summary. readAt = when that read was
+  * taken; a read older than one already taken in is ignored (OLDER_READ: e.g. the :00 summary's cached list after a fresh
+  * read). Concurrent calls are safe: every state change, the save and the decision to send happen synchronously before the
+  * one await (the send), and the state is cleared before it, so two calls can never both send the same alert.
   * ledger() -> {trades (gate_flat_alert.mjs gateFlatTrades), openCount}; krwPerUsd() -> a rate or null (no won figure).
   * Display only: reads the ledgers and sends a message; never reads or changes a position or an order. */
- async checkAllClosed({venue='GATEIO',positions,now=this.now(),ledger=()=>({trades:[],openCount:0}),refresh=null,krwPerUsd=null,
+ async checkAllClosed({venue='GATEIO',positions,now=this.now(),readAt=now,ledger=()=>({trades:[],openCount:0}),refresh=null,krwPerUsd=null,
   resetAt=null,waitMs=GATE_FLAT_SETTLE_WAIT_MS,staleMs=GATE_FLAT_STALE_MS,recentMs=GATE_FLAT_RECENT_MS}={}){
   if(!Array.isArray(positions))return {sent:false,reason:'NO_READ'};
+  const readTime=Number.isFinite(Number(readAt))?Number(readAt):now,lastRead=this.#flatReadAt.get(venue);
+  if(Number.isFinite(lastRead)&&readTime<lastRead)return {sent:false,reason:'OLDER_READ'};
+  this.#flatReadAt.set(venue,readTime);
   const all=(this.store.venueFlat??={});
   const st=(all[venue]??={seenAt:null,sig:null,count:0,pending:null});
   const rate=()=>{try{return typeof krwPerUsd==='function'?krwPerUsd():krwPerUsd}catch{return null}};
   if(positions.length){
    const hadPending=Boolean(st.pending);
-   st.seenAt=now;st.count=positions.length;st.pending=null;
-   st.sig=positions.map(p=>`${displaySymbol(p?.symbol||p?.venueSymbol||'')}|${String(p?.direction||p?.side||'').toUpperCase()}`).sort().join(',')||'?';
-   this.#save();
+   const sig=positions.map(p=>`${displaySymbol(p?.symbol||p?.venueSymbol||'')}|${String(p?.direction||p?.side||'').toUpperCase()}`).sort().join(',')||'?';
+   const changed=hadPending||sig!==st.sig||positions.length!==st.count;
+   st.seenAt=now;st.count=positions.length;st.pending=null;st.sig=sig;
+   // Read every ~5 s: written to disk on a change, else at most once a minute (only a restart reads it, against the 30-min staleMs).
+   const savedAt=this.#flatSavedAt.get(venue);
+   if(changed||!Number.isFinite(savedAt)||now-savedAt>=60000||now<savedAt){this.#flatSavedAt.set(venue,now);this.#save()}
    rate(); // keeps the (throttled) won-rate cache warm while positions are open, so the alert has one at once
    return {sent:false,reason:hadPending?'REOPENED':'OPEN'};
   }
