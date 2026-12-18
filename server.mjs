@@ -86,6 +86,7 @@ import {LongStudyJob,studyStillPending} from './long_study.mjs';
 import {GateHistoryJob} from './gate_history.mjs';
 import {gateRiskReplay} from './gate_risk_replay.mjs';
 import {GatePaperAccount,GATE_PAPER_COMBO_DEFAULT,fetchKrwPerUsd} from './gate_paper.mjs';
+import {GateUniverseShadow} from './gate_universe_shadow.mjs';
 import {MemoryMonitor,approxJsonBytes,sweepExpiredEntries} from './memory_monitor.mjs';
 import {displaySymbol} from './public/symbol_display.js';
 import {selectVenueOnlyCoins,venueVolumes,parseMarketCaps,screenByMarketCap,marketCapFor} from './venue_charts.mjs';
@@ -1351,6 +1352,28 @@ if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
   },{periodMs:60000,offsetMs:1500,enabled:ALIGNED_SCHEDULE});
  }
 }
+let gateUniverseShadow=null;
+if(scalpGateExec&&SCALP_GATE_EXEC.mode==='LIVE'&&process.env.GATE_UNIVERSE_SHADOW!=='off'){
+ // Independent read-only shadow runner (A / C50 / D): uses public Gate market endpoints only (zero trade client / API keys),
+ // runs 45s after each 5m bar close and yields whenever the live scalp is scanning so it never contends with live orders.
+ const shadowPublicJson=async url=>{const r=await fetch(url,{signal:AbortSignal.timeout(12000)});if(!r.ok)throw Error(`HTTP_${r.status}`);return r.json()};
+ gateUniverseShadow=new GateUniverseShadow({
+  directory:storage.dir,
+  capitalUSD:Number(process.env.GATE_SHADOW_CAPITAL_USD)||6800,
+  watchlist:SCALP_GATE_EXEC.watchlist,
+  market:{
+   contracts:()=>shadowPublicJson('https://api.gateio.ws/api/v4/futures/usdt/contracts'),
+   tickers:()=>shadowPublicJson('https://api.gateio.ws/api/v4/futures/usdt/tickers'),
+   klines:(s,i,l)=>venueQuotes.clients.GATEIO.klines(s,i,l),
+   book:s=>venueQuotes.clients.GATEIO.book(s),
+  },
+  isLiveBusy:()=>Boolean(scalpGateExec?.scanning||updateGate.updating||updateJob?.active),
+  liveLastScan:()=>scalpGateExec?.lastScan??null,
+  log:(...a)=>console.log(...a),
+ });
+ if(ALIGNED_SCHEDULE)scheduleAligned(()=>{void gateUniverseShadow.scan().catch(e=>console.warn('[GATE_SHADOW]',e?.message))},{periodMs:5*60000,offsetMs:45_000});
+ setInterval(()=>{void gateUniverseShadow.reconcile().catch(e=>console.warn('[GATE_SHADOW]',e?.message))},15_000).unref?.();
+}
 let gateHistory=null,gatePaperSweep=null,gateKstStudy=null;
 /** The multi-year study still has work to do: on, not done, not given up after its tries. */
 function longStudyPending(){try{return studyStillPending(longStudy?.status?.())}catch{return false}}
@@ -2611,6 +2634,10 @@ const server=http.createServer(async(req,res)=>{
    const st=await scalpGateExec.liveStatus();
    const fxLive=liveFxForGate();
    return response(res,200,{...st,configured:true,fxLive});
+  }
+  if(pathname==='/api/shadow/gate/universe'&&req.method==='GET'){
+   if(!gateUniverseShadow)return response(res,200,{ok:false,enabled:false,reason:'SHADOW_DISABLED_OR_NOT_LIVE'});
+   return response(res,200,gateUniverseShadow.status());
   }
   if(pathname==='/api/scalp/gate/arm'&&req.method==='POST'){
    const body=await bodyJson(req);
