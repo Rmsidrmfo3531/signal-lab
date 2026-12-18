@@ -105,12 +105,11 @@ test('default landing is #livegate; old BingX and unknown hashes redirect to #li
 
 test('only the Codex letters are highlighted, including when the running version changes',()=>{
  const label={
-  classList:{toggle(){}},
   replaceChildren(...parts){this.parts=parts;this.textContent=parts.map(p=>p.textContent??p).join('')},
-  marks(){return this.parts.filter(p=>p.className==='version-highlight').map(p=>p.textContent)}
+  marks(){return this.parts.filter(p=>p.className==='version-codex').map(p=>p.textContent)}
  };
  const ctx=vm.createContext({document:{createElement:()=>({})},$:()=>label});
- vm.runInContext(appJs.slice(appJs.indexOf('function versionNodes('),appJs.indexOf('function updateStatusText(')),ctx);
+ vm.runInContext(appJs.slice(appJs.indexOf('const VERSION_PREFIX_CLASS='),appJs.indexOf('function updateStatusText(')),ctx);
  const version='Co-2026-12-18 08:52 KST · 19d5536';
  ctx.setAppVersion({displayVersion:version});
  assert.equal(label.textContent,version);
@@ -119,15 +118,15 @@ test('only the Codex letters are highlighted, including when the running version
  ctx.setVersionMessage(label,'새 버전 '+line,line);
  assert.deepEqual(label.marks(),['Co','Co']);
  assert.equal(label.textContent,'새 버전 '+line);
- const mixed=version+' → G-'+version.slice(3);
+ const mixed=version+' → Ne-'+version.slice(3);
  ctx.setVersionMessage(label,mixed,mixed);
  assert.deepEqual(label.marks(),['Co']);
- assert.equal(label.parts.find(p=>p.className==='version-gemini').textContent,'G-'+version.slice(3));
+ assert.equal(label.parts.find(p=>p.className==='version-neon').textContent,'Ne-');
  ctx.setAppVersion({displayVersion:'CL-'+version.slice(3)});
  assert.equal(label.parts.find(p=>p.className==='version-claude').textContent,'CL-');
  assert.deepEqual(label.marks(),[]);
  ctx.setAppVersion({displayVersion:version.slice(3)});
  assert.deepEqual(label.marks(),[]);
  assert.equal(label.textContent,version.slice(3));
- assert.match(css,/\.version-highlight\{[^}]*text-transform:uppercase/);
+ assert.match(css,/\.version-codex\{[^}]*text-transform:uppercase/);
 });

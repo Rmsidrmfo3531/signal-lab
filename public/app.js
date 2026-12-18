@@ -6,20 +6,20 @@ let gitUpdate=false; // set once /api/update says this server updates from GitHu
 const app={market:[],marketMap:new Map(),status:null,stream:null};
 const fmt=(x)=>{const v=Number(x);if(!Number.isFinite(v)||v<=0)return '—';if(v>=1000)return v.toLocaleString('en-US',{maximumFractionDigits:2});if(v>=1)return v.toLocaleString('en-US',{maximumFractionDigits:4});if(v>=.01)return v.toFixed(5);return v>=.0001?v.toFixed(7):v.toFixed(Math.min(14,Math.max(8,Math.ceil(-Math.log10(v))+5))).replace(/0+$/,'').replace(/\.$/,'')};
 const clock=t=>t?new Date(t).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'}):'—';
-// Keep the original release strings intact for comparisons, including mixed updates.
+// Codex displays CO in uppercase, leaving the hyphen and the stored Co- version string intact.
+const VERSION_PREFIX_CLASS={'Co':'version-codex','CL-':'version-claude','Ne-':'version-neon'};
 function versionNodes(text){
- const parts=[];
- for(const [i,part] of String(text??'').split(' → ').entries()){
-  if(i)parts.push(' → ');
-  const mark=/^Co-/i.test(part)?'version-highlight':part.startsWith('CL-')?'version-claude':part.startsWith('G-')?'version-gemini':null;
-  if(!mark){parts.push(part);continue}
-  const strong=document.createElement('strong');
-  strong.className=mark;
-  const length=mark==='version-highlight'?2:mark==='version-claude'?3:part.length;
-  strong.textContent=part.slice(0,length);
-  parts.push(strong,part.slice(length));
+ const out=[],s=String(text??'');
+ let last=0;
+ for(const m of s.matchAll(/(?:^|\s)(Co(?=-)|CL-|Ne-)/g)){
+  const tag=m[1],at=m.index+m[0].length-tag.length;
+  if(at>last)out.push(s.slice(last,at));
+  const span=document.createElement('span');
+  span.className=VERSION_PREFIX_CLASS[tag];span.textContent=tag;
+  out.push(span);last=at+tag.length;
  }
- return parts;
+ if(last<s.length)out.push(s.slice(last));
+ return out;
 }
 function setVersionMessage(node,message,version){
  const start=version?message.indexOf(version):-1;
@@ -35,10 +35,7 @@ function setAppVersion(info){
  const version=appVersionText(info);
  const label=$('appVersion');
  if(!label||!version)return;
- if(label.textContent!==version){
-  label.classList.toggle('version-gemini',version.startsWith('G-'));
-  label.replaceChildren(...versionNodes(version));
- }
+ if(label.textContent!==version)label.replaceChildren(...versionNodes(version));
  label.hidden=false;
 }
 // Update state goes to the topbar update button's tooltip.
