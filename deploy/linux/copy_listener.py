@@ -643,6 +643,10 @@ async def interactive_login(client, ask=input, ask_secret=getpass.getpass):
             print(f'번호 형식이 맞지 않습니다 ({phone}). 다시 넣어 주세요.', flush=True)
         except errors.FloodWaitError as e:
             sys.exit(f'텔레그램이 잠시 막았습니다. {int(getattr(e, "seconds", 0)) // 60 + 1}분 뒤 다시 실행해 주세요.')
+        except Exception as e:
+            if type(e).__name__ == 'SendCodeUnavailableError':
+                sys.exit('텔레그램이 지금은 코드를 더 보내지 않습니다 (여러 번 요청됨). 30분쯤 뒤 다시 실행해 주세요.')
+            raise
     while True:
         place = code_place(sent)
         if place is None:
@@ -655,6 +659,9 @@ async def interactive_login(client, ask=input, ask_secret=getpass.getpass):
                 sent = await client.send_code_request(phone)
             except errors.FloodWaitError as e:
                 sys.exit(f'텔레그램이 잠시 막았습니다. {int(getattr(e, "seconds", 0)) // 60 + 1}분 뒤 다시 실행해 주세요.')
+            except Exception as e:
+                # e.g. SendCodeUnavailableError: no other way left to resend. The code already sent still works.
+                print(f'텔레그램이 코드를 더 보내지 않습니다 ({type(e).__name__}). 이미 받은 가장 최근 코드를 넣어 주세요.', flush=True)
             continue
         try:
             await client.sign_in(phone, code=code)
@@ -671,7 +678,10 @@ async def interactive_login(client, ask=input, ask_secret=getpass.getpass):
             print('코드가 맞지 않습니다. 다시 넣어 주세요.', flush=True)
         except errors.PhoneCodeExpiredError:
             print('코드가 만료되어 새로 보냅니다.', flush=True)
-            sent = await client.send_code_request(phone)
+            try:
+                sent = await client.send_code_request(phone)
+            except Exception as e:
+                sys.exit(f'새 코드를 받지 못했습니다 ({type(e).__name__}). 30분쯤 뒤 다시 실행해 주세요.')
     print('텔레그램 로그인 완료', flush=True)
 
 
