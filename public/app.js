@@ -10,15 +10,18 @@ function setVersionMessage(node,message,version){
  const start=version?message.indexOf(version):-1;
  if(start<0){node.textContent=message;return}
  // Preserve the release string for comparisons. CSS uppercases just the model mark.
- const parts=[];
- let cursor=0;
- for(const match of version.matchAll(/\bCo(?=-\d{4}-\d{2}-\d{2}\b)/gi)){
-  const i=start+match.index,strong=document.createElement('strong');
-  strong.className='version-highlight';strong.textContent=match[0];
-  parts.push(message.slice(cursor,i),strong);
-  cursor=i+match[0].length;
+ const parts=[message.slice(0,start)];
+ for(const [i,part] of version.split(' → ').entries()){
+  if(i)parts.push(' → ');
+  const codex=/^Co-/i.test(part);
+  if(!codex&&!part.startsWith('G-')){parts.push(part);continue}
+  const strong=document.createElement('strong');
+  strong.className=codex?'version-highlight':'version-gemini';
+  strong.textContent=codex?part.slice(0,2):part;
+  parts.push(strong);
+  if(codex)parts.push(part.slice(2));
  }
- node.replaceChildren(...parts,message.slice(cursor));
+ node.replaceChildren(...parts,message.slice(start+version.length));
 }
 function toast(message,error=false,version=''){const node=document.createElement('div');node.className='toast'+(error?' error':'');setVersionMessage(node,message,version);$('toastHolder').prepend(node);setTimeout(()=>node.remove(),6000)}
 async function json(url,options){const res=await fetch(url,{cache:'no-store',...options});const data=await res.json().catch(()=>({}));if(!res.ok)throw Error(data.error||`HTTP ${res.status}`);return data}
@@ -29,7 +32,10 @@ function setAppVersion(info){
  const version=appVersionText(info);
  const label=$('appVersion');
  if(!label||!version)return;
- if(label.textContent!==version)setVersionMessage(label,version,version);
+ if(label.textContent!==version){
+  label.classList.toggle('version-gemini',version.startsWith('G-'));
+  setVersionMessage(label,version,version);
+ }
  label.hidden=false;
 }
 // Update state goes to the topbar update button's tooltip.
