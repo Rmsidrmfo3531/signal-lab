@@ -110,7 +110,7 @@ test('only the Codex letters are highlighted, including when the running version
   marks(){return this.parts.filter(p=>p.className==='version-highlight').map(p=>p.textContent)}
  };
  const ctx=vm.createContext({document:{createElement:()=>({})},$:()=>label});
- vm.runInContext(appJs.slice(appJs.indexOf('function setVersionMessage('),appJs.indexOf('function updateStatusText(')),ctx);
+ vm.runInContext(appJs.slice(appJs.indexOf('function versionNodes('),appJs.indexOf('function updateStatusText(')),ctx);
  const version='Co-2026-12-18 08:52 KST · 19d5536';
  ctx.setAppVersion({displayVersion:version});
  assert.equal(label.textContent,version);
@@ -123,6 +123,9 @@ test('only the Codex letters are highlighted, including when the running version
  ctx.setVersionMessage(label,mixed,mixed);
  assert.deepEqual(label.marks(),['Co']);
  assert.equal(label.parts.find(p=>p.className==='version-gemini').textContent,'G-'+version.slice(3));
+ ctx.setAppVersion({displayVersion:'CL-'+version.slice(3)});
+ assert.equal(label.parts.find(p=>p.className==='version-claude').textContent,'CL-');
+ assert.deepEqual(label.marks(),[]);
  ctx.setAppVersion({displayVersion:version.slice(3)});
  assert.deepEqual(label.marks(),[]);
  assert.equal(label.textContent,version.slice(3));

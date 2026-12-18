@@ -256,6 +256,7 @@ body{font-size:13.5px;line-height:1.55;background:var(--bg);-webkit-font-smoothi
 .topbar-left{display:flex;align-items:center;gap:10px;min-width:0}
 .topbar-identity{display:grid;gap:4px}
 .app-version{color:#9bb0c5;font:11px "DM Mono",monospace;white-space:nowrap}
+.version-claude{color:#f97316;font-weight:800;font-size:1.4em;line-height:1}
 .app-version.version-gemini,strong.version-gemini{color:#38bdf8;font-weight:700}
 .version-highlight{color:#fff;font:800 17px/1 Inter,sans-serif;text-transform:uppercase;vertical-align:middle}
 @media(min-width:761px){.topbar{flex-wrap:wrap;height:auto;min-height:69px;gap:8px}.topbar-right{margin-left:auto}}

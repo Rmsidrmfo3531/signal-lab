@@ -1,5 +1,7 @@
 # signal-lab 작업 지침
 
+> **배포 이름 (사용자 2026-12-18 "큰 글씨, 굵게, 주황색으로 CL-만 해주면 돼"):** Claude가 main에 합치는 PR 제목과 squash 커밋 제목은 `[CL] `로 시작합니다. 화면 버전 앞에 `CL-`가 붙고 그 부분만 크게·굵게·주황색입니다 (AGENTS.md 참고).
+
 > **2026-12-16: BingX 제거.** 사용자 지시("현재 서버에 있는 bingX와 관련된 모든 것들 지워줘 이제 gateio만 쓰려고 해")로 BingX 실계좌·테스트넷·카피·크라임 후보·펌프 알림·BingX 일일 재생과 그 화면을 지웠습니다. 서버는 처음 켤 때 한 번 `bingx_retire.mjs`로 테스트넷 포지션을 닫고 BingX 기록을 `data/archive/bingx-*.tar.gz`로 묶어 둔 뒤 `.env`의 `BINGX_*` 줄을 지웁니다. 매매는 Gate.io만 씁니다. 아래의 BingX 설명은 옛 기록입니다.
 
 

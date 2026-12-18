@@ -6,22 +6,25 @@ let gitUpdate=false; // set once /api/update says this server updates from GitHu
 const app={market:[],marketMap:new Map(),status:null,stream:null};
 const fmt=(x)=>{const v=Number(x);if(!Number.isFinite(v)||v<=0)return '—';if(v>=1000)return v.toLocaleString('en-US',{maximumFractionDigits:2});if(v>=1)return v.toLocaleString('en-US',{maximumFractionDigits:4});if(v>=.01)return v.toFixed(5);return v>=.0001?v.toFixed(7):v.toFixed(Math.min(14,Math.max(8,Math.ceil(-Math.log10(v))+5))).replace(/0+$/,'').replace(/\.$/,'')};
 const clock=t=>t?new Date(t).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'}):'—';
+// Keep the original release strings intact for comparisons, including mixed updates.
+function versionNodes(text){
+ const parts=[];
+ for(const [i,part] of String(text??'').split(' → ').entries()){
+  if(i)parts.push(' → ');
+  const mark=/^Co-/i.test(part)?'version-highlight':part.startsWith('CL-')?'version-claude':part.startsWith('G-')?'version-gemini':null;
+  if(!mark){parts.push(part);continue}
+  const strong=document.createElement('strong');
+  strong.className=mark;
+  const length=mark==='version-highlight'?2:mark==='version-claude'?3:part.length;
+  strong.textContent=part.slice(0,length);
+  parts.push(strong,part.slice(length));
+ }
+ return parts;
+}
 function setVersionMessage(node,message,version){
  const start=version?message.indexOf(version):-1;
  if(start<0){node.textContent=message;return}
- // Preserve the release string for comparisons. CSS uppercases just the model mark.
- const parts=[message.slice(0,start)];
- for(const [i,part] of version.split(' → ').entries()){
-  if(i)parts.push(' → ');
-  const codex=/^Co-/i.test(part);
-  if(!codex&&!part.startsWith('G-')){parts.push(part);continue}
-  const strong=document.createElement('strong');
-  strong.className=codex?'version-highlight':'version-gemini';
-  strong.textContent=codex?part.slice(0,2):part;
-  parts.push(strong);
-  if(codex)parts.push(part.slice(2));
- }
- node.replaceChildren(...parts,message.slice(start+version.length));
+ node.replaceChildren(message.slice(0,start),...versionNodes(version),message.slice(start+version.length));
 }
 function toast(message,error=false,version=''){const node=document.createElement('div');node.className='toast'+(error?' error':'');setVersionMessage(node,message,version);$('toastHolder').prepend(node);setTimeout(()=>node.remove(),6000)}
 async function json(url,options){const res=await fetch(url,{cache:'no-store',...options});const data=await res.json().catch(()=>({}));if(!res.ok)throw Error(data.error||`HTTP ${res.status}`);return data}
@@ -34,7 +37,7 @@ function setAppVersion(info){
  if(!label||!version)return;
  if(label.textContent!==version){
   label.classList.toggle('version-gemini',version.startsWith('G-'));
-  setVersionMessage(label,version,version);
+  label.replaceChildren(...versionNodes(version));
  }
  label.hidden=false;
 }
@@ -160,7 +163,7 @@ function updateModal(){
 function setUpdate({title,version,label,pct,note,done=false,error=false}){
  const m=updateModal();m.classList.toggle('error',error);m.classList.toggle('done',done);
  if(title!==undefined)m.querySelector('.update-title').textContent=title;
- if(version!==undefined){const v=m.querySelector('.update-version');setVersionMessage(v,version,version);v.hidden=!version}
+ if(version!==undefined){const v=m.querySelector('.update-version');v.replaceChildren(...versionNodes(version));v.hidden=!version}
  if(label!==undefined)m.querySelector('.update-label').textContent=label;
  if(pct!==undefined){const v=Math.max(0,Math.min(100,pct));m.querySelector('.update-bar i').style.width=v.toFixed(1)+'%';m.querySelector('.update-pct').textContent=v.toFixed(1)+'%'}
  if(note!==undefined)m.querySelector('.update-note').textContent=note;
