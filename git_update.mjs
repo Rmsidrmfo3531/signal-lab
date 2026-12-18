@@ -20,7 +20,8 @@ export function displayVersionOf(info){
 const KST_MS=9*3600000;
 // Squash commits from different tools share the same GitHub account. Only the
 // release commit's explicit subject marker identifies which model released it.
-const RELEASE_MARKERS=[['[Co] ','Co-'],['[G] ','G-']];
+// Claude: '[CL] ' -> CL- (user 2026-12-18 "큰 글씨, 굵게, 주황색으로 CL-만 해주면 돼").
+const RELEASE_MARKERS=[['[Co] ','Co-'],['[G] ','G-'],['[CL] ','CL-']];
 export function commitDisplayVersion(iso,sha,subject=''){
  const t=Date.parse(String(iso||'').trim()),h=String(sha||'').trim().slice(0,7);
  if(!Number.isFinite(t)||!h)return null;

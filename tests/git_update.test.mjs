@@ -223,6 +223,7 @@ test('header version follows the running commit: commit time in KST + short hash
  assert.equal(commitDisplayVersion('bad','abc1234'),null);assert.equal(commitDisplayVersion('2026-11-24T14:05:09Z',''),null);
  assert.equal(commitDisplayVersion('2026-11-24T14:05:09Z','506c88536fee','[Co] feat: x'),'Co-2026-11-24 23:05 KST · 506c885');
  assert.equal(commitDisplayVersion('2026-11-24T14:05:09Z','506c88536fee','[G] feat: x'),'G-2026-11-24 23:05 KST · 506c885');
+ assert.equal(commitDisplayVersion('2026-11-24T14:05:09Z','506c88536fee','[CL] feat: x'),'CL-2026-11-24 23:05 KST · 506c885');
  for(const subject of ['feat: mention [Co]','feat: mention [G]','Co-authored-by: someone','[Co]x','[G]x','Revert "[Co] feat: x"','Revert "[G] feat: x"'])
   assert.equal(commitDisplayVersion('2026-11-24T14:05:09Z','506c88536fee',subject),'2026-11-24 23:05 KST · 506c885');
  const times={aaa1111:'2026-11-23T05:56:00Z',bbb2222:'2026-11-24T14:05:00Z'};

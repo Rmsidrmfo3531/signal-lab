@@ -6,12 +6,18 @@ let gitUpdate=false; // set once /api/update says this server updates from GitHu
 const app={market:[],marketMap:new Map(),status:null,stream:null};
 const fmt=(x)=>{const v=Number(x);if(!Number.isFinite(v)||v<=0)return '—';if(v>=1000)return v.toLocaleString('en-US',{maximumFractionDigits:2});if(v>=1)return v.toLocaleString('en-US',{maximumFractionDigits:4});if(v>=.01)return v.toFixed(5);return v>=.0001?v.toFixed(7):v.toFixed(Math.min(14,Math.max(8,Math.ceil(-Math.log10(v))+5))).replace(/0+$/,'').replace(/\.$/,'')};
 const clock=t=>t?new Date(t).toLocaleTimeString('ko-KR',{timeZone:'Asia/Seoul',hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'}):'—';
+// Claude's releases (user 2026-12-18 "큰 글씨, 굵게, 주황색으로 CL-만 해주면 돼"): only the CL- part is large, bold and orange.
+function versionNodes(text){
+ const parts=String(text??'').split(/(?<=^|\s)CL-/),out=[parts[0]];
+ for(const rest of parts.slice(1)){const s=document.createElement('span');s.className='version-claude';s.textContent='CL-';out.push(s,rest)}
+ return out.filter(x=>x!=='');
+}
 const isGeminiVersion=v=>{const s=String(v||'').trim();const tail=s.includes('→')?s.split('→').pop().trim():s;return tail.startsWith('G-')};
 function setVersionMessage(node,message,version){
  const start=version?message.indexOf(version):-1;
  if(start<0){node.textContent=message;return}
  const strong=document.createElement('strong');
- strong.className='version-highlight'+(isGeminiVersion(version)?' version-gemini':'');strong.textContent=version;
+ strong.className='version-highlight'+(isGeminiVersion(version)?' version-gemini':'');strong.replaceChildren(...versionNodes(version));
  node.replaceChildren(message.slice(0,start),strong,message.slice(start+version.length));
 }
 function toast(message,error=false,version=''){const node=document.createElement('div');node.className='toast'+(error?' error':'');setVersionMessage(node,message,version);$('toastHolder').prepend(node);setTimeout(()=>node.remove(),6000)}
@@ -23,7 +29,7 @@ function setAppVersion(info){
  const version=appVersionText(info);
  const label=$('appVersion');
  if(!label||!version)return;
- label.textContent=version;label.classList.toggle('version-gemini',isGeminiVersion(version));label.hidden=false;
+ label.replaceChildren(...versionNodes(version));label.classList.toggle('version-gemini',isGeminiVersion(version));label.hidden=false;
 }
 // Update state goes to the topbar update button's tooltip.
 function updateStatusText(info){
@@ -147,7 +153,7 @@ function updateModal(){
 function setUpdate({title,version,label,pct,note,done=false,error=false}){
  const m=updateModal();m.classList.toggle('error',error);m.classList.toggle('done',done);
  if(title!==undefined)m.querySelector('.update-title').textContent=title;
- if(version!==undefined){const v=m.querySelector('.update-version');v.textContent=version;v.classList.toggle('version-gemini',isGeminiVersion(version));v.hidden=!version}
+ if(version!==undefined){const v=m.querySelector('.update-version');v.replaceChildren(...versionNodes(version));v.classList.toggle('version-gemini',isGeminiVersion(version));v.hidden=!version}
  if(label!==undefined)m.querySelector('.update-label').textContent=label;
  if(pct!==undefined){const v=Math.max(0,Math.min(100,pct));m.querySelector('.update-bar i').style.width=v.toFixed(1)+'%';m.querySelector('.update-pct').textContent=v.toFixed(1)+'%'}
  if(note!==undefined)m.querySelector('.update-note').textContent=note;
