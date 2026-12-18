@@ -149,3 +149,43 @@ test('initial ladder alert includes the full setup once and adds do not repeat i
  assert.equal(msg.split(ev.orderflowSummary).length,2);
  assert.doesNotMatch(scalpEventText({...ev,type:"LADDER_ADD",qty:1,step:2,of:4}),/되돌림 31%|CVD 강한반전/);
 });
+
+test('Gate scheduled summary attaches ledger data on both fresh and cached reads at send time',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const {tagOrigins}=await import('../venue_positions.mjs');
+ const {tagGateOrigins,gateSummaryFigures}=await import('../gate_position_actions.mjs');
+ const {summaryMarks}=await import('../gate_ticker_stream.mjs');
+ const {ScalpExecutor,scalpExecConfig}=await import('../scalp_executor.mjs');
+ const scalpGateExec=new ScalpExecutor({config:scalpExecConfig({})});
+ const at=Date.UTC(2026,11,19,12),min=60000;
+ const rows=['UNI','FRAX','BTC'].map((coin,i)=>({symbol:coin+'USDT',venueSymbol:coin+'-USDT',direction:i?'LONG':'SHORT',avg:1,mark:1,size:10,margin:1,unrealized:0}));
+ scalpGateExec.store.open=rows.slice(0,2).map((row,i)=>({...row,status:'OPEN',openedAt:at-90*min,
+  scalpScore:{score:i?73:83,grade:i?'B':'A'},evidence:{movePct:3.2,retracedPct:18},trend4h:'up',
+  ladder:{units:[4,2,4,6],filled:1,state:'WATCH',spacingPct:3,lastFill:1,maxHoldMin:360,tpPrice:i?1.03:.97}}));
+ const raw=tagGateOrigins(rows,scalpGateExec.heldSymbols()),sent=[];
+ const accountAlerts=new AccountAlerts({sendSummaryText:async t=>sent.push(t)});
+ accountAlerts.store.positionSummaryAlerts=true;
+ accountAlerts.store.positionSummaryMinDeltaUSD=0;
+ // Run the server's actual prepare/cache/send callbacks without starting any trading or network services.
+ const src=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
+ const start=src.indexOf('let gateSummaryBusy='),end=src.indexOf('\n };',src.indexOf('const gateSummaryJob=',start));
+ assert.ok(start>0&&end>start);
+ const job=runInNewContext(src.slice(start,end+4)+'\ngateSummaryJob',{
+  gateLive:{readPositions:async()=>raw,lastPositions:()=>({rows:raw,at})},gateSummaryFigures,tagOrigins,summaryMarks,scalpGateExec,
+  gateDailyPnl:null,gateTickerStream:null,gateSummaryLast:null,accountAlerts,checkGateAllClosed:async()=>{},console});
+ const fresh=await job.prepare(),cached=job.cached().value;
+ await job.send(fresh,{at,source:'FRESH'});
+ const ladder=scalpGateExec.store.open[1].ladder;
+ ladder.filled=4;ladder.fills=[{at}];ladder.fullStepMaxHoldMin=180;
+ await job.send(cached,{at:at+min,source:'CACHED'});
+ assert.equal(sent.length,2);
+ for(const text of sent){
+  assert.match(text,/83점\(A급\)/);assert.match(text,/73점\(B급\)/);
+  assert.match(text,/다음 추매/);assert.match(text,/익절가/);
+  assert.equal(text.split('남은 유지 시간').length-1,2);
+  assert.doesNotMatch(text,/되돌림 18%|4H 상승/);
+ }
+ assert.match(sent[0],/4시간 30분/);
+ assert.match(sent[1],/4\/4단계 · 추매 완료[\s\S]*2시간 59분/);
+ assert.ok(raw.every(p=>!p.scalpLadder));
+});
