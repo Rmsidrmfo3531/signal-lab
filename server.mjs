@@ -1283,6 +1283,7 @@ let gatePaper=null,gatePaperTickers=null;
 // 가상 포지션 요약 1분마다 (Sung 2026-12-16 "가상매매도 그냥 포지션 실계좌처럼 실시간으로 알려줘"): like the real 💼 summary, each
 // minute while a paper position is held, on the same /pos switch and period, as its own 🧪 가상 Gate message 1.5 s after the
 // real one so the two never merge. GATE_PAPER_SUMMARY=hourly keeps the old once-an-hour summary; off sends none.
+const gatePaperTelegramOn=['on','true','1','yes'].includes(String(process.env.GATE_PAPER_TELEGRAM||'').trim().toLowerCase());
 const paperSummaryOnMinute=process.env.GATE_PAPER_SUMMARY!=='hourly'&&process.env.GATE_PAPER_SUMMARY!=='off';
 if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
  // 가상 보유 중 실시간 시세 (user 2026-12-14 "최대한 실시간으로 보유 중인 포지션에 대한 정보를 실시간으로 받았으면 해"): its own
@@ -1295,14 +1296,14 @@ if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
   records:()=>scalpGateExec.recentSignals(2),confirmed:()=>[...scalpGateExec.store.open,...scalpGateExec.store.closed.slice(-300)],
   market:venueQuotes.clients.GATEIO,isBusy:()=>Boolean(scalpGateExec?.scanning||updateJob?.active),
   krwPerUsd:process.env.GATE_PAPER_KRW_PER_USD||null,log:(...a)=>console.log(...a),
-  notify:process.env.GATE_PAPER_TELEGRAM==='off'?null:text=>sendTradeTelegram(text,TELEGRAM_PRIORITY.NORMAL),summary:process.env.GATE_PAPER_SUMMARY!=='off',summaryOnMinute:paperSummaryOnMinute,
+  notify:gatePaperTelegramOn?text=>sendTradeTelegram(text,TELEGRAM_PRIORITY.NORMAL):null,summary:gatePaperTelegramOn&&process.env.GATE_PAPER_SUMMARY!=='off',summaryOnMinute:paperSummaryOnMinute,
   // 최고 조합 on the paper only (Sung 2026-12-16 "먼저 넣어봐야지"): GATE_PAPER_COMBO=live keeps the package's rules.
   combo:process.env.GATE_PAPER_COMBO==='live'?null:(process.env.GATE_PAPER_COMBO||GATE_PAPER_COMBO_DEFAULT),
   // Live's add rules on the paper only (Sung 2026-12-16 "둘 다 지금 하고"): 4H·1D·whale zone adds and the CVD add delay,
   // read live from Gate like the real account. GATE_PAPER_LIVE_ADDS=off keeps the plain fixed-step adds.
   addInputs:process.env.GATE_PAPER_LIVE_ADDS==='off'?null:{zoneCandles:(s,i,l)=>venueQuotes.clients.GATEIO.klines(s,i,l),
    orderflow:s=>fetchOrderflow(s,{interval:'5m',budget:publicReadBudget}),whaleZones:(s,o)=>scalpWhaleZones(s,o)},
-  notifySummary:process.env.GATE_PAPER_TELEGRAM==='off'?null:text=>(sendPaperSummaryTelegram||sendTradeTelegram)(text)});
+  notifySummary:gatePaperTelegramOn?text=>(sendPaperSummaryTelegram||sendTradeTelegram)(text):null});
  // Every 5 seconds (user 2026-12-15 "가상도 5초로 맞춰"): the held paper positions on the Gate mark, and right after each 5m
  // close the full tick (new signals, candles). The socket follows the held coins.
  let paperBusy=false,paperWatched=null;
@@ -1310,7 +1311,7 @@ if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
   .finally(()=>{paperBusy=false;try{const list=[...new Set((gatePaper.state?.result?.positions||[]).map(p=>p.symbol))].sort(),k=list.join();
    if(k!==paperWatched){paperWatched=k;gatePaperTickers?.setContracts(list)}}catch{}})};
  setTimeout(()=>{paperTick();setInterval(paperTick,5000).unref?.()},75_000).unref?.();
- if(paperSummaryOnMinute&&process.env.GATE_PAPER_TELEGRAM!=='off'){
+ if(paperSummaryOnMinute&&gatePaperTelegramOn){
   let paperSummarySlot=null,paperSummaryBusy=false;
   scheduleAligned(async()=>{
    if(paperSummaryBusy)return;paperSummaryBusy=true;
