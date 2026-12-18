@@ -390,6 +390,21 @@ const SCALP_GATE_EXEC=scalpGateExecConfig(process.env);
 const gateDayCache=new Map();
 let gateTickerStream=null,gateKlineStream=null,gateSummaryLast=null;
 let scalpGateExec=null,gateTrailing=null,gateLive=null,gateManual=null,gateDailyPnl=null,gateCloseWatch=null,gateManualLedger=null;
+// 포지션 모두 종료 (user 2026-12-18 19:16 "진행"; 20:07 "4분으로 하고 적용이 안된 것 같은데?"): fed by every SUCCESSFUL Gate.io
+// position read (readGatePositions, ~every 5 s; a failed read throws there and never gets here) and by the :00 summary, so
+// a position that opens and closes between two :00 summaries is still seen and its close told. readAt orders the reads
+// (AccountAlerts ignores one older than a read already taken in). Not awaited by the read: the alert's send never delays a
+// position read. Reads the ledgers' closed trades only; nothing that trades is touched.
+function checkGateAllClosed(positions,{now=Date.now(),readAt=now}={}){
+ if(!accountAlerts||!Array.isArray(positions))return null;
+ try{
+  return accountAlerts.checkAllClosed({venue:'GATEIO',positions,now,readAt,
+   resetAt:SCALP_GATE_EXEC.historyResetAt??null,refresh:when=>gateDailyPnl?.afterClose(when),krwPerUsd:()=>liveFxForGate()?.rate??null,
+   ledger:()=>({trades:gateFlatTrades({scalpJournal:scalpGateExec?.journalRows??[],scalpClosed:scalpGateExec?.store?.closed??[],manualClosed:gateManualLedger?.store?.closed??[]}),
+    openCount:(scalpGateExec?.store?.open?.length||0)+Object.keys(gateManualLedger?.store?.positions||{}).length})})
+   .catch(e=>{console.warn('[ALERTS] gate all closed',e?.message)});
+ }catch(e){console.warn('[ALERTS] gate all closed',e?.message);return null}
+}
 // Gate.io's decision candles: Binance closed-candle cache when SCALP_KLINE_SOURCE=BINANCE_WS, else Gate.io's own
 // WebSocket 5m candlestick cache (GATE_WS, with mandatory REST candidate confirmation), else Gate.io REST.
 function gateScalpKlineHooks(){
@@ -451,7 +466,8 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    gate:()=>updateGate.updating||updateGate.paused?{ok:false,reason:'UPDATING'}:{ok:true},
    directory:storage.dir,log:(...a)=>console.log('[SCALP:GATE]',...a),
    // Every event to the trade Telegram (real account).
-   onEvent:ev=>{if(ev?.type==='OPENED'){try{gateTickerStream?.setContracts([...(lastGateRows||[]).map(r=>r?.venueSymbol||r?.symbol),...scalpGateExec.heldSymbols()])}catch{}}if(GATE_CLOSE_EVENTS.has(ev?.type))gateDailyPnl?.afterClose(Date.now());const t=scalpEventText(ev);if(t)void sendTradeTelegram(`[Gate.io] ${t}`)},
+   // OPENED also marks "a position seen" for 포지션 모두 종료, so a scalp closed before the next ~5 s read is still told.
+   onEvent:ev=>{if(ev?.type==='OPENED'){try{gateTickerStream?.setContracts([...(lastGateRows||[]).map(r=>r?.venueSymbol||r?.symbol),...scalpGateExec.heldSymbols()])}catch{}if(SCALP_GATE_EXEC.mode==='LIVE'&&ev.symbol)checkGateAllClosed([{symbol:ev.symbol,direction:ev.direction}],{now:Number(ev.at)||Date.now(),readAt:Number(ev.at)||Date.now()})}if(GATE_CLOSE_EVENTS.has(ev?.type))gateDailyPnl?.afterClose(Date.now());const t=scalpEventText(ev);if(t)void sendTradeTelegram(`[Gate.io] ${t}`)},
    ...gateScalpKlineHooks(),
    budget:null});
   const syncGateKlineSubs=()=>{try{if(gateKlineStream?.enabled&&scalpGateExec?.universe?.length)gateKlineStream.setContracts(scalpGateExec.universe.map(u=>u.symbol))}catch{}};
@@ -466,6 +482,7 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
     gatePositionsReadAt=at;lastGateRows=rows;
     try{gateTickerStream?.setContracts(rows.map(r=>r?.venueSymbol||r?.symbol).concat(scalpGateExec.heldSymbols()))}catch{}
     try{gateManualLedger?.observe(rows,at)}catch(e){console.warn('[GATE_MANUAL]',e?.message)}
+    checkGateAllClosed(rows,{now:at,readAt:at});
     return rows;
    };
    // Gate 수동 주문 (gate_manual_trade.mjs): the manual order panel on the Gate.io real account, its own switch, default OFF.
@@ -678,11 +695,10 @@ function haltAllTrading(reason='MANUAL'){
    // 포지션 모두 종료 (user 2026-12-18 19:16 "진행"): value only ever comes from a successful position read (prepare throws on a
    // failed one and runOnTheMinute then sends nothing, or the last good list of the last 30 s), so an empty list here is a
    // real "no positions". Reads the ledgers' closed trades only; nothing that trades is touched.
+   // The fresh read in prepare() has already been taken in by readGatePositions; a cached list older than the newest read
+   // is ignored (readAt).
    try{
-    if(Array.isArray(value?.rows)&&Array.isArray(flatPositions))await accountAlerts.checkAllClosed({venue:'GATEIO',positions:flatPositions,now:at,
-     resetAt:SCALP_GATE_EXEC.historyResetAt??null,refresh:when=>gateDailyPnl?.afterClose(when),krwPerUsd:()=>liveFxForGate()?.rate??null,
-     ledger:()=>({trades:gateFlatTrades({scalpJournal:scalpGateExec?.journalRows??[],scalpClosed:scalpGateExec?.store?.closed??[],manualClosed:gateManualLedger?.store?.closed??[]}),
-      openCount:(scalpGateExec?.store?.open?.length||0)+Object.keys(gateManualLedger?.store?.positions||{}).length})});
+    if(Array.isArray(value?.rows)&&Array.isArray(flatPositions))await checkGateAllClosed(flatPositions,{now:at,readAt:Number.isFinite(value?.readAt)?value.readAt:at});
    }catch(e){console.warn('[ALERTS] gate all closed',e.message)}
    finally{gateSummaryBusy=false}
   },
