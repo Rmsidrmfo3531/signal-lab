@@ -97,7 +97,7 @@ def log(msg):
 
 
 # ---- 어떤 글을 보낼지 (user 2026-11-29, broadened 2026-12-04; same rules as before #596) ----------------------------
-WATCH_NOISE_RE = re.compile(r'(네프콘|구독료|구독시스템|에센셜\s*블프|share_your_love|tradingview\.com/pricing|할인|도움이\s*될수도)', re.I)
+WATCH_NOISE_RE = re.compile(r'(네프콘\s*(?:구독|결제|가격|가입|링크|할인|문의)|구독료|구독시스템|에센셜\s*블프|share_your_love|tradingview\.com/pricing|할인|도움이\s*될수도)', re.I)
 WATCH_OFFTOPIC_RE = re.compile(r'(국장|바이오|필수소비재|반도체주|엔비디아랑|정보당국|스캔들|중간선거|민주당|공화당)', re.I)
 WATCH_CRYPTO_KEEP_RE = re.compile(
     r'(비트코인|이더리움|솔라나|알트|코인|크립토|차트|매물|지지|저항|돌파|이탈|반등|스윕|유동성|타점|저점|고점|'
@@ -166,8 +166,10 @@ def matches_watch_sender(sender_name, username, sender_id, filters):
 
 
 def format_watch_message(item):
-    """No sender header (user 2026-12-07, #480): only the message itself."""
+    """No sender header (user 2026-12-07, #480): only the message itself (with [수정됨] on edits)."""
     body = html.escape(str(item.get('text') or '')) if item.get('text') else ''
+    if item.get('edited'):
+        body = f'[수정됨]\n{body}' if body else '[수정됨]'
     return '', body
 
 
@@ -299,6 +301,7 @@ class Watcher:
         self.ids = {}  # peer id -> chat title
         self.queue = asyncio.Queue(maxsize=200)
         self.forwarded = 0
+        self.seen_texts = {}  # (chat_id, msg_id) -> last forwarded text (avoids duplicate edit alerts on reactions/previews)
 
     async def resolve_chats(self, retry_sec=600, notify=True):
         """WATCH_CHATS by id, @username, or part of a dialog title. Never exits on failure; retries every 10 min.
@@ -387,7 +390,10 @@ class Watcher:
         except Exception as e:
             log(f'방 후보 알림 전송 실패: {type(e).__name__}')
 
-    async def on_message(self, event):
+    async def on_edited(self, event):
+        return await self.on_message(event, edited=True)
+
+    async def on_message(self, event, edited=False):
         try:
             if event.chat_id not in self.ids:
                 return False
@@ -402,6 +408,10 @@ class Watcher:
             if not matches_watch_sender(name, username, sender_id, self.cfg['senders']):
                 return False
             text = (getattr(msg, 'message', None) or '')[:3800]
+            msg_id = getattr(msg, 'id', None)
+            key = (event.chat_id, msg_id)
+            if edited and msg_id is not None and key in self.seen_texts and self.seen_texts[key] == text:
+                return False
             doc = getattr(msg, 'document', None)
             is_img_doc = bool(doc and str(getattr(doc, 'mime_type', '') or '').startswith('image/'))
             has_photo = bool(getattr(msg, 'photo', None) or is_img_doc)
@@ -417,8 +427,12 @@ class Watcher:
                     log(f'사진 받기 실패: {type(e).__name__}')
             if not text and not photo_bytes:
                 return False
-            self.queue.put_nowait({'id': getattr(msg, 'id', None), 'chatTitle': self.ids.get(event.chat_id), 'sender': name,
-                                   'text': text, 'photoBytes': photo_bytes})
+            if msg_id is not None:
+                self.seen_texts[key] = text
+                if len(self.seen_texts) > 500:
+                    self.seen_texts.pop(next(iter(self.seen_texts)))
+            self.queue.put_nowait({'id': msg_id, 'chatTitle': self.ids.get(event.chat_id), 'sender': name,
+                                   'text': text, 'photoBytes': photo_bytes, 'edited': edited})
             return True
         except asyncio.QueueFull:
             log('대기열 가득 참 — 1건 버림')
@@ -546,6 +560,7 @@ async def run(login_mode=False):
         return
     w = Watcher(cfg, client, utils)
     client.add_event_handler(w.on_message, events.NewMessage())
+    client.add_event_handler(w.on_edited, events.MessageEdited())
     start_hash = file_hash(SCRIPT) or ''
     tasks = [asyncio.create_task(w.worker()), asyncio.create_task(self_update_watch(client, start_hash)),
              asyncio.create_task(w.resolve_chats())]
