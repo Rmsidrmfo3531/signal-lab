@@ -414,4 +414,44 @@ assert log == ['qr_login', ('wait', 'tg://login?token=first'), 'recreate', ('wai
  assert.match(r.stdout,/텔레그램 로그인 완료/);
  assert.doesNotMatch(r.stdout,/good-secret/);
 });
+
+test('watcher: edited messages are resent with [수정됨] only when the text actually changed',()=>{
+ const r=py(`
+class Ent:
+    def __init__(self, i, name): self.id, self.title = i, name
+class Dlg:
+    def __init__(self, i, name): self.entity, self.name = Ent(i, name), name
+class Utils:
+    @staticmethod
+    def get_peer_id(e): return e.id
+class Client:
+    async def get_entity(self, x): raise ValueError('no')
+    async def get_dialogs(self, limit=None): return [Dlg(-100555, '수호랑이 소통방')]
+class Sender:
+    def __init__(self, first, uid): self.first_name, self.id = first, uid
+class Msg:
+    def __init__(self, text, mid=1): self.message, self.photo, self.id = text, None, mid
+class Ev:
+    def __init__(self, chat, sender, msg): self.chat_id, self._s, self.message = chat, sender, msg
+    async def get_sender(self): return self._s
+sent = []
+def post(token, method, payload): sent.append(payload['text']); return 200
+cfg = mod.load_config({'WATCH_BOT_TOKEN': 'T', 'WATCH_DEST_CHAT_ID': '42', 'WATCH_CHATS': '수호랑', 'WATCH_SENDERS': '수호랑'})
+async def main():
+    w = mod.Watcher(cfg, Client(), Utils, post=post)
+    await w.resolve_chats(retry_sec=0)
+    assert await w.on_message(Ev(-100555, Sender('수호랑', 7), Msg('BTC 46k 지지', mid=10))) is True
+    # Reaction/preview edit with identical text -> ignored
+    assert await w.on_edited(Ev(-100555, Sender('수호랑', 7), Msg('BTC 46k 지지', mid=10))) is False
+    # Actual text edit -> resent with [수정됨]
+    assert await w.on_edited(Ev(-100555, Sender('수호랑', 7), Msg('BTC 46.3k 지지', mid=10))) is True
+    # Edit of an earlier message not yet in seen_texts -> resent with [수정됨]
+    assert await w.on_edited(Ev(-100555, Sender('수호랑', 7), Msg('ETH 1475 돌파', mid=9))) is True
+    while not w.queue.empty():
+        await w.send_one(w.queue.get_nowait(), retry_wait=0)
+asyncio.run(main())
+assert sent == ['BTC 46k 지지', '[수정됨]\\nBTC 46.3k 지지', '[수정됨]\\nETH 1475 돌파'], sent
+`);
+ assert.equal(r.status,0,r.stderr||r.stdout);
+});
 }
