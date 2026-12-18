@@ -632,13 +632,78 @@ def _drop_typeahead():
         pass
 
 
-async def interactive_login(client, ask=input, ask_secret=getpass.getpass):
-    """Like Telethon's start(), but says where Telegram sent the code, accepts 010-... numbers, and resends on Enter."""
+def render_qr(url):
+    """Renders a compact half-block ASCII QR code suitable for dark SSH/web consoles."""
+    import io
+    import qrcode
+    qr = qrcode.QRCode(border=1)
+    qr.add_data(url)
+    qr.make(fit=True)
+    buf = io.StringIO()
+    qr.print_ascii(out=buf, invert=True)
+    return buf.getvalue()
+
+
+async def _sign_in_2fa(client, errors, ask_secret):
+    while True:
+        try:
+            await client.sign_in(password=ask_secret('2단계 비밀번호 (화면에 보이지 않습니다): '))
+            return
+        except errors.PasswordHashInvalidError:
+            print('비밀번호가 맞지 않습니다. 다시 넣어 주세요.', flush=True)
+
+
+async def qr_login_flow(client, ask_secret=getpass.getpass, render=render_qr, timeout=30, max_tries=5):
+    """Logs in via Telegram QR code (no SMS or 5-digit login code needed)."""
+    from telethon import errors
+    qr = await client.qr_login()
+    for attempt in range(1, max_tries + 1):
+        print('\n휴대폰 텔레그램 앱 → 설정 → 기기 → 데스크톱 기기 연결 → 아래 QR 코드를 스캔하세요:', flush=True)
+        print(render(qr.url), flush=True)
+        print(f'(QR 유효시간 {timeout}초 · 시도 {attempt}/{max_tries})', flush=True)
+        try:
+            await qr.wait(timeout=timeout)
+            print('텔레그램 로그인 완료', flush=True)
+            return True
+        except errors.SessionPasswordNeededError:
+            await _sign_in_2fa(client, errors, ask_secret)
+            print('텔레그램 로그인 완료', flush=True)
+            return True
+        except asyncio.TimeoutError:
+            if attempt >= max_tries:
+                print('QR 코드 스캔 시간이 지났습니다.', flush=True)
+                return False
+            print('QR 코드가 만료되어 새로 만듭니다...', flush=True)
+            await qr.recreate()
+    return False
+
+
+async def interactive_login(client, ask=input, ask_secret=getpass.getpass, render=None):
+    """Logs in via QR code (recommended, avoids SendCodeUnavailableError) or phone + code."""
     from telethon import errors
     await client.connect()
     if await client.is_user_authorized():
         print('이미 로그인되어 있습니다.', flush=True)
         return
+    if hasattr(client, 'qr_login'):
+        qr_ready = render is not None
+        if not qr_ready:
+            try:
+                import qrcode  # noqa: F401
+                qr_ready = True
+            except ImportError:
+                qr_ready = False
+        if qr_ready:
+            print('로그인 방법을 고르세요:', flush=True)
+            print('  1. QR 코드 스캔 (추천 · 인증코드 없이 휴대폰 텔레그램 앱으로 스캔)', flush=True)
+            print('  2. 휴대폰 번호 + 인증코드', flush=True)
+            _drop_typeahead()
+            choice = (ask('선택 [1/2, 기본 1]: ') or '').strip()
+            if choice != '2':
+                ok = await qr_login_flow(client, ask_secret=ask_secret, render=render or render_qr)
+                if ok:
+                    return
+                sys.exit('QR 로그인이 끝나지 않았습니다. 다시 실행해 주세요.')
     while True:
         raw = ask('텔레그램 휴대폰 번호 (예: 010-1234-5678): ')
         if re.search(r'[A-Za-z:]', raw or ''):
@@ -656,7 +721,7 @@ async def interactive_login(client, ask=input, ask_secret=getpass.getpass):
             sys.exit(f'텔레그램이 잠시 막았습니다. {int(getattr(e, "seconds", 0)) // 60 + 1}분 뒤 다시 실행해 주세요.')
         except Exception as e:
             if type(e).__name__ == 'SendCodeUnavailableError':
-                sys.exit('텔레그램이 지금은 코드를 더 보내지 않습니다 (여러 번 요청됨). 30분쯤 뒤 다시 실행해 주세요.')
+                sys.exit('텔레그램이 지금은 코드를 더 보내지 않습니다 (여러 번 요청됨). QR 코드 로그인(1번)을 사용하거나 30분쯤 뒤 다시 실행해 주세요.')
             raise
     while True:
         place = code_place(sent)
@@ -682,12 +747,7 @@ async def interactive_login(client, ask=input, ask_secret=getpass.getpass):
             await client.sign_in(phone, code=code)
             break
         except errors.SessionPasswordNeededError:
-            while True:
-                try:
-                    await client.sign_in(password=ask_secret('2단계 비밀번호 (화면에 보이지 않습니다): '))
-                    break
-                except errors.PasswordHashInvalidError:
-                    print('비밀번호가 맞지 않습니다. 다시 넣어 주세요.', flush=True)
+            await _sign_in_2fa(client, errors, ask_secret)
             break
         except (errors.PhoneCodeInvalidError, errors.PhoneCodeEmptyError):
             print('코드가 맞지 않습니다. 다시 넣어 주세요.', flush=True)
@@ -767,7 +827,7 @@ def setup():
     if not os.path.exists(os.path.join(VENV, 'bin', 'python')):
         subprocess.run(['apt-get', 'install', '-y', '-qq', 'python3-venv'], check=False)
         subprocess.run([sys.executable, '-m', 'venv', VENV], check=True)
-    subprocess.run([os.path.join(VENV, 'bin', 'pip'), 'install', '-q', '--upgrade', 'telethon'], check=True)
+    subprocess.run([os.path.join(VENV, 'bin', 'pip'), 'install', '-q', '--upgrade', 'telethon', 'qrcode'], check=True)
     subprocess.run(['chown', '-R', 'signallab:signallab', VENV], check=True)
 
     step(2, '설정 확인 (이미 있는 값은 그대로 둡니다)')
@@ -787,7 +847,7 @@ def setup():
     env = read_env(ENV_FILE)
     print('감시 방:', env.get('WATCH_CHATS', ''), '· 보낸 사람:', env.get('WATCH_SENDERS', '') or '전체')
 
-    step(3, '텔레그램 로그인 (휴대폰 번호 → 텔레그램 앱으로 온 코드 → 2단계 비밀번호가 있으면 입력. 이 서버에서만 입력됩니다)')
+    step(3, '텔레그램 로그인 (QR 코드 스캔 추천 · 또는 휴대폰 번호 + 인증코드. 이 서버에서만 입력됩니다)')
     subprocess.run(['systemctl', 'stop', SERVICE], check=False)
     r = subprocess.run(['sudo', '-u', 'signallab', 'env', f'SIGNAL_LAB_DATA_DIR={DATA}', os.path.join(VENV, 'bin', 'python'),
                         SCRIPT, '--login'])

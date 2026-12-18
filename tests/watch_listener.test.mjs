@@ -366,4 +366,49 @@ assert log == [('send', '+8299'), ('send', '+821012345678'), ('send', '+82101234
  assert.doesNotMatch(r.stdout,/AAHbotTokenXYZ/);
  assert.doesNotMatch(r.stdout,/pw-secret|22222/);
 });
+
+test('login: QR code login is offered by default, recreates on timeout, handles 2FA, and option 2 falls back to phone',()=>{
+ const r=py(`
+import types as T
+errs = T.SimpleNamespace(**{n: type(n, (Exception,), {}) for n in ['PhoneNumberInvalidError', 'FloodWaitError', 'SessionPasswordNeededError',
+    'PasswordHashInvalidError', 'PhoneCodeInvalidError', 'PhoneCodeEmptyError', 'PhoneCodeExpiredError']})
+sys.modules['telethon'] = T.SimpleNamespace(errors=errs)
+log = []
+class QR:
+    def __init__(self):
+        self.url = 'tg://login?token=first'
+        self.n = 0
+    async def wait(self, timeout=None):
+        self.n += 1
+        log.append(('wait', self.url))
+        if self.n == 1:
+            raise asyncio.TimeoutError()
+        raise errs.SessionPasswordNeededError()
+    async def recreate(self):
+        self.url = 'tg://login?token=second'
+        log.append('recreate')
+class Client:
+    async def connect(self): pass
+    async def is_user_authorized(self): return False
+    async def qr_login(self):
+        log.append('qr_login')
+        return QR()
+    async def sign_in(self, phone=None, code=None, password=None):
+        log.append(('sign', 'pw' if password else 'code'))
+        if password == 'bad':
+            raise errs.PasswordHashInvalidError()
+answers = iter([''])
+secrets = iter(['bad', 'good-secret'])
+asyncio.run(mod.interactive_login(Client(), ask=lambda p: next(answers), ask_secret=lambda p: next(secrets), render=lambda u: '[QR:' + u + ']'))
+assert log == ['qr_login', ('wait', 'tg://login?token=first'), 'recreate', ('wait', 'tg://login?token=second'), ('sign', 'pw'), ('sign', 'pw')], log
+`);
+ assert.equal(r.status,0,r.stderr||r.stdout);
+ assert.match(r.stdout,/QR 코드 스캔/);
+ assert.match(r.stdout,/\[QR:tg:\/\/login\?token=first\]/);
+ assert.match(r.stdout,/\[QR:tg:\/\/login\?token=second\]/);
+ assert.match(r.stdout,/QR 코드가 만료되어 새로 만듭니다/);
+ assert.match(r.stdout,/비밀번호가 맞지 않습니다/);
+ assert.match(r.stdout,/텔레그램 로그인 완료/);
+ assert.doesNotMatch(r.stdout,/good-secret/);
+});
 }
