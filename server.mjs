@@ -59,6 +59,7 @@ import {tagOrigins} from './venue_positions.mjs';
 import {AccountAlerts} from './account_alerts.mjs';
 import {gatePositionRows,tagGateOrigins,gateSummaryFigures,gateTickerMarks} from './gate_position_actions.mjs';
 import {GateTickerStream,gateTickerStreamEnabled,summaryMarks} from './gate_ticker_stream.mjs';
+import {GateKlineStream,gateKlineStreamEnabled,GATE_KLINE_STREAM_DEFAULTS} from './gate_kline_stream.mjs';
 import {GateManualSwitch,gateTickerRows,lookupGateTradeSymbol,listGateOrdersForPanel,executeGateManualOrder,cancelGateOrder,gateManualMaxMarginUSD} from './gate_manual_trade.mjs';
 const GATE_MANUAL_MAX_MARGIN_USD=gateManualMaxMarginUSD();
 import {runBingxRetire,bingxRetireSummary} from './bingx_retire.mjs';
@@ -386,16 +387,20 @@ async function scalpWsClosedCandles(symbol,interval,count){
 // Opt-in Gate.io USDT perpetual scalp (default OFF; requires SCALP_GATE_MODE=LIVE+SCALP_GATE_CONFIRM=REAL_MONEY_SCALP + GATEIO keys).
 const SCALP_GATE_EXEC=scalpGateExecConfig(process.env);
 const gateDayCache=new Map();
-let gateTickerStream=null,gateSummaryLast=null;
+let gateTickerStream=null,gateKlineStream=null,gateSummaryLast=null;
 let scalpGateExec=null,gateTrailing=null,gateLive=null,gateManual=null,gateDailyPnl=null,gateCloseWatch=null,gateManualLedger=null;
-// Gate.io's decision candles: the Binance closed-candle cache when SCALP_KLINE_SOURCE=BINANCE_WS, else Gate.io's own REST
-// candles (unchanged by the BingX removal: the same two hooks it had before).
+// Gate.io's decision candles: Binance closed-candle cache when SCALP_KLINE_SOURCE=BINANCE_WS, else Gate.io's own
+// WebSocket 5m candlestick cache (GATE_WS, with mandatory REST candidate confirmation), else Gate.io REST.
 function gateScalpKlineHooks(){
+ const useGateWs=!(KLINE_STREAM_ON&&SCALP_KLINE_SOURCE==='BINANCE_WS')&&Boolean(gateKlineStream?.enabled);
  return {
   // Reading likely movers first changes which coin takes a limited slot when signals cluster (review 2026-12-06 H1),
   // so it is opt-in: SCALP_SCAN_PRIORITY=on. Off = the scan order is exactly as before.
   scanPriority:KLINE_STREAM_ON&&String(process.env.SCALP_SCAN_PRIORITY||'off').trim().toLowerCase()==='on'?symbol=>state.activeSet.has(symbol)?klineCache.recentRangePct(symbol,'5m',SCALP_DEFAULTS.moveWindow+1,Date.now()):null:null,
-  closedCandles:KLINE_STREAM_ON&&SCALP_KLINE_SOURCE==='BINANCE_WS'?(symbol,interval,count)=>scalpWsClosedCandles(symbol,interval,count):null,
+  closedCandles:KLINE_STREAM_ON&&SCALP_KLINE_SOURCE==='BINANCE_WS'?(symbol,interval,count)=>scalpWsClosedCandles(symbol,interval,count):useGateWs?(symbol,interval,count)=>gateKlineStream.closed(symbol,interval,count):null,
+  onRestCandles:useGateWs?(symbol,interval,rows)=>gateKlineStream.seed(symbol,interval,rows):null,
+  onCacheJudge:useGateWs?ev=>gateKlineStream.onCacheJudge(ev):null,
+  cacheVolumeTolerance:useGateWs?GATE_KLINE_STREAM_DEFAULTS.volumeTolerance:0,
  };
 }
 // The Gate.io testnet was removed (user 2026-12-11 "테스트넷 gate 도 지워줘 안쓸거니까"): SCALP_GATE_MODE=TESTNET now stays OFF,
@@ -407,6 +412,13 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
   // venueNow lives inside liveClients(); the Gate.io clock offset is read here directly (a ReferenceError stopped the server at start-up).
   const gateTrade=new GateTradeClient({apiKey:gKey,secret:gSec,mode:SCALP_GATE_EXEC.mode,now:()=>Date.now()+(venueQuotes.clients.GATEIO?.clockOffsetMs||0)});
   const gateAdapter=new GateScalpAdapter({tradeClient:gateTrade,market:venueQuotes.clients.GATEIO});
+  if(SCALP_GATE_EXEC.mode==='LIVE'&&SCALP_KLINE_SOURCE!=='BINANCE_WS'){
+   gateKlineStream=new GateKlineStream({
+    enabled:gateKlineStreamEnabled(),
+    multiplierOf:sym=>venueQuotes.clients.GATEIO?.contracts?.get(sym)?.contractSizeBase??1,
+    log:(...a)=>console.warn('[GATE_KLINES]',...a),
+   });
+  }
   // Same inputs as the BingX scalp of the same mode (user 2026-12-11 "아예 전부 똑같게"), read for Gate.io's coins:
   // orderflow (OI / CVD), whale zones, news / catalyst guard, crime radar, box retest, the 4H trend from Binance for
   // Binance-listed coins. Prices, books and orders stay on Gate.io.
@@ -441,7 +453,8 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    onEvent:ev=>{if(GATE_CLOSE_EVENTS.has(ev?.type))gateDailyPnl?.afterClose(Date.now());const t=scalpEventText(ev);if(t)void sendTradeTelegram(`[Gate.io] ${t}`)},
    ...gateScalpKlineHooks(),
    budget:null});
-  setInterval(()=>{void scalpGateExec.tick().catch(e=>console.error('[SCALP:GATE]',e.message))},5000).unref?.();
+  const syncGateKlineSubs=()=>{try{if(gateKlineStream?.enabled&&scalpGateExec?.universe?.length)gateKlineStream.setContracts(scalpGateExec.universe.map(u=>u.symbol))}catch{}};
+  setInterval(()=>{syncGateKlineSubs();void scalpGateExec.tick().catch(e=>console.error('[SCALP:GATE]',e.message))},5000).unref?.();
   if(ALIGNED_SCHEDULE)scheduleAligned(()=>scalpGateExec.scanDue().catch(e=>console.error('[SCALP:GATE]',e.message)),{periodMs:5*60000,offsetMs:SCALP_GATE_EXEC.scanDelayMs+300});
   // When the Gate.io positions were last read (the manual ledger below skips its own read right after one).
   let gatePositionsReadAt=0,lastGateRows=null;
@@ -1439,7 +1452,8 @@ async function uploadReport(force=false){
   try{report.alertLatency={bar:barLatency.summary(),alignedSchedule:ALIGNED_SCHEDULE,telegram:telegramQueue?telegramQueue.status():{enabled:false},
    mainScan:{lastScanAt:state.lastScan||null,lastScanAttempt:state.lastScanAttempt||null}};
    report.klineStream={...klineStream.status(),scalpDecisionSource:SCALP_KLINE_SOURCE};
-   if(gateTickerStream)report.gateTickerStream={...gateTickerStream.status(),lastSummary:gateSummaryLast}}catch(e){console.warn('[REPORTS] alertLatency',e.message)}
+   if(gateTickerStream)report.gateTickerStream={...gateTickerStream.status(),lastSummary:gateSummaryLast};
+   if(gateKlineStream)report.gateKlineStream=gateKlineStream.status()}catch(e){console.warn('[REPORTS] alertLatency',e.message)}
   // 단타 지연 계측 (user 2026-12-08, 1단계 측정만): candle close -> detection -> checks / reads -> order -> fill per stage, from
   // each executor's own signal lines (testnet scalp-signals, real account scalp-signals-live); read only, nothing decided on it.
   try{report.scalpLatency=scalpLatencyReport({gate:scalpGateExec?scalpGateExec.signals(500):null})}catch(e){console.warn('[REPORTS] scalpLatency',e.message)}

@@ -1,0 +1,282 @@
+// Gate.io 실시간 5분봉 확정 캔들 WebSocket 캐시 (Stage 2 스캔 속도 최적화).
+// Official source (Gate.io Futures WebSocket v4, wss://fx-ws.gateio.ws/v4/ws/usdt):
+//  - Subscribe: {"time":<s>,"channel":"futures.candlesticks","event":"subscribe","payload":["5m","BTC_USDT"]}
+//  - Update:    {"channel":"futures.candlesticks","event":"update","result":[{"t":1797565800,"o":"...","h":"...","l":"...","c":"...","v":719054,"a":"3215821.18","n":"5m_BTC_USDT","w":true}]}
+//  - `w: true` marks a closed candle window; rollover fallback also closes the previous forming bar when a newer `t` arrives.
+//  - Closed bars are stored in KlineCache (kline_stream.mjs) in the exact Gate REST layout (gateKlineRows), tagged 'GATE_WS'.
+//  - Candidates detected from 'GATE_WS' are ALWAYS re-read and re-judged over Gate REST in ScalpExecutor before any order,
+//    preserving 100% identical trading decisions while cutting 5m scan turn latency from ~5-15s to ~0ms.
+//  - Off switch: GATE_KLINE_STREAM=off.
+import {KlineCache,KLINE_INTERVAL_MS,withCandleSource} from './kline_stream.mjs';
+import {gateContractOf,GATE_TICKER_STREAM_URL} from './gate_ticker_stream.mjs';
+
+export const GATE_KLINE_STREAM_URL=GATE_TICKER_STREAM_URL;
+export const GATE_KLINE_STREAM_DEFAULTS=Object.freeze({
+ interval:'5m',
+ contractsPerConnection:60,
+ pingMs:15000,
+ idleMs:60000,
+ watchdogMs:10000,
+ backoffMs:1000,
+ maxBackoffMs:60000,
+ subBatchDelayMs:15,
+ volumeTolerance:0.02,
+ symbolQuarantineMs:15*60000,
+ symbolReleaseMatches:2,
+ minMismatchSymbols:3,
+ degradeMs:30*60000,
+});
+
+const off=v=>['off','false','0','no'].includes(String(v??'').trim().toLowerCase());
+export const gateKlineStreamEnabled=(env=process.env)=>!off(env.GATE_KLINE_STREAM);
+const num=v=>{const x=Number(v);return Number.isFinite(x)?x:NaN};
+
+/** Parse one Gate.io futures.candlesticks update object into {symbol, contract, interval, closed, row} matching gateKlineRows. */
+export function gateWsKlineRow(k,{multiplier=1}={}){
+ if(!k||typeof k!=='object')return null;
+ const name=String(k.n||'').trim();
+ const sep=name.indexOf('_');
+ if(sep<=0)return null;
+ const interval=name.slice(0,sep),contract=name.slice(sep+1);
+ const ms=KLINE_INTERVAL_MS[interval];
+ if(!ms||!/^[A-Z0-9]{1,30}_USDT$/.test(contract))return null;
+ const open=num(k.t)*1000,o=num(k.o),h=num(k.h),l=num(k.l),c=num(k.c),v=num(k.v),quote=num(k.a);
+ const base=Number.isFinite(quote)&&c>0?quote/c:v*num(multiplier);
+ const qv=Number.isFinite(quote)?quote:base*c;
+ const row=[open,o,h,l,c,base,open+ms-1,qv];
+ if(!row.every(Number.isFinite)||!(open>0)||!(c>0))return null;
+ return {symbol:contract.replace('_USDT','USDT'),contract,interval,closed:k.w===true,row};
+}
+
+class GateKlineShard{
+ constructor(parent,id){
+  this.parent=parent;this.id=id;
+  this.contracts=new Set();this.subscribed=new Set();
+  this.ws=null;this.openedAt=0;this.lastMessageAt=0;this.attempt=0;
+  this.retryTimer=null;this.subTimer=null;this.subQueue=[];
+  this.state='IDLE';
+ }
+ setContracts(list){
+  const next=new Set(list);
+  const same=next.size===this.contracts.size&&[...next].every(c=>this.contracts.has(c));
+  this.contracts=next;
+  if(!next.size){this.close('NO_CONTRACTS');return !same}
+  if(!this.ws&&!this.retryTimer){this.connect();return !same}
+  if(this.openedAt)this.syncSubs();
+  return !same;
+ }
+ send(msg){
+  try{this.ws?.send(JSON.stringify({time:Math.floor(this.parent.now()/1000),...msg}));return true}
+  catch(e){this.parent._error(e);return false}
+ }
+ syncSubs(){
+  const iv=this.parent.o.interval;
+  const drop=[...this.subscribed].filter(c=>!this.contracts.has(c));
+  const add=[...this.contracts].filter(c=>!this.subscribed.has(c));
+  for(const c of drop){
+   this.subscribed.delete(c);
+   this.subQueue.push({channel:'futures.candlesticks',event:'unsubscribe',payload:[iv,c]});
+  }
+  for(const c of add){
+   this.subscribed.add(c);
+   this.subQueue.push({channel:'futures.candlesticks',event:'subscribe',payload:[iv,c]});
+  }
+  this.#drainSubs();
+ }
+ #drainSubs(){
+  if(this.subTimer||!this.openedAt||!this.subQueue.length)return;
+  const step=()=>{
+   this.subTimer=null;
+   if(!this.openedAt||!this.subQueue.length)return;
+   const msg=this.subQueue.shift();
+   this.send(msg);
+   if(this.subQueue.length){
+    const d=Math.max(0,Number(this.parent.o.subBatchDelayMs)||0);
+    if(d>0)this.subTimer=this.parent.setTimer(step,d);
+    else step();
+   }
+  };
+  step();
+ }
+ connect(){
+  this.retryTimer=null;
+  if(this.parent.stopped||!this.contracts.size)return;
+  this.openedAt=0;this.subscribed=new Set();this.subQueue=[];this.state='CONNECTING';
+  let ws;
+  try{ws=new this.parent.WebSocketImpl(this.parent.url)}catch(e){this.parent._error(e);this.retry(ws);return}
+  this.ws=ws;
+  ws.addEventListener('open',()=>{
+   if(this.ws!==ws)return;
+   this.openedAt=this.parent.now();this.lastMessageAt=this.openedAt;
+   this.parent.c.opens++;if(this.attempt)this.parent.c.reconnects++;this.attempt=0;
+   this.state='OPEN';
+   this.syncSubs();
+  });
+  ws.addEventListener('message',e=>{
+   if(this.ws!==ws)return;
+   this.lastMessageAt=this.parent.now();
+   this.parent.handleMessage(e.data);
+  });
+  ws.addEventListener('error',e=>{if(this.ws===ws)this.parent._error(e?.error||e)});
+  ws.addEventListener('close',e=>{if(this.ws===ws){if(!this.openedAt)this.parent.c.openFailures++;this.retry(ws,e)}});
+ }
+ retry(ws,e){
+  if(e)this.parent._error(e);
+  if(this.ws===ws||ws===undefined){this.ws=null;this.openedAt=0;this.subscribed=new Set();this.subQueue=[]}
+  if(this.subTimer){this.parent.clearTimer(this.subTimer);this.subTimer=null}
+  try{ws?.close()}catch{}
+  if(this.parent.stopped||!this.contracts.size){this.state='IDLE';return}
+  this.state='RECONNECTING';
+  const delay=Math.min(this.parent.o.maxBackoffMs,this.parent.o.backoffMs*2**Math.min(this.attempt,16));
+  this.attempt++;
+  if(this.retryTimer)this.parent.clearTimer(this.retryTimer);
+  this.retryTimer=this.parent.setTimer(()=>this.connect(),delay);
+ }
+ close(reason){
+  const ws=this.ws;this.ws=null;this.openedAt=0;this.subscribed=new Set();this.subQueue=[];
+  if(this.retryTimer){this.parent.clearTimer(this.retryTimer);this.retryTimer=null}
+  if(this.subTimer){this.parent.clearTimer(this.subTimer);this.subTimer=null}
+  try{ws?.close()}catch{}
+  this.state='IDLE';this.reason=reason;
+ }
+}
+
+export class GateKlineStream{
+ constructor({WebSocketImpl=globalThis.WebSocket,url=GATE_KLINE_STREAM_URL,enabled=true,now=()=>Date.now(),
+  multiplierOf=()=>1,setTimer=(fn,ms)=>{const t=setTimeout(fn,ms);t.unref?.();return t},clearTimer=t=>clearTimeout(t),log=()=>{},...opts}={}){
+  const o={...GATE_KLINE_STREAM_DEFAULTS,...opts};
+  Object.assign(this,{WebSocketImpl,url,enabled,now,multiplierOf,setTimer,clearTimer,log,o});
+  this.cache=new KlineCache({
+   now,
+   volumeTolerance:o.volumeTolerance,
+   symbolQuarantineMs:o.symbolQuarantineMs,
+   symbolReleaseMatches:o.symbolReleaseMatches,
+   minMismatchSymbols:o.minMismatchSymbols,
+   degradeMs:o.degradeMs,
+  });
+  this.contracts=new Set();
+  this.shards=[];
+  this.forming=new Map(); // symbol|interval -> {openTime, row}
+  this.pingTimer=null;this.watchdog=null;this.stopped=false;
+  this.c={opens:0,reconnects:0,openFailures:0,pushes:0,closedBars:0,rolloverCloses:0,badFrames:0,subErrors:0};
+  this.lastClosedAt=null;this.lastError=null;this.lastErrorAt=null;
+  this.reason=enabled?null:'GATE_KLINE_STREAM_OFF';
+  if(enabled&&typeof WebSocketImpl!=='function'){this.enabled=false;this.reason='NO_WEBSOCKET'}
+ }
+ _error(e){this.lastError=String(e?.message||e?.reason||e?.type||e||'WEBSOCKET_ERROR').slice(0,160);this.lastErrorAt=this.now()}
+ #startTimers(){
+  if(!this.pingTimer){
+   const ping=()=>{
+    this.pingTimer=this.setTimer(ping,this.o.pingMs);
+    for(const s of this.shards)if(s.openedAt)s.send({channel:'futures.ping'});
+   };
+   this.pingTimer=this.setTimer(ping,this.o.pingMs);
+  }
+  if(!this.watchdog){
+   const tick=()=>{
+    this.watchdog=this.setTimer(tick,this.o.watchdogMs);
+    const t=this.now();
+    for(const s of this.shards){
+     if(s.ws&&s.openedAt&&t-s.lastMessageAt>this.o.idleMs){
+      this._error('IDLE_'+Math.round((t-s.lastMessageAt)/1000)+'S');
+      s.retry(s.ws);
+     }
+    }
+   };
+   this.watchdog=this.setTimer(tick,this.o.watchdogMs);
+  }
+ }
+ /** Subscribe to 5m candlesticks for the given universe symbols (BTCUSDT / BTC-USDT / BTC_USDT). */
+ setContracts(symbols){
+  if(!this.enabled||this.stopped)return false;
+  const list=[];const seen=new Set();
+  for(const s of symbols||[]){const c=gateContractOf(s);if(c&&!seen.has(c)){seen.add(c);list.push(c)}}
+  const same=list.length===this.contracts.size&&list.every(c=>this.contracts.has(c));
+  if(same&&this.shards.length)return false;
+  this.contracts=seen;
+  if(!list.length){
+   for(const s of this.shards)s.close('NO_CONTRACTS');
+   this.shards=[];this.forming.clear();return !same;
+  }
+  this.#startTimers();
+  const per=Math.max(1,Number(this.o.contractsPerConnection)||60);
+  const need=Math.ceil(list.length/per);
+  while(this.shards.length<need)this.shards.push(new GateKlineShard(this,this.shards.length));
+  while(this.shards.length>need){this.shards.pop().close('SHRUNK')}
+  for(let i=0;i<need;i++)this.shards[i].setContracts(list.slice(i*per,(i+1)*per));
+  return true;
+ }
+ /** Handle a raw Gate.io WebSocket message. */
+ handleMessage(raw){
+  const text=typeof raw==='string'?raw:Buffer.isBuffer(raw)?raw.toString('utf8'):raw instanceof ArrayBuffer?Buffer.from(raw).toString('utf8'):String(raw??'');
+  let m;try{m=JSON.parse(text)}catch{this.c.badFrames++;return 0}
+  if(m?.error){this.c.subErrors++;this._error(m.error?.message||JSON.stringify(m.error));return 0}
+  if(m?.channel!=='futures.candlesticks'||m?.event!=='update')return 0;
+  this.c.pushes++;
+  const rows=Array.isArray(m.result)?m.result:m.result&&typeof m.result==='object'?[m.result]:[];
+  let closedCount=0;
+  for(const r of rows){
+   const mult=Number(this.multiplierOf?.(String(r?.n||'').split('_').slice(1).join('_').replace('_USDT','USDT')))||1;
+   const parsed=gateWsKlineRow(r,{multiplier:mult});
+   if(!parsed||parsed.interval!==this.o.interval)continue;
+   const key=parsed.symbol+'|'+parsed.interval;
+   const openTime=parsed.row[0];
+   const prev=this.forming.get(key);
+   // Rollover fallback: if a newer candle openTime arrived before w:true on the previous bar, close the previous bar.
+   if(prev&&prev.openTime<openTime){
+    if(this.cache.ingest(parsed.symbol,parsed.interval,prev.row)){
+     this.c.closedBars++;this.c.rolloverCloses++;this.lastClosedAt=this.now();closedCount++;
+    }
+    this.forming.delete(key);
+   }
+   if(parsed.closed){
+    if(this.cache.ingest(parsed.symbol,parsed.interval,parsed.row)){
+     this.c.closedBars++;this.lastClosedAt=this.now();closedCount++;
+    }
+    if(this.forming.get(key)?.openTime<=openTime)this.forming.delete(key);
+   }else{
+    this.forming.set(key,{openTime,row:parsed.row});
+   }
+  }
+  return closedCount;
+ }
+ /** Feed REST-fetched kline rows (including forming candle) into KlineCache so subsequent scans hit WS in 0ms. */
+ seed(symbol,interval,rows,now=this.now()){
+  if(!this.enabled||interval!==this.o.interval)return 0;
+  return this.cache.seed(symbol,interval,rows,now);
+ }
+ /** Return `count` contiguous closed candles from WS cache tagged 'GATE_WS', or null on miss/stale/quarantine. */
+ closed(symbol,interval,count,now=this.now()){
+  if(!this.enabled||interval!==this.o.interval)return null;
+  const rows=this.cache.closed(symbol,interval,count,now);
+  return rows?withCandleSource(rows,'GATE_WS'):null;
+ }
+ /** Handle candidate REST confirmation feedback from ScalpExecutor.onCacheJudge. */
+ onCacheJudge(ev){
+  if(!ev||ev.type!=='CONFIRM'||!ev.symbol)return;
+  this.cache.noteCheck({
+   symbol:ev.symbol,interval:ev.interval||this.o.interval,openTime:ev.openTime,
+   equal:Boolean(ev.equal),fields:ev.fields||[],priceEqual:ev.priceEqual,volumeOk:ev.volumeOk,volumeRel:ev.volumeRel,
+   detail:ev.detail,source:'CONFIRM',
+  });
+  if(!ev.equal&&!(ev.priceEqual===true&&ev.volumeOk===true))this.cache.drop(ev.symbol);
+ }
+ stop(){
+  this.stopped=true;
+  for(const s of this.shards)s.close('STOPPED');
+  this.shards=[];this.forming.clear();
+  if(this.pingTimer){this.clearTimer(this.pingTimer);this.pingTimer=null}
+  if(this.watchdog){this.clearTimer(this.watchdog);this.watchdog=null}
+ }
+ status(){
+  const open=this.shards.filter(s=>s.state==='OPEN').length;
+  const subscribed=this.shards.reduce((a,s)=>a+s.subscribed.size,0);
+  const state=!this.enabled?'OFF':!this.shards.length?'IDLE':open===this.shards.length?'OPEN':open>0?'DEGRADED':'CONNECTING';
+  return {
+   enabled:this.enabled,state,reason:this.reason,url:this.url,interval:this.o.interval,
+   contracts:this.contracts.size,subscribed,connections:this.shards.length,openConnections:open,
+   ...this.c,lastClosedAt:this.lastClosedAt,lastError:this.lastError,lastErrorAt:this.lastErrorAt,
+   cache:this.cache.status(),
+  };
+ }
+}
