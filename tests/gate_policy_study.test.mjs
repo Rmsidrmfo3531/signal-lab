@@ -1,0 +1,72 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import {serialize} from 'node:v8';
+import {gzipSync} from 'node:zlib';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {BAR,DAY,GateHistoryJob,HISTORY_VERSION,saveCache} from '../gate_history.mjs';
+import {makePrices} from '../history_signals.mjs';
+import {packTape} from '../gate_kst_study.mjs';
+import {entryBudget,historyConfig,runHistoryPortfolio} from '../history_portfolio.mjs';
+import {policyCases,policyOptions,scenarios} from '../gate_policy_study.mjs';
+import {slotPolicy} from '../gate_slot_study.mjs';
+import {ladderReplayConfig} from '../daily_backtest.mjs';
+import {scalpGateExecConfig} from '../gateio_scalp_adapter.mjs';
+
+const config={...ladderReplayConfig(scalpGateExecConfig({SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:'REAL_MONEY_SCALP'})),quoteDay:true};
+const from=Date.parse('2025-12-11T15:00:00Z');
+const cases=policyCases(),options=id=>policyOptions(cases.find(r=>r.id===id).change,scenarios[0]);
+function signal(){
+ const rows=Array.from({length:145},(_,j)=>[from+(j-1)*BAR,100,100,100,100,100,10000]);
+ const market={...makePrices(rows,from-BAR,from+144*BAR),asset:{lot:.001,minQty:.001,tick:.01},funding:[],zones:()=>[]};
+ return {symbol:'XUSDT',market,i:1,d:1,direction:'LONG',score:80,points:{},lev:10,atr:1,session:'ASIA',at:from,move:5,trend:1,quoteDay:500000,rank:1};
+}
+const run=(s,id)=>runHistoryPortfolio({from,to:from+DAY,events:[s]},config,{...options(id),delayAdverse:false},{capital:10000,fills:true});
+test('first control replicates existing live replay and reserved dollars never shift to initial orders',()=>{
+ assert.equal(new Set(cases.map(c=>c.id)).size,cases.length);
+ assert.deepEqual(options('current'),slotPolicy({group:'120',live:true,open:3,adding:2,side:3,margin:60}));
+ const budget=id=>entryBudget({base:10000,room:6000,score:80,s:signal(),d:1,c:historyConfig(config,options(id))});
+ for(const k of ['last3','last4','balanced','three']){
+  assert.equal(budget(k).unit,budget('current').unit);
+  assert.ok(budget(k).total<budget('current').total);
+ }
+});
+test('leverage cap and stage exit do not contaminate control paths',()=>{
+ const s=signal();s.market.h[1]=101.1;s.market.c[1]=101;
+ const ref=run(s,'current');
+ assert.ok(run(s,'cap5').trades[0].fills[0][2]<ref.trades[0].fills[0][2]);
+ assert.equal(run(s,'staged1.2').trades[0].why,'TIME');
+ assert.notEqual(ref.trades[0].why,'TIME');
+ assert.equal(s.lev,10);assert.deepEqual(run(s,'current'),ref);
+});
+test('a fourth order needs an already closed reversal after step three',()=>{
+ const s=signal(),m=s.market;
+ for(const [j,o,h,l,c] of [[1,100,100,96,96],[2,96,96,93,93],[3,93,93,91,91],[4,91,93,91,92],[5,92,92,90,90]]){
+  m.o[j]=o;m.h[j]=h;m.l[j]=l;m.c[j]=c;
+ }
+ const a=run(s,'conditional4');
+ assert.ok(a.adds.FOURTH>0);
+ assert.equal(a.trades[0].fills.find(x=>x[3]===4)?.[0],from+4*BAR);
+ assert.equal(run(s,'noZoneBoost').trades[0].fills.find(x=>x[3]===4)?.[0],from+2*BAR);
+});
+test('cache-only policy job is isolated, resumes, and skips unavailable minutes',t=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'policy-'));
+ t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+ const source=path.join(directory,'gate-history','kst-study-v1');
+ const job=new GateHistoryJob({directory,policyStudy:true});
+ for(const dir of [source,job.dir])fs.mkdirSync(dir,{recursive:true});
+ const window={from,to:from+365*DAY};
+ saveCache(path.join(source,'study.json'),{version:HISTORY_VERSION,venue:'GATEIO',window,config,coverage:{HOURS:{signals:1}}});
+ for(let t=from;t<window.to;t+=7*DAY){
+  saveCache(path.join(source,'base-'+t+'.bin.gz'),gzipSync(serialize(packTape({from:t,to:Math.min(window.to,t+7*DAY),events:t===from?[signal()]:[]}))));
+ }
+ const execute=()=>spawnSync(process.execPath,[fileURLToPath(new URL('../scripts/gate-policies.mjs',import.meta.url)),job.dir],{env:{PATH:process.env.PATH},encoding:'utf8'});
+ fs.writeFileSync(job.flag,'1');assert.equal(execute().status,75);fs.unlinkSync(job.flag);
+ assert.equal(execute().status,0);job.state.status='DONE';
+ const result=JSON.parse(job.reportFile());
+ assert.equal(result.coverage.minute.accepted,0);assert.equal(result.rows.length,4*cases.length);
+ assert.equal(execute().status,0);assert.deepEqual(JSON.parse(job.reportFile()),result);
+});

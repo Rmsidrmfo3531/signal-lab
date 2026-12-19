@@ -1,0 +1,64 @@
+// Cache-only Gate study. Weekly shards never reset the simulated account.
+import fs from 'node:fs';
+import path from 'node:path';
+import {deserialize} from 'node:v8';
+import {gunzipSync} from 'node:zlib';
+import {DAY,readCache,saveCache,historyPages,readPage,HISTORY_VERSION} from '../gate_history.mjs';
+import {KRW_PER_USDT} from '../gate_paper_sweep.mjs';
+import {restoreTape} from '../gate_kst_study.mjs';
+import {matchedMinuteTape} from '../history_study.mjs';
+import {selectSlots,CAPITAL} from '../gate_slot_study.mjs';
+import {policyCases,policyBatch,scenarios} from '../gate_policy_study.mjs';
+
+const dir=process.argv[2],cache=path.dirname(dir),source=path.join(cache,'kst-study-v1');
+const file=name=>path.join(dir,name);
+const paused=()=>fs.existsSync(file('pause.flag'));
+function minutes(symbol,start,end){
+ return historyPages({symbol,start,end},'1m').flatMap(p=>{
+  const rows=readPage(path.join(cache,'bars'),p);
+  if(!rows)throw Error('MISSING_PAGE');
+  return rows;
+ });
+}
+async function run(){
+ const prior=readCache(path.join(source,'study.json'));
+ const {config,window:w}=prior;
+ if(prior.version!==HISTORY_VERSION||prior.venue!=='GATEIO'||w.to-w.from!==365*DAY||
+    config.minScore!==70||!config.quoteDay||!config.blockBShort)throw Error('POLICY_INPUT');
+ const cases=policyCases(),report=readCache(file('study.json'))??{version:HISTORY_VERSION,schema:2,
+  venue:prior.fixtureOnly?'FIXTURE':'GATEIO',window:w,config,capital:CAPITAL,krwPerUsdt:KRW_PER_USDT,
+  scenarios,cases,coverage:{},rows:[],complete:false};
+ if(report.window.from!==w.from||report.window.to!==w.to||JSON.stringify(report.cases)!==JSON.stringify(cases)||
+    JSON.stringify(report.scenarios)!==JSON.stringify(scenarios))throw Error('POLICY_MISMATCH');
+ for(const [phase,tests] of [['base',scenarios.slice(0,2)],['cost',scenarios.slice(2,4)],['minute',scenarios.slice(4)]]){
+  if(report.coverage[phase])continue;
+  const job=policyBatch(config,w,cases,tests),seen=new Map(),stats={signals:0};
+  for(let from=w.from;from<w.to;from+=7*DAY){
+   if(paused())throw Object.assign(Error('PAUSED'),{code:'PAUSED'});
+   const to=Math.min(w.to,from+7*DAY);
+   const buf=fs.readFileSync(path.join(source,'base-'+from+'.bin.gz'));
+   const tape=restoreTape(deserialize(gunzipSync(buf,{maxOutputLength:128*1048576})));
+   if(tape.from!==from||tape.to!==to)throw Error('POLICY_RANGE');
+   const all=selectSlots(tape,'120');
+   stats.signals+=all.events.length;
+   if(phase==='minute'){
+    const pair=await matchedMinuteTape(all,{...config,maxHoldMin:960},minutes,{all:true,seen,shouldPause:paused});
+    for(const k of ['requested','accepted','failed','incomplete','disagree'])stats[k]=(stats[k]||0)+pair.stats[k];
+    job.feed(pair);
+   }else job.feed({all});
+   process.stdout.write(JSON.stringify({phase:'POLICY_'+phase.toUpperCase(),done:(to-w.from)/DAY,total:365})+'\n');
+  }
+  if(!stats.signals||stats.signals!==prior.coverage.HOURS.signals)throw Error('POLICY_SIGNALS');
+  if(phase!=='minute'||stats.accepted)report.rows.push(...job.finish());
+  report.coverage[phase]=stats;
+  saveCache(file('study.json'),report);
+ }
+ report.complete=true;
+ saveCache(file('study.json'),report);
+ return {coverage:report.coverage,cases:cases.length,runs:report.rows.length,report:'scalp-gate/policy-study.json'};
+}
+try{saveCache(file('result.json'),await run())}
+catch(e){
+ const error=String(e.code||e.message||'ERROR').replace(/[^A-Z0-9_]/g,'').slice(0,48);
+ saveCache(file('result.json'),{error});process.exitCode=e.code==='PAUSED'?75:1;
+}
