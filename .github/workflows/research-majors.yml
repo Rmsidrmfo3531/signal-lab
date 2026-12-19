@@ -25,12 +25,22 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24.x
-      - name: Probe archive
+      - name: Archive cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/majors-cache
+          key: majors-archive-${{ github.run_id }}
+          restore-keys: majors-archive-
+      - name: Unit tests
+        run: node --test tests/majors_study.test.mjs
+      - name: Run study
+        env:
+          MAJORS_CACHE: ${{ runner.temp }}/majors-cache
+        run: node --max-old-space-size=6000 scripts/majors-study.mjs research/results/majors
+      - name: Commit report
         run: |
-          curl -sS -o /tmp/p.zip -w "%{http_code} %{size_download}\n" https://data.binance.vision/data/futures/um/monthly/klines/BTCUSDT/5m/BTCUSDT-5m-2025-01.zip
-          unzip -p /tmp/p.zip | head -3
-          curl -sS -o /tmp/f.zip -w "%{http_code} %{size_download}\n" https://data.binance.vision/data/futures/um/monthly/fundingRate/BTCUSDT/BTCUSDT-fundingRate-2025-01.zip
-          unzip -p /tmp/f.zip | head -3
-          curl -sS -o /tmp/d.zip -w "%{http_code} %{size_download}\n" https://data.binance.vision/data/futures/um/daily/klines/BTCUSDT/5m/BTCUSDT-5m-2026-12-17.zip
-          unzip -p /tmp/d.zip | head -2
-          curl -sS -m 10 -w " fapi %{http_code}\n" "https://fapi.binance.com/fapi/v1/time" || true
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add research/results/majors/report.json
+          git commit -m "research: BTC/ETH study report (run ${{ github.run_id }})" || exit 0
+          git push origin HEAD:${{ github.ref_name }}
