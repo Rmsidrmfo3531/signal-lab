@@ -131,7 +131,7 @@ test('Gate 실계좌 UI mirrors 가상 Gate: summary tiles, day-limit line, gp-s
  assert.doesNotMatch(page1,/삭제|data-scalp-delete|data-live-delete/,'no delete button');
  const page2=gateClosedTradesHTML(closed,{page:1});
  assert.equal((page2.match(/<tr class="tn-scalp">/g)||[]).length,2);
- assert.match(gateClosedTradesHTML([]),/아직 종료된 실계좌 단타 거래가 없습니다/);
+ assert.match(gateClosedTradesHTML([]),/아직 종료된 실계좌 거래가 없습니다/);
 });
 
 test('Gate 실계좌 진입 실패·건너뜀: shows skip counts, symbols and Korean reason tooltips',async()=>{
