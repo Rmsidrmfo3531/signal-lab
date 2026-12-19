@@ -89,6 +89,7 @@ import {GateHistoryJob,slotWatchExpired} from './gate_history.mjs';
 import {gateRiskReplay} from './gate_risk_replay.mjs';
 import {GatePaperAccount,GATE_PAPER_COMBO_DEFAULT,fetchKrwPerUsd} from './gate_paper.mjs';
 import {GateSlotPair} from './gate_slot_pair.mjs';
+import {GateFlowStudy,activeMovers} from './gate_flow_study.mjs';
 import {GateEntryQuality} from './gate_entry_quality.mjs';
 import {GateUniverseShadow} from './gate_universe_shadow.mjs';
 import {BtcFollowPaper,btcFollowPaperConfig} from './btc_follow_paper.mjs';
@@ -429,6 +430,7 @@ function gateScalpKlineHooks(){
 }
 // The Gate.io testnet was removed (user 2026-12-11 "테스트넷 gate 도 지워줘 안쓸거니까"): SCALP_GATE_MODE=TESTNET now stays OFF,
 // and leftover GATEIO_TESTNET_* lines in .env are ignored. Its old files (scalp-store-gate.json etc.) stay on disk untouched.
+let gateFlow=null,gateFlowError=null;
 let entryQuality=null,entryQualityError=null,entryCache=null;
 function gateEntryReport(){
  if(!entryQuality)return {enabled:Boolean(entryQualityError),error:entryQualityError};
@@ -436,7 +438,7 @@ function gateEntryReport(){
   const info=fs.statSync(scalpGateExec.journalFile,{throwIfNoEntry:false});
   const key=[info?.mtimeMs,info?.size,entryQuality.revision,entryQuality.active.size,entryQuality.error].join('|');
   if(entryCache?.key!==key)entryCache={key,result:entryQuality.status(scalpGateExec.journal(1000))};
-  return entryCache.result;
+  return {...entryCache.result,flow:gateFlow?.status()??(gateFlowError?{error:gateFlowError}:null)};
  }catch{return {enabled:true,error:'READ'}}
 }
 if(SCALP_GATE_EXEC.refused)console.warn('[SCALP:GATE] SCALP_GATE_MODE refused:',SCALP_GATE_EXEC.refused,'— Gate.io scalp stays OFF');
@@ -464,7 +466,9 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
     entryQuality=new GateEntryQuality({directory:storage.dir,offset:()=>venueQuotes.clients.GATEIO.clockOffsetMs});
    }catch{entryQualityError='INIT';console.warn('[GATE_ENTRY_QUALITY] storage unavailable')}
   }
+  if(entryQuality)try{gateFlow=new GateFlowStudy({directory:storage.dir})}catch{gateFlowError='INIT'}
   scalpGateExec=new ScalpExecutor({config:gateLiveRunConfig(SCALP_GATE_EXEC),client:gateAdapter,
+   onFlowObservation:gateFlow?event=>gateFlow.record(event):null,
    onEntryObservation:entryQuality?event=>entryQuality.observe(event):null,
    // The real account's own files (gateScalpFiles); the old testnet files are never read.
    ...gateScalpFiles(SCALP_GATE_EXEC.mode),
@@ -1037,6 +1041,25 @@ const exchangeInfo=()=>binance('/fapi/v1/exchangeInfo',15*60*1000);
 // state.error (that blocks cryptoEntryAllowed and the paper scalp) nor keep pages in apiCache (review 2026-11-25).
 // Edges scaled by the coin's 24h quote volume against BTC from the scanner's cached 24h tickers (no extra read).
 const whaleTradeStore=new WhaleTradeStore();
+// Public Binance volume only. Keep the study out of the live score cache and leave 60% of the request budget free.
+if(gateFlow){
+ const flowCache=new WhaleTradeStore({maxSymbols:6});
+ const busy=()=>Boolean(scalpGateExec.scanning||updateGate.updating||updateGate.paused||!scalpGateExec.armed);
+ let lastBucket=null;
+ setInterval(()=>{
+  if(!scalpGateExec.scanning)gateFlow.flush();
+  const now=Date.now(),bucket=Math.floor(now/300000),remaining=300000-now%300000;
+  if(remaining>42000||remaining<18000||lastBucket===bucket||busy()||!gateKlineStream?.enabled)return;
+  lastBucket=bucket;
+  const symbols=activeMovers(gateKlineStream.forming,scalpGateExec.pxHist,scalpGateExec.universe,now).filter(s=>state.activeSet.has(s));
+  void gateFlow.warm(symbols,symbol=>flowCache.read(symbol,{
+   request:url=>budgetedPublicRead(url,{budget:publicReadBudget,timeoutMs:1800}),budget:()=>publicReadBudget.snapshot(),
+   thresholds:whaleZoneThresholds(symbol,SCALP_GATE_EXEC.whaleCvdScale??'auto'),
+   lookbackMs:whaleZoneLookbackMs(SCALP_GATE_EXEC.whaleZoneHours),reservePct:60,maxPages:5,deadlineMs:2300,
+  }),busy).catch(()=>{});
+ },15000).unref?.();
+ process.once('exit',()=>gateFlow.flush());
+}
 function whaleZoneThresholds(symbol,scale){
  const qv=sym=>Number((rawMarketTickers||[]).find(t=>t?.symbol===sym)?.quoteVolume)||null;
  return whaleThresholds({mode:scale,quoteVolume24h:qv(symbol),referenceQuoteVolume24h:qv(WHALE_CVD_DEFAULTS.referenceSymbol)});
@@ -1661,6 +1684,7 @@ async function uploadReport(force=false){
   if(gatePaper)report.gatePaper=gatePaper.status();
   if(pairEnabled)report.gateSlotPair=slotPairSnapshot();
   if(entryQuality||entryQualityError)report.gateEntryQuality=gateEntryReport();
+  if(gateFlow&&gateExport?.files)gateExport.files['scalp-gate/flow-study.json']=JSON.stringify(gateFlow.state);
   if(shadowEnabled)report.gateUniverseShadow=shadowSnapshot();
   try{const f=btcFollowSnapshot();report.btcFollowPaper=f.ok?{...f,recent:f.recent.slice(0,50)}:f}catch(e){console.warn('[REPORTS] btcFollowPaper',e.message)}
   if(gatePaperTickers)report.gatePaperTickers=gatePaperTickers.status();
