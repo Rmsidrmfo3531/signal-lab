@@ -54,6 +54,9 @@ test('direction buttons change only the Gate live direction and cannot arm it',{
   assert.equal((await read(paper)).directionPreference,undefined);
   const pair='/api/shadow/gate/slots',comparison=await read(pair);
   assert.equal(comparison.enabled,true);assert.equal(comparison.directionPreference,undefined);
+  const quality='/api/shadow/gate/entry-quality',probe=await read(quality);
+  assert.equal(probe.enabled,true);assert.equal(probe.observations,0);assert.equal(probe.variants.length,15);
+  assert.notEqual((await post(app,quality,{mode:'LIVE'})).status,200);
   assert.notEqual((await post(app,pair,{mode:'LONG'})).status,200);
   assert.notEqual((await set(paper,'GATE_PAPER_DIRECTION',0,'SHORT'))[0],200);
   const st=await read(live);

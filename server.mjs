@@ -89,6 +89,7 @@ import {GateHistoryJob,slotWatchExpired} from './gate_history.mjs';
 import {gateRiskReplay} from './gate_risk_replay.mjs';
 import {GatePaperAccount,GATE_PAPER_COMBO_DEFAULT,fetchKrwPerUsd} from './gate_paper.mjs';
 import {GateSlotPair} from './gate_slot_pair.mjs';
+import {GateEntryQuality} from './gate_entry_quality.mjs';
 import {GateUniverseShadow} from './gate_universe_shadow.mjs';
 import {BtcFollowPaper,btcFollowPaperConfig} from './btc_follow_paper.mjs';
 import {GATE_UNIVERSE_SHADOW_FILE,shadowRules} from './gate_universe_shadow.mjs';
@@ -428,6 +429,16 @@ function gateScalpKlineHooks(){
 }
 // The Gate.io testnet was removed (user 2026-12-11 "테스트넷 gate 도 지워줘 안쓸거니까"): SCALP_GATE_MODE=TESTNET now stays OFF,
 // and leftover GATEIO_TESTNET_* lines in .env are ignored. Its old files (scalp-store-gate.json etc.) stay on disk untouched.
+let entryQuality=null,entryQualityError=null,entryCache=null;
+function gateEntryReport(){
+ if(!entryQuality)return {enabled:Boolean(entryQualityError),error:entryQualityError};
+ try{
+  const info=fs.statSync(scalpGateExec.journalFile,{throwIfNoEntry:false});
+  const key=[info?.mtimeMs,info?.size,entryQuality.revision,entryQuality.active.size,entryQuality.error].join('|');
+  if(entryCache?.key!==key)entryCache={key,result:entryQuality.status(scalpGateExec.journal(1000))};
+  return entryCache.result;
+ }catch{return {enabled:true,error:'READ'}}
+}
 if(SCALP_GATE_EXEC.refused)console.warn('[SCALP:GATE] SCALP_GATE_MODE refused:',SCALP_GATE_EXEC.refused,'— Gate.io scalp stays OFF');
 if(SCALP_GATE_EXEC.mode!=='OFF'){
  const gKey=process.env.GATEIO_API_KEY,gSec=process.env.GATEIO_API_SECRET;
@@ -448,7 +459,13 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
   // Coins only on the real account (the testnet-only stock / index perpetuals were removed with the Gate.io testnet).
   const gateIsTradfi=()=>false;
   // 최고 조합 on the real account only (Sung 2026-12-16 "최고 조합만 넣어"); the studies and the paper keep SCALP_GATE_EXEC.
+  if(SCALP_GATE_EXEC.mode==='LIVE'&&process.env.GATE_ENTRY_QUALITY!=='off'){
+   try{
+    entryQuality=new GateEntryQuality({directory:storage.dir,offset:()=>venueQuotes.clients.GATEIO.clockOffsetMs});
+   }catch{entryQualityError='INIT';console.warn('[GATE_ENTRY_QUALITY] storage unavailable')}
+  }
   scalpGateExec=new ScalpExecutor({config:gateLiveRunConfig(SCALP_GATE_EXEC),client:gateAdapter,
+   onEntryObservation:entryQuality?event=>entryQuality.observe(event):null,
    // The real account's own files (gateScalpFiles); the old testnet files are never read.
    ...gateScalpFiles(SCALP_GATE_EXEC.mode),
    // 박스 리테스트 never applied to Gate.io (its scanner ran only with the BingX testnet scalp, now removed).
@@ -1628,6 +1645,7 @@ async function uploadReport(force=false){
   if(longStudy)report.longStudy=longStudy.status();
   if(gatePaper)report.gatePaper=gatePaper.status();
   if(pairEnabled)report.gateSlotPair=slotPairSnapshot();
+  if(entryQuality||entryQualityError)report.gateEntryQuality=gateEntryReport();
   if(shadowEnabled)report.gateUniverseShadow=shadowSnapshot();
   try{const f=btcFollowSnapshot();report.btcFollowPaper=f.ok?{...f,recent:f.recent.slice(0,50)}:f}catch(e){console.warn('[REPORTS] btcFollowPaper',e.message)}
   if(gatePaperTickers)report.gatePaperTickers=gatePaperTickers.status();
@@ -2832,6 +2850,7 @@ const server=http.createServer(async(req,res)=>{
    return response(res,200,{...st,configured:true,fxLive});
   }
   if(pathname==='/api/shadow/gate/slots'&&req.method==='GET')return response(res,200,slotPairSnapshot());
+  if(pathname==='/api/shadow/gate/entry-quality'&&req.method==='GET')return response(res,200,gateEntryReport());
   if(pathname==='/api/paper/btc-follow'&&req.method==='GET'){
    return response(res,200,btcFollowSnapshot());
   }

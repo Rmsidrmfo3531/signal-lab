@@ -1,0 +1,258 @@
+// Gate first-entry execution study. A closed, paired comparison of the same initial order
+// against the same public books. No private client, order IDs or account writes.
+import fs from 'node:fs';
+import path from 'node:path';
+import {makerLimitPrice} from './maker_order.mjs';
+import {roundDecimalToStep} from './decimal_grid.mjs';
+import {GateMarketData,GATEIO_HOST} from './gateio_market.mjs';
+import {readLimitedJSON} from './bingx_market.mjs';
+
+export const ENTRY_FILE='gate-entry-quality.json';
+const VERSION=1,MAX_TRACES=500;
+const WAITS=[500,1000,2000], CAPS=[10,15,20], BASE='1000-market';
+const RULES={waits:WAITS,iocBps:CAPS,spreadBps:25,adverseBps:15,makerBps:2,takerBps:5,
+ base:BASE,depthLevels:20,retained:MAX_TRACES};
+const round=x=>Number.isFinite(x)?+x.toFixed(6):null;
+const byTime=(a,b)=>a.at-b.at;
+const positive=x=>Number.isFinite(x)&&x>0;
+const side=x=>x.direction==='LONG'?1:-1;
+const keyOf=x=>[x.symbol,x.direction,x.barAt].join('|');
+const okSymbol=s=>/^[A-Z0-9]{1,30}USDT$/.test(s);
+const fail=code=>{throw Error(code)};
+const total=(a,f)=>a.reduce((v,x)=>v+f(x),0);
+const mean=(a,f)=>a.length?round(total(a,f)/a.length):null;
+const policies=WAITS.flatMap(ms=>['market','guard',...CAPS.map(n=>'ioc'+n)].map(method=>({id:ms+'-'+method,ms,method})));
+const lots=(qty,step)=>Math.floor(qty/step+1e-8);
+const contract=s=>s.slice(0,-4)+'_USDT';
+
+function bookAt(b,t){
+ if(!b?.ok||b.levels?.sizeUnit!=='CONTRACT'||!positive(b.bid)||!(b.ask>b.bid)||
+    !positive(b.sourceTime)||!positive(b.receivedAt))fail('BOOK');
+ // A request issued at a deadline is a proxy for execution there. Never substitute a later deadline.
+ const lag=b.sourceTime-t;
+ if(lag< -150||lag>350||b.receivedAt<t||b.receivedAt-t>650||b.sourceTime-b.receivedAt>150)fail('LATE');
+ for(const [levels,top,d] of [[b.levels.bids,b.bid,-1],[b.levels.asks,b.ask,1]]){
+  if(!levels?.length||levels[0][0]!==top)fail('BOOK');
+  for(const [i,[p,q]] of levels.entries()){
+   if(!positive(p)||!positive(q)||(i&&d*(p-levels[i-1][0])<=0))fail('BOOK');
+  }
+ }
+ return b;
+}
+
+// Signed futures trade sizes are contracts. A touch alone does not establish queue priority.
+// Credit only printed volume strictly through the passive limit, after the opening snapshot.
+// Never use prints after a candidate's own deadline, even though all prints are read together.
+export function throughVolume(event,prints,price,from,until){
+ const dir=side(event);
+ return total(prints,r=>r.at>from&&r.at<=until&&dir*r.size<0&&dir*(r.price-price)<0?
+  Math.abs(r.size)*event.multiplier:0);
+}
+function walk(levels,n,step,multiplier,dir,limit=null){
+ let filled=0,usd=0;
+ for(const [p,size] of levels){
+  if(filled>=n||limit!==null&&dir*(p-limit)>0)break;
+  const take=Math.min(n-filled,lots(size*multiplier,step));
+  filled+=take;usd+=p*take*step;
+ }
+ return {filled,usd};
+}
+export function replayEntry(event,frames,prints){
+ const {at,checked,qty,tick,step,multiplier}=event,dir=side(event);
+ if(![at,checked,qty,tick,step,multiplier].every(positive)||!['LONG','SHORT'].includes(event.direction))fail('ORDER');
+ const n=lots(qty,step);
+ if(n<1||!Number.isSafeInteger(n)||Math.abs(n*step-qty)>step*1e-6)fail('ORDER');
+ const limit=makerLimitPrice({side:dir>0?'BUY':'SELL',markPrice:checked,tickSize:tick});
+ if(!positive(limit))fail('ORDER');
+ const start=bookAt(frames[0],at);
+ const crossed=dir>0?limit>=start.ask:limit<=start.bid;
+ if(!Array.isArray(prints))fail('TAPE');
+ const views=[],results={};
+ for(const ms of WAITS){
+  const sample=bookAt(frames[ms],at+ms);
+  // A would-cross maker is rejected immediately, as in the live PostOnly path.
+  const b=crossed?start:sample;
+  const maker=crossed?0:Math.min(n,lots(throughVolume(event,prints,limit,Math.max(at,start.sourceTime),at+ms),step));
+  const rem=n-maker,levels=dir>0?b.levels.asks:b.levels.bids;
+  const market=walk(levels,rem,step,multiplier,dir);
+  // Never pretend a shallow top-20 book can fill an unrestricted market order.
+  if(market.filled!==rem)fail('DEPTH');
+  const spread=(b.ask-b.bid)*20000/(b.ask+b.bid);
+  const drift=rem?dir*(market.usd/(rem*step*checked)-1)*1e4:0;
+  views.push({ms,lagMs:sample.sourceTime-at-ms,spreadBps:round(spread),vwapBps:round(drift),
+   makerPct:round(100*maker/n),bid:b.bid,ask:b.ask});
+  for(const {method,id} of policies.filter(p=>p.ms===ms)){
+   let rest=market;
+   if(method==='guard'&&(spread>RULES.spreadBps+1e-8||drift>RULES.adverseBps+1e-8))rest={filled:0,usd:0};
+   if(method.startsWith('ioc')){
+    // Buy rounds down, sell rounds up so the cap can never be loosened by a tick.
+    const bound=checked*(1+dir*Number(method.slice(3))/1e4);
+    const ceiling=Number(roundDecimalToStep(bound.toPrecision(15),tick,dir>0?'DOWN':'UP'));
+    rest=walk(levels,rem,step,multiplier,dir,ceiling);
+   }
+   const makerUSD=maker*step*limit;
+   const priceCost=dir*(makerUSD+rest.usd-(maker+rest.filled)*step*checked);
+   const fee=(makerUSD*RULES.makerBps+rest.usd*RULES.takerBps)/1e4;
+   results[id]={fraction:(maker+rest.filled)/n,priceCost,fee};
+  }
+ }
+ return {crossed,views,results};
+}
+
+function parsePrints(rows,e,offset){
+ if(!Array.isArray(rows)||!rows.length)fail('TAPE');
+ const prints=[],seen=new Set();
+ let oldest=Infinity;
+ for(const row of rows){
+  if(row?.contract!==contract(e.symbol))fail('TAPE');
+  if(row.is_internal===true)continue;
+  const rawMs=Number(row.create_time_ms),seconds=Number(row.create_time);
+  const at=(rawMs>1e12?rawMs:!Number.isInteger(seconds)?seconds*1000:NaN)-offset;
+  const price=Number(row.price),size=Number(row.size);
+  if(!positive(at)||!positive(price)||!Number.isFinite(size)||!size||row.id==null)fail('TAPE');
+  oldest=Math.min(oldest,at);
+  if(at<e.at||at>e.at+2000||seen.has(String(row.id)))continue;
+  seen.add(String(row.id));prints.push({at,size,price});
+ }
+ if(!Number.isFinite(oldest))fail('TAPE');
+ if(rows.length>=1000&&oldest>e.at)fail('TAPE_TRUNCATED');
+ return prints;
+}
+async function publicPrints(symbol){
+ const url=GATEIO_HOST+'/api/v4/futures/usdt/trades?contract='+contract(symbol)+'&limit=1000';
+ const r=await fetch(url,{method:'GET',redirect:'error',signal:AbortSignal.timeout(1800),headers:{Accept:'application/json'}});
+ if(!r.ok)fail('TAPE');
+ return readLimitedJSON(r,1_000_000,{bigIds:'gate'});
+}
+
+// The retrospective panel uses only journaled first fills. Never manufacture old books.
+function closedRows(journal){
+ const seen=new Set(),out=[];
+ for(const r of journal){
+  if(r.mode!=='LIVE'||r.trigger!=='SCAN'||r.management!=='TRADER_LADDER'||!okSymbol(r.symbol)||
+     !['LONG','SHORT'].includes(r.direction)||!positive(r.barAt))continue;
+  const key=keyOf(r),net=r.pnl?.realized?.netUSD;
+  if(seen.has(key)||r.pnl?.realized?.source!=='EXCHANGE'||!Number.isFinite(net))continue;
+  const qty=r.entry?.qty,px=r.entry?.price,checked=r.plan?.checkedPrice,signal=r.plan?.signalClose;
+  if(![qty,px,checked,signal,r.entry?.at].every(positive))continue;
+  const dir=side(r),mode=r.ladder?.fills?.[0]?.executionMode??r.latency?.executionMode;
+  const diff=dir*(px-checked);
+  seen.add(key);
+  out.push({key,qty,at:r.entry.at,sentAt:r.latency?.orderSentAt,symbol:r.symbol,direction:r.direction,net,checked,
+   mode:['MAKER','MARKET','HYBRID'].includes(mode)?mode:'OTHER',cost:qty*diff,slip:diff/checked*1e4,
+   signalSlip:dir*(px-signal)/signal*1e4,signalCost:dir*(px-signal)*qty});
+ }
+ return out.sort(byTime);
+}
+function actual(rows){
+ const tail=rows.filter(r=>r.slip>=15);
+ return {trades:rows.length,from:rows[0]?.at??null,to:rows.at(-1)?.at??null,netUSD:round(total(rows,r=>r.net)),
+  modes:Object.fromEntries(['MAKER','MARKET','HYBRID','OTHER'].map(m=>[m,rows.filter(r=>r.mode===m).length])),
+  signalBps:mean(rows,r=>r.signalSlip),checkedBps:mean(rows,r=>r.slip),checkedUSD:round(total(rows,r=>r.cost)),
+  signalUSD:round(total(rows,r=>r.signalCost)),above15:tail.length,above15NetUSD:round(total(tail,r=>r.net)),
+  recent:rows.slice(-30).reverse().map(r=>({symbol:r.symbol,at:r.at,direction:r.direction,mode:r.mode,
+   checkedBps:round(r.slip),signalBps:round(r.signalSlip),netUSD:round(r.net)}))};
+}
+
+// Hold exits, adds and funding proportional to participating size. Compare each policy
+// with the simulated 1s market fallback, never with a different set of signals.
+export function executionReport(journal,traces=[]){
+ const rows=closedRows(journal),matched=new Map(rows.map(r=>[r.key,r])),paired=[],excluded={};
+ let pending=0,valid=0;
+ const exclude=k=>{excluded[k]=(excluded[k]||0)+1};
+ for(const a of traces){
+  if(a.error){exclude(a.error);continue}
+  valid++;
+  const r=matched.get(a.key);
+  if(!r){pending++;continue}
+  if(!positive(r.sentAt)||Math.abs(r.sentAt-a.at)>100||Math.abs(r.qty-a.qty)>a.step*1e-5||
+     Math.abs(r.checked-a.checked)>a.tick*1e-5){exclude('MISMATCH');continue}
+  paired.push({a,r});
+ }
+ const variants=policies.map(policy=>{
+  let full=0,partial=0,missed=0,maker=0,price=0,fees=0,missedWin=0,avoidedLoss=0,participation=0;
+  for(const {a,r} of paired){
+   const base=a.results[BASE],v=a.results[policy.id],f=v.fraction;
+   if(f===1)full++;else if(f>0)partial++;else missed++;
+   participation+=f;
+   maker+=a.views.find(x=>x.ms===policy.ms).makerPct;
+   price+=base.priceCost*f-v.priceCost;
+   fees+=base.fee*f-v.fee;
+   missedWin+=Math.max(0,r.net)*(1-f);
+   avoidedLoss+=Math.max(0,-r.net)*(1-f);
+  }
+  return {...policy,full,partial,missed,fillPct:paired.length?round(participation/paired.length*100):null,
+   makerPct:paired.length?round(maker/paired.length):null,priceImprovementUSD:round(price),feeSavingUSD:round(fees),
+   missedWinUSD:round(missedWin),avoidedLossUSD:round(avoidedLoss),
+   deltaUSD:paired.length?round(price+fees+avoidedLoss-missedWin):null};
+ });
+ return {actual:actual(rows),observations:traces.length,valid,pending,excluded,paired:paired.length,
+  pairedNetUSD:round(total(paired,x=>x.r.net)),variants,
+  recent:traces.slice(-15).reverse().map(a=>({symbol:a.symbol,direction:a.direction,at:a.at,error:a.error,
+   views:a.views,crossed:a.crossed}))};
+}
+
+const delay=t=>new Promise(resolve=>{const id=setTimeout(resolve,Math.max(0,t));id.unref?.()});
+const failures=new Set(['LATE','BOOK','DEPTH','ORDER','TAPE','TAPE_TRUNCATED']);
+export class GateEntryQuality{
+ constructor({directory=null,now=Date.now,wait=delay,readBook,readPrints=publicPrints,offset=()=>0}={}){
+  this.file=directory?path.join(directory,ENTRY_FILE):null;
+  this.now=now;this.wait=wait;this.active=new Set();
+  this.readPrints=readPrints;this.error=null;this.revision=0;
+  // A dedicated public client. Do not queue these observations ahead of an executor read.
+  const market=new GateMarketData({timeoutMs:1100,minIntervalMs:90,maxInFlight:3});
+  this.readBook=readBook??(async (symbol,adjust)=>{market.clockOffsetMs=adjust;return market.depthBook(symbol)});
+  this.offset=offset;
+  this.state={version:VERSION,startedAt:now(),traces:[]};
+  if(this.file&&fs.existsSync(this.file)){
+   const s=JSON.parse(fs.readFileSync(this.file,'utf8'));
+   if(s?.version!==VERSION||!positive(s.startedAt)||!Array.isArray(s.traces)||
+      s.traces.some(a=>!a?.key||!okSymbol(a.symbol)||!positive(a.at)||(!a.error&&
+       (!Array.isArray(a.views)||a.views.length!==3||policies.some(p=>!Number.isFinite(a.results?.[p.id]?.fraction))))))fail('STATE');
+   this.state=s;
+  }
+ }
+ record(item){
+  const next={...this.state,traces:[...this.state.traces,item].sort(byTime).slice(-MAX_TRACES)};
+  if(this.file){
+   try{
+    fs.mkdirSync(path.dirname(this.file),{recursive:true});
+    fs.writeFileSync(this.file+'.tmp',JSON.stringify(next));
+    fs.renameSync(this.file+'.tmp',this.file);
+   }catch{this.error='STORAGE';return}
+  }
+  this.state=next;this.revision++;this.error=null;
+ }
+ async observe(e){
+  if(!okSymbol(e?.symbol)||!positive(e.barAt)||!positive(e.at)||!['LONG','SHORT'].includes(e.direction))return;
+  const key=keyOf(e);
+  if(this.active.has(key)||this.state.traces.some(r=>r.key===key))return;
+  const item={key,symbol:e.symbol,direction:e.direction,at:e.at,qty:e.qty,step:e.step,tick:e.tick,checked:e.checked};
+  if(this.active.size>=3){this.record({...item,error:'BUSY'});return}
+  this.active.add(key);
+  try{
+   const offset=Number(this.offset())||0;
+   const frames={};
+   const reads=[0,...WAITS].map(async ms=>{
+    const t=e.at+ms;
+    if(t>this.now())await this.wait(t-this.now());
+    if(this.now()-t>350)fail('LATE');
+    const book=await Promise.resolve().then(()=>this.readBook(e.symbol,offset)).catch(()=>null);
+    frames[ms]=bookAt(book,t);
+   });
+   const done=await Promise.allSettled(reads);
+   const bad=done.find(d=>d.status==='rejected');
+   if(bad)throw bad.reason;
+   const at=e.at+2250;
+   if(this.now()<at)await this.wait(at-this.now());
+   const tape=await Promise.resolve().then(()=>this.readPrints(e.symbol)).catch(()=>null);
+   const prints=parsePrints(tape,e,offset);
+   this.record({...item,...replayEntry(e,frames,prints)});
+  }catch(err){this.record({...item,error:failures.has(err.message)?err.message:'UNAVAILABLE'})}
+  finally{this.active.delete(key)}
+ }
+ status(journal){
+  return {enabled:true,startedAt:this.state.startedAt,asOf:this.now(),error:this.error,collecting:this.active.size,
+   rules:RULES,...executionReport(journal,this.state.traces)};
+ }
+}
