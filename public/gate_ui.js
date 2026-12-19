@@ -99,7 +99,7 @@ export function gateManualTradesHTML(m,{shown=20}={}){
  return `<h4>수동 매매 기록 <small>Gate.io에서 직접 잡은 포지션 · 수수료·펀딩 포함</small></h4>${warn}${stats}${openList}${list}`;
 }
 /** One tapped calendar day by coin (user 2026-12-11 "만들기"): realized PnL, fees and funding from the account book. */
-export function gateDayDetailHTML(d){
+export function gateDayDetailHTML(d,{flows=null}={}){
  if(!d)return '';
  const fin=v=>v!=null&&v!==''&&Number.isFinite(Number(v));
  const money=v=>!fin(v)?'—':`${Number(v)>=0?'+':'−'}$${Math.abs(Number(v)).toFixed(2)}`,cls=v=>Number(v)>0?'paper-profit':Number(v)<0?'paper-loss':'';
@@ -108,10 +108,34 @@ export function gateDayDetailHTML(d){
  if(d.loading)return `<h5 class="copy-sub">${esc(d.date)} 내역 <small>불러오는 중…</small></h5>`;
  if(d.error)return `<h5 class="copy-sub">${esc(d.date)} 내역</h5><p class="live-warn-text">Gate.io 내역을 읽지 못했습니다 (${esc(d.error)})</p>${close}`;
  const list=Array.isArray(d.symbols)?d.symbols:[];
- if(!list.length)return `<h5 class="copy-sub">${esc(d.date)} 내역</h5><p class="empty-small">이 날 Gate.io 선물 계좌에 손익·수수료·펀딩 기록이 없습니다.</p>${close}`;
+ // 그날 입출금 (gate_capital_flows.mjs): its own line, never in the day's total.
+ const dayFlows=(Array.isArray(flows)?flows:[]).filter(r=>fin(r?.at)&&new Date(Number(r.at)+9*3600000).toISOString().slice(0,10)===d.date);
+ const flowLine=dayFlows.length?`<p class="muted">입출금 ${dayFlows.map(r=>`${Number(r.amountUSD)>0?'입금':'출금'} ${money(r.amountUSD)} (${hm(r.at)})`).join(' · ')} · 합계에 넣지 않음</p>`:'';
+ if(!list.length)return `<h5 class="copy-sub">${esc(d.date)} 내역</h5><p class="empty-small">이 날 Gate.io 선물 계좌에 손익·수수료·펀딩 기록이 없습니다.</p>${flowLine}${close}`;
  const sym=v=>esc(String(v??'').replace(/USDT$/,''));
  const rows=list.map(x=>`<li><b>${sym(x.symbol)}</b><span>실현 <b class="${cls(x.realizedUSD)}">${money(x.realizedUSD)}</b>${x.closes?` <small>(${esc(x.closes)}건)</small>`:''}</span><span>수수료 ${money(x.feeUSD)}</span><span>펀딩 ${money(x.fundingUSD)}</span><span class="muted">${hm(x.firstAt)}${x.lastAt&&x.lastAt!==x.firstAt?`~${hm(x.lastAt)}`:''}</span><b class="${cls(x.netUSD)} end">${money(x.netUSD)}</b></li>`).join('');
- return `<h5 class="copy-sub">${esc(d.date)} 내역 <small>Gate.io 선물 계좌 기록 · 코인별 · 합계 <b class="${cls(d.netUSD)}">${money(d.netUSD)}</b></small></h5><ul class="copy-list">${rows}</ul>${close}`;
+ return `<h5 class="copy-sub">${esc(d.date)} 내역 <small>Gate.io 선물 계좌 기록 · 코인별 · 합계 <b class="${cls(d.netUSD)}">${money(d.netUSD)}</b></small></h5><ul class="copy-list">${rows}</ul>${flowLine}${close}`;
+}
+/** Gate 입출금 기록 (Sung 2026-12-19 "출금 기록도 남길 수 있나" / "만들어줘"): deposits and withdrawals of the Gate.io
+ * futures account from its account book (gate_capital_flows.mjs), newest first; never counted as profit or loss. */
+export function gateFlowsHTML(f,{shown=20}={}){
+ if(!f||f.ok===false)return '';
+ const fin=v=>v!=null&&v!==''&&Number.isFinite(Number(v));
+ const amt=v=>!fin(v)?'—':`${Number(v)>=0?'+':'−'}$${Math.abs(Number(v)).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}`;
+ const bal=v=>fin(v)?`$${Number(v).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}`:'';
+ const when=t=>fin(t)?new Date(Number(t)).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'';
+ const sinceTxt=fin(f.since)?new Date(Number(f.since)+9*3600000).toISOString().slice(0,10)+'부터':'';
+ const rows=Array.isArray(f.rows)?f.rows:[],t=f.totals||{};
+ const warn=f.error?`<p class="live-warn-text">Gate.io 입출금 기록을 읽지 못했습니다 (${esc(f.error)})${f.at?' · 마지막으로 읽은 기록을 보여 줍니다':''}</p>`:'';
+ const head=`<h4>입출금 기록 <small>Gate.io 선물 계좌 · ${esc(sinceTxt)} · 손익·수익률·하루 손실에 넣지 않음</small></h4>`;
+ if(!rows.length)return `${head}${warn}<p class="empty-small">${f.at?'아직 입금·출금 기록이 없습니다.':'Gate.io 입출금 기록을 읽는 중입니다.'}</p>`;
+ const stats=`<p class="copy-stamp">입금 <b class="paper-profit">${amt(t.depositUSD)}</b> · 출금 <b class="paper-loss">${amt(t.withdrawUSD)}</b> · 순 <b>${amt(t.netUSD)}</b> · ${esc(t.count??rows.length)}건</p>`;
+ const list=rows.slice(0,shown).map(r=>{
+  const dep=Number(r.amountUSD)>0;
+  return `<li><span class="muted">${when(r.at)}</span><b class="${dep?'paper-profit':'paper-loss'}">${dep?'입금':'출금'}</b><span class="muted">${r.balanceUSD!=null?'이후 잔고 '+bal(r.balanceUSD):''}</span><b class="${dep?'paper-profit':'paper-loss'} end">${amt(r.amountUSD)}</b></li>`;
+ }).join('');
+ const more=(Number(f.total)||rows.length)>shown?`<p class="muted">최근 ${shown}건만 보여 줍니다 · 전체 ${esc(f.total)}건</p>`:'';
+ return `${head}${warn}${stats}<ul class="copy-list">${list}</ul>${more}`;
 }
 const ymShift=(ym,n)=>{const [y,m]=ym.split('-').map(Number),d=new Date(Date.UTC(y,m-1+n,1));return d.toISOString().slice(0,7)};
 const kstMonth=t=>new Date(t+9*3600000).toISOString().slice(0,7);
@@ -147,7 +171,7 @@ const feeNote=t=>{
 };
 
 /** 실계좌 손익 요약 타일 (가상 Gate 손익 요약과 같은 14개 구성·순서·원화 환산). */
-export function gateSummaryHTML(s,{now=Date.now()}={}){
+export function gateSummaryHTML(s,{now=Date.now(),flows=null}={}){
  if(!s)return '<p class="empty-small">Gate.io 단타 상태를 불러오는 중입니다.</p>';
  if(!s.configured||s.mode!=='LIVE'){
   return `<div><span>Gate 단타</span><strong>꺼짐</strong><small>${esc(REFUSED_KO[s.refused]||'SCALP_GATE_MODE=LIVE 필요')}</small></div>`;
@@ -176,9 +200,12 @@ export function gateSummaryHTML(s,{now=Date.now()}={}){
  const fxRate=fin(lf?.rate)&&Number(lf.rate)>0?Number(lf.rate):null;
  const toKrw=v=>fin(v)&&fxRate?Number(v)*fxRate:null;
  const fxNow=lf&&fxRate?`1달러 ${fxRate.toLocaleString('ko-KR')}원${lf.source?` · ${esc(lf.source)}`:''}${fin(lf.at)?` · ${esc(kstShort(lf.at))} 기준`:''}${['open.er-api.com','frankfurter.app'].includes(lf.source)?' (하루 1번 바뀌는 기준 환율)':''}`:'';
+ const fa=flows?.afterTotals??null,wdBack=fin(fa?.withdrawUSD)?Math.abs(Number(fa.withdrawUSD)):0,flowNet=fin(fa?.netUSD)&&Number(fa.count)>0?Number(fa.netUSD):null;
  let startUSD=null,startLabel='';
  if(fin(s.startBalanceUSD)&&Number(s.startBalanceUSD)>0){startUSD=Number(s.startBalanceUSD);startLabel='설정 기준'}
- else if(fin(acctEq)&&totalPnl!==null&&(Number(acctEq)-totalPnl)>0){startUSD=Number(acctEq)-totalPnl;startLabel='현재 잔고 − 총 손익 기준'}
+ // 출금 (gate_capital_flows.mjs, Sung 2026-12-19): money taken out since the record start is added back, so a withdrawal
+ // never shrinks this base (which would inflate the return) nor reads as a loss; a deposit raises it, as before.
+ else if(fin(acctEq)&&totalPnl!==null&&(Number(acctEq)-totalPnl+wdBack)>0){startUSD=Number(acctEq)-totalPnl+wdBack;startLabel=wdBack>0?`현재 잔고 − 총 손익 + 출금 ${usdFmt(wdBack)} 기준`:'현재 잔고 − 총 손익 기준'}
  else if(fin(st.firstCapitalUSD)&&Number(st.firstCapitalUSD)>0){startUSD=Number(st.firstCapitalUSD);startLabel='첫 거래 기준'}
  const realKRW=toKrw(realized),totalKRW=toKrw(totalPnl),avgTradeKRW=toKrw(avgTrade),avgDayKRW=toKrw(avgDay),startKRW=toKrw(startUSD),acctKRW=toKrw(acctEq);
  const pnlPct=totalPnl!==null&&startUSD>0?(totalPnl/startUSD)*100:null;
@@ -186,7 +213,7 @@ export function gateSummaryHTML(s,{now=Date.now()}={}){
  const avgTradeSub=[avgTradeKRW!==null?wonSigned(avgTradeKRW):'',...avgBits].filter(Boolean).join(' · ');
  const avgDaySub=[avgDayKRW!==null?wonSigned(avgDayKRW):'',dayCount>0&&trades>0?`${dayCount}일 기준`:''].filter(Boolean).join(' · ');
  const startSub=startUSD!==null?[startKRW!==null?won(startKRW):'',startLabel].filter(Boolean).join(' · '):'잔고 확인 중';
- const acctSub=[acctKRW!==null?won(acctKRW):'',fin(acctAvail)?`사용 가능 ${usdFmt(acctAvail)}`:(!fin(acctEq)?'잔고 확인 중':'')].filter(Boolean).join(' · ');
+ const acctSub=[acctKRW!==null?won(acctKRW):'',fin(acctAvail)?`사용 가능 ${usdFmt(acctAvail)}`:(!fin(acctEq)?'잔고 확인 중':''),flowNet!==null?`입출금 ${money(flowNet)} 포함`:''].filter(Boolean).join(' · ');
  let maxDdUSD=fin(st.maxDrawdownUSD)?Number(st.maxDrawdownUSD):null;
  let peakAtDd=fin(st.maxDrawdownPeakUSD)?Number(st.maxDrawdownPeakUSD):0;
  if(maxDdUSD===null&&closed.length){
@@ -270,7 +297,7 @@ export function gatePositionsHTML(s){
 
 if(typeof document!=='undefined'&&document.getElementById('livegate')){
  const $=id=>document.getElementById(id);
- let busy=false,last=null,actionBusy=false,tradeCtrl=null,lastDaily=null,glPage=0;
+ let busy=false,last=null,actionBusy=false,tradeCtrl=null,lastDaily=null,lastFlows=null,glPage=0;
  const visible=()=>location.hash==='#livegate'&&!document.hidden;
  const fail=e=>{const el=$('gateError');if(el){el.hidden=false;el.textContent='Gate.io 요청 실패: '+e.message}};
  async function load(){
@@ -290,6 +317,10 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
    if(tradeCtrl&&window.__signalLabPendingRealOrder){const pending=window.__signalLabPendingRealOrder;window.__signalLabPendingRealOrder=null;setTimeout(()=>tradeCtrl.prefill(pending),40)}
    const dp=await fetch('/api/real/gate/daily-pnl',{cache:'no-store',signal:AbortSignal.timeout(12000)}).then(x=>x.ok?x.json():null).catch(()=>null);
    lastDaily=dp;renderDaily();
+   const cf=await fetch('/api/real/gate/capital-flows',{cache:'no-store',signal:AbortSignal.timeout(12000)}).then(x=>x.ok?x.json():null).catch(()=>null);
+   lastFlows=cf;const cfHtml=gateFlowsHTML(cf),cfEl=$('gateFlows');
+   if(cfEl){cfEl.hidden=!cfHtml;if(cfEl.dataset.html!==cfHtml){cfEl.innerHTML=cfHtml;cfEl.dataset.html=cfHtml}}
+   const sumEl=$('gateSummary');if(sumEl&&last&&!sumEl.contains(document.activeElement))sumEl.innerHTML=gateSummaryHTML(last,{flows:lastFlows});
    const mt=await fetch('/api/real/gate/manual-trades',{cache:'no-store',signal:AbortSignal.timeout(12000)}).then(x=>x.ok?x.json():null).catch(()=>null);
    const mtHtml=gateManualTradesHTML(mt),mtEl=$('gateManualTrades');
    if(mtEl){mtEl.hidden=!mtHtml;if(mtEl.dataset.html!==mtHtml){mtEl.innerHTML=mtHtml;mtEl.dataset.html=mtHtml}}
@@ -307,7 +338,7 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
    const j=await r.json().catch(()=>({}));
    d=r.ok&&j.ok!==false?j:{date,error:j.error||'HTTP_'+r.status};
   }catch(e){d={date,error:e?.name==='TimeoutError'?'TIMEOUT':'NETWORK'}}
-  if(id===dayReq){el.innerHTML=gateDayDetailHTML(d);el.scrollIntoView?.({block:'nearest',behavior:'smooth'})}
+  if(id===dayReq){el.innerHTML=gateDayDetailHTML(d,{flows:lastFlows?.rows});el.scrollIntoView?.({block:'nearest',behavior:'smooth'})}
  }
  function renderDaily(){
   const html=gateDailyHTML(lastDaily),el=$('gateDaily'),wrap=$('gateDailyWrap'),split=$('gateSplit');
@@ -328,7 +359,7 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
  function render(s){
   if($('navGateMode'))$('navGateMode').textContent=gateNavBadge(s);
   const sum=$('gateSummary');
-  if(sum&&!sum.contains(document.activeElement))sum.innerHTML=gateSummaryHTML(s);
+  if(sum&&!sum.contains(document.activeElement))sum.innerHTML=gateSummaryHTML(s,{flows:lastFlows});
   showDirection($('gateLiveDirection'),s?.configured&&s.mode==='LIVE'?s.directionPreference:null);
   const head=$('gateHead');
   if(head&&!head.contains(document.activeElement))head.innerHTML=gateHeadHTML(s);

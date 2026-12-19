@@ -6,6 +6,7 @@ import {patternInsights} from './live_review.mjs';
 import {buildReport,pushReport} from './reports_push.mjs';
 import {createDailyPnl,createPositionCloseWatcher} from './daily_pnl.mjs';
 import {gateDailyRead,gateIncomeRows,gateDayBreakdown,GATE_CLOSE_EVENTS} from './gate_daily_pnl.mjs';
+import {createGateCapitalFlows,GATE_CAPITAL_FLOWS_SINCE} from './gate_capital_flows.mjs';
 import {GateManualLedger} from './gate_manual_ledger.mjs';
 import {buildBingxMarketList,REAL_CHART_INTERVALS} from './real_manual_trade.mjs';
 import {ScalpExecutor,scalpLiveExecConfig} from './scalp_executor.mjs';
@@ -395,6 +396,7 @@ const SCALP_GATE_EXEC=scalpGateExecConfig(process.env);
 const gateDayCache=new Map();
 let gateTickerStream=null,gateKlineStream=null,gateSummaryLast=null;
 let scalpGateExec=null,gateTrailing=null,gateLive=null,gateManual=null,gateDailyPnl=null,gateCloseWatch=null,gateManualLedger=null;
+let gateCapitalFlows=null;
 // 포지션 모두 종료 (user 2026-12-18 19:16 "진행"; 20:07 "4분으로 하고 적용이 안된 것 같은데?"): fed by every SUCCESSFUL Gate.io
 // position read (readGatePositions, ~every 5 s; a failed read throws there and never gets here) and by the :00 summary, so
 // a position that opens and closes between two :00 summaries is still seen and its close told. readAt orders the reads
@@ -501,6 +503,13 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    gateDailyPnl=createDailyPnl({read:gateDailyRead(gateTrade),resetAt:SCALP_GATE_EXEC.historyResetAt??null,log:(...a)=>console.warn('[GATE_PNL]',...a)});
    gateDailyPnl.start();
    gateCloseWatch=createPositionCloseWatcher({onClose:at=>{gateDailyPnl.afterClose(at)}});
+   // Gate 입출금 기록 (gate_capital_flows.mjs, Sung 2026-12-19 "출금 기록도 남길 수 있나" / "만들어줘"): the account book's
+   // deposit / withdrawal rows, read in the background every 5 min, listed on the Gate page and told once on the trade
+   // Telegram. Read-only; nothing that trades reads it (the scalp's size and day stop keep their own balance reads).
+   {const flowSince=Date.parse(String(process.env.GATE_FLOWS_SINCE||'').trim());
+    gateCapitalFlows=createGateCapitalFlows({tradeClient:gateTrade,directory:storage.dir,since:Number.isFinite(flowSince)?flowSince:GATE_CAPITAL_FLOWS_SINCE,
+     notify:process.env.GATE_FLOW_ALERTS==='off'?null:text=>sendTradeTelegram(text),log:(...a)=>console.warn(...a)});
+    gateCapitalFlows.start();}
    // Gate 트레일링 is gone (user 2026-12-12 "수동은 내가 알아서 tp sl 추매 다 할테니까 수동은 절대 건들지마"): nothing
    // on the server acts on a manual Gate.io position or its orders. The old trailing file is left as it is, and the stops it
    // placed on manual positions are not cancelled either (they are on the user's positions now, the user's to keep or cancel).
@@ -720,6 +729,7 @@ function haltAllTrading(reason='MANUAL'){
    if(gateDailyPnl&&scalpGateExec)await accountAlerts.checkGateDailyReport({
     scalpClosed:scalpGateExec.store.closed,manualClosed:gateManualLedger?.store.closed??[],
     daily:gateDailyPnl.status(),refresh:when=>gateDailyPnl.afterClose(when),
+    flowsByDay:gateCapitalFlows?.status({limit:0})?.byDay??null,
    });
   }catch(e){console.warn('[ALERTS GATE DAILY]',e.message)}
   finally{dailyBusy=false}
@@ -1613,6 +1623,7 @@ async function uploadReport(force=false){
   try{report.bingxRetire=bingxRetireSummary(storage.dir)}catch(e){console.warn('[REPORTS] bingxRetire',e.message)}
   report.newsTranslation={provider:NEWS_PROVIDER.providerId,translated:state.newsTranslation?.done??null,total:state.newsTranslation?.total??null};
   try{report.scalpGate=await gateScalpReport(gateExport?.summary??null)}catch(e){console.warn('[REPORTS] scalpGate',e.message)}
+  if(gateCapitalFlows){try{const f=gateCapitalFlows.status({limit:30,after:SCALP_GATE_EXEC.historyResetAt??null});report.gateCapitalFlows={since:f.since,at:f.at,error:f.error,total:f.total,totals:f.totals,afterTotals:f.afterTotals??null,rows:f.rows}}catch(e){console.warn('[REPORTS] gateCapitalFlows',e.message)}}
   if(longBacktest)report.longBacktest=longBacktest.status();
   if(longStudy)report.longStudy=longStudy.status();
   if(gatePaper)report.gatePaper=gatePaper.status();
@@ -2873,6 +2884,11 @@ const server=http.createServer(async(req,res)=>{
   if(pathname==='/api/real/gate/daily-pnl'&&req.method==='GET'){
    if(!gateDailyPnl)return response(res,404,{error:'GATE_PNL_UNAVAILABLE',message:'Gate.io 실계좌(SCALP_GATE_MODE=LIVE)가 설정되어 있지 않습니다'});
    return response(res,200,{ok:true,daily:gateDailyPnl.status(),costs:gateDailyPnl.costSummary()});
+  }
+  // Gate 입출금 기록: the cached list only (read in the background); read-only.
+  if(pathname==='/api/real/gate/capital-flows'&&req.method==='GET'){
+   if(!gateCapitalFlows)return response(res,404,{error:'GATE_FLOWS_UNAVAILABLE',message:'Gate.io 실계좌(SCALP_GATE_MODE=LIVE)가 설정되어 있지 않습니다'});
+   return response(res,200,{ok:true,...gateCapitalFlows.status({after:SCALP_GATE_EXEC.historyResetAt??null})});
   }
   // Gate 달력 하루 내역 (user 2026-12-11 "만들기"): one KST day of the account book by coin, read-only, cached a minute
   // (an older day ten minutes) so repeated taps do not read Gate.io again.
