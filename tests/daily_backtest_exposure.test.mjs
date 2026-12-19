@@ -428,3 +428,24 @@ test('compound (Gate 가상, user 2026-12-16 "복리로 바꿔"): the next entry
   near(got.budgetUSD, b.budgetUSD, 'resumed size');
   near(got.net, b.net, 'resumed net');
 });
+
+test('part 6 margin model (rule.margin): sized from the available balance, cut to the room under the total cap, skipped with no room; off = no change', () => {
+  const cfg = {...live(), maxOpen: 10, maxOpenWhenAdding: 0, maxSameSide: 10, steps: [4, 2, 4, 6], capShare: 0.8, maxMarginPct: 20};
+  const C6 = 625, barsBy = {}, signals = [];
+  ['A', 'B', 'C', 'D', 'E', 'F'].forEach((s, i) => { barsBy[s] = flat(T0); signals.push(sig(s, 'LONG', T0 + i * B)); });
+  const go = rule => runExposureReplay(signals, new Map(Object.entries(barsBy)), cfg, {rule, capitalUSD: C6, now: NOW});
+  const plain = go({});
+  assert.equal(plain.rows.length, 6); assert.equal(plain.marginStats, undefined, 'no margin model: as before');
+  const m60 = go({margin: {}});
+  // A LONG ladder = $100 of $625 (16 %); each next one on the available balance (625 − the filled 4/16 of the open ladders).
+  assert.deepEqual(m60.rows.map(r => r.symbol), ['A', 'B', 'C', 'D']);
+  near(m60.rows[1].budgetUSD, 100 * (625 - 25) / 625, 'B on the available balance (less A\'s entry fee)', 0.1);
+  const heldABC = m60.rows.slice(0, 3).reduce((a, r) => a + r.budgetUSD, 0), filled = m60.rows.slice(0, 3).reduce((a, r) => a + r.marginUSD, 0);
+  near(m60.rows[3].budgetUSD, (625 - filled) * 0.6 - heldABC, 'D cut to the room under 60 % of the available balance', 0.5);
+  assert.deepEqual(m60.skipped, {MARGIN_CAP: 2});
+  assert.equal(m60.marginStats.maxOpen, 4); assert.equal(m60.marginStats.shrunk, 1);
+  const m90 = go({margin: {totalPct: 90}});
+  assert.equal(m90.rows.length, 5); assert.equal(m90.marginStats.shrunk, 0);
+  const free = go({margin: {totalPct: 95, minFreePct: 97}});
+  assert.deepEqual(free.skipped, {MARGIN_FREE: 5}, 'under the free-margin floor after the first fill');
+});
