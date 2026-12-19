@@ -95,9 +95,10 @@ export function entryBudget({base,room,score,s,d,c}){
  const factor=Math.min(1,c.capShare*sizeMult*side);
  const riskPerDollar=ladderReserve({totalMarginUSD:10000,leverage:s.lev,finalLineRoePct:c.finalLineRoePct,
   takerRate:fillRate(c,s.market?.asset),reservePct:Math.max(c.reservePct,2*c.slipBps/10000+c.fundingRate)}).riskUSD/10000;
- const raw=Math.max(0,base*c.maxMarginPct/100*factor*c.scale*(c.entryScale?.(s.at)??1));
+ const raw=Math.max(0,base*c.maxMarginPct/100*factor*c.scale*(c.entryScale?.(s.at)??1)*(c.signalScale?.(s)??1));
  const full=Math.min(raw,room,c.coinRiskPct?base*c.coinRiskPct/100/riskPerDollar:Infinity);
- const unit=full/sum(c.steps),units=c.steps.slice(0,c.maxStages??c.steps.length);
+ // A reduced last step must never redistribute its unused budget to earlier orders.
+ const unit=full/(c.unitDivisor??sum(c.steps)),units=c.steps.slice(0,c.maxStages??c.steps.length);
  const total=unit*sum(units);
  return {unit,units,total,grade,risk:total*riskPerDollar,rate:riskPerDollar};
 }
@@ -106,7 +107,10 @@ function configureExit(p,c){
  const full=p.step===p.units.length&&p.step>1;
  const line=full?(c.fullStepFinalLineRoePct||c.finalLineRoePct):c.finalLineRoePct;
  p.stop=avg*(1-d*line/(100*lev));
- p.target=ladderTpPrice({direction:p.direction,avg,takerRate:c.takerRate,tpNetPct:c.tpNetPct,reservePct:c.reservePct});
+ const stage=c.stageExits?.[p.step-1];
+ p.partialPct=stage?.partialPct??c.partialPct;
+ if(stage)p.trail=stage.trailPct;
+ p.target=ladderTpPrice({direction:p.direction,avg,takerRate:c.takerRate,tpNetPct:stage?.tpNetPct??c.tpNetPct,reservePct:c.reservePct});
  p.target=slip(p.target,d,0,asset.tick);
  p.deadline=Math.min(p.at+c.maxHoldMin*60000,full&&c.fullStepMaxHoldMin>0?p.lastTime+c.fullStepMaxHoldMin*60000:Infinity);
  p.level=null;p.zone=false;p.bucket=null;
@@ -123,9 +127,15 @@ function levelAt(p,c,t){
  }else{p.level=p.last*(1-p.d*p.spacing/100);p.zone=false}
 }
 function touches(s,d,x){return d*(s-x)<=0}
-function guardedAdd(p,c,t,j){
+function guardedAdd(p,c,t,j,ms){
  const market=p.market.parent??p.market;
  j=Math.floor((t-market.start)/BAR);
+ // Only the previously closed 5m candle can confirm a fourth order. Require it
+ // to have opened after step 3, including in the minute replay.
+ if(c.confirmFourth&&p.step===3){
+  const open=market.o[j-1],close=market.c[j-1];
+  if(market.start+(j-1)*BAR<p.lastTime+ms||!(open>0&&close>0&&p.d*(close-open)>0))return 'FOURTH';
+ }
  if(c.delayAdverse&&p.step+1>=c.delayMinStep){
   const {o,h,l,c:close,delta}=market;
   const cv=delta?.[j-1];
@@ -251,7 +261,9 @@ export function* historyStream(base,variant={},options={}){
   active.splice(active.indexOf(p),1);
  }
  function open(order,t){
-  const {s,d,j,score}=order,m=s.market,sym=s.symbol;
+  const {d,j,score}=order,m=order.s.market,sym=order.s.symbol;
+  // Copy the candidate so other portfolios see the original leverage and price path.
+  const s=c.leverageCap?{...order.s,lev:Math.min(order.s.lev,c.leverageCap(order.s))}:order.s;
   if(hard||soft||!(equity>0)){day.blocked++;return 'DAY_PAUSE'}
   if(c.entryGate){
    const reason=c.entryGate(t);
@@ -329,10 +341,11 @@ export function* historyStream(base,variant={},options={}){
   if(!profitAtOpen&&p.step<p.units.length){
    levelAt(p,c,t);
    if(touches(bad,d,p.level)&&d*(p.level-p.stop)>0){
-    const gate=blockAdds||guardedAdd(p,c,t,j);
+    const gate=blockAdds||guardedAdd(p,c,t,j,ms);
     if(gate)count(adds,gate);
     else{
-     const parts=p.zone?adjustUnits(p.units,p.step,c.zoneBoost):p.units;
+     // Do not let a zone boost move reserved fourth-step funds ahead of its confirmation.
+     const parts=p.zone&&!c.confirmFourth?adjustUnits(p.units,p.step,c.zoneBoost):p.units;
      const ref=touches(o,d,p.level)?o:p.level;
      const maker=c.makerAdd&&d*(bad-p.level)<-tick&&d*(o-p.level)>0;
      const px=maker?slip(p.level,-d,0,tick):slip(ref,d,c.slipBps,tick);
@@ -357,9 +370,9 @@ export function* historyStream(base,variant={},options={}){
    sell(p,p.qty,crossed?addQuote:p.stop,t+ms,p.step===p.units.length?'FULL_STOP':'STOP');return
   }
   if(profitAtOpen||targetHit&&(!added||d*(close-p.target)>=0)){
-   const qty=gridDown(p.qty*c.partialPct/100,p.asset.lot);
+   const qty=gridDown(p.qty*p.partialPct/100,p.asset.lot);
    const when=profitAtOpen?t:t+ms;
-   if(!c.partialTrail||!(c.partialPct>0&&c.partialPct<100)||qty<p.asset.minQty||p.qty-qty<p.asset.minQty){
+   if(!c.partialTrail||!(p.partialPct>0&&p.partialPct<100)||qty<p.asset.minQty||p.qty-qty<p.asset.minQty){
     sell(p,p.qty,p.target,when,'TP',true);return;
    }
    sell(p,qty,p.target,when,'PARTIAL',true);
