@@ -84,7 +84,7 @@ import {fetchBtcFundingByExchange} from './btc_funding.mjs';
 import {ladderReplayConfig} from './daily_backtest.mjs';
 import {LongBacktestJob} from './long_backtest.mjs';
 import {LongStudyJob,studyStillPending} from './long_study.mjs';
-import {GateHistoryJob} from './gate_history.mjs';
+import {GateHistoryJob,slotWatchExpired} from './gate_history.mjs';
 import {gateRiskReplay} from './gate_risk_replay.mjs';
 import {GatePaperAccount,GATE_PAPER_COMBO_DEFAULT,fetchKrwPerUsd} from './gate_paper.mjs';
 import {GateUniverseShadow} from './gate_universe_shadow.mjs';
@@ -1481,9 +1481,15 @@ if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
   const slotTick=()=>{
    if(!gateSlotStudy?.tick())return;
    reportsDirty=true;
-   const child=gateSlotStudy.child;
-   const timer=setTimeout(()=>{if(gateSlotStudy.child===child)gateSlotStudy.stop()},5*60_000);
-   timer.unref?.();child.once('exit',()=>clearTimeout(timer));
+   const child=gateSlotStudy.child,startedAt=Date.now();
+   if(!child)return;
+   const timer=setInterval(()=>{
+    if(gateSlotStudy.child!==child)return clearInterval(timer);
+    if(slotWatchExpired(startedAt,gateSlotStudy.state.progress,Date.now())){
+     clearInterval(timer);gateSlotStudy.stop();
+    }
+   },30_000);
+   timer.unref?.();child.once('exit',()=>clearInterval(timer));
   };
   setTimeout(()=>{try{slotTick()}catch{console.warn('[GATE_SLOTS] unavailable')}},30_000).unref?.();
   const historyTick=()=>{try{

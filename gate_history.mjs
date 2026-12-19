@@ -251,6 +251,11 @@ export async function collectGateHistory({dir,get=gateReader(),window=historyWin
  return {coverage,manifest,assets};
 }
 
+// Each completed week emits progress. Bound both silence and overall use of the idle study window.
+export function slotWatchExpired(startedAt,progress,now){
+ return now-Math.max(startedAt,progress?.at??startedAt)>=5*60_000||now-startedAt>=45*60_000;
+}
+
 // The server starts a private, low-priority worker. No order or private account object crosses this boundary.
 export class GateHistoryJob{
  constructor({directory,paperSweep=false,kstStudy=false,slotStudy=false,enabled=true,now=Date.now,onDone=()=>{},busy=()=>false,spawnFn=spawn,priority=os.setPriority,
@@ -266,6 +271,11 @@ export class GateHistoryJob{
   const state=this.file&&readCache(this.file);
   this.state=state?.version===HISTORY_VERSION?state:{version:HISTORY_VERSION,status:'NEW',failures:0,window:state?.window??null};
   if(this.state.status==='RUNNING')this.state.status='INTERRUPTED';
+  // The previous five-minute wall clock could kill an actively advancing first pass.
+  // Let just that first interrupted pass retry in the startup window, keeping the failure count.
+  const s=this.state;
+  if(slotStudy&&s.status==='FAILED'&&s.error==='CHILD_EXIT'&&s.failures===1&&
+    s.progress?.done>0&&s.progress.at-s.startedAt>=4*60_000)delete s.nextTry;
  }
  save(){saveCache(this.file,this.state)}
  status(){return this.enabled?{...this.state}:{status:'OFF'}}
