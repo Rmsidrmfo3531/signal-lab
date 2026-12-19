@@ -124,15 +124,17 @@ export function gateFlowsHTML(f,{shown=20}={}){
  const amt=v=>!fin(v)?'—':`${Number(v)>=0?'+':'−'}$${Math.abs(Number(v)).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}`;
  const bal=v=>fin(v)?`$${Number(v).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}`:'';
  const when=t=>fin(t)?new Date(Number(t)).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}):'';
- const sinceTxt=fin(f.since)?new Date(Number(f.since)+9*3600000).toISOString().slice(0,10)+'부터':'';
+ // From the 기준 입금 (Sung 2026-12-19, the ~₩9M deposit) when the server sets one, else from the first day read.
+ const sinceTxt=fin(f.viewFrom)?`${when(f.viewFrom)} 기준 입금부터`:fin(f.since)?new Date(Number(f.since)+9*3600000).toISOString().slice(0,10)+'부터':'';
  const rows=Array.isArray(f.rows)?f.rows:[],t=f.totals||{};
  const warn=f.error?`<p class="live-warn-text">Gate.io 입출금 기록을 읽지 못했습니다 (${esc(f.error)})${f.at?' · 마지막으로 읽은 기록을 보여 줍니다':''}</p>`:'';
  const head=`<h4>입출금 기록 <small>Gate.io 선물 계좌 · ${esc(sinceTxt)} · 손익·수익률·하루 손실에 넣지 않음</small></h4>`;
  if(!rows.length)return `${head}${warn}<p class="empty-small">${f.at?'아직 입금·출금 기록이 없습니다.':'Gate.io 입출금 기록을 읽는 중입니다.'}</p>`;
- const stats=`<p class="copy-stamp">입금 <b class="paper-profit">${amt(t.depositUSD)}</b> · 출금 <b class="paper-loss">${amt(t.withdrawUSD)}</b> · 순 <b>${amt(t.netUSD)}</b> · ${esc(t.count??rows.length)}건</p>`;
+ const base=f.base&&fin(f.base.amountUSD)?`기준 입금 <b>${amt(f.base.amountUSD)}</b> (${when(f.base.at)}) · 이후 `:'';
+ const stats=`<p class="copy-stamp">${base}입금 <b class="paper-profit">${amt(t.depositUSD)}</b> · 출금 <b class="paper-loss">${amt(t.withdrawUSD)}</b> · 순 <b>${amt(t.netUSD)}</b> · ${esc(t.count??rows.length)}건</p>`;
  const list=rows.slice(0,shown).map(r=>{
   const dep=Number(r.amountUSD)>0;
-  return `<li><span class="muted">${when(r.at)}</span><b class="${dep?'paper-profit':'paper-loss'}">${dep?'입금':'출금'}</b><span class="muted">${r.balanceUSD!=null?'이후 잔고 '+bal(r.balanceUSD):''}</span><b class="${dep?'paper-profit':'paper-loss'} end">${amt(r.amountUSD)}</b></li>`;
+  return `<li><span class="muted">${when(r.at)}</span><b class="${dep?'paper-profit':'paper-loss'}">${r.base?'기준 입금':dep?'입금':'출금'}</b><span class="muted">${r.balanceUSD!=null?'이후 잔고 '+bal(r.balanceUSD):''}</span><b class="${dep?'paper-profit':'paper-loss'} end">${amt(r.amountUSD)}</b></li>`;
  }).join('');
  const more=(Number(f.total)||rows.length)>shown?`<p class="muted">최근 ${shown}건만 보여 줍니다 · 전체 ${esc(f.total)}건</p>`:'';
  return `${head}${warn}${stats}<ul class="copy-list">${list}</ul>${more}`;
