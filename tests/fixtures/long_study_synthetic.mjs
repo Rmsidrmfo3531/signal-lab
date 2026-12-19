@@ -12,11 +12,20 @@ function daily(rows5, volMult) {
   }
   return out;
 }
+/** 1m candles from each 5m one: the low first on an up bar (the high first on a down bar), so they rebuild the 5m candle. */
+function minutes(rows5) {
+  const out = [];
+  for (const [t, o, h, l, c, v] of rows5) {
+    const pts = c >= o ? [o, l, l, h, h, c] : [o, h, h, l, l, c];
+    for (let i = 0; i < 5; i++) { const a = pts[i], b = pts[i + 1]; out.push([t + i * 60_000, a, Math.max(a, b), Math.min(a, b), b, v / 5, t + (i + 1) * 60_000 - 1, 0]); }
+  }
+  return out;
+}
 export function fakeStudyBinance({symbols, from, to, seed = 7, settled = [], unknown = [], volMult = s => symbols.length - symbols.indexOf(s)}) {
   const data = new Map();
   symbols.forEach((s, i) => {
     const m5 = synthetic5m(s, from, to, {seed: seed + i});
-    data.set(s, {'5m': m5, '1h': aggregate(m5, '1h'), '4h': aggregate(m5, '4h'), '1d': daily(m5, volMult(s))});
+    data.set(s, {'1m': minutes(m5), '5m': m5, '1h': aggregate(m5, '1h'), '4h': aggregate(m5, '4h'), '1d': daily(m5, volMult(s))});
   });
   const stats = {requests: 0, failed: 0, waits429: 0, weightPauses: 0}, paths = [];
   const get = async p => {

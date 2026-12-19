@@ -7,6 +7,7 @@
 // Sung 2026-12-14 "이런식으로 보유중인 것도 자세하게 알려줘야지" (the testnet 보유 중 card): each paper position is the testnet
 // scalp card (첫 진입가·평균 진입가·현재가·수량·미실현·증거금·실현·추매·익절·다음 추매·진입 이유) plus the last line, and its 전량 청산
 // closes the PAPER position only (/api/gate/paper/close; never the testnet or the real-account close).
+import {bindSlotPair} from './gate_slot_pair_ui.js';
 import {pnlCalendarHTML,scalpPositionCardHTML,pnlSplitSmallHTML} from './live_control.js';
 import {reasonHTML,skipRowHTML,bindReasonTips} from './scalp_reasons.js';
 
@@ -333,7 +334,7 @@ export function shadowComparisonHTML(s,now=Date.now(),{id='C50',page=0,month=nul
 function bindComparison(root){
  let id='C50',page=0,month=null,data=null,activeRequest=null;
  const notice=$('gateCompareNotice'),badge=$('navCompareMode');
- const visible=()=>location.hash==='#gatecompare'&&!document.hidden;
+ const visible=()=>location.hash==='#gatecompare'&&!document.hidden&&!root.hidden;
  const render=()=>{
   const details=root.querySelector('.paper-settings-fold')?.open;
   const current=root.contains(document.activeElement)?document.activeElement:null;
@@ -387,6 +388,11 @@ function bindComparison(root){
   }
  });
  const sync=()=>{if(visible())void load();else cancel()};
+ bindSlotPair(root,()=>{
+  if(root.hidden){notice.hidden=true;badge.textContent='한도'}
+  else badge.textContent=id;
+  sync();
+ });
  window.addEventListener('hashchange',sync);
  document.addEventListener('visibilitychange',sync);
  setInterval(load,15000);
