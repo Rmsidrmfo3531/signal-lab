@@ -7,7 +7,7 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {serialize} from 'node:v8';
 import {gzipSync} from 'node:zlib';
-import {BAR,DAY,GateHistoryJob,HISTORY_VERSION,readCache,saveCache} from '../gate_history.mjs';
+import {BAR,DAY,GateHistoryJob,slotWatchExpired,HISTORY_VERSION,readCache,saveCache} from '../gate_history.mjs';
 import {makePrices} from '../history_signals.mjs';
 import {runHistoryPortfolio} from '../history_portfolio.mjs';
 import {packTape} from '../gate_kst_study.mjs';
@@ -111,4 +111,27 @@ test('a missing tail can use the prior month ranks without changing original dat
  assert.equal(subset.length,81);assert.equal(subset[0].symbol,'BTCUSDT');
  assert.equal(subset.at(-1).symbol,'X199USDT');assert.equal(segments.length,201);
  assert.equal(fs.existsSync(dir),false);
+});
+test('slot replay survives five minutes of progress, stops on silence or the absolute ceiling',()=>{
+ const s=1234,m=60000;
+ assert.equal(slotWatchExpired(s,null,s+5*m),true);
+ assert.equal(slotWatchExpired(s,{at:s+9*m},s+10*m),false);
+ assert.equal(slotWatchExpired(s,{at:s+10*m},s+15*m),true);
+ assert.equal(slotWatchExpired(s,{at:s+44*m},s+45*m),true);
+});
+test('only an advancing first slot worker killed near the old timeout can retry on startup',t=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'gate-slot-retry-'));
+ t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+ for(const slotStudy of [true,false]){
+  const job=new GateHistoryJob({directory,slotStudy});
+  fs.mkdirSync(job.dir,{recursive:true});
+  const m=60_000;
+  Object.assign(job.state,{status:'FAILED',startedAt:1000,error:'CHILD_EXIT',failures:1,nextTry:15*m,progress:{done:175,at:1000+4.8*m}});
+  const read=()=>{job.save();return new GateHistoryJob({directory,slotStudy}).state};
+  assert.equal(read().nextTry,slotStudy?undefined:15*m);
+  assert.equal(read().failures,1);
+  job.state.error='SLOT_CACHE_INCOMPLETE';assert.equal(read().nextTry,15*m);
+  job.state.error='CHILD_EXIT';job.state.failures=2;assert.equal(read().nextTry,15*m);
+  job.state.failures=1;job.state.progress=null;assert.equal(read().nextTry,15*m);
+ }
 });
