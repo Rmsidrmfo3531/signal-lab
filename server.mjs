@@ -88,7 +88,9 @@ import {LongStudyJob,studyStillPending} from './long_study.mjs';
 import {GateHistoryJob,slotWatchExpired} from './gate_history.mjs';
 import {gateRiskReplay} from './gate_risk_replay.mjs';
 import {GatePaperAccount,GATE_PAPER_COMBO_DEFAULT,fetchKrwPerUsd} from './gate_paper.mjs';
+import {GateSlotPair} from './gate_slot_pair.mjs';
 import {GateUniverseShadow} from './gate_universe_shadow.mjs';
+import {BtcFollowPaper,btcFollowPaperConfig} from './btc_follow_paper.mjs';
 import {GATE_UNIVERSE_SHADOW_FILE,shadowRules} from './gate_universe_shadow.mjs';
 import {GateMarketData} from './gateio_market.mjs';
 import {MemoryMonitor,approxJsonBytes,sweepExpiredEntries} from './memory_monitor.mjs';
@@ -1392,6 +1394,56 @@ if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
   },{periodMs:60000,offsetMs:1500,enabled:ALIGNED_SCHEDULE});
  }
 }
+// Separate forward comparison. Copy only the paper signal feed and public market inputs.
+// Its websocket, checkpoints and add observations do not change the original account.
+const pairEnabled=!!gatePaper&&process.env.GATE_SLOT_PAIR!=='off';
+let gateSlotPair=null,pairError=null,pairStream=null;
+function slotPairSnapshot(){
+ if(!pairEnabled)return {enabled:false};
+ return {...(gateSlotPair?.status()??{enabled:true,ready:false}),stream:pairStream?.state??'OFF',
+  sourceAt:gatePaper.state.lastRunAt??null,sourceError:Boolean(gatePaper.state.error),error:pairError};
+}
+if(pairEnabled){
+ try{
+  gateSlotPair=new GateSlotPair({directory:storage.dir});
+  pairStream=new GateTickerStream({enabled:gateTickerStreamEnabled()&&process.env.GATE_PAPER_TICKERS!=='off'});
+  const inputs=new GatePaperAccount({config:()=>SCALP_GATE_EXEC,addInputs:gatePaper.addInputs,
+   market:{get rawContracts(){return venueQuotes.clients.GATEIO.rawContracts}},
+   isBusy:()=>gatePaper.running||gatePaper.isBusy()});
+  inputs.state.liveAdds={from:0};
+  const tickPair=()=>{
+   if(updateJob.active||shuttingDown)return;
+   try{
+    const now=Date.now(),source=gatePaper.state;
+    const rates=new Map(),marks=new Map();
+    if(pairStream.openedAt)for(const [key,m] of pairStream.marks)marks.set(key.replace(/_USDT$/,'USDT'),{mark:m.mark,at:m.at});
+    for(const s of gateSlotPair.watched())rates.set(s,inputs.market.rawContracts?.get(s)?.taker_fee_rate);
+    const ready=gatePaper.bars&&!gatePaper.running&&!source.error;
+    gateSlotPair.tick({now,config:SCALP_GATE_EXEC,capitalKRW:source.capitalKRW,fx:source.fxLive?.rate??source.fx?.rate,
+     signals:ready?source.signals:[],bars:gatePaper.bars??new Map(),marks,rates,addLog:inputs.addInputs?inputs.state.addLog:null});
+    const watch=gateSlotPair.watched();
+    if(watch.length||pairStream.contracts.size)pairStream.setContracts(watch);
+    pairError=null;
+    if(!inputs.gathering&&inputs.addInputs){
+     inputs.state.cut={at:now};
+     // For a shared symbol, gather only once and keep the side nearest an add for the CVD check.
+     const held=new Map();
+     const distance=p=>p.nextAddPrice>0?Math.abs(1-p.currentPrice/p.nextAddPrice):Infinity;
+     for(const p of gateSlotPair.positions()){
+      if(p.runner||!p.nextAddPrice)continue;
+      const k=p.symbol+'|'+p.direction,old=held.get(k);
+      if(!old||distance(p)<distance(old))held.set(k,p);
+     }
+     inputs.state.result={positions:[...held.values()]};
+     void inputs.gatherAddInputs(now).catch(e=>console.warn('[GATE_PAIR] add inputs',e.message));
+    }
+   }catch(e){if(!pairError)console.warn('[GATE_PAIR]',e.message);pairError='CHECK_FAILED'}
+  };
+  setInterval(tickPair,5000).unref?.();
+  process.once('exit',()=>pairStream.stop());
+ }catch(e){pairError='INIT_FAILED';console.warn('[GATE_PAIR] init',e.message)}
+}
+
 let gateUniverseShadow=null,shadowError=null;
 const shadowEnabled=!!gatePaper&&['on','true','1','yes'].includes(String(process.env.GATE_UNIVERSE_SHADOW??'on').trim().toLowerCase());
 function shadowSnapshot(historyBook=null){
@@ -1445,6 +1497,30 @@ if(shadowEnabled){
  },15_000).unref?.();
  setTimeout(()=>void startShadow(),8_000).unref?.();
 }
+// 가상 - 알트 추종 (Sung 2026-12-19 "비트코인이 반등하면 다른 종목들도 거의 오르는데 이것에 대한 눌림롱을 진행하고 싶어 물론
+// 하락할 때는 반등숏을 하고 싶고", "한 번 테스트해보고 싶어 가상매매에 일단"): its own paper ledger (btc_follow_paper.mjs) on Gate
+// public klines and tickers through its own rate-limited client. No key, no order client, no hook into the live scalp, 가상 - Gate
+// or the shadow runner; its Telegram texts say 🧲 [가상 알트추종] … 실제 주문 없음. Off: BTC_FOLLOW_PAPER=off
+// (Telegram alone: BTC_FOLLOW_PAPER_TELEGRAM=off). Report: latest.json btcFollowPaper.
+const BTC_FOLLOW_CFG=btcFollowPaperConfig(process.env);
+let btcFollowPaper=null;
+if(BTC_FOLLOW_CFG.enabled){
+ try{
+  const market=new GateMarketData({minIntervalMs:250,maxInFlight:1,timeoutMs:6000,bookCacheMs:0});
+  btcFollowPaper=new BtcFollowPaper({directory:storage.dir,market:{klines:(s,i,l)=>market.klines(s,i,l,{priority:false}),tickers:()=>market.tickers()},
+   alts:BTC_FOLLOW_CFG.alts,maxOpen:BTC_FOLLOW_CFG.maxOpen,notionalMult:BTC_FOLLOW_CFG.notionalMult,
+   notify:BTC_FOLLOW_CFG.telegram?text=>sendTradeTelegram(text,TELEGRAM_PRIORITY.NORMAL):null,log:(...a)=>console.warn(...a)});
+  const liveBusy=()=>Boolean(scalpGateExec?.scanning||updateJob?.active);
+  const followScan=(tries=0)=>{if(liveBusy()&&tries<8){setTimeout(()=>followScan(tries+1),15_000).unref?.();return}
+   void btcFollowPaper.scan().then(r=>{if(r?.events)reportsDirty=true}).catch(e=>console.warn('[BTC_FOLLOW] scan',e?.message))};
+  // a minute after each 1H close (the 1H candle is closed on Gate by then)
+  scheduleAligned(()=>followScan(),{periodMs:3_600_000,offsetMs:60_000});
+  let followChecking=false;
+  setInterval(()=>{if(followChecking||!btcFollowPaper.state.positions.length)return;followChecking=true;
+   void btcFollowPaper.check().then(r=>{if(r?.closed)reportsDirty=true}).catch(e=>console.warn('[BTC_FOLLOW] check',e?.message)).finally(()=>{followChecking=false})},10_000).unref?.();
+ }catch(e){console.warn('[BTC_FOLLOW] init',e?.message)}
+}
+const btcFollowSnapshot=()=>btcFollowPaper?btcFollowPaper.status():{ok:false,enabled:BTC_FOLLOW_CFG.enabled,reason:BTC_FOLLOW_CFG.enabled?'INIT_FAILED':'BTC_FOLLOW_PAPER_OFF'};
 let gateHistory=null,gatePaperSweep=null,gateKstStudy=null,gateSlotStudy=null;
 /** The multi-year study still has work to do: on, not done, not given up after its tries. */
 function longStudyPending(){try{return studyStillPending(longStudy?.status?.())}catch{return false}}
@@ -1551,7 +1627,9 @@ async function uploadReport(force=false){
   if(longBacktest)report.longBacktest=longBacktest.status();
   if(longStudy)report.longStudy=longStudy.status();
   if(gatePaper)report.gatePaper=gatePaper.status();
+  if(pairEnabled)report.gateSlotPair=slotPairSnapshot();
   if(shadowEnabled)report.gateUniverseShadow=shadowSnapshot();
+  try{const f=btcFollowSnapshot();report.btcFollowPaper=f.ok?{...f,recent:f.recent.slice(0,50)}:f}catch(e){console.warn('[REPORTS] btcFollowPaper',e.message)}
   if(gatePaperTickers)report.gatePaperTickers=gatePaperTickers.status();
   if(gateHistory){
    report.gateHistory=gateHistory.status();
@@ -2752,6 +2830,18 @@ const server=http.createServer(async(req,res)=>{
    const st=await scalpGateExec.liveStatus();
    const fxLive=liveFxForGate();
    return response(res,200,{...st,configured:true,fxLive});
+  }
+  if(pathname==='/api/shadow/gate/slots'&&req.method==='GET')return response(res,200,slotPairSnapshot());
+  if(pathname==='/api/paper/btc-follow'&&req.method==='GET'){
+   return response(res,200,btcFollowSnapshot());
+  }
+  if(pathname==='/api/paper/btc-follow/close'&&req.method==='POST'){
+   const body=await bodyJson(req);
+   if(body?.confirm!=='CLOSE_BTC_FOLLOW_PAPER')return response(res,400,{error:'CONFIRM_REQUIRED'});
+   if(!btcFollowPaper)return response(res,409,{error:'BTC_FOLLOW_PAPER_OFF'});
+   const r=await btcFollowPaper.closeManual(String(body.key||''));
+   if(r.ok)reportsDirty=true;
+   return response(res,r.ok?200:404,r);
   }
   if(pathname==='/api/shadow/gate/universe'&&req.method==='GET'){
    return response(res,200,shadowSnapshot(url.searchParams.get('book')));

@@ -23,7 +23,7 @@ test('the paper page reads /api/gate/paper and its only write is the paper 전�
  assert.equal([...ui.matchAll(/method\s*:/g)].length,1);
  assert.match(ui,/fetch\('\/api\/gate\/paper\/close',\{method:'POST'[^]*?confirm:'CLOSE_GATE_PAPER'/);
  assert.doesNotMatch(ui,/\/api\/(?:real|scalp|live|gate\/(?!paper))|data-testnet-close|apiKey|secret/i);
- const section=html.slice(html.indexOf('<section id="gatepaper"'),html.indexOf('<section id="orderflow"'));
+ const section=html.slice(html.indexOf('<section id="gatepaper"'),html.indexOf('<section id="gatecompare"'));
  assert.ok(section.length>100);
  assert.doesNotMatch(section,/<button|<input|<form/);
 });
@@ -214,5 +214,9 @@ test('가상 비교 has its own panel immediately after 가상 - Gate in both na
  const paper=html.indexOf('<section id="gatepaper"'),comparison=html.indexOf('<section id="gatecompare"');
  assert.ok(comparison>paper);
  assert.doesNotMatch(html.slice(paper,comparison),/gateUniverseComparison/);
- assert.match(html.slice(comparison,html.indexOf('<section id="orderflow"')),/id="gateUniverseComparison"/);
+ const compare=html.slice(comparison,html.indexOf('<section id="orderflow"'));
+ assert.match(compare,/id="gateUniverseComparison"/);
+ assert.match(compare,/id="gateSlotPair"/);
+ assert.doesNotMatch(compare,/<input|<form|onclick=|type="submit"/);
+ assert.deepEqual(Array.from(compare.matchAll(/<button[^>]*>/g),m=>m[0].match(/type="button".*?aria-controls="(\w+)"/)?.[1]),['gateSlotPair','gateUniverseComparison']);
 });
