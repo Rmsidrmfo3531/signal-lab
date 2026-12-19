@@ -5,7 +5,8 @@ import {deserialize} from 'node:v8';
 import {gunzipSync} from 'node:zlib';
 import {DAY,readCache,saveCache,historyPages,readPage,HISTORY_VERSION} from '../gate_history.mjs';
 import {KRW_PER_USDT} from '../gate_paper_sweep.mjs';
-import {restoreTape} from '../gate_kst_study.mjs';
+import {extendedMarket} from '../gate_kst_data.mjs';
+import {restoreTape,packSignal} from '../gate_kst_study.mjs';
 import {matchedMinuteTape} from '../history_study.mjs';
 import {slotBatch,selectSlots,CAPITAL} from '../gate_slot_study.mjs';
 
@@ -33,6 +34,22 @@ async function run(){
  const report=readCache(file('study.json'))??{version:HISTORY_VERSION,schema:2,venue:'GATEIO',window:w,
   config,capital:CAPITAL,krwPerUsdt:KRW_PER_USDT,coverage:{},rows:[],complete:false};
  if(report.window.from!==w.from||report.window.to!==w.to)throw Error('SLOT_WINDOW');
+ // A restart can interrupt the much wider market study after price collection.
+ // Reconstruct only a small missing tail from its already downloaded monthly pages.
+ let reader;
+ async function wide(from,to,stats){
+  if(fs.existsSync(path.join(source,'wide-'+from+'.bin.gz')))return load('wide',from,to);
+  if(from<w.from+343*DAY)throw Error('SLOT_CACHE_INCOMPLETE');
+  if(!reader){
+   const input=readCache(path.join(cache,'paper-sweep-v1','input.json'))??readCache(path.join(source,'input.json'));
+   const manifest=readCache(path.join(cache,'universe.json')),assets=readCache(path.join(cache,'contracts.json'));
+   if(!input?.detect||manifest.window.from!==w.from||manifest.window.to!==w.to)throw Error('SLOT_CONTEXT');
+   reader=extendedMarket({cache,dir:source,manifest,assets,cacheOnly:true,config,detect:input.detect,
+    guard(){if(paused())throw Object.assign(Error('PAUSED'),{code:'PAUSED'})}});
+  }
+  stats.rebuiltDays=(stats.rebuiltDays||0)+(to-from)/DAY;
+  return restoreTape(await reader.tape(from,to,true,packSignal,200));
+ }
  async function batch(prefix,groups){
   const phase='SLOTS_'+prefix.toUpperCase();
   if(report.coverage[prefix])return;
@@ -41,7 +58,7 @@ async function run(){
   for(let from=w.from;from<w.to;from+=7*DAY){
    if(paused())throw Object.assign(Error('PAUSED'),{code:'PAUSED'});
    const to=Math.min(w.to,from+7*DAY);
-   const tape=load(prefix==='wide'?'wide':'base',from,to);
+   const tape=prefix==='wide'?await wide(from,to,stats):load('base',from,to);
    stats.signals+=tape.events.length;
    let pair;
    if(prefix==='minute'){

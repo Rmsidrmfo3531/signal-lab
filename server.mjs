@@ -908,7 +908,7 @@ function haltAllTrading(reason='MANUAL'){
   onDone:()=>{try{reportsDirty=true}catch{}},
   log:(...a)=>console.log('[LONG_STUDY]',...a),
  });
- const studyTick=()=>{try{const r=longStudy.tick();if(r.started)reportsDirty=true}catch(e){console.warn('[LONG_STUDY]',e?.message||'ERROR')}};
+ const studyTick=()=>{try{if(gateSlotStudy?.child)return;const r=longStudy.tick();if(r.started)reportsDirty=true}catch(e){console.warn('[LONG_STUDY]',e?.message||'ERROR')}};
  setTimeout(studyTick,8*60_000).unref?.();
  setInterval(studyTick,60_000).unref?.();
  process.once('exit',()=>{try{longStudy?.stop()}catch{}});
@@ -1465,17 +1465,31 @@ if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
   // The cache-only replay runs once, never concurrently with another historical worker.
   if(gateKstStudy&&process.env.GATE_SLOT_STUDY!=='off')gateSlotStudy=new GateHistoryJob({
    directory:storage.dir,slotStudy:true,script:path.join(__dirname,'scripts','gate-slots.mjs'),
-   busy:()=>gateKstStudy.busy()||Boolean(gateKstStudy.child)||!gateKstStudy.paperWindow||
-    !fs.existsSync(path.join(gateKstStudy.dir,'wide-'+(gateKstStudy.paperWindow.from+364*86400000)+'.bin.gz')),
+   busy:()=>longBacktest?.status?.().status==='RUNNING'||Boolean(longStudy?.child)||Boolean(gateKstStudy.child)||
+    gatePaperSweep.state.status!=='DONE'||!gateKstStudy.paperWindow||
+    !fs.existsSync(path.join(gateKstStudy.dir,'wide-'+(gateKstStudy.paperWindow.from+336*86400000)+'.bin.gz')),
    onDone:()=>{
     reportsDirty=true;
-    if(gateSlotStudy.state.status==='DONE'&&reportsHour&&!reportsBusy)void uploadReport();
+    if(['DONE','FAILED'].includes(gateSlotStudy.state.status)){
+     if(reportsBusy)setTimeout(()=>{reportsDirty=true;void uploadReport()},30_000).unref?.();
+     else if(reportsHour)void uploadReport();
+    }
    },
   });
+  // Use an idle startup interval for this bounded local pass. Never pause a running long study.
+  // A stuck replay must not hold up that study indefinitely.
+  const slotTick=()=>{
+   if(!gateSlotStudy?.tick())return;
+   reportsDirty=true;
+   const child=gateSlotStudy.child;
+   const timer=setTimeout(()=>{if(gateSlotStudy.child===child)gateSlotStudy.stop()},5*60_000);
+   timer.unref?.();child.once('exit',()=>clearTimeout(timer));
+  };
+  setTimeout(()=>{try{slotTick()}catch{console.warn('[GATE_SLOTS] unavailable')}},30_000).unref?.();
   const historyTick=()=>{try{
    if(gateHistory.tick())reportsDirty=true;
    if(gatePaperSweep.tick())reportsDirty=true;
-   if(gateSlotStudy?.tick())reportsDirty=true;
+   slotTick();
    if(!gateSlotStudy?.child&&gateKstStudy?.tick())reportsDirty=true;
   }catch{console.warn('[GATE_HISTORY] unavailable')}};
   setTimeout(historyTick,90_000).unref?.();

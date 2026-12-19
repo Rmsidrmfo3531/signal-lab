@@ -26,11 +26,19 @@ export function expandedRanks(cache,assets,manifest){
  return {months,daily};
 }
 const order=(a,b)=>a.at-b.at||a.rank-b.rank||a.symbol.localeCompare(b.symbol);
-export function extendedMarket({cache,dir,assets,manifest,guard,notify,config,detect}){
+// Narrow the symbols to read, keeping original segment boundaries, reference months and rank numbers.
+export function rankedSegments(manifest,from,to,ceiling){
+ const symbols=new Set(['BTCUSDT']);
+ for(const m of manifest.months)if(m.from<to&&m.to>from){
+  for(const s of m.symbols.slice(120,ceiling))symbols.add(s);
+ }
+ return manifest.segments.filter(x=>symbols.has(x.symbol)&&x.from<to&&x.to>from);
+}
+export function extendedMarket({cache,dir,assets,manifest,guard,notify,config,detect,cacheOnly=false}){
  const {months}=expandedRanks(cache,assets,manifest);
  const original=gateSource({dir:cache,assets,manifest,get:async()=>{throw Error('CACHE_ONLY')}});
- const files=path.join(dir,'bars'),store=historyCache(files,{maxMiB:1850});
- const get=gateReader();get.archive=archiveReader();
+ const files=path.join(dir,'bars'),store=cacheOnly?null:historyCache(files,{maxMiB:1850});
+ const get=cacheOnly?null:gateReader();if(get)get.archive=archiveReader();
  const by=new Map(assets.map(a=>[a.symbol,a]));
  const extra=historySegments(months.map(m=>({...m,symbols:['BTCUSDT',...m.symbols.slice(120)]})));
  const originals=new Map(),spans=new Map();
@@ -43,7 +51,7 @@ export function extendedMarket({cache,dir,assets,manifest,guard,notify,config,de
   span.to=Math.max(span.to,s.to);spans.set(s.symbol,span);
  }
  let completed=0,reused=0,empty=0;
- const stats=()=>({completed,reused,empty,archive:{...get.archive.stats}});
+ const stats=()=>({completed,reused,empty,archive:{...get?.archive?.stats}});
  const present=(sym,a,b)=>originals.get(sym)?.find(s=>s.start<=a&&s.end>=b);
  // Additional 5m pages are aligned to UTC months for archive reuse. A segment
  // can extend into a neighbouring month for indicator warmup and exits.
@@ -62,7 +70,7 @@ export function extendedMarket({cache,dir,assets,manifest,guard,notify,config,de
  }
  const need=new Map();
  const add=p=>{if(!p.old)need.set([p.symbol,p.interval,p.start,p.end].join('/'),p)};
- for(const [sym,s] of spans){
+ if(!cacheOnly)for(const [sym,s] of spans){
   if(sym==='BTCUSDT')continue;
   const {h4,day}=supplementalPages(s);
   for(const p of [...h4,...day])add(p);
@@ -88,6 +96,7 @@ export function extendedMarket({cache,dir,assets,manifest,guard,notify,config,de
  const base={source:original,manifest,assets,config,detect};
  const more={...base,source,manifest:{...manifest,months,segments:extra}};
  return {base,months,stats,async prepare(){
+  if(cacheOnly)throw Error('CACHE_ONLY');
   const jobs=[...need.values()];let next=0,stop=false;
   const worker=async()=>{
    try{
@@ -107,11 +116,12 @@ export function extendedMarket({cache,dir,assets,manifest,guard,notify,config,de
   };
   notify({phase:'KST_MARKETS',done:0,total:jobs.length});
   await Promise.all([worker(),worker()]);
- },async tape(from,to,expand,project){
+ },async tape(from,to,expand,project,ceiling=0){
   const opts={from,to,project,shouldPause:()=>{guard();return false}};
   const main=await buildHistoryTape({...base,...opts});
   if(!expand)return main;
-  const rest=await buildHistoryTape({...more,...opts});
+  const selected=ceiling?{...more.manifest,segments:rankedSegments(more.manifest,from,to,ceiling)}:more.manifest;
+  const rest=await buildHistoryTape({...more,manifest:selected,...opts});
   for(const s of rest.events)if(s.rank>120)main.events.push(s);
   main.events.sort(order);
   main.stats.extraEligible=rest.stats.eligibleBars-(to-from)/BAR;

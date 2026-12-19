@@ -88,3 +88,27 @@ test('the add limit tightens only future entries, leaving existing positions int
  assert.deepEqual(restricted.trades.map(x=>x.symbol).sort(),['X','Y']);
  assert.equal(run(3).sums.n,3);
 });
+test('a missing tail can use the prior month ranks without changing original data or requesting prices',async t=>{
+ const {rankedSegments,extendedMarket}=await import('../gate_kst_data.mjs');
+ const {historyCache,historySegments,historyUniverse}=await import('../gate_history.mjs');
+ const cache=fs.mkdtempSync(path.join(os.tmpdir(),'slot-ranks-'));
+ t.after(()=>fs.rmSync(cache,{recursive:true,force:true}));
+ const st=historyCache(path.join(cache,'bars'),{freeMiB:0});
+ const assets=Array.from({length:201},(_,i)=>({symbol:i?'X'+i+'USDT':'BTCUSDT'}));
+ const from=Date.UTC(2026,9,10),to=from+DAY,window={from,to};
+ const vols={};
+ for(const [i,{symbol}] of assets.entries()){
+  const start=Date.UTC(2026,8,1),volume=300-i;
+  st.put({symbol,interval:'1d',start,end:Date.UTC(2026,9,1)},Array.from({length:10},(_,j)=>[start+j*DAY,1,1,1,1,1,volume]));
+  vols[symbol]={'2026-09':{days:10,volume:volume*10}};
+ }
+ const months=historyUniverse(vols,window),manifest={months,segments:historySegments(months),window};
+ const dir=path.join(cache,'kst-study-v1');
+ const m=extendedMarket({dir,cache,assets,manifest,config,cacheOnly:true,guard:()=>{}});
+ await assert.rejects(m.prepare(),/CACHE_ONLY/);
+ const segments=historySegments(m.months);
+ const subset=rankedSegments({months:m.months,segments},from,to,200);
+ assert.equal(subset.length,81);assert.equal(subset[0].symbol,'BTCUSDT');
+ assert.equal(subset.at(-1).symbol,'X199USDT');assert.equal(segments.length,201);
+ assert.equal(fs.existsSync(dir),false);
+});
