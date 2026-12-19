@@ -12,6 +12,8 @@ import {SCALP_LIVE_CONFIRM_TOKEN} from '../scalp_executor.mjs';
 import {ladderReplayConfig,replayCapitalUSD} from '../daily_backtest.mjs';
 import {processChunk,periodChunks,bestPlusSpecs,mergeSeries,seriesMetrics,exposureMetrics,LONG_STUDY_DEFAULTS,dayIndex} from '../long_study.mjs';
 import {trendReader,btcDayConditions,CONDITIONS} from '../long_backtest.mjs';
+import {BTC_FOLLOW_ALTS,BTC_FOLLOW_DEFAULTS} from '../btc_follow.mjs';
+import {followCandidates,takeTrades,tradeDays,dayCorr,FOLLOW_GRID} from '../research/majors_follow.mjs';
 
 const outDir=process.argv[2]||'research/results/majors';
 const cacheDir=process.env.MAJORS_CACHE||null;
@@ -24,15 +26,18 @@ const todayUtc=new Date(now).toISOString().slice(0,10);
 const lastFullYm=(()=>{const d=new Date(now);d.setUTCDate(1);d.setUTCMonth(d.getUTCMonth()-1);return d.toISOString().slice(0,7)})();
 const curMonthFirst=todayUtc.slice(0,7)+'-01';
 const SYMBOLS=['BTCUSDT','ETHUSDT'];
+const ALTS=BTC_FOLLOW_ALTS.filter(s=>!SYMBOLS.includes(s));
 
 const store={};
 const t0=Date.now();
-if(process.env.MAJORS_SYNTHETIC==='1'){const {synthStore}=await import('../research/majors_synth.mjs');Object.assign(store,synthStore(SYMBOLS,Date.parse('2024-06-01T00:00:00Z'),now))}
-else for(const s of SYMBOLS){
+if(process.env.MAJORS_SYNTHETIC==='1'){const {synthStore}=await import('../research/majors_synth.mjs');Object.assign(store,synthStore([...SYMBOLS,...ALTS.slice(0,3)],Date.parse('2024-06-01T00:00:00Z'),now))}
+else for(const s of [...SYMBOLS,...ALTS]){
+ const alt=!SYMBOLS.includes(s);
  store[s]={};
  for(const iv of ['5m','1h','4h']){
+  if(alt&&iv==='4h')continue;
   store[s][iv]=await loadKlines(s,iv,{fromYm:'2024-06',lastFullYm,dailyFrom:curMonthFirst,endDayUtc:todayUtc,cacheDir});
-  say('LOAD',s,iv,store[s][iv].length,new Date(store[s][iv].at(-1)[0]).toISOString());
+  say('LOAD',s,iv,store[s][iv].length,store[s][iv].length?new Date(store[s][iv].at(-1)[0]).toISOString():'-');
  }
  store[s].funding=await loadFunding(s,{fromYm:'2024-12',lastFullYm,cacheDir});
  say('FUNDING',s,store[s].funding.length);
@@ -44,8 +49,8 @@ const endDay=new Date(endMs-DAY+KST).toISOString().slice(0,10);
 const fromMs=dayStartKst(START_DAY),holdIdx=kstDayIdx(dayStartKst(HOLDOUT)),fromIdx=kstDayIdx(fromMs),endIdx=kstDayIdx(endMs);
 // Funding after the last monthly file: Binance's archive has no daily funding files, so the current month's is assumed at the last month's average.
 const fundingNote={};
-for(const s of SYMBOLS){
- const f=store[s].funding,last=f.at(-1)?.[0]??fromMs,avg=f.slice(-90).reduce((a,x)=>a+x[1],0)/Math.max(1,Math.min(90,f.length));
+for(const s of Object.keys(store)){
+ const f=store[s].funding||(store[s].funding=[]),last=f.at(-1)?.[0]??fromMs,avg=f.slice(-90).reduce((a,x)=>a+x[1],0)/Math.max(1,Math.min(90,f.length));
  for(let t=Math.floor(last/(8*HOUR))*8*HOUR+8*HOUR;t<endMs;t+=8*HOUR)f.push([t,avg]);
  fundingNote[s]={lastArchived:new Date(last).toISOString(),assumedRatePer8h:+avg.toFixed(6)};
 }
@@ -113,13 +118,55 @@ for(const v of SCALP_VARIANTS){
  say('SCALP',v.id,scalp.at(-1).all.netPct,scalp.at(-1).all.trades);
 }
 
+// ---- 3. BTC-led alt follow (user 2026-12-19 "비트코인이 반등하면 다른 종목들도 거의 오르는데 ... 눌림롱 ... 반등숏") ---------------
+const followAlts=['ETHUSDT',...ALTS].filter(s=>store[s]?.['1h']?.length);
+const score=m=>m.netUSD/Math.max(Math.abs(m.mddPct/100*C),0.02*C);
+const runFollow=(params,take)=>{const cand=followCandidates({store,alts:followAlts,params,fromMs,toMs:endMs,C});const t=takeTrades(cand,take);const days=tradeDays(t.taken,store,{sideRate:sideCost()});return {cand,taken:t.taken,peakOpen:t.peakOpen,days}};
+const gridRows=[];
+for(const g of FOLLOW_GRID){
+ const r=runFollow(g.params,{maxOpen:3});
+ const y25=metrics({trades:r.taken,days:r.days,C,fromIdx,toIdx:holdIdx}),y26=metrics({trades:r.taken,days:r.days,C,fromIdx:holdIdx,toIdx:endIdx});
+ gridRows.push({id:g.id,params:g.params,candidates:r.cand.length,y2025:y25,y2026:y26,score2025:+score(y25).toFixed(3),score2026:+score(y26).toFixed(3)});
+ say('FOLLOW',g.id,y25.netPct,y25.mddPct,y25.trades,'|',y26.netPct,y26.mddPct,y26.trades);
+}
+const eligible=gridRows.filter(x=>x.y2025.trades>=30);
+const pick=(eligible.length?eligible:gridRows).reduce((a,b)=>b.score2025>a.score2025?b:a);
+const followDetail={};
+for(const [k,take] of [['max1',{maxOpen:1}],['max3',{maxOpen:3}],['max5',{maxOpen:5}],['max3side2',{maxOpen:3,maxSide:2}]]){
+ const r=runFollow(pick.params,take),sp=split(r.taken,r.days);
+ const lossDays=new Map();for(const t of r.taken)if(t.net<0){const d=kstDayIdx(t.exitAt);lossDays.set(d,(lossDays.get(d)||0)+1)}
+ followDetail[k]={...sp,peakOpen:r.peakOpen,dayLosses:dayLossCounts(r.days),multiLossDays:[...lossDays.values()].filter(n=>n>=2).length,
+  bySide:{LONG:metrics({trades:r.taken.filter(t=>t.side>0),days:[],C}),SHORT:metrics({trades:r.taken.filter(t=>t.side<0),days:[],C})},
+  bySymbol:Object.fromEntries(followAlts.map(s=>[s,(()=>{const m=metrics({trades:r.taken.filter(t=>t.symbol===s),days:[],C});return {trades:m.trades,netPct:m.netPct,winRatePct:m.winRatePct}})()])),
+  exits:r.taken.reduce((a,x)=>{a[x.reason]=(a[x.reason]||0)+1;return a},{}),byCondition:byCondition(r.days,conds,C,condTests),_days:k==='max3'?r.days:undefined};
+}
+// The live scalp (best combination) on the same coins, for the overlap: day-by-day correlation and shared loss days.
+let scalpOnFollow=null;
+{
+ const replay=baseReplay,detect=baseDetect,best=bestPlusSpecs(replay)[1];
+ const U={};for(const m of Object.keys(universe))U[m]=['BTCUSDT',...followAlts].map((s,i)=>({s,rank:i+1}));
+ const res=[];for(const ch of chunks)res.push(await processChunk({chunk:ch,specs:[best],universe:U,get,payload:{replay,detect,currentDayStopPct:10},O,btcTrendAt,btc4hRows:store.BTCUSDT['4h'],readCap:endMs,now:endMs,exposure:[],dayStops:false,groups:false}));
+ const series=mergeSeries(res.map(r=>r.series[best.id]||[])),off=kstDayIdx(dayStartKst('2019-01-01'));
+ const sdays=series.map(x=>[x[0]+off,x[1]]),hi=dayIndex(dayStartKst(HOLDOUT));
+ const fd=followDetail.max3._days;
+ const fl=new Set(fd.filter(x=>x[1]<0).map(x=>x[0])),sl=new Set(sdays.filter(x=>x[1]<0).map(x=>x[0]));
+ const worstScalp=[...sdays].sort((a,b)=>a[1]-b[1]).slice(0,10).map(([d,v])=>({day:new Date(d*DAY).toISOString().slice(0,10),scalpPct:+(v/C*100).toFixed(2),followPct:+(((fd.find(x=>x[0]===d)?.[1])||0)/C*100).toFixed(2)}));
+ scalpOnFollow={coins:followAlts.length+1,all:seriesMetrics(series,C),y2025:seriesMetrics(series,C,-Infinity,hi),y2026:seriesMetrics(series,C,hi,Infinity),
+  corrAll:dayCorr(sdays,fd,fromIdx,endIdx),corr2025:dayCorr(sdays,fd,fromIdx,holdIdx),corr2026:dayCorr(sdays,fd,holdIdx,endIdx),
+  followLossDays:fl.size,scalpLossDays:sl.size,bothLossDays:[...fl].filter(d=>sl.has(d)).length,worstScalpDays:worstScalp};
+ say('SCALP_ON_FOLLOW',scalpOnFollow.all.netPct,scalpOnFollow.corrAll);
+}
+for(const k of Object.keys(followDetail))delete followDetail[k]._days;
+const follow={alts:followAlts,defaults:BTC_FOLLOW_DEFAULTS,grid:gridRows,pick:{id:pick.id,params:pick.params,rule:'2025 순이익 ÷ 최대 낙폭이 가장 큰 설정 (2025 거래 30건 이상)'},detail:followDetail,scalpOnSameCoins:scalpOnFollow,
+ note:'종목 목록은 2년 내내 상장돼 있던 큰 알트 고정 목록(생존 편향 있음) · 포지션당 명목 1배 · 한 종목 한 포지션'};
+
 const report={ok:true,v:1,generatedAt:new Date().toISOString(),minutes:Math.round((Date.now()-t0)/60000),
  period:{from:START_DAY,to:endDay,holdoutFrom:HOLDOUT},capitalUSD:C,
  basis:'Binance USDT-M 공개 보관 자료(data.binance.vision) 5분·1시간·4시간봉 · 판단은 닫힌 봉, 체결은 다음 5분봉 시가 · 고정 자본 $625, 종목당 명목 1배(10배 레버리지면 증거금 10%) · 복리 없음',
  costs:{...MAJORS_COSTS,perSidePct:+(sideCost()*100).toFixed(3),funding:'Binance 실제 펀딩비(8시간), 마지막 보관 달 이후는 평균값 가정',fundingNote},
  data:Object.fromEntries(SYMBOLS.map(s=>[s,{m5:store[s]['5m'].length,last5m:new Date(store[s]['5m'].at(-1)[0]).toISOString(),funding:store[s].funding.length}])),
  btcConditions:Object.fromEntries(condTests.map(c=>[c.key,conds.filter(c.test).length])),
- strategies,scalp,
+ strategies,scalp,follow,
  caveats:['Binance 봉 기준(실계좌는 Gate.io)','체결 지연·호가 미끄러짐은 고정 가정','추세 전략은 한 종목에 한 포지션, 크기는 명목 1배 고정(2배로 하면 손익·낙폭 모두 약 2배)','단타 재생은 장기 시험과 같은 함수(주문흐름·고래·뉴스 가드는 재현 못 함)']};
 fs.mkdirSync(outDir,{recursive:true});
 fs.writeFileSync(path.join(outDir,'report.json'),JSON.stringify(report,null,1));

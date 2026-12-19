@@ -114,10 +114,10 @@ export function runStrategy({symbol,m5,dec,interval,decide,funding=[],fromMs,toM
  const iv=INTERVAL[interval],rate=sideCost(costs),notional=capitalUSD*notionalMult;
  const trades=[],days=new Map();let realized=0,pos=null,held=0;
  let di=0,fi=lowerBound(funding,fromMs);
- const open=(side,price,t,stop,decIdx)=>{const qty=notional/price;pos={side,entry:price,qty,entryAt:t,stop:Number.isFinite(stop)?stop:null,entryIdx:decIdx,fees:notional*rate,funding:0}};
+ const open=(side,price,t,stop,decIdx,target,tag)=>{const qty=notional/price;pos={side,entry:price,qty,entryAt:t,stop:Number.isFinite(stop)?stop:null,target:Number.isFinite(target)?target:null,entryIdx:decIdx,fees:notional*rate,funding:0,tag}};
  const close=(price,t,reason)=>{
   const gross=pos.side*(price-pos.entry)*pos.qty,fees=pos.fees+price*pos.qty*rate,net=gross-fees-pos.funding;
-  trades.push({symbol,side:pos.side,entryAt:pos.entryAt,entry:pos.entry,exitAt:t,exit:price,gross,fees,funding:pos.funding,net,reason,holdH:(t-pos.entryAt)/HOUR});
+  trades.push({symbol,side:pos.side,qty:pos.qty,entryAt:pos.entryAt,entry:pos.entry,exitAt:t,exit:price,gross,fees,funding:pos.funding,net,reason,holdH:(t-pos.entryAt)/HOUR,...(pos.tag?{tag:pos.tag}:{})});
   realized+=net;const last={stopped:reason==='STOP',stoppedSide:pos.side};pos=null;return last;
  };
  let lastExit=null;
@@ -146,7 +146,7 @@ export function runStrategy({symbol,m5,dec,interval,decide,funding=[],fromMs,toM
   if(want){
    const side=want.side|0;
    if(pos&&pos.side!==side){lastExit=close(o,t,side===0?'EXIT':'FLIP')}
-   if(!pos&&side!==0){open(side,o,t,want.stop,want.idx);lastExit=null}
+   if(!pos&&side!==0){open(side,o,t,want.stop,want.idx,want.target,want.tag);lastExit=null}
    else if(pos&&want.stop!==undefined&&want.stop!==null)pos.stop=want.stop;
   }
   // funding over the bar
@@ -155,6 +155,11 @@ export function runStrategy({symbol,m5,dec,interval,decide,funding=[],fromMs,toM
   if(pos&&pos.stop!==null){
    const hit=pos.side>0?l<=pos.stop:h>=pos.stop;
    if(hit){const px=pos.side>0?Math.min(o,pos.stop):Math.max(o,pos.stop);lastExit=close(px,t,'STOP')}
+  }
+  // take-profit (after the stop: a bar reaching both counts as the stop)
+  if(pos&&pos.target!==null){
+   const hit=pos.side>0?h>=pos.target:l<=pos.target;
+   if(hit){const px=pos.side>0?Math.max(o,pos.target):Math.min(o,pos.target);lastExit=close(px,t,'TARGET')}
   }
   if(pos)held++;
   mark(t,l,h,c);

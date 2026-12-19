@@ -54,3 +54,26 @@ test('every candidate runs on synthetic candles and its day rows add up to its t
   if(spec.strategy==='dayBreak')for(const t of r.trades)assert.ok(kstDayIdx(t.exitAt-1)===kstDayIdx(t.entryAt)||t.exitAt>=to,spec.id+' holds past its day');
  }
 });
+
+test('BTC-led follow: regime, pullback entry, one trade per swing, day rows add up',async()=>{
+ const {btcRegime,altPullback,BTC_FOLLOW_DEFAULTS:P}=await import('../btc_follow.mjs');
+ const {followCandidates,takeTrades,tradeDays}=await import('../research/majors_follow.mjs');
+ const H=3600000,t0=Date.UTC(2025,0,1);
+ // BTC: flat 100, a low of 95 at candle 30, back to 99 by candle 40 (4.2% off the low)
+ const btc=Array.from({length:50},(_,i)=>{const c=i<30?100:i===30?96:Math.min(99,96+(i-30)*0.4);return [t0+i*H,c,Math.max(c,100*(i<30)),i===30?95:c,c,1,t0+(i+1)*H-1]});
+ const reg=btcRegime(btc,49,{...P,rallyPct:2.5},null);
+ assert.equal(reg.side,1);assert.equal(reg.swing,95);
+ // alt: low 9 at 30, up to 10.2 at 36, back to 9.6 inside a green candle closing at 9.7 (42% of the move given back)
+ const path=[...Array(30).fill(10),9.2,9.5,9.8,10,10.1,10.15,10.2,10,9.8,9.75,9.7];
+ const alt=path.map((c,i)=>{const o=i===40?9.6:c;return [t0+i*H,o,Math.max(o,c),i===30?9:Math.min(o,c),c,1,t0+(i+1)*H-1]});
+ const s=altPullback(alt,40,reg,{...P,rallyPct:2.5});
+ assert.ok(s&&s.side===1);assert.equal(s.target,10.2);assert.ok(s.stop<9.6&&s.stop>9.5);
+ const {synthStore}=await import('../research/majors_synth.mjs');
+ const from=Date.UTC(2025,0,1),to=Date.UTC(2025,4,1),S=synthStore(['BTCUSDT','ETHUSDT','SOLUSDT'],from-60*86400000,to);
+ const cand=followCandidates({store:S,alts:['ETHUSDT','SOLUSDT'],params:{minCorr:-1},fromMs:from,toMs:to,C:625});
+ assert.ok(cand.length>0);
+ const {taken}=takeTrades(cand,{maxOpen:1});
+ for(let i=1;i<taken.length;i++)assert.ok(taken[i].entryAt>=taken[i-1].exitAt,'one at a time');
+ const days=tradeDays(taken,S,{});
+ assert.ok(Math.abs(taken.reduce((a,x)=>a+x.net,0)-days.reduce((a,x)=>a+x[1],0))<1e-6);
+});

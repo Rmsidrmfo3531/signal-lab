@@ -6,7 +6,7 @@ name: Research - BTC/ETH study
 on:
   push:
     branches: ['research/**']
-    paths: ['research/majors_*.mjs', 'scripts/majors-study.mjs', '.github/workflows/research-majors.yml']
+    paths: ['research/majors_*.mjs', 'btc_follow.mjs', 'scripts/majors-study.mjs', '.github/workflows/research-majors.yml']
   workflow_dispatch:
 
 permissions:
