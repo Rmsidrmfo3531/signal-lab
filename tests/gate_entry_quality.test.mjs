@@ -108,3 +108,33 @@ test('read-only rendering keeps missing samples distinct from zero and escapes s
  const code=fs.readFileSync(new URL('../gate_entry_quality.mjs',import.meta.url),'utf8');
  assert.doesNotMatch(code,/placeOrder|cancelOrder|TradeClient|\.env\b|apiKey|POST/);
 });
+test('one transient read can recover at its original deadline, rate limits and raw error messages do not retry',async()=>{
+ for(const code of ['HTTP_503','HTTP_429','BAD_ERROR_RAW']){
+  let calls=0;
+  const q=new GateEntryQuality({...options(),readBook:async()=>{
+   const i=calls++;
+   if(!i)throw Object.assign(Error('bad data'),{code});
+   return book([0,500,1000,2000,0][i]);
+  }});
+  await q.observe(entry);
+  const s=q.status([row()]);
+  assert.equal(calls,code==='HTTP_503'?5:4);
+  assert.equal(s.paired,code==='HTTP_503'?1:0);
+  assert.equal(s.recent[0].diagnostics[0].reason,code==='BAD_ERROR_RAW'?'UNAVAILABLE':code);
+  assert.doesNotMatch(JSON.stringify(s),/bad data|BAD_ERROR_RAW/);
+ }
+});
+test('stage timings, leverage and reserved percentages are independent of missing data',()=>{
+ const a=row();a.entry.leverage=7;a.ladder={reserveMarginUSD:90};a.capitalBasisUSD=600;
+ a.latency.marketDoneAt=a.latency.orderSentAt-500;
+ a.latency.fillConfirmedAt=a.entry.at+150;
+ a.latency.catalystDoneAt=a.latency.orderSentAt-100;a.latency.enrichDoneAt=a.latency.orderSentAt-250;
+ const report=executionReport([a],[]).actual;
+ assert.deepEqual(report.latency.readToOrder,{n:1,median:500,p90:500});
+ assert.equal(report.latency.toConfirmation.median,11650);assert.equal(report.latency.newsWait.median,150);
+ assert.equal(report.latency.toEntry.median,11500);assert.equal(report.latency.order.median,1500);
+ assert.equal(report.recent[0].marginPct,15);assert.equal(report.recent[0].leverage,7);
+ assert.equal(executionReport([row()],[]).actual.latency.readToOrder.median,null);
+ const html=qualityHTML({...new GateEntryQuality(options()).status([a]),flow:{recent:[{symbol:'<img src=x>'}]}});
+ assert.match(html,/0.50초/);assert.match(html,/15.00%/);assert.doesNotMatch(html,/<img/);
+});

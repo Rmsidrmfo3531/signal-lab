@@ -84,6 +84,20 @@ const slip=x=>Number.isFinite(x)?(x/100).toFixed(3)+'%':'—';
 const why={MISMATCH:'실제 주문 시각·가격·수량 차이',BOOK:'호가 누락',LATE:'시세 지연',DEPTH:'20단 호가 부족',
  TAPE:'체결 내역 확인 불가',TAPE_TRUNCATED:'체결 내역 범위 부족',ORDER:'계약 단위 오류',BUSY:'동시 관측 한도',UNAVAILABLE:'수집 실패'};
 const approach=m=>m==='market'?'시장가':m==='guard'?'조건부 시장가':'IOC '+(Number(m.slice(3))/100).toFixed(2)+'%';
+const secs=x=>Number.isFinite(x)?(x/1000).toFixed(2)+'초':'—';
+function flowHTML(f){
+ if(!f)return '';
+ if(f.error)return '<p class="gs-warn">점수 비교 기록을 저장하거나 읽지 못했습니다.</p>';
+ const rows=f.recent.map(r=>[kst(r.at),esc(r.symbol),r.direction==='SHORT'?'숏':'롱',
+  r.step===1?'진입 후보':n(r.step)+'단계',n(r.threshold),n(r.score),n(r.scoreVolume),n(r.scoreFlow),n(r.scoreFull),
+  pct(r.oi),pct(Number.isFinite(r.cvd)?100*r.cvd:null),r.squeeze==null?'—':r.squeeze?'경계':'해당 없음']);
+ return `<details class="paper-settings-fold" data-gs="flow"><summary>진입 점수·추매 위험 비교 · 후보 ${n(f.signals)}건</summary>
+ <p>OI와 CVD 확인 ${n(f.flow)}건 · 고래 매물대까지 확인 ${n(f.full)}건 · 점수 통과 여부 변경 ${n(f.changed)}건</p>
+ <p>3·4단계 추매 점검 ${n(f.adds)}건 중 스퀴즈 경계 ${n(f.squeezes)}건, 확인 불가 ${n(f.unknown)}건</p>
+ <small>실제 점수와 거래량 가중치 확대안(급변 20점·거래량 10점), OI·CVD 반영안, 고래 매물대까지 반영한 안을 비교합니다. 통과 여부 변경은 실제 점수와 고래 포함 점수의 차이만 집계합니다. 진입 확정이나 주문 변경을 의미하지 않습니다.</small>
+ ${table(['점검 KST','종목','방향','구분','통과선','실제','거래량 확대','OI·CVD','고래 포함','30분 OI','CVD 비율','스퀴즈'],rows,'새 신호를 기다리고 있습니다.')}
+ <small>바이낸스 보조 자료를 사용합니다. 자료가 불충분하면 — 로 표시합니다. 최근 1,000건 기준이며 같은 단계의 추매 점검은 분당 1건까지 기록합니다.</small></details>`;
+}
 export function qualityHTML(s){
  if(!s?.enabled)return '<p class="empty-small">체결 품질 관측이 꺼져 있습니다.</p>';
  if(!s.actual)return '<p class="gs-warn">체결 기록을 읽지 못했습니다. 실주문은 그대로 진행됩니다.</p>';
@@ -94,8 +108,14 @@ export function qualityHTML(s){
   dollar(v.missedWinUSD),dollar(v.avoidedLossUSD),[v.full,v.partial,v.missed].map(n).join(' / '),pct(v.makerPct)
  ]):[];
  const misses=Object.entries(s.excluded).map(([k,v])=>esc(why[k]||k)+' '+n(v)+'건');
+ const waits=Object.entries({toDetection:'봉 마감 → 신호 감지',newsWait:'보조지표 조회 후 뉴스 대기',
+  readToOrder:'시세 확인 → 주문 전송',toOrder:'봉 마감 → 주문 전송',order:'주문 전송 → 진입 기록',
+  toEntry:'봉 마감 → 진입 기록',toConfirmation:'봉 마감 → 포지션 조회 완료'}).map(([key,label])=>{
+  const t=a.latency?.[key];return [label,n(t?.n),secs(t?.median),secs(t?.p90)];
+ });
  const samples=s.recent.map(r=>[kst(r.at),esc(r.symbol),r.direction==='LONG'?'롱':'숏',
   r.error?esc(why[r.error]||r.error):r.crossed?'즉시 전환 가정':'수집 완료',
+  r.diagnostics?.map(d=>secs(d.ms)+' '+esc(d.reason)+' ('+n(d.elapsed)+'ms)').join(' · ')||'—',
   ...[500,1000,2000].map(ms=>{const v=r.views?.find(x=>x.ms===ms);return v?(v.makerPct===100?'지정가 전량':slip(v.vwapBps)):'—'})]);
  return `<div class="gs-pair eq-view">
  <header><div><h4>Gate 진입 체결 품질</h4><small>실계좌 단타 · 최초 진입만 비교 · 주문 변경 없음</small></div>
@@ -112,15 +132,19 @@ export function qualityHTML(s){
  <small>1초 후 시장가 전환을 기준으로 합니다. 양수는 개선, 음수는 악화입니다. 모든 조합에 같은 거래를 사용합니다.</small>
  ${table(['대기 · 전환 방식','순손익 차이','평균 체결률','가격 개선','수수료 절감','놓친 수익','피한 손실','전량 / 부분 / 미체결','지정가 비중'],models,'수집을 시작한 뒤 첫 비교 대상이 종료되면 15가지 조합을 표시합니다.')}
  ${misses.length?'<small>비교 제외 · '+misses.join(' · ')+'</small>':''}</section>
+ <section class="paper-section"><h4>진입 소요 시간</h4>
+ ${table(['구간','표본','중앙값','90백분위'],waits)}
+ <small>구간끼리 시간이 겹칩니다. 시각을 확인할 수 있는 거래만 집계합니다.</small></section>
+ ${flowHTML(s.flow)}
  <section class="paper-section"><h4>실계좌 체결 차이</h4>
  <small>거래소 정산 완료 · ${kst(a.from)} ~ ${kst(a.to)} KST · 최초 진입 기준</small>
  <p>주문 전 확인가와 실제 체결가의 차이는 합계 <b>${dollar(a.checkedUSD)}</b>입니다. 양수일수록 불리한 체결입니다. 이미 손익에 반영된 금액이며 전부 절감할 수 있다고 보기는 어렵습니다.</p>
  <p>확인가보다 0.15% 이상 불리했던 ${n(a.above15)}건의 실제 순손익은 ${money(a.above15NetUSD)}입니다.</p>
- ${table(['진입 KST','종목','방향','방식','확인가 대비','신호가 대비','거래 순손익'],a.recent.map(r=>[
- kst(r.at),esc(r.symbol),r.direction==='LONG'?'롱':'숏',({MARKET:'시장가',MAKER:'지정가',HYBRID:'혼합'})[r.mode]||'기타',slip(r.checkedBps),slip(r.signalBps),money(r.netUSD)]),'정산된 거래가 없습니다.')}</section>
+ ${table(['진입 KST','종목','방향','방식','레버리지','전체 단계 예약 비중','확인가 대비','신호가 대비','거래 순손익'],a.recent.map(r=>[
+ kst(r.at),esc(r.symbol),r.direction==='LONG'?'롱':'숏',({MARKET:'시장가',MAKER:'지정가',HYBRID:'혼합'})[r.mode]||'기타',r.leverage>0?n(r.leverage)+'배':'—',pct(r.marginPct),slip(r.checkedBps),slip(r.signalBps),money(r.netUSD)]),'정산된 거래가 없습니다.')}</section>
  <details class="paper-settings-fold" data-gs="samples"><summary>최근 관측한 호가와 수집 상태</summary>
  <p>각 시점에 남은 수량을 시장가로 체결할 때 예상되는 평균 가격과 주문 전 확인가의 차이입니다.</p>
- ${table(['관측 KST','종목','방향','상태','0.5초','1초','2초'],samples,'새 단타 주문을 기다리고 있습니다.')}</details>
+ ${table(['관측 KST','종목','방향','상태','조회 오류 (경과 시간)','0.5초','1초','2초'],samples,'새 단타 주문을 기다리고 있습니다.')}</details>
  <details class="paper-settings-fold" data-gs="model"><summary>계산 기준과 한계</summary>
  <p>시장가 전환 직전에 공개 호가 20단을 다시 읽습니다. 조건부 시장가는 스프레드 0.25% 또는 불리한 방향의 예상 체결가 차이 0.15%를 넘으면 잔량을 포기합니다. IOC는 확인가에서 허용한 범위까지만 즉시 체결하고 잔량을 취소하는 방식입니다.</p>
  <p>최초 지정가를 넘어 거래된 공개 체결량만 지정가 체결로 추정합니다. 첫 호가에서 즉시 체결될 가격이면 지정가 주문이 거절된 것으로 보고 바로 전환합니다. 같은 가격에서 대기 순서와 실제 취소 지연은 재현할 수 없습니다. 가정한 수수료는 지정가 0.02%, 시장가와 IOC 0.05%입니다.</p>

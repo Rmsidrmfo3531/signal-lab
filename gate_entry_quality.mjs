@@ -25,6 +25,16 @@ const policies=WAITS.flatMap(ms=>['market','guard',...CAPS.map(n=>'ioc'+n)].map(
 const lots=(qty,step)=>Math.floor(qty/step+1e-8);
 const contract=s=>s.slice(0,-4)+'_USDT';
 
+// Keep provider details on a fixed allowlist. Responses may contain URLs or arbitrary text.
+function bookIssue(error,b){
+ const code=String(error?.code||'');
+ if(/^HTTP_[1-5]\d\d$/.test(code)||['NETWORK_UNREACHABLE','INVALID_JSON','BODY_TOO_LARGE'].includes(code))return code;
+ const reason=b?.reasons?.find?.(k=>['BOOK_MISSING_OR_MALFORMED','BOOK_CROSSED','BOOK_TIME_MISSING','BOOK_STALE'].includes(k));
+ if(reason)return reason;
+ if(!b)return 'UNAVAILABLE';
+ if(b.levels?.sizeUnit!=='CONTRACT')return 'SIZE_UNIT';
+ return 'LEVELS';
+}
 function bookAt(b,t){
  if(!b?.ok||b.levels?.sizeUnit!=='CONTRACT'||!positive(b.bid)||!(b.ask>b.bid)||
     !positive(b.sourceTime)||!positive(b.receivedAt))fail('BOOK');
@@ -138,19 +148,36 @@ function closedRows(journal){
   const dir=side(r),mode=r.ladder?.fills?.[0]?.executionMode??r.latency?.executionMode;
   const diff=dir*(px-checked);
   seen.add(key);
-  out.push({key,qty,at:r.entry.at,sentAt:r.latency?.orderSentAt,symbol:r.symbol,direction:r.direction,net,checked,
+  const tr=r.latency??{};
+  const diffMs=(a,b)=>positive(a)&&positive(b)&&a>=b?a-b:null;
+  const times={toOrder:diffMs(tr.orderSentAt,r.barAt),toEntry:diffMs(r.entry.at,r.barAt),
+   readToOrder:diffMs(tr.orderSentAt,tr.marketDoneAt),order:diffMs(r.entry.at,tr.orderSentAt),
+   toDetection:diffMs(tr.detectedAt,r.barAt),newsWait:diffMs(tr.catalystDoneAt,tr.enrichDoneAt),
+   toConfirmation:diffMs(tr.fillConfirmedAt,r.barAt)};
+  out.push({key,qty,at:r.entry.at,sentAt:tr.orderSentAt,symbol:r.symbol,direction:r.direction,net,checked,times,
+   marginPct:positive(r.capitalBasisUSD)&&positive(r.ladder?.reserveMarginUSD)?round(100*r.ladder.reserveMarginUSD/r.capitalBasisUSD):null,
+   leverage:r.entry.leverage,
    mode:['MAKER','MARKET','HYBRID'].includes(mode)?mode:'OTHER',cost:qty*diff,slip:diff/checked*1e4,
    signalSlip:dir*(px-signal)/signal*1e4,signalCost:dir*(px-signal)*qty});
  }
  return out.sort(byTime);
 }
+function timing(rows){
+ const stats={};
+ for(const field of ['toOrder','toEntry','readToOrder','order','toDetection','newsWait','toConfirmation']){
+  const vals=rows.map(r=>r.times[field]).filter(Number.isFinite).sort((a,b)=>a-b);
+  const n=vals.length;
+  stats[field]={n,median:n?(vals[Math.floor((n-1)/2)]+vals[Math.floor(n/2)])/2:null,p90:n?vals[Math.ceil(n*.9)-1]:null};
+ }
+ return stats;
+}
 function actual(rows){
  const tail=rows.filter(r=>r.slip>=15);
- return {trades:rows.length,from:rows[0]?.at??null,to:rows.at(-1)?.at??null,netUSD:round(total(rows,r=>r.net)),
+ return {trades:rows.length,latency:timing(rows),from:rows[0]?.at??null,to:rows.at(-1)?.at??null,netUSD:round(total(rows,r=>r.net)),
   modes:Object.fromEntries(['MAKER','MARKET','HYBRID','OTHER'].map(m=>[m,rows.filter(r=>r.mode===m).length])),
   signalBps:mean(rows,r=>r.signalSlip),checkedBps:mean(rows,r=>r.slip),checkedUSD:round(total(rows,r=>r.cost)),
   signalUSD:round(total(rows,r=>r.signalCost)),above15:tail.length,above15NetUSD:round(total(tail,r=>r.net)),
-  recent:rows.slice(-30).reverse().map(r=>({symbol:r.symbol,at:r.at,direction:r.direction,mode:r.mode,
+  recent:rows.slice(-30).reverse().map(r=>({symbol:r.symbol,at:r.at,direction:r.direction,mode:r.mode,marginPct:r.marginPct,leverage:r.leverage,
    checkedBps:round(r.slip),signalBps:round(r.signalSlip),netUSD:round(r.net)}))};
 }
 
@@ -189,7 +216,7 @@ export function executionReport(journal,traces=[]){
  return {actual:actual(rows),observations:traces.length,valid,pending,excluded,paired:paired.length,
   pairedNetUSD:round(total(paired,x=>x.r.net)),variants,
   recent:traces.slice(-15).reverse().map(a=>({symbol:a.symbol,direction:a.direction,at:a.at,error:a.error,
-   views:a.views,crossed:a.crossed}))};
+   views:a.views,crossed:a.crossed,diagnostics:a.diagnostics}))};
 }
 
 const delay=t=>new Promise(resolve=>{const id=setTimeout(resolve,Math.max(0,t));id.unref?.()});
@@ -232,15 +259,28 @@ export class GateEntryQuality{
   this.active.add(key);
   try{
    const offset=Number(this.offset())||0;
-   const frames={};
+   const frames={},diagnostics=[];
    const reads=[0,...WAITS].map(async ms=>{
     const t=e.at+ms;
     if(t>this.now())await this.wait(t-this.now());
-    if(this.now()-t>350)fail('LATE');
-    const book=await Promise.resolve().then(()=>this.readBook(e.symbol,offset)).catch(()=>null);
-    frames[ms]=bookAt(book,t);
+    // Retry only an early transient failure, inside the original deadline.
+    // Do not retry 429, use a later sample, or weaken bookAt's timestamps.
+    for(let attempt=1;attempt<=2;attempt++){
+     const sent=this.now();
+     if(sent-t>350){diagnostics.push({ms,attempt,elapsed:sent-t,reason:'LATE'});fail('LATE')}
+     let book,error;
+     try{book=await this.readBook(e.symbol,offset)}catch(err){error=err}
+     try{frames[ms]=bookAt(book,t);break}
+     catch(err){
+      const elapsed=this.now()-t,reason=err.message==='LATE'?'LATE':bookIssue(error,book);
+      diagnostics.push({ms,attempt,elapsed,reason,sourceLag:positive(book?.sourceTime)?round(book.sourceTime-t):null});
+      if(attempt>1||elapsed>180||!['HTTP_502','HTTP_503','HTTP_504','NETWORK_UNREACHABLE','BOOK_CROSSED','BOOK_STALE'].includes(reason))throw err;
+      await this.wait(40);
+     }
+    }
    });
    const done=await Promise.allSettled(reads);
+   if(diagnostics.length)item.diagnostics=diagnostics.sort((a,b)=>a.ms-b.ms);
    const bad=done.find(d=>d.status==='rejected');
    if(bad)throw bad.reason;
    const at=e.at+2250;

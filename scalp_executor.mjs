@@ -1077,7 +1077,8 @@ export class ScalpExecutor{
  #liveFundsPending=null;
  constructor({config,client=null,tradfiUniverse=null,contracts=async()=>new Map(),tickers=async()=>[],tickersFresh=null,candles=async()=>[],trendCandles=null,zoneCandles=null,orderflow=null,whaleZones=null,whaleZonePeek=null,checkCatalyst=null,crimeRadarOf=null,priceOf=async()=>null,markOf=async()=>null,bookOf=null,
   balance=async()=>null,isBusy=()=>false,gate=()=>({ok:true}),boxRetestEligible=()=>false,directory=null,fileName='scalp-store.json',journalFileName=SCALP_JOURNAL_FILE,signalsFileName=SCALP_SIGNALS_FILE,now=()=>Date.now(),log=()=>{},onEvent=()=>{},budget=null,
-  closedCandles=null,scanPriority=null,onBarAlert=null,onCacheJudge=null,onRestCandles=null,cacheVolumeTolerance=0,onEntryObservation=null}){
+  closedCandles=null,scanPriority=null,onBarAlert=null,onCacheJudge=null,onRestCandles=null,cacheVolumeTolerance=0,onEntryObservation=null,onFlowObservation=null}){
+  this.onFlowObservation=typeof onFlowObservation==='function'?onFlowObservation:null;
   this.onEntryObservation=typeof onEntryObservation==='function'?onEntryObservation:null;
   const isLiveAllowed=config?.mode==='LIVE'&&config?.allowLive===true;
   if(!SCALP_EXEC_MODES.includes(config?.mode)&&!isLiveAllowed)throw err('SCALP_TESTNET_ONLY',500);
@@ -2415,6 +2416,15 @@ export class ScalpExecutor{
   if(!this.universe.some(x=>x.symbol==='BTCUSDT'))return null;
   return await this.#trend('BTCUSDT');
  }
+ // Copy scalar values at decision time. Logging is isolated from order handling and never awaited.
+ #observeFlow(symbol,signal,step,snap,extra={}){
+  if(!this.onFlowObservation||this.config.venue!=='GATEIO'||this.execMode!=='LIVE')return;
+  const event={symbol,direction:signal.direction,barAt:signal.barAt,at:this.now(),step,
+   oi:snap?.ok?snap.oi?.change30mPct:null,cvd:snap?.ok?snap.cvd?.lastDeltaNorm:null,
+   funding:snap?.ok?snap.funding?.ratePct:null,source:snap?.ok?snap.source:null,
+   oiLimit:this.config.squeezeOiChange30mPct,fundingLimit:this.config.squeezeFundingPct,...extra};
+  setImmediate(async()=>{try{await this.onFlowObservation(event)}catch{}});
+ }
  async #consider(u,det,revision){
   const key=scalpClientId(det.boxRetest?BOX_RETEST+'|'+u.symbol:u.symbol,det.barAt,det.direction),skip=(reason,detail)=>{this.#skip(u.symbol,reason,detail);return {entered:false,reason}};
   const tr=this.#trace(); // 지연 계측: record only
@@ -2427,6 +2437,9 @@ export class ScalpExecutor{
   this.reserved.add(u.symbol);this.reservedDirections.set(u.symbol,det.direction);
   try{
    const maxSpread=Number(this.config.maxSpreadPct)||0;
+   // Overlap the existing Gate news lookup with the market reads. Keep its decision gate below.
+   const catalystOn=this.config.catalystGuard!==false&&typeof this.checkCatalyst==='function';
+   const gateNews=this.config.venue==='GATEIO'&&catalystOn&&this.config.catalystEarly===true?this.#catalystCheck(u.symbol):null;
    const [contractsMap,rawPrice,funds,bk,levInfo,btcTrend4h]=await Promise.all([
     this.contracts(u.symbol).catch(()=>null),
     withTimeout(Promise.resolve().then(()=>this.priceOf(u.symbol,u.venueSymbol)),3000),
@@ -2489,6 +2502,7 @@ export class ScalpExecutor{
    const skipScore=det.immediatePump===true||fixedStrat;
    // Data-calibrated 100-point setup score (40-coin BingX 5m Train/OOS): filter negative-EV (<minScore) & scale up A/S setups.
    let scalpScore=scoreScalpSetup({direction:det.direction,evidence:det.evidence,trend4h:this.cur?.trend4h??null,btcTrend4h,netRR:plan.netRR,config:this.config});
+   const rawScore=scalpScore.score;
    // Backtest-validated confirmed-bounce sizing (C7, 40 coins Train/OOS): >=20% bounce (PF 3.55) -> 1.35x, <20% (PF 1.64) -> 0.8x.
    const minSc=Number(this.config.minScore)||0,oiBonusCfg=Number(this.config.orderflowOiBonus??5),cvdBonusCfg=Number(this.config.orderflowCvdBonus??5);
    // 고래 매물대 ±whaleBonusCfg (user 2026-11-25 "(나) 진행", 09:51 매물대): only with the score gate on (skipped on immediate/twoPct pump entry).
@@ -2504,10 +2518,7 @@ export class ScalpExecutor{
    const wantSqueezeGuard=this.config.squeezeGuard!==false&&(skipScore||minSc<=0||scalpScore.score>=Math.max(0,minSc-maxOfBonus));
    const wantPreFunding=Number(this.config.preFundingWindowMin)>0&&Number(this.config.preFundingExtremePct)>0&&(skipScore||minSc<=0||scalpScore.score>=Math.max(0,minSc-maxOfBonus));
    const wantWhale=whaleOn&&scalpScore.score>=Math.max(0,minSc-maxOfBonus);
-   // catalystEarly (Gate.io real account, user 2026-12-12 "신호 알림도 줄여줘"): the news / catalyst read starts now, beside
-   // the orderflow and whale reads, instead of after them; its answer is used at the same step and the same way as before.
-   const catalystOn=this.config.catalystGuard!==false&&typeof this.checkCatalyst==='function';
-   const catalystEarly=catalystOn&&this.config.catalystEarly===true?this.#catalystCheck(u.symbol):null;
+   const catalystEarly=catalystOn&&this.config.catalystEarly===true?(gateNews??this.#catalystCheck(u.symbol)):null;
    // The orderflow and the whale trades are read side by side; a failure or a timeout of either never blocks (0 points).
    const [ofSnap,whale]=await Promise.all([
     (wantOrderflowBoost||wantSqueezeGuard||wantPreFunding)&&typeof this.orderflow==='function'
@@ -2539,6 +2550,14 @@ export class ScalpExecutor{
    const effectiveMult=+(Math.max(0.1,Math.min(3,(scalpScore.sizeMult||1)*scoreTier.mult*sess.mult))).toFixed(4);
    if(scoreTier.active||sess.session!=='OFF')scalpScore={...scalpScore,...(scoreTier.active?{scoreTier}:{}),...(sess.session!=='OFF'?{session:sess}:{}),effectiveMult};
    if(this.cur){this.cur.btcTrend4h=btcTrend4h;this.cur.score=skipScore?null:scalpScore}
+   if(this.onFlowObservation&&!skipScore&&minSc>0&&!fixedExit(det)){
+    const threshold=det.direction==='SHORT'?Math.max(minSc,this.config.blockBShort!==false?(scalpScore.scoreTiers?.['B+']??75):0,
+     rawSess.session==='EUROPE'?Number(this.config.euShortMinScore)||0:0):minSc;
+    this.#observeFlow(u.symbol,det,1,ofSnap,{entry:plan.entry,atr:this.cur?.atr1h,threshold,rawScore,score:scalpScore.score,
+     oiBonus:ofBoost?.oiBonus??0,cvdBonus:ofBoost?.cvdBonus??0,liveWhaleBonus:whale?whaleBonus:null,whalePoints:this.config.whaleCvdBonus,
+     movePoints:scalpScore.breakdown?.movePct,volumePoints:scalpScore.breakdown?.climaxVolume,
+     movePct:det.evidence?.movePct,moveAtr:det.evidence?.moveAtr,volume:det.evidence?.climaxVolumeRatio});
+   }
    if(!skipScore&&minSc>0&&!scalpScore.pass){
     return skip('SCORE_BELOW_MINIMUM',`${scalpScore.score}점/${this.config.minScore}점 (${scalpScore.grade}급 · ${scalpScore.shortBreakdown}${whaleBonus?` · 고래매물대${whaleBonus>0?'+':''}${whaleBonus}`:''})`);
    }
@@ -4720,6 +4739,7 @@ export class ScalpExecutor{
     typeof this.orderflow==='function'?withTimeout(Promise.resolve().then(()=>this.orderflow(p.symbol)),2000).catch(()=>null):null,
    ]);
    const latestBar=Array.isArray(bars5m)&&bars5m.length?bars5m[bars5m.length-1]:null;
+   if(L.filled+1>=3)this.#observeFlow(p.symbol,p,L.filled+1,ofSnap);
    const chk=shouldDelayLadderAdd({direction:p.direction,filled:L.filled,bar:latestBar,orderflow:ofSnap,minStep:delayMinStep});
    if(chk.delay){
     L.lastReason='LADDER_ADD_DELAYED';L.lastDetail=chk.detail;L.retryAfterAt=nowTs+(Number(this.config.ladderDelayMs)||5000);
