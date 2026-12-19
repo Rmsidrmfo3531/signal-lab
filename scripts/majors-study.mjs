@@ -53,7 +53,7 @@ const C=625;
 const conds=btcDayConditions(store.BTCUSDT['1h'],{fromDay:START_DAY,toDay:endDay});
 const condTests=CONDITIONS;
 const split=(trades,days)=>({all:metrics({trades,days,C,fromIdx,toIdx:endIdx}),y2025:metrics({trades,days,C,fromIdx,toIdx:holdIdx}),y2026:metrics({trades,days,C,fromIdx:holdIdx,toIdx:endIdx})});
-const dayLossCounts=days=>{const d=days.filter(x=>x[0]>=fromIdx&&x[0]<endIdx);const c=p=>d.filter(x=>Math.min(x[1],x[2])<=-p/100*C).length;return {le3:c(3),le5:c(5),le10:c(10)}};
+const dayLossCounts=days=>{const d=days.filter(x=>x[0]>=fromIdx&&x[0]<endIdx);const c=p=>d.filter(x=>Math.min(x[1],x[2])<=-p/100*C).length;return {le2:c(2),le3:c(3),le5:c(5),le10:c(10),le20:c(20)}};
 
 // ---- 1. The candidates ----------------------------------------------------------------------------------------------------
 const strategies=[];
@@ -68,7 +68,7 @@ for(const spec of MAJORS_SPECS){
  const days=mergeDays(allDays);
  const both=split(allTrades,days);
  // The worst moment of margin: both coins held at once, at 10x = 2 x 10% of capital.
- strategies.push({id:spec.id,label:spec.label,strategy:spec.strategy,interval:S.interval,params:spec.params,both,per,
+ strategies.push({id:spec.id,label:spec.label,benchmark:spec.benchmark===true,strategy:spec.strategy,interval:S.interval,params:spec.params,both,per,
   inMarketPct:+(expo/bars*100).toFixed(1),dayLosses:dayLossCounts(days),byCondition:byCondition(days,conds,C,condTests),
   exits:allTrades.reduce((a,x)=>{a[x.reason]=(a[x.reason]||0)+1;return a},{})});
  say('STRATEGY',spec.id,both.all.netPct,both.all.mddPct,both.all.trades);

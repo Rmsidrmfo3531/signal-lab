@@ -28,15 +28,21 @@ const rollMin=(xs,n,i)=>{let m=Infinity;for(let j=Math.max(0,i-n+1);j<=i;j++)if(
 // ---- Strategies: decide(i, pos) on the decision candle i (closed); pos = {side, entry, entryIdx} or null ---------------------
 // last = how the previous position ended ({stopped, stoppedSide}) while flat. Returns {side: 1 | -1 | 0, stop?} for the position wanted from the next candle; omitted stop keeps the current one.
 export const MAJORS_STRATEGIES=Object.freeze({
- ema:{label:'4시간 추세 추종 (EMA 교차)',interval:'4h',make(rows,{fast=20,slow=50,longOnly=false,atrStop=0}={}){
-  const c=rows.map(r=>r[4]),f=emaArr(c,fast),s=emaArr(c,slow),a=atrArr(rows,14);
+ ema:{label:'4시간 추세 추종 (EMA 교차)',interval:'4h',make(rows,{fast=20,slow=50,longOnly=false,atrStop=0,trail=false}={}){
+  const c=rows.map(r=>r[4]),f=emaArr(c,fast),s=emaArr(c,slow),a=atrArr(rows,14);let stop=null;
   return (i,pos,last)=>{
    if(f[i]===null||s[i]===null)return {side:0};
    const want=f[i]>s[i]?1:longOnly?0:-1;
    if(!pos&&last?.stopped&&last.stoppedSide===want)return {side:0}; // stopped out: wait for the next cross
-   if(pos?.side===want)return {side:want};
-   return {side:want,stop:atrStop&&want?c[i]-want*atrStop*a[i]:null};
+   if(pos?.side===want){
+    // trailing: the stop only moves the trade's way, atrStop x ATR(14) behind the close
+    if(trail&&atrStop&&a[i]){const n=c[i]-want*atrStop*a[i];stop=stop===null?n:want>0?Math.max(stop,n):Math.min(stop,n);return {side:want,stop}}
+    return {side:want};
+   }
+   stop=atrStop&&want?c[i]-want*atrStop*a[i]:null;
+   return {side:want,stop};
   }}},
+ hold:{label:'보유만 (비교용)',interval:'4h',make(rows,{side=1}={}){return ()=>({side})}},
  donchian:{label:'4시간 채널 돌파 (터틀)',interval:'4h',make(rows,{entryN=20,exitN=10,atrStop=2,longOnly=false}={}){
   const h=rows.map(r=>r[2]),l=rows.map(r=>r[3]),c=rows.map(r=>r[4]),a=atrArr(rows,20);
   return (i,pos)=>{
@@ -79,6 +85,11 @@ export const MAJORS_SPECS=Object.freeze([
  {id:'ema20_50L',strategy:'ema',label:'4시간 EMA 20/50 교차 · 롱만',params:{fast:20,slow:50,longOnly:true}},
  {id:'ema20_50S3',strategy:'ema',label:'4시간 EMA 20/50 · 롱·숏 · ATR 3배 손절',params:{fast:20,slow:50,atrStop:3}},
  {id:'ema50_200',strategy:'ema',label:'4시간 EMA 50/200 교차 · 롱·숏',params:{fast:50,slow:200}},
+ {id:'ema50_200L',strategy:'ema',label:'4시간 EMA 50/200 교차 · 롱만',params:{fast:50,slow:200,longOnly:true}},
+ {id:'ema50_200T',strategy:'ema',label:'4시간 EMA 50/200 · ATR 4배 추적 손절',params:{fast:50,slow:200,atrStop:4,trail:true}},
+ {id:'ema20_50T',strategy:'ema',label:'4시간 EMA 20/50 · ATR 3배 추적 손절',params:{fast:20,slow:50,atrStop:3,trail:true}},
+ {id:'ema30_120',strategy:'ema',label:'4시간 EMA 30/120 교차 · 롱·숏',params:{fast:30,slow:120}},
+ {id:'ema80_300',strategy:'ema',label:'4시간 EMA 80/300 교차 · 롱·숏',params:{fast:80,slow:300}},
  {id:'don20_10',strategy:'donchian',label:'4시간 20봉 돌파 · 10봉 이탈 청산',params:{entryN:20,exitN:10}},
  {id:'don55_20',strategy:'donchian',label:'4시간 55봉 돌파 · 20봉 이탈 청산',params:{entryN:55,exitN:20}},
  {id:'don20_10L',strategy:'donchian',label:'4시간 20봉 돌파 · 롱만',params:{entryN:20,exitN:10,longOnly:true}},
@@ -86,6 +97,8 @@ export const MAJORS_SPECS=Object.freeze([
  {id:'dayBreakT',strategy:'dayBreak',label:'전날 범위 돌파 · 1시간 EMA200 방향만',params:{trendFilter:true}},
  {id:'rsi2',strategy:'rsi2',label:'1시간 RSI2 되돌림 · 롱·숏',params:{}},
  {id:'rsi2L',strategy:'rsi2',label:'1시간 RSI2 되돌림 · 롱만',params:{longOnly:true}},
+ {id:'holdLong',strategy:'hold',label:'(비교) 그냥 롱 보유',params:{side:1},benchmark:true},
+ {id:'holdShort',strategy:'hold',label:'(비교) 그냥 숏 보유',params:{side:-1},benchmark:true},
 ]);
 
 // ---- The walk -------------------------------------------------------------------------------------------------------------
