@@ -218,5 +218,5 @@ test('가상 비교 has its own panel immediately after 가상 - Gate in both na
  assert.match(compare,/id="gateUniverseComparison"/);
  assert.match(compare,/id="gateSlotPair"/);
  assert.doesNotMatch(compare,/<input|<form|onclick=|type="submit"/);
- assert.deepEqual(Array.from(compare.matchAll(/<button[^>]*>/g),m=>m[0].match(/type="button".*?aria-controls="(\w+)"/)?.[1]),['gateSlotPair','gateUniverseComparison','gateEntryQuality']);
+ assert.deepEqual(Array.from(compare.matchAll(/<button[^>]*>/g),m=>m[0].match(/type="button".*?aria-controls="(\w+)"/)?.[1]),['gateSlotPair','gateUniverseComparison','gateEntryQuality','gateStrategies']);
 });

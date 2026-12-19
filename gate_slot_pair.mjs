@@ -77,7 +77,7 @@ function step(b,p,m,t,cfg,addLog){
  p.mark=m.mark;p.lastAt=m.at;p.planned=st.plannedMarginUSD;p.snap=st.snapshot();
  // Model execution cost on filled notional, never on the unfilled reserve
  // or a hypothetical exit on an open position. TP fills are limit fills.
- p.slip+=(p.snap.margin-prev)*st.lev*(prev?RULES.marketBps:RULES.entryBps)/10000;
+ p.slip+=(p.snap.margin-prev)*st.lev*(prev?RULES.marketBps:(cfg.entryBps??RULES.entryBps))/10000;
  if(r){
   if(r.reason!=='TP')p.slip+=m.mark*(p.snap.runner?.qty??p.snap.qty)*RULES.marketBps/10000;
   settle(b,p,r,t);return false;
@@ -94,14 +94,19 @@ function admit(b,id,sig,m,t,cfg,rate,atr,stale){
  if(stale)return reject('STALE_POSITION');
  const why=portfolioSkipReason({...sig,at:t},[...b.closed,...b.open.map(view)],{...cfg,...limits[id]});
  if(why)return reject(why);
- if(b.open.some(p=>!p.snap.runner&&p.direction===sig.direction&&p.snap.filled>=PAPER_COMBOS[RULES.combo].blockSideDepth))return reject('DEEP_SAME_SIDE_BLOCKED');
- const eq=equity(b),room=eq*RULES.totalPct/100-reserve(b);
+ const deep=cfg.blockSideDepth??PAPER_COMBOS[RULES.combo].blockSideDepth;
+ if(deep&&b.open.some(p=>!p.snap.runner&&p.direction===sig.direction&&p.snap.filled>=deep))return reject('DEEP_SAME_SIDE_BLOCKED');
+ const eq=equity(b);
+ // In the independent live-rule trial, size from equity less margin already in use.
+ const available=cfg.availableCap?eq-sum(b.open,p=>p.snap.runner?committed(p):p.snap.margin):eq;
+ const basis=cfg.availableCap?available:b.balance;
+ const room=available*RULES.totalPct/100-reserve(b);
  // Count the opening taker fee and entry cost in the equity used for the caps.
  const share=cfg.steps[0]/cfg.steps.reduce((a,b)=>a+b,0);
- const drag=share*sig.leverage*(rate+RULES.entryBps/10000);
- const cap=Math.min(room/(1+drag*RULES.totalPct/100),eq*RULES.coinPct/(100+drag*RULES.coinPct),b.balance*RULES.coinPct/100);
+ const drag=share*sig.leverage*(rate+(cfg.entryBps??RULES.entryBps)/10000);
+ const cap=Math.min(room/(1+drag*RULES.totalPct/100),eq*RULES.coinPct/(100+drag*RULES.coinPct),basis*RULES.coinPct/100);
  if(!(cap>1e-6))return reject('MARGIN_CAP');
- const p={symbol:sig.symbol,direction:sig.direction,at:t,rate,cap,scale:b.balance/replayCapitalUSD(cfg),
+ const p={symbol:sig.symbol,direction:sig.direction,at:t,rate,cap,scale:basis/replayCapitalUSD(cfg),
   n:b.open.filter(x=>!x.snap.runner).length+1,slip:0,
   sig:{...sig,signalAt:sig.at,at:t,entry:m.mark,atr1hPct:atr}};
  if(!step(b,p,m,t,cfg,null))throw Error('PAIR_ENTRY');
@@ -247,3 +252,6 @@ export class GateSlotPair{
    differenceUSD:round(unlimited.netUSD-base.netUSD),commonDeltaUSD:round(unlimited.common.netUSD-base.common.netUSD)};
  }
 }
+
+// Pure, in-memory ledger operations reused by the separate strategies. No shared state.
+export const paperLedger=Object.freeze({book,update,step,admit,card,summary,dist,equity,reserve,day,fresh,count});

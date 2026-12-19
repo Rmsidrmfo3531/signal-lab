@@ -1691,12 +1691,17 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 }
 
 /* Gate virtual comparison */
-.gs-tabs{display:inline-grid;grid-template-columns:1fr 1.2fr 1fr;gap:3px;border:1px solid var(--line);padding:4px;background:var(--panel-deep);border-radius:11px;margin:0 0 16px}
+.gs-profiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.gs-profiles .gs-card:last-child{background:var(--panel-deep);border-color:var(--line)}
+.gs-profiles .gs-card{border-top:2px solid #70baf9}
+.gs-profiles .gs-card:nth-child(2){border-top-color:#62d9bf}
+.gs-profiles .gs-card:last-child{border-top:2px solid #c6a2fb}
+.gs-tabs{display:inline-grid;max-width:100%;grid-template-columns:1fr 1.2fr 1fr 1fr;gap:3px;border:1px solid var(--line);padding:4px;background:var(--panel-deep);border-radius:11px;margin:0 0 16px}
 .gs-tabs button{border:0;color:var(--muted);background:transparent;border-radius:7px;min-height:36px;padding:7px 19px;font-weight:650}
 .gs-tabs button[aria-pressed=true]{background:#204467;color:white}
 .gs-tabs button:hover{color:white}
 .gs-tabs button:focus-visible{outline:2px solid var(--accent)}
-#gateEntryQuality[hidden],#gateSlotPair[hidden],#gateUniverseComparison[hidden]{display:none}
+#gateStrategies[hidden],#gateEntryQuality[hidden],#gateSlotPair[hidden],#gateUniverseComparison[hidden]{display:none}
 .gs-pair{display:grid;gap:14px;min-width:0;grid-template-columns:minmax(0,1fr);font-variant-numeric:tabular-nums}
 .gs-pair>.paper-section,.gs-pair>.paper-settings-fold{margin:0;min-width:0}
 .gs-pair header{padding:0 14px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:5px 14px}
@@ -1728,7 +1733,11 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 .gs-warn{color:#f1c275;font-size:13px;margin:0}
 @media(max-width:860px){.gs-gap{grid-template-columns:1fr 1fr}}
 @media(max-width:560px){
- .gs-tabs{display:grid}.gs-tabs button{font-size:12px;padding:4px 1px}.gs-grid{gap:7px}
+ .gs-profiles{grid-template-columns:1fr;gap:7px}
+ .gs-profiles .gs-card{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 6px}
+ .gs-profiles .gs-card strong{grid-column:2;grid-row:1;margin:0;text-align:right}
+ .gs-profiles .gs-return{text-align:right}
+ .gs-tabs{display:grid;grid-template-columns:1fr 1fr}.gs-tabs button{font-size:12px;padding:4px 1px}.gs-grid{gap:7px}
  .gs-card{padding:12px 9px}.gs-card small,.gs-facts,.gs-return{font-size:11px}
  .gs-card h4{font-size:14px}.gs-facts{gap:5px 9px}
  .gs-pair{gap:11px}.gs-gap{gap:12px}.gs-gap h4{font-size:13px}
