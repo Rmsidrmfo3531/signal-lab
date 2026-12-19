@@ -261,13 +261,18 @@ export function* historyStream(base,variant={},options={}){
   if((cool.get(sym)??0)>t||c.symbolDailyMaxLosses>0&&(losses.get(sym)||0)>=c.symbolDailyMaxLosses)return 'LOSS_COOLDOWN';
   if(c.afterLoss&&sums.lastLoss&&t-sums.lastAt<c.afterLoss*60000)return 'ACCOUNT_COOLDOWN';
   const partial=active.some(p=>p.step>=2&&!p.runner);
-  if(c.maxOpen&&active.length>=c.maxOpen||partial&&c.maxOpenWhenAdding&&active.length>=c.maxOpenWhenAdding)return 'SLOTS';
-  if(c.maxSameSide&&active.filter(p=>p.d===d).length>=c.maxSameSide)return 'SAME_SIDE';
+  // The executor releases count limits after partial TP, but keeps symbol and margin occupied.
+  const counted=c.releaseRunnerSlots?active.filter(p=>!p.runner):active;
+  if(c.maxOpen&&counted.length>=c.maxOpen||partial&&c.maxOpenWhenAdding&&counted.length>=c.maxOpenWhenAdding)return 'SLOTS';
+  if(c.maxSameSide&&counted.filter(p=>p.d===d).length>=c.maxSameSide)return 'SAME_SIDE';
+  if(c.freezeDepth&&active.some(p=>p.step>=c.freezeDepth&&!p.runner))return 'DEEP';
   if(c.deep&&active.some(p=>p.d===d&&p.step>=c.deep&&!p.runner))return 'DEEP';
   if(c.correlation&&Math.abs(s.correlation)>=.7&&active.some(p=>Math.abs(p.s.correlation)>=.7&&sign(p.s.correlation)*p.d===sign(s.correlation)*d))return 'CLUSTER';
   let locked=0,reserved=0;for(const p of active){locked+=p.margin;reserved+=p.runner?p.margin:p.total}
-  const basis=compound?Math.max(0,equity-locked):capital;
-  const room=Math.max(0,Math.min(equity,compound?equity:capital)*c.maxTotalMarginPct/100-reserved);
+  const sizingBase=c.closedSizing?Math.max(.05*capital,capital+sums.gain-sums.loss):Math.max(0,equity-locked);
+  const basis=compound?sizingBase:capital;
+  const capBase=c.availableCap?Math.min(equity-locked,basis):Math.min(equity,compound?equity:capital);
+  const room=Math.max(0,capBase*c.maxTotalMarginPct/100-reserved);
   const b=entryBudget({base:basis,room,score,s,d,c});
   const risk=dailyRisk();
   if(c.totalRiskPct&&risk.committed+b.risk>dayStart*c.totalRiskPct/100)return 'RISK';
@@ -285,7 +290,7 @@ export function* historyStream(base,variant={},options={}){
   if(c.contractTaker)count(diag,hasContractRate(asset)?'contractRateTrades':'fallbackRateTrades');
   fill(p,q,entry,p.feeRate,t);
   active.push(p);day.entries++;tradeN++;
-  c.onEntry?.(t);
+  c.onEntry?.(t,counted.length+1);
   day.maxRisk=Math.max(day.maxRisk,(risk.committed+b.risk)/dayStart);
   exposure=Math.max(exposure,(reserved+b.total)/Math.max(.01,equity));return null;
  }

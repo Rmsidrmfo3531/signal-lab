@@ -1435,7 +1435,7 @@ if(shadowEnabled){
  },15_000).unref?.();
  setTimeout(()=>void startShadow(),8_000).unref?.();
 }
-let gateHistory=null,gatePaperSweep=null,gateKstStudy=null;
+let gateHistory=null,gatePaperSweep=null,gateKstStudy=null,gateSlotStudy=null;
 /** The multi-year study still has work to do: on, not done, not given up after its tries. */
 function longStudyPending(){try{return studyStillPending(longStudy?.status?.())}catch{return false}}
 if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
@@ -1462,14 +1462,25 @@ if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
    busy:()=>gatePaperSweep.state.status!=='DONE'||gatePaperSweep.busy(),payload:gateHistory.payload,
    onDone:()=>{reportsDirty=true},
   });
+  // The cache-only replay runs once, never concurrently with another historical worker.
+  if(gateKstStudy&&process.env.GATE_SLOT_STUDY!=='off')gateSlotStudy=new GateHistoryJob({
+   directory:storage.dir,slotStudy:true,script:path.join(__dirname,'scripts','gate-slots.mjs'),
+   busy:()=>gateKstStudy.busy()||Boolean(gateKstStudy.child)||!gateKstStudy.paperWindow||
+    !fs.existsSync(path.join(gateKstStudy.dir,'wide-'+(gateKstStudy.paperWindow.from+364*86400000)+'.bin.gz')),
+   onDone:()=>{
+    reportsDirty=true;
+    if(gateSlotStudy.state.status==='DONE'&&reportsHour&&!reportsBusy)void uploadReport();
+   },
+  });
   const historyTick=()=>{try{
    if(gateHistory.tick())reportsDirty=true;
    if(gatePaperSweep.tick())reportsDirty=true;
-   if(gateKstStudy?.tick())reportsDirty=true;
+   if(gateSlotStudy?.tick())reportsDirty=true;
+   if(!gateSlotStudy?.child&&gateKstStudy?.tick())reportsDirty=true;
   }catch{console.warn('[GATE_HISTORY] unavailable')}};
   setTimeout(historyTick,90_000).unref?.();
   setInterval(historyTick,120_000).unref?.();
-  process.once('exit',()=>{try{gateHistory.stop();gatePaperSweep.stop();gateKstStudy?.stop()}catch{}});
+  process.once('exit',()=>{try{gateHistory.stop();gatePaperSweep.stop();gateKstStudy?.stop();gateSlotStudy?.stop()}catch{}});
  }
  setTimeout(()=>{void refreshGateReplay()},12000).unref?.();
  setInterval(()=>{void refreshGateReplay()},6*3600000).unref?.();
@@ -1522,6 +1533,11 @@ async function uploadReport(force=false){
     report.gateKstStudy=gateKstStudy.status();
     const kstReport=gateKstStudy.reportFile();
     if(kstReport&&gateExport?.files)gateExport.files['scalp-gate/kst-study.json']=kstReport;
+   }
+   if(gateSlotStudy){
+    report.gateSlotStudy=gateSlotStudy.status();
+    const slots=gateSlotStudy.reportFile();
+    if(slots&&gateExport?.files)gateExport.files['scalp-gate/slot-study.json']=slots;
    }
    const study=gateHistory.reportFile();
    if(study&&gateExport?.files)gateExport.files['scalp-gate/annual-study.json']=study;
