@@ -2,7 +2,7 @@ name: Research - BTC/ETH study
 
 # Research only (user 2026-12-19 "비트코인과 이더리움도 매매를 하고 싶은데 단타가 아니더라도"): replays BTC/ETH strategy
 # candidates on public Binance archive candles (data.binance.vision). No keys, no orders, no server. Runs on research/** branches
-# and by hand; the report is committed back to the branch under research/results/majors/.
+# and by hand; the report is printed to the job log (gzip + base64 between REPORT markers) and kept as an artifact.
 on:
   push:
     branches: ['research/**']
@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: research-majors-${{ github.ref }}
@@ -22,6 +22,8 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24.x
@@ -37,10 +39,15 @@ jobs:
         env:
           MAJORS_CACHE: ${{ runner.temp }}/majors-cache
         run: node --max-old-space-size=6000 scripts/majors-study.mjs research/results/majors
-      - name: Commit report
+      - name: Print report
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add research/results/majors/report.json
-          git commit -m "research: BTC/ETH study report (run ${{ github.run_id }})" || exit 0
-          git push origin HEAD:${{ github.ref_name }}
+          echo "REPORT_BEGIN"
+          gzip -9c research/results/majors/report.json | base64 -w 0
+          echo
+          echo "REPORT_END"
+      - name: Keep report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: majors-report
+          path: research/results/majors/report.json
+          retention-days: 30
