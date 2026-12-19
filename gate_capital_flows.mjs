@@ -16,6 +16,10 @@ import {atomicWriteStore,readStore} from './persistence.mjs';
 export const GATE_CAPITAL_FLOWS_FILE='gate-capital-flows.json';
 /** First day read (KST): the Gate.io real account went live on 2026-12-11. */
 export const GATE_CAPITAL_FLOWS_SINCE=Date.parse('2026-12-11T00:00:00+09:00');
+/** What the page, totals and reports count from (Sung 2026-12-19 "목요일 12시부터 입금한 시간 후로 진행해줘 아마 약 900만원
+ * 정도"): the deposit of about ₩9M, which reached the futures account on 2026-12-18 12:50:52 KST (+$6,751.34). That deposit
+ * is shown as the 기준 입금 and kept out of the totals; rows before it stay in the file, only hidden. */
+export const GATE_CAPITAL_FLOWS_VIEW_FROM=Date.parse('2026-12-18T12:50:52+09:00');
 const DAY=86400000,KST=9*3600000,WINDOW=7*DAY,PAGE=1000,MAX_ROWS=2000,EVERY=5*60000,RECENT=2*DAY;
 const FLOW_TYPES=new Set(['dnw']);
 const num=v=>(typeof v==='number'||typeof v==='string'&&String(v).trim()!=='')&&Number.isFinite(Number(v))?Number(v):null;
@@ -79,7 +83,7 @@ export function formatFlowNotice(r){
 }
 
 export function createGateCapitalFlows({tradeClient,directory=null,fileName=GATE_CAPITAL_FLOWS_FILE,since=GATE_CAPITAL_FLOWS_SINCE,
- notify=null,now=()=>Date.now(),every=EVERY,log=()=>{},maxNotices=5}={}){
+ viewFrom=GATE_CAPITAL_FLOWS_VIEW_FROM,notify=null,now=()=>Date.now(),every=EVERY,log=()=>{},maxNotices=5}={}){
  const file=directory?path.join(directory,fileName):null;
  let saved=null,unreadable=false;
  try{saved=file&&fs.existsSync(file)?readStore(file):null}catch(e){log('[GATE_FLOWS] file unreadable',e?.code||e?.message);unreadable=true}
@@ -117,9 +121,14 @@ export function createGateCapitalFlows({tradeClient,directory=null,fileName=GATE
   return busy;
  }
  function status({limit=100,after=null}={}){
-  const all=flowTotals(store.rows),recent=[...store.rows].sort((a,b)=>b.at-a.at).slice(0,limit);
-  return {since:store.since,at,error,errorAt,rows:recent,total:store.rows.length,totals:all,byDay:all.byDay,
-   ...(Number.isFinite(after)?{after,afterTotals:flowTotals(store.rows,{after})}:{}),...(unreadable?{fileUnreadable:true}:{})};
+  // Rows from viewFrom on; the deposit at viewFrom itself is the 기준 입금 (base), listed but kept out of every total.
+  const from=Number.isFinite(viewFrom)?viewFrom:-Infinity;
+  const view=store.rows.filter(r=>r.at>=from),baseRow=Number.isFinite(viewFrom)?view.find(r=>r.at===viewFrom&&Number(r.amountUSD)>0)??null:null;
+  const counted=baseRow?view.filter(r=>r!==baseRow):view;
+  const all=flowTotals(counted),recent=[...view].sort((a,b)=>b.at-a.at).slice(0,limit).map(r=>r===baseRow?{...r,base:true}:r);
+  return {since:store.since,viewFrom:Number.isFinite(viewFrom)?viewFrom:null,at,error,errorAt,rows:recent,total:view.length,hidden:store.rows.length-view.length,
+   base:baseRow?{amountUSD:baseRow.amountUSD,balanceUSD:baseRow.balanceUSD,at:baseRow.at}:null,totals:all,byDay:all.byDay,
+   ...(Number.isFinite(after)?{after,afterTotals:flowTotals(counted,{after})}:{}),...(unreadable?{fileUnreadable:true}:{})};
  }
  return {
   refresh,status,

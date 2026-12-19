@@ -6,7 +6,7 @@ import {patternInsights} from './live_review.mjs';
 import {buildReport,pushReport} from './reports_push.mjs';
 import {createDailyPnl,createPositionCloseWatcher} from './daily_pnl.mjs';
 import {gateDailyRead,gateIncomeRows,gateDayBreakdown,GATE_CLOSE_EVENTS} from './gate_daily_pnl.mjs';
-import {createGateCapitalFlows,GATE_CAPITAL_FLOWS_SINCE} from './gate_capital_flows.mjs';
+import {createGateCapitalFlows,GATE_CAPITAL_FLOWS_SINCE,GATE_CAPITAL_FLOWS_VIEW_FROM} from './gate_capital_flows.mjs';
 import {GateManualLedger} from './gate_manual_ledger.mjs';
 import {buildBingxMarketList,REAL_CHART_INTERVALS} from './real_manual_trade.mjs';
 import {ScalpExecutor,scalpLiveExecConfig} from './scalp_executor.mjs';
@@ -523,8 +523,9 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    // Gate 입출금 기록 (gate_capital_flows.mjs, Sung 2026-12-19 "출금 기록도 남길 수 있나" / "만들어줘"): the account book's
    // deposit / withdrawal rows, read in the background every 5 min, listed on the Gate page and told once on the trade
    // Telegram. Read-only; nothing that trades reads it (the scalp's size and day stop keep their own balance reads).
-   {const flowSince=Date.parse(String(process.env.GATE_FLOWS_SINCE||'').trim());
-    gateCapitalFlows=createGateCapitalFlows({tradeClient:gateTrade,directory:storage.dir,since:Number.isFinite(flowSince)?flowSince:GATE_CAPITAL_FLOWS_SINCE,
+   // Shown from GATE_CAPITAL_FLOWS_VIEW_FROM (the ~₩9M deposit, Sung 2026-12-19); GATE_FLOWS_VIEW_FROM changes it.
+   {const flowSince=Date.parse(String(process.env.GATE_FLOWS_SINCE||'').trim()),viewFrom=Date.parse(String(process.env.GATE_FLOWS_VIEW_FROM||'').trim());
+    gateCapitalFlows=createGateCapitalFlows({tradeClient:gateTrade,directory:storage.dir,since:Number.isFinite(flowSince)?flowSince:GATE_CAPITAL_FLOWS_SINCE,viewFrom:Number.isFinite(viewFrom)?viewFrom:GATE_CAPITAL_FLOWS_VIEW_FROM,
      notify:process.env.GATE_FLOW_ALERTS==='off'?null:text=>sendTradeTelegram(text),log:(...a)=>console.warn(...a)});
     gateCapitalFlows.start();}
    // Gate 트레일링 is gone (user 2026-12-12 "수동은 내가 알아서 tp sl 추매 다 할테니까 수동은 절대 건들지마"): nothing
@@ -1640,7 +1641,7 @@ async function uploadReport(force=false){
   try{report.bingxRetire=bingxRetireSummary(storage.dir)}catch(e){console.warn('[REPORTS] bingxRetire',e.message)}
   report.newsTranslation={provider:NEWS_PROVIDER.providerId,translated:state.newsTranslation?.done??null,total:state.newsTranslation?.total??null};
   try{report.scalpGate=await gateScalpReport(gateExport?.summary??null)}catch(e){console.warn('[REPORTS] scalpGate',e.message)}
-  if(gateCapitalFlows){try{const f=gateCapitalFlows.status({limit:30,after:SCALP_GATE_EXEC.historyResetAt??null});report.gateCapitalFlows={since:f.since,at:f.at,error:f.error,total:f.total,totals:f.totals,afterTotals:f.afterTotals??null,rows:f.rows}}catch(e){console.warn('[REPORTS] gateCapitalFlows',e.message)}}
+  if(gateCapitalFlows){try{const f=gateCapitalFlows.status({limit:30,after:SCALP_GATE_EXEC.historyResetAt??null});report.gateCapitalFlows={since:f.since,viewFrom:f.viewFrom,hidden:f.hidden,base:f.base,at:f.at,error:f.error,total:f.total,totals:f.totals,afterTotals:f.afterTotals??null,rows:f.rows}}catch(e){console.warn('[REPORTS] gateCapitalFlows',e.message)}}
   if(longBacktest)report.longBacktest=longBacktest.status();
   if(longStudy)report.longStudy=longStudy.status();
   if(gatePaper)report.gatePaper=gatePaper.status();
