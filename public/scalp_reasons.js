@@ -94,6 +94,7 @@ const G={
  TESTNET_BUDGET_UNAVAILABLE:['limit','한도 계산 실패',()=>'공동 위험 한도를 계산할 자료(잔고·손익)를 읽지 못해 안전하게 건너뜁니다.'],
  NO_BALANCE:['limit','잔고 확인 실패',()=>'테스트넷 잔고를 읽지 못했거나 오래된 값이라 주문 크기를 정할 수 없습니다.'],
  MAX_OPEN_POSITIONS:['limit','동시 보유 한도',S=>`동시에 가질 수 있는 단타 포지션 수(${fin(S.maxOpen)&&Number(S.maxOpen)>0?n(S.maxOpen)+'개':'제한 없음'})를 채웠습니다.`],
+ DIRECTION_PREFERENCE:['limit','방향 우선',()=>'실계좌에서 선택한 방향과 반대여서 신규 진입을 건너뛰었습니다.'],
  MAX_SAME_SIDE:['limit','같은 방향 한도',S=>`같은 방향(롱 또는 숏)으로 동시에 보유할 수 있는 최대 종목 수(${n(S.maxSameSide)}개)를 채웠습니다.`],
  DEEP_SAME_SIDE_BLOCKED:['limit','3단계 같은방향 차단',()=>'같은 방향에 이미 3단계 이상 추매가 진행된 포지션이 있어 동시 몰림 손실을 막으려 신규 진입을 보류합니다.'],
  SYMBOL_ALREADY_HELD:['limit','같은 종목 보유 중',()=>'이 종목을 이미 단타로 갖고 있거나 진입 중입니다(종목당 1개).'],

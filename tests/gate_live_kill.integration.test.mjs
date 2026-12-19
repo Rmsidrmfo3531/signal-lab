@@ -40,3 +40,22 @@ test('전체 매매 정지 (/api/trading/halt-all) switches the real-account Gat
   assert.equal(after.mode,'LIVE');assert.equal(after.armed,false,'전체 매매 정지 turns the real-account Gate.io scalp off');
  }finally{await app.close()}
 });
+
+test('direction buttons change only the Gate live direction and cannot arm it',{timeout:40000},async t=>{
+ const app=await boot(t,{SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:'REAL_MONEY_SCALP',GATE_PAPER:'on',GATEIO_API_KEY:'gateKEYvalue0123456789abcdef',GATEIO_API_SECRET:'gateSECRETvalue0123456789abcdef'});
+ try{
+  const live='/api/scalp/gate',paper='/api/gate/paper';
+  const set=async (path,confirm,revision,mode)=>{const res=await post(app,path+'/direction',{confirm,revision,mode});return [res.status,await res.json()]};
+  const read=async path=>(await app.request(path)).json();
+  assert.equal((await set(live,'GATE_PAPER_DIRECTION',0,'LONG'))[0],400);
+  assert.equal((await set(live,'GATE_LIVE_DIRECTION',0,'BOTH'))[0],400);
+  assert.equal((await set(live,'GATE_LIVE_DIRECTION',0,'LONG'))[0],200);
+  assert.equal((await set(live,'GATE_LIVE_DIRECTION',0,'SHORT'))[0],409);
+  assert.equal((await read(paper)).directionPreference,undefined);
+  assert.notEqual((await set(paper,'GATE_PAPER_DIRECTION',0,'SHORT'))[0],200);
+  const st=await read(live);
+  assert.equal(st.directionPreference.mode,'LONG');assert.equal(st.armed,false);
+  assert.equal((await set(live,'GATE_LIVE_DIRECTION',1,'AUTO'))[1].preference.mode,'AUTO');
+  assert.equal((await read(paper)).directionPreference,undefined);
+ }finally{await app.close()}
+});

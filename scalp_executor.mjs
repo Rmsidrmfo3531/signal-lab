@@ -1,3 +1,4 @@
+import {currentPreference,changePreference,entryDirectionSkip} from './gate_direction.mjs';
 import {BOX_RETEST,BOX_SIGNAL_MAX_AGE,BOX_HOLD_HOURS,BOX_HOUR,BOX_RISK_PCT,BOX_LEVERAGE,BOX_MAX_OPEN,BOX_MIN_NET_RR} from './box_retest.mjs';
 // 되돌림 단타 (5m "급락 후 반등" LONG and, user 2026-11-16 16:58, "급등 후 되돌림" SHORT) on the BingX TESTNET only
 // (user 2026-11-14 22:29, start 2026-11-16).
@@ -1102,7 +1103,7 @@ export class ScalpExecutor{
   this.liveTicks=new Map();this.lastFastReconcileAt=0;
   this.file=directory?path.join(directory,fileName):null;
   const saved=this.file&&fs.existsSync(this.file)?readStore(this.file):null;
-  this.store={open:Array.isArray(saved?.open)?saved.open:[],closed:Array.isArray(saved?.closed)?saved.closed:[],events:Array.isArray(saved?.events)?saved.events:[],
+  this.store={directionPreference:currentPreference(saved),open:Array.isArray(saved?.open)?saved.open:[],closed:Array.isArray(saved?.closed)?saved.closed:[],events:Array.isArray(saved?.events)?saved.events:[],
    skipCounts:saved?.skipCounts||{},skips:Array.isArray(saved?.skips)?saved.skips:[],sent:Array.isArray(saved?.sent)?saved.sent:[],dailyStop:saved?.dailyStop||null,
    autoRearm:saved?.autoRearm===true,userPaused:saved?.userPaused===true,dayStopPaused:saved?.dayStopPaused===true,
    dayEquity:saved?.dayEquity&&typeof saved.dayEquity==='object'?{...saved.dayEquity}:null,
@@ -1237,6 +1238,14 @@ export class ScalpExecutor{
  }
  /** For 실계좌 준비 점검: which trades count (TRADER_LADDER from its switch time). */
  managementScope(){return {management:SCALP_MANAGEMENTS.LADDER,since:Number(this.store.managementSince?.[SCALP_MANAGEMENTS.LADDER])||null,active:this.#management()===SCALP_MANAGEMENTS.LADDER}}
+ setDirectionPreference(body){
+  if(this.execMode!=='LIVE'||this.config.venue!=='GATEIO')return {status:409,error:'SCALP_MODE_OFF'};
+  return changePreference(this.store,body,this.now(),()=>this.#save());
+ }
+ #directionSkip(direction){
+  if(this.execMode!=='LIVE'||this.config.venue!=='GATEIO')return null;
+  return entryDirectionSkip(this.store.directionPreference?.mode,direction);
+ }
  #save(){if(!this.file)return;const s=this.store;s.closed=s.closed.slice(-MAX_CLOSED);s.events=s.events.slice(-MAX_EVENTS);s.skips=s.skips.slice(-MAX_SKIPS);s.sent=s.sent.slice(-MAX_KEYS);
   fs.mkdirSync(path.dirname(this.file),{recursive:true});atomicWriteStore(this.file,{version:1,strategy:SCALP_EXEC_STRATEGY,...s})}
  #event(type,detail={}){const e={type,at:this.now(),mode:this.execMode,strategy:SCALP_EXEC_STRATEGY,...detail};this.store.events.push(e);this.log(`[SCALP${this.execMode==='LIVE'?':LIVE':''}] ${type} ${detail.symbol||''} ${detail.reason||''}`.trim());try{this.onEvent(e)}catch{}return e}
@@ -2831,6 +2840,9 @@ export class ScalpExecutor{
  async #enter(u,det,c,initialPlan,id,{revision,equity}){
   const cl=this.client,vs=u.venueSymbol,d=det.direction,skip=(reason,detail)=>{this.#skip(u.symbol,reason,detail);return {entered:false,reason}};
   const tr=this.#trace(); // 지연 계측: record only (kept on the position as p.latency)
+  // Let the paper replay see the scored signal. Gate live entries are checked here and again at dispatch.
+  const directionBlock=this.#directionSkip(d);
+  if(directionBlock)return skip(directionBlock);
   // 알림 역매매·단기: TESTNET only, checked again right before any venue call (never a real-account order).
   if(vs.startsWith('NC')&&(!u.signalSymbol||this.execMode!=='TESTNET'||cl?.mode!=='TESTNET'))return skip('CONTRACT_UNAVAILABLE');
   if(det.boxRetest&&(this.execMode!=='TESTNET'||cl?.mode!=='TESTNET'))return skip('SCALP_TESTNET_ONLY');
@@ -2928,6 +2940,8 @@ export class ScalpExecutor{
    if(det.crime&&(this.now()>=det.crime.expiresAt||this.crimeScanAt!==det.barAt))return 'CRIME_SCAN_STALE';
    const blocked=this.#blocked()||(revision!==this.entryRevision?'NOT_ARMED':null);
    if(blocked)return blocked;
+   const preference=this.#directionSkip(d);
+   if(preference)return preference;
    // The pending entry is included in the ledger by the time the order reaches dispatch.
    const shared=this.budget?.check({equity,who:'scalp'});
    return shared&&!shared.ok?shared.reason:null;
@@ -5792,7 +5806,7 @@ export class ScalpExecutor{
  }
  status(){
   const c=this.config,g=this.#gate();
-  return {strategy:SCALP_EXEC_STRATEGY,mode:c.mode,refused:c.refused,armed:this.armed,scanning:this.scanning===true,blocked:this.#blocked(),killSwitch:g.reason==='KILL_SWITCH',credentials:Boolean(this.client),
+  return {strategy:SCALP_EXEC_STRATEGY,...(c.venue==='GATEIO'?{directionPreference:currentPreference(this.store)}:{}),mode:c.mode,refused:c.refused,armed:this.armed,scanning:this.scanning===true,blocked:this.#blocked(),killSwitch:g.reason==='KILL_SWITCH',credentials:Boolean(this.client),
    // moveWindow / extremeWithin (detector defaults) and the guard thresholds: shown in the reason glossary (text only).
    settings:{interval:c.interval,sides:c.sides,moveWindow:SCALP_DEFAULTS.moveWindow,extremeWithin:SCALP_DEFAULTS.extremeWithin,...c.settings,squeezeFundingPct:c.squeezeFundingPct,squeezeOiChange30mPct:c.squeezeOiChange30mPct,btcGuard5mPct:SCALP_BTC_GUARD_5M_PCT,btcGuard15mPct:SCALP_BTC_GUARD_15M_PCT,btcGuardRelease5mPct:c.btcGuardRelease5mPct??SCALP_BTC_GUARD_RELEASE_5M_PCT,autoShiftTargets:c.autoShiftTargets!==false,maxSameSide:c.maxSameSide??4,trendFilter:c.trendMode==='on',trendMode:c.trendMode,minNetRR:c.minNetRR,maxHoldMin:c.stopLossEnabled===false?null:c.maxHoldMs/60000,
     earlyTakeProfitMin:c.stopLossEnabled===false?(c.earlyFallbackMin??PROFIT_ONLY_EARLY_EXIT_MIN):EARLY_TAKE_PROFIT_MS/60000,profitHoldTargetMin:c.stopLossEnabled===false?SCALP_PROFIT_HOLD_TARGET_MIN:null,minProfitRoePct:c.stopLossEnabled===false?(c.minProfitRoePct??SCALP_MIN_PROFIT_ROE_PCT):null,partialTakeFrac:c.partialTakeFrac??SCALP_PARTIAL_TAKE_FRAC,profitOnlyMaxHoldMin:c.profitOnlyMaxHoldMin??240,makerEntry:c.makerEntry!==false,makerExit:c.makerExit!==false,adaptiveLeverage:c.adaptiveLeverage!==false,profitOnlyTargetMarginPct:c.profitOnlyTargetMarginPct??SCALP_PROFIT_ONLY_TARGET_MARGIN_PCT,
@@ -5847,7 +5861,7 @@ export class ScalpExecutor{
   const num=v=>v==null||v===''||!Number.isFinite(Number(v))?null:+Number(v).toFixed(4);
   const skipCounts=Object.fromEntries(Object.entries(this.store.skipCounts||{}).filter(([,v])=>Number.isFinite(Number(v))&&Number(v)>0).slice(0,30));
   return {
-   mode:c.mode,armed:this.armed,blocked:this.#blocked(),scanning:this.scanning===true,
+   mode:c.mode,armed:this.armed,...(c.venue==='GATEIO'?{directionPreference:currentPreference(this.store)}:{}),blocked:this.#blocked(),scanning:this.scanning===true,
    // Today's day-loss stop and whether it is what switched entries off (open real-account ladders then keep adding).
    dailyStop:this.store.dailyStop?{day:this.store.dailyStop.day??null,lossUSD:num(this.store.dailyStop.lossUSD),basisUSD:num(this.store.dailyStop.equity)}:null,dayStopPaused:this.store.dayStopPaused===true,
    trendMode:c.trendMode,minScore:c.minScore??SCALP_SCORE_DEFAULTS.minScore,highScore:c.highScore??SCALP_SCORE_DEFAULTS.highScore,scoreTiers:{...(c.scoreTiers??SCALP_SCORE_TIERS)},highScoreSizeMult:c.highScoreSizeMult??SCALP_SCORE_DEFAULTS.highSizeMult,scoreUnifiedMove:c.scoreUnifiedMove!==false,

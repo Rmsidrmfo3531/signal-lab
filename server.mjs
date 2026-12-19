@@ -2701,6 +2701,15 @@ const server=http.createServer(async(req,res)=>{
    return res.end(paperCSV(paper.store.closed));
   }
   // Paper scalp scanner state, plus the testnet reversal-scalp executor (scalp_executor.mjs) under `testnet`.
+  if(req.method==='POST'&&pathname==='/api/scalp/gate/direction'){
+   const body=await bodyJson(req);
+   if(body?.confirm!=='GATE_LIVE_DIRECTION')return response(res,400,{error:'CONFIRM_REQUIRED'});
+   if(updateGate.updating||shuttingDown)return response(res,409,{error:'UPDATE_IN_PROGRESS'});
+   if(!scalpGateExec)return response(res,409,{error:'SCALP_MODE_OFF'});
+   const {status,...r}=scalpGateExec.setDirectionPreference(body);
+   if(r.ok)reportsDirty=true;
+   return response(res,status??200,r);
+  }
   if(pathname==='/api/gate/paper'&&req.method==='GET'){
    return response(res,200,gatePaper?{...gatePaper.status(),universeShadow:shadowSnapshot()}:{venue:'GATEIO',kind:'PAPER',enabled:false,configured:false});
   }
