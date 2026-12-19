@@ -87,6 +87,7 @@ import {LongStudyJob,studyStillPending} from './long_study.mjs';
 import {GateHistoryJob,slotWatchExpired} from './gate_history.mjs';
 import {gateRiskReplay} from './gate_risk_replay.mjs';
 import {GatePaperAccount,GATE_PAPER_COMBO_DEFAULT,fetchKrwPerUsd} from './gate_paper.mjs';
+import {GateSlotPair} from './gate_slot_pair.mjs';
 import {GateUniverseShadow} from './gate_universe_shadow.mjs';
 import {GATE_UNIVERSE_SHADOW_FILE,shadowRules} from './gate_universe_shadow.mjs';
 import {GateMarketData} from './gateio_market.mjs';
@@ -1382,6 +1383,56 @@ if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
   },{periodMs:60000,offsetMs:1500,enabled:ALIGNED_SCHEDULE});
  }
 }
+// Separate forward comparison. Copy only the paper signal feed and public market inputs.
+// Its websocket, checkpoints and add observations do not change the original account.
+const pairEnabled=!!gatePaper&&process.env.GATE_SLOT_PAIR!=='off';
+let gateSlotPair=null,pairError=null,pairStream=null;
+function slotPairSnapshot(){
+ if(!pairEnabled)return {enabled:false};
+ return {...(gateSlotPair?.status()??{enabled:true,ready:false}),stream:pairStream?.state??'OFF',
+  sourceAt:gatePaper.state.lastRunAt??null,sourceError:Boolean(gatePaper.state.error),error:pairError};
+}
+if(pairEnabled){
+ try{
+  gateSlotPair=new GateSlotPair({directory:storage.dir});
+  pairStream=new GateTickerStream({enabled:gateTickerStreamEnabled()&&process.env.GATE_PAPER_TICKERS!=='off'});
+  const inputs=new GatePaperAccount({config:()=>SCALP_GATE_EXEC,addInputs:gatePaper.addInputs,
+   market:{get rawContracts(){return venueQuotes.clients.GATEIO.rawContracts}},
+   isBusy:()=>gatePaper.running||gatePaper.isBusy()});
+  inputs.state.liveAdds={from:0};
+  const tickPair=()=>{
+   if(updateJob.active||shuttingDown)return;
+   try{
+    const now=Date.now(),source=gatePaper.state;
+    const rates=new Map(),marks=new Map();
+    if(pairStream.openedAt)for(const [key,m] of pairStream.marks)marks.set(key.replace(/_USDT$/,'USDT'),{mark:m.mark,at:m.at});
+    for(const s of gateSlotPair.watched())rates.set(s,inputs.market.rawContracts?.get(s)?.taker_fee_rate);
+    const ready=gatePaper.bars&&!gatePaper.running&&!source.error;
+    gateSlotPair.tick({now,config:SCALP_GATE_EXEC,capitalKRW:source.capitalKRW,fx:source.fxLive?.rate??source.fx?.rate,
+     signals:ready?source.signals:[],bars:gatePaper.bars??new Map(),marks,rates,addLog:inputs.addInputs?inputs.state.addLog:null});
+    const watch=gateSlotPair.watched();
+    if(watch.length||pairStream.contracts.size)pairStream.setContracts(watch);
+    pairError=null;
+    if(!inputs.gathering&&inputs.addInputs){
+     inputs.state.cut={at:now};
+     // For a shared symbol, gather only once and keep the side nearest an add for the CVD check.
+     const held=new Map();
+     const distance=p=>p.nextAddPrice>0?Math.abs(1-p.currentPrice/p.nextAddPrice):Infinity;
+     for(const p of gateSlotPair.positions()){
+      if(p.runner||!p.nextAddPrice)continue;
+      const k=p.symbol+'|'+p.direction,old=held.get(k);
+      if(!old||distance(p)<distance(old))held.set(k,p);
+     }
+     inputs.state.result={positions:[...held.values()]};
+     void inputs.gatherAddInputs(now).catch(e=>console.warn('[GATE_PAIR] add inputs',e.message));
+    }
+   }catch(e){if(!pairError)console.warn('[GATE_PAIR]',e.message);pairError='CHECK_FAILED'}
+  };
+  setInterval(tickPair,5000).unref?.();
+  process.once('exit',()=>pairStream.stop());
+ }catch(e){pairError='INIT_FAILED';console.warn('[GATE_PAIR] init',e.message)}
+}
+
 let gateUniverseShadow=null,shadowError=null;
 const shadowEnabled=!!gatePaper&&['on','true','1','yes'].includes(String(process.env.GATE_UNIVERSE_SHADOW??'on').trim().toLowerCase());
 function shadowSnapshot(historyBook=null){
@@ -1540,6 +1591,7 @@ async function uploadReport(force=false){
   if(longBacktest)report.longBacktest=longBacktest.status();
   if(longStudy)report.longStudy=longStudy.status();
   if(gatePaper)report.gatePaper=gatePaper.status();
+  if(pairEnabled)report.gateSlotPair=slotPairSnapshot();
   if(shadowEnabled)report.gateUniverseShadow=shadowSnapshot();
   if(gatePaperTickers)report.gatePaperTickers=gatePaperTickers.status();
   if(gateHistory){
@@ -2742,6 +2794,7 @@ const server=http.createServer(async(req,res)=>{
    const fxLive=liveFxForGate();
    return response(res,200,{...st,configured:true,fxLive});
   }
+  if(pathname==='/api/shadow/gate/slots'&&req.method==='GET')return response(res,200,slotPairSnapshot());
   if(pathname==='/api/shadow/gate/universe'&&req.method==='GET'){
    return response(res,200,shadowSnapshot(url.searchParams.get('book')));
   }

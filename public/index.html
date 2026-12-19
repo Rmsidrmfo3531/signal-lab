@@ -16,7 +16,7 @@
     <nav class="nav" aria-label="메뉴">
       <a href="#livegate" class="navlink active"><span class="navi">◉</span><span id="navGateLabel">Gate 단타</span><span class="navright" id="navGateMode">…</span></a>
       <a href="#gatepaper" class="navlink"><span class="navi">◌</span><span>가상 - Gate</span><span class="navright" id="navPaperMode">…</span></a>
-      <a href="#gatecompare" class="navlink"><span class="navi">◫</span><span>가상 비교</span><span class="navright" id="navCompareMode">C50</span></a>
+      <a href="#gatecompare" class="navlink"><span class="navi">◫</span><span>가상 비교</span><span class="navright" id="navCompareMode">한도</span></a>
       <a href="#orderflow" class="navlink"><span class="navi">◎</span><span>호가·CVD·청산맵</span><span class="navright">FIRE</span></a>
       <a href="#calendar" class="navlink"><span class="navi">◫</span><span>주요 발표 일정</span><span class="navright" id="navEconBadge">★★★</span></a>
     </nav>
@@ -76,9 +76,14 @@
       </section>
       <section id="gatecompare" class="panel paper-panel live-screen" data-workspace-route="gatecompare" hidden>
         <div class="live-control" aria-labelledby="gateCompareHeading">
-          <h3 class="sr-only" id="gateCompareHeading">Gate 가상매매 종목 범위 비교</h3>
+          <h3 class="sr-only" id="gateCompareHeading">Gate 가상매매 비교</h3>
+          <div class="gs-tabs" role="group" aria-label="가상 비교 유형">
+            <button type="button" aria-pressed="true" aria-controls="gateSlotPair" id="gateSlotTab">보유 한도</button>
+            <button type="button" aria-pressed="false" aria-controls="gateUniverseComparison" id="gateUniverseTab">종목 범위 · C50</button>
+          </div>
+          <div id="gateSlotPair"><p class="empty-small">보유 한도 비교 장부를 불러오는 중입니다.</p></div>
           <p class="empty-small" id="gateCompareNotice" role="status" hidden></p>
-          <div id="gateUniverseComparison"><p class="empty-small">가상 비교 장부를 불러오는 중입니다.</p></div>
+          <div id="gateUniverseComparison" hidden><p class="empty-small">가상 비교 장부를 불러오는 중입니다.</p></div>
         </div>
       </section>
       <section id="orderflow" class="panel orderflow-panel" data-workspace-route="orderflow" hidden>
