@@ -53,6 +53,13 @@ export const LONG_STUDY_P4_FILE='report-hold-sweep.json';
  * longStudy.part5 while it runs, result.part5 once done). */
 export const LONG_STUDY_PART5=1;
 export const LONG_STUDY_P5_FILE='report-part5.json';
+/** Part 6 (user 2026-12-19 "지금 최대 포지션 보유 한도가 3개인데 그걸 늘리면 어떻게 되는지", "너도 백테스트를 진행해봐 어떤 결과가
+ * 나오고 문제가 뭐고 개선해야될 점 말해줘"): the live best combination with more positions at once (4 / 5 / 6 / 8), on today's top 120
+ * and the top 200, month by month after part 5: the count rules alone, then the live entry rules with the 10% day stop with and
+ * without the real account's margin limits (20% a coin, 60% in all, sized from the available balance, 20% free margin)
+ * (latest.json longStudy.part6 while it runs, result.part6 once done). */
+export const LONG_STUDY_PART6=1;
+export const LONG_STUDY_P6_FILE='report-max-open.json';
 export const LONG_STUDY_FILE='long-study-state.json';
 export const LONG_STUDY_DIR='long-study';
 const MIN=60_000,HOUR=3_600_000,DAY=86_400_000,KST_MS=9*HOUR,BAR=5*MIN,H4=4*HOUR;
@@ -365,6 +372,33 @@ export function part5Specs(base){
  return [{...best,label:'최고 조합 (지금 · 상위 120위)',filters:['rank120']},
   ...PART5_SPECS.map(x=>({id:x.key,kind:'part5',group:x.group,label:x.label,type:'combo',detect:'base',params:x.change?{...best.params,...x.change}:best.params,filters:x.filters,...(x.cap?{cap:x.cap}:{}),...(x.sizeBy?{sizeBy:x.sizeBy}:{})}))];
 }
+/** Part 6's count rules: 'A' raises only the total (SCALP_GATE_MAX_OPEN; 2 while a ladder adds and 3 on one side stay, as
+ * live), 'B' raises the three together (while adding: total − 1; one side: the total). L3 = the live rule (3 · 2 · 3). */
+export const PART6_RULES=Object.freeze([
+ {key:'L3',label:'동시 3 · 추매 중 2 · 같은 방향 3 (지금)',over:{maxOpen:3,maxOpenWhenAdding:2,maxSameSide:3}},
+ {key:'L3w3',label:'동시 3 · 추매 중 3 · 같은 방향 3',over:{maxOpen:3,maxOpenWhenAdding:3,maxSameSide:3}},
+ ...[4,5,6,8].map(n=>({key:`A${n}`,label:`동시 ${n}만 올림 (추매 중 2 · 같은 방향 3 그대로)`,over:{maxOpen:n,maxOpenWhenAdding:2,maxSameSide:3}})),
+ ...[4,5,6,8].map(n=>({key:`B${n}`,label:`동시 ${n} · 추매 중 ${n-1} · 같은 방향 ${n}`,over:{maxOpen:n,maxOpenWhenAdding:n-1,maxSameSide:n}})),
+]);
+const P6_RULE=Object.fromEntries(PART6_RULES.map(r=>[r.key,r]));
+/** The live account's margin limits on the replay (daily_backtest runExposureReplay rule.margin). */
+export const PART6_MARGIN_LIVE=Object.freeze({coinPct:20,totalPct:60,minFreePct:20,sizeFrom:'available'});
+const P6_MARGINS={none:null,m60:PART6_MARGIN_LIVE,m80:{...PART6_MARGIN_LIVE,totalPct:80},m90:{...PART6_MARGIN_LIVE,totalPct:90}};
+const P6_MLABEL={none:'증거금 한도 없이',m60:'증거금 20%/60%',m80:'증거금 20%/80%',m90:'증거금 20%/90%'};
+/** The exposure runs: [universe, rule, margin]; each with the 10% day stop (the live entry rules side by side). */
+export const PART6_RUNS=Object.freeze([
+ ...['L3','B4','B5','B6','B8'].map(k=>['120',k,'none']),
+ ...['L3','A5','A8','B4','B5','B6','B8'].map(k=>['120',k,'m60']),
+ ...['B5','B8'].map(k=>['120',k,'m90']),
+ ...['L3','B5','B8'].map(k=>['200',k,'m60']),
+].map(([u,k,m])=>({key:`x6:${u}:${k}:${m}`,universe:u,rule:k,margin:m,spec:u==='200'?'p6:best200':'c:best',
+ label:`상위 ${u}위 · ${P6_RULE[k].label} · ${P6_MLABEL[m]} · 하루 10% 정지`,over:{...P6_RULE[k].over},extra:P6_MARGINS[m]?{margin:{...P6_MARGINS[m]}}:{}})));
+export function part6Specs(base){
+ const [,best]=bestPlusSpecs(base);
+ const grid=u=>PART6_RULES.map(r=>({id:`g6:${u}:${r.key}`,label:`상위 ${u}위 · ${r.label}`,group:'count',universe:u,rule:{maxOpen:r.over.maxOpen,whenAdding:r.over.maxOpenWhenAdding,deepStep:2,maxSameSide:r.over.maxSameSide},size:1}));
+ return [{...best,label:'최고 조합 (지금 · 상위 120위)',filters:['rank120'],grid:grid('120')},
+  {...best,id:'p6:best200',kind:'part6',label:'최고 조합 · 상위 200위',filters:['rank200'],grid:grid('200')}];
+}
 const SESSION_OF={noAsia:'ASIA',noEurope:'EUROPE',noUS:'US'};
 /** New entry conditions, applied to the signals before the package's own filters. */
 export const FILTERS=Object.freeze({
@@ -564,7 +598,7 @@ const replayKey=(cfg,detect)=>detect+'|'+JSON.stringify(Object.keys(cfg).sort().
  * day-stop / exposure runs, and return the daily series (no bars). specs: the settings; exposure: ids replayed with the live
  * entry rules and the current day stop (runExposureReplay); dayStops: true for the package's day-stop comparison.
  */
-export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendAt,btc4hRows=null,readCap,now,cacheDir=null,exposure=[],dayStops=true,groups=true,budgetRuns=[],groupsIds=null,groupKeys=PART5_GROUP_KEYS,
+export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendAt,btc4hRows=null,readCap,now,cacheDir=null,exposure=[],dayStops=true,groups=true,budgetRuns=[],groupsIds=null,groupKeys=PART5_GROUP_KEYS,withInfo=false,
  onProgress=()=>{},yieldFn=()=>new Promise(r=>setImmediate(r)),shouldPause=()=>false}){
  const t0=Date.now(),base=payload.replay,detect0=payload.detect||{},C=replayCapitalUSD(base)??100;
  const segs=chunkSegments(chunk,universe,{readCap});
@@ -728,11 +762,14 @@ export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendA
   cache=new Map();cacheKey=null;
  }
  // The live entry rules side by side (runExposureReplay): the package's day stops, and the exposure ids at the current one.
- const runs={},stops={};
+ const runs={},stops={},infos={};
  const runFor=async(spec,pct,key,over=null,extra={})=>{
   const sel=selectFor(spec),cfg=over?{...sel.cfg,...over}:sel.cfg,signals=sel.signals;
   const run=runExposureReplay(signals,null,cfg,{rule:{...(pct===null?{}:{dayStopPct:pct,dayStopBase:'CAPITAL'}),...extra},capitalUSD:C,now:readCap,barsFor:(s,c)=>barsFor(s,c)});
   runs[key]=curveDayStats(run.curve,C);
+  // Part 6: what the run took and skipped, and the margin model's peaks (the replay's own figures, no curve).
+  if(withInfo){const rows=run.rows.filter(Boolean);infos[key]={trades:rows.length,wins:rows.filter(r=>r.net>0).length,signals:signals.length,skipped:{...run.skipped},
+   ...(run.marginStats?{margin:run.marginStats}:{}),addHolds:(run.addBlocks||[]).length,final:rows.filter(r=>r.reason==='LADDER_FINAL_LINE'||r.reason==='FINAL_LINE'||r.reason==='EMERGENCY_ROE_STOP').length}}
   stops[key]=(run.stopDays||[]).map(d=>[dayIndex(d.at),r4(d.lossUSD)]);
   run.curve.length=0;
   await yieldFn();
@@ -741,10 +778,10 @@ export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendA
  if(dayStops&&baseSpec)for(const p of O.dayStopPcts)await runFor(baseSpec,p,p===null?'off':`stop${p}`);
  for(const id of exposure){const sp=specs.find(s=>s.id===id);if(sp)await runFor(sp,O.currentDayStopPct,`x:${id}`)}
  // The grid's loss-budget runs (slot_grid.mjs slotGridBudgetRuns): the package's signals, the current day stop.
- for(const b of budgetRuns){if(shouldPause()){const e=Error('PAUSE');e.code='PAUSE';throw e}const sp=b.spec?specs.find(s=>s.id===b.spec):baseSpec;if(sp){onProgress({phase:'BUDGET',chunk:chunk.id,key:b.key});await runFor(sp,O.currentDayStopPct,`b:${b.key}`,b.over,b.rule)}}
+ for(const b of budgetRuns){if(shouldPause()){const e=Error('PAUSE');e.code='PAUSE';throw e}const sp=b.spec?specs.find(s=>s.id===b.spec):baseSpec;if(sp){onProgress({phase:'BUDGET',chunk:chunk.id,key:b.key});await runFor(sp,O.currentDayStopPct,b.key.startsWith('x6:')?b.key:`b:${b.key}`,b.over,b.rule)}}
  const coins=new Set(segs.map(s=>s.symbol));
  const res={id:chunk.id,from:chunk.fromDay,to:chunk.toDay,holdout:chunk.holdout,coins:coins.size,segments:segs.length,missing,signals:counts,replays,
-  series,picked,exposure:runs,stopDays:stops,groups:groups?{trades:groupSums,signals:poolGroups}:null,...(groupsIds?{groupsById}:{}),ms:Date.now()-t0};
+  series,picked,exposure:runs,stopDays:stops,...(withInfo?{exposureInfo:infos}:{}),groups:groups?{trades:groupSums,signals:poolGroups}:null,...(groupsIds?{groupsById}:{}),ms:Date.now()-t0};
  bars.clear();pools.clear();
  return res;
 }
@@ -1157,7 +1194,63 @@ export async function runLongStudy({get,payload,workDir,now=Date.now(),onProgres
    chunks:fRes.map(x=>({id:x.id,coins:x.coins,signals:x.signals?.base?.records??null,minutes:Math.round((x.ms||0)/MIN)}))}});
   writeJson(path.join(workDir,LONG_STUDY_P5_FILE),out.part5);
  }
+ if(O.part6===false)return {...out,finishedAt:Date.now()};
+ // Part 6 (user 2026-12-19 "최대 포지션 보유 한도가 3개인데 그걸 늘리면 어떻게 되는지"): more positions at once on the best
+ // combination, month by month on the top 200 of each month (today's top 120 inside it); each month's bars go once it is saved.
+ onProgress({phase:'PART5_DONE',part:5});log('PART5_DONE');
+ const top200=Object.fromEntries(Object.entries(W.universe).map(([m,list])=>[m,(list||[]).filter(x=>(x.rank!=null&&x.rank<=200)||LONG_STUDY_DEFAULTS.always.includes(x.s))]));
+ const xSpecs=part6Specs(base),xRes=[];
+ const xRuns=PART6_RUNS.map(r=>({key:r.key,spec:r.spec,over:r.over,rule:r.extra}));
+ for(const ch of mChunks){
+  const f=path.join(workDir,`chunk-${ch.id}-p6.json`);
+  let r=readJson(f,null);
+  if(!r){
+   const cd=cacheDir(`p6-${ch.id}`);
+   r=await processChunk({...common,universe:top200,onProgress:p=>onProgress({...p,part:6}),chunk:ch,specs:xSpecs,cacheDir:cd,exposure:[],dayStops:false,groups:false,budgetRuns:xRuns,withInfo:true});
+   writeJson(f,r);log('PART6',ch.id);
+   if(cd){try{fs.rmSync(cd,{recursive:true,force:true})}catch{}}
+  }
+  xRes.push(r);
+  out.part6=part6Report({chunks:xRes,specs:xSpecs,O,C,meta:{months:mChunks.length,done:xRes.length,at:Date.now(),
+   chunks:xRes.map(x=>({id:x.id,coins:x.coins,signals:x.signals?.base?.records??null,minutes:Math.round((x.ms||0)/MIN)}))}});
+  writeJson(path.join(workDir,LONG_STUDY_P6_FILE),out.part6);
+ }
  return {...out,finishedAt:Date.now()};
+}
+
+/** Part 6 into the report: the count rules on the replayed trades (no day stop, no margin) judged against the best combination on
+ * the same coin list, and the live entry rules with the 10% day stop (intraday drawdown from the 5m account curve) with and without
+ * the margin model, each year apart, with what each took and skipped. */
+export function part6Report({chunks,specs,O,C,meta={}}){
+ const holdoutIdx=dayIndex(dayStart(O.holdoutFrom));
+ const allYears=[...new Set(chunks.map(c=>c.id.slice(0,4)).map(Number))].sort();
+ const trainYears=allYears.filter(y=>dayIndex(dayStart(`${y}-01-01`))<holdoutIdx);
+ const T=settingTable(chunks,{C,holdoutIdx,years:allYears}),ref={'120':T.get('c:best'),'200':T.get('p6:best200')};
+ if(!ref['120'])return {ok:false,v:LONG_STUDY_PART6,error:'NO_BASE',...meta};
+ const view=x=>({all:brief(x.all),train:brief(x.train),holdout:brief(x.holdout),years:Object.fromEntries(allYears.map(y=>[y,{netPct:x.years[y].netPct,mddPct:x.years[y].mddPct,worstDayPct:x.years[y].worstDayPct,trades:x.years[y].trades}]))});
+ const picked={};for(const c of chunks)for(const [id,v] of Object.entries(c.picked||{})){const p=picked[id]??=[0,0];p[0]+=v[0];p[1]+=v[1]}
+ const grid=[];
+ for(const s of specs)for(const g of s.grid||[]){const x=T.get(g.id);if(!x)continue;const b=ref[g.universe]??ref['120'];
+  const v=trainYears.length&&b?judgeChange(x,b,{years:trainYears,C}):null,p=picked[g.id]??[0,0];
+  grid.push({id:g.id,universe:g.universe,label:g.label,rule:g.rule,verdict:v?.code??null,yearsBetter:v?.yearsBetter??null,yearsWorse:v?.yearsWorse??null,
+   replayed:p[0],taken:p[1],skipped:p[0]-p[1],...view(x)})}
+ const expo=key=>{const days=[],stops=[];for(const c of chunks){if(c.exposure?.[key])days.push(...c.exposure[key]);if(c.stopDays?.[key])stops.push(...c.stopDays[key])}days.sort((p,q)=>p[0]-q[0]);return {days,stops}};
+ const sumInfo=(key,year=null)=>{const a={trades:0,wins:0,signals:0,skipped:{},addHolds:0,final:0,margin:null};
+  for(const c of chunks){if(year!=null&&c.id.slice(0,4)!==String(year))continue;const x=c.exposureInfo?.[key];if(!x)continue;
+   a.trades+=x.trades;a.wins+=x.wins;a.signals+=x.signals;a.addHolds+=x.addHolds||0;a.final+=x.final||0;
+   for(const [k,v] of Object.entries(x.skipped||{}))a.skipped[k]=(a.skipped[k]||0)+v;
+   if(x.margin){const m=a.margin??={entries:0,maxOpen:0,peakHeldPct:0,peakFilledPct:0,shrunk:0,shrinkSum:0};m.entries+=x.margin.entries;m.maxOpen=Math.max(m.maxOpen,x.margin.maxOpen);
+    m.peakHeldPct=Math.max(m.peakHeldPct,x.margin.peakHeldPct);m.peakFilledPct=Math.max(m.peakFilledPct,x.margin.peakFilledPct);m.shrunk+=x.margin.shrunk||0;m.shrinkSum+=x.margin.shrinkSum||0}}
+  const m=a.margin?{entries:a.margin.entries,maxOpen:a.margin.maxOpen,peakHeldPct:r2(a.margin.peakHeldPct),peakFilledPct:r2(a.margin.peakFilledPct),
+   shrunk:a.margin.shrunk,avgKeptPct:a.margin.shrunk?r2(a.margin.shrinkSum/a.margin.shrunk*100):null}:null;
+  return {trades:a.trades,winRatePct:a.trades?r2(a.wins/a.trades*100):null,signals:a.signals,skipped:a.skipped,addHolds:a.addHolds,finalLine:a.final,...(m?{margin:m}:{})}};
+ const runs=PART6_RUNS.map(r=>{const e=expo(r.key);if(!e.days.length)return null;const m=exposureMetrics(e.days,C,e.stops);
+  return {key:r.key,universe:r.universe,rule:r.rule,margin:r.margin,label:r.label,netPct:m.netPct,intradayMddPct:m.intradayMddPct,worstDayPct:m.worstDay?.pct??null,worstDay:m.worstDay?.day??null,stopDays:m.stopDays,...sumInfo(r.key),
+   years:Object.fromEntries(allYears.map(y=>{const [a,z]=yearRange(y);const k=exposureMetrics(e.days,C,e.stops,a,z),i=sumInfo(r.key,y);
+    return [y,{netPct:k.netPct,intradayMddPct:k.intradayMddPct,worstDayPct:k.worstDay?.pct??null,stopDays:k.stopDays,trades:i.trades,winRatePct:i.winRatePct,skipped:i.skipped,...(i.margin?{margin:i.margin}:{})}]}))}}).filter(Boolean);
+ return {ok:true,v:LONG_STUDY_PART6,monthsDone:chunks.map(c=>c.id),capitalUSD:C,
+  basis:'Binance USDT-M 5분봉 · 매달 직전 달 거래대금 순위 · 한 달씩 나눠 재생 (월 경계에서 보유 중 거래는 이어지지 않음) · 신호 봉 마감 직후 다음 5분봉 시가에 진입 (체결 지연·미끄러짐 없음) · 고정 자본(복리 없음) · grid = 보유 수 규칙만(하루 정지·증거금 없음) · runs = 실계좌 진입 규칙 순서대로 재생 + 하루 10% 정지(장중 낙폭), margin = 종목 20%·전체 60%(또는 80/90%)·여유 20%·가용 잔고 기준 크기·남은 한도만큼 사다리 축소',
+  best:{'120':view(ref['120']),...(ref['200']?{'200':view(ref['200'])}:{})},grid,runs,...meta};
 }
 
 /** Part 5 into the report: each setting against the best combination on today's top 120 (same verdicts as part 1's singles,
@@ -1293,7 +1386,7 @@ export class LongStudyJob{
   return null;
  }
  /** A study DONE at part 2 without part 3 (added 2026-12-16): run once more; its saved quarters are read back, only part 3 is new. */
- wantsPart3(){const r=this.state?.result;return this.state.status==='DONE'&&r?.ok===true&&r.part===2&&(r.bestPlus?.v!==LONG_STUDY_PART3||r.holdSweep?.v!==LONG_STUDY_PART4||r.part5?.v!==LONG_STUDY_PART5)}
+ wantsPart3(){const r=this.state?.result;return this.state.status==='DONE'&&r?.ok===true&&r.part===2&&(r.bestPlus?.v!==LONG_STUDY_PART3||r.holdSweep?.v!==LONG_STUDY_PART4||r.part5?.v!==LONG_STUDY_PART5||r.part6?.v!==LONG_STUDY_PART6)}
  /** The flag file that asks a running child to stop at a safe point (exit 75): set while another heavy job runs. */
  get pauseFile(){return this.work?path.join(this.work,LONG_STUDY_PAUSE_FILE):null}
  tick(){
@@ -1309,8 +1402,8 @@ export class LongStudyJob{
   }
   let payload;try{payload=typeof this.payload==='function'?this.payload():this.payload}catch{payload=null}
   if(!payload?.replay)return {started:false,reason:'NO_CONFIG'};
-  if(this.wantsPart3()){const r=this.state.result,p4=r?.bestPlus?.v===LONG_STUDY_PART3,p5=p4&&r?.holdSweep?.v===LONG_STUDY_PART4;this.state.attempts=0;
-   if(p5){this.state.part5StartedAt=this.now();this.log('PART5')}else if(p4){this.state.part4StartedAt=this.now();this.log('PART4')}else{this.state.part3StartedAt=this.now();this.log('PART3')}}
+  if(this.wantsPart3()){const r=this.state.result,p4=r?.bestPlus?.v===LONG_STUDY_PART3,p5=p4&&r?.holdSweep?.v===LONG_STUDY_PART4,p6=p5&&r?.part5?.v===LONG_STUDY_PART5;this.state.attempts=0;
+   if(p6){this.state.part6StartedAt=this.now();this.log('PART6')}else if(p5){this.state.part5StartedAt=this.now();this.log('PART5')}else if(p4){this.state.part4StartedAt=this.now();this.log('PART4')}else{this.state.part3StartedAt=this.now();this.log('PART3')}}
   const input=path.join(this.dir,'long-study-input.json'),output=path.join(this.dir,'long-study-output.json');
   try{fs.mkdirSync(this.work,{recursive:true});fs.rmSync(output,{force:true});fs.rmSync(this.pauseFile,{force:true});writeJson(input,payload)}catch{return {started:false,reason:'WRITE_FAILED'}}
   this.state.runs=(this.state.runs||0)+1;this.state.status='RUNNING';this.state.startedAt=this.state.startedAt??this.now();this.state.runStartedAt=this.now();this.state.error=null;this.#save();
@@ -1345,7 +1438,8 @@ export class LongStudyJob{
    result:mine?s.result??null:null,part1:mine&&s.status!=='DONE'?this.#part1():null,slotGrid:mine&&s.status!=='DONE'?this.#grid():null,
    part3StartedAt:mine?s.part3StartedAt??null:null,bestPlus:mine&&s.status!=='DONE'?this.#file('_p3',LONG_STUDY_P3_FILE):null,
    part4StartedAt:mine?s.part4StartedAt??null:null,holdSweep:mine&&s.status!=='DONE'?this.#file('_p4',LONG_STUDY_P4_FILE):null,
-   part5StartedAt:mine?s.part5StartedAt??null:null,part5:mine&&s.status!=='DONE'?this.#file('_p5',LONG_STUDY_P5_FILE):null};
+   part5StartedAt:mine?s.part5StartedAt??null:null,part5:mine&&s.status!=='DONE'?this.#file('_p5',LONG_STUDY_P5_FILE):null,
+   part6StartedAt:mine?s.part6StartedAt??null:null,part6:mine&&s.status!=='DONE'?this.#file('_p6',LONG_STUDY_P6_FILE):null};
  }
  /** A report file the child rewrites while it runs, read again only when it changes. */
  #file(memo,name){

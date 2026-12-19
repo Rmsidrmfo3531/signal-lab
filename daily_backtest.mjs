@@ -885,6 +885,31 @@ export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=n
  const dayLossAt=T=>{const day=kstDay(T);let net=0;for(const tr of trades){const r=tr.row;if(r&&!r.open&&knownAt(r)<=T&&kstDay(r.exitAt)===day)net+=r.net}return Math.max(0,-net)};
  const openAt=(T,t)=>trades.filter(tr=>(tr.st?tr.st.at:tr.row.at)<=t&&(!tr.row||knownAt(tr.row)>T));
  const step=(tr,gate)=>{const r=tr.st.step(gate);if(r){close(tr,r);return}if(!tr.st.hasNext())close(tr,tr.st.finish())};
+ // Margin model (rule.margin {coinPct, totalPct, minFreePct, sizeFrom}; long study part 6 only, unset everywhere else, so no
+ // other replay changes): the cross account at the open T of the decision's bar on the fixed capital — equity = capital +
+ // closed PnL + the trades still open at T valued at their state before bar T, available = equity − their filled margin.
+ // A new entry is sized from the available balance (sizeFrom 'available', the real account's capitalBasis AVAILABLE: the
+ // ladder budget x available / capital) or from equity ('equity'); skipped as MARGIN_FREE when available is under minFreePct %
+ // of equity (SCALP_LIVE_MIN_FREE_MARGIN_PCT 20) and as MARGIN_CAP when every open ladder's held margin (the whole planned
+ // ladder until it is a runner or its adds stopped, then its filled margin) leaves no room under totalPct % of that sizing
+ // base (the executor's MARGIN_CAP); with some room left the new ladder is cut to it (planLadder capped).
+ // marginStats: entries, the most trades open at once, peak held / filled margin (% of equity), adds held, ladders cut and the
+ // sum of their kept shares.
+ const MM=rule.margin&&typeof rule.margin==='object'?{coinPct:pos(rule.margin.coinPct)??20,totalPct:pos(rule.margin.totalPct)??60,minFreePct:num(rule.margin.minFreePct)??20,sizeFrom:rule.margin.sizeFrom==='equity'?'equity':'available'}:null;
+ const mstats={entries:0,maxOpen:0,peakHeldPct:0,peakFilledPct:0,addHolds:0,shrunk:0,shrinkSum:0};
+ const heldOf=x=>{const s=x.asOf??x.st.initial;if(!s)return 0;return s.runner||s.stopped?Number(s.margin)||0:Math.max(Number(s.margin)||0,x.st.plannedMarginUSD)};
+ const marginAccount=(T,except=null)=>{
+  let eq=C+closedNet,filled=0,heldOthers=0,n=0;
+  for(const x of trades){
+   if(x.seed||!x.st)continue;
+   if(x.row&&knownAt(x.row)<=T)continue;
+   if(x.row)eq-=x.row.net; // closed inside bar T: still open at T, its PnL not known yet
+   const s=x.asOf??x.st.initial;if(!s)continue;
+   eq+=mtmOf(x.st,s);filled+=Number(s.margin)||0;n++;
+   if(x!==except)heldOthers+=heldOf(x);
+  }
+  return {eq,filled,avail:eq-filled,heldOthers,n};
+ };
  while(peek()||open.length){
   let T=Infinity;
   for(const tr of open){const nt=tr.st.nextT();if(nt!==null&&nt<T)T=nt}
@@ -894,11 +919,27 @@ export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=n
   for(const tr of open)tr.asOf=tr.st.state();
   let used=null;
   const usedAt=()=>used??=dayLossAt(T)+openAt(T,T).reduce((a,x)=>a+ladderWorstLossUSD(x.st,x.asOf),0);
-  const gateFor=tr=>limit!==null&&rule.budgetAdds?ctx=>{
+  const budgetGate=tr=>limit!==null&&rule.budgetAdds?ctx=>{
    if(ctx.entryBar)return true;
    const u=usedAt();if(u<=limit+1e-9)return true;
    addBlocks.push({key:rowKey({symbol:tr.st.sig.symbol,direction:tr.st.sig.direction,at:tr.st.at}),t:ctx.t,step:ctx.step,usedUSD:r4(u),limitUSD:r4(limit)});return false;
   }:null;
+  // Margin model (rule.margin): an add waits as the executor's #ladderRealtimeCap does — the coin's margin with the add over
+  // coinPct % of (available + its margin), or every ladder's held margin over totalPct % of (available + the open margin).
+  // The replay cannot retry later: a refused add ends that ladder's adds (stopped), as budgetAdds does.
+  const gateFor=tr=>{
+   const bg=budgetGate(tr);
+   if(!MM)return bg;
+   return ctx=>{
+    if(!ctx.entryBar){
+     const acc=marginAccount(T,tr),used=Number(tr.asOf?.margin)||0,addM=(Number(tr.st.steps?.[ctx.step-1])||0)*tr.st.unitM;
+     if(used+addM>(acc.avail+used)*MM.coinPct/100+1e-9||acc.heldOthers+Math.max(tr.st.plannedMarginUSD,used+addM)>(acc.avail+acc.filled)*MM.totalPct/100+1e-9){
+      mstats.addHolds++;addBlocks.push({key:rowKey({symbol:tr.st.sig.symbol,direction:tr.st.sig.direction,at:tr.st.at}),t:ctx.t,step:ctx.step,reason:'MARGIN_ADD'});return false;
+     }
+    }
+    return bg?bg(ctx):true;
+   };
+  };
   for(const tr of open)if(tr.st.nextT()===T)step(tr,gateFor(tr));
   open=open.filter(tr=>!tr.row);
   while(peek()&&Math.floor(head.at/BAR_MS)*BAR_MS===T){
@@ -913,8 +954,31 @@ export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=n
    if(why){skipped[why]=(skipped[why]||0)+1;logSkip(st.sig,t,why);continue}
    const alt=(dayStop!==null?dayStopCheck(T):null)??exposureRuleSkip({st,r,T,views,rule,cfg,limit,pause,known:()=>openAt(T,t),dayLoss:()=>dayLossAt(T)});
    if(alt){skipped[alt.reason]=(skipped[alt.reason]||0)+1;blocked.push({key:rowKey(r),...r,...alt});logSkip(st.sig,t,alt.reason);continue}
+   if(MM){
+    const acc=marginAccount(T),basis=MM.sizeFrom==='available'?acc.avail:acc.eq;
+    let why2=null;
+    if(!(acc.eq>0)||acc.avail/acc.eq*100<MM.minFreePct-1e-9)why2='MARGIN_FREE';
+    else{
+     // The executor's #ladderPlan: the ladder sized on the base, then cut to the room left under the total cap (and 90 % of
+     // the available balance) — planLadder's capped ladder, not a skip; no room left at all is MARGIN_CAP.
+     const room=Math.min(basis*MM.totalPct/100-acc.heldOthers,acc.avail*0.9);
+     if(!(room>1e-9))why2='MARGIN_CAP';
+     else{
+      let scale=basis/C;
+      const full=st.plannedMarginUSD*scale/(num(st.sig.compoundScale)??1);
+      if(full>room+1e-9){scale*=room/full;mstats.shrunk++;mstats.shrinkSum+=room/full}
+      if(Math.abs(scale-1)>1e-9){const sig={...st.sig,compoundScale:+Math.max(1e-4,scale*(num(st.sig.compoundScale)??1)).toFixed(6)},b=getBars(sig),s2=b?ladderReplayStepper(sig,b,cfgFor(sig)):null;if(s2)st=s2;else why2='MARGIN_SIZE'}
+     }
+    }
+    if(why2){skipped[why2]=(skipped[why2]||0)+1;blocked.push({key:rowKey(r),...r,reason:why2});logSkip(st.sig,t,why2);continue}
+   }
    const tr={st,row:null,asOf:st.initial};
    trades.push(tr);open.push(tr);
+   if(MM){
+    mstats.entries++;const acc=marginAccount(T);
+    if(acc.n>mstats.maxOpen)mstats.maxOpen=acc.n;
+    if(acc.eq>0){const h=acc.heldOthers/acc.eq*100,f=acc.filled/acc.eq*100;if(h>mstats.peakHeldPct)mstats.peakHeldPct=h;if(f>mstats.peakFilledPct)mstats.peakFilledPct=f}
+   }
    while(!tr.row&&tr.st.hasNext()&&tr.st.nextT()<=T)step(tr,gateFor(tr));
    if(tr.row)open=open.filter(x=>x!==tr);
   }
@@ -923,7 +987,7 @@ export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=n
   if(dayStop!==null){const d=kstDay(T);if(peakDay!==d){peakDay=d;dayStartEq=lastEq;peakEq=Math.max(lastEq,eq)}else if(eq>peakEq)peakEq=eq;lastEq=eq}
  }
  if(cutAt!==null&&!cut)cut=takeCut(cutAt);
- return {rows:trades.filter(tr=>!tr.seed).map(tr=>tr.row),skipped,blocked,addBlocks,curve,capitalUSD:C,...(recordSkips?{skipLog:skipLog.slice(-60)}:{}),...(dayStop!==null?{stopDays}:{}),...(cutAt!==null?{cut}:{})};
+ return {rows:trades.filter(tr=>!tr.seed).map(tr=>tr.row),skipped,blocked,addBlocks,curve,capitalUSD:C,...(MM?{marginStats:{...mstats,peakHeldPct:r4(mstats.peakHeldPct),peakFilledPct:r4(mstats.peakFilledPct),shrinkSum:r4(mstats.shrinkSum)}}:{}),...(recordSkips?{skipLog:skipLog.slice(-60)}:{}),...(dayStop!==null?{stopDays}:{}),...(cutAt!==null?{cut}:{})};
 }
 /** The alternative's own entry rule (after the package's): {reason, ...detail} or null. */
 function exposureRuleSkip({st,r,T,views,rule,cfg,limit,pause,known,dayLoss}){
