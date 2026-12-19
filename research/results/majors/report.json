@@ -1,8 +1,8 @@
 {
  "ok": true,
  "v": 1,
- "generatedAt": "2026-12-19T02:24:12.862Z",
- "minutes": 2,
+ "generatedAt": "2026-12-19T02:27:11.355Z",
+ "minutes": 0,
  "period": {
   "from": "2025-01-01",
   "to": "2026-12-17",
@@ -50,6 +50,7 @@
   {
    "id": "ema20_50",
    "label": "4시간 EMA 20/50 교차 · 롱·숏",
+   "benchmark": false,
    "strategy": "ema",
    "interval": "4h",
    "params": {
@@ -221,9 +222,11 @@
    },
    "inMarketPct": 100,
    "dayLosses": {
+    "le2": 479,
     "le3": 361,
     "le5": 213,
-    "le10": 44
+    "le10": 44,
+    "le20": 2
    },
    "byCondition": {
     "UP": {
@@ -265,6 +268,7 @@
   {
    "id": "ema20_50L",
    "label": "4시간 EMA 20/50 교차 · 롱만",
+   "benchmark": false,
    "strategy": "ema",
    "interval": "4h",
    "params": {
@@ -437,9 +441,11 @@
    },
    "inMarketPct": 44.9,
    "dayLosses": {
+    "le2": 225,
     "le3": 174,
     "le5": 105,
-    "le10": 17
+    "le10": 17,
+    "le20": 0
    },
    "byCondition": {
     "UP": {
@@ -480,6 +486,7 @@
   {
    "id": "ema20_50S3",
    "label": "4시간 EMA 20/50 · 롱·숏 · ATR 3배 손절",
+   "benchmark": false,
    "strategy": "ema",
    "interval": "4h",
    "params": {
@@ -652,9 +659,11 @@
    },
    "inMarketPct": 97.4,
    "dayLosses": {
+    "le2": 470,
     "le3": 349,
     "le5": 207,
-    "le10": 35
+    "le10": 35,
+    "le20": 2
    },
    "byCondition": {
     "UP": {
@@ -697,6 +706,7 @@
   {
    "id": "ema50_200",
    "label": "4시간 EMA 50/200 교차 · 롱·숏",
+   "benchmark": false,
    "strategy": "ema",
    "interval": "4h",
    "params": {
@@ -868,9 +878,11 @@
    },
    "inMarketPct": 100,
    "dayLosses": {
+    "le2": 469,
     "le3": 359,
     "le5": 210,
-    "le10": 38
+    "le10": 38,
+    "le20": 4
    },
    "byCondition": {
     "UP": {
@@ -910,8 +922,1102 @@
    }
   },
   {
+   "id": "ema50_200L",
+   "label": "4시간 EMA 50/200 교차 · 롱만",
+   "benchmark": false,
+   "strategy": "ema",
+   "interval": "4h",
+   "params": {
+    "fast": 50,
+    "slow": 200,
+    "longOnly": true
+   },
+   "both": {
+    "all": {
+     "trades": 20,
+     "winRatePct": 35,
+     "netUSD": 527.07,
+     "netPct": 84.33,
+     "grossPct": 97.49,
+     "feesPct": 3.48,
+     "fundingPct": -9.67,
+     "profitFactor": 2.03,
+     "mddPct": -96.61,
+     "worstDayPct": -17.01,
+     "worstDay": "2025-10-11",
+     "lossDays": 188,
+     "days": 716,
+     "avgHoldH": 752.2,
+     "maxLossPct": -14.89
+    },
+    "y2025": {
+     "trades": 10,
+     "winRatePct": 40,
+     "netUSD": 408.11,
+     "netPct": 65.3,
+     "grossPct": 73.55,
+     "feesPct": 1.76,
+     "fundingPct": -6.49,
+     "profitFactor": 2.55,
+     "mddPct": -78.63,
+     "worstDayPct": -17.01,
+     "worstDay": "2025-10-11",
+     "lossDays": 94,
+     "days": 365,
+     "avgHoldH": 759.2,
+     "maxLossPct": -14.89
+    },
+    "y2026": {
+     "trades": 10,
+     "winRatePct": 30,
+     "netUSD": 118.97,
+     "netPct": 19.03,
+     "grossPct": 23.93,
+     "feesPct": 1.72,
+     "fundingPct": -3.18,
+     "profitFactor": 1.48,
+     "mddPct": -47.19,
+     "worstDayPct": -14.08,
+     "worstDay": "2026-10-07",
+     "lossDays": 94,
+     "days": 351,
+     "avgHoldH": 745.2,
+     "maxLossPct": -12.35
+    }
+   },
+   "per": {
+    "BTCUSDT": {
+     "all": {
+      "trades": 12,
+      "winRatePct": 33.33,
+      "netUSD": 67.3,
+      "netPct": 10.77,
+      "grossPct": 17.34,
+      "feesPct": 2.05,
+      "fundingPct": -4.52,
+      "profitFactor": 1.32,
+      "mddPct": -33.09,
+      "worstDayPct": -7.18,
+      "worstDay": "2025-10-11",
+      "lossDays": 171,
+      "days": 716,
+      "avgHoldH": 643.33,
+      "maxLossPct": -6.1
+     },
+     "y2025": {
+      "trades": 6,
+      "winRatePct": 33.33,
+      "netUSD": 50.84,
+      "netPct": 8.13,
+      "grossPct": 12.14,
+      "feesPct": 1.03,
+      "fundingPct": -2.98,
+      "profitFactor": 1.48,
+      "mddPct": -29.13,
+      "worstDayPct": -7.18,
+      "worstDay": "2025-10-11",
+      "lossDays": 85,
+      "days": 365,
+      "avgHoldH": 682.67,
+      "maxLossPct": -5.54
+     },
+     "y2026": {
+      "trades": 6,
+      "winRatePct": 33.33,
+      "netUSD": 16.46,
+      "netPct": 2.63,
+      "grossPct": 5.2,
+      "feesPct": 1.02,
+      "fundingPct": -1.54,
+      "profitFactor": 1.16,
+      "mddPct": -17.46,
+      "worstDayPct": -5.24,
+      "worstDay": "2026-10-07",
+      "lossDays": 86,
+      "days": 351,
+      "avgHoldH": 604,
+      "maxLossPct": -6.1
+     },
+     "inMarketPct": 44.9
+    },
+    "ETHUSDT": {
+     "all": {
+      "trades": 8,
+      "winRatePct": 37.5,
+      "netUSD": 459.77,
+      "netPct": 73.56,
+      "grossPct": 80.14,
+      "feesPct": 1.43,
+      "fundingPct": -5.15,
+      "profitFactor": 2.54,
+      "mddPct": -71.26,
+      "worstDayPct": -12.48,
+      "worstDay": "2025-06-13",
+      "lossDays": 156,
+      "days": 716,
+      "avgHoldH": 915.5,
+      "maxLossPct": -14.89
+     },
+     "y2025": {
+      "trades": 4,
+      "winRatePct": 50,
+      "netUSD": 357.27,
+      "netPct": 57.16,
+      "grossPct": 61.41,
+      "feesPct": 0.73,
+      "fundingPct": -3.52,
+      "profitFactor": 3.29,
+      "mddPct": -55.4,
+      "worstDayPct": -12.48,
+      "worstDay": "2025-06-13",
+      "lossDays": 76,
+      "days": 365,
+      "avgHoldH": 874,
+      "maxLossPct": -14.89
+     },
+     "y2026": {
+      "trades": 4,
+      "winRatePct": 25,
+      "netUSD": 102.5,
+      "netPct": 16.4,
+      "grossPct": 18.73,
+      "feesPct": 0.7,
+      "fundingPct": -1.63,
+      "profitFactor": 1.72,
+      "mddPct": -32.15,
+      "worstDayPct": -8.84,
+      "worstDay": "2026-10-07",
+      "lossDays": 80,
+      "days": 351,
+      "avgHoldH": 957,
+      "maxLossPct": -12.35
+     },
+     "inMarketPct": 42.6
+    }
+   },
+   "inMarketPct": 43.8,
+   "dayLosses": {
+    "le2": 216,
+    "le3": 159,
+    "le5": 103,
+    "le10": 24,
+    "le20": 3
+   },
+   "byCondition": {
+    "UP": {
+     "label": "상승장",
+     "days": 118,
+     "netPct": 168.66,
+     "worstDayPct": -8.99
+    },
+    "DOWN": {
+     "label": "하락장",
+     "days": 160,
+     "netPct": 0,
+     "worstDayPct": 0
+    },
+    "RANGE": {
+     "label": "횡보장",
+     "days": 438,
+     "netPct": -84.33,
+     "worstDayPct": -17.01
+    },
+    "CRASH": {
+     "label": "급락일",
+     "days": 12,
+     "netPct": -17.01,
+     "worstDayPct": -17.01
+    },
+    "PUMP": {
+     "label": "급등일",
+     "days": 15,
+     "netPct": 97.15,
+     "worstDayPct": 0
+    }
+   },
+   "exits": {
+    "EXIT": 20
+   }
+  },
+  {
+   "id": "ema50_200T",
+   "label": "4시간 EMA 50/200 · ATR 4배 추적 손절",
+   "benchmark": false,
+   "strategy": "ema",
+   "interval": "4h",
+   "params": {
+    "fast": 50,
+    "slow": 200,
+    "atrStop": 4,
+    "trail": true
+   },
+   "both": {
+    "all": {
+     "trades": 42,
+     "winRatePct": 28.57,
+     "netUSD": 190.36,
+     "netPct": 30.46,
+     "grossPct": 39.16,
+     "feesPct": 7.25,
+     "fundingPct": -1.45,
+     "profitFactor": 1.36,
+     "mddPct": -64.48,
+     "worstDayPct": -13.05,
+     "worstDay": "2025-05-19",
+     "lossDays": 158,
+     "days": 716,
+     "avgHoldH": 174.89,
+     "maxLossPct": -11.12
+    },
+    "y2025": {
+     "trades": 22,
+     "winRatePct": 22.73,
+     "netUSD": 291.86,
+     "netPct": 46.7,
+     "grossPct": 52.19,
+     "feesPct": 3.84,
+     "fundingPct": -1.65,
+     "profitFactor": 2.04,
+     "mddPct": -37.49,
+     "worstDayPct": -13.05,
+     "worstDay": "2025-05-19",
+     "lossDays": 84,
+     "days": 365,
+     "avgHoldH": 191.57,
+     "maxLossPct": -11.12
+    },
+    "y2026": {
+     "trades": 20,
+     "winRatePct": 35,
+     "netUSD": -101.5,
+     "netPct": -16.24,
+     "grossPct": -13.03,
+     "feesPct": 3.41,
+     "fundingPct": 0.2,
+     "profitFactor": 0.59,
+     "mddPct": -37.69,
+     "worstDayPct": -10.85,
+     "worstDay": "2026-03-18",
+     "lossDays": 74,
+     "days": 351,
+     "avgHoldH": 156.53,
+     "maxLossPct": -8.28
+    }
+   },
+   "per": {
+    "BTCUSDT": {
+     "all": {
+      "trades": 25,
+      "winRatePct": 24,
+      "netUSD": 28.28,
+      "netPct": 4.52,
+      "grossPct": 9.35,
+      "feesPct": 4.3,
+      "fundingPct": -0.53,
+      "profitFactor": 1.11,
+      "mddPct": -33.95,
+      "worstDayPct": -5.23,
+      "worstDay": "2025-01-20",
+      "lossDays": 125,
+      "days": 716,
+      "avgHoldH": 178.53,
+      "maxLossPct": -4.27
+     },
+     "y2025": {
+      "trades": 13,
+      "winRatePct": 23.08,
+      "netUSD": 58.78,
+      "netPct": 9.41,
+      "grossPct": 12.24,
+      "feesPct": 2.24,
+      "fundingPct": -0.59,
+      "profitFactor": 1.59,
+      "mddPct": -17.86,
+      "worstDayPct": -5.23,
+      "worstDay": "2025-01-20",
+      "lossDays": 65,
+      "days": 365,
+      "avgHoldH": 192.24,
+      "maxLossPct": -3.29
+     },
+     "y2026": {
+      "trades": 12,
+      "winRatePct": 25,
+      "netUSD": -30.51,
+      "netPct": -4.88,
+      "grossPct": -2.89,
+      "feesPct": 2.06,
+      "fundingPct": 0.06,
+      "profitFactor": 0.79,
+      "mddPct": -18.18,
+      "worstDayPct": -4.49,
+      "worstDay": "2026-03-23",
+      "lossDays": 60,
+      "days": 351,
+      "avgHoldH": 163.67,
+      "maxLossPct": -4.27
+     },
+     "inMarketPct": 26
+    },
+    "ETHUSDT": {
+     "all": {
+      "trades": 17,
+      "winRatePct": 35.29,
+      "netUSD": 162.08,
+      "netPct": 25.93,
+      "grossPct": 29.81,
+      "feesPct": 2.96,
+      "fundingPct": -0.92,
+      "profitFactor": 1.58,
+      "mddPct": -46.72,
+      "worstDayPct": -11.89,
+      "worstDay": "2025-05-19",
+      "lossDays": 71,
+      "days": 716,
+      "avgHoldH": 169.53,
+      "maxLossPct": -11.12
+     },
+     "y2025": {
+      "trades": 9,
+      "winRatePct": 22.22,
+      "netUSD": 233.08,
+      "netPct": 37.29,
+      "grossPct": 39.95,
+      "feesPct": 1.6,
+      "fundingPct": -1.05,
+      "profitFactor": 2.29,
+      "mddPct": -33.63,
+      "worstDayPct": -11.89,
+      "worstDay": "2025-05-19",
+      "lossDays": 42,
+      "days": 365,
+      "avgHoldH": 190.6,
+      "maxLossPct": -11.12
+     },
+     "y2026": {
+      "trades": 8,
+      "winRatePct": 50,
+      "netUSD": -70.99,
+      "netPct": -11.36,
+      "grossPct": -10.14,
+      "feesPct": 1.35,
+      "fundingPct": 0.14,
+      "profitFactor": 0.27,
+      "mddPct": -23.74,
+      "worstDayPct": -6.52,
+      "worstDay": "2026-03-18",
+      "lossDays": 29,
+      "days": 351,
+      "avgHoldH": 145.82,
+      "maxLossPct": -8.28
+     },
+     "inMarketPct": 16.8
+    }
+   },
+   "inMarketPct": 21.4,
+   "dayLosses": {
+    "le2": 107,
+    "le3": 62,
+    "le5": 29,
+    "le10": 3,
+    "le20": 0
+   },
+   "byCondition": {
+    "UP": {
+     "label": "상승장",
+     "days": 118,
+     "netPct": 82.87,
+     "worstDayPct": -13.05
+    },
+    "DOWN": {
+     "label": "하락장",
+     "days": 160,
+     "netPct": -0.2,
+     "worstDayPct": -0.2
+    },
+    "RANGE": {
+     "label": "횡보장",
+     "days": 438,
+     "netPct": -52.21,
+     "worstDayPct": -10.85
+    },
+    "CRASH": {
+     "label": "급락일",
+     "days": 12,
+     "netPct": 0.6,
+     "worstDayPct": 0
+    },
+    "PUMP": {
+     "label": "급등일",
+     "days": 15,
+     "netPct": 38.42,
+     "worstDayPct": 0
+    }
+   },
+   "exits": {
+    "STOP": 42
+   }
+  },
+  {
+   "id": "ema20_50T",
+   "label": "4시간 EMA 20/50 · ATR 3배 추적 손절",
+   "benchmark": false,
+   "strategy": "ema",
+   "interval": "4h",
+   "params": {
+    "fast": 20,
+    "slow": 50,
+    "atrStop": 3,
+    "trail": true
+   },
+   "both": {
+    "all": {
+     "trades": 162,
+     "winRatePct": 33.33,
+     "netUSD": -358.95,
+     "netPct": -57.43,
+     "grossPct": -28.93,
+     "feesPct": 27.55,
+     "fundingPct": -0.95,
+     "profitFactor": 0.83,
+     "mddPct": -136.64,
+     "worstDayPct": -15.95,
+     "worstDay": "2025-01-20",
+     "lossDays": 265,
+     "days": 716,
+     "avgHoldH": 97.24,
+     "maxLossPct": -8.15
+    },
+    "y2025": {
+     "trades": 88,
+     "winRatePct": 36.36,
+     "netUSD": -308.84,
+     "netPct": -49.42,
+     "grossPct": -34.13,
+     "feesPct": 14.95,
+     "fundingPct": -0.33,
+     "profitFactor": 0.73,
+     "mddPct": -84.44,
+     "worstDayPct": -15.95,
+     "worstDay": "2025-01-20",
+     "lossDays": 148,
+     "days": 365,
+     "avgHoldH": 97.49,
+     "maxLossPct": -8.15
+    },
+    "y2026": {
+     "trades": 74,
+     "winRatePct": 29.73,
+     "netUSD": -50.11,
+     "netPct": -8.02,
+     "grossPct": 5.2,
+     "feesPct": 12.6,
+     "fundingPct": -0.61,
+     "profitFactor": 0.95,
+     "mddPct": -95.23,
+     "worstDayPct": -12.91,
+     "worstDay": "2026-03-06",
+     "lossDays": 117,
+     "days": 351,
+     "avgHoldH": 96.95,
+     "maxLossPct": -8.11
+    }
+   },
+   "per": {
+    "BTCUSDT": {
+     "all": {
+      "trades": 77,
+      "winRatePct": 40.26,
+      "netUSD": 106.93,
+      "netPct": 17.11,
+      "grossPct": 30.22,
+      "feesPct": 13.1,
+      "fundingPct": -0.01,
+      "profitFactor": 1.17,
+      "mddPct": -41.68,
+      "worstDayPct": -6.08,
+      "worstDay": "2026-03-06",
+      "lossDays": 192,
+      "days": 716,
+      "avgHoldH": 103.06,
+      "maxLossPct": -5.17
+     },
+     "y2025": {
+      "trades": 45,
+      "winRatePct": 44.44,
+      "netUSD": -33.58,
+      "netPct": -5.37,
+      "grossPct": 2.38,
+      "feesPct": 7.65,
+      "fundingPct": -0.1,
+      "profitFactor": 0.91,
+      "mddPct": -30.87,
+      "worstDayPct": -4.67,
+      "worstDay": "2025-12-08",
+      "lossDays": 117,
+      "days": 365,
+      "avgHoldH": 104.93,
+      "maxLossPct": -5.17
+     },
+     "y2026": {
+      "trades": 32,
+      "winRatePct": 34.38,
+      "netUSD": 140.51,
+      "netPct": 22.48,
+      "grossPct": 27.84,
+      "feesPct": 5.45,
+      "fundingPct": 0.09,
+      "profitFactor": 1.59,
+      "mddPct": -27.37,
+      "worstDayPct": -6.08,
+      "worstDay": "2026-03-06",
+      "lossDays": 75,
+      "days": 351,
+      "avgHoldH": 100.43,
+      "maxLossPct": -3.74
+     },
+     "inMarketPct": 46.2
+    },
+    "ETHUSDT": {
+     "all": {
+      "trades": 85,
+      "winRatePct": 27.06,
+      "netUSD": -465.88,
+      "netPct": -74.54,
+      "grossPct": -59.15,
+      "feesPct": 14.45,
+      "fundingPct": -0.93,
+      "profitFactor": 0.68,
+      "mddPct": -113.56,
+      "worstDayPct": -12.19,
+      "worstDay": "2025-01-20",
+      "lossDays": 203,
+      "days": 716,
+      "avgHoldH": 91.97,
+      "maxLossPct": -8.15
+     },
+     "y2025": {
+      "trades": 43,
+      "winRatePct": 27.91,
+      "netUSD": -275.27,
+      "netPct": -44.04,
+      "grossPct": -36.51,
+      "feesPct": 7.3,
+      "fundingPct": -0.23,
+      "profitFactor": 0.63,
+      "mddPct": -83.15,
+      "worstDayPct": -12.19,
+      "worstDay": "2025-01-20",
+      "lossDays": 107,
+      "days": 365,
+      "avgHoldH": 89.7,
+      "maxLossPct": -8.15
+     },
+     "y2026": {
+      "trades": 42,
+      "winRatePct": 26.19,
+      "netUSD": -190.62,
+      "netPct": -30.5,
+      "grossPct": -22.64,
+      "feesPct": 7.15,
+      "fundingPct": -0.7,
+      "profitFactor": 0.73,
+      "mddPct": -72.22,
+      "worstDayPct": -8.76,
+      "worstDay": "2026-03-03",
+      "lossDays": 96,
+      "days": 351,
+      "avgHoldH": 94.3,
+      "maxLossPct": -8.11
+     },
+     "inMarketPct": 45.5
+    }
+   },
+   "inMarketPct": 45.8,
+   "dayLosses": {
+    "le2": 227,
+    "le3": 151,
+    "le5": 72,
+    "le10": 7,
+    "le20": 0
+   },
+   "byCondition": {
+    "UP": {
+     "label": "상승장",
+     "days": 118,
+     "netPct": -41.53,
+     "worstDayPct": -15.95
+    },
+    "DOWN": {
+     "label": "하락장",
+     "days": 160,
+     "netPct": -6.15,
+     "worstDayPct": -12.31
+    },
+    "RANGE": {
+     "label": "횡보장",
+     "days": 438,
+     "netPct": -9.75,
+     "worstDayPct": -12.91
+    },
+    "CRASH": {
+     "label": "급락일",
+     "days": 12,
+     "netPct": 4.41,
+     "worstDayPct": -12.91
+    },
+    "PUMP": {
+     "label": "급등일",
+     "days": 15,
+     "netPct": 70.93,
+     "worstDayPct": -2.47
+    }
+   },
+   "exits": {
+    "STOP": 134,
+    "FLIP": 28
+   }
+  },
+  {
+   "id": "ema30_120",
+   "label": "4시간 EMA 30/120 교차 · 롱·숏",
+   "benchmark": false,
+   "strategy": "ema",
+   "interval": "4h",
+   "params": {
+    "fast": 30,
+    "slow": 120
+   },
+   "both": {
+    "all": {
+     "trades": 66,
+     "winRatePct": 28.79,
+     "netUSD": 1009.06,
+     "netPct": 161.45,
+     "grossPct": 176.4,
+     "feesPct": 11.24,
+     "fundingPct": -3.72,
+     "profitFactor": 1.75,
+     "mddPct": -103,
+     "worstDayPct": -17.39,
+     "worstDay": "2025-10-11",
+     "lossDays": 353,
+     "days": 716,
+     "avgHoldH": 472.09,
+     "maxLossPct": -15.38
+    },
+    "y2025": {
+     "trades": 36,
+     "winRatePct": 22.22,
+     "netUSD": 498.48,
+     "netPct": 79.76,
+     "grossPct": 88.46,
+     "feesPct": 6.16,
+     "fundingPct": -2.54,
+     "profitFactor": 1.6,
+     "mddPct": -103,
+     "worstDayPct": -17.39,
+     "worstDay": "2025-10-11",
+     "lossDays": 189,
+     "days": 365,
+     "avgHoldH": 434.83,
+     "maxLossPct": -15.38
+    },
+    "y2026": {
+     "trades": 30,
+     "winRatePct": 36.67,
+     "netUSD": 510.58,
+     "netPct": 81.69,
+     "grossPct": 87.94,
+     "feesPct": 5.08,
+     "fundingPct": -1.18,
+     "profitFactor": 1.99,
+     "mddPct": -85.2,
+     "worstDayPct": -12.79,
+     "worstDay": "2026-10-07",
+     "lossDays": 164,
+     "days": 351,
+     "avgHoldH": 516.8,
+     "maxLossPct": -7.97
+    }
+   },
+   "per": {
+    "BTCUSDT": {
+     "all": {
+      "trades": 38,
+      "winRatePct": 26.32,
+      "netUSD": 71.94,
+      "netPct": 11.51,
+      "grossPct": 18.93,
+      "feesPct": 6.46,
+      "fundingPct": -0.96,
+      "profitFactor": 1.11,
+      "mddPct": -47.93,
+      "worstDayPct": -7.26,
+      "worstDay": "2025-10-11",
+      "lossDays": 361,
+      "days": 716,
+      "avgHoldH": 411.92,
+      "maxLossPct": -7.97
+     },
+     "y2025": {
+      "trades": 20,
+      "winRatePct": 20,
+      "netUSD": -128.48,
+      "netPct": -20.56,
+      "grossPct": -15.98,
+      "feesPct": 3.42,
+      "fundingPct": -1.16,
+      "profitFactor": 0.65,
+      "mddPct": -38.61,
+      "worstDayPct": -7.26,
+      "worstDay": "2025-10-11",
+      "lossDays": 188,
+      "days": 365,
+      "avgHoldH": 363.45,
+      "maxLossPct": -6.78
+     },
+     "y2026": {
+      "trades": 18,
+      "winRatePct": 33.33,
+      "netUSD": 200.42,
+      "netPct": 32.07,
+      "grossPct": 34.91,
+      "feesPct": 3.04,
+      "fundingPct": 0.2,
+      "profitFactor": 1.66,
+      "mddPct": -47.93,
+      "worstDayPct": -5.83,
+      "worstDay": "2026-09-18",
+      "lossDays": 173,
+      "days": 351,
+      "avgHoldH": 465.78,
+      "maxLossPct": -7.97
+     },
+     "inMarketPct": 100
+    },
+    "ETHUSDT": {
+     "all": {
+      "trades": 28,
+      "winRatePct": 32.14,
+      "netUSD": 937.12,
+      "netPct": 149.94,
+      "grossPct": 157.48,
+      "feesPct": 4.78,
+      "fundingPct": -2.76,
+      "profitFactor": 2.38,
+      "mddPct": -76.63,
+      "worstDayPct": -12.62,
+      "worstDay": "2025-06-13",
+      "lossDays": 338,
+      "days": 716,
+      "avgHoldH": 553.75,
+      "maxLossPct": -15.38
+     },
+     "y2025": {
+      "trades": 16,
+      "winRatePct": 25,
+      "netUSD": 626.96,
+      "netPct": 100.31,
+      "grossPct": 104.44,
+      "feesPct": 2.74,
+      "fundingPct": -1.39,
+      "profitFactor": 2.36,
+      "mddPct": -76.63,
+      "worstDayPct": -12.62,
+      "worstDay": "2025-06-13",
+      "lossDays": 187,
+      "days": 365,
+      "avgHoldH": 524.06,
+      "maxLossPct": -15.38
+     },
+     "y2026": {
+      "trades": 12,
+      "winRatePct": 41.67,
+      "netUSD": 310.16,
+      "netPct": 49.63,
+      "grossPct": 53.03,
+      "feesPct": 2.03,
+      "fundingPct": -1.38,
+      "profitFactor": 2.44,
+      "mddPct": -37.54,
+      "worstDayPct": -8.35,
+      "worstDay": "2026-10-07",
+      "lossDays": 151,
+      "days": 351,
+      "avgHoldH": 593.33,
+      "maxLossPct": -7.91
+     },
+     "inMarketPct": 100
+    }
+   },
+   "inMarketPct": 100,
+   "dayLosses": {
+    "le2": 479,
+    "le3": 361,
+    "le5": 210,
+    "le10": 36,
+    "le20": 3
+   },
+   "byCondition": {
+    "UP": {
+     "label": "상승장",
+     "days": 118,
+     "netPct": 149.66,
+     "worstDayPct": -8.93
+    },
+    "DOWN": {
+     "label": "하락장",
+     "days": 160,
+     "netPct": 204.39,
+     "worstDayPct": -10.31
+    },
+    "RANGE": {
+     "label": "횡보장",
+     "days": 438,
+     "netPct": -108.45,
+     "worstDayPct": -17.39
+    },
+    "CRASH": {
+     "label": "급락일",
+     "days": 12,
+     "netPct": 92.78,
+     "worstDayPct": -17.39
+    },
+    "PUMP": {
+     "label": "급등일",
+     "days": 15,
+     "netPct": 14.41,
+     "worstDayPct": -10.26
+    }
+   },
+   "exits": {
+    "FLIP": 66,
+    "END": 2
+   }
+  },
+  {
+   "id": "ema80_300",
+   "label": "4시간 EMA 80/300 교차 · 롱·숏",
+   "benchmark": false,
+   "strategy": "ema",
+   "interval": "4h",
+   "params": {
+    "fast": 80,
+    "slow": 300
+   },
+   "both": {
+    "all": {
+     "trades": 24,
+     "winRatePct": 50,
+     "netUSD": 1072.84,
+     "netPct": 171.65,
+     "grossPct": 180.75,
+     "feesPct": 4.07,
+     "fundingPct": -5.03,
+     "profitFactor": 3.27,
+     "mddPct": -109.88,
+     "worstDayPct": -17.81,
+     "worstDay": "2025-10-11",
+     "lossDays": 346,
+     "days": 716,
+     "avgHoldH": 1325.92,
+     "maxLossPct": -11.96
+    },
+    "y2025": {
+     "trades": 12,
+     "winRatePct": 33.33,
+     "netUSD": 448.16,
+     "netPct": 71.71,
+     "grossPct": 79.24,
+     "feesPct": 2.09,
+     "fundingPct": -5.44,
+     "profitFactor": 2.42,
+     "mddPct": -109.88,
+     "worstDayPct": -17.81,
+     "worstDay": "2025-10-11",
+     "lossDays": 179,
+     "days": 365,
+     "avgHoldH": 1148.5,
+     "maxLossPct": -9.23
+    },
+    "y2026": {
+     "trades": 12,
+     "winRatePct": 66.67,
+     "netUSD": 624.68,
+     "netPct": 99.95,
+     "grossPct": 101.52,
+     "feesPct": 1.98,
+     "fundingPct": 0.41,
+     "profitFactor": 4.99,
+     "mddPct": -44.94,
+     "worstDayPct": -13.64,
+     "worstDay": "2026-10-07",
+     "lossDays": 167,
+     "days": 351,
+     "avgHoldH": 1503.33,
+     "maxLossPct": -11.96
+    }
+   },
+   "per": {
+    "BTCUSDT": {
+     "all": {
+      "trades": 13,
+      "winRatePct": 46.15,
+      "netUSD": 124.05,
+      "netPct": 19.85,
+      "grossPct": 23.92,
+      "feesPct": 2.2,
+      "fundingPct": -1.87,
+      "profitFactor": 1.5,
+      "mddPct": -52.58,
+      "worstDayPct": -7.18,
+      "worstDay": "2025-10-11",
+      "lossDays": 368,
+      "days": 716,
+      "avgHoldH": 1234.54,
+      "maxLossPct": -9.23
+     },
+     "y2025": {
+      "trades": 7,
+      "winRatePct": 28.57,
+      "netUSD": -80.33,
+      "netPct": -12.85,
+      "grossPct": -9.15,
+      "feesPct": 1.2,
+      "fundingPct": -2.5,
+      "profitFactor": 0.57,
+      "mddPct": -52.58,
+      "worstDayPct": -7.18,
+      "worstDay": "2025-10-11",
+      "lossDays": 187,
+      "days": 365,
+      "avgHoldH": 991.57,
+      "maxLossPct": -9.23
+     },
+     "y2026": {
+      "trades": 6,
+      "winRatePct": 66.67,
+      "netUSD": 204.37,
+      "netPct": 32.7,
+      "grossPct": 33.06,
+      "feesPct": 0.99,
+      "fundingPct": 0.63,
+      "profitFactor": 4.3,
+      "mddPct": -21.13,
+      "worstDayPct": -5.67,
+      "worstDay": "2026-10-30",
+      "lossDays": 181,
+      "days": 351,
+      "avgHoldH": 1518,
+      "maxLossPct": -7.38
+     },
+     "inMarketPct": 100
+    },
+    "ETHUSDT": {
+     "all": {
+      "trades": 11,
+      "winRatePct": 54.55,
+      "netUSD": 948.8,
+      "netPct": 151.81,
+      "grossPct": 156.84,
+      "feesPct": 1.87,
+      "fundingPct": -3.16,
+      "profitFactor": 5.26,
+      "mddPct": -66.08,
+      "worstDayPct": -12.4,
+      "worstDay": "2025-08-29",
+      "lossDays": 333,
+      "days": 716,
+      "avgHoldH": 1433.91,
+      "maxLossPct": -11.96
+     },
+     "y2025": {
+      "trades": 5,
+      "winRatePct": 40,
+      "netUSD": 528.49,
+      "netPct": 84.56,
+      "grossPct": 88.38,
+      "feesPct": 0.89,
+      "fundingPct": -2.94,
+      "profitFactor": 5.12,
+      "mddPct": -66.08,
+      "worstDayPct": -12.4,
+      "worstDay": "2025-08-29",
+      "lossDays": 172,
+      "days": 365,
+      "avgHoldH": 1368.2,
+      "maxLossPct": -8.13
+     },
+     "y2026": {
+      "trades": 6,
+      "winRatePct": 66.67,
+      "netUSD": 420.31,
+      "netPct": 67.25,
+      "grossPct": 68.45,
+      "feesPct": 0.98,
+      "fundingPct": -0.22,
+      "profitFactor": 5.44,
+      "mddPct": -28.28,
+      "worstDayPct": -8.5,
+      "worstDay": "2026-10-07",
+      "lossDays": 161,
+      "days": 351,
+      "avgHoldH": 1488.67,
+      "maxLossPct": -11.96
+     },
+     "inMarketPct": 100
+    }
+   },
+   "inMarketPct": 100,
+   "dayLosses": {
+    "le2": 478,
+    "le3": 357,
+    "le5": 208,
+    "le10": 40,
+    "le20": 3
+   },
+   "byCondition": {
+    "UP": {
+     "label": "상승장",
+     "days": 118,
+     "netPct": 118.18,
+     "worstDayPct": -8.71
+    },
+    "DOWN": {
+     "label": "하락장",
+     "days": 160,
+     "netPct": 211.35,
+     "worstDayPct": -10.85
+    },
+    "RANGE": {
+     "label": "횡보장",
+     "days": 438,
+     "netPct": -78.34,
+     "worstDayPct": -17.81
+    },
+    "CRASH": {
+     "label": "급락일",
+     "days": 12,
+     "netPct": 113.09,
+     "worstDayPct": -17.81
+    },
+    "PUMP": {
+     "label": "급등일",
+     "days": 15,
+     "netPct": 16.79,
+     "worstDayPct": -10.28
+    }
+   },
+   "exits": {
+    "FLIP": 24,
+    "END": 2
+   }
+  },
+  {
    "id": "don20_10",
    "label": "4시간 20봉 돌파 · 10봉 이탈 청산",
+   "benchmark": false,
    "strategy": "donchian",
    "interval": "4h",
    "params": {
@@ -1083,9 +2189,11 @@
    },
    "inMarketPct": 58.7,
    "dayLosses": {
+    "le2": 342,
     "le3": 245,
     "le5": 118,
-    "le10": 14
+    "le10": 14,
+    "le20": 1
    },
    "byCondition": {
     "UP": {
@@ -1127,6 +2235,7 @@
   {
    "id": "don55_20",
    "label": "4시간 55봉 돌파 · 20봉 이탈 청산",
+   "benchmark": false,
    "strategy": "donchian",
    "interval": "4h",
    "params": {
@@ -1298,9 +2407,11 @@
    },
    "inMarketPct": 48.2,
    "dayLosses": {
+    "le2": 275,
     "le3": 185,
     "le5": 95,
-    "le10": 11
+    "le10": 11,
+    "le20": 1
    },
    "byCondition": {
     "UP": {
@@ -1342,6 +2453,7 @@
   {
    "id": "don20_10L",
    "label": "4시간 20봉 돌파 · 롱만",
+   "benchmark": false,
    "strategy": "donchian",
    "interval": "4h",
    "params": {
@@ -1514,9 +2626,11 @@
    },
    "inMarketPct": 29.4,
    "dayLosses": {
+    "le2": 177,
     "le3": 128,
     "le5": 63,
-    "le10": 4
+    "le10": 4,
+    "le20": 0
    },
    "byCondition": {
     "UP": {
@@ -1558,6 +2672,7 @@
   {
    "id": "dayBreak",
    "label": "전날 고가·저가 돌파 · 그날 정리",
+   "benchmark": false,
    "strategy": "dayBreak",
    "interval": "1h",
    "params": {},
@@ -1726,9 +2841,11 @@
    },
    "inMarketPct": 39.6,
    "dayLosses": {
+    "le2": 307,
     "le3": 189,
     "le5": 59,
-    "le10": 3
+    "le10": 3,
+    "le20": 0
    },
    "byCondition": {
     "UP": {
@@ -1770,6 +2887,7 @@
   {
    "id": "dayBreakT",
    "label": "전날 범위 돌파 · 1시간 EMA200 방향만",
+   "benchmark": false,
    "strategy": "dayBreak",
    "interval": "1h",
    "params": {
@@ -1940,9 +3058,11 @@
    },
    "inMarketPct": 34.5,
    "dayLosses": {
+    "le2": 269,
     "le3": 168,
     "le5": 51,
-    "le10": 3
+    "le10": 3,
+    "le20": 0
    },
    "byCondition": {
     "UP": {
@@ -1984,6 +3104,7 @@
   {
    "id": "rsi2",
    "label": "1시간 RSI2 되돌림 · 롱·숏",
+   "benchmark": false,
    "strategy": "rsi2",
    "interval": "1h",
    "params": {},
@@ -2152,9 +3273,11 @@
    },
    "inMarketPct": 16,
    "dayLosses": {
+    "le2": 226,
     "le3": 141,
     "le5": 35,
-    "le10": 5
+    "le10": 5,
+    "le20": 0
    },
    "byCondition": {
     "UP": {
@@ -2197,6 +3320,7 @@
   {
    "id": "rsi2L",
    "label": "1시간 RSI2 되돌림 · 롱만",
+   "benchmark": false,
    "strategy": "rsi2",
    "interval": "1h",
    "params": {
@@ -2367,9 +3491,11 @@
    },
    "inMarketPct": 7,
    "dayLosses": {
+    "le2": 96,
     "le3": 59,
     "le5": 11,
-    "le10": 0
+    "le10": 0,
+    "le20": 0
    },
    "byCondition": {
     "UP": {
@@ -2406,6 +3532,438 @@
    "exits": {
     "EXIT": 576,
     "STOP": 68
+   }
+  },
+  {
+   "id": "holdLong",
+   "label": "(비교) 그냥 롱 보유",
+   "benchmark": true,
+   "strategy": "hold",
+   "interval": "4h",
+   "params": {
+    "side": 1
+   },
+   "both": {
+    "all": {
+     "trades": 0,
+     "winRatePct": null,
+     "netUSD": 0,
+     "netPct": 0,
+     "grossPct": 0,
+     "feesPct": 0,
+     "fundingPct": 0,
+     "profitFactor": null,
+     "mddPct": -199.06,
+     "worstDayPct": -22.48,
+     "worstDay": "2025-10-11",
+     "lossDays": 358,
+     "days": 716,
+     "avgHoldH": null,
+     "maxLossPct": 0
+    },
+    "y2025": {
+     "trades": 0,
+     "winRatePct": null,
+     "netUSD": 0,
+     "netPct": 0,
+     "grossPct": 0,
+     "feesPct": 0,
+     "fundingPct": 0,
+     "profitFactor": null,
+     "mddPct": -112.52,
+     "worstDayPct": -22.48,
+     "worstDay": "2025-10-11",
+     "lossDays": 171,
+     "days": 365,
+     "avgHoldH": null,
+     "maxLossPct": 0
+    },
+    "y2026": {
+     "trades": 0,
+     "winRatePct": null,
+     "netUSD": 0,
+     "netPct": 0,
+     "grossPct": 0,
+     "feesPct": 0,
+     "fundingPct": 0,
+     "profitFactor": null,
+     "mddPct": -126.27,
+     "worstDayPct": -16.4,
+     "worstDay": "2026-12-05",
+     "lossDays": 187,
+     "days": 351,
+     "avgHoldH": null,
+     "maxLossPct": 0
+    }
+   },
+   "per": {
+    "BTCUSDT": {
+     "all": {
+      "trades": 0,
+      "winRatePct": null,
+      "netUSD": 0,
+      "netPct": 0,
+      "grossPct": 0,
+      "feesPct": 0,
+      "fundingPct": 0,
+      "profitFactor": null,
+      "mddPct": -92.79,
+      "worstDayPct": -8.93,
+      "worstDay": "2026-12-05",
+      "lossDays": 360,
+      "days": 716,
+      "avgHoldH": null,
+      "maxLossPct": 0
+     },
+     "y2025": {
+      "trades": 0,
+      "winRatePct": null,
+      "netUSD": 0,
+      "netPct": 0,
+      "grossPct": 0,
+      "feesPct": 0,
+      "fundingPct": 0,
+      "profitFactor": null,
+      "mddPct": -48.27,
+      "worstDayPct": -8.91,
+      "worstDay": "2025-10-11",
+      "lossDays": 174,
+      "days": 365,
+      "avgHoldH": null,
+      "maxLossPct": 0
+     },
+     "y2026": {
+      "trades": 0,
+      "winRatePct": null,
+      "netUSD": 0,
+      "netPct": 0,
+      "grossPct": 0,
+      "feesPct": 0,
+      "fundingPct": 0,
+      "profitFactor": null,
+      "mddPct": -61.99,
+      "worstDayPct": -8.93,
+      "worstDay": "2026-12-05",
+      "lossDays": 186,
+      "days": 351,
+      "avgHoldH": null,
+      "maxLossPct": 0
+     },
+     "inMarketPct": 100
+    },
+    "ETHUSDT": {
+     "all": {
+      "trades": 0,
+      "winRatePct": null,
+      "netUSD": 0,
+      "netPct": 0,
+      "grossPct": 0,
+      "feesPct": 0,
+      "fundingPct": 0,
+      "profitFactor": null,
+      "mddPct": -111.37,
+      "worstDayPct": -13.62,
+      "worstDay": "2025-02-03",
+      "lossDays": 374,
+      "days": 716,
+      "avgHoldH": null,
+      "maxLossPct": 0
+     },
+     "y2025": {
+      "trades": 0,
+      "winRatePct": null,
+      "netUSD": 0,
+      "netPct": 0,
+      "grossPct": 0,
+      "feesPct": 0,
+      "fundingPct": 0,
+      "profitFactor": null,
+      "mddPct": -69.81,
+      "worstDayPct": -13.62,
+      "worstDay": "2025-02-03",
+      "lossDays": 182,
+      "days": 365,
+      "avgHoldH": null,
+      "maxLossPct": 0
+     },
+     "y2026": {
+      "trades": 0,
+      "winRatePct": null,
+      "netUSD": 0,
+      "netPct": 0,
+      "grossPct": 0,
+      "feesPct": 0,
+      "fundingPct": 0,
+      "profitFactor": null,
+      "mddPct": -64.28,
+      "worstDayPct": -7.47,
+      "worstDay": "2026-12-05",
+      "lossDays": 192,
+      "days": 351,
+      "avgHoldH": null,
+      "maxLossPct": 0
+     },
+     "inMarketPct": 100
+    }
+   },
+   "inMarketPct": 100,
+   "dayLosses": {
+    "le2": 408,
+    "le3": 307,
+    "le5": 173,
+    "le10": 44,
+    "le20": 5
+   },
+   "byCondition": {
+    "UP": {
+     "label": "상승장",
+     "days": 118,
+     "netPct": 122.13,
+     "worstDayPct": -5.43
+    },
+    "DOWN": {
+     "label": "하락장",
+     "days": 160,
+     "netPct": -185.9,
+     "worstDayPct": -16.4
+    },
+    "RANGE": {
+     "label": "횡보장",
+     "days": 438,
+     "netPct": -59.56,
+     "worstDayPct": -22.48
+    },
+    "CRASH": {
+     "label": "급락일",
+     "days": 12,
+     "netPct": -145.93,
+     "worstDayPct": -22.48
+    },
+    "PUMP": {
+     "label": "급등일",
+     "days": 15,
+     "netPct": 131.48,
+     "worstDayPct": 0
+    }
+   },
+   "exits": {
+    "END": 2
+   }
+  },
+  {
+   "id": "holdShort",
+   "label": "(비교) 그냥 숏 보유",
+   "benchmark": true,
+   "strategy": "hold",
+   "interval": "4h",
+   "params": {
+    "side": -1
+   },
+   "both": {
+    "all": {
+     "trades": 0,
+     "winRatePct": null,
+     "netUSD": 0,
+     "netPct": 0,
+     "grossPct": 0,
+     "feesPct": 0,
+     "fundingPct": 0,
+     "profitFactor": null,
+     "mddPct": -147.96,
+     "worstDayPct": -15.18,
+     "worstDay": "2026-08-20",
+     "lossDays": 358,
+     "days": 716,
+     "avgHoldH": null,
+     "maxLossPct": 0
+    },
+    "y2025": {
+     "trades": 0,
+     "winRatePct": null,
+     "netUSD": 0,
+     "netPct": 0,
+     "grossPct": 0,
+     "feesPct": 0,
+     "fundingPct": 0,
+     "profitFactor": null,
+     "mddPct": -147.96,
+     "worstDayPct": -13.16,
+     "worstDay": "2025-05-09",
+     "lossDays": 194,
+     "days": 365,
+     "avgHoldH": null,
+     "maxLossPct": 0
+    },
+    "y2026": {
+     "trades": 0,
+     "winRatePct": null,
+     "netUSD": 0,
+     "netPct": 0,
+     "grossPct": 0,
+     "feesPct": 0,
+     "fundingPct": 0,
+     "profitFactor": null,
+     "mddPct": -66.36,
+     "worstDayPct": -15.18,
+     "worstDay": "2026-08-20",
+     "lossDays": 164,
+     "days": 351,
+     "avgHoldH": null,
+     "maxLossPct": 0
+    }
+   },
+   "per": {
+    "BTCUSDT": {
+     "all": {
+      "trades": 0,
+      "winRatePct": null,
+      "netUSD": 0,
+      "netPct": 0,
+      "grossPct": 0,
+      "feesPct": 0,
+      "fundingPct": 0,
+      "profitFactor": null,
+      "mddPct": -50.91,
+      "worstDayPct": -6.93,
+      "worstDay": "2025-07-11",
+      "lossDays": 356,
+      "days": 716,
+      "avgHoldH": null,
+      "maxLossPct": 0
+     },
+     "y2025": {
+      "trades": 0,
+      "winRatePct": null,
+      "netUSD": 0,
+      "netPct": 0,
+      "grossPct": 0,
+      "feesPct": 0,
+      "fundingPct": 0,
+      "profitFactor": null,
+      "mddPct": -50.91,
+      "worstDayPct": -6.93,
+      "worstDay": "2025-07-11",
+      "lossDays": 191,
+      "days": 365,
+      "avgHoldH": null,
+      "maxLossPct": 0
+     },
+     "y2026": {
+      "trades": 0,
+      "winRatePct": null,
+      "netUSD": 0,
+      "netPct": 0,
+      "grossPct": 0,
+      "feesPct": 0,
+      "fundingPct": 0,
+      "profitFactor": null,
+      "mddPct": -29.83,
+      "worstDayPct": -6.14,
+      "worstDay": "2026-08-20",
+      "lossDays": 165,
+      "days": 351,
+      "avgHoldH": null,
+      "maxLossPct": 0
+     },
+     "inMarketPct": 100
+    },
+    "ETHUSDT": {
+     "all": {
+      "trades": 0,
+      "winRatePct": null,
+      "netUSD": 0,
+      "netPct": 0,
+      "grossPct": 0,
+      "feesPct": 0,
+      "fundingPct": 0,
+      "profitFactor": null,
+      "mddPct": -102.26,
+      "worstDayPct": -9.9,
+      "worstDay": "2025-08-22",
+      "lossDays": 342,
+      "days": 716,
+      "avgHoldH": null,
+      "maxLossPct": 0
+     },
+     "y2025": {
+      "trades": 0,
+      "winRatePct": null,
+      "netUSD": 0,
+      "netPct": 0,
+      "grossPct": 0,
+      "feesPct": 0,
+      "fundingPct": 0,
+      "profitFactor": null,
+      "mddPct": -102.26,
+      "worstDayPct": -9.9,
+      "worstDay": "2025-08-22",
+      "lossDays": 183,
+      "days": 365,
+      "avgHoldH": null,
+      "maxLossPct": 0
+     },
+     "y2026": {
+      "trades": 0,
+      "winRatePct": null,
+      "netUSD": 0,
+      "netPct": 0,
+      "grossPct": 0,
+      "feesPct": 0,
+      "fundingPct": 0,
+      "profitFactor": null,
+      "mddPct": -37.36,
+      "worstDayPct": -9.03,
+      "worstDay": "2026-08-20",
+      "lossDays": 159,
+      "days": 351,
+      "avgHoldH": null,
+      "maxLossPct": 0
+     },
+     "inMarketPct": 100
+    }
+   },
+   "inMarketPct": 100,
+   "dayLosses": {
+    "le2": 408,
+    "le3": 299,
+    "le5": 174,
+    "le10": 22,
+    "le20": 1
+   },
+   "byCondition": {
+    "UP": {
+     "label": "상승장",
+     "days": 118,
+     "netPct": -122.13,
+     "worstDayPct": -13.16
+    },
+    "DOWN": {
+     "label": "하락장",
+     "days": 160,
+     "netPct": 185.74,
+     "worstDayPct": -8.48
+    },
+    "RANGE": {
+     "label": "횡보장",
+     "days": 438,
+     "netPct": 59.22,
+     "worstDayPct": -15.18
+    },
+    "CRASH": {
+     "label": "급락일",
+     "days": 12,
+     "netPct": 145.93,
+     "worstDayPct": 0
+    },
+    "PUMP": {
+     "label": "급등일",
+     "days": 15,
+     "netPct": -131.63,
+     "worstDayPct": -15.18
+    }
+   },
+   "exits": {
+    "END": 2
    }
   }
  ],
