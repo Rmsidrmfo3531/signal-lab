@@ -214,7 +214,7 @@ test('runLongStudy: point-in-time coins, every chunk replayed, combinations from
   const from = Date.parse('2026-03-01T00:00:00Z'), now = Date.parse('2026-08-10T03:00:00Z');
   const symbols = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT', 'DOGEUSDT', 'OLDUSDT'];
   const {get} = fakeStudyBinance({symbols, from: from - 40 * D, to: now, settled: ['OLDUSDT'], unknown: ['GONEUSDT']});
-  const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 3, randomSamples: 6, gapMs: 0, concurrency: 2, detectVariants: true});
+  const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 3, randomSamples: 6, gapMs: 0, concurrency: 2, detectVariants: true, part6: false});
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lst-'));
   const progress = [];
   const r = await runLongStudy({get, payload, workDir: dir, now, onProgress: p => progress.push(p.phase)});
@@ -257,7 +257,7 @@ test('runLongStudy: point-in-time coins, every chunk replayed, combinations from
 test('runLongStudy stops at a safe point when asked (the nightly window) and a new run goes on from the saved chunks', async () => {
   const from = Date.parse('2026-03-01T00:00:00Z'), now = Date.parse('2026-08-10T03:00:00Z');
   const {get} = fakeStudyBinance({symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'], from: from - 40 * D, to: now});
-  const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 2, randomSamples: 2, gapMs: 0});
+  const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 2, randomSamples: 2, gapMs: 0, part6: false});
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lsp-'));
   let reads = 0;
   await assert.rejects(runLongStudy({get, payload, workDir: dir, now, onProgress: p => { if (p.phase === 'READ') reads++; }, shouldPause: () => reads >= 1 && fs.existsSync(path.join(dir, 'chunk-2026H1.json'))}), e => e.code === 'PAUSE');
@@ -411,7 +411,7 @@ test('v3 defaults: two years (train 2025, holdout 2026), quarters, detection-rul
 test('v3 in two parts: part 1 without detection-rule changes is saved and shown first, part 2 adds the 21 changes on the same quarters', async () => {
   const from = Date.parse('2026-03-01T00:00:00Z'), now = Date.parse('2026-08-10T03:00:00Z');
   const {get} = fakeStudyBinance({symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'], from: from - 40 * D, to: now});
-  const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 2, randomSamples: 2, gapMs: 0});
+  const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 2, randomSamples: 2, gapMs: 0, part6: false});
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ls2-'));
   const progress = [];
   const r = await runLongStudy({get, payload, workDir: dir, now, onProgress: p => progress.push(p)});
@@ -461,7 +461,7 @@ test('v3 in two parts: part 1 without detection-rule changes is saved and shown 
 test('the concurrency / sizing grid runs after part 1 and before part 2, resumes from its quarters and is shown while it runs', async () => {
   const from = Date.parse('2026-03-01T00:00:00Z'), now = Date.parse('2026-08-10T03:00:00Z');
   const {get} = fakeStudyBinance({symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'], from: from - 40 * D, to: now});
-  const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 2, randomSamples: 2, gapMs: 0});
+  const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 2, randomSamples: 2, gapMs: 0, part6: false});
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lsg-'));
   const progress = [];
   const r = await runLongStudy({get, payload, workDir: dir, now, onProgress: p => progress.push(p)});
@@ -553,7 +553,7 @@ test('part 3 (user 2026-12-16 "돌려"): the best combination with RSI 35 and wi
   // Run after part 2 on the same quarters, saved per quarter, shown while it runs, kept in the final report.
   const from = Date.parse('2026-03-01T00:00:00Z'), now = Date.parse('2026-08-10T03:00:00Z');
   const {get} = fakeStudyBinance({symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'], from: from - 40 * D, to: now});
-  const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 2, randomSamples: 2, gapMs: 0});
+  const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 2, randomSamples: 2, gapMs: 0, part6: false});
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ls3-'));
   const progress = [];
   const r = await runLongStudy({get, payload, workDir: dir, now, onProgress: p => progress.push(p)});
@@ -715,7 +715,7 @@ test('part 5 (user 2026-12-18 "오전 오후 시간 매매 횟수", "종목 범�
   // A run: part 5 after part 4, month by month, the best combination equal on its own list.
   const from = Date.parse('2026-03-01T00:00:00Z'), now = Date.parse('2026-08-10T03:00:00Z');
   const {get} = fakeStudyBinance({symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'], from: from - 40 * D, to: now});
-  const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 2, randomSamples: 2, gapMs: 0});
+  const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 2, randomSamples: 2, gapMs: 0, part6: false});
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ls5-'));
   const progress = [];
   const r = await runLongStudy({get, payload, workDir: dir, now, onProgress: p => progress.push(p)});
@@ -798,10 +798,27 @@ test('part 6 (user 2026-12-19 "최대 포지션 보유 한도가 3개인데 그�
   assert.ok(run('x6:120:B8:m60').margin.maxOpen <= 8);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, LONG_STUDY_P6_FILE), 'utf8')), p6);
   assert.equal(fs.existsSync(path.join(dir, 'cache', 'p6-2026M5')), false, 'a month\'s bars go once it is saved');
+  // Part 7 runs after part 6 in the same study: 5m against 1m bars on the same signals.
+  const i7 = progress.findIndex(p => p.part === 7), i6d = progress.findIndex(p => p.phase === 'PART6_DONE');
+  assert.ok(i6d > 0 && i7 > i6d, 'part 7 after part 6');
+  const p7 = r.part7;
+  assert.equal(p7.ok, true); assert.equal(p7.v, LONG_STUDY_PART7); assert.deepEqual(p7.monthsDone, ['2026M5', '2026M6', '2026M7', '2026M8']);
+  assert.ok(get.paths.some(p => p.includes('interval=1m')), '1m bars read');
+  assert.ok(p7.coverage.live.kept > 0 && p7.coverage.live.kept <= p7.coverage.live.signals);
+  assert.deepEqual(p7.settings.map(x => x.id), PART7_VARIANTS.map(v => v.id));
+  const x = id => p7.settings.find(s => s.id === id);
+  // Paired: every live setting replays the same kept signals.
+  const n = x('r7:5m').independent.signals;
+  assert.ok(n > 0); for (const v of PART7_VARIANTS.filter(v => v.set === 'live')) assert.equal(x(v.id).independent.signals, n, v.id);
+  assert.ok(x('r7:5m:s7').independent.netPct < x('r7:5m').independent.netPct, 'slippage costs money');
+  assert.ok(x('r7:1m:s17').independent.netPct < x('r7:1m:s7').independent.netPct);
+  assert.equal(x('r7:5m').verdict, null, 'the reference is not judged');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, LONG_STUDY_P7_FILE), 'utf8')), p7);
   const before = get.paths.length;
   const again = await runLongStudy({get, payload, workDir: dir, now: now + H});
   assert.equal(get.paths.length, before, 'nothing read again');
   assert.deepEqual({...again.part6, at: 0}, {...p6, at: 0});
+  assert.deepEqual({...again.part7, at: 0}, {...r.part7, at: 0});
   const off = await runLongStudy({get, payload: payloadOf({...payload.options, part6: false}), workDir: dir, now: now + 2 * H});
   assert.equal(off.part6, undefined); assert.equal(off.part7, undefined);
 });
@@ -836,29 +853,4 @@ test('part 7: the same signals on 5m and 1m bars (the 5m candle formed so far), 
   assert.deepEqual(specs.map(s => s.id), ['c:best', 'r7:v2spec']);
   assert.equal(specs[1].params.shortMult, 0.75); assert.equal(specs[1].params.shortMinMove, 5);
   assert.deepEqual(PART7_VARIANTS.filter(v => v.change.slipBps).map(v => v.change.slipBps), [7, 7, 17, 7]);
-  const from = Date.parse('2026-03-01T00:00:00Z'), now = Date.parse('2026-08-10T03:00:00Z');
-  const {get} = fakeStudyBinance({symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'], from: from - 40 * D, to: now});
-  const payload = payloadOf({chunkMonths: 6, startDay: '2026-05-01', holdoutFrom: '2026-07-01', universeSize: 2, randomSamples: 2, gapMs: 0});
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ls7-'));
-  const progress = [];
-  const r = await runLongStudy({get, payload, workDir: dir, now, onProgress: p => progress.push(p)});
-  const i6 = progress.findIndex(p => p.phase === 'PART6_DONE'), i7 = progress.findIndex(p => p.part === 7);
-  assert.ok(i6 > 0 && i7 > i6, 'part 7 after part 6');
-  const p7 = r.part7;
-  assert.equal(p7.ok, true); assert.equal(p7.v, LONG_STUDY_PART7); assert.deepEqual(p7.monthsDone, ['2026M5', '2026M6', '2026M7', '2026M8']);
-  assert.ok(get.paths.some(p => p.includes('interval=1m')), '1m bars read');
-  assert.ok(p7.coverage.live.kept > 0 && p7.coverage.live.kept <= p7.coverage.live.signals);
-  assert.deepEqual(p7.settings.map(x => x.id), PART7_VARIANTS.map(v => v.id));
-  const x = id => p7.settings.find(s => s.id === id);
-  // Paired: every live setting replays the same kept signals.
-  const n = x('r7:5m').independent.signals;
-  assert.ok(n > 0); for (const v of PART7_VARIANTS.filter(v => v.set === 'live')) assert.equal(x(v.id).independent.signals, n, v.id);
-  assert.ok(x('r7:5m:s7').independent.netPct < x('r7:5m').independent.netPct, 'slippage costs money');
-  assert.ok(x('r7:1m:s17').independent.netPct < x('r7:1m:s7').independent.netPct);
-  assert.equal(x('r7:5m').verdict, null, 'the reference is not judged');
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, LONG_STUDY_P7_FILE), 'utf8')), p7);
-  const before = get.paths.length;
-  const again = await runLongStudy({get, payload, workDir: dir, now: now + H});
-  assert.equal(get.paths.length, before, 'nothing read again');
-  assert.deepEqual({...again.part7, at: 0}, {...p7, at: 0});
 });
