@@ -78,7 +78,7 @@ export function gateDailyHTML(d,{now=Date.now()}={}){
 /** Gate 수동 매매 기록: positions opened by hand on the Gate.io real account (gate_manual_ledger.mjs), with a 수동 tag,
  * their stats and the latest closes; results from Gate.io's account book, an estimate where it cannot be told apart. */
 const SOURCE_KO={EXCHANGE:'거래소 확정',ESTIMATE:'추정',PENDING:'정산 대기',MIXED_WITH_SCALP:'단타와 섞여 추정',MIXED_WITH_MANUAL:'다른 수동과 섞여 추정'};
-export function gateManualTradesHTML(m,{shown=20}={}){
+export function gateManualTradesHTML(m,{shown=20,lists=true}={}){
  if(!m||m.ok===false)return '';
  const fin=v=>v!=null&&v!==''&&Number.isFinite(Number(v));
  const money=v=>!fin(v)?'—':`${Number(v)>=0?'+':'−'}$${Math.abs(Number(v)).toFixed(2)}`,cls=v=>Number(v)>0?'paper-profit':Number(v)<0?'paper-loss':'';
@@ -96,7 +96,8 @@ export function gateManualTradesHTML(m,{shown=20}={}){
  }).join('');
  const list=closed.length?`<h5 class="copy-sub">최근 종료 <small>전체 ${esc(m.closedTotal??closed.length)}건</small></h5><ul class="copy-list">${rows}</ul>`:'<p class="empty-small">아직 종료된 수동 매매가 없습니다. Gate.io에서 직접 잡은 포지션이 닫히면 여기에 쌓입니다.</p>';
  const warn=m.fileUnreadable?'<p class="live-warn-text">기록 파일을 읽지 못해 새 기록을 저장하지 않고 있습니다.</p>':'';
- return `<h4>수동 매매 기록 <small>Gate.io에서 직접 잡은 포지션 · 수수료·펀딩 포함</small></h4>${warn}${stats}${openList}${list}`;
+ const note=lists?'':`<p class="muted">보유 중인 수동 포지션과 끝난 수동 거래는 위 '보유 중'·'종료된 거래'에 <span class="vp-badge manual">수동</span> 표시로 함께 나옵니다.</p>`;
+ return `<h4>수동 매매 기록 <small>Gate.io에서 직접 잡은 포지션 · 수수료·펀딩 포함</small></h4>${warn}${stats}${note}${lists?openList+list:''}`;
 }
 /** One tapped calendar day by coin (user 2026-12-11 "만들기"): realized PnL, fees and funding from the account book. */
 export function gateDayDetailHTML(d,{flows=null}={}){
@@ -267,19 +268,49 @@ export function gateLimitLineHTML(s,{now=Date.now()}={}){
 /** 종료된 실계좌 단타 거래: 가상 Gate 종료된 거래(paperClosedHTML)와 동일한 10건 페이지네이션 테이블·모바일 리스트 (단타·급변 배지 없음). */
 export function gateClosedTradesHTML(closed,{page=0}={}){
  const list=Array.isArray(closed)?closed:[];
- if(!list.length)return '<p class="empty-small">아직 종료된 실계좌 단타 거래가 없습니다.</p>';
+ if(!list.length)return '<p class="empty-small">아직 종료된 실계좌 거래가 없습니다.</p>';
  const pages=Math.max(1,Math.ceil(list.length/PAGE_SIZE)),p=Math.min(Math.max(0,page|0),pages-1),shown=list.slice(p*PAGE_SIZE,p*PAGE_SIZE+PAGE_SIZE);
- const tag=t=>scoreBadge(t);
- const reason=t=>esc(t.closeReasonKo||t.closeReason||'');
+ const manual=t=>t?.origin==='manual';
+ const tag=t=>manual(t)?MANUAL_TAG:scoreBadge(t);
+ const reason=t=>manual(t)?`수동 청산${SOURCE_KO[t.netSource]&&t.netSource!=='EXCHANGE'?` <small class="muted">${esc(SOURCE_KO[t.netSource])}</small>`:''}`:esc(t.closeReasonKo||t.closeReason||'');
  const split=t=>pnlSplitSmallHTML(t.partialSplit||null);
- const pnlCell=t=>`<b class="${pnlCls(t.netUSD)}">${money(t.netUSD)}</b>${split(t)}`;
+ const pnlCell=t=>`<b class="${pnlCls(t.netUSD)}">${money(t.netUSD)}</b>${manual(t)?'':split(t)}`;
  const openAt=t=>t.openedAt??t.createdAt;
- const table=`<div class="copy-table-scroll" role="region" aria-label="Gate 실계좌 종료 거래" tabindex="0"><table class="copy-table only-desk"><thead><tr><th>시작</th><th>종료</th><th>구분</th><th>종목</th><th>방향</th><th>보유</th><th>배율</th><th class="num">증거금</th><th class="num">추매</th><th>사유</th><th class="num">손익</th></tr></thead><tbody>${shown.map(t=>`<tr class="tn-scalp"><td class="muted">${whenKst(openAt(t))}</td><td class="muted">${whenKst(t.closedAt)}</td><td>${tag(t)||'<span class="muted">—</span>'}</td><td><b>${esc(t.symbol)}</b></td><td>${sideSpan(t.direction)}</td><td class="muted">${heldSpan(openAt(t),t.closedAt)}</td><td>${fin(t.leverage)?esc(t.leverage)+'배':'—'}</td><td class="num">${usdFmt(marginOf(t))}</td><td class="num">${addsCell(t)}</td><td class="tn-reason">${reason(t)}${feeNote(t)}</td><td class="num">${pnlCell(t)}</td></tr>`).join('')}</tbody></table></div>`;
- const mob=`<ul class="copy-list only-mob">${shown.map(t=>`<li class="tn-scalp"><span class="muted">${whenKst(openAt(t))} → ${whenKst(t.closedAt)}</span><b>${esc(t.symbol)}</b>${tag(t)}${sideSpan(t.direction)}<span>${reason(t)}</span><span class="muted">${heldSpan(openAt(t),t.closedAt)}</span><span>${fin(t.leverage)?esc(t.leverage)+'배':'—'}</span><span>추매 ${fin(t.adds)?esc(t.adds):'—'}회</span><small>증거금 ${usdFmt(marginOf(t))}</small><b class="${pnlCls(t.netUSD)} end">${money(t.netUSD)}</b>${split(t)}</li>`).join('')}</ul>`;
+ const table=`<div class="copy-table-scroll" role="region" aria-label="Gate 실계좌 종료 거래" tabindex="0"><table class="copy-table only-desk"><thead><tr><th>시작</th><th>종료</th><th>구분</th><th>종목</th><th>방향</th><th>보유</th><th>배율</th><th class="num">증거금</th><th class="num">추매</th><th>사유</th><th class="num">손익</th></tr></thead><tbody>${shown.map(t=>`<tr class="${manual(t)?'vp-manual':'tn-scalp'}"><td class="muted">${whenKst(openAt(t))}</td><td class="muted">${whenKst(t.closedAt)}</td><td>${tag(t)||'<span class="muted">—</span>'}</td><td><b>${esc(t.symbol)}</b></td><td>${sideSpan(t.direction)}</td><td class="muted">${heldSpan(openAt(t),t.closedAt)}</td><td>${fin(t.leverage)?esc(t.leverage)+'배':'—'}</td><td class="num">${usdFmt(marginOf(t))}</td><td class="num">${addsCell(t)}</td><td class="tn-reason">${reason(t)}${manual(t)?'':feeNote(t)}</td><td class="num">${pnlCell(t)}</td></tr>`).join('')}</tbody></table></div>`;
+ const mob=`<ul class="copy-list only-mob">${shown.map(t=>`<li class="${manual(t)?'vp-manual':'tn-scalp'}"><span class="muted">${whenKst(openAt(t))} → ${whenKst(t.closedAt)}</span><b>${esc(t.symbol)}</b>${tag(t)}${sideSpan(t.direction)}<span>${reason(t)}</span><span class="muted">${heldSpan(openAt(t),t.closedAt)}</span><span>${fin(t.leverage)?esc(t.leverage)+'배':'—'}</span><span>추매 ${fin(t.adds)?esc(t.adds):'—'}회</span>${manual(t)?'':`<small>증거금 ${usdFmt(marginOf(t))}</small>`}<b class="${pnlCls(t.netUSD)} end">${money(t.netUSD)}</b>${manual(t)?'':split(t)}</li>`).join('')}</ul>`;
  const pager=pages>1?`<div class="copy-pager"><button type="button" class="outline-btn small" data-gl-page="-1"${p===0?' disabled':''}>‹ 이전</button><span class="muted">총 ${list.length}건 · ${p+1} / ${pages}쪽</span><button type="button" class="outline-btn small" data-gl-page="1"${p>=pages-1?' disabled':''}>다음 ›</button></div>`:'';
  return mob+table+pager;
 }
 
+const MANUAL_TAG='<span class="vp-badge manual" title="Gate.io에서 직접 잡은 포지션 · 이 화면은 보기만 합니다">수동</span>';
+/** Sung 2026-12-20 "내가 수동으로 매매한 것도 다 표시를 해줘야지 현재 가지고 있는 포지션이라던지 매매를 종료했을 때 기록이라던지":
+ * the Gate scalp's closed trades and the manual ledger's closes (gate_manual_ledger.mjs, read-only) in one list, newest first.
+ * Display only: the scalp's stats, limits and day stop still come from its own trades. */
+export function gateMergedClosed(scalpClosed,manual){
+ const sc=(Array.isArray(scalpClosed)?scalpClosed:[]).filter(Boolean);
+ const mc=(Array.isArray(manual?.closed)?manual.closed:[]).filter(Boolean).map(x=>({...x,origin:'manual',netUSD:fin(x.netUSD)?Number(x.netUSD):fin(x.estimateUSD)?Number(x.estimateUSD):null}));
+ if(!mc.length)return sc;
+ const at=t=>Number(t?.closedAt)||0;
+ return [...sc,...mc].sort((a,b)=>at(b)-at(a));
+}
+/** A read-only card for a position opened by hand (no close button: manual positions are the user's own). */
+export function gateManualPositionCardHTML(p,{now=Date.now()}={}){
+ const px=v=>fin(v)?esc(+Number(v).toPrecision(6)):'—';
+ const lev=fin(p.leverage)&&Number(p.leverage)>0?Number(p.leverage):null;
+ const margin=lev&&fin(p.size)&&fin(p.avg)?Number(p.size)*Number(p.avg)/lev:null;
+ const roe=fin(margin)&&margin>0&&fin(p.unrealized)?Number(p.unrealized)/margin*100:null;
+ const sym=esc(p.symbol);
+ return `<article class="paper-trade live-position gate-manual-card">
+ <header><b>${sym}</b>${MANUAL_TAG}${sideSpan(p.direction)}${lev?`<span class="muted">${esc(lev)}배</span>`:''}<span class="muted">${heldSpan(p.openedAt,now)}${p.adoptedAtStart?' · 서버 시작 때 보유':''}</span></header>
+ <div class="paper-trade-values live-values">
+  <span>평단<b>${px(p.avg)}</b></span>
+  <span>현재가<b>${px(p.mark)}</b></span>
+  <span>수량<b>${px(p.size)}</b>${p.adds||p.reduces?`<small>추매 ${esc(p.adds||0)} · 분할 ${esc(p.reduces||0)}</small>`:''}</span>
+  <span>미실현<b class="${pnlCls(p.unrealized)}">${money(p.unrealized)}</b>${fin(roe)?`<small>${roe>=0?'+':''}${roe.toFixed(1)}%</small>`:''}</span>
+ </div>
+ <p class="muted">Gate.io에서 직접 관리하는 포지션입니다. 단타는 이 포지션을 건드리지 않습니다.</p>
+</article>`;
+}
 /** 실계좌 진입 실패·건너뜀 사유 요약 및 최근 종목 목록 (사유 클릭 시 설명 툴팁). */
 export function gateSkipsHTML(s){
  if(!s?.configured)return '';
@@ -291,15 +322,15 @@ export function gateSkipsHTML(s){
  return `<h4>진입 실패·건너뜀 <small>최근 ${esc(skips.length)}건 · 사유를 누르면 설명</small></h4>${pills}${list}`;
 }
 
-export function gatePositionsHTML(s){
- const open=openOf(s);
- if(open.length)return open.map(p=>scalpPositionCardHTML(p,{allowClose:false,budget:null,venueLabel:'Gate.io'})).join('');
- return '<p class="empty-small">보유 중인 Gate.io 단타 포지션이 없습니다.</p>';
+export function gatePositionsHTML(s,manual=null,{now=Date.now()}={}){
+ const open=openOf(s),mOpen=Array.isArray(manual?.open)?manual.open.filter(Boolean):[];
+ const cards=open.map(p=>scalpPositionCardHTML(p,{allowClose:false,budget:null,venueLabel:'Gate.io'})).join('')+mOpen.map(p=>gateManualPositionCardHTML(p,{now})).join('');
+ return cards||'<p class="empty-small">보유 중인 Gate.io 포지션이 없습니다.</p>';
 }
 
 if(typeof document!=='undefined'&&document.getElementById('livegate')){
  const $=id=>document.getElementById(id);
- let busy=false,last=null,actionBusy=false,tradeCtrl=null,lastDaily=null,lastFlows=null,glPage=0;
+ let busy=false,last=null,actionBusy=false,tradeCtrl=null,lastDaily=null,lastFlows=null,lastManual=null,glPage=0;
  const visible=()=>location.hash==='#livegate'&&!document.hidden;
  const fail=e=>{const el=$('gateError');if(el){el.hidden=false;el.textContent='Gate.io 요청 실패: '+e.message}};
  async function load(){
@@ -324,8 +355,10 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
    if(cfEl){cfEl.hidden=!cfHtml;if(cfEl.dataset.html!==cfHtml){cfEl.innerHTML=cfHtml;cfEl.dataset.html=cfHtml}}
    const sumEl=$('gateSummary');if(sumEl&&last&&!sumEl.contains(document.activeElement))sumEl.innerHTML=gateSummaryHTML(last,{flows:lastFlows});
    const mt=await fetch('/api/real/gate/manual-trades',{cache:'no-store',signal:AbortSignal.timeout(12000)}).then(x=>x.ok?x.json():null).catch(()=>null);
-   const mtHtml=gateManualTradesHTML(mt),mtEl=$('gateManualTrades');
+   lastManual=mt&&mt.ok!==false?mt:null;
+   const mtHtml=gateManualTradesHTML(mt,{lists:false}),mtEl=$('gateManualTrades');
    if(mtEl){mtEl.hidden=!mtHtml;if(mtEl.dataset.html!==mtHtml){mtEl.innerHTML=mtHtml;mtEl.dataset.html=mtHtml}}
+   if(last)renderHeld(last);
    tradeCtrl?.syncContext({visible:mg?.enabled===true,availableUSD:mg?.availableUSD??null,equityUSD:mg?.equityUSD??null,heldPositions:mg?.positions??[]});
   }catch{if($('gateHead')&&!last)$('gateHead').innerHTML=gateHeadHTML(null)}
   finally{busy=false}
@@ -353,11 +386,22 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
   const today=kstDay(Date.now());
   const todayCount=fin(s?.stats?.todayTrades)?Number(s.stats.todayTrades):closed.filter(t=>fin(t.closedAt)&&kstDay(t.closedAt)===today).length;
   const totalCount=Math.max(Number(s?.stats?.trades)||0,closed.length);
-  if($('gateLiveClosedCount'))$('gateLiveClosedCount').textContent=s?.configured?`오늘 ${todayCount}건(KST) · 총 ${totalCount}건`:'—';
+  const mClosed=Array.isArray(lastManual?.closed)?lastManual.closed:[];
+  const mToday=mClosed.filter(t=>fin(t.closedAt)&&kstDay(t.closedAt)===today).length,mTotal=Math.max(Number(lastManual?.closedTotal)||0,mClosed.length);
+  const mTxt=mClosed.length?` · 수동 오늘 ${mToday}건 · 총 ${mTotal}건`:'';
+  if($('gateLiveClosedCount'))$('gateLiveClosedCount').textContent=s?.configured?`단타 오늘 ${todayCount}건(KST) · 총 ${totalCount}건${mTxt}`:'—';
   const el=$('gateLiveClosed');
-  if(el&&!el.contains(document.activeElement))el.innerHTML=s?.configured?gateClosedTradesHTML(closed,{page:glPage}):'<p class="empty-small">Gate.io 단타가 꺼져 있습니다.</p>';
+  if(el&&!el.contains(document.activeElement))el.innerHTML=s?.configured?gateClosedTradesHTML(gateMergedClosed(closed,lastManual),{page:glPage}):'<p class="empty-small">Gate.io 단타가 꺼져 있습니다.</p>';
  }
  const show=(id,html)=>{const el=$(id);if(!el)return null;el.hidden=!html;return el};
+ // 보유 중 and 종료된 거래: the scalp's own plus the manual ledger's (read-only) with a 수동 tag.
+ function renderHeld(s){
+  const n=openOf(s).length,mn=Array.isArray(lastManual?.open)?lastManual.open.length:0;
+  if($('gatePositionCount'))$('gatePositionCount').textContent=s?.configured?`단타 ${n}개${mn?` · 수동 ${mn}개`:''} · 실계좌`:'—';
+  if($('gateLiveNote'))$('gateLiveNote').innerHTML=s?.configured&&n+mn>0?'<span class="gp-live on">● 실시간 시세 · 5초마다</span>':'';
+  if($('gatePositions'))$('gatePositions').innerHTML=s?.configured?gatePositionsHTML(s,lastManual):'<p class="empty-small">Gate.io 단타가 꺼져 있습니다.</p>';
+  renderClosed(s);
+ }
  function render(s){
   if($('navGateMode'))$('navGateMode').textContent=gateNavBadge(s);
   const sum=$('gateSummary');
@@ -367,11 +411,7 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
   if(head&&!head.contains(document.activeElement))head.innerHTML=gateHeadHTML(s);
   const lim=gateLimitLineHTML(s),limEl=show('gateLimitLine',lim);if(limEl&&lim)limEl.innerHTML=lim;
   const scan=s?.configured?scalpScanStatusHTML(s):'',scanEl=show('gateScanStatus',scan);if(scanEl&&scan)scanEl.innerHTML=scan;
-  const n=openOf(s).length;
-  if($('gatePositionCount'))$('gatePositionCount').textContent=s?.configured?`${n}개 · 실계좌`:'—';
-  if($('gateLiveNote'))$('gateLiveNote').innerHTML=s?.configured&&n>0?'<span class="gp-live on">● 실시간 시세 · 5초마다</span>':'';
-  if($('gatePositions'))$('gatePositions').innerHTML=s?.configured?gatePositionsHTML(s):'<p class="empty-small">Gate.io 단타가 꺼져 있습니다.</p>';
-  renderClosed(s);
+  renderHeld(s);
   const skipsHtml=gateSkipsHTML(s),skipsEl=show('gateSkipsBox',skipsHtml);
   if(skipsEl&&skipsHtml&&!skipsEl.contains(document.activeElement))skipsEl.innerHTML=skipsHtml;
   const details=s?.configured?scalpDetailsHTML(s):'';
@@ -410,7 +450,7 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
   }
   const pg=e.target.closest('#livegate [data-gl-page]');
   if(pg&&last){
-   const list=Array.isArray(last.closed)?last.closed:[];
+   const list=gateMergedClosed(Array.isArray(last.closed)?last.closed:[],lastManual);
    const maxPage=Math.max(0,Math.ceil(list.length/PAGE_SIZE)-1);
    glPage=Math.min(maxPage,Math.max(0,glPage+Number(pg.dataset.glPage)));
    const el=$('gateLiveClosed');if(el)el.innerHTML=gateClosedTradesHTML(list,{page:glPage});
