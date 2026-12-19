@@ -103,7 +103,11 @@ export function scalpEventText(e){
   const ps=e.partialSplit;
   const splitLine=ps&&Number.isFinite(Number(ps.partialUSD))&&Number.isFinite(Number(ps.runnerUSD))&&Number.isFinite(Number(ps.totalUSD))
    ?`\n내역: 반익절 ${usd(ps.partialUSD)} · ${ps.runnerKind==='breakeven'?'본전청산':ps.runnerKind==='time'?'시간청산':ps.runnerKind==='remainder'?'잔여청산':'트레일링'} ${usd(ps.runnerUSD)} · 총 ${usd(ps.totalUSD)}`:'';
-  return `${Number(e.netUSD)>0?'✅':Number(e.netUSD)<0?'🔻':'⚪'} ${head} ${side(e)} 청산${quickPart} · ${scalpReasonKo(e.reason)}${trailPart}${scorePart}\n손익 ${usd(e.netUSD)}${roePart} (수수료 포함 추정) · 목표 ${e.tp||0}개${addPart} · 보유 ${mins(e.holdMs)}${splitLine}`;
+  // Gate.io real account (2026-12-19): a close no order of the scalp shows is not called a stop, and the figure says where
+  // it comes from (Gate's own result, or the quote after the close when Gate has not booked it yet).
+  const reasonPart=e.noOwnFill?'거래소에서 청산됨 (단타 주문 체결 없음)':scalpReasonKo(e.reason);
+  const srcPart=e.netSource==='EXCHANGE'?'Gate 실현 손익':e.netSource==='ESTIMATE_PRICE_AFTER'?'체결가 미확인 · 청산 뒤 시세로 추정':'수수료 포함 추정';
+  return `${Number(e.netUSD)>0?'✅':Number(e.netUSD)<0?'🔻':'⚪'} ${head} ${side(e)} 청산${quickPart} · ${reasonPart}${trailPart}${scorePart}\n손익 ${usd(e.netUSD)}${roePart} (${srcPart}) · 목표 ${e.tp||0}개${addPart} · 보유 ${mins(e.holdMs)}${splitLine}`;
  }
  if(e.type==='DAILY_LOSS_LIMIT')return e.shared?`⛔ [테스트넷] 하루 손실 한도 도달 (신호+단타 ${usd(e.lossUSD)})\n오늘(한국 시간)은 신호 전략·단타 모두 신규 진입과 추매를 멈췄습니다.`
   :`⛔ ${label} 하루 손실 한도 도달 (${usd(e.lossUSD)})\n${isLive?'오늘(한국 시간)은 새 진입을 멈췄습니다. 이미 열린 포지션의 추매·청산은 계속합니다.':'오늘은 신규 진입과 추매를 멈췄습니다.'}`;
