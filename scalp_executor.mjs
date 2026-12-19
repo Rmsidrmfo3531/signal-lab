@@ -5704,9 +5704,17 @@ export class ScalpExecutor{
   if(partialSplit)row.partialSplit=partialSplit;
   this.store.closed.push(row);this.store.open=this.store.open.filter(x=>x!==p);
   const marginBase=p.avg>0&&p.filled>0?(p.avg*p.filled/(p.leverage||1)):0;
-  const roePct=marginBase>0?+(row.netUSD/marginBase*100).toFixed(2):null;
+  // Gate.io real account, the alert only (user 2026-12-19 "왜 결과값이 다를까?"): a size no fill of the scalp's own orders
+  // shows (closed outside them) was estimated above at the quote read after (PONSUSDT: told -$58.14, Gate -$37.99). The
+  // CLOSED alert then gives Gate's own result of the trade when the account book already shows the close. The ledger row,
+  // the day stop and the journal are not changed here (the usual settle books the venue result 150 s later).
+  const guessed=rest>1e-12&&!ghost,noOwnFill=guessed&&!fills.length&&this.execMode==='LIVE'&&this.config.venue==='GATEIO';
+  const venue=guessed&&this.execMode==='LIVE'&&this.config.venue==='GATEIO'&&!p.manualSeen&&!p.otherSideSeen&&typeof cl.income==='function'
+   ?await withTimeout(this.#venueCloseResult(p),4000):null;
+  const alertNet=venue?venue.netUSD:row.netUSD;
+  const roePct=marginBase>0?+(alertNet/marginBase*100).toFixed(2):null;
   const adds=scalpAddCount(p);
-  this.#event('CLOSED',{symbol:p.symbol,direction:p.direction,reason,netUSD:row.netUSD,tp:tpFilled,adds,...(partialSplit?{partialSplit}:{}),...(p.pumpQuick?{trigger:p.trigger,pumpQuick:{holdMin:p.pumpQuick.holdMin}}:{}),...(isLadder(p)?{management:p.management,step:p.ladder.filled,of:p.ladder.units.length}:{}),holdMs:row.holdMs,entry:p.avg,roePct,peakRoePct:pos(p.trailPeakRoePct)??null,...(p.scalpScore?{score:p.scalpScore.score,grade:p.scalpScore.grade}:{})});
+  this.#event('CLOSED',{symbol:p.symbol,direction:p.direction,reason,netUSD:alertNet,...(venue?{netSource:'EXCHANGE'}:guessed&&this.execMode==='LIVE'&&this.config.venue==='GATEIO'?{netSource:'ESTIMATE_PRICE_AFTER'}:{}),...(noOwnFill?{noOwnFill:true}:{}),tp:tpFilled,adds,...(partialSplit?{partialSplit}:{}),...(p.pumpQuick?{trigger:p.trigger,pumpQuick:{holdMin:p.pumpQuick.holdMin}}:{}),...(isLadder(p)?{management:p.management,step:p.ladder.filled,of:p.ladder.units.length}:{}),holdMs:row.holdMs,entry:p.avg,roePct,peakRoePct:pos(p.trailPeakRoePct)??null,...(p.scalpScore?{score:p.scalpScore.score,grade:p.scalpScore.grade}:{})});
   // 취소 대기: the ids whose cancel failed are kept and their coin read at once (the venue may already have removed them:
   // a filled stop, or BingX cancelling a closed position's TP / SL itself). Told when one may still be live (read failed
   // or the cancel refused again); a cancel sent again is confirmed by the next check before the id is dropped.
@@ -5719,6 +5727,19 @@ export class ScalpExecutor{
    if(left.some(x=>x.lastError))this.#event('CANCEL_FAILED',{symbol:p.symbol,direction:p.direction,reason:verifyCleanup?'MANUAL_CLOSE_CLEANUP':'CLOSE_CLEANUP',count:left.length});
   }
   return cleanupPending;
+ }
+ /** Gate.io real account, for the CLOSED alert only: the account book of this coin from the trade's entry to now, when it
+  * already holds a realized row from the last time the position was seen open on (the close itself). Else null. */
+ async #venueCloseResult(p){
+  const seen=pos(p.exchangePosition?.at);if(!seen)return null;
+  const from=(Number(p.createdAt)||Number(p.openedAt)||seen)-2000,to=this.now();
+  const data=await this.client.income({symbol:p.venueSymbol,startTime:from,endTime:to,limit:1000});
+  const list=Array.isArray(data)?data:Array.isArray(data?.list)?data.list:Array.isArray(data?.data)?data.data:[];
+  const rows=list.filter(y=>y?.symbol===p.venueSymbol&&Number(y.time)>=from&&Number(y.time)<=to);
+  if(!rows.some(y=>y.incomeType==='REALIZED_PNL'&&Number(y.time)>=seen-1500))return null;
+  const sum=t=>rows.filter(y=>y.incomeType===t).reduce((s,y)=>s+(Number(y.income)||0),0),r=v=>Math.round(v*1e4)/1e4;
+  const pnlUSD=r(sum('REALIZED_PNL')),feeUSD=r(sum('TRADING_FEE')),fundingUSD=r(sum('FUNDING_FEE'));
+  return {source:'EXCHANGE',pnlUSD,feeUSD,fundingUSD,netUSD:r(pnlUSD+feeUSD+fundingUSD)};
  }
  /** BingX fund flow (realized PnL + fees + funding) of this trade's symbol and lifetime, read after the close.
   * Not for a trade whose lane ever held a manual quantity (manual first, real account; review 2026-12-01): the symbol's

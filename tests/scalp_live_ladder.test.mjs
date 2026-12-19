@@ -886,3 +886,32 @@ test('Gate checks again at order dispatch when the direction changes mid-entry',
  assert.equal(ex.store.open.length,0);
  assert.ok(ex.store.skips.some(x=>x.reason==='DIRECTION_PREFERENCE'));
 });
+
+test('Gate 2026-12-19 (PONSUSDT, told -$58.14, Gate -$37.99): a close outside the scalp\'s own orders tells Gate\'s own result and is not called a stop; the ledger row keeps its estimate until the settle',async()=>{
+ const {scalpEventText}=await import('../scalp_telegram.mjs');
+ const run=async({income})=>{
+  const clock={t:T0},v=fakeVenue(),events=[];
+  const ex=makeExec({v,clock,events});await ex.scan(T0);const p=ex.store.open[0];assert.ok(p,JSON.stringify(ex.store.skips));
+  ex.config={...ex.config,venue:'GATEIO'};
+  clock.t+=10000;await ex.reconcile();const seen=p.exchangePosition.at;assert.ok(seen>0);
+  // Closed in the app at the entry -1 % (no order of the scalp fills); the quote then runs 2 % lower.
+  const closeAt=clock.t+3000,qty=v.st.amt,avg=p.avg;v.st.amt=0;v.setMark(+(avg*.98).toFixed(2));
+  v.client.income=async()=>income({closeAt,qty,avg});
+  for(let i=0;i<3&&ex.store.open.length;i++){clock.t+=5000;await ex.reconcile()}
+  const x=ex.store.closed.at(-1),e=events.findLast(e=>e.type==='CLOSED');
+  return {x,e,qty,avg,ex};
+ };
+ {const {x,e,qty,avg}=await run({income:({closeAt,qty,avg})=>[
+   {symbol:'SOL-USDT',incomeType:'TRADING_FEE',income:'-0.10',time:String(T0)},
+   {symbol:'SOL-USDT',incomeType:'REALIZED_PNL',income:String(-(avg*.01)*qty),time:String(closeAt)},
+   {symbol:'SOL-USDT',incomeType:'TRADING_FEE',income:'-0.09',time:String(closeAt)}]});
+  const want=Math.round((-(avg*.01)*qty-0.19)*1e4)/1e4;
+  assert.equal(e.netUSD,want,'the alert gives the account book of the trade');assert.equal(e.netSource,'EXCHANGE');assert.equal(e.noOwnFill,true);
+  assert.ok(x.netUSD<want-1,`the ledger row keeps its estimate (${x.netUSD}) until the settle`);assert.equal(x.netSource,'ESTIMATE');
+  const text=scalpEventText(e);
+  assert.match(String(text),/Gate 실현 손익/);assert.match(String(text),/거래소에서 청산됨/);assert.doesNotMatch(String(text),/· 손절/);}
+ // Gate has not booked the close yet: the estimate stays and the alert says the fill price is not known.
+ {const {x,e}=await run({income:()=>[{symbol:'SOL-USDT',incomeType:'TRADING_FEE',income:'-0.10',time:String(T0)}]});
+  assert.equal(e.netUSD,x.netUSD);assert.equal(e.netSource,'ESTIMATE_PRICE_AFTER');assert.equal(e.noOwnFill,true);
+  assert.match(String(scalpEventText(e)),/체결가 미확인/);}
+});
