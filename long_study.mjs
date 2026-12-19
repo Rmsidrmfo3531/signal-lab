@@ -60,11 +60,17 @@ export const LONG_STUDY_P5_FILE='report-part5.json';
  * (latest.json longStudy.part6 while it runs, result.part6 once done). */
 export const LONG_STUDY_PART6=1;
 export const LONG_STUDY_P6_FILE='report-max-open.json';
+/** Part 7 (user 2026-12-19 "어떤 결과가 나오고 문제가 뭐고 개선해야될 점 말해줘"; another session found the live rules losing on
+ * 1m bars): the same signals of the best combination (today's top 120) replayed on 5m bars and on 1m bars (the 5m candle
+ * formed so far for the 3rd / 4th add delay, as the live executor reads it), with the slippage measured on the real account,
+ * and the paper's v2 rules beside them, month by month after part 6 (latest.json longStudy.part7, result.part7). */
+export const LONG_STUDY_PART7=1;
+export const LONG_STUDY_P7_FILE='report-bar-resolution.json';
 export const LONG_STUDY_FILE='long-study-state.json';
 export const LONG_STUDY_DIR='long-study';
 const MIN=60_000,HOUR=3_600_000,DAY=86_400_000,KST_MS=9*HOUR,BAR=5*MIN,H4=4*HOUR;
 const kstHour=t=>new Date(t+KST_MS).getUTCHours();
-const INTERVAL_MS={'5m':BAR,'1h':HOUR,'4h':H4,'1d':DAY};
+const INTERVAL_MS={'1m':MIN,'5m':BAR,'1h':HOUR,'4h':H4,'1d':DAY};
 export const PAUSE_EXIT_CODE=75;
 export const LONG_STUDY_PAUSE_FILE='pause.flag';
 export const LONG_STUDY_DEFAULTS=Object.freeze({
@@ -399,6 +405,37 @@ export function part6Specs(base){
  return [{...best,label:'최고 조합 (지금 · 상위 120위)',filters:['rank120'],grid:grid('120')},
   {...best,id:'p6:best200',kind:'part6',label:'최고 조합 · 상위 200위',filters:['rank200'],grid:grid('200')}];
 }
+/** Part 7's settings: [id, label, bars, change on the replay config]. The live rules ('r7:*') and the paper's v2 ('r7v2:*': spacing
+ * at least 4 %, shorts only on moves of 5 % or more, short 0.75x; its same-side block at step 3 is an entry rule left out here).
+ * Slippage: the real account's last 24 closed trades, median 6.58 bp / mean 16.83 bp worse than the signal (2026-12-18~19). */
+export const PART7_VARIANTS=Object.freeze([
+ {id:'r7:5m',set:'live',label:'지금 규칙 · 5분봉 (기준)',bars:'5m',change:{}},
+ {id:'r7:5m:s7',set:'live',label:'지금 규칙 · 5분봉 · 미끄러짐 7bp',bars:'5m',change:{slipBps:7}},
+ {id:'r7:5m:noDelay',set:'live',label:'지금 규칙 · 5분봉 · 3·4단계 추매 대기 끔',bars:'5m',change:{delayAdverse:false}},
+ {id:'r7:1m',set:'live',label:'지금 규칙 · 1분봉',bars:'1m',change:{}},
+ {id:'r7:1m:noDelay',set:'live',label:'지금 규칙 · 1분봉 · 3·4단계 추매 대기 끔',bars:'1m',change:{delayAdverse:false}},
+ {id:'r7:1m:s7',set:'live',label:'지금 규칙 · 1분봉 · 미끄러짐 7bp (중앙값)',bars:'1m',change:{slipBps:7}},
+ {id:'r7:1m:s17',set:'live',label:'지금 규칙 · 1분봉 · 미끄러짐 17bp (평균)',bars:'1m',change:{slipBps:17}},
+ {id:'r7v2:5m',set:'v2',label:'가상 v2 규칙 · 5분봉',bars:'5m',change:{}},
+ {id:'r7v2:1m',set:'v2',label:'가상 v2 규칙 · 1분봉',bars:'1m',change:{}},
+ {id:'r7v2:1m:s7',set:'v2',label:'가상 v2 규칙 · 1분봉 · 미끄러짐 7bp',bars:'1m',change:{slipBps:7}},
+]);
+const P7_SETS=Object.freeze({live:{ref:'r7:5m',cfg:{},params:{}},v2:{ref:'r7v2:5m',cfg:{spacingMinPct:4},params:{shortMult:0.75,shortMinMove:5}}});
+export function part7Specs(base){
+ const [,best]=bestPlusSpecs(base);
+ return [{...best,label:'최고 조합 (지금 · 상위 120위)',filters:['rank120']},
+  {...best,id:'r7:v2spec',kind:'part7',label:'가상 v2 규칙 · 상위 120위',filters:['rank120'],params:{...best.params,...P7_SETS.v2.params}}];
+}
+/** 1m rows -> stepper bars on the 1m grid (sub: off the 5m grid), each with the 5m candle formed so far (f) for the add delay. */
+export function minuteBars(rows){
+ const out=[];let bucket=null,f=null;
+ for(const r of rows){
+  const t=r[0],b5=Math.floor(t/BAR)*BAR;
+  if(b5!==bucket){bucket=b5;f={o:r[1],h:r[2],l:r[3],c:r[4]}}else{f={o:f.o,h:Math.max(f.h,r[2]),l:Math.min(f.l,r[3]),c:r[4]}}
+  out.push({t,o:r[1],h:r[2],l:r[3],c:r[4],sub:true,f});
+ }
+ return out;
+}
 const SESSION_OF={noAsia:'ASIA',noEurope:'EUROPE',noUS:'US'};
 /** New entry conditions, applied to the signals before the package's own filters. */
 export const FILTERS=Object.freeze({
@@ -598,7 +635,7 @@ const replayKey=(cfg,detect)=>detect+'|'+JSON.stringify(Object.keys(cfg).sort().
  * day-stop / exposure runs, and return the daily series (no bars). specs: the settings; exposure: ids replayed with the live
  * entry rules and the current day stop (runExposureReplay); dayStops: true for the package's day-stop comparison.
  */
-export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendAt,btc4hRows=null,readCap,now,cacheDir=null,exposure=[],dayStops=true,groups=true,budgetRuns=[],groupsIds=null,groupKeys=PART5_GROUP_KEYS,withInfo=false,
+export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendAt,btc4hRows=null,readCap,now,cacheDir=null,exposure=[],dayStops=true,groups=true,budgetRuns=[],groupsIds=null,groupKeys=PART5_GROUP_KEYS,withInfo=false,resolution=null,
  onProgress=()=>{},yieldFn=()=>new Promise(r=>setImmediate(r)),shouldPause=()=>false}){
  const t0=Date.now(),base=payload.replay,detect0=payload.detect||{},C=replayCapitalUSD(base)??100;
  const segs=chunkSegments(chunk,universe,{readCap});
@@ -752,6 +789,9 @@ export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendA
  }
  savePart();
  cache=new Map();cacheKey=null;
+ // Part 7: the same signals on 5m and 1m bars (paired: a signal without full 1m bars is left out of every setting).
+ const resolutionOut=resolution?await resolutionRuns({specs,selectFor,barsFor,get,readCap,O,resolution,onProgress:p=>onProgress({...p,chunk:chunk.id}),yieldFn,shouldPause}):null;
+ if(resolutionOut)Object.assign(series,resolutionOut.series);
  // Signal quality: every pool signal at the package's exits and one size, no portfolio limit.
  if(groups){
   const B=specs.find(s=>s.id==='base')?.params??baselineParams(base);
@@ -781,9 +821,61 @@ export async function processChunk({chunk,specs,universe,get,payload,O,btcTrendA
  for(const b of budgetRuns){if(shouldPause()){const e=Error('PAUSE');e.code='PAUSE';throw e}const sp=b.spec?specs.find(s=>s.id===b.spec):baseSpec;if(sp){onProgress({phase:'BUDGET',chunk:chunk.id,key:b.key});await runFor(sp,O.currentDayStopPct,b.key.startsWith('x6:')?b.key:`b:${b.key}`,b.over,b.rule)}}
  const coins=new Set(segs.map(s=>s.symbol));
  const res={id:chunk.id,from:chunk.fromDay,to:chunk.toDay,holdout:chunk.holdout,coins:coins.size,segments:segs.length,missing,signals:counts,replays,
-  series,picked,exposure:runs,stopDays:stops,...(withInfo?{exposureInfo:infos}:{}),groups:groups?{trades:groupSums,signals:poolGroups}:null,...(groupsIds?{groupsById}:{}),ms:Date.now()-t0};
+  series,picked,exposure:runs,stopDays:stops,...(withInfo?{exposureInfo:infos}:{}),...(resolutionOut?{resolution:resolutionOut.stats}:{}),groups:groups?{trades:groupSums,signals:poolGroups}:null,...(groupsIds?{groupsById}:{}),ms:Date.now()-t0};
  bars.clear();pools.clear();
  return res;
+}
+
+/** Part 7 inside one chunk: for each setting set, its spec's signals, each read on 1m bars from its 5m bucket to the hold cap +1 h
+ * (one read a signal, shared by the sets); a signal whose 1m bars do not cover its 5m replay is left out of every setting. Each
+ * setting replays the kept signals on its bars, then the live entry rules pick from them (applyPortfolioRules) -> its daily series.
+ * stats per setting: kept signals, wins, net, final-line exits, adds held, and against its set's 5m reference the signals that
+ * turned from a win to a loss and back. */
+export async function resolutionRuns({specs,selectFor,barsFor,get,readCap,O,resolution,onProgress=()=>{},yieldFn=()=>{},shouldPause=()=>false}){
+ const variants=resolution.variants||PART7_VARIANTS,sets=resolution.sets||P7_SETS,memo=new Map();
+ const series={},stats={};
+ const read1m=async(sym,from,to)=>{const k=`${sym}|${from}|${to}`;if(memo.has(k))return memo.get(k);let rows=null;
+  try{rows=await readRows(get,sym,'1m',from,to,{limit:500,concurrency:1})}catch(e){if(FATAL.has(e?.code))throw e;rows=null}
+  memo.set(k,rows);return rows};
+ for(const [name,set] of Object.entries(sets)){
+  const spec=specs.find(s=>s.id===(set.spec??(name==='live'?'c:best':'r7:v2spec')));if(!spec)continue;
+  const sel=selectFor(spec),cfg={...sel.cfg,...set.cfg};
+  const vs=variants.filter(v=>v.set===name);if(!vs.length)continue;
+  const rows=Object.fromEntries(vs.map(v=>[v.id,[]])),st={signals:sel.signals.length,kept:0,noBars5:0,no1m:0,short1m:0};
+  const pair=Object.fromEntries(vs.map(v=>[v.id,{n:0,wins:0,net:0,finalLine:0,flipLoss:0,flipWin:0}]));
+  let i=0;
+  for(const s0 of sel.signals){
+   if(shouldPause()){const e=Error('PAUSE');e.code='PAUSE';throw e}
+   if(++i%100===0){onProgress({phase:'RESOLUTION',set:name,index:i,of:sel.signals.length});await yieldFn()}
+   const b5=barsFor(s0,cfg);if(!b5||!b5.length){st.noBars5++;continue}
+   if(s0.atr1hPct===undefined){const a=atr1hFromBars(b5,s0.at);s0.atr1hPct=Number.isFinite(a)?a:null}
+   const ref=simulateLadderReplay(s0,b5,cfg);if(!ref){st.noBars5++;continue}
+   const sig={...s0,spacingPct:ref.spacingPct,spacingSource:ref.spacingSource};
+   const from=Math.floor(s0.at/BAR)*BAR,maxH=Math.max(...vs.map(v=>Number(v.change.maxHoldMin)||0),Number(cfg.maxHoldMin)||360);
+   const to=Math.min(readCap,from+(maxH+60)*MIN);
+   const r1=await read1m(s0.symbol,from,to);
+   if(!r1||!r1.length||r1[0][0]!==from){st.no1m++;continue}
+   // Coverage: 95 % of the minutes up to the 5m replay's exit (or the window end) must be there.
+   const need=Math.min(to,(ref.exitAt||to)+BAR),have=r1.filter(r=>r[0]<need).length;
+   if(have<0.95*(need-from)/MIN){st.short1m++;continue}
+   const b1=minuteBars(r1);
+   st.kept++;
+   const out={};
+   for(const v of vs){
+    const c={...cfg,...v.change};
+    const r=simulateLadderReplay(sig,v.bars==='1m'?b1:b5,c);if(!r)continue;
+    if(r.open&&r.exitAt<readCap-30*MIN)r.reason='DATA_END';
+    rows[v.id].push(r);out[v.id]=r;
+   }
+   const refRow=out[set.ref??vs[0].id];
+   for(const v of vs){const r=out[v.id];if(!r)continue;const p=pair[v.id];p.n++;if(r.net>0)p.wins++;p.net+=r.net;
+    if(r.reason==='FINAL_LINE'||r.reason==='EMERGENCY_ROE_STOP')p.finalLine++;
+    if(refRow&&refRow.net>0&&r.net<=0)p.flipLoss++;if(refRow&&refRow.net<=0&&r.net>0)p.flipWin++}
+  }
+  for(const v of vs){const c={...cfg,...v.change};series[v.id]=dailySeries(applyPortfolioRules(rows[v.id],c).rows);const p=pair[v.id];p.net=r4(p.net)}
+  stats[name]={...st,pairs:pair};
+ }
+ return {series,stats};
 }
 
 // ---- Across chunks -----------------------------------------------------------------------------------------------------------
@@ -1215,7 +1307,48 @@ export async function runLongStudy({get,payload,workDir,now=Date.now(),onProgres
    chunks:xRes.map(x=>({id:x.id,coins:x.coins,signals:x.signals?.base?.records??null,minutes:Math.round((x.ms||0)/MIN)}))}});
   writeJson(path.join(workDir,LONG_STUDY_P6_FILE),out.part6);
  }
+ if(O.part7===false)return {...out,finishedAt:Date.now()};
+ // Part 7: 5m against 1m bars on the same signals of today's top 120, month by month after part 6.
+ onProgress({phase:'PART6_DONE',part:6});log('PART6_DONE');
+ const top120=Object.fromEntries(Object.entries(W.universe).map(([m,list])=>[m,(list||[]).filter(x=>(x.rank!=null&&x.rank<=120)||LONG_STUDY_DEFAULTS.always.includes(x.s))]));
+ const rSpecs=part7Specs(base),rRes=[];
+ for(const ch of mChunks){
+  const f=path.join(workDir,`chunk-${ch.id}-p7.json`);
+  let r=readJson(f,null);
+  if(!r){
+   const cd=cacheDir(`p7-${ch.id}`);
+   r=await processChunk({...common,universe:top120,onProgress:p=>onProgress({...p,part:7}),chunk:ch,specs:rSpecs,cacheDir:cd,exposure:[],dayStops:false,groups:false,resolution:{variants:PART7_VARIANTS,sets:P7_SETS}});
+   writeJson(f,r);log('PART7',ch.id);
+   if(cd){try{fs.rmSync(cd,{recursive:true,force:true})}catch{}}
+  }
+  rRes.push(r);
+  out.part7=part7Report({chunks:rRes,O,C,meta:{months:mChunks.length,done:rRes.length,at:Date.now(),
+   chunks:rRes.map(x=>({id:x.id,coins:x.coins,kept:x.resolution?.live?.kept??null,signals:x.resolution?.live?.signals??null,minutes:Math.round((x.ms||0)/MIN)}))}});
+  writeJson(path.join(workDir,LONG_STUDY_P7_FILE),out.part7);
+ }
  return {...out,finishedAt:Date.now()};
+}
+
+/** Part 7 into the report: each setting against its set's 5m reference on the same kept signals (verdicts as part 1's singles),
+ * with the paired counts (signals kept, wins, final-line exits, win -> loss flips) per year. */
+export function part7Report({chunks,O,C,meta={}}){
+ const holdoutIdx=dayIndex(dayStart(O.holdoutFrom));
+ const allYears=[...new Set(chunks.map(c=>c.id.slice(0,4)).map(Number))].sort();
+ const trainYears=allYears.filter(y=>dayIndex(dayStart(`${y}-01-01`))<holdoutIdx);
+ const T=settingTable(chunks,{C,holdoutIdx,years:allYears});
+ if(!T.get('r7:5m'))return {ok:false,v:LONG_STUDY_PART7,error:'NO_BASE',...meta};
+ const view=x=>({all:brief(x.all),train:brief(x.train),holdout:brief(x.holdout),years:Object.fromEntries(allYears.map(y=>[y,{netPct:x.years[y].netPct,mddPct:x.years[y].mddPct,worstDayPct:x.years[y].worstDayPct,trades:x.years[y].trades}]))});
+ const pairs=(id,set,year=null)=>{const a={n:0,wins:0,net:0,finalLine:0,flipLoss:0,flipWin:0};
+  for(const c of chunks){if(year!=null&&c.id.slice(0,4)!==String(year))continue;const p=c.resolution?.[set]?.pairs?.[id];if(!p)continue;for(const k of Object.keys(a))a[k]+=p[k]||0}
+  return {signals:a.n,winRatePct:a.n?r2(a.wins/a.n*100):null,netPct:r2(a.net/C*100),avgNetUSD:a.n?r4(a.net/a.n):null,finalLine:a.finalLine,winToLoss:a.flipLoss,lossToWin:a.flipWin}};
+ const coverage=set=>{const a={signals:0,kept:0,noBars5:0,no1m:0,short1m:0};for(const c of chunks){const x=c.resolution?.[set];if(!x)continue;for(const k of Object.keys(a))a[k]+=x[k]||0}return a};
+ const rows=PART7_VARIANTS.map(v=>{const x=T.get(v.id);if(!x)return null;const ref=T.get(P7_SETS[v.set].ref);
+  const j=trainYears.length&&ref&&v.id!==P7_SETS[v.set].ref?judgeChange(x,ref,{years:trainYears,C}):null;
+  return {id:v.id,set:v.set,label:v.label,bars:v.bars,verdict:j?.code??null,...view(x),independent:pairs(v.id,v.set),
+   years:{...view(x).years,...Object.fromEntries(allYears.map(y=>[y,{...view(x).years[y],independent:pairs(v.id,v.set,y)}]))}}}).filter(Boolean);
+ return {ok:true,v:LONG_STUDY_PART7,monthsDone:chunks.map(c=>c.id),capitalUSD:C,coverage:{live:coverage('live'),v2:coverage('v2')},
+  basis:'Binance USDT-M · 같은 신호(상위 120위, 최고 조합 신호 선택)를 5분봉과 1분봉으로 재생 · 1분봉은 신호 5분봉 시가부터 최대 보유+1시간, 3·4단계 추매 대기는 그때까지 만들어진 5분봉으로 판단 · 1분봉이 덜 있는 신호는 모든 설정에서 뺌 · 미끄러짐은 시장가 체결(진입·추매·익절 외 청산)에만 · 지금 진입 규칙(동시 3 · 추매 중 2)으로 고름 · 하루 정지 없음 · 고정 자본 · 월 경계에서 보유 중 거래는 이어지지 않음 · v2의 3단계 같은 방향 차단은 넣지 않음',
+  settings:rows,...meta};
 }
 
 /** Part 6 into the report: the count rules on the replayed trades (no day stop, no margin) judged against the best combination on
@@ -1386,7 +1519,7 @@ export class LongStudyJob{
   return null;
  }
  /** A study DONE at part 2 without part 3 (added 2026-12-16): run once more; its saved quarters are read back, only part 3 is new. */
- wantsPart3(){const r=this.state?.result;return this.state.status==='DONE'&&r?.ok===true&&r.part===2&&(r.bestPlus?.v!==LONG_STUDY_PART3||r.holdSweep?.v!==LONG_STUDY_PART4||r.part5?.v!==LONG_STUDY_PART5||r.part6?.v!==LONG_STUDY_PART6)}
+ wantsPart3(){const r=this.state?.result;return this.state.status==='DONE'&&r?.ok===true&&r.part===2&&(r.bestPlus?.v!==LONG_STUDY_PART3||r.holdSweep?.v!==LONG_STUDY_PART4||r.part5?.v!==LONG_STUDY_PART5||r.part6?.v!==LONG_STUDY_PART6||r.part7?.v!==LONG_STUDY_PART7)}
  /** The flag file that asks a running child to stop at a safe point (exit 75): set while another heavy job runs. */
  get pauseFile(){return this.work?path.join(this.work,LONG_STUDY_PAUSE_FILE):null}
  tick(){
@@ -1402,8 +1535,8 @@ export class LongStudyJob{
   }
   let payload;try{payload=typeof this.payload==='function'?this.payload():this.payload}catch{payload=null}
   if(!payload?.replay)return {started:false,reason:'NO_CONFIG'};
-  if(this.wantsPart3()){const r=this.state.result,p4=r?.bestPlus?.v===LONG_STUDY_PART3,p5=p4&&r?.holdSweep?.v===LONG_STUDY_PART4,p6=p5&&r?.part5?.v===LONG_STUDY_PART5;this.state.attempts=0;
-   if(p6){this.state.part6StartedAt=this.now();this.log('PART6')}else if(p5){this.state.part5StartedAt=this.now();this.log('PART5')}else if(p4){this.state.part4StartedAt=this.now();this.log('PART4')}else{this.state.part3StartedAt=this.now();this.log('PART3')}}
+  if(this.wantsPart3()){const r=this.state.result,p4=r?.bestPlus?.v===LONG_STUDY_PART3,p5=p4&&r?.holdSweep?.v===LONG_STUDY_PART4,p6=p5&&r?.part5?.v===LONG_STUDY_PART5,p7=p6&&r?.part6?.v===LONG_STUDY_PART6;this.state.attempts=0;
+   if(p7){this.state.part7StartedAt=this.now();this.log('PART7')}else if(p6){this.state.part6StartedAt=this.now();this.log('PART6')}else if(p5){this.state.part5StartedAt=this.now();this.log('PART5')}else if(p4){this.state.part4StartedAt=this.now();this.log('PART4')}else{this.state.part3StartedAt=this.now();this.log('PART3')}}
   const input=path.join(this.dir,'long-study-input.json'),output=path.join(this.dir,'long-study-output.json');
   try{fs.mkdirSync(this.work,{recursive:true});fs.rmSync(output,{force:true});fs.rmSync(this.pauseFile,{force:true});writeJson(input,payload)}catch{return {started:false,reason:'WRITE_FAILED'}}
   this.state.runs=(this.state.runs||0)+1;this.state.status='RUNNING';this.state.startedAt=this.state.startedAt??this.now();this.state.runStartedAt=this.now();this.state.error=null;this.#save();
@@ -1439,7 +1572,8 @@ export class LongStudyJob{
    part3StartedAt:mine?s.part3StartedAt??null:null,bestPlus:mine&&s.status!=='DONE'?this.#file('_p3',LONG_STUDY_P3_FILE):null,
    part4StartedAt:mine?s.part4StartedAt??null:null,holdSweep:mine&&s.status!=='DONE'?this.#file('_p4',LONG_STUDY_P4_FILE):null,
    part5StartedAt:mine?s.part5StartedAt??null:null,part5:mine&&s.status!=='DONE'?this.#file('_p5',LONG_STUDY_P5_FILE):null,
-   part6StartedAt:mine?s.part6StartedAt??null:null,part6:mine&&s.status!=='DONE'?this.#file('_p6',LONG_STUDY_P6_FILE):null};
+   part6StartedAt:mine?s.part6StartedAt??null:null,part6:mine&&s.status!=='DONE'?this.#file('_p6',LONG_STUDY_P6_FILE):null,
+   part7StartedAt:mine?s.part7StartedAt??null:null,part7:mine&&s.status!=='DONE'?this.#file('_p7',LONG_STUDY_P7_FILE):null};
  }
  /** A report file the child rewrites while it runs, read again only when it changes. */
  #file(memo,name){
