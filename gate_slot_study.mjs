@@ -13,8 +13,12 @@ export function slotCases(group){
   const core={group,live,id,open,adding,side:open?3:0,margin:60};
   const add=(test,changes={})=>rows.push({...core,test,...changes});
   add('base');
-  if(['120','200','C50'].includes(group))add('fixed',{fixed:true});
-  if(group!=='120')continue;
+  add('fixed',{fixed:true});
+  if(group!=='120'){
+   // A direction limit can bind before the extra total slots become usable.
+   add('side2',{side:2});
+   continue;
+  }
   add('funding3',{fundingRate:.0003});
   add('slip15',{slip:15});
   add('slip22',{slip:22});

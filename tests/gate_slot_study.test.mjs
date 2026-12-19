@@ -75,3 +75,16 @@ test('cache-only worker runs on isolated shards and never substitutes missing mi
  assert.equal(report.rows[0].trades,1);
  assert.ok(!report.rows.some(r=>r.group==='minute'));
 });
+test('the add limit tightens only future entries, leaving existing positions intact',()=>{
+ const first=signal('X');
+ first.market.l[1]=96;first.market.c[1]=96;first.market.h[1]=100;
+ const second=signal('Y');
+ second.market.h[1]=100;second.market.c[1]=100;
+ const third=signal('Z',start+BAR);
+ const tape={from:start,to:start+DAY,events:[first,second,third]};
+ const run=maxOpenWhenAdding=>runHistoryPortfolio(tape,config,{maxOpen:4,maxSameSide:3,maxOpenWhenAdding,releaseRunnerSlots:true});
+ const restricted=run(2);
+ assert.equal(restricted.skips.SLOTS,1);
+ assert.deepEqual(restricted.trades.map(x=>x.symbol).sort(),['X','Y']);
+ assert.equal(run(3).sums.n,3);
+});
