@@ -521,8 +521,12 @@ export function ladderReplayStepper(sig,bars,opts={}){
  const R=opts.resume&&typeof opts.resume==='object'?opts.resume:null;
  const startIdx=R?firstIndexAtOrAfter(bars,Number(R.lastT)+1):firstIndexAtOrAfter(bars,Math.floor(at/BAR_MS)*BAR_MS);
  if(!R&&(startIdx>=bars.length||!entryMatchesBar(entry,bars[startIdx])))return null;
- let qty=steps[0]*unitM*lev/entry,avg=entry,lastFill=entry,filled=1,margin=steps[0]*unitM;
- let feeUSD=entry*qty*fee,fundingUSD=0,realized=0,runner=null,delays=0,stopped=null;
+ // slipBps (long study part 7 only, unset everywhere else): every market fill — the entry, each add and each exit but the TP
+ // limit (TP and the partial TP) — that many basis points worse than the replayed price, as measured on the real account.
+ const slip=pos(cfg.slipBps)?cfg.slipBps/1e4:0;
+ const e0=entry*(1+dir*slip);
+ let qty=steps[0]*unitM*lev/e0,avg=e0,lastFill=e0,filled=1,margin=steps[0]*unitM;
+ let feeUSD=e0*qty*fee,fundingUSD=0,realized=0,runner=null,delays=0,stopped=null;
  let fills=[{t:at,px:entry}];
  // 5-second bars (b.sub, Gate 가상 only): an add held by the adverse 5m candle is tried again ladderDelayMs later, as the
  // executor's retryAfterAt; 5m bars keep the bar-by-bar check.
@@ -537,7 +541,8 @@ export function ladderReplayStepper(sig,bars,opts={}){
   if(ZA&&Array.isArray(R.units)){steps=[...R.units];zoneAdds=Number(R.zoneAdds)||0}
   if(R.trailPct!=null)trailPct=Number(R.trailPct)}
  const manualCloseAt=Number(opts.manualCloseAt)>0?Number(opts.manualCloseAt):null;
- const row=(reason,exitPx,exitAt,q,extra={})=>{
+ const row=(reason,exitPx0,exitAt,q,extra={})=>{
+  const exitPx=slip&&reason!=='TP'&&reason!=='OPEN'?exitPx0*(1-dir*slip):exitPx0;
   const exitFee=exitPx*q*fee;feeUSD+=exitFee;
   const gross=realized+dir*(exitPx-avg)*q;
   return {at,exitAt,symbol:sig.symbol,direction:sig.direction,session,grade:sig.grade??null,score:num(sig.score),source:sig.source??null,kind:sig.kind??null,
@@ -589,7 +594,7 @@ export function ladderReplayStepper(sig,bars,opts={}){
    if(heldLow&&HS.mode!=='close'){stopped={at:b.t,step:filled+1,skippedSteps:steps.length-filled,heldScore:heldLow.score};break}
    // Alternatives only: an add held by the gate stops the ladder here (the default "skipped step and every later one").
    if(addGate&&addGate({t:b.t,step:filled+1,entryBar:b.t<=at})===false){stopped={at:b.t,step:filled+1,skippedSteps:steps.length-filled};break}
-   const px=dir*(b.o-np)<0?b.o:np;
+   const px=(dir*(b.o-np)<0?b.o:np)*(1+dir*slip);
    if(nx?.zone){if(opts.zoneBoost!==false){const z=ladderZoneBoost(steps,filled);if(z.boost>0)steps=z.units}zoneAdds++}
    const addM=steps[filled]*unitM,addQ=addM*lev/px;
    avg=(avg*qty+px*addQ)/(qty+addQ);qty+=addQ;margin+=addM;lastFill=px;filled++;feeUSD+=px*addQ*fee;
