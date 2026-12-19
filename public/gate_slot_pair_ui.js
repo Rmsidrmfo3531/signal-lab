@@ -80,41 +80,95 @@ export function pairHTML(s,now=Date.now()){
  <p>시작 환율 1 USDT당 ${price(fx)}원 고정. 순손익은 보유 손익을 포함합니다. 무제한 단독 손익에서 기준 단독 손익을 빼고 공통 거래 차이를 더하면 전체 차이가 됩니다. 마지막 계산 ${kst(s.asOf)} KST.</p></details>
  </div>`;
 }
+const slip=x=>Number.isFinite(x)?(x/100).toFixed(3)+'%':'—';
+const why={MISMATCH:'실제 주문 시각·가격·수량 차이',BOOK:'호가 누락',LATE:'시세 지연',DEPTH:'20단 호가 부족',
+ TAPE:'체결 내역 확인 불가',TAPE_TRUNCATED:'체결 내역 범위 부족',ORDER:'계약 단위 오류',BUSY:'동시 관측 한도',UNAVAILABLE:'수집 실패'};
+const approach=m=>m==='market'?'시장가':m==='guard'?'조건부 시장가':'IOC '+(Number(m.slice(3))/100).toFixed(2)+'%';
+export function qualityHTML(s){
+ if(!s?.enabled)return '<p class="empty-small">체결 품질 관측이 꺼져 있습니다.</p>';
+ if(!s.actual)return '<p class="gs-warn">체결 기록을 읽지 못했습니다. 실주문은 그대로 진행됩니다.</p>';
+ const a=s.actual;
+ const models=s.paired?s.variants.map(v=>[
+  esc(v.ms/1000)+'초 · '+esc(approach(v.method))+(v.id===s.rules.base?' (기준)':''),
+  money(v.deltaUSD),pct(v.fillPct),money(v.priceImprovementUSD),money(v.feeSavingUSD),
+  dollar(v.missedWinUSD),dollar(v.avoidedLossUSD),[v.full,v.partial,v.missed].map(n).join(' / '),pct(v.makerPct)
+ ]):[];
+ const misses=Object.entries(s.excluded).map(([k,v])=>esc(why[k]||k)+' '+n(v)+'건');
+ const samples=s.recent.map(r=>[kst(r.at),esc(r.symbol),r.direction==='LONG'?'롱':'숏',
+  r.error?esc(why[r.error]||r.error):r.crossed?'즉시 전환 가정':'수집 완료',
+  ...[500,1000,2000].map(ms=>{const v=r.views?.find(x=>x.ms===ms);return v?(v.makerPct===100?'지정가 전량':slip(v.vwapBps)):'—'})]);
+ return `<div class="gs-pair eq-view">
+ <header><div><h4>Gate 진입 체결 품질</h4><small>실계좌 단타 · 최초 진입만 비교 · 주문 변경 없음</small></div>
+ <small>관측 시작 ${kst(s.startedAt)} KST</small></header>
+ ${s.error?'<p class="gs-warn">저장에 실패했습니다. 마지막 저장 기록을 표시합니다.</p>':''}
+ <div class="gs-grid">
+ <section class="gs-card"><h4>실제 체결 · ${n(a.trades)}건</h4><small>주문 전 확인가 대비 평균</small>
+ <strong>${slip(a.checkedBps)}</strong><div class="gs-return">신호가 대비 ${slip(a.signalBps)}</div>
+ <div class="gs-facts"><span>시장가 <b>${n(a.modes.MARKET)}</b></span><span>지정가 <b>${n(a.modes.MAKER)}</b></span><span>혼합 <b>${n(a.modes.HYBRID)}</b></span></div></section>
+ <section class="gs-card"><h4>모의 비교 · ${n(s.paired)}건</h4><small>호가와 정산이 모두 확인된 거래</small>
+ <strong>${s.paired?money(s.pairedNetUSD):'표본 대기'}</strong><div class="gs-return">비교 대상의 실제 순손익</div>
+ <div class="gs-facts"><span>관측 <b>${n(s.observations)}</b></span><span>정산 미연결 <b>${n(s.pending)}</b></span><span>수집 중 <b>${n(s.collecting)}</b></span></div></section></div>
+ <section class="paper-section"><h4>대기시간과 주문 방식별 추정 손익 차이</h4>
+ <small>1초 후 시장가 전환을 기준으로 합니다. 양수는 개선, 음수는 악화입니다. 모든 조합에 같은 거래를 사용합니다.</small>
+ ${table(['대기 · 전환 방식','순손익 차이','평균 체결률','가격 개선','수수료 절감','놓친 수익','피한 손실','전량 / 부분 / 미체결','지정가 비중'],models,'수집을 시작한 뒤 첫 비교 대상이 종료되면 15가지 조합을 표시합니다.')}
+ ${misses.length?'<small>비교 제외 · '+misses.join(' · ')+'</small>':''}</section>
+ <section class="paper-section"><h4>실계좌 체결 차이</h4>
+ <small>거래소 정산 완료 · ${kst(a.from)} ~ ${kst(a.to)} KST · 최초 진입 기준</small>
+ <p>주문 전 확인가와 실제 체결가의 차이는 합계 <b>${dollar(a.checkedUSD)}</b>입니다. 양수일수록 불리한 체결입니다. 이미 손익에 반영된 금액이며 전부 절감할 수 있다고 보기는 어렵습니다.</p>
+ <p>확인가보다 0.15% 이상 불리했던 ${n(a.above15)}건의 실제 순손익은 ${money(a.above15NetUSD)}입니다.</p>
+ ${table(['진입 KST','종목','방향','방식','확인가 대비','신호가 대비','거래 순손익'],a.recent.map(r=>[
+ kst(r.at),esc(r.symbol),r.direction==='LONG'?'롱':'숏',({MARKET:'시장가',MAKER:'지정가',HYBRID:'혼합'})[r.mode]||'기타',slip(r.checkedBps),slip(r.signalBps),money(r.netUSD)]),'정산된 거래가 없습니다.')}</section>
+ <details class="paper-settings-fold" data-gs="samples"><summary>최근 관측한 호가와 수집 상태</summary>
+ <p>각 시점에 남은 수량을 시장가로 체결할 때 예상되는 평균 가격과 주문 전 확인가의 차이입니다.</p>
+ ${table(['관측 KST','종목','방향','상태','0.5초','1초','2초'],samples,'새 단타 주문을 기다리고 있습니다.')}</details>
+ <details class="paper-settings-fold" data-gs="model"><summary>계산 기준과 한계</summary>
+ <p>시장가 전환 직전에 공개 호가 20단을 다시 읽습니다. 조건부 시장가는 스프레드 0.25% 또는 불리한 방향의 예상 체결가 차이 0.15%를 넘으면 잔량을 포기합니다. IOC는 확인가에서 허용한 범위까지만 즉시 체결하고 잔량을 취소하는 방식입니다.</p>
+ <p>최초 지정가를 넘어 거래된 공개 체결량만 지정가 체결로 추정합니다. 첫 호가에서 즉시 체결될 가격이면 지정가 주문이 거절된 것으로 보고 바로 전환합니다. 같은 가격에서 대기 순서와 실제 취소 지연은 재현할 수 없습니다. 가정한 수수료는 지정가 0.02%, 시장가와 IOC 0.05%입니다.</p>
+ <p>체결한 비중의 가격 개선과 수수료 절감에 미체결로 피한 손실을 더하고 놓친 수익을 뺍니다. 미체결분은 실제 정산 손익을 수량 비율로 나눠 계산합니다. 추매·청산 경로와 추가 진입 기회가 달라지는 효과는 포함하지 않습니다.</p>
+ <p>최근 실계좌 장부 최대 1,000건과 관측 최대 500건을 사용합니다. 과거 호가를 추정해 채우지 않습니다. 수집 지연, 호가 부족, 주문 불일치는 제외합니다.</p></details></div>`;
+}
 export function bindSlotPair(universe,syncUniverse){
  const root=document.getElementById('gateSlotPair'),tab=document.getElementById('gateSlotTab'),old=document.getElementById('gateUniverseTab');
  if(!root||!tab||!old)return;
+ const quality=document.getElementById('gateEntryQuality'),qualityTab=document.getElementById('gateQualityTab');
  let active;
- const visible=()=>!root.hidden&&location.hash==='#gatecompare'&&!document.hidden;
+ const visible=()=>(!root.hidden||quality?.hidden===false)&&location.hash==='#gatecompare'&&!document.hidden;
  async function refresh(){
   if(!visible()||active)return;
+  const showQuality=quality?.hidden===false,target=showQuality?quality:root;
   const request=new AbortController();active=request;
   const timer=setTimeout(()=>request.abort(),8000);
   try{
-   const r=await fetch('/api/shadow/gate/slots',{cache:'no-store',signal:request.signal});
+   const r=await fetch(showQuality?'/api/shadow/gate/entry-quality':'/api/shadow/gate/slots',{cache:'no-store',signal:request.signal});
    if(!r.ok)throw Error('HTTP');
    const data=await r.json();
    if(active!==request||!visible())return;
-   const opened=[...root.querySelectorAll('details[open]')].map(d=>d.dataset.gs);
-   const scroll=[...root.querySelectorAll('.gs-scroll')].map(d=>[d.scrollLeft,d.scrollTop]);
-   const focus=root.contains(document.activeElement)?document.activeElement.closest('details')?.dataset.gs:null;
-   root.innerHTML=pairHTML(data);
-   for(const el of root.querySelectorAll('details')){
+   const opened=[...target.querySelectorAll('details[open]')].map(d=>d.dataset.gs);
+   const scroll=[...target.querySelectorAll('.gs-scroll')].map(d=>[d.scrollLeft,d.scrollTop]);
+   const focus=target.contains(document.activeElement)?document.activeElement.closest('details')?.dataset.gs:null;
+   target.innerHTML=showQuality?qualityHTML(data):pairHTML(data);
+   for(const el of target.querySelectorAll('details')){
     el.open=opened.includes(el.dataset.gs);
     if(focus===el.dataset.gs)el.querySelector('summary').focus({preventScroll:true});
    }
-   root.querySelectorAll('.gs-scroll').forEach((el,i)=>{if(scroll[i])el.scrollTo(...scroll[i])});
+   target.querySelectorAll('.gs-scroll').forEach((el,i)=>{if(scroll[i])el.scrollTo(...scroll[i])});
   }catch{
-   if(active===request&&visible())root.innerHTML='<p class="gs-warn">비교 장부에 연결하지 못했습니다. 자동으로 다시 확인합니다.</p>';
+   if(active===request&&visible())target.innerHTML='<p class="gs-warn">비교 장부에 연결하지 못했습니다. 자동으로 다시 확인합니다.</p>';
   }finally{clearTimeout(timer);if(active===request)active=null}
  }
  function sync(){if(visible())void refresh();else{active?.abort();active=null}}
- function select(pair){
-  root.hidden=!pair;universe.hidden=pair;
-  tab.setAttribute('aria-pressed',String(pair));old.setAttribute('aria-pressed',String(!pair));
-  syncUniverse();sync();
+ function select(view){
+  if(view===quality&&!quality)return;
+  active?.abort();active=null;
+  for(const [panel,button] of [[root,tab],[universe,old],[quality,qualityTab]]){
+   if(!panel||!button)continue;
+   panel.hidden=panel!==view;button.setAttribute('aria-pressed',String(panel===view));
+  }
+  syncUniverse(view===quality);sync();
  }
- tab.addEventListener('click',()=>select(true));
- old.addEventListener('click',()=>select(false));
+ tab.addEventListener('click',()=>select(root));
+ old.addEventListener('click',()=>select(universe));
+ qualityTab?.addEventListener('click',()=>select(quality));
  document.addEventListener('visibilitychange',sync);
  window.addEventListener('hashchange',sync);
  setInterval(refresh,10000);sync();

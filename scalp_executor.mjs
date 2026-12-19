@@ -1077,7 +1077,8 @@ export class ScalpExecutor{
  #liveFundsPending=null;
  constructor({config,client=null,tradfiUniverse=null,contracts=async()=>new Map(),tickers=async()=>[],tickersFresh=null,candles=async()=>[],trendCandles=null,zoneCandles=null,orderflow=null,whaleZones=null,whaleZonePeek=null,checkCatalyst=null,crimeRadarOf=null,priceOf=async()=>null,markOf=async()=>null,bookOf=null,
   balance=async()=>null,isBusy=()=>false,gate=()=>({ok:true}),boxRetestEligible=()=>false,directory=null,fileName='scalp-store.json',journalFileName=SCALP_JOURNAL_FILE,signalsFileName=SCALP_SIGNALS_FILE,now=()=>Date.now(),log=()=>{},onEvent=()=>{},budget=null,
-  closedCandles=null,scanPriority=null,onBarAlert=null,onCacheJudge=null,onRestCandles=null,cacheVolumeTolerance=0}){
+  closedCandles=null,scanPriority=null,onBarAlert=null,onCacheJudge=null,onRestCandles=null,cacheVolumeTolerance=0,onEntryObservation=null}){
+  this.onEntryObservation=typeof onEntryObservation==='function'?onEntryObservation:null;
   const isLiveAllowed=config?.mode==='LIVE'&&config?.allowLive===true;
   if(!SCALP_EXEC_MODES.includes(config?.mode)&&!isLiveAllowed)throw err('SCALP_TESTNET_ONLY',500);
   const expectedClientMode=isLiveAllowed?'LIVE':'TESTNET';
@@ -2978,6 +2979,12 @@ export class ScalpExecutor{
    // The quick fade enters at market at once (its edge was measured from the next minute's open at taker cost).
    if(this.config.makerEntry!==false&&!det.crime&&!det.pumpQuick&&!det.boxRetest&&typeof cl.getOrder==='function'&&typeof cl.cancelOrder==='function'){
     makerSent=true;
+    // Pass only primitive observation data. Public sampling runs off the order path.
+    if(this.onEntryObservation&&p.venue==='GATEIO'&&this.execMode==='LIVE'&&trigger===SCALP_TRIGGERS.SCAN&&isLadder(p)){
+     const event={symbol:u.symbol,direction:d,barAt:Number(det.barAt),at:tr?.orderSentAt??this.now(),
+      checked:Number(plan.entry),qty:Number(plan.qty),step:Number(c.quantityStep),tick:Number(tick),multiplier:Number(c.contractSizeBase)};
+     setImmediate(async()=>{try{await this.onEntryObservation(event)}catch{}});
+    }
     const exec=await placeMakerThenMarket({
      client:cl,symbol:vs,side:openSide(d),positionSide:positionSideFor({hedge,direction:d}),
      quantity:plan.qty,quantityStep:c.quantityStep,minQuantity:plan.minPart,tickSize:tick,markPrice:plan.entry,

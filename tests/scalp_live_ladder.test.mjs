@@ -915,3 +915,21 @@ test('Gate 2026-12-19 (PONSUSDT, told -$58.14, Gate -$37.99): a close outside th
   assert.equal(e.netUSD,x.netUSD);assert.equal(e.netSource,'ESTIMATE_PRICE_AFTER');assert.equal(e.noOwnFill,true);
   assert.match(String(scalpEventText(e)),/체결가 미확인/);}
 });
+
+test('Gate entry observation is detached, copies scalars and cannot modify or delay the real order path',async()=>{
+ const calls=[],seen=[];
+ for(const observe of [false,true]){
+  const v=fakeVenue(),ex=makeExec({v});
+  ex.config={...ex.config,venue:'GATEIO',makerEntry:true};
+  ex.contracts=async()=>new Map([['SOLUSDT',{...SOL,contractSizeBase:'0.01'}]]);
+  if(observe)ex.onEntryObservation=async e=>{seen.push({...e});e.qty=0;throw Error('public book unavailable')};
+  await ex.scan(T0);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(ex.store.open.length,1);
+  calls.push(v.calls.map(({type,side,price,quantity,timeInForce})=>({type,side,price,quantity,timeInForce})));
+ }
+ assert.deepEqual(calls[0],calls[1]);assert.ok(calls[0].some(x=>x.type==='MARKET'));
+ assert.equal(seen.length,1);
+ assert.deepEqual(Object.keys(seen[0]).sort(),['at','barAt','checked','direction','multiplier','qty','step','symbol','tick']);
+ assert.equal(seen[0].multiplier,.01);assert.ok(seen[0].qty>0);
+});

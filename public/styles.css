@@ -1691,12 +1691,12 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 }
 
 /* Gate virtual comparison */
-.gs-tabs{display:inline-grid;grid-template-columns:1fr 1fr;gap:3px;border:1px solid var(--line);padding:4px;background:var(--panel-deep);border-radius:11px;margin:0 0 16px}
+.gs-tabs{display:inline-grid;grid-template-columns:1fr 1.2fr 1fr;gap:3px;border:1px solid var(--line);padding:4px;background:var(--panel-deep);border-radius:11px;margin:0 0 16px}
 .gs-tabs button{border:0;color:var(--muted);background:transparent;border-radius:7px;min-height:36px;padding:7px 19px;font-weight:650}
 .gs-tabs button[aria-pressed=true]{background:#204467;color:white}
 .gs-tabs button:hover{color:white}
 .gs-tabs button:focus-visible{outline:2px solid var(--accent)}
-#gateSlotPair[hidden],#gateUniverseComparison[hidden]{display:none}
+#gateEntryQuality[hidden],#gateSlotPair[hidden],#gateUniverseComparison[hidden]{display:none}
 .gs-pair{display:grid;gap:14px;min-width:0;grid-template-columns:minmax(0,1fr);font-variant-numeric:tabular-nums}
 .gs-pair>.paper-section,.gs-pair>.paper-settings-fold{margin:0;min-width:0}
 .gs-pair header{padding:0 14px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:5px 14px}
@@ -1720,10 +1720,15 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 .gs-scroll th{font-size:12px;color:var(--muted);font-weight:500;position:sticky;top:0;background:var(--panel-deep)}
 .gs-scroll tr>:first-child{text-align:left;padding-left:0}
 .gs-scroll tr>:last-child{padding-right:0}
+.eq-view .paper-section p{font-size:13px;color:var(--muted);line-height:1.65;word-break:keep-all}
+.eq-view .gs-scroll{margin-top:9px}
+.eq-view .gs-scroll tr>:first-child{position:sticky;left:0;background:var(--panel-deep);padding:8px 7px;z-index:1}
+.eq-view .gs-scroll th{z-index:2}
+.eq-view .gs-scroll thead tr>:first-child{z-index:3}
 .gs-warn{color:#f1c275;font-size:13px;margin:0}
 @media(max-width:860px){.gs-gap{grid-template-columns:1fr 1fr}}
 @media(max-width:560px){
- .gs-tabs{display:grid}.gs-tabs button{padding:6px}.gs-grid{gap:7px}
+ .gs-tabs{display:grid}.gs-tabs button{font-size:12px;padding:4px 1px}.gs-grid{gap:7px}
  .gs-card{padding:12px 9px}.gs-card small,.gs-facts,.gs-return{font-size:11px}
  .gs-card h4{font-size:14px}.gs-facts{gap:5px 9px}
  .gs-pair{gap:11px}.gs-gap{gap:12px}.gs-gap h4{font-size:13px}
