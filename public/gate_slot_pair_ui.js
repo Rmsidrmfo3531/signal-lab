@@ -151,26 +151,95 @@ export function qualityHTML(s){
  <p>체결한 비중의 가격 개선과 수수료 절감에 미체결로 피한 손실을 더하고 놓친 수익을 뺍니다. 미체결분은 실제 정산 손익을 수량 비율로 나눠 계산합니다. 추매·청산 경로와 추가 진입 기회가 달라지는 효과는 포함하지 않습니다.</p>
  <p>최근 실계좌 장부 최대 1,000건과 관측 최대 500건을 사용합니다. 과거 호가를 추정해 채우지 않습니다. 수집 지연, 호가 부족, 주문 불일치는 제외합니다.</p></details></div>`;
 }
+function annualHTML(s){
+ const a=s.annual;
+ if(!a?.complete){
+  const p=s.progress;
+  const title=({OFF:'백테스트 비활성화',FAILED:'계산 실패 · 서버 상태 확인 필요',PAUSED:'일시 중지',INTERRUPTED:'재시작 대기',DONE:'결과 읽기 실패'})[s.study];
+  return '<section class="paper-section"><h4>Gate 1년 백테스트</h4><small>'+
+   (title||(!p?'계산 대기 중':(p.phase==='POLICY_MINUTE'?'1분봉 대조':'5분봉 계산')+' · '+n(p.done)+' / '+n(p.total)+'일'))+'</small></section>';
+ }
+ const labels={paper:'가상 v2',live:'실계좌형',A5:'A · 5배 상한',B7:'B · 7배 상한',B8:'B · 8배 상한'};
+ const series=a.cases.map(({id})=>{
+  const row=k=>a.rows.find(x=>x.id===id&&x.test===k);
+  const c=row('compound');
+  return [esc(labels[id]||id),pct(row('fixed')?.ret),pct(c?.ret),pct(c?.mdd),pct(row('stress')?.ret),
+   pct(row('matched')?.ret),pct(row('minute')?.ret),pct(row('delay')?.ret),n(c?.lossDays),n(c?.trades)];
+ });
+ const m=a.coverage.minute;
+ const day=t=>new Date(t+32400000).toISOString().slice(0,10);
+ return `<section class="paper-section"><h4>Gate 1년 백테스트</h4>
+ <small>${day(a.window.from)} ~ ${day(a.window.to-1)} KST · 매월 전월 거래대금 상위 120종목 · 1분봉 확보 ${n(m.accepted)} / ${n(m.requested)}건</small>
+ ${table(['조건','고정 수익률','복리 수익률','최대 낙폭','비용 0.22%','동일 표본 5분','동일 표본 1분','60초 지연','손실일','거래 수'],series)}
+ <small>전체 5분봉 복리 기준이며 고정은 원금 기준입니다. 초기 진입 비용은 0.14%로 가정했습니다. 1분봉과 60초 추가 지연은 동일 표본 5분봉과 비교하세요. 실시간 보조 신호와 실제 호가 체결은 재현하지 못합니다.</small></section>`;
+}
+export function strategyHTML(s,now=Date.now()){
+ const annual=annualHTML(s);
+ if(!s?.ready)return '<div class="gs-pair eq-view"><p class="empty-small">'+(!s.enabled?'가상 전략 비교가 꺼져 있습니다.':s.error?'장부를 열지 못했습니다. 기존 기록을 보존합니다.':'가상 장부 시작 환율을 기다립니다.')+'</p>'+annual+'</div>';
+ const {books,profiles,fx}=s,ids=Object.keys(profiles);
+ const title=id=>esc(profiles[id].label);
+ const warning=s.error?'계산이 중단되어 마지막 저장값을 표시합니다.':now-s.asOf>30000?'장부 갱신이 지연되고 있습니다.':
+  s.stale.length?'시세 갱신 대기 · '+s.stale.map(esc).join(', '):s.stream==='OFF'?'표시가격 구독이 꺼져 있습니다.':'';
+ const rows=ids.map(id=>{
+  const b=books[id];
+  return [title(id),money(b.netUSD,fx),pct(b.netPct),id==='live'?'기준':money(b.netUSD-books.live.netUSD,fx),
+   pct(b.winPct),pct(b.mddPct),n(b.lossDays)+' / '+n(b.days),n(b.positions.length),n(b.entries),n(b.trades),
+   b.today?.stopped?'손실 한도 도달':'—'];
+ });
+ const open=ids.flatMap(id=>books[id].positions.map(p=>[title(id),esc(p.symbol),
+  p.direction==='LONG'?'<b class="paper-long">롱</b>':'<b class="paper-short">숏</b>',money(p.pnlUSD,fx),
+  n(p.score)+' · '+esc(p.grade),n(p.leverage)+'배',p.runner?'러너':n(p.filled)+' / '+n(p.stepsPlanned),
+  price(p.averageEntryPrice),price(p.currentPrice),price(p.nextAddPrice),kst(p.at)]));
+ const recent=ids.flatMap(id=>books[id].recent.map(x=>({...x,id}))).sort((a,b)=>b.exitAt-a.exitAt);
+ return `<div class="gs-pair eq-view gs-strategies">
+ <header><div><h4>진입 조건 비교 · 가상 전용</h4><small>각 ${n(s.capitalKRW)}원 · ${kst(s.startedAt)} KST 동시 시작</small></div>
+ <small>공통 신호 ${n(s.signals)}건 · 시세 대기 ${n(s.waiting)}건 · 만료 ${n(s.expired)}건</small></header>
+ ${warning?'<p class="gs-warn" role="status">'+warning+'</p>':''}
+ <div class="gs-profiles">${['A','B','C'].map((id,i)=>{
+  const b=books[id];
+  return `<section class="gs-card"><h4>${['A · 간격과 숏 조건','B · RSI 가점 제거','C · 최대 5배'][i]}</h4>
+  <small>${['추매 간격 4% · 숏 급등 5% 이상','A 기준 · 진입 점수와 주문 크기 재계산','B 기준 · 레버리지 상한 적용'][i]}</small>
+  <strong>${money(b.netUSD,fx)}</strong><div class="gs-return">${pct(b.netPct)} · ${n(b.trades)}건 종료</div></section>`;
+ }).join('')}</div>
+ <section class="paper-section"><h4>실시간 성과</h4>
+ ${table(['가상 장부','순손익','수익률','실계좌형 대비','승률','최대 낙폭','손실일 / 경과일','보유','진입','종료','신규 진입 정지'],rows)}
+ <small>모든 장부는 가상입니다. 기존 가상 v2와 실계좌의 규칙을 각각 복제해 같은 자본으로 비교합니다. 보유 손익도 포함하며 손실일은 KST 기준으로 마감한 날만 셉니다.</small></section>
+ <section class="paper-section"><h4>보유 포지션</h4>
+ ${table(['장부','종목','방향','순손익','점수 · 등급','배율','단계','평균 진입','표시가격','다음 추매','진입 KST'],open,'현재 보유 중인 가상 포지션이 없습니다.')}</section>
+ <details data-gs="expenses" class="paper-settings-fold"><summary>조건별 진입과 비용</summary>
+ ${table(['장부','간격 설정','숏 급등 기준','숏 비중','RSI 가점','최대 배율','조건 통과','수수료','추정 펀딩','추정 슬리피지'],ids.map(id=>{
+  const b=books[id],v=profiles[id];return [title(id),n(v.gap)+'%',v.move?n(v.move)+'%':'추가 기준 없음',n(v.short)+'배',v.rsi?'유지':'제거',
+   n(v.cap)+'배',n(b.passed),money(b.feesUSD,fx),money(b.fundingUSD,fx),money(b.slipUSD,fx)];
+ }))}
+ <p>가상 v2는 3단계부터 같은 방향 신규 진입을 제한하고, 나머지는 실계좌형 보유 한도를 따릅니다. 종목당 20%, 전체 60%, 평소 3종목·추매 중 2종목, 일일 실현손실 한도 10%를 적용합니다. 보유는 최대 6시간, 마지막 단계 도달 후 최대 3시간입니다.</p>
+ <p>간격은 ATR과 손절선에 따라 달라집니다. 10배에서는 상한이 3.375%입니다. Gate 표시가격을 5초마다 확인하며 첫 진입 0.14%, 추매와 시장가 종료 0.03% 비용을 가정합니다. 실제 호가와 다를 수 있습니다. 고정 환율 1 USDT당 ${price(fx)}원 · ${kst(s.asOf)} KST 갱신</p></details>
+ <details data-gs="trades" class="paper-settings-fold"><summary>최근 종료 거래</summary>
+ ${table(['장부','종목','방향','순손익','사유','종료 KST'],recent.map(x=>[title(x.id),esc(x.symbol),x.direction==='LONG'?'롱':'숏',money(x.net,fx),esc(reason[x.reason]||x.reason),kst(x.exitAt)]),'종료된 거래가 없습니다.')}</details>
+ ${annual}</div>`;
+}
+
 export function bindSlotPair(universe,syncUniverse){
  const root=document.getElementById('gateSlotPair'),tab=document.getElementById('gateSlotTab'),old=document.getElementById('gateUniverseTab');
  if(!root||!tab||!old)return;
+ const strategies=document.getElementById('gateStrategies'),strategiesTab=document.getElementById('gateStrategiesTab');
  const quality=document.getElementById('gateEntryQuality'),qualityTab=document.getElementById('gateQualityTab');
  let active;
- const visible=()=>(!root.hidden||quality?.hidden===false)&&location.hash==='#gatecompare'&&!document.hidden;
+ const visible=()=>(!root.hidden||quality?.hidden===false||strategies?.hidden===false)&&location.hash==='#gatecompare'&&!document.hidden;
  async function refresh(){
   if(!visible()||active)return;
-  const showQuality=quality?.hidden===false,target=showQuality?quality:root;
+  const showQuality=quality?.hidden===false,showStrategies=strategies?.hidden===false;
+  const target=showStrategies?strategies:showQuality?quality:root;
   const request=new AbortController();active=request;
   const timer=setTimeout(()=>request.abort(),8000);
   try{
-   const r=await fetch(showQuality?'/api/shadow/gate/entry-quality':'/api/shadow/gate/slots',{cache:'no-store',signal:request.signal});
+   const r=await fetch(showStrategies?'/api/shadow/gate/strategies':showQuality?'/api/shadow/gate/entry-quality':'/api/shadow/gate/slots',{cache:'no-store',signal:request.signal});
    if(!r.ok)throw Error('HTTP');
    const data=await r.json();
    if(active!==request||!visible())return;
    const opened=[...target.querySelectorAll('details[open]')].map(d=>d.dataset.gs);
    const scroll=[...target.querySelectorAll('.gs-scroll')].map(d=>[d.scrollLeft,d.scrollTop]);
    const focus=target.contains(document.activeElement)?document.activeElement.closest('details')?.dataset.gs:null;
-   target.innerHTML=showQuality?qualityHTML(data):pairHTML(data);
+   target.innerHTML=showStrategies?strategyHTML(data):showQuality?qualityHTML(data):pairHTML(data);
    for(const el of target.querySelectorAll('details')){
     el.open=opened.includes(el.dataset.gs);
     if(focus===el.dataset.gs)el.querySelector('summary').focus({preventScroll:true});
@@ -184,14 +253,15 @@ export function bindSlotPair(universe,syncUniverse){
  function select(view){
   if(view===quality&&!quality)return;
   active?.abort();active=null;
-  for(const [panel,button] of [[root,tab],[universe,old],[quality,qualityTab]]){
+  for(const [panel,button] of [[root,tab],[universe,old],[quality,qualityTab],[strategies,strategiesTab]]){
    if(!panel||!button)continue;
    panel.hidden=panel!==view;button.setAttribute('aria-pressed',String(panel===view));
   }
-  syncUniverse(view===quality);sync();
+  syncUniverse(view===quality,view===strategies);sync();
  }
  tab.addEventListener('click',()=>select(root));
  old.addEventListener('click',()=>select(universe));
+ strategiesTab?.addEventListener('click',()=>select(strategies));
  qualityTab?.addEventListener('click',()=>select(quality));
  document.addEventListener('visibilitychange',sync);
  window.addEventListener('hashchange',sync);

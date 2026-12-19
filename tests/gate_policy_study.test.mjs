@@ -69,4 +69,22 @@ test('cache-only policy job is isolated, resumes, and skips unavailable minutes'
  const result=JSON.parse(job.reportFile());
  assert.equal(result.coverage.minute.accepted,0);assert.equal(result.rows.length,4*cases.length);
  assert.equal(execute().status,0);assert.deepEqual(JSON.parse(job.reportFile()),result);
+ const trial=new GateHistoryJob({directory,strategyStudy:true});
+ fs.mkdirSync(trial.dir,{recursive:true});
+ const r=spawnSync(process.execPath,[fileURLToPath(new URL('../scripts/gate-policies.mjs',import.meta.url)),trial.dir,'--strategies'],{env:{PATH:process.env.PATH},encoding:'utf8'});
+ assert.equal(r.status,0,r.stderr);trial.state.status='DONE';
+ const model=JSON.parse(trial.reportFile());
+ assert.equal(model.complete,true);assert.equal(model.rows.length,4*8);
+ assert.deepEqual(model.cases.map(x=>x.id),['paper','live','A','B','C','A5','B7','B8']);
+ assert.deepEqual(JSON.parse(job.reportFile()),result);
+});
+test('strategy controls reproduce the previous Gate jobs for the same cost and timing',async()=>{
+ const {trialCases}=await import('../gate_strategy_variants.mjs');
+ const trial=trialCases(),change=id=>trial.find(r=>r.id===id).change;
+ for(const [id,prior] of [['live','current'],['A','g4-s5-x0.5-h6']]){
+  for(const t of scenarios)assert.deepEqual(policyOptions(change(id),t),policyOptions(cases.find(r=>r.id===prior).change,t));
+ }
+ assert.deepEqual(policyOptions(change('paper'),scenarios[0]),slotPolicy({group:'120',live:false,open:3,adding:2,side:3,margin:60}));
+ assert.deepEqual(change('B'),{...change('A'),weights:{rsiExtreme:0}});
+ assert.deepEqual(change('C'),{...change('B'),cap:5});
 });

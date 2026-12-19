@@ -388,8 +388,8 @@ function bindComparison(root){
   }
  });
  const sync=()=>{if(visible())void load();else cancel()};
- bindSlotPair(root,quality=>{
-  if(root.hidden){notice.hidden=true;badge.textContent=quality?'체결':'한도'}
+ bindSlotPair(root,(quality,strategies)=>{
+  if(root.hidden){notice.hidden=true;badge.textContent=strategies?'전략':quality?'체결':'한도'}
   else badge.textContent=id;
   sync();
  });
