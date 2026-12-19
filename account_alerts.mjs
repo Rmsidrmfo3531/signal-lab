@@ -305,7 +305,7 @@ export function formatDailyReport({day,copyClosed=[],manualClosed=[],dailyByDay=
  * funding, scalp and manual together); 단타 is the scalp's own closed trades of that day (net after fees as Gate settled
  * them); 수동 is the rest (합계 - 단타), because the account book cannot be split by owner. With no account-book value
  * the total is unknown and only 단타 is shown. Display only: nothing here reads or changes a position or an order. */
-export function formatGateDailyReport({day,scalpClosed=[],manualClosed=[],dailyByDay=null,late=false}){
+export function formatGateDailyReport({day,scalpClosed=[],manualClosed=[],dailyByDay=null,flowsByDay=null,late=false}){
  const onDay=list=>(Array.isArray(list)?list:[]).filter(x=>Number(x?.closedAt)>0&&kstDay(x.closedAt)===day);
  const sc=onDay(scalpClosed).filter(x=>x?.netUSD!=null&&Number.isFinite(Number(x.netUSD)));
  const scalpNet=Math.round(sc.reduce((a,x)=>a+Number(x.netUSD),0)*100)/100,wins=sc.filter(x=>Number(x.netUSD)>0).length;
@@ -318,6 +318,8 @@ export function formatGateDailyReport({day,scalpClosed=[],manualClosed=[],dailyB
   `단타: <b>${escHtml(money(scalpNet))}</b> (${sc.length}건${sc.length?` · 승 ${wins}`:''})`,
   `수동: <b>${escHtml(manualNet==null?'—':money(manualNet))}</b>${manualCount?` (${manualCount}건)`:''}`,
   `합계: <b>${escHtml(total==null?'—':money(total))}</b>`,
+  // 입출금 (gate_capital_flows.mjs, Sung 2026-12-19): money moved in or out that day, shown apart and never in the 합계.
+  ...(flowsByDay&&Number.isFinite(Number(flowsByDay[day]))&&Number(flowsByDay[day])!==0?[`입출금: ${escHtml(money(Math.round(Number(flowsByDay[day])*100)/100))} <i>(손익에 넣지 않음)</i>`]:[]),
   '',
   total==null?'Gate 거래 내역을 읽지 못해 합계와 수동을 계산하지 못했습니다.':'수수료·펀딩 포함 · 합계는 Gate 거래 내역 기준 · 수동은 합계에서 단타를 뺀 값',
   ...(late?['(자정 직후 거래 내역이 늦게 읽혀 마지막 몇 분 청산분이 빠졌을 수 있습니다)']:[]),
@@ -623,7 +625,7 @@ export class AccountAlerts{
   * daily = the Gate account-book cache's status() ({at, byDay}); refresh() asks it for a fresh read. At midnight the
   * report waits for a read taken at least freshMs after 00:00 (refresh is asked once), and goes after waitMs anyway,
   * marked late. Same switch as the daily report (dailyReport). Sent once per day; the day is marked after the send. */
- async checkGateDailyReport({scalpClosed=[],manualClosed=[],daily=null,refresh=null,now=this.now(),force=false,freshMs=50000,waitMs=5*60000}={}){
+ async checkGateDailyReport({scalpClosed=[],manualClosed=[],daily=null,flowsByDay=null,refresh=null,now=this.now(),force=false,freshMs=50000,waitMs=5*60000}={}){
   if(!force&&!this.store.dailyReport)return {sent:false,reason:'DISABLED'};
   const midnight=Math.floor((now+KST_MS)/86400000)*86400000-KST_MS;
   const targetDay=force?kstDay(now):kstDay(now-86400000);
@@ -642,7 +644,7 @@ export class AccountAlerts{
     late=true;
    }
   }
-  const text=formatGateDailyReport({day:targetDay,scalpClosed,manualClosed,dailyByDay:daily?.byDay??null,late});
+  const text=formatGateDailyReport({day:targetDay,scalpClosed,manualClosed,dailyByDay:daily?.byDay??null,flowsByDay,late});
   await this.sendText(text);
   if(!force){this.store.lastGateDailyReportDay=targetDay;this.#save()}
   return {sent:true,day:targetDay,text};

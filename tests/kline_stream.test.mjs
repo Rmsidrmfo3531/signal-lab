@@ -302,7 +302,7 @@ test('review: checkDaily runs one at a time (the daily report waits in the Teleg
  const start=server.indexOf(' let dailyBusy=false;'),end=server.indexOf(' cvdSrMonitor=new CvdSrAlertMonitor(');
  assert.ok(start>0&&end>start);
  let calls=0,release;
- const ctx={console,scalpGateExec:{store:{closed:[]}},gateManualLedger:null,gateDailyPnl:{status:()=>({}),afterClose:()=>{}},
+ const ctx={console,scalpGateExec:{store:{closed:[]}},gateManualLedger:null,gateCapitalFlows:null,gateDailyPnl:{status:()=>({}),afterClose:()=>{}},
   accountAlerts:{checkGateDailyReport:()=>{calls++;return new Promise(r=>{release=r})}}};
  const vm=await import('node:vm');vm.runInNewContext(server.slice(start,end)+'\nthis.checkDaily=checkDaily;',ctx);
  const first=ctx.checkDaily();await new Promise(r=>setImmediate(r));
