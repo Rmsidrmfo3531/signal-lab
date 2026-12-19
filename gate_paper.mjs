@@ -77,9 +77,9 @@ export function paperAddInputs(log,symbol,direction){
  const at=(list,t)=>{let lo=0,hi=list.length;while(lo<hi){const m=(lo+hi)>>1;if(Number(list[m][0])<=t)lo=m+1;else hi=m}return lo?list[lo-1]:null};
  return {addZones:t=>at(z,t)?.[1]||[],cvdAt:t=>{const x=at(c,t);return x&&t-Number(x[0])<=GATE_PAPER_DEFAULTS.cvdMaxAgeMs?Number(x[1]):null}};
 }
-/** Live skips that come from the real account's own money (its balance, margin reserve, day stop or a size too small for
+/** Live skips that come from the real account's own money (its balance, margin reserve, day stop a live-only direction filter, or a size too small for
  * it), not from the signal: the paper account has its own capital and day stop, so it still takes these signals. */
-export const GATE_PAPER_ACCOUNT_REASONS=Object.freeze(['ACCOUNT_MARGIN_RESERVE','NO_BALANCE','DAILY_LOSS_LIMIT','QUANTITY_BELOW_MINIMUM']);
+export const GATE_PAPER_ACCOUNT_REASONS=Object.freeze(['ACCOUNT_MARGIN_RESERVE','NO_BALANCE','DAILY_LOSS_LIMIT','QUANTITY_BELOW_MINIMUM','DIRECTION_PREFERENCE']);
 const BAR=300000,HOUR=3600000,MIN=60000;
 /** One paper position's key (symbol, side, the bar its entry filled at): what the page's 전량 청산 sends back. */
 export const paperPositionKey=r=>`${r.symbol}|${r.direction}|${Number(r.at)}`;

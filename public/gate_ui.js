@@ -1,3 +1,4 @@
+import {showDirection} from './gate_direction_ui.js';
 // Gate 단타 (real account): the Gate.io scalp on its own page, read from /api/scalp/gate. The Gate.io testnet layout was removed
 // with the Gate.io testnet (user 2026-12-11 "테스트넷 gate 도 지워줘 안쓸거니까"): head with its switch, scan status,
 // read-only position cards, the scalp details and the reason glossary. Also the Gate 트레일링 switch and the Gate 수동 주문
@@ -328,6 +329,7 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
   if($('navGateMode'))$('navGateMode').textContent=gateNavBadge(s);
   const sum=$('gateSummary');
   if(sum&&!sum.contains(document.activeElement))sum.innerHTML=gateSummaryHTML(s);
+  showDirection($('gateLiveDirection'),s?.configured&&s.mode==='LIVE'?s.directionPreference:null);
   const head=$('gateHead');
   if(head&&!head.contains(document.activeElement))head.innerHTML=gateHeadHTML(s);
   const lim=gateLimitLineHTML(s),limEl=show('gateLimitLine',lim);if(limEl&&lim)limEl.innerHTML=lim;

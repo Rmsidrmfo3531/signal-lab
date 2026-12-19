@@ -1670,3 +1670,22 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
  .gu-count,.gu-return{text-align:center;font-size:11px}
  .gu-choice strong{font-size:clamp(11px,3.1vw,16px)}
 }
+
+/* Gate entry preference, independent of the start / stop control. */
+.gate-direction[hidden]{display:none}
+.gate-direction{display:flex;align-items:center;flex-wrap:wrap;gap:9px 14px;padding:12px 14px;margin:10px 0;border:1px solid var(--line,#2b4156);border-radius:12px;background:#101e2d;color:#e0eef9;font-size:13px}
+.gate-direction .gd-options{display:grid;grid-template-columns:repeat(3,minmax(74px,1fr));gap:3px;border:1px solid #2b455c;background:#0a1521;border-radius:10px;padding:3px}
+.gate-direction button{border:1px solid transparent;border-radius:7px;padding:7px 12px;background:transparent;color:#b6cbe0;font:inherit;line-height:1.4;cursor:pointer;font-weight:700}
+.gate-direction button:hover:not(:disabled){background:#233c53;color:white}
+.gate-direction button:focus-visible{outline:2px solid white;outline-offset:1px}
+.gate-direction button[aria-pressed=true]{background:#24578a;border-color:#528acc;color:white;opacity:1;cursor:default}
+.gate-direction button[data-gd-mode=LONG][aria-pressed=true]{background:#105348;border-color:#269e83;color:#a3ffe3}
+.gate-direction button[data-gd-mode=SHORT][aria-pressed=true]{background:#632a40;border-color:#b4516b;color:#ffd0da}
+.gate-direction .gd-info,.gate-direction .gd-result{font-size:12px;line-height:1.5;color:#abc3d9}
+.gate-direction .gd-result:not(:empty){color:#e2f3ff}
+.gate-direction .gd-result:empty{display:none}
+@media(max-width:560px){
+ .gate-direction{gap:8px;padding:11px}
+ .gate-direction .gd-options{flex:1 0 100%;grid-template-columns:repeat(3,minmax(0,1fr))}
+ .gate-direction button{min-height:38px;padding:7px 2px}
+}

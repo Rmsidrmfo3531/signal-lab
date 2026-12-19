@@ -838,3 +838,51 @@ test('Gate 2026-12-12: a futures balance read as about $0 (money moved out) neve
   await ex.reconcile();assert.equal(ex.isDailyStopped(),true);assert.equal(ex.armed,false);
   clock.t+=10000;await ex.reconcile();assert.equal(ex.isDailyStopped(),true);assert.equal(ex.armed,false);assert.throws(()=>ex.arm(),/DAILY_LOSS_LIMIT/)}
 });
+
+test('Gate preference persists, blocks even the first opposite entry, and never toggles the arm switch',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'gate-priority-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const v=fakeVenue(),ex=makeExec({v,dir});
+ ex.config={...ex.config,venue:'GATEIO'};
+ ex.disarm();
+ assert.equal(ex.setDirectionPreference({mode:'SHORT',revision:0}).ok,true);
+ assert.equal(ex.armed,false);
+ assert.equal(v.calls.length,0);
+ const after=makeExec({v,dir});
+ after.config={...after.config,venue:'GATEIO'};
+ assert.equal(after.status().directionPreference.mode,'SHORT');
+ assert.equal(after.setDirectionPreference({mode:'AUTO',revision:0}).status,409);
+ await after.scan(T0);
+ assert.ok(after.store.skips.some(x=>x.reason==='DIRECTION_PREFERENCE'),JSON.stringify(after.store.skips));
+ assert.equal(v.calls.length,0);
+ assert.equal(after.setDirectionPreference({mode:'AUTO',revision:1}).ok,true);
+ assert.equal(after.armed,true);
+});
+test('switching the Gate entry preference leaves an existing ladder and its adds alone',async()=>{
+ const v=fakeVenue(),clock={t:T0},ex=makeExec({v,clock});
+ await ex.scan(T0);
+ const p=ex.store.open[0];
+ const prior=JSON.stringify(p),revision=ex.entryRevision;
+ ex.config={...ex.config,venue:'GATEIO'};
+ ex.setDirectionPreference({mode:'SHORT',revision:0});
+ assert.equal(JSON.stringify(p),prior);
+ assert.equal(ex.entryRevision,revision);
+ v.setMark(nextAddMark(p));clock.t+=10000;await ex.reconcile();
+ assert.equal(p.ladder.filled,2,JSON.stringify(ex.store.events.slice(-3)));
+});
+test('Gate checks again at order dispatch when the direction changes mid-entry',async()=>{
+ const v=fakeVenue(),ex=makeExec({v});
+ ex.config={...ex.config,venue:'GATEIO'};
+ const send=v.client.placeOrder;
+ let attempted=false;
+ v.client.placeOrder=(p,options)=>{
+  attempted=true;
+  ex.setDirectionPreference({mode:'SHORT',revision:0});
+  return send(p,options);
+ };
+ await ex.scan(T0);
+ assert.equal(attempted,true);
+ assert.equal(v.calls.length,0);
+ assert.equal(ex.store.open.length,0);
+ assert.ok(ex.store.skips.some(x=>x.reason==='DIRECTION_PREFERENCE'));
+});
