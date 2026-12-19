@@ -108,7 +108,9 @@ export function qualityHTML(s){
   dollar(v.missedWinUSD),dollar(v.avoidedLossUSD),[v.full,v.partial,v.missed].map(n).join(' / '),pct(v.makerPct)
  ]):[];
  const misses=Object.entries(s.excluded).map(([k,v])=>esc(why[k]||k)+' '+n(v)+'건');
- const waits=Object.entries({toOrder:'봉 마감 → 주문',readToOrder:'시세 확인 → 주문',order:'주문 → 체결 확인',toEntry:'봉 마감 → 체결 확인'}).map(([key,label])=>{
+ const waits=Object.entries({toDetection:'봉 마감 → 신호 감지',newsWait:'보조지표 조회 후 뉴스 대기',
+  readToOrder:'시세 확인 → 주문 전송',toOrder:'봉 마감 → 주문 전송',order:'주문 전송 → 진입 기록',
+  toEntry:'봉 마감 → 진입 기록',toConfirmation:'봉 마감 → 포지션 조회 완료'}).map(([key,label])=>{
   const t=a.latency?.[key];return [label,n(t?.n),secs(t?.median),secs(t?.p90)];
  });
  const samples=s.recent.map(r=>[kst(r.at),esc(r.symbol),r.direction==='LONG'?'롱':'숏',

@@ -127,8 +127,11 @@ test('one transient read can recover at its original deadline, rate limits and r
 test('stage timings, leverage and reserved percentages are independent of missing data',()=>{
  const a=row();a.entry.leverage=7;a.ladder={reserveMarginUSD:90};a.capitalBasisUSD=600;
  a.latency.marketDoneAt=a.latency.orderSentAt-500;
+ a.latency.fillConfirmedAt=a.entry.at+150;
+ a.latency.catalystDoneAt=a.latency.orderSentAt-100;a.latency.enrichDoneAt=a.latency.orderSentAt-250;
  const report=executionReport([a],[]).actual;
  assert.deepEqual(report.latency.readToOrder,{n:1,median:500,p90:500});
+ assert.equal(report.latency.toConfirmation.median,11650);assert.equal(report.latency.newsWait.median,150);
  assert.equal(report.latency.toEntry.median,11500);assert.equal(report.latency.order.median,1500);
  assert.equal(report.recent[0].marginPct,15);assert.equal(report.recent[0].leverage,7);
  assert.equal(executionReport([row()],[]).actual.latency.readToOrder.median,null);

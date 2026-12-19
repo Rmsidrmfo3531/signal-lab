@@ -151,7 +151,9 @@ function closedRows(journal){
   const tr=r.latency??{};
   const diffMs=(a,b)=>positive(a)&&positive(b)&&a>=b?a-b:null;
   const times={toOrder:diffMs(tr.orderSentAt,r.barAt),toEntry:diffMs(r.entry.at,r.barAt),
-   readToOrder:diffMs(tr.orderSentAt,tr.marketDoneAt),order:diffMs(r.entry.at,tr.orderSentAt)};
+   readToOrder:diffMs(tr.orderSentAt,tr.marketDoneAt),order:diffMs(r.entry.at,tr.orderSentAt),
+   toDetection:diffMs(tr.detectedAt,r.barAt),newsWait:diffMs(tr.catalystDoneAt,tr.enrichDoneAt),
+   toConfirmation:diffMs(tr.fillConfirmedAt,r.barAt)};
   out.push({key,qty,at:r.entry.at,sentAt:tr.orderSentAt,symbol:r.symbol,direction:r.direction,net,checked,times,
    marginPct:positive(r.capitalBasisUSD)&&positive(r.ladder?.reserveMarginUSD)?round(100*r.ladder.reserveMarginUSD/r.capitalBasisUSD):null,
    leverage:r.entry.leverage,
@@ -162,7 +164,7 @@ function closedRows(journal){
 }
 function timing(rows){
  const stats={};
- for(const field of ['toOrder','toEntry','readToOrder','order']){
+ for(const field of ['toOrder','toEntry','readToOrder','order','toDetection','newsWait','toConfirmation']){
   const vals=rows.map(r=>r.times[field]).filter(Number.isFinite).sort((a,b)=>a-b);
   const n=vals.length;
   stats[field]={n,median:n?(vals[Math.floor((n-1)/2)]+vals[Math.floor(n/2)])/2:null,p90:n?vals[Math.ceil(n*.9)-1]:null};
