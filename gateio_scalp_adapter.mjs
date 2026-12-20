@@ -56,6 +56,11 @@ export function gateScalpFiles(){
 }
 
 export const GATE_LIVE_STABLE=Object.freeze({ladderMaxHoldMin:960,ladderTrailPct:0.3,ladderPartialPct:20});
+/** Real-account scan width (Sung 2026-12-20 18:23 KST "200위로 바꾸기", after long study part 5: top 200 by 24 h volume beat
+ * the top 120 in both years on 5m bars, 2025 +839% vs +492% / DD −42% vs −45%, 2026 +1,138% vs +848% / −20% vs −22%, worst
+ * day about 2%p worse). The scan takes the top 200 Gate.io coins by 24 h volume; SCALP_GATE_UNIVERSE_SIZE still overrides
+ * (120 goes back). The paper account scans with the same config, so it follows. */
+export const GATE_LIVE_UNIVERSE_SIZE=200;
 /** 실계좌 920만원 입금 기준(2026-12-18 13:00 KST) 이전의 소액 테스트 기록·누적/일일 손익 초기화 기준 시각. */
 export const GATE_LIVE_HISTORY_RESET_AT=Date.parse('2026-12-18T13:00:00+09:00');
 const parseResetAt=(raw,fallback)=>{
@@ -123,7 +128,7 @@ export function scalpGateExecConfig(env=process.env){
   // Same as the BingX real-account scalp (SCALP_LIVE_*) unless a SCALP_GATE_* value is set
   // (user 2026-12-11 "아예 전부 똑같게"): universe, spread and pre-funding guards, and the strategy switches (pump alerts,
   // pump quick entry, sweep divergence, crime radar) all follow the base config.
-  universeSize:n('SCALP_GATE_UNIVERSE_SIZE',base.universeSize,10,400),
+  universeSize:n('SCALP_GATE_UNIVERSE_SIZE',mode==='LIVE'?GATE_LIVE_UNIVERSE_SIZE:base.universeSize,10,400),
   // 단타 신호 지연 개선: Gate.io 실계좌 스캔 가속 (candlePrefetch 6, scanDelayMs 1500, makerWaitMs 1000, 고래 매물대 비블로킹 캐시 전용).
   // 모든 항목은 환경변수로 개별 복원 가능.
   candlePrefetch:n('SCALP_GATE_CANDLE_PREFETCH',6,1,8),
