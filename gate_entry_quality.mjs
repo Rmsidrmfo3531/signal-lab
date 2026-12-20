@@ -68,6 +68,9 @@ function walk(levels,n,step,multiplier,dir,limit=null){
  return {filled,usd};
 }
 export function replayEntry(event,frames,prints){
+ return replayWindows(event,frames,prints,WAITS);
+}
+function replayWindows(event,frames,prints,waits){
  const {at,checked,qty,tick,step,multiplier}=event,dir=side(event);
  if(![at,checked,qty,tick,step,multiplier].every(positive)||!['LONG','SHORT'].includes(event.direction))fail('ORDER');
  const n=lots(qty,step);
@@ -78,7 +81,7 @@ export function replayEntry(event,frames,prints){
  const crossed=dir>0?limit>=start.ask:limit<=start.bid;
  if(!Array.isArray(prints))fail('TAPE');
  const views=[],results={};
- for(const ms of WAITS){
+ for(const ms of waits){
   const sample=bookAt(frames[ms],at+ms);
   // A would-cross maker is rejected immediately, as in the live PostOnly path.
   const b=crossed?start:sample;
@@ -274,7 +277,11 @@ export class GateEntryQuality{
    const samples=[];
    for(let i=0;i<3&&!this.active.size;i++){
     const start=this.now();
-    const b=await this.readBook('BTCUSDT',0);
+    let b;
+    try{b=await this.readBook('BTCUSDT',0)}catch(e){
+     if(e?.code==='HTTP_429')return;
+     continue;
+    }
     if(b?.ok)samples.push({start,end:this.now(),server:b.sourceTime});
     const result=depthClock(samples);
     if(result){this.clock={...result,at:this.now()};break}
@@ -307,7 +314,8 @@ export class GateEntryQuality{
      catch(err){
       const elapsed=this.now()-t,reason=err.message==='LATE'?'LATE':bookIssue(error,book);
       diagnostics.push({ms,attempt,elapsed,reason,sourceLag:positive(book?.sourceTime)?round(book.sourceTime-t):null});
-      if(attempt>1||elapsed>180||!['HTTP_502','HTTP_503','HTTP_504','NETWORK_UNREACHABLE','BOOK_CROSSED','BOOK_STALE'].includes(reason))throw err;
+      const earlyStale=reason==='LATE'&&positive(book?.sourceTime)&&book.sourceTime<t-150;
+      if(attempt>1||elapsed>180||(!earlyStale&&!['HTTP_502','HTTP_503','HTTP_504','NETWORK_UNREACHABLE','BOOK_CROSSED','BOOK_STALE'].includes(reason)))throw err;
       await this.wait(40);
      }
     }
@@ -315,7 +323,9 @@ export class GateEntryQuality{
    const done=await Promise.allSettled(reads);
    if(diagnostics.length)item.diagnostics=diagnostics.sort((a,b)=>a.ms-b.ms);
    const bad=done.find(d=>d.status==='rejected');
-   if(bad)throw bad.reason;
+   // A late 2s sample must not erase a valid 500ms observation. Never
+   // use partial sets for paired PnL, or borrow a frame from another time.
+   if(bad&&(!frames[0]||!WAITS.some(ms=>frames[ms])))throw bad.reason;
    const at=e.at+2250;
    if(this.now()<at)await this.wait(at-this.now());
    let prints;
@@ -326,6 +336,15 @@ export class GateEntryQuality{
     item.diagnostics=[...(item.diagnostics||[]),{ms:2250,reason:/^TAPE_(HTTP_[1-5]\d\d|TRUNCATED|EMPTY|TIME|SYMBOL|FIELDS)$/.test(err?.message)?err.message:'TAPE_READ'}];
     fail(err?.message==='TAPE_TRUNCATED'?'TAPE_TRUNCATED':'TAPE');
    }
+   item.validWindows=[];
+   for(const ms of WAITS){
+    if(!frames[ms])continue;
+    try{
+     const {views}=replayWindows(e,frames,prints,[ms]);
+     item.validWindows.push(views[0]);
+    }catch{} // Full replay below retains the exact exclusion reason.
+   }
+   if(bad)throw bad.reason;
    this.record({...item,...replayEntry(e,frames,prints)});
   }catch(err){this.record({...item,error:failures.has(err.message)?err.message:'UNAVAILABLE'})}
   finally{this.active.delete(key)}
@@ -335,6 +354,7 @@ export class GateEntryQuality{
   const rows=this.state.traces,valid=rows.filter(x=>!x.error),excluded={};
   for(const x of rows)if(x.error)excluded[x.error]=(excluded[x.error]||0)+1;
   return {startedAt:this.state.startedAt,clock:this.clock||null,error:this.error,observations:rows.length,valid:valid.length,excluded,
+   windows:WAITS.map(ms=>({ms,valid:rows.filter(x=>(x.views??x.validWindows??[]).some(v=>v.ms===ms)).length})),
    variants:policies.map(({id})=>({id,fillPct:mean(valid,x=>100*x.results[id].fraction),
     full:valid.filter(x=>x.results[id].fraction===1).length,missed:valid.filter(x=>!x.results[id].fraction).length})),
    recent:rows.slice(-10).map(({symbol,at,error,diagnostics,clock,views})=>({symbol,at,error,diagnostics,clock,views}))};

@@ -93,3 +93,30 @@ test('a restart with active positions preserves the next step and the original d
  assert.equal(a.status().books.C.positions[0].filled,1);
  assert.deepEqual(fs.readdirSync(directory),original);
 });
+
+test('new forward grid is isolated, uses actual signal close and never backfills drifted trades',t=>{
+ const directory=temp(t),trial=make(directory),input=pack(T+5000,[{...saved(85,0),candle:{close:100}}],100.12);
+ const a=new GateStrategyTrial({directory,preparation:true});a.tick(pack(T));
+ trial.tick(input);
+ const file=path.join(directory,TRIAL_FILE),initial=fs.readFileSync(file,'utf8');
+ a.tick(input);a.tick(pack(T+6000,[],100));
+ const s=a.status();
+ assert.equal(Object.keys(s.books).length,17);
+ assert.equal(s.books['C-3@5G'].entries,0);
+ assert.equal(s.books['C-3@5G'].rejected.ENTRY_DRIFT,1);
+ assert.equal(s.books['C-5@5G'].entries,1);
+ assert.ok(s.books['C-5@5G'].marginUSD<=s.capitalUSD*.05);
+ assert.ok(s.books['C-5@10G'].marginUSD>s.books['C-5@5G'].marginUSD);
+ assert.deepEqual(new GateStrategyTrial({directory,preparation:true}).status(),s);
+ assert.equal(fs.readFileSync(file,'utf8'),initial);
+ assert.match(strategyHTML({...trial.status(),preparation:s},T+6000),/C-3@5G/);
+});
+test('protective forward books pause new entries, latch adds, reset next KST day',async()=>{
+ const {paperLedger:g}=await import('../gate_slot_pair.mjs');
+ const b=g.book(100);g.update(b,T);
+ b.balance=99;assert.equal(g.protect(b,T).paused,true);assert.equal(g.protect(b,T).stopped,false);
+ b.balance=100;assert.equal(g.protect(b,T).paused,false);
+ b.balance=98;assert.equal(g.protect(b,T).stopped,true);
+ b.balance=101;assert.equal(g.protect(b,T).stopped,true);
+ assert.equal(g.protect(b,T+86400000).stopped,false);
+});

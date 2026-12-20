@@ -1,3 +1,4 @@
+import {pilotConfig} from './gate_pilot.mjs';
 import http from 'node:http';
 import {exec,execFile} from 'node:child_process';
 import {gitUpdateAvailable,gitCheck,gitApply,checkTree,displayVersionOf,headDisplayVersionSync,detectPostUpdateNotice,localizeUpdateChanges,formatUpdateCompletedNotice,formatUpdateErrorNotice} from './git_update.mjs';
@@ -451,7 +452,7 @@ function gateEntryReport(){
   const info=fs.statSync(scalpGateExec.journalFile,{throwIfNoEntry:false});
   const key=[info?.mtimeMs,info?.size,entryQuality.revision,entryQuality.active.size,entryQuality.error].join('|');
   if(entryCache?.key!==key)entryCache={key,result:entryQuality.status(scalpGateExec.journal(1000))};
-  return {...entryCache.result,lossWindows:gateLossWindows,flow:gateFlow?.status()??(gateFlowError?{error:gateFlowError}:null)};
+  return {...entryCache.result,paper:paperQuality?.paperStatus()??null,lossWindows:gateLossWindows,flow:gateFlow?.status()??(gateFlowError?{error:gateFlowError}:null)};
  }catch{return {enabled:true,error:'READ'}}
 }
 if(SCALP_GATE_EXEC.refused)console.warn('[SCALP:GATE] SCALP_GATE_MODE refused:',SCALP_GATE_EXEC.refused,'— Gate.io scalp stays OFF');
@@ -494,11 +495,11 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    checkCatalyst:symbol=>gateIsTradfi(symbol)?null:fetchCrimeCatalyst(symbol,{newsItems:state.news||[]}),
    // The crime radar read BingX data only and is gone with BingX; Gate.io only observed it (crimeGuardMode observe).
    crimeRadarOf:()=>null,
-   bookOf:symbol=>venueQuotes.clients.GATEIO.book(symbol),
+   bookOf:(symbol,_vs,depth)=>depth?venueQuotes.clients.GATEIO.depthBook(symbol):venueQuotes.clients.GATEIO.book(symbol),
    priceOf:async(symbol,venueSymbol)=>{try{const b=await venueQuotes.clients.GATEIO.book(symbol);if(b?.ok&&b.mid>0)return b.mid}catch{}return gateAdapter.lastPrice(venueSymbol,5000)},
    markOf:venueSymbol=>gateAdapter.lastPrice(venueSymbol,20000),
   };
-  scalpGateExec=new ScalpExecutor({config:gateLiveRunConfig(SCALP_GATE_EXEC),client:gateAdapter,
+  scalpGateExec=new ScalpExecutor({config:pilotConfig(gateLiveRunConfig(SCALP_GATE_EXEC),process.env),client:gateAdapter,
    onFlowObservation:gateFlow?event=>gateFlow.record(event):null,
    onEntryObservation:entryQuality?event=>entryQuality.observe(event):null,
    // The real account's own files (gateScalpFiles); the old testnet files are never read.
@@ -530,7 +531,7 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
   if(entryQuality)setTimeout(async()=>{
    try{gateLossWindows=await lossWindows(scalpGateExec.journal(1000),gateReader())}catch{}
   },20000).unref?.();
-  if(entryQuality)scheduleAligned(()=> (scalpGateExec.armed?entryQuality:paperQuality)?.warmClock(),{periodMs:300000,offsetMs:280000});
+  if(entryQuality)scheduleAligned(()=> (scalpGateExec.armed?entryQuality:paperQuality)?.warmClock(),{periodMs:300000,offsetMs:296000});
   const syncGateKlineSubs=()=>{try{
    const scanner=scalpGateExec.armed?scalpGateExec:paperScanner;
    if(gateKlineStream?.enabled&&scanner?.universe?.length)gateKlineStream.setContracts(scanner.universe.map(u=>u.symbol));
@@ -677,7 +678,7 @@ function haltAllTrading(reason='MANUAL'){
   if(pauseGateForReview(scalpGateExec,ledgerStart(PAIR_FILE),ledgerStart(TRIAL_FILE)))
    console.log('[SCALP:GATE] 사용자 요청으로 단타 정지 · 수동 재개 전까지 자동 활성화 안 함');
  }
- if(scalpGateExec&&scalpGateExec.store.autoRearm===true&&!scalpGateExec.store.userPaused&&
+ if(scalpGateExec&&!scalpGateExec.config.pilot&&scalpGateExec.store.autoRearm===true&&!scalpGateExec.store.userPaused&&
   scalpLiveRearmOnBoot({marker:null,now:Date.now(),liveEnabled:SCALP_GATE_EXEC.mode==='LIVE',autoRearm:true,userPaused:false,dailyStopped:scalpGateExec.isDailyStopped(),breakerTripped:false,killSwitch:false})){
   try{scalpGateExec.arm();restored.push(`Gate.io 단타 ●`);console.log(`[SCALP:GATE] ${updateMarker?'업데이트':'재시작'} 후 자동 활성화 (실계좌)`)}catch(e){console.warn('[SCALP:GATE] 복원 안 함:',e.message)}
  }
@@ -1548,15 +1549,19 @@ if(pairEnabled){
 // Read-only strategy comparison. Use the latest completed scan immediately rather than
 // waiting for the full paper replay. No account balance, order hooks or Telegram output.
 const strategyEnabled=!!gatePaper&&process.env.GATE_STRATEGY_TRIAL!=='off';
-let strategyTrial=null,strategyStream=null,strategyError=null,strategySourceAt=null;
+let prepTrial=null,prepError=null,strategyTrial=null,strategyStream=null,strategyError=null,strategySourceAt=null;
 function strategySnapshot(){
  if(!strategyEnabled)return {enabled:false};
  return {...(strategyTrial?.status()??{enabled:true,ready:false}),stream:strategyStream?.state??'OFF',
+  preparation:prepTrial?{...prepTrial.status(),error:prepError}:prepError?{error:prepError}:null,
   sourceAt:strategySourceAt,error:strategyError};
 }
 if(strategyEnabled){
  try{
   strategyTrial=new GateStrategyTrial({directory:storage.dir});
+  if(process.env.GATE_PREPARATION_TRIAL!=='off'){
+   try{prepTrial=new GateStrategyTrial({directory:storage.dir,preparation:true})}catch{prepError='INIT_FAILED'}
+  }
   strategyStream=new GateTickerStream({enabled:gateTickerStreamEnabled()&&process.env.GATE_PAPER_TICKERS!=='off'});
   const market=new GateMarketData({minIntervalMs:250,maxInFlight:1,timeoutMs:4500});
   // Keep these add observations in memory only. Never warm the executor's whale or orderflow caches.
@@ -1584,7 +1589,7 @@ if(strategyEnabled){
     }
     const marks=new Map(),rates=new Map();
     if(strategyStream.openedAt)for(const [k,v] of strategyStream.marks)marks.set(k.replace(/_USDT$/,'USDT'),{mark:v.mark,at:v.at});
-    for(const s of strategyTrial.watched())rates.set(s,readAdds.market.rawContracts?.get(s)?.taker_fee_rate);
+    for(const s of new Set([...strategyTrial.watched(),...(prepTrial?.watched()??[])]))rates.set(s,readAdds.market.rawContracts?.get(s)?.taker_fee_rate);
     const signals=latest.concat(source.signals.filter(x=>x.at>=now-300000));
     const log={...readAdds.state.addLog};
     for(const [k,e] of Object.entries(source.addLog??{})){
@@ -1592,14 +1597,16 @@ if(strategyEnabled){
      log[k]={z:(e.z?.at(-1)?.[0]??0)>(old.z?.at(-1)?.[0]??0)?e.z:old.z,
       c:(e.c?.at(-1)?.[0]??0)>(old.c?.at(-1)?.[0]??0)?e.c:old.c};
     }
-    strategyTrial.tick({now,config:SCALP_GATE_EXEC,fx:source.fxLive?.rate??source.fx?.rate,marks,rates,
-     signals,bars:gatePaper.bars??new Map(),addLog:readAdds.addInputs?log:null});
-    const watch=strategyTrial.watched();
+    const input={now,config:SCALP_GATE_EXEC,fx:source.fxLive?.rate??source.fx?.rate,marks,rates,
+     signals,bars:gatePaper.bars??new Map(),addLog:readAdds.addInputs?log:null};
+    strategyTrial.tick(input);
+    if(prepTrial)try{prepTrial.tick(input);prepError=null}catch{prepError='CHECK_FAILED'}
+    const watch=[...new Set([...strategyTrial.watched(),...(prepTrial?.watched()??[])])];
     if(watch.length||strategyStream.contracts.size)strategyStream.setContracts(watch);
     strategyError=null;
     if(!readAdds.gathering&&readAdds.addInputs){
      const held=new Map(),distance=p=>Math.abs(1-p.currentPrice/p.nextAddPrice);
-     for(const p of strategyTrial.positions()){
+     for(const p of [...strategyTrial.positions(),...(prepTrial?.positions()??[])]){
       if(p.runner||!p.nextAddPrice)continue;
       const k=p.symbol+'|'+p.direction;
       if(!held.has(k)||distance(p)<distance(held.get(k)))held.set(k,p);

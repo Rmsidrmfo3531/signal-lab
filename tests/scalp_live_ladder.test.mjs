@@ -933,3 +933,48 @@ test('Gate entry observation is detached, copies scalars and cannot modify or de
  assert.deepEqual(Object.keys(seen[0]).sort(),['at','barAt','checked','direction','multiplier','qty','step','symbol','tick']);
  assert.equal(seen[0].multiplier,.01);assert.ok(seen[0].qty>0);
 });
+
+test('opt-in Gate pilot requires depth, caps first IOC and preserves protection on a daily stop',async()=>{
+ const {pilotConfig}=await import('../gate_pilot.mjs');
+ const {scalpGateExecConfig,gateLiveRunConfig}=await import('../gateio_scalp_adapter.mjs');
+ const env={SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,SCALP_ZONE_SIGNALS:'off'};
+ const base=gateLiveRunConfig(scalpGateExecConfig(env));
+ for(const liquid of [true,false]){
+  const v=fakeVenue(),ex=makeExec({v});
+  ex.config=pilotConfig(base,{SCALP_GATE_PILOT:'C-3',SCALP_GATE_PILOT_CAP_USD:'1000'});
+  ex.config.btcGuard=false; // synthetic universe has SOL only
+  ex.contracts=async()=>new Map([['SOLUSDT',{...SOL,contractSizeBase:.01}]]);
+  ex.bookOf=async()=>({ok:true,mid:PX,bid:PX-.01,ask:PX+.01,sourceTime:T0,receivedAt:T0,
+   levels:{sizeUnit:'CONTRACT',asks:[[PX+.01,liquid?5000:1]],bids:[[PX-.01,5000]]}});
+  const st=await ex.scan(T0);
+  if(!liquid){
+   assert.equal(st.entered,0);assert.equal(v.calls.length,0);
+   assert.ok(ex.store.skips.some(x=>x.reason==='PILOT_DEPTH'));continue;
+  }
+  assert.equal(st.entered,1,JSON.stringify(ex.store.skips));
+  const p=ex.store.open[0];
+  assert.ok(p.leverage<=5&&p.ladder.reserveMarginUSD<=50);
+  assert.ok(v.calls.some(o=>o.timeInForce==='IOC'&&Number(o.price)<=ENTRY*1.001));
+  assert.ok(!v.calls.some(o=>o.type==='MARKET'));
+  assert.ok(p.hardStopOrderId);
+  ex.store.closed.push({symbol:'OTHERUSDT',closedAt:T0,netUSD:-19.8});
+  v.setMark(nextAddMark(p));
+  await ex.reconcile();
+  assert.ok(ex.store.pilotDay.stopped,JSON.stringify(ex.store.pilotDay));
+  assert.equal(addOrders(v).length,0);
+  assert.equal(ex.armed,false);
+  assert.throws(()=>ex.arm(),/PILOT_STOP/);
+  assert.ok(p.hardStopOrderId);
+ }
+});
+
+test('pilot with unavailable BTC input cannot send a fresh order',async()=>{
+ const {pilotConfig}=await import('../gate_pilot.mjs');
+ const {scalpGateExecConfig,gateLiveRunConfig}=await import('../gateio_scalp_adapter.mjs');
+ const base=gateLiveRunConfig(scalpGateExecConfig({SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,SCALP_ZONE_SIGNALS:'off'}));
+ const v=fakeVenue(),ex=makeExec({v});
+ ex.config=pilotConfig(base,{SCALP_GATE_PILOT:'C-3',SCALP_GATE_PILOT_CAP_USD:'1000'});
+ const s=await ex.scan(T0);
+ assert.equal(s.entered,0);assert.equal(v.calls.length,0);
+ assert.ok(ex.store.skips.some(x=>x.reason==='PILOT_UNVERIFIED'));
+});
