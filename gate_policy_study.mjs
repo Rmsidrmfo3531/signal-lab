@@ -69,6 +69,7 @@ export function policyBatch(config,window,cases,which){
  return {feed(tapes){for(const {g,source} of jobs)g.next(tapes[source])},
   finish(){return jobs.map(({g,id,test})=>{
    const run=g.next(null).value;
-   return {id,test,...sweepMetrics(run),fourthWaits:run.adds.FOURTH||0,spacingCapped:run.diag.spacingCapped||0};
+   return {id,test,...sweepMetrics(run),firstStops:run.diag.firstStop||0,firstWaits:run.adds.FIRST_WAIT||0,
+    driftSkips:run.skips.ENTRY_DRIFT||0,noReference:run.skips.NO_REFERENCE||0,fourthWaits:run.adds.FOURTH||0,spacingCapped:run.diag.spacingCapped||0};
   })}};
 }

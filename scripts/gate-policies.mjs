@@ -8,9 +8,10 @@ import {KRW_PER_USDT} from '../gate_paper_sweep.mjs';
 import {restoreTape} from '../gate_kst_study.mjs';
 import {matchedMinuteTape} from '../history_study.mjs';
 import {selectSlots,CAPITAL} from '../gate_slot_study.mjs';
-import {trialCases} from '../gate_strategy_variants.mjs';
+import {trialCases,defenseCases} from '../gate_strategy_variants.mjs';
 import {policyCases,policyBatch,scenarios} from '../gate_policy_study.mjs';
 
+const defense=process.argv[3]==='--defense';
 const trial=process.argv[3]==='--strategies';
 const dir=process.argv[2],cache=path.dirname(dir),source=path.join(cache,'kst-study-v1');
 const file=name=>path.join(dir,name);
@@ -27,7 +28,7 @@ async function run(){
  const {config,window:w}=prior;
  if(prior.version!==HISTORY_VERSION||prior.venue!=='GATEIO'||w.to-w.from!==365*DAY||
     config.minScore!==70||!config.quoteDay||!config.blockBShort)throw Error('POLICY_INPUT');
- const cases=trial?trialCases():policyCases(),report=readCache(file('study.json'))??{version:HISTORY_VERSION,schema:2,
+ const cases=defense?defenseCases():trial?trialCases():policyCases(),report=readCache(file('study.json'))??{version:HISTORY_VERSION,schema:2,
   venue:prior.fixtureOnly?'FIXTURE':'GATEIO',window:w,config,capital:CAPITAL,krwPerUsdt:KRW_PER_USDT,
   scenarios,cases,coverage:{},rows:[],complete:false};
  if(report.window.from!==w.from||report.window.to!==w.to||JSON.stringify(report.cases)!==JSON.stringify(cases)||
@@ -59,7 +60,7 @@ async function run(){
  }
  report.complete=true;
  saveCache(file('study.json'),report);
- return {coverage:report.coverage,cases:cases.length,runs:report.rows.length,report:trial?'scalp-gate/strategy-study.json':'scalp-gate/policy-study.json'};
+ return {coverage:report.coverage,cases:cases.length,runs:report.rows.length,report:defense?'scalp-gate/defense-study.json':trial?'scalp-gate/strategy-study.json':'scalp-gate/policy-study.json'};
 }
 try{saveCache(file('result.json'),await run())}
 catch(e){

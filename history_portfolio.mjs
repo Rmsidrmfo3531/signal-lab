@@ -106,7 +106,9 @@ function configureExit(p,c){
  const {qty,avg,d,lev,asset}=p;
  const full=p.step===p.units.length&&p.step>1;
  const line=full?(c.fullStepFinalLineRoePct||c.finalLineRoePct):c.finalLineRoePct;
- p.stop=avg*(1-d*line/(100*lev));
+ // Replaced after the first actual add. No change to spacing or reserved size.
+ const guard=p.step===1&&c.firstStopRoe>0?Math.min(line,c.firstStopRoe):line;
+ p.stop=avg*(1-d*guard/(100*lev));
  const stage=c.stageExits?.[p.step-1];
  p.partialPct=stage?.partialPct??c.partialPct;
  if(stage)p.trail=stage.trailPct;
@@ -128,6 +130,7 @@ function levelAt(p,c,t){
 }
 function touches(s,d,x){return d*(s-x)<=0}
 function guardedAdd(p,c,t,j,ms){
+ if(c.firstWaitMin&&p.step===1&&t<p.at+c.firstWaitMin*60000)return 'FIRST_WAIT';
  const market=p.market.parent??p.market;
  j=Math.floor((t-market.start)/BAR);
  // Only the previously closed 5m candle can confirm a fourth order. Require it
@@ -236,7 +239,9 @@ export function* historyStream(base,variant={},options={}){
   configureExit(p,c);
  }
  function sell(p,q,ref,t,why,limit=false){
-  const price=slip(ref,-p.d,limit?0:c.slipBps,p.asset.tick);
+  const firstStop=p.step===1&&!p.runner&&['STOP','STOP_GAP'].includes(why);
+  if(firstStop)count(diag,'firstStop');
+  const price=slip(ref,-p.d,limit?0:c.slipBps+(firstStop?c.firstStopExtraBps||0:0),p.asset.tick);
   const cost=q*price*(limit&&c.limitFeeBps!=null?c.limitFeeBps/10000:p.feeRate),gain=p.d*(price-p.avg)*q;
   cash+=gain-cost;fees+=cost;p.cost+=cost;p.gross+=gain;p.qty-=q;
   if(options.fills)p.fills.push([t,price,-q,why]);
@@ -290,6 +295,13 @@ export function* historyStream(base,variant={},options={}){
   if(c.totalRiskPct&&risk.committed+b.risk>dayStart*c.totalRiskPct/100)return 'RISK';
   if(c.budgetPct&&risk.budget+b.risk>dayStart*c.budgetPct/100)return 'BUDGET';
   const asset=m.asset,ref=m.o[j],entry=slip(ref,d,c.entrySlipBps??c.slipBps,asset.tick);
+  // A signal-to-open drift screen, before entry costs. Not an IOC fill model.
+  // Minute samples start at the entry, so use the parent signal close.
+  if(c.entryDriftBps){
+   const parent=m.parent??m,ix=(s.at-parent.start)/BAR,prior=parent.c[ix-1];
+   if(!(prior>0))return 'NO_REFERENCE';
+   if(d*(ref/prior-1)*10000>c.entryDriftBps+1e-8)return 'ENTRY_DRIFT';
+  }
   if(c.turnShare&&!(s.turnover>0&&b.total*s.lev<=s.turnover*c.turnShare))return 'IMPACT';
   const q=stepQuantity(b.unit*b.units[0],s.lev,entry,asset);
   if(!q||q*entry/s.lev>room+1e-8)return 'MIN_ORDER';
