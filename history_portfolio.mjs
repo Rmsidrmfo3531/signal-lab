@@ -209,6 +209,10 @@ export function* historyStream(base,variant={},options={}){
   day.peak=Math.max(day.peak,equity);day.dd=Math.min(day.dd,100*(equity/day.peak-1));
   if(!c.paperDayStop&&c.dailyRealizedLossPct>0&&cash-startCash<=-dayStart*c.dailyRealizedLossPct/100){hard=true;day.hard=true}
   if(c.dayLimit&&equity-dayStart<=-dayStart*c.dayLimit/100){hard=true;day.hard=true}
+  if(c.combinedPausePct){
+   soft=equity-dayStart<=-dayStart*c.combinedPausePct/100;
+   if(soft)day.soft=true;
+  }
   if(c.softPct){
    let negative=0;for(const p of active)negative+=Math.min(0,unreal(p));
    if(negative<=-dayStart*c.softPct/100){soft=true;day.soft=true}
@@ -424,7 +428,7 @@ export function* historyStream(base,variant={},options={}){
    const why=open(candidates[edge++],t);
    if(why)count(skips,why);else mark(t);
   }
-  const gate=active.length&&c.gateAdds?((hard||soft)?'DAY_PAUSE':
+  const gate=c.gateAddsHard&&hard?'DAY_PAUSE':active.length&&c.gateAdds?((hard||soft)?'DAY_PAUSE':
    c.budgetPct&&dailyRisk().budget>dayStart*c.budgetPct/100?'BUDGET':null):null;
   if(active.length){
    for(const p of active.slice())step(p,t,gate);
