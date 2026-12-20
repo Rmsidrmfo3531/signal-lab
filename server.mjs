@@ -535,11 +535,24 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    const scanner=scalpGateExec.armed?scalpGateExec:paperScanner;
    if(gateKlineStream?.enabled&&scanner?.universe?.length)gateKlineStream.setContracts(scanner.universe.map(u=>u.symbol));
   }catch{}};
+  let firstPaperScan=true,firstObservation=true;
   const scanGatePaper=async()=>{
    const now=Date.now(),bucket=Math.floor(now/300000);
    if(!paperScanner||scalpGateExec.armed||scalpGateExec.scanning||scalpGateExec.lastScanBucket===bucket||
       updateGate.updating||updateGate.paused||now-bucket*300000>90000)return;
-   try{await paperScanner.scanDue(now)}catch{scannerError='SCAN_FAILED'}
+   try{
+    const scan=await paperScanner.scanDue(now);
+    if(!scan)return;
+    if(scannerError==='SCAN_FAILED')scannerError=null;
+    const sample=firstObservation&&paperQuality?.revision>0;
+    if(firstPaperScan||sample){
+     firstPaperScan=false;
+     if(sample)firstObservation=false;
+     // Use the normal private report path, once per milestone after startup.
+     reportsDirty=true;
+     if(reportsHour&&!reportsBusy)void uploadReport();
+    }
+   }catch{scannerError='SCAN_FAILED'}
   };
   setInterval(()=>{syncGateKlineSubs();void scalpGateExec.tick().catch(e=>console.error('[SCALP:GATE]',e.message));void scanGatePaper()},5000).unref?.();
   if(ALIGNED_SCHEDULE)scheduleAligned(()=>scalpGateExec.armed?scalpGateExec.scanDue().catch(e=>console.error('[SCALP:GATE]',e.message)):scanGatePaper(),{periodMs:5*60000,offsetMs:SCALP_GATE_EXEC.scanDelayMs+300});
@@ -1554,6 +1567,7 @@ if(strategyEnabled){
     zoneCandles:(s,i,l)=>market.klines(s,i,l),
     whaleZones:(s,o)=>whaleTradeStore.peekSnapshot(s,o),
     orderflow:s=>{
+     if(!scalpGateExec.armed)return gatePaper.addInputs.orderflow(s);
      const at=Date.now(),last=gateFlow?.state.rows.findLast(x=>x.symbol===s&&x.at<=at&&at-x.at<=30000&&x.cvd!=null);
      return last?{ok:true,cvd:{lastDeltaNorm:last.cvd}}:null;
     }

@@ -3126,7 +3126,10 @@ export class ScalpExecutor{
    ...(ctx.recheckedAt?{recheckedAt:ctx.recheckedAt}:{}),...(ctx.wyckoff?{wyckoff:ctx.wyckoff,vsa:ctx.vsa,aiLens:ctx.aiLens}:{}),
    // 지연 계측 (user 2026-12-08, record only): stage times of this candidate (scalp_journal.mjs SCALP_LATENCY_STAGES).
    ...(ctx.latency&&typeof ctx.latency==='object'?{latency:ctx.latency}:{})};
-  if(this.signalsFile)appendJsonl(signalsPath(this.signalsFile,ctx.at||this.now()),line,{maxBytes:SIGNALS_MAX_BYTES});else this.signalsMem=[...(this.signalsMem||[]),line].slice(-500);
+  if(this.signalsFile){
+   const saved=appendJsonl(signalsPath(this.signalsFile,ctx.at||this.now()),line,{maxBytes:SIGNALS_MAX_BYTES});
+   if(!saved&&this.#paperOnly)throw Error('SIGNAL_WRITE_FAILED');
+  }else this.signalsMem=[...(this.signalsMem||[]),line].slice(-500);
  }
  /** Closed trades whose result is final (settled by the venue, or no more settle tries) go to the journal. */
  #flushJournal(){
