@@ -540,7 +540,7 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    // positions opened by hand on the Gate.io real account, recorded with a 수동 tag and settled from the account book.
    // Read-only (no orders); it reads the position list every 5 s unless another reader (the trailing) just did.
    gateManualLedger=new GateManualLedger({directory:storage.dir,resetAt:SCALP_GATE_EXEC.historyResetAt??null,incomeRows:(since,now)=>gateIncomeRows(gateTrade,{since,now}),
-    scalpRecords:()=>[...(scalpGateExec.store.open||[]),...(scalpGateExec.store.closed||[]).slice(-300)],log:(...a)=>console.log(...a)});
+    scalpRecords:()=>[...(scalpGateExec.store.open||[]),...(scalpGateExec.store.closed||[]).slice(-300)],scalpReserved:()=>scalpGateExec.reservedDirections,log:(...a)=>console.log(...a)});
    let gateManualBusy=false,gateManualSettleAt=0,gateManualLastError=null;
    setInterval(async()=>{
     if(gateManualBusy)return;gateManualBusy=true;

@@ -11,9 +11,9 @@ import {gateManualTradesHTML} from '../public/gate_ui.js';
 const T0=Date.UTC(2026,11,11,7,0,0);
 const row=(symbol,direction,size,extra={})=>({symbol,venueSymbol:symbol.replace(/USDT$/,'-USDT'),direction,size,avg:100,mark:101,leverage:10,positionSide:'BOTH',origin:'manual',...extra});
 const dir=()=>fs.mkdtempSync(path.join(os.tmpdir(),'gate-manual-'));
-function ledger({income=[],scalp=[],clock={t:T0},directory=null}={}){
+function ledger({income=[],scalp=[],reserved=new Map(),clock={t:T0},directory=null}={}){
  const calls=[];
- const l=new GateManualLedger({directory,now:()=>clock.t,scalpRecords:()=>scalp,
+ const l=new GateManualLedger({directory,now:()=>clock.t,scalpRecords:()=>scalp,scalpReserved:()=>reserved,
   incomeRows:async(since,now)=>{calls.push({since,now});return income.filter(r=>r.time>=since&&r.time<=now)}});
  return {l,calls,clock};
 }
@@ -56,7 +56,7 @@ test('the same read time twice counts once; a blip of one missing read does not 
 });
 
 test('positions open at the first read are adopted at once; scalp-tagged rows are never recorded',()=>{
- const {l}=ledger();
+ const {l}=ledger({scalp:[{symbol:'XRPUSDT',direction:'LONG',openedAt:T0-60000}]});
  l.observe([row('BTCUSDT','LONG',1),row('XRPUSDT','LONG',50,{origin:'scalp'})],T0);
  const open=l.status().open;
  assert.equal(open.length,1);assert.equal(open[0].symbol,'BTCUSDT');assert.equal(open[0].adoptedAtStart,true);
@@ -87,9 +87,11 @@ test('the Gate scalp traded the coin in the window: MIXED_WITH_SCALP with the es
 });
 
 test('a record whose coin the scalp takes is frozen and closes as MIXED_WITH_SCALP',async()=>{
- const {l,clock}=ledger();
+ const scalp=[];
+ const {l,clock}=ledger({scalp});
  l.observe([],T0);
  l.observe([row('ETHUSDT','SHORT',1)],T0+5000);l.observe([row('ETHUSDT','SHORT',1)],T0+10000);
+ scalp.push({symbol:'ETHUSDT',direction:'SHORT',openedAt:T0+14000});
  l.observe([row('ETHUSDT','SHORT',3,{origin:'scalp'})],T0+15000);
  l.observe([row('ETHUSDT','SHORT',3,{origin:'scalp'})],T0+20000);
  assert.equal(l.status().open[0].size,1,'frozen at the manual size');
@@ -166,4 +168,46 @@ test('page: 수동 tag, stats, source labels; nothing when the ledger is not set
  assert.match(gateManualTradesHTML({ok:true,open:[],closed:[],settled:0}),/아직 종료된 수동 매매가 없습니다/);
  const page=fs.readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
  assert.match(page,/id="gateManualTrades"/);
+});
+
+// ENAUSDT 2026-12-20 (Sung "Ena는 수동으로만 진행했는데 왜 단타까지 포함이 되는지 의문"): the scalp checked an ENA short for a few
+// seconds (reserved, then MANUAL_FIRST); the position read tagged the manual long 'scalp' and the record froze.
+test('a scalp reservation alone never freezes a manual record; a wrongly frozen one is unfrozen and re-settled',async()=>{
+ const reserved=new Map(),income=[{symbol:'ENAUSDT',incomeType:'REALIZED_PNL',income:'40',time:T0+200000},{symbol:'ENAUSDT',incomeType:'TRADING_FEE',income:'-1',time:T0+200000}];
+ const {l,clock}=ledger({reserved,income});
+ l.observe([],T0);
+ l.observe([row('ENAUSDT','LONG',100)],T0+5000);l.observe([row('ENAUSDT','LONG',100)],T0+10000);
+ reserved.set('ENAUSDT','SHORT');
+ l.observe([row('ENAUSDT','LONG',100,{origin:'scalp',mark:120})],T0+15000);
+ reserved.delete('ENAUSDT');
+ const p=l.status().open[0];
+ assert.equal(p.mergedIntoScalp,undefined,'not frozen');assert.equal(p.mark,120,'still tracked');
+ // a new coin and side the scalp is entering right now is the scalp's, not a new manual record
+ reserved.set('SOLUSDT','LONG');
+ l.observe([row('ENAUSDT','LONG',100),row('SOLUSDT','LONG',5,{origin:'scalp'})],T0+20000);
+ l.observe([row('ENAUSDT','LONG',100),row('SOLUSDT','LONG',5,{origin:'scalp'})],T0+25000);
+ assert.equal(l.status().open.length,1);
+ l.observe([],T0+190000);l.observe([],T0+195000);
+ clock.t=T0+260000;await l.settle();
+ const x=l.status().closed[0];assert.equal(x.netSource,'EXCHANGE');assert.equal(x.netUSD,39);
+});
+
+test('records frozen by a reservation before the fix are checked again and settled from the account book',async()=>{
+ const d=dir(),file=path.join(d,GATE_MANUAL_LEDGER_FILE);
+ const frozen={id:'ENAUSDT|LONG|1',key:'ENAUSDT|LONG',origin:'manual',symbol:'ENAUSDT',direction:'LONG',status:'CLOSED',openedAt:T0,sizeSinceAt:T0,closedAt:T0+100000,
+  size:100,avg:0.13,mergedIntoScalp:T0+50000,estimateUSD:244.77,netUSD:244.77,netSource:'MIXED_WITH_SCALP',settledAt:T0+130000};
+ const other={...frozen,id:'XRPUSDT|LONG|1',key:'XRPUSDT|LONG',symbol:'XRPUSDT',netUSD:5,estimateUSD:5};
+ fs.writeFileSync(file,JSON.stringify({version:1,positions:{},closed:[frozen,other],events:[],claimed:[],since:T0}));
+ const income=[{symbol:'ENAUSDT',incomeType:'REALIZED_PNL',income:'30',time:T0+90000},{symbol:'ENAUSDT',incomeType:'TRADING_FEE',income:'-0.5',time:T0+90000}];
+ const scalp=[{symbol:'XRPUSDT',direction:'SHORT',openedAt:T0+20000,closedAt:T0+40000}];
+ const clock={t:T0+86400000};
+ const {l}=ledger({directory:d,income,scalp,clock});
+ assert.equal(l.hasPending(),true);
+ await l.settle();
+ const byS=Object.fromEntries(l.status().closed.map(x=>[x.symbol,x]));
+ assert.equal(byS.ENAUSDT.netSource,'EXCHANGE');assert.equal(byS.ENAUSDT.netUSD,29.5);assert.equal(byS.ENAUSDT.frozenEstimateUSD,244.77);
+ assert.equal(byS.XRPUSDT.netSource,'MIXED_WITH_SCALP','the scalp really traded XRP: stays mixed');
+ assert.equal(l.hasPending(),false);
+ const again=ledger({directory:d,income,scalp,clock}).l;
+ assert.equal(again.hasPending(),false,'checked once only');
 });

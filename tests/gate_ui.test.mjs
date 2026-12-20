@@ -86,20 +86,20 @@ test('Gate 실계좌 UI mirrors 가상 Gate: summary tiles, day-limit line, gp-s
   settings:{dailyRealizedLossPct:10,ladderSteps:[4,2,4,6],ladderFullStepFinalLineRoePct:60,ladderFullStepMaxHoldHours:3,ladderMaxHoldHours:6,ladderShortSizeMult:0.5}
  };
  const sum=gateSummaryHTML(st,{now});
- const order=['누적 실현 손익','미실현 손익 합계','총 손익','오늘 매매','거래','승률','PF','건당 평균 손익','일 평균 손익','시작 잔고','현재 잔고','진입 크기 기준','원화 환율 (실시간)','최대 낙폭'].map(t=>sum.indexOf(t));
- assert.ok(order.every((x,i)=>x>=0&&(i===0||x>order[i-1])),'summary tile order matches virtual Gate (14 tiles): '+order.join());
- assert.match(sum,/\+\$18\.00<\/strong><small>\+₩25,200<\/small>/);
+ const order=['누적 실현 손익','미실현 손익 합계','총 손익','단타 손익 (실현)','수동 손익 (실현)','오늘 단타 매매','단타 거래','단타 승률','단타 PF','단타 건당 평균 손익','단타 일 평균 손익','시작 잔고','현재 잔고','진입 크기 기준','원화 환율 (실시간)','단타 최대 낙폭'].map(t=>sum.indexOf(t));
+ assert.ok(order.every((x,i)=>x>=0&&(i===0||x>order[i-1])),'summary tile order (16 tiles, 단타+수동 first): '+order.join());
+ assert.match(sum,/\+\$18\.00<\/strong><small>\+₩25,200 · 단타 \+\$18\.00 · 수동 —<\/small>/);
  assert.match(sum,/\+\$1\.45/);
  assert.match(sum,/\+\$19\.45<\/strong><small>\+₩27,230 · \+63\.46%<\/small>/);
  assert.match(sum,/2승 1패/);
  assert.match(sum,/91\.7%/);
  assert.match(sum,/2\.45/);
- assert.match(sum,/<span>건당 평균 손익<\/span><strong class="paper-profit">\+\$1\.50<\/strong><small>\+₩2,100 · 익절 \+\$2\.00 · 손절 −\$4\.00<\/small>/);
- assert.match(sum,/<span>일 평균 손익<\/span><strong class="paper-profit">\+\$4\.50<\/strong><small>\+₩6,300 · 4일 기준<\/small>/);
+ assert.match(sum,/<span>단타 건당 평균 손익<\/span><strong class="paper-profit">\+\$1\.50<\/strong><small>\+₩2,100 · 익절 \+\$2\.00 · 손절 −\$4\.00<\/small>/);
+ assert.match(sum,/<span>단타 일 평균 손익<\/span><strong class="paper-profit">\+\$4\.50<\/strong><small>\+₩6,300 · 4일 기준<\/small>/);
  assert.match(sum,/<span>시작 잔고<\/span><strong>\$30\.65<\/strong><small>₩42,910 · 현재 잔고 − 총 손익 기준<\/small>/);
  assert.match(sum,/<span>현재 잔고 \(실계좌\)<\/span><strong>\$50\.10<\/strong><small>₩70,140 · 사용 가능 \$45\.00<\/small>/);
  assert.match(sum,/<span>원화 환율 \(실시간\)<\/span><strong>1,400원<\/strong><small>1달러 1,400원 · yahoo · 12-17 05:55 기준<\/small>/);
- assert.match(sum,/<span>최대 낙폭<\/span><strong class="paper-loss">-7\.60%<\/strong><small>−\$4\.00<\/small>/);
+ assert.match(sum,/<span>단타 최대 낙폭<\/span><strong class="paper-loss">-7\.60%<\/strong><small>−\$4\.00<\/small>/);
  assert.match(gateSummaryHTML({configured:false,mode:'OFF'}),/꺼짐/);
 
  const lim=gateLimitLineHTML(st,{now});

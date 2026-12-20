@@ -33,10 +33,15 @@ const SETTLED=new Set(['EXCHANGE']);
 
 export class GateManualLedger{
  /** incomeRows(since, now) -> account-book rows in the BingX income shape ({symbol, incomeType, income, time});
-  * scalpRecords() -> the Gate scalp's open and closed trades ({symbol, openedAt, closedAt}). */
- constructor({directory=null,fileName=GATE_MANUAL_LEDGER_FILE,incomeRows=null,scalpRecords=()=>[],now=()=>Date.now(),log=()=>{},
+  * scalpRecords() -> the Gate scalp's open and closed trades ({symbol, openedAt, closedAt});
+  * scalpReserved() -> Map symbol -> direction of the entries the Gate scalp is checking right now (scalp_executor
+  * reservedDirections). A row the position read tags 'scalp' only counts as the scalp's when the scalp holds that coin
+  * and side, or, for a coin and side with no manual record yet, is entering it: a reservation alone (the scalp looking at a
+  * coin for a few seconds, then MANUAL_FIRST) never freezes a manual record (ENAUSDT 2026-12-20, Sung "Ena는 수동으로만
+  * 진행했는데 왜 단타까지 포함이 되는지 의문"). */
+ constructor({directory=null,fileName=GATE_MANUAL_LEDGER_FILE,incomeRows=null,scalpRecords=()=>[],scalpReserved=()=>null,now=()=>Date.now(),log=()=>{},
   feeRate=0.0005,openReads=2,closeReads=2,settleDelayMs=20000,settleDeadlineMs=5*60000,preMs=60000,postMs=120000,resetAt=null}={}){
-  Object.assign(this,{incomeRows,scalpRecords,now,log,feeRate,openReads,closeReads,settleDelayMs,settleDeadlineMs,preMs,postMs,resetAt});
+  Object.assign(this,{incomeRows,scalpRecords,scalpReserved,now,log,feeRate,openReads,closeReads,settleDelayMs,settleDeadlineMs,preMs,postMs,resetAt});
   this.file=directory?path.join(directory,fileName):null;
   let saved=null;
   // An unreadable file stops the ledger from writing (the old records are left on disk as they are), never the server.
@@ -45,6 +50,9 @@ export class GateManualLedger{
    events:Array.isArray(saved?.events)?saved.events:[],claimed:Array.isArray(saved?.claimed)?saved.claimed:[],since:Number.isFinite(saved?.since)?saved.since:now(),
    resetAt:Number.isFinite(saved?.resetAt)?saved.resetAt:null};
   this.lastReadAt=0;this.started=false;this.candidates=new Map();this.settling=null;
+  // Records closed as MIXED_WITH_SCALP only because a reservation froze them: checked again against the scalp's own
+  // trades at the next settle and, when the scalp never traded the coin in that window, settled from the account book.
+  for(const x of this.store.closed)if(x?.netSource==='MIXED_WITH_SCALP'&&x.mergedIntoScalp&&!x.mixRecheckedAt)x.mixRecheck=true;
   if(Number.isFinite(resetAt)&&resetAt>0&&this.store.resetAt!==resetAt){
    const keepClosed=x=>(Number(x?.openedAt??x?.closedAt)||0)>=resetAt;
    this.store.closed=this.store.closed.filter(keepClosed);
@@ -62,17 +70,24 @@ export class GateManualLedger{
  }
  #event(type,detail={}){this.store.events.push({type,at:this.now(),...detail});this.log(`[GATE_MANUAL] ${type} ${detail.symbol||''}`.trim())}
  #scalpList(){try{const l=this.scalpRecords();return Array.isArray(l)?l.filter(Boolean):[]}catch{return []}}
+ /** Keys (symbol|direction) the scalp holds now: its open records. */
+ #scalpOpenKeys(){const k=new Set();for(const c of this.#scalpList())if(c.closedAt==null&&c.symbol&&c.direction){k.add(keyOf(c.symbol,c.direction));if(c.venueSymbol)k.add(keyOf(c.venueSymbol,c.direction))}return k}
+ #reserved(){try{const m=this.scalpReserved?.();return m instanceof Map?m:new Map()}catch{return new Map()}}
 
  /** One Gate.io position read: rows ({symbol, venueSymbol, direction, size, avg, mark, leverage, positionSide, origin})
   * and the time it was read. A read already seen (the same time or older) is ignored, so "2 reads" are 2 distinct reads. */
  observe(rows,at=this.now()){
   if(!Array.isArray(rows)||!(num(at)>this.lastReadAt))return false;
   this.lastReadAt=at;const first=!this.started;this.started=true;let changed=false;
-  const manual=new Map(),scalp=new Set();
+  const manual=new Map(),scalp=new Set(),held=this.#scalpOpenKeys(),reserved=this.#reserved();
   for(const r of rows){
    if(!r?.symbol||!['LONG','SHORT'].includes(r.direction)||!(num(r.size)>0))continue;
-   if(r.origin==='scalp'){scalp.add(keyOf(r.symbol,r.direction));continue}
-   manual.set(keyOf(r.symbol,r.direction),r);
+   const key=keyOf(r.symbol,r.direction);
+   if(r.origin==='scalp'){
+    const entering=!this.store.positions[key]&&[r.symbol,r.venueSymbol].some(sym=>sym&&reserved.get(sym)===r.direction);
+    if(held.has(key)||entering){scalp.add(key);continue}
+   }
+   manual.set(key,r);
   }
   for(const [key,p] of Object.entries(this.store.positions)){
    const row=manual.get(key);
@@ -85,7 +100,11 @@ export class GateManualLedger{
    p.lastSeenAt=at;
    // The Gate scalp took the same coin: the position is shared from here on, frozen at its manual size.
    if(!row){if(!p.mergedIntoScalp){p.mergedIntoScalp=at;this.#event('MANUAL_MERGED_INTO_SCALP',{symbol:p.symbol,direction:p.direction,size:p.size});changed=true}continue}
-   if(p.mergedIntoScalp)continue;
+   if(p.mergedIntoScalp){
+    // Frozen by mistake (the scalp never held this coin and side): back to a plain manual record.
+    if(held.has(key))continue;
+    this.#event('MANUAL_UNMERGED',{symbol:p.symbol,direction:p.direction,since:p.mergedIntoScalp});delete p.mergedIntoScalp;changed=true;
+   }
    changed=this.#track(p,row,at)||changed;
   }
   for(const [key,row] of manual){
@@ -159,8 +178,19 @@ export class GateManualLedger{
   this.settling=this.#settleAll().catch(e=>{this.log(`[GATE_MANUAL] settle ${e?.code||e?.message||e}`)}).finally(()=>{this.settling=null});
   return this.settling;
  }
- hasPending(){return this.store.closed.some(x=>x.netSource==='PENDING')}
+ hasPending(){return this.store.closed.some(x=>x.netSource==='PENDING'||x.mixRecheck)}
  async #settleAll(){
+  let rechecked=false;
+  for(const x of this.store.closed){
+   if(!x.mixRecheck)continue;
+   delete x.mixRecheck;x.mixRecheckedAt=this.now();rechecked=true;
+   const {start}=this.#window(x,this.now()),live=(a0,a1,b0,b1)=>a0<=b1&&b0<=a1;
+   const scalpTraded=this.#scalpList().some(c=>c.symbol===x.symbol&&num(c.openedAt)!=null&&live(c.openedAt,num(c.closedAt)??Infinity,start,x.closedAt));
+   if(scalpTraded)continue;
+   this.#event('MANUAL_MIX_RECHECK',{symbol:x.symbol,direction:x.direction,from:x.netSource,estimateUSD:x.netUSD});
+   x.frozenEstimateUSD=x.netUSD;delete x.mergedIntoScalp;x.netSource='PENDING';x.netUSD=null;
+  }
+  if(rechecked)this.#save();
   const now=this.now(),todo=this.store.closed.filter(x=>x.netSource==='PENDING'&&now>=x.closedAt+this.settleDelayMs).sort((a,b)=>a.closedAt-b.closedAt);
   let changed=false;
   for(const x of todo)if(await this.#settleOne(x,now))changed=true;
