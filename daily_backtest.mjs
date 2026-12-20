@@ -524,7 +524,9 @@ export function ladderReplayStepper(sig,bars,opts={}){
  // slipBps (long study part 7 only, unset everywhere else): every market fill — the entry, each add and each exit but the TP
  // limit (TP and the partial TP) — that many basis points worse than the replayed price, as measured on the real account.
  const slip=pos(cfg.slipBps)?cfg.slipBps/1e4:0;
- const e0=entry*(1+dir*slip);
+ // entrySlipBps (long study part 8 only): the entry's own slippage (0 = a limit filled at the signal price), the rest at slipBps.
+ const slipE=Number.isFinite(Number(cfg.entrySlipBps))&&cfg.entrySlipBps!==null&&Number(cfg.entrySlipBps)>=0?Number(cfg.entrySlipBps)/1e4:slip;
+ const e0=entry*(1+dir*slipE);
  let qty=steps[0]*unitM*lev/e0,avg=e0,lastFill=e0,filled=1,margin=steps[0]*unitM;
  let feeUSD=e0*qty*fee,fundingUSD=0,realized=0,runner=null,delays=0,stopped=null;
  let fills=[{t:at,px:entry}];
