@@ -1002,7 +1002,7 @@ function haltAllTrading(reason='MANUAL'){
   onDone:()=>{try{reportsDirty=true}catch{}},
   log:(...a)=>console.log('[LONG_STUDY]',...a),
  });
- const studyTick=()=>{try{if(gateSlotStudy?.child||gatePolicyStudy?.child||gateStrategyStudy?.child||gateDefenseStudy?.child)return;const r=longStudy.tick();if(r.started)reportsDirty=true}catch(e){console.warn('[LONG_STUDY]',e?.message||'ERROR')}};
+ const studyTick=()=>{try{if(gateSlotStudy?.child||gatePolicyStudy?.child||gateStrategyStudy?.child||gateDefenseStudy?.child||gateComboStudy?.child)return;const r=longStudy.tick();if(r.started)reportsDirty=true}catch(e){console.warn('[LONG_STUDY]',e?.message||'ERROR')}};
  setTimeout(studyTick,8*60_000).unref?.();
  setInterval(studyTick,60_000).unref?.();
  process.once('exit',()=>{try{longStudy?.stop()}catch{}});
@@ -1692,7 +1692,7 @@ if(BTC_FOLLOW_CFG.enabled){
  }catch(e){console.warn('[BTC_FOLLOW] init',e?.message)}
 }
 const btcFollowSnapshot=()=>btcFollowPaper?btcFollowPaper.status():{ok:false,enabled:BTC_FOLLOW_CFG.enabled,reason:BTC_FOLLOW_CFG.enabled?'INIT_FAILED':'BTC_FOLLOW_PAPER_OFF'};
-let gateHistory=null,gatePaperSweep=null,gateKstStudy=null,gateSlotStudy=null,gatePolicyStudy=null,gateStrategyStudy=null,gateDefenseStudy=null;
+let gateHistory=null,gatePaperSweep=null,gateKstStudy=null,gateSlotStudy=null,gatePolicyStudy=null,gateStrategyStudy=null,gateDefenseStudy=null,gateComboStudy=null;
 /** The multi-year study still has work to do: on, not done, not given up after its tries. */
 function longStudyPending(){try{return studyStillPending(longStudy?.status?.())}catch{return false}}
 if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
@@ -1734,46 +1734,31 @@ if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
    },
   });
   // Same local price cache as the slots study, separate, opt-out research ledger.
-  if(gateSlotStudy&&process.env.GATE_POLICY_STUDY!=='off')gatePolicyStudy=new GateHistoryJob({
-   directory:storage.dir,policyStudy:true,script:path.join(__dirname,'scripts','gate-policies.mjs'),
-   busy:()=>gateSlotStudy.state.status!=='DONE'||Boolean(gateSlotStudy.child)||Boolean(gateKstStudy.child)||
-    longBacktest?.status?.().status==='RUNNING'||Boolean(longStudy?.child)||Boolean(gatePaperSweep.child),
-   onDone:()=>{
-    reportsDirty=true;
-    if(['DONE','FAILED'].includes(gatePolicyStudy.state.status)){
+  const makePolicyJob=kind=>{
+   if(!gateSlotStudy)return null;
+   const job=new GateHistoryJob({
+    directory:storage.dir,[kind]:true,script:path.join(__dirname,'scripts','gate-policies.mjs'),
+    busy:()=>gateSlotStudy.state.status!=='DONE'||Boolean(gateSlotStudy.child||gateKstStudy.child)||
+     longBacktest?.status?.().status==='RUNNING'||Boolean(longStudy?.child||gatePaperSweep.child),
+    onDone:()=>{
+     reportsDirty=true;
+     if(!['DONE','FAILED'].includes(job.state.status))return;
      if(reportsBusy)setTimeout(()=>{reportsDirty=true;void uploadReport()},30_000).unref?.();
      else if(reportsHour)void uploadReport();
     }
-   }
-  });
-  if(gateSlotStudy&&process.env.GATE_STRATEGY_STUDY!=='off')gateStrategyStudy=new GateHistoryJob({
-   directory:storage.dir,strategyStudy:true,script:path.join(__dirname,'scripts','gate-policies.mjs'),
-   busy:()=>gateSlotStudy.state.status!=='DONE'||Boolean(gateSlotStudy.child||gateKstStudy.child||gatePolicyStudy?.child)||
-    longBacktest?.status?.().status==='RUNNING'||Boolean(longStudy?.child||gatePaperSweep.child),
-   onDone:()=>{
-    reportsDirty=true;
-    if(!['DONE','FAILED'].includes(gateStrategyStudy.state.status))return;
-    if(reportsBusy)setTimeout(()=>{reportsDirty=true;void uploadReport()},30_000).unref?.();
-    else if(reportsHour)void uploadReport();
-   }
-  });
-  if(gateSlotStudy&&process.env.GATE_DEFENSE_STUDY!=='off')gateDefenseStudy=new GateHistoryJob({
-   directory:storage.dir,defenseStudy:true,script:path.join(__dirname,'scripts','gate-policies.mjs'),
-   busy:()=>gateSlotStudy.state.status!=='DONE'||Boolean(gateSlotStudy.child||gateKstStudy.child||gatePolicyStudy?.child||gateStrategyStudy?.child)||
-    longBacktest?.status?.().status==='RUNNING'||Boolean(longStudy?.child||gatePaperSweep.child),
-   onDone:()=>{
-    reportsDirty=true;
-    if(!['DONE','FAILED'].includes(gateDefenseStudy.state.status))return;
-    if(reportsBusy)setTimeout(()=>{reportsDirty=true;void uploadReport()},30_000).unref?.();
-    else if(reportsHour)void uploadReport();
-   }
-  });
+   });
+   return job;
+  };
+  if(process.env.GATE_POLICY_STUDY!=='off')gatePolicyStudy=makePolicyJob('policyStudy');
+  if(process.env.GATE_STRATEGY_STUDY!=='off')gateStrategyStudy=makePolicyJob('strategyStudy');
+  if(process.env.GATE_DEFENSE_STUDY!=='off')gateDefenseStudy=makePolicyJob('defenseStudy');
+  if(process.env.GATE_COMBO_STUDY!=='off')gateComboStudy=makePolicyJob('comboStudy');
   // Use an idle startup interval for this bounded local pass. Never pause a running long study.
   // A stuck replay must not hold up that study indefinitely.
   const slotTick=()=>{
    // Keep an active worker in charge of its own pause flag. Retry a failed job after
    // the other study gets a chance to run, without ever launching both at once.
-   const jobs=[gatePolicyStudy,gateStrategyStudy,gateDefenseStudy].filter(Boolean);
+   const jobs=[gatePolicyStudy,gateStrategyStudy,gateDefenseStudy,gateComboStudy].filter(Boolean);
    const worker=gateSlotStudy?.state.status!=='DONE'?gateSlotStudy:
     jobs.find(j=>j.child)??jobs.find(j=>!['DONE','FAILED'].includes(j.state.status))??
     jobs.find(j=>j.state.status==='FAILED'&&j.state.failures<4&&Date.now()>=(j.state.nextTry??0));
@@ -1794,11 +1779,11 @@ if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
    if(gateHistory.tick())reportsDirty=true;
    if(gatePaperSweep.tick())reportsDirty=true;
    slotTick();
-   if(!gateSlotStudy?.child&&!gatePolicyStudy?.child&&!gateStrategyStudy?.child&&!gateDefenseStudy?.child&&gateKstStudy?.tick())reportsDirty=true;
+   if(!gateSlotStudy?.child&&!gatePolicyStudy?.child&&!gateStrategyStudy?.child&&!gateDefenseStudy?.child&&!gateComboStudy?.child&&gateKstStudy?.tick())reportsDirty=true;
   }catch{console.warn('[GATE_HISTORY] unavailable')}};
   setTimeout(historyTick,90_000).unref?.();
   setInterval(historyTick,120_000).unref?.();
-  process.once('exit',()=>{try{gateHistory.stop();gatePaperSweep.stop();gateKstStudy?.stop();gateSlotStudy?.stop();gatePolicyStudy?.stop();gateStrategyStudy?.stop();gateDefenseStudy?.stop()}catch{}});
+  process.once('exit',()=>{try{gateHistory.stop();gatePaperSweep.stop();gateKstStudy?.stop();gateSlotStudy?.stop();gatePolicyStudy?.stop();gateStrategyStudy?.stop();gateDefenseStudy?.stop();gateComboStudy?.stop()}catch{}});
  }
  setTimeout(()=>{void refreshGateReplay()},12000).unref?.();
  setInterval(()=>{void refreshGateReplay()},6*3600000).unref?.();
@@ -1864,20 +1849,14 @@ async function uploadReport(force=false){
     const slots=gateSlotStudy.reportFile();
     if(slots&&gateExport?.files)gateExport.files['scalp-gate/slot-study.json']=slots;
    }
-   if(gateStrategyStudy){
-    report.gateStrategyStudy=gateStrategyStudy.status();
-    const strategies=gateStrategyStudy.reportFile();
-    if(strategies&&gateExport?.files)gateExport.files['scalp-gate/strategy-study.json']=strategies;
-   }
-   if(gateDefenseStudy){
-    report.gateDefenseStudy=gateDefenseStudy.status();
-    const defenses=gateDefenseStudy.reportFile();
-    if(defenses&&gateExport?.files)gateExport.files['scalp-gate/defense-study.json']=defenses;
-   }
-   if(gatePolicyStudy){
-    report.gatePolicyStudy=gatePolicyStudy.status();
-    const policies=gatePolicyStudy.reportFile();
-    if(policies&&gateExport?.files)gateExport.files['scalp-gate/policy-study.json']=policies;
+   for(const [key,job,file] of [
+    ['gateStrategyStudy',gateStrategyStudy,'strategy'],['gateDefenseStudy',gateDefenseStudy,'defense'],
+    ['gatePolicyStudy',gatePolicyStudy,'policy'],['gateComboStudy',gateComboStudy,'combo']
+   ]){
+    if(!job)continue;
+    report[key]=job.status();
+    const data=job.reportFile();
+    if(data&&gateExport?.files)gateExport.files['scalp-gate/'+file+'-study.json']=data;
    }
    const study=gateHistory.reportFile();
    if(study&&gateExport?.files)gateExport.files['scalp-gate/annual-study.json']=study;

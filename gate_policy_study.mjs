@@ -59,17 +59,33 @@ export function policyOptions(change,scenario){
   ...(cap||adaptiveCap?{leverageCap:s=>cap??(!(s.atr>0)?s.lev:s.atr>=6?3:s.atr>=4?5:s.atr>=3?7:8)}:{}),
   ...(atrSize?{signalScale:s=>s.atr>=6?.5:s.atr>=4?.75:1}:{})};
 }
-export function policyBatch(config,window,cases,which){
+// The C study separates closed PnL by deepest filled step. Equity changes
+// over five equal chronological blocks include positions held across breaks.
+function comboDetails(run,legs){
+ if(legs.reduce((n,x)=>n+x.count,0)!==run.sums.n||Math.abs(legs.reduce((v,x)=>v+x.net,0)-run.net)>.0001)
+  throw Error('COMBO_RECONCILE');
+ const blocks=Array.from({length:5},(_,i)=>{
+  const first=run.days[i*73],last=run.days[(i+1)*73-1];
+  return first.start>0?100*(last.close/first.start-1):null;
+ });
+ return {legs,blocks,activeDays:run.days.filter(d=>d.exits>0).length};
+}
+export function policyBatch(config,window,cases,which,{details=false}={}){
  const jobs=[];
  for(const scenario of which)for(const {id,change} of cases){
   const [test,,compound,source]=scenario;
-  const g=historyStream(config,policyOptions(change,scenario),{capital:CAPITAL,compound,summaryOnly:true,until:window.to});
-  g.next();jobs.push({g,source,id,test});
+  const legs=details?Array.from({length:4},()=>({count:0,net:0,loss:0})):null;
+  const onExit=legs?(p,net)=>{
+   const bucket=legs[p.step-1];
+   bucket.count++;bucket.net+=net;bucket.loss+=Math.max(0,-net);
+  }:undefined;
+  const g=historyStream(config,policyOptions(change,scenario),{capital:CAPITAL,compound,summaryOnly:true,until:window.to,onExit});
+  g.next();jobs.push({g,source,id,test,legs});
  }
  return {feed(tapes){for(const {g,source} of jobs)g.next(tapes[source])},
-  finish(){return jobs.map(({g,id,test})=>{
+  finish(){return jobs.map(({g,id,test,legs})=>{
    const run=g.next(null).value;
-   return {id,test,...sweepMetrics(run),firstStops:run.diag.firstStop||0,firstWaits:run.adds.FIRST_WAIT||0,
+   return {id,test,...sweepMetrics(run),...(legs?comboDetails(run,legs):{}),firstStops:run.diag.firstStop||0,firstWaits:run.adds.FIRST_WAIT||0,
     driftSkips:run.skips.ENTRY_DRIFT||0,noReference:run.skips.NO_REFERENCE||0,fourthWaits:run.adds.FOURTH||0,spacingCapped:run.diag.spacingCapped||0};
   })}};
 }

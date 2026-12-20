@@ -39,3 +39,16 @@ export function defenseCases(){
   add('L5',{cap:5}),add('L5stop25',{cap:5,firstStopRoe:25}),
   add('L5wait5stop25',{cap:5,firstWaitMin:5,firstStopRoe:25})];
 }
+
+// Cache-only factorial comparison. The first seven IDs follow the proposed C
+// comparisons. Fill the other two cells before repeating with half a first leg.
+export function comboCases(){
+ const base=trialCases().find(x=>x.id==='C').change;
+ const grid=[[20,0],[10,0],[20,10],[10,10],[15,10],[10,15],[15,15],[15,0],[20,15]];
+ return [false,true].flatMap(half=>grid.map(([maxMarginPct,entryDriftBps],i)=>({
+  id:(i?'C-'+i:'C')+(half?'-H':''),
+  change:{...base,maxMarginPct,...(entryDriftBps?{entryDriftBps}:{}),
+   // Keep the original denominator. Later legs do not absorb the saved margin.
+   ...(half?{steps:[2,2,4,6],unitDivisor:16}:{})}
+ })));
+}
