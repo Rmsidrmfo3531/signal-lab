@@ -10,7 +10,7 @@ import {createGateCapitalFlows,GATE_CAPITAL_FLOWS_SINCE,GATE_CAPITAL_FLOWS_VIEW_
 import {GateManualLedger} from './gate_manual_ledger.mjs';
 import {buildBingxMarketList,REAL_CHART_INTERVALS} from './real_manual_trade.mjs';
 import {ScalpExecutor,scalpLiveExecConfig} from './scalp_executor.mjs';
-import {GateScalpAdapter,scalpGateExecConfig,gateScalpFiles,gateLiveRunConfig} from './gateio_scalp_adapter.mjs';
+import {pauseGateForReview,GateScalpAdapter,scalpGateExecConfig,gateScalpFiles,gateLiveRunConfig} from './gateio_scalp_adapter.mjs';
 import {scalpEventText} from './scalp_telegram.mjs';
 import {scalpReportFiles,scalpLatencyReport} from './scalp_journal.mjs';
 import {randomUUID,randomBytes,timingSafeEqual} from 'node:crypto';
@@ -88,8 +88,8 @@ import {LongStudyJob,studyStillPending} from './long_study.mjs';
 import {GateHistoryJob,slotWatchExpired} from './gate_history.mjs';
 import {gateRiskReplay,eligibleGateSignals} from './gate_risk_replay.mjs';
 import {GatePaperAccount,GATE_PAPER_ACCOUNT_REASONS,GATE_PAPER_COMBO_DEFAULT,fetchKrwPerUsd} from './gate_paper.mjs';
-import {GateStrategyTrial} from './gate_strategy_trial.mjs';
-import {GateSlotPair} from './gate_slot_pair.mjs';
+import {TRIAL_FILE,GateStrategyTrial} from './gate_strategy_trial.mjs';
+import {PAIR_FILE,GateSlotPair} from './gate_slot_pair.mjs';
 import {GateFlowStudy,activeMovers} from './gate_flow_study.mjs';
 import {GateEntryQuality} from './gate_entry_quality.mjs';
 import {GateUniverseShadow} from './gate_universe_shadow.mjs';
@@ -618,6 +618,11 @@ function haltAllTrading(reason='MANUAL'){
  let updateMarker=null;
  const restored=[];
  try{updateMarker=JSON.parse(fs.readFileSync(marker,'utf8'));fs.rmSync(marker,{force:true})}catch{}
+ const ledgerStart=file=>{try{return JSON.parse(fs.readFileSync(path.join(storage.dir,file),'utf8')).startedAt}catch{return null}};
+ if(scalpGateExec&&!scalpGateExec.store.migrations?.gateReviewPause20261220){
+  if(pauseGateForReview(scalpGateExec,ledgerStart(PAIR_FILE),ledgerStart(TRIAL_FILE)))
+   console.log('[SCALP:GATE] 사용자 요청으로 단타 정지 · 수동 재개 전까지 자동 활성화 안 함');
+ }
  if(scalpGateExec&&scalpGateExec.store.autoRearm===true&&!scalpGateExec.store.userPaused&&
   scalpLiveRearmOnBoot({marker:null,now:Date.now(),liveEnabled:SCALP_GATE_EXEC.mode==='LIVE',autoRearm:true,userPaused:false,dailyStopped:scalpGateExec.isDailyStopped(),breakerTripped:false,killSwitch:false})){
   try{scalpGateExec.arm();restored.push(`Gate.io 단타 ●`);console.log(`[SCALP:GATE] ${updateMarker?'업데이트':'재시작'} 후 자동 활성화 (실계좌)`)}catch(e){console.warn('[SCALP:GATE] 복원 안 함:',e.message)}
