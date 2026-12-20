@@ -174,7 +174,7 @@ const feeNote=t=>{
 };
 
 /** 실계좌 손익 요약 타일 (가상 Gate 손익 요약과 같은 14개 구성·순서·원화 환산). */
-export function gateSummaryHTML(s,{now=Date.now(),flows=null}={}){
+export function gateSummaryHTML(s,{now=Date.now(),flows=null,manual=null}={}){
  if(!s)return '<p class="empty-small">Gate.io 단타 상태를 불러오는 중입니다.</p>';
  if(!s.configured||s.mode!=='LIVE'){
   return `<div><span>Gate 단타</span><strong>꺼짐</strong><small>${esc(REFUSED_KO[s.refused]||'SCALP_GATE_MODE=LIVE 필요')}</small></div>`;
@@ -183,7 +183,15 @@ export function gateSummaryHTML(s,{now=Date.now(),flows=null}={}){
  const realized=fin(st.netUSD)?Number(st.netUSD):0;
  const uVals=open.map(p=>fin(p?.details?.unrealized?.usd)?Number(p.details.unrealized.usd):fin(p?.unrealized)?Number(p.unrealized):null).filter(v=>v!==null);
  const unreal=uVals.length?uVals.reduce((a,b)=>a+b,0):open.length?null:0;
- const totalPnl=unreal!==null?realized+unreal:null;
+ // 수동 (Sung 2026-12-20 "맨위에는 단타만이 아닌 수동도 포함된 손익으로 변경", "단타 손익, 수동 손익은 따로 분리"): the manual
+ // ledger's closes and open positions (gate_manual_ledger.mjs, display only). The 단타 tiles below stay the scalp's own.
+ const mm=manual&&manual.ok!==false?manual:null;
+ const mClosedNet=fin(mm?.netUSD)?Number(mm.netUSD):0,mSettled=Number(mm?.settled)||0,mWins=Number(mm?.wins)||0;
+ const mOpen=Array.isArray(mm?.open)?mm.open.filter(Boolean):[];
+ const mUVals=mOpen.map(p=>fin(p.unrealized)?Number(p.unrealized):null).filter(v=>v!==null);
+ const mUnreal=mUVals.length?mUVals.reduce((a,b)=>a+b,0):mOpen.length?null:0;
+ const realizedAll=realized+mClosedNet,unrealAll=unreal!==null&&mUnreal!==null?unreal+mUnreal:null;
+ const totalPnl=unrealAll!==null?realizedAll+unrealAll:null;
  const todayTrades=Number(st.todayTrades)||0,todayWins=Number(st.todayWins)||0,todayNet=fin(st.todayNetUSD)?Number(st.todayNetUSD):0;
  const trades=Number(st.trades)||0,wins=Number(st.wins)||0,losses=Math.max(0,trades-wins);
  const pf=fin(st.profitFactor)?Number(st.profitFactor).toFixed(2):wins>0?'∞':'—';
@@ -210,7 +218,7 @@ export function gateSummaryHTML(s,{now=Date.now(),flows=null}={}){
  // never shrinks this base (which would inflate the return) nor reads as a loss; a deposit raises it, as before.
  else if(fin(acctEq)&&totalPnl!==null&&(Number(acctEq)-totalPnl+wdBack)>0){startUSD=Number(acctEq)-totalPnl+wdBack;startLabel=wdBack>0?`현재 잔고 − 총 손익 + 출금 ${usdFmt(wdBack)} 기준`:'현재 잔고 − 총 손익 기준'}
  else if(fin(st.firstCapitalUSD)&&Number(st.firstCapitalUSD)>0){startUSD=Number(st.firstCapitalUSD);startLabel='첫 거래 기준'}
- const realKRW=toKrw(realized),totalKRW=toKrw(totalPnl),avgTradeKRW=toKrw(avgTrade),avgDayKRW=toKrw(avgDay),startKRW=toKrw(startUSD),acctKRW=toKrw(acctEq);
+ const realKRW=toKrw(realizedAll),totalKRW=toKrw(totalPnl),avgTradeKRW=toKrw(avgTrade),avgDayKRW=toKrw(avgDay),startKRW=toKrw(startUSD),acctKRW=toKrw(acctEq);
  const pnlPct=totalPnl!==null&&startUSD>0?(totalPnl/startUSD)*100:null;
  const totalSub=[totalKRW!==null?wonSigned(totalKRW):'',pnlPct!==null?`${pnlPct>=0?'+':''}${pnlPct.toFixed(2)}%`:''].filter(Boolean).join(' · ')||(trades?`실현 ${money(realized)}`:'');
  const avgTradeSub=[avgTradeKRW!==null?wonSigned(avgTradeKRW):'',...avgBits].filter(Boolean).join(' · ');
@@ -229,20 +237,24 @@ export function gateSummaryHTML(s,{now=Date.now(),flows=null}={}){
  }
  const ddBase=startUSD>0?startUSD+peakAtDd:(fin(acctEq)&&Number(acctEq)>0?Number(acctEq):null);
  const maxDdPct=maxDdUSD!==null&&ddBase>0?(maxDdUSD/ddBase)*100:null;
- return `<div><span>누적 실현 손익 (수수료 반영)</span><strong class="${pnlCls(realized)}">${money(realized)}</strong><small>${realKRW!==null?wonSigned(realKRW):'Gate 실계좌 단타 기준'}</small></div>
- <div><span>미실현 손익 합계</span><strong class="${pnlCls(unreal)}">${money(unreal)}</strong><small>보유 ${esc(open.length)}건</small></div>
+ const mPending=Number(mm?.pending)||0,mEst=Number(mm?.estimated)||0;
+ const mSub=mm?[`${mSettled}건`,mSettled?`승률 ${fin(mm.winRatePct)?Number(mm.winRatePct).toFixed(1)+'%':'—'}`:'',mEst?`추정 ${mEst}건 포함`:'',mPending?`정산 대기 ${mPending}건`:''].filter(Boolean).join(' · '):'수동 기록 확인 중';
+ return `<div><span>누적 실현 손익 (단타+수동 · 수수료 반영)</span><strong class="${pnlCls(realizedAll)}">${money(realizedAll)}</strong><small>${realKRW!==null?wonSigned(realKRW)+' · ':''}단타 ${money(realized)} · 수동 ${mm?money(mClosedNet):'—'}</small></div>
+ <div><span>미실현 손익 합계</span><strong class="${pnlCls(unrealAll)}">${money(unrealAll)}</strong><small>보유 단타 ${esc(open.length)}건 · 수동 ${esc(mOpen.length)}건</small></div>
  <div><span>총 손익 (실현+미실현)</span><strong class="${pnlCls(totalPnl)}">${money(totalPnl)}</strong><small>${totalSub}</small></div>
- <div><span>오늘 매매 (KST 00~24시)</span><strong>${esc(todayTrades)}건</strong><small>${todayWins}승 ${Math.max(0,todayTrades-todayWins)}패${todayTrades?` · <b class="${pnlCls(todayNet)}">${money(todayNet)}</b>`:''}</small></div>
- <div><span>거래</span><strong>${esc(trades)}건</strong><small>${esc(wins)}승 ${esc(losses)}패</small></div>
- <div><span>승률</span><strong>${fin(st.winRatePct)?Number(st.winRatePct).toFixed(1)+'%':'—'}</strong></div>
- <div><span>PF</span><strong>${pf}</strong></div>
- <div><span>건당 평균 손익</span><strong class="${pnlCls(avgTrade)}">${money(avgTrade)}</strong><small>${avgTradeSub}</small></div>
- <div><span>일 평균 손익</span><strong class="${pnlCls(avgDay)}">${money(avgDay)}</strong><small>${avgDaySub}</small></div>
+ <div class="gs-scalp"><span>단타 손익 (실현)</span><strong class="${pnlCls(realized)}">${money(realized)}</strong><small>${esc(trades)}건 · 승률 ${fin(st.winRatePct)?Number(st.winRatePct).toFixed(1)+'%':'—'}${fin(toKrw(realized))?' · '+wonSigned(toKrw(realized)):''}</small></div>
+ <div class="gs-manual"><span>수동 손익 (실현)</span><strong class="${pnlCls(mClosedNet)}">${mm?money(mClosedNet):'—'}</strong><small>${mSub}</small></div>
+ <div><span>오늘 단타 매매 (KST 00~24시)</span><strong>${esc(todayTrades)}건</strong><small>${todayWins}승 ${Math.max(0,todayTrades-todayWins)}패${todayTrades?` · <b class="${pnlCls(todayNet)}">${money(todayNet)}</b>`:''}</small></div>
+ <div><span>단타 거래</span><strong>${esc(trades)}건</strong><small>${esc(wins)}승 ${esc(losses)}패</small></div>
+ <div><span>단타 승률</span><strong>${fin(st.winRatePct)?Number(st.winRatePct).toFixed(1)+'%':'—'}</strong></div>
+ <div><span>단타 PF</span><strong>${pf}</strong></div>
+ <div><span>단타 건당 평균 손익</span><strong class="${pnlCls(avgTrade)}">${money(avgTrade)}</strong><small>${avgTradeSub}</small></div>
+ <div><span>단타 일 평균 손익</span><strong class="${pnlCls(avgDay)}">${money(avgDay)}</strong><small>${avgDaySub}</small></div>
  <div><span>시작 잔고</span><strong>${startUSD!==null?usdFmt(startUSD):'—'}</strong><small>${startSub}</small></div>
  <div><span>현재 잔고 (실계좌)</span><strong>${usdFmt(acctEq)}</strong><small>${acctSub}</small></div>
  <div><span>진입 크기 기준 (복리)</span><strong>${usdFmt(sizingEq)}</strong><small>${cap?`상한 ${usdFmt(cap)}`:'계좌 가용 잔고 기준'}</small></div>
  <div><span>원화 환율 (실시간)</span><strong>${fxRate?fxRate.toLocaleString('ko-KR')+'원':'—'}</strong><small>${fxNow||'환율 확인 중'}</small></div>
- <div><span>최대 낙폭</span><strong class="${pnlCls(maxDdUSD)}">${fin(maxDdPct)?Number(maxDdPct).toFixed(2)+'%':(maxDdUSD!==null?money(maxDdUSD):'—')}</strong><small>${maxDdUSD!==null?money(maxDdUSD):''}</small></div>`;
+ <div><span>단타 최대 낙폭</span><strong class="${pnlCls(maxDdUSD)}">${fin(maxDdPct)?Number(maxDdPct).toFixed(2)+'%':(maxDdUSD!==null?money(maxDdUSD):'—')}</strong><small>${maxDdUSD!==null?money(maxDdUSD):''}</small></div>`;
 }
 
 /** 하루 손실 한도 및 적용 조합 줄 (가상 Gate의 .gp-limit과 같은 구성). */
@@ -353,12 +365,12 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
    const cf=await fetch('/api/real/gate/capital-flows',{cache:'no-store',signal:AbortSignal.timeout(12000)}).then(x=>x.ok?x.json():null).catch(()=>null);
    lastFlows=cf;const cfHtml=gateFlowsHTML(cf),cfEl=$('gateFlows');
    if(cfEl){cfEl.hidden=!cfHtml;if(cfEl.dataset.html!==cfHtml){cfEl.innerHTML=cfHtml;cfEl.dataset.html=cfHtml}}
-   const sumEl=$('gateSummary');if(sumEl&&last&&!sumEl.contains(document.activeElement))sumEl.innerHTML=gateSummaryHTML(last,{flows:lastFlows});
+   const sumEl=$('gateSummary');if(sumEl&&last&&!sumEl.contains(document.activeElement))sumEl.innerHTML=gateSummaryHTML(last,{flows:lastFlows,manual:lastManual});
    const mt=await fetch('/api/real/gate/manual-trades',{cache:'no-store',signal:AbortSignal.timeout(12000)}).then(x=>x.ok?x.json():null).catch(()=>null);
    lastManual=mt&&mt.ok!==false?mt:null;
    const mtHtml=gateManualTradesHTML(mt,{lists:false}),mtEl=$('gateManualTrades');
    if(mtEl){mtEl.hidden=!mtHtml;if(mtEl.dataset.html!==mtHtml){mtEl.innerHTML=mtHtml;mtEl.dataset.html=mtHtml}}
-   if(last)renderHeld(last);
+   if(last){renderHeld(last);const se=$('gateSummary');if(se&&!se.contains(document.activeElement))se.innerHTML=gateSummaryHTML(last,{flows:lastFlows,manual:lastManual})}
    tradeCtrl?.syncContext({visible:mg?.enabled===true,availableUSD:mg?.availableUSD??null,equityUSD:mg?.equityUSD??null,heldPositions:mg?.positions??[]});
   }catch{if($('gateHead')&&!last)$('gateHead').innerHTML=gateHeadHTML(null)}
   finally{busy=false}
@@ -405,7 +417,7 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
  function render(s){
   if($('navGateMode'))$('navGateMode').textContent=gateNavBadge(s);
   const sum=$('gateSummary');
-  if(sum&&!sum.contains(document.activeElement))sum.innerHTML=gateSummaryHTML(s,{flows:lastFlows});
+  if(sum&&!sum.contains(document.activeElement))sum.innerHTML=gateSummaryHTML(s,{flows:lastFlows,manual:lastManual});
   showDirection($('gateLiveDirection'),s?.configured&&s.mode==='LIVE'?s.directionPreference:null);
   const head=$('gateHead');
   if(head&&!head.contains(document.activeElement))head.innerHTML=gateHeadHTML(s);

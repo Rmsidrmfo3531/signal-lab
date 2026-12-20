@@ -49,3 +49,23 @@ test('page code feeds the manual ledger into 보유 중 and 종료된 거래 and
  const card=src.slice(src.indexOf('export function gateManualPositionCardHTML'),src.indexOf('/** 실계좌 진입 실패'));
  assert.doesNotMatch(card,/fetch|data-close|button/);
 });
+
+test('top summary: 단타+수동 totals first, then 단타 and 수동 each on their own tile; start balance counts both', async()=>{
+ const {gateSummaryHTML}=await import('../public/gate_ui.js');
+ const now=Date.parse('2026-12-20T11:40:00+09:00');
+ const s={configured:true,mode:'LIVE',funds:{equity:7172.93,accountEquity:7172.93,accountAvailable:7172.93},
+  stats:{trades:54,wins:49,winRatePct:90.74,profitFactor:1.7,netUSD:246.29,todayTrades:14,todayWins:13,todayNetUSD:-30},closed:[],positions:[]};
+ const m={ok:true,netUSD:29.5,settled:1,wins:1,winRatePct:100,estimated:0,pending:0,open:[{symbol:'BTCUSDT',direction:'LONG',unrealized:-4.5}],closed:[]};
+ const sum=gateSummaryHTML(s,{now,manual:m});
+ assert.match(sum,/누적 실현 손익 \(단타\+수동 · 수수료 반영\)<\/span><strong class="paper-profit">\+\$275\.79<\/strong>/);
+ assert.match(sum,/단타 \+\$246\.29 · 수동 \+\$29\.50/);
+ assert.match(sum,/미실현 손익 합계<\/span><strong class="paper-loss">−\$4\.50<\/strong><small>보유 단타 0건 · 수동 1건/);
+ assert.match(sum,/총 손익 \(실현\+미실현\)<\/span><strong class="paper-profit">\+\$271\.29/);
+ assert.match(sum,/단타 손익 \(실현\)<\/span><strong class="paper-profit">\+\$246\.29<\/strong><small>54건 · 승률 90\.7%/);
+ assert.match(sum,/수동 손익 \(실현\)<\/span><strong class="paper-profit">\+\$29\.50<\/strong><small>1건 · 승률 100\.0%/);
+ assert.match(sum,/시작 잔고<\/span><strong>\$6,901\.64/,'7172.93 − 271.29');
+ assert.match(sum,/단타 거래<\/span><strong>54건/);
+ // without the manual read the scalp numbers stay as before and the manual tile says so
+ const only=gateSummaryHTML(s,{now});
+ assert.match(only,/\+\$246\.29<\/strong>/);assert.match(only,/수동 기록 확인 중/);
+});
