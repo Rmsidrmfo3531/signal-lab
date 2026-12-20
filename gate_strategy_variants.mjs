@@ -19,3 +19,23 @@ export function trialCases(){
   ...(id==='paper'?{closedSizing:true,availableCap:false}:{})
  }}));
 }
+
+// Offline only. Do not change the live or forward ledgers when testing defenses.
+export function defenseCases(){
+ const controls=trialCases().filter(x=>['live','C'].includes(x.id));
+ const base=controls[0].change;
+ const add=(id,change)=>({id,change:{...base,...change}});
+ return [...controls,
+  ...[15,20,25,35,50].map(n=>add('stop'+n,{firstStopRoe:n})),
+  ...[10,15,25,50].map(n=>add('drift'+n,{entryDriftBps:n})),
+  add('halfFirst',{steps:[2,2,4,6],unitDivisor:16}),
+  add('halfAll',{scale:.5}),
+  add('wait5',{firstWaitMin:5}),
+  add('wait5stop25',{firstWaitMin:5,firstStopRoe:25}),
+  add('wait5stop35',{firstWaitMin:5,firstStopRoe:35}),
+  add('wait5stop35stress',{firstWaitMin:5,firstStopRoe:35,firstStopExtraBps:300}),
+  add('halfFirstStop25',{steps:[2,2,4,6],unitDivisor:16,firstStopRoe:25}),
+  add('combo',{steps:[2,2,4,6],unitDivisor:16,firstStopRoe:25,entryDriftBps:15}),
+  add('L5',{cap:5}),add('L5stop25',{cap:5,firstStopRoe:25}),
+  add('L5wait5stop25',{cap:5,firstWaitMin:5,firstStopRoe:25})];
+}

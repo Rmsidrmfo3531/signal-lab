@@ -109,29 +109,46 @@ export function replayEntry(event,frames,prints){
  return {crossed,views,results};
 }
 
+// A Gate order book carries the matching engine's millisecond clock. Sample it
+// BEFORE the candidate. Do not fit the offset using the observations under test.
+export function depthClock(samples){
+ const good=samples.filter(x=>positive(x.server)&&x.end>=x.start&&x.end-x.start<=260)
+  .map(x=>({lo:x.server-x.end,hi:x.server-x.start,rtt:x.end-x.start})).sort((a,b)=>a.rtt-b.rtt);
+ for(const [i,x] of good.entries())for(const y of good.slice(i+1)){
+  const lo=Math.max(x.lo,y.lo),hi=Math.min(x.hi,y.hi);
+  if(lo<=hi&&Math.abs(lo)<10000&&Math.abs(hi)<10000)return {offset:Math.round((lo+hi)/2),uncertainty:Math.ceil((hi-lo)/2)};
+ }
+ return null;
+}
 function parsePrints(rows,e,offset){
- if(!Array.isArray(rows)||!rows.length)fail('TAPE');
+ if(!Array.isArray(rows)||!rows.length)fail('TAPE_EMPTY');
  const prints=[],seen=new Set();
  let oldest=Infinity;
  for(const row of rows){
-  if(row?.contract!==contract(e.symbol))fail('TAPE');
+  if(row?.contract!==contract(e.symbol))fail('TAPE_SYMBOL');
   if(row.is_internal===true)continue;
   const rawMs=Number(row.create_time_ms),seconds=Number(row.create_time);
-  const at=(rawMs>1e12?rawMs:!Number.isInteger(seconds)?seconds*1000:NaN)-offset;
-  const price=Number(row.price),size=Number(row.size);
-  if(!positive(at)||!positive(price)||!Number.isFinite(size)||!size||row.id==null)fail('TAPE');
+  const precise=rawMs>1e12||!Number.isInteger(seconds);
+  const at=(rawMs>1e12?rawMs:seconds*1000)-offset;
+  if(!positive(at))fail('TAPE_TIME');
+  // An old whole-second row cannot invalidate recent millisecond prints. A
+  // whole-second print that could overlap our window is still ambiguous.
   oldest=Math.min(oldest,at);
-  if(at<e.at||at>e.at+2000||seen.has(String(row.id)))continue;
+  if(at+(precise?0:999.999)<e.at||at>e.at+2000)continue;
+  if(!precise)fail('TAPE_TIME');
+  const price=Number(row.price),size=Number(row.size);
+  if(!positive(price)||!Number.isFinite(size)||!size||row.id==null)fail('TAPE_FIELDS');
+  if(seen.has(String(row.id)))continue;
   seen.add(String(row.id));prints.push({at,size,price});
  }
- if(!Number.isFinite(oldest))fail('TAPE');
+ if(!Number.isFinite(oldest))fail('TAPE_EMPTY');
  if(rows.length>=1000&&oldest>e.at)fail('TAPE_TRUNCATED');
  return prints;
 }
 async function publicPrints(symbol){
  const url=GATEIO_HOST+'/api/v4/futures/usdt/trades?contract='+contract(symbol)+'&limit=1000';
  const r=await fetch(url,{method:'GET',redirect:'error',signal:AbortSignal.timeout(1800),headers:{Accept:'application/json'}});
- if(!r.ok)fail('TAPE');
+ if(!r.ok)fail('TAPE_HTTP_'+r.status);
  return readLimitedJSON(r,1_000_000,{bigIds:'gate'});
 }
 
@@ -216,7 +233,7 @@ export function executionReport(journal,traces=[]){
  return {actual:actual(rows),observations:traces.length,valid,pending,excluded,paired:paired.length,
   pairedNetUSD:round(total(paired,x=>x.r.net)),variants,
   recent:traces.slice(-15).reverse().map(a=>({symbol:a.symbol,direction:a.direction,at:a.at,error:a.error,
-   views:a.views,crossed:a.crossed,diagnostics:a.diagnostics}))};
+   views:a.views,crossed:a.crossed,clock:a.clock,diagnostics:a.diagnostics}))};
 }
 
 const delay=t=>new Promise(resolve=>{const id=setTimeout(resolve,Math.max(0,t));id.unref?.()});
@@ -250,6 +267,20 @@ export class GateEntryQuality{
   }
   this.state=next;this.revision++;this.error=null;
  }
+ async warmClock(){
+  if(this.warming||this.active.size)return;
+  this.warming=true;
+  try{
+   const samples=[];
+   for(let i=0;i<3&&!this.active.size;i++){
+    const start=this.now();
+    const b=await this.readBook('BTCUSDT',0);
+    if(b?.ok)samples.push({start,end:this.now(),server:b.sourceTime});
+    const result=depthClock(samples);
+    if(result){this.clock={...result,at:this.now()};break}
+   }
+  }catch{}finally{this.warming=false}
+ }
  async observe(e){
   if(!okSymbol(e?.symbol)||!positive(e.barAt)||!positive(e.at)||!['LONG','SHORT'].includes(e.direction))return;
   const key=keyOf(e);
@@ -258,7 +289,9 @@ export class GateEntryQuality{
   if(this.active.size>=3){this.record({...item,error:'BUSY'});return}
   this.active.add(key);
   try{
-   const offset=Number(this.offset())||0;
+   const calibrated=this.clock&&this.clock.at<=e.at&&e.at-this.clock.at<400000;
+   const offset=calibrated?this.clock.offset:Number(this.offset())||0;
+   item.clock={offset,calibrated:Boolean(calibrated),uncertainty:calibrated?this.clock.uncertainty:null};
    const frames={},diagnostics=[];
    const reads=[0,...WAITS].map(async ms=>{
     const t=e.at+ms;
@@ -285,14 +318,55 @@ export class GateEntryQuality{
    if(bad)throw bad.reason;
    const at=e.at+2250;
    if(this.now()<at)await this.wait(at-this.now());
-   const tape=await Promise.resolve().then(()=>this.readPrints(e.symbol)).catch(()=>null);
-   const prints=parsePrints(tape,e,offset);
+   let prints;
+   try{
+    const tape=await this.readPrints(e.symbol);
+    prints=parsePrints(tape,e,offset);
+   }catch(err){
+    item.diagnostics=[...(item.diagnostics||[]),{ms:2250,reason:/^TAPE_(HTTP_[1-5]\d\d|TRUNCATED|EMPTY|TIME|SYMBOL|FIELDS)$/.test(err?.message)?err.message:'TAPE_READ'}];
+    fail(err?.message==='TAPE_TRUNCATED'?'TAPE_TRUNCATED':'TAPE');
+   }
    this.record({...item,...replayEntry(e,frames,prints)});
   }catch(err){this.record({...item,error:failures.has(err.message)?err.message:'UNAVAILABLE'})}
   finally{this.active.delete(key)}
+ }
+ // No live PnL or inferred maker wins in a hypothetical order experiment.
+ paperStatus(){
+  const rows=this.state.traces,valid=rows.filter(x=>!x.error),excluded={};
+  for(const x of rows)if(x.error)excluded[x.error]=(excluded[x.error]||0)+1;
+  return {startedAt:this.state.startedAt,clock:this.clock||null,error:this.error,observations:rows.length,valid:valid.length,excluded,
+   variants:policies.map(({id})=>({id,fillPct:mean(valid,x=>100*x.results[id].fraction),
+    full:valid.filter(x=>x.results[id].fraction===1).length,missed:valid.filter(x=>!x.results[id].fraction).length})),
+   recent:rows.slice(-10).map(({symbol,at,error,diagnostics,clock,views})=>({symbol,at,error,diagnostics,clock,views}))};
  }
  status(journal){
   return {enabled:true,startedAt:this.state.startedAt,asOf:this.now(),error:this.error,collecting:this.active.size,
    rules:RULES,...executionReport(journal,this.state.traces)};
  }
+}
+
+// Read completed public 1m bars for the largest recent one-step losses.
+// Candles overlapping an entry/exit are labelled, never treated as a trigger log.
+export async function lossWindows(journal,get,now=Date.now()){
+ const cases=journal.filter(r=>r?.mode==='LIVE'&&r.trigger==='SCAN'&&r.management==='TRADER_LADDER'&&
+  okSymbol(r.symbol)&&r.ladder?.filled===1&&r.pnl?.realized?.source==='EXCHANGE'&&r.pnl.realized.netUSD<0&&
+  r.entry?.at>=now-7*86400000&&r.exit?.at>r.entry.at&&r.exit.at<now-60000&&r.exit.at-r.entry.at<1800000)
+  .sort((a,b)=>a.pnl.realized.netUSD-b.pnl.realized.netUSD).slice(0,3);
+ const result=[];
+ for(const r of cases){
+  const from=Math.floor(r.entry.at/60000)*60,to=Math.floor(r.exit.at/60000)*60+59;
+  const item={symbol:r.symbol,direction:r.direction,entryAt:r.entry.at,exitAt:r.exit.at,price:r.entry.price,leverage:r.entry.leverage};
+  for(const basis of ['last','mark']){
+   try{
+    const data=await get('candlesticks',{contract:(basis==='mark'?'mark_':'')+contract(r.symbol),interval:'1m',from,to});
+    const bars=data.map(b=>[Number(b.t),Number(b.o),Number(b.h),Number(b.l),Number(b.c)])
+     .filter(([t])=>t>=from&&t<=to).sort((a,b)=>a[0]-b[0]);
+    if(bars.length!==Math.ceil((to-from+1)/60)||bars.some(([t,o,h,l,c],i)=>
+      t!==from+i*60||![o,h,l,c].every(positive)||h<Math.max(o,c)||l>Math.min(o,c)))throw Error('INCOMPLETE');
+    item[basis]=bars;
+   }catch{item[basis]=null}
+  }
+  result.push(item);
+ }
+ return result;
 }

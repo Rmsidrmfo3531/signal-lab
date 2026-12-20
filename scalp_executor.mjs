@@ -1075,9 +1075,24 @@ export function sameClientId(o,cid){
 export function hasOrderId(ids,id){if(id==null)return false;for(const x of ids)if(sameOrderId(x,id))return true;return false}
 export class ScalpExecutor{
  #liveFundsPending=null;
+ #paperOnly=false;
+ // This scanner has no trade client or ledger. It can evaluate the public part
+ // of a 5m signal, but cannot be armed, reconcile, reserve margin or submit.
+ #scanBlocked(){
+  if(!this.#paperOnly)return this.#blocked();
+  const g=this.#gate();
+  if(!g.ok)return g.reason||'GATE_CLOSED';
+  return this.cooldownUntil>this.now()?'RATE_LIMIT_COOLDOWN':null;
+ }
  constructor({config,client=null,tradfiUniverse=null,contracts=async()=>new Map(),tickers=async()=>[],tickersFresh=null,candles=async()=>[],trendCandles=null,zoneCandles=null,orderflow=null,whaleZones=null,whaleZonePeek=null,checkCatalyst=null,crimeRadarOf=null,priceOf=async()=>null,markOf=async()=>null,bookOf=null,
   balance=async()=>null,isBusy=()=>false,gate=()=>({ok:true}),boxRetestEligible=()=>false,directory=null,fileName='scalp-store.json',journalFileName=SCALP_JOURNAL_FILE,signalsFileName=SCALP_SIGNALS_FILE,now=()=>Date.now(),log=()=>{},onEvent=()=>{},budget=null,
-  closedCandles=null,scanPriority=null,onBarAlert=null,onCacheJudge=null,onRestCandles=null,cacheVolumeTolerance=0,onEntryObservation=null,onFlowObservation=null}){
+  closedCandles=null,scanPriority=null,onBarAlert=null,onCacheJudge=null,onRestCandles=null,cacheVolumeTolerance=0,onEntryObservation=null,onFlowObservation=null,paperScanDirectory=undefined}){
+  if(paperScanDirectory!==undefined){
+   if(client||directory||config?.venue!=='GATEIO'||config.mode!=='LIVE')throw Error('INVALID_PAPER_SCANNER');
+   this.#paperOnly=true;
+   // Only a notional for public lot sizing. Paper books own their actual budgets.
+   balance=async()=>({equity:6800,available:6800});
+  }
   this.onFlowObservation=typeof onFlowObservation==='function'?onFlowObservation:null;
   this.onEntryObservation=typeof onEntryObservation==='function'?onEntryObservation:null;
   const isLiveAllowed=config?.mode==='LIVE'&&config?.allowLive===true;
@@ -1129,6 +1144,7 @@ export class ScalpExecutor{
   // Trade journal (scalp_journal.mjs, user 2026-11-16 22:18): every finished trade, never truncated; the stats
   // header is computed over it (the in-store closed list stays capped). Detected signals go to their own file.
   this.journalFile=directory?path.join(directory,journalFileName):null;this.signalsFile=directory?path.join(directory,signalsFileName):null;
+  if(this.#paperOnly&&paperScanDirectory)this.signalsFile=path.join(paperScanDirectory,'gate-paper-signals.jsonl');
   const written=this.journalFile?readJsonl(this.journalFile):[];
   this.journalRows=written.map(x=>this.#journalRowOf(x));
   // Ids already written: a restart between writing a line and saving the ledger must not write it twice.
@@ -1248,7 +1264,13 @@ export class ScalpExecutor{
   if(this.execMode!=='LIVE'||this.config.venue!=='GATEIO')return null;
   return entryDirectionSkip(this.store.directionPreference?.mode,direction);
  }
- #save(){if(!this.file)return;const s=this.store;s.closed=s.closed.slice(-MAX_CLOSED);s.events=s.events.slice(-MAX_EVENTS);s.skips=s.skips.slice(-MAX_SKIPS);s.sent=s.sent.slice(-MAX_KEYS);
+ #save(){
+  if(this.#paperOnly){
+   this.store.skips=this.store.skips.slice(-MAX_SKIPS);
+   this.store.events=this.store.events.slice(-MAX_EVENTS);
+   return;
+  }
+  if(!this.file)return;const s=this.store;s.closed=s.closed.slice(-MAX_CLOSED);s.events=s.events.slice(-MAX_EVENTS);s.skips=s.skips.slice(-MAX_SKIPS);s.sent=s.sent.slice(-MAX_KEYS);
   fs.mkdirSync(path.dirname(this.file),{recursive:true});atomicWriteStore(this.file,{version:1,strategy:SCALP_EXEC_STRATEGY,...s})}
  #event(type,detail={}){const e={type,at:this.now(),mode:this.execMode,strategy:SCALP_EXEC_STRATEGY,...detail};this.store.events.push(e);this.log(`[SCALP${this.execMode==='LIVE'?':LIVE':''}] ${type} ${detail.symbol||''} ${detail.reason||''}`.trim());try{this.onEvent(e)}catch{}return e}
  #skip(symbol,reason,detail=null){if(reason==='ENTRY_SETUP_FAILED'||reason==='MARGIN_SETUP_FAILED'||reason==='ENTRY_REJECTED')try{this.log('[SCALP] entry',symbol,reason,detail??'')}catch{}if(this.cur?.symbol===symbol){this.cur.reason=reason;this.cur.detail=detail==null?null:String(detail).slice(0,160)}this.store.skipCounts[reason]=(this.store.skipCounts[reason]||0)+1;this.store.skips.push({at:this.now(),symbol,reason,...(this.cur?.symbol===symbol&&this.cur.direction?{direction:this.cur.direction,movePct:this.cur.evidence?.movePct??null,kind:this.cur.kind||SCALP_KINDS.MOVE}:{}),...(this.cur?.symbol===symbol&&this.cur.score?{score:this.cur.score.score,grade:this.cur.score.grade,minScore:this.cur.score.minScore,...(this.cur.score.breakdown?{breakdown:{...this.cur.score.breakdown}}:{}),...(this.cur.score.oiBonus>0?{oiBonus:this.cur.score.oiBonus}:{}),...(this.cur.score.cvdBonus>0?{cvdBonus:this.cur.score.cvdBonus}:{}),...(this.cur.score.whaleCvd?{whaleBonus:this.cur.score.whaleBonus||0,whaleCvd:this.cur.score.whaleCvd}:{})}:{}),...(this.cur?.symbol===symbol&&this.cur.trigger?{trigger:this.cur.trigger}:{}),...(detail?{detail:String(detail).slice(0,160)}:{})})}
@@ -1356,6 +1378,7 @@ export class ScalpExecutor{
  }
  isDailyStopped(){return this.#todayStopped()}
  arm(){
+  if(this.#paperOnly)throw err('PAPER_ONLY');
   const activeMode=this.config.mode==='LIVE'&&this.config.allowLive===true?'LIVE':this.config.mode==='TESTNET'?'TESTNET':null;
   if(!activeMode)throw err(this.config.refused||'SCALP_MODE_OFF');
   if(!this.client)throw err('CREDENTIALS_MISSING');
@@ -1405,7 +1428,7 @@ export class ScalpExecutor{
   * The server also calls this on the 5-minute grid + scanDelayMs, so the scan does not wait for the next 5 s tick. */
  async scanDue(now=this.now()){
   const bucket=Math.floor(now/I5);
-  if(this.armed&&!this.scanning&&this.lastScanBucket!==bucket&&now-bucket*I5>=this.config.scanDelayMs)return this.scan(now);
+  if((this.armed||this.#paperOnly)&&!this.scanning&&this.lastScanBucket!==bucket&&now-bucket*I5>=this.config.scanDelayMs)return this.scan(now);
   return null;
  }
  /** Fresh live WS ticker prices for a symbol (within 5 s), or null. */
@@ -1553,9 +1576,9 @@ export class ScalpExecutor{
   st.barCloseAt=bucket*I5;st.startedAt=this.now();st.startLagMs=st.startedAt-st.barCloseAt;st.wsBars=0;st.restBars=0;
   const observations=[];
   try{
-   let why=this.#blocked();
+   let why=this.#scanBlocked();
    // An UNKNOWN entry or PENDING FOK scale-in may already have settled on the venue; reconcile once before aborting the 5m scan.
-   if(why==='UNRESOLVED_ORDER_STATE'&&!this.reconciling&&this.client){await this.reconcile();why=this.#blocked()}
+   if(why==='UNRESOLVED_ORDER_STATE'&&!this.reconciling&&this.client){await this.reconcile();why=this.#scanBlocked()}
    if(why){st.error=why;return st}
    for(const [symbol,w] of this.reversalWatch)if(now-w.det.barAt>REVERSAL_RECHECK_MS)this.reversalWatch.delete(symbol);
    await this.#refreshUniverse(now);
@@ -1569,8 +1592,8 @@ export class ScalpExecutor{
    const ahead=this.#candleReadAhead(order,st);
    for(const [seq,u] of order.entries()){const ix=this.universe.indexOf(u);
     if(revision!==this.entryRevision)break;
-    let loopWhy=this.#blocked();
-    if(loopWhy==='UNRESOLVED_ORDER_STATE'&&!this.reconciling&&this.client){await this.reconcile();loopWhy=this.#blocked()}
+    let loopWhy=this.#scanBlocked();
+    if(loopWhy==='UNRESOLVED_ORDER_STATE'&&!this.reconciling&&this.client){await this.reconcile();loopWhy=this.#scanBlocked()}
     if(loopWhy)break;
     // BingX answers 100410 when the shared public request rate is exceeded (2026-11-16: 10 of 80 coins per
     // scan): wait a little and read that coin once more instead of skipping it.
@@ -2284,7 +2307,7 @@ export class ScalpExecutor{
   const b4=await this.zoneBookOf(u.symbol,'4h',c.tickSize,st);if(st.error==='HTTP_429')return skip('HTTP_429');
   const b1=await this.zoneBookOf(u.symbol,'1d',c.tickSize,st);if(st.error==='HTTP_429')return skip('HTTP_429');
   // A kill switch, disarm or cooldown that came during the reads stops here (review L2).
-  {const why=this.#blocked();if(why)return skip(why)}
+  {const why=this.#scanBlocked();if(why)return skip(why)}
   // As the backtest: `now` = the signal candle's close + 1 s (det.barAt is its close time + 1 ms).
   const touches=zoneTouches({zones4h:b4||(()=>null),zones1d:b1||(()=>null),det,now:det.barAt-1+1000,moveSpanMs:zoneSpanMs(this.config.settings,'5m'),touchPct:this.config.zoneTouchPct});
   const zone=zoneRecord(touches);if(this.cur)this.cur.zone=zone;
@@ -2430,7 +2453,7 @@ export class ScalpExecutor{
   const tr=this.#trace(); // 지연 계측: record only
   if(this.store.sent.includes(key))return {entered:false,reason:'ALREADY_SENT'};
   // Blocked since the scan loop looked (kill switch, disarm, cooldown during the candle / zone reads): no order (review L2).
-  {const why=this.#blocked()||(revision!==this.entryRevision?'NOT_ARMED':null);if(why)return skip(why)}
+  {const why=this.#scanBlocked()||(revision!==this.entryRevision?'NOT_ARMED':null);if(why)return skip(why)}
   const pre=await this.#precheck(u,det);this.#stamp(tr,'precheckDoneAt');if(pre)return pre;
   // Reserved right after the check, before any await: the signal strategy sees it through heldSymbols and
   // cannot enter the same coin in between (review 2026-11-16).
@@ -2446,7 +2469,7 @@ export class ScalpExecutor{
     this.#funds(),
     maxSpread>0&&typeof this.bookOf==='function'
      ?withTimeout(Promise.resolve().then(()=>this.bookOf(u.symbol,u.venueSymbol)),2500).catch(()=>null):null,
-    typeof this.client.leverage==='function'
+    typeof this.client?.leverage==='function'
      ?Promise.resolve().then(()=>this.client.leverage(u.venueSymbol)).catch(()=>null):null,
     this.config.trendMode==='off'?null:this.#btcTrend4h(u.symbol).catch(()=>null),
    ]);
@@ -2633,6 +2656,15 @@ export class ScalpExecutor{
     if(this.cur?.plan)Object.assign(this.cur.plan,{qty:plan.qty,riskUSD:plan.riskUSD,management:SCALP_MANAGEMENTS.LADDER,ladderUnits:plan.ladder.units,unitMarginUSD:plan.ladder.unitMarginUSD,reserveMarginUSD:plan.ladder.reserveMarginUSD,spacingPct:plan.ladder.spacingPct});
    }
    // Reserve a plan that fits the shared budget while the venue setup runs. A larger plan may still fit after the cap.
+   if(this.#paperOnly){
+    if(this.#scanBlocked())return skip('PAPER_INTERRUPTED');
+    if(this.onEntryObservation&&plan.ladder){
+     const event={symbol:u.symbol,direction:det.direction,barAt:Number(det.barAt),at:this.now(),checked:Number(plan.entry),
+      qty:Number(plan.qty),step:Number(c.quantityStep),tick:Number(c.tickSize),multiplier:Number(c.contractSizeBase)};
+     setImmediate(async()=>{try{await this.onEntryObservation(event)}catch{}});
+    }
+    return skip('PAPER_ONLY');
+   }
    const holdRisk=plan.ladder?.reserveRiskUSD??plan.riskUSD,holdMargin=plan.ladder?.reserveMarginUSD??plan.marginUSD;
    if(this.budget?.check({equity:funds.equity,newRiskUSD:holdRisk,newMarginUSD:holdMargin,who:'scalp'}).ok)
     this.reservedRisk.set(u.symbol,{riskUSD:holdRisk,marginUSD:holdMargin});
@@ -2858,6 +2890,7 @@ export class ScalpExecutor{
   };
  }
  async #enter(u,det,c,initialPlan,id,{revision,equity}){
+  if(this.#paperOnly)throw err('PAPER_ONLY');
   const cl=this.client,vs=u.venueSymbol,d=det.direction,skip=(reason,detail)=>{this.#skip(u.symbol,reason,detail);return {entered:false,reason}};
   const tr=this.#trace(); // 지연 계측: record only (kept on the position as p.latency)
   // Let the paper replay see the scored signal. Gate live entries are checked here and again at dispatch.
@@ -3088,12 +3121,15 @@ export class ScalpExecutor{
  }
  /** One line per detected signal: entered, or why not (scalp-signals.jsonl, rotated at 20 MB). */
  #logSignal(ctx,r){
-  const line={v:1,at:ctx.at,symbol:ctx.symbol,venueSymbol:ctx.venueSymbol,kind:ctx.kind||SCALP_KINDS.MOVE,...(ctx.trigger?{trigger:ctx.trigger,pumpAlert:ctx.pumpAlert??null}:{}),...(ctx.zone?{zone:ctx.zone}:{}),direction:ctx.direction,barAt:ctx.barAt,entered:r?.entered===true,reason:r?.entered?null:ctx.reason||r?.reason||null,
+  const line={v:1,...(this.#paperOnly?{source:'PAPER_SCAN'}:{}),at:ctx.at,symbol:ctx.symbol,venueSymbol:ctx.venueSymbol,kind:ctx.kind||SCALP_KINDS.MOVE,...(ctx.trigger?{trigger:ctx.trigger,pumpAlert:ctx.pumpAlert??null}:{}),...(ctx.zone?{zone:ctx.zone}:{}),direction:ctx.direction,barAt:ctx.barAt,entered:r?.entered===true,reason:r?.entered?null:ctx.reason||r?.reason||null,
    detail:ctx.detail,evidence:ctx.evidence,candle:ctx.candle,atr:ctx.atr,trend4h:ctx.trend4h??null,btcTrend4h:ctx.btcTrend4h??null,withTrend:ctx.withTrend??null,...(ctx.score?{score:ctx.score}:{}),plan:ctx.plan??null,universe:ctx.universe,scan:ctx.scan,
    ...(ctx.recheckedAt?{recheckedAt:ctx.recheckedAt}:{}),...(ctx.wyckoff?{wyckoff:ctx.wyckoff,vsa:ctx.vsa,aiLens:ctx.aiLens}:{}),
    // 지연 계측 (user 2026-12-08, record only): stage times of this candidate (scalp_journal.mjs SCALP_LATENCY_STAGES).
    ...(ctx.latency&&typeof ctx.latency==='object'?{latency:ctx.latency}:{})};
-  if(this.signalsFile)appendJsonl(signalsPath(this.signalsFile,ctx.at||this.now()),line,{maxBytes:SIGNALS_MAX_BYTES});else this.signalsMem=[...(this.signalsMem||[]),line].slice(-500);
+  if(this.signalsFile){
+   const saved=appendJsonl(signalsPath(this.signalsFile,ctx.at||this.now()),line,{maxBytes:SIGNALS_MAX_BYTES});
+   if(!saved&&this.#paperOnly)throw Error('SIGNAL_WRITE_FAILED');
+  }else this.signalsMem=[...(this.signalsMem||[]),line].slice(-500);
  }
  /** Closed trades whose result is final (settled by the venue, or no more settle tries) go to the journal. */
  #flushJournal(){

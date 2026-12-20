@@ -138,3 +138,35 @@ test('stage timings, leverage and reserved percentages are independent of missin
  const html=qualityHTML({...new GateEntryQuality(options()).status([a]),flow:{recent:[{symbol:'<img src=x>'}]}});
  assert.match(html,/0.50초/);assert.match(html,/15.00%/);assert.doesNotMatch(html,/<img/);
 });
+
+test('independent pre-scan clock requires two bounded overlapping samples, never fits a late frame',async()=>{
+ const {depthClock}=await import('../gate_entry_quality.mjs');
+ const good={start:T,end:T+100,server:T+850};
+ assert.equal(depthClock([good,{...good,server:T-100}]),null);
+ assert.equal(depthClock([good,{...good,end:T+400}]),null);
+ assert.deepEqual(depthClock([good,good]),{offset:800,uncertainty:50});
+ const q=new GateEntryQuality({...options(),readPrints:async()=>[
+  {contract:'BTC_USDT',create_time:Math.floor(T/1000)-30,price:'99.97',size:'2',id:'2'},
+  {contract:'BTC_USDT',create_time_ms:T+100,price:'99.97',size:'2',id:'1'}]});
+ await q.observe(entry);
+ assert.equal(q.paperStatus().valid,1);
+ assert.equal(q.paperStatus().variants.length,15);
+ assert.equal(q.status([]).paired,0);
+ const bad=new GateEntryQuality({...options(),readPrints:async()=>[
+  {contract:'BTC_USDT',create_time:Math.ceil(T/1000),price:'99.97',size:'2',id:'2'}]});
+ await bad.observe(entry);
+ assert.equal(bad.paperStatus().recent[0].diagnostics[0].reason,'TAPE_TIME');
+});
+
+test('mark and trade windows stay separate and missing mark bars are not filled',async()=>{
+ const {lossWindows}=await import('../gate_entry_quality.mjs');
+ const r={...row(),ladder:{filled:1},exit:{at:T+95000},pnl:{realized:{source:'EXCHANGE',netUSD:-10}}};
+ const names=[];
+ const data=await lossWindows([r,{...r,ladder:{filled:2}}],async(endpoint,{contract,interval,from,to})=>{
+  names.push(contract);assert.equal(endpoint,'candlesticks');assert.equal(interval,'1m');
+  const bars=[];for(let t=from;t<=to;t+=60)bars.push({t,o:10,h:11,l:8,c:9});
+  return contract.startsWith('mark_')?bars.slice(1):bars;
+ },T+180000);
+ assert.deepEqual(names,['BTC_USDT','mark_BTC_USDT']);
+ assert.ok(data[0].last.length>1);assert.equal(data[0].mark,null);
+});

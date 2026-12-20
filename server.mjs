@@ -85,13 +85,13 @@ import {fetchBtcFundingByExchange} from './btc_funding.mjs';
 import {ladderReplayConfig} from './daily_backtest.mjs';
 import {LongBacktestJob} from './long_backtest.mjs';
 import {LongStudyJob,studyStillPending} from './long_study.mjs';
-import {GateHistoryJob,slotWatchExpired} from './gate_history.mjs';
+import {GateHistoryJob,slotWatchExpired,gateReader} from './gate_history.mjs';
 import {gateRiskReplay,eligibleGateSignals} from './gate_risk_replay.mjs';
 import {GatePaperAccount,GATE_PAPER_ACCOUNT_REASONS,GATE_PAPER_COMBO_DEFAULT,fetchKrwPerUsd} from './gate_paper.mjs';
 import {TRIAL_FILE,GateStrategyTrial} from './gate_strategy_trial.mjs';
 import {PAIR_FILE,GateSlotPair} from './gate_slot_pair.mjs';
 import {GateFlowStudy,activeMovers} from './gate_flow_study.mjs';
-import {GateEntryQuality} from './gate_entry_quality.mjs';
+import {GateEntryQuality,lossWindows} from './gate_entry_quality.mjs';
 import {GateUniverseShadow} from './gate_universe_shadow.mjs';
 import {BtcFollowPaper,btcFollowPaperConfig} from './btc_follow_paper.mjs';
 import {GATE_UNIVERSE_SHADOW_FILE,shadowRules} from './gate_universe_shadow.mjs';
@@ -431,7 +431,19 @@ function gateScalpKlineHooks(){
 }
 // The Gate.io testnet was removed (user 2026-12-11 "테스트넷 gate 도 지워줘 안쓸거니까"): SCALP_GATE_MODE=TESTNET now stays OFF,
 // and leftover GATEIO_TESTNET_* lines in .env are ignored. Its old files (scalp-store-gate.json etc.) stay on disk untouched.
+let paperScanner=null,paperQuality=null,scannerError=null;
+function paperScanStatus(){
+ const p=paperScanner,ls=p?.lastScan;
+ return {enabled:Boolean(p),source:scalpGateExec?.armed?'LIVE_SCAN':p?'PAPER_SCAN':'OFF',error:scannerError||ls?.error||null,
+  scanning:p?.scanning??false,finishedAt:ls?.finishedAt??null,checked:ls?.checked??0,signals:ls?.signals??0,
+  eligible:p?.store.skipCounts.PAPER_ONLY??0,universe:ls?.universeTotal??0,failed:ls?.failed??0};
+}
+function paperRecords(limit){
+ const read=exec=>!exec?[]:limit?exec.signals(limit):exec.recentSignals(2);
+ return [...read(scalpGateExec),...read(paperScanner)].sort((a,b)=>a.at-b.at);
+}
 let gateFlow=null,gateFlowError=null;
+let gateLossWindows=null;
 let entryQuality=null,entryQualityError=null,entryCache=null;
 function gateEntryReport(){
  if(!entryQuality)return {enabled:Boolean(entryQualityError),error:entryQualityError};
@@ -439,7 +451,7 @@ function gateEntryReport(){
   const info=fs.statSync(scalpGateExec.journalFile,{throwIfNoEntry:false});
   const key=[info?.mtimeMs,info?.size,entryQuality.revision,entryQuality.active.size,entryQuality.error].join('|');
   if(entryCache?.key!==key)entryCache={key,result:entryQuality.status(scalpGateExec.journal(1000))};
-  return {...entryCache.result,flow:gateFlow?.status()??(gateFlowError?{error:gateFlowError}:null)};
+  return {...entryCache.result,lossWindows:gateLossWindows,flow:gateFlow?.status()??(gateFlowError?{error:gateFlowError}:null)};
  }catch{return {enabled:true,error:'READ'}}
 }
 if(SCALP_GATE_EXEC.refused)console.warn('[SCALP:GATE] SCALP_GATE_MODE refused:',SCALP_GATE_EXEC.refused,'— Gate.io scalp stays OFF');
@@ -468,12 +480,9 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    }catch{entryQualityError='INIT';console.warn('[GATE_ENTRY_QUALITY] storage unavailable')}
   }
   if(entryQuality)try{gateFlow=new GateFlowStudy({directory:storage.dir})}catch{gateFlowError='INIT'}
-  scalpGateExec=new ScalpExecutor({config:gateLiveRunConfig(SCALP_GATE_EXEC),client:gateAdapter,
-   onFlowObservation:gateFlow?event=>gateFlow.record(event):null,
-   onEntryObservation:entryQuality?event=>entryQuality.observe(event):null,
-   // The real account's own files (gateScalpFiles); the old testnet files are never read.
-   ...gateScalpFiles(SCALP_GATE_EXEC.mode),
-   // 박스 리테스트 never applied to Gate.io (its scanner ran only with the BingX testnet scalp, now removed).
+  // Only public reads cross into the disarmed scanner. Never pass the trading
+  // client, available balance, private account state or notification handlers.
+  const scanReads={
    boxRetestEligible:()=>false,
    contracts:symbol=>gateAdapter.contracts(symbol),tickers:()=>gateAdapter.tickerRows(60000),tickersFresh:()=>gateAdapter.tickerRows(5000),
    candles:(symbol,interval,limit)=>venueQuotes.clients.GATEIO.klines(symbol,interval,limit),
@@ -488,6 +497,14 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    bookOf:symbol=>venueQuotes.clients.GATEIO.book(symbol),
    priceOf:async(symbol,venueSymbol)=>{try{const b=await venueQuotes.clients.GATEIO.book(symbol);if(b?.ok&&b.mid>0)return b.mid}catch{}return gateAdapter.lastPrice(venueSymbol,5000)},
    markOf:venueSymbol=>gateAdapter.lastPrice(venueSymbol,20000),
+  };
+  scalpGateExec=new ScalpExecutor({config:gateLiveRunConfig(SCALP_GATE_EXEC),client:gateAdapter,
+   onFlowObservation:gateFlow?event=>gateFlow.record(event):null,
+   onEntryObservation:entryQuality?event=>entryQuality.observe(event):null,
+   // The real account's own files (gateScalpFiles); the old testnet files are never read.
+   ...gateScalpFiles(SCALP_GATE_EXEC.mode),
+   // 박스 리테스트 never applied to Gate.io (its scanner ran only with the BingX testnet scalp, now removed).
+   ...scanReads,
    // The $300 real-account cap is applied inside ScalpExecutor (config.balanceCapUSD).
    balance:()=>gateAdapter.balance(),
    // No new entry while an update installs. (The BingX kill switch and BingX daily-loss breaker it also read are gone; the
@@ -499,9 +516,46 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    onEvent:ev=>{if(ev?.type==='OPENED'){try{gateTickerStream?.setContracts([...(lastGateRows||[]).map(r=>r?.venueSymbol||r?.symbol),...scalpGateExec.heldSymbols()])}catch{}if(SCALP_GATE_EXEC.mode==='LIVE'&&ev.symbol)checkGateAllClosed([{symbol:ev.symbol,direction:ev.direction}],{now:Number(ev.at)||Date.now(),readAt:Number(ev.at)||Date.now()})}if(GATE_CLOSE_EVENTS.has(ev?.type))gateDailyPnl?.afterClose(Date.now());const t=scalpEventText(ev);if(t)void sendTradeTelegram(`[Gate.io] ${t}`)},
    ...gateScalpKlineHooks(),
    budget:null});
-  const syncGateKlineSubs=()=>{try{if(gateKlineStream?.enabled&&scalpGateExec?.universe?.length)gateKlineStream.setContracts(scalpGateExec.universe.map(u=>u.symbol))}catch{}};
-  setInterval(()=>{syncGateKlineSubs();void scalpGateExec.tick().catch(e=>console.error('[SCALP:GATE]',e.message))},5000).unref?.();
-  if(ALIGNED_SCHEDULE)scheduleAligned(()=>scalpGateExec.scanDue().catch(e=>console.error('[SCALP:GATE]',e.message)),{periodMs:5*60000,offsetMs:SCALP_GATE_EXEC.scanDelayMs+300});
+  if(process.env.GATE_PAPER!=='off'){
+   try{
+    paperScanner=new ScalpExecutor({config:gateLiveRunConfig(SCALP_GATE_EXEC),paperScanDirectory:storage.dir,
+     ...scanReads,...gateScalpKlineHooks(),
+     gate:()=>!scalpGateExec.armed&&!scalpGateExec.scanning&&!updateGate.updating&&!updateGate.paused?{ok:true}:{ok:false,reason:'PAPER_YIELD'},
+     onEntryObservation:e=>paperQuality?.observe(e)});
+   }catch{scannerError='INIT';console.warn('[GATE_PAPER_SCAN] 초기화 실패')}
+   if(entryQuality)try{
+    paperQuality=new GateEntryQuality({directory:path.join(storage.dir,'paper-observations'),offset:()=>venueQuotes.clients.GATEIO.clockOffsetMs});
+   }catch{scannerError='QUALITY_INIT'}
+  }
+  if(entryQuality)setTimeout(async()=>{
+   try{gateLossWindows=await lossWindows(scalpGateExec.journal(1000),gateReader())}catch{}
+  },20000).unref?.();
+  if(entryQuality)scheduleAligned(()=> (scalpGateExec.armed?entryQuality:paperQuality)?.warmClock(),{periodMs:300000,offsetMs:280000});
+  const syncGateKlineSubs=()=>{try{
+   const scanner=scalpGateExec.armed?scalpGateExec:paperScanner;
+   if(gateKlineStream?.enabled&&scanner?.universe?.length)gateKlineStream.setContracts(scanner.universe.map(u=>u.symbol));
+  }catch{}};
+  let firstPaperScan=true,firstObservation=true;
+  const scanGatePaper=async()=>{
+   const now=Date.now(),bucket=Math.floor(now/300000);
+   if(!paperScanner||scalpGateExec.armed||scalpGateExec.scanning||scalpGateExec.lastScanBucket===bucket||
+      updateGate.updating||updateGate.paused||now-bucket*300000>90000)return;
+   try{
+    const scan=await paperScanner.scanDue(now);
+    if(!scan)return;
+    if(scannerError==='SCAN_FAILED')scannerError=null;
+    const sample=firstObservation&&paperQuality?.revision>0;
+    if(firstPaperScan||sample){
+     firstPaperScan=false;
+     if(sample)firstObservation=false;
+     // Use the normal private report path, once per milestone after startup.
+     reportsDirty=true;
+     if(reportsHour&&!reportsBusy)void uploadReport();
+    }
+   }catch{scannerError='SCAN_FAILED'}
+  };
+  setInterval(()=>{syncGateKlineSubs();void scalpGateExec.tick().catch(e=>console.error('[SCALP:GATE]',e.message));void scanGatePaper()},5000).unref?.();
+  if(ALIGNED_SCHEDULE)scheduleAligned(()=>scalpGateExec.armed?scalpGateExec.scanDue().catch(e=>console.error('[SCALP:GATE]',e.message)):scanGatePaper(),{periodMs:5*60000,offsetMs:SCALP_GATE_EXEC.scanDelayMs+300});
   // When the Gate.io positions were last read (the manual ledger below skips its own read right after one).
   let gatePositionsReadAt=0,lastGateRows=null;
   if(SCALP_GATE_EXEC.mode==='LIVE'){
@@ -948,7 +1002,7 @@ function haltAllTrading(reason='MANUAL'){
   onDone:()=>{try{reportsDirty=true}catch{}},
   log:(...a)=>console.log('[LONG_STUDY]',...a),
  });
- const studyTick=()=>{try{if(gateSlotStudy?.child||gatePolicyStudy?.child||gateStrategyStudy?.child)return;const r=longStudy.tick();if(r.started)reportsDirty=true}catch(e){console.warn('[LONG_STUDY]',e?.message||'ERROR')}};
+ const studyTick=()=>{try{if(gateSlotStudy?.child||gatePolicyStudy?.child||gateStrategyStudy?.child||gateDefenseStudy?.child)return;const r=longStudy.tick();if(r.started)reportsDirty=true}catch(e){console.warn('[LONG_STUDY]',e?.message||'ERROR')}};
  setTimeout(studyTick,8*60_000).unref?.();
  setInterval(studyTick,60_000).unref?.();
  process.once('exit',()=>{try{longStudy?.stop()}catch{}});
@@ -1406,7 +1460,7 @@ if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
  // marks: the paper's own socket only (gatePaperTickers), never the real account's gateTickerStream.
  const paperMarks=()=>{const m=new Map();if(gatePaperTickers?.openedAt)for(const [c,v] of gatePaperTickers.marks)if(v?.mark)m.set(c.replace('_',''),{mark:v.mark,at:v.at});return m};
  gatePaper=new GatePaperAccount({directory:storage.dir,config:()=>SCALP_GATE_EXEC,marks:paperMarks,
-  records:()=>scalpGateExec.recentSignals(2),confirmed:()=>[...scalpGateExec.store.open,...scalpGateExec.store.closed.slice(-300)],
+  records:()=>paperRecords(),confirmed:()=>[...scalpGateExec.store.open,...scalpGateExec.store.closed.slice(-300)],
   market:venueQuotes.clients.GATEIO,isBusy:()=>Boolean(scalpGateExec?.scanning||updateJob?.active),
   krwPerUsd:process.env.GATE_PAPER_KRW_PER_USD||null,log:(...a)=>console.log(...a),
   notify:gatePaperTelegramOn?text=>sendTradeTelegram(text,TELEGRAM_PRIORITY.NORMAL):null,summary:gatePaperTelegramOn&&process.env.GATE_PAPER_SUMMARY!=='off',summaryOnMinute:paperSummaryOnMinute,
@@ -1513,6 +1567,7 @@ if(strategyEnabled){
     zoneCandles:(s,i,l)=>market.klines(s,i,l),
     whaleZones:(s,o)=>whaleTradeStore.peekSnapshot(s,o),
     orderflow:s=>{
+     if(!scalpGateExec.armed)return gatePaper.addInputs.orderflow(s);
      const at=Date.now(),last=gateFlow?.state.rows.findLast(x=>x.symbol===s&&x.at<=at&&at-x.at<=30000&&x.cvd!=null);
      return last?{ok:true,cvd:{lastDeltaNorm:last.cvd}}:null;
     }
@@ -1522,9 +1577,9 @@ if(strategyEnabled){
   const tickStrategies=()=>{
    if(updateJob.active||shuttingDown)return;
    try{
-    const now=Date.now(),source=gatePaper.state,scan=scalpGateExec.lastScan?.finishedAt;
+    const now=Date.now(),source=gatePaper.state,scan=Math.max(scalpGateExec.lastScan?.finishedAt||0,paperScanner?.lastScan?.finishedAt||0);
     if(scan&&scan!==strategySourceAt&&!scalpGateExec.scanning){
-     latest=eligibleGateSignals(scalpGateExec.signals(150),{from:now-300000,to:now,alsoReasons:GATE_PAPER_ACCOUNT_REASONS});
+     latest=eligibleGateSignals(paperRecords(150),{from:now-300000,to:now,alsoReasons:GATE_PAPER_ACCOUNT_REASONS});
      strategySourceAt=scan;
     }
     const marks=new Map(),rates=new Map();
@@ -1637,7 +1692,7 @@ if(BTC_FOLLOW_CFG.enabled){
  }catch(e){console.warn('[BTC_FOLLOW] init',e?.message)}
 }
 const btcFollowSnapshot=()=>btcFollowPaper?btcFollowPaper.status():{ok:false,enabled:BTC_FOLLOW_CFG.enabled,reason:BTC_FOLLOW_CFG.enabled?'INIT_FAILED':'BTC_FOLLOW_PAPER_OFF'};
-let gateHistory=null,gatePaperSweep=null,gateKstStudy=null,gateSlotStudy=null,gatePolicyStudy=null,gateStrategyStudy=null;
+let gateHistory=null,gatePaperSweep=null,gateKstStudy=null,gateSlotStudy=null,gatePolicyStudy=null,gateStrategyStudy=null,gateDefenseStudy=null;
 /** The multi-year study still has work to do: on, not done, not given up after its tries. */
 function longStudyPending(){try{return studyStillPending(longStudy?.status?.())}catch{return false}}
 if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
@@ -1702,12 +1757,23 @@ if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
     else if(reportsHour)void uploadReport();
    }
   });
+  if(gateSlotStudy&&process.env.GATE_DEFENSE_STUDY!=='off')gateDefenseStudy=new GateHistoryJob({
+   directory:storage.dir,defenseStudy:true,script:path.join(__dirname,'scripts','gate-policies.mjs'),
+   busy:()=>gateSlotStudy.state.status!=='DONE'||Boolean(gateSlotStudy.child||gateKstStudy.child||gatePolicyStudy?.child||gateStrategyStudy?.child)||
+    longBacktest?.status?.().status==='RUNNING'||Boolean(longStudy?.child||gatePaperSweep.child),
+   onDone:()=>{
+    reportsDirty=true;
+    if(!['DONE','FAILED'].includes(gateDefenseStudy.state.status))return;
+    if(reportsBusy)setTimeout(()=>{reportsDirty=true;void uploadReport()},30_000).unref?.();
+    else if(reportsHour)void uploadReport();
+   }
+  });
   // Use an idle startup interval for this bounded local pass. Never pause a running long study.
   // A stuck replay must not hold up that study indefinitely.
   const slotTick=()=>{
    // Keep an active worker in charge of its own pause flag. Retry a failed job after
    // the other study gets a chance to run, without ever launching both at once.
-   const jobs=[gatePolicyStudy,gateStrategyStudy].filter(Boolean);
+   const jobs=[gatePolicyStudy,gateStrategyStudy,gateDefenseStudy].filter(Boolean);
    const worker=gateSlotStudy?.state.status!=='DONE'?gateSlotStudy:
     jobs.find(j=>j.child)??jobs.find(j=>!['DONE','FAILED'].includes(j.state.status))??
     jobs.find(j=>j.state.status==='FAILED'&&j.state.failures<4&&Date.now()>=(j.state.nextTry??0));
@@ -1728,11 +1794,11 @@ if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
    if(gateHistory.tick())reportsDirty=true;
    if(gatePaperSweep.tick())reportsDirty=true;
    slotTick();
-   if(!gateSlotStudy?.child&&!gatePolicyStudy?.child&&!gateStrategyStudy?.child&&gateKstStudy?.tick())reportsDirty=true;
+   if(!gateSlotStudy?.child&&!gatePolicyStudy?.child&&!gateStrategyStudy?.child&&!gateDefenseStudy?.child&&gateKstStudy?.tick())reportsDirty=true;
   }catch{console.warn('[GATE_HISTORY] unavailable')}};
   setTimeout(historyTick,90_000).unref?.();
   setInterval(historyTick,120_000).unref?.();
-  process.once('exit',()=>{try{gateHistory.stop();gatePaperSweep.stop();gateKstStudy?.stop();gateSlotStudy?.stop();gatePolicyStudy?.stop();gateStrategyStudy?.stop()}catch{}});
+  process.once('exit',()=>{try{gateHistory.stop();gatePaperSweep.stop();gateKstStudy?.stop();gateSlotStudy?.stop();gatePolicyStudy?.stop();gateStrategyStudy?.stop();gateDefenseStudy?.stop()}catch{}});
  }
  setTimeout(()=>{void refreshGateReplay()},12000).unref?.();
  setInterval(()=>{void refreshGateReplay()},6*3600000).unref?.();
@@ -1772,7 +1838,8 @@ async function uploadReport(force=false){
   if(gateCapitalFlows){try{const f=gateCapitalFlows.status({limit:30,after:SCALP_GATE_EXEC.historyResetAt??null});report.gateCapitalFlows={since:f.since,viewFrom:f.viewFrom,hidden:f.hidden,base:f.base,at:f.at,error:f.error,total:f.total,totals:f.totals,afterTotals:f.afterTotals??null,rows:f.rows}}catch(e){console.warn('[REPORTS] gateCapitalFlows',e.message)}}
   if(longBacktest)report.longBacktest=longBacktest.status();
   if(longStudy)report.longStudy=longStudy.status();
-  if(gatePaper)report.gatePaper=gatePaper.status();
+  if(gatePaper)report.gatePaper={...gatePaper.status(),scanner:paperScanStatus()};
+  if(paperQuality)report.gatePaperQuality=paperQuality.paperStatus();
   if(pairEnabled)report.gateSlotPair=slotPairSnapshot();
   if(strategyEnabled)report.gateStrategyTrial=strategySnapshot();
   if(entryQuality||entryQualityError)report.gateEntryQuality=gateEntryReport();
@@ -1801,6 +1868,11 @@ async function uploadReport(force=false){
     report.gateStrategyStudy=gateStrategyStudy.status();
     const strategies=gateStrategyStudy.reportFile();
     if(strategies&&gateExport?.files)gateExport.files['scalp-gate/strategy-study.json']=strategies;
+   }
+   if(gateDefenseStudy){
+    report.gateDefenseStudy=gateDefenseStudy.status();
+    const defenses=gateDefenseStudy.reportFile();
+    if(defenses&&gateExport?.files)gateExport.files['scalp-gate/defense-study.json']=defenses;
    }
    if(gatePolicyStudy){
     report.gatePolicyStudy=gatePolicyStudy.status();
@@ -2965,7 +3037,7 @@ const server=http.createServer(async(req,res)=>{
    return response(res,status??200,r);
   }
   if(pathname==='/api/gate/paper'&&req.method==='GET'){
-   return response(res,200,gatePaper?{...gatePaper.status(),universeShadow:shadowSnapshot()}:{venue:'GATEIO',kind:'PAPER',enabled:false,configured:false});
+   return response(res,200,gatePaper?{...gatePaper.status(),scanner:paperScanStatus(),universeShadow:shadowSnapshot()}:{venue:'GATEIO',kind:'PAPER',enabled:false,configured:false});
   }
   // 가상 보유 중 실시간 시세: the paper positions' Gate marks from the paper's own public socket (no key, no account figure).
   if(pathname==='/api/gate/paper/live'&&req.method==='GET'){

@@ -88,3 +88,33 @@ test('strategy controls reproduce the previous Gate jobs for the same cost and t
  assert.deepEqual(change('B'),{...change('A'),weights:{rsiExtreme:0}});
  assert.deepEqual(change('C'),{...change('B'),cap:5});
 });
+
+test('defense runs isolate capital, reject adverse drift only and never give a stop a pre-gap price',async()=>{
+ const {defenseCases}=await import('../gate_strategy_variants.mjs');
+ const cases=defenseCases();
+ assert.equal(new Set(cases.map(x=>x.id)).size,cases.length);
+ const variant=id=>({...policyOptions(cases.find(x=>x.id===id).change,scenarios[2]),delayAdverse:false});
+ const simulate=(s,id)=>runHistoryPortfolio({from,to:from+DAY,events:[s]},config,variant(id),{capital:10000,fills:true});
+ const budget=id=>entryBudget({base:10000,room:6000,score:80,s:signal(),d:1,c:historyConfig(config,variant(id))});
+ assert.equal(budget('live').unit,budget('halfFirst').unit);
+ assert.equal(budget('live').unit/2,budget('halfAll').unit);
+ for(const d of [1,-1]){
+  const s=signal();s.d=d;s.direction=d===1?'LONG':'SHORT';
+  s.market.c[0]=100-d*.3;
+  assert.equal(simulate(s,'drift15').skips.ENTRY_DRIFT,1);
+  s.market.c[0]=100+d*.3;
+  assert.equal(simulate(s,'drift15').trades.length,1);
+  s.market.c[0]=100;
+  s.market.o[2]=100-d*10;
+  const gap=simulate(s,'stop25');
+  assert.equal(gap.trades[0].why,'STOP_GAP');
+  assert.ok(d*(gap.trades[0].fills.at(-1)[1]-s.market.o[2])<=0);
+  const shock=signal();shock.d=d;shock.direction=s.direction;
+  shock.market[d>0?'l':'h'][1]=100-d*6;
+  const a=simulate(shock,'wait5stop35'),b=simulate(shock,'wait5stop35stress');
+  assert.equal(a.trades[0].step,1);
+  assert.equal(a.diag.firstStop,1);
+  assert.ok(b.trades[0].net<a.trades[0].net);
+  assert.equal(simulate(shock,'live').trades[0].step,2);
+ }
+});
