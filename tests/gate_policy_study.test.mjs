@@ -76,6 +76,21 @@ test('cache-only policy job is isolated, resumes, and skips unavailable minutes'
  const model=JSON.parse(trial.reportFile());
  assert.equal(model.complete,true);assert.equal(model.rows.length,4*8);
  assert.deepEqual(model.cases.map(x=>x.id),['paper','live','A','B','C','A5','B7','B8']);
+ const combo=new GateHistoryJob({directory,comboStudy:true});
+ fs.mkdirSync(combo.dir,{recursive:true});
+ const rr=spawnSync(process.execPath,[fileURLToPath(new URL('../scripts/gate-policies.mjs',import.meta.url)),combo.dir,'--combo'],{env:{PATH:process.env.PATH},encoding:'utf8'});
+ assert.equal(rr.status,0,rr.stderr);combo.state.status='DONE';
+ const report=JSON.parse(combo.reportFile());
+ assert.equal(report.rows.length,4*18);
+ for(const row of report.rows){
+  assert.equal(row.legs[3].count,row.step4);
+  assert.equal(row.blocks.length,5);
+  assert.ok(Math.abs(row.legs.reduce((s,x)=>s+x.net,0)-row.net)<.0001);
+  if(row.id==='C'){
+   const control=model.rows.find(r=>r.id==='C'&&r.test===row.test);
+   for(const [k,v] of Object.entries(control))assert.equal(row[k],v,k);
+  }
+ }
  assert.deepEqual(JSON.parse(job.reportFile()),result);
 });
 test('strategy controls reproduce the previous Gate jobs for the same cost and timing',async()=>{
@@ -117,4 +132,33 @@ test('defense runs isolate capital, reject adverse drift only and never give a s
   assert.ok(b.trades[0].net<a.trades[0].net);
   assert.equal(simulate(shock,'live').trades[0].step,2);
  }
+});
+
+test('C grid covers all factors and isolates the first leg, holding all seven baseline scenarios constant',async()=>{
+ const {comboCases,trialCases}=await import('../gate_strategy_variants.mjs');
+ const grid=comboCases(),c=trialCases().find(x=>x.id==='C');
+ assert.equal(grid.length,18);
+ assert.equal(new Set(grid.map(x=>x.id)).size,18);
+ const seen=new Set();
+ for(const scenario of scenarios){
+  const original=policyOptions(c.change,scenario);
+  for(const {id,change} of grid){
+   const v=policyOptions(change,scenario);
+   const half=id.endsWith('-H');
+   const {leverageCap,steps,unitDivisor,maxMarginPct,entryDriftBps,...rest}=v;
+   const {leverageCap:f,steps:baseSteps,maxMarginPct:baseMax,...base}=original;
+   assert.equal(leverageCap(signal()),5);
+   assert.deepEqual(rest,base);
+   assert.ok([10,15,20].includes(maxMarginPct));
+   assert.ok([0,10,15].includes(entryDriftBps??0));
+   seen.add([maxMarginPct,entryDriftBps??0,half].join('|'));
+   if(id==='C'){assert.equal(maxMarginPct,baseMax);assert.equal(entryDriftBps,undefined)}
+   const budget=cfg=>entryBudget({base:10000,room:6000,score:80,s:signal(),d:1,c:historyConfig(config,cfg)});
+   const b=budget(v),ref=budget(original);
+   assert.ok(Math.abs(b.unit-ref.unit*maxMarginPct/20)<1e-8);
+   assert.deepEqual(b.units,half?[2,2,4,6]:baseSteps);
+   assert.ok(b.total<=10000*maxMarginPct/100);
+  }
+ }
+ assert.equal(seen.size,18);
 });
