@@ -258,17 +258,17 @@ export function slotWatchExpired(startedAt,progress,now){
 
 // The server starts a private, low-priority worker. No order or private account object crosses this boundary.
 export class GateHistoryJob{
- constructor({directory,paperSweep=false,kstStudy=false,slotStudy=false,policyStudy=false,strategyStudy=false,defenseStudy=false,comboStudy=false,enabled=true,now=Date.now,onDone=()=>{},busy=()=>false,spawnFn=spawn,priority=os.setPriority,
+ constructor({directory,paperSweep=false,kstStudy=false,slotStudy=false,policyStudy=false,strategyStudy=false,defenseStudy=false,preparationStudy=false,comboStudy=false,enabled=true,now=Date.now,onDone=()=>{},busy=()=>false,spawnFn=spawn,priority=os.setPriority,
   payload=()=>({}),script=fileURLToPath(new URL('./scripts/gate-history.mjs',import.meta.url))}={}){
-  if(strategyStudy||defenseStudy||comboStudy)policyStudy=true;
+  if(strategyStudy||defenseStudy||comboStudy||preparationStudy)policyStudy=true;
   this.dir=directory&&path.join(directory,'gate-history');
   if((paperSweep||kstStudy||slotStudy||policyStudy)&&this.dir){
    this.paperWindow=readCache(path.join(this.dir,'universe.json'))?.window;
-   this.dir=path.join(this.dir,comboStudy?'combo-study-v1':defenseStudy?'defense-study-v1':strategyStudy?'strategy-study-v1':policyStudy?'policy-study-v1':slotStudy?'slot-study-v1':kstStudy?'kst-study-v1':'paper-sweep-v1');
+   this.dir=path.join(this.dir,preparationStudy?'preparation-study-v1':comboStudy?'combo-study-v1':defenseStudy?'defense-study-v1':strategyStudy?'strategy-study-v1':policyStudy?'policy-study-v1':slotStudy?'slot-study-v1':kstStudy?'kst-study-v1':'paper-sweep-v1');
   }
   this.file=this.dir&&path.join(this.dir,'state.json');this.child=null;
   this.flag=this.dir&&path.join(this.dir,'pause.flag');
-  Object.assign(this,{paperSweep,kstStudy,slotStudy,policyStudy,strategyStudy,defenseStudy,comboStudy,enabled,now,onDone,busy,spawnFn,priority,payload,script});
+  Object.assign(this,{paperSweep,kstStudy,slotStudy,policyStudy,strategyStudy,defenseStudy,comboStudy,preparationStudy,enabled,now,onDone,busy,spawnFn,priority,payload,script});
   const state=this.file&&readCache(this.file);
   this.state=state?.version===HISTORY_VERSION?state:{version:HISTORY_VERSION,status:'NEW',failures:0,window:state?.window??null};
   if(this.state.status==='RUNNING')this.state.status='INTERRUPTED';
@@ -335,7 +335,7 @@ export class GateHistoryJob{
    try{this.save();this.onDone()}catch{}
   };
   try{
-   child=this.spawnFn(process.execPath,['--max-old-space-size=384',this.script,this.dir,...(this.comboStudy?['--combo']:this.defenseStudy?['--defense']:this.strategyStudy?['--strategies']:[])],
+   child=this.spawnFn(process.execPath,['--max-old-space-size=384',this.script,this.dir,...(this.preparationStudy?['--prepare']:this.comboStudy?['--combo']:this.defenseStudy?['--defense']:this.strategyStudy?['--strategies']:[])],
     {stdio:['ignore','pipe','ignore'],env:{PATH:process.env.PATH,NODE_ENV:'production'}});
   }catch{child=null;finish(1);return false}
   this.child=child;

@@ -162,3 +162,18 @@ test('C grid covers all factors and isolates the first leg, holding all seven ba
  }
  assert.equal(seen.size,18);
 });
+
+test('preparation has independent same-size guards and preserves the previous controls',async()=>{
+ const {preparationCases,comboCases}=await import('../gate_strategy_variants.mjs');
+ const grid=preparationCases();
+ assert.equal(grid.length,15);
+ for(const x of grid.slice(0,2))assert.deepEqual(x,comboCases().find(a=>a.id===x.id));
+ for(const x of grid.filter(r=>r.id.endsWith('G'))){
+  const y=grid.find(k=>k.id===x.id.slice(0,-1));
+  assert.deepEqual(x.change,{...y.change,combinedPausePct:1,dayLimit:2,gateAddsHard:true,dailyRealizedLossPct:2});
+  const c=policyOptions(x.change,scenarios[2]);
+  assert.equal(c.maxTotalMarginPct,15);assert.ok([5,7.5,10].includes(c.maxMarginPct));
+ }
+ const a=new GateHistoryJob({directory:'isolated',preparationStudy:true});
+ assert.ok(a.policyStudy&&a.preparationStudy&&a.dir.endsWith('preparation-study-v1'));
+});

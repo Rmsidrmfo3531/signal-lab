@@ -52,3 +52,17 @@ export function comboCases(){
    ...(half?{steps:[2,2,4,6],unitDivisor:16}:{})}
  })));
 }
+
+// Reference arms keep their original portfolio caps. Paired guarded arms
+// change only the daily loss rule, never the signal, fees or size grid.
+export function preparationCases(){
+ const c=comboCases().filter(x=>['C-3','C-5'].includes(x.id));
+ const cases=[...c,...defenseCases().filter(x=>x.id==='halfAll')];
+ for(const {id,change} of c)for(const pct of [5,7.5,10]){
+  const name=id+'@'+pct;
+  const settings={...change,maxMarginPct:pct,maxTotalMarginPct:15};
+  cases.push({id:name,change:settings},{id:name+'G',change:{...settings,
+   combinedPausePct:1,dayLimit:2,gateAddsHard:true,dailyRealizedLossPct:2}});
+ }
+ return cases;
+}

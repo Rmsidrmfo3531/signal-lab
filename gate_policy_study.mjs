@@ -68,7 +68,9 @@ function comboDetails(run,legs){
   const first=run.days[i*73],last=run.days[(i+1)*73-1];
   return first.start>0?100*(last.close/first.start-1):null;
  });
- return {legs,blocks,activeDays:run.days.filter(d=>d.exits>0).length};
+ return {legs,blocks,pausedDays:run.days.filter(d=>d.soft).length,
+  stoppedDays:run.days.filter(d=>d.hard).length,blockedAdds:run.adds.DAY_PAUSE||0,
+  blockedEntries:run.skips.DAY_PAUSE||0,activeDays:run.days.filter(d=>d.exits>0).length};
 }
 export function policyBatch(config,window,cases,which,{details=false}={}){
  const jobs=[];
