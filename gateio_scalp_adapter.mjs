@@ -3,6 +3,21 @@
 import {scalpExecConfig,scalpLiveExecConfig,SCALP_LIVE_CONFIRM_TOKEN} from './scalp_executor.mjs';
 import {canonicalSymbol} from './venue_market_data.mjs';
 
+import {createHash} from 'node:crypto';
+
+// One-time manual pause for the owner's Gate scalp review, before startup re-arm.
+// Match both local paper ledger starts so other installations keep their own settings.
+// No network input, credentials, order handling, or changes to manual trading.
+export function pauseGateForReview(exec,pairStart,trialStart,expected='37e02c4de12edcc062bd3179937ed5ecf6edf04c5dffdc75f982cbb5225de568'){
+ if(exec?.config?.venue!=='GATEIO'||exec.config.mode!=='LIVE'||exec.store.migrations?.gateReviewPause20261220)return false;
+ if(![pairStart,trialStart].every(t=>Number.isSafeInteger(t)&&t>0))return false;
+ if(createHash('sha256').update(pairStart+'|'+trialStart).digest('hex')!==expected)return false;
+ exec.store.migrations??={};
+ exec.store.migrations.gateReviewPause20261220=true;
+ exec.disarm('MANUAL');
+ return true;
+}
+
 const TRIGGER_PREFIX='tr:';
 // ScalpExecutor names a coin the BingX way ('BTC-USDT'): its universe filter, pump / sweep / box paths and held-symbol
 // checks all expect that form. Gate.io names the same contract 'BTC_USDT'. The adapter shows the executor the BingX form

@@ -5909,7 +5909,7 @@ export class ScalpExecutor{
   const num=v=>v==null||v===''||!Number.isFinite(Number(v))?null:+Number(v).toFixed(4);
   const skipCounts=Object.fromEntries(Object.entries(this.store.skipCounts||{}).filter(([,v])=>Number.isFinite(Number(v))&&Number(v)>0).slice(0,30));
   return {
-   mode:c.mode,armed:this.armed,...(c.venue==='GATEIO'?{directionPreference:currentPreference(this.store)}:{}),blocked:this.#blocked(),scanning:this.scanning===true,
+   mode:c.mode,armed:this.armed,...(c.venue==='GATEIO'?{userPaused:this.store.userPaused===true,directionPreference:currentPreference(this.store)}:{}),blocked:this.#blocked(),scanning:this.scanning===true,
    // Today's day-loss stop and whether it is what switched entries off (open real-account ladders then keep adding).
    dailyStop:this.store.dailyStop?{day:this.store.dailyStop.day??null,lossUSD:num(this.store.dailyStop.lossUSD),basisUSD:num(this.store.dailyStop.equity)}:null,dayStopPaused:this.store.dayStopPaused===true,
    trendMode:c.trendMode,minScore:c.minScore??SCALP_SCORE_DEFAULTS.minScore,highScore:c.highScore??SCALP_SCORE_DEFAULTS.highScore,scoreTiers:{...(c.scoreTiers??SCALP_SCORE_TIERS)},highScoreSizeMult:c.highScoreSizeMult??SCALP_SCORE_DEFAULTS.highSizeMult,scoreUnifiedMove:c.scoreUnifiedMove!==false,

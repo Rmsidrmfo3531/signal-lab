@@ -1,0 +1,31 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {ScalpExecutor} from '../scalp_executor.mjs';
+import {scalpGateExecConfig,gateLiveRunConfig,gateScalpFiles,pauseGateForReview} from '../gateio_scalp_adapter.mjs';
+
+test('Gate review pause matches both local ledgers once, persists and never rearms',t=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'gate-review-'));
+ t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+ const config=gateLiveRunConfig(scalpGateExecConfig({SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:'REAL_MONEY_SCALP'}));
+ const boot=()=>new ScalpExecutor({directory,config,...gateScalpFiles(),client:{mode:'LIVE'}});
+ const scope=createHash('sha256').update('123|456').digest('hex');
+ let e=boot();e.arm();
+ e=boot();
+ assert.equal(e.store.autoRearm,true);
+ for(const pair of [[123,457],[124,456],[123,null],[null,456]])assert.equal(pauseGateForReview(e,...pair,scope),false);
+ assert.equal(pauseGateForReview(e,123,456),false);
+ assert.equal(e.store.autoRearm,true);
+ assert.equal(pauseGateForReview(e,123,456,scope),true);
+ e=boot();
+ assert.equal(e.runtimeSummary().userPaused,true);
+ assert.equal(e.store.autoRearm,false);
+ assert.equal(e.store.dayStopPaused,false);
+ assert.equal(e.armed,false);
+ e.arm();
+ assert.equal(pauseGateForReview(boot(),123,456,scope),false);
+ assert.equal(boot().store.autoRearm,true);
+});
