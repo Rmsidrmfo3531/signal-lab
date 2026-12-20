@@ -66,3 +66,23 @@ export function preparationCases(){
  }
  return cases;
 }
+
+// Historical C-4 comparison only. Use the same 15% coin budget and 10bp
+// signal-close screen for every C-4 arm. The suffix changes one gate at a time.
+// V measures participation in recent turnover, not historical order book depth.
+export function c4Cases(){
+ const live=trialCases().find(c=>c.id==='live');
+ const original=comboCases().find(c=>c.id==='C-4');
+ const rows=[live,...preparationCases().filter(c=>['C-3@5G','C-3@10G'].includes(c.id))];
+ for(const total of [60,30,37.5,45]){
+  const base=total===60?original:{id:'C-4@'+total,change:{...original.change,maxTotalMarginPct:total}};
+  const daily={...base.change,combinedPausePct:1,dayLimit:2,dailyRealizedLossPct:2};
+  const protectedCase={...daily,gateAddsHard:true};
+  rows.push(base,
+   {id:base.id+'E',change:daily},
+   {id:base.id+'G',change:protectedCase},
+   {id:base.id+'R',change:{...protectedCase,combinedPausePct:2,dayLimit:3,dailyRealizedLossPct:3}},
+   {id:base.id+'V',change:{...protectedCase,turnShare:.01}});
+ }
+ return rows;
+}
