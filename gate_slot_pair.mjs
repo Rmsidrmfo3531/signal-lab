@@ -57,19 +57,28 @@ function quote(p,m,t){
  p.bar=bar;p.candle={o:f.o,h:Math.max(f.h,px),l:Math.min(f.l,px),c:px};
  return {t,o:px,h:px,l:px,c:px,sub:true,f:p.candle};
 }
-function step(b,p,m,t,cfg,addLog){
+// Only new protected comparison books use this overlay. A hard stop latches
+// through the KST day. The soft stop affects first entries only.
+function protect(b,t){
+ const d=update(b,t);
+ d.paused=d.net<=-d.start*.01;
+ if(d.net<=-d.start*.02||d.realized<=-d.high*.02)d.stopped=true;
+ return d;
+}
+function step(b,p,m,t,cfg,addLog,staleRisk=false){
  const inp=paperAddInputs(addLog,p.symbol,p.direction);
  const st=ladderReplayStepper(p.sig,[quote(p,m,t)],{...cfg,postCapBudgetMult:p.scale,fullMarginCapUSD:p.cap,
   takerRate:p.rate,openView:true,resume:p.snap,...(addLog?inp:{})});
  if(!st?.hasNext())throw Error('PAIR_REPLAY');
  const prev=p.snap?.margin??0;
  const r=st.step(({step})=>{
+  if(cfg.trialLimits?.protect&&(staleRisk||protect(b,t).stopped)){b.addBlocks++;return false}
   // Every add, including a zone boost in the same tick, must fit the remaining budget.
   const s=st.state(),snap=st.snapshot(),units=snap.units||st.steps;
   const zone=addLog&&ladderNextAdd({direction:p.direction,lastFill:snap.lastFill,spacingPct:p.spacing,zones:inp.addZones(t)})?.zone;
   const next=zone?ladderZoneBoost(units,step-1).units:units;
   const after=s.margin+st.unitM*next[step-1],eq=equity(b);
-  if(!(after<=eq*RULES.coinPct/100+1e-8&&reserve(b)<=eq*RULES.totalPct/100+1e-8)){
+  if(!(after<=eq*(cfg.trialLimits?.coin??RULES.coinPct)/100+1e-8&&reserve(b)<=eq*(cfg.trialLimits?.total??RULES.totalPct)/100+1e-8)){
    b.addBlocks++;return false;
   }
   return true;
@@ -89,7 +98,8 @@ function step(b,p,m,t,cfg,addLog){
 }
 function admit(b,id,sig,m,t,cfg,rate,atr,stale){
  const reject=k=>{count(b.rejected,k);return null};
- const d=update(b,t);
+ const d=cfg.trialLimits?.protect?protect(b,t):update(b,t);
+ if(d.paused&&!d.stopped)return reject('DAILY_EQUITY_PAUSE');
  if(d.stopped)return reject('DAILY_LOSS_LIMIT');
  if(stale)return reject('STALE_POSITION');
  const why=portfolioSkipReason({...sig,at:t},[...b.closed,...b.open.map(view)],{...cfg,...limits[id]});
@@ -100,11 +110,12 @@ function admit(b,id,sig,m,t,cfg,rate,atr,stale){
  // In the independent live-rule trial, size from equity less margin already in use.
  const available=cfg.availableCap?eq-sum(b.open,p=>p.snap.runner?committed(p):p.snap.margin):eq;
  const basis=cfg.availableCap?available:b.balance;
- const room=available*RULES.totalPct/100-reserve(b);
+ const coin=cfg.trialLimits?.coin??RULES.coinPct,total=cfg.trialLimits?.total??RULES.totalPct;
+ const room=available*total/100-reserve(b);
  // Count the opening taker fee and entry cost in the equity used for the caps.
  const share=cfg.steps[0]/cfg.steps.reduce((a,b)=>a+b,0);
  const drag=share*sig.leverage*(rate+(cfg.entryBps??RULES.entryBps)/10000);
- const cap=Math.min(room/(1+drag*RULES.totalPct/100),eq*RULES.coinPct/(100+drag*RULES.coinPct),basis*RULES.coinPct/100);
+ const cap=Math.min(room/(1+drag*total/100),eq*coin/(100+drag*coin),basis*coin/100);
  if(!(cap>1e-6))return reject('MARGIN_CAP');
  const p={symbol:sig.symbol,direction:sig.direction,at:t,rate,cap,scale:basis/replayCapitalUSD(cfg),
   n:b.open.filter(x=>!x.snap.runner).length+1,slip:0,
@@ -254,4 +265,4 @@ export class GateSlotPair{
 }
 
 // Pure, in-memory ledger operations reused by the separate strategies. No shared state.
-export const paperLedger=Object.freeze({book,update,step,admit,card,summary,dist,equity,reserve,day,fresh,count});
+export const paperLedger=Object.freeze({book,update,protect,step,admit,card,summary,dist,equity,reserve,day,fresh,count});

@@ -1,3 +1,4 @@
+import {pilotRisk,pilotQuote} from './gate_pilot.mjs';
 import {currentPreference,changePreference,entryDirectionSkip} from './gate_direction.mjs';
 import {BOX_RETEST,BOX_SIGNAL_MAX_AGE,BOX_HOLD_HOURS,BOX_HOUR,BOX_RISK_PCT,BOX_LEVERAGE,BOX_MAX_OPEN,BOX_MIN_NET_RR} from './box_retest.mjs';
 // 되돌림 단타 (5m "급락 후 반등" LONG and, user 2026-11-16 16:58, "급등 후 되돌림" SHORT) on the BingX TESTNET only
@@ -1123,6 +1124,7 @@ export class ScalpExecutor{
   this.store={directionPreference:currentPreference(saved),open:Array.isArray(saved?.open)?saved.open:[],closed:Array.isArray(saved?.closed)?saved.closed:[],events:Array.isArray(saved?.events)?saved.events:[],
    skipCounts:saved?.skipCounts||{},skips:Array.isArray(saved?.skips)?saved.skips:[],sent:Array.isArray(saved?.sent)?saved.sent:[],dailyStop:saved?.dailyStop||null,
    autoRearm:saved?.autoRearm===true,userPaused:saved?.userPaused===true,dayStopPaused:saved?.dayStopPaused===true,
+   ...(config.pilot?{pilotDay:saved?.pilotDay??null}:{}),
    dayEquity:saved?.dayEquity&&typeof saved.dayEquity==='object'?{...saved.dayEquity}:null,
    managementSince:saved?.managementSince&&typeof saved.managementSince==='object'?{...saved.managementSince}:{},
    migrations:saved?.migrations&&typeof saved.migrations==='object'?{...saved.migrations}:{},
@@ -1339,7 +1341,7 @@ export class ScalpExecutor{
   if(!this.client)return 'CREDENTIALS_MISSING';
   if(this.client.mode!==activeMode)return 'SCALP_TESTNET_ONLY';
   if(this.gateSyncFault)return 'GATE_SYNC_PAUSED';
-  const dayStopOnly=ladderAdd&&this.execMode==='LIVE'&&activeMode==='LIVE';
+  const dayStopOnly=ladderAdd&&!this.config.pilot&&this.execMode==='LIVE'&&activeMode==='LIVE';
   if(!this.armed&&!(dayStopOnly&&this.store.dayStopPaused===true&&this.store.userPaused!==true))return 'NOT_ARMED';
   const g=this.#gate();if(!g.ok)return g.reason||'GATE_CLOSED';
   if(this.#todayStopped()&&!dayStopOnly)return 'DAILY_LOSS_LIMIT';
@@ -1379,6 +1381,8 @@ export class ScalpExecutor{
  isDailyStopped(){return this.#todayStopped()}
  arm(){
   if(this.#paperOnly)throw err('PAPER_ONLY');
+  if(this.config.pilot?.invalid)throw err('PILOT_UNVERIFIED');
+  if(this.config.pilot&&this.store.pilotDay?.day===kstDay(this.now())&&this.store.pilotDay.stopped)throw err('PILOT_STOP');
   const activeMode=this.config.mode==='LIVE'&&this.config.allowLive===true?'LIVE':this.config.mode==='TESTNET'?'TESTNET':null;
   if(!activeMode)throw err(this.config.refused||'SCALP_MODE_OFF');
   if(!this.client)throw err('CREDENTIALS_MISSING');
@@ -1386,7 +1390,7 @@ export class ScalpExecutor{
   const g=this.#gate();if(!g.ok)throw err(g.reason==='KILL_SWITCH'?'KILL_SWITCH_ON':g.reason||'GATE_CLOSED');
   // Shared budget (one testnet switch): the switch may stay on through a day stop; entries wait for the next KST day.
   if(this.#todayStopped()&&!this.budget)throw err('DAILY_LOSS_LIMIT');
-  this.armed=true;this.store.autoRearm=true;this.store.userPaused=false;this.store.dayStopPaused=false;this.#event('ARMED');this.#save();return this.status();
+  this.armed=true;this.store.autoRearm=!this.config.pilot;this.store.userPaused=false;this.store.dayStopPaused=false;this.#event('ARMED');this.#save();return this.status();
  }
  disarm(reason='MANUAL'){
   const was=this.armed;this.entryRevision++;this.armed=false;this.reversalWatch.clear();this.pumpWatch.clear();
@@ -2479,6 +2483,7 @@ export class ScalpExecutor{
    if(det.boxRetest&&(!levInfo||typeof levInfo!=='object'||!Object.keys(levInfo).length))return skip('CONTRACT_UNAVAILABLE');
    if(!funds)return skip('NO_BALANCE');
    // Real account: the realized day stop on the equity just read, before any venue call of a new entry.
+   if(this.config.pilot){const reason=this.#pilotCheck();if(reason)return skip(reason)}
    if(this.execMode==='LIVE'&&this.#liveDayStop(funds))return skip('DAILY_LOSS_LIMIT');
    const lowMargin=this.#accountMarginLow(funds);
    if(lowMargin)return skip('ACCOUNT_MARGIN_RESERVE',lowMargin);
@@ -2796,7 +2801,7 @@ export class ScalpExecutor{
   const skip=reason=>detail=>{this.#skip(u.symbol,reason,detail);return {entered:false,reason}};
   // The quick fade skips the 4H read (its edge was measured without it, and the read would delay a 5-minute trade).
   const wantTrend=this.config.trendMode!=='off'&&!det.pumpQuick;
-  const wantBtc=u.symbol!=='BTCUSDT'&&this.config.btcGuard!==false;
+  const wantBtc=(this.config.pilot||u.symbol!=='BTCUSDT')&&this.config.btcGuard!==false;
   const parallelBtc=wantTrend&&wantBtc&&this.config.trendMode!=='on';
   let trend=null,btcPromise=null;
   if(parallelBtc){
@@ -2815,6 +2820,11 @@ export class ScalpExecutor{
   }
   if(wantBtc){
    const shock=await (btcPromise??this.#btcShock(Math.floor(this.now()/I5)));
+   if(this.config.pilot){
+    if(!shock)return skip('PILOT_UNVERIFIED')();
+    const dump=evaluateBtcShockGuard(shock,'LONG');
+    if(dump.blocked)return skip(dump.reason)(dump.detail);
+   }
    if(shock){
     const release=Number(this.config.btcGuardRelease5mPct??SCALP_BTC_GUARD_RELEASE_5M_PCT);
     const guard=evaluateBtcShockGuard(shock,det.direction,{release});
@@ -2889,11 +2899,41 @@ export class ScalpExecutor{
    stoppedToday:day=>this.#todayStopped(day),
   };
  }
+ #pilotCheck(add=false,ignoreId=null){
+  if(!this.config.pilot)return null;
+  if(this.config.pilot.invalid)return 'PILOT_UNVERIFIED';
+  const prev=this.store.pilotDay;
+  const {state,reason}=pilotRisk({previous:prev,now:this.now(),closed:this.store.closed,open:this.store.open,
+   funds:this.funds,cap:this.config.balanceCapUSD,ignoreId});
+  if(state){
+   this.store.pilotDay=state;
+   if(state.stopped&&!this.#todayStopped()){
+    this.store.dailyStop={day:state.day,at:state.at,lossUSD:state.net,equity:state.basis,rule:'REALIZED_AND_OPEN',pct:2};
+    this.#event('DAILY_LOSS_LIMIT',{reason:'보호 모드 당일 손실 정지 · 신규 진입 및 추매 차단',lossUSD:state.net});
+    this.disarm('DAILY_LOSS_LIMIT');
+   }else if(prev?.day!==state.day)this.#save();
+  }
+  return add&&reason==='PILOT_PAUSE'?null:reason;
+ }
+ async #pilotDepth(symbol,vs,direction,qty,multiplier,tick,reference,checked,bps){
+  try{
+   const book=await withTimeout(this.bookOf(symbol,vs,true),1500);
+   return pilotQuote({book,now:this.now(),side:direction,qty:Number(qty),multiplier:Number(multiplier),
+    tick,reference,checked,bps});
+  }catch{return {reason:'PILOT_DEPTH'}}
+ }
  async #enter(u,det,c,initialPlan,id,{revision,equity}){
   if(this.#paperOnly)throw err('PAPER_ONLY');
   const cl=this.client,vs=u.venueSymbol,d=det.direction,skip=(reason,detail)=>{this.#skip(u.symbol,reason,detail);return {entered:false,reason}};
   const tr=this.#trace(); // 지연 계측: record only (kept on the position as p.latency)
   // Let the paper replay see the scored signal. Gate live entries are checked here and again at dispatch.
+  const pilot=this.config.pilot;
+  if(pilot){
+   const why=this.#pilotCheck();if(why)return skip(why);
+   if(!initialPlan.ladder||initialPlan.leverage>5||!this.config.makerEntry||!cl.getOrder||!cl.cancelOrder||
+      !this.cur?.candle?.close||det.pumpQuick||det.immediatePump||det.direction==='SHORT'&&!(det.evidence?.movePct>=5))
+    return skip('PILOT_UNVERIFIED');
+  }
   const directionBlock=this.#directionSkip(d);
   if(directionBlock)return skip(directionBlock);
   // 알림 역매매·단기: TESTNET only, checked again right before any venue call (never a real-account order).
@@ -2985,7 +3025,14 @@ export class ScalpExecutor{
    const liveLadder=this.execMode==='LIVE'&&Boolean(plan.ladder);
    if(risk>limit&&!liveLadder)return skip('OPEN_RISK_LIMIT',`$${risk.toFixed(2)} > $${limit.toFixed(2)}`);
   }
+  const quote=pilot?await this.#pilotDepth(u.symbol,vs,d,plan.qty,c.contractSizeBase,c.tickSize,
+   this.cur.candle.close,plan.entry,pilot.drift):null;
+  if(quote?.reason)return skip(quote.reason);
   const beforeSend=()=>{
+   if(pilot){
+    const why=this.#pilotCheck(false,id);if(why)return why;
+    if(this.now()-quote.at>3000)return 'PILOT_DEPTH';
+   }
    if(det.boxRetest){
     if(!this.boxRetestEligible(u.symbol))return 'BOX_RETEST_NOT_COMMON';
     if(this.now()-det.barAt>BOX_SIGNAL_MAX_AGE)return 'BOX_RETEST_STALE';
@@ -3042,6 +3089,7 @@ export class ScalpExecutor{
      quantity:plan.qty,quantityStep:c.quantityStep,minQuantity:plan.minPart,tickSize:tick,markPrice:plan.entry,
      hedge,clientOrderId:id,
      extraParams:p.stopLossEnabled?{stopLoss:JSON.stringify({type:'STOP_MARKET',stopPrice:Number(px(plan.stop)),workingType:'MARK_PRICE'})}:{},
+     ...(pilot?{fallbackLimitPrice:quote.limit}:{}),
      waitMs:this.config.makerWaitMs??2500,pollMs:this.config.makerPollMs??400,beforeSend,
     });
     fill=exec.receipt||{orderId:exec.orderId,executedQty:String(exec.filledQty),avgPrice:exec.avg!=null?String(exec.avg):undefined};
@@ -3079,7 +3127,7 @@ export class ScalpExecutor{
   const now=await this.#position(vs,d,hedge).catch(()=>({size:0}));
   this.#stamp(tr,'fillConfirmedAt');
   const confirmedQty=pos(now.size)??pos(orderOf(fill)?.executedQty),confirmedPrice=pos(now.avg)??pos(orderOf(fill)?.avgPrice);
-  if(!p.stopLossEnabled&&(!confirmedQty||!confirmedPrice)){
+  if((pilot||!p.stopLossEnabled)&&(!confirmedQty||!confirmedPrice)){
    p.status='UNKNOWN';this.#event('ENTRY_OUTCOME_UNKNOWN',{symbol:p.symbol,reason:'ENTRY_FILL_UNCONFIRMED'});this.#save();return {entered:false,reason:'UNKNOWN'};
   }
   p.filled=p.size=confirmedQty??plan.qty;p.avg=confirmedPrice??plan.entry;p.firstEntryPrice=confirmedPrice??null;p.initialQty=p.filled;
@@ -3298,7 +3346,7 @@ export class ScalpExecutor{
   if(openOk&&!match)delete p.hardStopSeenAt;
   // If the user already has a manual closePosition stop on this lane and we have no own stop, BingX rejects a second stop with 110406.
   // Respect manual first (never cancel or adopt it into stopIds) and avoid spamming STOP_FAILED.
-  if(openOk&&!ownStops.length&&laneStops.length&&!forceReplace){
+  if(!this.config.pilot&&openOk&&!ownStops.length&&laneStops.length&&!forceReplace){
    p.hardStopVerifiedAt=now;
    this.#save();return true;
   }
@@ -4339,6 +4387,7 @@ export class ScalpExecutor{
   let protectedOk=true;
   if(Number(this.config.hardStopRoePct)>0||pos(L.runner?.bePrice))protectedOk=await this.#ensureHardStop(p);
   else if(!await this.#retireStop(p))return;
+  if(this.config.pilot)p.pilotStopFault=!protectedOk;
   // A take-profit order whose answer was lost: its outcome first, so its fill is booked before the size is compared
   // (a partial fill was taken as a reduction here and then subtracted again: a phantom late add, review 2026-11-24).
   if(L.exit){await this.#ladderExitCheck(p);if(p.status!=='OPEN')return}
@@ -4823,7 +4872,13 @@ export class ScalpExecutor{
   const rawRoom=p.direction==='SHORT'?levInfo?.availableShortVol:levInfo?.availableLongVol;
   const room=typeof rawRoom==='number'||(typeof rawRoom==='string'&&rawRoom.trim()!=='')?num(rawRoom):null;
   if(room!==null&&room>=0&&room<qty){L.lastReason='VENUE_POSITION_LIMIT';L.retryAfterAt=nowTs+60000;return}
-  const guard=()=>this.#blocked(p.id,{ladderAdd:true})||(revision!==this.entryRevision?'NOT_ARMED':null);
+  let addQuote=null;
+  if(this.config.pilot){
+   const c=(await this.contracts(p.symbol).catch(()=>null))?.get(p.symbol);
+   addQuote=await this.#pilotDepth(p.symbol,vs,p.direction,qty,c?.contractSizeBase,p.tickSize,price,price,this.config.pilot.drift);
+   if(addQuote.reason){L.lastReason=addQuote.reason;L.retryAfterAt=this.now()+10000;return}
+  }
+  const guard=()=>this.#pilotCheck(true)||(addQuote&&this.now()-addQuote.at>3000?'PILOT_DEPTH':null)||this.#blocked(p.id,{ladderAdd:true})||(revision!==this.entryRevision?'NOT_ARMED':null);
   if(guard())return;
   L.attempt=(L.attempt||0)+1;delete L.lastDetail;
   const id=(p.id+'L'+(index+1)+'n'+L.attempt).slice(0,31);
@@ -4833,7 +4888,7 @@ export class ScalpExecutor{
   // scaleInRetrySlippagePct % past the price (rounded toward it), never at market; an unfilled IOC gives the step back
   // through the usual settle (2 min, then tried again). The testnet keeps the market remainder.
   const slipPct=Number(this.config.scaleInRetrySlippagePct)||SCALP_REPEAT_SCALE_IN.retrySlippagePct;
-  const iocPrice=this.execMode==='LIVE'&&this.config.scaleInMarketFallback===false?Number(grid(price*(1+dir*slipPct/100),p.tickSize,awayMode(p.direction)))||null:null;
+  const iocPrice=addQuote?addQuote.limit:this.execMode==='LIVE'&&this.config.scaleInMarketFallback===false?Number(grid(price*(1+dir*slipPct/100),p.tickSize,awayMode(p.direction)))||null:null;
   L.pending={step:index+1,index,units,plannedUnits:boosted.units,boost:boosted.boost,zone:next.zone,level:next.level,clientOrderId:id,maker,attemptedAt:nowTs,preSize:fresh.size,preAvg:fresh.avg,requestedQty:qty,prevLastFill:L.lastFill,...(this.#testnetFillGapOn()?{refPrice:price}:{}),...(iocPrice?{iocPrice}:{})};
   this.#save();
   try{
@@ -5557,6 +5612,7 @@ export class ScalpExecutor{
      }
     }else if(this.execMode==='LIVE'){
      // Real account: the realized-only day stop (#liveDayStop), also asked right before every new entry.
+     this.#pilotCheck();
      this.#liveDayStop(funds);
     }else{
      // Alone (testnet without the shared budget): the scalp's own numbers and 3 %, disarmed as before.
@@ -5586,7 +5642,7 @@ export class ScalpExecutor{
   if(base&&d?.day===today&&d.rule==='REALIZED'&&Math.abs(Number(d.lossUSD)||0)<base*(Number(d.pct)||pct)/100-1e-9){
    this.store.dailyStop=null;
    this.#event('DAILY_LOSS_LIMIT_CLEARED',{reason:`확정 ${(Number(d.lossUSD)||0).toFixed(2)} < -${Number(d.pct)||pct}% of 오늘 순자산 ${base.toFixed(2)} (정지 기준 ${(Number(d.equity)||0).toFixed(2)})`,lossUSD:Number(d.lossUSD)||0});
-   const rearm=this.store.dayStopPaused===true&&this.store.userPaused!==true&&!this.armed;
+   const rearm=!this.config.pilot&&this.store.dayStopPaused===true&&this.store.userPaused!==true&&!this.armed;
    this.#save();
    if(rearm){try{this.arm()}catch(e){this.#event('REARM_FAILED',{reason:e?.code||e?.message})}}
   }
@@ -5890,7 +5946,7 @@ export class ScalpExecutor{
  }
  status(){
   const c=this.config,g=this.#gate();
-  return {strategy:SCALP_EXEC_STRATEGY,...(c.venue==='GATEIO'?{directionPreference:currentPreference(this.store)}:{}),mode:c.mode,refused:c.refused,armed:this.armed,scanning:this.scanning===true,blocked:this.#blocked(),killSwitch:g.reason==='KILL_SWITCH',credentials:Boolean(this.client),
+  return {strategy:SCALP_EXEC_STRATEGY,...(c.pilot?{pilot:c.pilot,pilotDay:this.store.pilotDay}:{}),...(c.venue==='GATEIO'?{directionPreference:currentPreference(this.store)}:{}),mode:c.mode,refused:c.refused,armed:this.armed,scanning:this.scanning===true,blocked:this.#blocked(),killSwitch:g.reason==='KILL_SWITCH',credentials:Boolean(this.client),
    // moveWindow / extremeWithin (detector defaults) and the guard thresholds: shown in the reason glossary (text only).
    settings:{interval:c.interval,sides:c.sides,moveWindow:SCALP_DEFAULTS.moveWindow,extremeWithin:SCALP_DEFAULTS.extremeWithin,...c.settings,squeezeFundingPct:c.squeezeFundingPct,squeezeOiChange30mPct:c.squeezeOiChange30mPct,btcGuard5mPct:SCALP_BTC_GUARD_5M_PCT,btcGuard15mPct:SCALP_BTC_GUARD_15M_PCT,btcGuardRelease5mPct:c.btcGuardRelease5mPct??SCALP_BTC_GUARD_RELEASE_5M_PCT,autoShiftTargets:c.autoShiftTargets!==false,maxSameSide:c.maxSameSide??4,trendFilter:c.trendMode==='on',trendMode:c.trendMode,minNetRR:c.minNetRR,maxHoldMin:c.stopLossEnabled===false?null:c.maxHoldMs/60000,
     earlyTakeProfitMin:c.stopLossEnabled===false?(c.earlyFallbackMin??PROFIT_ONLY_EARLY_EXIT_MIN):EARLY_TAKE_PROFIT_MS/60000,profitHoldTargetMin:c.stopLossEnabled===false?SCALP_PROFIT_HOLD_TARGET_MIN:null,minProfitRoePct:c.stopLossEnabled===false?(c.minProfitRoePct??SCALP_MIN_PROFIT_ROE_PCT):null,partialTakeFrac:c.partialTakeFrac??SCALP_PARTIAL_TAKE_FRAC,profitOnlyMaxHoldMin:c.profitOnlyMaxHoldMin??240,makerEntry:c.makerEntry!==false,makerExit:c.makerExit!==false,adaptiveLeverage:c.adaptiveLeverage!==false,profitOnlyTargetMarginPct:c.profitOnlyTargetMarginPct??SCALP_PROFIT_ONLY_TARGET_MARGIN_PCT,
@@ -5960,6 +6016,7 @@ export class ScalpExecutor{
     // Record only (Sung 2026-12-16 "기록해줘"): the real fills and the next add price, so the report can be compared with Gate 가상.
     ...ladderReportPrices(this.#ladderView(p))})),
    // The size basis in force and the last balance read (2026-12-01: remote check of the real-account scalp's sizing).
+   ...(c.pilot?{pilot:c.pilot,pilotDay:this.store.pilotDay}:{}),
    sizing:{capitalBasis:c.capitalBasis||'EQUITY',balanceCapUSD:Number(c.balanceCapUSD)>0?Number(c.balanceCapUSD):null,maxMarginPct:c.maxMarginPct,maxTotalMarginPct:this.budget?this.budget.marginCapPct:c.maxTotalMarginPct,
     dailyLossPct:this.budget?this.budget.dailyLossPct:c.dailyLossPct,dailyRealizedLossPct:this.budget?null:c.dailyRealizedLossPct??null,basisUSD:num(this.funds?.equity),accountAvailableUSD:num(this.funds?.accountAvailable),accountEquityUSD:num(this.funds?.accountEquity),fundsAt:this.funds?.at??null},
    ...(c.mode==='TESTNET'&&!c.stopLossEnabled?{profitHoldTargetMin:SCALP_PROFIT_HOLD_TARGET_MIN,profitCheckStartsMin:0,earlyFallbackMin:c.earlyFallbackMin??PROFIT_ONLY_EARLY_EXIT_MIN,minProfitRoePct:c.minProfitRoePct??SCALP_MIN_PROFIT_ROE_PCT,partialTakeFrac:c.partialTakeFrac??SCALP_PARTIAL_TAKE_FRAC,profitOnlyMaxHoldMin:c.profitOnlyMaxHoldMin??240,minMovePct:c.settings?.minMovePct??null}:{}),

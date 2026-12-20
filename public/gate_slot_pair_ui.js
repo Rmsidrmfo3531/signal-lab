@@ -118,6 +118,10 @@ export function qualityHTML(s){
   r.diagnostics?.map(d=>secs(d.ms)+' '+esc(d.reason)+' ('+n(d.elapsed)+'ms)').join(' · ')||'—',
   ...[500,1000,2000].map(ms=>{const v=r.views?.find(x=>x.ms===ms);return v?(v.makerPct===100?'지정가 전량':slip(v.vwapBps)):'—'})]);
  return `<div class="gs-pair eq-view">
+ ${s.paper?`<section class="paper-section"><h4>가상 신호 호가 관측</h4>
+ <small>전체 시점 유효 ${n(s.paper.valid)} / ${n(s.paper.observations)}건 · 지연 ${n(s.paper.excluded.LATE??0)}건 · 실체결과 별도 집계</small>
+ <p>${(s.paper.windows??[]).map(v=>n(v.ms)+'ms 유효 '+n(v.valid)+'건').join(' · ')}</p>
+ <small>시점별 수에는 일부 시점에서만 성공한 관측도 포함됩니다. 전체 비교에는 세 시점이 모두 유효한 건만 사용합니다.</small></section>`:''}
  <header><div><h4>Gate 진입 체결 품질</h4><small>실계좌 단타 · 최초 진입만 비교 · 주문 변경 없음</small></div>
  <small>관측 시작 ${kst(s.startedAt)} KST</small></header>
  ${s.error?'<p class="gs-warn">저장에 실패했습니다. 마지막 저장 기록을 표시합니다.</p>':''}
@@ -173,6 +177,21 @@ function annualHTML(s){
  ${table(['조건','고정 수익률','복리 수익률','최대 낙폭','비용 0.22%','동일 표본 5분','동일 표본 1분','60초 지연','손실일','거래 수'],series)}
  <small>전체 5분봉 복리 기준이며 고정은 원금 기준입니다. 초기 진입 비용은 0.14%로 가정했습니다. 1분봉과 60초 추가 지연은 동일 표본 5분봉과 비교하세요. 실시간 보조 신호와 실제 호가 체결은 재현하지 못합니다.</small></section>`;
 }
+function preparationHTML(s,now){
+ if(!s)return '';
+ if(!s.ready)return '<p class="gs-warn">'+(s.error?'축소 비교 장부 확인 필요':'축소 비교 시작 대기')+'</p>';
+ const rows=Object.entries(s.books).map(([id,b])=>{
+  const v=s.profiles[id];
+  return [esc(v.label),n(v.coin??20)+'%',n(v.total??60)+'%',v.drift?n(v.drift)+'bp':'—',
+   v.protect?'1% / 2%':'기존',money(b.netUSD,s.fx),pct(b.netPct),pct(b.mddPct),n(b.trades),n(b.positions.length),
+   n(b.rejected.ENTRY_DRIFT??0),n(b.addBlocks),b.today?.stopped?(v.protect?'진입·추매 정지':'진입 정지'):b.today?.paused?'진입 보류':'—'];
+ });
+ return `<section class="paper-section"><h4>재개 전 가상 검증 · C-3 / C-5</h4>
+ <small>${kst(s.startedAt)} KST부터 각 ${n(s.capitalKRW)}원 · 공통 신호 ${n(s.signals)}건 · 기존 장부와 시작 시각이 다릅니다.</small>
+ ${s.error||now-s.asOf>30000||s.stale.length?'<p class="gs-warn">축소 비교 시세 또는 장부 갱신 확인 필요</p>':''}
+ ${table(['가상 장부','종목','전체','이탈 제한','일일 제한','손익','수익률','최대 낙폭','종료','보유','이탈 제외','추매 보류','현재 상태'],rows)}
+ <small>@ 뒤는 종목별 증거금 상한입니다. G는 KST 당일 평가손익 포함 −1%에서 신규 진입 보류, −2%에서 당일 신규 진입과 추매 정지입니다. 이탈은 신호 종가와 첫 유효 표시가격을 비교합니다. 실제 체결가는 다를 수 있습니다.</small></section>`;
+}
 export function strategyHTML(s,now=Date.now()){
  const annual=annualHTML(s);
  if(!s?.ready)return '<div class="gs-pair eq-view"><p class="empty-small">'+(!s.enabled?'가상 전략 비교가 꺼져 있습니다.':s.error?'장부를 열지 못했습니다. 기존 기록을 보존합니다.':'가상 장부 시작 환율을 기다립니다.')+'</p>'+annual+'</div>';
@@ -195,6 +214,7 @@ export function strategyHTML(s,now=Date.now()){
  <header><div><h4>진입 조건 비교 · 가상 전용</h4><small>각 ${n(s.capitalKRW)}원 · ${kst(s.startedAt)} KST 동시 시작</small></div>
  <small>공통 신호 ${n(s.signals)}건 · 시세 대기 ${n(s.waiting)}건 · 만료 ${n(s.expired)}건</small></header>
  ${warning?'<p class="gs-warn" role="status">'+warning+'</p>':''}
+ ${preparationHTML(s.preparation,now)}
  <div class="gs-profiles">${['A','B','C'].map((id,i)=>{
   const b=books[id];
   return `<section class="gs-card"><h4>${['A · 간격과 숏 조건','B · RSI 가점 제거','C · 최대 5배'][i]}</h4>

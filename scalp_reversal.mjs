@@ -291,7 +291,7 @@ export function scoreScalpSetup({direction='LONG',evidence={},trend4h=null,btcTr
  // 7. TP1 Net RR (5 pts) — 0.8->0, 1.4+->5
  const netRRPts=pts(rrVal,C.netRR,W.netRR);
  // 8. RSI Extreme (5 pts) — LONG 30->0 .. 18 and below->5; SHORT 70->0 .. 82 and above->5
- const rsiExtreme=pts(rsiVal,dir==='LONG'?C.rsiLong:C.rsiShort,W.rsiExtreme);
+ const rsiExtreme=config?.pilot?0:pts(rsiVal,dir==='LONG'?C.rsiLong:C.rsiShort,W.rsiExtreme);
 
  const breakdown={movePct,trend4h:trend4hPts,btcTrend4h:btcTrend4hPts,moveAtr,retracedPct,climaxVolume,netRR:netRRPts,rsiExtreme};
  const score=movePct+trend4hPts+btcTrend4hPts+moveAtr+retracedPct+climaxVolume+netRRPts+rsiExtreme;

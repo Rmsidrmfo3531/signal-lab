@@ -170,3 +170,14 @@ test('mark and trade windows stay separate and missing mark bars are not filled'
  assert.deepEqual(names,['BTC_USDT','mark_BTC_USDT']);
  assert.ok(data[0].last.length>1);assert.equal(data[0].mark,null);
 });
+
+test('a late frame retains other valid horizons without contaminating matched fills',async()=>{
+ const opts=options();let i=0;
+ const q=new GateEntryQuality({...opts,readBook:async()=>book([0,500,1000,2500][i++])});
+ await q.observe(entry);
+ const s=q.paperStatus();
+ assert.equal(s.valid,0);assert.equal(s.excluded.LATE,1);
+ assert.deepEqual(s.windows.map(w=>w.valid),[1,1,0]);
+ assert.equal(q.status([row()]).paired,0);
+ assert.match(qualityHTML({...q.status([]),paper:s}),/500ms 유효 1건/);
+});
