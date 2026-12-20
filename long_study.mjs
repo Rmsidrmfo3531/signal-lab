@@ -66,6 +66,12 @@ export const LONG_STUDY_P6_FILE='report-max-open.json';
  * and the paper's v2 rules beside them, month by month after part 6 (latest.json longStudy.part7, result.part7). */
 export const LONG_STUDY_PART7=1;
 export const LONG_STUDY_P7_FILE='report-bar-resolution.json';
+/** Part 8 (user 2026-12-20 "지금대로 유지" after part 7, which found most of the live rules' profit only on 5m bars): the exits and
+ * the entry fill tried again with 1m bars and the real account's slippage (7 bp) as the reference: runner trail width, the partial
+ * share or no runner, the TP width and a limit (maker) entry, on today's top 120 and the top 200, month by month after part 7
+ * (latest.json longStudy.part8, result.part8). */
+export const LONG_STUDY_PART8=1;
+export const LONG_STUDY_P8_FILE='report-exits-1m.json';
 export const LONG_STUDY_FILE='long-study-state.json';
 export const LONG_STUDY_DIR='long-study';
 const MIN=60_000,HOUR=3_600_000,DAY=86_400_000,KST_MS=9*HOUR,BAR=5*MIN,H4=4*HOUR;
@@ -421,6 +427,32 @@ export const PART7_VARIANTS=Object.freeze([
  {id:'r7v2:1m:s7',set:'v2',label:'가상 v2 규칙 · 1분봉 · 미끄러짐 7bp',bars:'1m',change:{slipBps:7}},
 ]);
 const P7_SETS=Object.freeze({live:{ref:'r7:5m',cfg:{},params:{}},v2:{ref:'r7v2:5m',cfg:{spacingMinPct:4},params:{shortMult:0.75,shortMinMove:5}}});
+/** Part 8's settings (the live best combination: TP 0.8 % net, 20 % partial, runner trail 0.4 %): every one on 1m bars with 7 bp
+ * slippage on market fills (the reference r8:1m:s7, = part 7's r7:1m:s7) but the 5m line kept to tie it to parts 1~7. 'maker':
+ * the entry at the signal price (a limit filled at it; fills that a limit would miss are not modelled), adds and exits as before. */
+const S8={bars:'1m'},C8={slipBps:7};
+export const PART8_VARIANTS=Object.freeze([
+ {id:'r8:5m',set:'live',label:'지금 규칙 · 5분봉 · 미끄러짐 없음 (1~7부 기준)',bars:'5m',change:{}},
+ {id:'r8:1m:s7',set:'live',label:'지금 규칙 · 1분봉 · 미끄러짐 7bp (8부 기준)',...S8,change:{...C8}},
+ {id:'r8:tr0.6',set:'live',label:'추적 익절 0.6%',...S8,change:{...C8,trailPct:0.6}},
+ {id:'r8:tr0.8',set:'live',label:'추적 익절 0.8%',...S8,change:{...C8,trailPct:0.8}},
+ {id:'r8:tr1.2',set:'live',label:'추적 익절 1.2%',...S8,change:{...C8,trailPct:1.2}},
+ {id:'r8:full',set:'live',label:'부분 익절 없이 전량 익절 (TP 0.8%)',...S8,change:{...C8,partialTrail:false}},
+ {id:'r8:p50tr0.8',set:'live',label:'부분 익절 50% · 추적 0.8%',...S8,change:{...C8,partialPct:50,trailPct:0.8}},
+ {id:'r8:tp0.5',set:'live',label:'익절 목표 0.5%',...S8,change:{...C8,tpNetPct:0.5}},
+ {id:'r8:tp1.2',set:'live',label:'익절 목표 1.2%',...S8,change:{...C8,tpNetPct:1.2}},
+ {id:'r8:maker',set:'live',label:'지정가 진입 (진입만 미끄러짐 없음)',...S8,change:{...C8,entrySlipBps:0}},
+ {id:'r8w:5m',set:'w200',label:'상위 200위 · 지금 규칙 · 5분봉',bars:'5m',change:{}},
+ {id:'r8w:1m:s7',set:'w200',label:'상위 200위 · 지금 규칙 · 1분봉 · 7bp (기준)',...S8,change:{...C8}},
+ {id:'r8w:tr0.8',set:'w200',label:'상위 200위 · 추적 익절 0.8%',...S8,change:{...C8,trailPct:0.8}},
+ {id:'r8w:full',set:'w200',label:'상위 200위 · 전량 익절',...S8,change:{...C8,partialTrail:false}},
+]);
+const P8_SETS=Object.freeze({live:{ref:'r8:1m:s7',spec:'c:best',cfg:{},params:{}},w200:{ref:'r8w:1m:s7',spec:'p8:best200',cfg:{},params:{}}});
+export function part8Specs(base){
+ const [,best]=bestPlusSpecs(base);
+ return [{...best,label:'최고 조합 (지금 · 상위 120위)',filters:['rank120']},
+  {...best,id:'p8:best200',kind:'part8',label:'최고 조합 · 상위 200위',filters:['rank200']}];
+}
 export function part7Specs(base){
  const [,best]=bestPlusSpecs(base);
  return [{...best,label:'최고 조합 (지금 · 상위 120위)',filters:['rank120']},
@@ -1326,28 +1358,57 @@ export async function runLongStudy({get,payload,workDir,now=Date.now(),onProgres
    chunks:rRes.map(x=>({id:x.id,coins:x.coins,kept:x.resolution?.live?.kept??null,signals:x.resolution?.live?.signals??null,minutes:Math.round((x.ms||0)/MIN)}))}});
   writeJson(path.join(workDir,LONG_STUDY_P7_FILE),out.part7);
  }
+ if(O.part8===false)return {...out,finishedAt:Date.now()};
+ // Part 8: the exits and the entry fill on 1m bars + 7 bp slippage, today's top 120 and the top 200, month by month after part 7.
+ onProgress({phase:'PART7_DONE',part:7});log('PART7_DONE');
+ const eSpecs=part8Specs(base),eRes=[];
+ for(const ch of mChunks){
+  const f=path.join(workDir,`chunk-${ch.id}-p8.json`);
+  let r=readJson(f,null);
+  if(!r){
+   const cd=cacheDir(`p8-${ch.id}`);
+   r=await processChunk({...common,universe:top200,onProgress:p=>onProgress({...p,part:8}),chunk:ch,specs:eSpecs,cacheDir:cd,exposure:[],dayStops:false,groups:false,resolution:{variants:PART8_VARIANTS,sets:P8_SETS}});
+   writeJson(f,r);log('PART8',ch.id);
+   if(cd){try{fs.rmSync(cd,{recursive:true,force:true})}catch{}}
+  }
+  eRes.push(r);
+  out.part8=part8Report({chunks:eRes,O,C,meta:{months:mChunks.length,done:eRes.length,at:Date.now(),
+   chunks:eRes.map(x=>({id:x.id,coins:x.coins,kept:x.resolution?.live?.kept??null,kept200:x.resolution?.w200?.kept??null,signals:x.resolution?.live?.signals??null,minutes:Math.round((x.ms||0)/MIN)}))}});
+  writeJson(path.join(workDir,LONG_STUDY_P8_FILE),out.part8);
+ }
  return {...out,finishedAt:Date.now()};
 }
 
 /** Part 7 into the report: each setting against its set's 5m reference on the same kept signals (verdicts as part 1's singles),
  * with the paired counts (signals kept, wins, final-line exits, win -> loss flips) per year. */
 export function part7Report({chunks,O,C,meta={}}){
+ return resolutionReport({chunks,O,C,meta,variants:PART7_VARIANTS,sets:P7_SETS,v:LONG_STUDY_PART7,base:'r7:5m',
+  basis:'Binance USDT-M · 같은 신호(상위 120위, 최고 조합 신호 선택)를 5분봉과 1분봉으로 재생 · 1분봉은 신호 5분봉 시가부터 최대 보유+1시간, 3·4단계 추매 대기는 그때까지 만들어진 5분봉으로 판단 · 1분봉이 덜 있는 신호는 모든 설정에서 뺌 · 미끄러짐은 시장가 체결(진입·추매·익절 외 청산)에만 · 지금 진입 규칙(동시 3 · 추매 중 2)으로 고름 · 하루 정지 없음 · 고정 자본 · 월 경계에서 보유 중 거래는 이어지지 않음 · v2의 3단계 같은 방향 차단은 넣지 않음'});
+}
+/** Part 8 into the report: as part 7, each setting judged against the 1m + 7 bp reference of its coin list. */
+export function part8Report({chunks,O,C,meta={}}){
+ return resolutionReport({chunks,O,C,meta,variants:PART8_VARIANTS,sets:P8_SETS,v:LONG_STUDY_PART8,base:'r8:1m:s7',
+  basis:'Binance USDT-M · 최고 조합 신호(상위 120위 / 상위 200위)를 1분봉으로 재생 · 기준은 지금 규칙(TP 0.8% · 부분 20% · 추적 0.4%)에 시장가 체결 미끄러짐 7bp(실계좌 중앙값) · 익절 지정가(TP·부분 익절)는 미끄러짐 없음 · 지정가 진입은 신호 가격에 체결된다고 보고 못 채워지는 경우는 넣지 않음 · 1분봉이 덜 있는 신호는 모든 설정에서 뺌 · 지금 진입 규칙(동시 3 · 추매 중 2)으로 고름 · 하루 정지 없음 · 고정 자본 · 월 경계에서 보유 중 거래는 이어지지 않음'});
+}
+/** A bar-resolution part (7, 8) into the report: each setting against its set's reference on the same kept signals (verdicts as
+ * part 1's singles), with the paired counts (signals kept, wins, final-line exits, win -> loss flips) per year. */
+export function resolutionReport({chunks,O,C,meta={},variants,sets,v:version,base,basis}){
  const holdoutIdx=dayIndex(dayStart(O.holdoutFrom));
  const allYears=[...new Set(chunks.map(c=>c.id.slice(0,4)).map(Number))].sort();
  const trainYears=allYears.filter(y=>dayIndex(dayStart(`${y}-01-01`))<holdoutIdx);
  const T=settingTable(chunks,{C,holdoutIdx,years:allYears});
- if(!T.get('r7:5m'))return {ok:false,v:LONG_STUDY_PART7,error:'NO_BASE',...meta};
+ if(!T.get(base))return {ok:false,v:version,error:'NO_BASE',...meta};
  const view=x=>({all:brief(x.all),train:brief(x.train),holdout:brief(x.holdout),years:Object.fromEntries(allYears.map(y=>[y,{netPct:x.years[y].netPct,mddPct:x.years[y].mddPct,worstDayPct:x.years[y].worstDayPct,trades:x.years[y].trades}]))});
  const pairs=(id,set,year=null)=>{const a={n:0,wins:0,net:0,finalLine:0,flipLoss:0,flipWin:0};
   for(const c of chunks){if(year!=null&&c.id.slice(0,4)!==String(year))continue;const p=c.resolution?.[set]?.pairs?.[id];if(!p)continue;for(const k of Object.keys(a))a[k]+=p[k]||0}
   return {signals:a.n,winRatePct:a.n?r2(a.wins/a.n*100):null,netPct:r2(a.net/C*100),avgNetUSD:a.n?r4(a.net/a.n):null,finalLine:a.finalLine,winToLoss:a.flipLoss,lossToWin:a.flipWin}};
  const coverage=set=>{const a={signals:0,kept:0,noBars5:0,no1m:0,short1m:0};for(const c of chunks){const x=c.resolution?.[set];if(!x)continue;for(const k of Object.keys(a))a[k]+=x[k]||0}return a};
- const rows=PART7_VARIANTS.map(v=>{const x=T.get(v.id);if(!x)return null;const ref=T.get(P7_SETS[v.set].ref);
-  const j=trainYears.length&&ref&&v.id!==P7_SETS[v.set].ref?judgeChange(x,ref,{years:trainYears,C}):null;
+ const rows=variants.map(v=>{const x=T.get(v.id);if(!x)return null;const ref=T.get(sets[v.set].ref);
+  const j=trainYears.length&&ref&&v.id!==sets[v.set].ref?judgeChange(x,ref,{years:trainYears,C}):null;
   return {id:v.id,set:v.set,label:v.label,bars:v.bars,verdict:j?.code??null,...view(x),independent:pairs(v.id,v.set),
    years:{...view(x).years,...Object.fromEntries(allYears.map(y=>[y,{...view(x).years[y],independent:pairs(v.id,v.set,y)}]))}}}).filter(Boolean);
- return {ok:true,v:LONG_STUDY_PART7,monthsDone:chunks.map(c=>c.id),capitalUSD:C,coverage:{live:coverage('live'),v2:coverage('v2')},
-  basis:'Binance USDT-M · 같은 신호(상위 120위, 최고 조합 신호 선택)를 5분봉과 1분봉으로 재생 · 1분봉은 신호 5분봉 시가부터 최대 보유+1시간, 3·4단계 추매 대기는 그때까지 만들어진 5분봉으로 판단 · 1분봉이 덜 있는 신호는 모든 설정에서 뺌 · 미끄러짐은 시장가 체결(진입·추매·익절 외 청산)에만 · 지금 진입 규칙(동시 3 · 추매 중 2)으로 고름 · 하루 정지 없음 · 고정 자본 · 월 경계에서 보유 중 거래는 이어지지 않음 · v2의 3단계 같은 방향 차단은 넣지 않음',
+ return {ok:true,v:version,monthsDone:chunks.map(c=>c.id),capitalUSD:C,coverage:Object.fromEntries(Object.keys(sets).map(k=>[k,coverage(k)])),
+  basis,
   settings:rows,...meta};
 }
 
@@ -1519,7 +1580,7 @@ export class LongStudyJob{
   return null;
  }
  /** A study DONE at part 2 without part 3 (added 2026-12-16): run once more; its saved quarters are read back, only part 3 is new. */
- wantsPart3(){const r=this.state?.result;return this.state.status==='DONE'&&r?.ok===true&&r.part===2&&(r.bestPlus?.v!==LONG_STUDY_PART3||r.holdSweep?.v!==LONG_STUDY_PART4||r.part5?.v!==LONG_STUDY_PART5||r.part6?.v!==LONG_STUDY_PART6||r.part7?.v!==LONG_STUDY_PART7)}
+ wantsPart3(){const r=this.state?.result;return this.state.status==='DONE'&&r?.ok===true&&r.part===2&&(r.bestPlus?.v!==LONG_STUDY_PART3||r.holdSweep?.v!==LONG_STUDY_PART4||r.part5?.v!==LONG_STUDY_PART5||r.part6?.v!==LONG_STUDY_PART6||r.part7?.v!==LONG_STUDY_PART7||r.part8?.v!==LONG_STUDY_PART8)}
  /** The flag file that asks a running child to stop at a safe point (exit 75): set while another heavy job runs. */
  get pauseFile(){return this.work?path.join(this.work,LONG_STUDY_PAUSE_FILE):null}
  tick(){
@@ -1535,8 +1596,8 @@ export class LongStudyJob{
   }
   let payload;try{payload=typeof this.payload==='function'?this.payload():this.payload}catch{payload=null}
   if(!payload?.replay)return {started:false,reason:'NO_CONFIG'};
-  if(this.wantsPart3()){const r=this.state.result,p4=r?.bestPlus?.v===LONG_STUDY_PART3,p5=p4&&r?.holdSweep?.v===LONG_STUDY_PART4,p6=p5&&r?.part5?.v===LONG_STUDY_PART5,p7=p6&&r?.part6?.v===LONG_STUDY_PART6;this.state.attempts=0;
-   if(p7){this.state.part7StartedAt=this.now();this.log('PART7')}else if(p6){this.state.part6StartedAt=this.now();this.log('PART6')}else if(p5){this.state.part5StartedAt=this.now();this.log('PART5')}else if(p4){this.state.part4StartedAt=this.now();this.log('PART4')}else{this.state.part3StartedAt=this.now();this.log('PART3')}}
+  if(this.wantsPart3()){const r=this.state.result,p4=r?.bestPlus?.v===LONG_STUDY_PART3,p5=p4&&r?.holdSweep?.v===LONG_STUDY_PART4,p6=p5&&r?.part5?.v===LONG_STUDY_PART5,p7=p6&&r?.part6?.v===LONG_STUDY_PART6,p8=p7&&r?.part7?.v===LONG_STUDY_PART7;this.state.attempts=0;
+   if(p8){this.state.part8StartedAt=this.now();this.log('PART8')}else if(p7){this.state.part7StartedAt=this.now();this.log('PART7')}else if(p6){this.state.part6StartedAt=this.now();this.log('PART6')}else if(p5){this.state.part5StartedAt=this.now();this.log('PART5')}else if(p4){this.state.part4StartedAt=this.now();this.log('PART4')}else{this.state.part3StartedAt=this.now();this.log('PART3')}}
   const input=path.join(this.dir,'long-study-input.json'),output=path.join(this.dir,'long-study-output.json');
   try{fs.mkdirSync(this.work,{recursive:true});fs.rmSync(output,{force:true});fs.rmSync(this.pauseFile,{force:true});writeJson(input,payload)}catch{return {started:false,reason:'WRITE_FAILED'}}
   this.state.runs=(this.state.runs||0)+1;this.state.status='RUNNING';this.state.startedAt=this.state.startedAt??this.now();this.state.runStartedAt=this.now();this.state.error=null;this.#save();
@@ -1573,7 +1634,8 @@ export class LongStudyJob{
    part4StartedAt:mine?s.part4StartedAt??null:null,holdSweep:mine&&s.status!=='DONE'?this.#file('_p4',LONG_STUDY_P4_FILE):null,
    part5StartedAt:mine?s.part5StartedAt??null:null,part5:mine&&s.status!=='DONE'?this.#file('_p5',LONG_STUDY_P5_FILE):null,
    part6StartedAt:mine?s.part6StartedAt??null:null,part6:mine&&s.status!=='DONE'?this.#file('_p6',LONG_STUDY_P6_FILE):null,
-   part7StartedAt:mine?s.part7StartedAt??null:null,part7:mine&&s.status!=='DONE'?this.#file('_p7',LONG_STUDY_P7_FILE):null};
+   part7StartedAt:mine?s.part7StartedAt??null:null,part7:mine&&s.status!=='DONE'?this.#file('_p7',LONG_STUDY_P7_FILE):null,
+   part8StartedAt:mine?s.part8StartedAt??null:null,part8:mine&&s.status!=='DONE'?this.#file('_p8',LONG_STUDY_P8_FILE):null};
  }
  /** A report file the child rewrites while it runs, read again only when it changes. */
  #file(memo,name){
