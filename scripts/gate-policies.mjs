@@ -8,9 +8,11 @@ import {KRW_PER_USDT} from '../gate_paper_sweep.mjs';
 import {restoreTape} from '../gate_kst_study.mjs';
 import {matchedMinuteTape} from '../history_study.mjs';
 import {selectSlots,CAPITAL} from '../gate_slot_study.mjs';
-import {trialCases,defenseCases,comboCases,preparationCases} from '../gate_strategy_variants.mjs';
-import {policyCases,policyBatch,scenarios} from '../gate_policy_study.mjs';
+import {trialCases,defenseCases,comboCases,preparationCases,c4Cases} from '../gate_strategy_variants.mjs';
+import {policyCases,policyBatch,scenarios as standardScenarios,c4Scenarios} from '../gate_policy_study.mjs';
 
+const c4=process.argv[3]==='--c4';
+const scenarios=c4?c4Scenarios:standardScenarios;
 const prepare=process.argv[3]==='--prepare';
 const combo=process.argv[3]==='--combo';
 const defense=process.argv[3]==='--defense';
@@ -30,7 +32,7 @@ async function run(){
  const {config,window:w}=prior;
  if(prior.version!==HISTORY_VERSION||prior.venue!=='GATEIO'||w.to-w.from!==365*DAY||
     config.minScore!==70||!config.quoteDay||!config.blockBShort)throw Error('POLICY_INPUT');
- const cases=prepare?preparationCases():combo?comboCases():defense?defenseCases():trial?trialCases():policyCases(),report=readCache(file('study.json'))??{version:HISTORY_VERSION,schema:2,
+ const cases=c4?c4Cases():prepare?preparationCases():combo?comboCases():defense?defenseCases():trial?trialCases():policyCases(),report=readCache(file('study.json'))??{version:HISTORY_VERSION,schema:2,
   venue:prior.fixtureOnly?'FIXTURE':'GATEIO',window:w,config,capital:CAPITAL,krwPerUsdt:KRW_PER_USDT,
   scenarios,cases,coverage:{},rows:[],complete:false};
  if(report.window.from!==w.from||report.window.to!==w.to||JSON.stringify(report.cases)!==JSON.stringify(cases)||
@@ -39,7 +41,7 @@ async function run(){
  const batches=trial?[['base',scenarios.slice(0,4)]]:[['base',scenarios.slice(0,2)],['cost',scenarios.slice(2,4)]];
  for(const [phase,tests] of [...batches,['minute',scenarios.slice(4)]]){
   if(report.coverage[phase])continue;
-  const job=policyBatch(config,w,cases,tests,{details:combo||prepare}),seen=new Map(),stats={signals:0};
+  const job=policyBatch(config,w,cases,tests,{details:combo||prepare||c4,daily:c4}),seen=new Map(),stats={signals:0};
   for(let from=w.from;from<w.to;from+=7*DAY){
    if(paused())throw Object.assign(Error('PAUSED'),{code:'PAUSED'});
    const to=Math.min(w.to,from+7*DAY);
@@ -62,7 +64,7 @@ async function run(){
  }
  report.complete=true;
  saveCache(file('study.json'),report);
- return {coverage:report.coverage,cases:cases.length,runs:report.rows.length,report:prepare?'scalp-gate/preparation-study.json':combo?'scalp-gate/combo-study.json':defense?'scalp-gate/defense-study.json':trial?'scalp-gate/strategy-study.json':'scalp-gate/policy-study.json'};
+ return {coverage:report.coverage,cases:cases.length,runs:report.rows.length,report:c4?'scalp-gate/c4-study.json':prepare?'scalp-gate/preparation-study.json':combo?'scalp-gate/combo-study.json':defense?'scalp-gate/defense-study.json':trial?'scalp-gate/strategy-study.json':'scalp-gate/policy-study.json'};
 }
 try{saveCache(file('result.json'),await run())}
 catch(e){

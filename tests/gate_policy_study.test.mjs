@@ -91,6 +91,24 @@ test('cache-only policy job is isolated, resumes, and skips unavailable minutes'
    for(const [k,v] of Object.entries(control))assert.equal(row[k],v,k);
   }
  }
+ const c4=new GateHistoryJob({directory,c4Study:true});
+ assert.ok(c4.policyStudy&&c4.dir.endsWith('c4-study-v1'));
+ fs.mkdirSync(c4.dir,{recursive:true});
+ const replay=()=>spawnSync(process.execPath,[fileURLToPath(new URL('../scripts/gate-policies.mjs',import.meta.url)),c4.dir,'--c4'],{env:{PATH:process.env.PATH},encoding:'utf8'});
+ assert.equal(replay().status,0);c4.state.status='DONE';
+ const risk=JSON.parse(c4.reportFile());
+ assert.equal(risk.rows.length,23*4);
+ assert.equal(risk.coverage.minute.accepted,0);
+ for(const row of risk.rows){
+  assert.equal(row.dailyPct.length,365);
+  assert.ok(Math.abs((row.dailyPct.reduce((a,n)=>a*(1+n/100),1)-1)*100-row.ret)<.0001);
+  if(row.id==='C-4'){
+   const control=report.rows.find(r=>r.id===row.id&&r.test===row.test);
+   for(const [k,v] of Object.entries(control))assert.deepEqual(row[k],v,k);
+  }
+ }
+ assert.equal(replay().status,0);
+ assert.deepEqual(JSON.parse(c4.reportFile()),risk);
  assert.deepEqual(JSON.parse(job.reportFile()),result);
 });
 test('strategy controls reproduce the previous Gate jobs for the same cost and timing',async()=>{
@@ -176,4 +194,32 @@ test('preparation has independent same-size guards and preserves the previous co
  }
  const a=new GateHistoryJob({directory:'isolated',preparationStudy:true});
  assert.ok(a.policyStudy&&a.preparationStudy&&a.dir.endsWith('preparation-study-v1'));
+});
+
+test('C4 risk study isolates cap, entry-only, hard add stop and participation cases',async()=>{
+ const {c4Cases,comboCases,trialCases,preparationCases}=await import('../gate_strategy_variants.mjs');
+ const {c4Scenarios}=await import('../gate_policy_study.mjs');
+ const grid=c4Cases(),byId=id=>grid.find(r=>r.id===id).change;
+ assert.equal(new Set(grid.map(r=>r.id)).size,23);
+ assert.equal(grid.length,23);
+ assert.equal(scenarios.length,7);
+ assert.deepEqual(c4Scenarios,[...scenarios,['minute22',22,true,'m1'],['delay22',22,true,'m1',1]]);
+ const controls=[...comboCases(),...trialCases(),...preparationCases()];
+ for(const id of ['live','C-3@5G','C-3@10G','C-4'])assert.deepEqual(byId(id),controls.find(x=>x.id===id).change);
+ for(const total of [30,37.5,45,60]){
+  const id=total===60?'C-4':'C-4@'+total;
+  const v=byId(id);
+  assert.deepEqual({...v,maxTotalMarginPct:total},{...byId('C-4'),maxTotalMarginPct:total});
+  assert.equal(policyOptions(v,scenarios[2]).maxTotalMarginPct,total);
+  assert.deepEqual(byId(id+'E'),{...v,combinedPausePct:1,dayLimit:2,dailyRealizedLossPct:2});
+  assert.deepEqual(byId(id+'G'),{...byId(id+'E'),gateAddsHard:true});
+  assert.deepEqual(byId(id+'R'),{...byId(id+'G'),combinedPausePct:2,dayLimit:3,dailyRealizedLossPct:3});
+  assert.deepEqual(byId(id+'V'),{...byId(id+'G'),turnShare:.01});
+ }
+ const participation=policyOptions(byId('C-4@30V'),scenarios[2]);
+ const runOne=turnover=>runHistoryPortfolio({from,to:from+DAY,events:[{...signal(),turnover}]},config,participation,{capital:10000});
+ assert.equal(runOne(null).skips.IMPACT,1);
+ assert.equal(runOne(500).skips.IMPACT,1);
+ assert.equal(runOne(1e7).trades.length,1);
+ assert.equal(policyOptions(byId('C-4'),c4Scenarios.at(-1)).delayMinutes,1);
 });

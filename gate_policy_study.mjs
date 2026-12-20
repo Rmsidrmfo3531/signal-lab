@@ -7,6 +7,8 @@ export const scenarios=[
  ['control6',6,true,'all'],['fixed',14,false,'all'],['compound',14,true,'all'],['stress',22,true,'all'],
  ['matched',14,true,'m5'],['minute',14,true,'m1'],['delay',14,true,'m1',1]
 ];
+// Do not change the scenario signatures in earlier cached studies.
+export const c4Scenarios=[...scenarios,['minute22',22,true,'m1'],['delay22',22,true,'m1',1]];
 const stages=target=>[[target,20,.2],[.8,20,.3],[.6,30,.3],[.4,40,.2]]
  .map(([tpNetPct,partialPct,trailPct])=>({tpNetPct,partialPct,trailPct}));
 export function policyCases(){
@@ -72,7 +74,7 @@ function comboDetails(run,legs){
   stoppedDays:run.days.filter(d=>d.hard).length,blockedAdds:run.adds.DAY_PAUSE||0,
   blockedEntries:run.skips.DAY_PAUSE||0,activeDays:run.days.filter(d=>d.exits>0).length};
 }
-export function policyBatch(config,window,cases,which,{details=false}={}){
+export function policyBatch(config,window,cases,which,{details=false,daily=false}={}){
  const jobs=[];
  for(const scenario of which)for(const {id,change} of cases){
   const [test,,compound,source]=scenario;
@@ -87,7 +89,9 @@ export function policyBatch(config,window,cases,which,{details=false}={}){
  return {feed(tapes){for(const {g,source} of jobs)g.next(tapes[source])},
   finish(){return jobs.map(({g,id,test,legs})=>{
    const run=g.next(null).value;
-   return {id,test,...sweepMetrics(run),...(legs?comboDetails(run,legs):{}),firstStops:run.diag.firstStop||0,firstWaits:run.adds.FIRST_WAIT||0,
+   return {id,test,...sweepMetrics(run),...(legs?comboDetails(run,legs):{}),
+    ...(daily?{dailyPct:run.days.map(d=>Number((100*d.ret).toFixed(8))),impactSkips:run.skips.IMPACT||0}:{}),
+    firstStops:run.diag.firstStop||0,firstWaits:run.adds.FIRST_WAIT||0,
     driftSkips:run.skips.ENTRY_DRIFT||0,noReference:run.skips.NO_REFERENCE||0,fourthWaits:run.adds.FOURTH||0,spacingCapped:run.diag.spacingCapped||0};
   })}};
 }
