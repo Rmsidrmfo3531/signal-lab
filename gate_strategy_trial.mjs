@@ -285,19 +285,32 @@ export class SevenFeed{
    if(!(rate>0&&rate<.01))return result('RATE');
    if(!this.available()||this.now()>=until)return result('EXPIRED');
    stage='DEPTH';
-   const sent=this.now(),q={...await this.readDepth(symbol),atr};
-   diagnostic.depthMs=this.now()-sent;
-   const ahead=q.sourceTime-this.now();
-   diagnostic.sourceAgeMs=Number.isFinite(ahead)?-ahead:null;
-   // Wait out small clock differences. Never shift a timestamp or extend either deadline.
-   if(q.ok&&ahead>0&&ahead<=150&&q.sourceTime<until){
-    diagnostic.waitMs=Math.ceil(ahead);
-    await this.wait(diagnostic.waitMs);
+   for(let i=0;i<2;i++){
+    const sent=this.now(),q={...await this.readDepth(symbol),atr};
+    diagnostic.depthMs=this.now()-sent;
+    const ahead=q.sourceTime-this.now();
+    diagnostic.sourceAgeMs=Number.isFinite(ahead)?-ahead:null;
+    // Wait out small clock differences. Never shift a timestamp or extend either deadline.
+    if(q.ok&&ahead>0&&ahead<=150&&q.sourceTime<until){
+     diagnostic.waitMs=Math.ceil(ahead);
+     await this.wait(diagnostic.waitMs);
+    }
+    const now=this.now();
+    if(!this.available()||now>=until)return result('EXPIRED');
+    const issue=quoteIssue(q,at,now);
+    // A snapshot taken just before the signal cannot be used even if it
+    // arrives afterwards. Request a new one once, preserving the cutoff.
+    if(i===0&&issue==='BEFORE_SIGNAL'&&at-q.sourceTime<=1000&&q.receivedAt>=at){
+     const delay=Math.max(100,Math.ceil(at-q.sourceTime)+100);
+     if(now+delay<until){
+      diagnostic.retryMs=delay;
+      await this.wait(delay);
+      if(!this.available()||this.now()>=until)return result('EXPIRED');
+      continue;
+     }
+    }
+    return issue?result(issue):result('OK',{q,rate});
    }
-   const now=this.now();
-   if(!this.available()||now>=until)return result('EXPIRED');
-   const issue=quoteIssue(q,at,now);
-   return issue?result(issue):result('OK',{q,rate});
   }catch{return result(stage+'_ERROR')}
  }
  async sample(symbol,at,until){

@@ -532,7 +532,18 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
   if(entryQuality)setTimeout(async()=>{
    try{gateLossWindows=await lossWindows(scalpGateExec.journal(1000),gateReader())}catch{}
   },20000).unref?.();
-  if(entryQuality)scheduleAligned(()=> (scalpGateExec.armed?entryQuality:paperQuality)?.warmClock(),{periodMs:300000,offsetMs:296000});
+  if(entryQuality){
+   // A slow first connection can exhaust a single pre-scan attempt. Calibrate
+   // independently before the first probe, then refresh ahead of each close.
+   const prime=async()=>{
+    const q=scalpGateExec.armed?entryQuality:paperQuality,now=Date.now();
+    if(!q||scalpGateExec.scanning||shuttingDown||updateJob.active)return;
+    const clock=q.clockAt(now);
+    if(!clock||now-clock.at>180000)return q.warmClock();
+   };
+   for(const delay of [8000,17000])setTimeout(()=>{void prime().catch(()=>{})},delay).unref?.();
+   for(const offsetMs of [270000,296000])scheduleAligned(prime,{periodMs:300000,offsetMs});
+  }
   const syncGateKlineSubs=()=>{try{
    const scanner=scalpGateExec.armed?scalpGateExec:paperScanner;
    if(gateKlineStream?.enabled&&scanner?.universe?.length)gateKlineStream.setContracts(scanner.universe.map(u=>u.symbol));
@@ -1570,7 +1581,8 @@ if(strategyEnabled){
    sevenTrial=new GateStrategyTrial({directory:storage.dir,seven:true});
    sevenFeed=new SevenFeed({trial:sevenTrial,readHours:s=>pub.klines(s,'1h',18),
     readDepth:s=>{
-     pub.clockOffsetMs=entryQuality?.clock?.offset??venueQuotes.clients.GATEIO.clockOffsetMs??0;
+     const reader=scalpGateExec.armed?entryQuality:paperQuality;
+     pub.clockOffsetMs=reader?.clockAt(Date.now())?.offset??venueQuotes.clients.GATEIO.clockOffsetMs??0;
      return pub.depthBook(s);
     },
     rate:s=>venueQuotes.clients.GATEIO.rawContracts?.get(s)?.taker_fee_rate,
