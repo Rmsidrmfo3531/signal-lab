@@ -199,3 +199,36 @@ test('G and R independently gate new entries, latch through day, allow later add
  assert.equal(z.state.books[id].open[0].snap.stopped,null);
  z.tick(pack(T+15000,[],80));assert.equal(z.status().books[id].trades,1);
 });
+
+test('public probe never feeds BTC quotes to pending entries, small skew must actually elapse',async()=>{
+ const H=3600000,rows=Array.from({length:15},(_,i)=>[T+(i-15)*H,100,104,96,100,1,T+(i-14)*H-1]);
+ const a=seven(),at=T+5250;
+ let now=at;
+ const feed=new SevenFeed({trial:a,readHours:async()=>rows,rate:()=>'.0005',now:()=>now,wait:async ms=>{now+=ms},
+  readDepth:async()=>({ok:true,receivedAt:now,sourceTime:now+30,bid:99.99,ask:100})});
+ const before=structuredClone(a.state);
+ await feed.probe();
+ assert.deepEqual(a.state,before);
+ assert.equal(feed.stats.probe.reason,'OK');assert.equal(feed.stats.probe.waitMs,30);
+ assert.equal(feed.stats.requests,0);assert.equal(feed.stats.valid,0);
+ await feed.tick(pack(T+5000,[sevenSignal()]));
+ assert.equal(feed.stats.valid,1);assert.equal(a.positions().length,7);
+ assert.equal(a.positions()[0].at,at+60);
+ const ui=strategyHTML({...make().status(),seven:{...a.status(),sampling:feed.stats}},now);
+ assert.match(ui,/BTC 공개 시세 점검 정상/);
+});
+test('quote diagnostics separate skew, signal age, stale depth and provider failures without relaxing limits',async()=>{
+ const H=3600000,rows=Array.from({length:15},(_,i)=>[T+(i-15)*H,100,104,96,100,1,T+(i-14)*H-1]);
+ for(const [reason,age] of [['BEFORE_SIGNAL',5001],['CLOCK_AHEAD',-200],['STALE',1001],['DEPTH_ERROR',null],['BOOK_CROSSED',0]]){
+  const a=seven(),now=T+10000;
+  const feed=new SevenFeed({trial:a,readHours:async()=>rows,rate:()=>'.0005',now:()=>now,
+   readDepth:async()=>{
+    if(age===null)throw Error('private-error');
+    return {ok:age!==0,reasons:['BOOK_CROSSED'],receivedAt:now,sourceTime:now-age,bid:99.99,ask:100};
+   }});
+  await feed.tick(pack(now,[sevenSignal()]));
+  assert.equal(feed.stats.reasons[reason],1);
+  assert.doesNotMatch(JSON.stringify(feed.stats),/private-error/);
+  assert.equal(a.positions().length,0);assert.equal(a.status().waiting,1);
+ }
+});

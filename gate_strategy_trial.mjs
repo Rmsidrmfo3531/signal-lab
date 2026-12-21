@@ -228,11 +228,16 @@ export class GateStrategyTrial{
  }
 }
 
-function validQuote(q,at,now){
- return q?.ok===true&&[q.sourceTime,q.receivedAt,q.atr,q.ask,q.bid].every(x=>Number.isFinite(x)&&x>0)&&
-  q.ask>q.bid&&q.sourceTime>=at&&q.sourceTime<=now&&q.receivedAt>=at&&q.receivedAt<=now&&
-  now-q.sourceTime<=1000&&now-q.receivedAt<=1000;
+// A clock mismatch, stale depth and a slow request need different remedies.
+function quoteIssue(q,at,now){
+ if(q?.ok!==true)return ['BOOK_MISSING_OR_MALFORMED','BOOK_CROSSED','BOOK_TIME_MISSING','BOOK_STALE'].find(k=>q?.reasons?.includes(k))??'INVALID';
+ if(![q.sourceTime,q.receivedAt,q.atr,q.ask,q.bid].every(x=>Number.isFinite(x)&&x>0)||q.ask<=q.bid)return 'INVALID';
+ if(q.sourceTime<at||q.receivedAt<at)return 'BEFORE_SIGNAL';
+ if(q.sourceTime>now||q.receivedAt>now)return 'CLOCK_AHEAD';
+ if(now-q.sourceTime>1000||now-q.receivedAt>1000)return 'STALE';
+ return null;
 }
+const validQuote=(q,at,now)=>!quoteIssue(q,at,now);
 
 // Read only the 15 consecutive, completed hourly bars before this signal.
 // A hole must not silently produce a lower ATR and a higher leverage.
@@ -247,9 +252,9 @@ export function closedHourAtr(rows,at){
 // Single public quote per pending symbol shared by all seven arms. The existing
 // five-second mark checks continue even when the REST reads are slow.
 export class SevenFeed{
- constructor({trial,readHours,readDepth,rate,now=Date.now,available=()=>true}){
-  Object.assign(this,{trial,readHours,readDepth,rate,now,available});
-  this.pending=new Set();this.stats={requests:0,failed:0,late:0,unpriced:0};
+ constructor({trial,readHours,readDepth,rate,now=Date.now,available=()=>true,wait=ms=>new Promise(r=>setTimeout(r,ms))}){
+  Object.assign(this,{trial,readHours,readDepth,rate,now,available,wait});
+  this.pending=new Set();this.stats={requests:0,valid:0,failed:0,late:0,unpriced:0,reasons:{}};
  }
  tick(input){
   this.trial.tick(input);
@@ -261,16 +266,59 @@ export class SevenFeed{
   }
   return Promise.all(jobs);
  }
- async sample(symbol,at,until){
-  this.stats.requests++;
+ // The one-off public health check never calls the ledger or reuses its quote.
+ async probe(){
+  if(this.pending.size||!this.available())return;
+  const at=this.now();
+  const {diagnostic}=await this.read('BTCUSDT',at,at+30000);
+  this.stats.probe=diagnostic;
+ }
+ async read(symbol,at,until){
+  const start=this.now(),diagnostic={at:start};
+  const result=(reason,extra={})=>({diagnostic:{...diagnostic,reason,elapsedMs:this.now()-start},...extra});
+  let stage='HOURS';
   try{
    const atr=closedHourAtr(await this.readHours(symbol),at);
+   diagnostic.hourMs=this.now()-start;
+   if(!(atr>0))return result('ATR');
    const rate=Number(this.rate(symbol));
-   if(!(atr>0&&rate>0&&rate<.01)){this.stats.unpriced++;return}
-   if(!this.available()||this.now()>=until)return;
-   const q={...await this.readDepth(symbol),atr},now=this.now();
-   if(!this.available()||now>=until||!validQuote(q,at,now)){this.stats.late++;return}
-   this.trial.tick({now,entryOnly:true,quotes:new Map([[symbol,q]]),rates:new Map([[symbol,rate]])});
-  }catch{this.stats.failed++}
+   if(!(rate>0&&rate<.01))return result('RATE');
+   if(!this.available()||this.now()>=until)return result('EXPIRED');
+   stage='DEPTH';
+   const sent=this.now(),q={...await this.readDepth(symbol),atr};
+   diagnostic.depthMs=this.now()-sent;
+   const ahead=q.sourceTime-this.now();
+   diagnostic.sourceAgeMs=Number.isFinite(ahead)?-ahead:null;
+   // Wait out small clock differences. Never shift a timestamp or extend either deadline.
+   if(q.ok&&ahead>0&&ahead<=150&&q.sourceTime<until){
+    diagnostic.waitMs=Math.ceil(ahead);
+    await this.wait(diagnostic.waitMs);
+   }
+   const now=this.now();
+   if(!this.available()||now>=until)return result('EXPIRED');
+   const issue=quoteIssue(q,at,now);
+   return issue?result(issue):result('OK',{q,rate});
+  }catch{return result(stage+'_ERROR')}
+ }
+ async sample(symbol,at,until){
+  const stats=this.stats;
+  stats.requests++;
+  const {diagnostic,q,rate}=await this.read(symbol,at,until);
+  stats.last=diagnostic;
+  const now=this.now();
+  let reason=diagnostic.reason;
+  if(q){
+   if(!this.available()||now>=until)reason='EXPIRED';
+   else if(!validQuote(q,at,now))reason=quoteIssue(q,at,now);
+   else try{
+    this.trial.tick({now,entryOnly:true,quotes:new Map([[symbol,q]]),rates:new Map([[symbol,rate]])});
+    stats.valid++;return;
+   }catch{reason='LEDGER_ERROR'}
+  }
+  diagnostic.reason=reason;
+  stats.reasons[reason]=(stats.reasons[reason]??0)+1;
+  if(reason==='RATE'||reason==='ATR')stats.unpriced++;
+  else if(reason.endsWith('_ERROR'))stats.failed++;
+  else stats.late++;
  }
 }
