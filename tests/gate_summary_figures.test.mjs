@@ -52,9 +52,20 @@ test('Gate position summary (stacked): shows total margin and scale-in (추매) 
   ladder:{filled:2,units:[1,1,2,4],fills:[{step:1,qty:21460,price:0.104542},{step:2,qty:20000,price:0.1}],tpPrice:0.103},
  }]);
  assert.equal(sky2.scalpLadder.addMarginUSD,200);
- const [btc]=gatePositionRows([btcRow]);
+ const [btc]=tagOrigins(gatePositionRows([btcRow]),[],[]);
  const text2=formatPositionsSummary(gateSummaryFigures([sky2,btc]),{layout:'stacked',dailyPnlUSD:96.3});
- assert.match(text2,/총 증거금 <b>\$519\.37<\/b> \(추매 <b>\$200\.00<\/b>\)/);
+ assert.match(text2,/포지션 2개<\/b> \(단타 1 · 수동 1\)/);
+ assert.match(text2,/총 증거금 <b>\$519\.37<\/b> \(추매 <b>\$200\.00<\/b> · 수동 <b>\$94\.98<\/b>\)/);
  assert.match(text2,/증거금 <b>\$424\.39<\/b> · 추매 <b>\$200\.00<\/b>/);
  assert.match(text2,/증거금 <b>\$94\.98<\/b>(?! · 추매)/);
+ assert.match(text2,/✋ <b>수동 매매<\/b>/);
+
+ // Mixed scalp + manual on the same lane
+ const [skyMixed]=tagOrigins([sky2Venue],[],[{
+  status:'OPEN',symbol:'SKYAIUSDT',venueSymbol:'SKYAI-USDT',direction:'LONG',leverage:10,initialMarginUSD:224.39,manualQty:10000,
+  ladder:{filled:2,units:[1,1,2,4],fills:[{step:1,qty:21460,price:0.104542},{step:2,qty:20000,price:0.1}],tpPrice:0.103},
+ }]);
+ const text3=formatPositionsSummary(gateSummaryFigures([skyMixed]),{layout:'stacked'});
+ assert.match(text3,/✋ <b>수동 혼합<\/b> · 수동 증거금 <b>\$104\.54<\/b>/);
+ assert.match(text3,/총 증거금 <b>\$424\.39<\/b> \(추매 <b>\$200\.00<\/b> · 수동 <b>\$104\.54<\/b>\)/);
 });

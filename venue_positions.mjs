@@ -159,7 +159,9 @@ export function tagOrigins(rows,copyPositions=[],scalpPositions=[],holdUntil=nul
     ...(holdUntil?{holdUntil:holdUntil(s)}:{}),
    }:null;
    const scalpMeta=scalpEntryMeta(s);
-   return {...r,origin:'scalp',...(s.symbol?{symbol:s.symbol}:{}),...(s.openedAt?{openedAt:s.openedAt}:{}),...(scalpLadder?{scalpLadder}:{}),...(scalpMeta?{scalpMeta}:{})};
+   const manualQty=pos(s.manualQty);
+   const manualMarginUSD=manualQty&&lev&&(pos(r.avg)??pos(s.avg))?+(manualQty*(pos(r.avg)??pos(s.avg))/lev).toFixed(4):null;
+   return {...r,origin:'scalp',...(s.symbol?{symbol:s.symbol}:{}),...(s.openedAt?{openedAt:s.openedAt}:{}),...(scalpLadder?{scalpLadder}:{}),...(scalpMeta?{scalpMeta}:{}),...(manualQty?{manualQty,...(manualMarginUSD?{manualMarginUSD}:{})}:{})};
   }
   return {...r,origin:'manual'};
  });
