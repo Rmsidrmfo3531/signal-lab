@@ -1,4 +1,5 @@
 // Offline comparison only. Each treatment gets a fresh account and sees the same ordered opportunities.
+import {hourlyCap} from './gate_strategy_variants.mjs';
 import {historyStream} from './history_portfolio.mjs';
 import {slotPolicy,CAPITAL} from './gate_slot_study.mjs';
 import {sweepMetrics} from './gate_paper_sweep.mjs';
@@ -56,8 +57,9 @@ export function policyCases(){
 // Test additional ceilings only. Never substitute hourly ATR for raw 5m ATR.
 export function policyOptions(change,scenario){
  const [,slip,,group,delayMinutes=0]=scenario;
- const {cap,adaptiveCap,atrSize,...options}=change;
+ const {cap,adaptiveCap,atrSize,hourly,...options}=change;
  return {...slotPolicy({group,live:true,open:3,adding:2,side:3,margin:60,slip}),delayMinutes,...options,
+  ...(hourly?{leverageCap:s=>hourlyCap(hourly,s.atr)}:{}),
   ...(cap||adaptiveCap?{leverageCap:s=>cap??(!(s.atr>0)?s.lev:s.atr>=6?3:s.atr>=4?5:s.atr>=3?7:8)}:{}),
   ...(atrSize?{signalScale:s=>s.atr>=6?.5:s.atr>=4?.75:1}:{})};
 }

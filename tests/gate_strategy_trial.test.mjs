@@ -120,3 +120,82 @@ test('protective forward books pause new entries, latch adds, reset next KST day
  b.balance=101;assert.equal(g.protect(b,T).stopped,true);
  assert.equal(g.protect(b,T+86400000).stopped,false);
 });
+
+import {SevenFeed,closedHourAtr,SEVEN_FILE} from '../gate_strategy_trial.mjs';
+const sevenSignal=(s=0)=>({...saved(85,0),symbol:names[s],candle:{close:100}});
+const quotes=(ask,atr,at=T+5000,bid=ask-.01)=>new Map([[names[0],{ok:true,bid,ask,atr,sourceTime:at,receivedAt:at}]]);
+function seven(directory){
+ const trial=new GateStrategyTrial({directory,seven:true});trial.tick(pack(T));return trial;
+}
+test('seven independent books persist, apply G ceilings to both dynamic arms without raising 5m leverage',t=>{
+ for(const [hourly,lev,expected] of [[5.99,.5,10],[6,.5,7],[7.99,.5,7],[8,.5,5],[5.5,1.4,7],[6,2.1,5]]){
+  const directory=temp(t),a=seven(directory);
+  a.tick(pack(T+5000,[{...sevenSignal(),atr:lev}],100,{quotes:quotes(100,hourly)}));
+  const s=a.status();
+  assert.equal(Object.keys(s.books).length,7);
+  for(const id of ['liveATR','rATR'])assert.equal(s.books[id].positions[0].leverage,expected);
+  assert.equal(s.books['C-4@30R'].positions[0].leverage,5);
+  assert.ok(s.books.rATR.marginUSD<=s.capitalUSD*.15);
+  assert.deepEqual(fs.readdirSync(directory),[SEVEN_FILE]);
+  assert.deepEqual(new GateStrategyTrial({directory,seven:true}).status(),s);
+ }
+});
+test('actual offer or bid triggers drift screen, exact 10bp passes, noDrift measures only completed skipped trades',()=>{
+ for(const side of ['LONG','SHORT']){
+  const a=seven(),b=seven(),input=side==='LONG'?sevenSignal():{...sig(0),candle:{close:100}};
+  const px=side==='LONG'?100.11:99.9;
+  a.tick(pack(T+5000,[input],100,{quotes:quotes(px,6)}));
+  const status=a.status().books;
+  assert.equal(status['C-4@30R'].rejected.ENTRY_DRIFT,1);
+  assert.equal(status.noDrift.positions[0].entryAudit.wouldSkip,true);
+  assert.equal(status.noDrift.filtered.trades,0);
+  a.tick(pack(T+22000000,[],100));
+  const x=a.status().books.noDrift;
+  assert.equal(x.filtered.trades,1);assert.equal(x.filtered.net,x.recent[0].net);
+  b.tick(pack(T+5000,[input],100,{quotes:quotes(side==='LONG'?100.10:99.91,6)}));
+  assert.equal(b.status().books['C-4@30R'].entries,1);
+  const ui=strategyHTML({...make().status(),seven:a.status()},T+22000000);
+  assert.match(ui,/7개 가상 전략/);assert.match(ui,/C-4@30R/);
+ }
+});
+test('never synthesize entries on missing ATR, crossed, stale or wide-sided books',()=>{
+ for(const q of [quotes(100,null),quotes(100,8,T+5000,101),quotes(100,6,T+3000),quotes(100,8,T+5000,99)]){
+  const a=seven();a.tick(pack(T+5000,[sevenSignal()],100,{quotes:q}));
+  assert.equal(a.positions().length,0);
+  a.tick(pack(T+36000,[],100,{quotes:quotes(100,7,T+36000)}));
+  assert.equal(a.positions().length,0);
+ }
+});
+test('seven feed takes only closed hours, shares one snapshot, captures actual matched trade and settles persisted positions',async()=>{
+ const H=3600000,rows=Array.from({length:16},(_,i)=>[T+(i-15)*H,100,i===15?500:104,96,100,1,T+(i-14)*H-1]);
+ assert.equal(closedHourAtr(rows,T+5000),8);
+ assert.equal(closedHourAtr(rows.filter((_,i)=>i!==6),T+5000),null);
+ const a=seven();let calls=0;
+ const feed=new SevenFeed({trial:a,now:()=>T+5300,readHours:async()=>rows,rate:()=>'.0005',
+  readDepth:async()=>{calls++;return quotes(100,8,T+5200).get(names[0])}});
+ await feed.tick(pack(T+5000,[sevenSignal(),sevenSignal()]));
+ assert.equal(calls,1);assert.equal(a.positions().length,7);
+ const x=a.status([{symbol:names[0],barAt:T,at:T+2000,direction:'LONG',entryPrice:100.05,signalBps:5}]);
+ assert.equal(x.books.BASE.paired.length,1);assert.equal(x.books.BASE.paired[0].quote,100);
+ assert.equal(x.books.liveATR.positions[0].leverage,5);
+ assert.equal(x.books.BASE.positions[0].leverage,10);
+});
+test('G and R independently gate new entries, latch through day, allow later adds after midnight and preserve stop exits',async()=>{
+ const {paperLedger:l}=await import('../gate_slot_pair.mjs');
+ const a=seven();
+ const b=a.state.books.rATR,c=a.state.configs.rATR,g=a.state.configs['C-4@30G'];
+ const cap=b.balance;
+ b.balance=.979*cap;
+ assert.equal(l.protect(b,T,c.trialLimits).paused,true);assert.equal(l.protect(b,T,c.trialLimits).stopped,false);
+ b.balance=cap;assert.equal(l.protect(b,T,c.trialLimits).paused,false);
+ b.balance=.969*cap;assert.equal(l.protect(b,T,c.trialLimits).stopped,true);
+ assert.equal(l.protect(b,T+86400000,c.trialLimits).stopped,false);
+ const d=l.book(cap);l.update(d,T);d.balance=.979*cap;assert.equal(l.protect(d,T,g.trialLimits).stopped,true);
+ const z=seven();z.tick(pack(T+5000,[sevenSignal()],100,{quotes:quotes(100,1)}));
+ const id='C-4@30R',book=z.state.books[id];
+ Object.values(book.days)[0].stopped=true;
+ z.tick(pack(T+10000,[],95));assert.equal(z.status().books[id].dayAddBlocks,1);
+ assert.equal(z.status().books[id].positions[0].filled,1);
+ assert.equal(z.state.books[id].open[0].snap.stopped,null);
+ z.tick(pack(T+15000,[],80));assert.equal(z.status().books[id].trades,1);
+});

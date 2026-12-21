@@ -32,6 +32,7 @@ function update(b,t){
  const eq=equity(b),k=day(t);
  const d=b.days[k]??={start:b.last,high:b.last,realized:0,stopped:false};
  d.high=Math.max(d.high,eq);d.net=eq-d.start;
+ if(b.filtered&&d.high>0)d.mddPct=Math.min(d.mddPct??0,100*(eq/d.high-1));
  if(-d.realized>=d.high*RULES.dayStopPct/100&&d.high>0)d.stopped=true;
  b.peak=Math.max(b.peak,eq);b.mdd=Math.min(b.mdd,100*(eq/b.peak-1));b.last=eq;
  return d;
@@ -49,6 +50,14 @@ function settle(b,p,r,t){
   if(++b.bucketStops===2)b.clusters++;
  }
  const row={symbol:p.symbol,direction:p.direction,at:p.at,exitAt:t,net:profit,reason:r.reason,only:p.only,n:p.n,steps:r.filled};
+ if(p.entryAudit){
+  row.entryAudit=p.entryAudit;
+  if(p.entryAudit.wouldSkip){
+   b.filtered.trades++;
+   b.filtered.net+=profit;
+   if(profit>0)b.filtered.wins++;
+  }
+ }
  b.closed.push(row);b.recent.unshift(row);if(b.recent.length>100)b.recent.pop();
 }
 function quote(p,m,t){
@@ -59,10 +68,11 @@ function quote(p,m,t){
 }
 // Only new protected comparison books use this overlay. A hard stop latches
 // through the KST day. The soft stop affects first entries only.
-function protect(b,t){
+function protect(b,t,{pause=1,stop=2}={}){
  const d=update(b,t);
- d.paused=d.net<=-d.start*.01;
- if(d.net<=-d.start*.02||d.realized<=-d.high*.02)d.stopped=true;
+ d.paused=d.net<=-d.start*pause/100;
+ if(d.paused&&!d.wasPaused)d.wasPaused=true;
+ if(d.net<=-d.start*stop/100||d.realized<=-d.high*stop/100)d.stopped=true;
  return d;
 }
 function step(b,p,m,t,cfg,addLog,staleRisk=false){
@@ -72,7 +82,14 @@ function step(b,p,m,t,cfg,addLog,staleRisk=false){
  if(!st?.hasNext())throw Error('PAIR_REPLAY');
  const prev=p.snap?.margin??0;
  const r=st.step(({step})=>{
-  if(cfg.trialLimits?.protect&&(staleRisk||protect(b,t).stopped)){b.addBlocks++;return false}
+  if(cfg.trialLimits?.protect&&(staleRisk||protect(b,t,cfg.trialLimits).stopped)){
+   b.addBlocks++;
+   if(cfg.trialLimits.stop){
+    if(!staleRisk)b.dayAddBlocks=(b.dayAddBlocks??0)+1;
+    return 'HOLD_TICK';
+   }
+   return false;
+  }
   // Every add, including a zone boost in the same tick, must fit the remaining budget.
   const s=st.state(),snap=st.snapshot(),units=snap.units||st.steps;
   const zone=addLog&&ladderNextAdd({direction:p.direction,lastFill:snap.lastFill,spacingPct:p.spacing,zones:inp.addZones(t)})?.zone;
@@ -98,7 +115,7 @@ function step(b,p,m,t,cfg,addLog,staleRisk=false){
 }
 function admit(b,id,sig,m,t,cfg,rate,atr,stale){
  const reject=k=>{count(b.rejected,k);return null};
- const d=cfg.trialLimits?.protect?protect(b,t):update(b,t);
+ const d=cfg.trialLimits?.protect?protect(b,t,cfg.trialLimits):update(b,t);
  if(d.paused&&!d.stopped)return reject('DAILY_EQUITY_PAUSE');
  if(d.stopped)return reject('DAILY_LOSS_LIMIT');
  if(stale)return reject('STALE_POSITION');

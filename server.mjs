@@ -89,7 +89,7 @@ import {LongStudyJob,studyStillPending} from './long_study.mjs';
 import {GateHistoryJob,slotWatchExpired,gateReader} from './gate_history.mjs';
 import {gateRiskReplay,eligibleGateSignals} from './gate_risk_replay.mjs';
 import {GatePaperAccount,GATE_PAPER_ACCOUNT_REASONS,GATE_PAPER_COMBO_DEFAULT,fetchKrwPerUsd} from './gate_paper.mjs';
-import {TRIAL_FILE,GateStrategyTrial} from './gate_strategy_trial.mjs';
+import {TRIAL_FILE,GateStrategyTrial,SevenFeed} from './gate_strategy_trial.mjs';
 import {PAIR_FILE,GateSlotPair} from './gate_slot_pair.mjs';
 import {GateFlowStudy,activeMovers} from './gate_flow_study.mjs';
 import {GateEntryQuality,lossWindows} from './gate_entry_quality.mjs';
@@ -480,6 +480,7 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
     entryQuality=new GateEntryQuality({directory:storage.dir,offset:()=>venueQuotes.clients.GATEIO.clockOffsetMs});
    }catch{entryQualityError='INIT';console.warn('[GATE_ENTRY_QUALITY] storage unavailable')}
   }
+  if(entryQuality)try{entryQuality.isolate()}catch{console.warn('[GATE_ENTRY_QUALITY] using local sampler')}
   if(entryQuality)try{gateFlow=new GateFlowStudy({directory:storage.dir})}catch{gateFlowError='INIT'}
   // Only public reads cross into the disarmed scanner. Never pass the trading
   // client, available balance, private account state or notification handlers.
@@ -1003,7 +1004,7 @@ function haltAllTrading(reason='MANUAL'){
   onDone:()=>{try{reportsDirty=true}catch{}},
   log:(...a)=>console.log('[LONG_STUDY]',...a),
  });
- const studyTick=()=>{try{if(gateSlotStudy?.child||gatePolicyStudy?.child||gateStrategyStudy?.child||gateDefenseStudy?.child||gateComboStudy?.child||gatePreparationStudy?.child||gateC4Study?.child)return;const r=longStudy.tick();if(r.started)reportsDirty=true}catch(e){console.warn('[LONG_STUDY]',e?.message||'ERROR')}};
+ const studyTick=()=>{try{if(gateSlotStudy?.child||gatePolicyStudy?.child||gateStrategyStudy?.child||gateDefenseStudy?.child||gateComboStudy?.child||gatePreparationStudy?.child||gateC4Study?.child||gateAtrStudy?.child)return;const r=longStudy.tick();if(r.started)reportsDirty=true}catch(e){console.warn('[LONG_STUDY]',e?.message||'ERROR')}};
  setTimeout(studyTick,8*60_000).unref?.();
  setInterval(studyTick,60_000).unref?.();
  process.once('exit',()=>{try{longStudy?.stop()}catch{}});
@@ -1549,10 +1550,12 @@ if(pairEnabled){
 // Read-only strategy comparison. Use the latest completed scan immediately rather than
 // waiting for the full paper replay. No account balance, order hooks or Telegram output.
 const strategyEnabled=!!gatePaper&&process.env.GATE_STRATEGY_TRIAL!=='off';
+let sevenTrial=null,sevenFeed=null,sevenError=null;
 let prepTrial=null,prepError=null,strategyTrial=null,strategyStream=null,strategyError=null,strategySourceAt=null;
 function strategySnapshot(){
  if(!strategyEnabled)return {enabled:false};
  return {...(strategyTrial?.status()??{enabled:true,ready:false}),stream:strategyStream?.state??'OFF',
+  seven:sevenFeed?{...sevenTrial.status(gateEntryReport().actual?.recent),sampling:sevenFeed.stats,error:sevenError}:sevenError?{error:sevenError}:null,
   preparation:prepTrial?{...prepTrial.status(),error:prepError}:prepError?{error:prepError}:null,
   sourceAt:strategySourceAt,error:strategyError};
 }
@@ -1562,6 +1565,17 @@ if(strategyEnabled){
   if(process.env.GATE_PREPARATION_TRIAL!=='off'){
    try{prepTrial=new GateStrategyTrial({directory:storage.dir,preparation:true})}catch{prepError='INIT_FAILED'}
   }
+  if(process.env.GATE_SEVEN_TRIAL!=='off')try{
+   const pub=new GateMarketData({minIntervalMs:150,maxInFlight:2,timeoutMs:2400,bookCacheMs:0});
+   sevenTrial=new GateStrategyTrial({directory:storage.dir,seven:true});
+   sevenFeed=new SevenFeed({trial:sevenTrial,readHours:s=>pub.klines(s,'1h',18),
+    readDepth:s=>{
+     pub.clockOffsetMs=entryQuality?.clock?.offset??venueQuotes.clients.GATEIO.clockOffsetMs??0;
+     return pub.depthBook(s);
+    },
+    rate:s=>venueQuotes.clients.GATEIO.rawContracts?.get(s)?.taker_fee_rate,
+    available:()=>!updateJob.active&&!shuttingDown});
+  }catch{sevenError='INIT_FAILED'}
   strategyStream=new GateTickerStream({enabled:gateTickerStreamEnabled()&&process.env.GATE_PAPER_TICKERS!=='off'});
   const market=new GateMarketData({minIntervalMs:250,maxInFlight:1,timeoutMs:4500});
   // Keep these add observations in memory only. Never warm the executor's whale or orderflow caches.
@@ -1601,12 +1615,13 @@ if(strategyEnabled){
      signals,bars:gatePaper.bars??new Map(),addLog:readAdds.addInputs?log:null};
     strategyTrial.tick(input);
     if(prepTrial)try{prepTrial.tick(input);prepError=null}catch{prepError='CHECK_FAILED'}
-    const watch=[...new Set([...strategyTrial.watched(),...(prepTrial?.watched()??[])])];
+    if(sevenFeed)try{void sevenFeed.tick(input);sevenError=null}catch{sevenError='CHECK_FAILED'}
+    const watch=[...new Set([...strategyTrial.watched(),...(prepTrial?.watched()??[]),...(sevenTrial?.watched()??[])])];
     if(watch.length||strategyStream.contracts.size)strategyStream.setContracts(watch);
     strategyError=null;
     if(!readAdds.gathering&&readAdds.addInputs){
      const held=new Map(),distance=p=>Math.abs(1-p.currentPrice/p.nextAddPrice);
-     for(const p of [...strategyTrial.positions(),...(prepTrial?.positions()??[])]){
+     for(const p of [...strategyTrial.positions(),...(prepTrial?.positions()??[]),...(sevenTrial?.positions()??[])]){
       if(p.runner||!p.nextAddPrice)continue;
       const k=p.symbol+'|'+p.direction;
       if(!held.has(k)||distance(p)<distance(held.get(k)))held.set(k,p);
@@ -1699,7 +1714,7 @@ if(BTC_FOLLOW_CFG.enabled){
  }catch(e){console.warn('[BTC_FOLLOW] init',e?.message)}
 }
 const btcFollowSnapshot=()=>btcFollowPaper?btcFollowPaper.status():{ok:false,enabled:BTC_FOLLOW_CFG.enabled,reason:BTC_FOLLOW_CFG.enabled?'INIT_FAILED':'BTC_FOLLOW_PAPER_OFF'};
-let gateHistory=null,gatePaperSweep=null,gateKstStudy=null,gateSlotStudy=null,gatePolicyStudy=null,gateStrategyStudy=null,gateDefenseStudy=null,gateComboStudy=null,gatePreparationStudy=null,gateC4Study=null;
+let gateHistory=null,gatePaperSweep=null,gateKstStudy=null,gateSlotStudy=null,gatePolicyStudy=null,gateStrategyStudy=null,gateDefenseStudy=null,gateComboStudy=null,gatePreparationStudy=null,gateC4Study=null,gateAtrStudy=null;
 /** The multi-year study still has work to do: on, not done, not given up after its tries. */
 function longStudyPending(){try{return studyStillPending(longStudy?.status?.())}catch{return false}}
 if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
@@ -1762,12 +1777,13 @@ if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
   if(process.env.GATE_COMBO_STUDY!=='off')gateComboStudy=makePolicyJob('comboStudy');
   if(process.env.GATE_PREPARATION_STUDY!=='off')gatePreparationStudy=makePolicyJob('preparationStudy');
   if(process.env.GATE_C4_STUDY!=='off')gateC4Study=makePolicyJob('c4Study');
+  if(process.env.GATE_ATR_STUDY!=='off')gateAtrStudy=makePolicyJob('atrStudy');
   // Use an idle startup interval for this bounded local pass. Never pause a running long study.
   // A stuck replay must not hold up that study indefinitely.
   const slotTick=()=>{
    // Keep an active worker in charge of its own pause flag. Retry a failed job after
    // the other study gets a chance to run, without ever launching both at once.
-   const jobs=[gatePolicyStudy,gateStrategyStudy,gateDefenseStudy,gateComboStudy,gatePreparationStudy,gateC4Study].filter(Boolean);
+   const jobs=[gatePolicyStudy,gateStrategyStudy,gateDefenseStudy,gateComboStudy,gatePreparationStudy,gateC4Study,gateAtrStudy].filter(Boolean);
    const worker=gateSlotStudy?.state.status!=='DONE'?gateSlotStudy:
     jobs.find(j=>j.child)??jobs.find(j=>!['DONE','FAILED'].includes(j.state.status))??
     jobs.find(j=>j.state.status==='FAILED'&&j.state.failures<4&&Date.now()>=(j.state.nextTry??0));
@@ -1788,11 +1804,11 @@ if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
    if(gateHistory.tick())reportsDirty=true;
    if(gatePaperSweep.tick())reportsDirty=true;
    slotTick();
-   if(!gateSlotStudy?.child&&!gatePolicyStudy?.child&&!gateStrategyStudy?.child&&!gateDefenseStudy?.child&&!gateComboStudy?.child&&!gatePreparationStudy?.child&&!gateC4Study?.child&&gateKstStudy?.tick())reportsDirty=true;
+   if(!gateSlotStudy?.child&&!gatePolicyStudy?.child&&!gateStrategyStudy?.child&&!gateDefenseStudy?.child&&!gateComboStudy?.child&&!gatePreparationStudy?.child&&!gateC4Study?.child&&!gateAtrStudy?.child&&gateKstStudy?.tick())reportsDirty=true;
   }catch{console.warn('[GATE_HISTORY] unavailable')}};
   setTimeout(historyTick,90_000).unref?.();
   setInterval(historyTick,120_000).unref?.();
-  process.once('exit',()=>{try{gateHistory.stop();gatePaperSweep.stop();gateKstStudy?.stop();gateSlotStudy?.stop();gatePolicyStudy?.stop();gateStrategyStudy?.stop();gateDefenseStudy?.stop();gateComboStudy?.stop();gatePreparationStudy?.stop();gateC4Study?.stop()}catch{}});
+  process.once('exit',()=>{try{gateHistory.stop();gatePaperSweep.stop();gateKstStudy?.stop();gateSlotStudy?.stop();gatePolicyStudy?.stop();gateStrategyStudy?.stop();gateDefenseStudy?.stop();gateComboStudy?.stop();gatePreparationStudy?.stop();gateC4Study?.stop();gateAtrStudy?.stop()}catch{}});
  }
  setTimeout(()=>{void refreshGateReplay()},12000).unref?.();
  setInterval(()=>{void refreshGateReplay()},6*3600000).unref?.();
@@ -1862,7 +1878,8 @@ async function uploadReport(force=false){
     ['gateStrategyStudy',gateStrategyStudy,'strategy'],['gateDefenseStudy',gateDefenseStudy,'defense'],
     ['gatePolicyStudy',gatePolicyStudy,'policy'],['gateComboStudy',gateComboStudy,'combo'],
     ['gatePreparationStudy',gatePreparationStudy,'preparation'],
-    ['gateC4Study',gateC4Study,'c4']
+    ['gateC4Study',gateC4Study,'c4'],
+    ['gateAtrStudy',gateAtrStudy,'atr']
    ]){
     if(!job)continue;
     report[key]=job.status();
@@ -3056,7 +3073,10 @@ const server=http.createServer(async(req,res)=>{
    const study=gateStrategyStudy?.status();
    let annual=null;
    if(study?.status==='DONE')try{annual=JSON.parse(gateStrategyStudy.reportFile())}catch{}
-   return response(res,200,{...strategySnapshot(),study:study?.status??'OFF',progress:study?.progress??null,annual});
+   const atr=gateAtrStudy?.status();
+   let atrAnnual=null;
+   if(atr?.status==='DONE')try{atrAnnual=JSON.parse(gateAtrStudy.reportFile())}catch{}
+   return response(res,200,{...strategySnapshot(),atrAnnual,atrStudy:atr?.status,study:study?.status??'OFF',progress:study?.progress??null,annual});
   }
   if(pathname==='/api/shadow/gate/slots'&&req.method==='GET')return response(res,200,slotPairSnapshot());
   if(pathname==='/api/shadow/gate/entry-quality'&&req.method==='GET')return response(res,200,gateEntryReport());
