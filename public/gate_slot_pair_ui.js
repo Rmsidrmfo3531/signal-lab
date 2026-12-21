@@ -164,6 +164,16 @@ function samplerHTML(q){
  <small>최초 주문 기준 평균 전달 시간 ${n(q.dispatchMs)}ms · 재시도를 포함한 시점별 호가 요청입니다. 체결 자료가 누락되면 전체 비교에서 제외합니다.</small>
  ${table(['목표 시점','시도','시작 지연 제외','평균 시작 지연','평균 조회','유효 호가'],q.windows.map(w=>[n(w.ms)+'ms',n(w.starts),n(w.missedStart),secs(w.startMs),secs(w.readMs),n(w.valid)]))}</details>`;
 }
+function quoteHealth(q){
+ if(!q)return '';
+ const labels={OK:'정상',ATR:'시간봉 부족',RATE:'수수료 미확인',EXPIRED:'기한 만료',BEFORE_SIGNAL:'신호 이전',
+  CLOCK_AHEAD:'시각 앞섬',STALE:'1초 초과',BOOK_STALE:'오래된 호가',BOOK_TIME_MISSING:'시간 누락',BOOK_CROSSED:'호가 역전',
+  BOOK_MISSING_OR_MALFORMED:'호가 누락',INVALID:'호가 무효',HOURS_ERROR:'시간봉 조회 실패',DEPTH_ERROR:'호가 조회 실패',LEDGER_ERROR:'장부 처리 오류'};
+ const reasons=Object.entries(q.reasons??{}).map(([k,v])=>(labels[k]??'기타')+' '+n(v)+'회').join(' · ');
+ const probe=q.probe?'BTC 공개 시세 점검 '+(labels[q.probe.reason]??'미확인')+' ('+n(q.probe.elapsedMs)+'ms) · 거래 통계에서 제외':'';
+ return `<small>현재 서버 세션 · 조회 ${n(q.requests)}회 · 유효 호가 ${n(q.valid)}회${reasons?' · '+esc(reasons):''}</small>
+ ${probe?'<small>'+esc(probe)+'</small>':''}`;
+}
 function sevenHTML(s,now){
  if(!s)return '';
  if(!s.ready)return '<p class="gs-warn">'+(s.error?'7개 가상 장부 확인 필요':'7개 가상 장부 시작 대기')+'</p>';
@@ -191,7 +201,7 @@ function sevenHTML(s,now){
  <small>최근 실계좌 정산 30건에서 종목·방향·신호 봉이 일치하는 30R 진입만 표시합니다. 이탈은 신호 종가 기준입니다. 관측 시각과 실제 주문 시각은 다를 수 있습니다.</small>
  <p>30G는 당일 −1% / −2%, 30R은 −2% / −3%에서 각각 신규 보류와 신규·추매 정지를 적용합니다. 보유분 손실은 더 커질 수 있습니다. ¹ 정지로 추매가 보류된 누적 점검 횟수입니다.</p>
  <p>차등 배율은 1시간 ATR 6%부터 최대 7배, 8%부터 최대 5배입니다. 기존 5분봉 기준이 더 낮으면 그 배율을 사용합니다. C-4 계열의 종목 한도는 15%, 현행은 20%입니다.</p>
- <small>현재 서버 세션 · 조회 ${n(s.sampling?.requests)}회 · 지연·무효 호가 ${n(s.sampling?.late)}회 · ATR·수수료 미확인 ${n(s.sampling?.unpriced)}회 · 오류 ${n(s.sampling?.failed)}회</small></details></section>`;
+ ${quoteHealth(s.sampling)}</details></section>`;
 }
 function atrHTML(s){
  const a=s.atrAnnual;

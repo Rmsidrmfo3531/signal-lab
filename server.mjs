@@ -1575,6 +1575,10 @@ if(strategyEnabled){
     },
     rate:s=>venueQuotes.clients.GATEIO.rawContracts?.get(s)?.taker_fee_rate,
     available:()=>!updateJob.active&&!shuttingDown});
+   // One independent public check after restart, away from the 5m scan.
+   const phase=(Date.now()+25_000)%300_000;
+   const probeDelay=25_000+(phase<45_000?45_000-phase:phase>275_000?345_000-phase:0);
+   setTimeout(()=>{if(!scalpGateExec?.scanning)void sevenFeed.probe().catch(()=>{})},probeDelay).unref?.();
   }catch{sevenError='INIT_FAILED'}
   strategyStream=new GateTickerStream({enabled:gateTickerStreamEnabled()&&process.env.GATE_PAPER_TICKERS!=='off'});
   const market=new GateMarketData({minIntervalMs:250,maxInFlight:1,timeoutMs:4500});
