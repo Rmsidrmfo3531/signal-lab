@@ -264,7 +264,7 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
  const partSplit=r=>{const p=paperPartialNetUSD(r,cfg,rates.get(r.symbol));if(p===null)return {};const pu=usd(p);return {partialUSD:pu,runnerUSD:r2(usd(r.net)-pu)}};
  const trade=r=>({symbol:r.symbol,direction:r.direction,at:r.at,exitAt:r.open?null:r.exitAt,reason:r.reason,grade:r.grade,score:r.score,
   steps:`${r.filled}/${r.stepsPlanned}`,marginUSD:usd(r.marginUSD),pnlUSD:usd(r.net),pnlKRW:krw(r.net),feeUSD:usd(r.feeUSD),fundingUSD:usd(r.fundingUSD),leverage:r.leverage,holdMin:r.holdMin,
-  kind:r.kind??null,adds:Math.max(0,(Number(r.filled)||1)-1),...partSplit(r)});
+  kind:r.kind??null,adds:Math.max(0,(Number(r.filled)||1)-1),...(r.exitPrice!=null?{exitPrice:r.exitPrice}:{}),...(r.runnerTriggerPrice!=null?{runnerTriggerPrice:r.runnerTriggerPrice}:{}),...partSplit(r)});
  // 보유 중 card (the testnet card's cells): prices as replayed, money and quantity at the paper capital.
  const openCard=r=>{
   const v=r.openView;if(!v)return trade(r);

@@ -2341,11 +2341,14 @@ export class ScalpExecutor{
    return this.execMode==='LIVE'?{ok:false,reason:'BOOK_UNAVAILABLE',detail:'호가 조회기 미연결'}:{ok:true};
   }
   const read=()=>withTimeout(Promise.resolve().then(()=>this.bookOf(symbol,venueSymbol)),2500).catch(()=>null);
-  let spPct=hasPreBook?spreadFromBook(preBook):spreadFromBook(await read());
-  if(spPct===null)spPct=spreadFromBook(await read());
+  let bk=hasPreBook?preBook:await read();
+  let spPct=spreadFromBook(bk);
+  if(spPct===null){bk=await read();spPct=spreadFromBook(bk)}
   if(spPct===null)return {ok:false,reason:'BOOK_UNAVAILABLE',detail:'유효 호가 미확인'};
-  if(spPct>maxSpread)return {ok:false,reason:'SPREAD_TOO_WIDE',detail:`${spPct.toFixed(2)}% > ${maxSpread}%`};
-  return {ok:true,spPct};
+  const bid=pos(bk?.bid),ask=pos(bk?.ask),mid=bid&&ask?(bid+ask)/2:null;
+  const quote=bid&&ask?{bid,ask,mid:mid?+mid.toPrecision(10):null,spreadBps:+(spPct*100).toFixed(2),at:this.now()}:null;
+  if(spPct>maxSpread)return {ok:false,reason:'SPREAD_TOO_WIDE',detail:`${spPct.toFixed(2)}% > ${maxSpread}%`,quote};
+  return {ok:true,spPct,quote};
  }
  /** Loss to the stops of the open positions (0 once a stop sits at breakeven or better). */
  #openRisk(){return this.store.open.reduce((t,p)=>{
@@ -2488,6 +2491,7 @@ export class ScalpExecutor{
    const lowMargin=this.#accountMarginLow(funds);
    if(lowMargin)return skip('ACCOUNT_MARGIN_RESERVE',lowMargin);
    const sp=await this.#checkSpread(u.symbol,u.venueSymbol,{preBook:bk,hasPreBook:true});
+   if(this.cur&&sp.quote)this.cur.entryQuote=sp.quote;
    if(!sp.ok)return skip(sp.reason,sp.detail);
    let maxVenueLev=null;
    {const max=Number((det.direction==='SHORT'?levInfo?.maxShortLeverage:levInfo?.maxLongLeverage)??levInfo?.maxLeverage);if(max>0)maxVenueLev=Math.floor(max)}
@@ -3069,10 +3073,10 @@ export class ScalpExecutor{
    // Journal context (analysis only).
    atr:det.atr,detectedAt:this.cur?.at??null,candle:this.cur?.candle??null,trend4h:this.cur?.trend4h??null,btcTrend4h:this.cur?.btcTrend4h??null,withTrend:this.cur?.withTrend??null,
    ...(this.cur?.score?{scalpScore:{score:this.cur.score.score,grade:this.cur.score.grade,minScore:this.cur.score.minScore,sizeMult:this.cur.score.sizeMult,breakdown:this.cur.score.breakdown,summary:this.cur.score.summary,...(this.cur.score.oiBonus?{oiBonus:this.cur.score.oiBonus}:{}),...(this.cur.score.cvdBonus?{cvdBonus:this.cur.score.cvdBonus}:{}),...(this.cur.score.orderflow?{orderflow:this.cur.score.orderflow}:{}),...(this.cur.score.whaleCvd?{whaleBonus:this.cur.score.whaleBonus||0,whaleCvd:this.cur.score.whaleCvd}:{}),...(this.cur.score.scoreTier?{scoreTier:this.cur.score.scoreTier}:{}),...(this.cur.score.session?{session:this.cur.score.session}:{}),...(Number.isFinite(Number(this.cur.score.effectiveMult))?{effectiveMult:this.cur.score.effectiveMult}:{})}}:{}),
-   universe:this.cur?.universe??null,scan:this.cur?.scan?{...this.cur.scan}:null,tpFills:[null,null,null],journalV:1};
+   universe:this.cur?.universe??null,scan:this.cur?.scan?{...this.cur.scan}:null,...(this.cur?.entryQuote?{entryQuote:this.cur.entryQuote}:{}),tpFills:[null,null,null],journalV:1};
   if(tr)p.latency=tr;
   this.store.open.push(p);this.store.sent.push(id);this.#save();
-  let fill,executionMode='MARKET',makerSent=false;
+  let fill,executionMode='MARKET',makerSent=false,makerFallbackReason=null;
   this.#stamp(tr,'orderSentAt');
   try{
    // The quick fade enters at market at once (its edge was measured from the next minute's open at taker cost).
@@ -3094,6 +3098,7 @@ export class ScalpExecutor{
     });
     fill=exec.receipt||{orderId:exec.orderId,executedQty:String(exec.filledQty),avgPrice:exec.avg!=null?String(exec.avg):undefined};
     executionMode=exec.executionMode||'MARKET';
+    if(exec.makerFallbackReason)makerFallbackReason=exec.makerFallbackReason;
    }else{
     fill=await cl.placeOrder({symbol:vs,side:openSide(d),positionSide:positionSideFor({hedge,direction:d}),type:'MARKET',quantity:String(plan.qty),clientOrderId:id,
      ...(p.stopLossEnabled?{stopLoss:JSON.stringify({type:'STOP_MARKET',stopPrice:Number(px(plan.stop)),workingType:'MARK_PRICE'})}:{})},{beforeSend});
@@ -3122,7 +3127,7 @@ export class ScalpExecutor{
     return skip('ENTRY_REJECTED',venueErrorText(e))}
    fill=found;
   }
-  p.entryOrderId=orderId(fill);p.executionMode=executionMode;p.status='OPEN';p.openedAt=this.now();
+  p.entryOrderId=orderId(fill);p.executionMode=executionMode;if(makerFallbackReason)p.makerFallbackReason=makerFallbackReason;p.status='OPEN';p.openedAt=this.now();
   this.#stampFill(tr,p,fill);
   const now=await this.#position(vs,d,hedge).catch(()=>({size:0}));
   this.#stamp(tr,'fillConfirmedAt');
@@ -4747,7 +4752,7 @@ export class ScalpExecutor{
   const lev=Math.max(1,Number(p.leverage)||10);
   const peakRoePct=p.avg>0?+(dir*(r.peakPrice-p.avg)/p.avg*lev*100).toFixed(1):null;
   p.exitReason=reason;
-  p.closeMeta={trailStop,peakPrice:r.peakPrice,bePrice:r.bePrice,peakRoePct,step:L.filled,of:L.units.length};
+  p.closeMeta={trailStop,triggerPrice:advPx,markPrice:mark,triggeredAt:this.now(),peakPrice:r.peakPrice,bePrice:r.bePrice,trailPct:r.trailPct,peakRoePct,step:L.filled,of:L.units.length};
   if(peakRoePct>0)p.peakRoePct=peakRoePct;
   await this.#emergency(p,reason);
  }

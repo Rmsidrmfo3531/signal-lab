@@ -130,18 +130,37 @@ export function journalLine(x){
  const L=x.ladder,ladder=L?{units:L.units??null,plannedUnits:L.plannedUnits??null,filled:L.filled??null,state:L.state??null,unitMarginUSD:r4(L.unitMarginUSD),reserveMarginUSD:r4(L.reserveMarginUSD),reserveRiskUSD:r4(L.reserveRiskUSD),
   spacingPct:L.spacingPct??null,spacingCapped:L.spacingCapped===true,atrPct:L.atrPct??null,tpNetPct:L.tpNetPct??null,maxHoldMin:L.maxHoldMin??null,finalLineRoePct:L.finalLineRoePct??null,
   sizeMult:L.sizeMult??null,capped:L.capped===true,raised:L.raised===true,shortened:L.shortened===true,fills:Array.isArray(L.fills)?L.fills:[]}:null;
+ const exitSlipBps=(fillPx,refPx)=>fillPx>0&&refPx>0?r2(dir*(refPx-fillPx)/refPx*1e4):null; // + = worse for us on exit
+ const cm=x.closeMeta&&typeof x.closeMeta==='object'?x.closeMeta:null;
+ let runnerTelemetry=null;
+ if(cm&&(positive(cm.trailStop)||positive(cm.triggerPrice))){
+  const fills=Array.isArray(x.exitFills)?x.exitFills.filter(f=>positive(f?.price)&&positive(f?.qty)):[];
+  const runnerFills=fills.filter(f=>f.kind!=='MAKER');
+  const useFills=runnerFills.length?runnerFills:(fills.length?[fills.at(-1)]:[]);
+  const sumQ=useFills.reduce((s,f)=>s+Number(f.qty),0);
+  const fillPrice=sumQ>0?r4(useFills.reduce((s,f)=>s+Number(f.price)*Number(f.qty),0)/sumQ):null;
+  const trailStop=positive(cm.trailStop),triggerPrice=positive(cm.triggerPrice);
+  runnerTelemetry={trailStop,triggerPrice,markPrice:positive(cm.markPrice),peakPrice:positive(cm.peakPrice),bePrice:positive(cm.bePrice),
+   triggeredAt:cm.triggeredAt??null,fillPrice,
+   slippageBpsVsTrailStop:exitSlipBps(fillPrice,trailStop),slippageBpsVsTrigger:exitSlipBps(fillPrice,triggerPrice)};
+ }
  return {v:1,strategy:x.strategy,kind:x.kind||'MOVE_REVERSAL',trigger:x.trigger||'SCAN',management:x.management||'CURRENT',...(ladder?{ladder}:{}),...(x.pumpAlert?{pumpAlert:x.pumpAlert}:{}),...(x.pumpQuick?{pumpQuick:x.pumpQuick}:{}),...(x.twoPct?{twoPct:x.twoPct}:{}),zone:x.zone??null,id:x.id,symbol:x.symbol,venueSymbol:x.venueSymbol,direction:x.direction,interval:x.interval||'5m',mode:x.mode,capitalBasisUSD:positive(x.capitalBasisUSD),
   barAt:x.barAt,detectedAt:x.detectedAt??null,evidence:x.evidence??null,candle:x.candle??null,atr:x.atr??null,trend4h:x.trend4h??null,btcTrend4h:x.btcTrend4h??null,withTrend:x.withTrend??null,...(x.scalpScore?{score:x.scalpScore}:{}),
   plan:{signalClose:signal||null,checkedPrice:plan||null,entry:x.entry,stop:x.stopLossEnabled===false?null:x.initialStop,
    ...(x.stopLossEnabled===false?{riskReference:x.initialStop}:{}),targets:x.targets,parts:x.parts,targetCount:x.targetCount??null,merged:x.merged===true,
    tp1NetR:r4(Number(x.netRR)),riskUSD:r4(firstRiskUSD),marginUSD:r4(firstMarginUSD),driftPct:x.driftPct??null},
   entry:{at:x.openedAt??null,price:firstAvg||null,qty:firstQty||x.filled||x.qty,leverage:x.leverage,delayMs:x.openedAt&&x.barAt?x.openedAt-x.barAt:null,
-   slippageBpsVsPlan:bps(firstAvg,plan),slippageBpsVsSignal:bps(firstAvg,signal)},
+   slippageBpsVsPlan:bps(firstAvg,plan),slippageBpsVsSignal:bps(firstAvg,signal),
+   ...(x.latency?.orderSentAt!=null?{submittedAt:x.latency.orderSentAt}:{}),
+   ...(x.executionMode?{executionMode:x.executionMode}:{}),
+   ...(x.makerFallbackReason?{makerFallbackReason:x.makerFallbackReason}:{}),
+   ...(x.entryQuote?{quote:x.entryQuote}:{})},
   margin:scalpMargin(x),
   universe:x.universe??null,scan:x.scan??null,...(x.latency&&typeof x.latency==='object'?{latency:x.latency}:{}),btc:x.btc??null,
   tpFills:(x.tpFills||[]).map((f,i)=>f?{tp:i+1,at:f.at??null,price:f.price??null,qty:f.qty??null}:null).filter(Boolean),tpHits:x.tpHits??0,
   breakeven:{moved:x.breakevenMoved===true,at:x.breakevenAt??null,price:x.breakevenMoved?x.stop:null},
-  exit:{reason:x.closeReason,at:x.closedAt,holdMin:x.closedAt&&x.openedAt?r2((x.closedAt-x.openedAt)/60000):null,fills:x.exitFills??null},
+  exit:{reason:x.closeReason,at:x.closedAt,holdMin:x.closedAt&&x.openedAt?r2((x.closedAt-x.openedAt)/60000):null,fills:x.exitFills??null,
+   ...(cm?{closeMeta:cm}:{}),...(runnerTelemetry?{runnerTelemetry}:{})},
   excursion:{mfePct:x.mfePct??null,mfeR:x.mfeR??null,mfeAt:x.mfeAt??null,maePct:x.maePct??null,maeR:x.maeR??null,maeAt:x.maeAt??null},
   pnl:{estimate:x.estimate??null,realized,netUSD:net,netSource:realized?'EXCHANGE':'ESTIMATE',feeUSD:realized?.feeUSD??x.estimate?.feeUSD??null,
    riskUSDActual:r4(riskActual),r:riskActual>0&&Number.isFinite(Number(net))?r4(Number(net)/riskActual):null},
