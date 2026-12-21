@@ -11,7 +11,7 @@ import {BAR,DAY,GateHistoryJob,HISTORY_VERSION,saveCache} from '../gate_history.
 import {makePrices} from '../history_signals.mjs';
 import {packTape} from '../gate_kst_study.mjs';
 import {entryBudget,historyConfig,runHistoryPortfolio} from '../history_portfolio.mjs';
-import {policyCases,policyOptions,scenarios} from '../gate_policy_study.mjs';
+import {longContext,rejectLong,reboundCases,policyCases,policyOptions,scenarios} from '../gate_policy_study.mjs';
 import {slotPolicy} from '../gate_slot_study.mjs';
 import {ladderReplayConfig} from '../daily_backtest.mjs';
 import {scalpGateExecConfig} from '../gateio_scalp_adapter.mjs';
@@ -78,6 +78,21 @@ test('cache-only policy job is isolated, resumes, and skips unavailable minutes'
  assert.equal(cr.rows.length,6*11);
  assert.equal(cr.rows.filter(r=>r.test==='cost30').length,11);
  assert.ok(cr.rows.every(r=>Object.values(r.groups).reduce((a,g)=>a+g.count,0)===r.trades));
+ const rebound=new GateHistoryJob({directory,reboundStudy:true});
+ assert.ok(rebound.policyStudy&&rebound.dir.endsWith('rebound-study-v1'));
+ fs.mkdirSync(rebound.dir,{recursive:true});
+ const segment={symbol:'XUSDT',from,to:from+DAY,start:from-2*DAY,end:from+DAY};
+ saveCache(path.join(directory,'gate-history','universe.json'),{segments:[segment]});
+ const cacheDir=path.join(directory,'gate-history','bars');
+ fs.mkdirSync(cacheDir,{recursive:true});
+ const raw=Array.from({length:576},(_,j)=>[segment.start+j*BAR,100,j===0?200:100,j===575?95:100,100,100,10000]);
+ saveCache(path.join(cacheDir,'XUSDT-5m-'+segment.start+'-'+segment.end+'.json.gz'),gzipSync(JSON.stringify(raw)));
+ const rb=spawnSync(process.execPath,[fileURLToPath(new URL('../scripts/gate-policies.mjs',import.meta.url)),rebound.dir,'--rebound'],{env:{PATH:process.env.PATH},encoding:'utf8'});
+ assert.equal(rb.status,0,rb.stderr);rebound.state.status='DONE';
+ const br=JSON.parse(rebound.reportFile());
+ assert.equal(br.rows.length,4*12);assert.equal(br.coverage.base.retrace,1);
+ assert.equal(br.rows.find(x=>x.id==='high48').filtered,1);
+ assert.equal(br.rows.find(x=>x.id==='day24').filtered,0);
  const trial=new GateHistoryJob({directory,strategyStudy:true});
  fs.mkdirSync(trial.dir,{recursive:true});
  const r=spawnSync(process.execPath,[fileURLToPath(new URL('../scripts/gate-policies.mjs',import.meta.url)),trial.dir,'--strategies'],{env:{PATH:process.env.PATH},encoding:'utf8'});
@@ -280,4 +295,30 @@ test('next open check has adverse direction, inclusive cutoff, and is independen
   assert.equal(result.skips.ENTRY_DRIFT??0,Number(drift>bp));
   assert.equal(result.trades.length,Number(drift<=bp));
  }
+});
+test('long screens reconstruct the original move only from complete, closed periods',()=>{
+ const rows=Array.from({length:576},(_,i)=>[from+(i-576)*BAR,100,100,100,100,1,100]);
+ rows[0][2]=162;rows[287][4]=108;rows[287][2]=108;
+ rows[574][3]=80;rows[575]=[from-BAR,81,120,80,81,1,81];
+ const s=signal();s.market.c[0]=81;s.move=20;
+ const ctx=longContext(s,rows);
+ assert.deepEqual(ctx,{retrace:5,drop48:50,drop24:25});
+ assert.deepEqual(longContext(s,[...rows,[from,10,3000,1,5,1,1]]),ctx);
+ assert.equal(longContext(s,rows.slice(1)).drop48,undefined);
+ assert.equal(longContext(s,rows.slice(288)).drop24,undefined);
+ assert.equal(longContext(s,rows.slice(-6)).retrace,undefined);
+ assert.equal(longContext({...s,move:22},rows).retrace,undefined);
+ assert.equal(longContext(s,rows.slice(0,-1)).retrace,undefined);
+});
+test('long gates respect thresholds and never discard shorts or unobserved history',()=>{
+ const cases=reboundCases();
+ assert.equal(new Set(cases.map(x=>x.id)).size,12);
+ const rejects=(id,overrides={})=>rejectLong({d:1,score:74,btcTrend:-1,knownBtc:true,...overrides},cases.find(c=>c.id===id).change.guard);
+ for(const [key,context] of [['bounce12',{retrace:11.9}],['high48',{drop48:50}],['day24',{drop24:25}],['crashEither',{drop24:26}]]){
+  assert.ok(rejects(key,{context}));assert.ok(!rejects(key,{context,d:-1}));assert.ok(!rejects(key));
+ }
+ assert.ok(!rejects('bounce12',{context:{retrace:12}}));
+ assert.ok(rejects('blockB'));assert.ok(!rejects('blockB',{score:75}));
+ assert.ok(!rejects('blockPlus'));assert.ok(rejects('blockPlus',{score:75}));
+ for(const other of [{knownBtc:false},{btcTrend:1},{btcTrend:0},{d:-1},{score:80}])assert.ok(!rejects('blockBoth',other));
 });
