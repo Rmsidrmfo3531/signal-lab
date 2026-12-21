@@ -1015,7 +1015,7 @@ function haltAllTrading(reason='MANUAL'){
   onDone:()=>{try{reportsDirty=true}catch{}},
   log:(...a)=>console.log('[LONG_STUDY]',...a),
  });
- const studyTick=()=>{try{if(gateSlotStudy?.child||gatePolicyStudy?.child||gateStrategyStudy?.child||gateDefenseStudy?.child||gateComboStudy?.child||gatePreparationStudy?.child||gateC4Study?.child||gateAtrStudy?.child)return;const r=longStudy.tick();if(r.started)reportsDirty=true}catch(e){console.warn('[LONG_STUDY]',e?.message||'ERROR')}};
+ const studyTick=()=>{try{if(gateSlotStudy?.child||gatePolicyStudy?.child||gateStrategyStudy?.child||gateDefenseStudy?.child||gateComboStudy?.child||gatePreparationStudy?.child||gateC4Study?.child||gateAtrStudy?.child||gateCounterStudy?.child)return;const r=longStudy.tick();if(r.started)reportsDirty=true}catch(e){console.warn('[LONG_STUDY]',e?.message||'ERROR')}};
  setTimeout(studyTick,8*60_000).unref?.();
  setInterval(studyTick,60_000).unref?.();
  process.once('exit',()=>{try{longStudy?.stop()}catch{}});
@@ -1730,7 +1730,7 @@ if(BTC_FOLLOW_CFG.enabled){
  }catch(e){console.warn('[BTC_FOLLOW] init',e?.message)}
 }
 const btcFollowSnapshot=()=>btcFollowPaper?btcFollowPaper.status():{ok:false,enabled:BTC_FOLLOW_CFG.enabled,reason:BTC_FOLLOW_CFG.enabled?'INIT_FAILED':'BTC_FOLLOW_PAPER_OFF'};
-let gateHistory=null,gatePaperSweep=null,gateKstStudy=null,gateSlotStudy=null,gatePolicyStudy=null,gateStrategyStudy=null,gateDefenseStudy=null,gateComboStudy=null,gatePreparationStudy=null,gateC4Study=null,gateAtrStudy=null;
+let gateHistory=null,gatePaperSweep=null,gateKstStudy=null,gateSlotStudy=null,gatePolicyStudy=null,gateStrategyStudy=null,gateDefenseStudy=null,gateComboStudy=null,gatePreparationStudy=null,gateC4Study=null,gateAtrStudy=null,gateCounterStudy=null;
 /** The multi-year study still has work to do: on, not done, not given up after its tries. */
 function longStudyPending(){try{return studyStillPending(longStudy?.status?.())}catch{return false}}
 if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
@@ -1794,12 +1794,13 @@ if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
   if(process.env.GATE_PREPARATION_STUDY!=='off')gatePreparationStudy=makePolicyJob('preparationStudy');
   if(process.env.GATE_C4_STUDY!=='off')gateC4Study=makePolicyJob('c4Study');
   if(process.env.GATE_ATR_STUDY!=='off')gateAtrStudy=makePolicyJob('atrStudy');
+  if(process.env.GATE_COUNTER_STUDY!=='off')gateCounterStudy=makePolicyJob('counterStudy');
   // Use an idle startup interval for this bounded local pass. Never pause a running long study.
   // A stuck replay must not hold up that study indefinitely.
   const slotTick=()=>{
    // Keep an active worker in charge of its own pause flag. Retry a failed job after
    // the other study gets a chance to run, without ever launching both at once.
-   const jobs=[gatePolicyStudy,gateStrategyStudy,gateDefenseStudy,gateComboStudy,gatePreparationStudy,gateC4Study,gateAtrStudy].filter(Boolean);
+   const jobs=[gatePolicyStudy,gateStrategyStudy,gateDefenseStudy,gateComboStudy,gatePreparationStudy,gateC4Study,gateAtrStudy,gateCounterStudy].filter(Boolean);
    const worker=gateSlotStudy?.state.status!=='DONE'?gateSlotStudy:
     jobs.find(j=>j.child)??jobs.find(j=>!['DONE','FAILED'].includes(j.state.status))??
     jobs.find(j=>j.state.status==='FAILED'&&j.state.failures<4&&Date.now()>=(j.state.nextTry??0));
@@ -1820,11 +1821,11 @@ if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
    if(gateHistory.tick())reportsDirty=true;
    if(gatePaperSweep.tick())reportsDirty=true;
    slotTick();
-   if(!gateSlotStudy?.child&&!gatePolicyStudy?.child&&!gateStrategyStudy?.child&&!gateDefenseStudy?.child&&!gateComboStudy?.child&&!gatePreparationStudy?.child&&!gateC4Study?.child&&!gateAtrStudy?.child&&gateKstStudy?.tick())reportsDirty=true;
+   if(!gateSlotStudy?.child&&!gatePolicyStudy?.child&&!gateStrategyStudy?.child&&!gateDefenseStudy?.child&&!gateComboStudy?.child&&!gatePreparationStudy?.child&&!gateC4Study?.child&&!gateAtrStudy?.child&&!gateCounterStudy?.child&&gateKstStudy?.tick())reportsDirty=true;
   }catch{console.warn('[GATE_HISTORY] unavailable')}};
   setTimeout(historyTick,90_000).unref?.();
   setInterval(historyTick,120_000).unref?.();
-  process.once('exit',()=>{try{gateHistory.stop();gatePaperSweep.stop();gateKstStudy?.stop();gateSlotStudy?.stop();gatePolicyStudy?.stop();gateStrategyStudy?.stop();gateDefenseStudy?.stop();gateComboStudy?.stop();gatePreparationStudy?.stop();gateC4Study?.stop();gateAtrStudy?.stop()}catch{}});
+  process.once('exit',()=>{try{gateHistory.stop();gatePaperSweep.stop();gateKstStudy?.stop();gateSlotStudy?.stop();gatePolicyStudy?.stop();gateStrategyStudy?.stop();gateDefenseStudy?.stop();gateComboStudy?.stop();gatePreparationStudy?.stop();gateC4Study?.stop();gateAtrStudy?.stop();gateCounterStudy?.stop()}catch{}});
  }
  setTimeout(()=>{void refreshGateReplay()},12000).unref?.();
  setInterval(()=>{void refreshGateReplay()},6*3600000).unref?.();
@@ -1895,7 +1896,7 @@ async function uploadReport(force=false){
     ['gatePolicyStudy',gatePolicyStudy,'policy'],['gateComboStudy',gateComboStudy,'combo'],
     ['gatePreparationStudy',gatePreparationStudy,'preparation'],
     ['gateC4Study',gateC4Study,'c4'],
-    ['gateAtrStudy',gateAtrStudy,'atr']
+    ['gateAtrStudy',gateAtrStudy,'atr'],['gateCounterStudy',gateCounterStudy,'counter']
    ]){
     if(!job)continue;
     report[key]=job.status();
