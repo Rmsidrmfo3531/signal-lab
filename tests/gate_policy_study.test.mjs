@@ -69,6 +69,15 @@ test('cache-only policy job is isolated, resumes, and skips unavailable minutes'
  const result=JSON.parse(job.reportFile());
  assert.equal(result.coverage.minute.accepted,0);assert.equal(result.rows.length,4*cases.length);
  assert.equal(execute().status,0);assert.deepEqual(JSON.parse(job.reportFile()),result);
+ const counter=new GateHistoryJob({directory,counterStudy:true});
+ assert.ok(counter.policyStudy&&counter.dir.endsWith('counter-study-v1'));
+ fs.mkdirSync(counter.dir,{recursive:true});
+ const ctr=spawnSync(process.execPath,[fileURLToPath(new URL('../scripts/gate-policies.mjs',import.meta.url)),counter.dir,'--counter'],{env:{PATH:process.env.PATH},encoding:'utf8'});
+ assert.equal(ctr.status,0,ctr.stderr);counter.state.status='DONE';
+ const cr=JSON.parse(counter.reportFile());
+ assert.equal(cr.rows.length,6*11);
+ assert.equal(cr.rows.filter(r=>r.test==='cost30').length,11);
+ assert.ok(cr.rows.every(r=>Object.values(r.groups).reduce((a,g)=>a+g.count,0)===r.trades));
  const trial=new GateHistoryJob({directory,strategyStudy:true});
  fs.mkdirSync(trial.dir,{recursive:true});
  const r=spawnSync(process.execPath,[fileURLToPath(new URL('../scripts/gate-policies.mjs',import.meta.url)),trial.dir,'--strategies'],{env:{PATH:process.env.PATH},encoding:'utf8'});
@@ -235,4 +244,40 @@ test('ATR study uses original control and 5m leverage with inclusive 6 and 8% ho
  const testOne=opt=>runHistoryPortfolio({from,to:from+DAY,events:[s]},config,opt,{capital:10000,fills:true}).trades[0];
  assert.ok(testOne(base).fills[0][2]>testOne(g).fills[0][2]);
  assert.equal(s.lev,10);
+});
+
+test('counter study scales only eligible long ladders using the effective grade and known BTC trend',async()=>{
+ const {counterCases,counterScenarios}=await import('../gate_policy_study.mjs');
+ const grid=counterCases();
+ const cfg=id=>historyConfig(config,policyOptions(grid.find(r=>r.id===id).change,counterScenarios[2]));
+ const budget=(id,score=75,btcTrend=-1,d=1,atr=6,knownBtc=true)=>entryBudget({
+  base:10000,room:6000,score,d,c:cfg(id),s:{...signal(),score,d,btcTrend,knownBtc,atr}
+ }).total;
+ assert.equal(new Set(grid.map(x=>x.id)).size,11);
+ assert.deepEqual(cfg('BASE'),historyConfig(config,{...options('current'),entrySlipBps:14}));
+ for(const score of [70,74,75,79,80,85,90]){
+  const base=budget('BASE',score);
+  assert.ok(base>0);
+  assert.equal(budget('half',score),base*(score<80 ? .5 : 1));
+  assert.equal(budget('halfB',score),base*(score<75 ? .5 : 1));
+  assert.equal(budget('halfPlus',score),base*(score>=75&&score<80 ? .5 : 1));
+  for(const trend of [0,1,null])assert.equal(budget('half',score,trend),base);
+  assert.equal(budget('half',score,-1,-1),budget('BASE',score,-1,-1));
+  assert.equal(budget('half',score,-1,1,6,false),base);
+ }
+ assert.equal(budget('halfAllRegimes',75,1),budget('BASE')/2);
+ for(const atr of [null,5.99,6,8])assert.equal(budget('halfHighAtr',75,-1,1,atr),budget('BASE')*(atr>=6 ? .5 : 1));
+});
+
+test('next open check has adverse direction, inclusive cutoff, and is independent of execution cost',async()=>{
+ const {counterCases}=await import('../gate_policy_study.mjs');
+ for(const bp of [25,30])for(const d of [1,-1])for(const drift of [-35,bp,bp+1]){
+  const s={...signal(),d,direction:d>0?'LONG':'SHORT',trend:d};
+  s.market.o[1]=100*(1+d*drift/10000);
+  const c=counterCases().find(r=>r.id==='open'+bp).change;
+  const result=runHistoryPortfolio({from,to:from+DAY,events:[s]},config,
+   policyOptions(c,['stress',30,true,'all']),{capital:10000});
+  assert.equal(result.skips.ENTRY_DRIFT??0,Number(drift>bp));
+  assert.equal(result.trades.length,Number(drift<=bp));
+ }
 });

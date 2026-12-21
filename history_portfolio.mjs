@@ -95,7 +95,7 @@ export function entryBudget({base,room,score,s,d,c}){
  const factor=Math.min(1,c.capShare*sizeMult*side);
  const riskPerDollar=ladderReserve({totalMarginUSD:10000,leverage:s.lev,finalLineRoePct:c.finalLineRoePct,
   takerRate:fillRate(c,s.market?.asset),reservePct:Math.max(c.reservePct,2*c.slipBps/10000+c.fundingRate)}).riskUSD/10000;
- const raw=Math.max(0,base*c.maxMarginPct/100*factor*c.scale*(c.entryScale?.(s.at)??1)*(c.signalScale?.(s)??1));
+ const raw=Math.max(0,base*c.maxMarginPct/100*factor*c.scale*(c.entryScale?.(s.at)??1)*(c.signalScale?.(s,grade)??1));
  const full=Math.min(raw,room,c.coinRiskPct?base*c.coinRiskPct/100/riskPerDollar:Infinity);
  // A reduced last step must never redistribute its unused budget to earlier orders.
  const unit=full/(c.unitDivisor??sum(c.steps)),units=c.steps.slice(0,c.maxStages??c.steps.length);
