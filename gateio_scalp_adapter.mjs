@@ -259,12 +259,17 @@ export class GateScalpAdapter{
 
  // Round DOWN to the contract grid so an order is never larger than the executor planned.
  // A size below one grid step is refused instead of being raised to the venue minimum.
- #toContracts(c,baseQty){
+ #toContracts(c,baseQty,{allowDecimalFallback=false}={}){
   // An order sized without its contract (not in Gate.io's list) would send coins as contracts: refused, never guessed.
   if(!pos(c?.contractSizeBase)){const e=Error('GATE_CONTRACT_UNKNOWN');e.code='GATE_CONTRACT_UNKNOWN';throw e}
   const mult=this.#multiplierOf(c);
   const raw=Number(baseQty)/mult*(1+1e-9);
   if(!(raw>0))return 0;
+  if(allowDecimalFallback&&c?.decimalSizes&&c?.decimalStepFallback){
+   const exact=Number((Number(baseQty)/mult).toPrecision(12));
+   if(!(exact>0)){const e=Error('GATE_QTY_BELOW_MIN_CONTRACT');e.code='GATE_QTY_BELOW_MIN_CONTRACT';throw e}
+   return exact;
+  }
   const step=c?.decimalSizes&&pos(c?.contractStep)?Number(c.contractStep):1;
   const n=Number((Math.floor(raw/step)*step).toPrecision(12));
   if(!(n>0)){const e=Error('GATE_QTY_BELOW_MIN_CONTRACT');e.code='GATE_QTY_BELOW_MIN_CONTRACT';throw e}
@@ -488,7 +493,7 @@ export class GateScalpAdapter{
    // TAKE_PROFIT_MARKET reverses the rule.
    const isTp=type==='TAKE_PROFIT_MARKET';
    const rule=isTp?(side==='SELL'?1:2):(side==='SELL'?2:1);
-   const size=isClose?0:dir*this.#toContracts(c,params.quantity);
+   const size=isClose?0:dir*this.#toContracts(c,params.quantity,{allowDecimalFallback:true});
    const payload={
     initial:{contract:vs,size,price:'0',tif:'ioc',reduce_only:true,...(isClose?{close:true}:{})},
     trigger:{strategy_type:0,price_type:1,price:stopPrice,rule},
@@ -501,7 +506,7 @@ export class GateScalpAdapter{
   const isMarket=type==='MARKET';
   const tif=isMarket?'ioc':tifRaw==='POSTONLY'?'poc':tifRaw==='IOC'?'ioc':'gtc';
   const price=isMarket?'0':String(params.price);
-  const size=isClose?0:dir*this.#toContracts(c,params.quantity);
+  const size=isClose?0:dir*this.#toContracts(c,params.quantity,{allowDecimalFallback:isReduce});
   const text=gateClientText(params.clientOrderId);
   const order={
    contract:vs,size,price,tif,
@@ -522,7 +527,7 @@ export class GateScalpAdapter{
   const closing=(lane==='LONG')===(side==='SELL');
   if(!closing&&(isClose||String(params.reduceOnly).toLowerCase()==='true'))throw modeErr('GATE_HEDGE_SIDE_MISMATCH',`GATE_HEDGE_SIDE_MISMATCH: ${side} ${lane}`);
   const auto=lane==='LONG'?'close_long':'close_short';
-  const size=isClose?0:dir*this.#toContracts(c,params.quantity);
+  const size=isClose?0:dir*this.#toContracts(c,params.quantity,{allowDecimalFallback:closing});
   if(type==='STOP_MARKET'||type==='TAKE_PROFIT_MARKET'){
    if(!closing)throw modeErr('GATE_HEDGE_TRIGGER_MUST_CLOSE',`GATE_HEDGE_TRIGGER_MUST_CLOSE: ${side} ${lane}`);
    const isTp=type==='TAKE_PROFIT_MARKET';

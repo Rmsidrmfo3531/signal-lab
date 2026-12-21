@@ -4020,9 +4020,9 @@ export class ScalpExecutor{
   const o=await this.#placeMarketClose(p,(p.id+tag).slice(0,40),qty);
   const id=orderId(o);if(id)p.exitIds.push(id);return {...now,size:0,exitAvg:pos(orderOf(o)?.avgPrice)};
  }
- #placeMarketClose(p,clientOrderId,qty){
+ #placeMarketClose(p,clientOrderId,qty,{closeAll=false}={}){
   return this.client.placeOrder(forMode({symbol:p.venueSymbol,side:closeSide(p.direction),positionSide:positionSideFor({hedge:p.hedge===true,direction:p.direction}),
-   type:'MARKET',quantity:String(qty),reduceOnly:'true',clientOrderId},p.hedge===true));
+   type:'MARKET',...(closeAll?{closePosition:'true'}:{quantity:String(qty),reduceOnly:'true'}),clientOrderId},p.hedge===true));
  }
  /** User-initiated exit for one tracked scalp position (testnet or opt-in live). */
  async closePosition(id,{sleep,crimeFlip}={}){
@@ -4641,7 +4641,9 @@ export class ScalpExecutor{
      const makerFilled=pos(latest?.executedQty)??0;
      makerFilledTotal=makerFilled;
      if(makerFilled>0){L.size=Math.max(0,+(L.size-makerFilled).toFixed(12));this.#ladderOwnSize(p)}
-     remQty=Number(grid(Math.max(0,Number((qty-makerFilled).toPrecision(12))),p.quantityStep,'DOWN'))||0;
+     const rawRem=Math.max(0,Number((qty-makerFilled).toPrecision(12)));
+     remQty=Number(grid(rawRem,p.quantityStep,'DOWN'))||0;
+     if(!(remQty>0)&&!isPartial&&this.config.venue==='GATEIO'&&!(p.manualQty>0)&&rawRem>1e-9&&L.size>1e-9)remQty=L.size;
      delete L.exit;
      if(!(remQty>0)){
       if(isPartial){
@@ -4665,8 +4667,9 @@ export class ScalpExecutor{
   L.exit={clientOrderId:cid,qty:remQty,price:useMarket?nowPx:limitPrice,at:this.now(),partial:isPartial,partialPct:takePct,priorFilled:makerFilledTotal,mark:nowPx};this.#save();
   let o;
   try{
+   const closeAll=useMarket&&!isPartial&&this.config.venue==='GATEIO'&&!(p.manualQty>0);
    const orderParams=useMarket
-    ?{symbol:p.venueSymbol,side,positionSide:posSide,type:'MARKET',quantity:String(remQty),reduceOnly:'true',clientOrderId:cid}
+    ?{symbol:p.venueSymbol,side,positionSide:posSide,type:'MARKET',...(closeAll?{closePosition:'true'}:{quantity:String(remQty),reduceOnly:'true'}),clientOrderId:cid}
     :{symbol:p.venueSymbol,side,positionSide:posSide,type:'LIMIT',timeInForce:'IOC',price:String(limitPrice),quantity:String(remQty),reduceOnly:'true',clientOrderId:cid};
    o=orderOf(await this.client.placeOrder(forMode(orderParams,p.hedge===true)));
   }catch(e){
@@ -5058,19 +5061,21 @@ export class ScalpExecutor{
     }
     delete x.flatSeen;
     const pendingTestnetAdd=p.ladder?.pending&&!x.manualFloor&&this.config.mode==='TESTNET'&&current.size>x.remaining;
-    if(!(x.remaining>tolerance)||(Math.abs(current.size-x.manualFloor-x.remaining)>tolerance&&!pendingTestnetAdd))
+    const gateDustSweep=this.config.venue==='GATEIO'&&!(x.manualFloor>0)&&current.size>0&&x.remaining>0&&Math.abs(current.size-x.remaining)<=1e-9;
+    if((!(x.remaining>tolerance)&&!gateDustSweep)||(Math.abs(current.size-x.manualFloor-x.remaining)>tolerance&&!pendingTestnetAdd))
      return this.#marketExitPending(p,'CLOSE_POSITION_MISMATCH');
     const seq=p.exitTries=(p.exitTries||0)+1;
     // Testnet: after the venue refused a close of the whole size (STRNUSDT 2026-12-15: VENUE_ERROR_101208 on 151,731
     // contracts), the rest goes out in smaller pieces (x.chunkQty, halved on each refusal by #testnetExitRetry).
     const chunk=this.execMode==='TESTNET'&&Number(x.chunkQty)>0&&Number(x.chunkQty)<x.remaining?Number(x.chunkQty):x.remaining;
-    x.attempt={clientOrderId:p.id.slice(0,40-('e'+seq).length)+'e'+seq,qty:chunk,at:this.now()};
+    const closeAll=this.config.venue==='GATEIO'&&!(x.manualFloor>0)&&chunk>=x.remaining-1e-12&&current.size<=x.remaining+tolerance;
+    x.attempt={clientOrderId:p.id.slice(0,40-('e'+seq).length)+'e'+seq,qty:chunk,at:this.now(),...(closeAll?{closeAll:true}:{})};
     try{this.#save()}catch(e){delete x.attempt;throw e}
     let placed;
     // A refusal by the venue is kept on the attempt (ATUSDT 2026-12-11: VENUE_ERROR_101290): its order never existed, so the
     // lookup below can never find it and the close waited on it for ever.
     this.#exitLog(p,'send',{qty:x.attempt.qty,size:current.size});
-    try{placed=await this.#placeMarketClose(p,x.attempt.clientOrderId,x.attempt.qty)}
+    try{placed=await this.#placeMarketClose(p,x.attempt.clientOrderId,x.attempt.qty,{closeAll})}
     catch(e){this.#exitLog(p,'send_failed',{qty:x.attempt.qty,code:e?.code,msg:e?.message});if(venueRefused(e)){x.attempt.refused=String(e.code);this.#save()}throw e}
     this.#recordMarketExitOrder(p,orderOf(placed));
     this.#exitLog(p,'sent',{qty:x.attempt.qty,status:x.attempt.status??null,filled:x.attempt.filled??null,id:Boolean(x.attempt.orderId)});
@@ -5114,7 +5119,18 @@ export class ScalpExecutor{
    if(a.filled==null||a.filled>a.qty+tolerance||a.status==='FILLED'&&a.filled<a.qty-tolerance)return this.#marketExitPending(p,'CLOSE_UNCONFIRMED');
    const remaining=+(Math.max(0,x.remaining-a.filled)).toFixed(12);
    if(Math.abs(current.size-x.manualFloor-remaining)>tolerance)return this.#marketExitPending(p,'CLOSE_POSITION_MISMATCH');
-   if(remaining<=tolerance)return this.#finishMarketExit(p);
+   if(remaining<=tolerance){
+    if(!(x.manualFloor>0)&&current.size>0&&this.config.venue==='GATEIO'){
+     // Fractional dust left on Gate.io (e.g. RIVERUSDT 0.5 after partial maker fill + floored close):
+     // never mark finished while the lane is non-zero; sweep the remainder with closePosition:'true'.
+     x.remaining=p.size=current.size;
+     if(p.ladder)p.ladder.size=current.size;
+     if(a.filled>0)p.everReduced=true;
+     delete x.attempt;
+     return this.#marketExitPending(p,'CLOSE_DUST_SWEEP');
+    }
+    return this.#finishMarketExit(p);
+   }
 
    // Only a terminal order plus the matching position snapshot permits a fresh id for the remainder.
    x.remaining=p.size=remaining;

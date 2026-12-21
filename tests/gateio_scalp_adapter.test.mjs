@@ -285,3 +285,98 @@ test('a single-coin read refused with 400 POSITION_NOT_FOUND (2026-12-11 ATUSDT 
  single='other';list=[];
  await assert.rejects(()=>adapter.positions('AT-USDT'),{message:'CONTRACT_NOT_FOUND'},'any other 400 is still an error');
 });
+
+test('GateScalpAdapter (RIVERUSDT 2026-12-22): decimal-fallback contract preserves fractional size on reduce-only close while keeping integer floor on open',async()=>{
+ const {normalizeGateContract}=await import('../venue_market_data.mjs');
+ const river=normalizeGateContract({name:'RIVER_USDT',quanto_multiplier:'1',order_price_round:'0.001',order_size_min:0,enable_decimal:true,status:'trading',type:'direct'});
+ assert.equal(river.decimalSizes,true);
+ assert.equal(river.decimalStepFallback,true);
+ assert.equal(river.quantityStep,'1');
+ const calls=[];
+ const tradeClient={
+  mode:'LIVE',
+  async account(){return {total:'5000',available:'5000',in_dual_mode:true,position_mode:'dual'}},
+  async placeOrder(o){calls.push(o);return {id:'1',contract:o.contract,size:o.size,left:0,fill_price:'1.068',status:'finished',text:o.text,is_reduce_only:o.reduce_only===true}},
+ };
+ const market={async loadContracts(){return new Map([['RIVERUSDT',river]])}};
+ const adapter=new GateScalpAdapter({tradeClient,market});
+ // Opening still floors to whole contract step (1982.5 -> 1982)
+ await adapter.placeOrder({symbol:'RIVER-USDT',side:'BUY',positionSide:'LONG',type:'MARKET',quantity:'1982.5',clientOrderId:'open-1'});
+ assert.equal(calls.at(-1).size,1982);
+ // Sized reduce-only close preserves fractional remainder (1978.5 -> -1978.5, never floored to -1978)
+ await adapter.placeOrder({symbol:'RIVER-USDT',side:'SELL',positionSide:'LONG',type:'MARKET',quantity:'1978.5',reduceOnly:'true',clientOrderId:'close-1'});
+ assert.equal(calls.at(-1).size,-1978.5);
+ assert.equal(calls.at(-1).reduce_only,true);
+});
+
+test('ScalpExecutor on Gate.io (RIVERUSDT 2026-12-22): runner market exit uses closePosition:true when no manual qty and never finishes while 0.5 dust remains',async()=>{
+ const {ScalpExecutor}=await import('../scalp_executor.mjs');
+ let nowMs=Date.parse('2026-12-22T06:40:00+09:00');
+ let posSize=1978.5;
+ const placed=[];
+ let oid=100;
+ const client={
+  mode:'LIVE',
+  async balance(){return {equity:5000,available:4500,inDualMode:true,positionMode:'dual'}},
+  async positionMode(){return {dualSidePosition:true}},
+  async openOrders(){return []},
+  async positions(sym){
+   if(sym&&sym!=='RIVER-USDT')return [];
+   if(!(posSize>0))return [];
+   return [{symbol:'RIVER-USDT',positionSide:'LONG',positionAmt:String(posSize),avgPrice:'1.067',markPrice:'1.068',unrealizedProfit:'1.98',margin:'211',leverage:10}];
+  },
+  async placeOrder(o){
+   placed.push(o);
+   const id=String(oid++);
+   if(o.closePosition==='true'){
+    const filled=posSize;
+    posSize=0;
+    return {orderId:id,clientOrderId:o.clientOrderId,symbol:o.symbol,status:'FILLED',executedQty:String(filled),avgPrice:'1.068',positionSide:o.positionSide,closePosition:'true'};
+   }
+   const q=Math.floor(Number(o.quantity));
+   posSize=+(Math.max(0,posSize-q)).toFixed(12);
+   return {orderId:id,clientOrderId:o.clientOrderId,symbol:o.symbol,status:'FILLED',executedQty:String(q),avgPrice:'1.068',positionSide:o.positionSide,reduceOnly:'true'};
+  },
+  async getOrder(){return null},
+  async cancelOrder(){return {ok:true}},
+  async income(){return []},
+ };
+ const cfg=scalpGateExecConfig({SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN});
+ const ex=new ScalpExecutor({config:cfg,client,contracts:async()=>new Map(),tickers:async()=>[],candles:async()=>[],balance:()=>client.balance(),now:()=>nowMs});
+ ex.store.open.push({
+  id:'river-1',mode:'LIVE',status:'OPEN',symbol:'RIVERUSDT',venueSymbol:'RIVER-USDT',direction:'LONG',hedge:true,
+  entry:1.067,avg:1.067,qty:1982,filled:1982,size:1978.5,leverage:10,tickSize:'0.001',quantityStep:'1',
+  openedAt:nowMs-360000,deadline:nowMs+3600000,parts:[1982,0,0],stopIds:[],tpOrderIds:[],exitIds:[],steps:[],
+  ladder:{filled:1,units:[4,2,4,6],size:1978.5,avg:1.067,state:'COMPLETE',fills:[{step:1,qty:1982,price:1.067,at:nowMs-360000}],
+   runner:{at:nowMs-60000,peakPrice:1.078,bePrice:1.069,trailPct:0.3,maxHoldMin:120,partialQty:3.5,takePct:20,partialPrice:1.078}},
+  marketExit:{reason:'LADDER_RUNNER_TRAIL',at:nowMs},
+ });
+ await ex.tick();
+ assert.equal(posSize,0,'full 1978.5 closed with zero 0.5 dust left');
+ assert.equal(placed.length,1);
+ assert.equal(placed[0].closePosition,'true','used closePosition:true because manualFloor is 0');
+ assert.equal(ex.store.open.length,0);
+ assert.equal(ex.store.closed.length,1);
+
+ // Second scenario: if a prior sized attempt left 0.5 dust (<= quantityStep/2), executor refuses to finish and sweeps it!
+ posSize=0.5;
+ placed.length=0;
+ ex.store.open.push({
+  id:'river-2',mode:'LIVE',status:'OPEN',symbol:'RIVERUSDT',venueSymbol:'RIVER-USDT',direction:'LONG',hedge:true,
+  entry:1.067,avg:1.067,qty:1982,filled:1982,size:1978.5,leverage:10,tickSize:'0.001',quantityStep:'1',
+  openedAt:nowMs-360000,deadline:nowMs+3600000,parts:[1982,0,0],stopIds:[],tpOrderIds:[],exitIds:[],steps:[],
+  ladder:{filled:1,units:[4,2,4,6],size:1978.5,avg:1.067,state:'COMPLETE',fills:[{step:1,qty:1982,price:1.067,at:nowMs-360000}]},
+  marketExit:{reason:'LADDER_RUNNER_TRAIL',at:nowMs,remaining:1978.5,manualFloor:0,
+   attempt:{clientOrderId:'river-2e1',qty:1978.5,at:nowMs,status:'FILLED',filled:1978,orderId:'99'}},
+ });
+ nowMs+=6000;
+ await ex.tick();
+ assert.equal(ex.store.open.length,1,'must NOT finish while 0.5 dust remains on Gate.io');
+ assert.equal(ex.store.open[0].marketExit.lastReason,'CLOSE_DUST_SWEEP');
+ assert.equal(ex.store.open[0].marketExit.remaining,0.5);
+ nowMs+=6000;
+ await ex.tick();
+ assert.equal(posSize,0,'dust sweep closed the remaining 0.5 to exact 0');
+ assert.equal(placed[0].closePosition,'true');
+ assert.equal(ex.store.open.length,0);
+});
