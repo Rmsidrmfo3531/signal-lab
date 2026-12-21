@@ -152,6 +152,23 @@ function summaryHold(p,now){
  return '⏱ 남은 유지 시간 <b>'+text+'</b>';
 }
 
+const posMarginOf=p=>{
+ for(const v of [p?.venueMargin,p?.margin,p?.initialMargin]){
+  const n=Number(v);if(v!=null&&Number.isFinite(n)&&n>0)return n;
+ }
+ return null;
+};
+const posAddMarginOf=(p,totalMargin)=>{
+ const sl=p?.origin==='scalp'?p?.scalpLadder:null;
+ if(!sl)return null;
+ if(sl.addMarginUSD!=null&&Number.isFinite(Number(sl.addMarginUSD))&&Number(sl.addMarginUSD)>=0)return Number(sl.addMarginUSD);
+ if(Number.isFinite(Number(sl.step))&&Number(sl.step)<=1)return 0;
+ if(totalMargin!=null&&sl.initialMarginUSD!=null&&Number.isFinite(Number(sl.initialMarginUSD))&&Number(sl.initialMarginUSD)>0){
+  return Math.max(0,totalMargin-Number(sl.initialMarginUSD));
+ }
+ return null;
+};
+
 // Stacked layout (user 2026-12-11 "이런식으로 나오니까 보기가 힘든데 가시성 좋게"): on a phone the one-line
 // "현재가 │ 진입가" row wrapped mid-value. One fact per short line, no leading indent, so nothing breaks in the middle.
 export function formatPositionCellStacked(p,now=Date.now()){
@@ -161,6 +178,13 @@ export function formatPositionCellStacked(p,now=Date.now()){
  const lines=[pnl?`${head}  ${pnl}`:head];
  if(r.mark)lines.push(`현재가 ${escHtml(r.mark)}`);
  if(r.entry)lines.push(`진입가 ${escHtml(r.entry)}`);
+ const m=posMarginOf(p);
+ const addM=posAddMarginOf(p,m);
+ if(m!=null){
+  lines.push(addM!=null?`증거금 <b>${escHtml(usd(m))}</b> · 추매 <b>${escHtml(usd(addM))}</b>`:`증거금 <b>${escHtml(usd(m))}</b>`);
+ }else if(addM!=null){
+  lines.push(`추매 증거금 <b>${escHtml(usd(addM))}</b>`);
+ }
  const ro=p?.realizedOpen,roNet=ro&&ro.netUSD!=null&&String(ro.netUSD).trim()!==''&&Number.isFinite(Number(ro.netUSD))?Number(ro.netUSD):null;
  if(roNet!=null&&(ro.closes>0||roNet!==0))lines.push(`부분 실현 ${escHtml(tabMinus(`${roNet>=0?'+':'-'}$${Math.abs(roNet).toFixed(2)}`))}`);
  const score=summaryScore(p);
@@ -252,6 +276,15 @@ function formatPositionsSummaryStacked(list,{dailyPnlUSD=null,dailySettling=fals
  if(dayVal!=null){
   lines.push(`오늘 실현 <b>${fmtSigned(dayVal)}</b>${note}`);
   if(hasTotal)lines.push(`오늘 합계 <b>${fmtSigned(dayVal+totalVal)}</b>`);
+ }
+ const margins=sorted.map(posMarginOf).filter(v=>v!=null);
+ const totalMargin=margins.length?margins.reduce((a,b)=>a+b,0):null;
+ const addMargins=sorted.map(p=>posAddMarginOf(p,posMarginOf(p))).filter(v=>v!=null);
+ const totalAddMargin=addMargins.length?addMargins.reduce((a,b)=>a+b,0):null;
+ if(totalMargin!=null){
+  lines.push(totalAddMargin!=null&&totalAddMargin>0
+   ?`총 증거금 <b>${escHtml(usd(totalMargin))}</b> (추매 <b>${escHtml(usd(totalAddMargin))}</b>)`
+   :`총 증거금 <b>${escHtml(usd(totalMargin))}</b>`);
  }
  for(const p of sorted)lines.push('',formatPositionCellStacked(p,now));
  return lines.join('\n');
