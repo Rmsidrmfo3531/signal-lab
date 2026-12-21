@@ -187,8 +187,13 @@ export function formatPositionCellStacked(p,now=Date.now()){
  }
  const ro=p?.realizedOpen,roNet=ro&&ro.netUSD!=null&&String(ro.netUSD).trim()!==''&&Number.isFinite(Number(ro.netUSD))?Number(ro.netUSD):null;
  if(roNet!=null&&(ro.closes>0||roNet!==0))lines.push(`부분 실현 ${escHtml(tabMinus(`${roNet>=0?'+':'-'}$${Math.abs(roNet).toFixed(2)}`))}`);
+ if(p?.origin==='manual')lines.push('✋ <b>수동 매매</b>');
  const score=summaryScore(p);
  if(score)lines.push(score);
+ if(p?.origin==='scalp'&&Number(p?.manualQty)>0){
+  const mm=Number(p?.manualMarginUSD);
+  lines.push(Number.isFinite(mm)&&mm>0?`✋ <b>수동 혼합</b> · 수동 증거금 <b>${escHtml(usd(mm))}</b>`:'✋ <b>수동 혼합</b>');
+ }
  const sl=p?.origin==='scalp'?p?.scalpLadder:null;
  if(sl){
   const fmtP=v=>Number.isFinite(Number(v))&&Number(v)>0?`$${+Number(v).toPrecision(5)}`:'—';
@@ -271,7 +276,10 @@ function formatPositionsSummaryStacked(list,{dailyPnlUSD=null,dailySettling=fals
  const sorted=[...list].sort((a,b)=>(Number(b?.unrealized)||0)-(Number(a?.unrealized)||0));
  const hasTotal=sorted.some(p=>p?.unrealized!=null&&Number.isFinite(Number(p.unrealized)));
  const totalVal=hasTotal?sorted.reduce((s,p)=>s+(Number(p?.unrealized)||0),0):null;
- const lines=[`💼 <b>${who}포지션 ${sorted.length}개</b>`];
+ const manualCount=sorted.filter(p=>p?.origin==='manual').length;
+ const scalpCount=sorted.filter(p=>p?.origin==='scalp').length;
+ const countSplit=manualCount>0?(scalpCount>0?` (단타 ${scalpCount} · 수동 ${manualCount})`:` (수동 ${manualCount})`):'';
+ const lines=[`💼 <b>${who}포지션 ${sorted.length}개</b>${countSplit}`];
  if(hasTotal)lines.push(`미실현 <b>${fmtSigned(totalVal)}</b>`);
  if(dayVal!=null){
   lines.push(`오늘 실현 <b>${fmtSigned(dayVal)}</b>${note}`);
@@ -281,10 +289,12 @@ function formatPositionsSummaryStacked(list,{dailyPnlUSD=null,dailySettling=fals
  const totalMargin=margins.length?margins.reduce((a,b)=>a+b,0):null;
  const addMargins=sorted.map(p=>posAddMarginOf(p,posMarginOf(p))).filter(v=>v!=null);
  const totalAddMargin=addMargins.length?addMargins.reduce((a,b)=>a+b,0):null;
+ const manualMargin=sorted.reduce((s,p)=>s+(p?.origin==='manual'?(posMarginOf(p)||0):(Number(p?.manualMarginUSD)>0?Number(p.manualMarginUSD):0)),0);
  if(totalMargin!=null){
-  lines.push(totalAddMargin!=null&&totalAddMargin>0
-   ?`총 증거금 <b>${escHtml(usd(totalMargin))}</b> (추매 <b>${escHtml(usd(totalAddMargin))}</b>)`
-   :`총 증거금 <b>${escHtml(usd(totalMargin))}</b>`);
+  const parts=[];
+  if(totalAddMargin!=null&&totalAddMargin>0)parts.push(`추매 <b>${escHtml(usd(totalAddMargin))}</b>`);
+  if(manualMargin>0)parts.push(`수동 <b>${escHtml(usd(manualMargin))}</b>`);
+  lines.push(parts.length?`총 증거금 <b>${escHtml(usd(totalMargin))}</b> (${parts.join(' · ')})`:`총 증거금 <b>${escHtml(usd(totalMargin))}</b>`);
  }
  for(const p of sorted)lines.push('',formatPositionCellStacked(p,now));
  return lines.join('\n');
