@@ -207,6 +207,7 @@ const G={
  POSITION_CHECK_FAILED:['venue','포지션 확인 실패',()=>'거래소 포지션 목록을 읽지 못했습니다.'],
  CLOSE_UNCONFIRMED:['venue','청산 체결 확인 중',()=>'거래소에서 청산 주문과 남은 수량을 확인할 때까지 포지션을 계속 추적합니다.'],
  CLOSE_POSITION_MISMATCH:['venue','청산 잔량 불일치',()=>'거래소 잔량과 단타 장부가 일치할 때까지 추가 청산을 보류합니다.'],
+ CLOSE_DUST_SWEEP:['venue','소수 잔량 재청산',()=>'청산 후 거래소에 남은 소수점 잔량을 전량 청산 주문으로 마저 정리합니다.'],
  BAD_POSITIONS_RESPONSE:['venue','포지션 응답 오류',()=>'거래소 전체 포지션 목록 응답이 비정상이라 이번 확인을 건너뜁니다.'],
  // 고착 해소 (user 2026-12-13 "진행해", SCALP_STUCK_RULES): the stuck notice, the coin reads behind it and a refused close.
  UNRESOLVED_STUCK:['venue','확인 고착',S=>`진입 결과나 청산 체결 확인이 ${n(S.stuckAlertMin)}분 넘게 풀리지 않아 한 번 알립니다(거래소에 포지션·단타 주문이 없다고 ${n(S.stuckConfirmations)}번 연속 확인되면 ${n(S.stuckClearMin)}분 뒤 장부에서 정리).`],
