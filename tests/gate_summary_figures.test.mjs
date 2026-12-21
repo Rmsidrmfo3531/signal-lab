@@ -29,3 +29,32 @@ test('Gate position summary: a short gains as the mark falls; no fresh mark keep
  const [b]=gateSummaryFigures([p],new Map());
  assert.equal(b.unrealized,-0.24);assert.equal(b.mark,0.024451);assert.equal(b.roePct,p.roePct);
 });
+
+test('Gate position summary (stacked): shows total margin and scale-in (추매) margin from ladder fills',async()=>{
+ const {tagOrigins}=await import('../venue_positions.mjs');
+ const skyRow={symbol:'SKYAI-USDT',positionSide:'LONG',positionAmt:'21460',avgPrice:'0.104542',markPrice:'0.10411',unrealizedProfit:'-9.20',margin:'0',gateInitialMargin:'224.39',leverage:10};
+ const [skyVenue]=gatePositionRows([skyRow]);
+ // 1/4 step (no scale-in yet)
+ const [sky1]=tagOrigins([skyVenue],[],[{
+  status:'OPEN',symbol:'SKYAIUSDT',venueSymbol:'SKYAI-USDT',direction:'LONG',leverage:10,initialMarginUSD:224.39,
+  ladder:{filled:1,units:[1,1,2,4],fills:[{step:1,qty:21460,price:0.104542}],tpPrice:0.10555},
+ }]);
+ assert.equal(sky1.scalpLadder.addMarginUSD,0);
+ const text1=formatPositionsSummary(gateSummaryFigures([sky1]),{layout:'stacked',dailyPnlUSD:96.3});
+ assert.match(text1,/총 증거금 <b>\$224\.39<\/b>/);
+ assert.doesNotMatch(text1,/총 증거금 <b>\$224\.39<\/b> \(추매/);
+ assert.match(text1,/증거금 <b>\$224\.39<\/b> · 추매 <b>\$0\.00<\/b>/);
+
+ // 2/4 step (after scale-in of $200 margin) + manual BTC position ($94.98)
+ const sky2Venue={...skyVenue,venueMargin:424.39,margin:424.39,initialMargin:424.39};
+ const [sky2]=tagOrigins([sky2Venue],[],[{
+  status:'OPEN',symbol:'SKYAIUSDT',venueSymbol:'SKYAI-USDT',direction:'LONG',leverage:10,initialMarginUSD:224.39,
+  ladder:{filled:2,units:[1,1,2,4],fills:[{step:1,qty:21460,price:0.104542},{step:2,qty:20000,price:0.1}],tpPrice:0.103},
+ }]);
+ assert.equal(sky2.scalpLadder.addMarginUSD,200);
+ const [btc]=gatePositionRows([btcRow]);
+ const text2=formatPositionsSummary(gateSummaryFigures([sky2,btc]),{layout:'stacked',dailyPnlUSD:96.3});
+ assert.match(text2,/총 증거금 <b>\$519\.37<\/b> \(추매 <b>\$200\.00<\/b>\)/);
+ assert.match(text2,/증거금 <b>\$424\.39<\/b> · 추매 <b>\$200\.00<\/b>/);
+ assert.match(text2,/증거금 <b>\$94\.98<\/b>(?! · 추매)/);
+});

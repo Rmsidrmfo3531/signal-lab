@@ -129,11 +129,33 @@ export function tagOrigins(rows,copyPositions=[],scalpPositions=[],holdUntil=nul
   const s=r.direction?openScalp.find(x=>x.venueSymbol===r.venueSymbol&&x.direction===r.direction):null;
   if(s){
    const L=s.ladder;
+   const lev=pos(s.leverage)??pos(r.leverage);
+   const firstFill=Array.isArray(L?.fills)&&L.fills[0]?L.fills[0]:null;
+   const initialMarginUSD=pos(s.initialMarginUSD)??(firstFill&&lev?pos(Number(firstFill.qty)*Number(firstFill.price)/lev):null);
+   let addMarginUSD=null;
+   if(L){
+    if(Array.isArray(L.fills)&&L.fills.length>0&&lev){
+     const adds=L.fills.slice(1);
+     if(!adds.length)addMarginUSD=0;
+     else if(adds.every(f=>pos(f?.qty)&&pos(f?.price))){
+      addMarginUSD=+adds.reduce((a,f)=>a+Number(f.qty)*Number(f.price)/lev,0).toFixed(4);
+     }
+    }
+    if(addMarginUSD==null){
+     if(Number(L.filled)<=1)addMarginUSD=0;
+     else if(initialMarginUSD!=null){
+      const totalM=pos(r.venueMargin)??pos(r.margin)??pos(r.initialMargin)??pos(s.marginUSD);
+      if(totalM!=null)addMarginUSD=+Math.max(0,totalM-initialMarginUSD).toFixed(4);
+     }
+    }
+   }
    const scalpLadder=L?{
     step:L.filled,of:Array.isArray(L.units)?L.units.length:0,state:L.state??null,spacingPct:L.spacingPct??null,
     tpPrice:!L.runner&&(Number(L.tpPrice)>0?Number(L.tpPrice):Number(s.takeProfit)>0?Number(s.takeProfit):null),
     runner:L.runner?{bePrice:L.runner.bePrice??null,trailPct:L.runner.trailPct??null,peakPrice:L.runner.peakPrice??null}:null,
     plannedAdds:ladderPlannedAdds(s),
+    ...(initialMarginUSD!=null?{initialMarginUSD}:{}),
+    ...(addMarginUSD!=null?{addMarginUSD}:{}),
     ...(holdUntil?{holdUntil:holdUntil(s)}:{}),
    }:null;
    const scalpMeta=scalpEntryMeta(s);
