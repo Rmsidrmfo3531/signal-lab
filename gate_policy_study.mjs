@@ -1,4 +1,5 @@
 // Offline comparison only. Each treatment gets a fresh account and sees the same ordered opportunities.
+import {BAR,DAY} from './gate_history.mjs';
 import {hourlyCap} from './gate_strategy_variants.mjs';
 import {historyStream} from './history_portfolio.mjs';
 import {slotPolicy,CAPITAL} from './gate_slot_study.mjs';
@@ -32,6 +33,47 @@ function counterScale(s,grade,reduce){
  if(s.btcTrend!==-1||!s.knownBtc)return 1;
  if(reduce==='high')return (Number.isFinite(s.atr)&&s.atr>=6) ? .5 : 1;
  return (reduce==='both'||reduce===grade) ? .5 : 1;
+}
+// Current signal ends at s.at. Rebuild historical features exclusively from completed 5m rows.
+// Keep a signal unchanged if a required window is incomplete, and report missing coverage.
+export function longContext(s,rows,moveWindow=6){
+ const past=rows.filter(r=>r[0]>=s.at-2*DAY&&r[0]<s.at&&r[5]>0&&r[6]>0);
+ const last=past.at(-1),close=last?.[4];
+ if(!last||last[0]!==s.at-BAR||!(close>0)||close!==s.market.c[s.i-1])return {};
+ const out={};
+ if(past.length===2*DAY/BAR&&past.every((r,i)=>r[0]===s.at-2*DAY+i*BAR)){
+  const high=Math.max(...past.map(r=>r[2]));
+  out.drop48=(1-close/high)*100;
+ }
+ const before=past.find(r=>r[0]===s.at-DAY-BAR);
+ if(before)out.drop24=(1-close/before[4])*100;
+ const win=past.slice(-moveWindow-1);
+ if(win.length!==moveWindow+1||win[0][0]!==s.at-win.length*BAR)return out;
+ const low=Math.min(...win.map(r=>r[3])),ex=win.findIndex(r=>r[3]===low);
+ const origin=Math.max(...win.slice(0,ex+1).map(r=>r[2]));
+ if(origin>low&&+((origin-low)/origin*100).toFixed(3)===s.move){
+  out.retrace=+((close-low)/(origin-low)*100).toFixed(1);
+ }
+ return out;
+}
+export function reboundCases(){
+ return [
+  {id:'BASE',change:{}},...[10,12,15].map(min=>({id:'bounce'+min,change:{guard:{min}}})),
+  {id:'high48',change:{guard:{high:true}}},{id:'day24',change:{guard:{day:true}}},
+  {id:'crashEither',change:{guard:{high:true,day:true}}},
+  {id:'blockB',change:{guard:{block:'B'}}},{id:'blockPlus',change:{guard:{block:'B+'}}},
+  {id:'blockBoth',change:{guard:{block:'both'}}},
+  {id:'bounce12High48',change:{guard:{min:12,high:true}}},
+  {id:'bounce12Half',change:{guard:{min:12},reduce:'both'}}
+ ];
+}
+export function rejectLong(s,guard){
+ if(!guard||s.d!==1)return false;
+ const {retrace,drop48,drop24}=s.context??{};
+ if(guard.min&&Number.isFinite(retrace)&&retrace<guard.min)return true;
+ if(guard.high&&drop48>=50-1e-9||guard.day&&drop24>=25-1e-9)return true;
+ if(!guard.block||!s.knownBtc||s.btcTrend!==-1||s.score<70||s.score>=80)return false;
+ return guard.block==='both'||guard.block===(s.score<75?'B':'B+');
 }
 const stages=target=>[[target,20,.2],[.8,20,.3],[.6,30,.3],[.4,40,.2]]
  .map(([tpNetPct,partialPct,trailPct])=>({tpNetPct,partialPct,trailPct}));
@@ -80,7 +122,7 @@ export function policyCases(){
 // Test additional ceilings only. Never substitute hourly ATR for raw 5m ATR.
 export function policyOptions(change,scenario){
  const [,slip,,group,delayMinutes=0]=scenario;
- const {cap,adaptiveCap,atrSize,hourly,reduce,...options}=change;
+ const {cap,adaptiveCap,atrSize,hourly,reduce,guard,...options}=change;
  return {...slotPolicy({group,live:true,open:3,adding:2,side:3,margin:60,slip}),delayMinutes,...options,
   ...(reduce?{signalScale:(s,grade)=>counterScale(s,grade,reduce)}:{}),
   ...(hourly?{leverageCap:s=>hourlyCap(hourly,s.atr)}:{}),
@@ -117,12 +159,21 @@ export function policyBatch(config,window,cases,which,{details=false,daily=false
    bucket.count++;bucket.net+=net;bucket.loss+=Math.max(0,-net);
   }:undefined;
   const g=historyStream(config,policyOptions(change,scenario),{capital:CAPITAL,compound,summaryOnly:true,until:window.to,onExit});
-  g.next();jobs.push({g,source,id,test,legs,groups});
+  g.next();jobs.push({g,source,id,test,legs,groups,guard:change.guard,filtered:0});
  }
- return {feed(tapes){for(const {g,source} of jobs)g.next(tapes[source])},
-  finish(){return jobs.map(({g,id,test,legs,groups})=>{
+ return {feed(tapes){
+   for(const job of jobs){
+    const tape=tapes[job.source];
+    if(!job.guard){job.g.next(tape);continue}
+    // Filter before symbol cooldown, slot selection and risk checks.
+    const events=tape.events.filter(s=>!rejectLong(s,job.guard));
+    job.filtered+=tape.events.length-events.length;
+    job.g.next({...tape,events});
+   }
+  },
+  finish(){return jobs.map(({g,id,test,legs,groups,guard,filtered})=>{
    const run=g.next(null).value;
-   return {id,test,...sweepMetrics(run),...(groups?{groups}:{}),...(legs?comboDetails(run,legs):{}),
+   return {id,test,...sweepMetrics(run),...(guard?{filtered}:{}),...(groups?{groups}:{}),...(legs?comboDetails(run,legs):{}),
     ...(daily?{dailyPct:run.days.map(d=>Number((100*d.ret).toFixed(8))),impactSkips:run.skips.IMPACT||0}:{}),
     firstStops:run.diag.firstStop||0,firstWaits:run.adds.FIRST_WAIT||0,
     driftSkips:run.skips.ENTRY_DRIFT||0,noReference:run.skips.NO_REFERENCE||0,fourthWaits:run.adds.FOURTH||0,spacingCapped:run.diag.spacingCapped||0};
