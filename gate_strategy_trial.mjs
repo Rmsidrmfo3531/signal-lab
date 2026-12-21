@@ -4,10 +4,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {ladderReplayConfig,prepareReplaySignal,atr1hFromBars} from './daily_backtest.mjs';
 import {paperLedger as ledger} from './gate_slot_pair.mjs';
-import {preparationCases,TRIAL_VARIANTS,TRIAL_CAPITAL_KRW,TRIAL_ENTRY_BPS} from './gate_strategy_variants.mjs';
+import {atrPct} from './scalp_ladder.mjs';
+import {hourlyCap,SEVEN_PROFILES,preparationCases,TRIAL_VARIANTS,TRIAL_CAPITAL_KRW,TRIAL_ENTRY_BPS} from './gate_strategy_variants.mjs';
 
 export const TRIAL_FILE='gate-strategy-trial.json';
 const BAR=300000,DAY=86400000,VERSION=1;
+export const SEVEN_FILE='gate-seven-atr-v1.json';
 export const PREP_FILE='gate-preparation-trial.json';
 const prepProfiles={live:TRIAL_VARIANTS.live,C:TRIAL_VARIANTS.C};
 for(const {id,change:c} of preparationCases()){
@@ -25,9 +27,13 @@ function start(at,fx,config,profiles){
   entryBps:TRIAL_ENTRY_BPS,ladderDelayMs:Number(config.ladderDelayMs)||5000};
  const books={},configs={};
  for(const [id,v] of Object.entries(profiles)){
-  configs[id]={...common,...(v.coin?{maxMarginPct:v.coin,trialLimits:{coin:v.coin,total:v.total??60,protect:!!v.protect}}:{}),sideMult:{SHORT:v.short},spacingMinPct:v.gap,shortMinMovePct:v.move,
+  configs[id]={...common,...(v.coin?{maxMarginPct:v.coin,trialLimits:{coin:v.coin,total:v.total??60,protect:!!v.protect,...(v.stop?{pause:v.pause,stop:v.stop}:{})}}:{}),sideMult:{SHORT:v.short},spacingMinPct:v.gap,shortMinMovePct:v.move,
    rsiExtremeOff:!v.rsi,blockSideDepth:v.depth,availableCap:id!=='paper'};
   books[id]={...ledger.book(capital),cooldown:{},passed:0};
+  if(profiles===SEVEN_PROFILES){
+   books[id].filtered={trades:0,wins:0,net:0};
+   books[id].evaluated=0;
+  }
  }
  return {version:VERSION,rules,startedAt:at,asOf:0,fx,capital,books,configs,seen:{},signals:0,pending:[],expired:0,stale:[]};
 }
@@ -38,6 +44,8 @@ function verify(s,profiles){
     !Array.isArray(s.pending)||!s.seen||!Array.isArray(s.stale))throw Error('STRATEGY_STATE');
  for(const id of ids){
   const b=s.books[id],v=profiles[id],c=s.configs[id];
+  if(profiles===SEVEN_PROFILES&&(!b.filtered||!Number.isFinite(b.filtered.net)||!Number.isInteger(b.evaluated)||
+    c.trialLimits?.pause!==v.pause||c.trialLimits?.stop!==v.stop))throw Error('SEVEN_RULES');
   if(v.coin&&(c.maxMarginPct!==v.coin||c.trialLimits?.coin!==v.coin||c.trialLimits.total!==(v.total??60)||c.trialLimits.protect!==!!v.protect))throw Error('PREP_LIMITS');
   if(c.spacingMinPct!==v.gap||c.rsiExtremeOff!==!v.rsi||c.sideMult.SHORT!==v.short||c.shortMinMovePct!==v.move||
     !Number.isFinite(ledger.equity(b))||!Number.isFinite(ledger.reserve(b))||
@@ -72,7 +80,7 @@ function collect(s,signals,t,profiles){
    if(!profile.rsi&&sig.rsiPts==null){reject('RSI_UNKNOWN');continue}
    if(sig.at-(b.cooldown[sig.symbol]??-Infinity)<3600000){reject('COOLDOWN');continue}
    b.cooldown[sig.symbol]=sig.at;
-   if(profile.drift){
+   if(profile.drift||profiles===SEVEN_PROFILES){
     const close=r.candle?.close;
     if(!(Number.isFinite(close)&&close>0)){reject('NO_REFERENCE');continue}
     sig.driftReference=close;
@@ -80,17 +88,22 @@ function collect(s,signals,t,profiles){
    sig.leverage=Math.min(sig.leverage,profile.cap);
    b.passed++;accepted[id]=sig;
   }
-  if(Object.keys(accepted).length)s.pending.push({symbol:r.symbol,at:r.at,until:end+BAR,accepted});
+  if(Object.keys(accepted).length)s.pending.push({symbol:r.symbol,at:r.at,until:profiles===SEVEN_PROFILES?Math.min(end+BAR,r.at+30000):end+BAR,accepted});
  }
 }
-function advance(s,{now:t,signals=[],rates=new Map(),marks=new Map(),bars=new Map(),addLog=null},profiles){
+function advance(s,{now:t,signals=[],rates=new Map(),marks=new Map(),bars=new Map(),addLog=null,quotes=new Map(),entryOnly=false},profiles){
  const ids=Object.keys(profiles);
  collect(s,signals,t,profiles);
  const stale=new Set();
+ const seven=profiles===SEVEN_PROFILES;
  for(const id of ids){
   const b=s.books[id];
   ledger.update(b,t);
   b.closed=b.closed.filter(x=>x.exitAt>t-2*DAY);
+  if(seven&&entryOnly){
+   for(const p of b.open)if(!ledger.fresh({at:p.lastAt,mark:p.mark},t))stale.add(p.symbol);
+   continue;
+  }
   for(const p of b.open){
    const m=marks.get(p.symbol);
    if(ledger.fresh(m,t)&&m.at>=p.lastAt)p.mark=m.mark;
@@ -98,13 +111,13 @@ function advance(s,{now:t,signals=[],rates=new Map(),marks=new Map(),bars=new Ma
   }
   // Revalue all holdings together before any new exposure.
   const guarded=s.configs[id].trialLimits?.protect;
-  if(guarded)ledger.protect(b,t);
+  if(guarded)ledger.protect(b,t,s.configs[id].trialLimits);
   for(const p of [...b.open]){
    const m=marks.get(p.symbol);
    if(!ledger.fresh(m,t)||m.at<p.lastAt)continue;
    const staleRisk=guarded&&b.open.some(h=>stale.has(h.symbol));
    if(!ledger.step(b,p,m,t,s.configs[id],addLog,staleRisk))b.open.splice(b.open.indexOf(p),1);
-   if(guarded)ledger.protect(b,t);
+   if(guarded)ledger.protect(b,t,s.configs[id].trialLimits);
   }
   ledger.update(b,t);
  }
@@ -116,33 +129,49 @@ function advance(s,{now:t,signals=[],rates=new Map(),marks=new Map(),bars=new Ma
    for(const id of Object.keys(e.accepted))ledger.count(s.books[id].rejected,'EXPIRED');
    continue;
   }
-  const m=marks.get(e.symbol),rate=Number(rates.get(e.symbol));
+  let m=marks.get(e.symbol);
+  const rate=Number(rates.get(e.symbol)),q=quotes.get(e.symbol);
+  if(seven){
+   if(!validQuote(q,e.at,t)){wait.push(e);continue}
+   const dir=Object.values(e.accepted)[0].direction;
+   m={mark:dir==='LONG'?q.ask:q.bid,at:q.receivedAt};
+  }
   if(!ledger.fresh(m,t)||m.at<e.at||!(rate>0&&rate<.01)){wait.push(e);continue}
-  const atr=atr1hFromBars(bars.get(e.symbol)||[],t);
+  const atr=seven?q.atr:atr1hFromBars(bars.get(e.symbol)||[],t);
   for(const [id,sig] of Object.entries(e.accepted)){
    const b=s.books[id];
-   // Use the first forward mark that can be acted upon, never the historical bar open.
-   if(profiles[id].drift&&(sig.direction==='LONG'?1:-1)*(m.mark/sig.driftReference-1)*10000>profiles[id].drift+1e-8){
+   const drift=(sig.direction==='LONG'?1:-1)*(m.mark/sig.driftReference-1)*10000;
+   if(seven){
+    if((q.ask-q.bid)*20000/(q.ask+q.bid)>25+1e-8){ledger.count(b.rejected,'SPREAD');continue}
+    b.evaluated++;
+    sig.leverage=Math.min(sig.leverage,hourlyCap(profiles[id].hourly,atr));
+   }
+   if(profiles[id].drift&&drift>profiles[id].drift+1e-8){
     ledger.count(b.rejected,'ENTRY_DRIFT');continue;
    }
    const p=ledger.admit(b,'base',sig,m,t,s.configs[id],rate,Number.isFinite(atr)?atr:null,b.open.some(p=>stale.has(p.symbol)));
    if(!p)continue;
+   if(seven){
+    p.entryAudit={signalAt:e.at,barAt:sig.barAt,signalClose:sig.driftReference,quote:m.mark,quoteAt:q.sourceTime,
+     atr,drift,leverage:sig.leverage,wouldSkip:id==='noDrift'&&drift>10+1e-8&&!!e.accepted['C-4@30R']};
+   }
    b.open.push(p);b.entries++;b.maxCount=Math.max(b.maxCount,p.n);
    for(const g of ledger.dist(b,p))g.entries++;
-   ledger.update(b,t);
+   if(seven&&profiles[id].protect)ledger.protect(b,t,s.configs[id].trialLimits);
+   else ledger.update(b,t);
   }
  }
  s.pending=wait;s.asOf=t;
 }
 function describe(p){
- return {...ledger.card(p),leverage:p.sig.leverage,score:p.sig.score,grade:p.sig.grade,spacingPct:p.spacing,
+ return {...ledger.card(p),...(p.entryAudit?{entryAudit:p.entryAudit}:{}),leverage:p.sig.leverage,score:p.sig.score,grade:p.sig.grade,spacingPct:p.spacing,
   removed:p.sig.rsiPts??0,lagMs:p.at-p.sig.signalAt};
 }
 export class GateStrategyTrial{
- constructor({directory,preparation=false}={}){
-  this.profiles=preparation?prepProfiles:TRIAL_VARIANTS;
+ constructor({directory,preparation=false,seven=false}={}){
+  this.profiles=seven?SEVEN_PROFILES:preparation?prepProfiles:TRIAL_VARIANTS;
   this.ids=Object.keys(this.profiles);
-  this.file=directory?path.join(directory,preparation?PREP_FILE:TRIAL_FILE):null;
+  this.file=directory?path.join(directory,seven?SEVEN_FILE:preparation?PREP_FILE:TRIAL_FILE):null;
   this.state=null;
   if(this.file&&fs.existsSync(this.file)){
    const saved=JSON.parse(fs.readFileSync(this.file,'utf8'));verify(saved,this.profiles);this.state=saved;
@@ -168,18 +197,80 @@ export class GateStrategyTrial{
  }
  positions(){return this.state?this.ids.flatMap(id=>this.state.books[id].open.map(describe)):[]}
  watched(){return this.state?[...new Set([...this.state.pending,...this.positions()].map(x=>x.symbol))]:[]}
- status(){
+ status(actual=[]){
   const s=this.state;if(!s)return {enabled:true,ready:false};
   const books={};
   for(const id of this.ids){
    const b=s.books[id],result=ledger.summary(b,'base',s.capital);
    const {common,only,byCount,days,...stats}=result;
    const closedDays=Object.entries(days).filter(([d])=>d<ledger.day(s.asOf)).map(([,v])=>v);
+   if(this.profiles===SEVEN_PROFILES){
+    stats.evaluated=b.evaluated;stats.filtered=b.filtered;
+    stats.pausedDays=Object.values(days).filter(d=>d.wasPaused).length;
+    stats.stoppedDays=Object.values(days).filter(d=>d.stopped).length;
+    stats.dayAddBlocks=b.dayAddBlocks??0;
+    stats.daysKst=Object.entries(days).slice(-31).map(([day,d])=>({day,net:d.net,mddPct:d.mddPct,stopped:d.stopped,paused:!!d.wasPaused}));
+    const entries=[...b.recent,...b.open];
+    stats.paired=actual.flatMap(r=>{
+     const match=entries.find(p=>p.symbol===r.symbol&&p.direction===r.direction&&p.entryAudit?.barAt>0&&p.entryAudit.barAt===r.barAt);
+     if(!match)return [];
+     const a=match.entryAudit;
+     return [{symbol:r.symbol,direction:r.direction,barAt:r.barAt,actualAt:r.at,actualPrice:r.entryPrice,
+      actualBps:r.signalBps,quoteAt:a.quoteAt,quote:a.quote,quoteBps:a.drift}];
+    });
+   }
    books[id]={...stats,positions:b.open.map(describe),passed:b.passed,winPct:b.trades?100*b.wins/b.trades:null,
     lossDays:closedDays.filter(d=>d.net<0).length,days:closedDays.length,recent:b.recent.slice(0,15)};
   }
   return {enabled:true,ready:true,startedAt:s.startedAt,asOf:s.asOf,capitalKRW:TRIAL_CAPITAL_KRW,capitalUSD:s.capital,
    fx:s.fx,signals:s.signals,waiting:s.pending.length,expired:s.expired,stale:s.stale,entryBps:TRIAL_ENTRY_BPS,
    profiles:this.profiles,books};
+ }
+}
+
+function validQuote(q,at,now){
+ return q?.ok===true&&[q.sourceTime,q.receivedAt,q.atr,q.ask,q.bid].every(x=>Number.isFinite(x)&&x>0)&&
+  q.ask>q.bid&&q.sourceTime>=at&&q.sourceTime<=now&&q.receivedAt>=at&&q.receivedAt<=now&&
+  now-q.sourceTime<=1000&&now-q.receivedAt<=1000;
+}
+
+// Read only the 15 consecutive, completed hourly bars before this signal.
+// A hole must not silently produce a lower ATR and a higher leverage.
+export function closedHourAtr(rows,at){
+ const H=3600000,end=Math.floor(at/H)*H;
+ const closed=rows.filter(r=>r[0]<end&&r[6]<end).slice(-15);
+ if(closed.length!==15||closed.some(([t,o,h,l,c],i)=>t!==end-(15-i)*H||
+   ![o,h,l,c].every(x=>Number.isFinite(x)&&x>0)||l>Math.min(o,c)||h<Math.max(o,c)))return null;
+ return atrPct(closed,{now:end});
+}
+
+// Single public quote per pending symbol shared by all seven arms. The existing
+// five-second mark checks continue even when the REST reads are slow.
+export class SevenFeed{
+ constructor({trial,readHours,readDepth,rate,now=Date.now,available=()=>true}){
+  Object.assign(this,{trial,readHours,readDepth,rate,now,available});
+  this.pending=new Set();this.stats={requests:0,failed:0,late:0,unpriced:0};
+ }
+ tick(input){
+  this.trial.tick(input);
+  const jobs=[];
+  for(const {symbol,at,until} of this.trial.state?.pending??[]){
+   if(this.pending.size>=3||this.pending.has(symbol)||this.now()>=until)continue;
+   this.pending.add(symbol);
+   jobs.push(this.sample(symbol,at,until).finally(()=>this.pending.delete(symbol)));
+  }
+  return Promise.all(jobs);
+ }
+ async sample(symbol,at,until){
+  this.stats.requests++;
+  try{
+   const atr=closedHourAtr(await this.readHours(symbol),at);
+   const rate=Number(this.rate(symbol));
+   if(!(atr>0&&rate>0&&rate<.01)){this.stats.unpriced++;return}
+   if(!this.available()||this.now()>=until)return;
+   const q={...await this.readDepth(symbol),atr},now=this.now();
+   if(!this.available()||now>=until||!validQuote(q,at,now)){this.stats.late++;return}
+   this.trial.tick({now,entryOnly:true,quotes:new Map([[symbol,q]]),rates:new Map([[symbol,rate]])});
+  }catch{this.stats.failed++}
  }
 }

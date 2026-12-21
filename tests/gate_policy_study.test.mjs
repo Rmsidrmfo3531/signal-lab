@@ -223,3 +223,16 @@ test('C4 risk study isolates cap, entry-only, hard add stop and participation ca
  assert.equal(runOne(1e7).trades.length,1);
  assert.equal(policyOptions(byId('C-4'),c4Scenarios.at(-1)).delayMinutes,1);
 });
+test('ATR study uses original control and 5m leverage with inclusive 6 and 8% hourly ceilings',async()=>{
+ const {atrCases}=await import('../gate_strategy_variants.mjs');
+ const [base,a,g]=atrCases().map(x=>policyOptions(x.change,scenarios[2]));
+ assert.deepEqual(base,{...options('current'),entrySlipBps:14});
+ for(const [atr,ac,gc] of [[null,10,10],[5.99,10,10],[6,7,7],[7.99,7,7],[8,7,5]]){
+  assert.equal(Math.min(10,a.leverageCap({atr})),ac);
+  assert.equal(Math.min(10,g.leverageCap({atr})),gc);
+ }
+ const s={...signal(),atr:8};
+ const testOne=opt=>runHistoryPortfolio({from,to:from+DAY,events:[s]},config,opt,{capital:10000,fills:true}).trades[0];
+ assert.ok(testOne(base).fills[0][2]>testOne(g).fills[0][2]);
+ assert.equal(s.lev,10);
+});

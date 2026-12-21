@@ -181,3 +181,21 @@ test('a late frame retains other valid horizons without contaminating matched fi
  assert.equal(q.status([row()]).paired,0);
  assert.match(qualityHTML({...q.status([]),paper:s}),/500ms 유효 1건/);
 });
+test('isolated public worker preserves expired deadlines and deduplicates in-flight observations',async t=>{
+ const q=new GateEntryQuality();
+ q.isolate();
+ const worker=q.worker;worker.ref();t.after(()=>worker.terminate());
+ const at=Date.now()-15000;
+ const result=new Promise((resolve,reject)=>{
+  worker.once('error',reject);
+  worker.on('message',m=>{if(m.type==='result')resolve(m.item)});
+ });
+ await Promise.all([1,2].map(()=>q.observe({...entry,at})));
+ const rec=await result;
+ assert.equal(rec.error,'LATE');assert.equal(rec.frames.length,4);
+ const s=q.status([]);
+ assert.equal(s.observations,1);assert.equal(s.valid,0);assert.equal(s.sampler.late,1);
+ assert.equal(s.sampler.windows[0].missedStart,1);
+ assert.equal(s.sampler.mode,'worker');assert.equal(s.collecting,0);
+ assert.match(qualityHTML(s),/별도 수집/);
+});

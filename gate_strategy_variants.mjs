@@ -86,3 +86,27 @@ export function c4Cases(){
  }
  return rows;
 }
+
+// Only lower the leverage selected from the original 5m signal. Unknown ATR
+// leaves the historical control unchanged and is counted in the study.
+export function hourlyCap(mode,atr){
+ if(!Number.isFinite(atr)||atr<6)return Infinity;
+ if(mode==='G'&&atr>=8)return 5;
+ return mode==='A'||mode==='G'?7:Infinity;
+}
+export function atrCases(){
+ const live=trialCases().find(x=>x.id==='live').change;
+ return ['BASE','A','G'].map(id=>({id,change:id==='BASE'?live:{...live,hourly:id}}));
+}
+
+const c4={...TRIAL_VARIANTS.C,coin:15,total:30,drift:10};
+const c4R={...c4,protect:true,pause:2,stop:3};
+export const SEVEN_PROFILES={
+ BASE:{...TRIAL_VARIANTS.live,label:'현행 실계좌형'},
+ 'C-4@30':{...c4,label:'C-4@30'},
+ 'C-4@30G':{...c4,protect:true,pause:1,stop:2,label:'C-4@30G'},
+ 'C-4@30R':{...c4R,label:'C-4@30R'},
+ noDrift:{...c4R,drift:0,label:'30R · 이탈 허용'},
+ liveATR:{...TRIAL_VARIANTS.live,hourly:'G',label:'현행 · ATR 차등'},
+ rATR:{...c4R,cap:10,hourly:'G',label:'30R · ATR 차등'}
+};

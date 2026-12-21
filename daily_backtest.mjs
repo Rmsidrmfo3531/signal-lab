@@ -595,7 +595,10 @@ export function ladderReplayStepper(sig,bars,opts={}){
    if(cfg.delayAdverse&&shouldDelayLadderAdd({direction:sig.direction,filled,bar:b.sub&&b.f?b.f:b,orderflow:b.sub?flowAt(b.t):null,minStep:cfg.delayMinStep}).delay){delays++;if(b.sub)delayUntil=b.t+(pos(cfg.ladderDelayMs)??5000);break}
    if(heldLow&&HS.mode!=='close'){stopped={at:b.t,step:filled+1,skippedSteps:steps.length-filled,heldScore:heldLow.score};break}
    // Alternatives only: an add held by the gate stops the ladder here (the default "skipped step and every later one").
-   if(addGate&&addGate({t:b.t,step:filled+1,entryBar:b.t<=at})===false){stopped={at:b.t,step:filled+1,skippedSteps:steps.length-filled};break}
+   const decision=addGate?.({t:b.t,step:filled+1,entryBar:b.t<=at});
+   // A temporary day gate holds this tick only. Still check stops below.
+   if(decision==='HOLD_TICK')break;
+   if(decision===false){stopped={at:b.t,step:filled+1,skippedSteps:steps.length-filled};break}
    const px=(dir*(b.o-np)<0?b.o:np)*(1+dir*slip);
    if(nx?.zone){if(opts.zoneBoost!==false){const z=ladderZoneBoost(steps,filled);if(z.boost>0)steps=z.units}zoneAdds++}
    const addM=steps[filled]*unitM,addQ=addM*lev/px;

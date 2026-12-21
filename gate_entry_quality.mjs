@@ -1,5 +1,6 @@
 // Gate first-entry execution study. A closed, paired comparison of the same initial order
 // against the same public books. No private client, order IDs or account writes.
+import {Worker,workerData,parentPort} from 'node:worker_threads';
 import fs from 'node:fs';
 import path from 'node:path';
 import {makerLimitPrice} from './maker_order.mjs';
@@ -174,7 +175,7 @@ function closedRows(journal){
    readToOrder:diffMs(tr.orderSentAt,tr.marketDoneAt),order:diffMs(r.entry.at,tr.orderSentAt),
    toDetection:diffMs(tr.detectedAt,r.barAt),newsWait:diffMs(tr.catalystDoneAt,tr.enrichDoneAt),
    toConfirmation:diffMs(tr.fillConfirmedAt,r.barAt)};
-  out.push({key,qty,at:r.entry.at,sentAt:tr.orderSentAt,symbol:r.symbol,direction:r.direction,net,checked,times,
+  out.push({key,qty,barAt:r.barAt,entryPrice:px,at:r.entry.at,sentAt:tr.orderSentAt,symbol:r.symbol,direction:r.direction,net,checked,times,
    marginPct:positive(r.capitalBasisUSD)&&positive(r.ladder?.reserveMarginUSD)?round(100*r.ladder.reserveMarginUSD/r.capitalBasisUSD):null,
    leverage:r.entry.leverage,
    mode:['MAKER','MARKET','HYBRID'].includes(mode)?mode:'OTHER',cost:qty*diff,slip:diff/checked*1e4,
@@ -197,7 +198,7 @@ function actual(rows){
   modes:Object.fromEntries(['MAKER','MARKET','HYBRID','OTHER'].map(m=>[m,rows.filter(r=>r.mode===m).length])),
   signalBps:mean(rows,r=>r.signalSlip),checkedBps:mean(rows,r=>r.slip),checkedUSD:round(total(rows,r=>r.cost)),
   signalUSD:round(total(rows,r=>r.signalCost)),above15:tail.length,above15NetUSD:round(total(tail,r=>r.net)),
-  recent:rows.slice(-30).reverse().map(r=>({symbol:r.symbol,at:r.at,direction:r.direction,mode:r.mode,marginPct:r.marginPct,leverage:r.leverage,
+  recent:rows.slice(-30).reverse().map(r=>({symbol:r.symbol,at:r.at,barAt:r.barAt,entryPrice:r.entryPrice,direction:r.direction,mode:r.mode,marginPct:r.marginPct,leverage:r.leverage,
    checkedBps:round(r.slip),signalBps:round(r.signalSlip),netUSD:round(r.net)}))};
 }
 
@@ -270,7 +271,33 @@ export class GateEntryQuality{
   }
   this.state=next;this.revision++;this.error=null;
  }
+ // Clock, deadlines, REST and tape parsing run outside the scanner's event loop.
+ // Only the parent owns the persistent file, including after a worker failure.
+ isolate(){
+  if(this.worker)return;
+  const w=new Worker(new URL(import.meta.url),{workerData:{kind:'gate-depth-v2'},env:{},execArgv:[]});
+  this.worker=w;
+  this.jobs=new Map();
+  const lost=()=>{
+   if(this.worker!==w)return;
+   this.worker=null;
+   for(const [key,item] of this.jobs){
+    this.active.delete(key);this.record({...item,error:'UNAVAILABLE',sampler:'worker'});
+   }
+   this.jobs.clear();this.revision++;
+  };
+  w.on('error',lost);w.on('exit',lost);
+  w.on('message',msg=>{
+   if(this.worker!==w)return;
+   if(msg.type==='clock'){this.clock=msg.clock;return}
+   if(msg.type!=='result'||!this.jobs.delete(msg.item.key))return;
+   this.active.delete(msg.item.key);
+   this.record({...msg.item,sampler:'worker'});
+  });
+  w.unref();
+ }
  async warmClock(){
+  if(this.worker){this.worker.postMessage({type:'warm'});return}
   if(this.warming||this.active.size)return;
   this.warming=true;
   try{
@@ -294,7 +321,17 @@ export class GateEntryQuality{
   if(this.active.has(key)||this.state.traces.some(r=>r.key===key))return;
   const item={key,symbol:e.symbol,direction:e.direction,at:e.at,qty:e.qty,step:e.step,tick:e.tick,checked:e.checked};
   if(this.active.size>=3){this.record({...item,error:'BUSY'});return}
+  if(this.worker){
+   const {symbol,direction,at,barAt,checked,qty,tick,step,multiplier}=e;
+   try{
+    this.worker.postMessage({type:'observe',offset:Number(this.offset())||0,
+     event:{symbol,direction,at,barAt,checked,qty,tick,step,multiplier}});
+    this.active.add(key);this.jobs.set(key,item);return;
+   }catch{this.record({...item,error:'UNAVAILABLE'});return}
+  }
   this.active.add(key);
+  item.dispatchMs=this.now()-e.at;
+  item.frames=[];
   try{
    const calibrated=this.clock&&this.clock.at<=e.at&&e.at-this.clock.at<400000;
    const offset=calibrated?this.clock.offset:Number(this.offset())||0;
@@ -307,10 +344,12 @@ export class GateEntryQuality{
     // Do not retry 429, use a later sample, or weaken bookAt's timestamps.
     for(let attempt=1;attempt<=2;attempt++){
      const sent=this.now();
-     if(sent-t>350){diagnostics.push({ms,attempt,elapsed:sent-t,reason:'LATE'});fail('LATE')}
+     if(sent-t>350){item.frames.push({ms,attempt,startMs:sent-t});diagnostics.push({ms,attempt,elapsed:sent-t,reason:'LATE'});fail('LATE')}
      let book,error;
      try{book=await this.readBook(e.symbol,offset)}catch(err){error=err}
-     try{frames[ms]=bookAt(book,t);break}
+     const timing={ms,attempt,startMs:sent-t,readMs:this.now()-sent};
+     item.frames.push(timing);
+     try{frames[ms]=bookAt(book,t);timing.valid=true;break}
      catch(err){
       const elapsed=this.now()-t,reason=err.message==='LATE'?'LATE':bookIssue(error,book);
       diagnostics.push({ms,attempt,elapsed,reason,sourceLag:positive(book?.sourceTime)?round(book.sourceTime-t):null});
@@ -361,6 +400,8 @@ export class GateEntryQuality{
  }
  status(journal){
   return {enabled:true,startedAt:this.state.startedAt,asOf:this.now(),error:this.error,collecting:this.active.size,
+   sampler:{mode:this.worker?'worker':'local',...sampleHealth(this.state.traces.filter(x=>x.sampler==='worker')),
+    before:sampleHealth(this.state.traces.filter(x=>x.sampler!=='worker'))},
    rules:RULES,...executionReport(journal,this.state.traces)};
  }
 }
@@ -389,4 +430,29 @@ export async function lossWindows(journal,get,now=Date.now()){
   result.push(item);
  }
  return result;
+}
+
+function sampleHealth(rows){
+ const frames=rows.flatMap(x=>x.frames??[]),late=rows.filter(x=>x.error==='LATE').length;
+ return {observations:rows.length,valid:rows.filter(x=>!x.error).length,late,
+  dispatchMs:mean(rows.filter(x=>Number.isFinite(x.dispatchMs)),x=>x.dispatchMs),
+  windows:[0,...WAITS].map(ms=>{
+   const f=frames.filter(x=>x.ms===ms),sent=f.filter(x=>Number.isFinite(x.readMs));
+   return {ms,valid:f.filter(x=>x.valid).length,starts:f.length,missedStart:f.filter(x=>x.startMs>350).length,
+    startMs:mean(f,x=>x.startMs),readMs:mean(sent,x=>x.readMs)};
+  })};
+}
+if(parentPort&&workerData?.kind==='gate-depth-v2'){
+ let fallback=0;
+ const sampler=new GateEntryQuality({offset:()=>fallback});
+ sampler.record=item=>parentPort.postMessage({type:'result',item});
+ parentPort.on('message',async msg=>{
+  if(msg.type==='warm'){
+   await sampler.warmClock();
+   parentPort.postMessage({type:'clock',clock:sampler.clock??null});
+  }else if(msg.type==='observe'){
+   fallback=msg.offset;
+   await sampler.observe(msg.event);
+  }
+ });
 }

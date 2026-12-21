@@ -139,6 +139,7 @@ export function qualityHTML(s){
  <section class="paper-section"><h4>진입 소요 시간</h4>
  ${table(['구간','표본','중앙값','90백분위'],waits)}
  <small>구간끼리 시간이 겹칩니다. 시각을 확인할 수 있는 거래만 집계합니다.</small></section>
+ ${samplerHTML(s.sampler)}
  ${flowHTML(s.flow)}
  <section class="paper-section"><h4>실계좌 체결 차이</h4>
  <small>거래소 정산 완료 · ${kst(a.from)} ~ ${kst(a.to)} KST · 최초 진입 기준</small>
@@ -154,6 +155,56 @@ export function qualityHTML(s){
  <p>최초 지정가를 넘어 거래된 공개 체결량만 지정가 체결로 추정합니다. 첫 호가에서 즉시 체결될 가격이면 지정가 주문이 거절된 것으로 보고 바로 전환합니다. 같은 가격에서 대기 순서와 실제 취소 지연은 재현할 수 없습니다. 가정한 수수료는 지정가 0.02%, 시장가와 IOC 0.05%입니다.</p>
  <p>체결한 비중의 가격 개선과 수수료 절감에 미체결로 피한 손실을 더하고 놓친 수익을 뺍니다. 미체결분은 실제 정산 손익을 수량 비율로 나눠 계산합니다. 추매·청산 경로와 추가 진입 기회가 달라지는 효과는 포함하지 않습니다.</p>
  <p>최근 실계좌 장부 최대 1,000건과 관측 최대 500건을 사용합니다. 과거 호가를 추정해 채우지 않습니다. 수집 지연, 호가 부족, 주문 불일치는 제외합니다.</p></details></div>`;
+}
+function samplerHTML(q){
+ if(!q)return '';
+ const row=(label,x)=>[label,n(x.observations),n(x.valid),n(x.late),pct(x.observations?100*x.valid/x.observations:null)];
+ return `<details class="paper-settings-fold" data-gs="sampling"><summary>실계좌 신호 호가 관측 · ${q.mode==='worker'?'별도 수집 중':'기본 수집'}</summary>
+ ${table(['수집 방식','전체','유효','지연 제외','유효율'],[row('기본',q.before),row('별도',q)])}
+ <small>최초 주문 기준 평균 전달 시간 ${n(q.dispatchMs)}ms · 재시도를 포함한 시점별 호가 요청입니다. 체결 자료가 누락되면 전체 비교에서 제외합니다.</small>
+ ${table(['목표 시점','시도','시작 지연 제외','평균 시작 지연','평균 조회','유효 호가'],q.windows.map(w=>[n(w.ms)+'ms',n(w.starts),n(w.missedStart),secs(w.startMs),secs(w.readMs),n(w.valid)]))}</details>`;
+}
+function sevenHTML(s,now){
+ if(!s)return '';
+ if(!s.ready)return '<p class="gs-warn">'+(s.error?'7개 가상 장부 확인 필요':'7개 가상 장부 시작 대기')+'</p>';
+ const {profiles,books,fx}=s,ids=Object.keys(profiles);
+ const label=k=>esc(profiles[k].label);
+ const r=books['C-4@30R'],off=books.noDrift.filtered;
+ const rows=ids.map(k=>{
+  const b=books[k],v=profiles[k],skip=b.rejected.ENTRY_DRIFT??0;
+  return [label(k),money(b.netUSD,fx),pct(b.netPct),pct(b.mddPct),pct(b.today?.mddPct),n(b.trades),n(b.positions.length),
+   v.hourly?'차등':n(v.cap)+'배',n(v.total??60)+'%',v.drift?n(skip)+' / '+n(b.evaluated):'—',
+   v.protect?n(b.pausedDays):'—',n(b.stoppedDays),v.protect?n(b.dayAddBlocks):'—',
+   b.today?.stopped?'당일 정지':b.today?.paused?'신규 보류':'관측 중'];
+ });
+ const entries=ids.flatMap(k=>books[k].positions.map(p=>[label(k),esc(p.symbol),p.direction==='LONG'?'롱':'숏',pct(p.entryAudit?.atr),n(p.leverage)+'배',pct(p.spacingPct),n(p.filled),money(p.pnlUSD,fx)]));
+ const paired=r.paired.map(p=>[kst(p.barAt),esc(p.symbol),p.direction==='LONG'?'롱':'숏',price(p.actualPrice),price(p.quote),slip(p.actualBps),slip(p.quoteBps),secs(p.actualAt-p.barAt),secs(p.quoteAt-p.barAt)]);
+ return `<section class="paper-section"><h4>7개 가상 전략 · C-4와 1시간 ATR</h4>
+ <small>${kst(s.startedAt)} KST부터 각 ${n(s.capitalKRW)}원 · 신호 ${n(s.signals)}건 · 대기 ${n(s.waiting)}건 · 만료 ${n(s.expired)}건</small>
+ ${s.error||s.stale.length||now-s.asOf>30000?'<p class="gs-warn">7개 장부의 갱신 상태와 보유 시세를 확인하세요.</p>':''}
+ ${table(['장부','순손익','수익률','최대 낙폭','오늘 낙폭','종료','보유','상한','총한도','이탈 / 점검','보류일','정지일','당일 추매 차단¹','오늘'],rows)}
+ <small>이탈은 신호 종가보다 매수 호가가 비싸거나 매도 호가가 낮아 0.10%를 초과한 경우입니다. 롱은 최우선 매도호가, 숏은 최우선 매수호가로 진입을 가정하고 별도로 14bp 비용을 차감합니다.</small>
+ <p>30R 이탈 제한으로 건너뛴 신호 중 이탈 허용 장부에서 종료된 거래 ${n(off.trades)}건 · ${n(off.wins)}승 · 합산 ${money(off.net,fx)} · 전체 장부 차이(허용 − 제한) ${money(books.noDrift.netUSD-r.netUSD,fx)}</p>
+ <details class="paper-settings-fold" data-gs="seven"><summary>보유 내역과 30R 실체결 대조</summary>
+ ${table(['장부','종목','방향','1H ATR','배율','간격','단계','평가손익'],entries,'보유 중인 가상 포지션이 없습니다.')}
+ ${table(['신호 KST','종목','방향','실체결가','관측 호가','실체결 이탈','호가 이탈','실체결까지','관측까지'],paired,'동일 신호의 실계좌 정산을 기다립니다.')}
+ <small>최근 실계좌 정산 30건에서 종목·방향·신호 봉이 일치하는 30R 진입만 표시합니다. 이탈은 신호 종가 기준입니다. 관측 시각과 실제 주문 시각은 다를 수 있습니다.</small>
+ <p>30G는 당일 −1% / −2%, 30R은 −2% / −3%에서 각각 신규 보류와 신규·추매 정지를 적용합니다. 보유분 손실은 더 커질 수 있습니다. ¹ 정지로 추매가 보류된 누적 점검 횟수입니다.</p>
+ <p>차등 배율은 1시간 ATR 6%부터 최대 7배, 8%부터 최대 5배입니다. 기존 5분봉 기준이 더 낮으면 그 배율을 사용합니다. C-4 계열의 종목 한도는 15%, 현행은 20%입니다.</p>
+ <small>현재 서버 세션 · 조회 ${n(s.sampling?.requests)}회 · 지연·무효 호가 ${n(s.sampling?.late)}회 · ATR·수수료 미확인 ${n(s.sampling?.unpriced)}회 · 오류 ${n(s.sampling?.failed)}회</small></details></section>`;
+}
+function atrHTML(s){
+ const a=s.atrAnnual;
+ if(!a?.complete)return s.atrStudy?'<small>1시간 ATR 과거 비교 · '+esc(s.atrStudy)+'</small>':'';
+ const rows=a.cases.map(({id})=>{
+  const v=test=>a.rows.find(x=>x.test===test&&x.id===id);
+  return [esc(id),n(v('minute')?.trades),pct(v('matched')?.ret),pct(v('minute6')?.ret),pct(v('minute')?.ret),
+   pct(v('minute')?.mdd),pct(v('minute')?.worst),pct(v('minute22')?.ret),pct(v('delay')?.ret)];
+ });
+ return `<section class="paper-section"><h4>배율 비교 · 1분봉 ${n(a.coverage.minute.accepted)}개 신호</h4>
+ <small>BASE 현행 · A는 1시간 ATR 6%부터 최대 7배 · G는 8%부터 최대 5배 추가 제한</small>
+ ${table(['조건','종료','동일 표본 5분','6bp','14bp','최대 낙폭','최악일','22bp','60초 지연'],rows)}
+ <small>복리 모의 수익률 · 거래 수, 낙폭, 최악일, 지연과 5분봉은 14bp 기준입니다.</small></section>`;
 }
 function annualHTML(s){
  const a=s.annual;
@@ -214,6 +265,8 @@ export function strategyHTML(s,now=Date.now()){
  <header><div><h4>진입 조건 비교 · 가상 전용</h4><small>각 ${n(s.capitalKRW)}원 · ${kst(s.startedAt)} KST 동시 시작</small></div>
  <small>공통 신호 ${n(s.signals)}건 · 시세 대기 ${n(s.waiting)}건 · 만료 ${n(s.expired)}건</small></header>
  ${warning?'<p class="gs-warn" role="status">'+warning+'</p>':''}
+ ${sevenHTML(s.seven,now)}
+ ${atrHTML(s)}
  ${preparationHTML(s.preparation,now)}
  <div class="gs-profiles">${['A','B','C'].map((id,i)=>{
   const b=books[id];
