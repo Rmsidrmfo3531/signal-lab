@@ -289,20 +289,25 @@ export class GateEntryQuality{
   w.on('error',lost);w.on('exit',lost);
   w.on('message',msg=>{
    if(this.worker!==w)return;
-   if(msg.type==='clock'){this.clock=msg.clock;return}
+   if(msg.type==='clock'){this.clock=msg.clock;this.revision++;return}
    if(msg.type!=='result'||!this.jobs.delete(msg.item.key))return;
    this.active.delete(msg.item.key);
    this.record({...msg.item,sampler:'worker'});
   });
   w.unref();
  }
+ clockAt(at){
+  return this.clock&&this.clock.at<=at&&at-this.clock.at<400000?this.clock:null;
+ }
  async warmClock(){
   if(this.worker){this.worker.postMessage({type:'warm'});return}
   if(this.warming||this.active.size)return;
   this.warming=true;
   try{
-   const samples=[];
-   for(let i=0;i<3&&!this.active.size;i++){
+   // Cold connections can use the first two requests. Still require two
+   // independently timed, overlapping reads with round trips <= 260 ms.
+   const samples=[],started=this.now();
+   for(let i=0;i<5&&!this.active.size&&this.now()-started<2200;i++){
     const start=this.now();
     let b;
     try{b=await this.readBook('BTCUSDT',0)}catch(e){
@@ -311,7 +316,7 @@ export class GateEntryQuality{
     }
     if(b?.ok)samples.push({start,end:this.now(),server:b.sourceTime});
     const result=depthClock(samples);
-    if(result){this.clock={...result,at:this.now()};break}
+    if(result){this.clock={...result,at:this.now()};this.revision++;break}
    }
   }catch{}finally{this.warming=false}
  }
@@ -333,7 +338,7 @@ export class GateEntryQuality{
   item.dispatchMs=this.now()-e.at;
   item.frames=[];
   try{
-   const calibrated=this.clock&&this.clock.at<=e.at&&e.at-this.clock.at<400000;
+   const calibrated=this.clockAt(e.at);
    const offset=calibrated?this.clock.offset:Number(this.offset())||0;
    item.clock={offset,calibrated:Boolean(calibrated),uncertainty:calibrated?this.clock.uncertainty:null};
    const frames={},diagnostics=[];
@@ -400,7 +405,7 @@ export class GateEntryQuality{
  }
  status(journal){
   return {enabled:true,startedAt:this.state.startedAt,asOf:this.now(),error:this.error,collecting:this.active.size,
-   sampler:{mode:this.worker?'worker':'local',...sampleHealth(this.state.traces.filter(x=>x.sampler==='worker')),
+   sampler:{mode:this.worker?'worker':'local',clock:this.clock??null,...sampleHealth(this.state.traces.filter(x=>x.sampler==='worker')),
     before:sampleHealth(this.state.traces.filter(x=>x.sampler!=='worker'))},
    rules:RULES,...executionReport(journal,this.state.traces)};
  }

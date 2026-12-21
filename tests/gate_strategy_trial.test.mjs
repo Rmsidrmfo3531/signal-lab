@@ -232,3 +232,22 @@ test('quote diagnostics separate skew, signal age, stale depth and provider fail
   assert.equal(a.positions().length,0);assert.equal(a.status().waiting,1);
  }
 });
+
+test('probe and forward signals discard pre-signal prices and retry only with new in-time depth',async()=>{
+ const H=3600000,rows=Array.from({length:15},(_,i)=>[T+(i-15)*H,100,104,96,100,1,T+(i-14)*H-1]);
+ for(const expire of [true,false]){
+  let now=T+5000,calls=0;
+  const a=seven(),feed=new SevenFeed({trial:a,now:()=>now,readHours:async()=>rows,rate:()=>'.0005',
+   wait:async ms=>{now+=expire?30000:ms},
+   readDepth:async()=>{
+    const first=++calls===1;now+=296;
+    return {ok:true,bid:99.99,ask:first?102:100,sourceTime:now-522,receivedAt:now};
+   }});
+  await feed.tick(pack(now,[sevenSignal()]));
+  assert.equal(calls,expire?1:2);
+  assert.equal(a.positions().length,expire?0:7);
+  assert.equal(feed.stats.last.reason,expire?'EXPIRED':'OK');
+  assert.equal(feed.stats.last.retryMs,326);
+  if(!expire)assert.equal(a.positions()[0].entryAudit.quote,100);
+ }
+});

@@ -199,3 +199,21 @@ test('isolated public worker preserves expired deadlines and deduplicates in-fli
  assert.equal(s.sampler.mode,'worker');assert.equal(s.collecting,0);
  assert.match(qualityHTML(s),/별도 수집/);
 });
+
+test('cold depth connections can recover before the scan without accepting slow samples or a stale clock',async()=>{
+ let now=T-8000,starts=0;
+ const q=new GateEntryQuality({...options(),offset:()=>450,now:()=>now,readBook:async symbol=>{
+  assert.equal(symbol,'BTCUSDT');
+  const start=now,rtt=[582,387,86,88][starts++];now+=rtt;
+  return {ok:true,sourceTime:start+rtt/2+2};
+ }});
+ await q.warmClock();
+ assert.equal(starts,4);assert.equal(q.clockAt(T).offset,2);
+ assert.equal(q.clockAt(T).uncertainty,43);
+ assert.equal(q.status([]).sampler.clock.at,now);
+ assert.equal(q.clockAt(now-1),null);assert.equal(q.clockAt(now+400000),null);
+ const o=options(),used=[];
+ now=T;q.readBook=async(s,offset)=>{used.push(offset);return o.readBook()};
+ await q.observe(entry);
+ assert.deepEqual(used,[2,2,2,2]);assert.equal(q.status([row()]).valid,1);
+});
