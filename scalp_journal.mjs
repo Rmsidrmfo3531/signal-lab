@@ -149,7 +149,7 @@ export function journalLine(x){
 }
 
 // ---- Summary for the reports push (latest.json `scalp`) --------------------------------------
-const MOVE_BUCKETS=[[2.5,5],[5,6],[6,8],[8,12],[12,Infinity]],RANK_BUCKETS=[[1,10],[11,30],[31,60],[61,Infinity]];
+const MOVE_BUCKETS=[[2.5,5],[5,6],[6,8],[8,12],[12,Infinity]],RANK_BUCKETS=[[1,10],[11,30],[31,60],[61,120],[121,Infinity]];
 const bucketLabel=([a,b],unit)=>b===Infinity?`${a}${unit}+`:`${a}-${b}${unit}`;
 /** Win rate / PF / net / average R of a list of journal lines. */
 export function groupStats(list){

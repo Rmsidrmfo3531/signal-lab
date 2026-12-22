@@ -376,6 +376,7 @@ const venueQuotes=new VenueQuoteService();
 // Update restarts wait for the Gate.io scalp queue (a market fill is saved before the next step).
 // 급락 그물 (gate_net_paper.mjs, gate_net_live.mjs), set up below; declared here because the position reads above it ask it.
 let gateNetPaper=null,gateNetLive=null,gateNetError=null;
+const STUDY_UNIVERSE=120;
 function allIdle(){return (scalpGateExec?.idle?.()??true)&&!gateNetLive?.busy}
 // Paused while an update installs (no new Gate.io scalp entry then).
 const updateGate={updating:false,paused:false};
@@ -1015,12 +1016,13 @@ function haltAllTrading(reason='MANUAL'){
  // heap cap, a read every 0.25 s at most, pauses at a Binance weight of 1500/min); stops while the nightly backtest or the one-year replay runs and goes on
  // from its saved quarters. Replay settings only, no key. Live settings unchanged.
  // Report: latest.json longStudy. Off: LONG_STUDY=off.
+ // STUDY_UNIVERSE stays 120: the studies ran for days on that list, and the real account's 200 (2026-12-22) must not restart them.
  longStudy=new LongStudyJob({
   directory:storage.dir,
   enabled:process.env.LONG_STUDY!=='off',
   payload:()=>{const c=SCALP_GATE_EXEC.mode==='LIVE'?SCALP_GATE_EXEC:SCALP_LIVE_EXEC;
    return {replay:ladderReplayConfig(c,{name:'gate'}),detect:{settings:c.settings,zoneSignals:c.zoneSignals,zoneMinMovePct:c.zoneMinMovePct},currentDayStopPct:c.dailyRealizedLossPct??10,
-    options:{universeSize:c.universeSize}}},
+    options:{universeSize:STUDY_UNIVERSE}}},
   busy:()=>longBacktest?.status?.().status==='RUNNING',
   onDone:()=>{try{reportsDirty=true}catch{}},
   log:(...a)=>console.log('[LONG_STUDY]',...a),
@@ -1792,7 +1794,7 @@ if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
    directory:storage.dir,busy:()=>longBacktest?.status?.().status==='RUNNING'||longStudyPending(),
    payload:()=>{const c=SCALP_GATE_EXEC;return {replay:ladderReplayConfig(c,{name:'gate'}),
     detect:{settings:c.settings,zoneSignals:c.zoneSignals,zoneMinMovePct:c.zoneMinMovePct},
-    currentDayStopPct:c.dailyRealizedLossPct??10,maxTotalMarginPct:c.maxTotalMarginPct,size:c.universeSize}},
+    currentDayStopPct:c.dailyRealizedLossPct??10,maxTotalMarginPct:c.maxTotalMarginPct,size:STUDY_UNIVERSE}},
    onDone:()=>{reportsDirty=true},
   });
   // Replay the cache and public fixed-list archives after both studies. Keep the

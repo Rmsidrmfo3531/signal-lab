@@ -22,8 +22,12 @@ import {netStats} from './gate_net_paper.mjs';
 export const NET_LIVE_FILE='gate-net-live.json';
 export const NET_TEXT='t-cnet_';
 export const NET_ARM_CONFIRM='GATE_NET_ARM',NET_FLATTEN_CONFIRM='GATE_NET_FLATTEN';
-/** Order size against the study's 1/300 of the account. Never above 1. */
-export const NET_SCALES=Object.freeze([.25,.5,1]);
+/** Order size against the study's 1/300 of the account. 1 was taken out when the list went from 40 to 100 coins (2026-12-22):
+ * at 1 the orders of one bar add up to twice the account, and the worst 4 hours on record would have been -52 % of it. At
+ * 1/2 it is about what 1 was with 40 coins (-26 % against -22 %). Putting 1 back needs Sung's word. */
+export const NET_SCALES=Object.freeze([.25,.5]);
+/** The worst unrealized loss of one 4H bar in the study (2021-01 to 2026-11, 100 coins) at size 1, in % of the account. */
+export const NET_WORST_BAR_PCT=52;
 /** Realized loss since it was turned on, in % of the account x size, that turns it off. */
 export const NET_STOP_PCT=8;
 const PLACE_WINDOW=20*60_000,PARALLEL=4,LEVERAGE=10,MIN_LEVERAGE=5,MAX_CLOSED=2000,DEVIATE_MEMORY=7*86_400_000;
@@ -58,14 +62,16 @@ export class GateNetLive{
   * update installs (no new order; exits go on). drainOnly: the strategy is switched off in the settings, only what is left
   * over is cancelled and closed (GATE_NET=off after it had been on).
   */
- constructor({directory,trade,contracts,tickers,funding=async()=>[],held=()=>new Set(),available=()=>true,drainOnly=false,notify=null,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),log=()=>{},fileName=NET_LIVE_FILE}){
+ constructor({directory,trade,contracts,tickers,funding=async()=>[],held=()=>new Set(),available=()=>true,drainOnly=false,scales=NET_SCALES,notify=null,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),log=()=>{},fileName=NET_LIVE_FILE}){
   if(!trade||typeof contracts!=='function'||typeof tickers!=='function')throw Error('NET_LIVE_DEPENDENCIES');
-  Object.assign(this,{trade,contracts,tickers,funding,held,available,drainOnly,notify,now,sleep,log});
+  Object.assign(this,{trade,contracts,tickers,funding,held,available,drainOnly,scales,notify,now,sleep,log});
   this.file=directory?path.join(directory,fileName):null;
   const saved=this.file&&fs.existsSync(this.file)?readStore(this.file):null;
   if(saved&&saved.v!==1)throw Error('NET_LIVE_VERSION');
-  this.state=saved??{v:1,armed:false,scale:NET_SCALES[0],armedAt:null,baseUSD:null,placedBar:null,round:null,orders:[],lanes:[],closed:[],realizedSinceArm:0,stop:null,
+  this.state=saved??{v:1,armed:false,scale:scales[0],armedAt:null,baseUSD:null,placedBar:null,round:null,orders:[],lanes:[],closed:[],realizedSinceArm:0,stop:null,
    rejects:{},deviate:{},cross:{},skipped:[],events:[],seq:0};
+  // Turned on at a size that no longer exists: the largest that does, from the next bar on.
+  if(!scales.includes(this.state.scale))this.state.scale=Math.max(...scales);
   // Saved before they were sent: whether the venue has them is not known after a restart.
   for(const o of this.state.orders)if(o.st==='PLANNED')o.st='UNKNOWN';
   this.queue=Promise.resolve();this.busy=false;this.pending=null;this.foreign=new Set();this.marks=new Map();
@@ -106,7 +112,7 @@ export class GateNetLive{
  async arm({scale,confirm}={}){
   if(confirm!==NET_ARM_CONFIRM)throw err('CONFIRM_REQUIRED','확인 문구가 필요합니다',400);
   const size=Number(scale);
-  if(!NET_SCALES.includes(size))throw err('NET_SCALE_INVALID','주문 크기는 1/4, 1/2, 1배 중에서 고릅니다',400);
+  if(!this.scales.includes(size))throw err('NET_SCALE_INVALID','주문 크기는 1/4, 1/2 중에서 고릅니다',400);
   if(this.drainOnly)throw err('GATE_NET_OFF','서버 설정에서 꺼져 있습니다 (GATE_NET=off)');
   if(!this.available())throw err('UPDATE_IN_PROGRESS','업데이트 중입니다. 잠시 뒤 다시 켜 주세요');
   const stops=this.stops;
@@ -716,7 +722,7 @@ export class GateNetLive{
   });
   const base=s.baseUSD??this.funds?.equity??0;
   const late=s.lanes.filter(l=>l.bar<bar||l.closeNow).length+s.orders.filter(o=>o.bar<bar&&this.#live(o)).length;
-  return {ok:true,armed:s.armed,late,scale:s.scale,scales:NET_SCALES,armedAt:s.armedAt,baseUSD:s.baseUSD,stop:s.stop,
+  return {ok:true,armed:s.armed,late,scale:s.scale,scales:this.scales,coins:NET_RULES.topN,worstBarPct:NET_WORST_BAR_PCT,armedAt:s.armedAt,baseUSD:s.baseUSD,stop:s.stop,
    stopLimitUSD:base>0?r4(base*s.scale*NET_STOP_PCT/100):null,stopPct:NET_STOP_PCT,realizedSinceArm:s.realizedSinceArm,
    slotUSD:s.round?.slotUSD??null,equityUSD:this.funds?.equity??null,nextAt:bar+NET_BAR,
    round:s.round?{t:s.round.t,blocked:s.round.blocked??null,laidMs:s.round.doneAt?s.round.doneAt-s.round.t:null}:null,

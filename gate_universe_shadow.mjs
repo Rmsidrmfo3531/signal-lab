@@ -27,7 +27,7 @@ const r4=v=>Math.round(Number(v||0)*1e4)/1e4;
 const fromGate=c=>String(c||'').replace('_','');
 
 export const SHADOW_CONDITIONS=Object.freeze([
- Object.freeze({id:'A',  label:'A. 현행 120 + 관심종목',                  topN:120, tailFloor:0}),
+ Object.freeze({id:'A',  label:'A. 상위 120 + 관심종목',                  topN:120, tailFloor:0}),
  Object.freeze({id:'C50',label:'C50. 1~120 유지 + 121~200 ≥$50만',        topN:200, tailFloor:500_000}),
  Object.freeze({id:'D',  label:'D. 상위 200 무필터 + 관심종목',            topN:200, tailFloor:0}),
 ]);

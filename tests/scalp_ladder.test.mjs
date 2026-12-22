@@ -920,6 +920,33 @@ test('strictEntry (Gate.io real account): no B-grade LONG, and only while the 4H
  assert.equal(scalpExecConfig({}).strictEntry,undefined,'the testnet scalp keeps its rules');
 });
 
+test('coins past rank 120 (Gate.io real account, Sung 2026-12-22 "그냥 늘려"): half size, and only while the book holds the order',async()=>{
+ // SOLUSDT ranked 1st or 2nd; tailFrom 1 makes the 2nd a tail coin. The books are in contracts of 0.1.
+ const go=async({volume,levels,config={}})=>{
+  const v=venue(),clock={t:T0},cs=Object.fromEntries(['SOLUSDT','ETHUSDT'].map(s=>[s,{...contract(s),contractSizeBase:.1}]));
+  const ex=make(v,{clock,symbols:['SOLUSDT','ETHUSDT'],contracts:cs,config:{tailFrom:1,tailSizeMult:.5,tailMaxImpactBps:15,tailAddMaxImpactBps:30,trendMode:'record',...config}});
+  ex.tickers=async()=>[{symbol:'SOL-USDT',quoteVolume:volume},{symbol:'ETH-USDT',quoteVolume:'5000000'}];
+  const candles=ex.candles;ex.candles=async(s,iv)=>s==='SOLUSDT'?candles(s,iv):[];
+  let reads=0;ex.bookOf=async()=>{reads++;const bid=PX-.01,ask=PX+.01;return {ok:true,bid,ask,mid:PX,receivedAt:clock.t,levels:{sizeUnit:'CONTRACT',bids:(levels??[[0,1e6]]).map(([d,n])=>[bid-d,n]),asks:(levels??[[0,1e6]]).map(([d,n])=>[ask+d,n])}}};
+  ex.arm();await ex.scan();return {ex,v,clock,reads:()=>reads,p:ex.store.open[0],skip:ex.store.skips.find(s=>s.symbol==='SOLUSDT')};
+ };
+ const head=await go({volume:'9000000'}),tail=await go({volume:'1000000'});
+ assert.ok(head.p&&tail.p);assert.equal(head.p.tail,undefined);assert.equal(tail.p.tail,true);
+ assert.ok(Math.abs(tail.p.ladder.unitMarginUSD/head.p.ladder.unitMarginUSD-.5)<.02,`${tail.p.ladder.unitMarginUSD} / ${head.p.ladder.unitMarginUSD}`);
+ assert.equal(tail.p.ladder.tailMult,.5);assert.equal(head.p.ladder.tailMult,undefined);assert.equal(tail.p.ladder.sideMult,undefined,'not shown as a SHORT cut');
+ // One contract at the top, the rest 1 % away: too dear. Too few contracts in all: too thin. A coin of the first 120 is not asked.
+ for(const [levels,word] of [[[[0,1],[PX*.01,1e6]],/체결 예상/],[[[0,1]],/잔량 부족/]]){
+  const t=await go({volume:'1000000',levels});assert.equal(t.p,undefined);assert.equal(t.skip.reason,'TAIL_BOOK_THIN');assert.match(t.skip.detail,word);
+  assert.ok((await go({volume:'9000000',levels})).p);
+ }
+ // The next step waits while the book is thin and goes on once it is not.
+ let thin=true;const {ex,v,clock,p}=tail;
+ ex.bookOf=async()=>{const m=v.st('SOL-USDT').mark||PX;return {ok:true,bid:m-.01,ask:m+.01,mid:m,receivedAt:clock.t,levels:{sizeUnit:'CONTRACT',bids:[[m-.01,thin?1:1e6]],asks:[[m+.01,thin?1:1e6]]}}};
+ v.st('SOL-USDT').mark=+(p.avg*(1-p.ladder.spacingPct/100)-.05).toFixed(2);
+ clock.t+=20_000;await ex.reconcile();assert.equal(p.ladder.filled,1);assert.equal(p.ladder.lastReason,'TAIL_BOOK_THIN');
+ thin=false;clock.t+=61_000;await ex.reconcile();clock.t+=5000;await ex.reconcile();assert.equal(p.ladder.filled,2);
+});
+
 test('partialSplit: computes partial TP vs runner vs total PnL from exitFills or runner metadata, renders in UI and Telegram',()=>{
  // 1) Already-closed SHORT trade with exitFills (no saved partialNetUSD): 30% partial TP1 + 70% trailing close
  const closedRow={
