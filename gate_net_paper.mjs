@@ -1,19 +1,19 @@
 // 급락 그물 · 시세와 가상 장부. Reads Gate.io public data only (contracts, 4H candles, funding history): no key, no account,
-// no order client. It works out the month's 100 coins, the six order prices of every coin at each 4H open, and keeps a paper
+// no order client. It works out the month's coins (300), the six order prices of every coin at each 4H open, and keeps a paper
 // ledger of what those orders would have done. The real-account runner (gate_net_live.mjs) gets the same round and nothing else.
 //
-// The paper ledger always runs, whether the real account is on or off, so the two can be compared: `all` counts all 100
-// coins, `study` the 40 largest of them (the list the study used), `fit` only the orders whose minimum fits at the real
-// account's order size (what it can actually place).
+// The paper ledger always runs, whether the real account is on or off, so the two can be compared: `all` counts every
+// coin of the list, `study` the 40 largest of them (the list the study used), `fit` what the real account picks of it (netPicks)
+// and can place at its order size, with its limit of fills per bar (netCapped).
 import fs from 'node:fs';
 import path from 'node:path';
 import {atomicWriteStore,readStore} from './persistence.mjs';
-import {NET_BAR,DAY,NET_RULES,NET_COSTS,NET_EXCLUDED,netBarOf,netMonthStart,netMonthKey,netRankValue,netRank,netCoinPlan,netFill,netContracts,netPicked} from './gate_net.mjs';
+import {NET_BAR,DAY,NET_RULES,NET_COSTS,NET_EXCLUDED,netBarOf,netMonthStart,netMonthKey,netRankValue,netRank,netCoinPlan,netFill,netContracts,netPicks,netSizeOf,netCapped} from './gate_net.mjs';
 
 export const NET_PAPER_FILE='gate-net-paper.json';
 /** About ₩9M, the deposit the real account started with (2026-12-18). */
 export const NET_PAPER_CAPITAL_USD=6751.34;
-const MAX_TRADES=3000,KST=9*3_600_000,RANK_ROWS=760,ROUND_ROWS=60,FUND_TAG=3e-4;
+const MAX_TRADES=8000,SIZES=[.25,.5,1,2,3],KST=9*3_600_000,RANK_ROWS=760,ROUND_ROWS=60,FUND_TAG=3e-4;
 const num=v=>v===null||v===undefined||String(v).trim()===''||!Number.isFinite(Number(v))?null:Number(v);
 const r4=v=>Math.round(Number(v||0)*1e4)/1e4,kstDay=t=>new Date(t+KST).toISOString().slice(0,10);
 
@@ -33,6 +33,8 @@ export function netStats(trades,capital){
   profitFactor:loss>0?gain/loss:null,bars:bars.size,mdd:r4(mdd),bestBar:r4(best),bestBarSharePct:net>0?100*best/net:null,days};
 }
 
+/** A month's list made when it was meant to be shorter. One that is short because the venue has no more coins is not. */
+const grown=u=>(u?.want??u?.symbols.length??0)>=NET_RULES.topN;
 export class GateNetPaper{
  constructor({directory,market,capitalUSD=NET_PAPER_CAPITAL_USD,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),log=()=>{},onRound=null}){
   for(const f of ['contracts','klines','funding'])if(typeof market?.[f]!=='function')throw Error('NET_MARKET_REQUIRED');
@@ -68,7 +70,7 @@ export class GateNetPaper{
   * shorter than topN (it was made longer in the middle of a month) is worked out again, on the same candles before the month. */
  async ensureUniverse(t){
   const month=netMonthKey(t),start=netMonthStart(t),s=this.state;
-  if(s.universe?.month===month&&s.universe.symbols.length>=NET_RULES.topN)return s.universe;
+  if(s.universe?.month===month&&grown(s.universe))return s.universe;
   await this.#contracts();
   const short=s.shortlist?.month===month&&s.shortlist.symbols.length>NET_RULES.topN?s.shortlist.symbols:null;
   const symbols=short??this.#coins();
@@ -76,9 +78,9 @@ export class GateNetPaper{
   // Too many holes would silently change the list: keep trying at the next round instead.
   if(failed.length>Math.max(2,symbols.length*.02))throw Error('NET_RANK_INCOMPLETE');
   const top=netRank(entries);
-  if(top.length<NET_RULES.topN)throw Error('NET_RANK_SHORT');
+  if(top.length<Math.min(100,NET_RULES.topN))throw Error('NET_RANK_SHORT');
   const was=s.universe?.month;
-  s.universe={month,at:this.now(),symbols:top.map(x=>x.symbol),values:top.map(x=>Math.round(x.value)),checked:symbols.length,failed};
+  s.universe={month,at:this.now(),want:NET_RULES.topN,symbols:top.map(x=>x.symbol),values:top.map(x=>Math.round(x.value)),checked:symbols.length,failed};
   s.shortlist=null;if(s.universe.month!==was)s.broken={};this.#save();
   return s.universe;
  }
@@ -105,13 +107,13 @@ export class GateNetPaper{
   if(s.round?.t===t&&!s.round.wait?.length){
    // The last hours of a month: the next list is prepared once, so the first round after midnight is not late.
    // So is a list that was made longer: not at the next open, when the orders are waiting for it.
-   if(s.universe?.symbols.length<NET_RULES.topN&&!(now<(this.retryAt??0))){this.retryAt=now+300_000;await this.ensureUniverse(t)}
+   if(s.universe&&!grown(s.universe)&&!(now<(this.retryAt??0))){this.retryAt=now+300_000;await this.ensureUniverse(t)}
    if(netMonthKey(now+2.5*3_600_000)!==netMonthKey(now)&&!(now<(this.prepareAt??0))){this.prepareAt=now+1_800_000;await this.prepareNextMonth(now)}
    return null;
   }
   // A failed month list (hundreds of reads) is tried again after five minutes, not every minute.
   if(now<(this.retryAt??0))return null;
-  if(s.universe?.month!==netMonthKey(t)||s.universe.symbols.length<NET_RULES.topN)this.retryAt=now+300_000;
+  if(s.universe?.month!==netMonthKey(t)||!grown(s.universe))this.retryAt=now+300_000;
   // A longer list that cannot be read yet: this bar goes on with the saved one.
   const universe=await this.ensureUniverse(t).catch(e=>{if(s.universe?.month===netMonthKey(t))return s.universe;throw e});this.retryAt=0;
   await this.#contracts();
@@ -137,6 +139,7 @@ export class GateNetPaper{
    if(p.skip==='HISTORY_BREAK')s.broken[symbol]=t;
    return {symbol,rank,...p,...(p.skip?{}:this.#venue(symbol))};
   });
+  const picks=netPicks(coins);for(const c of coins)c.pick=picks.get(c.symbol)??[];
   const wait=coins.filter(c=>c.skip==='NO_BAR'||c.skip==='NO_DATA').map(c=>c.symbol);
   const late=this.now()-t>20*60_000;
   s.round={t,readyAt:this.now(),coins,wait:late?[]:wait};s.rounds++;s.lastRoundAt=this.now();s.error=null;
@@ -162,10 +165,10 @@ export class GateNetPaper{
    for(const x of c.levels){
     const adverse=x.side>0?bar[3]:bar[2];
     if(!(x.side>0?adverse<=x.price*(1-NET_COSTS.BASE.through):adverse>=x.price*(1+NET_COSTS.BASE.through)))continue;
-    done.push({symbol:c.symbol,rank:c.rank??null,side:x.side,key:x.key,bar:prev.t,open:c.open,atr:c.atr,price:x.price,adverse,
+    done.push({symbol:c.symbol,rank:c.rank??null,side:x.side,key:x.key,bar:prev.t,open:c.open,atr:c.atr,up:c.up??null,pick:c.pick?.includes(x.side)===true,price:x.price,adverse,
      exit:broken?bar[4]*(1-x.side*.01):next[1],exitAt:broken?t:next[0],broken,deviate:c.deviate??null,readyLagMs:prev.readyAt-prev.t,
      // The order sizes of the real account at which this one can be placed at all (its minimum order).
-     fits:c.tradable!==false&&c.multiplier>0?[.25,.5,1].filter(k=>netContracts({notional:slot*k,price:x.price,multiplier:c.multiplier,step:c.step,min:c.min})>0):[]});
+     fits:c.tradable!==false&&c.multiplier>0?SIZES.filter(k=>netContracts({notional:slot*k*netSizeOf(x.side),price:x.price,multiplier:c.multiplier,step:c.step,min:c.min})>0):[]});
    }
   }
   const funding=new Map();
@@ -183,14 +186,14 @@ export class GateNetPaper{
  }
  status({recent=50,scale=.25}={}){
   const s=this.state,cap=s.capitalUSD,harsh=l=>l.filter(x=>x.harsh!==null).map(x=>({...x,net:x.harsh}));
-  const size=[.25,.5,1].includes(scale)?scale:.25,
+  const size=SIZES.includes(scale)?scale:.25,
    // Trades from before the list was longer carry no rank: all of them were among the 40.
    study=s.trades.filter(x=>(x.rank??1)<=NET_RULES.studyN),
-   // What the real account could have laid: the coins it picks, at its order size.
-   fit=s.trades.filter(x=>netPicked(x)&&x.fits?.includes(size));
+   // What the real account would have had: the orders it picks and can place, up to its limit of fills in one bar.
+   fit=netCapped(s.trades.filter(x=>x.pick&&x.fits?.includes(size)));
   const planned=s.round?.coins.filter(c=>c.levels?.length)??[];
   return {ok:true,startedAt:s.startedAt,capitalUSD:cap,slotUSD:cap/NET_RULES.slots,universe:s.universe?{month:s.universe.month,symbols:s.universe.symbols}:null,
-   round:s.round?{t:s.round.t,readyAt:s.round.readyAt,coins:planned.length,orders:planned.reduce((a,c)=>a+c.levels.length,0),
+   round:s.round?{t:s.round.t,readyAt:s.round.readyAt,coins:planned.length,orders:planned.reduce((a,c)=>a+c.levels.length,0),picked:planned.filter(c=>c.pick?.length).length,
     skipped:s.round.coins.filter(c=>c.skip).map(c=>({symbol:c.symbol,reason:c.skip}))}:null,
    nextAt:netBarOf(this.now())+NET_BAR,rounds:s.rounds,missedBars:s.missedBars,error:s.error,
    all:netStats(s.trades,cap),allHarsh:netStats(harsh(s.trades),cap),study:netStats(study,cap),studyHarsh:netStats(harsh(study),cap),
