@@ -183,9 +183,11 @@ export class GateNetPaper{
  }
  status({recent=50,scale=.25}={}){
   const s=this.state,cap=s.capitalUSD,harsh=l=>l.filter(x=>x.harsh!==null).map(x=>({...x,net:x.harsh}));
-  const size=[.25,.5,1].includes(scale)?scale:.25,fit=s.trades.filter(x=>x.fits?.includes(size)),
+  const size=[.25,.5,1].includes(scale)?scale:.25,
    // Trades from before the list was longer carry no rank: all of them were among the 40.
-   study=s.trades.filter(x=>(x.rank??1)<=NET_RULES.studyN);
+   study=s.trades.filter(x=>(x.rank??1)<=NET_RULES.studyN),
+   // What the real account could have laid: its coins, at its order size.
+   fit=s.trades.filter(x=>(x.rank??1)<=NET_RULES.liveN&&x.fits?.includes(size));
   const planned=s.round?.coins.filter(c=>c.levels?.length)??[];
   return {ok:true,startedAt:s.startedAt,capitalUSD:cap,slotUSD:cap/NET_RULES.slots,universe:s.universe?{month:s.universe.month,symbols:s.universe.symbols}:null,
    round:s.round?{t:s.round.t,readyAt:s.round.readyAt,coins:planned.length,orders:planned.reduce((a,c)=>a+c.levels.length,0),

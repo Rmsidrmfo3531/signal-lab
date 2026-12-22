@@ -15,7 +15,7 @@ export const NET_BADGE='<span class="vp-badge net" title="4시간봉마다 급�
 export const NET_REASON={NEXT_OPEN:'4시간봉 마감 정리',FLATTEN:'직접 전부 정리',BY_HAND:'Gate에서 직접 청산'};
 const SKIP={OTHER_POSITION:'다른 포지션·주문 있음',SCALP_HOLDS:'단타 보유 중',MIN_ORDER:'최소 주문금액이 더 큼',NOT_TRADABLE:'거래 불가',MARGIN_SETUP:'교차 마진 설정 실패',UNSETTLED:'지난 봉 정리 중'};
 const REJECT={PRICE_DEVIATE:'가격이 멀어 거래소가 거절 (가까워지면 다시 주문)',POST_ONLY:'이미 지나간 가격',MISSED:'주문 전에 가격이 지나감'};
-const SCALE_KO={.25:'1/4 크기',.5:'1/2 크기',1:'정상 크기'};
+const SCALE_KO={.25:'1/4 크기',.5:'1/2 크기',1:'1배 크기'};
 const count=(list,key)=>Object.entries(list.reduce((o,x)=>(o[x[key]]=(o[x[key]]??0)+1,o),{}));
 
 /** One card of a position the runner holds; the same card on this page and in Gate 단타 · 보유 중. */
@@ -85,7 +85,7 @@ export const netPick={scale:null};
 /** Asks, then turns it on / off / flat. Returns null when done, 'CANCELLED', or what went wrong in words. */
 export async function netAction(action,live){
  const size=netPick.scale??live?.scale??.25,eq=live?.equityUSD??live?.baseUSD,pct=live?.stopPct??8;
- const ask={arm:`【급락 그물】을 ${SCALE_KO[size]}로 켤까요? (실계좌)\n· 다음 4시간봉부터 Gate.io 실계좌에 지정가 주문이 나갑니다 (최대 ${live?.coins??100}개 종목 × 6개)\n· 체결되면 손절 없이 다음 4시간봉 시작에 정리합니다\n· 켠 뒤 실현 손실이 계좌의 ${(size*pct).toFixed(0)}%${fin(eq)?`(약 $${(eq*size*pct/100).toFixed(0)})`:''}에 닿으면 스스로 꺼집니다\n· 폭락 때는 여러 개가 한꺼번에 체결됩니다. 과거 최악의 4시간이면 정리 전 평가손실이 계좌의 약 ${Math.round(size*(live?.worstBarPct??52))}%${fin(eq)?`(약 $${(eq*size*(live?.worstBarPct??52)/100).toFixed(0)})`:''}까지 갑니다`,
+ const ask={arm:`【급락 그물】을 ${SCALE_KO[size]}로 켤까요? (실계좌)\n· 다음 4시간봉부터 Gate.io 실계좌에 지정가 주문이 나갑니다 (최대 ${live?.coins??40}개 종목 × 6개)\n· 체결되면 손절 없이 다음 4시간봉 시작에 정리합니다\n· 켠 뒤 실현 손실이 계좌의 ${(size*pct).toFixed(0)}%${fin(eq)?`(약 $${(eq*size*pct/100).toFixed(0)})`:''}에 닿으면 스스로 꺼집니다\n· 폭락 때는 여러 개가 한꺼번에 체결됩니다. 과거 최악의 4시간이면 정리 전 평가손실이 계좌의 약 ${Math.round(size*(live?.worstBarPct??22))}%${fin(eq)?`(약 $${(eq*size*(live?.worstBarPct??22)/100).toFixed(0)})`:''}까지 갑니다`,
   disarm:'【급락 그물】을 끌까요?\n· 걸어 둔 주문을 모두 취소합니다\n· 이미 체결된 포지션은 다음 4시간봉 시작에 정리합니다',
   flatten:'【급락 그물】을 끄고, 급락 그물 포지션을 지금 시장가로 모두 정리할까요?'}[action];
  if(!confirm(ask))return 'CANCELLED';

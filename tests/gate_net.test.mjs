@@ -362,16 +362,31 @@ test('screen: its own badge, never 단타·급변; the switch, the size and the 
  assert.match(netLiveHTML(null),/가상 장부만/);
 });
 
-test('size 1 is gone with 100 coins: refused, and a runner saved at 1 goes on at 1/2',async()=>{
- const x=runner(venue(),{scales:null});assert.deepEqual(x.r.status().scales,[.25,.5]);assert.equal(x.r.status().worstBarPct,52);
- await assert.rejects(x.r.arm({scale:1,confirm:'GATE_NET_ARM'}),{code:'NET_SCALE_INVALID'});
+test('the real account: the first 40 coins of the list only, up to size 1; a runner that had 100 coins is told once',async()=>{
+ const coins=Array.from({length:100},(_,i)=>'X'+String(i).padStart(3,'0')+'USDT'),v=venue(),x=runner(v,{coins,scales:null});
+ assert.deepEqual(x.r.status().scales,[.25,.5,1]);assert.equal(x.r.status().worstBarPct,22);assert.equal(x.r.status().coins,40);
+ await assert.rejects(x.r.arm({scale:2,confirm:'GATE_NET_ARM'}),{code:'NET_SCALE_INVALID'});
+ await x.r.arm({scale:1,confirm:'GATE_NET_ARM'});
+ const ranked=t=>{const r=roundOf(t,coins);r.coins.forEach((c,i)=>{c.rank=i+1});return r};
+ x.clock.now=T0+3000;x.r.onRound(ranked(T0));await x.r.tick();
+ const laid=()=>[...new Set(v.sent.map(o=>o.contract))].sort();
+ assert.equal(v.sent.length,240);assert.deepEqual(laid(),coins.slice(0,40).map(c=>c.replace('USDT','_USDT')));
+ assert.ok(v.sent.every(o=>Math.abs(Math.abs(o.size)*.01*Number(o.price)-20)<1.2),'1/300 of 6,000');
+ // The paper hands the same round over again (a late coin, a restart): nothing more is laid.
+ x.r.onRound(ranked(T0));assert.equal(x.r.pending,null);await go(x,T0+6000);assert.equal(v.sent.length,240);
+ assert.equal(x.said.filter(t=>/종목/.test(t)).length,0);
+ // Turned on while the list was 100: said once, and the next bar has 40.
+ const f=path.join(x.dir,'gate-net-live.json'),s=JSON.parse(fs.readFileSync(f));Object.assign(s,{coins:100,scale:.25,armedScale:.25,toldScale:.25});fs.writeFileSync(f,JSON.stringify(s));
+ const y=runner(v,{coins,scales:null,dir:x.dir,clock:x.clock});await go(y,T0+30_000);await go(y,T0+40_000);
+ assert.equal(y.said.filter(t=>/종목 100개 → 40개 · 다음 4시간봉부터 .* 약 6%/.test(t)).length,1);
+});
+test('a size that no longer exists: the largest that does, and the loss limit it was turned on with',async()=>{
  const v=venue(),y=runner(v);await start(y);assert.equal(y.r.status().scale,1);
  v.fill(order(v,92)[0].text);await go(y,T0+20_000);
- // Saved by the version with 40 coins and size 1, then an update: told once, the loss limit is still the one it was turned on with.
  const f=path.join(y.dir,'gate-net-live.json'),s=JSON.parse(fs.readFileSync(f));for(const k of ['coins','armedScale','toldScale'])delete s[k];s.realizedSinceArm=-300;fs.writeFileSync(f,JSON.stringify(s));
- const z=runner(v,{scales:null,dir:y.dir,clock:y.clock});assert.equal(z.r.status().scale,.5);assert.equal(z.r.status().armed,true);
+ const z=runner(v,{scales:[.25,.5],dir:y.dir,clock:y.clock});assert.equal(z.r.status().scale,.5);assert.equal(z.r.status().armed,true);
  await go(z,T0+30_000);await go(z,T0+40_000);
- assert.equal(z.said.filter(t=>/종목 40개 → 100개 · 주문 크기 1배 → 0\.5배 .* 약 26%/.test(t)).length,1);
+ assert.equal(z.said.filter(t=>/주문 크기 1배 → 0\.5배 .* 약 11%/.test(t)).length,1);
  await go(z,T0+BAR+1000);assert.equal(z.r.status().closed[0].scale,1,'the size it was filled at');
  assert.equal(z.r.status().armed,true,'-300 of 6000: past 4 %, not past 8 %');
  z.r.onRound(roundOf(T0+BAR,['AUSDT']));await go(z,T0+BAR+5000);

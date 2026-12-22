@@ -22,12 +22,11 @@ import {netStats} from './gate_net_paper.mjs';
 export const NET_LIVE_FILE='gate-net-live.json';
 export const NET_TEXT='t-cnet_';
 export const NET_ARM_CONFIRM='GATE_NET_ARM',NET_FLATTEN_CONFIRM='GATE_NET_FLATTEN';
-/** Order size against the study's 1/300 of the account. 1 was taken out when the list went from 40 to 100 coins (2026-12-22):
- * at 1 the orders of one bar add up to twice the account, and the worst 4 hours on record would have been -52 % of it. At
- * 1/2 it is about what 1 was with 40 coins (-26 % against -22 %). Putting 1 back needs Sung's word. */
-export const NET_SCALES=Object.freeze([.25,.5]);
-/** The worst unrealized loss of one 4H bar in the study (2021-01 to 2026-11, 100 coins) at size 1, in % of the account. */
-export const NET_WORST_BAR_PCT=52;
+/** Order size against the study's 1/300 of the account. 1 is back since the list is 40 coins again (Sung 2026-12-22 19:01): it had been
+ * taken out for 100 coins, where the worst 4 hours on record would have been -52 % of the account. Above 1 needs Sung's word. */
+export const NET_SCALES=Object.freeze([.25,.5,1]);
+/** The worst unrealized loss of one 4H bar in the study (2021-01 to 2026-11, 40 coins; 2025-10-11) at size 1, in % of the account. */
+export const NET_WORST_BAR_PCT=22;
 /** Realized loss since it was turned on, in % of the account x size, that turns it off. */
 export const NET_STOP_PCT=8;
 const PLACE_WINDOW=20*60_000,PARALLEL=4,LEVERAGE=10,MIN_LEVERAGE=5,MAX_CLOSED=2000,DEVIATE_MEMORY=7*86_400_000,BACK_LAST=5*60_000;
@@ -106,8 +105,8 @@ export class GateNetLive{
  /** The list or the size is not what it was turned on with (an update): said once, before the first order under it. */
  #changed(){
   const s=this.state,coins=s.coins??NET_RULES.studyN,scale=s.toldScale??s.armedScale??s.scale;
-  if(!s.armed||coins===NET_RULES.topN&&scale===s.scale)return;
-  s.coins=NET_RULES.topN;s.toldScale=s.scale;this.#event('CHANGED',{coins:s.coins,scale:s.scale});this.#save();
+  if(!s.armed||coins===NET_RULES.liveN&&scale===s.scale)return;
+  s.coins=NET_RULES.liveN;s.toldScale=s.scale;this.#event('CHANGED',{coins:s.coins,scale:s.scale});this.#save();
   this.#say(`${coins!==s.coins?`종목 ${coins}개 → ${s.coins}개`:''}${coins!==s.coins&&scale!==s.scale?' · ':''}${scale!==s.scale?`주문 크기 ${scale}배 → ${s.scale}배`:''} · 다음 4시간봉부터 적용합니다. 과거 최악의 4시간이면 정리 전 평가손실이 계좌의 약 ${Math.round(NET_WORST_BAR_PCT*s.scale)}%입니다`);
  }
  #event(type,detail={}){this.state.events.push({at:this.now(),type,...detail});this.log('[GATE_NET]',type,detail.symbol??detail.reason??'')}
@@ -122,7 +121,7 @@ export class GateNetLive{
  async arm({scale,confirm}={}){
   if(confirm!==NET_ARM_CONFIRM)throw err('CONFIRM_REQUIRED','확인 문구가 필요합니다',400);
   const size=Number(scale);
-  if(!this.scales.includes(size))throw err('NET_SCALE_INVALID','주문 크기는 1/4, 1/2 중에서 고릅니다',400);
+  if(!this.scales.includes(size))throw err('NET_SCALE_INVALID','주문 크기는 1/4, 1/2, 1배 중에서 고릅니다',400);
   if(this.drainOnly)throw err('GATE_NET_OFF','서버 설정에서 꺼져 있습니다 (GATE_NET=off)');
   if(!this.available())throw err('UPDATE_IN_PROGRESS','업데이트 중입니다. 잠시 뒤 다시 켜 주세요');
   const stops=this.stops;
@@ -133,7 +132,7 @@ export class GateNetLive{
    if(!(a.equity>0))throw err('NO_BALANCE','선물 계좌 잔고를 확인하지 못했습니다');
    // 중지 or 전체 정지 pressed while this was waiting wins.
    if(this.stops!==stops)throw err('ARM_CANCELLED','켜는 도중 정지를 눌러 켜지 않았습니다');
-   Object.assign(s,{armed:true,flatten:false,armedAt:this.now(),scale:size,armedScale:size,toldScale:size,coins:NET_RULES.topN,baseUSD:a.equity,realizedSinceArm:0,stop:null,
+   Object.assign(s,{armed:true,flatten:false,armedAt:this.now(),scale:size,armedScale:size,toldScale:size,coins:NET_RULES.liveN,baseUSD:a.equity,realizedSinceArm:0,stop:null,
     // Orders start with the next 4H bar, never in the middle of one.
     placedBar:netBarOf(this.now())});
    this.pending=this.again=null;this.halting=false;
@@ -211,7 +210,10 @@ export class GateNetLive{
 
  // ---- the clock ------------------------------------------------------------------
  /** A new round from the paper side (the same bar may come twice when a coin's first candle was late). */
- onRound(round){if(round?.t!==this.state.round?.t||round?.coins?.some(c=>c.levels?.length&&!this.state.round?.symbols?.includes(c.symbol)))this.pending=round}
+ onRound(all){
+  // The paper ledger's list is longer: the real account takes the first liveN of the month's ranking.
+  const round=all&&{...all,coins:(all.coins??[]).filter(c=>(c.rank??1)<=NET_RULES.liveN)};
+  if(round?.t!==this.state.round?.t||round?.coins?.some(c=>c.levels?.length&&!this.state.round?.symbols?.includes(c.symbol)))this.pending=round}
  /** Called every few seconds and right after each 4H open. */
  tick(){
   if(this.busy)return Promise.resolve(false);
@@ -781,7 +783,7 @@ export class GateNetLive{
   });
   const base=s.baseUSD??this.funds?.equity??0;
   const late=s.lanes.filter(l=>l.bar<bar||l.closeNow).length+s.orders.filter(o=>o.bar<bar&&this.#live(o)).length;
-  return {ok:true,armed:s.armed,late,scale:s.scale,scales:this.scales,coins:NET_RULES.topN,worstBarPct:NET_WORST_BAR_PCT,armedAt:s.armedAt,baseUSD:s.baseUSD,stop:s.stop,
+  return {ok:true,armed:s.armed,late,scale:s.scale,scales:this.scales,coins:NET_RULES.liveN,worstBarPct:NET_WORST_BAR_PCT,armedAt:s.armedAt,baseUSD:s.baseUSD,stop:s.stop,
    stopLimitUSD:base>0?r4(base*s.scale*NET_STOP_PCT/100):null,stopPct:NET_STOP_PCT,realizedSinceArm:s.realizedSinceArm,
    slotUSD:s.round?.slotUSD??null,equityUSD:this.funds?.equity??null,nextAt:bar+NET_BAR,
    round:s.round?{t:s.round.t,blocked:s.round.blocked??null,laidMs:s.round.doneAt?s.round.doneAt-s.round.t:null}:null,
