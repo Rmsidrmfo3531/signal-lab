@@ -6,7 +6,9 @@
 // LONG at open - 4/5/6 x ATR, SHORT at open + 5/6/8 x ATR. Whatever filled is closed at the next 4H open, the rest is
 // cancelled and laid again. One order = 1/300 of the account at size 1. No network, no order and no file in this module.
 export const NET_BAR=14_400_000,DAY=86_400_000;
-export const NET_RULES=Object.freeze({topN:40,rankDays:30,historyDays:90,atrBars:42,atrMinBars:34,
+/** topN: the study's list was 40 coins; Sung 2026-12-22 "왜 자꾸 종목을 줄이는지 모르겠어 그냥 늘려" made it 100 (research/more_coins.md).
+ * studyN: the first 40 are still counted on their own. */
+export const NET_RULES=Object.freeze({topN:100,studyN:40,rankDays:30,historyDays:90,atrBars:42,atrMinBars:34,
  long:Object.freeze([4,5,6]),short:Object.freeze([5,6,8]),slots:300});
 /** The two fill assumptions of the study: the order fills once price goes `through` past it. */
 export const NET_COSTS=Object.freeze({BASE:Object.freeze({through:.001,entry:.0002,exit:.002}),HARSH:Object.freeze({through:.01,entry:.0002,exit:.01})});

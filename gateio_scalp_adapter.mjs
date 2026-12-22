@@ -71,6 +71,9 @@ const parseResetAt=(raw,fallback)=>{
  * 20% / 60% / 3-at-once limits, the day stop and cross two-way mode are unchanged. New entries only: an open ladder keeps
  * the steps, hold caps and final line it was planned with (its ladder record). */
 export const GATE_LIVE_BEST=Object.freeze({ladderSteps:Object.freeze([4,2,4,6]),ladderFullStepFinalLineRoePct:60,ladderFullStepMaxHoldMin:180,ladderMaxHoldMin:360});
+/** How many coins the real account scans, by 24 h volume, and how the ones past `from` are traded (see tailFrom below). */
+export const GATE_LIVE_UNIVERSE=200;
+export const GATE_TAIL=Object.freeze({from:120,sizeMult:.5,entryBps:15,addBps:30,exitBps:100});
 /** The config the real-account executor runs with: scalpGateExecConfig's plus GATE_LIVE_BEST on LIVE. Studies, the paper
  * account and the replays keep scalpGateExecConfig's (the stable package) as their baseline, so a running study is not
  * changed. SCALP_GATE_BEST_COMBO=off goes back to the stable combination. */
@@ -123,7 +126,12 @@ export function scalpGateExecConfig(env=process.env){
   // Same as the BingX real-account scalp (SCALP_LIVE_*) unless a SCALP_GATE_* value is set
   // (user 2026-12-11 "아예 전부 똑같게"): universe, spread and pre-funding guards, and the strategy switches (pump alerts,
   // pump quick entry, sweep divergence, crime radar) all follow the base config.
-  universeSize:n('SCALP_GATE_UNIVERSE_SIZE',base.universeSize,10,400),
+  universeSize:n('SCALP_GATE_UNIVERSE_SIZE',mode==='LIVE'?GATE_LIVE_UNIVERSE:base.universeSize,10,400),
+  // 종목 늘리기 (Sung 2026-12-22 "왜 자꾸 종목을 줄이는지 모르겠어 그냥 늘려"): 120 -> 200 coins on the real account. The added ones
+  // (rank 121 on) trade 0.14M-0.48M USD a day, and 0.2 % of extra cost there takes the whole edge away (research/more_coins.md):
+  // half the ladder size, and only while the book fills the order within the cost the study assumed. The first 120 and the
+  // watchlist are untouched. SCALP_GATE_UNIVERSE_SIZE=120 goes back.
+  ...(mode==='LIVE'?{tailFrom:GATE_TAIL.from,tailSizeMult:GATE_TAIL.sizeMult,tailMaxImpactBps:GATE_TAIL.entryBps,tailAddMaxImpactBps:GATE_TAIL.addBps,tailExitMaxImpactBps:GATE_TAIL.exitBps}:{}),
   // 진입 조건 강화 (Sung 2026-12-22 "단타의 조건에서 개선하면 매매 확률이 올라가는 조건도 개선해주고"): 75 points for LONG too (SHORT
   // already needed it) and only while the 4H trend is flat. research/scalp_strict_entry.md has the figures: better in both halves
   // of the 4-year 1m and 5m replays and in the 112 real trades since. SCALP_GATE_STRICT_ENTRY=off goes back.

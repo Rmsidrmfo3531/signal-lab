@@ -1,4 +1,4 @@
-import {pilotRisk,pilotQuote} from './gate_pilot.mjs';
+import {pilotRisk,pilotQuote,bookImpact} from './gate_pilot.mjs';
 import {currentPreference,changePreference,entryDirectionSkip} from './gate_direction.mjs';
 import {BOX_RETEST,BOX_SIGNAL_MAX_AGE,BOX_HOLD_HOURS,BOX_HOUR,BOX_RISK_PCT,BOX_LEVERAGE,BOX_MAX_OPEN,BOX_MIN_NET_RR} from './box_retest.mjs';
 // 되돌림 단타 (5m "급락 후 반등" LONG and, user 2026-11-16 16:58, "급등 후 되돌림" SHORT) on the BingX TESTNET only
@@ -589,10 +589,10 @@ export function scalpLadderSideMult(config,direction){
 /** The TRADER_LADDER size multiplier of a new entry (#ladderPlan sizeMult): grade x EU session (4 decimals, as before), then
  * on the real account (live) x the side multiplier (scalpLadderSideMult); planLadder caps the result at 1 / capShare
  * (maxCapUSD), so the order is daily_backtest simulateLadderReplay's: min(grade x session x side, 1 / capShare). */
-export function scalpLadderSizeMult({euMult=1,tierMult=1,direction=null,config=null,live=false}={}){
+export function scalpLadderSizeMult({euMult=1,tierMult=1,direction=null,config=null,live=false,tail=false}={}){
  const sideMult=live===true?scalpLadderSideMult(config,direction):1;
- const baseMult=+(Number(euMult)*Number(tierMult)).toFixed(4);
- return {sideMult,baseMult,sizeMult:sideMult<1?+(baseMult*sideMult).toFixed(6):baseMult};
+ const baseMult=+(Number(euMult)*Number(tierMult)).toFixed(4),t=Number(config?.tailSizeMult),tailMult=tail===true&&t>0&&t<1?t:1,cut=sideMult*tailMult;
+ return {sideMult,...(tailMult<1?{tailMult}:{}),baseMult,sizeMult:cut<1?+(baseMult*cut).toFixed(6):baseMult};
 }
 function parseLadderSteps(raw,fallback){
  if(raw==null||String(raw).trim()==='')return [...fallback];
@@ -1522,7 +1522,9 @@ export class ScalpExecutor{
  async #refreshUniverse(now){
   if(this.universe.length&&now-this.universeAt<this.config.universeRefreshMs)return;
   const [tickers,contracts]=await Promise.all([this.tickers(),this.contracts()]);
-  const list=scalpUniverse(tickers,contracts,this.config.universeSize);
+  // tail: a coin past tailFrom in the volume ranking (Gate.io real account, 2026-12-22) — half size, and a book check.
+  const from=Number(this.config.tailFrom)||0;
+  const list=scalpUniverse(tickers,contracts,this.config.universeSize).map((u,i)=>from>0&&i>=from?{...u,tail:true}:u);
   // The watchlist first (tradable ones only), then the volume ranking without duplicates.
   const all=scalpUniverse(tickers,contracts,100000),watch=(this.config.watchlist||[]).map(sym=>all.find(u=>u.symbol===sym)).filter(Boolean).map(u=>({...u,watch:true}));
   const merged=[...watch,...list.filter(u=>!watch.some(w=>w.symbol===u.symbol))];
@@ -2654,8 +2656,8 @@ export class ScalpExecutor{
     const tierMult=!skipScore&&scoreTier.active?scoreTier.mult:1;
     // Real-account SHORT x SCALP_LIVE_SHORT_SIZE_MULT (default 0.5, user 2026-12-08 23:45 "1번(실계좌만 숏 0.5배)으로 진행"):
     // scalpLadderSizeMult. A new entry only: an open ladder keeps the unit it was planned with (p.ladder.unitMarginUSD).
-    const {sideMult,sizeMult:ladderSizeMult}=scalpLadderSizeMult({euMult,tierMult,direction:det.direction,config:this.config,live:this.execMode==='LIVE'});
-    const lad=await this.#ladderPlan({u,c,plan,funds,shared,lev,sizeMult:ladderSizeMult,sideMult,trigger:this.cur?.trigger??null});
+    const {sideMult,tailMult=1,sizeMult:ladderSizeMult}=scalpLadderSizeMult({euMult,tierMult,direction:det.direction,config:this.config,live:this.execMode==='LIVE',tail:u.tail===true});
+    const lad=await this.#ladderPlan({u,c,plan,funds,shared,lev,sizeMult:ladderSizeMult,sideMult,tailMult,trigger:this.cur?.trigger??null});
     if(!lad.ok)return skip(lad.reason,lad.detail);
     plan=lad.plan;
     if(this.cur?.plan)Object.assign(this.cur.plan,{qty:plan.qty,riskUSD:plan.riskUSD,management:SCALP_MANAGEMENTS.LADDER,ladderUnits:plan.ladder.units,unitMarginUSD:plan.ladder.unitMarginUSD,reserveMarginUSD:plan.ladder.reserveMarginUSD,spacingPct:plan.ladder.spacingPct});
@@ -2718,7 +2720,7 @@ export class ScalpExecutor{
  }
  /** The TRADER_LADDER plan of an entry (scalp_ladder.mjs): 4-step 1·2·3·6 (12 units) on capShare of per-symbol cap,
   * scaled by grade tier and session, hard-capped under full per-symbol cap, shared room, and 90% free margin. */
- async #ladderPlan({u,c,plan,funds,shared,lev,sizeMult,sideMult=1,trigger=null}){
+ async #ladderPlan({u,c,plan,funds,shared,lev,sizeMult,sideMult=1,tailMult=1,trigger=null}){
   const finalLine=Number(this.config.emergencyStopRoePct)||0;
   // Without the final line a full ladder would have no loss exit: no entry.
   if(!(finalLine>0))return {ok:false,reason:'LADDER_FINAL_LINE_OFF'};
@@ -2730,7 +2732,8 @@ export class ScalpExecutor{
   const steps=Array.isArray(this.config.ladderSteps)&&this.config.ladderSteps.length>=2?this.config.ladderSteps:TRADER_LADDER.steps;
   // A cut SHORT is never raised back to the venue minimum (that would undo the cut without a trace): skipped with a reason.
   const cut=sideMult<1;
-  const lad=planLadder({symbolCapUSD,maxCapUSD:fullSymbolCapUSD,roomUSD,leverage:lev,price:plan.entry,quantityStep:c.quantityStep,minQty:c.minQuantityBase,minNotional:c.minNotionalUSDT,sizeMult,steps,allowRaise:!cut});
+  const lad=planLadder({symbolCapUSD,maxCapUSD:fullSymbolCapUSD,roomUSD,leverage:lev,price:plan.entry,quantityStep:c.quantityStep,minQty:c.minQuantityBase,minNotional:c.minNotionalUSDT,sizeMult,steps,allowRaise:!cut&&!(tailMult<1)});
+  if(!lad.ok&&lad.noRaise&&!cut)return {ok:false,reason:'TAIL_BELOW_MINIMUM',detail:`${tailMult}배 · 가장 작은 단계 $${lad.stepMarginUSD} < 거래소 최소 $${lad.minUnitMarginUSD} (크기를 키우지 않음)`};
   if(!lad.ok&&lad.noRaise)return {ok:false,reason:'LADDER_SHORT_BELOW_MINIMUM',detail:`숏 ${sideMult}x · 가장 작은 단계 $${lad.stepMarginUSD} < 거래소 최소 $${lad.minUnitMarginUSD} (크기를 키우지 않음)`};
   if(!lad.ok)return {ok:false,reason:lad.reason,detail:lad.reason==='LADDER_BELOW_MINIMUM'?`첫 진입 최소 $${lad.minUnitMarginUSD} · 한도 $${lad.capUSD}`:null};
   const sp=ladderSpacing({atrPct:await this.#atr1h(u.symbol),leverage:lev,finalLineRoePct:finalLine,minPct:this.config.ladderSpacingMinPct,atrMult:this.config.ladderSpacingAtrMult??TRADER_LADDER.spacingAtrMult});
@@ -2738,7 +2741,7 @@ export class ScalpExecutor{
   const reserve=ladderReserve({totalMarginUSD:lad.totalMarginUSD,leverage:lev,finalLineRoePct:finalLine,takerRate:plan.takerRate,reservePct});
   const tpNetPct=trigger===SCALP_TRIGGERS.PUMP?(this.config.pumpLadderTpNetPct??2):this.config.ladderTpNetPct;
   const ladder={v:TRADER_LADDER.version,units:[...lad.units],plannedUnits:[...lad.units],unitMarginUSD:lad.unitMarginUSD,symbolCapUSD:+symbolCapUSD.toFixed(4),capUSD:lad.capUSD,
-   sizeMult:lad.sizeMult,...(cut?{sideMult}:{}),capped:lad.capped,raised:lad.raised,shortened:lad.shortened,minQty:lad.minQty,
+   sizeMult:lad.sizeMult,...(cut?{sideMult}:{}),...(tailMult<1?{tailMult}:{}),capped:lad.capped,raised:lad.raised,shortened:lad.shortened,minQty:lad.minQty,
    spacingPct:sp.spacingPct,spacingBasePct:sp.basePct,spacingCapPct:sp.capPct,spacingCapped:sp.capped,atrPct:sp.atrPct,
    ...(this.config.legacyLadderRules?{entryRules:ladderPositionRules(this.config)}:{}),
    tpNetPct,maxHoldMin:this.config.ladderMaxHoldMin,fullStepMaxHoldMin:this.config.ladderFullStepMaxHoldMin,finalLineRoePct:finalLine,
@@ -2922,6 +2925,18 @@ export class ScalpExecutor{
   }
   return add&&reason==='PILOT_PAUSE'?null:reason;
  }
+ /** A coin past tailFrom: why its book is too thin right now (words for the record), or null. orders: [side, quantity, most
+  * bps from the middle on average]. An unreadable book is thin. */
+ async #tailThin(symbol,vs,multiplier,orders){
+  let book=null;try{book=await withTimeout(this.bookOf(symbol,vs,true),1500)}catch{}
+  for(const [side,qty,maxBps] of orders){
+   const word=side==='BUY'?'매수':'매도',cap=Number(maxBps);if(!(cap>0))return '호가 기준 없음';
+   const r=bookImpact({book,now:this.now(),side,qty:Number(qty),multiplier:Number(multiplier)});
+   if(r.why)return r.why==='SHORT'?`${word} 호가 잔량 부족`:'호가를 읽지 못함';
+   if(r.bps>cap)return `${word} 체결 예상 ${(r.bps/100).toFixed(2)}% > ${(cap/100).toFixed(2)}%`;
+  }
+  return null;
+ }
  async #pilotDepth(symbol,vs,direction,qty,multiplier,tick,reference,checked,bps){
   try{
    const book=await withTimeout(this.bookOf(symbol,vs,true),1500);
@@ -2949,6 +2964,11 @@ export class ScalpExecutor{
   if(det.pumpQuick&&!this.#pumpQuickOn())return skip('PUMP_QUICK_TESTNET_ONLY');
   // 취소 대기, checked again right before the first venue call of the entry.
   if(this.#pendingCancelCount(u.symbol,vs))return skip('PENDING_CANCEL_ORDERS');
+  // Before anything on the account is touched (margin mode, leverage). What is bought has to be sold again: both sides.
+  if(u.tail){
+   const side=d==='SHORT'?['SELL','BUY']:['BUY','SELL'],thin=await this.#tailThin(u.symbol,vs,c.contractSizeBase,side.map(x=>[x,initialPlan.qty,this.config.tailMaxImpactBps]));
+   if(thin)return skip('TAIL_BOOK_THIN',thin);
+  }
   let plan=initialPlan;
   // The account's position mode (one-way or hedge, user 2026-11-17), read before every entry and kept on the
   // position: its stop, targets, breakeven and closes use the mode it was opened under. Never guessed.
@@ -3064,7 +3084,7 @@ export class ScalpExecutor{
   const slEnabled=fixedExit(det)?true:this.config.stopLossEnabled!==false;
   const twoPctMeta=det.twoPct?{...(det.twoPctMeta||{}),netRR:Number.isFinite(Number(plan.netRR))?+Number(plan.netRR).toFixed(2):det.twoPctMeta?.netRR??null,stopPrice:plan.stop,tp1Price:plan.targets?.length>=2?plan.targets[0]:null,tp2Price:plan.targets?.length>=2?plan.targets[1]:(plan.targets?.[0]??null),tpPrice:plan.targets?.at(-1)??null,splitPartial:plan.targets?.length>=2&&plan.parts?.[1]>0}:null;
   const sweepDivMeta=det.sweepDiv?{...(det.sweepDivMeta||{}),netRR:Number.isFinite(Number(plan.netRR))?+Number(plan.netRR).toFixed(2):2.0,stopPrice:plan.stop,tpPrice:plan.targets?.[0]??null}:null;
-  const p={id,strategy:SCALP_EXEC_STRATEGY,strategyProfile:SCALP_EXEC_STRATEGY,kind,trigger,...(det.boxRetest?{boxRetest:true}:{}),...(det.crime?{crime:{score:det.crime.score}}:{}),...((trigger===SCALP_TRIGGERS.PUMP||trigger===SCALP_TRIGGERS.PUMP_QUICK)&&this.cur?.pumpAlert?{pumpAlert:this.cur.pumpAlert}:{}),...(quickMeta?{pumpQuick:quickMeta}:{}),...(twoPctMeta?{twoPct:twoPctMeta}:{}),...(sweepDivMeta?{sweepDiv:sweepDivMeta}:{}),...(kind===SCALP_KINDS.ZONE&&this.cur?.zone?{zone:this.cur.zone}:{}),mode:this.execMode,venue:this.config.venue||'BINGX',symbol:u.symbol,venueSymbol:vs,direction:d,hedge,...(otherSide?{otherSideSeen:true}:{}),interval:det.boxRetest?'1h':det.pumpQuick?'1m':det.sweepDiv?(det.interval||'4h'):det.twoPct?TWO_PCT_INTERVAL:'5m',
+  const p={id,strategy:SCALP_EXEC_STRATEGY,strategyProfile:SCALP_EXEC_STRATEGY,kind,trigger,...(u.tail?{tail:true}:{}),...(det.boxRetest?{boxRetest:true}:{}),...(det.crime?{crime:{score:det.crime.score}}:{}),...((trigger===SCALP_TRIGGERS.PUMP||trigger===SCALP_TRIGGERS.PUMP_QUICK)&&this.cur?.pumpAlert?{pumpAlert:this.cur.pumpAlert}:{}),...(quickMeta?{pumpQuick:quickMeta}:{}),...(twoPctMeta?{twoPct:twoPctMeta}:{}),...(sweepDivMeta?{sweepDiv:sweepDivMeta}:{}),...(kind===SCALP_KINDS.ZONE&&this.cur?.zone?{zone:this.cur.zone}:{}),mode:this.execMode,venue:this.config.venue||'BINGX',symbol:u.symbol,venueSymbol:vs,direction:d,hedge,...(otherSide?{otherSideSeen:true}:{}),interval:det.boxRetest?'1h':det.pumpQuick?'1m':det.sweepDiv?(det.interval||'4h'):det.twoPct?TWO_PCT_INTERVAL:'5m',
    pattern:det.pattern,barAt:det.barAt,plannedEntry:det.entry,checkedPrice:plan.entry,driftPct:plan.driftPct,entry:plan.entry,stop:plan.stop,initialStop:plan.stop,targets:plan.targets,
    qty:plan.qty,initialQty:plan.qty,parts:plan.parts,targetCount:plan.targetCount,merged:plan.merged,leverage:plan.leverage,riskUSD:plan.riskUSD,initialRiskUSD:plan.riskUSD,marginUSD:plan.marginUSD,initialMarginUSD:plan.marginUSD,capitalBasisUSD:pos(equity)??null,netRR:plan.netRR,
    tickSize:tick,quantityStep:c.quantityStep,takerRate:plan.takerRate,evidence:det.evidence,status:'SUBMITTING',createdAt:this.now(),deadline:det.boxRetest?det.barAt+BOX_HOLD_HOURS*BOX_HOUR:quickMeta?this.now()+quickMeta.holdMin*60000:det.sweepDiv?this.now()+(this.config.sweepDivMaxHoldMs??72*3600_000):det.twoPct?this.now()+(this.config.twoPctMaxHoldMs??TWO_PCT_DEFAULTS.maxHoldMs):det.barAt+this.config.maxHoldMs,
@@ -4882,6 +4902,13 @@ export class ScalpExecutor{
   const rawRoom=p.direction==='SHORT'?levInfo?.availableShortVol:levInfo?.availableLongVol;
   const room=typeof rawRoom==='number'||(typeof rawRoom==='string'&&rawRoom.trim()!=='')?num(rawRoom):null;
   if(room!==null&&room>=0&&room<qty){L.lastReason='VENUE_POSITION_LIMIT';L.retryAfterAt=nowTs+60000;return}
+  // Rank 121 on: the add waits, like the other rails above, while the book is too thin for it.
+  if(p.tail){
+   const c=(await this.contracts(p.symbol).catch(()=>null))?.get(p.symbol),side=p.direction==='SHORT'?['SELL','BUY']:['BUY','SELL'];
+   // The way out is checked for the whole position after this add.
+   const thin=await this.#tailThin(p.symbol,vs,c?.contractSizeBase,[[side[0],qty,this.config.tailAddMaxImpactBps],[side[1],qty+fresh.size,this.config.tailExitMaxImpactBps]]);
+   if(thin){L.lastReason='TAIL_BOOK_THIN';L.lastDetail=thin;L.retryAfterAt=nowTs+60000;return}
+  }
   let addQuote=null;
   if(this.config.pilot){
    const c=(await this.contracts(p.symbol).catch(()=>null))?.get(p.symbol);

@@ -49,7 +49,7 @@ test('fills: price must go past the order, costs and funding by side',()=>{
 // ---- paper --------------------------------------------------------------------------
 function paperMarket(clock,crash){
  const contracts=new Map(),price=new Map();
- for(let i=0;i<45;i++){const s='C'+String(i).padStart(2,'0')+'USDT';price.set(s,i);
+ for(let i=0;i<105;i++){const s='C'+String(i).padStart(2,'0')+'USDT';price.set(s,i);
   contracts.set(s,{symbol:s,tradable:true,tradfi:i===44,contractSizeBase:'0.01',contractStep:'1',minContracts:1,tickSize:'0.01',raw:{order_price_deviate:'0.5'}})}
  return {calls:0,contracts:async()=>contracts,funding:async()=>[{t:T0+BAR,rate:.001},{t:T0-4*3600000,rate:.0005}],
   klines:async(s,i,l)=>{
@@ -58,14 +58,14 @@ function paperMarket(clock,crash){
    return out;
   }};
 }
-test('paper: 40 coins once a month, a crash bar fills three buys and the next open closes them',async()=>{
+test('paper: 100 coins once a month (Sung 2026-12-22 "그냥 늘려"), a crash bar fills three buys and the next open closes them',async()=>{
  const clock={now:T0+2000},dir=tmp(),rounds=[];
  const p=new GateNetPaper({directory:dir,market:{...paperMarket(clock,true),order:()=>{throw Error('no orders')}},now:()=>clock.now,sleep:async()=>{},onRound:r=>rounds.push(r)});
  assert.deepEqual(Object.keys(p.market).sort(),['contracts','funding','klines'],'public reads only');
  await p.tick();
- assert.equal(p.state.error,null);assert.equal(p.state.universe.symbols.length,40);
+ assert.equal(p.state.error,null);assert.equal(p.state.universe.symbols.length,100);
  assert.ok(p.state.universe.symbols.includes('C00USDT')&&!p.state.universe.symbols.includes('C44USDT'),'no TradFi contract');
- assert.equal(rounds.length,1);assert.equal(rounds[0].coins.reduce((a,c)=>a+c.levels.length,0),240);
+ assert.equal(rounds.length,1);assert.equal(rounds[0].coins.reduce((a,c)=>a+c.levels.length,0),600);assert.equal(rounds[0].coins[3].rank,4);
  await p.tick();assert.equal(rounds.length,1,'one round a bar');
  clock.now=T0+BAR+2000;await p.tick();
  const s=p.status();
@@ -74,6 +74,24 @@ test('paper: 40 coins once a month, a crash bar fills three buys and the next op
  assert.equal(x.price,92);assert.equal(x.exit,95);near(x.funding24h,.0005);assert.equal(x.fundTag,true);
  near(x.net,netFill({side:1,price:92,adverse:80,exit:95,notional:6751.34/300,funding:.001},NET_COSTS.BASE),1e-4);
  assert.equal(new GateNetPaper({directory:dir,market:paperMarket(clock,true),now:()=>clock.now}).status().all.trades,3,'kept on disk');
+});
+test('paper: a list saved with 40 coins grows before the next open; the 40 largest are still counted on their own',async()=>{
+ const clock={now:T0+2000},dir=tmp(),opt={directory:dir,market:paperMarket(clock,true),now:()=>clock.now,sleep:async()=>{}};
+ const old=new GateNetPaper(opt);await old.tick();
+ const s=old.state;s.universe.symbols=s.universe.symbols.slice(0,40);s.round.coins=s.round.coins.slice(0,40).map(({rank,...c})=>c);
+ fs.writeFileSync(path.join(dir,'gate-net-paper.json'),JSON.stringify(s));
+ const p=new GateNetPaper(opt);assert.equal(p.state.universe.symbols.length,40);
+ clock.now=T0+600_000;assert.equal(await p.tick(),null,'the running bar keeps its orders');
+ assert.equal(p.state.universe.symbols.length,100);assert.equal(p.state.round.coins.length,40);
+ clock.now=T0+BAR+2000;await p.tick();assert.equal(p.state.round.coins.length,100);
+ // The longer list cannot be read: the saved 40 go on. A round with late coins never takes in new ones half way.
+ const q=new GateNetPaper({...opt,directory:tmp()});q.state.universe={...p.state.universe,symbols:p.state.universe.symbols.slice(0,40)};
+ const klines=q.market.klines;q.market.klines=async(s,i,l)=>{if(l>100||s==='C05USDT')throw Error('down');return klines(s,i,l)};
+ await q.tick();assert.equal(q.state.round.coins.length,40);assert.deepEqual(q.state.round.wait,['C05USDT']);
+ q.market.klines=klines;q.retryAt=0;clock.now+=60_000;await q.tick();assert.equal(q.state.universe.symbols.length,100);assert.equal(q.state.round.coins.length,40);assert.deepEqual(q.state.round.wait,[]);
+ clock.now=T0+BAR+2000;
+ p.state.trades.push({...p.state.trades[0],rank:41,net:5});
+ const st=p.status();assert.equal(st.all.trades,4);assert.equal(st.study.trades,3,'without a rank: from the days of 40 coins');assert.equal(st.coins,100);
 });
 
 // ---- the real account ----------------------------------------------------------------
@@ -122,8 +140,8 @@ function venue({deviate=null,mode='dual'}={}){
 }
 const contractsOf=(list,extra={})=>new Map(list.map(s=>[s,{symbol:s,tradable:true,contractSizeBase:'0.01',contractStep:'1',minContracts:1,tickSize:'0.01',raw:{order_price_deviate:'0.05',leverage_max:'50'},...extra[s]}]));
 const roundOf=(t,list)=>({t,coins:list.map(symbol=>({symbol,open:100,atr:2,levels:netLevels(100,2)}))});
-function runner(v,{coins=['AUSDT','BUSDT'],extra={},dir=tmp(),clock={now:T0-60_000},held=new Set(),said=[]}={}){
- const r=new GateNetLive({directory:dir,trade:v.trade,contracts:async()=>contractsOf(coins,extra),tickers:async()=>coins.map(s=>({contract:s.replace('USDT','_USDT'),mark_price:String(v.mark.get(s.replace('USDT','_USDT'))??100)})),
+function runner(v,{coins=['AUSDT','BUSDT'],extra={},dir=tmp(),clock={now:T0-60_000},held=new Set(),said=[],scales=[.25,.5,1]}={}){
+ const r=new GateNetLive({directory:dir,...(scales?{scales}:{}),trade:v.trade,contracts:async()=>contractsOf(coins,extra),tickers:async()=>coins.map(s=>({contract:s.replace('USDT','_USDT'),mark_price:String(v.mark.get(s.replace('USDT','_USDT'))??100)})),
   funding:async()=>[{t:T0+BAR,rate:.001}],held:()=>held,notify:t=>said.push(t),now:()=>clock.now,sleep:async ms=>{clock.now+=ms}});
  return {r,clock,dir,said};
 }
@@ -296,8 +314,31 @@ test('screen: its own badge, never 단타·급변; the switch, the size and the 
  const sum=gateSummaryHTML(s,{net:live});assert.match(sum,/급락 그물 손익 \(실현\)/);assert.doesNotMatch(gateSummaryHTML(s,{}),/급락 그물/);
  assert.doesNotMatch(on+netLiveHTML(live),/NaN|undefined/);
  const p=new GateNetPaper({market:paperMarket({now:T0+2000},true),now:()=>T0+2000,sleep:async()=>{}});
- assert.doesNotMatch(netPaperHTML(p.status()),/NaN|undefined/);await p.tick();assert.match(netPaperHTML(p.status()),/40개 종목 · 가상 주문 240개/);
+ assert.doesNotMatch(netPaperHTML(p.status()),/NaN|undefined/);await p.tick();assert.match(netPaperHTML(p.status()),/100개 종목 · 가상 주문 600개/);assert.match(netPaperHTML(p.status()),/100개 종목 전부[\s\S]*그중 거래대금 상위 40개만/);
  assert.match(netLiveHTML(null),/가상 장부만/);
+});
+
+test('size 1 is gone with 100 coins: refused, and a runner saved at 1 goes on at 1/2',async()=>{
+ const x=runner(venue(),{scales:null});assert.deepEqual(x.r.status().scales,[.25,.5]);assert.equal(x.r.status().worstBarPct,52);
+ await assert.rejects(x.r.arm({scale:1,confirm:'GATE_NET_ARM'}),{code:'NET_SCALE_INVALID'});
+ const v=venue(),y=runner(v);await start(y);assert.equal(y.r.status().scale,1);
+ v.fill(order(v,92)[0].text);await go(y,T0+20_000);
+ // Saved by the version with 40 coins and size 1, then an update: told once, the loss limit is still the one it was turned on with.
+ const f=path.join(y.dir,'gate-net-live.json'),s=JSON.parse(fs.readFileSync(f));for(const k of ['coins','armedScale','toldScale'])delete s[k];s.realizedSinceArm=-300;fs.writeFileSync(f,JSON.stringify(s));
+ const z=runner(v,{scales:null,dir:y.dir,clock:y.clock});assert.equal(z.r.status().scale,.5);assert.equal(z.r.status().armed,true);
+ await go(z,T0+30_000);await go(z,T0+40_000);
+ assert.equal(z.said.filter(t=>/종목 40개 → 100개 · 주문 크기 1배 → 0\.5배 .* 약 26%/.test(t)).length,1);
+ await go(z,T0+BAR+1000);assert.equal(z.r.status().closed[0].scale,1,'the size it was filled at');
+ assert.equal(z.r.status().armed,true,'-300 of 6000: past 4 %, not past 8 %');
+ z.r.onRound(roundOf(T0+BAR,['AUSDT']));await go(z,T0+BAR+5000);
+ assert.equal(z.r.state.orders.filter(o=>o.bar===T0+BAR).every(o=>Math.abs(o.size*o.mult*o.price-10)<2.5),true,'half of 1/300');
+});
+test('the account takes no more orders: 60 of ours make room, the rest is not tried, and it is told',async()=>{
+ const coins=Array.from({length:20},(_,i)=>'X'+String(i).padStart(2,'0')+'USDT'),v=venue(),x=runner(v,{coins,scales:null});
+ v.fail=b=>!b.reduce_only&&[...v.orders.values()].filter(o=>o.status==='open').length>=100?Object.assign(Error('TOO_MANY_ORDERS'),{code:'HTTP_400'}):null;
+ await x.r.arm({scale:.5,confirm:'GATE_NET_ARM'});x.clock.now=T0+3000;x.r.onRound(roundOf(T0,coins));await x.r.tick();
+ assert.equal([...v.orders.values()].filter(o=>o.status==='open').length,40);assert.ok(x.said.some(t=>t.includes('60개를 거두고')));
+ assert.ok(x.r.status().rejects.ACCOUNT_ORDERS_FULL>0);assert.ok(v.sent.length<=104,'not one refusal per order');
 });
 
 test('an answer that comes after turning off: the stray order is found and taken down, its fill is kept and closed',async()=>{
@@ -345,7 +386,7 @@ test('review H3: what a switched-off runner left behind is seen and drained, and
  assert.equal(GateNetLive.leftover(x.dir),true);
  const clock={now:T0+60_000},d=new GateNetLive({directory:x.dir,trade:v.trade,contracts:async()=>new Map(),tickers:async()=>[],drainOnly:true,now:()=>clock.now,sleep:async()=>{}});
  await d.disarm('GATE_NET_OFF');assert.equal([...v.orders.values()].filter(o=>o.status==='open').length,0);
- await assert.rejects(d.arm({scale:1,confirm:'GATE_NET_ARM'}),{code:'GATE_NET_OFF'});
+ await assert.rejects(d.arm({scale:.5,confirm:'GATE_NET_ARM'}),{code:'GATE_NET_OFF'});
  clock.now=T0+BAR+1000;await d.tick();assert.equal(v.pos.get('A_USDT|1'),0);assert.equal(GateNetLive.leftover(x.dir),false);
  fs.writeFileSync(path.join(x.dir,'gate-net-live.json'),'{broken');assert.equal(GateNetLive.leftover(x.dir),null);
 });

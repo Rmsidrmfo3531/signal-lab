@@ -118,7 +118,7 @@ test('export: summary by side / exit reason / move / hour / rank, trades.jsonl w
  const {files,summary}=scalpReportFiles({journalFile:jf,signalsFile:sf,now});
  assert.equal(summary.all.trades,3);assert.equal(summary.bySide.LONG.trades,2);assert.equal(summary.bySide.SHORT.netUSD,1);assert.equal(summary.byExitReason.STOP.wins,0);
  assert.deepEqual(Object.keys(summary.byMoveBucket).sort(),['12%+','5-6%','8-12%']);assert.deepEqual(Object.keys(summary.byHourKst).sort(),['10','11']);
- assert.deepEqual(Object.keys(summary.byUniverseRank).sort(),['1-10위','31-60위','61위+']);assert.equal(summary.all.avgMfeR,1);assert.equal(summary.all.profitFactor,1.5);
+ assert.deepEqual(Object.keys(summary.byUniverseRank).sort(),['1-10위','31-60위','61-120위']);assert.equal(summary.all.avgMfeR,1);assert.equal(summary.all.profitFactor,1.5);
  const trades=files['scalp/trades.jsonl'].trim().split('\n').map(JSON.parse);assert.equal(trades.length,3);
  assert.ok(trades.every(x=>!('id' in x)&&!('venueSymbol' in x)&&x.tradeKey));assert.equal(exportLine({id:'sc',symbol:'A',direction:'LONG',barAt:1}).tradeKey,'A|LONG|1');
  assert.deepEqual(Object.keys(files).sort(),['scalp/signals-2026-11-16.jsonl','scalp/trades.jsonl']);assert.equal(files['scalp/signals-2026-11-16.jsonl'].trim().split('\n').length,1);

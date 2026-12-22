@@ -138,7 +138,7 @@ export function journalLine(x){
   entry:{at:x.openedAt??null,price:firstAvg||null,qty:firstQty||x.filled||x.qty,leverage:x.leverage,delayMs:x.openedAt&&x.barAt?x.openedAt-x.barAt:null,
    slippageBpsVsPlan:bps(firstAvg,plan),slippageBpsVsSignal:bps(firstAvg,signal)},
   margin:scalpMargin(x),
-  universe:x.universe??null,scan:x.scan??null,...(x.latency&&typeof x.latency==='object'?{latency:x.latency}:{}),btc:x.btc??null,
+  universe:x.universe??null,...(x.tail===true?{tail:true}:{}),scan:x.scan??null,...(x.latency&&typeof x.latency==='object'?{latency:x.latency}:{}),btc:x.btc??null,
   tpFills:(x.tpFills||[]).map((f,i)=>f?{tp:i+1,at:f.at??null,price:f.price??null,qty:f.qty??null}:null).filter(Boolean),tpHits:x.tpHits??0,
   breakeven:{moved:x.breakevenMoved===true,at:x.breakevenAt??null,price:x.breakevenMoved?x.stop:null},
   exit:{reason:x.closeReason,at:x.closedAt,holdMin:x.closedAt&&x.openedAt?r2((x.closedAt-x.openedAt)/60000):null,fills:x.exitFills??null},
@@ -149,7 +149,7 @@ export function journalLine(x){
 }
 
 // ---- Summary for the reports push (latest.json `scalp`) --------------------------------------
-const MOVE_BUCKETS=[[2.5,5],[5,6],[6,8],[8,12],[12,Infinity]],RANK_BUCKETS=[[1,10],[11,30],[31,60],[61,Infinity]];
+const MOVE_BUCKETS=[[2.5,5],[5,6],[6,8],[8,12],[12,Infinity]],RANK_BUCKETS=[[1,10],[11,30],[31,60],[61,120],[121,Infinity]];
 const bucketLabel=([a,b],unit)=>b===Infinity?`${a}${unit}+`:`${a}-${b}${unit}`;
 /** Win rate / PF / net / average R of a list of journal lines. */
 export function groupStats(list){

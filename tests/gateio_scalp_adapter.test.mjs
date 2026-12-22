@@ -30,7 +30,7 @@ test('scalpGateExecConfig: OFF by default, requires double opt-in for LIVE, refu
  const live=scalpGateExecConfig({SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN});
  assert.equal(live.mode,'LIVE');assert.equal(live.allowLive,true);assert.equal(live.venue,'GATEIO');
  assert.equal(live.balanceCapUSD,0);assert.equal(live.maxMarginPct,20);assert.equal(live.maxTotalMarginPct,60);
- assert.equal(live.maxSpreadPct,0.25);assert.equal(live.preFundingWindowMin,15);assert.equal(live.universeSize,120);
+ assert.equal(live.maxSpreadPct,0.25);assert.equal(live.preFundingWindowMin,15);assert.equal(live.universeSize,200);
  // The Gate.io testnet was removed (user 2026-12-11): TESTNET left in .env keeps the Gate.io scalp off.
  const tn=scalpGateExecConfig({SCALP_GATE_MODE:'TESTNET',SCALP_GATE_UNIVERSE_SIZE:'200'});
  assert.equal(tn.mode,'OFF');assert.equal(tn.allowLive,false);assert.equal(tn.refused,'GATE_TESTNET_REMOVED');
@@ -379,4 +379,11 @@ test('ScalpExecutor on Gate.io (RIVERUSDT 2026-12-22): runner market exit uses c
  assert.equal(posSize,0,'dust sweep closed the remaining 0.5 to exact 0');
  assert.equal(placed[0].closePosition,'true');
  assert.equal(ex.store.open.length,0);
+});
+
+test('coin list of the real account: 200 coins, the ones past 120 at half size; 120 goes back',()=>{
+ const live={SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:'REAL_MONEY_SCALP'},c=scalpGateExecConfig(live);
+ assert.deepEqual([c.universeSize,c.tailFrom,c.tailSizeMult,c.tailMaxImpactBps,c.tailAddMaxImpactBps,c.tailExitMaxImpactBps],[200,120,.5,15,30,100]);
+ assert.equal(scalpGateExecConfig({...live,SCALP_GATE_UNIVERSE_SIZE:'120'}).universeSize,120);
+ assert.equal(scalpGateExecConfig({}).tailFrom,undefined);
 });

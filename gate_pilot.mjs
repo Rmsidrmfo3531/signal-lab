@@ -58,6 +58,20 @@ export function pilotRisk({previous,now,closed,open,funds,cap,ignoreId}){
 
 // Strict top-of-book and cumulative contract depth. Fail closed before
 // increasing exposure. Closing and reducing orders never use this function.
+/** Cost of taking `qty` coins from the book, in bps from its middle: {bps}, or {why} when the book is unusable, older than
+ * 3 s or holds less than that. levels: [[price, contracts]], best first (venue_market_data normalizeBook). */
+export function bookImpact({book,now,side,qty,multiplier}){
+ if(!book?.ok||book.levels?.sizeUnit!=='CONTRACT'||!positive(book.bid)||!(book.ask>book.bid)||!(now-book.receivedAt<=3000)||
+    !positive(qty)||!positive(multiplier))return {why:'BOOK'};
+ const mid=(book.ask+book.bid)/2,levels=side==='BUY'?book.levels.asks:book.levels.bids;
+ let left=qty,paid=0;
+ for(const [price,contracts] of Array.isArray(levels)?levels:[]){
+  if(!positive(price)||!positive(contracts))return {why:'BOOK'};
+  const take=Math.min(left,contracts*multiplier);paid+=take*price;left-=take;
+  if(left<=qty*1e-9)return {bps:Math.abs(paid/(qty-left)/mid-1)*1e4};
+ }
+ return {why:'SHORT'};
+}
 export function pilotQuote({book,now,side,reference,qty,multiplier,bps,tick,checked}){
  const no={reason:'PILOT_DEPTH'};
  if(!book?.ok||book.levels?.sizeUnit!=='CONTRACT'||!positive(book.bid)||!(book.ask>book.bid)||

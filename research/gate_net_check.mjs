@@ -1,9 +1,9 @@
 // 급락 그물 규칙(gate_net.mjs)을 연구 자료(signal-lab-reports scalp-gate/slow-study, 4시간봉)로 다시 계산해 연구 결과와 맞는지 봅니다.
-// 실행: node --max-old-space-size=6000 research/gate_net_check.mjs <slow-study 폴더>
+// 실행: node --max-old-space-size=6000 research/gate_net_check.mjs <slow-study 폴더> [종목 수, 기본 40 = 연구 기준]
 // 기준(2021-01~2026-11): BASE 4,212건 +60.57% / HARSH 3,536건 +40.09%
 import fs from 'node:fs';import zlib from 'node:zlib';
 import * as N from '../gate_net.mjs';
-const dir=process.argv[2];
+const dir=process.argv[2],topN=Number(process.argv[3])||N.NET_RULES.studyN;
 const by=new Map();
 for(const y of ['2021','2022','2023','2024','2025','2026_sealed']){
  const L=zlib.gunzipSync(fs.readFileSync(`${dir}/gate_4h_${y}.csv.gz`)).toString().split('\n');
@@ -17,7 +17,7 @@ for(let y=2021;y<=2026;y++)for(let m=0;m<12;m++){
  const s=Date.UTC(y,m,1),e=Date.UTC(y,m+1,1);if(s>=Date.UTC(2026,11,1))continue;
  const ent=[];
  for(const [symbol,a] of by){const i=lb(a,s-125*N.DAY),j=lb(a,s);if(j<=i)continue;ent.push({symbol,value:N.netRankValue(a.slice(i,j),s)})}
- for(const {symbol} of N.netRank(ent)){
+ for(const {symbol} of N.netRank(ent,topN)){
   const a=by.get(symbol);
   for(let k=lb(a,s);k<a.length&&a[k][0]<e;k++){
    const t=a[k][0],win=a.slice(Math.max(0,lb(a,Math.min(s,t-50*N.NET_BAR))-1),k+1),p=N.netCoinPlan(win,t,{since:s});

@@ -376,6 +376,7 @@ const venueQuotes=new VenueQuoteService();
 // Update restarts wait for the Gate.io scalp queue (a market fill is saved before the next step).
 // 급락 그물 (gate_net_paper.mjs, gate_net_live.mjs), set up below; declared here because the position reads above it ask it.
 let gateNetPaper=null,gateNetLive=null,gateNetError=null;
+const STUDY_UNIVERSE=120;
 function allIdle(){return (scalpGateExec?.idle?.()??true)&&!gateNetLive?.busy}
 // Paused while an update installs (no new Gate.io scalp entry then).
 const updateGate={updating:false,paused:false};
@@ -1015,12 +1016,13 @@ function haltAllTrading(reason='MANUAL'){
  // heap cap, a read every 0.25 s at most, pauses at a Binance weight of 1500/min); stops while the nightly backtest or the one-year replay runs and goes on
  // from its saved quarters. Replay settings only, no key. Live settings unchanged.
  // Report: latest.json longStudy. Off: LONG_STUDY=off.
+ // STUDY_UNIVERSE stays 120: the studies ran for days on that list, and the real account's 200 (2026-12-22) must not restart them.
  longStudy=new LongStudyJob({
   directory:storage.dir,
   enabled:process.env.LONG_STUDY!=='off',
   payload:()=>{const c=SCALP_GATE_EXEC.mode==='LIVE'?SCALP_GATE_EXEC:SCALP_LIVE_EXEC;
    return {replay:ladderReplayConfig(c,{name:'gate'}),detect:{settings:c.settings,zoneSignals:c.zoneSignals,zoneMinMovePct:c.zoneMinMovePct},currentDayStopPct:c.dailyRealizedLossPct??10,
-    options:{universeSize:c.universeSize}}},
+    options:{universeSize:STUDY_UNIVERSE}}},
   busy:()=>longBacktest?.status?.().status==='RUNNING',
   onDone:()=>{try{reportsDirty=true}catch{}},
   log:(...a)=>console.log('[LONG_STUDY]',...a),
@@ -1751,7 +1753,7 @@ const btcFollowSnapshot=()=>btcFollowPaper?btcFollowPaper.status():{ok:false,ena
 // was on, the runner is still made, only to cancel its orders and close its positions; if it cannot be, the trade Telegram says so.
 {
  const wanted=process.env.GATE_NET!=='off',live=Boolean(gateLive)&&SCALP_GATE_EXEC.mode==='LIVE';
- const left=GateNetLive.leftover(storage.dir),market=new GateMarketData({minIntervalMs:120,maxInFlight:3,timeoutMs:8000,bookCacheMs:0});
+ const left=GateNetLive.leftover(storage.dir),market=new GateMarketData({minIntervalMs:160,maxInFlight:3,timeoutMs:8000,bookCacheMs:0});
  const contracts=async()=>{const m=await market.loadContracts();return new Map([...m].map(([k,c])=>[k,{...c,raw:market.rawContracts.get(k)??null}]))};
  const warnLeft=why=>{console.warn('[GATE_NET] left on the venue',why);setTimeout(()=>void sendTradeTelegram(`🕸 [급락 그물 · 실계좌] ⚠️ 실행기를 열지 못해 걸어 둔 주문이나 포지션을 정리할 수 없습니다 (${why}). Gate에서 미체결 주문과 포지션을 직접 확인해 주세요`).catch(()=>{}),15_000).unref?.()};
  const tickLive=()=>{if(gateNetLive&&!shuttingDown&&!updateGate.paused)void gateNetLive.tick()};
@@ -1792,7 +1794,7 @@ if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
    directory:storage.dir,busy:()=>longBacktest?.status?.().status==='RUNNING'||longStudyPending(),
    payload:()=>{const c=SCALP_GATE_EXEC;return {replay:ladderReplayConfig(c,{name:'gate'}),
     detect:{settings:c.settings,zoneSignals:c.zoneSignals,zoneMinMovePct:c.zoneMinMovePct},
-    currentDayStopPct:c.dailyRealizedLossPct??10,maxTotalMarginPct:c.maxTotalMarginPct,size:c.universeSize}},
+    currentDayStopPct:c.dailyRealizedLossPct??10,maxTotalMarginPct:c.maxTotalMarginPct,size:STUDY_UNIVERSE}},
    onDone:()=>{reportsDirty=true},
   });
   // Replay the cache and public fixed-list archives after both studies. Keep the
