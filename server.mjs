@@ -557,6 +557,14 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    const scanner=scalpGateExec.armed?scalpGateExec:paperScanner;
    if(gateKlineStream?.enabled&&scanner?.universe?.length)gateKlineStream.setContracts(scanner.universe.map(u=>u.symbol));
   }catch{}};
+  // The coins' past candles are read between two scans, not in one (GateKlineStream.warm).
+  setInterval(()=>{
+   const scanner=scalpGateExec.armed?scalpGateExec:paperScanner;
+   if(!gateKlineStream?.enabled||!scanner?.universe?.length)return;
+   void gateKlineStream.warm({symbols:scanner.universe.filter(u=>!u.signalSymbol&&!u.venueOnly).map(u=>u.symbol),
+    read:symbol=>venueQuotes.clients.GATEIO.klines(symbol,'5m',61),
+    busy:()=>Boolean(scalpGateExec.scanning||paperScanner?.scanning||updateGate.updating||updateGate.paused||shuttingDown)}).catch(()=>{});
+  },15_000).unref?.();
   let firstPaperScan=true,firstObservation=true;
   const scanGatePaper=async()=>{
    const now=Date.now(),bucket=Math.floor(now/300000);

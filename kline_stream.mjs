@@ -244,6 +244,8 @@ export class KlineCache{
   e.rows=[...byTime.values()].sort((a,b)=>Number(a[0])-Number(b[0])).slice(-this.maxRows);
   this.#recount(e,interval);this.seeded++;return closed.length;
  }
+ /** Whether closed() would answer; not counted as a hit or a miss. */
+ ready(symbol,interval,count,now=this.now()){return Boolean(this.#lookup(symbol,interval,count,now).rows)}
  /** The last `count` closed candles when they are all here, contiguous, and end with the candle that closed last
   * (now's bucket - 1); else null and the reason is counted (the caller then reads REST). */
  #lookup(symbol,interval,count,now){
