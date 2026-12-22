@@ -54,7 +54,7 @@ export function netLiveHTML(live,{now=Date.now(),scale=null}={}){
  const rows=(live.closed||[]).slice(0,40).map(t=>`<tr><td>${kst(t.closedAt)}</td><td>${esc(t.symbol)}</td><td>${side(t.direction)}</td><td>${px(t.entry)} → ${px(t.exit)}</td><td>${usd(t.notionalUSD)}</td><td>${esc(NET_REASON[t.reason]??t.reason)}</td><td class="${cls(t.netUSD)}">${money(t.netUSD)}</td></tr>`).join('');
  return `<div class="copy-mode live"><span class="copy-chip">급락 그물 · 실계좌</span>
   <div class="copy-switches"><span class="copy-switch">${on?'<b class="copy-state on">● ON</b><button type="button" class="outline-btn small danger-btn" data-net="disarm">중지</button>':'<b class="copy-state off">○ OFF</b><button type="button" class="outline-btn small" data-net="arm">시작</button>'}</span></div>
-  <p class="muted">${sizes} · ${state}${live.error?` · <span class="live-warn-text">확인 필요: ${esc(live.error)}</span>`:''}${live.accountError?` · <span class="live-warn-text">${esc(live.accountError)}</span>`:''}</p>
+  <p class="muted">${sizes} · ${state}${live.late&&now%14400000>60000?` · <span class="live-warn-text">지난 정리 ${esc(live.late)}건을 다시 시도하는 중입니다</span>`:''}${live.error?` · <span class="live-warn-text">확인 필요: ${esc(live.error)}</span>`:''}${live.accountError?` · <span class="live-warn-text">${esc(live.accountError)}</span>`:''}</p>
   ${pos?'<button type="button" class="ghost small" data-net="flatten">지금 전부 정리하고 끄기</button>':''}<span class="copy-msg" data-net-msg></span></div>
  <div class="paper-metrics live-metrics tn-metrics">${tiles(live.stats||{})}
   <div><span>미실현</span><strong class="${cls(live.unrealizedUSD)}">${money(live.unrealizedUSD)}</strong><small>보유 ${esc((live.positions||[]).length)}개</small></div>

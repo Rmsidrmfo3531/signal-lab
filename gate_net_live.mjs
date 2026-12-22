@@ -40,8 +40,8 @@ const refused=e=>/^HTTP_4\d\d$/.test(String(e?.code||''))&&e.code!=='HTTP_408';
 const throttled=e=>e?.code==='HTTP_429'||/TOO_MANY_REQUEST/i.test(String(e?.message||''));
 const missing=e=>e?.code==='HTTP_404'||/ORDER_NOT_FOUND/i.test(String(e?.message||''));
 const tooFar=e=>/DEVIAT|PRICE_TOO|TOO_FAR/i.test(String(e?.message||''));
-/** The venue's own word that there is nothing to reduce. */
-const nothingLeft=e=>refused(e)&&/POSITION_EMPTY|POSITION_NOT_FOUND|INCREASE_POSITION|REDUCE_EXCEED/i.test(String(e?.message||''));
+/** A refusal of the order itself, whatever its wording: not a missing right and not a full queue. */
+const turnedDown=e=>refused(e)&&!throttled(e)&&!['HTTP_401','HTTP_403'].includes(e.code);
 const usd=v=>(v>=0?'+':'−')+'$'+Math.abs(v).toFixed(2);
 
 async function each(list,fn,parallel=PARALLEL){
@@ -144,12 +144,13 @@ export class GateNetLive{
  async flatten({confirm}={}){
   if(confirm!==NET_FLATTEN_CONFIRM)throw err('CONFIRM_REQUIRED','확인 문구가 필요합니다',400);
   // Kept in the file: whatever turns up later from a cancel that is still failing is closed at once too.
-  this.state.flatten=true;for(const l of this.state.lanes)l.closeNow='FLATTEN';
+  this.state.flatten=true;for(const l of this.state.lanes)Object.assign(l,{closeNow:'FLATTEN',retryAt:0});
+  for(const o of this.state.orders)o.retryAt=0;
   let failed=null;
   try{await this.disarm('FLATTEN')}catch(e){failed=e}
   return this.#alone(async()=>{
    try{await this.#closeDue()}catch(e){failed??=e}
-   if(failed)throw err('NET_FLATTEN_PARTIAL',`아직 정리하지 못한 것이 있습니다 (${labelOf(failed)}). 몇 초마다 자동으로 다시 시도합니다`,502);
+   if(failed||this.state.lanes.length)throw err('NET_FLATTEN_PARTIAL',`아직 정리하지 못한 것이 있습니다${failed?` (${labelOf(failed)})`:''}. 몇 초마다 자동으로 다시 시도합니다`,502);
    return this.status();
   });
  }
@@ -230,9 +231,9 @@ export class GateNetLive{
   const names=[...new Set([...lanes,...orders].map(x=>displaySymbol(x.symbol)))];
   this.#say(`⚠️ 지난 4시간봉 정리가 끝나지 않았습니다 · 보유 ${lanes.length}개 · 남은 주문 ${orders.length}개 (${names.slice(0,8).join(', ')}${names.length>8?' …':''})${bad?` · ${labelOf(bad)}`:''}. 계속 다시 시도합니다. Gate에서 직접 확인해 주세요`);
  }
- /** Waits longer after every failure on the same order or position: 3 s, 6 s … at most a minute. */
+ /** Waits longer after every failure on the same order or position: 3 s, 6 s … a minute, and ten minutes after 20 of them. */
  #due(x){return !(this.now()<(x.retryAt??0))}
- #later(x){x.fails=(x.fails??0)+1;x.retryAt=this.now()+Math.min(60_000,3000*2**Math.min(5,x.fails-1))}
+ #later(x){x.fails=(x.fails??0)+1;x.retryAt=this.now()+(x.fails>20?600_000:Math.min(60_000,3000*2**Math.min(5,x.fails-1)))}
  #live(o){return ['PLANNED','WAIT','OPEN','UNKNOWN'].includes(o.st)}
  #lane(o){
   const s=this.state;
@@ -250,6 +251,7 @@ export class GateNetLive{
    l.qty=+(l.qty+more).toPrecision(12);l.cost+=add;
    l.feeIn+=add*o.mult*(num(row.mkfr)??.0002);
    if(!l.keys.includes(o.key))l.keys.push(o.key);
+   l.seenAt=this.now();
    o.filled=filled;o.avg=price;o.filledAt??=this.now();
    this.#event('FILLED',{symbol:o.symbol,side:o.side,key:o.key,price,contracts:more});
    this.fresh=true;
@@ -366,12 +368,14 @@ export class GateNetLive{
   for(const row of open){
    if(!String(row.text||'').startsWith(NET_TEXT))continue;
    const o=this.state.orders.find(x=>x.text===row.text);
-   if(o&&this.#live(o))continue;
+   // The same order twice (sent again after a crash): only the one on record stays.
+   const twin=o&&this.#live(o)&&o.id&&String(row.id_string??row.id)!==o.id;
+   if(o&&this.#live(o)&&!twin)continue;
    this.#event('STRAY_ORDER',{symbol:String(row.contract).replace('_','')});
    let last=row;
    try{last=await this.trade.cancelOrder(String(row.id_string??row.id))}
    catch(e){if(!refused(e))throw e;try{last=await this.trade.getOrder(String(row.id_string??row.id))}catch(x){if(!missing(x))throw x}}
-   if(o)this.#absorb(o,{...last,status:'finished'});
+   if(o&&!twin)this.#absorb(o,{...last,status:'finished'});
    else if(Math.abs(num(last.size)??0)>Math.abs(num(last.left)??0))this.#say(`⚠️ ${displaySymbol(String(row.contract).replace('_',''))} 주문이 기록 없이 일부 체결되어 있습니다. Gate에서 포지션을 확인해 주세요`);
    this.#save();
   }
@@ -381,22 +385,30 @@ export class GateNetLive{
  async #watch(bar){
   const s=this.state,mine=s.orders.filter(o=>o.bar===bar&&this.#live(o)),lanes=s.lanes.filter(l=>l.bar===bar);
   if(!mine.length&&!lanes.length)return;
-  this.fresh=false;let dirty=false;
-  if(s.armed&&!this.halting&&mine.some(o=>o.st==='WAIT')&&this.available()&&(this.near||mine.some(o=>o.st==='WAIT'&&o.later)||this.now()-this.tickersAt>=15_000)){
+  this.fresh=false;let dirty=false,bad=null;
+  // The public prices are only needed for waiting orders: a failed read must not stop the checks below.
+  try{if(s.armed&&!this.halting&&mine.some(o=>o.st==='WAIT')&&this.available()&&(this.near||mine.some(o=>o.st==='WAIT'&&o.later)||this.now()-this.tickersAt>=15_000)){
    this.tickersAt=this.now();this.near=false;
-   const marks=new Map((await this.tickers()).map(t=>[t.contract,pos(t.mark_price)??pos(t.last)]));
+   const marks=new Map((await this.tickers()).map(t=>[t.contract,pos(t.mark_price)??pos(t.last)])),go=[];
    for(const o of mine.filter(o=>o.st==='WAIT')){
     const mark=marks.get(o.contract);if(!mark)continue;
     this.marks.set(o.contract,{mark,at:this.now()});
     // Already past the level: the chance is gone, and a post-only order there would be refused.
     if(o.side>0?mark<=o.price:mark>=o.price){this.#reject(o,'MISSED');dirty=true;continue}
-    if(o.later){o.later=false;await this.#send(o);dirty=true;continue}
+    if(o.later){go.push(o);continue}
     const far=Math.abs(mark-o.price)/mark;
     // Close to the venue's limit: look at every tick from here on, else every 15 s.
     if(far<=o.deviate+.015)this.near=true;
-    if(far<=o.deviate*.95&&!(this.now()-(o.triedAt??0)<10_000)){o.triedAt=this.now();await this.#send(o);dirty=true}
+    if(far<=o.deviate*.95&&!(this.now()-(o.triedAt??0)<10_000)){o.triedAt=this.now();go.push(o)}
    }
-  }
+   if(go.length){
+    // On record as sent before the first one goes out: after a crash they are looked up, never sent again.
+    for(const o of go)o.st='PLANNED';
+    try{this.#write()}catch(e){for(const o of go)o.st='WAIT';this.#save();throw err('NET_SAVE_FAILED','기록 파일을 저장하지 못해 주문하지 않았습니다')}
+    for(const o of go)o.later=false;
+    await each(go,o=>this.#send(o));dirty=true;
+   }
+  }}catch(e){bad=e}
   // The scalp took a coin (or is about to): ours are pulled before they can fill into its position.
   const scalp=this.held(),clash=mine.filter(o=>scalp.has(o.symbol)&&this.#live(o));
   if(clash.length){await this.#cancel(clash,'SCALP_HOLDS');dirty=true}
@@ -417,6 +429,7 @@ export class GateNetLive{
     // read says the same.
     if(l){
      l.short=size<before-1e-9?(l.short??0)+1:0;
+     if(!l.short)l.seenAt=this.now();
      if(l.short>=2){l.short=0;const real=await this.#laneSize(l);if(real<before-1e-9){this.#handClosed(l,before-real);dirty=true}}
     }
    }
@@ -443,6 +456,7 @@ export class GateNetLive{
    const l=s.lanes.filter(x=>x.bar===bar);
    this.#say(`체결 · 보유 ${l.length}개 (${l.slice(0,6).map(x=>`${displaySymbol(x.symbol)} ${x.side>0?'롱':'숏'} $${(x.cost*x.mult).toFixed(0)}`).join(', ')}${l.length>6?' …':''}) · 다음 4시간봉에 정리합니다`);
   }
+  if(bad)throw bad;
  }
  /** An order that is not on the open list: finished, cancelled by hand, or never taken by the venue. */
  async #lookup(o){
@@ -462,9 +476,13 @@ export class GateNetLive{
   o.st='DONE';o.reason??=done?null:'NOT_TAKEN';
  }
  /** What an order did, from the account's own trades (they carry the order text): {size, price} or null. */
- async #traded(contract,text){
-  const rows=await this.trade.myTrades({contract,limit:'100'});
+ async #traded(contract,text){return this.#sum(await this.#trades(contract),text)}
+ async #trades(contract,page=0){
+  const rows=await this.trade.myTrades({contract,limit:'100',...(page?{offset:String(page*100)}:{})});
   if(!Array.isArray(rows))throw err('GATE_TRADES_UNREADABLE','체결 내역을 읽지 못했습니다');
+  return rows;
+ }
+ #sum(rows,text){
   const mine=rows.filter(r=>r?.text===text),size=mine.reduce((a,r)=>a+Math.abs(num(r.size)??0),0);
   return size>0?{size,price:mine.reduce((a,r)=>a+Math.abs(num(r.size)??0)*num(r.price),0)/size}:null;
  }
@@ -490,15 +508,23 @@ export class GateNetLive{
   // Coins that hold something first, so nothing keeps filling while it is being closed.
   const holds=new Set(s.lanes.map(l=>l.contract));
   let failed=null;
-  // An entry that got no answer and was given up may still have arrived and filled later: one more look before it is forgotten.
-  for(const o of s.orders.filter(o=>o.bar<bar&&o.reason==='NOT_TAKEN'&&!o.seen))try{
-   const did=await this.#traded(o.contract,o.text);o.seen=true;
-   if(did)this.#absorb(o,{size:o.size,left:Math.max(0,o.size-did.size),status:'finished',fill_price:did.price});
-  }catch(e){failed??=e}
   for(const list of [old.filter(o=>holds.has(o.contract)),old.filter(o=>!holds.has(o.contract))]){
    try{await this.#cancel(list)}catch(e){failed??=e}
    this.#save();
    try{await this.#closeDue(bar)}catch(e){failed??=e}
+  }
+  // Last, so it never holds up an exit: an entry that got no answer and was given up may still have arrived and filled later.
+  // One read a coin; the first failure ends the round.
+  const lost=s.orders.filter(o=>o.bar<bar&&o.reason==='NOT_TAKEN'&&!o.seen&&this.#due(o));
+  for(const contract of new Set(lost.map(o=>o.contract))){
+   const list=lost.filter(o=>o.contract===contract);
+   try{
+    const rows=await this.#trades(contract);
+    for(const o of list){
+     const did=this.#sum(rows,o.text);o.seen=true;
+     if(did)this.#absorb(o,{size:o.size,left:Math.max(0,o.size-did.size),status:'finished',fill_price:did.price});
+    }
+   }catch(e){failed??=e;for(const o of lost)if(!o.seen)this.#later(o);break}
   }
   s.orders=s.orders.filter(o=>o.bar>=bar||this.#live(o)||o.reason==='NOT_TAKEN'&&!o.seen);
   this.#save();
@@ -564,25 +590,52 @@ export class GateNetLive{
    size=await this.#laneSize(l);
   }
   for(let i=0;i<4&&!l.done;i++){
-   const left=+(l.qty-l.out).toPrecision(12);
+   let left=+(l.qty-l.out).toPrecision(12);
    if(size<left-1e-9)size=await this.#laneSize(l);
-   // Even when the coin's own read says nothing is there, the venue gets the last word: a reduce-only order cannot open
-   // anything, and only its refusal closes the record without a sale.
-   const qty=size>1e-9?Math.min(left,size):left;
-   l.exitText=`${NET_TEXT}x${(l.bar/NET_BAR).toString(36)}-${(this.state.seq++).toString(36)}`;l.exitAt=this.now();l.exitFrom=size;l.exitSize=qty;this.#save();
-   let row;
-   try{row=await this.trade.placeOrder({contract:l.contract,size:-l.side*qty,price:'0',tif:'ioc',reduce_only:true,text:l.exitText})}
-   catch(e){
-    if(refused(e))l.exitText=null;
-    if(nothingLeft(e)&&!(size>1e-9)){this.#handClosed(l,left);return}
-    if(throttled(e)&&i<3){await this.sleep(1000);continue}
-    throw e;
+   // More there than its own, or not watched for a while (the server was down): what is there now may be someone else's.
+   if(i===0&&size>1e-9&&(size>left+1e-9||!(this.now()-(l.seenAt??0)<120_000))){
+    const own=await this.#stillOwn(l,size,left);
+    if(own<left-1e-9){this.#handClosed(l,left-own);if(l.done)return;left=own}
    }
-   const out=this.#exitFilled(l,row);l.exitText=null;
+   // Even when the coin's own read says nothing is there, one reduce-only order asks the venue itself: it cannot open anything.
+   const there=size>1e-9,qty=there?Math.min(left,size):left;
+   l.exitText=`${NET_TEXT}x${(l.bar/NET_BAR).toString(36)}-${(this.state.seq++).toString(36)}`;l.exitAt=this.now();l.exitFrom=size;l.exitSize=qty;this.#save();
+   let out=0;
+   try{
+    const row=await this.trade.placeOrder({contract:l.contract,size:-l.side*qty,price:'0',tif:'ioc',reduce_only:true,text:l.exitText});
+    out=this.#exitFilled(l,row);l.exitText=null;
+   }catch(e){
+    if(refused(e))l.exitText=null;
+    if(throttled(e)&&i<3){await this.sleep(1000);continue}
+    if(there||!turnedDown(e))throw e;
+   }
+   if(l.done)return;
+   // Nothing there before, nothing sold, nothing there after: it was closed by hand. Whatever words the venue used.
+   if(!there&&!(out>0)&&!(await this.#laneSize(l)>1e-9)){this.#handClosed(l,left);return}
    size=+Math.max(0,size-out).toPrecision(12);
-   if(!l.done)await this.sleep(400);
+   await this.sleep(400);
   }
   if(!l.done)throw err('NET_EXIT_PARTIAL','정리 주문이 일부만 체결되었습니다');
+ }
+ /** How much of a position is still its own, from the account's trades: the lowest size it has been at since its last own
+  * fill. A position closed by hand and opened again belongs to the user, however large it is now. */
+ async #stillOwn(l,size,left){
+  const entry=`${NET_TEXT}${(l.bar/NET_BAR).toString(36)}-`;
+  let now=size,low=size;
+  for(let page=0;page<5;page++){
+   const rows=(await this.#trades(l.contract,page)).toSorted((a,b)=>(num(b.create_time)??0)-(num(a.create_time)??0));
+   for(const r of rows){
+    if(String(r.text||'').startsWith(entry)&&num(r.size)*l.side>0)return Math.min(left,Math.max(0,low));
+    if((num(r.create_time)??Infinity)*1000<l.openedAt-NET_BAR)return Math.min(left,Math.max(0,low));
+    const n=num(r.size)??0,closed=num(r.close_size),same=n*l.side>0;
+    // The part of this trade that touched this side of the coin (close_size: what it closed on the other).
+    if(same)now-=Math.abs(n)-(closed===null?0:Math.min(Math.abs(n),Math.abs(closed)));
+    else now+=closed===null?Math.abs(n):Math.min(Math.abs(n),Math.abs(closed));
+    now=+now.toPrecision(12);low=Math.min(low,now);
+   }
+   if(rows.length<100)return Math.min(left,Math.max(0,low));
+  }
+  throw err('GATE_TRADES_UNREADABLE','체결 내역이 너무 많아 자기 수량을 확인하지 못했습니다');
  }
  #exitFilled(l,row){
   const size=Math.abs(num(row?.size)??NaN),left=Math.abs(num(row?.left)??NaN);
@@ -647,7 +700,8 @@ export class GateNetLive{
     unrealized:mark?r4(l.side*(mark-entry)*qty*l.mult):null,closeAt:l.bar+NET_BAR};
   });
   const base=s.baseUSD??this.funds?.equity??0;
-  return {ok:true,armed:s.armed,scale:s.scale,scales:NET_SCALES,armedAt:s.armedAt,baseUSD:s.baseUSD,stop:s.stop,
+  const late=s.lanes.filter(l=>l.bar<bar||l.closeNow).length+s.orders.filter(o=>o.bar<bar&&this.#live(o)).length;
+  return {ok:true,armed:s.armed,late,scale:s.scale,scales:NET_SCALES,armedAt:s.armedAt,baseUSD:s.baseUSD,stop:s.stop,
    stopLimitUSD:base>0?r4(base*s.scale*NET_STOP_PCT/100):null,stopPct:NET_STOP_PCT,realizedSinceArm:s.realizedSinceArm,
    slotUSD:s.round?.slotUSD??null,equityUSD:this.funds?.equity??null,nextAt:bar+NET_BAR,
    round:s.round?{t:s.round.t,blocked:s.round.blocked??null,laidMs:s.round.doneAt?s.round.doneAt-s.round.t:null}:null,

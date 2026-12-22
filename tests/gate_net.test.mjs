@@ -78,19 +78,23 @@ test('paper: 40 coins once a month, a crash bar fills three buys and the next op
 
 // ---- the real account ----------------------------------------------------------------
 function venue({deviate=null,mode='dual'}={}){
- const v={orders:new Map(),pos:new Map(),sent:[],log:[],id:1,mark:new Map(),equity:6000,available:6000,fail:null,foreignOrders:[],triggers:[]};
+ const v={orders:new Map(),pos:new Map(),sent:[],log:[],id:1,mark:new Map(),equity:6000,available:6000,fail:null,foreignOrders:[],triggers:[],tape:[],sec:T0/1000};
+ // The account's trades, newest first, as Gate.io states them (close_size: what the trade closed).
+ const tape=(contract,size,close,price,text)=>v.tape.unshift({contract,size,close_size:close,price:String(price),text,create_time:v.sec+=.001});
+ /** A trade by hand on one side of a coin: n > 0 adds, n < 0 closes. */
+ v.hand=(contract,side,n)=>{const k=contract+(side>0?'|1':'|-1');v.pos.set(k,(v.pos.get(k)??0)+n);tape(contract,side*n,n<0?side*n:0,100,'web')};
  const http=(code,message)=>Object.assign(Error(message),{code});
  const out=o=>({id:o.id,contract:o.contract,size:o.size,left:o.left,price:o.price,text:o.text,status:o.status,finish_as:o.finish,fill_price:String(o.fill??0),mkfr:'0.0002',tkfr:'0.0005'});
  const key=(c,s)=>c+(s>0?'|1':'|-1');
  v.fill=(text,contracts,price)=>{const o=[...v.orders.values()].find(o=>o.text===text);const n=contracts??Math.abs(o.left);o.left-=Math.sign(o.size)*n;o.fill=price??Number(o.price);
-  if(!o.left){o.status='finished';o.finish='filled'}v.pos.set(key(o.contract,o.size),(v.pos.get(key(o.contract,o.size))??0)+n)};
+  if(!o.left){o.status='finished';o.finish='filled'}v.pos.set(key(o.contract,o.size),(v.pos.get(key(o.contract,o.size))??0)+n);tape(o.contract,Math.sign(o.size)*n,0,o.fill,o.text)};
  const find=id=>[...v.orders.values()].find(o=>o.id===String(id)||o.text===String(id));
  v.trade={
   account:async()=>({total:String(v.equity),available:String(v.available),position_mode:mode,in_dual_mode:mode==='dual'}),
   positions:async()=>[...v.pos].filter(([,n])=>n>0).map(([k,n])=>{const [contract,s]=k.split('|');return {contract,size:Number(s)*n,mode:s==='1'?'dual_long':'dual_short',leverage:'0',cross_leverage_limit:'10',mark_price:String(v.mark.get(contract)??100)}}),
   dualPositions:async c=>[1,-1].map(s=>({contract:c,size:s*(v.pos.get(key(c,s))??0),mode:s>0?'dual_long':'dual_short'})),
   openOrders:async c=>[...[...v.orders.values()].filter(o=>o.status==='open').map(out),...v.foreignOrders].filter(o=>!c||o.contract===c),
-  openTriggers:async()=>v.triggers,myTrades:async()=>v.trades??[...v.orders.values()].filter(o=>o.left!==o.size).map(o=>({contract:o.contract,text:o.text,size:Math.abs(o.size-o.left),price:String(o.fill)})),
+  openTriggers:async()=>v.triggers,myTrades:async q=>v.trades??v.tape.filter(t=>t.contract===q.contract).slice(Number(q.offset||0),Number(q.offset||0)+100),
   setDualCrossLeverage:async(c,l)=>{v.log.push('lev '+c);return [{leverage:'0',cross_leverage_limit:String(l)},{leverage:'0',cross_leverage_limit:String(l)}]},
   placeOrder:async(b,{beforeSend}={})=>{
    const stop=beforeSend?.();if(stop)throw Object.assign(Error(stop),{code:'ENTRY_NOT_SENT'});
@@ -98,8 +102,10 @@ function venue({deviate=null,mode='dual'}={}){
    if(v.fail){const e=v.fail(b);if(e)throw e}
    const mark=v.mark.get(b.contract)??100;
    if(b.reduce_only){
-    const k=key(b.contract,-b.size),have=v.pos.get(k)??0;if(!have)throw http('HTTP_400','POSITION_EMPTY');
-    const n=Math.min(have,Math.abs(b.size),v.thin??Infinity);v.pos.set(k,have-n);
+    const k=key(b.contract,-b.size),have=v.pos.get(k)??0;
+    if(!have&&v.empty==='ZERO_FILL'){const o={id:String(v.id++),...b,left:b.size,status:'finished',finish:'reduce_only'};v.orders.set(o.id,o);return out(o)}
+    if(!have)throw http('HTTP_400',v.empty??'POSITION_EMPTY');
+    const n=Math.min(have,Math.abs(b.size),v.thin??Infinity);v.pos.set(k,have-n);tape(b.contract,Math.sign(b.size)*n,Math.sign(b.size)*n,mark,b.text);
     const o={id:String(v.id++),...b,left:b.size-Math.sign(b.size)*n,status:'finished',finish:'ioc',fill:mark};v.orders.set(o.id,o);return out(o);
    }
    if(deviate&&Math.abs(Number(b.price)-mark)/mark>deviate)throw http('HTTP_400','PRICE_TOO_DEVIATED');
@@ -393,4 +399,46 @@ test('review L1, L2, L3, L7: loss limit after funding, tagging by size, the rest
  const u=venue(),z=runner(u);let late=null;const p3=u.trade.placeOrder;u.trade.placeOrder=async(b,o)=>{if(b.price==='92'&&b.contract==='A_USDT'&&!late){late=()=>p3(b);throw Object.assign(Error('timeout'),{code:'NETWORK_UNREACHABLE'})}return p3(b,o)};
  await start(z);await go(z,T0+40_000);assert.equal(z.r.status().orders.unknown,0);await late();u.fill(order(u,92)[0].text);
  await go(z,T0+BAR+1000);await go(z,T0+BAR+5000);assert.equal(u.pos.get('A_USDT|1'),0);
+});
+
+test('second review H1: closed by hand while the server was down — one order at most, and a later manual position is never sold',async()=>{
+ for(const empty of ['ZERO_FILL','REDUCE_ONLY_FAIL','POSITION_EMPTY']){
+  const v=venue(),x=runner(v);v.empty=empty;await start(x);v.fill(order(v,92)[0].text);await go(x,T0+20_000);
+  v.hand('A_USDT',1,-22);const y=runner(v,{dir:x.dir,clock:{now:T0+BAR+600_000}}),sent=()=>v.sent.filter(o=>o.reduce_only).length;
+  await y.r.tick();assert.equal(y.r.status().closed[0]?.reason,'BY_HAND',empty);assert.ok(sent()<=1);
+  v.hand('A_USDT',1,100);for(let i=1;i<30;i++)await go(y,T0+BAR+600_000+i*60_000);
+  assert.equal(v.pos.get('A_USDT|1'),100,empty);assert.ok(sent()<=1);
+ }
+ // closed and opened again, larger, before the restart: not one order
+ const v=venue(),x=runner(v);await start(x);v.fill(order(v,92)[0].text);await go(x,T0+20_000);v.hand('A_USDT',1,-22);v.hand('A_USDT',1,100);
+ const y=runner(v,{dir:x.dir,clock:{now:T0+BAR+600_000}});await y.r.tick();
+ assert.equal(v.pos.get('A_USDT|1'),100);assert.equal(v.sent.filter(o=>o.reduce_only).length,0);assert.equal(y.r.status().positions.length,0);
+ // part of it closed, then more added: only the part that was never closed is its own; a short on the same coin does not count
+ const w=venue(),z=runner(w);await start(z);w.fill(order(w,92)[0].text);await go(z,T0+20_000);w.hand('A_USDT',1,-10);w.hand('A_USDT',1,50);w.hand('A_USDT',-1,40);w.hand('A_USDT',-1,-40);
+ const q=runner(w,{dir:z.dir,clock:{now:T0+BAR+600_000}});await q.r.tick();assert.equal(w.pos.get('A_USDT|1'),50);assert.equal(w.sent.at(-1).size,-12);
+});
+test('second review M1, L1, L2: exits come before the search for lost entries; flatten does not wait; prices down, watch on',async()=>{
+ const v=venue(),x=runner(v);const place=v.trade.placeOrder;
+ v.trade.placeOrder=async(b,o)=>{if(b.contract==='B_USDT'&&!b.reduce_only)throw Object.assign(Error('timeout'),{code:'NETWORK_UNREACHABLE'});return place(b,o)};
+ await start(x);v.fill(order(v,92)[0].text);await go(x,T0+40_000);
+ const log=[],trades=v.trade.myTrades;v.trade.myTrades=async q=>{log.push('trades '+q.contract);if(q.contract==='B_USDT')throw Object.assign(Error('timeout'),{code:'NETWORK_UNREACHABLE'});return trades(q)};
+ const p2=v.trade.placeOrder;v.trade.placeOrder=async(b,o)=>{if(b.reduce_only)log.push('exit');return p2(b,o)};
+ await go(x,T0+BAR+1000);assert.equal(log.indexOf('exit')<log.indexOf('trades B_USDT'),true,log.join());assert.equal(log.filter(l=>l==='trades B_USDT').length,1,'one read for all six');
+ await go(x,T0+BAR+2000);assert.equal(log.filter(l=>l==='trades B_USDT').length,1,'and a pause after a failure');
+ const w=venue(),y=runner(w);await start(y);w.fill(order(w,92)[0].text);await go(y,T0+20_000);y.r.state.lanes[0].retryAt=T0+9e6;
+ await y.r.flatten({confirm:'GATE_NET_FLATTEN'});assert.equal(w.pos.get('A_USDT|1'),0);
+ const u=venue(),z=runner(u);await start(z);const o=z.r.state.orders.find(o=>o.symbol==='BUSDT');o.st='WAIT';o.later=true;z.r.tickers=async()=>{throw Object.assign(Error('down'),{code:'HTTP_503'})};
+ u.hand('A_USDT',1,50);assert.equal(await go(z,T0+20_000),false);assert.equal(z.r.status().orders.list.some(o=>o.symbol==='AUSDT'),false);
+});
+test('second review M2: orders laid after an update are on record before they are sent, so a crash never sends them twice',async()=>{
+ const v=venue(),x=runner(v);let ok=true;x.r.available=()=>ok;const place=v.trade.placeOrder;
+ v.trade.placeOrder=async(b,o)=>{const r=await place(b,o);if(v.sent.length>=2)ok=false;return r};
+ await start(x);v.trade.placeOrder=place;ok=true;
+ const file=path.join(x.dir,'gate-net-live.json');let atSend=null;v.trade.placeOrder=async(b,o)=>{atSend??=fs.readFileSync(file,'utf8');return place(b,o)};
+ await go(x,T0+10_000);v.trade.placeOrder=place;assert.equal(x.r.status().orders.open,12);
+ fs.writeFileSync(file,atSend);// killed while sending
+ const y=runner(v,{dir:x.dir,clock:{now:T0+60_000}});await y.r.tick();await go(y,T0+100_000);
+ assert.equal([...v.orders.values()].filter(o=>o.status==='open').length,12);assert.equal(new Set([...v.orders.values()].map(o=>o.text)).size,12);
+ // should the venue ever hold the same text twice, the one not on record goes
+ const o=order(v,92)[0];v.orders.set('999',{...o,id:'999'});await go(y,T0+140_000);assert.equal(v.orders.get('999').status,'finished');assert.equal(o.status,'open');
 });
