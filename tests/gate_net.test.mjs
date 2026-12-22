@@ -240,6 +240,18 @@ test('a coin the scalp has when the bar is laid: laid once it is left, within th
  assert.equal(resting(u,'B_USDT').length,6);assert.equal(resting(u).length,6);
 });
 
+test('a bar passed over for lack of margin stays without orders; a late coin that does not fit is left out alone',async()=>{
+ const held=new Set(['AUSDT']),v=venue(),x=runner(v,{held});v.available=1;await x.r.arm({scale:1,confirm:'GATE_NET_ARM'});
+ x.clock.now=T0+3000;x.r.onRound(roundOf(T0,['AUSDT','BUSDT']));await x.r.tick();assert.equal(v.sent.length,0);assert.equal(x.r.state.round.blocked,'MARGIN');
+ // The scalp leaves A, the margin is there again, and the round is handed over once more.
+ held.clear();v.available=6000;await go(x,T0+6000);x.r.onRound(roundOf(T0,['AUSDT','BUSDT']));await go(x,T0+9000);await go(x,T0+12_000);
+ assert.equal(v.sent.length,0);assert.equal(x.said.filter(t=>/주문하지 않았습니다/.test(t)).length,1);
+ const late=new Set(['AUSDT']),w=venue(),y=runner(w,{held:late});await start(y);assert.equal(w.sent.length,6);
+ late.clear();w.available=1;await go(y,T0+6000);await go(y,T0+9000);
+ assert.equal(w.sent.length,6);assert.equal(y.r.state.round.blocked,undefined);assert.deepEqual(y.r.status().skipped,[{symbol:'AUSDT',reason:'MARGIN'}]);assert.equal(y.said.filter(t=>/주문하지 않았습니다/.test(t)).length,0);
+ assert.equal(y.r.status().orders.open,6);
+});
+
 test('a manual position added on top of a fill: only its own size is closed',async()=>{
  const v=venue(),x=runner(v);await start(x);
  v.fill(order(v,92)[0].text);await go(x,T0+20_000);

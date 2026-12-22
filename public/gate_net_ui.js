@@ -13,7 +13,7 @@ const left=ms=>{const m=Math.max(0,Math.round(ms/60000));return m>=60?`${Math.fl
 
 export const NET_BADGE='<span class="vp-badge net" title="4시간봉마다 급락·급등 자리에 지정가를 미리 걸고, 체결되면 다음 4시간봉 시작에 정리 (단타와 별개)">급락 그물</span>';
 export const NET_REASON={NEXT_OPEN:'4시간봉 마감 정리',FLATTEN:'직접 전부 정리',BY_HAND:'Gate에서 직접 청산'};
-const SKIP={OTHER_POSITION:'다른 포지션·주문 있음',SCALP_HOLDS:'단타 보유 중',MIN_ORDER:'최소 주문금액이 더 큼',NOT_TRADABLE:'거래 불가',MARGIN_SETUP:'교차 마진 설정 실패',UNSETTLED:'지난 봉 정리 중'};
+const SKIP={OTHER_POSITION:'다른 포지션·주문 있음',SCALP_HOLDS:'단타 보유 중',MARGIN:'증거금 부족',MIN_ORDER:'최소 주문금액이 더 큼',NOT_TRADABLE:'거래 불가',MARGIN_SETUP:'교차 마진 설정 실패',UNSETTLED:'지난 봉 정리 중'};
 const REJECT={PRICE_DEVIATE:'가격이 멀어 거래소가 거절 (가까워지면 다시 주문)',POST_ONLY:'이미 지나간 가격',MISSED:'주문 전에 가격이 지나감'};
 const SCALE_KO={.25:'1/4 크기',.5:'1/2 크기',1:'1배 크기'};
 const count=(list,key)=>Object.entries(list.reduce((o,x)=>(o[x[key]]=(o[x[key]]??0)+1,o),{}));

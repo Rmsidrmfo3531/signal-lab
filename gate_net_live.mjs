@@ -292,6 +292,8 @@ export class GateNetLive{
  async #place(bar){
   const s=this.state,round=this.pending;
   if(!s.armed||s.stop||round.t!==bar||bar<=s.placedBar&&s.round?.t!==bar||this.now()-bar>PLACE_WINDOW){this.pending=null;return}
+  // A bar that was passed over (too little margin, nothing could be saved) stays without orders: no coin is laid late in it.
+  if(s.round?.t===bar&&s.round.blocked){this.pending=this.again=null;return}
   if(!this.available())return;
   if(this.#lossStop())return;
   const contracts=await this.contracts();
@@ -347,6 +349,11 @@ export class GateNetLive{
   for(const p of plans)if(p.fail)skip(p.symbol,'MARGIN_SETUP');
   const ready=plans.filter(p=>!p.fail),orders=ready.flatMap(p=>p.list);
   const need=ready.reduce((a,p)=>a+p.list.reduce((x,o)=>x+o.size*o.mult*o.price,0)/Math.max(1,p.lev),0);
+  if(need>account.available*.5&&!first){
+   // Coins that came late (the scalp had them, their candle was late): only these are left out, the bar's other orders rest.
+   for(const p of ready)skip(p.symbol,'MARGIN');
+   this.pending=null;this.#event('SKIPPED_COINS',{reason:'MARGIN',symbol:ready.map(p=>p.symbol).join(','),needUSD:r4(need),availableUSD:r4(account.available)});this.#save();return;
+  }
   if(need>account.available*.5){
    s.round.blocked='MARGIN';s.placedBar=bar;this.pending=null;
    this.#event('SKIPPED_BAR',{reason:'MARGIN',needUSD:r4(need),availableUSD:r4(account.available)});this.#save();
