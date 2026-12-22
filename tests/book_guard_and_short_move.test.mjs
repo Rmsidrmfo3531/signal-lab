@@ -72,7 +72,7 @@ function makeVenue(startMark = PX) {
  return {st, client};
 }
 
-function makeLiveExec({v, bookOf, now = () => T0, env = {}} = {}) {
+function makeLiveExec({v, bookOf, now = () => T0, env = {}, priceOf = null} = {}) {
  const config = scalpLiveExecConfig({
   SCALP_LIVE_MODE: 'LIVE',
   SCALP_LIVE_CONFIRM: SCALP_LIVE_CONFIRM_TOKEN,
@@ -91,7 +91,7 @@ function makeLiveExec({v, bookOf, now = () => T0, env = {}} = {}) {
   tickers: async () => [{symbol: 'SOL-USDT', lastPrice: String(v.st.mark), quoteVolume: '50000000'}],
   tickersFresh: async () => [{symbol: 'SOL-USDT', lastPrice: String(v.st.mark), quoteVolume: '50000000'}],
   candles: async () => crash(),
-  priceOf: async () => v.st.mark,
+  priceOf: priceOf ?? (async () => v.st.mark),
   markOf: async () => v.st.mark,
   bookOf,
   balance: async () => ({equity: 2000, available: 1600}),
@@ -287,5 +287,35 @@ test('DailyBacktestScheduler separates ① current, ② confirmed <3.5% short, �
   assert.ok(Number.isFinite(byKey[key].maxLossUSD));
   assert.ok(Number.isFinite(byKey[key].maxDrawdownUSD));
   assert.ok(Number.isFinite(byKey[key].netUSD));
+ }
+});
+
+test('price read timeout: the spread check book mid stands in; no fresh book still skips', async () => {
+ // 1. priceOf gives nothing (timed out) but the spread check reads a fresh book -> enters at that mid
+ {
+  const v = makeVenue(PX);
+  const ex = makeLiveExec({v, priceOf: async () => null, bookOf: async () => ({ok: true, bid: PX - 0.01, ask: PX + 0.01})});
+  await ex.scanDue();
+  assert.equal(ex.store.open.length, 1, 'entry should go ahead on the book mid');
+  assert.ok(!ex.store.skips.some(e => e.reason === 'PRICE_UNAVAILABLE'));
+  const rec = (ex.signalsMem || []).find(e => e.symbol === 'SOLUSDT' && e.plan);
+  assert.ok(rec, 'signal record with plan'); assert.equal(rec.plan.priceSource, 'BOOK_MID');
+ }
+ // 2. priceOf gives nothing and no valid book -> still skipped (BOOK_UNAVAILABLE first), no order
+ {
+  const v = makeVenue(PX);
+  const ex = makeLiveExec({v, priceOf: async () => null, bookOf: async () => null});
+  await ex.scanDue();
+  assert.equal(ex.store.open.length, 0);
+  assert.ok(ex.store.skips.some(e => e.reason === 'BOOK_UNAVAILABLE'));
+ }
+ // 3. priceOf works -> priceSource not set (unchanged path)
+ {
+  const v = makeVenue(PX);
+  const ex = makeLiveExec({v, bookOf: async () => ({ok: true, bid: PX - 0.01, ask: PX + 0.01})});
+  await ex.scanDue();
+  assert.equal(ex.store.open.length, 1);
+  const rec = (ex.signalsMem || []).find(e => e.symbol === 'SOLUSDT' && e.plan);
+  assert.ok(rec, 'signal record with plan'); assert.equal(rec.plan.priceSource, undefined);
  }
 });
