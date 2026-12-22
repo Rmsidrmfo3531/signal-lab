@@ -98,4 +98,4 @@ export function netContracts({notional,price,multiplier,step=1,min=1}){
  return size>=min&&size>0?size:0;
 }
 /** Whether the real account takes this coin of a round: among the first liveN, and moving enough. Unknown is no. */
-export const netPicked=c=>(c.rank??1)<=NET_RULES.liveN&&c.atr/c.open>=NET_RULES.liveMinAtr;
+export const netPicked=c=>(c.rank??1)<=NET_RULES.liveN&&c.open>0&&c.atr/c.open>=NET_RULES.liveMinAtr;

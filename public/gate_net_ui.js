@@ -85,7 +85,7 @@ export const netPick={scale:null};
 /** Asks, then turns it on / off / flat. Returns null when done, 'CANCELLED', or what went wrong in words. */
 export async function netAction(action,live){
  const size=netPick.scale??live?.scale??.25,eq=live?.equityUSD??live?.baseUSD,pct=live?.stopPct??8;
- const ask={arm:`【급락 그물】을 ${SCALE_KO[size]}로 켤까요? (실계좌)\n· 다음 4시간봉부터 Gate.io 실계좌에 지정가 주문이 나갑니다 (거래대금 상위 ${live?.coins??40}개 중 평소 4시간 변동폭 ${live?.minAtrPct??4}% 이상인 종목만 × 6개)\n· 체결되면 손절 없이 다음 4시간봉 시작에 정리합니다\n· 켠 뒤 실현 손실이 계좌의 ${(size*pct).toFixed(0)}%${fin(eq)?`(약 $${(eq*size*pct/100).toFixed(0)})`:''}에 닿으면 스스로 꺼집니다\n· 폭락 때는 여러 개가 한꺼번에 체결됩니다. 과거 최악의 4시간이면 정리 전 평가손실이 계좌의 약 ${Math.round(size*(live?.worstBarPct??7.5))}%${fin(eq)?`(약 $${(eq*size*(live?.worstBarPct??7.5)/100).toFixed(0)})`:''}까지 갑니다`,
+ const ask={arm:`【급락 그물】을 ${SCALE_KO[size]}로 켤까요? (실계좌)\n· 다음 4시간봉부터 Gate.io 실계좌에 지정가 주문이 나갑니다 (거래대금 상위 ${live?.coins??40}개 중 평소 4시간 변동폭 ${live?.minAtrPct??4}% 이상인 종목만 × 6개)\n· 체결되면 손절 없이 다음 4시간봉 시작에 정리합니다\n· 켠 뒤 실현 손실이 계좌의 ${(size*pct).toFixed(0)}%${fin(eq)?`(약 $${(eq*size*pct/100).toFixed(0)})`:''}에 닿으면 스스로 꺼집니다\n· 폭락 때는 여러 개가 한꺼번에 체결됩니다. 과거 최악의 4시간이면 정리 전 평가손실이 계좌의 약 ${Math.round(size*(live?.worstBarPct??7.5))}%${fin(eq)?`(약 $${(eq*size*(live?.worstBarPct??7.5)/100).toFixed(0)})`:''}까지 갔고, 움직임이 큰 시기라 종목이 많이 골라지면 약 ${Math.round(size*(live?.worstAllPct??22))}%${fin(eq)?`(약 $${(eq*size*(live?.worstAllPct??22)/100).toFixed(0)})`:''}까지 갈 수 있습니다`,
   disarm:'【급락 그물】을 끌까요?\n· 걸어 둔 주문을 모두 취소합니다\n· 이미 체결된 포지션은 다음 4시간봉 시작에 정리합니다',
   flatten:'【급락 그물】을 끄고, 급락 그물 포지션을 지금 시장가로 모두 정리할까요?'}[action];
  if(!confirm(ask))return 'CANCELLED';

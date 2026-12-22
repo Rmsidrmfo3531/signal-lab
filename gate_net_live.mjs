@@ -26,8 +26,8 @@ export const NET_ARM_CONFIRM='GATE_NET_ARM',NET_FLATTEN_CONFIRM='GATE_NET_FLATTE
  * taken out for 100 coins, where the worst 4 hours on record would have been -52 % of the account. Above 1 needs Sung's word. */
 export const NET_SCALES=Object.freeze([.25,.5,1]);
 /** The worst unrealized loss of one 4H bar in the study (2021-01 to 2026-11, the picked coins; 2022-11-13) at size 1, in % of the
- * account. All 40 coins: 22 (2025-10-11). */
-export const NET_WORST_BAR_PCT=7.5;
+ * account. NET_WORST_ALL_PCT: with all 40 coins laid (2025-10-11) — in a lively market nearly all of them can be picked. */
+export const NET_WORST_BAR_PCT=7.5,NET_WORST_ALL_PCT=22;
 /** Realized loss since it was turned on, in % of the account x size, that turns it off. */
 export const NET_STOP_PCT=8;
 const PLACE_WINDOW=20*60_000,PARALLEL=4,LEVERAGE=10,MIN_LEVERAGE=5,MAX_CLOSED=2000,DEVIATE_MEMORY=7*86_400_000,BACK_LAST=5*60_000;
@@ -109,7 +109,7 @@ export class GateNetLive{
   if(!s.armed||coins===NET_RULES.liveN&&scale===s.scale&&!pick)return;
   s.coins=NET_RULES.liveN;s.toldScale=s.scale;s.minAtr=this.minAtr;this.#event('CHANGED',{coins:s.coins,scale:s.scale,minAtr:s.minAtr});this.#save();
   const what=[coins!==s.coins&&`종목 ${coins}개 → ${s.coins}개`,pick&&`평소 4시간 변동폭이 ${+(100*s.minAtr).toFixed(1)}% 이상인 종목만`,scale!==s.scale&&`주문 크기 ${scale}배 → ${s.scale}배`].filter(Boolean).join(' · ');
-  this.#say(`${what} · 다음 4시간봉부터 적용합니다. 과거 최악의 4시간이면 정리 전 평가손실이 계좌의 약 ${Math.round(NET_WORST_BAR_PCT*s.scale)}%입니다`);
+  this.#say(`${what} · 다음 4시간봉부터 적용합니다. 과거 최악의 4시간이면 정리 전 평가손실이 계좌의 약 ${Math.round(NET_WORST_BAR_PCT*s.scale)}%, 움직임이 큰 시기라 종목이 많이 골라지면 약 ${Math.round(NET_WORST_ALL_PCT*s.scale)}%까지입니다`);
  }
  #event(type,detail={}){this.state.events.push({at:this.now(),type,...detail});this.log('[GATE_NET]',type,detail.symbol??detail.reason??'')}
  #say(text){if(this.notify)try{void Promise.resolve(this.notify('🕸 [급락 그물 · 실계좌] '+text)).catch(()=>{})}catch{}}
@@ -318,10 +318,10 @@ export class GateNetLive{
   for(const c of round.coins){
    if(!c.levels?.length||s.round.symbols.includes(c.symbol))continue;
    s.skipped=s.skipped.filter(k=>k.symbol!==c.symbol);
+   // Only coins that usually move enough: on the calm ones the costs take what the orders bring (research/net_pick.md).
+   if(this.minAtr>0&&!(c.open>0&&c.atr/c.open>=this.minAtr)){s.round.symbols.push(c.symbol);skip(c.symbol,'CALM');continue}
    if(scalp.has(c.symbol)){skip(c.symbol,'SCALP_HOLDS');this.again=round;continue}
    s.round.symbols.push(c.symbol);
-   // Only coins that usually move enough: on the calm ones the costs take what the orders bring (research/net_pick.md).
-   if(this.minAtr>0&&!(c.atr/c.open>=this.minAtr)){skip(c.symbol,'CALM');continue}
    const k=contracts.get(c.symbol),gate=gateOf(c.symbol);
    if(!k||k.tradable!==true||!pos(k.contractSizeBase)||!pos(k.tickSize)){skip(c.symbol,'NOT_TRADABLE');continue}
    if(unsettled.has(gate)){skip(c.symbol,'UNSETTLED');continue}
@@ -794,7 +794,7 @@ export class GateNetLive{
   });
   const base=s.baseUSD??this.funds?.equity??0;
   const late=s.lanes.filter(l=>l.bar<bar||l.closeNow).length+s.orders.filter(o=>o.bar<bar&&this.#live(o)).length;
-  return {ok:true,armed:s.armed,late,scale:s.scale,scales:this.scales,coins:NET_RULES.liveN,minAtrPct:+(100*this.minAtr).toFixed(1),worstBarPct:NET_WORST_BAR_PCT,armedAt:s.armedAt,baseUSD:s.baseUSD,stop:s.stop,
+  return {ok:true,armed:s.armed,late,scale:s.scale,scales:this.scales,coins:NET_RULES.liveN,minAtrPct:+(100*this.minAtr).toFixed(1),worstBarPct:NET_WORST_BAR_PCT,worstAllPct:NET_WORST_ALL_PCT,armedAt:s.armedAt,baseUSD:s.baseUSD,stop:s.stop,
    stopLimitUSD:base>0?r4(base*s.scale*NET_STOP_PCT/100):null,stopPct:NET_STOP_PCT,realizedSinceArm:s.realizedSinceArm,
    slotUSD:s.round?.slotUSD??null,equityUSD:this.funds?.equity??null,nextAt:bar+NET_BAR,
    round:s.round?{t:s.round.t,blocked:s.round.blocked??null,laidMs:s.round.doneAt?s.round.doneAt-s.round.t:null}:null,
