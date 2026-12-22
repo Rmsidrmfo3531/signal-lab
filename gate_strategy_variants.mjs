@@ -14,6 +14,13 @@ export const ENTRY_PROFILES=Object.freeze({
  from75:{...TRIAL_VARIANTS.live,label:'75점부터',from75:true},
  strict:{...TRIAL_VARIANTS.live,label:'75점부터 + 4시간 횡보',from75:true,flat:true},
 });
+/** 단타 추매 단계 비교 (2026-12-22, research/scalp_ladder_shape.md): the same coin limit split over other steps. Neon's check
+ * found the advantage of the three-step shapes only in dear fills, so they are compared forward before the real account may
+ * change. `strict` books take the real account's entries (a few a day), `wide` ones every signal from 75 points (more
+ * trades, sooner). */
+export const LADDER_PROFILES=Object.freeze(Object.fromEntries([['strict',true],['wide',false]].flatMap(([group,flat])=>
+ [[4,2,4,6],[2,3,5],[1,3,5]].map(steps=>[`${group}-${steps.join('')}`,
+  {...TRIAL_VARIANTS.live,label:steps.join('·'),group,from75:true,...(flat?{flat}:{}),steps}]))));
 export const TRIAL_CAPITAL_KRW=9_000_000;
 export const TRIAL_ENTRY_BPS=14;
 export function trialCases(){

@@ -265,3 +265,23 @@ test('entry comparison: one feed, three filters; a B-grade LONG and a trending c
  const main=make(directory);main.tick(pack(T+5000));
  assert.match(strategyHTML({...main.status(),entry:s},T+6000),/75점부터 \+ 4시간 횡보 <small>실계좌 적용/);
 });
+
+test('ladder comparison: the same signal and the same coin limit, only the steps differ',t=>{
+ const directory=temp(t),a=new GateStrategyTrial({directory,ladder:true});a.tick(pack(T));
+ const long=(i,trend4h)=>({...sig(i,'LONG'),evidence:undefined,score:{score:82,breakdown:{rsiExtreme:0}},trend4h,withTrend:trend4h==='range'?null:true});
+ a.tick(pack(T+5000,[long(1,'up'),long(2,'range')]));
+ const s=a.status(),ids=Object.keys(s.books);
+ assert.deepEqual(ids,['strict-4246','strict-235','strict-135','wide-4246','wide-235','wide-135']);
+ for(const id of ids)assert.deepEqual(s.books[id].positions.map(p=>p.symbol).sort(),id.startsWith('strict')?['COIN2USDT']:['COIN1USDT','COIN2USDT'],id);
+ const p=id=>a.state.books[id].open.find(x=>x.symbol==='COIN2USDT');
+ assert.deepEqual(ids.slice(0,3).map(id=>p(id).steps),[4,3,3]);
+ // The same coin limit; the first entry is 4/16, 2/10 and 1/9 of it (its opening cost is in proportion).
+ const c=id=>s.books[id].positions.find(x=>x.symbol==='COIN2USDT'),near=(x,y)=>assert.ok(Math.abs(x-y)<1e-6,`${x} / ${y}`);
+ for(const id of ids.slice(1,3)){near(c(id).marginUSD,c('strict-4246').marginUSD);near(c(id).nextAddPrice,c('strict-4246').nextAddPrice)}
+ near(c('strict-235').pnlUSD/c('strict-4246').pnlUSD,.8);near(c('strict-135').pnlUSD/c('strict-4246').pnlUSD,4/9);
+ assert.ok(fs.existsSync(path.join(directory,'gate-ladder-trial.json')));
+ assert.deepEqual(new GateStrategyTrial({directory,ladder:true}).status(),s);
+ const main=make(directory);main.tick(pack(T+5000));
+ const html=strategyHTML({...main.status(),ladder:s},T+6000);
+ assert.match(html,/단타 추매 단계 비교[\s\S]*4·2·4·6 <small>실계좌 방식[\s\S]*2·3·5[\s\S]*1·3·5/);
+});
