@@ -5,13 +5,14 @@ import path from 'node:path';
 import {ladderReplayConfig,prepareReplaySignal,atr1hFromBars} from './daily_backtest.mjs';
 import {paperLedger as ledger} from './gate_slot_pair.mjs';
 import {atrPct} from './scalp_ladder.mjs';
-import {hourlyCap,ENTRY_PROFILES,SEVEN_PROFILES,preparationCases,TRIAL_VARIANTS,TRIAL_CAPITAL_KRW,TRIAL_ENTRY_BPS} from './gate_strategy_variants.mjs';
+import {hourlyCap,ENTRY_PROFILES,LADDER_PROFILES,SEVEN_PROFILES,preparationCases,TRIAL_VARIANTS,TRIAL_CAPITAL_KRW,TRIAL_ENTRY_BPS} from './gate_strategy_variants.mjs';
 
 export const TRIAL_FILE='gate-strategy-trial.json';
 const BAR=300000,DAY=86400000,VERSION=1;
 export const SEVEN_FILE='gate-seven-atr-v1.json';
 export const PREP_FILE='gate-preparation-trial.json';
 export const ENTRY_FILE='gate-entry-trial.json';
+export const LADDER_FILE='gate-ladder-trial.json';
 const prepProfiles={live:TRIAL_VARIANTS.live,C:TRIAL_VARIANTS.C};
 for(const {id,change:c} of preparationCases()){
  if(id==='halfAll')prepProfiles[id]={...TRIAL_VARIANTS.live,label:'기존 절반',coin:10};
@@ -28,7 +29,7 @@ function start(at,fx,config,profiles){
   entryBps:TRIAL_ENTRY_BPS,ladderDelayMs:Number(config.ladderDelayMs)||5000};
  const books={},configs={};
  for(const [id,v] of Object.entries(profiles)){
-  configs[id]={...common,...(v.coin?{maxMarginPct:v.coin,trialLimits:{coin:v.coin,total:v.total??60,protect:!!v.protect,...(v.stop?{pause:v.pause,stop:v.stop}:{})}}:{}),sideMult:{SHORT:v.short},spacingMinPct:v.gap,shortMinMovePct:v.move,
+  configs[id]={...common,...(v.steps?{steps:v.steps}:{}),...(v.coin?{maxMarginPct:v.coin,trialLimits:{coin:v.coin,total:v.total??60,protect:!!v.protect,...(v.stop?{pause:v.pause,stop:v.stop}:{})}}:{}),sideMult:{SHORT:v.short},spacingMinPct:v.gap,shortMinMovePct:v.move,
    rsiExtremeOff:!v.rsi,blockSideDepth:v.depth,availableCap:id!=='paper'};
   books[id]={...ledger.book(capital),cooldown:{},passed:0};
   if(profiles===SEVEN_PROFILES){
@@ -48,6 +49,7 @@ function verify(s,profiles){
   if(profiles===SEVEN_PROFILES&&(!b.filtered||!Number.isFinite(b.filtered.net)||!Number.isInteger(b.evaluated)||
     c.trialLimits?.pause!==v.pause||c.trialLimits?.stop!==v.stop))throw Error('SEVEN_RULES');
   if(v.coin&&(c.maxMarginPct!==v.coin||c.trialLimits?.coin!==v.coin||c.trialLimits.total!==(v.total??60)||c.trialLimits.protect!==!!v.protect))throw Error('PREP_LIMITS');
+  if(v.steps&&JSON.stringify(c.steps)!==JSON.stringify(v.steps))throw Error('LADDER_STEPS');
   if(c.spacingMinPct!==v.gap||c.rsiExtremeOff!==!v.rsi||c.sideMult.SHORT!==v.short||c.shortMinMovePct!==v.move||
     !Number.isFinite(ledger.equity(b))||!Number.isFinite(ledger.reserve(b))||
     Math.abs(b.balance-s.capital-b.profit+b.loss)>.0001||b.entries!==b.trades+b.open.length||
@@ -171,10 +173,10 @@ function describe(p){
   removed:p.sig.rsiPts??0,lagMs:p.at-p.sig.signalAt};
 }
 export class GateStrategyTrial{
- constructor({directory,preparation=false,seven=false,entry=false}={}){
-  this.profiles=entry?ENTRY_PROFILES:seven?SEVEN_PROFILES:preparation?prepProfiles:TRIAL_VARIANTS;
+ constructor({directory,preparation=false,seven=false,entry=false,ladder=false}={}){
+  this.profiles=ladder?LADDER_PROFILES:entry?ENTRY_PROFILES:seven?SEVEN_PROFILES:preparation?prepProfiles:TRIAL_VARIANTS;
   this.ids=Object.keys(this.profiles);
-  this.file=directory?path.join(directory,entry?ENTRY_FILE:seven?SEVEN_FILE:preparation?PREP_FILE:TRIAL_FILE):null;
+  this.file=directory?path.join(directory,ladder?LADDER_FILE:entry?ENTRY_FILE:seven?SEVEN_FILE:preparation?PREP_FILE:TRIAL_FILE):null;
   this.state=null;
   if(this.file&&fs.existsSync(this.file)){
    const saved=JSON.parse(fs.readFileSync(this.file,'utf8'));verify(saved,this.profiles);this.state=saved;

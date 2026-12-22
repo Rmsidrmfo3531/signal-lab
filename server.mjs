@@ -1583,12 +1583,14 @@ if(pairEnabled){
 const strategyEnabled=!!gatePaper&&process.env.GATE_STRATEGY_TRIAL!=='off';
 let sevenTrial=null,sevenFeed=null,sevenError=null;
 let entryTrial=null,entryTrialError=null; // 단타 진입 조건 개선 비교
+let ladderTrial=null,ladderTrialError=null; // 단타 추매 단계 비교
 let prepTrial=null,prepError=null,strategyTrial=null,strategyStream=null,strategyError=null,strategySourceAt=null;
 function strategySnapshot(){
  if(!strategyEnabled)return {enabled:false};
  return {...(strategyTrial?.status()??{enabled:true,ready:false}),stream:strategyStream?.state??'OFF',
   seven:sevenFeed?{...sevenTrial.status(gateEntryReport().actual?.recent),sampling:sevenFeed.stats,error:sevenError}:sevenError?{error:sevenError}:null,
   entry:entryTrial?{...entryTrial.status(),error:entryTrialError}:entryTrialError?{error:entryTrialError}:null,
+  ladder:ladderTrial?{...ladderTrial.status(),error:ladderTrialError}:ladderTrialError?{error:ladderTrialError}:null,
   preparation:prepTrial?{...prepTrial.status(),error:prepError}:prepError?{error:prepError}:null,
   sourceAt:strategySourceAt,error:strategyError};
 }
@@ -1596,6 +1598,7 @@ if(strategyEnabled){
  try{
   strategyTrial=new GateStrategyTrial({directory:storage.dir});
   if(process.env.GATE_ENTRY_TRIAL!=='off')try{entryTrial=new GateStrategyTrial({directory:storage.dir,entry:true})}catch{entryTrialError='INIT_FAILED'}
+  if(process.env.GATE_LADDER_TRIAL!=='off')try{ladderTrial=new GateStrategyTrial({directory:storage.dir,ladder:true})}catch{ladderTrialError='INIT_FAILED'}
   if(process.env.GATE_PREPARATION_TRIAL!=='off'){
    try{prepTrial=new GateStrategyTrial({directory:storage.dir,preparation:true})}catch{prepError='INIT_FAILED'}
   }
@@ -1642,7 +1645,7 @@ if(strategyEnabled){
     }
     const marks=new Map(),rates=new Map();
     if(strategyStream.openedAt)for(const [k,v] of strategyStream.marks)marks.set(k.replace(/_USDT$/,'USDT'),{mark:v.mark,at:v.at});
-    for(const s of new Set([...strategyTrial.watched(),...(prepTrial?.watched()??[]),...(entryTrial?.watched()??[])]))rates.set(s,readAdds.market.rawContracts?.get(s)?.taker_fee_rate);
+    for(const s of new Set([...strategyTrial.watched(),...(prepTrial?.watched()??[]),...(entryTrial?.watched()??[]),...(ladderTrial?.watched()??[])]))rates.set(s,readAdds.market.rawContracts?.get(s)?.taker_fee_rate);
     const signals=latest.concat(source.signals.filter(x=>x.at>=now-300000));
     const log={...readAdds.state.addLog};
     for(const [k,e] of Object.entries(source.addLog??{})){
@@ -1654,14 +1657,15 @@ if(strategyEnabled){
      signals,bars:gatePaper.bars??new Map(),addLog:readAdds.addInputs?log:null};
     strategyTrial.tick(input);
     if(entryTrial)try{entryTrial.tick(input);entryTrialError=null}catch{entryTrialError='CHECK_FAILED'}
+    if(ladderTrial)try{ladderTrial.tick(input);ladderTrialError=null}catch{ladderTrialError='CHECK_FAILED'}
     if(prepTrial)try{prepTrial.tick(input);prepError=null}catch{prepError='CHECK_FAILED'}
     if(sevenFeed)try{void sevenFeed.tick(input);sevenError=null}catch{sevenError='CHECK_FAILED'}
-    const watch=[...new Set([...strategyTrial.watched(),...(prepTrial?.watched()??[]),...(entryTrial?.watched()??[]),...(sevenTrial?.watched()??[])])];
+    const watch=[...new Set([...strategyTrial.watched(),...(prepTrial?.watched()??[]),...(entryTrial?.watched()??[]),...(ladderTrial?.watched()??[]),...(sevenTrial?.watched()??[])])];
     if(watch.length||strategyStream.contracts.size)strategyStream.setContracts(watch);
     strategyError=null;
     if(!readAdds.gathering&&readAdds.addInputs){
      const held=new Map(),distance=p=>Math.abs(1-p.currentPrice/p.nextAddPrice);
-     for(const p of [...strategyTrial.positions(),...(prepTrial?.positions()??[]),...(entryTrial?.positions()??[]),...(sevenTrial?.positions()??[])]){
+     for(const p of [...strategyTrial.positions(),...(prepTrial?.positions()??[]),...(entryTrial?.positions()??[]),...(ladderTrial?.positions()??[]),...(sevenTrial?.positions()??[])]){
       if(p.runner||!p.nextAddPrice)continue;
       const k=p.symbol+'|'+p.direction;
       if(!held.has(k)||distance(p)<distance(held.get(k)))held.set(k,p);
