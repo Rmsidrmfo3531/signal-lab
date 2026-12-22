@@ -126,7 +126,7 @@ export class GateNetLive{
  async arm({scale,confirm}={}){
   if(confirm!==NET_ARM_CONFIRM)throw err('CONFIRM_REQUIRED','확인 문구가 필요합니다',400);
   const size=Number(scale);
-  if(!this.scales.includes(size))throw err('NET_SCALE_INVALID','주문 크기는 1/4, 1/2, 1배 중에서 고릅니다',400);
+  if(!this.scales.includes(size))throw err('NET_SCALE_INVALID','주문 크기는 1/4·1/2·1·2·3배 중에서 고릅니다',400);
   if(this.drainOnly)throw err('GATE_NET_OFF','서버 설정에서 꺼져 있습니다 (GATE_NET=off)');
   if(!this.available())throw err('UPDATE_IN_PROGRESS','업데이트 중입니다. 잠시 뒤 다시 켜 주세요');
   const stops=this.stops;
@@ -156,7 +156,14 @@ export class GateNetLive{
   return this.#alone(async()=>{
    this.state.armed=false;this.halting=true;
    this.sweepUntil=this.now()+600_000;
-   try{await this.#cancel(this.state.orders.filter(o=>this.#live(o)))}finally{this.#save()}
+   // The coins it holds come first: when everything is to be closed now, that does not wait for the other coins' orders.
+   const holds=new Set(this.state.lanes.map(l=>l.contract)),live=this.state.orders.filter(o=>this.#live(o));let bad=null;
+   for(const list of [live.filter(o=>holds.has(o.contract)),live.filter(o=>!holds.has(o.contract))]){
+    try{await this.#cancel(list)}catch(e){bad??=e}
+    this.#save();
+    if(this.state.flatten)try{await this.#closeDue()}catch(e){bad??=e}
+   }
+   if(bad)throw bad;
    if(was)this.#say(`꺼짐 · 걸어 둔 주문을 취소했습니다${this.state.lanes.length?` · 체결된 ${this.state.lanes.length}개는 다음 4시간봉에 정리합니다`:''}`);
    return this.status();
   });
@@ -375,7 +382,7 @@ export class GateNetLive{
   s.orders.push(...orders);s.placedBar=bar;s.round.slotUSD=r4(slot);this.pending=null;
   try{this.#write()}catch(e){for(const o of orders){o.st='DONE';o.reason='NOT_SAVED'}s.round.blocked='SAVE';this.#save();throw err('NET_SAVE_FAILED','기록 파일을 저장하지 못해 주문하지 않았습니다')}
   this.full=false;
-  let bad=null;try{await this.#lay(bar,orders,true)}catch(e){bad=e}
+  let bad=null;try{await this.#lay(bar,orders,first)}catch(e){bad=e}
   // The venue takes no more orders on this account: 60 of ours (the smallest coins) make room, or the scalp could not lay its own.
   if(this.full){
    const back=orders.filter(o=>o.st==='OPEN').slice(-60);await this.#cancel(back,'ACCOUNT_ORDERS_FULL');
@@ -519,8 +526,10 @@ export class GateNetLive{
  }
  /** Many orders at once: 20 ids a request, all of them sent first; whatever still rests after that is cancelled on its own. Then the
   * last state of every other one is read, so what filled meanwhile is kept: a few a second, since nothing rests any more and the
-  * scalp reads its orders with the same key (Gate.io: 200 reads in 10 s). */
+  * scalp reads its orders with the same key (Gate.io: 200 reads in 10 s). Turned off meanwhile, or the next bar has begun: that
+  * goes first, and the rest is read there. */
  async #cancelAll(list,reason){
+  const began=netBarOf(this.now()),turned=()=>this.halting||netBarOf(this.now())!==began;
   const ids=list.filter(o=>o.st==='OPEN'&&o.id),lots=[],many=ids.length>40;let bad=null;
   for(let i=0;i<ids.length;i+=20)lots.push(ids.slice(i,i+20).map(o=>o.id));
   if(typeof this.trade.cancelOrders==='function')await each(lots,async lot=>{for(let i=0;;i++)try{await this.trade.cancelOrders(lot);return}catch(e){if(throttled(e)&&i<3){await this.sleep(500*(i+1));continue}return}});
@@ -538,7 +547,7 @@ export class GateNetLive{
   };
   const rest=o=>!resting||o.st!=='OPEN'||resting.has(o.text);
   try{await each(list.filter(rest),one)}catch(e){bad=e}
-  try{await each(list.filter(o=>o.st==='OPEN'&&!rest(o)),async o=>{await one(o);if(many)await this.sleep(300)})}catch(e){bad??=e}
+  try{await each(list.filter(o=>o.st==='OPEN'&&!rest(o)),async o=>{if(turned()){o.off=true;return}await one(o);if(many)await this.sleep(300)})}catch(e){bad??=e}
   if(bad)throw bad;
  }
  async #watch(bar){
@@ -556,7 +565,7 @@ export class GateNetLive{
     this.marks.set(o.contract,{mark,at:this.now()});
     // Already past the level: the chance is gone, and a post-only order there would be refused.
     if(o.side>0?mark<=o.price:mark>=o.price){this.#reject(o,'MISSED');dirty=true;continue}
-    if(o.later){go.push(o);continue}
+    if(o.later){if(this.now()-bar<=NET_BAR-BACK_LAST)go.push(o);continue}
     const far=Math.abs(mark-o.price)/mark;
     // Close to the venue's limit: look at every tick from here on, else every 15 s.
     if(far<=o.deviate+.015)this.near=true;
@@ -654,7 +663,8 @@ export class GateNetLive{
  }
  async #cancelOne(o,reason){
    if(o.st==='WAIT'||o.st==='PLANNED'){o.st='DONE';o.reason=reason??'STOPPED';return}
-   if(!o.id){await this.#lookup(o);if(o.st!=='OPEN')return}
+   // off: taken down with others already (#cancelAll), only its last state is missing.
+   if(!o.id||o.off){await this.#lookup(o);if(o.st!=='OPEN')return}
    for(let i=0;;i++)try{
     this.#absorb(o,await this.trade.cancelOrder(o.id));if(reason&&o.st==='DONE')o.reason=reason;return;
    }catch(e){

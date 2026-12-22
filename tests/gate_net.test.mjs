@@ -467,6 +467,24 @@ test('the nearest order of 15 coins filled is 15 whole orders on the first read,
  for(const o of openOf(v).filter(o=>o.size>0&&o.price==='80').slice(0,15))v.fill(o.text);
  await go(x,T0+8000);assert.equal(x.r.status().round.capped?.units,15);assert.equal(openOf(v).length,0);
 });
+test('everything closed by hand right after the limit: the positions go first, not after the last look at 190 orders',async()=>{
+ const list=lively(40),coins=list.coins.map(c=>c.symbol),v=batch(venue()),x=runner(v,{coins,scales:null,pick:null});
+ await x.r.arm({scale:3,confirm:'GATE_NET_ARM'});x.clock.now=T0+3000;x.r.onRound(list);await x.r.tick();
+ for(const o of openOf(v).filter(o=>o.size>0).slice(0,18))v.fill(o.text);
+ const get=v.trade.getOrder,place=v.trade.placeOrder,log=[];let flat=null;
+ v.trade.getOrder=async id=>{log.push('get');return get(id)};v.trade.placeOrder=async(b,o)=>{if(b.reduce_only)log.push('close');return place(b,o)};
+ x.r.sleep=async ms=>{x.clock.now+=ms;if(ms===300&&!flat){log.length=0;flat=x.r.flatten({confirm:'GATE_NET_FLATTEN'})}};
+ await go(x,T0+8000);assert.ok(flat,'pressed while the orders are looked up');await flat;
+ assert.ok(log.indexOf('close')>=0&&log.indexOf('close')<45,String(log.indexOf('close')));
+ assert.equal([...v.pos.values()].reduce((a,n)=>a+n,0),0);const s=x.r.status();assert.equal(s.armed,false);assert.equal(s.positions.length,0);assert.equal(s.orders.open+s.orders.waiting+s.orders.unknown,0);assert.equal(openOf(v).length,0);
+});
+test('a coin whose candle came late: what filled is counted before its orders go out',async()=>{
+ const list=lively(30),coins=[...list.coins.map(c=>c.symbol),'LATEUSDT'],v=batch(venue()),x=runner(v,{coins,scales:null,pick:null});
+ await x.r.arm({scale:3,confirm:'GATE_NET_ARM'});x.clock.now=T0+3000;x.r.onRound(list);await x.r.tick();assert.equal(v.sent.length,180);
+ for(const o of openOf(v).filter(o=>o.size>0).slice(0,18))v.fill(o.text);
+ x.r.onRound({t:T0,coins:[...list.coins,{...coin(31),symbol:'LATEUSDT'}]});assert.ok(x.r.pending);await go(x,T0+4000);
+ assert.equal(v.sent.length,180);assert.ok(x.r.status().round.capped);assert.equal(openOf(v).length,0);
+});
 test('laying a bar: what filled cannot be counted, so the rest is not sent; it goes on once it can, and stops at the limit',async()=>{
  const list=lively(30),coins=list.coins.map(c=>c.symbol),v=batch(venue()),x=runner(v,{coins,scales:null,pick:null}),positions=v.trade.positions;let down=false;
  v.fail=()=>{if(v.sent.length===30)down=true;return null};
