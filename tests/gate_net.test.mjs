@@ -196,6 +196,50 @@ test('coins with another position, order, trigger or a scalp reservation are lef
  await go(x,T0+BAR+1000);assert.equal(v.pos.get('E_USDT|1'),50,'never closed');assert.equal(v.pos.get('A_USDT|-1'),7);assert.equal(v.sent.filter(o=>o.reduce_only).length,0);
 });
 
+const resting=(v,c='A_USDT')=>[...v.orders.values()].filter(o=>o.contract===c&&o.status==='open'&&!o.reduce_only);
+const levels=list=>list.map(o=>[o.price,o.size]).sort((a,b)=>a[0]-b[0]);
+test('a coin the scalp only looked at gets its orders back; one it entered, or with anything else on it, does not',async()=>{
+ const held=new Set(),v=venue(),x=runner(v,{held});await start(x);const was=levels(resting(v)),texts=new Set(resting(v).map(o=>o.text));
+ held.add('AUSDT');await go(x,T0+60_000);assert.equal(resting(v).length,0,'taken down at once, as before');assert.equal(resting(v,'B_USDT').length,6);
+ await go(x,T0+70_000);assert.equal(resting(v).length,0,'not while the scalp has it');
+ held.clear();await go(x,T0+73_000);
+ assert.deepEqual(levels(resting(v)),was,'the same prices and sizes');assert.ok(resting(v).every(o=>!texts.has(o.text)),'as new orders');
+ assert.equal(x.r.status().orders.open,12);assert.deepEqual(x.r.status().rejects,{});
+ await go(x,T0+76_000);await go(x,T0+110_000);assert.equal(v.sent.length,18,'once');
+ // Their fills are kept and closed like any other.
+ v.fill(resting(v).find(o=>o.price==='92').text);await go(x,T0+120_000);assert.equal(x.r.status().positions.length,1);
+ // A coin with a fill of ours: only the levels that did not fill come back.
+ held.add('AUSDT');await go(x,T0+130_000);held.clear();await go(x,T0+133_000);assert.equal(resting(v).length,5);
+ // The user's position, order or trigger on the coin: looked at again a minute later.
+ for(const [i,put,take] of [[1,()=>v.pos.set('B_USDT|1',9),()=>v.pos.set('B_USDT|1',0)],[2,()=>v.foreignOrders.push({id:'9',contract:'B_USDT',size:1,left:1,price:'50',text:'web',status:'open'}),()=>v.foreignOrders.pop()],
+  [3,()=>v.triggers.push({initial:{contract:'B_USDT'}}),()=>v.triggers.pop()]]){
+  const at=T0+i*600_000;held.add('BUSDT');await go(x,at);held.clear();put();await go(x,at+3000);assert.equal(resting(v,'B_USDT').length,0);
+  take();await go(x,at+6000);assert.equal(resting(v,'B_USDT').length,0);await go(x,at+64_000);assert.equal(resting(v,'B_USDT').length,6,'case '+i);
+ }
+ // The price went past a level meanwhile: that one is gone.
+ held.add('BUSDT');await go(x,T0+3_000_000);held.clear();v.mark.set('B_USDT',91);await go(x,T0+3_003_000);assert.deepEqual(resting(v,'B_USDT').filter(o=>o.size>0).map(o=>o.price).sort(),['88','90']);
+ // Taken down by hand: stays down.
+ for(const o of resting(v,'B_USDT')){o.status='finished';o.finish='cancelled'}await go(x,T0+3_100_000);held.add('BUSDT');await go(x,T0+3_110_000);held.clear();await go(x,T0+3_113_000);assert.equal(resting(v,'B_USDT').length,0);
+ // The last minutes of the bar: not any more.
+ held.add('AUSDT');await go(x,T0+BAR-320_000);held.clear();await go(x,T0+BAR-290_000);assert.equal(resting(v).length,0);
+});
+test('orders taken down for the scalp do not come back after 중지, nor when it is turned on again in the same bar',async()=>{
+ const held=new Set(['AUSDT']),v=venue(),x=runner(v,{held});held.clear();await start(x);
+ held.add('AUSDT');await go(x,T0+60_000);await x.r.disarm();held.clear();await go(x,T0+63_000);assert.equal(resting(v).length,0);
+ await x.r.arm({scale:1,confirm:'GATE_NET_ARM'});await go(x,T0+70_000);await go(x,T0+140_000);assert.equal(resting(v).length+resting(v,'B_USDT').length,0);
+});
+test('a coin the scalp has when the bar is laid: laid once it is left, within the time for laying; taken up in the middle: left out and laid later',async()=>{
+ const held=new Set(['AUSDT']),v=venue(),x=runner(v,{held});await start(x);
+ assert.equal(resting(v).length,0);assert.deepEqual(x.r.status().skipped,[{symbol:'AUSDT',reason:'SCALP_HOLDS'}]);
+ await go(x,T0+10_000);assert.equal(v.sent.length,6);held.clear();await go(x,T0+13_000);
+ assert.equal(resting(v).length,6);assert.deepEqual(x.r.status().skipped,[]);assert.equal(v.sent.length,12);await go(x,T0+16_000);assert.equal(v.sent.length,12);
+ const late=new Set(['AUSDT']),w=venue(),y=runner(w,{held:late});await start(y);late.clear();await go(y,T0+21*60_000);assert.equal(resting(w).length,0);
+ // Reserved while the orders are going out.
+ const mid=new Set(),u=venue(),z=runner(u,{held:mid});u.fail=()=>{mid.add('BUSDT');return null};await start(z);
+ u.fail=null;assert.ok(resting(u,'B_USDT').length<6);await go(z,T0+6000);assert.equal(resting(u,'B_USDT').length,0);mid.clear();await go(z,T0+9000);
+ assert.equal(resting(u,'B_USDT').length,6);assert.equal(resting(u).length,6);
+});
+
 test('a manual position added on top of a fill: only its own size is closed',async()=>{
  const v=venue(),x=runner(v);await start(x);
  v.fill(order(v,92)[0].text);await go(x,T0+20_000);
