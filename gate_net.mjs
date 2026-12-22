@@ -8,8 +8,10 @@
 export const NET_BAR=14_400_000,DAY=86_400_000;
 /** liveN: the coins the real account lays orders on. 40 again since Sung 2026-12-22 19:01 "그물 주문은 왜 종목이 그렇게 많아 줄이고
  * 진입금을 많이 높이면 될 것 같은데" (it was 100 for one bar; research/more_coins.md). topN: the paper ledger goes on with 100, its
- * first 40 (studyN) counted on their own, so that the two can be compared. */
-export const NET_RULES=Object.freeze({topN:100,studyN:40,liveN:40,rankDays:30,historyDays:90,atrBars:42,atrMinBars:34,
+ * first 40 (studyN) counted on their own, so that the two can be compared.
+ * liveMinAtr: of those 40 only the coins whose usual 4H range (ATR over the open) is at least this much get orders on the real
+ * account (Sung 2026-12-22 19:36 "무조건 40종목에 뿌리라는 말이 아니라 가능성이 있는 것들만 뽑아서"; research/net_pick.md). */
+export const NET_RULES=Object.freeze({topN:100,studyN:40,liveN:40,liveMinAtr:.04,rankDays:30,historyDays:90,atrBars:42,atrMinBars:34,
  long:Object.freeze([4,5,6]),short:Object.freeze([5,6,8]),slots:300});
 /** The two fill assumptions of the study: the order fills once price goes `through` past it. */
 export const NET_COSTS=Object.freeze({BASE:Object.freeze({through:.001,entry:.0002,exit:.002}),HARSH:Object.freeze({through:.01,entry:.0002,exit:.01})});
@@ -95,3 +97,5 @@ export function netContracts({notional,price,multiplier,step=1,min=1}){
  const size=+(k*step).toPrecision(12);
  return size>=min&&size>0?size:0;
 }
+/** Whether the real account takes this coin of a round: among the first liveN, and moving enough. Unknown is no. */
+export const netPicked=c=>(c.rank??1)<=NET_RULES.liveN&&c.open>0&&c.atr/c.open>=NET_RULES.liveMinAtr;

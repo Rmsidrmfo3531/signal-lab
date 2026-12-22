@@ -13,7 +13,7 @@ const left=ms=>{const m=Math.max(0,Math.round(ms/60000));return m>=60?`${Math.fl
 
 export const NET_BADGE='<span class="vp-badge net" title="4시간봉마다 급락·급등 자리에 지정가를 미리 걸고, 체결되면 다음 4시간봉 시작에 정리 (단타와 별개)">급락 그물</span>';
 export const NET_REASON={NEXT_OPEN:'4시간봉 마감 정리',FLATTEN:'직접 전부 정리',BY_HAND:'Gate에서 직접 청산'};
-const SKIP={OTHER_POSITION:'다른 포지션·주문 있음',SCALP_HOLDS:'단타 보유 중',MARGIN:'증거금 부족',MIN_ORDER:'최소 주문금액이 더 큼',NOT_TRADABLE:'거래 불가',MARGIN_SETUP:'교차 마진 설정 실패',UNSETTLED:'지난 봉 정리 중'};
+const SKIP={OTHER_POSITION:'다른 포지션·주문 있음',SCALP_HOLDS:'단타 보유 중',MARGIN:'증거금 부족',CALM:'평소 움직임이 작음',MIN_ORDER:'최소 주문금액이 더 큼',NOT_TRADABLE:'거래 불가',MARGIN_SETUP:'교차 마진 설정 실패',UNSETTLED:'지난 봉 정리 중'};
 const REJECT={PRICE_DEVIATE:'가격이 멀어 거래소가 거절 (가까워지면 다시 주문)',POST_ONLY:'이미 지나간 가격',MISSED:'주문 전에 가격이 지나감'};
 const SCALE_KO={.25:'1/4 크기',.5:'1/2 크기',1:'1배 크기'};
 const count=(list,key)=>Object.entries(list.reduce((o,x)=>(o[x[key]]=(o[x[key]]??0)+1,o),{}));
@@ -74,7 +74,7 @@ export function netPaperHTML(p){
  const rows=(p.recent||[]).slice(0,30).map(t=>`<tr><td>${kst(t.exitAt)}</td><td>${esc(t.symbol)}</td><td>${side(t.side)}</td><td>${px(t.price)} → ${px(t.exit)}</td><td class="${cls(t.net)}">${money(t.net)}</td></tr>`).join('');
  return `<div class="paper-metrics live-metrics tn-metrics">${tiles(a)}</div>
  <div class="copy-mode tn-budget gp-scanline" role="status">${r?`이번 4시간봉 ${esc(r.coins)}개 종목 · 가상 주문 ${esc(r.orders)}개 · `:'첫 종목 목록을 만드는 중입니다 · '}다음 계산 ${kst(p.nextAt)} KST${p.error?` · <span class="live-warn-text">확인 필요: ${esc(p.error)}</span>`:''}</div>
- <div class="table-wrap"><table class="mini-table"><thead><tr><th>가상 장부</th><th>거래</th><th>승률</th><th>보통 비용</th><th>나쁜 비용</th></tr></thead><tbody>${line(`${esc(p.coins??40)}개 종목 전부`,a,p.allHarsh)}${p.study?line(`그중 거래대금 상위 ${esc(p.studyCoins)}개만`,p.study,p.studyHarsh):''}${line(`실계좌 ${esc(SCALE_KO[p.fitScale]??'')}로 주문할 수 있는 것만`,f,p.fitHarsh)}</tbody></table></div>
+ <div class="table-wrap"><table class="mini-table"><thead><tr><th>가상 장부</th><th>거래</th><th>승률</th><th>보통 비용</th><th>나쁜 비용</th></tr></thead><tbody>${line(`${esc(p.coins??40)}개 종목 전부`,a,p.allHarsh)}${p.study?line(`그중 거래대금 상위 ${esc(p.studyCoins)}개만`,p.study,p.studyHarsh):''}${line(`실계좌 ${esc(SCALE_KO[p.fitScale]??'')}로 고른 종목만`,f,p.fitHarsh)}</tbody></table></div>
  ${days(a.days)?`<div class="paper-section"><h4>날짜별 손익 <small>한국 시간</small></h4><div>${days(a.days)}</div></div>`:''}
  ${rows?`<details class="paper-settings-fold"><summary>최근 가상 거래</summary><div class="table-wrap"><table class="mini-table"><thead><tr><th>정리</th><th>종목</th><th>방향</th><th>가격</th><th>손익</th></tr></thead><tbody>${rows}</tbody></table></div></details>`:''}
  <p class="muted">약 900만 원(${usd(p.capitalUSD)})으로 ${kst(p.startedAt)} KST부터 계산합니다. 실제 주문은 없습니다.</p>`;
@@ -85,7 +85,7 @@ export const netPick={scale:null};
 /** Asks, then turns it on / off / flat. Returns null when done, 'CANCELLED', or what went wrong in words. */
 export async function netAction(action,live){
  const size=netPick.scale??live?.scale??.25,eq=live?.equityUSD??live?.baseUSD,pct=live?.stopPct??8;
- const ask={arm:`【급락 그물】을 ${SCALE_KO[size]}로 켤까요? (실계좌)\n· 다음 4시간봉부터 Gate.io 실계좌에 지정가 주문이 나갑니다 (최대 ${live?.coins??40}개 종목 × 6개)\n· 체결되면 손절 없이 다음 4시간봉 시작에 정리합니다\n· 켠 뒤 실현 손실이 계좌의 ${(size*pct).toFixed(0)}%${fin(eq)?`(약 $${(eq*size*pct/100).toFixed(0)})`:''}에 닿으면 스스로 꺼집니다\n· 폭락 때는 여러 개가 한꺼번에 체결됩니다. 과거 최악의 4시간이면 정리 전 평가손실이 계좌의 약 ${Math.round(size*(live?.worstBarPct??22))}%${fin(eq)?`(약 $${(eq*size*(live?.worstBarPct??22)/100).toFixed(0)})`:''}까지 갑니다`,
+ const ask={arm:`【급락 그물】을 ${SCALE_KO[size]}로 켤까요? (실계좌)\n· 다음 4시간봉부터 Gate.io 실계좌에 지정가 주문이 나갑니다 (거래대금 상위 ${live?.coins??40}개 중 평소 4시간 변동폭 ${live?.minAtrPct??4}% 이상인 종목만 × 6개)\n· 체결되면 손절 없이 다음 4시간봉 시작에 정리합니다\n· 켠 뒤 실현 손실이 계좌의 ${(size*pct).toFixed(0)}%${fin(eq)?`(약 $${(eq*size*pct/100).toFixed(0)})`:''}에 닿으면 스스로 꺼집니다\n· 폭락 때는 여러 개가 한꺼번에 체결됩니다. 과거 최악의 4시간이면 정리 전 평가손실이 계좌의 약 ${Math.round(size*(live?.worstBarPct??7.5))}%${fin(eq)?`(약 $${(eq*size*(live?.worstBarPct??7.5)/100).toFixed(0)})`:''}까지 갔고, 움직임이 큰 시기라 종목이 많이 골라지면 약 ${Math.round(size*(live?.worstAllPct??22))}%${fin(eq)?`(약 $${(eq*size*(live?.worstAllPct??22)/100).toFixed(0)})`:''}까지 갈 수 있습니다`,
   disarm:'【급락 그물】을 끌까요?\n· 걸어 둔 주문을 모두 취소합니다\n· 이미 체결된 포지션은 다음 4시간봉 시작에 정리합니다',
   flatten:'【급락 그물】을 끄고, 급락 그물 포지션을 지금 시장가로 모두 정리할까요?'}[action];
  if(!confirm(ask))return 'CANCELLED';
