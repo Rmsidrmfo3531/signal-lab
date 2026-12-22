@@ -411,7 +411,7 @@ test('the real account lays what is picked: LONG whole, SHORT a third, the round
  x.r.onRound(list);assert.equal(x.r.pending,null);await go(x,T0+6000);assert.equal(v.sent.length,210);assert.equal(x.said.filter(t=>/후보/.test(t)).length,0);
  const f=path.join(x.dir,'gate-net-live.json'),saved=JSON.parse(fs.readFileSync(f));delete saved.rule;fs.writeFileSync(f,JSON.stringify(saved));
  const y=runner(v,{coins,scales:null,pick:null,dir:x.dir,clock:x.clock});await go(y,T0+30_000);await go(y,T0+40_000);
- assert.equal(y.said.filter(t=>/후보를 300개로 넓히고 .*한 봉에 15개가 체결되면 나머지는 취소 · 다음 4시간봉부터/.test(t)).length,1);assert.equal(v.sent.length,210);
+ assert.equal(y.said.filter(t=>/후보를 300개로 넓히고 .*한 봉에 주문 15개 금액만큼 체결되면 나머지는 취소 · 새 주문은 다음 4시간봉부터/.test(t)).length,1);assert.equal(v.sent.length,210);
  // Its loss limit: 8 % x size, never more than 10 % of the account.
  near(y.r.status().stopLimitUSD,600);const z=runner(venue(),{scales:null});await z.r.arm({scale:1,confirm:'GATE_NET_ARM'});near(z.r.status().stopLimitUSD,480);
 });
@@ -432,7 +432,7 @@ for(const fails of [false,true])test('15 whole orders filled in one bar: everyth
  let s=x.r.status();assert.equal(openOf(v).length,0);assert.ok(s.round.capped.units>=15);assert.equal(s.orders.open+s.orders.waiting+s.orders.unknown,0);
  if(!fails){assert.ok(v.batches.every(b=>b.length<=20));assert.equal(v.batches.flat().length,188)}
  const onVenue=[...v.pos].filter(([,n])=>n>0).reduce((a,[,n])=>a+n,0),onRecord=x.r.state.lanes.reduce((a,l)=>a+l.qty,0);near(onRecord,onVenue);
- assert.equal(x.said.filter(t=>/체결 상한 15개에 닿아 남은 주문/.test(t)).length,1);
+ assert.equal(x.said.filter(t=>/체결 상한\(주문 15개 금액\)에 닿아 남은 주문/.test(t)).length,1);
  // Nothing comes back in this bar: not after the scalp left a coin, not for a coin that came late, not after a restart.
  const kept=x.r.state.orders.length;held.add(coins[30]);await go(x,T0+20_000);held.clear();await go(x,T0+30_000);x.r.onRound({...lively(45)});await go(x,T0+40_000);await go(x,T0+110_000);
  assert.equal(x.r.state.orders.length,kept);assert.equal(x.r.pending,null);assert.equal(x.r.state.events.filter(e=>e.type==='LAID_AGAIN').length,0);
@@ -444,12 +444,37 @@ test('a crash while the bar is being laid: the rest is not sent; an order the ve
  await x.r.arm({scale:3,confirm:'GATE_NET_ARM'});x.clock.now=T0+3000;let n=0;
  v.fail=()=>{if(++n===61)for(const o of openOf(v).filter(o=>o.size>0).slice(0,18))v.fill(o.text);return null};
  const cancel=v.trade.cancelOrder,batchOf=v.trade.cancelOrders;let stuck=null;
- v.trade.cancelOrders=async ids=>{stuck??=ids.find(i=>v.orders.get(i).status==='open');return batchOf(ids.filter(i=>i!==stuck))};v.trade.cancelOrder=async id=>{if(id===stuck&&x.clock.now<T0+20_000)throw Object.assign(Error('timeout'),{code:'NETWORK_UNREACHABLE'});return cancel(id)};
+ v.trade.cancelOrders=async ids=>{stuck??=ids.find(i=>v.orders.get(i).status==='open');return batchOf(ids.filter(i=>i!==stuck))};v.trade.cancelOrder=async id=>{if(id===stuck&&x.clock.now<T0+100_000)throw Object.assign(Error('timeout'),{code:'NETWORK_UNREACHABLE'});return cancel(id)};
  x.r.onRound(list);await x.r.tick();
- assert.ok(v.sent.length<=120,String(v.sent.length));assert.equal(openOf(v).length,1);assert.ok(x.r.status().round.capped);
- await go(x,T0+30_000);assert.equal(openOf(v).length,0);assert.equal(x.r.status().orders.open,0);
+ assert.ok(v.sent.length<=90,String(v.sent.length));assert.equal(openOf(v).length,1);assert.ok(x.r.status().round.capped);
+ await go(x,T0+300_000);assert.equal(openOf(v).length,0);assert.equal(x.r.status().orders.open,0);
  // A coin whose candle came late is not laid in a bar that is closed that way.
- const kept=x.r.state.orders.length;list.coins[0].atr=6;x.r.onRound({t:T0,coins:[...list.coins,{...coin(1),symbol:'LATEUSDT',atr:9}]});await go(x,T0+33_000);assert.equal(x.r.state.orders.length,kept);assert.equal(x.r.pending,null);
+ const kept=x.r.state.orders.length;list.coins[0].atr=6;x.r.onRound({t:T0,coins:[...list.coins,{...coin(1),symbol:'LATEUSDT',atr:9}]});await go(x,T0+303_000);assert.equal(x.r.state.orders.length,kept);assert.equal(x.r.pending,null);
+});
+test('no answer to an order when the limit is reached: it arrives later, fills, and is still closed at the next open',async()=>{
+ const list=lively(20),coins=list.coins.map(c=>c.symbol),v=batch(venue()),x=runner(v,{coins,scales:null,pick:null});
+ const place=v.trade.placeOrder;let late=null;v.trade.placeOrder=async(b,o)=>{if(!late&&b.contract==='P001_USDT'&&b.size>0){late=()=>place(b);throw Object.assign(Error('timeout'),{code:'NETWORK_UNREACHABLE'})}return place(b,o)};
+ await x.r.arm({scale:3,confirm:'GATE_NET_ARM'});x.clock.now=T0+3000;x.r.onRound(list);await x.r.tick();assert.ok(late);assert.equal(x.r.status().orders.unknown,1);
+ for(const o of openOf(v).filter(o=>o.size>0&&o.contract!=='P001_USDT').slice(0,16))v.fill(o.text);
+ await go(x,T0+8000);assert.ok(x.r.status().round.capped);assert.equal(openOf(v).length,0);assert.equal(x.r.status().orders.unknown,0);
+ v.trade.placeOrder=place;const row=await late();v.fill(row.text);assert.ok(v.pos.get('P001_USDT|1')>0);
+ for(const at of [3000,6000,9000])await go(x,T0+BAR+at);
+ assert.equal([...v.pos.values()].reduce((a,n)=>a+n,0),0);assert.equal(x.r.status().positions.length,0);
+});
+test('laying a bar: what filled cannot be counted, so the rest is not sent; it goes on once it can, and stops at the limit',async()=>{
+ const list=lively(30),coins=list.coins.map(c=>c.symbol),v=batch(venue()),x=runner(v,{coins,scales:null,pick:null}),positions=v.trade.positions;let down=false;
+ v.fail=()=>{if(v.sent.length===30)down=true;return null};
+ v.trade.positions=async()=>{if(down)throw Object.assign(Error('down'),{code:'HTTP_502'});return positions()};
+ await x.r.arm({scale:3,confirm:'GATE_NET_ARM'});x.clock.now=T0+3000;x.r.onRound(list);assert.equal(await x.r.tick(),false);
+ assert.equal(v.sent.length,30);assert.equal(x.r.status().orders.waiting,150);
+ await go(x,T0+20_000);assert.equal(v.sent.length,30,'still not counted');
+ down=false;await go(x,T0+40_000);assert.equal(v.sent.length,180);assert.equal(x.r.status().orders.waiting,0);assert.equal(new Set(v.sent.map(o=>o.text)).size,180);
+ // The same, with the limit reached meanwhile: nothing more is sent.
+ const w=batch(venue()),y=runner(w,{coins,scales:null,pick:null}),read=w.trade.positions;let off=false;
+ w.fail=()=>{if(w.sent.length===60)off=true;return null};w.trade.positions=async()=>{if(off)throw Object.assign(Error('down'),{code:'HTTP_502'});return read()};
+ await y.r.arm({scale:3,confirm:'GATE_NET_ARM'});y.clock.now=T0+3000;y.r.onRound(list);await y.r.tick();
+ const open=openOf(w).filter(o=>o.size>0);for(const o of open)w.fill(o.text);assert.equal(open.length,30);
+ off=false;await go(y,T0+40_000);assert.equal(w.sent.length,60);assert.equal(openOf(w).length,0);assert.ok(y.r.status().round.capped);
 });
 test('a size that no longer exists: the largest that does, and the loss limit it was turned on with',async()=>{
  const v=venue(),y=runner(v);await start(y);assert.equal(y.r.status().scale,1);
