@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {NET_BAR as BAR,DAY,netAtr,netCoinPlan,netContracts,netFill,netLevels,netRankValue,netRank,NET_COSTS} from '../gate_net.mjs';
+import {NET_BAR as BAR,DAY,netAtr,netCoinPlan,netContracts,netFill,netLevels,netRankValue,netRank,netPicks,netCapped,NET_COSTS,NET_RULES} from '../gate_net.mjs';
 import {GateNetPaper} from '../gate_net_paper.mjs';
 import {GateNetLive,NET_TEXT} from '../gate_net_live.mjs';
 import {GateTradeClient} from '../live_clients.mjs';
@@ -49,7 +49,7 @@ test('fills: price must go past the order, costs and funding by side',()=>{
 // ---- paper --------------------------------------------------------------------------
 function paperMarket(clock,crash){
  const contracts=new Map(),price=new Map();
- for(let i=0;i<105;i++){const s='C'+String(i).padStart(2,'0')+'USDT';price.set(s,i);
+ for(let i=0;i<305;i++){const s='C'+String(i).padStart(2,'0')+'USDT';price.set(s,i);
   contracts.set(s,{symbol:s,tradable:true,tradfi:i===44,contractSizeBase:'0.01',contractStep:'1',minContracts:1,tickSize:'0.01',raw:{order_price_deviate:'0.5'}})}
  return {calls:0,contracts:async()=>contracts,funding:async()=>[{t:T0+BAR,rate:.001},{t:T0-4*3600000,rate:.0005}],
   klines:async(s,i,l)=>{
@@ -58,14 +58,14 @@ function paperMarket(clock,crash){
    return out;
   }};
 }
-test('paper: 100 coins once a month (Sung 2026-12-22 "그냥 늘려"), a crash bar fills three buys and the next open closes them',async()=>{
+test('paper: 300 coins once a month (Sung 2026-12-22 "많이 늘리고"), a crash bar fills three buys and the next open closes them',async()=>{
  const clock={now:T0+2000},dir=tmp(),rounds=[];
  const p=new GateNetPaper({directory:dir,market:{...paperMarket(clock,true),order:()=>{throw Error('no orders')}},now:()=>clock.now,sleep:async()=>{},onRound:r=>rounds.push(r)});
  assert.deepEqual(Object.keys(p.market).sort(),['contracts','funding','klines'],'public reads only');
  await p.tick();
- assert.equal(p.state.error,null);assert.equal(p.state.universe.symbols.length,100);
+ assert.equal(p.state.error,null);assert.equal(p.state.universe.symbols.length,300);
  assert.ok(p.state.universe.symbols.includes('C00USDT')&&!p.state.universe.symbols.includes('C44USDT'),'no TradFi contract');
- assert.equal(rounds.length,1);assert.equal(rounds[0].coins.reduce((a,c)=>a+c.levels.length,0),600);assert.equal(rounds[0].coins[3].rank,4);
+ assert.equal(rounds.length,1);assert.equal(rounds[0].coins.reduce((a,c)=>a+c.levels.length,0),1800);assert.equal(rounds[0].coins[3].rank,4);
  await p.tick();assert.equal(rounds.length,1,'one round a bar');
  clock.now=T0+BAR+2000;await p.tick();
  const s=p.status();
@@ -78,20 +78,20 @@ test('paper: 100 coins once a month (Sung 2026-12-22 "그냥 늘려"), a crash b
 test('paper: a list saved with 40 coins grows before the next open; the 40 largest are still counted on their own',async()=>{
  const clock={now:T0+2000},dir=tmp(),opt={directory:dir,market:paperMarket(clock,true),now:()=>clock.now,sleep:async()=>{}};
  const old=new GateNetPaper(opt);await old.tick();
- const s=old.state;s.universe.symbols=s.universe.symbols.slice(0,40);s.round.coins=s.round.coins.slice(0,40).map(({rank,...c})=>c);
+ const s=old.state;s.universe.symbols=s.universe.symbols.slice(0,40);delete s.universe.want;s.round.coins=s.round.coins.slice(0,40).map(({rank,...c})=>c);
  fs.writeFileSync(path.join(dir,'gate-net-paper.json'),JSON.stringify(s));
  const p=new GateNetPaper(opt);assert.equal(p.state.universe.symbols.length,40);
  clock.now=T0+600_000;assert.equal(await p.tick(),null,'the running bar keeps its orders');
- assert.equal(p.state.universe.symbols.length,100);assert.equal(p.state.round.coins.length,40);
- clock.now=T0+BAR+2000;await p.tick();assert.equal(p.state.round.coins.length,100);
+ assert.equal(p.state.universe.symbols.length,300);assert.equal(p.state.round.coins.length,40);
+ clock.now=T0+BAR+2000;await p.tick();assert.equal(p.state.round.coins.length,300);
  // The longer list cannot be read: the saved 40 go on. A round with late coins never takes in new ones half way.
- const q=new GateNetPaper({...opt,directory:tmp()});q.state.universe={...p.state.universe,symbols:p.state.universe.symbols.slice(0,40)};
+ const q=new GateNetPaper({...opt,directory:tmp()});q.state.universe={...p.state.universe,want:undefined,symbols:p.state.universe.symbols.slice(0,40)};
  const klines=q.market.klines;q.market.klines=async(s,i,l)=>{if(l>100||s==='C05USDT')throw Error('down');return klines(s,i,l)};
  await q.tick();assert.equal(q.state.round.coins.length,40);assert.deepEqual(q.state.round.wait,['C05USDT']);
- q.market.klines=klines;q.retryAt=0;clock.now+=60_000;await q.tick();assert.equal(q.state.universe.symbols.length,100);assert.equal(q.state.round.coins.length,40);assert.deepEqual(q.state.round.wait,[]);
+ q.market.klines=klines;q.retryAt=0;clock.now+=60_000;await q.tick();assert.equal(q.state.universe.symbols.length,300);assert.equal(q.state.round.coins.length,40);assert.deepEqual(q.state.round.wait,[]);
  clock.now=T0+BAR+2000;
  p.state.trades.push({...p.state.trades[0],rank:41,net:5});
- const st=p.status();assert.equal(st.all.trades,4);assert.equal(st.study.trades,3,'without a rank: from the days of 40 coins');assert.equal(st.coins,100);
+ const st=p.status();assert.equal(st.all.trades,4);assert.equal(st.study.trades,3,'without a rank: from the days of 40 coins');assert.equal(st.coins,300);
 });
 
 // ---- the real account ----------------------------------------------------------------
@@ -140,8 +140,8 @@ function venue({deviate=null,mode='dual'}={}){
 }
 const contractsOf=(list,extra={})=>new Map(list.map(s=>[s,{symbol:s,tradable:true,contractSizeBase:'0.01',contractStep:'1',minContracts:1,tickSize:'0.01',raw:{order_price_deviate:'0.05',leverage_max:'50'},...extra[s]}]));
 const roundOf=(t,list)=>({t,coins:list.map(symbol=>({symbol,open:100,atr:2,levels:netLevels(100,2)}))});
-function runner(v,{coins=['AUSDT','BUSDT'],extra={},dir=tmp(),clock={now:T0-60_000},held=new Set(),said=[],scales=[.25,.5,1],minAtr=0}={}){
- const r=new GateNetLive({directory:dir,...(scales?{scales}:{}),...(minAtr===null?{}:{minAtr}),trade:v.trade,contracts:async()=>contractsOf(coins,extra),tickers:async()=>coins.map(s=>({contract:s.replace('USDT','_USDT'),mark_price:String(v.mark.get(s.replace('USDT','_USDT'))??100)})),
+function runner(v,{coins=['AUSDT','BUSDT'],extra={},dir=tmp(),clock={now:T0-60_000},held=new Set(),said=[],scales=[.25,.5,1],pick=list=>new Map(list.map(c=>[c.symbol,[1,-1]]))}={}){
+ const r=new GateNetLive({directory:dir,...(scales?{scales}:{}),...(pick?{pick}:{}),trade:v.trade,contracts:async()=>contractsOf(coins,extra),tickers:async()=>coins.map(s=>({contract:s.replace('USDT','_USDT'),mark_price:String(v.mark.get(s.replace('USDT','_USDT'))??100)})),
   funding:async()=>[{t:T0+BAR,rate:.001}],held:()=>held,notify:t=>said.push(t),now:()=>clock.now,sleep:async ms=>{clock.now+=ms}});
  return {r,clock,dir,said};
 }
@@ -159,7 +159,7 @@ test('off by default: a round places nothing until it is turned on with the conf
  x.r.onRound(roundOf(T0+BAR,['AUSDT']));await go(x,T0+BAR+3000);
  assert.equal(v.sent.length,6);assert.ok(v.sent.every(o=>o.tif==='poc'&&o.text.startsWith(NET_TEXT)&&o.text.length<=28&&!o.reduce_only));
  // $6,000 / 300 x 1/4 = $5 an order: 5 contracts of 0.01 at 92
- assert.equal(v.sent.find(o=>o.price==='92').size,5);assert.equal(v.sent.find(o=>o.price==='116').size,-4);
+ assert.equal(v.sent.find(o=>o.price==='92').size,5);assert.equal(v.sent.find(o=>o.price==='116').size,-1,'a SHORT is a third');
  const single=runner(venue({mode:'single'}));await assert.rejects(single.r.arm({scale:1,confirm:'GATE_NET_ARM'}),{code:'NET_HEDGE_REQUIRED'});
 });
 
@@ -370,43 +370,135 @@ test('screen: its own badge, never 단타·급변; the switch, the size and the 
  const sum=gateSummaryHTML(s,{net:live});assert.match(sum,/급락 그물 손익 \(실현\)/);assert.doesNotMatch(gateSummaryHTML(s,{}),/급락 그물/);
  assert.doesNotMatch(on+netLiveHTML(live),/NaN|undefined/);
  const p=new GateNetPaper({market:paperMarket({now:T0+2000},true),now:()=>T0+2000,sleep:async()=>{}});
- assert.doesNotMatch(netPaperHTML(p.status()),/NaN|undefined/);await p.tick();assert.match(netPaperHTML(p.status()),/100개 종목 · 가상 주문 600개/);assert.match(netPaperHTML(p.status()),/100개 종목 전부[\s\S]*그중 거래대금 상위 40개만/);
+ assert.doesNotMatch(netPaperHTML(p.status()),/NaN|undefined/);await p.tick();assert.match(netPaperHTML(p.status()),/300개 종목 · 가상 주문 1800개/);assert.match(netPaperHTML(p.status()),/300개 종목 전부[\s\S]*그중 거래대금 상위 40개만/);
  assert.match(netLiveHTML(null),/가상 장부만/);
 });
 
-test('the real account: the first 40 coins of the list only, up to size 1; a runner that had 100 coins is told once',async()=>{
- const coins=Array.from({length:100},(_,i)=>'X'+String(i).padStart(3,'0')+'USDT'),v=venue(),x=runner(v,{coins,scales:null});
- assert.deepEqual(x.r.status().scales,[.25,.5,1]);assert.equal(x.r.status().worstBarPct,7.5);assert.equal(x.r.status().worstAllPct,22);assert.equal(x.r.status().coins,40);
- await assert.rejects(x.r.arm({scale:2,confirm:'GATE_NET_ARM'}),{code:'NET_SCALE_INVALID'});
- await x.r.arm({scale:1,confirm:'GATE_NET_ARM'});
- const ranked=t=>{const r=roundOf(t,coins);r.coins.forEach((c,i)=>{c.rank=i+1});return r};
- x.clock.now=T0+3000;x.r.onRound(ranked(T0));await x.r.tick();
- const laid=()=>[...new Set(v.sent.map(o=>o.contract))].sort();
- assert.equal(v.sent.length,240);assert.deepEqual(laid(),coins.slice(0,40).map(c=>c.replace('USDT','_USDT')));
- assert.ok(v.sent.every(o=>Math.abs(Math.abs(o.size)*.01*Number(o.price)-20)<1.2),'1/300 of 6,000');
- // The paper hands the same round over again (a late coin, a restart): nothing more is laid.
- x.r.onRound(ranked(T0));assert.equal(x.r.pending,null);await go(x,T0+6000);assert.equal(v.sent.length,240);
- assert.equal(x.said.filter(t=>/종목/.test(t)).length,0);
- const bare=runner(venue(),{coins,scales:null});bare.r.onRound(roundOf(T0,coins));assert.equal(bare.r.pending.coins.length,40,'without ranks: the first 40');
- // Turned on while the list was 100: said once, and the next bar has 40.
- const f=path.join(x.dir,'gate-net-live.json'),s=JSON.parse(fs.readFileSync(f));Object.assign(s,{coins:100,scale:.25,armedScale:.25,toldScale:.25});fs.writeFileSync(f,JSON.stringify(s));
- const y=runner(v,{coins,scales:null,dir:x.dir,clock:x.clock});await go(y,T0+30_000);await go(y,T0+40_000);
- assert.equal(y.said.filter(t=>/종목 100개 → 40개 · 다음 4시간봉부터 .* 약 2%/.test(t)).length,1);
+// ---- what the real account picks (Sung 2026-12-22 20:07) ------------------------------------
+const coin=(i,o={})=>({symbol:'P'+String(i).padStart(3,'0')+'USDT',rank:i,open:100,atr:5,up:0,levels:netLevels(100,o.atr??5),...o});
+test('picks: lively coins of the 300, LONG not after a run, SHORT only the 40 largest, 70 seats, unknown left out',()=>{
+ const of=o=>netPicks([coin(o.rank??1,o)]).get('P'+String(o.rank??1).padStart(3,'0')+'USDT')??[];
+ assert.deepEqual(of({}),[1,-1]);assert.deepEqual(of({rank:40}),[1,-1]);assert.deepEqual(of({rank:41}),[1]);assert.deepEqual(of({rank:300}),[1]);assert.deepEqual(of({rank:301}),[]);
+ assert.deepEqual(of({atr:3.99}),[]);assert.deepEqual(of({atr:4}),[1,-1]);
+ assert.deepEqual(of({up:.1}),[1,-1]);assert.deepEqual(of({up:.101}),[-1],'after a run: no LONG');assert.deepEqual(of({up:-.5}),[1,-1]);
+ for(const up of [null,undefined,NaN,'0'])assert.deepEqual(of({up,rank:41}),[],String(up));
+ for(const bad of [{atr:NaN},{atr:null},{open:0},{open:NaN},{levels:[]}])assert.deepEqual(of(bad),[]);
+ const many=netPicks(Array.from({length:300},(_,i)=>coin(i+1,{atr:4+(i%100)/100})));
+ assert.equal([...many.values()].flat().length,NET_RULES.live.seats);assert.equal([...many.keys()][0],'P100USDT','the liveliest first');
+ assert.equal(netPicks(Array.from({length:301},(_,i)=>({...coin(i+1),rank:undefined}))).has('P301USDT'),false);
 });
-test('the real account picks: only coins that usually move 4 % or more in 4 hours; the rest are named as calm; told once',async()=>{
- const coins=['AUSDT','BUSDT','CUSDT','DUSDT','EUSDT'],v=venue(),x=runner(v,{coins,minAtr:null});assert.equal(x.r.status().minAtrPct,4);
- const round=t=>({t,coins:[['AUSDT',4],['BUSDT',3.99],['CUSDT',9],['DUSDT',undefined],['EUSDT',9,0]].map(([symbol,atr,open=100],i)=>({symbol,rank:i+1,open,atr,levels:netLevels(100,atr??5)}))});
- await x.r.arm({scale:1,confirm:'GATE_NET_ARM'});x.clock.now=T0+3000;x.r.onRound(round(T0));await x.r.tick();
- assert.deepEqual([...new Set(v.sent.map(o=>o.contract))],['A_USDT','C_USDT']);
- assert.deepEqual(x.r.status().skipped,[{symbol:'BUSDT',reason:'CALM'},{symbol:'DUSDT',reason:'CALM'},{symbol:'EUSDT',reason:'CALM'}]);
- x.r.onRound(round(T0));await go(x,T0+6000);assert.equal(v.sent.length,12);assert.equal(x.said.filter(t=>/변동폭/.test(t)).length,0);
- const {netLiveHTML}=await import('../public/gate_net_ui.js');assert.match(netLiveHTML(x.r.status()),/평소 움직임이 작음 3개/);
- // Turned on before this rule: what rests goes on to the end of its bar, the next one is picked.
- const w=venue(),y=runner(w,{coins});await y.r.arm({scale:.25,confirm:'GATE_NET_ARM'});y.clock.now=T0+3000;y.r.onRound(round(T0));await y.r.tick();assert.equal(resting(w,'B_USDT').length,6);
- const f=path.join(y.dir,'gate-net-live.json'),s=JSON.parse(fs.readFileSync(f));delete s.minAtr;fs.writeFileSync(f,JSON.stringify(s));
- const z=runner(w,{coins,minAtr:null,dir:y.dir,clock:y.clock});z.r.onRound(round(T0));await go(z,T0+30_000);await go(z,T0+40_000);
- assert.equal(resting(w,'B_USDT').length,6);assert.equal(z.said.filter(t=>/^🕸 \[급락 그물 · 실계좌\] 평소 4시간 변동폭이 4% 이상인 종목만 · 다음 4시간봉부터 .* 약 2%, 움직임이 큰 시기라 종목이 많이 골라지면 약 6%까지/.test(t)).length,1);
- z.r.onRound(round(T0+BAR));await go(z,T0+BAR+3000);assert.equal(resting(w,'B_USDT').length,0);assert.equal(resting(w,'A_USDT').length,6);assert.equal(resting(w,'C_USDT').length,6);assert.equal(z.r.status().scale,.25);
+test('24 hours: from the open six bars back, unknown when that bar is missing',()=>{
+ const rows=Array.from({length:50},(_,i)=>row(T0-(49-i)*BAR,i===43?80:100,101,99,100));
+ near(netCoinPlan(rows,T0).up,.25);assert.equal(netCoinPlan(rows.filter(r=>r[0]!==T0-6*BAR),T0).up,null);
+});
+test('paper of the picks: the nearest orders of a bar up to 15 whole ones, a SHORT counts and earns a third',()=>{
+ const t=(i,side,price,net=3)=>({bar:1,side,price,open:100,net,harsh:null,id:i});
+ const list=[...Array.from({length:20},(_,i)=>t(i,1,80-i)),t(90,-1,101,9)],got=netCapped(list);
+ assert.equal(got[0].id,90);assert.equal(got[0].net,3);assert.equal(got.length,16);assert.deepEqual(got.slice(1).map(x=>x.id),Array.from({length:15},(_,i)=>i));
+ assert.equal(netCapped([...list,{...t(5,1,50),bar:2}]).length,17,'each bar on its own');
+});
+const lively=(n,t=T0)=>({t,coins:Array.from({length:n},(_,i)=>coin(i+1))});
+test('the real account lays what is picked: LONG whole, SHORT a third, the round again adds nothing, a changed way is told once',async()=>{
+ const list=lively(60),coins=list.coins.map(c=>c.symbol),v=venue(),x=runner(v,{coins,scales:null,pick:null});
+ assert.deepEqual(x.r.status().scales,[.25,.5,1,2,3]);await assert.rejects(x.r.arm({scale:4,confirm:'GATE_NET_ARM'}),{code:'NET_SCALE_INVALID'});
+ list.coins[4].up=.3;list.coins[5].atr=3;
+ await x.r.arm({scale:3,confirm:'GATE_NET_ARM'});x.clock.now=T0+3000;x.r.onRound(list);await x.r.tick();
+ const by=c=>v.sent.filter(o=>o.contract===c.replace('USDT','_USDT')),s=x.r.status();
+ // 59 lively coins: 70 seats, in the order of the list (all move alike).
+ assert.equal(v.sent.length,210);assert.equal(s.round.looked,60);
+ assert.deepEqual([by('P001USDT').filter(o=>o.size>0).length,by('P001USDT').filter(o=>o.size<0).length],[3,3]);assert.equal(by('P005USDT').filter(o=>o.size>0).length,0);assert.equal(by('P006USDT').length,0);
+ for(const o of v.sent)near(Math.abs(o.size)*.01*Number(o.price),o.size>0?60:20,1.3);
+ x.r.onRound(list);assert.equal(x.r.pending,null);await go(x,T0+6000);assert.equal(v.sent.length,210);assert.equal(x.said.filter(t=>/후보/.test(t)).length,0);
+ const f=path.join(x.dir,'gate-net-live.json'),saved=JSON.parse(fs.readFileSync(f));delete saved.rule;fs.writeFileSync(f,JSON.stringify(saved));
+ const y=runner(v,{coins,scales:null,pick:null,dir:x.dir,clock:x.clock});await go(y,T0+30_000);await go(y,T0+40_000);
+ assert.equal(y.said.filter(t=>/후보를 300개로 넓히고 .*한 봉에 주문 15개 금액만큼 체결되면 나머지는 취소 · 새 주문은 다음 4시간봉부터/.test(t)).length,1);assert.equal(v.sent.length,210);
+ // Its loss limit: 8 % x size, never more than 10 % of the account.
+ near(y.r.status().stopLimitUSD,600);const z=runner(venue(),{scales:null});await z.r.arm({scale:1,confirm:'GATE_NET_ARM'});near(z.r.status().stopLimitUSD,480);
+});
+const batch=v=>{v.batches=[];v.trade.cancelOrders=async ids=>{if(v.batchFail)throw Object.assign(Error('down'),{code:'HTTP_500'});v.batches.push(ids);
+ return ids.map(id=>{const o=v.orders.get(id);if(o?.status!=='open')return {id,succeeded:false};o.status='finished';o.finish='cancelled';return {id,succeeded:true}})};return v};
+const openOf=v=>[...v.orders.values()].filter(o=>o.status==='open'&&!o.reduce_only);
+for(const fails of [false,true])test('15 whole orders filled in one bar: everything else is taken down at once, nothing is laid again, the next bar is normal'+(fails?' (the batch request fails)':''),async()=>{
+ const list=lively(40),coins=list.coins.map(c=>c.symbol),held=new Set(),v=batch(venue()),x=runner(v,{coins,scales:null,pick:null,held});
+ await x.r.arm({scale:3,confirm:'GATE_NET_ARM'});x.clock.now=T0+3000;x.r.onRound(list);await x.r.tick();assert.equal(openOf(v).length,210);
+ const longs=openOf(v).filter(o=>o.size>0),shorts=openOf(v).filter(o=>o.size<0);
+ // 14 LONG and two SHORT (a third each): 14.7, not yet.
+ for(const o of longs.slice(0,14))v.fill(o.text);for(const o of shorts.slice(0,2))v.fill(o.text);
+ await go(x,T0+10_000);assert.equal(x.r.status().round.capped,null);near(x.r.status().round.filledUnits,14.67,.4);assert.equal(openOf(v).length,194);
+ // The scalp takes one coin before the limit is reached: its six orders are taken off, and must not come back once it is.
+ held.add(coins[33]);await go(x,T0+11_500);assert.equal(openOf(v).length,188);
+ // Two more, and one half filled while the orders are being taken down.
+ v.batchFail=fails;v.fill(longs[14].text);v.fill(longs[15].text);v.fill(longs[16].text,10);await go(x,T0+14_500);
+ let s=x.r.status();assert.equal(openOf(v).length,0);assert.ok(s.round.capped.units>=15);assert.equal(s.orders.open+s.orders.waiting+s.orders.unknown,0);
+ if(!fails){assert.ok(v.batches.every(b=>b.length<=20));assert.equal(v.batches.flat().length,188)}
+ const onVenue=[...v.pos].filter(([,n])=>n>0).reduce((a,[,n])=>a+n,0),onRecord=x.r.state.lanes.reduce((a,l)=>a+l.qty,0);near(onRecord,onVenue);
+ assert.equal(x.said.filter(t=>/체결 상한\(주문 15개 금액\)에 닿아 남은 주문/.test(t)).length,1);
+ // Nothing comes back in this bar: not after the scalp left a coin, not for a coin that came late, not after a restart.
+ const kept=x.r.state.orders.length;held.add(coins[30]);await go(x,T0+20_000);held.clear();await go(x,T0+30_000);x.r.onRound({...lively(45)});await go(x,T0+40_000);await go(x,T0+110_000);
+ assert.equal(x.r.state.orders.length,kept);assert.equal(x.r.pending,null);assert.equal(x.r.state.events.filter(e=>e.type==='LAID_AGAIN').length,0);
+ const y=runner(v,{coins,scales:null,pick:null,dir:x.dir,clock:x.clock});y.r.onRound(lively(40));await go(y,T0+120_000);assert.equal(openOf(v).length,0);assert.equal(v.sent.length,210);
+ v.batchFail=false;y.r.onRound(lively(40,T0+BAR));await go(y,T0+BAR+3000);s=y.r.status();assert.equal(s.positions.length,0);assert.equal([...v.pos.values()].reduce((a,n)=>a+n,0),0);assert.equal(openOf(v).length,210);assert.equal(s.round.capped,null);
+});
+test('a crash while the bar is being laid: the rest is not sent; an order the venue would not cancel is tried again',async()=>{
+ const list=lively(34),coins=[...list.coins.map(c=>c.symbol),'LATEUSDT'],v=batch(venue()),x=runner(v,{coins,scales:null,pick:null});
+ await x.r.arm({scale:3,confirm:'GATE_NET_ARM'});x.clock.now=T0+3000;let n=0;
+ v.fail=()=>{if(++n===61)for(const o of openOf(v).filter(o=>o.size>0).slice(0,18))v.fill(o.text);return null};
+ const cancel=v.trade.cancelOrder,batchOf=v.trade.cancelOrders;let stuck=null;
+ v.trade.cancelOrders=async ids=>{stuck??=ids.find(i=>v.orders.get(i).status==='open');return batchOf(ids.filter(i=>i!==stuck))};v.trade.cancelOrder=async id=>{if(id===stuck&&x.clock.now<T0+100_000)throw Object.assign(Error('timeout'),{code:'NETWORK_UNREACHABLE'});return cancel(id)};
+ x.r.onRound(list);await x.r.tick();
+ assert.ok(v.sent.length<=90,String(v.sent.length));assert.equal(openOf(v).length,1);assert.ok(x.r.status().round.capped);
+ await go(x,T0+300_000);assert.equal(openOf(v).length,0);assert.equal(x.r.status().orders.open,0);
+ // A coin whose candle came late is not laid in a bar that is closed that way.
+ const kept=x.r.state.orders.length;list.coins[0].atr=6;x.r.onRound({t:T0,coins:[...list.coins,{...coin(1),symbol:'LATEUSDT',atr:9}]});await go(x,T0+303_000);assert.equal(x.r.state.orders.length,kept);assert.equal(x.r.pending,null);
+});
+test('no answer to an order when the limit is reached: it arrives later, fills, and is still closed at the next open',async()=>{
+ const list=lively(20),coins=list.coins.map(c=>c.symbol),v=batch(venue()),x=runner(v,{coins,scales:null,pick:null});
+ const place=v.trade.placeOrder;let late=null;v.trade.placeOrder=async(b,o)=>{if(!late&&b.contract==='P001_USDT'&&b.size>0){late=()=>place(b);throw Object.assign(Error('timeout'),{code:'NETWORK_UNREACHABLE'})}return place(b,o)};
+ await x.r.arm({scale:3,confirm:'GATE_NET_ARM'});x.clock.now=T0+3000;x.r.onRound(list);await x.r.tick();assert.ok(late);assert.equal(x.r.status().orders.unknown,1);
+ for(const o of openOf(v).filter(o=>o.size>0&&o.contract!=='P001_USDT').slice(0,16))v.fill(o.text);
+ await go(x,T0+8000);assert.ok(x.r.status().round.capped);assert.equal(openOf(v).length,0);assert.equal(x.r.status().orders.unknown,0);
+ v.trade.placeOrder=place;const row=await late();v.fill(row.text);assert.ok(v.pos.get('P001_USDT|1')>0);
+ for(const at of [3000,6000,9000])await go(x,T0+BAR+at);
+ assert.equal([...v.pos.values()].reduce((a,n)=>a+n,0),0);assert.equal(x.r.status().positions.length,0);
+});
+test('the nearest order of 15 coins filled is 15 whole orders on the first read, before any order was looked up',async()=>{
+ const list=lively(20),coins=list.coins.map(c=>c.symbol),v=batch(venue()),x=runner(v,{coins,scales:null,pick:null});
+ await x.r.arm({scale:3,confirm:'GATE_NET_ARM'});x.clock.now=T0+3000;x.r.onRound(list);await x.r.tick();
+ for(const o of openOf(v).filter(o=>o.size>0&&o.price==='80').slice(0,15))v.fill(o.text);
+ await go(x,T0+8000);assert.equal(x.r.status().round.capped?.units,15);assert.equal(openOf(v).length,0);
+});
+test('everything closed by hand right after the limit: the positions go first, not after the last look at 190 orders',async()=>{
+ const list=lively(40),coins=list.coins.map(c=>c.symbol),v=batch(venue()),x=runner(v,{coins,scales:null,pick:null});
+ await x.r.arm({scale:3,confirm:'GATE_NET_ARM'});x.clock.now=T0+3000;x.r.onRound(list);await x.r.tick();
+ for(const o of openOf(v).filter(o=>o.size>0).slice(0,18))v.fill(o.text);
+ const get=v.trade.getOrder,place=v.trade.placeOrder,log=[];let flat=null;
+ v.trade.getOrder=async id=>{log.push('get');return get(id)};v.trade.placeOrder=async(b,o)=>{if(b.reduce_only)log.push('close');return place(b,o)};
+ x.r.sleep=async ms=>{x.clock.now+=ms;if(ms===300&&!flat){log.length=0;flat=x.r.flatten({confirm:'GATE_NET_FLATTEN'})}};
+ await go(x,T0+8000);assert.ok(flat,'pressed while the orders are looked up');await flat;
+ assert.ok(log.indexOf('close')>=0&&log.indexOf('close')<45,String(log.indexOf('close')));
+ assert.equal([...v.pos.values()].reduce((a,n)=>a+n,0),0);const s=x.r.status();assert.equal(s.armed,false);assert.equal(s.positions.length,0);assert.equal(s.orders.open+s.orders.waiting+s.orders.unknown,0);assert.equal(openOf(v).length,0);
+});
+test('a coin whose candle came late: what filled is counted before its orders go out',async()=>{
+ const list=lively(30),coins=[...list.coins.map(c=>c.symbol),'LATEUSDT'],v=batch(venue()),x=runner(v,{coins,scales:null,pick:null});
+ await x.r.arm({scale:3,confirm:'GATE_NET_ARM'});x.clock.now=T0+3000;x.r.onRound(list);await x.r.tick();assert.equal(v.sent.length,180);
+ for(const o of openOf(v).filter(o=>o.size>0).slice(0,18))v.fill(o.text);
+ x.r.onRound({t:T0,coins:[...list.coins,{...coin(31),symbol:'LATEUSDT'}]});assert.ok(x.r.pending);await go(x,T0+4000);
+ assert.equal(v.sent.length,180);assert.ok(x.r.status().round.capped);assert.equal(openOf(v).length,0);
+});
+test('laying a bar: what filled cannot be counted, so the rest is not sent; it goes on once it can, and stops at the limit',async()=>{
+ const list=lively(30),coins=list.coins.map(c=>c.symbol),v=batch(venue()),x=runner(v,{coins,scales:null,pick:null}),positions=v.trade.positions;let down=false;
+ v.fail=()=>{if(v.sent.length===30)down=true;return null};
+ v.trade.positions=async()=>{if(down)throw Object.assign(Error('down'),{code:'HTTP_502'});return positions()};
+ await x.r.arm({scale:3,confirm:'GATE_NET_ARM'});x.clock.now=T0+3000;x.r.onRound(list);assert.equal(await x.r.tick(),false);
+ assert.equal(v.sent.length,30);assert.equal(x.r.status().orders.waiting,150);
+ await go(x,T0+20_000);assert.equal(v.sent.length,30,'still not counted');
+ down=false;await go(x,T0+40_000);assert.equal(v.sent.length,180);assert.equal(x.r.status().orders.waiting,0);assert.equal(new Set(v.sent.map(o=>o.text)).size,180);
+ // The same, with the limit reached meanwhile: nothing more is sent.
+ const w=batch(venue()),y=runner(w,{coins,scales:null,pick:null}),read=w.trade.positions;let off=false;
+ w.fail=()=>{if(w.sent.length===60)off=true;return null};w.trade.positions=async()=>{if(off)throw Object.assign(Error('down'),{code:'HTTP_502'});return read()};
+ await y.r.arm({scale:3,confirm:'GATE_NET_ARM'});y.clock.now=T0+3000;y.r.onRound(list);await y.r.tick();
+ const open=openOf(w).filter(o=>o.size>0);for(const o of open)w.fill(o.text);assert.equal(open.length,30);
+ off=false;await go(y,T0+40_000);assert.equal(w.sent.length,60);assert.equal(openOf(w).length,0);assert.ok(y.r.status().round.capped);
 });
 test('a size that no longer exists: the largest that does, and the loss limit it was turned on with',async()=>{
  const v=venue(),y=runner(v);await start(y);assert.equal(y.r.status().scale,1);
@@ -414,11 +506,11 @@ test('a size that no longer exists: the largest that does, and the loss limit it
  const f=path.join(y.dir,'gate-net-live.json'),s=JSON.parse(fs.readFileSync(f));for(const k of ['coins','armedScale','toldScale'])delete s[k];s.realizedSinceArm=-300;fs.writeFileSync(f,JSON.stringify(s));
  const z=runner(v,{scales:[.25,.5],dir:y.dir,clock:y.clock});assert.equal(z.r.status().scale,.5);assert.equal(z.r.status().armed,true);
  await go(z,T0+30_000);await go(z,T0+40_000);
- assert.equal(z.said.filter(t=>/주문 크기 1배 → 0\.5배 .* 약 4%/.test(t)).length,1);
+ assert.equal(z.said.filter(t=>/주문 크기 1배 → 0\.5배 .* 약 2%/.test(t)).length,1);
  await go(z,T0+BAR+1000);assert.equal(z.r.status().closed[0].scale,1,'the size it was filled at');
  assert.equal(z.r.status().armed,true,'-300 of 6000: past 4 %, not past 8 %');
  z.r.onRound(roundOf(T0+BAR,['AUSDT']));await go(z,T0+BAR+5000);
- assert.equal(z.r.state.orders.filter(o=>o.bar===T0+BAR).every(o=>Math.abs(o.size*o.mult*o.price-10)<2.5),true,'half of 1/300');
+ assert.equal(z.r.state.orders.filter(o=>o.bar===T0+BAR&&o.side>0).every(o=>Math.abs(o.size*o.mult*o.price-10)<2.5),true,'half of 1/300');
 });
 test('the account takes no more orders: 60 of ours make room, the rest is not tried, and it is told',async()=>{
  const coins=Array.from({length:20},(_,i)=>'X'+String(i).padStart(2,'0')+'USDT'),v=venue(),x=runner(v,{coins,scales:null});

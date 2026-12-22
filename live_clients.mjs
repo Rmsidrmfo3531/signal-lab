@@ -199,6 +199,8 @@ export class GateTradeClient{
  placeOrder(order,{beforeSend}={}){return this.request('POST','/futures/usdt/orders',{body:order,beforeSend})}
  getOrder(id){return this.request('GET','/futures/usdt/orders/'+encodeURIComponent(id))}
  cancelOrder(id){return this.request('DELETE','/futures/usdt/orders/'+encodeURIComponent(id))}
+ /** Up to 20 orders by id in one request (official SDK cancel_batch_future_orders): [{id, succeeded, message}]. */
+ cancelOrders(ids){return this.request('POST','/futures/usdt/batch_cancel_orders',{body:ids.map(String)})}
  /** Every resting order: Gate.io returns 100 a page at most, so a full page is followed by the next one. */
  async openOrders(contract){
   const query={...(contract?{contract}:{}),status:'open'},out=[],seen=new Set();

@@ -16,21 +16,24 @@ import {atomicWriteStore,readStore} from './persistence.mjs';
 import {roundDecimalToStep} from './decimal_grid.mjs';
 import {gatePositionModeOf} from './gateio_scalp_adapter.mjs';
 import {displaySymbol} from './public/symbol_display.js';
-import {NET_BAR,NET_RULES,netBarOf,netContracts} from './gate_net.mjs';
+import {NET_BAR,NET_RULES,netBarOf,netContracts,netPicks,netSizeOf} from './gate_net.mjs';
 import {netStats} from './gate_net_paper.mjs';
 
 export const NET_LIVE_FILE='gate-net-live.json';
 export const NET_TEXT='t-cnet_';
 export const NET_ARM_CONFIRM='GATE_NET_ARM',NET_FLATTEN_CONFIRM='GATE_NET_FLATTEN';
-/** Order size against the study's 1/300 of the account. 1 is back since the list is 40 coins again (Sung 2026-12-22 19:01): it had been
- * taken out for 100 coins, where the worst 4 hours on record would have been -52 % of the account. Above 1 needs Sung's word. */
-export const NET_SCALES=Object.freeze([.25,.5,1]);
-/** The worst unrealized loss of one 4H bar in the study (2021-01 to 2026-11, the picked coins; 2022-11-13) at size 1, in % of the
- * account. NET_WORST_ALL_PCT: with all 40 coins laid (2025-10-11) — in a lively market nearly all of them can be picked. */
-export const NET_WORST_BAR_PCT=7.5,NET_WORST_ALL_PCT=22;
-/** Realized loss since it was turned on, in % of the account x size, that turns it off. */
-export const NET_STOP_PCT=8;
-const PLACE_WINDOW=20*60_000,PARALLEL=4,LEVERAGE=10,MIN_LEVERAGE=5,MAX_CLOSED=2000,DEVIATE_MEMORY=7*86_400_000,BACK_LAST=5*60_000;
+/** Order size against the study's 1/300 of the account: 1 = 0.33 %, 3 = 1 %. Up to 3 since Sung 2026-12-22 20:07 "증거금을 적은
+ * 종목만큼 크게 넣고 하라는 말이야"; above 3 needs Sung's word. The size is only ever picked on the page. */
+export const NET_SCALES=Object.freeze([.25,.5,1,2,3]);
+/** The worst unrealized loss of one 4H bar in the study (2021-04 to 2026-11, 2025-10-11) at size 1, in % of the account: with five
+ * orders more than the limit filled, and (NET_WORST_ALL_PCT) with thirty more because the cancelling came late. */
+export const NET_WORST_BAR_PCT=3.8,NET_WORST_ALL_PCT=8.8;
+/** The way of picking the runner was turned on with is said again when it changes. */
+export const NET_RULE='WIDE_1';
+/** Realized loss since it was turned on, in % of the account x size, that turns it off; never more than NET_STOP_MAX_PCT of it. */
+export const NET_STOP_PCT=8,NET_STOP_MAX_PCT=10;
+const stopPct=scale=>Math.min(NET_STOP_PCT*scale,NET_STOP_MAX_PCT);
+const PLACE_WINDOW=20*60_000,PARALLEL=4,LEVERAGE=10,MIN_LEVERAGE=5,MAX_CLOSED=2000,DEVIATE_MEMORY=7*86_400_000,BACK_LAST=5*60_000,PORTION=30;
 const num=v=>v===null||v===undefined||String(v).trim()===''||!Number.isFinite(Number(v))?null:Number(v);
 const pos=v=>{const x=num(v);return x!==null&&x>0?x:null};
 const r4=v=>Math.round(Number(v||0)*1e4)/1e4;
@@ -64,9 +67,9 @@ export class GateNetLive{
   * update installs (no new order; exits go on). drainOnly: the strategy is switched off in the settings, only what is left
   * over is cancelled and closed (GATE_NET=off after it had been on).
   */
- constructor({directory,trade,contracts,tickers,funding=async()=>[],held=()=>new Set(),available=()=>true,drainOnly=false,scales=NET_SCALES,minAtr=NET_RULES.liveMinAtr,notify=null,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),log=()=>{},fileName=NET_LIVE_FILE}){
+ constructor({directory,trade,contracts,tickers,funding=async()=>[],held=()=>new Set(),available=()=>true,drainOnly=false,scales=NET_SCALES,pick=netPicks,notify=null,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),log=()=>{},fileName=NET_LIVE_FILE}){
   if(!trade||typeof contracts!=='function'||typeof tickers!=='function')throw Error('NET_LIVE_DEPENDENCIES');
-  Object.assign(this,{trade,contracts,tickers,funding,held,available,drainOnly,scales,minAtr,notify,now,sleep,log});
+  Object.assign(this,{trade,contracts,tickers,funding,held,available,drainOnly,scales,pick,notify,now,sleep,log});
   this.file=directory?path.join(directory,fileName):null;
   const saved=this.file&&fs.existsSync(this.file)?readStore(this.file):null;
   if(saved&&saved.v!==1)throw Error('NET_LIVE_VERSION');
@@ -78,7 +81,7 @@ export class GateNetLive{
   // Saved before they were sent: whether the venue has them is not known after a restart.
   for(const o of this.state.orders)if(o.st==='PLANNED')o.st='UNKNOWN';
   this.queue=Promise.resolve();this.busy=false;this.pending=this.again=null;this.foreign=new Set();this.marks=new Map();
-  this.readAt=0;this.ordersAt=0;this.tickersAt=0;this.near=false;this.saidAt=0;this.owed=false;this.fundingAt=0;this.halting=false;
+  this.readAt=0;this.shortAt=0;this.ordersAt=0;this.tickersAt=0;this.near=false;this.saidAt=0;this.owed=false;this.fundingAt=0;this.halting=false;
   // Until then the open orders are checked for one of ours that nothing here knows (see #sweep).
   this.sweepUntil=this.state.armedAt?now()+120_000:0;this.lastError=null;this.funds=null;this.askedAt=-Infinity;this.accountError=null;
   this.stops=0;this.overdueSaidAt=0;this.saveSaidAt=0;this.saveError=null;
@@ -105,11 +108,11 @@ export class GateNetLive{
  }
  /** The list or the size is not what it was turned on with (an update): said once, before the first order under it. */
  #changed(){
-  const s=this.state,coins=s.coins??NET_RULES.studyN,scale=s.toldScale??s.armedScale??s.scale,pick=(s.minAtr??0)!==this.minAtr;
-  if(!s.armed||coins===NET_RULES.liveN&&scale===s.scale&&!pick)return;
-  s.coins=NET_RULES.liveN;s.toldScale=s.scale;s.minAtr=this.minAtr;this.#event('CHANGED',{coins:s.coins,scale:s.scale,minAtr:s.minAtr});this.#save();
-  const what=[coins!==s.coins&&`종목 ${coins}개 → ${s.coins}개`,pick&&`평소 4시간 변동폭이 ${+(100*s.minAtr).toFixed(1)}% 이상인 종목만`,scale!==s.scale&&`주문 크기 ${scale}배 → ${s.scale}배`].filter(Boolean).join(' · ');
-  this.#say(`${what} · 다음 4시간봉부터 적용합니다. 과거 최악의 4시간이면 정리 전 평가손실이 계좌의 약 ${Math.round(NET_WORST_BAR_PCT*s.scale)}%, 움직임이 큰 시기라 종목이 많이 골라지면 약 ${Math.round(NET_WORST_ALL_PCT*s.scale)}%까지입니다`);
+  const s=this.state,R=NET_RULES.live,scale=s.toldScale??s.armedScale??s.scale,rule=s.rule!==NET_RULE;
+  if(!s.armed||scale===s.scale&&!rule)return;
+  s.rule=NET_RULE;s.toldScale=s.scale;this.#event('CHANGED',{rule:s.rule,scale:s.scale});this.#save();
+  const what=[rule&&`후보를 ${R.longN}개로 넓히고 평소 4시간 변동폭 ${100*R.minAtr}% 이상만 고릅니다 (롱은 하루 ${100*R.maxUp}% 넘게 오른 코인 제외, 숏은 상위 ${R.shortN}개만 1/3 크기) · 한 봉에 주문 ${R.fills}개 금액만큼 체결되면 나머지는 취소`,scale!==s.scale&&`주문 크기 ${scale}배 → ${s.scale}배`].filter(Boolean).join(' · ');
+  this.#say(`${what} · 새 주문은 다음 4시간봉부터입니다. 과거 최악의 4시간이면 정리 전 평가손실이 계좌의 약 ${Math.round(NET_WORST_BAR_PCT*s.scale)}%, 취소가 늦으면 약 ${Math.round(NET_WORST_ALL_PCT*s.scale)}%까지입니다`);
  }
  #event(type,detail={}){this.state.events.push({at:this.now(),type,...detail});this.log('[GATE_NET]',type,detail.symbol??detail.reason??'')}
  #say(text){if(this.notify)try{void Promise.resolve(this.notify('🕸 [급락 그물 · 실계좌] '+text)).catch(()=>{})}catch{}}
@@ -123,7 +126,7 @@ export class GateNetLive{
  async arm({scale,confirm}={}){
   if(confirm!==NET_ARM_CONFIRM)throw err('CONFIRM_REQUIRED','확인 문구가 필요합니다',400);
   const size=Number(scale);
-  if(!this.scales.includes(size))throw err('NET_SCALE_INVALID','주문 크기는 1/4, 1/2, 1배 중에서 고릅니다',400);
+  if(!this.scales.includes(size))throw err('NET_SCALE_INVALID','주문 크기는 1/4·1/2·1·2·3배 중에서 고릅니다',400);
   if(this.drainOnly)throw err('GATE_NET_OFF','서버 설정에서 꺼져 있습니다 (GATE_NET=off)');
   if(!this.available())throw err('UPDATE_IN_PROGRESS','업데이트 중입니다. 잠시 뒤 다시 켜 주세요');
   const stops=this.stops;
@@ -134,7 +137,7 @@ export class GateNetLive{
    if(!(a.equity>0))throw err('NO_BALANCE','선물 계좌 잔고를 확인하지 못했습니다');
    // 중지 or 전체 정지 pressed while this was waiting wins.
    if(this.stops!==stops)throw err('ARM_CANCELLED','켜는 도중 정지를 눌러 켜지 않았습니다');
-   Object.assign(s,{armed:true,flatten:false,armedAt:this.now(),scale:size,armedScale:size,toldScale:size,coins:NET_RULES.liveN,minAtr:this.minAtr,baseUSD:a.equity,realizedSinceArm:0,stop:null,
+   Object.assign(s,{armed:true,flatten:false,armedAt:this.now(),scale:size,armedScale:size,toldScale:size,rule:NET_RULE,baseUSD:a.equity,realizedSinceArm:0,stop:null,
     // Orders start with the next 4H bar, never in the middle of one.
     placedBar:netBarOf(this.now())});
    this.pending=this.again=null;this.halting=false;
@@ -153,7 +156,14 @@ export class GateNetLive{
   return this.#alone(async()=>{
    this.state.armed=false;this.halting=true;
    this.sweepUntil=this.now()+600_000;
-   try{await this.#cancel(this.state.orders.filter(o=>this.#live(o)))}finally{this.#save()}
+   // The coins it holds come first: when everything is to be closed now, that does not wait for the other coins' orders.
+   const holds=new Set(this.state.lanes.map(l=>l.contract)),live=this.state.orders.filter(o=>this.#live(o));let bad=null;
+   for(const list of [live.filter(o=>holds.has(o.contract)),live.filter(o=>!holds.has(o.contract))]){
+    try{await this.#cancel(list)}catch(e){bad??=e}
+    this.#save();
+    if(this.state.flatten)try{await this.#closeDue()}catch(e){bad??=e}
+   }
+   if(bad)throw bad;
    if(was)this.#say(`꺼짐 · 걸어 둔 주문을 취소했습니다${this.state.lanes.length?` · 체결된 ${this.state.lanes.length}개는 다음 4시간봉에 정리합니다`:''}`);
    return this.status();
   });
@@ -213,8 +223,9 @@ export class GateNetLive{
  // ---- the clock ------------------------------------------------------------------
  /** A new round from the paper side (the same bar may come twice when a coin's first candle was late). */
  onRound(all){
-  // The paper ledger's list is longer: the real account takes the first liveN of the month's ranking.
-  const round=all&&{...all,coins:(all.coins??[]).filter((c,i)=>(c.rank??i+1)<=NET_RULES.liveN)};
+  // The paper ledger's list is much longer: only what netPicks takes of it, the liveliest coins first, only the sides it takes.
+  const coins=all?.coins??[],picks=this.pick(coins),of=new Map(coins.map(c=>[c.symbol,c]));
+  const round=all&&{...all,looked:coins.length,coins:[...picks].map(([symbol,sides])=>({...of.get(symbol),levels:(of.get(symbol).levels??[]).filter(x=>sides.includes(x.side))}))};
   if(round?.t!==this.state.round?.t||round?.coins?.some(c=>c.levels?.length&&!this.state.round?.symbols?.includes(c.symbol)))this.pending=round}
  /** Called every few seconds and right after each 4H open. */
  tick(){
@@ -295,7 +306,8 @@ export class GateNetLive{
   const s=this.state,round=this.pending;
   if(!s.armed||s.stop||round.t!==bar||bar<=s.placedBar&&s.round?.t!==bar||this.now()-bar>PLACE_WINDOW){this.pending=null;return}
   // A bar that was passed over (too little margin, nothing could be saved) stays without orders: no coin is laid late in it.
-  if(s.round?.t===bar&&s.round.blocked){this.pending=this.again=null;return}
+  // So does one whose limit of fills was reached (#cap).
+  if(s.round?.t===bar&&(s.round.blocked||s.round.capped)){this.pending=this.again=null;return}
   if(!this.available())return;
   if(this.#lossStop())return;
   const contracts=await this.contracts();
@@ -311,15 +323,13 @@ export class GateNetLive{
   const unsettled=new Set([...s.lanes.filter(l=>l.bar<bar),...s.orders.filter(o=>o.bar<bar&&this.#live(o))].map(x=>x.contract));
   const scalp=this.held();
   const first=s.round?.t!==bar;
-  if(first){s.round={t:bar,symbols:[],startedAt:this.now()};s.skipped=[];s.orders=s.orders.filter(o=>o.bar<bar&&this.#live(o));this.foreign.clear()}
+  if(first){s.round={t:bar,symbols:[],seats:0,looked:round.looked??round.coins.length,startedAt:this.now()};s.skipped=[];s.orders=s.orders.filter(o=>o.bar<bar&&this.#live(o));this.foreign.clear()}
   const slot=account.equity*s.scale/NET_RULES.slots,plans=[];
   const skip=(symbol,reason)=>{s.skipped.push({symbol,reason})};
   this.again=null;
   for(const c of round.coins){
    if(!c.levels?.length||s.round.symbols.includes(c.symbol))continue;
    s.skipped=s.skipped.filter(k=>k.symbol!==c.symbol);
-   // Only coins that usually move enough: on the calm ones the costs take what the orders bring (research/net_pick.md).
-   if(this.minAtr>0&&!(c.open>0&&c.atr/c.open>=this.minAtr)){s.round.symbols.push(c.symbol);skip(c.symbol,'CALM');continue}
    if(scalp.has(c.symbol)){skip(c.symbol,'SCALP_HOLDS');this.again=round;continue}
    s.round.symbols.push(c.symbol);
    const k=contracts.get(c.symbol),gate=gateOf(c.symbol);
@@ -331,11 +341,15 @@ export class GateNetLive{
     // Away from the market side of the tick: a LONG never above, a SHORT never below its level.
     const price=Number(roundDecimalToStep(x.price,k.tickSize,x.side>0?'DOWN':'UP'));
     if(!(price>0))continue;
-    const size=netContracts({notional:slot,price,multiplier:mult,step:pos(k.contractStep)??1,min:pos(k.minContracts)??1});
+    const size=netContracts({notional:slot*netSizeOf(x.side),price,multiplier:mult,step:pos(k.contractStep)??1,min:pos(k.minContracts)??1});
     if(size)list.push({text:`${NET_TEXT}${(bar/NET_BAR).toString(36)}-${(s.seq++).toString(36)}`,symbol:c.symbol,contract:gate,side:x.side,key:x.key,price,
      priceText:String(roundDecimalToStep(x.price,k.tickSize,x.side>0?'DOWN':'UP')),size,mult,bar,scale:s.scale,open:c.open,atr:c.atr,st:'PLANNED',filled:0,deviate:pos(k.raw?.order_price_deviate)});
    }
    if(!list.length){skip(c.symbol,'MIN_ORDER');continue}
+   // A coin that comes late does not add to a bar that is full already.
+   const sides=new Set(list.map(o=>o.side)).size;
+   if((s.round.seats??0)+sides>NET_RULES.live.seats){skip(c.symbol,'SEATS');continue}
+   s.round.seats=(s.round.seats??0)+sides;
    plans.push({symbol:c.symbol,gate,k,list});
   }
   // Cross margin, and the leverage already set on a coin stays as it is (only an isolated or very low one is changed).
@@ -368,7 +382,7 @@ export class GateNetLive{
   s.orders.push(...orders);s.placedBar=bar;s.round.slotUSD=r4(slot);this.pending=null;
   try{this.#write()}catch(e){for(const o of orders){o.st='DONE';o.reason='NOT_SAVED'}s.round.blocked='SAVE';this.#save();throw err('NET_SAVE_FAILED','기록 파일을 저장하지 못해 주문하지 않았습니다')}
   this.full=false;
-  await each(orders,o=>this.#send(o));
+  let bad=null;try{await this.#lay(bar,orders,first)}catch(e){bad=e}
   // The venue takes no more orders on this account: 60 of ours (the smallest coins) make room, or the scalp could not lay its own.
   if(this.full){
    const back=orders.filter(o=>o.st==='OPEN').slice(-60);await this.#cancel(back,'ACCOUNT_ORDERS_FULL');
@@ -377,6 +391,22 @@ export class GateNetLive{
   s.round.doneAt=this.now();
   this.#event('LAID',{bar,orders:s.orders.filter(o=>o.st==='OPEN').length,waiting:s.orders.filter(o=>o.st==='WAIT').length,rejected:s.orders.filter(o=>o.st==='REJECTED').length,skipped:s.skipped.length});
   this.#save();
+  if(bad)throw bad;
+ }
+ /** Sends planned orders in portions. What has filled is counted before each of them (not before the first of a bar), so a crash
+  * does not fill what is still being laid. A count that fails sends nothing: the rest waits, and #watch comes back to it. */
+ async #lay(bar,list,first=false){
+  for(let i=0;i<list.length;i+=PORTION){
+   if(i||!first){
+    let bad=null;try{await this.#cap(bar)}catch(e){bad=e}
+    const rest=list.slice(i).filter(o=>o.st==='PLANNED');
+    if(this.state.round.capped)for(const o of rest){o.st='DONE';o.reason='FILL_CAP'}
+    else if(bad)for(const o of rest){o.st='WAIT';o.later=true}
+    if(bad)throw bad;
+    if(this.state.round.capped)return;
+   }
+   await each(list.slice(i,i+PORTION),o=>this.#send(o));
+  }
  }
  /** Whether this price may be refused as too far from the market, going by a refusal the venue gave on this coin before. */
  #farNow(o,mark){
@@ -390,6 +420,7 @@ export class GateNetLive{
   if(this.halting||!this.state.armed||!this.available()){stopped();return}
   // Laying a bar takes a while: a coin the scalp took up meanwhile is left out (#layAgain).
   if(this.held().has(o.symbol)){o.st='DONE';o.reason='SCALP_HOLDS';return}
+  if(this.state.round?.t===o.bar&&this.state.round.capped){o.st='DONE';o.reason='FILL_CAP';return}
   if(this.full){this.#reject(o,'ACCOUNT_ORDERS_FULL');return}
   if(this.#farNow(o,this.marks.get(o.contract)?.mark??o.open)){o.st='WAIT';return}
   for(let i=0;;i++){
@@ -437,7 +468,7 @@ export class GateNetLive{
   * orders for the rest of the bar, and none of them had been entered). */
  async #layAgain(bar){
   const s=this.state,t=this.now();
-  if(!s.armed||this.halting||!this.available()||t-bar>NET_BAR-BACK_LAST)return;
+  if(!s.armed||this.halting||!this.available()||t-bar>NET_BAR-BACK_LAST||s.round?.t===bar&&s.round.capped)return;
   const scalp=this.held(),list=s.orders.filter(o=>o.bar===bar&&o.st==='DONE'&&o.reason==='SCALP_HOLDS'&&!(o.filled>0)&&!scalp.has(o.symbol)&&!(t<(o.backAt??0)));
   if(!list.length)return;
   // Something else is on the coin, or a read failed: looked at again in a minute.
@@ -459,12 +490,74 @@ export class GateNetLive{
   }
   this.#event('LAID_AGAIN',{symbol:[...new Set(back.map(o=>o.symbol))].join(','),orders:back.length});this.#save();
  }
+ /** What has filled in this bar, in whole orders (a SHORT counts a third): from the positions when they were just read, since a
+  * fill shows up there first, and from what is on record. */
+ #units(bar,held=null){
+  const s=this.state,slot=s.round?.t===bar?s.round.slotUSD:null;if(!(slot>0))return 0;
+  let usd=0;const keys=new Map();
+  for(const l of s.lanes)if(l.bar===bar)keys.set(l.contract+'|'+l.side,{qty:l.qty,cost:l.cost*l.mult,mult:l.mult,rest:[]});
+  if(held)for(const o of s.orders)if(o.bar===bar&&['OPEN','UNKNOWN'].includes(o.st)){
+   const k=o.contract+'|'+o.side,x=keys.get(k)??{qty:0,cost:0,mult:o.mult,rest:[]};x.rest.push([o.price,o.size-(o.filled||0)]);keys.set(k,x);
+  }
+  for(const [k,x] of keys){
+   const [contract,side]=k.split('|'),size=held?.get(contract+'|'+(side>0?'LONG':'SHORT'))?.size??0;
+   usd+=x.cost;
+   // Not on record yet: the orders closest to the market have filled first.
+   let more=Math.max(0,size-x.qty);
+   for(const [price,left] of x.rest.sort((a,b)=>Number(side)*(b[0]-a[0]))){const n=Math.min(more,left);usd+=n*x.mult*price;more-=n}
+  }
+  return usd/slot;
+ }
+ /** The limit of one bar: once `fills` whole orders have filled, everything that still rests is taken down and nothing more is laid
+  * until the next bar. True when the bar is closed that way. */
+ async #cap(bar,held=null){
+  const s=this.state;
+  if(s.round?.t!==bar)return false;
+  if(!s.round.capped){
+   const units=this.#units(bar,held??(await this.#positions()).held);
+   if(units<NET_RULES.live.fills-1e-6)return false;
+   const rest=s.orders.filter(o=>o.bar===bar&&this.#live(o)).length;
+   s.round.capped={at:this.now(),units:r4(units)};this.#event('FILL_CAP',{units:r4(units),orders:rest});this.#save();
+   this.#say(`한 봉 체결 상한(주문 ${NET_RULES.live.fills}개 금액)에 닿아 남은 주문 ${rest}개를 취소합니다 · 체결된 것은 다음 4시간봉에 정리합니다`);
+  }
+  const left=s.orders.filter(o=>o.bar===bar&&this.#live(o)&&this.#due(o));
+  if(left.length)try{await this.#cancelAll(left,'FILL_CAP')}finally{this.#save()}
+  return true;
+ }
+ /** Many orders at once: 20 ids a request, all of them sent first; whatever still rests after that is cancelled on its own. Then the
+  * last state of every other one is read, so what filled meanwhile is kept: a few a second, since nothing rests any more and the
+  * scalp reads its orders with the same key (Gate.io: 200 reads in 10 s). Turned off meanwhile, or the next bar has begun: that
+  * goes first, and the rest is read there. */
+ async #cancelAll(list,reason){
+  const began=netBarOf(this.now()),turned=()=>this.halting||netBarOf(this.now())!==began;
+  const ids=list.filter(o=>o.st==='OPEN'&&o.id),lots=[],many=ids.length>40;let bad=null;
+  for(let i=0;i<ids.length;i+=20)lots.push(ids.slice(i,i+20).map(o=>o.id));
+  if(typeof this.trade.cancelOrders==='function')await each(lots,async lot=>{for(let i=0;;i++)try{await this.trade.cancelOrders(lot);return}catch(e){if(throttled(e)&&i<3){await this.sleep(500*(i+1));continue}return}});
+  // An unreadable list: every order is looked at on its own below, without a pause.
+  let resting=null;try{resting=new Set((await this.#openOrders()).map(o=>o.text))}catch{}
+  const one=async o=>{
+   try{
+    if(o.st==='WAIT'||o.st==='PLANNED'){o.st='DONE';o.reason=reason;return}
+    if(o.st==='OPEN'&&!resting?.has(o.text))await this.#lookup(o);
+    if(this.#live(o))await this.#cancelOne(o,reason);
+    // NOT_TAKEN stays: the order got no answer, may still arrive and fill, and #settle looks for it once more by that word.
+    if(o.st==='DONE'&&!(o.filled>0)&&o.reason!=='NOT_TAKEN')o.reason=reason;
+    o.fails=0;o.retryAt=0;
+   }catch(e){this.#later(o);throw e}
+  };
+  const rest=o=>!resting||o.st!=='OPEN'||resting.has(o.text);
+  try{await each(list.filter(rest),one)}catch(e){bad=e}
+  try{await each(list.filter(o=>o.st==='OPEN'&&!rest(o)),async o=>{if(turned()){o.off=true;return}await one(o);if(many)await this.sleep(300)})}catch(e){bad??=e}
+  if(bad)throw bad;
+ }
  async #watch(bar){
-  const s=this.state,mine=s.orders.filter(o=>o.bar===bar&&this.#live(o)),lanes=s.lanes.filter(l=>l.bar===bar);
+  const s=this.state;
+  if(s.round?.t===bar&&s.round.capped&&s.orders.some(o=>o.bar===bar&&this.#live(o)))await this.#cap(bar);
+  const mine=s.orders.filter(o=>o.bar===bar&&this.#live(o)),lanes=s.lanes.filter(l=>l.bar===bar);
   if(!mine.length&&!lanes.length)return;
   this.fresh=false;let dirty=false,bad=null;
   // The public prices are only needed for waiting orders: a failed read must not stop the checks below.
-  try{if(s.armed&&!this.halting&&mine.some(o=>o.st==='WAIT')&&this.available()&&(this.near||mine.some(o=>o.st==='WAIT'&&o.later)||this.now()-this.tickersAt>=15_000)){
+  try{if(s.armed&&!this.halting&&!s.round?.capped&&mine.some(o=>o.st==='WAIT')&&this.available()&&(this.near||mine.some(o=>o.st==='WAIT'&&o.later)||this.now()-this.tickersAt>=15_000)){
    this.tickersAt=this.now();this.near=false;
    const marks=new Map((await this.tickers()).map(t=>[t.contract,pos(t.mark_price)??pos(t.last)])),go=[],taken=this.held();
    for(const o of mine.filter(o=>o.st==='WAIT'&&!taken.has(o.symbol))){
@@ -472,7 +565,7 @@ export class GateNetLive{
     this.marks.set(o.contract,{mark,at:this.now()});
     // Already past the level: the chance is gone, and a post-only order there would be refused.
     if(o.side>0?mark<=o.price:mark>=o.price){this.#reject(o,'MISSED');dirty=true;continue}
-    if(o.later){go.push(o);continue}
+    if(o.later){if(this.now()-bar<=NET_BAR-BACK_LAST)go.push(o);continue}
     const far=Math.abs(mark-o.price)/mark;
     // Close to the venue's limit: look at every tick from here on, else every 15 s.
     if(far<=o.deviate+.015)this.near=true;
@@ -483,15 +576,17 @@ export class GateNetLive{
     for(const o of go)o.st='PLANNED';
     try{this.#write()}catch(e){for(const o of go)o.st='WAIT';this.#save();throw err('NET_SAVE_FAILED','기록 파일을 저장하지 못해 주문하지 않았습니다')}
     for(const o of go)o.later=false;
-    await each(go,o=>this.#send(o));dirty=true;
+    dirty=true;await this.#lay(bar,go);
    }
   }}catch(e){bad=e}
   // The scalp took a coin (or is about to): ours are pulled before they can fill into its position.
   const scalp=this.held(),clash=mine.filter(o=>scalp.has(o.symbol)&&this.#live(o));
   if(clash.length){await this.#cancel(clash,'SCALP_HOLDS');dirty=true}
-  if(this.now()-this.readAt>=8000){
-   this.readAt=this.now();
+  // Every look while orders rest: the limit of fills must not wait. (Closed by hand is still judged on reads 8 s apart.)
+  if(this.now()-this.readAt>=(mine.length?2500:8000)){
+   this.readAt=this.now();const slow=this.now()-this.shortAt>=8000;if(slow)this.shortAt=this.now();
    const {held}=await this.#positions();
+   if(mine.length&&await this.#cap(bar,held))dirty=true;
    for(const key of new Set([...mine,...lanes].map(x=>x.contract+'|'+(x.side>0?'LONG':'SHORT')))){
     const [contract,word]=key.split('|'),side=word==='LONG'?1:-1,size=held.get(key)?.size??0;
     const l=lanes.find(x=>x.contract===contract&&x.side===side),before=l?l.qty-l.out:0;
@@ -504,7 +599,7 @@ export class GateNetLive{
     }else this.foreign.delete(lane);
     // Someone closed part of it by hand: two reads in a row, against what was known before the read, and the coin's own
     // read says the same.
-    if(l){
+    if(l&&slow){
      l.short=size<before-1e-9?(l.short??0)+1:0;
      if(!l.short)l.seenAt=this.now();
      if(l.short>=2){l.short=0;const real=await this.#laneSize(l);if(real<before-1e-9){this.#handClosed(l,before-real);dirty=true}}
@@ -568,7 +663,8 @@ export class GateNetLive{
  }
  async #cancelOne(o,reason){
    if(o.st==='WAIT'||o.st==='PLANNED'){o.st='DONE';o.reason=reason??'STOPPED';return}
-   if(!o.id){await this.#lookup(o);if(o.st!=='OPEN')return}
+   // off: taken down with others already (#cancelAll), only its last state is missing.
+   if(!o.id||o.off){await this.#lookup(o);if(o.st!=='OPEN')return}
    for(let i=0;;i++)try{
     this.#absorb(o,await this.trade.cancelOrder(o.id));if(reason&&o.st==='DONE')o.reason=reason;return;
    }catch(e){
@@ -633,7 +729,7 @@ export class GateNetLive{
  /** Turns itself off once the realized loss since it was turned on reaches the limit. Not a cap on the loss: what is held
   * until the next 4H open is not in it. */
  #lossStop(){
-  const s=this.state,limit=-(s.baseUSD??0)*(s.armedScale??s.scale)*NET_STOP_PCT/100;
+  const s=this.state,limit=-(s.baseUSD??0)*stopPct(s.armedScale??s.scale)/100;
   if(!s.armed||!(s.baseUSD>0)||s.realizedSinceArm>limit)return false;
   s.armed=false;s.stop={at:this.now(),reason:'LOSS_LIMIT',netUSD:s.realizedSinceArm,limitUSD:r4(limit)};this.halting=true;this.pending=null;
   this.#event('STOPPED',{reason:'LOSS_LIMIT'});this.#save();
@@ -794,10 +890,10 @@ export class GateNetLive{
   });
   const base=s.baseUSD??this.funds?.equity??0;
   const late=s.lanes.filter(l=>l.bar<bar||l.closeNow).length+s.orders.filter(o=>o.bar<bar&&this.#live(o)).length;
-  return {ok:true,armed:s.armed,late,scale:s.scale,scales:this.scales,coins:NET_RULES.liveN,minAtrPct:+(100*this.minAtr).toFixed(1),worstBarPct:NET_WORST_BAR_PCT,worstAllPct:NET_WORST_ALL_PCT,armedAt:s.armedAt,baseUSD:s.baseUSD,stop:s.stop,
-   stopLimitUSD:base>0?r4(base*s.scale*NET_STOP_PCT/100):null,stopPct:NET_STOP_PCT,realizedSinceArm:s.realizedSinceArm,
+  return {ok:true,armed:s.armed,late,scale:s.scale,scales:this.scales,coins:NET_RULES.live.longN,rules:NET_RULES.live,worstBarPct:NET_WORST_BAR_PCT,worstAllPct:NET_WORST_ALL_PCT,armedAt:s.armedAt,baseUSD:s.baseUSD,stop:s.stop,
+   stopLimitUSD:base>0?r4(base*stopPct(s.armedScale??s.scale)/100):null,stopPct:NET_STOP_PCT,stopMaxPct:NET_STOP_MAX_PCT,realizedSinceArm:s.realizedSinceArm,
    slotUSD:s.round?.slotUSD??null,equityUSD:this.funds?.equity??null,nextAt:bar+NET_BAR,
-   round:s.round?{t:s.round.t,blocked:s.round.blocked??null,laidMs:s.round.doneAt?s.round.doneAt-s.round.t:null}:null,
+   round:s.round?{t:s.round.t,looked:s.round.looked??null,picked:s.round.symbols?.length??0,filledUnits:r4(this.#units(bar)),capped:s.round.capped??null,blocked:s.round.blocked??null,laidMs:s.round.doneAt?s.round.doneAt-s.round.t:null}:null,
    orders:{open:count('OPEN'),waiting:count('WAIT'),unknown:count('UNKNOWN'),rejected:count('REJECTED'),
     list:s.orders.filter(o=>['OPEN','WAIT'].includes(o.st)).map(o=>({symbol:o.symbol,direction:o.side>0?'LONG':'SHORT',key:o.key,price:o.price,usd:r4(o.size*o.mult*o.price),st:o.st}))},
    skipped:s.skipped,rejects:s.rejects,positions,unrealizedUSD:r4(positions.reduce((a,p)=>a+(p.unrealized??0),0)),

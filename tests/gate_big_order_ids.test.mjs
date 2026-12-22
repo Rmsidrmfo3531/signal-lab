@@ -108,3 +108,12 @@ test('Gate open orders: a list that cannot be read is an error, never an empty l
  await assert.rejects(b.openOrders('SOL-USDT'),e=>e.code==='HTTP_429');
  assert.ok(Array.isArray(await a.openOrders('SOL-USDT')));
 });
+
+test('many orders are cancelled in one request: the official path, the ids as exact strings in the body, the answers per id',async()=>{
+ const seen=[],B='299207900263708424';
+ const c=new GateTradeClient({apiKey:'k'.repeat(32),secret:'s'.repeat(64),mode:'TESTNET',fetcher:async(url,init)=>{seen.push([new URL(url).pathname+new URL(url).search,init.method,init.body]);
+  return new Response(`[{"id":"${ORDER_ID}","succeeded":true,"message":""},{"id":"${B}","succeeded":false,"message":"ORDER_NOT_FOUND"}]`,{status:200,headers:{'content-type':'application/json'}})}});
+ const rows=await c.cancelOrders([ORDER_ID,B]);
+ assert.deepEqual(seen,[['/api/v4/futures/usdt/batch_cancel_orders','POST',JSON.stringify([ORDER_ID,B])]]);
+ assert.deepEqual(rows.map(r=>[r.id,r.succeeded]),[[ORDER_ID,true],[B,false]]);
+});

@@ -13,9 +13,11 @@ const left=ms=>{const m=Math.max(0,Math.round(ms/60000));return m>=60?`${Math.fl
 
 export const NET_BADGE='<span class="vp-badge net" title="4시간봉마다 급락·급등 자리에 지정가를 미리 걸고, 체결되면 다음 4시간봉 시작에 정리 (단타와 별개)">급락 그물</span>';
 export const NET_REASON={NEXT_OPEN:'4시간봉 마감 정리',FLATTEN:'직접 전부 정리',BY_HAND:'Gate에서 직접 청산'};
-const SKIP={OTHER_POSITION:'다른 포지션·주문 있음',SCALP_HOLDS:'단타 보유 중',MARGIN:'증거금 부족',CALM:'평소 움직임이 작음',MIN_ORDER:'최소 주문금액이 더 큼',NOT_TRADABLE:'거래 불가',MARGIN_SETUP:'교차 마진 설정 실패',UNSETTLED:'지난 봉 정리 중'};
+const SKIP={OTHER_POSITION:'다른 포지션·주문 있음',SCALP_HOLDS:'단타 보유 중',MARGIN:'증거금 부족',SEATS:'이번 봉 자리가 참',MIN_ORDER:'최소 주문금액이 더 큼',NOT_TRADABLE:'거래 불가',MARGIN_SETUP:'교차 마진 설정 실패',UNSETTLED:'지난 봉 정리 중'};
 const REJECT={PRICE_DEVIATE:'가격이 멀어 거래소가 거절 (가까워지면 다시 주문)',POST_ONLY:'이미 지나간 가격',MISSED:'주문 전에 가격이 지나감'};
-const SCALE_KO={.25:'1/4 크기',.5:'1/2 크기',1:'1배 크기'};
+const SCALE_KO={.25:'1/4 크기',.5:'1/2 크기',1:'1배 크기',2:'2배 크기',3:'3배 크기 (주문 1개 = 계좌 1%)'};
+// The loss at which it turns itself off, in % of the account, for one size.
+const stopOf=(live,size)=>Math.min(size*(live?.stopPct??8),live?.stopMaxPct??10);
 const count=(list,key)=>Object.entries(list.reduce((o,x)=>(o[x[key]]=(o[x[key]]??0)+1,o),{}));
 
 /** One card of a position the runner holds; the same card on this page and in Gate 단타 · 보유 중. */
@@ -46,6 +48,7 @@ export function netLiveHTML(live,{now=Date.now(),scale=null}={}){
  const on=live.armed===true,pick=on?live.scale:scale??live.scale??.25,eq=live.equityUSD??live.baseUSD;
  const sizes=on?`<b>${esc(SCALE_KO[live.scale]??live.scale+'배')}</b>`:`<label>주문 크기 ${netScaleSelectHTML(live)}</label>`;
  const o=live.orders||{},state=!on?(live.stop?`<span class="live-warn-text">손실 한도에 닿아 꺼졌습니다 (${money(live.stop.netUSD)})</span>`:'켜면 다음 4시간봉부터 주문을 겁니다')
+  :live.round?.capped?`<span class="live-warn-text">한 봉 체결 상한 ${esc(live.rules?.fills??15)}개에 닿아 나머지 주문을 거뒀습니다 · 다음 주문 ${kst(live.nextAt)} KST</span>`
   :live.round?.blocked==='MARGIN'?'<span class="live-warn-text">증거금이 부족해 이번 4시간봉은 주문하지 않았습니다</span>'
   :o.open||o.waiting?`걸린 주문 ${esc(o.open)}개${o.waiting?` · 가격이 가까워지면 넣을 주문 ${esc(o.waiting)}개`:''}`:`다음 주문 ${kst(live.nextAt)} KST`;
  const skipped=count(live.skipped||[],'reason').map(([k,n])=>`${esc(SKIP[k]??k)} ${n}개`).join(' · ');
@@ -59,8 +62,9 @@ export function netLiveHTML(live,{now=Date.now(),scale=null}={}){
  <div class="paper-metrics live-metrics tn-metrics">${tiles(live.stats||{})}
   <div><span>미실현</span><strong class="${cls(live.unrealizedUSD)}">${money(live.unrealizedUSD)}</strong><small>보유 ${esc((live.positions||[]).length)}개</small></div>
   <div><span>주문 1개 금액</span><strong>${usd(live.slotUSD??(fin(eq)?eq*pick/300:null))}</strong><small>계좌 ${usd(eq)}의 1/300 × ${esc(pick)}</small></div>
-  <div><span>자동 정지 한도</span><strong>${fin(live.stopLimitUSD)?'−'+usd(on?live.stopLimitUSD:fin(eq)?eq*pick*live.stopPct/100:null):'—'}</strong><small>켠 뒤 누적 ${money(live.realizedSinceArm)}</small></div>
-  <div><span>걸린 주문</span><strong>${esc(o.open??0)}개</strong><small>${o.waiting?`가격 대기 ${esc(o.waiting)}개`:`다음 4시간봉 ${kst(live.nextAt)}`}</small></div></div>
+  <div><span>자동 정지 한도</span><strong>${fin(live.stopLimitUSD)?'−'+usd(on?live.stopLimitUSD:fin(eq)?eq*stopOf(live,pick)/100:null):'—'}</strong><small>켠 뒤 누적 ${money(live.realizedSinceArm)}</small></div>
+  <div><span>걸린 주문</span><strong>${esc(o.open??0)}개</strong><small>${o.waiting?`가격 대기 ${esc(o.waiting)}개`:`다음 4시간봉 ${kst(live.nextAt)}`}</small></div>
+  ${on&&live.round?.looked?`<div><span>고른 종목</span><strong>${esc(live.round.picked)}개</strong><small>후보 ${esc(live.round.looked)}개 · 체결 ${esc(Number(live.round.filledUnits??0).toFixed(1))}/${esc(live.rules?.fills??15)}</small></div>`:''}</div>
  ${skipped||rejects?`<div class="paper-section"><p class="muted">${skipped?`이번 봉에서 제외: ${skipped}`:''}${skipped&&rejects?'<br>':''}${rejects?`누적 거절: ${rejects}`:''}</p></div>`:''}
  <div class="paper-section"><h4>보유 중 <small>${esc((live.positions||[]).length)}개</small></h4><div class="paper-grid live-grid">${pos||'<p class="empty-small">보유 중인 급락 그물 포지션이 없습니다.</p>'}</div></div>
  ${days(live.stats?.days)?`<div class="paper-section"><h4>날짜별 손익 <small>한국 시간</small></h4><div>${days(live.stats.days)}</div></div>`:''}
@@ -84,8 +88,8 @@ export function netPaperHTML(p){
 export const netPick={scale:null};
 /** Asks, then turns it on / off / flat. Returns null when done, 'CANCELLED', or what went wrong in words. */
 export async function netAction(action,live){
- const size=netPick.scale??live?.scale??.25,eq=live?.equityUSD??live?.baseUSD,pct=live?.stopPct??8;
- const ask={arm:`【급락 그물】을 ${SCALE_KO[size]}로 켤까요? (실계좌)\n· 다음 4시간봉부터 Gate.io 실계좌에 지정가 주문이 나갑니다 (거래대금 상위 ${live?.coins??40}개 중 평소 4시간 변동폭 ${live?.minAtrPct??4}% 이상인 종목만 × 6개)\n· 체결되면 손절 없이 다음 4시간봉 시작에 정리합니다\n· 켠 뒤 실현 손실이 계좌의 ${(size*pct).toFixed(0)}%${fin(eq)?`(약 $${(eq*size*pct/100).toFixed(0)})`:''}에 닿으면 스스로 꺼집니다\n· 폭락 때는 여러 개가 한꺼번에 체결됩니다. 과거 최악의 4시간이면 정리 전 평가손실이 계좌의 약 ${Math.round(size*(live?.worstBarPct??7.5))}%${fin(eq)?`(약 $${(eq*size*(live?.worstBarPct??7.5)/100).toFixed(0)})`:''}까지 갔고, 움직임이 큰 시기라 종목이 많이 골라지면 약 ${Math.round(size*(live?.worstAllPct??22))}%${fin(eq)?`(약 $${(eq*size*(live?.worstAllPct??22)/100).toFixed(0)})`:''}까지 갈 수 있습니다`,
+ const size=netPick.scale??live?.scale??.25,eq=live?.equityUSD??live?.baseUSD,pct=stopOf(live,size),R=live?.rules??{};
+ const ask={arm:`【급락 그물】을 ${SCALE_KO[size]}로 켤까요? (실계좌)\n· 다음 4시간봉부터 Gate.io 실계좌에 지정가 주문이 나갑니다 \n· 거래대금 상위 ${R.longN??300}개 중 평소 4시간 변동폭 ${100*(R.minAtr??.04)}% 이상인 코인만 고릅니다. 롱은 하루 ${100*(R.maxUp??.1)}% 넘게 오른 코인을 빼고, 숏은 상위 ${R.shortN??40}개만 1/3 크기로 겁니다\n· 주문 1개 = 계좌의 ${(size/3).toFixed(2)}%${fin(eq)?`(약 $${(eq*size/300).toFixed(1)})`:''}, 한 봉에 주문 ${R.fills??15}개 금액만큼 체결되면 나머지는 취소합니다\n· 체결되면 손절 없이 다음 4시간봉 시작에 정리합니다\n· 켠 뒤 실현 손실이 계좌의 ${pct.toFixed(0)}%${fin(eq)?`(약 $${(eq*pct/100).toFixed(0)})`:''}에 닿으면 스스로 꺼집니다. 한 봉에서 한꺼번에 난 손실은 이 한도를 넘을 수 있습니다\n· 폭락 때는 여러 개가 한꺼번에 체결됩니다. 과거 최악의 4시간이면 정리 전 평가손실이 계좌의 약 ${Math.round(size*(live?.worstBarPct??3.8))}%${fin(eq)?`(약 $${(eq*size*(live?.worstBarPct??3.8)/100).toFixed(0)})`:''}까지 갔고, 취소가 늦으면 약 ${Math.round(size*(live?.worstAllPct??8.8))}%${fin(eq)?`(약 $${(eq*size*(live?.worstAllPct??8.8)/100).toFixed(0)})`:''}까지 갈 수 있습니다. 숏은 급등하면 주문 금액보다 크게 잃을 수 있습니다\n· 걸어 둔 주문이 증거금을 최대 약 ${Math.round(7*size)}% 잡고 있어, 단타를 같이 켜면 단타 진입이 그만큼 작아집니다`,
   disarm:'【급락 그물】을 끌까요?\n· 걸어 둔 주문을 모두 취소합니다\n· 이미 체결된 포지션은 다음 4시간봉 시작에 정리합니다',
   flatten:'【급락 그물】을 끄고, 급락 그물 포지션을 지금 시장가로 모두 정리할까요?'}[action];
  if(!confirm(ask))return 'CANCELLED';
