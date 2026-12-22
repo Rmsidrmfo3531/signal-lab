@@ -44,5 +44,6 @@ globalThis.fetch=async(input,options)=>{
 };
 globalThis.WebSocket=class FakeWebSocket extends EventTarget {
  constructor(url){super();this.url=url;queueMicrotask(()=>this.dispatchEvent(new Event('open')))}
+ send(){} // without it the server under test died at its first subscription (now and then: 'fetch failed')
  close(){this.dispatchEvent(new Event('close'))}
 };

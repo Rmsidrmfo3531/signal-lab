@@ -136,9 +136,10 @@ export function scalpGateExecConfig(env=process.env){
   // already needed it) and only while the 4H trend is flat. research/scalp_strict_entry.md has the figures: better in both halves
   // of the 4-year 1m and 5m replays and in the 112 real trades since. SCALP_GATE_STRICT_ENTRY=off goes back.
   strictEntry:mode==='LIVE'&&!['off','false','0','no'].includes(String(env.SCALP_GATE_STRICT_ENTRY??'on').trim().toLowerCase()),
-  // 단타 신호 지연 개선: Gate.io 실계좌 스캔 가속 (candlePrefetch 6, scanDelayMs 1500, makerWaitMs 1000, 고래 매물대 비블로킹 캐시 전용).
+  // 단타 신호 지연 개선: Gate.io 실계좌 스캔 가속 (candlePrefetch 5, scanDelayMs 1500, makerWaitMs 1000, 고래 매물대 비블로킹 캐시 전용).
   // 모든 항목은 환경변수로 개별 복원 가능.
-  candlePrefetch:n('SCALP_GATE_CANDLE_PREFETCH',6,1,8),
+  // One less than the public client's 6 at once: a candidate's price and book reads find a free place during a scan.
+  candlePrefetch:n('SCALP_GATE_CANDLE_PREFETCH',5,1,8),
   catalystEarly:env.SCALP_GATE_CATALYST_EARLY!=='off',
   scanDelayMs:n('SCALP_GATE_SCAN_DELAY_MS',mode==='LIVE'?1500:base.scanDelayMs,500,10000),
   makerWaitMs:n('SCALP_GATE_MAKER_WAIT_MS',mode==='LIVE'?1000:base.makerWaitMs,200,10000),
