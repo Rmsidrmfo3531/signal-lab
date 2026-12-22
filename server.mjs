@@ -432,7 +432,9 @@ function gateScalpKlineHooks(){
   // so it is opt-in: SCALP_SCAN_PRIORITY=on. Off = the scan order is exactly as before.
   scanPriority:KLINE_STREAM_ON&&String(process.env.SCALP_SCAN_PRIORITY||'off').trim().toLowerCase()==='on'?symbol=>state.activeSet.has(symbol)?klineCache.recentRangePct(symbol,'5m',SCALP_DEFAULTS.moveWindow+1,Date.now()):null:null,
   closedCandles:KLINE_STREAM_ON&&SCALP_KLINE_SOURCE==='BINANCE_WS'?(symbol,interval,count)=>scalpWsClosedCandles(symbol,interval,count):useGateWs?(symbol,interval,count)=>gateKlineStream.closed(symbol,interval,count):null,
-  onRestCandles:useGateWs?(symbol,interval,rows)=>gateKlineStream.seed(symbol,interval,rows):null,
+  candleReady:useGateWs?(symbol,interval,count)=>gateKlineStream.cache.ready(symbol,interval,count):null,
+  // Coins read ahead are many thin ones in a row, as in GateKlineStream.warm: a difference takes out that coin, not the cache.
+  onRestCandles:useGateWs?(symbol,interval,rows,{early=false}={})=>gateKlineStream.seed(symbol,interval,rows,undefined,{window:!early}):null,
   onCacheJudge:useGateWs?ev=>gateKlineStream.onCacheJudge(ev):null,
   cacheVolumeTolerance:useGateWs?GATE_KLINE_STREAM_DEFAULTS.volumeTolerance:0,
  };

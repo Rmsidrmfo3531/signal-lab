@@ -1087,7 +1087,7 @@ export class ScalpExecutor{
  }
  constructor({config,client=null,tradfiUniverse=null,contracts=async()=>new Map(),tickers=async()=>[],tickersFresh=null,candles=async()=>[],trendCandles=null,zoneCandles=null,orderflow=null,whaleZones=null,whaleZonePeek=null,checkCatalyst=null,crimeRadarOf=null,priceOf=async()=>null,markOf=async()=>null,bookOf=null,
   balance=async()=>null,isBusy=()=>false,gate=()=>({ok:true}),boxRetestEligible=()=>false,directory=null,fileName='scalp-store.json',journalFileName=SCALP_JOURNAL_FILE,signalsFileName=SCALP_SIGNALS_FILE,now=()=>Date.now(),log=()=>{},onEvent=()=>{},budget=null,
-  closedCandles=null,scanPriority=null,onBarAlert=null,onCacheJudge=null,onRestCandles=null,cacheVolumeTolerance=0,onEntryObservation=null,onFlowObservation=null,paperScanDirectory=undefined}){
+  closedCandles=null,candleReady=null,scanPriority=null,onBarAlert=null,onCacheJudge=null,onRestCandles=null,cacheVolumeTolerance=0,onEntryObservation=null,onFlowObservation=null,paperScanDirectory=undefined}){
   if(paperScanDirectory!==undefined){
    if(client||directory||config?.venue!=='GATEIO'||config.mode!=='LIVE')throw Error('INVALID_PAPER_SCANNER');
    this.#paperOnly=true;
@@ -1106,6 +1106,9 @@ export class ScalpExecutor{
   // closedCandles(symbol, interval, count): the `count` closed candles (REST row form) from a closed-candle cache, or
   // null -> the paced REST read as before. scanPriority(symbol): a recent range % used only to read likely movers
   // first. onBarAlert(row): candle close -> signal / entry time. All three absent: the scan is exactly as before.
+  // candleReady(symbol, interval, count): whether closedCandles would answer right now (not counted as a read). With it the
+  // read-ahead covers the coins the cache cannot serve.
+  this.candleReady=typeof candleReady==='function'?candleReady:null;
   this.closedCandles=typeof closedCandles==='function'?closedCandles:null;this.scanPriority=typeof scanPriority==='function'?scanPriority:null;this.onBarAlert=typeof onBarAlert==='function'?onBarAlert:null;
   // onCacheJudge(event): report hook for the stream-cache candidate re-check (counts, cache invalidation); no decision.
   this.onCacheJudge=typeof onCacheJudge==='function'?onCacheJudge:null;
@@ -1580,7 +1583,7 @@ export class ScalpExecutor{
   const revision=this.entryRevision,bucket=Math.floor(now/I5),st={at:now,bucket,checked:0,signals:0,entered:0,error:null};this.lastScanBucket=bucket;
   // Timing (report only): candle close, scan start / end, candles from the closed-candle cache vs REST.
   st.barCloseAt=bucket*I5;st.startedAt=this.now();st.startLagMs=st.startedAt-st.barCloseAt;st.wsBars=0;st.restBars=0;
-  const observations=[];
+  const observations=[];let ahead=null;
   try{
    let why=this.#scanBlocked();
    // An UNKNOWN entry or PENDING FOK scale-in may already have settled on the venue; reconcile once before aborting the 5m scan.
@@ -1595,7 +1598,9 @@ export class ScalpExecutor{
    // 5m candles of the coins in this order are read ahead, candlePrefetch at a time, while earlier coins are judged and
    // considered, so a candidate's checks no longer hold back every later coin's read. The same 61-candle read, the same
    // coins in the same order, the same judge: only when each read starts changes. 1 (default): one by one, as before.
-   const ahead=this.#candleReadAhead(order,st);
+   // With a closed-candle cache that can say what it holds (Gate.io, 2026-12-22 "개선해줘"): only the coins it cannot serve.
+   // Until then the cache switched the read-ahead off and those coins were read one by one (45 coins after a restart: 23 s).
+   ahead=this.#candleReadAhead(order,st,bucket);
    for(const [seq,u] of order.entries()){const ix=this.universe.indexOf(u);
     if(revision!==this.entryRevision)break;
     let loopWhy=this.#scanBlocked();
@@ -1608,7 +1613,8 @@ export class ScalpExecutor{
     let rows=null,src='REST';
     // 단타 지연 계측 (user 2026-12-08, 측정만): this coin's turn, record only (never read for a decision or a wait).
     const candleReqAt=this.now();
-    if(this.closedCandles&&!u.signalSymbol&&!u.venueOnly){try{const hit=await this.closedCandles(u.symbol,'5m',60);if(Array.isArray(hit)&&hit.length===60){rows=hit;src=hit.source==='BINGX_WS'||hit.source==='GATE_WS'?hit.source:'WS'}}catch{}}
+    const early=Boolean(ahead?.has(seq));
+    if(this.closedCandles&&!early&&!u.signalSymbol&&!u.venueOnly){try{const hit=await this.closedCandles(u.symbol,'5m',60);if(Array.isArray(hit)&&hit.length===60){rows=hit;src=hit.source==='BINGX_WS'||hit.source==='GATE_WS'?hit.source:'WS'}}catch{}}
     // The cache's venue (BINGX_WS / GATE_WS: same-venue candles from market WebSocket) is a report label only.
     if(src!=='REST'){st.wsBars++;st.wsSource=src}
     else{
@@ -1616,7 +1622,7 @@ export class ScalpExecutor{
     // Other read failures are counted and shown (2026-11-16: a missing 5m interval failed every read silently).
     catch(e){if(e?.code==='HTTP_429'){st.error='HTTP_429';this.cooldownUntil=this.now()+60000;break}st.failed=(st.failed||0)+1;st.lastFailure=e?.code||e?.message||'READ_FAILED';continue}
     st.restBars++;
-    if(this.onRestCandles&&Array.isArray(rows))try{this.onRestCandles(u.symbol,'5m',rows)}catch{}
+    if(this.onRestCandles&&Array.isArray(rows))try{this.onRestCandles(u.symbol,'5m',rows,{early})}catch{}
     }
     const candleSeenAt=this.now();st.readMs=(st.readMs||0)+(candleSeenAt-candleReqAt);let confirmReqAt=null,confirmDoneAt=null;
     st.checked++;this.#markChecked(u.symbol);
@@ -1640,7 +1646,9 @@ export class ScalpExecutor{
     let jd=judge(rows);
     // Early-close safety retry when scanDelayMs < 3000 (e.g. Gate LIVE 1500ms): if the venue has not published
     // the just-closed (bucket-1)*I5 candle yet (latest closed bar is bucket-2), wait briefly and re-read once.
-    if(src==='REST'&&!jd.det&&Number(this.config.scanDelayMs)<3000&&this.now()-bucket*I5<3500&&jd.closed.length&&Number(jd.closed.at(-1)[0])===(bucket-2)*I5){
+    // A coin read ahead (`early`) was read before its turn: when that read still ended one candle short, it is read in its turn
+    // as well, however late that is (review 2026-12-22: a candle published 3.5 s late was lost).
+    if(src==='REST'&&!jd.det&&(early||Number(this.config.scanDelayMs)<3000&&this.now()-bucket*I5<3500)&&jd.closed.length&&Number(jd.closed.at(-1)[0])===(bucket-2)*I5){
      const retryWait=Math.max(0,Math.min(1500,Number(this.config.earlyCloseRetryMs??400)));
      if(retryWait>0)await sleep(retryWait);
      try{
@@ -1713,6 +1721,7 @@ export class ScalpExecutor{
    if(!st.error&&st.failed&&!st.checked)st.error=`CANDLES_FAILED_${st.failed}:${st.lastFailure}`;
   }catch(e){st.error=e?.code||e?.message||'SCAN_FAILED'}
   finally{
+   ahead?.stop();
    try{await this.#recordWyckoff(observations,st)}finally{st.finishedAt=this.now();st.durationMs=st.finishedAt-(st.startedAt??st.at);this.scanning=false;this.lastScan=st;this.#save()}
   }
   if(this.quickQueue.size&&!this.scanning)await this.#pumpQuickTick();
@@ -2251,27 +2260,42 @@ export class ScalpExecutor{
    if(Number.isFinite(v)&&v>0&&Math.abs(v-p.openedAt)<86400000)trace.venueOrderUpdateAt=v;
   }catch{}
  }
- /** The read-ahead of one scan's 5m candles (candlePrefetch > 1, no closed-candle cache): reads start in the scan's
-  * order, at most candlePrefetch at a time; take(i) gives coin i's rows (or its read error). A rate limit (HTTP_429)
-  * or a scan that stopped (entry revision, block) starts no further read. null: one by one, as before. */
- #candleReadAhead(order,st){
+ /** The read-ahead of one scan's 5m candles (candlePrefetch > 1; with a closed-candle cache only when candleReady tells what
+  * it holds, and then only the coins it cannot serve): reads start in the scan's order, at most candlePrefetch at a time;
+  * has(i): coin i was read ahead; take(i) gives its rows (or its read error). A rate limit (HTTP_429) or a scan that stopped
+  * (entry revision, block) starts no further read. A read so early that the venue had not published the candle that just
+  * closed is made once more here, as the scan does for a coin read in its turn. null: one by one, as before. */
+ #candleReadAhead(order,st,bucket){
   const k=Math.max(1,Math.min(8,Math.round(Number(this.config.candlePrefetch)||1)));
-  if(k<=1||this.closedCandles||!Array.isArray(order)||order.length<2)return null;
-  const reads=new Map(),revision=this.entryRevision;let next=0,running=0,stopped=false;
+  if(k<=1||this.closedCandles&&!this.candleReady||!Array.isArray(order)||order.length<2)return null;
+  const held=u=>{if(!this.closedCandles||u.signalSymbol||u.venueOnly)return false;try{return Boolean(this.candleReady(u.symbol,'5m',60))}catch{return false}};
+  const read=async u=>{
+   const at=this.now(),rows=await this.candles(u.symbol,'5m',61);
+   if(!(Number(this.config.scanDelayMs)<3000&&at-bucket*I5<3500)||!Array.isArray(rows))return rows;
+   const t=this.now(),last=rows.findLast(r=>Number(r?.[6])<t);
+   if(!last||Number(last[0])!==(bucket-2)*I5)return rows;
+   const wait=Math.max(0,Math.min(1500,Number(this.config.earlyCloseRetryMs??400)));if(wait>0)await sleep(wait);
+   st.earlyCloseRetries=(st.earlyCloseRetries||0)+1;
+   try{return await this.candles(u.symbol,'5m',61)}catch(e){if(e?.code==='HTTP_429')throw e;return rows}
+  };
+  const reads=new Map(),started=new Set(),revision=this.entryRevision;let next=0,running=0,stopped=false;
   const launch=()=>{
    while(!stopped&&running<k&&next<order.length){
-    const i=next++,u=order[i];
-    if(revision!==this.entryRevision||this.#blocked()){stopped=true;break}
+    if(revision!==this.entryRevision||this.#scanBlocked()){stopped=true;break}
+    const i=next++,u=order[i];if(started.has(i)||held(u))continue;
+    started.add(i);
     running++;
-    const p=Promise.resolve().then(()=>this.candles(u.symbol,'5m',61));
+    const p=Promise.resolve().then(()=>read(u));st.aheadReads=(st.aheadReads||0)+1;
     p.catch(e=>{if(e?.code==='HTTP_429')stopped=true}).finally(()=>{running--;launch()});
     p.catch(()=>{});
     reads.set(i,p);
    }
   };
   st.prefetch=k;launch();
-  return {take:async i=>{
+  return {has:i=>reads.has(i),stop:()=>{stopped=true},take:async i=>{
    const p=reads.get(i);reads.delete(i);
+   // Not read ahead (the cache said it had this coin and then did not): read now, and the coins after it are looked at again.
+   if(!p){started.add(i);next=i+1;launch()}
    if(!p)return this.#paced(()=>this.candles(order[i].symbol,'5m',61),st);
    // A read-ahead that hit BingX's shared-rate answer is read once more the paced way (the old retry), never skipped.
    try{return await p}catch(e){if(e?.code==='VENUE_ERROR_100410')return this.#paced(()=>this.candles(order[i].symbol,'5m',61),st);throw e}
@@ -6097,7 +6121,7 @@ export class ScalpExecutor{
     lastFailure:short(ls.lastFailure),rateLimited:ls.rateLimited??0,signals:ls.signals??0,
     zoneSignals:ls.zoneSignals??0,rechecked:ls.rechecked??0,entered:ls.entered??0,error:short(ls.error),
     barCloseAt:ls.barCloseAt??null,startedAt:ls.startedAt??null,finishedAt:ls.finishedAt??null,startLagMs:ls.startLagMs??null,durationMs:ls.durationMs??null,
-    firstSignalLagMs:ls.firstSignalLagMs??null,wsBars:ls.wsBars??0,restBars:ls.restBars??0,wsSource:ls.wsSource??null,
+    firstSignalLagMs:ls.firstSignalLagMs??null,wsBars:ls.wsBars??0,restBars:ls.restBars??0,aheadReads:ls.aheadReads??0,wsSource:ls.wsSource??null,
     confirmReads:ls.confirmReads??0,confirmMismatched:ls.confirmMismatched??0,confirmChanged:ls.confirmChanged??0,confirmFailed:ls.confirmFailed??0,cacheNonCandidates:ls.cacheNonCandidates??0,cacheNearMiss:ls.cacheNearMiss??0,
     // 지연 계측 (record only): coins kept after the prefilter, time in candle reads (paced gaps included) and in candidates
     // (detection -> the scan moves on: checks, reads, entry), the number of candidates.

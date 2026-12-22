@@ -6,6 +6,7 @@ import {startSpacedQueue,GateMarketData,GATEIO_MAX_IN_FLIGHT,GATEIO_MIN_INTERVAL
 import {scalpGateExecConfig} from '../gateio_scalp_adapter.mjs';
 import {runScenario,decisionView} from './helpers/scalp_latency_scenarios.mjs';
 
+const I5=300_000;
 const tick=()=>new Promise(r=>setImmediate(r));
 const deferred=()=>{let resolve,reject;const p=new Promise((a,b)=>{resolve=a;reject=b});return {p,resolve,reject}};
 
@@ -87,16 +88,16 @@ test('catalystEarly: the catalyst read starts before the orderflow read, with th
  assert.deepEqual(noTimes(decisionView(early.out)),noTimes(decisionView(late.out)));
 });
 
-test('Gate.io scalp config: read-ahead 6, catalystEarly on, and LIVE fast defaults (1500ms scanDelay, 1000ms makerWait, non-blocking whale) with overrides',async()=>{
+test('Gate.io scalp config: read-ahead 5 (one of the client\'s 6 places stays free), catalystEarly on, and LIVE fast defaults (1500ms scanDelay, 1000ms makerWait, non-blocking whale) with overrides',async()=>{
  const {SCALP_LIVE_CONFIRM_TOKEN}=await import('../scalp_executor.mjs');
  const on=scalpGateExecConfig({});
- assert.equal(on.candlePrefetch,6);assert.equal(on.catalystEarly,true);
+ assert.equal(on.candlePrefetch,5);assert.equal(on.catalystEarly,true);
  assert.equal(on.whaleZoneNonBlocking,false,'non-blocking whale default is LIVE-only');
  const live=scalpGateExecConfig({SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN});
- assert.equal(live.candlePrefetch,6);assert.equal(live.scanDelayMs,1500);assert.equal(live.makerWaitMs,1000);assert.equal(live.whaleZoneNonBlocking,true);
+ assert.equal(live.candlePrefetch,5);assert.equal(live.scanDelayMs,1500);assert.equal(live.makerWaitMs,1000);assert.equal(live.whaleZoneNonBlocking,true);
  const off=scalpGateExecConfig({SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,SCALP_GATE_CANDLE_PREFETCH:'1',SCALP_GATE_CATALYST_EARLY:'off',SCALP_GATE_SCAN_DELAY_MS:'3000',SCALP_GATE_MAKER_WAIT_MS:'2500',SCALP_GATE_WHALE_ZONE_SYNC:'on'});
  assert.equal(off.candlePrefetch,1);assert.equal(off.catalystEarly,false);assert.equal(off.scanDelayMs,3000);assert.equal(off.makerWaitMs,2500);assert.equal(off.whaleZoneNonBlocking,false);
- assert.equal(scalpGateExecConfig({SCALP_GATE_CANDLE_PREFETCH:'50'}).candlePrefetch,6,'out of range: the default');
+ assert.equal(scalpGateExecConfig({SCALP_GATE_CANDLE_PREFETCH:'50'}).candlePrefetch,5,'out of range: the default');
 });
 
 test('startSpacedQueue: priority jobs jump ahead of normal jobs and backoff(ms) pauses starts',async()=>{
@@ -209,6 +210,64 @@ test('ScalpExecutor early-close 1-shot retry: catches a 5m bar that closes right
  const st=await ex.scan(nowAt);
  assert.equal(reads,2,'stale bucket-2 bar retried once');
  assert.equal(st.earlyCloseRetries,1);
+});
+
+test('read-ahead beside the closed-candle cache: only the coins it cannot serve, several at once, the same coins in the same order',async()=>{
+ const {ScalpExecutor,scalpExecConfig}=await import('../scalp_executor.mjs');const {withCandleSource}=await import('../kline_stream.mjs');
+ const bucket=Math.floor(Date.parse('2026-12-17T10:00:00Z')/I5),nowAt=bucket*I5+1600,names=Array.from({length:12},(_,i)=>'C'+String(i).padStart(2,'0')+'USDT');
+ const bars=last=>Array.from({length:60},(_,k)=>{const o=(last-59+k)*I5;return [o,100,100.1,99.9,100,1000,o+I5-1]});
+ const cached=new Set(names.filter((_,i)=>i%3===0)); // 4 of 12
+ const run=async({ready,prefetch=4,late=[],lateReads=1,fail=null,cache=s=>cached.has(s),config={}})=>{
+  let running=0,max=0;const reads=[],seeded=[],early=[],count={};
+  const ex=new ScalpExecutor({
+   config:{...scalpExecConfig({}),scanDelayMs:1500,earlyCloseRetryMs:0,scanGapMs:0,btcGuard:false,trendMode:'off',minScore:0,candlePrefetch:prefetch,watchlist:[],...config},client:{mode:'TESTNET'},
+   contracts:async()=>new Map(names.map(n=>[n,{symbol:n,venueSymbol:n.replace('USDT','-USDT'),tradable:true,tickSize:'0.01',quantityStep:'1',minQuantityBase:1,minNotionalUSDT:5,takerFeeRate:0.0005}])),
+   tickers:async()=>names.map((n,i)=>({symbol:n.replace('USDT','-USDT'),quoteVolume:String(50000000-i),lastPrice:'100'})),
+   candles:async s=>{reads.push(s);count[s]=(count[s]||0)+1;running++;max=Math.max(max,running);await tick();await tick();running--;
+    if(s===fail)throw Object.assign(Error('x'),{code:'HTTP_429'});return bars(late.includes(s)&&count[s]<=lateReads?bucket-2:bucket-1)},
+   closedCandles:async s=>cache(s)?withCandleSource(bars(bucket-1),'GATE_WS'):null,...(ready?{candleReady:ready}:{}),
+   onRestCandles:(s,_i,rows,o)=>{seeded.push([s,rows.at(-1)[0]]);early.push(Boolean(o?.early))},
+   balance:async()=>({equity:1000,available:1000}),now:()=>nowAt});
+  ex.arm();const st=await ex.scan(nowAt),atEnd=reads.length;for(let i=0;i<60;i++)await tick();return {st,reads,seeded,early,max,after:reads.length-atEnd};
+ };
+ const before=await run({}),fast=await run({ready:s=>cached.has(s)});
+ assert.equal(before.max,1);assert.equal(before.st.prefetch,undefined,'a cache that cannot tell: one by one, as before');
+ assert.equal(fast.max,4);assert.deepEqual(fast.reads,before.reads);assert.deepEqual(fast.seeded,before.seeded);
+ for(const k of ['checked','wsBars','restBars','signals','failed'])assert.equal(fast.st[k],before.st[k],k);
+ assert.deepEqual([fast.st.checked,fast.st.wsBars,fast.st.restBars,fast.st.aheadReads],[12,4,8,8]);
+ // The cache said yes and then could not answer: read in its turn. It threw: treated as not held.
+ const gone=await run({ready:()=>true});assert.deepEqual([gone.st.checked,gone.st.wsBars,gone.st.restBars,gone.max],[12,4,8,1]);
+ const bad=await run({ready:()=>{throw Error('x')}});assert.deepEqual([bad.st.checked,bad.st.restBars],[12,12]);
+ // Two coins whose last candle was not published yet are read once more; the scan gets the complete rows.
+ const late=await run({ready:s=>cached.has(s),late:['C01USDT','C10USDT']});
+ assert.equal(late.st.earlyCloseRetries,2);assert.equal(late.reads.length,10);assert.ok(late.seeded.every(([,t])=>t===(bucket-1)*I5));
+ // Still not there after the second read: the coin is read again in its turn, as a coin read one by one is (review M1).
+ const later=await run({ready:s=>cached.has(s),late:['C10USDT'],lateReads:2});
+ assert.equal(later.st.earlyCloseRetries,2);assert.deepEqual(later.seeded.at(-1),['C11USDT',(bucket-1)*I5]);
+ assert.deepEqual(later.seeded.filter(([s])=>s==='C10USDT').map(([,t])=>t),[(bucket-2)*I5,(bucket-1)*I5]);
+ // Reads made ahead say so (a difference then takes out one coin, not the whole cache); the cache-less turn does not.
+ assert.ok(fast.early.every(Boolean));assert.ok(before.early.every(x=>!x));
+ // The cache goes out of use during the scan: the coins after the first one are read several at once again.
+ let asked=0;const lost=await run({ready:()=>++asked<=12,cache:()=>false});
+ assert.deepEqual([lost.st.checked,lost.st.restBars],[12,12]);assert.ok(lost.max>=4);assert.equal(new Set(lost.reads).size,lost.reads.length,'no coin read twice');
+ const first=await run({ready:s=>s==='C00USDT',cache:()=>false});assert.deepEqual([first.st.checked,first.reads.length],[12,12],'coins already read ahead are not read again');
+ // A scan that broke off reads nothing more afterwards.
+ const broke=await run({ready:()=>false,config:{settings:null}});assert.ok(broke.st.error);assert.equal(broke.after,0);
+ // The venue's rate limit stops the scan and starts no further read.
+ const limited=await run({ready:s=>cached.has(s),fail:'C01USDT'});assert.equal(limited.st.error,'HTTP_429');assert.ok(limited.reads.length<=5);assert.equal(limited.after,0);
+});
+
+test('read-ahead beside the cache: the same signal, orders and position as one by one',async()=>{
+ for(const base of [{management:'CURRENT'},{live:true,cache:true}]){
+  // The cache says it holds QB and QD and then does not: read in their turn; the coin that moves (SOL) and the others ahead.
+  const opts=ready=>({...base,quietCoins:6,readDelay:3,config:{candlePrefetch:ready?4:1},execOpts:{
+   closedCandles:async()=>null,
+   ...(ready?{candleReady:s=>['QBUSDT','QDUSDT'].includes(s)}:{})}});
+  const one=await runScenario(opts(false)),many=await runScenario(opts(true));
+  assert.equal(many.out.open.length,1,'the SOL entry happened');assert.equal(many.out.lastScan.prefetch,4);assert.ok(many.maxReadsAtOnce>1);
+  assert.deepEqual(noTimes(decisionView(many.out)),noTimes(decisionView(one.out)));
+  assert.deepEqual(many.timeline.filter(x=>x.startsWith('call:')),one.timeline.filter(x=>x.startsWith('call:')),'the same venue calls in the same order');
+ }
 });
 
 test('ScalpExecutor LIVE parallel #enter: runs position, openOrders, and marginType concurrently while preserving MANUAL_FIRST / MANUAL_ORDERS_UNREADABLE',async()=>{
