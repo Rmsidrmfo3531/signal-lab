@@ -251,7 +251,6 @@ export class GateNetLive{
    l.qty=+(l.qty+more).toPrecision(12);l.cost+=add;
    l.feeIn+=add*o.mult*(num(row.mkfr)??.0002);
    if(!l.keys.includes(o.key))l.keys.push(o.key);
-   l.seenAt=this.now();
    o.filled=filled;o.avg=price;o.filledAt??=this.now();
    this.#event('FILLED',{symbol:o.symbol,side:o.side,key:o.key,price,contracts:more});
    this.fresh=true;
@@ -592,9 +591,12 @@ export class GateNetLive{
   for(let i=0;i<4&&!l.done;i++){
    let left=+(l.qty-l.out).toPrecision(12);
    if(size<left-1e-9)size=await this.#laneSize(l);
-   // More there than its own, or not watched for a while (the server was down): what is there now may be someone else's.
-   if(i===0&&size>1e-9&&(size>left+1e-9||!(this.now()-(l.seenAt??0)<120_000))){
-    const own=await this.#stillOwn(l,size,left);
+   // Not exactly its own size, or not watched for a while (the server was down): some of it may be someone else's.
+   if(size>1e-9&&(Math.abs(size-left)>1e-9||i===0&&!(this.now()-(l.seenAt??0)<120_000))){
+    let own;
+    try{own=await this.#stillOwn(l,size,left)}
+    // The trades cannot be read for minutes, and the size is exactly its own: closed rather than held on.
+    catch(e){if(Math.abs(size-left)>1e-9||e?.code==='NET_SIZE_UNCLEAR'||!(l.fails>=5))throw e;own=left}
     if(own<left-1e-9){this.#handClosed(l,left-own);if(l.done)return;left=own}
    }
    // Even when the coin's own read says nothing is there, one reduce-only order asks the venue itself: it cannot open anything.
@@ -617,25 +619,38 @@ export class GateNetLive{
   }
   if(!l.done)throw err('NET_EXIT_PARTIAL','정리 주문이 일부만 체결되었습니다');
  }
- /** How much of a position is still its own, from the account's trades: the lowest size it has been at since its last own
-  * fill. A position closed by hand and opened again belongs to the user, however large it is now. */
+ /** How much of a position is still its own: this side's trades since the bar began, replayed oldest first. Its own fills,
+  * its own exits and what was traded by hand are kept apart; a close by hand takes the hand's own part first. (From the
+  * independent review of 2026-12-22, which ran 19 cases against it.) */
  async #stillOwn(l,size,left){
-  const entry=`${NET_TEXT}${(l.bar/NET_BAR).toString(36)}-`;
-  let now=size,low=size;
-  for(let page=0;page<5;page++){
-   const rows=(await this.#trades(l.contract,page)).toSorted((a,b)=>(num(b.create_time)??0)-(num(a.create_time)??0));
-   for(const r of rows){
-    if(String(r.text||'').startsWith(entry)&&num(r.size)*l.side>0)return Math.min(left,Math.max(0,low));
-    if((num(r.create_time)??Infinity)*1000<l.openedAt-NET_BAR)return Math.min(left,Math.max(0,low));
-    const n=num(r.size)??0,closed=num(r.close_size),same=n*l.side>0;
-    // The part of this trade that touched this side of the coin (close_size: what it closed on the other).
-    if(same)now-=Math.abs(n)-(closed===null?0:Math.min(Math.abs(n),Math.abs(closed)));
-    else now+=closed===null?Math.abs(n):Math.min(Math.abs(n),Math.abs(closed));
-    now=+now.toPrecision(12);low=Math.min(low,now);
-   }
-   if(rows.length<100)return Math.min(left,Math.max(0,low));
+  const bar=(l.bar/NET_BAR).toString(36)+'-',entry=NET_TEXT+bar,exit=NET_TEXT+'x'+bar,since=l.bar-120_000,at=r=>(num(r.create_time)??0)*1000,all=[];
+  for(let page=0;;page++){
+   if(page>=5)throw err('GATE_TRADES_UNREADABLE','체결 내역이 너무 많아 자기 수량을 확인하지 못했습니다');
+   const rows=await this.#trades(l.contract,page);all.push(...rows);
+   if(rows.length<100||rows.some(r=>r.create_time!=null&&at(r)<since))break;
   }
-  throw err('GATE_TRADES_UNREADABLE','체결 내역이 너무 많아 자기 수량을 확인하지 못했습니다');
+  let own=0,other=0,entered=0,vague=false;
+  // Gate.io lists the newest first: reversed, trades of the same instant stay in the order they happened.
+  for(const r of all.reverse().toSorted((a,b)=>at(a)-at(b))){
+   if(at(r)<since)continue;
+   // close_size is the part of a trade that closed; a close is on the side opposite to its sign.
+   const n=num(r.size)??0,same=n*l.side>0,closed=Math.min(Math.abs(n),Math.abs(num(r.close_size)??(same?0:n))),text=String(r.text||'');
+   if(same){
+    const add=Math.abs(n)-closed;
+    if(text.startsWith(entry)){own+=add;entered+=add}else other+=add;
+   }else if(text.startsWith(exit))own=Math.max(0,own-closed);
+   else{const hand=Math.min(other,closed);if(num(r.close_size)===null)vague=true;other-=hand;own=Math.max(0,own-(closed-hand))}
+  }
+  // The trades and the position do not add up: one of the two answers is behind. Asked again, three times at most; then
+  // everything that was not opened by hand counts as its own.
+  if(Math.abs(own+other-size)>1e-9||entered<l.qty-1e-9){
+   if((l.unclear=(l.unclear??0)+1)<=3)throw err('NET_SIZE_UNCLEAR','포지션과 체결 내역이 아직 맞지 않습니다');
+   own=Math.max(0,size-other);
+  }
+  l.unclear=0;
+  // A trade that does not say what it closed may have been the other side's: the exact size decides.
+  if(vague&&Math.abs(size-left)<=1e-9)return left;
+  return Math.min(left,+own.toPrecision(12));
  }
  #exitFilled(l,row){
   const size=Math.abs(num(row?.size)??NaN),left=Math.abs(num(row?.left)??NaN);

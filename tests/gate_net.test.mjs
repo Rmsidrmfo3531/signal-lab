@@ -181,7 +181,7 @@ test('coins with another position, order, trigger or a scalp reservation are lef
 test('a manual position added on top of a fill: only its own size is closed',async()=>{
  const v=venue(),x=runner(v);await start(x);
  v.fill(order(v,92)[0].text);await go(x,T0+20_000);
- v.pos.set('A_USDT|1',22+100);await go(x,T0+40_000);
+ v.hand('A_USDT',1,100);await go(x,T0+40_000);
  assert.equal(x.r.status().orders.list.filter(o=>o.symbol==='AUSDT').length,0);
  assert.equal(x.r.owns('AUSDT','LONG',1.22),false,'shown as manual');
  await go(x,T0+BAR+1000);assert.equal(v.pos.get('A_USDT|1'),100);assert.equal(v.sent.at(-1).size,-22);
@@ -218,7 +218,7 @@ test('restart: a crash while sending leaves nothing behind, overdue positions cl
  assert.equal([...v.orders.values()].filter(o=>o.status==='open').length,0,'no order left on the venue');
  assert.equal(v.pos.get('A_USDT|1'),0);assert.equal(y.r.status().closed.length,1);
  // filled long ago and no longer found by its text: the account's own trades tell
- const w=venue(),z=runner(w);await start(z);const o=order(w,92)[0];w.fill(o.text);w.trades=[{contract:'A_USDT',text:o.text,size:o.size,price:'92'}];w.orders.delete(o.id);
+ const w=venue(),z=runner(w);await start(z);const o=order(w,92)[0];w.fill(o.text);w.trades=[{contract:'A_USDT',text:o.text,size:o.size,close_size:0,create_time:T0/1000+60,price:'92'}];w.orders.delete(o.id);
  const st=JSON.parse(fs.readFileSync(path.join(z.dir,'gate-net-live.json'),'utf8'));for(const q of st.orders){q.st='PLANNED';delete q.id}
  fs.writeFileSync(path.join(z.dir,'gate-net-live.json'),JSON.stringify(st));
  const q=runner(w,{dir:z.dir,clock:{now:T0+BAR+5000}});await q.r.tick();assert.equal(w.pos.get('A_USDT|1'),0);
@@ -441,4 +441,22 @@ test('second review M2: orders laid after an update are on record before they ar
  assert.equal([...v.orders.values()].filter(o=>o.status==='open').length,12);assert.equal(new Set([...v.orders.values()].map(o=>o.text)).size,12);
  // should the venue ever hold the same text twice, the one not on record goes
  const o=order(v,92)[0];v.orders.set('999',{...o,id:'999'});await go(y,T0+140_000);assert.equal(v.orders.get('999').status,'finished');assert.equal(o.status,'open');
+});
+
+test('third review: whose part is it — trades since the bar began are replayed, ours and the hand apart',async()=>{
+ const A='A_USDT',L=A+'|1',at=(v,t)=>{v.sec=t/1000};
+ const down=async(hours,script)=>{const v=venue(),x=runner(v);await start(x);at(v,T0+3_600_000);script(v);const y=runner(v,{dir:x.dir,clock:{now:T0+hours*3_600_000}});for(let i=0;i<40;i++)await go(y,T0+hours*3_600_000+i*3000);return [v.pos.get(L),y.r.status().positions.length]};
+ const l4=v=>v.fill(order(v,92)[0].text);
+ assert.deepEqual(await down(48,v=>{l4(v);at(v,T0+36e6);v.hand(A,1,-22);at(v,T0+72e6);v.hand(A,1,100)}),[100,0],'back after two days');
+ assert.deepEqual(await down(5,v=>{l4(v);v.hand(A,1,-22);v.hand(A,1,100);v.fill(order(v,90)[0].text)}),[100,0],'only the later fill is its own');
+ assert.deepEqual(await down(5,v=>{l4(v);v.hand(A,1,100);v.hand(A,1,-110);v.hand(A,1,50)}),[50,0],'twelve of its own were left');
+ assert.deepEqual(await down(5,v=>{l4(v);v.hand(A,1,-22);v.hand(A,1,10)}),[10,0],'smaller than its own');
+ assert.deepEqual(await down(5,v=>{l4(v);v.hand(A,-1,30);v.hand(A,-1,-30);for(const t of v.tape)delete t.close_size}),[0,0],'no close_size: the exact size decides');
+ assert.deepEqual(await down(5,v=>{l4(v);for(let i=0;i<260;i++)v.hand(A,1,1)}),[260,0],'three pages of trades');
+ // closed by hand and ten opened again in the last seconds of the bar, server running
+ const v=venue(),x=runner(v);await start(x);at(v,T0+20_000);l4(v);await go(x,T0+20_000);for(let t=T0+BAR-30_000;t<T0+BAR-3000;t+=3000)await go(x,t);
+ at(v,T0+BAR-2000);v.hand(A,1,-22);v.hand(A,1,10);await go(x,T0+BAR+500);assert.equal(v.pos.get(L),10);
+ // the trades cannot be read for a while, the size is exactly its own: closed in the end
+ const w=venue(),y=runner(w);await start(y);l4(w);await go(y,T0+20_000);w.trade.myTrades=async()=>{throw Object.assign(Error('down'),{code:'HTTP_503'})};
+ const z=runner(w,{dir:y.dir,clock:{now:T0+BAR+600_000}});for(let i=0;i<120;i++)await go(z,T0+BAR+600_000+i*3000);assert.equal(w.pos.get(L),0);
 });
