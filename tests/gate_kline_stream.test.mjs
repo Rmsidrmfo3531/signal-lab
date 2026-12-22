@@ -139,3 +139,20 @@ test('ScalpExecutor + GATE_WS: non-candidates skip REST (0ms), candidate trigger
  assert.equal(wsRun.out.lastScan.restBars,1,'only SOLUSDT read via REST');
  assert.equal(wsRun.out.open.length,1,'SOLUSDT entry still executed identically');
 });
+
+test('warm: past candles are read between scans, once per coin and candle, and the next scan needs no REST read',async()=>{
+ const T=1797565800000,clock={now:T+30_000},reads=[];
+ const st=new GateKlineStream({enabled:true,now:()=>clock.now,WebSocketImpl:FakeWS});
+ const rows=()=>{const cur=Math.floor(clock.now/I5)*I5;return Array.from({length:61},(_,i)=>{const t=cur-(60-i)*I5;return [t,'1','1','1','1','5',t+I5-1,'5']})};
+ const read=async s=>{reads.push(s);if(s==='NEWUSDT')return rows().slice(-10);if(s==='BADUSDT')throw Error('down');return rows()};
+ const opt={symbols:['AUSDT','BUSDT','NEWUSDT','BADUSDT','CUSDT'],read,sleep:async ms=>{clock.now+=ms}};
+ assert.equal(await st.warm(opt),4);assert.equal(st.closed('AUSDT','5m',60).length,60);assert.equal(st.closed('NEWUSDT','5m',60),null);
+ const before=st.cache.status();
+ assert.equal(await st.warm(opt),0,'a coin without 60 candles, and one that failed, wait for the next candle');assert.equal(reads.length,5);
+ assert.equal(st.cache.status().hits,before.hits,'looking is not a hit');
+ // Not in the first seconds of a candle (the scan's), not at its end, not during a scan.
+ for(const [at,busy] of [[I5+5000,false],[I5+280_000,false],[I5+60_000,true]]){clock.now=T+at;assert.equal(await st.warm({...opt,busy:()=>busy}),0)}
+ clock.now=T+I5+60_000;let n=0;assert.equal(await st.warm({...opt,busy:()=>++n>2}),2,'stops when a scan starts');
+ // The rate limit ends the round.
+ clock.now=T+2*I5+60_000;let m=0;assert.equal(await st.warm({...opt,read:async()=>{m++;throw Object.assign(Error('x'),{code:'HTTP_429'})}}),0);assert.equal(m,1);
+});

@@ -245,6 +245,26 @@ export class GateKlineStream{
   if(!this.enabled||interval!==this.o.interval)return 0;
   return this.cache.seed(symbol,interval,rows,now);
  }
+ /** Reads ahead, between two scans, the candles the next scans would have to read over REST: after a restart the stream only
+  * brings new candles, so each coin costs one read the first time it moves, and with 200 coins (2026-12-22) those reads came
+  * together exactly when many coins move (28 of 85 reads, 17 s of a scan). Same read and same seed as in the scan; one coin at
+  * a time, each at most once per candle, only from `fromMs` to `toMs` of a candle and never while `busy()`. */
+ async warm({symbols,read,busy=()=>false,sleep=ms=>new Promise(r=>setTimeout(r,ms)),count=60,gapMs=250,fromMs=25_000,toMs=230_000}){
+  if(!this.enabled||this.warming)return 0;
+  const I=300_000,free=()=>{const r=this.now()%I;return r>=fromMs&&r<=toMs&&!this.stopped&&!busy()};
+  let done=0;this.warming=true;this.tried??=new Map();
+  try{
+   for(const s of symbols){
+    if(!free())break;
+    const bar=Math.floor(this.now()/I);
+    if(this.tried.get(s)===bar||this.cache.isQuarantined(s,this.o.interval,this.now())||this.cache.ready(s,this.o.interval,count,this.now()))continue;
+    this.tried.set(s,bar);
+    try{this.seed(s,this.o.interval,await read(s));done++}catch(e){if(e?.code==='HTTP_429')break}
+    await sleep(gapMs);
+   }
+  }finally{this.warming=false;this.warmed=(this.warmed||0)+done}
+  return done;
+ }
  /** Return `count` contiguous closed candles from WS cache tagged 'GATE_WS', or null on miss/stale/quarantine. */
  closed(symbol,interval,count,now=this.now()){
   if(!this.enabled||interval!==this.o.interval)return null;
@@ -275,7 +295,7 @@ export class GateKlineStream{
   return {
    enabled:this.enabled,state,reason:this.reason,url:this.url,interval:this.o.interval,
    contracts:this.contracts.size,subscribed,connections:this.shards.length,openConnections:open,
-   ...this.c,lastClosedAt:this.lastClosedAt,lastError:this.lastError,lastErrorAt:this.lastErrorAt,
+   ...this.c,warmed:this.warmed||0,lastClosedAt:this.lastClosedAt,lastError:this.lastError,lastErrorAt:this.lastErrorAt,
    cache:this.cache.status(),
   };
  }
