@@ -513,6 +513,8 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    ...gateScalpFiles(SCALP_GATE_EXEC.mode),
    // 박스 리테스트 never applied to Gate.io (its scanner ran only with the BingX testnet scalp, now removed).
    ...scanReads,
+   // A coin the 급락 그물 holds (its positions would merge, and Gate.io keeps one leverage for both sides).
+   isBusy:symbol=>gateNetLive?.holds(symbol)===true,
    // The $300 real-account cap is applied inside ScalpExecutor (config.balanceCapUSD).
    balance:()=>gateAdapter.balance(),
    // No new entry while an update installs. (The BingX kill switch and BingX daily-loss breaker it also read are gone; the
@@ -613,7 +615,7 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    // positions opened by hand on the Gate.io real account, recorded with a 수동 tag and settled from the account book.
    // Read-only (no orders); it reads the position list every 5 s unless another reader (the trailing) just did.
    gateManualLedger=new GateManualLedger({directory:storage.dir,resetAt:SCALP_GATE_EXEC.historyResetAt??null,incomeRows:(since,now)=>gateIncomeRows(gateTrade,{since,now}),
-    scalpRecords:()=>[...(scalpGateExec.store.open||[]),...(scalpGateExec.store.closed||[]).slice(-300)],scalpReserved:()=>scalpGateExec.reservedDirections,log:(...a)=>console.log(...a)});
+    scalpRecords:()=>[...(scalpGateExec.store.open||[]),...(scalpGateExec.store.closed||[]).slice(-300)],scalpReserved:()=>scalpGateExec.reservedDirections,netRecords:()=>gateNetLive?.records()??[],log:(...a)=>console.log(...a)});
    let gateManualBusy=false,gateManualSettleAt=0,gateManualLastError=null;
    setInterval(async()=>{
     if(gateManualBusy)return;gateManualBusy=true;
@@ -681,7 +683,8 @@ function haltAllTrading(reason='MANUAL'){
  try{if(scalpGateExec){if(scalpGateExec.armed)stopped.push('Gate.io 단타');scalpGateExec.disarm('MANUAL')}}catch{}
  try{if(gateTrailing?.store?.enabled){gateTrailing.configure({enabled:false});stopped.push('Gate 트레일링')}}catch{}
  try{if(gateManual?.enabled){gateManual.set(false);stopped.push('Gate 수동 주문')}}catch{}
- try{if(gateNetLive?.state.armed){stopped.push('급락 그물');void gateNetLive.disarm('HALT').catch(e=>console.warn('[GATE_NET] halt',e?.message))}}catch{}
+ // Always, not only when it is on: a 시작 that is still being worked out must not come through after this.
+ try{if(gateNetLive){if(gateNetLive.state.armed)stopped.push('급락 그물');void gateNetLive.disarm('HALT').catch(e=>console.warn('[GATE_NET] halt',e?.message))}}catch{}
  try{fs.rmSync(path.join(storage.dir,'rearm-after-update.json'),{force:true})}catch{}
  console.log(`[HALT ALL] 모든 자동매매 정지 (${reason})`,stopped.length?stopped.join(', '):'이미 모두 중지됨');
  return {ok:true,reason,stopped,at:Date.now()};
@@ -1744,32 +1747,39 @@ const btcFollowSnapshot=()=>btcFollowPaper?btcFollowPaper.status():{ok:false,ena
 // 급락 그물 (Sung 2026-12-22 "그럼 이건 실계좌에 추가해보고 표시를 단타 급변이 아닌 다른 걸로 표시해줘"). The paper ledger always runs on
 // its own public market client. The real-account runner exists only where the Gate.io real account is connected and stays
 // off until 시작 is pressed on its page; its on / off state is kept in gate-net-live.json. GATE_NET=off removes both.
-if(process.env.GATE_NET!=='off'){
- try{
-  const market=new GateMarketData({minIntervalMs:120,maxInFlight:3,timeoutMs:8000,bookCacheMs:0});
-  const contracts=async()=>{const m=await market.loadContracts();return new Map([...m].map(([k,c])=>[k,{...c,raw:market.rawContracts.get(k)??null}]))};
-  const tickLive=()=>{if(gateNetLive&&!shuttingDown&&!updateGate.paused)void gateNetLive.tick()};
+// What it left on the venue is never abandoned: with GATE_NET=off, or with the Gate.io real account switched off in .env while it
+// was on, the runner is still made, only to cancel its orders and close its positions; if it cannot be, the trade Telegram says so.
+{
+ const wanted=process.env.GATE_NET!=='off',live=Boolean(gateLive)&&SCALP_GATE_EXEC.mode==='LIVE';
+ const left=GateNetLive.leftover(storage.dir),market=new GateMarketData({minIntervalMs:120,maxInFlight:3,timeoutMs:8000,bookCacheMs:0});
+ const contracts=async()=>{const m=await market.loadContracts();return new Map([...m].map(([k,c])=>[k,{...c,raw:market.rawContracts.get(k)??null}]))};
+ const warnLeft=why=>{console.warn('[GATE_NET] left on the venue',why);setTimeout(()=>void sendTradeTelegram(`🕸 [급락 그물 · 실계좌] ⚠️ 실행기를 열지 못해 걸어 둔 주문이나 포지션을 정리할 수 없습니다 (${why}). Gate에서 미체결 주문과 포지션을 직접 확인해 주세요`).catch(()=>{}),15_000).unref?.()};
+ const tickLive=()=>{if(gateNetLive&&!shuttingDown&&!updateGate.paused)void gateNetLive.tick()};
+ if(wanted)try{
   gateNetPaper=new GateNetPaper({directory:storage.dir,log:(...a)=>console.warn(...a),
    market:{contracts,klines:(s,i,l)=>market.klines(s,i,l,{priority:false}),funding:(s,o)=>market.fundingHistory(s,o)},
    onRound:round=>{reportsDirty=true;gateNetLive?.onRound(round);tickLive()}});
-  if(gateLive&&SCALP_GATE_EXEC.mode==='LIVE'){
-   try{
-    gateNetLive=new GateNetLive({directory:storage.dir,trade:gateLive.trade,contracts,tickers:()=>market.tickers(),funding:s=>market.fundingHistory(s,{limit:100}),
-     held:()=>scalpGateExec?.heldSymbols?.()??new Set(),available:()=>!updateGate.updating&&!updateGate.paused&&!shuttingDown,
-     notify:text=>sendTradeTelegram(text),log:(...a)=>console.log(...a)});
-    // A restart in the middle of a bar: the round already worked out for it is handed over again.
-    if(gateNetPaper.state.round?.t===netBarOf(Date.now()))gateNetLive.onRound(gateNetPaper.state.round);
-    setInterval(tickLive,3000).unref?.();
-    scheduleAligned(tickLive,{periodMs:NET_BAR,offsetMs:400});
-   }catch(e){gateNetError='LIVE_INIT';console.warn('[GATE_NET] live init',e?.message)}
-  }
   const tickPaper=()=>{if(!shuttingDown&&!updateJob?.active)void gateNetPaper.tick()};
   scheduleAligned(tickPaper,{periodMs:NET_BAR,offsetMs:1500});
   setInterval(tickPaper,60_000).unref?.();
   setTimeout(tickPaper,20_000).unref?.();
  }catch(e){gateNetError='INIT';console.warn('[GATE_NET] init',e?.message)}
+ if(wanted&&live||left!==false)try{
+  const key=process.env.GATEIO_API_KEY,secret=process.env.GATEIO_API_SECRET;
+  const trade=gateLive?.trade??(key&&secret?new GateTradeClient({apiKey:key,secret,mode:'LIVE',now:()=>Date.now()+(venueQuotes.clients.GATEIO?.clockOffsetMs||0)}):null);
+  if(!trade)throw Error('Gate.io API 키 없음');
+  const drainOnly=!(wanted&&live);
+  gateNetLive=new GateNetLive({directory:storage.dir,trade,contracts,tickers:()=>market.tickers(),funding:s=>market.fundingHistory(s,{limit:100}),
+   held:()=>scalpGateExec?.heldSymbols?.()??new Set(),available:()=>!updateGate.updating&&!updateGate.paused&&!shuttingDown,drainOnly,
+   notify:text=>sendTradeTelegram(text),log:(...a)=>console.log(...a)});
+  if(drainOnly)void gateNetLive.disarm('GATE_NET_OFF').catch(e=>console.warn('[GATE_NET] drain',e?.message));
+  // A restart in the middle of a bar: the round already worked out for it is handed over again.
+  else if(gateNetPaper?.state.round?.t===netBarOf(Date.now()))gateNetLive.onRound(gateNetPaper.state.round);
+  setInterval(tickLive,3000).unref?.();
+  scheduleAligned(tickLive,{periodMs:NET_BAR,offsetMs:400});
+ }catch(e){gateNetError='LIVE_INIT';console.warn('[GATE_NET] live init',e?.message);if(left!==false)warnLeft(e?.message)}
 }
-const gateNetSnapshot=recent=>({ok:Boolean(gateNetPaper),error:gateNetError,paper:gateNetPaper?.status({recent})??null,live:gateNetLive?.status({recent})??null});
+const gateNetSnapshot=recent=>({ok:Boolean(gateNetPaper),error:gateNetError,paper:gateNetPaper?.status({recent,scale:gateNetLive?.state.scale})??null,live:gateNetLive?.status({recent})??null});
 let gateHistory=null,gatePaperSweep=null,gateKstStudy=null,gateSlotStudy=null,gatePolicyStudy=null,gateStrategyStudy=null,gateDefenseStudy=null,gateComboStudy=null,gatePreparationStudy=null,gateC4Study=null,gateAtrStudy=null,gateCounterStudy=null,gateReboundStudy=null;
 /** The multi-year study still has work to do: on, not done, not given up after its tries. */
 function longStudyPending(){try{return studyStillPending(longStudy?.status?.())}catch{return false}}

@@ -88,6 +88,7 @@ function venue({deviate=null,mode='dual'}={}){
  v.trade={
   account:async()=>({total:String(v.equity),available:String(v.available),position_mode:mode,in_dual_mode:mode==='dual'}),
   positions:async()=>[...v.pos].filter(([,n])=>n>0).map(([k,n])=>{const [contract,s]=k.split('|');return {contract,size:Number(s)*n,mode:s==='1'?'dual_long':'dual_short',leverage:'0',cross_leverage_limit:'10',mark_price:String(v.mark.get(contract)??100)}}),
+  dualPositions:async c=>[1,-1].map(s=>({contract:c,size:s*(v.pos.get(key(c,s))??0),mode:s>0?'dual_long':'dual_short'})),
   openOrders:async c=>[...[...v.orders.values()].filter(o=>o.status==='open').map(out),...v.foreignOrders].filter(o=>!c||o.contract===c),
   openTriggers:async()=>v.triggers,myTrades:async()=>v.trades??[...v.orders.values()].filter(o=>o.left!==o.size).map(o=>({contract:o.contract,text:o.text,size:Math.abs(o.size-o.left),price:String(o.fill)})),
   setDualCrossLeverage:async(c,l)=>{v.log.push('lev '+c);return [{leverage:'0',cross_leverage_limit:String(l)},{leverage:'0',cross_leverage_limit:String(l)}]},
@@ -307,6 +308,89 @@ test('a refused cancel does not hold up the exits of other coins, and is tried a
  const v=venue(),x=runner(v);await start(x);v.fill(order(v,92)[0].text);await go(x,T0+20_000);
  const cancel=v.trade.cancelOrder;let bad=true;v.trade.cancelOrder=async id=>{const o=v.orders.get(String(id));if(bad&&o?.contract==='B_USDT')throw Object.assign(Error('busy'),{code:'HTTP_502'});return cancel(id)};
  assert.equal(await go(x,T0+BAR+1000),false);assert.equal(v.pos.get('A_USDT|1'),0,'closed all the same');
- x.r.onRound(roundOf(T0+BAR,['AUSDT','BUSDT']));await go(x,T0+BAR+4000);assert.equal(x.r.status().round.t,T0,'nothing new while an old order may rest');
- bad=false;await go(x,T0+BAR+8000);assert.equal(x.r.status().round.t,T0+BAR);assert.equal(x.r.status().orders.open,12);
+ x.r.onRound(roundOf(T0+BAR,['AUSDT','BUSDT']));await go(x,T0+BAR+4000);
+ let s=x.r.status();assert.equal(s.round.t,T0+BAR);assert.deepEqual(s.skipped,[{symbol:'BUSDT',reason:'UNSETTLED'}],'only the stuck coin waits');
+ assert.equal(s.orders.list.filter(o=>o.symbol==='AUSDT').length,6);
+ await go(x,T0+BAR+200_000);await go(x,T0+BAR+300_000);assert.equal(x.said.filter(t=>t.includes('정리가 끝나지 않았습니다')).length,1,'told once');
+ await go(x,T0+BAR+2_100_000);assert.equal(x.said.filter(t=>t.includes('정리가 끝나지 않았습니다')).length,2,'and again after half an hour');
+ bad=false;await go(x,T0+BAR+2_200_000);assert.equal([...v.orders.values()].filter(o=>o.status==='open'&&o.contract==='B_USDT').length,0);
+});
+
+// Independent review 2026-12-22: each case below had left an order or a position unmanaged.
+test('review H1: a position list that lags behind the fill is never read as closed by hand',async()=>{
+ const v=venue(),x=runner(v);await start(x);const list=v.trade.positions,one=v.trade.dualPositions;let hide=true;
+ v.trade.positions=async()=>hide?[]:list();v.trade.dualPositions=async c=>hide?one(c).then(r=>r.map(y=>({...y,size:0}))):one(c);
+ await go(x,T0+BAR-9000);v.fill(order(v,92)[0].text);await go(x,T0+BAR+500);
+ assert.equal(v.pos.get('A_USDT|1'),0,'sold all the same: the venue decides');assert.equal(x.r.status().closed[0].reason,'NEXT_OPEN');
+ // both reads miss it for a while in the middle of a bar
+ const w=venue(),y=runner(w);await start(y);w.fill(order(w,92)[0].text);await go(y,T0+20_000);const l2=w.trade.positions;w.trade.positions=async()=>[];
+ await go(y,T0+40_000);await go(y,T0+60_000);await go(y,T0+80_000);assert.equal(y.r.status().positions.length,1,'the coin itself is asked');
+ w.trade.positions=l2;await go(y,T0+BAR+1000);assert.equal(w.pos.get('A_USDT|1'),0);
+});
+test('review H2: a file that cannot be written stops new orders, never an exit',async()=>{
+ const v=venue(),x=runner(v);await start(x);v.fill(order(v,92)[0].text);await go(x,T0+20_000);
+ x.r.file=path.join('/dev/null','net.json');x.r.onRound(roundOf(T0+BAR,['AUSDT','BUSDT']));const sent=v.sent.length;
+ await go(x,T0+BAR+1000);assert.equal(v.pos.get('A_USDT|1'),0);assert.equal(v.sent.length,sent+1,'the exit only');
+ assert.ok(x.said.some(t=>t.includes('저장하지 못하고')));assert.equal([...v.orders.values()].filter(o=>o.status==='open').length,0);
+ const y=runner(venue());y.r.file=path.join('/dev/null','net.json');await assert.rejects(y.r.arm({scale:1,confirm:'GATE_NET_ARM'}),{code:'NET_SAVE_FAILED'});assert.equal(y.r.state.armed,false);
+});
+test('review H3: what a switched-off runner left behind is seen and drained, and cannot be turned on',async()=>{
+ const v=venue(),x=runner(v);assert.equal(GateNetLive.leftover(x.dir),false);await start(x);v.fill(order(v,92)[0].text);await go(x,T0+20_000);
+ assert.equal(GateNetLive.leftover(x.dir),true);
+ const clock={now:T0+60_000},d=new GateNetLive({directory:x.dir,trade:v.trade,contracts:async()=>new Map(),tickers:async()=>[],drainOnly:true,now:()=>clock.now,sleep:async()=>{}});
+ await d.disarm('GATE_NET_OFF');assert.equal([...v.orders.values()].filter(o=>o.status==='open').length,0);
+ await assert.rejects(d.arm({scale:1,confirm:'GATE_NET_ARM'}),{code:'GATE_NET_OFF'});
+ clock.now=T0+BAR+1000;await d.tick();assert.equal(v.pos.get('A_USDT|1'),0);assert.equal(GateNetLive.leftover(x.dir),false);
+ fs.writeFileSync(path.join(x.dir,'gate-net-live.json'),'{broken');assert.equal(GateNetLive.leftover(x.dir),null);
+});
+test('review M1, M2: flatten goes on past a failing cancel; a stop pressed while it is being turned on wins',async()=>{
+ const v=venue(),x=runner(v);await start(x);v.fill(order(v,92)[0].text);await go(x,T0+20_000);
+ const cancel=v.trade.cancelOrder;let bad=true;v.trade.cancelOrder=async id=>{if(bad&&v.orders.get(String(id))?.contract==='B_USDT')throw Object.assign(Error('busy'),{code:'HTTP_502'});return cancel(id)};
+ await assert.rejects(x.r.flatten({confirm:'GATE_NET_FLATTEN'}),{code:'NET_FLATTEN_PARTIAL'});assert.equal(v.pos.get('A_USDT|1'),0,'sold now');
+ // one of the stuck orders fills before its cancel gets through: closed at once as well
+ const b=[...v.orders.values()].find(o=>o.contract==='B_USDT'&&o.status==='open'&&o.size>0);v.fill(b.text);bad=false;
+ await go(x,T0+120_000);await go(x,T0+130_000);assert.equal(v.pos.get('B_USDT|1'),0);assert.equal([...v.orders.values()].filter(o=>o.status==='open').length,0);
+ const w=venue(),y=runner(w),account=w.trade.account;let go2;w.trade.account=async()=>{await new Promise(r=>{go2=r});return account()};
+ const arming=y.r.arm({scale:1,confirm:'GATE_NET_ARM'});await new Promise(r=>setImmediate(r));const off=y.r.disarm('HALT');go2();
+ await assert.rejects(arming,{code:'ARM_CANCELLED'});await off;assert.equal(y.r.status().armed,false);
+});
+test('review M3: a lost exit answer never sells the manual part twice',async()=>{
+ const v=venue(),x=runner(v);await start(x);v.fill(order(v,92)[0].text);await go(x,T0+20_000);v.pos.set('A_USDT|1',122);
+ const place=v.trade.placeOrder,get=v.trade.getOrder;let once=true;v.trades=[];
+ v.trade.placeOrder=async(b,o)=>{const r=await place(b,o);if(b.reduce_only&&once){once=false;throw Object.assign(Error('bad gateway'),{code:'HTTP_502'})}return r};
+ v.trade.getOrder=async id=>{if(String(id).startsWith(NET_TEXT+'x'))throw Object.assign(Error('ORDER_NOT_FOUND'),{code:'HTTP_404'});return get(id)};
+ for(const s of [1,4,8,15,30,60])await go(x,T0+BAR+s*1000);
+ assert.equal(v.pos.get('A_USDT|1'),100);assert.equal(x.r.status().positions.length,0);
+ // really not done: sent again, after a wait
+ const w=venue(),y=runner(w);await start(y);w.fill(order(w,92)[0].text);await go(y,T0+20_000);const p2=w.trade.placeOrder;let n=0;
+ w.trade.placeOrder=async(b,o)=>{if(b.reduce_only&&!n++)throw Object.assign(Error('timeout'),{code:'NETWORK_UNREACHABLE'});return p2(b,o)};
+ await go(y,T0+BAR+1000);await go(y,T0+BAR+5000);assert.equal(w.pos.get('A_USDT|1'),22);for(const s of [25,60])await go(y,T0+BAR+s*1000);assert.equal(w.pos.get('A_USDT|1'),0);
+});
+test('review M5, M7, M8: a failing placement does not stop the watch; a later trigger or scalp entry pulls the coin',async()=>{
+ const v=venue(),held=new Set(),x=runner(v,{coins:['AUSDT','BUSDT','CUSDT'],held});await start(x);
+ const account=v.trade.account;v.trade.account=async()=>{throw Object.assign(Error('down'),{code:'HTTP_503'})};
+ x.r.onRound(roundOf(T0,['AUSDT','BUSDT','CUSDT']));v.pos.set('A_USDT|1',50);assert.equal(await go(x,T0+40_000),false);
+ assert.equal(x.r.status().orders.list.some(o=>o.symbol==='AUSDT'),false);v.trade.account=account;
+ held.add('BUSDT');await go(x,T0+43_000);assert.equal(x.r.status().orders.list.some(o=>o.symbol==='BUSDT'),false);
+ await go(x,T0+46_000);assert.equal(x.r.status().orders.list.filter(o=>o.symbol==='CUSDT').length,6);
+ v.triggers.push({initial:{contract:'C_USDT'}});await go(x,T0+80_000);assert.equal(x.r.status().orders.open,0);
+});
+test('review M6: a manual trade that overlaps one of these on the same coin is an estimate, not the account book sum',async()=>{
+ const {GateManualLedger}=await import('../gate_manual_ledger.mjs');let now=1_000_000;
+ const l=new GateManualLedger({now:()=>now,netRecords:()=>[{id:'n',symbol:'AUSDT',openedAt:900_000,closedAt:1_300_000}],incomeRows:async()=>[{symbol:'AUSDT',incomeType:'REALIZED_PNL',income:'-80',time:1_290_000}]});
+ const at=(t,size)=>{now=t;l.observe(size?[{symbol:'AUSDT',venueSymbol:'A-USDT',direction:'SHORT',size,avg:10,mark:9,origin:'manual'}]:[],t)};
+ at(1_000_000,0);at(1_005_000,1);at(1_010_000,1);at(1_200_000,0);at(1_205_000,0);now=1_300_000;await l.settle();
+ const c=l.status().closed[0];assert.equal(c.netSource,'MIXED_WITH_NET');assert.ok(c.netUSD>0.9);
+});
+test('review L1, L2, L3, L7: loss limit after funding, tagging by size, the rest after an update, a very late fill',async()=>{
+ const v=venue(),x=runner(v);await start(x);v.fill(order(v,92)[0].text);await go(x,T0+20_000);
+ assert.equal(x.r.owns('AUSDT','LONG',.22+.23+.22),true,'may be fills not read yet');assert.equal(x.r.owns('AUSDT','LONG',10),false,'more than all its orders');
+ await go(x,T0+BAR+1000);x.r.state.realizedSinceArm=-479.99;await go(x,T0+BAR+300_000);assert.equal(x.r.status().stop?.reason,'LOSS_LIMIT','the funding tips it over');
+ // an update begins after two orders
+ const w=venue(),y=runner(w);let ok=true;y.r.available=()=>ok;const place=w.trade.placeOrder;w.trade.placeOrder=async(b,o)=>{const r=await place(b,o);if(w.sent.length>=2)ok=false;return r};
+ await start(y);assert.ok(w.sent.length<12);ok=true;w.trade.placeOrder=place;await go(y,T0+10_000);assert.equal(y.r.status().orders.open,12);
+ // no answer, given up, then it arrives and fills
+ const u=venue(),z=runner(u);let late=null;const p3=u.trade.placeOrder;u.trade.placeOrder=async(b,o)=>{if(b.price==='92'&&b.contract==='A_USDT'&&!late){late=()=>p3(b);throw Object.assign(Error('timeout'),{code:'NETWORK_UNREACHABLE'})}return p3(b,o)};
+ await start(z);await go(z,T0+40_000);assert.equal(z.r.status().orders.unknown,0);await late();u.fill(order(u,92)[0].text);
+ await go(z,T0+BAR+1000);await go(z,T0+BAR+5000);assert.equal(u.pos.get('A_USDT|1'),0);
 });

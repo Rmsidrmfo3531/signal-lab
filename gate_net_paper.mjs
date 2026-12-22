@@ -3,7 +3,7 @@
 // ledger of what those orders would have done. The real-account runner (gate_net_live.mjs) gets the same round and nothing else.
 //
 // The paper ledger always runs, whether the real account is on or off, so the two can be compared: `all` counts all 40
-// coins, `fit` only the coins whose minimum order fits the account (what the real account can actually place).
+// coins, `fit` only the orders whose minimum fits at the real account's order size (what it can actually place).
 import fs from 'node:fs';
 import path from 'node:path';
 import {atomicWriteStore,readStore} from './persistence.mjs';
@@ -157,7 +157,8 @@ export class GateNetPaper{
     if(!(x.side>0?adverse<=x.price*(1-NET_COSTS.BASE.through):adverse>=x.price*(1+NET_COSTS.BASE.through)))continue;
     done.push({symbol:c.symbol,side:x.side,key:x.key,bar:prev.t,open:c.open,atr:c.atr,price:x.price,adverse,
      exit:broken?bar[4]*(1-x.side*.01):next[1],exitAt:broken?t:next[0],broken,deviate:c.deviate??null,readyLagMs:prev.readyAt-prev.t,
-     fit:c.tradable!==false&&c.multiplier>0&&netContracts({notional:slot,price:x.price,multiplier:c.multiplier,step:c.step,min:c.min})>0});
+     // The order sizes of the real account at which this one can be placed at all (its minimum order).
+     fits:c.tradable!==false&&c.multiplier>0?[.25,.5,1].filter(k=>netContracts({notional:slot*k,price:x.price,multiplier:c.multiplier,step:c.step,min:c.min})>0):[]});
    }
   }
   const funding=new Map();
@@ -173,15 +174,15 @@ export class GateNetPaper{
   }
   if(s.trades.length>MAX_TRADES)s.trades=s.trades.slice(-MAX_TRADES);
  }
- status({recent=50}={}){
+ status({recent=50,scale=.25}={}){
   const s=this.state,cap=s.capitalUSD,harsh=l=>l.filter(x=>x.harsh!==null).map(x=>({...x,net:x.harsh}));
-  const fit=s.trades.filter(x=>x.fit);
+  const size=[.25,.5,1].includes(scale)?scale:.25,fit=s.trades.filter(x=>x.fits?.includes(size));
   const planned=s.round?.coins.filter(c=>c.levels?.length)??[];
   return {ok:true,startedAt:s.startedAt,capitalUSD:cap,slotUSD:cap/NET_RULES.slots,universe:s.universe?{month:s.universe.month,symbols:s.universe.symbols}:null,
    round:s.round?{t:s.round.t,readyAt:s.round.readyAt,coins:planned.length,orders:planned.reduce((a,c)=>a+c.levels.length,0),
     skipped:s.round.coins.filter(c=>c.skip).map(c=>({symbol:c.symbol,reason:c.skip}))}:null,
    nextAt:netBarOf(this.now())+NET_BAR,rounds:s.rounds,missedBars:s.missedBars,error:s.error,
-   all:netStats(s.trades,cap),allHarsh:netStats(harsh(s.trades),cap),fit:netStats(fit,cap),fitHarsh:netStats(harsh(fit),cap),
+   all:netStats(s.trades,cap),allHarsh:netStats(harsh(s.trades),cap),fitScale:size,fit:netStats(fit,cap),fitHarsh:netStats(harsh(fit),cap),
    tagged:netStats(s.trades.filter(x=>x.fundTag),cap),recent:s.trades.slice(-recent).reverse()};
  }
 }

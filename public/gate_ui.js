@@ -78,7 +78,7 @@ export function gateDailyHTML(d,{now=Date.now()}={}){
 }
 /** Gate 수동 매매 기록: positions opened by hand on the Gate.io real account (gate_manual_ledger.mjs), with a 수동 tag,
  * their stats and the latest closes; results from Gate.io's account book, an estimate where it cannot be told apart. */
-const SOURCE_KO={EXCHANGE:'거래소 확정',ESTIMATE:'추정',PENDING:'정산 대기',MIXED_WITH_SCALP:'단타와 섞여 추정',MIXED_WITH_MANUAL:'다른 수동과 섞여 추정'};
+const SOURCE_KO={EXCHANGE:'거래소 확정',ESTIMATE:'추정',PENDING:'정산 대기',MIXED_WITH_SCALP:'단타와 섞여 추정',MIXED_WITH_MANUAL:'다른 수동과 섞여 추정',MIXED_WITH_NET:'급락 그물과 섞여 추정'};
 export function gateManualTradesHTML(m,{shown=20,lists=true}={}){
  if(!m||m.ok===false)return '';
  const fin=v=>v!=null&&v!==''&&Number.isFinite(Number(v));
