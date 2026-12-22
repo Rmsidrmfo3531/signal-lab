@@ -2,13 +2,13 @@
 // switch (POST /api/gate/net/arm|disarm|flatten), what it holds and closed, and the paper ledger that always runs beside it.
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fin=v=>v!==null&&v!==undefined&&v!==''&&Number.isFinite(Number(v));
-const money=v=>fin(v)?(Number(v)>=0?'+':'−')+'$'+Math.abs(Number(v)).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}):'—';
+const money=v=>fin(v)?(Number(v)>0?'+':Number(v)<0?'−':'')+'$'+Math.abs(Number(v)).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}):'—';
 const usd=v=>fin(v)?'$'+Number(v).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}):'—';
 const pct=v=>fin(v)?`${Number(v)>=0?'+':'−'}${Math.abs(Number(v)).toFixed(2)}%`:'—';
-const cls=v=>fin(v)?(Number(v)>0?'pos':Number(v)<0?'neg':''):'';
+const cls=v=>fin(v)?(Number(v)>0?'paper-profit':Number(v)<0?'paper-loss':''):'';
 const px=v=>{if(!fin(v))return '—';const x=Number(v),a=Math.abs(x);return a>=1000?x.toLocaleString('en-US',{maximumFractionDigits:2}):a>=1?String(+x.toFixed(4)):String(+x.toPrecision(4))};
 const kst=t=>fin(t)?new Date(Number(t)+9*3600000).toISOString().slice(5,16).replace('T',' '):'—';
-const side=d=>d==='LONG'||d===1?'<span class="pos">롱</span>':'<span class="neg">숏</span>';
+const side=d=>d==='LONG'||d===1?'<span class="paper-profit">롱</span>':'<span class="paper-loss">숏</span>';
 const left=ms=>{const m=Math.max(0,Math.round(ms/60000));return m>=60?`${Math.floor(m/60)}시간 ${m%60}분`:`${m}분`};
 
 export const NET_BADGE='<span class="vp-badge net" title="4시간봉마다 급락·급등 자리에 지정가를 미리 걸고, 체결되면 다음 4시간봉 시작에 정리 (단타와 별개)">급락 그물</span>';
@@ -54,13 +54,14 @@ export function netLiveHTML(live,{now=Date.now(),scale=null}={}){
  const rows=(live.closed||[]).slice(0,40).map(t=>`<tr><td>${kst(t.closedAt)}</td><td>${esc(t.symbol)}</td><td>${side(t.direction)}</td><td>${px(t.entry)} → ${px(t.exit)}</td><td>${usd(t.notionalUSD)}</td><td>${esc(NET_REASON[t.reason]??t.reason)}</td><td class="${cls(t.netUSD)}">${money(t.netUSD)}</td></tr>`).join('');
  return `<div class="copy-mode live"><span class="copy-chip">급락 그물 · 실계좌</span>
   <div class="copy-switches"><span class="copy-switch">${on?'<b class="copy-state on">● ON</b><button type="button" class="outline-btn small danger-btn" data-net="disarm">중지</button>':'<b class="copy-state off">○ OFF</b><button type="button" class="outline-btn small" data-net="arm">시작</button>'}</span></div>
-  <p class="muted">${sizes} · ${state}${live.error?` · <span class="live-warn-text">확인 필요: ${esc(live.error)}</span>`:''}</p>
+  <p class="muted">${sizes} · ${state}${live.error?` · <span class="live-warn-text">확인 필요: ${esc(live.error)}</span>`:''}${live.accountError?` · <span class="live-warn-text">${esc(live.accountError)}</span>`:''}</p>
   ${pos?'<button type="button" class="ghost small" data-net="flatten">지금 전부 정리하고 끄기</button>':''}<span class="copy-msg" data-net-msg></span></div>
  <div class="paper-metrics live-metrics tn-metrics">${tiles(live.stats||{})}
   <div><span>미실현</span><strong class="${cls(live.unrealizedUSD)}">${money(live.unrealizedUSD)}</strong><small>보유 ${esc((live.positions||[]).length)}개</small></div>
   <div><span>주문 1개 금액</span><strong>${usd(live.slotUSD??(fin(eq)?eq*pick/300:null))}</strong><small>계좌 ${usd(eq)}의 1/300 × ${esc(pick)}</small></div>
-  <div><span>자동 정지 한도</span><strong>${fin(live.stopLimitUSD)?'−'+usd(on?live.stopLimitUSD:fin(eq)?eq*pick*live.stopPct/100:null):'—'}</strong><small>켠 뒤 누적 ${money(live.realizedSinceArm)}</small></div></div>
- ${skipped||rejects?`<p class="muted">${skipped?`이번 봉에서 제외: ${skipped}`:''}${skipped&&rejects?'<br>':''}${rejects?`누적 거절: ${rejects}`:''}</p>`:''}
+  <div><span>자동 정지 한도</span><strong>${fin(live.stopLimitUSD)?'−'+usd(on?live.stopLimitUSD:fin(eq)?eq*pick*live.stopPct/100:null):'—'}</strong><small>켠 뒤 누적 ${money(live.realizedSinceArm)}</small></div>
+  <div><span>걸린 주문</span><strong>${esc(o.open??0)}개</strong><small>${o.waiting?`가격 대기 ${esc(o.waiting)}개`:`다음 4시간봉 ${kst(live.nextAt)}`}</small></div></div>
+ ${skipped||rejects?`<div class="paper-section"><p class="muted">${skipped?`이번 봉에서 제외: ${skipped}`:''}${skipped&&rejects?'<br>':''}${rejects?`누적 거절: ${rejects}`:''}</p></div>`:''}
  <div class="paper-section"><h4>보유 중 <small>${esc((live.positions||[]).length)}개</small></h4><div class="paper-grid live-grid">${pos||'<p class="empty-small">보유 중인 급락 그물 포지션이 없습니다.</p>'}</div></div>
  ${days(live.stats?.days)?`<div class="paper-section"><h4>날짜별 손익 <small>한국 시간</small></h4><div>${days(live.stats.days)}</div></div>`:''}
  <div class="paper-section"><h4>종료된 거래 <small>최근 ${Math.min(40,(live.closed||[]).length)}건 · 수수료·펀딩비 포함</small></h4>${rows?`<div class="table-wrap"><table class="mini-table"><thead><tr><th>정리</th><th>종목</th><th>방향</th><th>가격</th><th>금액</th><th>사유</th><th>손익</th></tr></thead><tbody>${rows}</tbody></table></div>`:'<p class="empty-small">아직 종료된 거래가 없습니다.</p>'}</div>`;

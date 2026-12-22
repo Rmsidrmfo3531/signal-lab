@@ -67,7 +67,7 @@ export class GateNetLive{
   this.queue=Promise.resolve();this.busy=false;this.pending=null;this.foreign=new Set();this.marks=new Map();
   this.readAt=0;this.ordersAt=0;this.tickersAt=0;this.near=false;this.saidAt=0;this.owed=false;this.fundingAt=0;this.halting=false;
   // Until then the open orders are checked for one of ours that nothing here knows (see #sweep).
-  this.sweepUntil=this.state.armedAt?now()+120_000:0;this.lastError=null;this.funds=null;
+  this.sweepUntil=this.state.armedAt?now()+120_000:0;this.lastError=null;this.funds=null;this.askedAt=-Infinity;this.accountError=null;
  }
  #save(){
   if(!this.file)return;
@@ -171,6 +171,11 @@ export class GateNetLive{
     await this.#watch(bar);
     if(this.now()<this.sweepUntil&&this.now()-this.ordersAt>=30_000)await this.#sweep(await this.#openOrders());
     await this.#lateFunding();
+    if(this.now()-this.askedAt>=300_000){
+     // The page shows the account figure (and whether the account can be used at all) before it is ever turned on.
+     this.askedAt=this.now();
+     try{await this.#account();this.accountError=null}catch(e){this.accountError=e?.httpStatus?e.message:null}
+    }
     this.lastError=null;return true;
    }catch(e){
     const code=String(e?.code||e?.message||'NET_FAILED').slice(0,60);
@@ -552,6 +557,6 @@ export class GateNetLive{
    orders:{open:count('OPEN'),waiting:count('WAIT'),unknown:count('UNKNOWN'),rejected:count('REJECTED'),
     list:s.orders.filter(o=>['OPEN','WAIT'].includes(o.st)).map(o=>({symbol:o.symbol,direction:o.side>0?'LONG':'SHORT',key:o.key,price:o.price,usd:r4(o.size*o.mult*o.price),st:o.st}))},
    skipped:s.skipped,rejects:s.rejects,positions,unrealizedUSD:r4(positions.reduce((a,p)=>a+(p.unrealized??0),0)),
-   stats:netStats(s.closed,base||1),closed:s.closed.slice(-recent).reverse(),events:s.events.slice(-30).reverse(),error:this.lastError};
+   stats:netStats(s.closed,base||1),closed:s.closed.slice(-recent).reverse(),events:s.events.slice(-30).reverse(),error:this.lastError,accountError:this.accountError};
  }
 }
