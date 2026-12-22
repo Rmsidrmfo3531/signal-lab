@@ -46,7 +46,7 @@ test('gateKlineStreamEnabled defaults to on and honors GATE_KLINE_STREAM=off',()
 test('GateKlineStream: shards contracts, ingests w:true closes and rollover fallback, serves GATE_WS closed bars',()=>{
  FakeWS.instances=[];
  const bucket=Math.floor(Date.parse('2026-12-18T00:00:00Z')/I5);
- let clock=bucket*I5+1000;
+ let clock=(bucket-1)*I5-1000; // subscribed before the candles used below began
  const stream=new GateKlineStream({
   WebSocketImpl:FakeWS,
   now:()=>clock,
@@ -61,6 +61,7 @@ test('GateKlineStream: shards contracts, ingests w:true closes and rollover fall
  for(const ws of FakeWS.instances)ws.open();
  const subs=FakeWS.instances.flatMap(ws=>ws.sent.filter(m=>m.event==='subscribe').map(m=>m.payload));
  assert.deepEqual(subs,[['5m','BTC_USDT'],['5m','ETH_USDT'],['5m','SOL_USDT']]);
+ clock=bucket*I5+1000;
 
  // Seed 60 historical closed bars + 1 forming bar for SOLUSDT (up to bucket-2)
  const hist=Array.from({length:61},(_,i)=>{
@@ -155,4 +156,30 @@ test('warm: past candles are read between scans, once per coin and candle, and t
  clock.now=T+I5+60_000;let n=0;assert.equal(await st.warm({...opt,busy:()=>++n>2}),2,'stops when a scan starts');
  // The rate limit ends the round.
  clock.now=T+2*I5+60_000;let m=0;assert.equal(await st.warm({...opt,read:async()=>{m++;throw Object.assign(Error('x'),{code:'HTTP_429'})}}),0);assert.equal(m,1);
+});
+
+test('a candle in progress at subscription is left to REST, and reading ahead cannot take the whole cache out of use',async()=>{
+ const T=1797565800000,clock={now:T+120_000};FakeWS.instances.length=0;
+ const st=new GateKlineStream({enabled:true,now:()=>clock.now,WebSocketImpl:FakeWS,subBatchDelayMs:0});
+ const coins=Array.from({length:12},(_,i)=>'C'+i+'USDT');st.setContracts(coins);const ws=FakeWS.instances[0];ws.open();
+ const frame=(t,s,v)=>ws.push({channel:'futures.candlesticks',event:'update',result:[{t:t/1000,o:'1',h:'1',l:'1',c:'1',v,a:String(v),n:'5m_'+s.replace('USDT','_USDT'),w:true}]});
+ // The first candle: subscribed two minutes in, so the frame may lack trades.
+ clock.now=T+I5+1000;for(const s of coins)frame(T,s,0);
+ assert.equal(st.cache.status().wsBars,0);assert.equal(st.status().partialBars,12);
+ const rows=()=>{const cur=Math.floor(clock.now/I5)*I5;return Array.from({length:61},(_,i)=>{const t=cur-(60-i)*I5;return [t,1,1,1,1,5,t+I5-1,5]})};
+ const opt={symbols:coins,read:async()=>rows(),sleep:async()=>{}};
+ clock.now=T+I5+30_000;assert.equal(await st.warm(opt),12);assert.equal(st.cache.status().verify.checked,0);
+ // The next candle is whole: served from the stream.
+ clock.now=T+2*I5+1000;for(const s of coins)frame(T+I5,s,5);
+ assert.ok(coins.every(s=>st.closed(s,'5m',60)?.source==='GATE_WS'));
+ // Many thin coins differ while reading ahead: each of them goes to REST, the others stay served.
+ for(const s of coins)st.cache.drop(s);
+ clock.now=T+3*I5+1000;for(const s of coins.slice(0,6))frame(T+2*I5,s,0);
+ clock.now=T+3*I5+30_000;await st.warm(opt);
+ assert.equal(st.cache.degraded(),false);assert.equal(st.cache.isQuarantined('C0USDT','5m'),true);assert.equal(st.cache.isQuarantined('C9USDT','5m'),false);
+ assert.equal(st.closed('C0USDT','5m',60),null);assert.equal(st.closed('C9USDT','5m',60).length,60);
+ // The scan's own reads still judge the whole cache, and then reading ahead pauses.
+ clock.now=T+4*I5+1000;for(const s of coins.slice(6))frame(T+3*I5,s,0);
+ for(const s of coins.slice(6))st.seed(s,'5m',rows());
+ assert.equal(st.cache.degraded(),true);clock.now+=60_000;assert.equal(await st.warm(opt),0);
 });

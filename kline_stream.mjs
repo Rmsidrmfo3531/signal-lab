@@ -165,7 +165,7 @@ export class KlineCache{
   return {key:symbol!=null&&interval!=null?symbol+'|'+interval:null,ok,fields,now};
  }
  /** Quarantine and whole-cache window for one check (or one REST read's checks of one symbol, ok = all of them matched). */
- #judge({key,ok,fields=[],now=this.now()}){
+ #judge({key,ok,fields=[],now=this.now(),window=true}){
   const v=this.verify;
   if(this.symbolQuarantineMs>0&&key){
    const q=this.quarantine.get(key),active=this.#quarantineActive(key,now);
@@ -180,6 +180,7 @@ export class KlineCache{
    }
    else if(active){q.clean++;this.#quarantineActive(key,now);return}
   }
+  if(!window)return;
   v.recent.push(ok?0:1);v.recentKeys.push(key);
   if(v.recent.length>KLINE_STREAM_DEFAULTS.verifyWindow){v.recent.shift();v.recentKeys.shift()}
   // Under the BingX policy only a new difference (re)arms it: matching checks behind old differences still in the window
@@ -223,7 +224,7 @@ export class KlineCache{
   * cannot tell, because the rows can be older than `now` (server.mjs binance() hands out a kline copy for 20-170 s and
   * a pending read to later callers; a read at the boundary may not have rolled over). Stored, such a partial candle
   * would be served as closed and would push the final stream candle aside (review 2026-12-06). */
- seed(symbol,interval,rows,now=this.now()){
+ seed(symbol,interval,rows,now=this.now(),{window=true}={}){
   const I=intervalMs(interval);if(!I||!Array.isArray(rows)||this.disabled)return 0;
   const closed=rows.slice(0,-1).filter(r=>Array.isArray(r)&&Number.isSafeInteger(Number(r[0]))&&Number(r[6])<now);
   if(!closed.length)return 0;
@@ -236,9 +237,9 @@ export class KlineCache{
   // Every stream candle of this read is counted. Under the BingX policy the read is one entry of the window and of a
   // quarantine's clean run (one coin, matched or not), so that older matching candles of the same read do not outweigh a
   // differing new one (2026-12-09). Default policy (Binance): one entry per candle, as before.
-  if(this.#extended()&&checks.length>1){
+  if(this.#extended()&&(checks.length>1||checks.length&&!window)){
    let ok=true,fields=[],at=now;for(const c of checks){const r=this.#record(c);at=r.now;if(!r.ok){ok=false;fields=r.fields}}
-   this.#judge({key:symbol+'|'+interval,ok,fields,now:at});
+   this.#judge({key:symbol+'|'+interval,ok,fields,now:at,window});
   }
   else for(const c of checks)this.noteCheck(c);
   e.rows=[...byTime.values()].sort((a,b)=>Number(a[0])-Number(b[0])).slice(-this.maxRows);

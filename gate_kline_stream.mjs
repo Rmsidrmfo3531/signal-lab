@@ -89,6 +89,7 @@ class GateKlineShard{
    this.subTimer=null;
    if(!this.openedAt||!this.subQueue.length)return;
    const msg=this.subQueue.shift();
+   if(msg.event==='subscribe')this.parent.since.set(msg.payload[1],this.parent.now());
    this.send(msg);
    if(this.subQueue.length){
     const d=Math.max(0,Number(this.parent.o.subBatchDelayMs)||0);
@@ -157,8 +158,9 @@ export class GateKlineStream{
   this.contracts=new Set();
   this.shards=[];
   this.forming=new Map(); // symbol|interval -> {openTime, row}
+  this.since=new Map(); // contract -> when it was subscribed (last)
   this.pingTimer=null;this.watchdog=null;this.stopped=false;
-  this.c={opens:0,reconnects:0,openFailures:0,pushes:0,closedBars:0,rolloverCloses:0,badFrames:0,subErrors:0};
+  this.c={opens:0,reconnects:0,openFailures:0,pushes:0,closedBars:0,rolloverCloses:0,partialBars:0,badFrames:0,subErrors:0};
   this.lastClosedAt=null;this.lastError=null;this.lastErrorAt=null;
   this.reason=enabled?null:'GATE_KLINE_STREAM_OFF';
   if(enabled&&typeof WebSocketImpl!=='function'){this.enabled=false;this.reason='NO_WEBSOCKET'}
@@ -222,15 +224,18 @@ export class GateKlineStream{
    const key=parsed.symbol+'|'+parsed.interval;
    const openTime=parsed.row[0];
    const prev=this.forming.get(key);
+   // A candle that was already in progress when the coin was subscribed can lack its first trades (2026-12-22 17:20 candle
+   // after a restart: 0 against 42,867 traded): it is left to the REST read.
+   const partial=t=>t<(this.since.get(parsed.contract)??0)&&++this.c.partialBars;
    // Rollover fallback: if a newer candle openTime arrived before w:true on the previous bar, close the previous bar.
    if(prev&&prev.openTime<openTime){
-    if(this.cache.ingest(parsed.symbol,parsed.interval,prev.row)){
+    if(!partial(prev.openTime)&&this.cache.ingest(parsed.symbol,parsed.interval,prev.row)){
      this.c.closedBars++;this.c.rolloverCloses++;this.lastClosedAt=this.now();closedCount++;
     }
     this.forming.delete(key);
    }
    if(parsed.closed){
-    if(this.cache.ingest(parsed.symbol,parsed.interval,parsed.row)){
+    if(!partial(openTime)&&this.cache.ingest(parsed.symbol,parsed.interval,parsed.row)){
      this.c.closedBars++;this.lastClosedAt=this.now();closedCount++;
     }
     if(this.forming.get(key)?.openTime<=openTime)this.forming.delete(key);
@@ -241,17 +246,19 @@ export class GateKlineStream{
   return closedCount;
  }
  /** Feed REST-fetched kline rows (including forming candle) into KlineCache so subsequent scans hit WS in 0ms. */
- seed(symbol,interval,rows,now=this.now()){
+ seed(symbol,interval,rows,now=this.now(),options){
   if(!this.enabled||interval!==this.o.interval)return 0;
-  return this.cache.seed(symbol,interval,rows,now);
+  return this.cache.seed(symbol,interval,rows,now,options);
  }
  /** Reads ahead, between two scans, the candles the next scans would have to read over REST: after a restart the stream only
   * brings new candles, so each coin costs one read the first time it moves, and with 200 coins (2026-12-22) those reads came
   * together exactly when many coins move (28 of 85 reads, 17 s of a scan). Same read and same seed as in the scan; one coin at
-  * a time, each at most once per candle, only from `fromMs` to `toMs` of a candle and never while `busy()`. */
+  * a time, each at most once per candle, only from `fromMs` to `toMs` of a candle and never while `busy()`. These reads go
+  * through many thin coins in a row, so a difference quarantines that coin but does not count toward taking the whole cache out
+  * of use (2026-12-22 17:30: it did, and every scan read REST for 30 minutes). */
  async warm({symbols,read,busy=()=>false,sleep=ms=>new Promise(r=>setTimeout(r,ms)),count=60,gapMs=250,fromMs=25_000,toMs=230_000}){
   if(!this.enabled||this.warming)return 0;
-  const I=300_000,free=()=>{const r=this.now()%I;return r>=fromMs&&r<=toMs&&!this.stopped&&!busy()};
+  const I=300_000,free=()=>{const r=this.now()%I;return r>=fromMs&&r<=toMs&&!this.stopped&&!this.cache.degraded(this.now())&&!busy()};
   let done=0;this.warming=true;this.tried??=new Map();
   try{
    for(const s of symbols){
@@ -259,7 +266,7 @@ export class GateKlineStream{
     const bar=Math.floor(this.now()/I);
     if(this.tried.get(s)===bar||this.cache.isQuarantined(s,this.o.interval,this.now())||this.cache.ready(s,this.o.interval,count,this.now()))continue;
     this.tried.set(s,bar);
-    try{this.seed(s,this.o.interval,await read(s));done++}catch(e){if(e?.code==='HTTP_429')break}
+    try{this.seed(s,this.o.interval,await read(s),undefined,{window:false});done++}catch(e){if(e?.code==='HTTP_429')break}
     await sleep(gapMs);
    }
   }finally{this.warming=false;this.warmed=(this.warmed||0)+done}
