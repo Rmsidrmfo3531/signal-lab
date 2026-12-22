@@ -88,8 +88,8 @@ function venue({deviate=null,mode='dual'}={}){
  v.trade={
   account:async()=>({total:String(v.equity),available:String(v.available),position_mode:mode,in_dual_mode:mode==='dual'}),
   positions:async()=>[...v.pos].filter(([,n])=>n>0).map(([k,n])=>{const [contract,s]=k.split('|');return {contract,size:Number(s)*n,mode:s==='1'?'dual_long':'dual_short',leverage:'0',cross_leverage_limit:'10',mark_price:String(v.mark.get(contract)??100)}}),
-  openOrders:async()=>[...[...v.orders.values()].filter(o=>o.status==='open').map(out),...v.foreignOrders],
-  openTriggers:async()=>v.triggers,myTrades:async()=>v.trades??[],
+  openOrders:async c=>[...[...v.orders.values()].filter(o=>o.status==='open').map(out),...v.foreignOrders].filter(o=>!c||o.contract===c),
+  openTriggers:async()=>v.triggers,myTrades:async()=>v.trades??[...v.orders.values()].filter(o=>o.left!==o.size).map(o=>({contract:o.contract,text:o.text,size:Math.abs(o.size-o.left),price:String(o.fill)})),
   setDualCrossLeverage:async(c,l)=>{v.log.push('lev '+c);return [{leverage:'0',cross_leverage_limit:String(l)},{leverage:'0',cross_leverage_limit:String(l)}]},
   placeOrder:async(b,{beforeSend}={})=>{
    const stop=beforeSend?.();if(stop)throw Object.assign(Error(stop),{code:'ENTRY_NOT_SENT'});
@@ -291,4 +291,22 @@ test('screen: its own badge, never 단타·급변; the switch, the size and the 
  const p=new GateNetPaper({market:paperMarket({now:T0+2000},true),now:()=>T0+2000,sleep:async()=>{}});
  assert.doesNotMatch(netPaperHTML(p.status()),/NaN|undefined/);await p.tick();assert.match(netPaperHTML(p.status()),/40개 종목 · 가상 주문 240개/);
  assert.match(netLiveHTML(null),/가상 장부만/);
+});
+
+test('an answer that comes after turning off: the stray order is found and taken down, its fill is kept and closed',async()=>{
+ const v=venue(),x=runner(v);let late=null;
+ const place=v.trade.placeOrder;v.trade.placeOrder=async(b,o)=>{if(b.price==='92'&&b.contract==='A_USDT'&&!late){late=()=>place(b);throw Object.assign(Error('timeout'),{code:'NETWORK_UNREACHABLE'})}return place(b,o)};
+ await start(x);await x.r.disarm();assert.equal(x.r.status().orders.unknown,0);
+ await late();v.fill(order(v,92)[0].text,5);assert.equal([...v.orders.values()].filter(o=>o.status==='open').length,1);
+ await go(x,T0+90_000);
+ assert.equal([...v.orders.values()].filter(o=>o.status==='open').length,0);near(x.r.status().positions[0].size,.05);
+ await go(x,T0+BAR+1000);assert.equal(v.pos.get('A_USDT|1'),0);
+});
+
+test('a refused cancel does not hold up the exits of other coins, and is tried again',async()=>{
+ const v=venue(),x=runner(v);await start(x);v.fill(order(v,92)[0].text);await go(x,T0+20_000);
+ const cancel=v.trade.cancelOrder;let bad=true;v.trade.cancelOrder=async id=>{const o=v.orders.get(String(id));if(bad&&o?.contract==='B_USDT')throw Object.assign(Error('busy'),{code:'HTTP_502'});return cancel(id)};
+ assert.equal(await go(x,T0+BAR+1000),false);assert.equal(v.pos.get('A_USDT|1'),0,'closed all the same');
+ x.r.onRound(roundOf(T0+BAR,['AUSDT','BUSDT']));await go(x,T0+BAR+4000);assert.equal(x.r.status().round.t,T0,'nothing new while an old order may rest');
+ bad=false;await go(x,T0+BAR+8000);assert.equal(x.r.status().round.t,T0+BAR);assert.equal(x.r.status().orders.open,12);
 });
