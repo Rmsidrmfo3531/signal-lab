@@ -2367,11 +2367,12 @@ export class ScalpExecutor{
    return this.execMode==='LIVE'?{ok:false,reason:'BOOK_UNAVAILABLE',detail:'호가 조회기 미연결'}:{ok:true};
   }
   const read=()=>withTimeout(Promise.resolve().then(()=>this.bookOf(symbol,venueSymbol)),2500).catch(()=>null);
-  let spPct=hasPreBook?spreadFromBook(preBook):spreadFromBook(await read());
-  if(spPct===null)spPct=spreadFromBook(await read());
+  let book=hasPreBook?preBook:await read(),spPct=spreadFromBook(book);
+  if(spPct===null){book=await read();spPct=spreadFromBook(book)}
   if(spPct===null)return {ok:false,reason:'BOOK_UNAVAILABLE',detail:'유효 호가 미확인'};
   if(spPct>maxSpread)return {ok:false,reason:'SPREAD_TOO_WIDE',detail:`${spPct.toFixed(2)}% > ${maxSpread}%`};
-  return {ok:true,spPct};
+  // The mid of the book just checked: the entry price when the price read timed out (2026-12-22 PRICE_UNAVAILABLE).
+  return {ok:true,spPct,mid:(Number(book.bid)+Number(book.ask))/2};
  }
  /** Loss to the stops of the open positions (0 once a stop sits at breakeven or better). */
  #openRisk(){return this.store.open.reduce((t,p)=>{
@@ -2505,7 +2506,7 @@ export class ScalpExecutor{
    ]);
    this.#stamp(tr,'marketDoneAt');
    const c=contractsMap?.get?.(u.symbol);if(!c?.tradable)return skip('CONTRACT_UNAVAILABLE');
-   const price=pos(rawPrice);
+   let price=pos(rawPrice),priceSource=price?null:'BOOK_MID';
    if(det.boxRetest&&(!levInfo||typeof levInfo!=='object'||!Object.keys(levInfo).length))return skip('CONTRACT_UNAVAILABLE');
    if(!funds)return skip('NO_BALANCE');
    // Real account: the realized day stop on the equity just read, before any venue call of a new entry.
@@ -2515,6 +2516,9 @@ export class ScalpExecutor{
    if(lowMargin)return skip('ACCOUNT_MARGIN_RESERVE',lowMargin);
    const sp=await this.#checkSpread(u.symbol,u.venueSymbol,{preBook:bk,hasPreBook:true});
    if(!sp.ok)return skip(sp.reason,sp.detail);
+   // Price read past its 3 s wait (user 2026-12-22 "수정 만들기"): the fresh book mid the spread check just read
+   // stands in; with no fresh book (spread check off) the signal is still skipped as PRICE_UNAVAILABLE.
+   if(!price){price=pos(sp.mid);if(!price)priceSource=null}
    let maxVenueLev=null;
    {const max=Number((det.direction==='SHORT'?levInfo?.maxShortLeverage:levInfo?.maxLongLeverage)??levInfo?.maxLeverage);if(max>0)maxVenueLev=Math.floor(max)}
    if(det.immediatePump&&price>0){
@@ -2551,7 +2555,7 @@ export class ScalpExecutor{
     const takerRate=Math.max(Number(c?.takerFeeRate)||0,SCALP_EXEC_COSTS.takerRate);
     plan={ok:true,entry:price,stop:det.stop,targets:det.targets||[],parts:[1,0,0],takerRate,netRR:plan.netRR??0,driftPct:plan.driftPct??0,qty:0,riskUSD:0,marginUSD:0,ladderBypassedFib:true};
    }
-   if(this.cur)this.cur.plan={price,ok:plan.ok,entry:plan.entry??null,stop:plan.stop??null,targets:plan.targets??null,netRR:plan.netRR??null,driftPct:plan.driftPct??null,qty:plan.qty??null,riskUSD:plan.riskUSD??null,leverage:lev};
+   if(this.cur)this.cur.plan={price,...(priceSource?{priceSource}:{}),ok:plan.ok,entry:plan.entry??null,stop:plan.stop??null,targets:plan.targets??null,netRR:plan.netRR??null,driftPct:plan.driftPct??null,qty:plan.qty??null,riskUSD:plan.riskUSD??null,leverage:lev};
    if(!plan.ok)return skip(plan.reasons[0],plan.driftPct!=null?`${plan.driftPct}%${plan.allowedPct!=null?` > ${plan.allowedPct}%`:''}`:plan.netRR!=null?`RR ${Number(plan.netRR).toFixed(2)}`:null);
    const skipScore=det.immediatePump===true||fixedStrat;
    // Data-calibrated 100-point setup score (40-coin BingX 5m Train/OOS): filter negative-EV (<minScore) & scale up A/S setups.
