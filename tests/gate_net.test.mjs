@@ -140,8 +140,8 @@ function venue({deviate=null,mode='dual'}={}){
 }
 const contractsOf=(list,extra={})=>new Map(list.map(s=>[s,{symbol:s,tradable:true,contractSizeBase:'0.01',contractStep:'1',minContracts:1,tickSize:'0.01',raw:{order_price_deviate:'0.05',leverage_max:'50'},...extra[s]}]));
 const roundOf=(t,list)=>({t,coins:list.map(symbol=>({symbol,open:100,atr:2,levels:netLevels(100,2)}))});
-function runner(v,{coins=['AUSDT','BUSDT'],extra={},dir=tmp(),clock={now:T0-60_000},held=new Set(),said=[],scales=[.25,.5,1]}={}){
- const r=new GateNetLive({directory:dir,...(scales?{scales}:{}),trade:v.trade,contracts:async()=>contractsOf(coins,extra),tickers:async()=>coins.map(s=>({contract:s.replace('USDT','_USDT'),mark_price:String(v.mark.get(s.replace('USDT','_USDT'))??100)})),
+function runner(v,{coins=['AUSDT','BUSDT'],extra={},dir=tmp(),clock={now:T0-60_000},held=new Set(),said=[],scales=[.25,.5,1],minAtr=0}={}){
+ const r=new GateNetLive({directory:dir,...(scales?{scales}:{}),...(minAtr===null?{}:{minAtr}),trade:v.trade,contracts:async()=>contractsOf(coins,extra),tickers:async()=>coins.map(s=>({contract:s.replace('USDT','_USDT'),mark_price:String(v.mark.get(s.replace('USDT','_USDT'))??100)})),
   funding:async()=>[{t:T0+BAR,rate:.001}],held:()=>held,notify:t=>said.push(t),now:()=>clock.now,sleep:async ms=>{clock.now+=ms}});
  return {r,clock,dir,said};
 }
@@ -376,7 +376,7 @@ test('screen: its own badge, never 단타·급변; the switch, the size and the 
 
 test('the real account: the first 40 coins of the list only, up to size 1; a runner that had 100 coins is told once',async()=>{
  const coins=Array.from({length:100},(_,i)=>'X'+String(i).padStart(3,'0')+'USDT'),v=venue(),x=runner(v,{coins,scales:null});
- assert.deepEqual(x.r.status().scales,[.25,.5,1]);assert.equal(x.r.status().worstBarPct,22);assert.equal(x.r.status().coins,40);
+ assert.deepEqual(x.r.status().scales,[.25,.5,1]);assert.equal(x.r.status().worstBarPct,7.5);assert.equal(x.r.status().coins,40);
  await assert.rejects(x.r.arm({scale:2,confirm:'GATE_NET_ARM'}),{code:'NET_SCALE_INVALID'});
  await x.r.arm({scale:1,confirm:'GATE_NET_ARM'});
  const ranked=t=>{const r=roundOf(t,coins);r.coins.forEach((c,i)=>{c.rank=i+1});return r};
@@ -391,7 +391,22 @@ test('the real account: the first 40 coins of the list only, up to size 1; a run
  // Turned on while the list was 100: said once, and the next bar has 40.
  const f=path.join(x.dir,'gate-net-live.json'),s=JSON.parse(fs.readFileSync(f));Object.assign(s,{coins:100,scale:.25,armedScale:.25,toldScale:.25});fs.writeFileSync(f,JSON.stringify(s));
  const y=runner(v,{coins,scales:null,dir:x.dir,clock:x.clock});await go(y,T0+30_000);await go(y,T0+40_000);
- assert.equal(y.said.filter(t=>/종목 100개 → 40개 · 다음 4시간봉부터 .* 약 6%/.test(t)).length,1);
+ assert.equal(y.said.filter(t=>/종목 100개 → 40개 · 다음 4시간봉부터 .* 약 2%/.test(t)).length,1);
+});
+test('the real account picks: only coins that usually move 4 % or more in 4 hours; the rest are named as calm; told once',async()=>{
+ const coins=['AUSDT','BUSDT','CUSDT','DUSDT'],v=venue(),x=runner(v,{coins,minAtr:null});assert.equal(x.r.status().minAtrPct,4);
+ const round=t=>({t,coins:[['AUSDT',4],['BUSDT',3.99],['CUSDT',9],['DUSDT',undefined]].map(([symbol,atr],i)=>({symbol,rank:i+1,open:100,atr,levels:netLevels(100,atr??5)}))});
+ await x.r.arm({scale:1,confirm:'GATE_NET_ARM'});x.clock.now=T0+3000;x.r.onRound(round(T0));await x.r.tick();
+ assert.deepEqual([...new Set(v.sent.map(o=>o.contract))],['A_USDT','C_USDT']);
+ assert.deepEqual(x.r.status().skipped,[{symbol:'BUSDT',reason:'CALM'},{symbol:'DUSDT',reason:'CALM'}]);
+ x.r.onRound(round(T0));await go(x,T0+6000);assert.equal(v.sent.length,12);assert.equal(x.said.filter(t=>/변동폭/.test(t)).length,0);
+ assert.match(netLiveHTML(x.r.status()),/평소 움직임이 작음 2개/);
+ // Turned on before this rule: what rests goes on to the end of its bar, the next one is picked.
+ const w=venue(),y=runner(w,{coins});await y.r.arm({scale:.25,confirm:'GATE_NET_ARM'});y.clock.now=T0+3000;y.r.onRound(round(T0));await y.r.tick();assert.equal(resting(w,'B_USDT').length,6);
+ const f=path.join(y.dir,'gate-net-live.json'),s=JSON.parse(fs.readFileSync(f));delete s.minAtr;fs.writeFileSync(f,JSON.stringify(s));
+ const z=runner(w,{coins,minAtr:null,dir:y.dir,clock:y.clock});z.r.onRound(round(T0));await go(z,T0+30_000);await go(z,T0+40_000);
+ assert.equal(resting(w,'B_USDT').length,6);assert.equal(z.said.filter(t=>/^🕸 \[급락 그물 · 실계좌\] 평소 4시간 변동폭이 4% 이상인 종목만 · 다음 4시간봉부터/.test(t)).length,1);
+ z.r.onRound(round(T0+BAR));await go(z,T0+BAR+3000);assert.equal(resting(w,'B_USDT').length,0);assert.equal(resting(w,'A_USDT').length,6);assert.equal(resting(w,'C_USDT').length,6);assert.equal(z.r.status().scale,.25);
 });
 test('a size that no longer exists: the largest that does, and the loss limit it was turned on with',async()=>{
  const v=venue(),y=runner(v);await start(y);assert.equal(y.r.status().scale,1);
@@ -399,7 +414,7 @@ test('a size that no longer exists: the largest that does, and the loss limit it
  const f=path.join(y.dir,'gate-net-live.json'),s=JSON.parse(fs.readFileSync(f));for(const k of ['coins','armedScale','toldScale'])delete s[k];s.realizedSinceArm=-300;fs.writeFileSync(f,JSON.stringify(s));
  const z=runner(v,{scales:[.25,.5],dir:y.dir,clock:y.clock});assert.equal(z.r.status().scale,.5);assert.equal(z.r.status().armed,true);
  await go(z,T0+30_000);await go(z,T0+40_000);
- assert.equal(z.said.filter(t=>/주문 크기 1배 → 0\.5배 .* 약 11%/.test(t)).length,1);
+ assert.equal(z.said.filter(t=>/주문 크기 1배 → 0\.5배 .* 약 4%/.test(t)).length,1);
  await go(z,T0+BAR+1000);assert.equal(z.r.status().closed[0].scale,1,'the size it was filled at');
  assert.equal(z.r.status().armed,true,'-300 of 6000: past 4 %, not past 8 %');
  z.r.onRound(roundOf(T0+BAR,['AUSDT']));await go(z,T0+BAR+5000);
