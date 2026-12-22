@@ -1,0 +1,261 @@
+// 급락 그물: the rules (gate_net.mjs), the paper ledger (gate_net_paper.mjs) and the real-account runner (gate_net_live.mjs)
+// against a fake Gate.io futures account in hedge mode.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {NET_BAR as BAR,DAY,netAtr,netCoinPlan,netContracts,netFill,netLevels,netRankValue,netRank,NET_COSTS} from '../gate_net.mjs';
+import {GateNetPaper} from '../gate_net_paper.mjs';
+import {GateNetLive,NET_TEXT} from '../gate_net_live.mjs';
+import {GateTradeClient} from '../live_clients.mjs';
+
+const T0=Date.UTC(2026,11,10,8);
+const row=(t,o,h,l,c,q=1e6)=>[t,o,h,l,c,1,t+BAR-1,q];
+const flat=(from,to,price=100,range=2)=>{const out=[];for(let t=from;t<to;t+=BAR)out.push(row(t,price,price+range/2,price-range/2,price));return out};
+const tmp=()=>fs.mkdtempSync(path.join(os.tmpdir(),'gate-net-'));
+const near=(a,b,e=1e-6)=>assert.ok(Math.abs(a-b)<=e,`${a} != ${b}`);
+
+test('ATR reads only the 42 finished bars before the open; six levels; a short or broken history gives none',()=>{
+ const rows=[...flat(T0-60*BAR,T0),row(T0,100,500,1,300)];
+ assert.equal(netAtr(rows,T0),2,'the forming bar is not read');
+ assert.deepEqual(netCoinPlan(rows,T0).levels.map(x=>[x.key,x.price]),[['L4',92],['L5',90],['L6',88],['S5',110],['S6',112],['S8',116]]);
+ assert.equal(netAtr(rows.slice(-34),T0),null,'33 bars are not enough');
+ assert.equal(netCoinPlan(rows.slice(0,-1),T0).skip,'NO_BAR');
+ const gap=[...flat(T0-60*BAR,T0-20*BAR),...flat(T0-13*BAR,T0),row(T0,100,101,99,100)];
+ assert.equal(netCoinPlan(gap,T0,{since:Date.UTC(2026,11,1)}).skip,'HISTORY_BREAK');
+ assert.deepEqual(netLevels(10,2).map(x=>x.key),['L4','S5','S6','S8'],'no price at or below zero');
+});
+
+test('the month list: turnover of the 30 days before, 90 days of history, nothing from the month itself',()=>{
+ const start=Date.UTC(2026,11,1),rows=[...flat(start-100*DAY,start),row(start,100,101,99,100,1e15)];
+ assert.equal(netRankValue(rows,start),6e6);
+ assert.equal(netRankValue(rows.slice(-6*80),start),null);
+ assert.deepEqual(netRank([{symbol:'B',value:1},{symbol:'A',value:1},{symbol:'C',value:3},{symbol:'D',value:null}],2).map(x=>x.symbol),['C','A']);
+});
+
+test('fills: price must go past the order, costs and funding by side',()=>{
+ const base={side:1,price:90,adverse:89.95,exit:99,notional:90};
+ assert.equal(netFill(base,NET_COSTS.BASE),null,'touched, not 0.1 % through');
+ near(netFill({...base,adverse:85},NET_COSTS.BASE),9-90*.0002-99*.002);
+ near(netFill({...base,adverse:85,funding:.001},NET_COSTS.BASE),9-90*.0002-99*.002-.099);
+ near(netFill({side:-1,price:110,adverse:115,exit:99,notional:110,funding:.001},NET_COSTS.BASE),11-110*.0002-99*.002+.099);
+ assert.equal(netContracts({notional:20,price:10,multiplier:1}),2);
+ assert.equal(netContracts({notional:20,price:57,multiplier:1}),0,'the minimum order is far above the slot');
+ assert.equal(netContracts({notional:20,price:12,multiplier:1}),2,'24 is within 25 %');
+ assert.equal(netContracts({notional:20,price:13,multiplier:1}),1,'26 is not');
+});
+
+// ---- paper --------------------------------------------------------------------------
+function paperMarket(clock,crash){
+ const contracts=new Map(),price=new Map();
+ for(let i=0;i<45;i++){const s='C'+String(i).padStart(2,'0')+'USDT';price.set(s,i);
+  contracts.set(s,{symbol:s,tradable:true,tradfi:i===44,contractSizeBase:'0.01',contractStep:'1',minContracts:1,tickSize:'0.01',raw:{order_price_deviate:'0.5'}})}
+ return {calls:0,contracts:async()=>contracts,funding:async()=>[{t:T0+BAR,rate:.001},{t:T0-4*3600000,rate:.0005}],
+  klines:async(s,i,l)=>{
+   const t=Math.floor(clock.now/BAR)*BAR,out=[];
+   for(let x=t-(l-1)*BAR;x<=t;x+=BAR)out.push(crash&&s==='C03USDT'&&x===T0?row(x,100,101,80,85,1e6-price.get(s)):row(x,crash&&s==='C03USDT'&&x>T0?95:100,101,99,100,1e6-price.get(s)));
+   return out;
+  }};
+}
+test('paper: 40 coins once a month, a crash bar fills three buys and the next open closes them',async()=>{
+ const clock={now:T0+2000},dir=tmp(),rounds=[];
+ const p=new GateNetPaper({directory:dir,market:{...paperMarket(clock,true),order:()=>{throw Error('no orders')}},now:()=>clock.now,sleep:async()=>{},onRound:r=>rounds.push(r)});
+ assert.deepEqual(Object.keys(p.market).sort(),['contracts','funding','klines'],'public reads only');
+ await p.tick();
+ assert.equal(p.state.error,null);assert.equal(p.state.universe.symbols.length,40);
+ assert.ok(p.state.universe.symbols.includes('C00USDT')&&!p.state.universe.symbols.includes('C44USDT'),'no TradFi contract');
+ assert.equal(rounds.length,1);assert.equal(rounds[0].coins.reduce((a,c)=>a+c.levels.length,0),240);
+ await p.tick();assert.equal(rounds.length,1,'one round a bar');
+ clock.now=T0+BAR+2000;await p.tick();
+ const s=p.status();
+ assert.deepEqual(s.recent.map(x=>x.key).sort(),['L4','L5','L6']);assert.equal(s.all.trades,3);assert.equal(s.all.bars,1);assert.equal(s.allHarsh.trades,3);
+ const x=s.recent.find(x=>x.key==='L4');
+ assert.equal(x.price,92);assert.equal(x.exit,95);near(x.funding24h,.0005);assert.equal(x.fundTag,true);
+ near(x.net,netFill({side:1,price:92,adverse:80,exit:95,notional:6751.34/300,funding:.001},NET_COSTS.BASE),1e-4);
+ assert.equal(new GateNetPaper({directory:dir,market:paperMarket(clock,true),now:()=>clock.now}).status().all.trades,3,'kept on disk');
+});
+
+// ---- the real account ----------------------------------------------------------------
+function venue({deviate=null,mode='dual'}={}){
+ const v={orders:new Map(),pos:new Map(),sent:[],log:[],id:1,mark:new Map(),equity:6000,available:6000,fail:null,foreignOrders:[],triggers:[]};
+ const http=(code,message)=>Object.assign(Error(message),{code});
+ const out=o=>({id:o.id,contract:o.contract,size:o.size,left:o.left,price:o.price,text:o.text,status:o.status,finish_as:o.finish,fill_price:String(o.fill??0),mkfr:'0.0002',tkfr:'0.0005'});
+ const key=(c,s)=>c+(s>0?'|1':'|-1');
+ v.fill=(text,contracts,price)=>{const o=[...v.orders.values()].find(o=>o.text===text);const n=contracts??Math.abs(o.left);o.left-=Math.sign(o.size)*n;o.fill=price??Number(o.price);
+  if(!o.left){o.status='finished';o.finish='filled'}v.pos.set(key(o.contract,o.size),(v.pos.get(key(o.contract,o.size))??0)+n)};
+ const find=id=>[...v.orders.values()].find(o=>o.id===String(id)||o.text===String(id));
+ v.trade={
+  account:async()=>({total:String(v.equity),available:String(v.available),position_mode:mode,in_dual_mode:mode==='dual'}),
+  positions:async()=>[...v.pos].filter(([,n])=>n>0).map(([k,n])=>{const [contract,s]=k.split('|');return {contract,size:Number(s)*n,mode:s==='1'?'dual_long':'dual_short',leverage:'0',cross_leverage_limit:'10',mark_price:String(v.mark.get(contract)??100)}}),
+  openOrders:async()=>[...[...v.orders.values()].filter(o=>o.status==='open').map(out),...v.foreignOrders],
+  openTriggers:async()=>v.triggers,myTrades:async()=>v.trades??[],
+  setDualCrossLeverage:async(c,l)=>{v.log.push('lev '+c);return [{leverage:'0',cross_leverage_limit:String(l)},{leverage:'0',cross_leverage_limit:String(l)}]},
+  placeOrder:async(b,{beforeSend}={})=>{
+   const stop=beforeSend?.();if(stop)throw Object.assign(Error(stop),{code:'ENTRY_NOT_SENT'});
+   v.sent.push(b);
+   if(v.fail){const e=v.fail(b);if(e)throw e}
+   const mark=v.mark.get(b.contract)??100;
+   if(b.reduce_only){
+    const k=key(b.contract,-b.size),have=v.pos.get(k)??0;if(!have)throw http('HTTP_400','POSITION_EMPTY');
+    const n=Math.min(have,Math.abs(b.size),v.thin??Infinity);v.pos.set(k,have-n);
+    const o={id:String(v.id++),...b,left:b.size-Math.sign(b.size)*n,status:'finished',finish:'ioc',fill:mark};v.orders.set(o.id,o);return out(o);
+   }
+   if(deviate&&Math.abs(Number(b.price)-mark)/mark>deviate)throw http('HTTP_400','PRICE_TOO_DEVIATED');
+   const o={id:String(v.id++),...b,left:b.size,status:'open'};
+   if(b.size>0?Number(b.price)>=mark:Number(b.price)<=mark){o.status='finished';o.finish='poc'}
+   v.orders.set(o.id,o);
+   if(v.lost?.(b))throw http('NETWORK_UNREACHABLE','timeout');
+   return out(o);
+  },
+  getOrder:async id=>{const o=find(id);if(!o||o.status==='finished'&&o.left===o.size)throw http('HTTP_404','ORDER_NOT_FOUND');return out(o)},
+  cancelOrder:async id=>{const o=find(id);if(!o||o.status!=='open')throw http('HTTP_404','ORDER_NOT_FOUND');o.status='finished';o.finish='cancelled';v.log.push('cancel '+o.text);return out(o)},
+ };
+ return v;
+}
+const contractsOf=(list,extra={})=>new Map(list.map(s=>[s,{symbol:s,tradable:true,contractSizeBase:'0.01',contractStep:'1',minContracts:1,tickSize:'0.01',raw:{order_price_deviate:'0.05',leverage_max:'50'},...extra[s]}]));
+const roundOf=(t,list)=>({t,coins:list.map(symbol=>({symbol,open:100,atr:2,levels:netLevels(100,2)}))});
+function runner(v,{coins=['AUSDT','BUSDT'],extra={},dir=tmp(),clock={now:T0-60_000},held=new Set(),said=[]}={}){
+ const r=new GateNetLive({directory:dir,trade:v.trade,contracts:async()=>contractsOf(coins,extra),tickers:async()=>coins.map(s=>({contract:s.replace('USDT','_USDT'),mark_price:String(v.mark.get(s.replace('USDT','_USDT'))??100)})),
+  funding:async()=>[{t:T0+BAR,rate:.001}],held:()=>held,notify:t=>said.push(t),now:()=>clock.now,sleep:async ms=>{clock.now+=ms}});
+ return {r,clock,dir,said};
+}
+const go=async(x,at)=>{x.clock.now=at;const ok=await x.r.tick();return ok};
+const start=async(x,scale=1)=>{await x.r.arm({scale,confirm:'GATE_NET_ARM'});x.clock.now=T0+3000;x.r.onRound(roundOf(T0,['AUSDT','BUSDT']));assert.equal(await x.r.tick(),true,x.r.lastError)};
+const order=(v,key)=>[...v.orders.values()].filter(o=>o.contract==='A_USDT'&&!o.reduce_only&&Number(o.price)===key);
+
+test('off by default: a round places nothing until it is turned on with the confirmation, and then from the next bar',async()=>{
+ const v=venue(),x=runner(v);
+ x.r.onRound(roundOf(T0,['AUSDT']));await go(x,T0+3000);assert.equal(v.sent.length,0);
+ await assert.rejects(x.r.arm({scale:1}),{code:'CONFIRM_REQUIRED'});
+ await assert.rejects(x.r.arm({scale:2,confirm:'GATE_NET_ARM'}),{code:'NET_SCALE_INVALID'});
+ await x.r.arm({scale:.25,confirm:'GATE_NET_ARM'});
+ x.r.onRound(roundOf(T0,['AUSDT']));await go(x,T0+6000);assert.equal(v.sent.length,0,'not in the middle of a bar');
+ x.r.onRound(roundOf(T0+BAR,['AUSDT']));await go(x,T0+BAR+3000);
+ assert.equal(v.sent.length,6);assert.ok(v.sent.every(o=>o.tif==='poc'&&o.text.startsWith(NET_TEXT)&&o.text.length<=28&&!o.reduce_only));
+ // $6,000 / 300 x 1/4 = $5 an order: 5 contracts of 0.01 at 92
+ assert.equal(v.sent.find(o=>o.price==='92').size,5);assert.equal(v.sent.find(o=>o.price==='116').size,-4);
+ const single=runner(venue({mode:'single'}));await assert.rejects(single.r.arm({scale:1,confirm:'GATE_NET_ARM'}),{code:'NET_HEDGE_REQUIRED'});
+});
+
+test('a fill is held to the next 4H open, closed reduce-only at its own size, the rest cancelled and laid again',async()=>{
+ const v=venue(),x=runner(v);await start(x);
+ assert.equal(v.sent.length,12);assert.equal(x.r.status().orders.open,12);
+ v.fill(order(v,92)[0].text);v.fill(order(v,90)[0].text,10);v.mark.set('A_USDT',89);
+ await go(x,T0+60_000);
+ let s=x.r.status();
+ assert.equal(s.positions.length,1);assert.equal(s.positions[0].direction,'LONG');near(s.positions[0].size,.32);assert.ok(s.unrealizedUSD<0);
+ assert.equal(x.r.owns('AUSDT','LONG',.32),true);assert.equal(x.r.owns('AUSDT','LONG',.5),true,'may be a fill not read yet');assert.equal(x.r.owns('CUSDT','LONG',1),false);
+ await go(x,T0+BAR-5000);assert.equal(v.sent.filter(o=>o.reduce_only).length,0,'no exit before the bar ends');
+ v.mark.set('A_USDT',95);x.r.onRound(roundOf(T0+BAR,['AUSDT','BUSDT']));await go(x,T0+BAR+1000);
+ const exits=v.sent.filter(o=>o.reduce_only);
+ assert.equal(exits.length,1);assert.equal(exits[0].size,-32);assert.equal(exits[0].tif,'ioc');assert.equal(exits[0].price,'0');
+ s=x.r.status();assert.equal(s.positions.length,0);assert.equal(s.closed.length,1);
+ const gross=.22*(95-92)+.1*(95-90),fees=(.22*92+.1*90)*.0002+.32*95*.0005;
+ near(s.closed[0].netUSD,gross-fees,1e-3);assert.equal(s.closed[0].origin,'net');
+ assert.equal(s.orders.open,12,'the next bar is laid');assert.equal(v.pos.get('A_USDT|1'),0);
+ assert.equal(v.log.filter(l=>l.startsWith('cancel')).length,11);
+ // funding of the exit moment is added a few minutes later
+ await go(x,T0+BAR+300_000);near(x.r.status().closed[0].fundingUSD,.32*95*.001,1e-3);near(x.r.status().closed[0].netUSD,gross-fees-.32*95*.001,1e-3);
+});
+
+test('coins with another position, order, trigger or a scalp reservation are left alone; a later one pulls the orders',async()=>{
+ const v=venue(),x=runner(v,{coins:['AUSDT','BUSDT','CUSDT','DUSDT','EUSDT'],held:new Set(['DUSDT'])});
+ v.pos.set('A_USDT|-1',7);v.foreignOrders.push({id:'900',contract:'B_USDT',size:1,left:1,price:'50',text:'web',status:'open'});v.triggers.push({initial:{contract:'C_USDT'}});
+ await x.r.arm({scale:1,confirm:'GATE_NET_ARM'});x.clock.now=T0+3000;x.r.onRound(roundOf(T0,['AUSDT','BUSDT','CUSDT','DUSDT','EUSDT']));await x.r.tick();
+ assert.deepEqual([...new Set(v.sent.map(o=>o.contract))],['E_USDT']);
+ assert.deepEqual(x.r.status().skipped.map(k=>k.reason).sort(),['OTHER_POSITION','OTHER_POSITION','OTHER_POSITION','SCALP_HOLDS']);
+ // the user opens E by hand
+ v.pos.set('E_USDT|1',50);await go(x,T0+60_000);
+ assert.equal(x.r.status().orders.open,0,'all six pulled');assert.equal(x.r.owns('EUSDT','LONG',.5),false);
+ await go(x,T0+BAR+1000);assert.equal(v.pos.get('E_USDT|1'),50,'never closed');assert.equal(v.pos.get('A_USDT|-1'),7);assert.equal(v.sent.filter(o=>o.reduce_only).length,0);
+});
+
+test('a manual position added on top of a fill: only its own size is closed',async()=>{
+ const v=venue(),x=runner(v);await start(x);
+ v.fill(order(v,92)[0].text);await go(x,T0+20_000);
+ v.pos.set('A_USDT|1',22+100);await go(x,T0+40_000);
+ assert.equal(x.r.status().orders.list.filter(o=>o.symbol==='AUSDT').length,0);
+ assert.equal(x.r.owns('AUSDT','LONG',1.22),false,'shown as manual');
+ await go(x,T0+BAR+1000);assert.equal(v.pos.get('A_USDT|1'),100);assert.equal(v.sent.at(-1).size,-22);
+});
+
+test('closed by hand meanwhile: nothing is sold twice',async()=>{
+ const v=venue(),x=runner(v);await start(x);
+ v.fill(order(v,92)[0].text);await go(x,T0+20_000);v.pos.set('A_USDT|1',0);
+ await go(x,T0+40_000);assert.equal(x.r.status().positions.length,1,'one read is not enough');
+ await go(x,T0+60_000);const s=x.r.status();assert.equal(s.positions.length,0);assert.equal(s.closed[0].reason,'BY_HAND');
+ await go(x,T0+BAR+1000);assert.equal(v.sent.filter(o=>o.reduce_only).length,0);
+});
+
+test('lost answers: an entry is found by its text and never sent twice, an exit too',async()=>{
+ const v=venue(),x=runner(v);v.lost=b=>b.price==='92'&&b.contract==='A_USDT';await start(x);
+ assert.equal(x.r.status().orders.unknown,1);
+ v.fill(order(v,92)[0].text);await go(x,T0+40_000);
+ assert.equal(x.r.status().orders.unknown,0);near(x.r.status().positions[0].size,.22);
+ v.lost=null;let once=true;
+ const place=v.trade.placeOrder;v.trade.placeOrder=async(b,o)=>{const r=await place(b,o);if(b.reduce_only&&once){once=false;throw Object.assign(Error('timeout'),{code:'NETWORK_UNREACHABLE'})}return r};
+ assert.equal(await go(x,T0+BAR+1000),false);await go(x,T0+BAR+4000);
+ assert.equal(v.sent.filter(o=>o.reduce_only).length,1);assert.equal(x.r.status().closed.length,1);assert.equal(x.r.status().positions.length,0);
+});
+
+test('restart: a crash while sending leaves nothing behind, overdue positions close first, the switch stays as it was',async()=>{
+ const v=venue(),x=runner(v);await start(x);
+ v.fill(order(v,88)[0].text);
+ const file=path.join(x.dir,'gate-net-live.json'),saved=JSON.parse(fs.readFileSync(file,'utf8'));
+ // as saved before the first order was sent: no ids, no states
+ for(const o of saved.orders){o.st='PLANNED';delete o.id;delete o.sentAt}
+ fs.writeFileSync(file,JSON.stringify(saved));
+ const y=runner(v,{dir:x.dir,clock:{now:T0+2*BAR+5000}});
+ assert.equal(y.r.status().armed,true);assert.equal(await y.r.tick(),true,y.r.lastError);
+ assert.equal([...v.orders.values()].filter(o=>o.status==='open').length,0,'no order left on the venue');
+ assert.equal(v.pos.get('A_USDT|1'),0);assert.equal(y.r.status().closed.length,1);
+ // filled long ago and no longer found by its text: the account's own trades tell
+ const w=venue(),z=runner(w);await start(z);const o=order(w,92)[0];w.fill(o.text);w.trades=[{contract:'A_USDT',text:o.text,size:o.size,price:'92'}];w.orders.delete(o.id);
+ const st=JSON.parse(fs.readFileSync(path.join(z.dir,'gate-net-live.json'),'utf8'));for(const q of st.orders){q.st='PLANNED';delete q.id}
+ fs.writeFileSync(path.join(z.dir,'gate-net-live.json'),JSON.stringify(st));
+ const q=runner(w,{dir:z.dir,clock:{now:T0+BAR+5000}});await q.r.tick();assert.equal(w.pos.get('A_USDT|1'),0);
+ // an order of ours the file does not know is taken down at the next round
+ w.orders.set('777',{id:'777',contract:'B_USDT',size:3,left:3,price:'50',text:NET_TEXT+'zz-1',status:'open'});
+ q.r.onRound(roundOf(T0+BAR,['AUSDT','BUSDT']));await go(q,T0+BAR+8000);assert.equal(w.orders.get('777').status,'finished');
+});
+
+test('turning off cancels every resting order and keeps the exit; flatten closes at once',async()=>{
+ const v=venue(),x=runner(v);await start(x);v.fill(order(v,92)[0].text);await go(x,T0+20_000);
+ await x.r.disarm();
+ assert.equal([...v.orders.values()].filter(o=>o.status==='open').length,0);assert.equal(x.r.status().positions.length,1);
+ x.r.onRound(roundOf(T0+BAR,['AUSDT','BUSDT']));await go(x,T0+BAR+1000);
+ assert.equal(x.r.status().positions.length,0);assert.equal([...v.orders.values()].filter(o=>o.status==='open').length,0,'nothing new');
+ const w=venue(),y=runner(w);await start(y);w.fill(order(w,92)[0].text);await go(y,T0+20_000);
+ await assert.rejects(y.r.flatten({}),{code:'CONFIRM_REQUIRED'});await y.r.flatten({confirm:'GATE_NET_FLATTEN'});
+ assert.equal(w.pos.get('A_USDT|1'),0);assert.equal(y.r.status().armed,false);assert.equal(y.r.status().closed[0].reason,'FLATTEN');
+});
+
+test('the venue refuses far prices: laid later, when the market has come close enough; one already passed is dropped',async()=>{
+ const v=venue({deviate:.05}),x=runner(v);await start(x);
+ let s=x.r.status();assert.equal(s.orders.open,0);assert.ok(s.orders.waiting>0);assert.ok(s.rejects.PRICE_DEVIATE>0);
+ const sent=v.sent.length;v.mark.set('A_USDT',96);await go(x,T0+30_000);
+ s=x.r.status();assert.deepEqual(s.orders.list.filter(o=>o.st==='OPEN').map(o=>o.symbol+o.key),['AUSDTL4']);assert.equal(v.sent.length,sent+1);
+ v.mark.set('A_USDT',89);await go(x,T0+60_000);
+ s=x.r.status();assert.equal(s.rejects.MISSED,1,'L5 at 90 is already behind');assert.ok(s.orders.list.some(o=>o.st==='OPEN'&&o.key==='L6'));
+});
+
+test('minimum order, thin exit, no margin, loss limit',async()=>{
+ const v=venue(),x=runner(v,{extra:{BUSDT:{contractSizeBase:'5'}}});await start(x);
+ assert.deepEqual(x.r.status().skipped,[{symbol:'BUSDT',reason:'MIN_ORDER'}]);
+ v.fill(order(v,92)[0].text);await go(x,T0+20_000);v.thin=9;await go(x,T0+BAR+1000);
+ assert.equal(v.pos.get('A_USDT|1'),0);assert.deepEqual(v.sent.filter(o=>o.reduce_only).map(o=>o.size),[-22,-13,-4]);
+ const w=venue(),y=runner(w);w.available=30;await start(y);assert.equal(w.sent.length,0);assert.equal(y.r.status().round.blocked,'MARGIN');
+ const u=venue(),z=runner(u);await start(z);
+ for(const o of [...u.orders.values()].filter(o=>o.size>0))u.fill(o.text);
+ await go(z,T0+20_000);u.mark.set('A_USDT',.01);u.mark.set('B_USDT',.01);u.equity=100;
+ z.r.state.baseUSD=1000;await go(z,T0+BAR+1000);
+ assert.equal(z.r.status().armed,false);assert.equal(z.r.status().stop.reason,'LOSS_LIMIT');assert.ok(z.said.some(t=>t.includes('손실 한도')));
+});
+
+test('GateTradeClient.openOrders follows full pages',async()=>{
+ const urls=[],all=Array.from({length:230},(_,i)=>({id:i+1,contract:'A_USDT',size:1}));
+ const c=new GateTradeClient({apiKey:'k',secret:'s',fetcher:async url=>{urls.push(url);const o=Number(new URL(url).searchParams.get('offset')||0);
+  return new Response(JSON.stringify(all.slice(o,o+100)),{status:200,headers:{'Content-Type':'application/json'}})}});
+ assert.equal((await c.openOrders()).length,230);assert.equal(urls.length,3);
+});

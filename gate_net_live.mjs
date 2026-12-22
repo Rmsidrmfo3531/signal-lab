@@ -1,0 +1,525 @@
+// 급락 그물 · 실계좌 (Sung 2026-12-22 "그럼 이건 실계좌에 추가해보고 표시를 단타 급변이 아닌 다른 걸로 표시해줘").
+// Lays the resting limit orders of a round (gate_net_paper.mjs) on the Gate.io real account and closes whatever filled at the
+// next 4H open. Default OFF: only the button on the page (GATE_NET_ARM) turns it on; no code, deploy or restart does.
+//
+// Kept apart from everything else on the account:
+//  - its own file, its own order text (t-cnet_…) and its own size: it cancels and closes only what it laid itself;
+//  - a coin with any other position, resting order or trigger is left out, and when one shows up later the orders of that
+//    coin are pulled at once ("수동이 먼저");
+//  - entries are post-only, so a wrong or late price can never buy or sell at market;
+//  - exits are reduce-only and sized to its own fills.
+// The account must be in hedge mode with cross margin. There is no stop: a fill is held to the next 4H open, also while the
+// server is down — a restart settles whatever is overdue first.
+import fs from 'node:fs';
+import path from 'node:path';
+import {atomicWriteStore,readStore} from './persistence.mjs';
+import {roundDecimalToStep} from './decimal_grid.mjs';
+import {gatePositionModeOf} from './gateio_scalp_adapter.mjs';
+import {displaySymbol} from './public/symbol_display.js';
+import {NET_BAR,NET_RULES,netBarOf,netContracts} from './gate_net.mjs';
+import {netStats} from './gate_net_paper.mjs';
+
+export const NET_LIVE_FILE='gate-net-live.json';
+export const NET_TEXT='t-cnet_';
+export const NET_ARM_CONFIRM='GATE_NET_ARM',NET_FLATTEN_CONFIRM='GATE_NET_FLATTEN';
+/** Order size against the study's 1/300 of the account. Never above 1. */
+export const NET_SCALES=Object.freeze([.25,.5,1]);
+/** Realized loss since it was turned on, in % of the account x size, that turns it off. */
+export const NET_STOP_PCT=8;
+const PLACE_WINDOW=20*60_000,PARALLEL=4,LEVERAGE=10,MIN_LEVERAGE=5,MAX_CLOSED=2000,DEVIATE_MEMORY=7*86_400_000;
+const num=v=>v===null||v===undefined||String(v).trim()===''||!Number.isFinite(Number(v))?null:Number(v);
+const pos=v=>{const x=num(v);return x!==null&&x>0?x:null};
+const r4=v=>Math.round(Number(v||0)*1e4)/1e4;
+const gateOf=s=>String(s).replace(/USDT$/,'_USDT');
+const laneKey=(symbol,side)=>symbol+'|'+(side>0?'LONG':'SHORT');
+const err=(code,message,httpStatus=409)=>Object.assign(Error(message),{code,httpStatus});
+const labelOf=e=>String(e?.message||e?.code||'ERROR').replace(/[^A-Z0-9_ ]/gi,'').trim().slice(0,48)||'ERROR';
+/** The venue answered and refused: the order does not exist. Anything else (timeout, 5xx) is unknown. */
+const refused=e=>/^HTTP_4\d\d$/.test(String(e?.code||''))&&e.code!=='HTTP_408';
+const throttled=e=>e?.code==='HTTP_429'||/TOO_MANY_REQUEST/i.test(String(e?.message||''));
+const missing=e=>e?.code==='HTTP_404'||/ORDER_NOT_FOUND/i.test(String(e?.message||''));
+const tooFar=e=>/DEVIAT|PRICE_TOO|TOO_FAR/i.test(String(e?.message||''));
+const usd=v=>(v>=0?'+':'−')+'$'+Math.abs(v).toFixed(2);
+
+async function each(list,fn,parallel=PARALLEL){
+ let i=0;
+ await Promise.all(Array.from({length:Math.min(parallel,list.length)},async()=>{while(i<list.length){const x=list[i++];await fn(x)}}));
+}
+
+export class GateNetLive{
+ /**
+  * trade: GateTradeClient. contracts(): Map symbol -> normalized contract with .raw. tickers(): Gate public tickers.
+  * funding(symbol): applied funding history. held(): symbols the scalp holds or has reserved. available(): false while an
+  * update installs (no new order; exits go on).
+  */
+ constructor({directory,trade,contracts,tickers,funding=async()=>[],held=()=>new Set(),available=()=>true,notify=null,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),log=()=>{},fileName=NET_LIVE_FILE}){
+  if(!trade||typeof contracts!=='function'||typeof tickers!=='function')throw Error('NET_LIVE_DEPENDENCIES');
+  Object.assign(this,{trade,contracts,tickers,funding,held,available,notify,now,sleep,log});
+  this.file=directory?path.join(directory,fileName):null;
+  const saved=this.file&&fs.existsSync(this.file)?readStore(this.file):null;
+  if(saved&&saved.v!==1)throw Error('NET_LIVE_VERSION');
+  this.state=saved??{v:1,armed:false,scale:NET_SCALES[0],armedAt:null,baseUSD:null,placedBar:null,round:null,orders:[],lanes:[],closed:[],realizedSinceArm:0,stop:null,
+   rejects:{},deviate:{},cross:{},skipped:[],events:[],seq:0};
+  // Saved before they were sent: whether the venue has them is not known after a restart.
+  for(const o of this.state.orders)if(o.st==='PLANNED')o.st='UNKNOWN';
+  this.queue=Promise.resolve();this.busy=false;this.pending=null;this.foreign=new Set();this.marks=new Map();
+  this.readAt=0;this.ordersAt=0;this.tickersAt=0;this.near=false;this.saidAt=0;this.owed=false;this.fundingAt=0;this.halting=false;this.lastError=null;this.funds=null;
+ }
+ #save(){
+  if(!this.file)return;
+  const s=this.state;s.closed=s.closed.slice(-MAX_CLOSED);s.events=s.events.slice(-200);
+  fs.mkdirSync(path.dirname(this.file),{recursive:true});atomicWriteStore(this.file,s);
+ }
+ #event(type,detail={}){this.state.events.push({at:this.now(),type,...detail});this.log('[GATE_NET]',type,detail.symbol??detail.reason??'')}
+ #say(text){if(this.notify)try{void Promise.resolve(this.notify('🕸 [급락 그물 · 실계좌] '+text)).catch(()=>{})}catch{}}
+ /** Every account action runs alone, in order. */
+ #alone(fn){
+  const run=this.queue.then(async()=>{this.busy=true;try{return await fn()}finally{this.busy=false}});
+  this.queue=run.catch(()=>{});return run;
+ }
+
+ // ---- switch ---------------------------------------------------------------------
+ async arm({scale,confirm}={}){
+  if(confirm!==NET_ARM_CONFIRM)throw err('CONFIRM_REQUIRED','확인 문구가 필요합니다',400);
+  const size=Number(scale);
+  if(!NET_SCALES.includes(size))throw err('NET_SCALE_INVALID','주문 크기는 1/4, 1/2, 1배 중에서 고릅니다',400);
+  if(!this.available())throw err('UPDATE_IN_PROGRESS','업데이트 중입니다. 잠시 뒤 다시 켜 주세요');
+  return this.#alone(async()=>{
+   const s=this.state;
+   if(s.armed)throw err('ALREADY_ON','이미 켜져 있습니다. 크기를 바꾸려면 끈 뒤 다시 켜 주세요');
+   const a=await this.#account();
+   if(!(a.equity>0))throw err('NO_BALANCE','선물 계좌 잔고를 확인하지 못했습니다');
+   Object.assign(s,{armed:true,armedAt:this.now(),scale:size,baseUSD:a.equity,realizedSinceArm:0,stop:null,
+    // Orders start with the next 4H bar, never in the middle of one.
+    placedBar:netBarOf(this.now())});
+   this.pending=null;this.halting=false;
+   this.#event('ARMED',{scale:size,baseUSD:r4(a.equity)});this.#save();
+   this.#say(`켜짐 · 주문 크기 ${size}배 (주문 1개 약 $${(a.equity*size/NET_RULES.slots).toFixed(2)}) · 다음 4시간봉부터 주문을 겁니다`);
+   return this.status();
+  });
+ }
+ /** Off: no new order and every resting order is cancelled. What already filled still closes at the next 4H open. */
+ disarm(reason='MANUAL'){
+  this.halting=true;this.pending=null;
+  const was=this.state.armed;
+  if(was){this.state.armed=false;this.#event('DISARMED',{reason});this.#save()}
+  return this.#alone(async()=>{
+   await this.#cancel(this.state.orders.filter(o=>this.#live(o)));
+   this.#save();
+   if(was)this.#say(`꺼짐 · 걸어 둔 주문을 취소했습니다${this.state.lanes.length?` · 체결된 ${this.state.lanes.length}개는 다음 4시간봉에 정리합니다`:''}`);
+   return this.status();
+  });
+ }
+ /** Off, and everything it holds is closed now. */
+ async flatten({confirm}={}){
+  if(confirm!==NET_FLATTEN_CONFIRM)throw err('CONFIRM_REQUIRED','확인 문구가 필요합니다',400);
+  await this.disarm('FLATTEN');
+  return this.#alone(async()=>{
+   for(const l of this.state.lanes)l.closeNow='FLATTEN';
+   await this.#closeDue();
+   return this.status();
+  });
+ }
+
+ // ---- reads ----------------------------------------------------------------------
+ async #account(){
+  const a=await this.trade.account(),equity=num(a?.total),available=num(a?.available);
+  if(equity===null||available===null)throw err('GATE_BALANCE_UNREADABLE','선물 계좌 잔고를 읽지 못했습니다');
+  if(gatePositionModeOf(a)!=='dual')throw err('NET_HEDGE_REQUIRED','Gate 선물이 헤지(양방향) 모드일 때만 켤 수 있습니다');
+  this.funds={equity,available,at:this.now()};
+  return this.funds;
+ }
+ /** contract|LONG / contract|SHORT -> {size, row}. Throws when any row cannot be read: a hole is never "no position". */
+ async #positions(){
+  const rows=await this.trade.positions();
+  if(!Array.isArray(rows))throw err('GATE_POSITIONS_UNREADABLE','포지션을 읽지 못했습니다');
+  const out=new Map(),contracts=new Map();
+  for(const r of rows){
+   const size=num(r?.size);
+   if(typeof r?.contract!=='string'||size===null)throw err('GATE_POSITIONS_UNREADABLE','포지션을 읽지 못했습니다');
+   contracts.set(r.contract,r);
+   if(size)out.set(r.contract+'|'+(size>0?'LONG':'SHORT'),{size:Math.abs(size),row:r});
+   const mark=pos(r.mark_price);if(size&&mark)this.marks.set(r.contract,{mark,at:this.now()});
+  }
+  this.readAt=this.now();
+  return {held:out,contracts};
+ }
+ async #openOrders(){
+  const rows=await this.trade.openOrders();
+  if(!Array.isArray(rows)||rows.some(o=>!o?.contract||String(o.id??'')===''))throw err('GATE_OPEN_ORDERS_UNREADABLE','미체결 주문을 읽지 못했습니다');
+  this.ordersAt=this.now();
+  return rows;
+ }
+
+ // ---- the clock ------------------------------------------------------------------
+ /** A new round from the paper side (the same bar may come twice when a coin's first candle was late). */
+ onRound(round){if(round?.t!==this.state.round?.t||round?.coins?.some(c=>c.levels?.length&&!this.state.round?.symbols?.includes(c.symbol)))this.pending=round}
+ /** Called every few seconds and right after each 4H open. */
+ tick(){
+  if(this.busy)return Promise.resolve(false);
+  return this.#alone(async()=>{
+   try{
+    const bar=netBarOf(this.now());
+    if(this.state.orders.some(o=>o.bar<bar)||this.state.lanes.some(l=>l.bar<bar||l.closeNow))await this.#settle(bar);
+    const left=this.state.armed?[]:this.state.orders.filter(o=>this.#live(o));
+    if(left.length){await this.#cancel(left);this.#save()}
+    if(this.pending&&!this.halting)await this.#place(bar);
+    await this.#watch(bar);
+    await this.#lateFunding();
+    this.lastError=null;return true;
+   }catch(e){
+    const code=String(e?.code||e?.message||'NET_FAILED').slice(0,60);
+    if(code!==this.lastError)this.log('[GATE_NET]',code,labelOf(e));
+    this.lastError=code;return false;
+   }
+  });
+ }
+ #live(o){return ['PLANNED','WAIT','OPEN','UNKNOWN'].includes(o.st)}
+ #lane(o){
+  const s=this.state;
+  let l=s.lanes.find(x=>x.contract===o.contract&&x.side===o.side&&x.bar===o.bar);
+  if(!l){l={symbol:o.symbol,contract:o.contract,side:o.side,bar:o.bar,mult:o.mult,openedAt:this.now(),qty:0,cost:0,feeIn:0,out:0,proceeds:0,feeOut:0,keys:[]};s.lanes.push(l)}
+  return l;
+ }
+ /** Takes an order's state from the venue. Only the growth since the last look is added to the position. */
+ #absorb(o,row){
+  const size=Math.abs(num(row?.size)??NaN),left=Math.abs(num(row?.left)??NaN);
+  if(!Number.isFinite(size)||!Number.isFinite(left))throw err('GATE_ORDER_UNREADABLE','주문 상태를 읽지 못했습니다');
+  const filled=+(size-left).toPrecision(12),more=filled-(o.filled||0),price=pos(row.fill_price)??o.price;
+  if(more>1e-12){
+   const l=this.#lane(o),before=(o.filled||0)*(o.avg||0),add=filled*price-before;
+   l.qty=+(l.qty+more).toPrecision(12);l.cost+=add;
+   l.feeIn+=add*o.mult*(num(row.mkfr)??.0002);
+   if(!l.keys.includes(o.key))l.keys.push(o.key);
+   o.filled=filled;o.avg=price;o.filledAt??=this.now();
+   this.#event('FILLED',{symbol:o.symbol,side:o.side,key:o.key,price,contracts:more});
+   this.fresh=true;
+  }
+  if(row.id!=null)o.id=String(row.id_string??row.id);
+  o.st=row.status==='open'?'OPEN':'DONE';
+  if(o.st==='DONE'&&!(o.filled>0)&&row.finish_as==='poc')this.#reject(o,'POST_ONLY');
+ }
+ #reject(o,label){o.st='REJECTED';o.reason=label;this.state.rejects[label]=(this.state.rejects[label]??0)+1}
+
+ // ---- laying the orders -----------------------------------------------------------
+ async #place(bar){
+  const s=this.state,round=this.pending;
+  if(!s.armed||s.stop||round.t!==bar||bar<=s.placedBar&&s.round?.t!==bar||this.now()-bar>PLACE_WINDOW){this.pending=null;return}
+  if(!this.available())return;
+  // An unfinished exit first: nothing new until the account is clean of the last bar.
+  if(s.lanes.some(l=>l.bar<bar)||s.orders.some(o=>o.bar<bar))return;
+  const contracts=await this.contracts();
+  const [account,{held,contracts:rows},open,triggers]=await Promise.all([this.#account(),this.#positions(),this.#openOrders(),this.trade.openTriggers()]);
+  if(!Array.isArray(triggers))throw err('GATE_OPEN_ORDERS_UNREADABLE','예약 주문을 읽지 못했습니다');
+  const known=new Set(s.orders.map(o=>o.text));
+  // An order of ours that the file does not know (a crash between sending and saving) is taken down.
+  for(const o of open)if(String(o.text||'').startsWith(NET_TEXT)&&!known.has(o.text))await this.trade.cancelOrder(String(o.id_string??o.id)).catch(()=>{});
+  const others=new Set([...held.keys()].map(k=>k.split('|')[0]));
+  for(const o of open)if(!String(o.text||'').startsWith(NET_TEXT))others.add(o.contract);
+  for(const t of triggers)if(t?.initial?.contract)others.add(t.initial.contract);
+  const scalp=this.held();
+  const first=s.round?.t!==bar;
+  if(first){s.round={t:bar,symbols:[],startedAt:this.now()};s.skipped=[];s.orders=[];this.foreign.clear()}
+  const slot=account.equity*s.scale/NET_RULES.slots,plans=[];
+  const skip=(symbol,reason)=>{s.skipped.push({symbol,reason})};
+  for(const c of round.coins){
+   if(!c.levels?.length||s.round.symbols.includes(c.symbol))continue;
+   s.round.symbols.push(c.symbol);
+   const k=contracts.get(c.symbol),gate=gateOf(c.symbol);
+   if(!k||k.tradable!==true||!pos(k.contractSizeBase)||!pos(k.tickSize)){skip(c.symbol,'NOT_TRADABLE');continue}
+   if(others.has(gate)){skip(c.symbol,'OTHER_POSITION');continue}
+   if(scalp.has(c.symbol)){skip(c.symbol,'SCALP_HOLDS');continue}
+   const mult=Number(k.contractSizeBase),list=[];
+   for(const x of c.levels){
+    // Away from the market side of the tick: a LONG never above, a SHORT never below its level.
+    const price=Number(roundDecimalToStep(x.price,k.tickSize,x.side>0?'DOWN':'UP'));
+    if(!(price>0))continue;
+    const size=netContracts({notional:slot,price,multiplier:mult,step:pos(k.contractStep)??1,min:pos(k.minContracts)??1});
+    if(size)list.push({text:`${NET_TEXT}${(bar/NET_BAR).toString(36)}-${(s.seq++).toString(36)}`,symbol:c.symbol,contract:gate,side:x.side,key:x.key,price,
+     priceText:String(roundDecimalToStep(x.price,k.tickSize,x.side>0?'DOWN':'UP')),size,mult,bar,open:c.open,atr:c.atr,st:'PLANNED',filled:0,deviate:pos(k.raw?.order_price_deviate)});
+   }
+   if(!list.length){skip(c.symbol,'MIN_ORDER');continue}
+   plans.push({symbol:c.symbol,gate,k,list});
+  }
+  // Cross margin, and the leverage already set on a coin stays as it is (only an isolated or very low one is changed).
+  await each(plans,async p=>{
+   try{
+    const row=rows.get(p.gate),limit=num(row?.cross_leverage_limit);
+    if(row&&num(row.leverage)===0&&limit>=MIN_LEVERAGE){p.lev=limit;return}
+    if(this.now()-(s.cross[p.gate]?.at??0)<86_400_000&&!row){p.lev=s.cross[p.gate].lev;return}
+    const lev=Math.min(LEVERAGE,pos(p.k.raw?.leverage_max)??LEVERAGE);
+    const res=[].concat(await this.trade.setDualCrossLeverage(p.gate,lev));
+    if(!res.length||res.some(r=>num(r?.leverage)!==0))throw err('CROSS_NOT_CONFIRMED','교차 마진을 확인하지 못했습니다');
+    s.cross[p.gate]={at:this.now(),lev};p.lev=lev;
+   }catch(e){p.fail=labelOf(e)}
+  });
+  for(const p of plans)if(p.fail)skip(p.symbol,'MARGIN_SETUP');
+  const ready=plans.filter(p=>!p.fail),orders=ready.flatMap(p=>p.list);
+  const need=ready.reduce((a,p)=>a+p.list.reduce((x,o)=>x+o.size*o.mult*o.price,0)/Math.max(1,p.lev),0);
+  if(need>account.available*.5){
+   s.round.blocked='MARGIN';s.placedBar=bar;this.pending=null;
+   this.#event('SKIPPED_BAR',{reason:'MARGIN',needUSD:r4(need),availableUSD:r4(account.available)});this.#save();
+   this.#say(`이번 4시간봉은 주문하지 않았습니다 · 사용 가능 증거금 부족 (필요 $${need.toFixed(0)}, 가능 $${account.available.toFixed(0)})`);
+   return;
+  }
+  // Saved before the first one is sent, so a crash in the middle leaves every order findable by its text.
+  s.orders.push(...orders);s.placedBar=bar;s.round.slotUSD=r4(slot);this.pending=null;this.#save();
+  await each(orders,o=>this.#send(o));
+  s.round.doneAt=this.now();
+  this.#event('LAID',{bar,orders:s.orders.filter(o=>o.st==='OPEN').length,waiting:s.orders.filter(o=>o.st==='WAIT').length,rejected:s.orders.filter(o=>o.st==='REJECTED').length,skipped:s.skipped.length});
+  this.#save();
+ }
+ /** Whether this price may be refused as too far from the market, going by a refusal the venue gave on this coin before. */
+ #farNow(o,mark){
+  const limit=o.deviate;
+  if(!limit||!(this.now()-(this.state.deviate[o.contract]??0)<DEVIATE_MEMORY))return false;
+  return !mark||Math.abs(mark-o.price)/mark>limit*.95;
+ }
+ async #send(o){
+  if(this.halting||!this.state.armed||!this.available()){o.st='DONE';o.reason='STOPPED';return}
+  if(this.#farNow(o,this.marks.get(o.contract)?.mark??o.open)){o.st='WAIT';return}
+  for(let i=0;;i++){
+   try{
+    const row=await this.trade.placeOrder({contract:o.contract,size:o.side*o.size,price:o.priceText,tif:'poc',text:o.text},
+     {beforeSend:()=>this.halting||!this.available()?'NET_STOPPED':null});
+    o.sentAt=this.now();this.#absorb(o,row);return;
+   }catch(e){
+    if(e?.code==='ENTRY_NOT_SENT'){o.st='DONE';o.reason='STOPPED';return}
+    if(throttled(e)&&i<3){await this.sleep(1000*(i+1));continue}
+    if(refused(e)){
+     // Too far from the market for the venue: laid when the price has come close enough (#watch).
+     if(tooFar(e)&&o.deviate&&(o.tries=(o.tries??0)+1)<=3){this.state.deviate[o.contract]=this.now();this.state.rejects.PRICE_DEVIATE=(this.state.rejects.PRICE_DEVIATE??0)+1;o.st='WAIT';return}
+     this.#reject(o,labelOf(e));return;
+    }
+    // No answer: it may rest on the venue. Never sent again; #watch looks it up by its text.
+    o.st='UNKNOWN';o.unknownAt=this.now();return;
+   }
+  }
+ }
+
+ // ---- during the bar ---------------------------------------------------------------
+ async #watch(bar){
+  const s=this.state,mine=s.orders.filter(o=>o.bar===bar&&this.#live(o)),lanes=s.lanes.filter(l=>l.bar===bar);
+  if(!mine.length&&!lanes.length)return;
+  this.fresh=false;let dirty=false;
+  if(s.armed&&!this.halting&&mine.some(o=>o.st==='WAIT')&&this.available()&&(this.near||this.now()-this.tickersAt>=15_000)){
+   this.tickersAt=this.now();this.near=false;
+   const marks=new Map((await this.tickers()).map(t=>[t.contract,pos(t.mark_price)??pos(t.last)]));
+   for(const o of mine.filter(o=>o.st==='WAIT')){
+    const mark=marks.get(o.contract);if(!mark)continue;
+    this.marks.set(o.contract,{mark,at:this.now()});
+    // Already past the level: the chance is gone, and a post-only order there would be refused.
+    if(o.side>0?mark<=o.price:mark>=o.price){this.#reject(o,'MISSED');dirty=true;continue}
+    const far=Math.abs(mark-o.price)/mark;
+    // Close to the venue's limit: look at every tick from here on, else every 15 s.
+    if(far<=o.deviate+.015)this.near=true;
+    if(far<=o.deviate*.95&&!(this.now()-(o.triedAt??0)<10_000)){o.triedAt=this.now();await this.#send(o);dirty=true}
+   }
+  }
+  if(this.now()-this.readAt>=8000){
+   const {held}=await this.#positions();
+   for(const key of new Set([...mine,...lanes].map(x=>x.contract+'|'+(x.side>0?'LONG':'SHORT')))){
+    const [contract,word]=key.split('|'),side=word==='LONG'?1:-1,size=held.get(key)?.size??0;
+    const l=lanes.find(x=>x.contract===contract&&x.side===side),before=l?l.qty-l.out:0;
+    const own=()=>s.lanes.filter(l=>l.contract===contract&&l.side===side).reduce((a,l)=>a+l.qty-l.out,0);
+    if(size>own()+1e-9)for(const o of mine.filter(o=>o.contract===contract&&o.side===side&&o.st==='OPEN')){this.#absorb(o,await this.trade.getOrder(o.id));dirty=true}
+    const lane=laneKey(contract.replace('_',''),side);
+    if(size>own()*(1+1e-9)+1e-9&&!mine.some(o=>o.contract===contract&&o.side===side&&o.st==='UNKNOWN')){
+     if(!this.foreign.has(lane)){this.foreign.add(lane);this.#event('OTHER_POSITION',{symbol:contract.replace('_','')})}
+     await this.#cancel(s.orders.filter(o=>o.contract===contract&&this.#live(o)),'OTHER_POSITION');dirty=true;
+    }else this.foreign.delete(lane);
+    // Someone closed part of it by hand (two reads in a row, against what was known before the read).
+    if(l){
+     l.short=size<before-1e-9?(l.short??0)+1:0;
+     if(l.short>=2){this.#handClosed(l,before-size);l.short=0;dirty=true}
+    }
+   }
+  }
+  if(this.now()-this.ordersAt>=30_000){
+   const open=await this.#openOrders(),byText=new Map(open.map(o=>[o.text,o]));
+   const others=new Set(open.filter(o=>!String(o.text||'').startsWith(NET_TEXT)).map(o=>o.contract));
+   for(const o of mine.filter(o=>['OPEN','UNKNOWN'].includes(o.st))){
+    const row=byText.get(o.text);
+    if(row){this.#absorb(o,row);continue}
+    dirty=true;await this.#lookup(o);
+   }
+   const pull=s.orders.filter(o=>others.has(o.contract)&&this.#live(o));
+   if(pull.length){await this.#cancel(pull,'OTHER_ORDER');dirty=true}
+  }
+  if(dirty||this.fresh)this.#save();
+  if(s.lanes.some(l=>l.bar===bar&&l.done))await this.#finish(s.lanes.filter(l=>l.done));
+  if(this.fresh)this.owed=true;
+  // One message a minute at most: a crash fills dozens of orders one by one.
+  if(this.owed&&this.now()-this.saidAt>=60_000){this.owed=false;this.saidAt=this.now();
+   const l=s.lanes.filter(x=>x.bar===bar);
+   this.#say(`체결 · 보유 ${l.length}개 (${l.slice(0,6).map(x=>`${displaySymbol(x.symbol)} ${x.side>0?'롱':'숏'} $${(x.cost*x.mult).toFixed(0)}`).join(', ')}${l.length>6?' …':''}) · 다음 4시간봉에 정리합니다`);
+  }
+ }
+ /** An order that is not on the open list: finished, cancelled by hand, or never taken by the venue. */
+ async #lookup(o){
+  try{this.#absorb(o,await this.trade.getOrder(o.id??o.text))}
+  catch(e){
+   if(!missing(e))throw e;
+   // Not known to the venue: an order without a fill can no longer be looked up once it is cancelled. One whose id was
+   // never learnt is also looked for in the account's own trades, which carry the order text.
+   if(!o.id){
+    const rows=await this.trade.myTrades({contract:o.contract,limit:'100'});
+    if(!Array.isArray(rows))throw err('GATE_TRADES_UNREADABLE','체결 내역을 읽지 못했습니다');
+    const mine=rows.filter(r=>r?.text===o.text),size=mine.reduce((a,r)=>a+Math.abs(num(r.size)??0),0);
+    if(size>0)this.#absorb(o,{size:o.size,left:Math.max(0,o.size-size),status:'finished',fill_price:mine.reduce((a,r)=>a+Math.abs(num(r.size)??0)*num(r.price),0)/size});
+   }
+   o.st='DONE';o.reason=o.id?'GONE':'NOT_TAKEN';
+  }
+ }
+ async #cancel(list,reason=null){
+  await each(list,async o=>{
+   if(o.st==='WAIT'||o.st==='PLANNED'){o.st='DONE';o.reason=reason??'STOPPED';return}
+   for(let i=0;;i++)try{
+    this.#absorb(o,await this.trade.cancelOrder(o.id??o.text));if(reason)o.reason=reason;return;
+   }catch(e){
+    if(throttled(e)&&i<3){await this.sleep(1000*(i+1));continue}
+    // Already finished: its last state says how much filled.
+    if(refused(e)){await this.#lookup(o);return}
+    throw e;
+   }
+  });
+ }
+
+ // ---- the next 4H open --------------------------------------------------------------
+ async #settle(bar){
+  const s=this.state,old=s.orders.filter(o=>o.bar<bar&&this.#live(o));
+  // Coins that hold something first, so nothing keeps filling while it is being closed.
+  const holds=new Set(s.lanes.map(l=>l.contract));
+  const cancelAll=async l=>{let bad=null;await each(l,async o=>{try{await this.#cancel([o])}catch(e){bad=e}},5);return bad};
+  const failed=await cancelAll(old.filter(o=>holds.has(o.contract)))??await cancelAll(old.filter(o=>!holds.has(o.contract)&&this.#live(o)));
+  this.#save();
+  await this.#closeDue(bar);
+  s.orders=s.orders.filter(o=>o.bar>=bar||this.#live(o));
+  this.#save();
+  if(failed)throw failed;
+ }
+ async #closeDue(bar=netBarOf(this.now())){
+  const s=this.state,due=s.lanes.filter(l=>l.closeNow||l.bar<bar);
+  if(!due.length)return;
+  const {held}=await this.#positions();
+  let bad=null;
+  await each(due,async l=>{try{await this.#close(l,held.get(l.contract+'|'+(l.side>0?'LONG':'SHORT'))?.size??0)}catch(e){bad=e;l.exitErrors=(l.exitErrors??0)+1;if(l.exitErrors===5)this.#say(`⚠️ ${displaySymbol(l.symbol)} 정리 주문이 계속 거절됩니다 (${labelOf(e)}). Gate에서 직접 확인해 주세요`)}});
+  this.#save();
+  await this.#finish(due.filter(l=>l.done));
+  if(bad)throw bad;
+ }
+ async #finish(done){
+  const s=this.state;
+  if(done.length){
+   for(const l of done)await this.#book(l);
+   s.lanes=s.lanes.filter(l=>!l.done);
+   const net=done.reduce((a,l)=>a+l.net,0);s.realizedSinceArm=r4(s.realizedSinceArm+net);
+   this.#event('SETTLED',{trades:done.length,netUSD:r4(net)});
+   this.#say(`정리 완료 · ${done.length}건 ${usd(net)}\n${done.slice(0,10).map(l=>`${displaySymbol(l.symbol)} ${l.side>0?'롱':'숏'} ${usd(l.net)}`).join('\n')}${done.length>10?`\n외 ${done.length-10}건`:''}`);
+   const limit=-(s.baseUSD??0)*s.scale*NET_STOP_PCT/100;
+   if(s.armed&&s.baseUSD>0&&s.realizedSinceArm<=limit){
+    s.armed=false;s.stop={at:this.now(),reason:'LOSS_LIMIT',netUSD:s.realizedSinceArm,limitUSD:r4(limit)};this.halting=true;
+    this.#event('STOPPED',{reason:'LOSS_LIMIT'});
+    this.#say(`⛔ 손실 한도 도달로 껐습니다 · 켠 뒤 누적 ${usd(s.realizedSinceArm)} (한도 ${usd(limit)})`);
+   }
+   this.#save();
+  }
+ }
+ #handClosed(l,qty){
+  const mark=this.marks.get(l.contract)?.mark??l.cost/l.qty;
+  l.out=+(l.out+qty).toPrecision(12);l.proceeds+=qty*mark;l.byHand=true;
+  this.#event('CLOSED_BY_HAND',{symbol:l.symbol,contracts:qty});
+  if(l.qty-l.out<=1e-9){l.done=true;l.closedAt=this.now()}
+ }
+ async #close(l,size){
+  // The last exit order got no answer: find out what it did before sending another.
+  if(l.exitText){
+   try{const row=await this.trade.getOrder(l.exitText);this.#exitFilled(l,row)}catch(e){if(!missing(e))throw e}
+   l.exitText=null;
+   if(l.done)return;
+   const {held}=await this.#positions();size=held.get(l.contract+'|'+(l.side>0?'LONG':'SHORT'))?.size??0;
+  }
+  for(let i=0;i<4&&!l.done;i++){
+   const left=+(l.qty-l.out).toPrecision(12);
+   if(size<left-1e-9){
+    // Read once more before believing that part of it is gone.
+    await this.sleep(1000);
+    size=Math.max(size,(await this.#positions()).held.get(l.contract+'|'+(l.side>0?'LONG':'SHORT'))?.size??0);
+    if(size<left-1e-9){this.#handClosed(l,left-size);if(l.done)return;continue}
+   }
+   l.exitText=`${NET_TEXT}x${(l.bar/NET_BAR).toString(36)}-${(this.state.seq++).toString(36)}`;this.#save();
+   let row;
+   try{row=await this.trade.placeOrder({contract:l.contract,size:-l.side*left,price:'0',tif:'ioc',reduce_only:true,text:l.exitText})}
+   catch(e){if(refused(e)||throttled(e))l.exitText=null;if(throttled(e)&&i<3){await this.sleep(1000);continue}throw e}
+   const out=this.#exitFilled(l,row);l.exitText=null;
+   size=+(size-out).toPrecision(12);
+   if(!l.done)await this.sleep(400);
+  }
+  if(!l.done)throw err('NET_EXIT_PARTIAL','정리 주문이 일부만 체결되었습니다');
+ }
+ #exitFilled(l,row){
+  const size=Math.abs(num(row?.size)??NaN),left=Math.abs(num(row?.left)??NaN);
+  if(!Number.isFinite(size)||!Number.isFinite(left))throw err('GATE_ORDER_UNREADABLE','주문 상태를 읽지 못했습니다');
+  const out=+(size-left).toPrecision(12);
+  if(out>0){
+   const price=pos(row.fill_price)??this.marks.get(l.contract)?.mark??l.cost/l.qty;
+   l.out=+(l.out+out).toPrecision(12);l.proceeds+=out*price;l.feeOut+=out*price*l.mult*(num(row.tkfr)??.0005);
+  }
+  if(l.qty-l.out<=1e-9){l.done=true;l.closedAt=this.now()}
+  return out;
+ }
+ async #book(l){
+  const entry=l.cost/l.qty,exit=l.proceeds/l.out;
+  l.net=r4(l.side*(exit-entry)*l.qty*l.mult-l.feeIn-l.feeOut);
+  // Funding is applied at the same moment as the exit and shows up in the history a little later: added by #lateFunding.
+  this.state.closed.push({id:`${l.contract}|${l.side}|${l.bar}`,origin:'net',symbol:l.symbol,direction:l.side>0?'LONG':'SHORT',bar:l.bar,openedAt:l.openedAt,closedAt:l.closedAt,exitAt:l.closedAt,
+   entry,exit,notionalUSD:r4(l.cost*l.mult),exitUSD:r4(l.proceeds*l.mult),keys:l.keys,feesUSD:r4(l.feeIn+l.feeOut),fundingUSD:null,net:l.net,netUSD:l.net,scale:this.state.scale,
+   reason:l.byHand?'BY_HAND':l.closeNow?'FLATTEN':'NEXT_OPEN',exitLagMs:l.closedAt-(l.bar+NET_BAR)});
+ }
+ async #lateFunding(){
+  const now=this.now(),s=this.state;
+  if(now-this.fundingAt<60_000)return;
+  this.fundingAt=now;
+  const due=s.closed.filter(x=>x.fundingUSD===null&&now-x.closedAt>=180_000).slice(0,10);
+  if(!due.length)return;
+  for(const x of due){
+   let rows;
+   try{rows=await this.funding(x.symbol)}catch{
+    // A day of failures: leave it out, marked.
+    if(now-x.closedAt>86_400_000){x.fundingUSD=0;x.fundingUnknown=true}
+    continue;
+   }
+   const paid=rows.filter(r=>r.t>x.openedAt&&r.t<=x.closedAt).reduce((a,r)=>a+(x.direction==='LONG'?1:-1)*r.rate*x.exitUSD,0);
+   x.fundingUSD=r4(paid);x.net=x.netUSD=r4(x.net-paid);
+   if(s.armedAt&&x.closedAt>=s.armedAt)s.realizedSinceArm=r4(s.realizedSinceArm-paid);
+  }
+  this.#save();
+ }
+
+ // ---- what the rest of the server asks ------------------------------------------------
+ /** Whose position a row is: true when it is (or is just becoming) this runner's own. */
+ owns(symbol,direction,size=null){
+  const side=direction==='LONG'?1:-1,key=laneKey(symbol,side),s=this.state;
+  const lanes=s.lanes.filter(l=>l.symbol===symbol&&l.side===side),own=lanes.reduce((a,l)=>a+(l.qty-l.out)*l.mult,0);
+  if(size!==null&&own>0&&size<=own*(1+1e-6))return true;
+  if(this.foreign.has(key))return false;
+  return own>0||s.orders.some(o=>o.symbol===symbol&&o.side===side&&['OPEN','UNKNOWN'].includes(o.st));
+ }
+ status({recent=100}={}){
+  const s=this.state,now=this.now(),bar=netBarOf(now),count=st=>s.orders.filter(o=>o.st===st).length;
+  const positions=s.lanes.map(l=>{
+   const entry=l.cost/l.qty,mark=this.marks.get(l.contract)?.mark??null,qty=l.qty-l.out;
+   return {origin:'net',symbol:l.symbol,direction:l.side>0?'LONG':'SHORT',openedAt:l.openedAt,avg:entry,mark,size:qty*l.mult,notionalUSD:r4(qty*l.mult*entry),keys:l.keys,
+    unrealized:mark?r4(l.side*(mark-entry)*qty*l.mult):null,closeAt:l.bar+NET_BAR};
+  });
+  const base=s.baseUSD??this.funds?.equity??0;
+  return {ok:true,armed:s.armed,scale:s.scale,scales:NET_SCALES,armedAt:s.armedAt,baseUSD:s.baseUSD,stop:s.stop,
+   stopLimitUSD:base>0?r4(base*s.scale*NET_STOP_PCT/100):null,stopPct:NET_STOP_PCT,realizedSinceArm:s.realizedSinceArm,
+   slotUSD:s.round?.slotUSD??null,equityUSD:this.funds?.equity??null,nextAt:bar+NET_BAR,
+   round:s.round?{t:s.round.t,blocked:s.round.blocked??null,laidMs:s.round.doneAt?s.round.doneAt-s.round.t:null}:null,
+   orders:{open:count('OPEN'),waiting:count('WAIT'),unknown:count('UNKNOWN'),rejected:count('REJECTED'),
+    list:s.orders.filter(o=>['OPEN','WAIT'].includes(o.st)).map(o=>({symbol:o.symbol,direction:o.side>0?'LONG':'SHORT',key:o.key,price:o.price,usd:r4(o.size*o.mult*o.price),st:o.st}))},
+   skipped:s.skipped,rejects:s.rejects,positions,unrealizedUSD:r4(positions.reduce((a,p)=>a+(p.unrealized??0),0)),
+   stats:netStats(s.closed,base||1),closed:s.closed.slice(-recent).reverse(),events:s.events.slice(-30).reverse(),error:this.lastError};
+ }
+}

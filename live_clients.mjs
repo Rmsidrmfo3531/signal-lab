@@ -199,7 +199,18 @@ export class GateTradeClient{
  placeOrder(order,{beforeSend}={}){return this.request('POST','/futures/usdt/orders',{body:order,beforeSend})}
  getOrder(id){return this.request('GET','/futures/usdt/orders/'+encodeURIComponent(id))}
  cancelOrder(id){return this.request('DELETE','/futures/usdt/orders/'+encodeURIComponent(id))}
- openOrders(contract){return this.request('GET','/futures/usdt/orders',{query:{...(contract?{contract}:{}),status:'open'}})}
+ /** Every resting order: Gate.io returns 100 a page at most, so a full page is followed by the next one. */
+ async openOrders(contract){
+  const query={...(contract?{contract}:{}),status:'open'},out=[],seen=new Set();
+  for(let page=0;page<20;page++){
+   const rows=await this.request('GET','/futures/usdt/orders',{query:page?{...query,limit:'100',offset:String(page*100)}:query});
+   if(!Array.isArray(rows))return page?Promise.reject(new VenueHttpError('GATE_OPEN_ORDERS_UNREADABLE')):rows;
+   for(const o of rows){const key=o?.id==null?null:String(o.id_string??o.id);if(key===null||!seen.has(key)){out.push(o);if(key!==null)seen.add(key)}}
+   if(rows.length<100)return out;
+  }
+  throw new VenueHttpError('GATE_OPEN_ORDERS_PAGES');
+ }
+ myTrades(query={}){return this.request('GET','/futures/usdt/my_trades',{query})}
  placeTrigger(order){return this.request('POST','/futures/usdt/price_orders',{body:order})}
  getTrigger(id){return this.request('GET','/futures/usdt/price_orders/'+encodeURIComponent(id))}
  cancelTrigger(id){return this.request('DELETE','/futures/usdt/price_orders/'+encodeURIComponent(id))}
