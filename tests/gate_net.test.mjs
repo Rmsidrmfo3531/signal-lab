@@ -84,6 +84,12 @@ test('paper: a list saved with 40 coins grows before the next open; the 40 large
  clock.now=T0+600_000;assert.equal(await p.tick(),null,'the running bar keeps its orders');
  assert.equal(p.state.universe.symbols.length,100);assert.equal(p.state.round.coins.length,40);
  clock.now=T0+BAR+2000;await p.tick();assert.equal(p.state.round.coins.length,100);
+ // The longer list cannot be read: the saved 40 go on. A round with late coins never takes in new ones half way.
+ const q=new GateNetPaper({...opt,directory:tmp()});q.state.universe={...p.state.universe,symbols:p.state.universe.symbols.slice(0,40)};
+ const klines=q.market.klines;q.market.klines=async(s,i,l)=>{if(l>100||s==='C05USDT')throw Error('down');return klines(s,i,l)};
+ await q.tick();assert.equal(q.state.round.coins.length,40);assert.deepEqual(q.state.round.wait,['C05USDT']);
+ q.market.klines=klines;q.retryAt=0;clock.now+=60_000;await q.tick();assert.equal(q.state.universe.symbols.length,100);assert.equal(q.state.round.coins.length,40);assert.deepEqual(q.state.round.wait,[]);
+ clock.now=T0+BAR+2000;
  p.state.trades.push({...p.state.trades[0],rank:41,net:5});
  const st=p.status();assert.equal(st.all.trades,4);assert.equal(st.study.trades,3,'without a rank: from the days of 40 coins');assert.equal(st.coins,100);
 });
@@ -316,7 +322,23 @@ test('size 1 is gone with 100 coins: refused, and a runner saved at 1 goes on at
  const x=runner(venue(),{scales:null});assert.deepEqual(x.r.status().scales,[.25,.5]);assert.equal(x.r.status().worstBarPct,52);
  await assert.rejects(x.r.arm({scale:1,confirm:'GATE_NET_ARM'}),{code:'NET_SCALE_INVALID'});
  const v=venue(),y=runner(v);await start(y);assert.equal(y.r.status().scale,1);
+ v.fill(order(v,92)[0].text);await go(y,T0+20_000);
+ // Saved by the version with 40 coins and size 1, then an update: told once, the loss limit is still the one it was turned on with.
+ const f=path.join(y.dir,'gate-net-live.json'),s=JSON.parse(fs.readFileSync(f));for(const k of ['coins','armedScale','toldScale'])delete s[k];s.realizedSinceArm=-300;fs.writeFileSync(f,JSON.stringify(s));
  const z=runner(v,{scales:null,dir:y.dir,clock:y.clock});assert.equal(z.r.status().scale,.5);assert.equal(z.r.status().armed,true);
+ await go(z,T0+30_000);await go(z,T0+40_000);
+ assert.equal(z.said.filter(t=>/종목 40개 → 100개 · 주문 크기 1배 → 0\.5배 .* 약 26%/.test(t)).length,1);
+ await go(z,T0+BAR+1000);assert.equal(z.r.status().closed[0].scale,1,'the size it was filled at');
+ assert.equal(z.r.status().armed,true,'-300 of 6000: past 4 %, not past 8 %');
+ z.r.onRound(roundOf(T0+BAR,['AUSDT']));await go(z,T0+BAR+5000);
+ assert.equal(z.r.state.orders.filter(o=>o.bar===T0+BAR).every(o=>Math.abs(o.size*o.mult*o.price-10)<2.5),true,'half of 1/300');
+});
+test('the account takes no more orders: 60 of ours make room, the rest is not tried, and it is told',async()=>{
+ const coins=Array.from({length:20},(_,i)=>'X'+String(i).padStart(2,'0')+'USDT'),v=venue(),x=runner(v,{coins,scales:null});
+ v.fail=b=>!b.reduce_only&&[...v.orders.values()].filter(o=>o.status==='open').length>=100?Object.assign(Error('TOO_MANY_ORDERS'),{code:'HTTP_400'}):null;
+ await x.r.arm({scale:.5,confirm:'GATE_NET_ARM'});x.clock.now=T0+3000;x.r.onRound(roundOf(T0,coins));await x.r.tick();
+ assert.equal([...v.orders.values()].filter(o=>o.status==='open').length,40);assert.ok(x.said.some(t=>t.includes('60개를 거두고')));
+ assert.ok(x.r.status().rejects.ACCOUNT_ORDERS_FULL>0);assert.ok(v.sent.length<=104,'not one refusal per order');
 });
 
 test('an answer that comes after turning off: the stray order is found and taken down, its fill is kept and closed',async()=>{

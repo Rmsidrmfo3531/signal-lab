@@ -1753,7 +1753,7 @@ const btcFollowSnapshot=()=>btcFollowPaper?btcFollowPaper.status():{ok:false,ena
 // was on, the runner is still made, only to cancel its orders and close its positions; if it cannot be, the trade Telegram says so.
 {
  const wanted=process.env.GATE_NET!=='off',live=Boolean(gateLive)&&SCALP_GATE_EXEC.mode==='LIVE';
- const left=GateNetLive.leftover(storage.dir),market=new GateMarketData({minIntervalMs:120,maxInFlight:3,timeoutMs:8000,bookCacheMs:0});
+ const left=GateNetLive.leftover(storage.dir),market=new GateMarketData({minIntervalMs:160,maxInFlight:3,timeoutMs:8000,bookCacheMs:0});
  const contracts=async()=>{const m=await market.loadContracts();return new Map([...m].map(([k,c])=>[k,{...c,raw:market.rawContracts.get(k)??null}]))};
  const warnLeft=why=>{console.warn('[GATE_NET] left on the venue',why);setTimeout(()=>void sendTradeTelegram(`🕸 [급락 그물 · 실계좌] ⚠️ 실행기를 열지 못해 걸어 둔 주문이나 포지션을 정리할 수 없습니다 (${why}). Gate에서 미체결 주문과 포지션을 직접 확인해 주세요`).catch(()=>{}),15_000).unref?.()};
  const tickLive=()=>{if(gateNetLive&&!shuttingDown&&!updateGate.paused)void gateNetLive.tick()};

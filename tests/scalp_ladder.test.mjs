@@ -924,7 +924,7 @@ test('coins past rank 120 (Gate.io real account, Sung 2026-12-22 "그냥 늘려"
  // SOLUSDT ranked 1st or 2nd; tailFrom 1 makes the 2nd a tail coin. The books are in contracts of 0.1.
  const go=async({volume,levels,config={}})=>{
   const v=venue(),clock={t:T0},cs=Object.fromEntries(['SOLUSDT','ETHUSDT'].map(s=>[s,{...contract(s),contractSizeBase:.1}]));
-  const ex=make(v,{clock,symbols:['SOLUSDT','ETHUSDT'],contracts:cs,config:{tailFrom:1,tailSizeMult:.5,tailMaxImpactBps:15,tailAddMaxImpactBps:30,trendMode:'record',...config}});
+  const ex=make(v,{clock,symbols:['SOLUSDT','ETHUSDT'],contracts:cs,config:{tailFrom:1,tailSizeMult:.5,tailMaxImpactBps:15,tailAddMaxImpactBps:30,tailExitMaxImpactBps:100,trendMode:'record',...config}});
   ex.tickers=async()=>[{symbol:'SOL-USDT',quoteVolume:volume},{symbol:'ETH-USDT',quoteVolume:'5000000'}];
   const candles=ex.candles;ex.candles=async(s,iv)=>s==='SOLUSDT'?candles(s,iv):[];
   let reads=0;ex.bookOf=async()=>{reads++;const bid=PX-.01,ask=PX+.01;return {ok:true,bid,ask,mid:PX,receivedAt:clock.t,levels:{sizeUnit:'CONTRACT',bids:(levels??[[0,1e6]]).map(([d,n])=>[bid-d,n]),asks:(levels??[[0,1e6]]).map(([d,n])=>[ask+d,n])}}};
@@ -939,6 +939,7 @@ test('coins past rank 120 (Gate.io real account, Sung 2026-12-22 "그냥 늘려"
   const t=await go({volume:'1000000',levels});assert.equal(t.p,undefined);assert.equal(t.skip.reason,'TAIL_BOOK_THIN');assert.match(t.skip.detail,word);
   assert.ok((await go({volume:'9000000',levels})).p);
  }
+ assert.ok(!(await go({volume:'1000000',levels:[[0,1]]})).v.calls.length,'nothing sent');
  // The next step waits while the book is thin and goes on once it is not.
  let thin=true;const {ex,v,clock,p}=tail;
  ex.bookOf=async()=>{const m=v.st('SOL-USDT').mark||PX;return {ok:true,bid:m-.01,ask:m+.01,mid:m,receivedAt:clock.t,levels:{sizeUnit:'CONTRACT',bids:[[m-.01,thin?1:1e6]],asks:[[m+.01,thin?1:1e6]]}}};

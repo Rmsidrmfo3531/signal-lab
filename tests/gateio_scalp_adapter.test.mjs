@@ -383,7 +383,7 @@ test('ScalpExecutor on Gate.io (RIVERUSDT 2026-12-22): runner market exit uses c
 
 test('coin list of the real account: 200 coins, the ones past 120 at half size; 120 goes back',()=>{
  const live={SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:'REAL_MONEY_SCALP'},c=scalpGateExecConfig(live);
- assert.deepEqual([c.universeSize,c.tailFrom,c.tailSizeMult,c.tailMaxImpactBps,c.tailAddMaxImpactBps],[200,120,.5,15,30]);
+ assert.deepEqual([c.universeSize,c.tailFrom,c.tailSizeMult,c.tailMaxImpactBps,c.tailAddMaxImpactBps,c.tailExitMaxImpactBps],[200,120,.5,15,30,100]);
  assert.equal(scalpGateExecConfig({...live,SCALP_GATE_UNIVERSE_SIZE:'120'}).universeSize,120);
  assert.equal(scalpGateExecConfig({}).tailFrom,undefined);
 });

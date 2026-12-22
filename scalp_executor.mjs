@@ -2925,12 +2925,12 @@ export class ScalpExecutor{
   }
   return add&&reason==='PILOT_PAUSE'?null:reason;
  }
- /** A coin past tailFrom: why its book is too thin for `qty` right now (words for the record), or null. Both sides are read:
-  * what is bought has to be sold again. An unreadable book is thin. */
- async #tailThin(symbol,vs,qty,multiplier,maxBps){
-  const cap=Number(maxBps);if(!(cap>0))return '호가 기준 없음';
+ /** A coin past tailFrom: why its book is too thin right now (words for the record), or null. orders: [side, quantity, most
+  * bps from the middle on average]. An unreadable book is thin. */
+ async #tailThin(symbol,vs,multiplier,orders){
   let book=null;try{book=await withTimeout(this.bookOf(symbol,vs,true),1500)}catch{}
-  for(const [side,word] of [['BUY','매수'],['SELL','매도']]){
+  for(const [side,qty,maxBps] of orders){
+   const word=side==='BUY'?'매수':'매도',cap=Number(maxBps);if(!(cap>0))return '호가 기준 없음';
    const r=bookImpact({book,now:this.now(),side,qty:Number(qty),multiplier:Number(multiplier)});
    if(r.why)return r.why==='SHORT'?`${word} 호가 잔량 부족`:'호가를 읽지 못함';
    if(r.bps>cap)return `${word} 체결 예상 ${(r.bps/100).toFixed(2)}% > ${(cap/100).toFixed(2)}%`;
@@ -2964,6 +2964,11 @@ export class ScalpExecutor{
   if(det.pumpQuick&&!this.#pumpQuickOn())return skip('PUMP_QUICK_TESTNET_ONLY');
   // 취소 대기, checked again right before the first venue call of the entry.
   if(this.#pendingCancelCount(u.symbol,vs))return skip('PENDING_CANCEL_ORDERS');
+  // Before anything on the account is touched (margin mode, leverage). What is bought has to be sold again: both sides.
+  if(u.tail){
+   const side=d==='SHORT'?['SELL','BUY']:['BUY','SELL'],thin=await this.#tailThin(u.symbol,vs,c.contractSizeBase,side.map(x=>[x,initialPlan.qty,this.config.tailMaxImpactBps]));
+   if(thin)return skip('TAIL_BOOK_THIN',thin);
+  }
   let plan=initialPlan;
   // The account's position mode (one-way or hedge, user 2026-11-17), read before every entry and kept on the
   // position: its stop, targets, breakeven and closes use the mode it was opened under. Never guessed.
@@ -3047,7 +3052,6 @@ export class ScalpExecutor{
    const liveLadder=this.execMode==='LIVE'&&Boolean(plan.ladder);
    if(risk>limit&&!liveLadder)return skip('OPEN_RISK_LIMIT',`$${risk.toFixed(2)} > $${limit.toFixed(2)}`);
   }
-  if(u.tail){const thin=await this.#tailThin(u.symbol,vs,plan.qty,c.contractSizeBase,this.config.tailMaxImpactBps);if(thin)return skip('TAIL_BOOK_THIN',thin)}
   const quote=pilot?await this.#pilotDepth(u.symbol,vs,d,plan.qty,c.contractSizeBase,c.tickSize,
    this.cur.candle.close,plan.entry,pilot.drift):null;
   if(quote?.reason)return skip(quote.reason);
@@ -4900,7 +4904,9 @@ export class ScalpExecutor{
   if(room!==null&&room>=0&&room<qty){L.lastReason='VENUE_POSITION_LIMIT';L.retryAfterAt=nowTs+60000;return}
   // Rank 121 on: the add waits, like the other rails above, while the book is too thin for it.
   if(p.tail){
-   const c=(await this.contracts(p.symbol).catch(()=>null))?.get(p.symbol),thin=await this.#tailThin(p.symbol,vs,qty,c?.contractSizeBase,this.config.tailAddMaxImpactBps);
+   const c=(await this.contracts(p.symbol).catch(()=>null))?.get(p.symbol),side=p.direction==='SHORT'?['SELL','BUY']:['BUY','SELL'];
+   // The way out is checked for the whole position after this add.
+   const thin=await this.#tailThin(p.symbol,vs,c?.contractSizeBase,[[side[0],qty,this.config.tailAddMaxImpactBps],[side[1],qty+fresh.size,this.config.tailExitMaxImpactBps]]);
    if(thin){L.lastReason='TAIL_BOOK_THIN';L.lastDetail=thin;L.retryAfterAt=nowTs+60000;return}
   }
   let addQuote=null;

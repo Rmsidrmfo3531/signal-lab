@@ -112,7 +112,8 @@ export class GateNetPaper{
   // A failed month list (hundreds of reads) is tried again after five minutes, not every minute.
   if(now<(this.retryAt??0))return null;
   if(s.universe?.month!==netMonthKey(t)||s.universe.symbols.length<NET_RULES.topN)this.retryAt=now+300_000;
-  const universe=await this.ensureUniverse(t);this.retryAt=0;
+  // A longer list that cannot be read yet: this bar goes on with the saved one.
+  const universe=await this.ensureUniverse(t).catch(e=>{if(s.universe?.month===netMonthKey(t))return s.universe;throw e});this.retryAt=0;
   await this.#contracts();
   const prev=s.round&&s.round.t<t?s.round:null;
   const resume=s.round?.t===t?s.round:null;
@@ -127,7 +128,8 @@ export class GateNetPaper{
    todo=todo.filter(x=>!rows.get(x)?.some(r=>r[0]===t));
   }
   if(prev)await this.#settle(prev,rows,t);
-  const coins=universe.symbols.map((symbol,i)=>{
+  // A round that goes on keeps its own coins, also when the list got longer meanwhile.
+  const coins=(resume?resume.coins.map(c=>c.symbol):universe.symbols).map((symbol,i)=>{
    const k=rows.get(symbol),rank=i+1;
    if(!k)return resume?.coins.find(c=>c.symbol===symbol)??{symbol,rank,skip:'NO_DATA'};
    if(s.broken[symbol])return {symbol,rank,skip:'HISTORY_BREAK'};
