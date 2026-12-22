@@ -49,6 +49,9 @@ function settle(b,p,r,t){
   if(b.bucket!==bucket){b.bucket=bucket;b.bucketStops=0}
   if(++b.bucketStops===2)b.clusters++;
  }
+ // Kept for the whole run (the closed trades themselves only for two days): trades that filled three steps or more, and the
+ // largest single loss and win. Only in books that ask for it (gate_strategy_trial.mjs, 단타 추매 단계 비교).
+ if(b.deep!==undefined){if(r.filled>=3)b.deep++;b.worst=Math.min(b.worst,profit);b.best=Math.max(b.best,profit)}
  const row={symbol:p.symbol,direction:p.direction,at:p.at,exitAt:t,net:profit,reason:r.reason,only:p.only,n:p.n,steps:r.filled};
  if(p.entryAudit){
   row.entryAudit=p.entryAudit;

@@ -285,3 +285,33 @@ test('ladder comparison: the same signal and the same coin limit, only the steps
  const html=strategyHTML({...main.status(),ladder:s},T+6000);
  assert.match(html,/단타 추매 단계 비교[\s\S]*4·2·4·6 <small>실계좌 방식[\s\S]*2·3·5[\s\S]*1·3·5/);
 });
+
+test('ladder verdict: the rules fixed beforehand',async()=>{
+ const {ladderVerdict,LADDER_RULES}=await import('../gate_strategy_trial.mjs'),D=86400000;
+ const b=(profit,loss,mdd,worst,best,trades=300,deep=20)=>({profit,loss,mdd,worst,best,trades,deep});
+ const make=(over={},days=30)=>({startedAt:T,asOf:T+days*D,books:{'strict-4246':b(1000,700,-8,-200,60),'strict-235':b(1100,600,-9,-210,60),'strict-135':b(900,650,-7,-190,60),
+  'wide-4246':b(5000,4000,-15,-250,80),'wide-235':b(5200,4000,-16,-250,80),'wide-135':b(5000,3900,-15,-250,80),...over}});
+ let v=ladderVerdict(make());assert.equal(v.state,'CHANGE');assert.equal(v.steps,'235');assert.equal(v.checks['135'].more,false);
+ // Every rule on its own keeps the present shape.
+ for(const [name,over] of Object.entries({profit:{'strict-4246':b(500,700,-8,-200,60),'strict-235':b(500,600,-8,-200,60)},pf:{'strict-235':b(1310,900,-9,-210,60)},
+  mdd:{'strict-235':b(1100,600,-9.7,-210,60)},worst:{'strict-235':b(1100,600,-9,-221,60)},withoutWorst:{'strict-4246':b(1000,700,-8,-500,60)},
+  withoutBest:{'strict-235':b(1100,600,-9,-210,400)},widePf:{'wide-235':b(5000,4100,-16,-250,80)},wideMdd:{'wide-235':b(5200,4000,-18.1,-250,80)}})){
+  v=ladderVerdict(make(over));assert.equal(v.checks['235'][name],false,name);assert.notEqual(v.steps,'235',name);
+ }
+ // Too early, too few, and out of time.
+ assert.equal(ladderVerdict(make({},20)).state,'WAIT');const few={'strict-4246':b(1000,700,-8,-200,60,59)};
+ assert.equal(ladderVerdict(make(few,59)).state,'WAIT');assert.equal(ladderVerdict(make(few,60)).state,'KEEP');
+ assert.equal(ladderVerdict(make({'wide-4246':b(5000,4000,-15,-250,80,300,14)},59)).state,'WAIT');
+ const lose=b(500,700,-8,-200,60);assert.equal(ladderVerdict(make({'strict-4246':lose,'strict-235':lose,'strict-135':lose})).state,'ALL_LOSING');
+ assert.equal(LADDER_RULES.strict.trades,60);assert.ok(Object.isFrozen(LADDER_RULES)&&Object.isFrozen(LADDER_RULES.strict));
+});
+test('ladder comparison: a file from before the run-long counts gets them from its trades',t=>{
+ const directory=temp(t),a=new GateStrategyTrial({directory,ladder:true});a.tick(pack(T));a.tick(pack(T+5000,[{...sig(2,'LONG'),evidence:undefined,score:{score:82,breakdown:{rsiExtreme:0}},trend4h:'range',withTrend:null}]));
+ const file=path.join(directory,'gate-ladder-trial.json'),saved=JSON.parse(fs.readFileSync(file,'utf8'));
+ for(const x of Object.values(saved.books)){assert.deepEqual([x.deep,x.worst,x.best],[0,0,0]);delete x.deep;delete x.worst;delete x.best}
+ fs.writeFileSync(file,JSON.stringify(saved));
+ const s=new GateStrategyTrial({directory,ladder:true}).status();assert.equal(s.books['strict-4246'].deep,0);assert.equal(s.verdict.state,'WAIT');
+ saved.books['wide-235'].trades=saved.books['wide-235'].entries=1;fs.writeFileSync(file,JSON.stringify(saved));assert.throws(()=>new GateStrategyTrial({directory,ladder:true}),/LADDER_COUNTS/);
+ const main=make(directory);main.tick(pack(T+5000));
+ assert.match(strategyHTML({...main.status(),ladder:s},T+6000),/판정까지 \(모두 채우거나 60일\): 실계좌 조건 0\/60건/);
+});

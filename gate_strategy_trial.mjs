@@ -32,6 +32,7 @@ function start(at,fx,config,profiles){
   configs[id]={...common,...(v.steps?{steps:v.steps}:{}),...(v.coin?{maxMarginPct:v.coin,trialLimits:{coin:v.coin,total:v.total??60,protect:!!v.protect,...(v.stop?{pause:v.pause,stop:v.stop}:{})}}:{}),sideMult:{SHORT:v.short},spacingMinPct:v.gap,shortMinMovePct:v.move,
    rsiExtremeOff:!v.rsi,blockSideDepth:v.depth,availableCap:id!=='paper'};
   books[id]={...ledger.book(capital),cooldown:{},passed:0};
+  if(profiles===LADDER_PROFILES)Object.assign(books[id],{deep:0,worst:0,best:0});
   if(profiles===SEVEN_PROFILES){
    books[id].filtered={trades:0,wins:0,net:0};
    books[id].evaluated=0;
@@ -56,6 +57,32 @@ function verify(s,profiles){
     !b.cooldown||b.open.some(p=>!(p.sig.leverage>0&&p.sig.leverage<=v.cap))||
     new Set(b.open.map(p=>p.symbol)).size!==b.open.length)throw Error('STRATEGY_LEDGER');
  }
+}
+/** When and how the 추매 단계 comparison is judged, fixed before there was a result (Neon and Claude, 2026-12-22;
+ * research/scalp_ladder_shape.md). `strict`: the real account's entries, the main one; `wide`: every signal from 75 points.
+ * `deep`: trades of the present shape (4·2·4·6) that filled three steps or more — only there the shapes differ. */
+export const LADDER_RULES=Object.freeze({wide:Object.freeze({trades:250,deep:15}),strict:Object.freeze({trades:60,deep:5}),minDays:21,maxDays:60,
+ pfMore:.05,mddTimes:1.2,worstTimes:1.1});
+/** {state:'WAIT'|'CHANGE'|'KEEP'|'ALL_LOSING', steps?, enough, progress, checks}. It only says what the rules give: the real account
+ * is never changed by it. Too few trades after maxDays: KEEP. */
+export function ladderVerdict(s){
+ const R=LADDER_RULES,of=(group,k)=>s.books[`${group}-${k}`],base={strict:of('strict','4246'),wide:of('wide','4246')},days=(s.asOf-s.startedAt)/DAY;
+ const pf=(b,x=0)=>{const g=b.profit-Math.max(0,x),l=b.loss+Math.min(0,x);return l>1e-9?g/l:g>1e-9?Infinity:0},net=(b,x=0)=>b.profit-b.loss-x;
+ const progress={days:Math.floor(days),...Object.fromEntries(['strict','wide'].map(g=>[g,{trades:base[g].trades,deep:base[g].deep}]))};
+ const enough=['strict','wide'].every(g=>base[g].trades>=R[g].trades&&base[g].deep>=R[g].deep);
+ const checks=Object.fromEntries(['235','135'].map(k=>{
+  const a=of('strict',k),b=base.strict,w=of('wide',k),v=base.wide;
+  const without=key=>net(a,a[key])>net(b,b[key])&&pf(a,a[key])>=pf(b,b[key]);
+  return [k,{profit:net(a)>0,more:net(a)>net(b),pf:pf(a)>=pf(b)+R.pfMore,mdd:-a.mdd<=-b.mdd*R.mddTimes,worst:-a.worst<=-b.worst*R.worstTimes,
+   withoutWorst:without('worst'),withoutBest:without('best'),widePf:pf(w)>=pf(v),wideMdd:-w.mdd<=-v.mdd*R.mddTimes}];
+ }));
+ const out={enough,progress,checks};
+ if(!(days>=R.maxDays||enough&&days>=R.minDays))return {state:'WAIT',...out};
+ if(!enough)return {state:'KEEP',...out};
+ if(['4246','235','135'].every(k=>net(of('strict',k))<=0))return {state:'ALL_LOSING',...out};
+ const rate=k=>{const b=of('strict',k);return net(b)/Math.max(1e-9,-b.mdd)};
+ const pass=['235','135'].filter(k=>Object.values(checks[k]).every(Boolean)).sort((x,y)=>rate(y)-rate(x));
+ return pass.length?{state:'CHANGE',steps:pass[0],...out}:{state:'KEEP',...out};
 }
 function eligible(r,s,t){
  const end=Math.floor(t/BAR)*BAR;
@@ -179,7 +206,13 @@ export class GateStrategyTrial{
   this.file=directory?path.join(directory,ladder?LADDER_FILE:entry?ENTRY_FILE:seven?SEVEN_FILE:preparation?PREP_FILE:TRIAL_FILE):null;
   this.state=null;
   if(this.file&&fs.existsSync(this.file)){
-   const saved=JSON.parse(fs.readFileSync(this.file,'utf8'));verify(saved,this.profiles);this.state=saved;
+   const saved=JSON.parse(fs.readFileSync(this.file,'utf8'));
+   // Started a few hours before these three were kept: worked out from its closed trades, all of which are still there.
+   if(ladder)for(const b of Object.values(saved.books??{}))if(b.deep===undefined){
+    if(b.recent.length!==b.trades)throw Error('LADDER_COUNTS');
+    b.deep=b.recent.filter(r=>r.steps>=3).length;b.worst=Math.min(0,...b.recent.map(r=>r.net));b.best=Math.max(0,...b.recent.map(r=>r.net));
+   }
+   verify(saved,this.profiles);this.state=saved;
   }
  }
  tick(input){
@@ -225,11 +258,11 @@ export class GateStrategyTrial{
     });
    }
    books[id]={...stats,positions:b.open.map(describe),passed:b.passed,winPct:b.trades?100*b.wins/b.trades:null,
-    lossDays:closedDays.filter(d=>d.net<0).length,days:closedDays.length,recent:b.recent.slice(0,15)};
+    ...(b.deep===undefined?{}:{deep:b.deep,worstUSD:b.worst,bestUSD:b.best}),lossDays:closedDays.filter(d=>d.net<0).length,days:closedDays.length,recent:b.recent.slice(0,15)};
   }
   return {enabled:true,ready:true,startedAt:s.startedAt,asOf:s.asOf,capitalKRW:TRIAL_CAPITAL_KRW,capitalUSD:s.capital,
    fx:s.fx,signals:s.signals,waiting:s.pending.length,expired:s.expired,stale:s.stale,entryBps:TRIAL_ENTRY_BPS,
-   profiles:this.profiles,books};
+   profiles:this.profiles,books,...(this.profiles===LADDER_PROFILES?{verdict:ladderVerdict(s),rules:LADDER_RULES}:{})};
  }
 }
 

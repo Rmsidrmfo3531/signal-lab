@@ -196,6 +196,62 @@ test('coins with another position, order, trigger or a scalp reservation are lef
  await go(x,T0+BAR+1000);assert.equal(v.pos.get('E_USDT|1'),50,'never closed');assert.equal(v.pos.get('A_USDT|-1'),7);assert.equal(v.sent.filter(o=>o.reduce_only).length,0);
 });
 
+const resting=(v,c='A_USDT')=>[...v.orders.values()].filter(o=>o.contract===c&&o.status==='open'&&!o.reduce_only);
+const levels=list=>list.map(o=>[o.price,o.size]).sort((a,b)=>a[0]-b[0]);
+test('a coin the scalp only looked at gets its orders back; one it entered, or with anything else on it, does not',async()=>{
+ const held=new Set(),v=venue(),x=runner(v,{held});await start(x);const was=levels(resting(v)),texts=new Set(resting(v).map(o=>o.text));
+ held.add('AUSDT');await go(x,T0+60_000);assert.equal(resting(v).length,0,'taken down at once, as before');assert.equal(resting(v,'B_USDT').length,6);
+ await go(x,T0+70_000);assert.equal(resting(v).length,0,'not while the scalp has it');
+ held.clear();await go(x,T0+73_000);
+ assert.deepEqual(levels(resting(v)),was,'the same prices and sizes');assert.ok(resting(v).every(o=>!texts.has(o.text)),'as new orders');
+ assert.equal(x.r.status().orders.open,12);assert.deepEqual(x.r.status().rejects,{});
+ await go(x,T0+76_000);await go(x,T0+110_000);assert.equal(v.sent.length,18,'once');
+ // Their fills are kept and closed like any other.
+ v.fill(resting(v).find(o=>o.price==='92').text);await go(x,T0+120_000);assert.equal(x.r.status().positions.length,1);
+ // A coin with a fill of ours: only the levels that did not fill come back.
+ held.add('AUSDT');await go(x,T0+130_000);held.clear();await go(x,T0+133_000);assert.equal(resting(v).length,5);
+ // The user's position, order or trigger on the coin: looked at again a minute later.
+ for(const [i,put,take] of [[1,()=>v.pos.set('B_USDT|1',9),()=>v.pos.set('B_USDT|1',0)],[2,()=>v.foreignOrders.push({id:'9',contract:'B_USDT',size:1,left:1,price:'50',text:'web',status:'open'}),()=>v.foreignOrders.pop()],
+  [3,()=>v.triggers.push({initial:{contract:'B_USDT'}}),()=>v.triggers.pop()]]){
+  const at=T0+i*600_000;held.add('BUSDT');await go(x,at);held.clear();put();await go(x,at+3000);assert.equal(resting(v,'B_USDT').length,0);
+  take();await go(x,at+6000);assert.equal(resting(v,'B_USDT').length,0);await go(x,at+64_000);assert.equal(resting(v,'B_USDT').length,6,'case '+i);
+ }
+ // The price went past a level meanwhile: that one is gone.
+ held.add('BUSDT');await go(x,T0+3_000_000);held.clear();v.mark.set('B_USDT',91);await go(x,T0+3_003_000);assert.deepEqual(resting(v,'B_USDT').filter(o=>o.size>0).map(o=>o.price).sort(),['88','90']);
+ // Taken down by hand: stays down.
+ for(const o of resting(v,'B_USDT')){o.status='finished';o.finish='cancelled'}await go(x,T0+3_100_000);held.add('BUSDT');await go(x,T0+3_110_000);held.clear();await go(x,T0+3_113_000);assert.equal(resting(v,'B_USDT').length,0);
+ // The last minutes of the bar: not any more.
+ held.add('AUSDT');await go(x,T0+BAR-320_000);held.clear();await go(x,T0+BAR-290_000);assert.equal(resting(v).length,0);
+});
+test('orders taken down for the scalp do not come back after 중지, nor when it is turned on again in the same bar',async()=>{
+ const held=new Set(['AUSDT']),v=venue(),x=runner(v,{held});held.clear();await start(x);
+ held.add('AUSDT');await go(x,T0+60_000);await x.r.disarm();held.clear();await go(x,T0+63_000);assert.equal(resting(v).length,0);
+ await x.r.arm({scale:1,confirm:'GATE_NET_ARM'});await go(x,T0+70_000);await go(x,T0+140_000);assert.equal(resting(v).length+resting(v,'B_USDT').length,0);
+});
+test('a coin the scalp has when the bar is laid: laid once it is left, within the time for laying; taken up in the middle: left out and laid later',async()=>{
+ const held=new Set(['AUSDT']),v=venue(),x=runner(v,{held});await start(x);
+ assert.equal(resting(v).length,0);assert.deepEqual(x.r.status().skipped,[{symbol:'AUSDT',reason:'SCALP_HOLDS'}]);
+ await go(x,T0+10_000);assert.equal(v.sent.length,6);held.clear();await go(x,T0+13_000);
+ assert.equal(resting(v).length,6);assert.deepEqual(x.r.status().skipped,[]);assert.equal(v.sent.length,12);await go(x,T0+16_000);assert.equal(v.sent.length,12);
+ const late=new Set(['AUSDT']),w=venue(),y=runner(w,{held:late});await start(y);late.clear();await go(y,T0+21*60_000);assert.equal(resting(w).length,0);
+ // Reserved while the orders are going out.
+ const mid=new Set(),u=venue(),z=runner(u,{held:mid});u.fail=()=>{mid.add('BUSDT');return null};await start(z);
+ u.fail=null;assert.ok(resting(u,'B_USDT').length<6);await go(z,T0+6000);assert.equal(resting(u,'B_USDT').length,0);mid.clear();await go(z,T0+9000);
+ assert.equal(resting(u,'B_USDT').length,6);assert.equal(resting(u).length,6);
+});
+
+test('a bar passed over for lack of margin stays without orders; a late coin that does not fit is left out alone',async()=>{
+ const held=new Set(['AUSDT']),v=venue(),x=runner(v,{held});v.available=1;await x.r.arm({scale:1,confirm:'GATE_NET_ARM'});
+ x.clock.now=T0+3000;x.r.onRound(roundOf(T0,['AUSDT','BUSDT']));await x.r.tick();assert.equal(v.sent.length,0);assert.equal(x.r.state.round.blocked,'MARGIN');
+ // The scalp leaves A, the margin is there again, and the round is handed over once more.
+ held.clear();v.available=6000;await go(x,T0+6000);x.r.onRound(roundOf(T0,['AUSDT','BUSDT']));await go(x,T0+9000);await go(x,T0+12_000);
+ assert.equal(v.sent.length,0);assert.equal(x.said.filter(t=>/주문하지 않았습니다/.test(t)).length,1);
+ const late=new Set(['AUSDT']),w=venue(),y=runner(w,{held:late});await start(y);assert.equal(w.sent.length,6);
+ late.clear();w.available=1;await go(y,T0+6000);await go(y,T0+9000);
+ assert.equal(w.sent.length,6);assert.equal(y.r.state.round.blocked,undefined);assert.deepEqual(y.r.status().skipped,[{symbol:'AUSDT',reason:'MARGIN'}]);assert.equal(y.said.filter(t=>/주문하지 않았습니다/.test(t)).length,0);
+ assert.equal(y.r.status().orders.open,6);
+});
+
 test('a manual position added on top of a fill: only its own size is closed',async()=>{
  const v=venue(),x=runner(v);await start(x);
  v.fill(order(v,92)[0].text);await go(x,T0+20_000);
@@ -318,16 +374,32 @@ test('screen: its own badge, never 단타·급변; the switch, the size and the 
  assert.match(netLiveHTML(null),/가상 장부만/);
 });
 
-test('size 1 is gone with 100 coins: refused, and a runner saved at 1 goes on at 1/2',async()=>{
- const x=runner(venue(),{scales:null});assert.deepEqual(x.r.status().scales,[.25,.5]);assert.equal(x.r.status().worstBarPct,52);
- await assert.rejects(x.r.arm({scale:1,confirm:'GATE_NET_ARM'}),{code:'NET_SCALE_INVALID'});
+test('the real account: the first 40 coins of the list only, up to size 1; a runner that had 100 coins is told once',async()=>{
+ const coins=Array.from({length:100},(_,i)=>'X'+String(i).padStart(3,'0')+'USDT'),v=venue(),x=runner(v,{coins,scales:null});
+ assert.deepEqual(x.r.status().scales,[.25,.5,1]);assert.equal(x.r.status().worstBarPct,22);assert.equal(x.r.status().coins,40);
+ await assert.rejects(x.r.arm({scale:2,confirm:'GATE_NET_ARM'}),{code:'NET_SCALE_INVALID'});
+ await x.r.arm({scale:1,confirm:'GATE_NET_ARM'});
+ const ranked=t=>{const r=roundOf(t,coins);r.coins.forEach((c,i)=>{c.rank=i+1});return r};
+ x.clock.now=T0+3000;x.r.onRound(ranked(T0));await x.r.tick();
+ const laid=()=>[...new Set(v.sent.map(o=>o.contract))].sort();
+ assert.equal(v.sent.length,240);assert.deepEqual(laid(),coins.slice(0,40).map(c=>c.replace('USDT','_USDT')));
+ assert.ok(v.sent.every(o=>Math.abs(Math.abs(o.size)*.01*Number(o.price)-20)<1.2),'1/300 of 6,000');
+ // The paper hands the same round over again (a late coin, a restart): nothing more is laid.
+ x.r.onRound(ranked(T0));assert.equal(x.r.pending,null);await go(x,T0+6000);assert.equal(v.sent.length,240);
+ assert.equal(x.said.filter(t=>/종목/.test(t)).length,0);
+ const bare=runner(venue(),{coins,scales:null});bare.r.onRound(roundOf(T0,coins));assert.equal(bare.r.pending.coins.length,40,'without ranks: the first 40');
+ // Turned on while the list was 100: said once, and the next bar has 40.
+ const f=path.join(x.dir,'gate-net-live.json'),s=JSON.parse(fs.readFileSync(f));Object.assign(s,{coins:100,scale:.25,armedScale:.25,toldScale:.25});fs.writeFileSync(f,JSON.stringify(s));
+ const y=runner(v,{coins,scales:null,dir:x.dir,clock:x.clock});await go(y,T0+30_000);await go(y,T0+40_000);
+ assert.equal(y.said.filter(t=>/종목 100개 → 40개 · 다음 4시간봉부터 .* 약 6%/.test(t)).length,1);
+});
+test('a size that no longer exists: the largest that does, and the loss limit it was turned on with',async()=>{
  const v=venue(),y=runner(v);await start(y);assert.equal(y.r.status().scale,1);
  v.fill(order(v,92)[0].text);await go(y,T0+20_000);
- // Saved by the version with 40 coins and size 1, then an update: told once, the loss limit is still the one it was turned on with.
  const f=path.join(y.dir,'gate-net-live.json'),s=JSON.parse(fs.readFileSync(f));for(const k of ['coins','armedScale','toldScale'])delete s[k];s.realizedSinceArm=-300;fs.writeFileSync(f,JSON.stringify(s));
- const z=runner(v,{scales:null,dir:y.dir,clock:y.clock});assert.equal(z.r.status().scale,.5);assert.equal(z.r.status().armed,true);
+ const z=runner(v,{scales:[.25,.5],dir:y.dir,clock:y.clock});assert.equal(z.r.status().scale,.5);assert.equal(z.r.status().armed,true);
  await go(z,T0+30_000);await go(z,T0+40_000);
- assert.equal(z.said.filter(t=>/종목 40개 → 100개 · 주문 크기 1배 → 0\.5배 .* 약 26%/.test(t)).length,1);
+ assert.equal(z.said.filter(t=>/주문 크기 1배 → 0\.5배 .* 약 11%/.test(t)).length,1);
  await go(z,T0+BAR+1000);assert.equal(z.r.status().closed[0].scale,1,'the size it was filled at');
  assert.equal(z.r.status().armed,true,'-300 of 6000: past 4 %, not past 8 %');
  z.r.onRound(roundOf(T0+BAR,['AUSDT']));await go(z,T0+BAR+5000);
