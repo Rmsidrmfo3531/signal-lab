@@ -254,8 +254,12 @@ export function ladderHTML(s,now){
  if(!s.ready)return '<p class="gs-warn">'+(s.error?'추매 단계 비교 장부 확인 필요':'추매 단계 비교 시작 대기')+'</p>';
  const part=(group,title)=>`<h5>${title}</h5>${table(['추매 단계','손익','수익률','손익비','승률','최대 낙폭','종료','보유'],Object.entries(s.books).filter(([id])=>s.profiles[id].group===group)
   .map(([id,b])=>[esc(s.profiles[id].label)+(id.endsWith('-4246')?' <small>실계좌 방식</small>':''),money(b.netUSD,s.fx),pct(b.netPct),b.pf==null?'—':n(b.pf),pct(b.winPct),pct(b.mddPct),n(b.trades),n(b.positions.length)]))}`;
+ const v=s.verdict,R=s.rules,p=v?.progress,say={CHANGE:()=>`기준 통과: ${Object.values(s.profiles).find(x=>x.steps.join('')===v.steps)?.label??v.steps} · 실계좌는 승인 뒤에만 바꿉니다`,
+  KEEP:()=>'판정: 지금 방식(4·2·4·6) 유지',ALL_LOSING:()=>'판정: 세 방식 모두 손실 · 단타 운영을 다시 정해야 합니다'};
+ const judge=!v?'':v.state==='WAIT'?`<small>판정까지 (모두 채우거나 ${R.maxDays}일): 실계좌 조건 ${n(p.strict.trades)}/${R.strict.trades}건, 3단계 이상 ${n(p.strict.deep)}/${R.strict.deep}건 · 75점부터 ${n(p.wide.trades)}/${R.wide.trades}건, 3단계 이상 ${n(p.wide.deep)}/${R.wide.deep}건 · ${n(p.days)}/${R.minDays}일</small>`:`<p><b>${esc(say[v.state]())}</b></p>`;
  return `<section class="paper-section"><h4>단타 추매 단계 비교</h4>
  <small>${kst(s.startedAt)} KST부터 각 ${n(s.capitalKRW)}원 · 종목당 총금액은 같고 나누는 비율만 다릅니다.</small>
+ ${judge}
  ${s.error||now-s.asOf>30000||s.stale.length?'<p class="gs-warn">추매 단계 비교 시세 또는 장부 갱신 확인 필요</p>':''}
  ${part('strict','실계좌와 같은 진입 (75점부터 + 4시간 횡보)')}${part('wide','75점부터 전부 (비교를 빨리 쌓는 용도)')}</section>`;
 }
