@@ -9,7 +9,7 @@ import path from 'node:path';
 import {GateManualSwitch,GATE_MANUAL_CONFIRM,GATE_CANCEL_CONFIRM,gateTickerRows,lookupGateTradeSymbol,listGateOrdersForPanel,
  executeGateManualOrder,cancelGateOrder} from '../gate_manual_trade.mjs';
 import {realTradeVenue,realTradePanelHTML} from '../public/real_trade.js';
-import {gateManualHTML} from '../public/gate_ui.js';
+import {gateSwitchesHTML} from '../public/gate_ui.js';
 
 function fakeAdapter({fill=true,failTrigger=false,dual=false,modeWord=null}={}){
  const calls=[];
@@ -136,9 +136,9 @@ test('Gate panel: own API, token and favourites; cross only, no maker first; the
  assert.match(realTradePanelHTML({...st,orderType:'LIMIT'}),/Gate 지정가 주문에는 TP\/SL을 함께 걸 수 없습니다/);
  const bh=realTradePanelHTML({...st,venue:undefined,info:{symbol:'SOLUSDT',price:100,maxLeverage:{long:50}}});
  assert.match(bh,/data-rt-margin="ISOLATED"/);assert.match(bh,/data-rt-maker/);
- assert.equal(gateManualHTML(null),'');
- assert.match(gateManualHTML({enabled:false,maxMarginUSD:300}),/○ OFF.*data-gate-manual-page="on".*1회 증거금 최대 \$300/s);
- assert.match(gateManualHTML({enabled:true}),/● ON.*data-gate-manual-page="off"/s);
+ assert.doesNotMatch(gateSwitchesHTML({manual:null}),/수동 주문 패널/);
+ assert.match(gateSwitchesHTML({manual:{enabled:false,maxMarginUSD:300}}),/1회 증거금 최대 \$300.*aria-checked="false"[^>]*data-gate-manual-page="on"/s);
+ assert.match(gateSwitchesHTML({manual:{enabled:true}}),/aria-checked="true"[^>]*data-gate-manual-page="off"/s);
 });
 
 test('server: Gate manual routes need the Gate.io real account, orders the switch; 전체 정지 turns it off',()=>{

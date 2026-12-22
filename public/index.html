@@ -39,6 +39,7 @@
       <section id="livegate" class="panel paper-panel live-screen" data-workspace-route="livegate">
         <div id="gateControl" class="live-control" aria-labelledby="gateHeading">
           <h3 id="gateHeading" class="sr-only">Gate.io 실계좌 단타</h3>
+          <section id="gateSwitches" class="gsw-panel" aria-label="실계좌 스위치"><p class="empty-small">스위치 상태를 불러오는 중입니다.</p></section>
           <section class="paper-section tn-summary" aria-labelledby="gatePnlHeading">
             <div class="tn-summary-head"><h4 id="gatePnlHeading">실계좌 손익 요약 · Gate.io 단타+수동</h4></div>
             <div class="paper-metrics live-metrics tn-metrics" id="gateSummary"><p class="empty-small">Gate.io 단타 상태를 불러오는 중입니다.</p></div>
@@ -53,7 +54,6 @@
           </div>
           <div class="paper-section" id="gateSkipsBox" hidden></div>
           <div id="gateTrailing" class="copy-mode live" role="status" aria-live="polite" hidden></div>
-          <div id="gateManual" class="copy-mode live" role="status" aria-live="polite" hidden></div>
           <div id="gateTradePanel" class="real-trade-wrap" hidden></div>
           <div id="gateManualTrades" class="paper-section gate-manual-trades" hidden></div>
           <div id="gateFlows" class="paper-section gate-flows" hidden></div>
