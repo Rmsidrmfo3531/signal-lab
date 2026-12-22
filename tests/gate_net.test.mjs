@@ -335,10 +335,10 @@ test('review H1: a position list that lags behind the fill is never read as clos
 });
 test('review H2: a file that cannot be written stops new orders, never an exit',async()=>{
  const v=venue(),x=runner(v);await start(x);v.fill(order(v,92)[0].text);await go(x,T0+20_000);
- x.r.file=path.join('/dev/null','net.json');x.r.onRound(roundOf(T0+BAR,['AUSDT','BUSDT']));const sent=v.sent.length;
+ const plain=path.join(x.dir,'plain');fs.writeFileSync(plain,'');x.r.file=path.join(plain,'net.json');x.r.onRound(roundOf(T0+BAR,['AUSDT','BUSDT']));const sent=v.sent.length;
  await go(x,T0+BAR+1000);assert.equal(v.pos.get('A_USDT|1'),0);assert.equal(v.sent.length,sent+1,'the exit only');
  assert.ok(x.said.some(t=>t.includes('저장하지 못하고')));assert.equal([...v.orders.values()].filter(o=>o.status==='open').length,0);
- const y=runner(venue());y.r.file=path.join('/dev/null','net.json');await assert.rejects(y.r.arm({scale:1,confirm:'GATE_NET_ARM'}),{code:'NET_SAVE_FAILED'});assert.equal(y.r.state.armed,false);
+ const y=runner(venue());y.r.file=path.join(plain,'net.json');await assert.rejects(y.r.arm({scale:1,confirm:'GATE_NET_ARM'}),{code:'NET_SAVE_FAILED'});assert.equal(y.r.state.armed,false);
 });
 test('review H3: what a switched-off runner left behind is seen and drained, and cannot be turned on',async()=>{
  const v=venue(),x=runner(v);assert.equal(GateNetLive.leftover(x.dir),false);await start(x);v.fill(order(v,92)[0].text);await go(x,T0+20_000);
