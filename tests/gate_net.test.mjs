@@ -461,6 +461,12 @@ test('no answer to an order when the limit is reached: it arrives later, fills, 
  for(const at of [3000,6000,9000])await go(x,T0+BAR+at);
  assert.equal([...v.pos.values()].reduce((a,n)=>a+n,0),0);assert.equal(x.r.status().positions.length,0);
 });
+test('the nearest order of 15 coins filled is 15 whole orders on the first read, before any order was looked up',async()=>{
+ const list=lively(20),coins=list.coins.map(c=>c.symbol),v=batch(venue()),x=runner(v,{coins,scales:null,pick:null});
+ await x.r.arm({scale:3,confirm:'GATE_NET_ARM'});x.clock.now=T0+3000;x.r.onRound(list);await x.r.tick();
+ for(const o of openOf(v).filter(o=>o.size>0&&o.price==='80').slice(0,15))v.fill(o.text);
+ await go(x,T0+8000);assert.equal(x.r.status().round.capped?.units,15);assert.equal(openOf(v).length,0);
+});
 test('laying a bar: what filled cannot be counted, so the rest is not sent; it goes on once it can, and stops at the limit',async()=>{
  const list=lively(30),coins=list.coins.map(c=>c.symbol),v=batch(venue()),x=runner(v,{coins,scales:null,pick:null}),positions=v.trade.positions;let down=false;
  v.fail=()=>{if(v.sent.length===30)down=true;return null};
