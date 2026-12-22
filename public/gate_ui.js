@@ -6,30 +6,55 @@ import {showDirection} from './gate_direction_ui.js';
 import {scalpScanStatusHTML,scalpPositionCardHTML,scalpDetailsHTML,pnlCalendarHTML,setCalMonth,pnlSplitSmallHTML} from './live_control.js';
 import {reasonHTML,skipRowHTML,reasonGlossaryHTML,bindReasonTips} from './scalp_reasons.js';
 import {createRealTradeController} from './real_trade.js';
-import {NET_BADGE,NET_REASON,netPositionCardHTML} from './gate_net_ui.js';
+import {NET_BADGE,NET_REASON,netPositionCardHTML,netAction,netPick,netScaleSelectHTML,netScaleKo} from './gate_net_ui.js';
 
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const MODE_KO={LIVE:'실계좌',OFF:'꺼짐'};
 const REFUSED_KO={GATE_TESTNET_REMOVED:'테스트넷은 삭제됨 · SCALP_GATE_MODE=LIVE로 켭니다',LIVE_CONFIRM_REQUIRED:'SCALP_GATE_CONFIRM 확인 문구 필요',MODE_INVALID:'SCALP_GATE_MODE 값 확인 필요'};
 
-/** The sidebar badge: LIVE / OFF. */
+/** The sidebar badge: whether the scalp is on right now (it said LIVE while stopped, which reads as on). */
 export function gateNavBadge(s){
  if(!s||!s.configured||s.mode!=='LIVE')return 'OFF';
- return 'LIVE';
+ return s.armed===true?'ON':'OFF';
 }
 
-/** The head line: mode chip, on/off and its switch; a short note when the Gate.io scalp is not set up. */
+/** 자동매매 스위치 (Sung 2026-12-22 "단타든 뭐든 각자 on off 버튼을 만들어줘야하지 않을까"): everything that can place an order on
+ * the real account, one row and one switch each, at the top of the page. s: /api/scalp/gate, net: /api/gate/net live,
+ * manual: /api/real/gate/trade/status; undefined = not read yet, null = not set up. */
+const switchRowHTML=({name,state,on,off,note,extra=''})=>{
+ const known=state===true||state===false;
+ return `<div class="gsw-row${state===true?' is-on':''}"><div class="gsw-text"><b>${esc(name)}</b>${extra}<small>${note}</small></div>
+ <button type="button" class="gsw" role="switch" aria-checked="${state===true}" aria-label="${esc(name)} ${state===true?'끄기':'켜기'}" ${state===true?off:on}${known?'':' disabled'}><span class="gsw-knob"></span><span class="gsw-word">${state===true?'ON':known?'OFF':'…'}</span></button></div>`;
+};
+export function gateSwitchesHTML({scalp,net,manual}={}){
+ const rows=[],setup=scalp?.configured&&scalp.mode==='LIVE',held=n=>n>0?` · 보유 ${n}개`:'';
+ if(scalp===undefined||setup){
+  const n=openOf(scalp).length;
+  rows.push(switchRowHTML({name:'단타',state:scalp?scalp.armed===true:undefined,on:'data-gate-page-arm',off:'data-gate-page-disarm',
+   note:!scalp?'상태 확인 중':scalp.armed?(scalp.blocked?`<span class="live-warn-text">지금 진입 안 함: ${esc(scalp.blockedKo||scalp.blocked)}</span>`:'5분봉 급변을 찾아 자동으로 진입합니다')+held(n):`새로 진입하지 않습니다${n>0?` · 보유 ${n}개는 끝까지 관리`:''}`}));
+ }else rows.push(switchRowHTML({name:'단타',state:undefined,on:'',off:'',note:`서버 설정에서 꺼져 있습니다${scalp?.refused?` (${esc(REFUSED_KO[scalp.refused]||scalp.refused)})`:''}`}));
+ if(net!==null){
+  const n=net?.positions?.length??0,o=net?.orders;
+  rows.push(switchRowHTML({name:'급락 그물',state:net?net.armed===true:undefined,on:'data-gsw-net="arm"',off:'data-gsw-net="disarm"',extra:net&&!net.armed?netScaleSelectHTML(net):net?` <span class="gsw-tag">${esc(netScaleKo(net.scale))}</span>`:'',
+   note:!net?'상태 확인 중':net.armed?(o?.open||o?.waiting?`4시간봉 지정가 ${esc((o.open||0)+(o.waiting||0))}개 대기`:'다음 4시간봉부터 주문을 겁니다')+held(n):net.stop?'<span class="live-warn-text">손실 한도에 닿아 스스로 꺼졌습니다</span>':`주문을 걸지 않습니다${n>0?` · 보유 ${n}개는 다음 4시간봉에 정리`:''}`}));
+ }
+ if(manual!==null)rows.push(switchRowHTML({name:'수동 주문 패널',state:manual?manual.enabled===true:undefined,on:'data-gate-manual-page="on"',off:'data-gate-manual-page="off"',
+  note:!manual?'상태 확인 중':`직접 주문할 때만 씁니다. 켜면 아래에 주문 화면이 열립니다${Number(manual.maxMarginUSD)>0?` (1회 증거금 최대 $${Number(manual.maxMarginUSD)})`:''}`}));
+ // Pressable unless everything is known to be off: a state not read yet must not take the stop button away.
+ const any=(setup?scalp.armed===true:scalp===undefined)||(net!==null&&net?.armed!==false)||(manual!==null&&manual?.enabled!==false);
+ return `<div class="gsw-head"><h4>실계좌 스위치</h4><button type="button" class="outline-btn small danger-btn" data-gsw-halt${any?'':' disabled'}>전부 끄기</button></div>
+ ${rows.join('')}<p class="copy-msg" data-gsw-msg role="status"></p>`;
+}
+
+/** The head line: mode chip and the account's balance; a short note when the Gate.io scalp is not set up. Its switch is in
+ * 실계좌 스위치. */
 export function gateHeadHTML(s){
  if(!s)return '<p class="empty-small">Gate.io 단타 상태를 불러오지 못했습니다.</p>';
  if(!s.configured||s.mode!=='LIVE'){
   const why=s.refused?` (${esc(REFUSED_KO[s.refused]||s.refused)})`:'';
   return `<span class="copy-chip">Gate 단타</span><div class="copy-switches"><span class="copy-switch"><b class="copy-state off">○ OFF</b></span></div><p class="muted">서버 설정의 SCALP_GATE_MODE=LIVE와 Gate.io API 키로 켭니다${why}</p>`;
  }
- const on=s.armed===true;
- const blocked=on&&s.blocked?` <span class="live-warn-text">지금 진입 안 함: ${esc(s.blockedKo||s.blocked)}</span>`:'';
- return gateSwitchRowHTML({chip:'Gate 단타',on,onAttr:'data-gate-page-arm',offAttr:'data-gate-page-disarm',
-  onTitle:'Gate.io 단타를 시작합니다',offTitle:'Gate.io 단타 신규 진입만 멈춥니다 (보유 포지션 관리는 계속)',
-  note:`${MODE_KO[s.mode]||esc(s.mode)} · ${gateBalanceHTML(s)}${blocked}`})+'<span class="copy-msg" data-gate-msg></span>';
+ return `<span class="copy-chip">${MODE_KO[s.mode]||esc(s.mode)}</span><p class="muted">${gateBalanceHTML(s)}</p>`;
 }
 
 /** Gate.io real-account balance on the head line (user 2026-12-11 "gate 단타 쪽에 잔고도 표시해줘"): the account's equity
@@ -60,14 +85,6 @@ export function gateTrailingHTML(t){
  if(!t)return '';
  return gateSwitchRowHTML({chip:'Gate 트레일링',on:t.enabled===true,onAttr:'data-gate-trailing-page="on"',offAttr:'data-gate-trailing-page="off"',
   note:`수동 포지션만 관리: 순 ROE +${esc(t.partialLockRoePct)}%에서 ${esc(t.partialClosePct)}% 익절, 고점 대비 ${esc(t.trailPullbackRatio)}% 되돌림에서 청산. Gate 단타 포지션과 내 TP/SL이 걸린 포지션은 제외.`});
-}
-
-/** The Gate 수동 주문 line: its switch and the panel's limits (null status: not set up, line hidden). */
-export function gateManualHTML(m){
- if(!m)return '';
- const cap=Number(m.maxMarginUSD)>0?`1회 증거금 최대 $${Number(m.maxMarginUSD)}`:'1회 증거금 한도 없음';
- return gateSwitchRowHTML({chip:'Gate 수동 주문',on:m.enabled===true,onAttr:'data-gate-manual-page="on"',offAttr:'data-gate-manual-page="off"',
-  note:`시작하면 아래에 Gate 실계좌 주문 패널이 열립니다. 교차 마진(단방향·양방향 모두), ${esc(cap)}, Gate 단타가 들고 있는 종목은 주문하지 않습니다. TP/SL은 시장가 주문에만 걸립니다.`});
 }
 
 /** Read-only position cards (the real account: closing is done on Gate.io or by the scalp's own exits). */
@@ -348,21 +365,27 @@ export function gatePositionsHTML(s,manual=null,{now=Date.now(),net=null}={}){
 
 if(typeof document!=='undefined'&&document.getElementById('livegate')){
  const $=id=>document.getElementById(id);
- let busy=false,last=null,actionBusy=false,tradeCtrl=null,lastDaily=null,lastFlows=null,lastManual=null,lastNet=null,glPage=0;
+ let busy=false,last=null,actionBusy=false,tradeCtrl=null,lastDaily=null,lastFlows=null,lastManual=null,lastNet=null,glPage=0,sw={},loadSeq=0;
  const visible=()=>location.hash==='#livegate'&&!document.hidden;
  const fail=e=>{const el=$('gateError');if(el){el.hidden=false;el.textContent='Gate.io 요청 실패: '+e.message}};
  async function load(){
-  if(busy)return;busy=true;
+  if(busy)return;busy=true;const seq=++loadSeq;
   try{
-   const r=await fetch('/api/scalp/gate',{cache:'no-store',signal:AbortSignal.timeout(12000)});
-   if(!r.ok)throw Error('HTTP_'+r.status);
-   last=await r.json();if($('gateError'))$('gateError').hidden=true;render(last);
+   // The three switches first and together, so a press shows its result at once.
+   const get=path=>fetch(path,{cache:'no-store',signal:AbortSignal.timeout(12000)}).then(async x=>({status:x.status,body:x.ok?await x.json():null}),()=>({status:0,body:null}));
+   const [sr,nr,mr]=await Promise.all([get('/api/scalp/gate'),get('/api/gate/net'),get('/api/real/gate/trade/status')]);
+   // Overtaken by the read that follows a press: its answer is older than the press.
+   if(seq!==loadSeq)return;
+   // A failed read keeps the last known state: a switch never jumps to OFF because the connection did.
+   sw={scalp:sr.body??sw.scalp,net:nr.body?nr.body.live??null:sw.net,manual:mr.body??(mr.status===404?null:sw.manual)};
+   if(nr.body)lastNet=nr.body.live??null;
+   drawSwitches();
+   if(!sr.body)throw Error('HTTP_'+sr.status);
+   last=sr.body;if($('gateError'))$('gateError').hidden=true;render(last);
    const tr=await fetch('/api/real/gate/trailing',{cache:'no-store',signal:AbortSignal.timeout(12000)}).then(x=>x.ok?x.json():null).catch(()=>null);
    const trHtml=gateTrailingHTML(tr?.trailing??null),trEl=$('gateTrailing');
    if(trEl&&!trEl.contains(document.activeElement)){trEl.hidden=!trHtml;trEl.innerHTML=trHtml}
-   const mg=await fetch('/api/real/gate/trade/status',{cache:'no-store',signal:AbortSignal.timeout(12000)}).then(x=>x.ok?x.json():null).catch(()=>null);
-   const mgHtml=gateManualHTML(mg),mgEl=$('gateManual');
-   if(mgEl&&!mgEl.contains(document.activeElement)){mgEl.hidden=!mgHtml;mgEl.innerHTML=mgHtml}
+   const mg=mr.body;
    if(mg&&!tradeCtrl&&$('gateTradePanel'))tradeCtrl=createRealTradeController($('gateTradePanel'),{venue:'GATEIO',onOrderDone:()=>void load()});
    // A coin sent from 외부 신호 or FireCharts fills this form only (no order is placed); BingX's form was removed 2026-12-16.
    if(tradeCtrl&&window.__signalLabPendingRealOrder){const pending=window.__signalLabPendingRealOrder;window.__signalLabPendingRealOrder=null;setTimeout(()=>tradeCtrl.prefill(pending),40)}
@@ -374,13 +397,12 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
    const sumEl=$('gateSummary');if(sumEl&&last&&!sumEl.contains(document.activeElement))sumEl.innerHTML=gateSummaryHTML(last,{flows:lastFlows,manual:lastManual,net:lastNet});
    const mt=await fetch('/api/real/gate/manual-trades',{cache:'no-store',signal:AbortSignal.timeout(12000)}).then(x=>x.ok?x.json():null).catch(()=>null);
    lastManual=mt&&mt.ok!==false?mt:null;
-   lastNet=(await fetch('/api/gate/net',{cache:'no-store',signal:AbortSignal.timeout(12000)}).then(x=>x.ok?x.json():null).catch(()=>null))?.live??null;
    const mtHtml=gateManualTradesHTML(mt,{lists:false}),mtEl=$('gateManualTrades');
    if(mtEl){mtEl.hidden=!mtHtml;if(mtEl.dataset.html!==mtHtml){mtEl.innerHTML=mtHtml;mtEl.dataset.html=mtHtml}}
    if(last){renderHeld(last);const se=$('gateSummary');if(se&&!se.contains(document.activeElement))se.innerHTML=gateSummaryHTML(last,{flows:lastFlows,manual:lastManual,net:lastNet})}
    tradeCtrl?.syncContext({visible:mg?.enabled===true,availableUSD:mg?.availableUSD??null,equityUSD:mg?.equityUSD??null,heldPositions:mg?.positions??[]});
   }catch{if($('gateHead')&&!last)$('gateHead').innerHTML=gateHeadHTML(null)}
-  finally{busy=false}
+  finally{if(seq===loadSeq)busy=false}
  }
  let dayReq=0;
  async function showDay(date){
@@ -421,6 +443,13 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
   if($('gatePositions'))$('gatePositions').innerHTML=s?.configured?gatePositionsHTML(s,lastManual,{net:lastNet}):'<p class="empty-small">Gate.io 단타가 꺼져 있습니다.</p>';
   renderClosed(s);
  }
+ function drawSwitches(){
+  const el=$('gateSwitches');
+  // Not while the size list is open under the finger.
+  if(el&&!el.contains(document.activeElement)){const msg=el.querySelector('[data-gsw-msg]')?.textContent??'';el.innerHTML=gateSwitchesHTML(sw);const m=el.querySelector('[data-gsw-msg]');if(m)m.textContent=msg}
+  if($('navNetMode')&&sw.net!==undefined)$('navNetMode').textContent=sw.net?.armed?'ON':'OFF';
+ }
+ const say=text=>{const m=$('gateSwitches')?.querySelector('[data-gsw-msg]');if(m)m.textContent=text};
  function render(s){
   if($('navGateMode'))$('navGateMode').textContent=gateNavBadge(s);
   const sum=$('gateSummary');
@@ -448,11 +477,24 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
  };
  async function action(btn,path,body){
   if(actionBusy)return;actionBusy=true;if(btn)btn.disabled=true;
-  try{await post(path,body)}catch(e){fail(e)}
-  finally{actionBusy=false;await load()}
+  btn?.blur();say('');
+  try{await post(path,body)}catch(e){fail(e);say('실패: '+e.message)}
+  finally{actionBusy=false;busy=false;await load()}
  }
- const confirmArm=()=>window.confirm('Gate.io 되돌림 단타(실계좌)를 켤까요?\n· Gate.io USDT 선물 실계좌로 주문이 나갑니다 (단방향·양방향 모드 모두)\n· 스프레드·펀딩비 가드와 거래소 비상스탑이 적용됩니다');
+ const confirmArm=()=>window.confirm('【단타】를 켤까요? (실계좌)\n· Gate.io USDT 선물 실계좌로 주문이 나갑니다 (단방향·양방향 모드 모두)\n· 스프레드·펀딩비 가드와 거래소 비상스탑이 적용됩니다');
+ $('livegate').addEventListener('change',e=>{if(e.target.matches('[data-net-scale]')){netPick.scale=Number(e.target.value);e.target.blur();drawSwitches()}});
  $('livegate').addEventListener('click',e=>{
+  const nb=e.target.closest('[data-gsw-net]');
+  if(nb){
+   if(actionBusy)return;actionBusy=true;nb.disabled=true;nb.blur();say('');
+   void netAction(nb.dataset.gswNet,sw.net).then(async error=>{
+    actionBusy=false;busy=false;await load();
+    if(error&&error!=='CANCELLED')say('실패: '+error);
+   });
+   return;
+  }
+  const halt=e.target.closest('[data-gsw-halt]');
+  if(halt){if(window.confirm('단타, 급락 그물, 수동 주문 패널을 모두 끌까요?\n· 새 주문이 나가지 않고, 급락 그물이 걸어 둔 주문은 취소합니다\n· 이미 보유한 포지션은 지금 청산하지 않습니다'))void action(halt,'/api/trading/halt-all',{});return}
   const arm=e.target.closest('[data-gate-page-arm]');
   if(arm){if(confirmArm())void action(arm,'/api/scalp/gate/arm',{confirm:'SCALP_GATE_ARM'});return}
   const tr=e.target.closest('[data-gate-trailing-page]');
@@ -464,7 +506,7 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
   const mgBtn=e.target.closest('[data-gate-manual-page]');
   if(mgBtn){
    const on=mgBtn.dataset.gateManualPage==='on';
-   if(on&&!window.confirm('Gate 수동 주문(실계좌)을 켤까요?\n· 패널에서 주문할 때마다 실제 자금으로 Gate.io에 주문이 나갑니다 (주문마다 한 번 더 확인)\n· 교차 마진(단방향·양방향 모두), Gate 단타가 들고 있는 종목은 주문하지 않습니다'))return;
+   if(on&&!window.confirm('【수동 주문 패널】을 켤까요? (실계좌)\n· 패널에서 주문할 때마다 실제 자금으로 Gate.io에 주문이 나갑니다 (주문마다 한 번 더 확인)\n· 교차 마진(단방향·양방향 모두), Gate 단타가 들고 있는 종목은 주문하지 않습니다'))return;
    void action(mgBtn,'/api/real/gate/trade/switch',{enabled:on});return;
   }
   const pg=e.target.closest('#livegate [data-gl-page]');

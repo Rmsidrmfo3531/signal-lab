@@ -468,6 +468,20 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 .vp-badge{display:inline-block;padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:700;line-height:1.5;border:1px solid transparent}
 .vp-badge.copy{background:#16263a;color:#9fc3ef;border-color:#2c4565}
 .vp-badge.scalp{background:rgba(180,140,255,.14);color:#c9b2ff;border-color:rgba(180,140,255,.45)}
+/* 실계좌 스위치 (Gate 단타 page): one row, one switch per strategy. */
+.gsw-panel{margin:0 0 14px;padding:12px 14px 6px;border:1px solid var(--line);border-radius:14px;background:#0e1b2a}
+.gsw-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:4px}.gsw-head h4{margin:0}
+.gsw-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-top:1px solid rgba(148,163,184,.16)}
+.gsw-text{min-width:0}.gsw-text b{font-size:15px}.gsw-text small{display:block;margin-top:3px;color:#9fb2c6;font-size:12px;line-height:1.45}
+.gsw-text select{margin-left:8px;padding:6px 8px;border:1px solid #475569;border-radius:8px;background:#1a2636;color:#dbe6f1;font-size:13px}.gsw-tag{margin-left:6px;font-size:12px;color:#9fb2c6}
+.gsw{position:relative;flex:0 0 auto;width:84px;height:44px;padding:0;border-radius:999px;border:1px solid #475569;background:#2a3442;color:#c4d0dc;font-weight:800;font-size:13px;cursor:pointer}
+.gsw-knob{position:absolute;top:4px;left:4px;width:34px;height:34px;border-radius:50%;background:#94a3b8;transition:left .15s}
+.gsw-word{position:absolute;top:0;right:12px;line-height:42px}
+.gsw[aria-checked="true"]{background:#13392f;border-color:#2f8f6f;color:#7fe3c4}
+.gsw[aria-checked="true"] .gsw-knob{left:44px;background:#4fd3a5}.gsw[aria-checked="true"] .gsw-word{right:auto;left:14px}
+.gsw:disabled{opacity:.5;cursor:default}.gsw:focus-visible{outline:2px solid #7fe3c4;outline-offset:2px}
+.gsw-panel .copy-msg{margin:6px 0 8px;color:#ff9a9a}.gsw-panel .copy-msg:empty{display:none}
+@media(prefers-reduced-motion:reduce){.gsw-knob{transition:none}}
 .vp-badge.net{background:rgba(255,122,89,.14);color:#ff9d7f;border-color:rgba(255,122,89,.45)}
 .copy-list li.gate-net-row{border-color:rgba(255,122,89,.3)}
 .copy-table tr.gate-net-row td:first-child{box-shadow:inset 2px 0 rgba(255,122,89,.6)}

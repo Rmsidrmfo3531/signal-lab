@@ -21,7 +21,8 @@ test('index.html: the Gate.io page is "Gate 단타", loads /gate_ui.js and has n
 });
 
 test('gate_ui: badge LIVE/OFF, the head explains a refused TESTNET, positions are read-only cards',()=>{
- assert.equal(gateNavBadge({mode:'LIVE',configured:true,armed:true}),'LIVE');
+ assert.equal(gateNavBadge({mode:'LIVE',configured:true,armed:true}),'ON');
+ assert.equal(gateNavBadge({mode:'LIVE',configured:true,armed:false}),'OFF','stopped reads OFF, not LIVE');
  assert.equal(gateNavBadge({mode:'OFF',configured:false,armed:false}),'OFF');
  const head=gateHeadHTML({mode:'OFF',refused:'GATE_TESTNET_REMOVED',armed:false});
  assert.match(head,/테스트넷/,'says the Gate.io testnet was removed');
@@ -41,27 +42,49 @@ test('head line: the Gate.io balance (user 2026-12-11 "gate 단타 쪽에 잔고
  assert.doesNotMatch(gateBalanceHTML({settings:{},funds:{equity:50,available:40,accountEquity:50,accountAvailable:40}}),/단타 기준/);
 });
 
-test('Gate page switch lines look the same (user 2026-12-11 "통일 좀 시켜줘"): chip, ON/OFF, 시작/중지, note',async()=>{
- const {gateTrailingHTML,gateManualHTML}=await import('../public/gate_ui.js');
- const rows=[
-  gateHeadHTML({configured:true,mode:'LIVE',armed:true,funds:{equity:300,available:300,accountEquity:1600,accountAvailable:1500},settings:{balanceCapUSD:300}}),
-  gateTrailingHTML({enabled:true,partialLockRoePct:15,partialClosePct:50,trailPullbackRatio:30}),
-  gateManualHTML({enabled:false,maxMarginUSD:300})];
+test('Gate page: the balance line has no switch of its own; the trailing line keeps chip, ON/OFF, 시작/중지, note',async()=>{
+ const {gateTrailingHTML}=await import('../public/gate_ui.js');
+ const head=gateHeadHTML({configured:true,mode:'LIVE',armed:true,funds:{equity:300,available:300,accountEquity:1600,accountAvailable:1500},settings:{balanceCapUSD:300}});
+ assert.match(head,/잔고 <b>\$1,600\.00<\/b>/);assert.doesNotMatch(head,/<button|copy-state/,'on/off is shown once, on its switch');
+ const rows=[gateTrailingHTML({enabled:true,partialLockRoePct:15,partialClosePct:50,trailPullbackRatio:30})];
  const chips=rows.map(h=>h.match(/<span class="copy-chip">([^<]+)<\/span>/)?.[1]);
- assert.deepEqual(chips,['Gate 단타','Gate 트레일링','Gate 수동 주문']);
+ assert.deepEqual(chips,['Gate 트레일링']);
  for(const h of rows){
   assert.match(h,/<div class="copy-switches"><span class="copy-switch"><b class="copy-state (on|off)">[●○] (ON|OFF)<\/b><button/);
   assert.match(h,/>(시작|중지)<\/button><\/span><\/div><p class="muted">/);
   assert.doesNotMatch(h,/>(켜기|끄기)<\/button>|copy-sw-lbl/);
  }
- assert.match(rows[0],/잔고 <b>\$1,600\.00<\/b>/);
+});
+
+test('실계좌 스위치 (Sung 2026-12-22 "단타든 뭐든 각자 on off 버튼을 만들어줘야하지 않을까"): one row and one switch for each',async()=>{
+ const {gateSwitchesHTML}=await import('../public/gate_ui.js');
+ const scalp={configured:true,mode:'LIVE',armed:true,positions:[]},net={armed:false,scale:.25,scales:[.25,.5,1],positions:[]},manual={enabled:false,maxMarginUSD:300};
+ const rowsOf=h=>[...h.matchAll(/<div class="gsw-text"><b>([^<]+)<\/b>[\s\S]*?aria-checked="(true|false)"[^>]*?(data-[^>]*)>/g)].map(m=>[m[1],m[2],m[3].trim()]);
+ const h=gateSwitchesHTML({scalp,net,manual});
+ assert.deepEqual(rowsOf(h),[['단타','true','data-gate-page-disarm'],['급락 그물','false','data-gsw-net="arm"'],['수동 주문 패널','false','data-gate-manual-page="on"']]);
+ assert.match(h,/data-net-scale[\s\S]*value="0\.25" selected/,'the size is chosen on the row before turning it on');
+ assert.match(h,/data-gsw-halt>전부 끄기/);
+ const on=gateSwitchesHTML({scalp:{...scalp,armed:false},net:{...net,armed:true,orders:{open:171,waiting:9}},manual:{enabled:true}});
+ assert.deepEqual(rowsOf(on).map(r=>r[2]),['data-gate-page-arm','data-gsw-net="disarm"','data-gate-manual-page="off"']);
+ assert.match(on,/지정가 180개 대기/);assert.doesNotMatch(on,/data-net-scale/);
+ const off=gateSwitchesHTML({scalp:{...scalp,armed:false},net,manual});
+ assert.match(off,/data-gsw-halt disabled/,'nothing on: nothing to turn off');
+ // Not read yet: neither ON nor OFF is claimed, the switches wait, and 전부 끄기 still works.
+ const unread=gateSwitchesHTML();
+ assert.equal((unread.match(/상태 확인 중/g)||[]).length,3);assert.equal((unread.match(/class="gsw"[^>]* disabled/g)||[]).length,3);
+ assert.doesNotMatch(unread,/>(ON|OFF)</);assert.match(unread,/data-gsw-halt>/);
+ // Not set up on this server: 급락 그물 and 수동 주문 have no row, 단타 says why.
+ const none=gateSwitchesHTML({scalp:{configured:false,mode:'OFF'},net:null,manual:null});
+ assert.equal((none.match(/class="gsw-row/g)||[]).length,1);assert.match(none,/서버 설정에서 꺼져 있습니다/);
+ const html=fs.readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+ assert.ok(html.indexOf('id="gateSwitches"')<html.indexOf('id="gateSummary"'),'at the very top of the page');
 });
 
 test('Gate page: 보유 중 sits right under the Gate 단타 switch line, and its cards say Gate.io, not BingX',()=>{
  const html=fs.readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
  const at=id=>html.indexOf(`id="${id}"`);
  assert.ok(at('gateHead')>0&&at('gatePositions')>at('gateHead'));
- for(const id of ['gateTrailing','gateManual','gateTradePanel','gateDaily','gateManualTrades','gateScanStatus'])assert.ok(at('gatePositions')<at(id),id);
+ for(const id of ['gateTrailing','gateTradePanel','gateDaily','gateManualTrades','gateScanStatus'])assert.ok(at('gatePositions')<at(id),id);
  const card=gatePositionsHTML({positions:[{symbol:'SOLUSDT',venueSymbol:'SOL_USDT',side:'LONG',direction:'LONG',entryPrice:150,quantity:3,size:3,leverage:10,openedAt:Date.now()}]});
  assert.match(card,/10배 교차 · Gate\.io/);assert.doesNotMatch(card,/· BingX/);
 });

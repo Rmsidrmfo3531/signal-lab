@@ -44,7 +44,7 @@ const days=d=>Object.entries(d||{}).sort((a,b)=>a[0]<b[0]?1:-1).slice(0,14).map(
 export function netLiveHTML(live,{now=Date.now(),scale=null}={}){
  if(!live)return '<div class="copy-mode live"><p class="empty-small">Gate.io 실계좌가 연결되어 있지 않아 가상 장부만 계산합니다.</p></div>';
  const on=live.armed===true,pick=on?live.scale:scale??live.scale??.25,eq=live.equityUSD??live.baseUSD;
- const sizes=on?`<b>${esc(SCALE_KO[live.scale]??live.scale+'배')}</b>`:`<label>주문 크기 <select data-net-scale>${(live.scales||[]).map(x=>`<option value="${esc(x)}"${x===pick?' selected':''}>${esc(SCALE_KO[x]??x+'배')}</option>`).join('')}</select></label>`;
+ const sizes=on?`<b>${esc(SCALE_KO[live.scale]??live.scale+'배')}</b>`:`<label>주문 크기 ${netScaleSelectHTML(live)}</label>`;
  const o=live.orders||{},state=!on?(live.stop?`<span class="live-warn-text">손실 한도에 닿아 꺼졌습니다 (${money(live.stop.netUSD)})</span>`:'켜면 다음 4시간봉부터 주문을 겁니다')
   :live.round?.blocked==='MARGIN'?'<span class="live-warn-text">증거금이 부족해 이번 4시간봉은 주문하지 않았습니다</span>'
   :o.open||o.waiting?`걸린 주문 ${esc(o.open)}개${o.waiting?` · 가격이 가까워지면 넣을 주문 ${esc(o.waiting)}개`:''}`:`다음 주문 ${kst(live.nextAt)} KST`;
@@ -80,16 +80,33 @@ export function netPaperHTML(p){
  <p class="muted">약 900만 원(${usd(p.capitalUSD)})으로 ${kst(p.startedAt)} KST부터 계산합니다. 실제 주문은 없습니다.</p>`;
 }
 
+/** The order size picked on either page (Gate 단타 · 스위치 or 급락 그물), until it is turned on. */
+export const netPick={scale:null};
+/** Asks, then turns it on / off / flat. Returns null when done, 'CANCELLED', or what went wrong in words. */
+export async function netAction(action,live){
+ const size=netPick.scale??live?.scale??.25,eq=live?.equityUSD??live?.baseUSD,pct=live?.stopPct??8;
+ const ask={arm:`【급락 그물】을 ${SCALE_KO[size]}로 켤까요? (실계좌)\n· 다음 4시간봉부터 Gate.io 실계좌에 지정가 주문이 나갑니다 (최대 40개 종목 × 6개)\n· 체결되면 손절 없이 다음 4시간봉 시작에 정리합니다\n· 켠 뒤 실현 손실이 계좌의 ${(size*pct).toFixed(0)}%${fin(eq)?`(약 $${(eq*size*pct/100).toFixed(0)})`:''}에 닿으면 스스로 꺼집니다\n· 폭락 때는 여러 개가 한꺼번에 체결되고, 정리 전 평가손실은 이 한도보다 커질 수 있습니다`,
+  disarm:'【급락 그물】을 끌까요?\n· 걸어 둔 주문을 모두 취소합니다\n· 이미 체결된 포지션은 다음 4시간봉 시작에 정리합니다',
+  flatten:'【급락 그물】을 끄고, 급락 그물 포지션을 지금 시장가로 모두 정리할까요?'}[action];
+ if(!confirm(ask))return 'CANCELLED';
+ try{
+  const r=await fetch('/api/gate/net/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(action==='arm'?{scale:size,confirm:'GATE_NET_ARM'}:action==='flatten'?{confirm:'GATE_NET_FLATTEN'}:{})});
+  const d=await r.json().catch(()=>({}));return !r.ok||!d.ok?d.message||d.error||'HTTP_'+r.status:null;
+ }catch{return '연결이 끊겼습니다. 잠시 뒤 상태를 다시 확인해 주세요'}
+}
+export const netScaleSelectHTML=live=>`<select data-net-scale aria-label="급락 그물 주문 크기">${(live?.scales||[]).map(x=>`<option value="${esc(x)}"${x===(netPick.scale??live.scale??.25)?' selected':''}>${esc(SCALE_KO[x]??x+'배')}</option>`).join('')}</select>`;
+export const netScaleKo=x=>SCALE_KO[x]??x+'배';
+
 if(typeof document!=='undefined'&&document.getElementById('gateNetRoot')){
  const $=id=>document.getElementById(id);
- let last=null,busy=false,acting=false,scale=null;
+ let last=null,busy=false,acting=false;
  const visible=()=>location.hash==='#gatenet'&&!document.hidden;
  const draw=()=>{
   if(!last)return;
   const a=$('gateNetLive'),b=$('gateNetPaper');
-  if(!a.contains(document.activeElement))a.innerHTML=netLiveHTML(last.live,{scale});
+  if(!a.contains(document.activeElement))a.innerHTML=netLiveHTML(last.live,{scale:netPick.scale});
   b.innerHTML=netPaperHTML(last.paper);
-  if($('navNetMode'))$('navNetMode').textContent=last.live?.armed?'LIVE':'OFF';
+  if($('navNetMode'))$('navNetMode').textContent=last.live?.armed?'ON':'OFF';
  };
  async function load(){
   if(busy||acting)return;busy=true;
@@ -97,20 +114,13 @@ if(typeof document!=='undefined'&&document.getElementById('gateNetRoot')){
   catch{if(!last)$('gateNetLive').innerHTML='<p class="empty-small">급락 그물 상태를 불러오지 못했습니다. 자동으로 다시 시도합니다.</p>'}
   finally{busy=false}
  }
- $('gateNetRoot').addEventListener('change',e=>{if(e.target.matches('[data-net-scale]')){scale=Number(e.target.value);e.target.blur();draw()}});
+ $('gateNetRoot').addEventListener('change',e=>{if(e.target.matches('[data-net-scale]')){netPick.scale=Number(e.target.value);e.target.blur();draw()}});
  $('gateNetRoot').addEventListener('click',async e=>{
   const b=e.target.closest('[data-net]');if(!b||acting)return;
-  const action=b.dataset.net,live=last?.live,size=scale??live?.scale??.25,eq=live?.equityUSD??live?.baseUSD;
-  const ask={arm:`급락 그물(실계좌)을 ${SCALE_KO[size]}로 켤까요?\n· 다음 4시간봉부터 Gate.io 실계좌에 지정가 주문이 나갑니다 (최대 40개 종목 × 6개)\n· 체결되면 손절 없이 다음 4시간봉 시작에 정리합니다\n· 켠 뒤 누적 손실이 계좌의 ${(size*(live?.stopPct??8)).toFixed(0)}%${fin(eq)?`(약 $${(eq*size*(live?.stopPct??8)/100).toFixed(0)})`:''}에 닿으면 스스로 꺼집니다\n· 폭락 때는 여러 개가 한꺼번에 체결되고, 정리 전 평가손실은 이 한도보다 커질 수 있습니다`,
-   disarm:'급락 그물을 끌까요?\n· 걸어 둔 주문을 모두 취소합니다\n· 이미 체결된 포지션은 다음 4시간봉 시작에 정리합니다',
-   flatten:'급락 그물을 끄고, 급락 그물 포지션을 지금 시장가로 모두 정리할까요?'}[action];
-  if(!confirm(ask))return;
-  acting=true;b.disabled=true;let error=null;
-  try{
-   const r=await fetch('/api/gate/net/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(action==='arm'?{scale:size,confirm:'GATE_NET_ARM'}:action==='flatten'?{confirm:'GATE_NET_FLATTEN'}:{})});
-   const d=await r.json().catch(()=>({}));if(!r.ok||!d.ok)error=d.message||d.error||'HTTP_'+r.status;
-  }catch{error='연결이 끊겼습니다. 잠시 뒤 상태를 다시 확인해 주세요'}
-  finally{acting=false;b.disabled=false;b.blur()}
+  acting=true;b.disabled=true;
+  const error=await netAction(b.dataset.net,last?.live);
+  acting=false;b.disabled=false;b.blur();
+  if(error==='CANCELLED')return;
   await load();
   if(error){const m=document.querySelector('[data-net-msg]');if(m)m.textContent=error}
  });
