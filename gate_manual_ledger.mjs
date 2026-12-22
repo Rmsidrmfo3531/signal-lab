@@ -34,14 +34,15 @@ const SETTLED=new Set(['EXCHANGE']);
 export class GateManualLedger{
  /** incomeRows(since, now) -> account-book rows in the BingX income shape ({symbol, incomeType, income, time});
   * scalpRecords() -> the Gate scalp's open and closed trades ({symbol, openedAt, closedAt});
+  * netRecords() -> the 급락 그물 trades, open and closed: a manual trade that overlaps one is only an estimate.
   * scalpReserved() -> Map symbol -> direction of the entries the Gate scalp is checking right now (scalp_executor
   * reservedDirections). A row the position read tags 'scalp' only counts as the scalp's when the scalp holds that coin
   * and side, or, for a coin and side with no manual record yet, is entering it: a reservation alone (the scalp looking at a
   * coin for a few seconds, then MANUAL_FIRST) never freezes a manual record (ENAUSDT 2026-12-20, Sung "Ena는 수동으로만
   * 진행했는데 왜 단타까지 포함이 되는지 의문"). */
- constructor({directory=null,fileName=GATE_MANUAL_LEDGER_FILE,incomeRows=null,scalpRecords=()=>[],scalpReserved=()=>null,now=()=>Date.now(),log=()=>{},
+ constructor({directory=null,fileName=GATE_MANUAL_LEDGER_FILE,incomeRows=null,scalpRecords=()=>[],scalpReserved=()=>null,netRecords=()=>[],now=()=>Date.now(),log=()=>{},
   feeRate=0.0005,openReads=2,closeReads=2,settleDelayMs=20000,settleDeadlineMs=5*60000,preMs=60000,postMs=120000,resetAt=null}={}){
-  Object.assign(this,{incomeRows,scalpRecords,scalpReserved,now,log,feeRate,openReads,closeReads,settleDelayMs,settleDeadlineMs,preMs,postMs,resetAt});
+  Object.assign(this,{incomeRows,scalpRecords,scalpReserved,netRecords,now,log,feeRate,openReads,closeReads,settleDelayMs,settleDeadlineMs,preMs,postMs,resetAt});
   this.file=directory?path.join(directory,fileName):null;
   let saved=null;
   // An unreadable file stops the ledger from writing (the old records are left on disk as they are), never the server.
@@ -70,6 +71,8 @@ export class GateManualLedger{
  }
  #event(type,detail={}){this.store.events.push({type,at:this.now(),...detail});this.log(`[GATE_MANUAL] ${type} ${detail.symbol||''}`.trim())}
  #scalpList(){try{const l=this.scalpRecords();return Array.isArray(l)?l.filter(Boolean):[]}catch{return []}}
+ /** The 급락 그물 trades (gate_net_live.mjs records): {id, symbol, openedAt, closedAt}. */
+ #netList(){try{const l=this.netRecords();return Array.isArray(l)?l.filter(Boolean):[]}catch{return []}}
  /** Keys (symbol|direction) the scalp holds now: its open records. */
  #scalpOpenKeys(){const k=new Set();for(const c of this.#scalpList())if(c.closedAt==null&&c.symbol&&c.direction){k.add(keyOf(c.symbol,c.direction));if(c.venueSymbol)k.add(keyOf(c.venueSymbol,c.direction))}return k}
  #reserved(){try{const m=this.scalpReserved?.();return m instanceof Map?m:new Map()}catch{return new Map()}}
@@ -82,6 +85,8 @@ export class GateManualLedger{
   const manual=new Map(),scalp=new Set(),held=this.#scalpOpenKeys(),reserved=this.#reserved();
   for(const r of rows){
    if(!r?.symbol||!['LONG','SHORT'].includes(r.direction)||!(num(r.size)>0))continue;
+   // 급락 그물 keeps its own record (gate_net_live.mjs).
+   if(r.origin==='net')continue;
    const key=keyOf(r.symbol,r.direction);
    if(r.origin==='scalp'){
     const entering=!this.store.positions[key]&&[r.symbol,r.venueSymbol].some(sym=>sym&&reserved.get(sym)===r.direction);
@@ -158,7 +163,7 @@ export class GateManualLedger{
   let start=x.openedAt-this.preMs,end=Math.min(x.closedAt+this.postMs,now);
   // A later trade on the same coin (scalp or manual) starts its own income: the window ends before it; an earlier
   // closed one has its own income before its close: the window starts after it.
-  for(const m of [...this.#scalpList(),...this.store.closed,...Object.values(this.store.positions)]){
+  for(const m of [...this.#scalpList(),...this.#netList(),...this.store.closed,...Object.values(this.store.positions)]){
    if(m===x||m.id===x.id||m.symbol!==x.symbol)continue;
    if(num(m.openedAt)>x.closedAt)end=Math.min(end,Math.max(x.closedAt,m.openedAt-20000));
    if(num(m.closedAt)!=null&&m.closedAt<x.openedAt)start=Math.max(start,Math.min(x.openedAt,m.closedAt+1));
@@ -169,6 +174,7 @@ export class GateManualLedger{
   const live=(a0,a1,b0,b1)=>a0<=b1&&b0<=a1;
   if(x.mergedIntoScalp)return 'MIXED_WITH_SCALP';
   if(this.#scalpList().some(c=>c.symbol===x.symbol&&num(c.openedAt)!=null&&live(c.openedAt,num(c.closedAt)??Infinity,start,x.closedAt)))return 'MIXED_WITH_SCALP';
+  if(this.#netList().some(c=>c.symbol===x.symbol&&num(c.openedAt)!=null&&live(c.openedAt,num(c.closedAt)??Infinity,start,x.closedAt)))return 'MIXED_WITH_NET';
   if([...this.store.closed,...Object.values(this.store.positions)].some(m=>m!==x&&m.id!==x.id&&m.symbol===x.symbol&&live(m.openedAt,m.closedAt??Infinity,x.openedAt,x.closedAt)))return 'MIXED_WITH_MANUAL';
   return null;
  }

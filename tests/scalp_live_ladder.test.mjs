@@ -937,7 +937,8 @@ test('Gate entry observation is detached, copies scalars and cannot modify or de
 test('opt-in Gate pilot requires depth, caps first IOC and preserves protection on a daily stop',async()=>{
  const {pilotConfig}=await import('../gate_pilot.mjs');
  const {scalpGateExecConfig,gateLiveRunConfig}=await import('../gateio_scalp_adapter.mjs');
- const env={SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,SCALP_ZONE_SIGNALS:'off'};
+ // The fixture coin is in a 4H uptrend, which the stricter entry (2026-12-22, tests/scalp_ladder.test.mjs) would skip.
+ const env={SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,SCALP_ZONE_SIGNALS:'off',SCALP_GATE_STRICT_ENTRY:'off'};
  const base=gateLiveRunConfig(scalpGateExecConfig(env));
  for(const liquid of [true,false]){
   const v=fakeVenue(),ex=makeExec({v});

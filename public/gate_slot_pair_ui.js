@@ -238,6 +238,16 @@ function annualHTML(s){
  ${table(['조건','고정 수익률','복리 수익률','최대 낙폭','비용 0.22%','동일 표본 5분','동일 표본 1분','60초 지연','손실일','거래 수'],series)}
  <small>전체 5분봉 복리 기준이며 고정은 원금 기준입니다. 초기 진입 비용은 0.14%로 가정했습니다. 1분봉과 60초 추가 지연은 동일 표본 5분봉과 비교하세요. 실시간 보조 신호와 실제 호가 체결은 재현하지 못합니다.</small></section>`;
 }
+/** 단타 진입 조건 개선 비교: the same signals and money, only the entry filter differs. */
+export function entryHTML(s,now){
+ if(!s)return '';
+ if(!s.ready)return '<p class="gs-warn">'+(s.error?'진입 조건 비교 장부 확인 필요':'진입 조건 비교 시작 대기')+'</p>';
+ const rows=Object.entries(s.books).map(([id,b])=>[esc(s.profiles[id].label)+(id==='strict'?' <small>실계좌 적용</small>':''),money(b.netUSD,s.fx),pct(b.netPct),pct(b.winPct),pct(b.mddPct),n(b.trades),n(b.positions.length)]);
+ return `<section class="paper-section"><h4>단타 진입 조건 개선 비교</h4>
+ <small>${kst(s.startedAt)} KST부터 각 ${n(s.capitalKRW)}원 · 같은 신호 ${n(s.signals)}건 · 진입 조건만 다릅니다.</small>
+ ${s.error||now-s.asOf>30000||s.stale.length?'<p class="gs-warn">진입 조건 비교 시세 또는 장부 갱신 확인 필요</p>':''}
+ ${table(['가상 장부','손익','수익률','승률','최대 낙폭','종료','보유'],rows)}</section>`;
+}
 function preparationHTML(s,now){
  if(!s)return '';
  if(!s.ready)return '<p class="gs-warn">'+(s.error?'축소 비교 장부 확인 필요':'축소 비교 시작 대기')+'</p>';
@@ -275,6 +285,7 @@ export function strategyHTML(s,now=Date.now()){
  <header><div><h4>진입 조건 비교 · 가상 전용</h4><small>각 ${n(s.capitalKRW)}원 · ${kst(s.startedAt)} KST 동시 시작</small></div>
  <small>공통 신호 ${n(s.signals)}건 · 시세 대기 ${n(s.waiting)}건 · 만료 ${n(s.expired)}건</small></header>
  ${warning?'<p class="gs-warn" role="status">'+warning+'</p>':''}
+ ${entryHTML(s.entry,now)}
  ${sevenHTML(s.seven,now)}
  ${atrHTML(s)}
  ${preparationHTML(s.preparation,now)}

@@ -238,7 +238,7 @@ export class RealTrailingManager{
     const key=`${disp}|${dir}`;
     openKeys.add(key);
     if(!cfg.enabled){const st=this.tracked.get(key);if(st?.missing){st.missing=0;dirty=true}continue}
-    if(p.origin==='scalp')continue;
+    if(p.origin==='scalp'||p.origin==='net')continue;
     if(p.manualLinked){
      const prior=this.tracked.get(key);
      if(prior){

@@ -6,7 +6,7 @@ import {VenueHttpError,readLimitedJSON} from './bingx_market.mjs';
 import {gateKlineRows} from './venue_charts.mjs';
 
 export const GATEIO_HOST='https://api.gateio.ws';
-const PATHS=Object.freeze({contracts:'/api/v4/futures/usdt/contracts',book:'/api/v4/futures/usdt/order_book',time:'/api/v4/spot/time',
+const PATHS=Object.freeze({contracts:'/api/v4/futures/usdt/contracts',funding:'/api/v4/futures/usdt/funding_rate',book:'/api/v4/futures/usdt/order_book',time:'/api/v4/spot/time',
  tickers:'/api/v4/futures/usdt/tickers',candles:'/api/v4/futures/usdt/candlesticks'});
 export const GATEIO_MIN_INTERVAL_MS=65;
 export const GATEIO_MAX_IN_FLIGHT=6;
@@ -86,6 +86,12 @@ export class GateMarketData{
   return map;
  }
  async tickers(){const data=await this.#get(PATHS.tickers,{},{priority:true});if(!Array.isArray(data))throw new VenueHttpError('TICKERS_SCHEMA');return data}
+ /** Applied funding rates of one contract, oldest first: [{t (ms), rate}]. Public read. */
+ async fundingHistory(symbol,{limit=100}={}){
+  const data=await this.#get(PATHS.funding,{contract:venueSymbol('GATEIO',symbol),limit:String(Math.max(1,Math.min(1000,limit)))});
+  if(!Array.isArray(data)||data.some(r=>!Number.isFinite(Number(r?.t))||!Number.isFinite(Number(r?.r))))throw new VenueHttpError('FUNDING_SCHEMA');
+  return data.map(r=>({t:Number(r.t)*1000,rate:Number(r.r)})).sort((a,b)=>a.t-b.t);
+ }
  /** Closed and forming candles in the Binance kline layout. Non-5m (1H ATR, 4H trend) and BTCUSDT 5m shock jump ahead of scan prefetches. */
  async klines(symbol,interval,limit,{priority}={}){
   const urgent=priority??(interval!=='5m'||String(symbol||'').toUpperCase()==='BTCUSDT');

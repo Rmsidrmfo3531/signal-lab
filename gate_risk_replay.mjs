@@ -26,7 +26,7 @@ export function eligibleGateSignals(records,{from=-Infinity,to=Infinity,confirme
   const r=raw?.reason==='UNKNOWN'&&filled.has(fillKey(raw))?{...raw,entered:true,reason:null,recovered:true}:raw;
   if(!r||!['MOVE_REVERSAL','ZONE_REVERSAL'].includes(r.kind)||(r.trigger&&r.trigger!=='SCAN'))continue;
   if(!/^[A-Z0-9]+USDT$/.test(r.symbol)||!(r.at>=from&&r.at<=to))continue;
-  if(r.reason&&!['MARGIN_SETUP_FAILED','MAX_OPEN_POSITIONS','SYMBOL_ALREADY_HELD','B_GRADE_SHORT_BLOCKED',
+  if(r.reason&&!['MARGIN_SETUP_FAILED','MAX_OPEN_POSITIONS','SYMBOL_ALREADY_HELD','SYMBOL_HELD_BY_OTHER_STRATEGY','B_GRADE_SHORT_BLOCKED','B_GRADE_LONG_BLOCKED','TREND_4H_NOT_FLAT',
    'SCORE_BELOW_MINIMUM','EU_SESSION_AGAINST_TREND','EU_SESSION_SHORT_MIN_SCORE','SHORT_MOVE_TOO_SMALL'].includes(r.reason)&&!alsoReasons.includes(r.reason))continue;
   if(!r.entered&&!r.reason)continue;
   const key=[r.symbol,r.direction,r.barAt||r.at].join('|');

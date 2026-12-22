@@ -4,6 +4,7 @@ const workspaceRoutes = Object.freeze({
   gatepaper: '가상 - Gate',
   gatecompare: '가상 비교',
   gatefollow: '가상 - 알트 추종',
+  gatenet: '급락 그물',
   orderflow: '호가·CVD·청산맵', // renamed from '수급 · 청산맵' (user 2026-11-25 09:51); the #orderflow hash stays
   calendar: '주요 발표 일정',
   dominance: '도미넌스 · 시장 주도권',

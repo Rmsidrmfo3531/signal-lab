@@ -53,6 +53,12 @@ test('server starts with the real-account Gate.io scalp configured and off',{tim
   r3=await jpost('/api/real/gate/trade/switch',{enabled:true});assert.equal((await r3.json()).enabled,true);
   r3=await jpost('/api/real/gate/trade/switch',{enabled:false});assert.equal((await r3.json()).enabled,false);
   assert.doesNotMatch(app.logs(),/\[GATE_MANUAL\].*(Reference|Type)Error/);
+  // 급락 그물: there, off, and turned on only with the confirmation (the fake key's account read then fails and it stays off).
+  const nj=await(await app.request('/api/gate/net')).json();
+  assert.equal(nj.ok,true,JSON.stringify(nj).slice(0,300));assert.equal(nj.live.armed,false);assert.equal(nj.paper.all.trades,0);
+  let r4=await jpost('/api/gate/net/arm',{scale:.25});assert.equal(r4.status,400);assert.equal((await r4.json()).error,'CONFIRM_REQUIRED');
+  r4=await jpost('/api/gate/net/arm',{scale:.25,confirm:'GATE_NET_ARM'});assert.notEqual(r4.status,200);await r4.arrayBuffer();
+  assert.equal((await(await app.request('/api/gate/net')).json()).live.armed,false);
   // Gate 하루 손익 달력: served from the background read (the fake key's read fails, the route still answers).
   const dr=await app.request('/api/real/gate/daily-pnl');const dj=await dr.json();
   assert.equal(dr.status,200,JSON.stringify(dj));assert.equal(typeof dj.daily,'object');assert.ok(dj.daily.byDay&&typeof dj.daily.byDay==='object');

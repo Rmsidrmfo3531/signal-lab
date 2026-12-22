@@ -18,6 +18,7 @@ import {atomicWriteStore,readStore} from './persistence.mjs';
 import {planRealManualOrder,normalizeManualSymbol} from './real_manual_trade.mjs';
 import {listGateOpenOrders} from './gate_position_actions.mjs';
 import {displaySymbol} from './public/symbol_display.js';
+import {NET_TEXT} from './gate_net_live.mjs';
 
 export const GATE_MANUAL_CONFIRM='GATE_MANUAL_ORDER';
 export const GATE_CANCEL_CONFIRM='GATE_MANUAL_CANCEL';
@@ -93,7 +94,8 @@ export async function lookupGateTradeSymbol({rawSymbol,adapter,availableUSD=null
 
 /** Open orders and price orders for the panel's list (BingX panel shape), sizes in coins. */
 export async function listGateOrdersForPanel({tradeClient,contracts}){
- const rows=await listGateOpenOrders(tradeClient);
+ // The 급락 그물 orders (up to 240 at a time) have their own page and are not the user's to cancel one by one.
+ const rows=(await listGateOpenOrders(tradeClient)).filter(o=>!String(o.clientOrderId||'').startsWith(NET_TEXT));
  const byVenue=new Map([...(contracts instanceof Map?contracts.values():[])].map(c=>[fromGate(c.venueSymbol),c]));
  return rows.map(o=>{
   const mult=pos(byVenue.get(o.venueSymbol)?.contractSizeBase)??1;

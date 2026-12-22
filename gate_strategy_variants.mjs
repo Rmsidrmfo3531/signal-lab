@@ -7,6 +7,13 @@ export const TRIAL_VARIANTS=Object.freeze({
  B:{label:'B',gap:4,move:5,short:.5,depth:0,cap:10,rsi:false},
  C:{label:'C',gap:4,move:5,short:.5,depth:0,cap:5,rsi:false},
 });
+/** 단타 진입 조건 개선 (Sung 2026-12-22): the real-account rules with only the entry filter changed. `strict` is what the real
+ * account uses now (gateio_scalp_adapter.mjs strictEntry), `live` what it used before. */
+export const ENTRY_PROFILES=Object.freeze({
+ live:{...TRIAL_VARIANTS.live,label:'이전 조건'},
+ from75:{...TRIAL_VARIANTS.live,label:'75점부터',from75:true},
+ strict:{...TRIAL_VARIANTS.live,label:'75점부터 + 4시간 횡보',from75:true,flat:true},
+});
 export const TRIAL_CAPITAL_KRW=9_000_000;
 export const TRIAL_ENTRY_BPS=14;
 export function trialCases(){
