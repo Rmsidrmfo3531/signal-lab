@@ -387,6 +387,7 @@ test('the real account: the first 40 coins of the list only, up to size 1; a run
  // The paper hands the same round over again (a late coin, a restart): nothing more is laid.
  x.r.onRound(ranked(T0));assert.equal(x.r.pending,null);await go(x,T0+6000);assert.equal(v.sent.length,240);
  assert.equal(x.said.filter(t=>/종목/.test(t)).length,0);
+ const bare=runner(venue(),{coins,scales:null});bare.r.onRound(roundOf(T0,coins));assert.equal(bare.r.pending.coins.length,40,'without ranks: the first 40');
  // Turned on while the list was 100: said once, and the next bar has 40.
  const f=path.join(x.dir,'gate-net-live.json'),s=JSON.parse(fs.readFileSync(f));Object.assign(s,{coins:100,scale:.25,armedScale:.25,toldScale:.25});fs.writeFileSync(f,JSON.stringify(s));
  const y=runner(v,{coins,scales:null,dir:x.dir,clock:x.clock});await go(y,T0+30_000);await go(y,T0+40_000);

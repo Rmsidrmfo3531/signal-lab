@@ -212,7 +212,7 @@ export class GateNetLive{
  /** A new round from the paper side (the same bar may come twice when a coin's first candle was late). */
  onRound(all){
   // The paper ledger's list is longer: the real account takes the first liveN of the month's ranking.
-  const round=all&&{...all,coins:(all.coins??[]).filter(c=>(c.rank??1)<=NET_RULES.liveN)};
+  const round=all&&{...all,coins:(all.coins??[]).filter((c,i)=>(c.rank??i+1)<=NET_RULES.liveN)};
   if(round?.t!==this.state.round?.t||round?.coins?.some(c=>c.levels?.length&&!this.state.round?.symbols?.includes(c.symbol)))this.pending=round}
  /** Called every few seconds and right after each 4H open. */
  tick(){
