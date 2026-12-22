@@ -5,12 +5,13 @@ import path from 'node:path';
 import {ladderReplayConfig,prepareReplaySignal,atr1hFromBars} from './daily_backtest.mjs';
 import {paperLedger as ledger} from './gate_slot_pair.mjs';
 import {atrPct} from './scalp_ladder.mjs';
-import {hourlyCap,SEVEN_PROFILES,preparationCases,TRIAL_VARIANTS,TRIAL_CAPITAL_KRW,TRIAL_ENTRY_BPS} from './gate_strategy_variants.mjs';
+import {hourlyCap,ENTRY_PROFILES,SEVEN_PROFILES,preparationCases,TRIAL_VARIANTS,TRIAL_CAPITAL_KRW,TRIAL_ENTRY_BPS} from './gate_strategy_variants.mjs';
 
 export const TRIAL_FILE='gate-strategy-trial.json';
 const BAR=300000,DAY=86400000,VERSION=1;
 export const SEVEN_FILE='gate-seven-atr-v1.json';
 export const PREP_FILE='gate-preparation-trial.json';
+export const ENTRY_FILE='gate-entry-trial.json';
 const prepProfiles={live:TRIAL_VARIANTS.live,C:TRIAL_VARIANTS.C};
 for(const {id,change:c} of preparationCases()){
  if(id==='halfAll')prepProfiles[id]={...TRIAL_VARIANTS.live,label:'기존 절반',coin:10};
@@ -78,6 +79,8 @@ function collect(s,signals,t,profiles){
    const {sig,reason}=prepareReplaySignal(r,cfg);
    if(!sig){reject(reason);continue}
    if(!profile.rsi&&sig.rsiPts==null){reject('RSI_UNKNOWN');continue}
+   if(profile.from75&&sig.grade==='B'){reject('BELOW_75');continue}
+   if(profile.flat&&sig.trend4h!=='range'){reject('TREND_NOT_FLAT');continue}
    if(sig.at-(b.cooldown[sig.symbol]??-Infinity)<3600000){reject('COOLDOWN');continue}
    b.cooldown[sig.symbol]=sig.at;
    if(profile.drift||profiles===SEVEN_PROFILES){
@@ -168,10 +171,10 @@ function describe(p){
   removed:p.sig.rsiPts??0,lagMs:p.at-p.sig.signalAt};
 }
 export class GateStrategyTrial{
- constructor({directory,preparation=false,seven=false}={}){
-  this.profiles=seven?SEVEN_PROFILES:preparation?prepProfiles:TRIAL_VARIANTS;
+ constructor({directory,preparation=false,seven=false,entry=false}={}){
+  this.profiles=entry?ENTRY_PROFILES:seven?SEVEN_PROFILES:preparation?prepProfiles:TRIAL_VARIANTS;
   this.ids=Object.keys(this.profiles);
-  this.file=directory?path.join(directory,seven?SEVEN_FILE:preparation?PREP_FILE:TRIAL_FILE):null;
+  this.file=directory?path.join(directory,entry?ENTRY_FILE:seven?SEVEN_FILE:preparation?PREP_FILE:TRIAL_FILE):null;
   this.state=null;
   if(this.file&&fs.existsSync(this.file)){
    const saved=JSON.parse(fs.readFileSync(this.file,'utf8'));verify(saved,this.profiles);this.state=saved;

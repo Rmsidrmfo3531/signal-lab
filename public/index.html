@@ -18,6 +18,7 @@
       <a href="#gatepaper" class="navlink"><span class="navi">◌</span><span>가상 - Gate</span><span class="navright" id="navPaperMode">…</span></a>
       <a href="#gatecompare" class="navlink"><span class="navi">◫</span><span>가상 비교</span><span class="navright" id="navCompareMode">한도</span></a>
       <a href="#gatefollow" class="navlink"><span class="navi">◌</span><span>가상 - 알트 추종</span><span class="navright" id="navFollowMode">…</span></a>
+      <a href="#gatenet" class="navlink"><span class="navi">◈</span><span>급락 그물</span><span class="navright" id="navNetMode">…</span></a>
       <a href="#orderflow" class="navlink"><span class="navi">◎</span><span>호가·CVD·청산맵</span><span class="navright">FIRE</span></a>
       <a href="#calendar" class="navlink"><span class="navi">◫</span><span>주요 발표 일정</span><span class="navright" id="navEconBadge">★★★</span></a>
     </nav>
@@ -98,6 +99,21 @@
           <div id="btcFollowRoot"><p class="empty-small">가상 알트 추종 장부를 불러오는 중입니다.</p></div>
         </div>
       </section>
+      <section id="gatenet" class="panel paper-panel live-screen" data-workspace-route="gatenet" hidden>
+        <div class="live-control" id="gateNetRoot" aria-labelledby="gateNetHeading">
+          <h3 id="gateNetHeading" class="sr-only">급락 그물</h3>
+          <div id="gateNetLive"><p class="empty-small">급락 그물 상태를 불러오는 중입니다.</p></div>
+          <section class="paper-section tn-summary" aria-labelledby="gateNetPaperHeading">
+            <div class="tn-summary-head"><h4 id="gateNetPaperHeading">가상 장부 · 실제 주문 없음</h4></div>
+            <div id="gateNetPaper"></div>
+          </section>
+          <details class="paper-settings-fold"><summary>어떻게 매매하나요</summary>
+          <p class="section-note">매달 1일, 직전 30일 거래대금이 가장 큰 코인 40개를 고릅니다. 4시간봉이 시작될 때마다(KST 1·5·9·13·17·21시) 코인마다 지정가 6개를 겁니다. 롱은 시작가보다 평소 4시간 변동폭의 4·5·6배 아래, 숏은 5·6·8배 위입니다.</p>
+          <p class="section-note">체결된 것은 다음 4시간봉이 시작될 때 전부 정리하고, 체결되지 않은 주문은 취소한 뒤 새 가격으로 다시 겁니다. 추매와 손절은 없습니다. 그래서 정리 전까지 평가손실이 커질 수 있고, 서버가 꺼져 있으면 정리도 늦어집니다.</p>
+          <p class="section-note">단타·수동 포지션이나 다른 주문이 있는 코인은 건너뜁니다. 자기가 산 수량만 정리하며 수동 포지션은 건드리지 않습니다. 켠 뒤 누적 손실이 한도에 닿으면 스스로 꺼집니다.</p>
+          </details>
+        </div>
+      </section>
       <section id="orderflow" class="panel orderflow-panel" data-workspace-route="orderflow" hidden>
         <h3 class="sr-only">호가·CVD·청산맵</h3>
         <div id="hyperliquidBookRoot" class="hl-book-wrap"></div>
@@ -143,6 +159,7 @@
 <script type="module" src="/workspace_nav.js"></script>
 <script type="module" src="/app.js"></script>
 <script type="module" src="/live_control.js"></script>
+<script type="module" src="/gate_net_ui.js"></script>
 <script type="module" src="/gate_ui.js"></script>
 <script type="module" src="/gate_virtual_ui.js"></script>
 <script type="module" src="/btc_follow_ui.js"></script>
@@ -154,7 +171,7 @@
 <script type="module" src="/external_signal_ui.js"></script>
 <script type="module" src="/mini_launcher.js"></script>
 <nav class="mobile-bottom-nav" aria-label="모바일 빠른 이동">
-<a href="#livegate"><span>◉</span>Gate 단타</a><a href="#gatepaper"><span>◌</span>가상 Gate</a><a href="#gatecompare"><span>◫</span>가상 비교</a><a href="#gatefollow"><span>◌</span>알트 추종</a><a href="#orderflow"><span>◎</span>호가·CVD·청산맵</a><a href="#calendar"><span>◫</span>발표 일정</a><a href="#dominance"><span>◐</span>도미넌스</a><a href="#signals"><span>⚡</span>외부신호</a>
+<a href="#livegate"><span>◉</span>Gate 단타</a><a href="#gatepaper"><span>◌</span>가상 Gate</a><a href="#gatecompare"><span>◫</span>가상 비교</a><a href="#gatefollow"><span>◌</span>알트 추종</a><a href="#gatenet"><span>◈</span>급락 그물</a><a href="#orderflow"><span>◎</span>호가·CVD·청산맵</a><a href="#calendar"><span>◫</span>발표 일정</a><a href="#dominance"><span>◐</span>도미넌스</a><a href="#signals"><span>⚡</span>외부신호</a>
 </nav>
 </body>
 </html>

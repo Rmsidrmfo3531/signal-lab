@@ -259,3 +259,36 @@ test('GateTradeClient.openOrders follows full pages',async()=>{
   return new Response(JSON.stringify(all.slice(o,o+100)),{status:200,headers:{'Content-Type':'application/json'}})}});
  assert.equal((await c.openOrders()).length,230);assert.equal(urls.length,3);
 });
+
+test('the rest of the account: positions tagged, the manual ledger and the order panel leave them out, the midnight report has its own line',async()=>{
+ const {tagGateOrigins}=await import('../gate_position_actions.mjs'),{GateManualLedger}=await import('../gate_manual_ledger.mjs');
+ const {listGateOrdersForPanel}=await import('../gate_manual_trade.mjs'),{formatGateDailyReport,formatPositionsSummary}=await import('../account_alerts.mjs');
+ const rows=[{symbol:'AUSDT',venueSymbol:'A-USDT',direction:'LONG',size:1,avg:10,unrealized:-1},{symbol:'BUSDT',venueSymbol:'B-USDT',direction:'LONG',size:1,avg:10,unrealized:2}];
+ const tagged=tagGateOrigins(rows,new Set(),(s,d,n)=>s==='AUSDT'&&d==='LONG'&&n===1);
+ assert.deepEqual(tagged.map(r=>r.origin),['net','manual']);
+ const ledger=new GateManualLedger({});ledger.observe(tagged,1000);assert.deepEqual(Object.keys(ledger.store.positions),['BUSDT|LONG']);
+ const text=formatPositionsSummary(tagged,{layout:'stacked'});assert.match(text,/🕸 <b>급락 그물 1개<\/b> · 미실현 <b>−\$1\.00/);assert.doesNotMatch(text,/AUSDT|A 🟢|수동 2/);assert.match(text,/포지션 2개/);
+ const v=venue();v.foreignOrders.push({id:'1',contract:'A_USDT',size:1,left:1,price:'5',text:NET_TEXT+'abc-1',status:'open'},{id:'2',contract:'A_USDT',size:1,left:1,price:'5',text:'web',status:'open'});
+ assert.deepEqual((await listGateOrdersForPanel({tradeClient:v.trade,contracts:new Map()})).map(o=>o.orderId),['2']);
+ const at=Date.parse('2026-12-22T10:00:00+09:00');
+ const report=formatGateDailyReport({day:'2026-12-22',scalpClosed:[{closedAt:at,netUSD:5}],netClosed:[{closedAt:at,netUSD:-2}],dailyByDay:{'2026-12-22':10}});
+ assert.match(report,/급락 그물: <b>−\$2\.00<\/b> \(1건 · 승 0\)/);assert.match(report,/수동: <b>\+\$7\.00/);
+ assert.doesNotMatch(formatGateDailyReport({day:'2026-12-22',dailyByDay:{'2026-12-22':10}}),/급락 그물/);
+});
+
+test('screen: its own badge, never 단타·급변; the switch, the size and the paper figures',async()=>{
+ const {netLiveHTML,netPaperHTML,NET_BADGE}=await import('../public/gate_net_ui.js'),{gatePositionsHTML,gateClosedTradesHTML,gateMergedClosed,gateSummaryHTML}=await import('../public/gate_ui.js');
+ const v=venue(),x=runner(v);
+ const off=netLiveHTML(x.r.status());assert.match(off,/○ OFF/);assert.match(off,/data-net="arm"/);assert.match(off,/<option value="0\.25" selected>1\/4 크기/);
+ await start(x);v.fill(order(v,92)[0].text);await go(x,T0+20_000);
+ const on=netLiveHTML(x.r.status(),{now:x.clock.now});assert.match(on,/● ON/);assert.match(on,/걸린 주문 11개/);assert.match(on,/data-net="flatten"/);
+ const s={configured:true,mode:'LIVE',stats:{trades:1,netUSD:3},positions:[],closed:[]};
+ assert.ok(gatePositionsHTML(s,null,{net:x.r.status()}).includes(NET_BADGE));
+ v.mark.set('A_USDT',95);await go(x,T0+BAR+1000);const live=x.r.status();
+ const list=gateClosedTradesHTML(gateMergedClosed([],null,live));assert.ok(list.includes('급락 그물'));assert.doesNotMatch(list,/단타·급변|급\d|NaN|undefined/);assert.match(list,/4시간봉 마감 정리/);
+ const sum=gateSummaryHTML(s,{net:live});assert.match(sum,/급락 그물 손익 \(실현\)/);assert.doesNotMatch(gateSummaryHTML(s,{}),/급락 그물/);
+ assert.doesNotMatch(on+netLiveHTML(live),/NaN|undefined/);
+ const p=new GateNetPaper({market:paperMarket({now:T0+2000},true),now:()=>T0+2000,sleep:async()=>{}});
+ assert.doesNotMatch(netPaperHTML(p.status()),/NaN|undefined/);await p.tick();assert.match(netPaperHTML(p.status()),/40개 종목 · 가상 주문 240개/);
+ assert.match(netLiveHTML(null),/가상 장부만/);
+});

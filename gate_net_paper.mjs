@@ -99,8 +99,15 @@ export class GateNetPaper{
  }
  async #tick(){
   const s=this.state,now=this.now(),t=netBarOf(now);
-  if(s.round?.t===t&&!s.round.wait?.length)return null;
-  const universe=await this.ensureUniverse(t);
+  if(s.round?.t===t&&!s.round.wait?.length){
+   // The last hours of a month: the next list is prepared once, so the first round after midnight is not late.
+   if(netMonthKey(now+2.5*3_600_000)!==netMonthKey(now)&&!(now<(this.prepareAt??0))){this.prepareAt=now+1_800_000;await this.prepareNextMonth(now)}
+   return null;
+  }
+  // A failed month list (hundreds of reads) is tried again after five minutes, not every minute.
+  if(now<(this.retryAt??0))return null;
+  if(s.universe?.month!==netMonthKey(t))this.retryAt=now+300_000;
+  const universe=await this.ensureUniverse(t);this.retryAt=0;
   await this.#contracts();
   const prev=s.round&&s.round.t<t?s.round:null;
   const resume=s.round?.t===t?s.round:null;

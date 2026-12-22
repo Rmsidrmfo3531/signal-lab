@@ -251,3 +251,17 @@ test('probe and forward signals discard pre-signal prices and retry only with ne
   if(!expire)assert.equal(a.positions()[0].entryAudit.quote,100);
  }
 });
+
+test('entry comparison: one feed, three filters; a B-grade LONG and a trending coin drop out one book at a time',t=>{
+ const directory=temp(t),a=new GateStrategyTrial({directory,entry:true});a.tick(pack(T));
+ const long=(i,score,trend4h)=>({...sig(i,'LONG'),evidence:undefined,score:{score,breakdown:{rsiExtreme:0}},trend4h,withTrend:trend4h==='range'?null:true});
+ a.tick(pack(T+5000,[long(0,72,'range'),long(1,82,'up'),long(2,82,'range')]));
+ const s=a.status();
+ assert.deepEqual(Object.fromEntries(Object.entries(s.books).map(([k,b])=>[k,b.positions.map(p=>p.symbol).sort()])),
+  {live:['COIN0USDT','COIN1USDT','COIN2USDT'],from75:['COIN1USDT','COIN2USDT'],strict:['COIN2USDT']});
+ assert.equal(s.books.strict.rejected.BELOW_75,1);assert.equal(s.books.strict.rejected.TREND_NOT_FLAT,1);
+ assert.ok(fs.existsSync(path.join(directory,'gate-entry-trial.json')));
+ assert.deepEqual(new GateStrategyTrial({directory,entry:true}).status(),s);
+ const main=make(directory);main.tick(pack(T+5000));
+ assert.match(strategyHTML({...main.status(),entry:s},T+6000),/75점부터 \+ 4시간 횡보 <small>실계좌 적용/);
+});

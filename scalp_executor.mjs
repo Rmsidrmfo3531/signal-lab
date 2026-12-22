@@ -2670,6 +2670,13 @@ export class ScalpExecutor{
     }
     return skip('PAPER_ONLY');
    }
+   // Gate.io real account only (gateio_scalp_adapter.mjs strictEntry), last so that every other check has been made: the paper
+   // ledgers read these two skips as signals and go on comparing with their own rules.
+   if(this.config.strictEntry===true&&!skipScore&&!fixedExit(det)&&minSc>0){
+    if(scalpScore.grade==='B')return skip('B_GRADE_LONG_BLOCKED',`${scalpScore.score}점 · 75점부터 진입`);
+    const trend=this.cur?.trend4h;
+    if(trend!=='range')return skip('TREND_4H_NOT_FLAT',`4시간 추세 ${trend==='up'?'상승':trend==='down'?'하락':'확인 안 됨'} · 횡보일 때만 진입`);
+   }
    const holdRisk=plan.ladder?.reserveRiskUSD??plan.riskUSD,holdMargin=plan.ladder?.reserveMarginUSD??plan.marginUSD;
    if(this.budget?.check({equity:funds.equity,newRiskUSD:holdRisk,newMarginUSD:holdMargin,who:'scalp'}).ok)
     this.reservedRisk.set(u.symbol,{riskUSD:holdRisk,marginUSD:holdMargin});
@@ -5983,7 +5990,7 @@ export class ScalpExecutor{
     whaleZoneFloorSharePct:WHALE_ZONE_DEFAULTS.floorSharePct,whaleZoneMinCoveragePct:WHALE_ZONE_DEFAULTS.minCoveragePct,whaleZoneMaxStaleSec:WHALE_ZONE_DEFAULTS.maxStaleMs/1000,whaleZoneRefreshMin:WHALE_ZONE_DEFAULTS.storeTtlMs/60000,
     sessionWeighting:c.sessionWeighting!==false,sessionEuMult:c.sessionEuMult??0.5,sessionUsMult:c.sessionUsMult??1.15,euBlockCounterTrend:c.euBlockCounterTrend!==false,
     bounceSizing:c.bounceSizing!==false,bounceThresholdPct:c.bounceThresholdPct??20,bounceHighMult:c.bounceHighMult??1.35,bounceLowMult:c.bounceLowMult??0.8,
-    symbolLossCooldownMin:c.symbolLossCooldownMin??120,symbolDailyMaxLosses:c.symbolDailyMaxLosses??2,
+    symbolLossCooldownMin:c.symbolLossCooldownMin??120,symbolDailyMaxLosses:c.symbolDailyMaxLosses??2,...(c.strictEntry===true?{strictEntry:true}:{}),
     // 고착 해소 (SCALP_STUCK_RULES): the thresholds of this executor's mode, for the reason glossary.
     ...(r=>({stuckGlobalMin:SCALP_STUCK_RULES.globalMs/60000,stuckAlertMin:SCALP_STUCK_RULES.alertMs/60000,stuckClearMin:r.clearMs/60000,stuckCheckEveryMin:r.checkEveryMs/60000,stuckConfirmations:r.confirmations,stuckSpanMin:r.spanMs/60000,stuckLiveScope:this.execMode==='LIVE'}))(this.#stuckRules()),
     scaleIn:c.scaleIn===true,scaleInMarginRatio:c.stopLossEnabled===false?null:1,stopLossEnabled:c.stopLossEnabled!==false,repeatedScaleIn:c.scaleIn===true&&c.stopLossEnabled===false&&this.#management()!==SCALP_MANAGEMENTS.LADDER,

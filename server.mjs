@@ -95,6 +95,9 @@ import {GateFlowStudy,activeMovers} from './gate_flow_study.mjs';
 import {GateEntryQuality,lossWindows} from './gate_entry_quality.mjs';
 import {GateUniverseShadow} from './gate_universe_shadow.mjs';
 import {BtcFollowPaper,btcFollowPaperConfig} from './btc_follow_paper.mjs';
+import {GateNetPaper} from './gate_net_paper.mjs';
+import {GateNetLive} from './gate_net_live.mjs';
+import {NET_BAR,netBarOf} from './gate_net.mjs';
 import {GATE_UNIVERSE_SHADOW_FILE,shadowRules} from './gate_universe_shadow.mjs';
 import {GateMarketData} from './gateio_market.mjs';
 import {MemoryMonitor,approxJsonBytes,sweepExpiredEntries} from './memory_monitor.mjs';
@@ -371,7 +374,9 @@ const venueQuotes=new VenueQuoteService();
 // BingX was retired (user 2026-12-16 "현재 서버에 있는 bingX와 관련된 모든 것들 지워줘 이제 gateio만 쓰려고 해", "1번으로
 // 진행해줘"): the BingX signal, copy, testnet and real-account engines are gone; Gate.io is the only trading venue.
 // Update restarts wait for the Gate.io scalp queue (a market fill is saved before the next step).
-function allIdle(){return scalpGateExec?.idle?.()??true}
+// 급락 그물 (gate_net_paper.mjs, gate_net_live.mjs), set up below; declared here because the position reads above it ask it.
+let gateNetPaper=null,gateNetLive=null,gateNetError=null;
+function allIdle(){return (scalpGateExec?.idle?.()??true)&&!gateNetLive?.busy}
 // Paused while an update installs (no new Gate.io scalp entry then).
 const updateGate={updating:false,paused:false};
 let accountAlerts=null,cvdSrMonitor=null,sweepDivMonitor=null,onchainWhaleMonitor=null,longBacktest=null,longStudy=null;
@@ -409,7 +414,8 @@ let gateCapitalFlows=null;
 function checkGateAllClosed(positions,{now=Date.now(),readAt=now}={}){
  if(!accountAlerts||!Array.isArray(positions))return null;
  try{
-  return accountAlerts.checkAllClosed({venue:'GATEIO',positions,now,readAt,
+  // The 급락 그물 positions come and go by the clock: they are neither "a position seen" nor what keeps the account open.
+  return accountAlerts.checkAllClosed({venue:'GATEIO',positions:positions.filter(p=>p?.origin!=='net'),now,readAt,
    resetAt:SCALP_GATE_EXEC.historyResetAt??null,refresh:when=>gateDailyPnl?.afterClose(when),krwPerUsd:()=>liveFxForGate()?.rate??null,
    ledger:()=>({trades:gateFlatTrades({scalpJournal:scalpGateExec?.journalRows??[],scalpClosed:scalpGateExec?.store?.closed??[],manualClosed:gateManualLedger?.store?.closed??[]}),
     openCount:(scalpGateExec?.store?.open?.length||0)+Object.keys(gateManualLedger?.store?.positions||{}).length})})
@@ -573,7 +579,7 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
   let gatePositionsReadAt=0,lastGateRows=null;
   if(SCALP_GATE_EXEC.mode==='LIVE'){
    const readGatePositions=async()=>{
-    const rows=tagGateOrigins(gatePositionRows(await gateAdapter.positions()),scalpGateExec.heldSymbols()),at=Date.now();
+    const rows=tagGateOrigins(gatePositionRows(await gateAdapter.positions()),scalpGateExec.heldSymbols(),(symbol,direction,size)=>gateNetLive?.owns(symbol,direction,size)===true),at=Date.now();
     gateCloseWatch?.observe({venuePositions:rows,venuePositionsAt:at});
     gatePositionsReadAt=at;lastGateRows=rows;
     try{gateTickerStream?.setContracts(rows.map(r=>r?.venueSymbol||r?.symbol).concat(scalpGateExec.heldSymbols()))}catch{}
@@ -675,6 +681,7 @@ function haltAllTrading(reason='MANUAL'){
  try{if(scalpGateExec){if(scalpGateExec.armed)stopped.push('Gate.io 단타');scalpGateExec.disarm('MANUAL')}}catch{}
  try{if(gateTrailing?.store?.enabled){gateTrailing.configure({enabled:false});stopped.push('Gate 트레일링')}}catch{}
  try{if(gateManual?.enabled){gateManual.set(false);stopped.push('Gate 수동 주문')}}catch{}
+ try{if(gateNetLive?.state.armed){stopped.push('급락 그물');void gateNetLive.disarm('HALT').catch(e=>console.warn('[GATE_NET] halt',e?.message))}}catch{}
  try{fs.rmSync(path.join(storage.dir,'rearm-after-update.json'),{force:true})}catch{}
  console.log(`[HALT ALL] 모든 자동매매 정지 (${reason})`,stopped.length?stopped.join(', '):'이미 모두 중지됨');
  return {ok:true,reason,stopped,at:Date.now()};
@@ -822,7 +829,7 @@ function haltAllTrading(reason='MANUAL'){
   // Read only: positions and orders, manual ones above all, are never touched.
   try{
    if(gateDailyPnl&&scalpGateExec)await accountAlerts.checkGateDailyReport({
-    scalpClosed:scalpGateExec.store.closed,manualClosed:gateManualLedger?.store.closed??[],
+    scalpClosed:scalpGateExec.store.closed,manualClosed:gateManualLedger?.store.closed??[],netClosed:gateNetLive?.state.closed??[],
     daily:gateDailyPnl.status(),refresh:when=>gateDailyPnl.afterClose(when),
     flowsByDay:gateCapitalFlows?.status({limit:0})?.byDay??null,
    });
@@ -1562,17 +1569,20 @@ if(pairEnabled){
 // waiting for the full paper replay. No account balance, order hooks or Telegram output.
 const strategyEnabled=!!gatePaper&&process.env.GATE_STRATEGY_TRIAL!=='off';
 let sevenTrial=null,sevenFeed=null,sevenError=null;
+let entryTrial=null,entryTrialError=null; // 단타 진입 조건 개선 비교
 let prepTrial=null,prepError=null,strategyTrial=null,strategyStream=null,strategyError=null,strategySourceAt=null;
 function strategySnapshot(){
  if(!strategyEnabled)return {enabled:false};
  return {...(strategyTrial?.status()??{enabled:true,ready:false}),stream:strategyStream?.state??'OFF',
   seven:sevenFeed?{...sevenTrial.status(gateEntryReport().actual?.recent),sampling:sevenFeed.stats,error:sevenError}:sevenError?{error:sevenError}:null,
+  entry:entryTrial?{...entryTrial.status(),error:entryTrialError}:entryTrialError?{error:entryTrialError}:null,
   preparation:prepTrial?{...prepTrial.status(),error:prepError}:prepError?{error:prepError}:null,
   sourceAt:strategySourceAt,error:strategyError};
 }
 if(strategyEnabled){
  try{
   strategyTrial=new GateStrategyTrial({directory:storage.dir});
+  if(process.env.GATE_ENTRY_TRIAL!=='off')try{entryTrial=new GateStrategyTrial({directory:storage.dir,entry:true})}catch{entryTrialError='INIT_FAILED'}
   if(process.env.GATE_PREPARATION_TRIAL!=='off'){
    try{prepTrial=new GateStrategyTrial({directory:storage.dir,preparation:true})}catch{prepError='INIT_FAILED'}
   }
@@ -1619,7 +1629,7 @@ if(strategyEnabled){
     }
     const marks=new Map(),rates=new Map();
     if(strategyStream.openedAt)for(const [k,v] of strategyStream.marks)marks.set(k.replace(/_USDT$/,'USDT'),{mark:v.mark,at:v.at});
-    for(const s of new Set([...strategyTrial.watched(),...(prepTrial?.watched()??[])]))rates.set(s,readAdds.market.rawContracts?.get(s)?.taker_fee_rate);
+    for(const s of new Set([...strategyTrial.watched(),...(prepTrial?.watched()??[]),...(entryTrial?.watched()??[])]))rates.set(s,readAdds.market.rawContracts?.get(s)?.taker_fee_rate);
     const signals=latest.concat(source.signals.filter(x=>x.at>=now-300000));
     const log={...readAdds.state.addLog};
     for(const [k,e] of Object.entries(source.addLog??{})){
@@ -1630,14 +1640,15 @@ if(strategyEnabled){
     const input={now,config:SCALP_GATE_EXEC,fx:source.fxLive?.rate??source.fx?.rate,marks,rates,
      signals,bars:gatePaper.bars??new Map(),addLog:readAdds.addInputs?log:null};
     strategyTrial.tick(input);
+    if(entryTrial)try{entryTrial.tick(input);entryTrialError=null}catch{entryTrialError='CHECK_FAILED'}
     if(prepTrial)try{prepTrial.tick(input);prepError=null}catch{prepError='CHECK_FAILED'}
     if(sevenFeed)try{void sevenFeed.tick(input);sevenError=null}catch{sevenError='CHECK_FAILED'}
-    const watch=[...new Set([...strategyTrial.watched(),...(prepTrial?.watched()??[]),...(sevenTrial?.watched()??[])])];
+    const watch=[...new Set([...strategyTrial.watched(),...(prepTrial?.watched()??[]),...(entryTrial?.watched()??[]),...(sevenTrial?.watched()??[])])];
     if(watch.length||strategyStream.contracts.size)strategyStream.setContracts(watch);
     strategyError=null;
     if(!readAdds.gathering&&readAdds.addInputs){
      const held=new Map(),distance=p=>Math.abs(1-p.currentPrice/p.nextAddPrice);
-     for(const p of [...strategyTrial.positions(),...(prepTrial?.positions()??[]),...(sevenTrial?.positions()??[])]){
+     for(const p of [...strategyTrial.positions(),...(prepTrial?.positions()??[]),...(entryTrial?.positions()??[]),...(sevenTrial?.positions()??[])]){
       if(p.runner||!p.nextAddPrice)continue;
       const k=p.symbol+'|'+p.direction;
       if(!held.has(k)||distance(p)<distance(held.get(k)))held.set(k,p);
@@ -1730,6 +1741,35 @@ if(BTC_FOLLOW_CFG.enabled){
  }catch(e){console.warn('[BTC_FOLLOW] init',e?.message)}
 }
 const btcFollowSnapshot=()=>btcFollowPaper?btcFollowPaper.status():{ok:false,enabled:BTC_FOLLOW_CFG.enabled,reason:BTC_FOLLOW_CFG.enabled?'INIT_FAILED':'BTC_FOLLOW_PAPER_OFF'};
+// 급락 그물 (Sung 2026-12-22 "그럼 이건 실계좌에 추가해보고 표시를 단타 급변이 아닌 다른 걸로 표시해줘"). The paper ledger always runs on
+// its own public market client. The real-account runner exists only where the Gate.io real account is connected and stays
+// off until 시작 is pressed on its page; its on / off state is kept in gate-net-live.json. GATE_NET=off removes both.
+if(process.env.GATE_NET!=='off'){
+ try{
+  const market=new GateMarketData({minIntervalMs:120,maxInFlight:3,timeoutMs:8000,bookCacheMs:0});
+  const contracts=async()=>{const m=await market.loadContracts();return new Map([...m].map(([k,c])=>[k,{...c,raw:market.rawContracts.get(k)??null}]))};
+  const tickLive=()=>{if(gateNetLive&&!shuttingDown&&!updateGate.paused)void gateNetLive.tick()};
+  gateNetPaper=new GateNetPaper({directory:storage.dir,log:(...a)=>console.warn(...a),
+   market:{contracts,klines:(s,i,l)=>market.klines(s,i,l,{priority:false}),funding:(s,o)=>market.fundingHistory(s,o)},
+   onRound:round=>{reportsDirty=true;gateNetLive?.onRound(round);tickLive()}});
+  if(gateLive&&SCALP_GATE_EXEC.mode==='LIVE'){
+   try{
+    gateNetLive=new GateNetLive({directory:storage.dir,trade:gateLive.trade,contracts,tickers:()=>market.tickers(),funding:s=>market.fundingHistory(s,{limit:100}),
+     held:()=>scalpGateExec?.heldSymbols?.()??new Set(),available:()=>!updateGate.updating&&!updateGate.paused&&!shuttingDown,
+     notify:text=>sendTradeTelegram(text),log:(...a)=>console.log(...a)});
+    // A restart in the middle of a bar: the round already worked out for it is handed over again.
+    if(gateNetPaper.state.round?.t===netBarOf(Date.now()))gateNetLive.onRound(gateNetPaper.state.round);
+    setInterval(tickLive,3000).unref?.();
+    scheduleAligned(tickLive,{periodMs:NET_BAR,offsetMs:400});
+   }catch(e){gateNetError='LIVE_INIT';console.warn('[GATE_NET] live init',e?.message)}
+  }
+  const tickPaper=()=>{if(!shuttingDown&&!updateJob?.active)void gateNetPaper.tick()};
+  scheduleAligned(tickPaper,{periodMs:NET_BAR,offsetMs:1500});
+  setInterval(tickPaper,60_000).unref?.();
+  setTimeout(tickPaper,20_000).unref?.();
+ }catch(e){gateNetError='INIT';console.warn('[GATE_NET] init',e?.message)}
+}
+const gateNetSnapshot=recent=>({ok:Boolean(gateNetPaper),error:gateNetError,paper:gateNetPaper?.status({recent})??null,live:gateNetLive?.status({recent})??null});
 let gateHistory=null,gatePaperSweep=null,gateKstStudy=null,gateSlotStudy=null,gatePolicyStudy=null,gateStrategyStudy=null,gateDefenseStudy=null,gateComboStudy=null,gatePreparationStudy=null,gateC4Study=null,gateAtrStudy=null,gateCounterStudy=null,gateReboundStudy=null;
 /** The multi-year study still has work to do: on, not done, not given up after its tries. */
 function longStudyPending(){try{return studyStillPending(longStudy?.status?.())}catch{return false}}
@@ -1873,6 +1913,7 @@ async function uploadReport(force=false){
   if(entryQuality||entryQualityError)report.gateEntryQuality=gateEntryReport();
   if(gateFlow&&gateExport?.files)gateExport.files['scalp-gate/flow-study.json']=JSON.stringify(gateFlow.state);
   if(shadowEnabled)report.gateUniverseShadow=shadowSnapshot();
+  report.gateNet=gateNetSnapshot(200);
   try{const f=btcFollowSnapshot();report.btcFollowPaper=f.ok?{...f,recent:f.recent.slice(0,50)}:f}catch(e){console.warn('[REPORTS] btcFollowPaper',e.message)}
   if(gatePaperTickers)report.gatePaperTickers=gatePaperTickers.status();
   if(gateHistory){
@@ -3109,6 +3150,19 @@ const server=http.createServer(async(req,res)=>{
    const r=await btcFollowPaper.closeManual(String(body.key||''));
    if(r.ok)reportsDirty=true;
    return response(res,r.ok?200:404,r);
+  }
+  // 급락 그물: the paper ledger and the real-account runner. The three POSTs are the only way to turn it on, off or flat.
+  if(pathname==='/api/gate/net'&&req.method==='GET')return response(res,200,gateNetSnapshot(100));
+  if(['/api/gate/net/arm','/api/gate/net/disarm','/api/gate/net/flatten'].includes(pathname)&&req.method==='POST'){
+   const body=await bodyJson(req);
+   if(!gateNetLive)return response(res,409,{error:'GATE_NET_UNAVAILABLE',message:'Gate.io 실계좌가 연결되어 있지 않습니다'});
+   if(updateGate.updating||shuttingDown)return response(res,409,{error:'UPDATE_IN_PROGRESS',message:'업데이트 중입니다. 잠시 뒤 다시 눌러 주세요'});
+   try{
+    const action=pathname.split('/').pop();
+    const status=action==='arm'?await gateNetLive.arm(body):action==='flatten'?await gateNetLive.flatten(body):await gateNetLive.disarm('MANUAL');
+    reportsDirty=true;
+    return response(res,200,{ok:true,live:status});
+   }catch(e){return response(res,e.httpStatus||502,{ok:false,error:e.code||'GATE_NET_FAILED',message:e.httpStatus?e.message:'Gate.io 요청에 실패했습니다. 상태를 다시 확인해 주세요'})}
   }
   if(pathname==='/api/shadow/gate/universe'&&req.method==='GET'){
    return response(res,200,shadowSnapshot(url.searchParams.get('book')));

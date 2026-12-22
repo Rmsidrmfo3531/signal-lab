@@ -906,6 +906,20 @@ test('backtest-validated testnet guards: maxSpreadPct=0.25, preFunding=15m/0.30%
  }
 });
 
+test('strictEntry (Gate.io real account): no B-grade LONG, and only while the 4H trend is flat',async()=>{
+ // up for 280 candles, then back between its averages: neither up nor down
+ const flat4h=now=>up4h(now).map((r,i)=>{if(i<280)return r;const c=66;return [r[0],String(c),String(c+.2),String(c-.2),String(c),'1000',r[6],'1']});
+ const go=async(trend,tiers)=>{
+  const v=venue(),ex=make(v,{clock:{t:T0},rows:crash,trend,px:PX,config:{strictEntry:true,minScore:40,scoreTiers:tiers,trendMode:'record'}});
+  ex.arm();await ex.scan();return {open:ex.store.open.length,reasons:ex.store.skips.map(s=>s.reason)};
+ };
+ const low={'B+':41,A:42,'A+':43,S:44},high={'B+':95,A:96,'A+':98,S:99};
+ assert.deepEqual(await go(up4h,low),{open:0,reasons:['TREND_4H_NOT_FLAT']});
+ assert.deepEqual(await go(flat4h,high),{open:0,reasons:['B_GRADE_LONG_BLOCKED']});
+ assert.equal((await go(flat4h,low)).open,1);
+ assert.equal(scalpExecConfig({}).strictEntry,undefined,'the testnet scalp keeps its rules');
+});
+
 test('partialSplit: computes partial TP vs runner vs total PnL from exitFills or runner metadata, renders in UI and Telegram',()=>{
  // 1) Already-closed SHORT trade with exitFills (no saved partialNetUSD): 30% partial TP1 + 70% trailing close
  const closedRow={

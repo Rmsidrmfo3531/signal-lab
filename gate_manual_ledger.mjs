@@ -82,6 +82,8 @@ export class GateManualLedger{
   const manual=new Map(),scalp=new Set(),held=this.#scalpOpenKeys(),reserved=this.#reserved();
   for(const r of rows){
    if(!r?.symbol||!['LONG','SHORT'].includes(r.direction)||!(num(r.size)>0))continue;
+   // 급락 그물 keeps its own record (gate_net_live.mjs).
+   if(r.origin==='net')continue;
    const key=keyOf(r.symbol,r.direction);
    if(r.origin==='scalp'){
     const entering=!this.store.positions[key]&&[r.symbol,r.venueSymbol].some(sym=>sym&&reserved.get(sym)===r.direction);

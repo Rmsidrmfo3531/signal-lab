@@ -124,6 +124,10 @@ export function scalpGateExecConfig(env=process.env){
   // (user 2026-12-11 "아예 전부 똑같게"): universe, spread and pre-funding guards, and the strategy switches (pump alerts,
   // pump quick entry, sweep divergence, crime radar) all follow the base config.
   universeSize:n('SCALP_GATE_UNIVERSE_SIZE',base.universeSize,10,400),
+  // 진입 조건 강화 (Sung 2026-12-22 "단타의 조건에서 개선하면 매매 확률이 올라가는 조건도 개선해주고"): 75 points for LONG too (SHORT
+  // already needed it) and only while the 4H trend is flat. research/scalp_strict_entry.md has the figures: better in both halves
+  // of the 4-year 1m and 5m replays and in the 112 real trades since. SCALP_GATE_STRICT_ENTRY=off goes back.
+  strictEntry:mode==='LIVE'&&!['off','false','0','no'].includes(String(env.SCALP_GATE_STRICT_ENTRY??'on').trim().toLowerCase()),
   // 단타 신호 지연 개선: Gate.io 실계좌 스캔 가속 (candlePrefetch 6, scanDelayMs 1500, makerWaitMs 1000, 고래 매물대 비블로킹 캐시 전용).
   // 모든 항목은 환경변수로 개별 복원 가능.
   candlePrefetch:n('SCALP_GATE_CANDLE_PREFETCH',6,1,8),
