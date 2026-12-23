@@ -2072,10 +2072,10 @@ async function uploadReport(force=false){
   // Studies worked out once: where each stands, and its files once it is done (they go to the repository one time, one study an upload:
   // tens of megabytes are held in memory for it).
   let sending=null;
-  try{report.onceStudies=onceStudies.map(j=>j.status());if(gateExport?.files)for(const j of onceStudies){const files=j.files();if(Object.keys(files).length){Object.assign(gateExport.files,files);sending=j;break}}}catch(e){console.warn('[REPORTS] onceStudies',e.message)}
+  try{report.onceStudies=onceStudies.map(j=>j.status());if(gateExport?.files)for(const j of onceStudies){const files=j.files();if(Object.keys(files).length){Object.assign(gateExport.files,files);sending=[j,Object.keys(files)];break}}}catch(e){console.warn('[REPORTS] onceStudies',e.message)}
   try{if(settleWatch){report.settleWatch=settleWatch.status();if(gateExport?.files)Object.assign(gateExport.files,settleWatch.files())}}catch(e){console.warn('[REPORTS] settleWatch',e.message)}
   const r=await pushReport(REPORTS_DIR,report,{keyFile:fs.existsSync(REPORTS_KEY)?REPORTS_KEY:null,files:{...(gateExport?.files??{})}});
-  if(r.pushed&&sending){sending.sent();if(onceStudies.some(j=>j.status().status==='DONE'&&!j.status().sentAt))setTimeout(()=>{reportsDirty=true},1000).unref?.()}
+  if(r.pushed&&sending){sending[0].sent(sending[1]);if(onceStudies.some(j=>j.status().status==='DONE'&&!j.status().sentAt))setTimeout(()=>{reportsDirty=true},1000).unref?.()}
   reportsDay=day;reportsHour=hourKey;reportsDirty=false;if(r.pushed)console.log('[REPORTS] 결과 업로드',r.day);
  }catch(e){console.error('[REPORTS]',e.message)}finally{reportsBusy=false}
 }
