@@ -41,10 +41,16 @@ export class OnceStudyJob{
  }
  stop(){try{this.child?.kill('SIGTERM')}catch{}}
  status(){const s=this.state;return {name:this.name,version:s.version,enabled:this.enabled,status:this.child?'RUNNING':s.status,attempts:s.attempts,startedAt:s.startedAt??null,finishedAt:s.finishedAt??null,progress:this.progress,error:s.error??null,result:s.result??null,sentAt:s.sentAt??null}}
- /** For the report repository, until they have gone there once (sent). */
+ /** For the report repository: the files that are there and have not gone, also while the study goes on (it writes a file when all of it is
+  * known), each until it has gone once (sent). */
  files(){
-  if(this.state.status!=='DONE'||this.state.sentAt)return {};
-  try{return Object.fromEntries(Object.entries(this.outputs).map(([to,from])=>[to,fs.readFileSync(path.join(this.dir,from),'utf8')]))}catch{return {}}
+  if(this.state.sentAt)return {};const out={};
+  for(const [to,from] of Object.entries(this.outputs))try{const f=path.join(this.dir,from);if(this.state.gone?.[from]!==fs.statSync(f).size)out[to]=fs.readFileSync(f,'utf8')}catch{}
+  // Finished with a file missing: nothing is called sent.
+  return out;
  }
- sent(){if(this.state.status==='DONE'&&!this.state.sentAt){this.state.sentAt=this.now();this.#save()}}
+ sent(names=Object.keys(this.outputs)){
+  const gone=this.state.gone??={};for(const to of names){const from=this.outputs[to];try{if(from)gone[from]=fs.statSync(path.join(this.dir,from)).size}catch{}}
+  if(this.state.status==='DONE'&&Object.values(this.outputs).every(f=>gone[f]!==undefined))this.state.sentAt??=this.now();this.#save();
+ }
 }

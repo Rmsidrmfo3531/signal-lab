@@ -48,6 +48,7 @@ test('all of it: one coin and month from its file, missing ones noted, only what
  await assert.rejects(archiveBytes(archiveUrl('A_USDT','mark_prices',M(2024,2)),{fetcher:fetcher([]),maxBytes:10}).next(),{code:'ARCHIVE_SIZE'});
  const dir=tmp(),items=markItems(['202203:A.1,B.60','202405:C.150','202611:D.3']),o={dir,items,gapMs:0,sleep:async()=>{}};
  await assert.rejects(runMarkStudy({...o,fetcher:fetcher([],{fail:u=>u.includes('C_USDT')?503:0})}),/MONTHS_NOT_READ 1/);
+ assert.deepEqual(fs.readdirSync(dir).filter(f=>f.endsWith('.jsonl')).sort(),['fills-2022.jsonl','fills-2026.jsonl'],'the years that are whole are there already');
  const later=[],r=await runMarkStudy({...o,fetcher:fetcher(later)});assert.equal(later.length,1);assert.deepEqual([r.ok,r.items,r.fills,r.missing],[true,4,12,0]);
  const lines=y=>fs.readFileSync(path.join(dir,`fills-${y}.jsonl`),'utf8').split('\n').filter(Boolean).map(x=>JSON.parse(x));assert.deepEqual(lines(2022).map(x=>[x.contract,x.rank]),[['A_USDT',1],['B_USDT',60]]);assert.equal(lines(2025).length,0);
  const info=JSON.parse(fs.readFileSync(path.join(dir,'info.json'),'utf8'));assert.deepEqual(info.columns.length,lines(2022)[0].fills[0].length);assert.equal(info.levels.length,MARK_LEVELS.length);assert.equal(info.after.length,MARK_AFTER.length);

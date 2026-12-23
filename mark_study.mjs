@@ -101,15 +101,19 @@ export async function runMarkStudy({dir,items=markItems(),workers=2,gapMs=700,on
    bytes+=got.size??0;save(name(x),JSON.stringify(got));
   }
   onProgress({done:++done,total:items.length,contract:x.contract,month:new Date(x.month).toISOString().slice(0,7),bytes});
+  // A year is written as soon as all of it is known: the first ones are worked on while the others are read.
+  const y=new Date(x.month).getUTCFullYear();left.set(y,left.get(y)-1);if(!left.get(y))write(y);
  };
+ const left=new Map();for(const x of items){const y=new Date(x.month).getUTCFullYear();left.set(y,(left.get(y)??0)+1)}
+ const write=y=>save(path.join(dir,`fills-${y}.jsonl`),items.filter(x=>new Date(x.month).getUTCFullYear()===y).map(x=>read(name(x))).filter(g=>g&&!g.missing).map(g=>JSON.stringify(g)).join('\n')+'\n');
  const pass=async(list,fail)=>{let i=0;await Promise.all(Array.from({length:workers},async()=>{while(i<list.length){const x=list[i++];try{await one(x)}catch(e){fail(x,e)}}}))};
  const again=[],failed=[];await pass(items,x=>again.push(x));
  if(again.length){await sleep(60_000);await pass(again,(x,e)=>failed.push([x.contract,x.month,String(e?.code||e?.message).slice(0,60)]))}
  if(failed.length>items.length*.03)throw Error(`MONTHS_NOT_READ ${failed.length} ${failed[0][2]}`);
- const by=new Map(MARK_YEARS.map(y=>[y,[]])),missing=[];let fills=0,sample=null;
- for(const x of items){const g=read(name(x));if(!g)continue;if(g.missing){missing.push([g.contract,g.month,g.missing]);continue}sample??=g.head;fills+=g.fills.length;by.get(new Date(g.month).getUTCFullYear())?.push(JSON.stringify(g))}
- if(missing.length>items.length*.5){fs.rmSync(store,{recursive:true,force:true});throw Error(`MONTHS_MISSING ${missing.length} ${missing[0][2]}`)}
- for(const [y,list] of by)save(path.join(dir,`fills-${y}.jsonl`),list.join('\n')+'\n');
+ const missing=[];let fills=0,sample=null;
+ for(const x of items){const g=read(name(x));if(!g)continue;if(g.missing){missing.push([g.contract,g.month,g.missing]);continue}sample??=g.head;fills+=g.fills.length}
+ if(missing.length>items.length*.5){fs.rmSync(store,{recursive:true,force:true});for(const y of MARK_YEARS)fs.rmSync(path.join(dir,`fills-${y}.jsonl`),{force:true});throw Error(`MONTHS_MISSING ${missing.length} ${missing[0][2]}`)}
+ for(const y of MARK_YEARS)write(y);
  save(path.join(dir,'info.json'),JSON.stringify({version:MARK_STUDY_VERSION,generatedAt:now(),levels:MARK_LEVELS,after:MARK_AFTER,columns:MARK_COLUMNS,items:items.length,fills,missing,failed,sample}));
  return {ok:true,items:items.length,fills,missing:missing.length,failed:failed.length,finishedAt:now()};
 }

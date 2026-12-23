@@ -20,5 +20,12 @@ test('the job: lowest priority, no keys, once; a stop by the server is not a fai
  fs.writeFileSync(path.join(dir,'some-study','a.json'),'{}');fs.writeFileSync(path.join(dir,'some-study','b.jsonl'),'\n');
  assert.deepEqual(Object.keys(make().files()),['scalp-gate/some-study/a.json','scalp-gate/some-study/b.jsonl']);assert.equal(make().tick(),false,'never twice');
  assert.equal(make({version:3}).status().status,'NONE','a new version runs again');assert.throws(()=>make({name:'../x'}),/ONCE_STUDY_OPTIONS/);
+ job=make();job.sent(['scalp-gate/some-study/a.json']);assert.equal(job.status().sentAt,null);assert.deepEqual(Object.keys(make().files()),['scalp-gate/some-study/b.jsonl'],'one file that has gone does not go again');
  job=make();job.sent();assert.equal(job.status().sentAt,5);assert.deepEqual(make().files(),{},'once in the report repository is enough');
+});
+test('files that are there while the study goes on are handed over, each once, and again when they have changed',()=>{
+ const dir=tmp(),make=()=>new OnceStudyJob({directory:dir,name:'long-study-x',script:'child.mjs',outputs:{'r/1.jsonl':'1.jsonl','r/2.jsonl':'2.jsonl'},spawn:()=>Object.assign(new EventEmitter(),{pid:0,stdout:new EventEmitter(),stderr:new EventEmitter(),kill(){}}),now:()=>7});
+ const job=make();assert.deepEqual(job.files(),{});job.tick();fs.writeFileSync(path.join(dir,'long-study-x','1.jsonl'),'a\n');assert.deepEqual(job.files(),{'r/1.jsonl':'a\n'});job.sent(['r/1.jsonl']);assert.deepEqual(job.files(),{});assert.equal(job.status().sentAt,null);
+ fs.writeFileSync(path.join(dir,'long-study-x','1.jsonl'),'ab\n');assert.deepEqual(make().files(),{'r/1.jsonl':'ab\n'});
+ job.child.stdout.emit('data',Buffer.from('{"ok":true}\n'));job.child.emit('exit',0);job.sent(['r/1.jsonl']);assert.equal(job.status().sentAt,null,'finished, one file still to go');fs.writeFileSync(path.join(dir,'long-study-x','2.jsonl'),'c\n');assert.deepEqual(Object.keys(job.files()),['r/2.jsonl']);job.sent(['r/2.jsonl']);assert.equal(job.status().sentAt,7);assert.deepEqual(make().files(),{});
 });
