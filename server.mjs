@@ -89,6 +89,7 @@ import {LongStudyJob,studyStillPending} from './long_study.mjs';
 import {GateHistoryJob,slotWatchExpired,gateReader} from './gate_history.mjs';
 import {OnceStudyJob} from './once_study.mjs';
 import {SETTLE_OUTPUTS,SETTLE_STUDY_VERSION} from './settle_study.mjs';
+import {MARK_OUTPUTS,MARK_STUDY_VERSION} from './mark_study.mjs';
 import {SettleWatch} from './gate_settle_watch.mjs';
 import {gateRiskReplay,eligibleGateSignals} from './gate_risk_replay.mjs';
 import {GatePaperAccount,GATE_PAPER_ACCOUNT_REASONS,GATE_PAPER_COMBO_DEFAULT,fetchKrwPerUsd} from './gate_paper.mjs';
@@ -1850,7 +1851,7 @@ const btcFollowSnapshot=()=>btcFollowPaper?btcFollowPaper.status():{ok:false,ena
 }
 const gateWeakSnapshot=recent=>({ok:Boolean(gateWeakLive),error:gateWeakError,live:gateWeakLive?.status({recent})??null});
 const gateNetSnapshot=recent=>({ok:Boolean(gateNetPaper),error:gateNetError,paper:gateNetPaper?.status({recent,scale:gateNetLive?.state.scale})??null,live:gateNetLive?.status({recent})??null});
-let gateHistory=null,gatePaperSweep=null,gateKstStudy=null,gateSlotStudy=null,gatePolicyStudy=null,gateStrategyStudy=null,gateDefenseStudy=null,gateComboStudy=null,gatePreparationStudy=null,gateC4Study=null,gateAtrStudy=null,gateCounterStudy=null,gateReboundStudy=null,settleStudy=null,settleWatch=null;
+let gateHistory=null,gatePaperSweep=null,gateKstStudy=null,gateSlotStudy=null,gatePolicyStudy=null,gateStrategyStudy=null,gateDefenseStudy=null,gateComboStudy=null,gatePreparationStudy=null,gateC4Study=null,gateAtrStudy=null,gateCounterStudy=null,gateReboundStudy=null,settleWatch=null;const onceStudies=[];
 /** The multi-year study still has work to do: on, not done, not given up after its tries. */
 function longStudyPending(){try{return studyStillPending(longStudy?.status?.())}catch{return false}}
 if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
@@ -1948,18 +1949,19 @@ if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
   setInterval(historyTick,120_000).unref?.();
   process.once('exit',()=>{try{gateHistory.stop();gatePaperSweep.stop();gateKstStudy?.stop();gateSlotStudy?.stop();gatePolicyStudy?.stop();gateStrategyStudy?.stop();gateDefenseStudy?.stop();gateComboStudy?.stop();gatePreparationStudy?.stop();gateC4Study?.stop();gateAtrStudy?.stop();gateCounterStudy?.stop();gateReboundStudy?.stop()}catch{}});
  }
- // Sung 2026-12-23 21:24 "다른 대안을 꺼내봐야지": 펀딩 정산 직후 숏이 1분봉에서도 통하는지 볼 자료를 한 번 만든다 (settle_study.mjs).
- // Public files only, lowest priority, nothing here trades on it. Off: SETTLE_STUDY=off.
- if(process.env.SETTLE_STUDY!=='off'){
-  settleStudy=new OnceStudyJob({
-   directory:storage.dir,name:'settle-study',version:SETTLE_STUDY_VERSION,script:path.join(__dirname,'scripts','settle-study.mjs'),outputs:SETTLE_OUTPUTS,log:(...a)=>console.log('[SETTLE_STUDY]',...a),
-   // Not begun while another study runs, before the nightly backtest or around the 09:00 look of 처진 알트 숏.
-   busy:()=>[1,2,3,4,8].includes(new Date(Date.now()+9*3600000).getUTCHours())||longBacktest?.status?.().status==='RUNNING'||[longStudy,gateHistory,gatePaperSweep,gateKstStudy,gateSlotStudy,gatePolicyStudy,gateStrategyStudy,gateDefenseStudy,gateComboStudy,gatePreparationStudy,gateC4Study,gateAtrStudy,gateCounterStudy,gateReboundStudy].some(j=>j?.child),
-   onDone:()=>{reportsDirty=true}
-  });
-  const settleTick=()=>{try{if(settleStudy.tick())reportsDirty=true}catch(e){console.warn('[SETTLE_STUDY]',e?.message||'ERROR')}};
-  setTimeout(settleTick,150_000).unref?.();setInterval(settleTick,10*60_000).unref?.();
-  process.once('exit',()=>settleStudy.stop());
+ // Sung 2026-12-23 21:24 "다른 대안을 꺼내봐야지": 다른 원리의 단기 매매를 확인할 자료를 한 번씩 만든다. settle_study.mjs 펀딩 정산 전후 1분봉,
+ // mark_study.mjs 지수 가격에서 벗어난 체결. Public files only, lowest priority, one at a time, nothing here trades on them. Off:
+ // SETTLE_STUDY=off, MARK_STUDY=off.
+ {
+  // Not begun while another study runs, before the nightly backtest or around the 09:00 look of 처진 알트 숏.
+  const busy=()=>[1,2,3,4,8].includes(new Date(Date.now()+9*3600000).getUTCHours())||longBacktest?.status?.().status==='RUNNING'||[longStudy,gateHistory,gatePaperSweep,gateKstStudy,gateSlotStudy,gatePolicyStudy,gateStrategyStudy,gateDefenseStudy,gateComboStudy,gatePreparationStudy,gateC4Study,gateAtrStudy,gateCounterStudy,gateReboundStudy,...onceStudies].some(j=>j?.child);
+  for(const [name,version,outputs] of [['settle-study',SETTLE_STUDY_VERSION,SETTLE_OUTPUTS],['mark-study',MARK_STUDY_VERSION,MARK_OUTPUTS]]){
+   const TAG=name.toUpperCase().replace('-','_');if(process.env[TAG]==='off')continue;
+   onceStudies.push(new OnceStudyJob({directory:storage.dir,name,version,outputs,script:path.join(__dirname,'scripts',name+'.mjs'),busy,log:(...a)=>console.log(`[${TAG}]`,...a),onDone:()=>{reportsDirty=true}}));
+  }
+  const onceTick=()=>{for(const j of onceStudies)try{if(j.tick())reportsDirty=true}catch(e){console.warn('[ONCE_STUDY]',j.name,e?.message||'ERROR')}};
+  setTimeout(onceTick,150_000).unref?.();setInterval(onceTick,10*60_000).unref?.();
+  process.once('exit',()=>{for(const j of onceStudies)j.stop()});
  }
  // The same settlements as they happen, second by second (gate_settle_watch.mjs): public data, no orders. Off: SETTLE_WATCH=off.
  if(process.env.SETTLE_WATCH!=='off'){
@@ -2064,12 +2066,12 @@ async function uploadReport(force=false){
   // 단타 지연 계측 (user 2026-12-08, 1단계 측정만): candle close -> detection -> checks / reads -> order -> fill per stage, from
   // each executor's own signal lines (testnet scalp-signals, real account scalp-signals-live); read only, nothing decided on it.
   try{report.scalpLatency=scalpLatencyReport({gate:scalpGateExec?scalpGateExec.signals(500):null})}catch(e){console.warn('[REPORTS] scalpLatency',e.message)}
-  // 펀딩 정산 전후 1분봉 자료: where it stands, and its files once it is done (they go to the repository one time).
-  let settleFiles=null;
-  try{if(settleStudy){report.settleStudy=settleStudy.status();if(gateExport?.files){settleFiles=settleStudy.files();Object.assign(gateExport.files,settleFiles)}}}catch(e){console.warn('[REPORTS] settleStudy',e.message)}
+  // Studies worked out once: where each stands, and its files once it is done (they go to the repository one time).
+  const sending=[];
+  try{report.onceStudies=onceStudies.map(j=>j.status());if(gateExport?.files)for(const j of onceStudies){const files=j.files();if(Object.keys(files).length){Object.assign(gateExport.files,files);sending.push(j)}}}catch(e){console.warn('[REPORTS] onceStudies',e.message)}
   try{if(settleWatch){report.settleWatch=settleWatch.status();if(gateExport?.files)Object.assign(gateExport.files,settleWatch.files())}}catch(e){console.warn('[REPORTS] settleWatch',e.message)}
   const r=await pushReport(REPORTS_DIR,report,{keyFile:fs.existsSync(REPORTS_KEY)?REPORTS_KEY:null,files:{...(gateExport?.files??{})}});
-  if(r.pushed&&settleFiles&&Object.keys(settleFiles).length)settleStudy.sent();
+  if(r.pushed)for(const j of sending)j.sent();
   reportsDay=day;reportsHour=hourKey;reportsDirty=false;if(r.pushed)console.log('[REPORTS] 결과 업로드',r.day);
  }catch(e){console.error('[REPORTS]',e.message)}finally{reportsBusy=false}
 }

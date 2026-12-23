@@ -10,7 +10,7 @@ const monthStart=(t,k=0)=>{const d=new Date(t);return Date.UTC(d.getUTCFullYear(
 const tag=t=>new Date(t).toISOString().slice(0,7).replace('-','');
 function failure(code){return Object.assign(Error(code),{code})}
 export function archiveUrl(contract,kind,t){
- if(!/^[A-Z0-9]{1,20}_USDT$/.test(contract)||!['candlesticks_1m','candlesticks_5m','candlesticks_1h','funding_applies'].includes(kind))throw failure('ARCHIVE_PATH');
+ if(!/^[A-Z0-9]{1,20}_USDT$/.test(contract)||!['candlesticks_1m','candlesticks_5m','candlesticks_1h','funding_applies','mark_prices'].includes(kind))throw failure('ARCHIVE_PATH');
  const ym=tag(t);
  return 'https://download.gatedata.org/futures_usdt/'+kind+'/'+ym+'/'+contract+'-'+ym+'.csv.gz';
 }
