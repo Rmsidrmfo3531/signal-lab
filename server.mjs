@@ -1955,10 +1955,12 @@ if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
  // nothing here trades on them. Off: SETTLE_STUDY=off, STATS_STUDY=off, MARK_STUDY=off.
  {
   // Not begun while another study runs, before the nightly backtest or around the 09:00 look of 처진 알트 숏.
-  const busy=()=>[1,2,3,4,8].includes(new Date(Date.now()+9*3600000).getUTCHours())||longBacktest?.status?.().status==='RUNNING'||[longStudy,gateHistory,gatePaperSweep,gateKstStudy,gateSlotStudy,gatePolicyStudy,gateStrategyStudy,gateDefenseStudy,gateComboStudy,gatePreparationStudy,gateC4Study,gateAtrStudy,gateCounterStudy,gateReboundStudy,...onceStudies].some(j=>j?.child);
-  for(const [name,version,outputs] of [['settle-study',SETTLE_STUDY_VERSION,SETTLE_OUTPUTS],['stats-study',STATS_STUDY_VERSION,STATS_OUTPUTS],['mark-study',MARK_STUDY_VERSION,MARK_OUTPUTS]]){
+  const busy=()=>[1,2,3,4,8].includes(new Date(Date.now()+9*3600000).getUTCHours())||longBacktest?.status?.().status==='RUNNING'||[longStudy,gateHistory,gatePaperSweep,gateKstStudy,gateSlotStudy,gatePolicyStudy,gateStrategyStudy,gateDefenseStudy,gateComboStudy,gatePreparationStudy,gateC4Study,gateAtrStudy,gateCounterStudy,gateReboundStudy,...onceStudies.filter(j=>j.name!=='stats-study')].some(j=>j?.child);
+  // The statistics are a quarter of an hour of waiting for small answers and no work: they do not wait for the others.
+  const light=()=>new Date(Date.now()+9*3600000).getUTCHours()===8;
+  for(const [name,version,outputs,wait=busy] of [['settle-study',SETTLE_STUDY_VERSION,SETTLE_OUTPUTS],['stats-study',STATS_STUDY_VERSION,STATS_OUTPUTS,light],['mark-study',MARK_STUDY_VERSION,MARK_OUTPUTS]]){
    const TAG=name.toUpperCase().replace('-','_');if(process.env[TAG]==='off')continue;
-   onceStudies.push(new OnceStudyJob({directory:storage.dir,name,version,outputs,script:path.join(__dirname,'scripts',name+'.mjs'),busy,log:(...a)=>console.log(`[${TAG}]`,...a),onDone:()=>{reportsDirty=true}}));
+   onceStudies.push(new OnceStudyJob({directory:storage.dir,name,version,outputs,script:path.join(__dirname,'scripts',name+'.mjs'),busy:wait,log:(...a)=>console.log(`[${TAG}]`,...a),onDone:()=>{reportsDirty=true}}));
   }
   const onceTick=()=>{for(const j of onceStudies)try{if(j.tick())reportsDirty=true}catch(e){console.warn('[ONCE_STUDY]',j.name,e?.message||'ERROR')}};
   setTimeout(onceTick,150_000).unref?.();setInterval(onceTick,10*60_000).unref?.();
