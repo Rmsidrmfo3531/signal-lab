@@ -87,7 +87,8 @@ import {ladderReplayConfig} from './daily_backtest.mjs';
 import {LongBacktestJob} from './long_backtest.mjs';
 import {LongStudyJob,studyStillPending} from './long_study.mjs';
 import {GateHistoryJob,slotWatchExpired,gateReader} from './gate_history.mjs';
-import {CrashStudyJob} from './crash_study.mjs';
+import {OnceStudyJob} from './once_study.mjs';
+import {SETTLE_OUTPUTS,SETTLE_STUDY_VERSION} from './settle_study.mjs';
 import {gateRiskReplay,eligibleGateSignals} from './gate_risk_replay.mjs';
 import {GatePaperAccount,GATE_PAPER_ACCOUNT_REASONS,GATE_PAPER_COMBO_DEFAULT,fetchKrwPerUsd} from './gate_paper.mjs';
 import {TRIAL_FILE,GateStrategyTrial,SevenFeed} from './gate_strategy_trial.mjs';
@@ -1848,7 +1849,7 @@ const btcFollowSnapshot=()=>btcFollowPaper?btcFollowPaper.status():{ok:false,ena
 }
 const gateWeakSnapshot=recent=>({ok:Boolean(gateWeakLive),error:gateWeakError,live:gateWeakLive?.status({recent})??null});
 const gateNetSnapshot=recent=>({ok:Boolean(gateNetPaper),error:gateNetError,paper:gateNetPaper?.status({recent,scale:gateNetLive?.state.scale})??null,live:gateNetLive?.status({recent})??null});
-let gateHistory=null,gatePaperSweep=null,gateKstStudy=null,gateSlotStudy=null,gatePolicyStudy=null,gateStrategyStudy=null,gateDefenseStudy=null,gateComboStudy=null,gatePreparationStudy=null,gateC4Study=null,gateAtrStudy=null,gateCounterStudy=null,gateReboundStudy=null,crashStudy=null;
+let gateHistory=null,gatePaperSweep=null,gateKstStudy=null,gateSlotStudy=null,gatePolicyStudy=null,gateStrategyStudy=null,gateDefenseStudy=null,gateComboStudy=null,gatePreparationStudy=null,gateC4Study=null,gateAtrStudy=null,gateCounterStudy=null,gateReboundStudy=null,settleStudy=null;
 /** The multi-year study still has work to do: on, not done, not given up after its tries. */
 function longStudyPending(){try{return studyStillPending(longStudy?.status?.())}catch{return false}}
 if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
@@ -1946,18 +1947,18 @@ if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
   setInterval(historyTick,120_000).unref?.();
   process.once('exit',()=>{try{gateHistory.stop();gatePaperSweep.stop();gateKstStudy?.stop();gateSlotStudy?.stop();gatePolicyStudy?.stop();gateStrategyStudy?.stop();gateDefenseStudy?.stop();gateComboStudy?.stop();gatePreparationStudy?.stop();gateC4Study?.stop();gateAtrStudy?.stop();gateCounterStudy?.stop();gateReboundStudy?.stop()}catch{}});
  }
- // Sung 2026-12-23: 2021~2022년에도 "시장 전체 급락 때만 사는 단타"가 통하는지 볼 자료를 한 번 만든다 (crash_study.mjs). Public candle
- // files only, lowest priority, nothing here trades on it. Off: CRASH_STUDY=off.
- if(process.env.CRASH_STUDY!=='off'){
-  crashStudy=new CrashStudyJob({
-   directory:storage.dir,log:(...a)=>console.log('[CRASH_STUDY]',...a),
+ // Sung 2026-12-23 21:24 "다른 대안을 꺼내봐야지": 펀딩 정산 직후 숏이 1분봉에서도 통하는지 볼 자료를 한 번 만든다 (settle_study.mjs).
+ // Public files only, lowest priority, nothing here trades on it. Off: SETTLE_STUDY=off.
+ if(process.env.SETTLE_STUDY!=='off'){
+  settleStudy=new OnceStudyJob({
+   directory:storage.dir,name:'settle-study',version:SETTLE_STUDY_VERSION,script:path.join(__dirname,'scripts','settle-study.mjs'),outputs:SETTLE_OUTPUTS,log:(...a)=>console.log('[SETTLE_STUDY]',...a),
    // Not begun while another study runs, before the nightly backtest or around the 09:00 look of 처진 알트 숏.
    busy:()=>[1,2,3,4,8].includes(new Date(Date.now()+9*3600000).getUTCHours())||longBacktest?.status?.().status==='RUNNING'||[longStudy,gateHistory,gatePaperSweep,gateKstStudy,gateSlotStudy,gatePolicyStudy,gateStrategyStudy,gateDefenseStudy,gateComboStudy,gatePreparationStudy,gateC4Study,gateAtrStudy,gateCounterStudy,gateReboundStudy].some(j=>j?.child),
    onDone:()=>{reportsDirty=true}
   });
-  const crashTick=()=>{try{if(crashStudy.tick())reportsDirty=true}catch(e){console.warn('[CRASH_STUDY]',e?.message||'ERROR')}};
-  setTimeout(crashTick,150_000).unref?.();setInterval(crashTick,10*60_000).unref?.();
-  process.once('exit',()=>crashStudy.stop());
+  const settleTick=()=>{try{if(settleStudy.tick())reportsDirty=true}catch(e){console.warn('[SETTLE_STUDY]',e?.message||'ERROR')}};
+  setTimeout(settleTick,150_000).unref?.();setInterval(settleTick,10*60_000).unref?.();
+  process.once('exit',()=>settleStudy.stop());
  }
  setTimeout(()=>{void refreshGateReplay()},12000).unref?.();
  setInterval(()=>{void refreshGateReplay()},6*3600000).unref?.();
@@ -2057,11 +2058,11 @@ async function uploadReport(force=false){
   // 단타 지연 계측 (user 2026-12-08, 1단계 측정만): candle close -> detection -> checks / reads -> order -> fill per stage, from
   // each executor's own signal lines (testnet scalp-signals, real account scalp-signals-live); read only, nothing decided on it.
   try{report.scalpLatency=scalpLatencyReport({gate:scalpGateExec?scalpGateExec.signals(500):null})}catch(e){console.warn('[REPORTS] scalpLatency',e.message)}
-  // 2021~2022 급락 단타 자료: where it stands, and its two files once it is done (each goes to the repository one time).
-  let crashFiles=null;
-  try{if(crashStudy){report.crashStudy=crashStudy.status();if(gateExport?.files){crashFiles=crashStudy.files();Object.assign(gateExport.files,crashFiles)}}}catch(e){console.warn('[REPORTS] crashStudy',e.message)}
+  // 펀딩 정산 전후 1분봉 자료: where it stands, and its files once it is done (they go to the repository one time).
+  let settleFiles=null;
+  try{if(settleStudy){report.settleStudy=settleStudy.status();if(gateExport?.files){settleFiles=settleStudy.files();Object.assign(gateExport.files,settleFiles)}}}catch(e){console.warn('[REPORTS] settleStudy',e.message)}
   const r=await pushReport(REPORTS_DIR,report,{keyFile:fs.existsSync(REPORTS_KEY)?REPORTS_KEY:null,files:{...(gateExport?.files??{})}});
-  if(r.pushed&&crashFiles&&Object.keys(crashFiles).length)crashStudy.sent();
+  if(r.pushed&&settleFiles&&Object.keys(settleFiles).length)settleStudy.sent();
   reportsDay=day;reportsHour=hourKey;reportsDirty=false;if(r.pushed)console.log('[REPORTS] 결과 업로드',r.day);
  }catch(e){console.error('[REPORTS]',e.message)}finally{reportsBusy=false}
 }

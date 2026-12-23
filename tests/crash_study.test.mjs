@@ -1,12 +1,11 @@
 // The crash study reads public candle files only (crash_study.mjs): the coins and months, a coin's signals with the scalp's own detection,
-// what it does when a file is missing or the network is down, going on after a restart, and the server's job around it.
+// what it does when a file is missing or the network is down, and going on after a restart.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {EventEmitter} from 'node:events';
-import {crashCoins,readMonths,coinSignals,runCrashStudy,CrashStudyJob,CRASH_CONFIG,CRASH_STUDY_VERSION} from '../crash_study.mjs';
+import {crashCoins,readMonths,coinSignals,runCrashStudy,CRASH_CONFIG,CRASH_STUDY_VERSION} from '../crash_study.mjs';
 import {CRASH_CHECK} from '../crash_study_universe.mjs';
 import {pushReport} from '../reports_push.mjs';
 const BAR=300_000,M=(y,m)=>Date.UTC(y,m,1),tmp=()=>fs.mkdtempSync(path.join(os.tmpdir(),'crash-'));
@@ -71,18 +70,4 @@ test('all of it: who came with how many others, candles kept only for those, and
  // one coin in a hundred that cannot be read does not stop it
  const big=world(3,{fail:c=>c==='C1_USDT'?gone('ARCHIVE_HTTP_503'):null});big.coins=[...big.coins,...Array.from({length:60},(_,i)=>({contract:'X'+i+'_USDT',wanted:new Set(),read:[]}))];
  const q=await runCrashStudy({archive:big.archive,dir:tmp(),coins:big.coins,sleep:async()=>{}});assert.equal(q.failed.length,1);assert.equal(q.failed[0][0],'C1_USDT');
-});
-test('the job: lowest priority, no keys, once; a stop by the server is not a failed try; the files go into the report when done',()=>{
- const dir=tmp(),kids=[],prio=[];let busy=true;
- const spawn=(cmd,args,opts)=>{const c=Object.assign(new EventEmitter(),{pid:100+kids.length,stdout:new EventEmitter(),stderr:new EventEmitter(),killed:null,kill(s){this.killed=s}});kids.push({c,args,opts});return c};
- const make=(o={})=>new CrashStudyJob({directory:dir,spawn,setPriority:(...a)=>prio.push(a),busy:()=>busy,now:()=>5,...o});
- let job=make();assert.equal(job.tick(),false,'another study is running');busy=false;assert.equal(make({enabled:false}).tick(),false);
- assert.equal(job.tick(),true);assert.equal(job.tick(),false);assert.deepEqual(prio,[[100,19]]);assert.deepEqual(Object.keys(kids[0].opts.env).sort(),['HOME','NODE_ENV','PATH']);assert.ok(kids[0].args[0].startsWith('--max-old-space-size='));
- kids[0].c.stdout.emit('data',Buffer.from('{"done":3,"total":9}\n{"do'));assert.equal(job.status().progress.done,3);assert.equal(job.status().status,'RUNNING');job.stop();assert.equal(kids[0].c.killed,'SIGTERM');
- job=make();assert.equal(job.status().status,'INTERRUPTED');assert.equal(job.status().attempts,0);assert.equal(job.tick(),true);
- kids[1].c.stdout.emit('data',Buffer.from('{"ok":false,"error":"COINS_NOT_READ 9"}\n'));kids[1].c.emit('exit',1);assert.equal(job.status().status,'FAILED');assert.match(job.status().error,/COINS_NOT_READ/);assert.deepEqual(job.files(),{});
- let told=0;job=make({onDone:()=>told++});assert.equal(job.tick(),true);kids[2].c.stdout.emit('data',Buffer.from('{"ok":true,"signals":4}\n'));kids[2].c.emit('exit',0);assert.equal(told,1);assert.equal(job.status().status,'DONE');assert.equal(job.tick(),false);
- fs.writeFileSync(path.join(dir,'crash-study','signals.json'),'{}');fs.writeFileSync(path.join(dir,'crash-study','windows.jsonl'),'\n');
- assert.deepEqual(Object.keys(make().files()),['scalp-gate/crash-study/signals.json','scalp-gate/crash-study/windows.jsonl']);assert.equal(make().tick(),false,'never twice');
- job=make();job.sent();assert.equal(job.status().sentAt,5);assert.deepEqual(make().files(),{},'once in the report repository is enough');
 });

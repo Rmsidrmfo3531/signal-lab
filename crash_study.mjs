@@ -6,19 +6,18 @@
 // down every signal and, for the longs that came with others, the candles after it. The rule itself is worked out from those files, not
 // here. A month that is known already (2024-12, CRASH_CHECK) is read the same way, so that a difference in the reading shows.
 //
-// A child process of the server at the lowest priority (scripts/crash-study.mjs), once per CRASH_STUDY_VERSION; each finished coin is
-// kept, so a restart goes on from there. Off: CRASH_STUDY=off. About 4,600 small files, at most two at a time and two a second.
+// It ran once as a child process of the server at the lowest priority (once_study.mjs, scripts/crash-study.mjs); each finished coin was kept,
+// so a restart went on from there. Done 2026-12-23: signal-lab-reports scalp-gate/crash-study/.
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
-import {spawn as nodeSpawn} from 'node:child_process';
 import {aggregateGateMinutes} from './gate_archives.mjs';
 import {detectSymbolSignals,trendReader} from './long_backtest.mjs';
 import {prepareReplaySignal,atr1hFromBars} from './daily_backtest.mjs';
 import {studySelect,poolConfig} from './strategy_study.mjs';
 import {CRASH_UNIVERSE,CRASH_CHECK} from './crash_study_universe.mjs';
+import {save,read} from './once_study.mjs';
 
-export const CRASH_STUDY_VERSION=1,CRASH_STUDY_FILE='crash-study-state.json',CRASH_STUDY_DIR='crash-study';
+export const CRASH_STUDY_VERSION=1;
 const BAR=300_000,HOUR=3_600_000,H4=4*HOUR,WINDOW=76,TOGETHER=15*60_000;
 /** Longs that came with this many others (itself included, the last fifteen minutes) keep their candles. */
 export const CRASH_KEEP=10;
@@ -88,8 +87,6 @@ export function coinSignals(rows,{contract,wanted,trendAt,btcTrendAt,config=CRAS
  }
  return out;
 }
-const save=(file,data)=>{fs.writeFileSync(file+'.tmp',data);fs.renameSync(file+'.tmp',file)};
-const read=file=>{try{return JSON.parse(fs.readFileSync(file,'utf8'))}catch{return null}};
 /** Reads what is missing, then writes signals.json and windows.jsonl into `dir` and returns the counts. */
 export async function runCrashStudy({archive,dir,coins=crashCoins(),onProgress=()=>{},sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
  const store=path.join(dir,'coins-v'+CRASH_STUDY_VERSION);fs.mkdirSync(store,{recursive:true});
@@ -119,42 +116,4 @@ export async function runCrashStudy({archive,dir,coins=crashCoins(),onProgress=(
  save(path.join(dir,'signals.json'),JSON.stringify({version:CRASH_STUDY_VERSION,generatedAt:Date.now(),columns:['contract','direction','at','score','leverage','atr1hPct','movePct','trend4h','btcTrend4h'],coins:info,failed,signals:all.map(s=>s.slice(0,9))}));
  save(path.join(dir,'windows.jsonl'),windows.join('\n')+'\n');
  return {ok:true,coins:info.length,signals:all.length,longs:longs.length,windows:windows.length,months:info.reduce((a,x)=>a+x[3].length,0),failed,finishedAt:Date.now()};
-}
-
-/** The server's side: starts the child, keeps its state, hands the two files to the report once it is done. */
-export class CrashStudyJob{
- constructor({directory,script=path.join(path.dirname(new URL(import.meta.url).pathname),'scripts','crash-study.mjs'),spawn=nodeSpawn,now=Date.now,enabled=true,busy=()=>false,onDone=()=>{},log=()=>{},maxAttempts=6,heapMb=400,setPriority=(pid,p)=>os.setPriority(pid,p)}){
-  Object.assign(this,{script,spawn,now,enabled,busy,onDone,log,maxAttempts,heapMb,setPriority});
-  this.file=path.join(directory,CRASH_STUDY_FILE);this.dir=path.join(directory,CRASH_STUDY_DIR);this.child=null;this.progress=null;
-  const s=read(this.file);this.state=s?.version===CRASH_STUDY_VERSION?s:{version:CRASH_STUDY_VERSION,status:'NONE',attempts:0,result:null,error:null};
-  // Stopped with the server (an update): goes on from the coins it has, and that was no failed attempt.
-  if(this.state.status==='RUNNING'){this.state.status='INTERRUPTED';this.state.attempts=Math.max(0,this.state.attempts-1)}
- }
- #save(){try{save(this.file,JSON.stringify(this.state))}catch(e){this.log('SAVE_FAILED',e?.message)}}
- tick(){
-  const s=this.state;
-  if(!this.enabled||this.child||s.status==='DONE'||s.attempts>=this.maxAttempts||this.busy())return false;
-  s.attempts++;s.status='RUNNING';s.startedAt??=this.now();s.error=null;this.#save();fs.mkdirSync(this.dir,{recursive:true});
-  const child=this.child=this.spawn(process.execPath,[`--max-old-space-size=${this.heapMb}`,this.script,this.dir],{stdio:['ignore','pipe','pipe'],env:{PATH:process.env.PATH,HOME:process.env.HOME,NODE_ENV:'production'}});
-  try{if(child.pid)this.setPriority(child.pid,19)}catch{}
-  let buf='',err='',last=null;
-  child.stdout?.on('data',d=>{buf+=d;let i;while((i=buf.indexOf('\n'))>=0){const line=buf.slice(0,i);buf=buf.slice(i+1);try{const x=JSON.parse(line);if(x.ok!==undefined)last=x;else this.progress={...x,at:this.now()}}catch{}}});
-  child.stderr?.on('data',d=>{err=(err+d).slice(-1000)});
-  const end=code=>{
-   if(this.child!==child)return;this.child=null;this.progress=null;
-   if(code===0&&last?.ok)Object.assign(s,{status:'DONE',result:last,finishedAt:this.now()});
-   else Object.assign(s,{status:'FAILED',error:String(last?.error||err.split('\n').filter(Boolean).at(-1)||'EXIT_'+code).slice(0,200)});
-   this.log(s.status,s.error??JSON.stringify(s.result));this.#save();if(s.status==='DONE')try{this.onDone()}catch{}
-  };
-  child.on('exit',end);child.on('error',e=>{err+=String(e?.message||e);end(-1)});
-  this.log('STARTED',s.attempts);return true;
- }
- stop(){try{this.child?.kill('SIGTERM')}catch{}}
- status(){const s=this.state;return {version:s.version,enabled:this.enabled,status:this.child?'RUNNING':s.status,attempts:s.attempts,startedAt:s.startedAt??null,finishedAt:s.finishedAt??null,progress:this.progress,error:s.error??null,result:s.result??null,sentAt:s.sentAt??null}}
- /** For the report repository, until they have gone there once (sent). */
- files(){
-  if(this.state.status!=='DONE'||this.state.sentAt)return {};
-  try{return {'scalp-gate/crash-study/signals.json':fs.readFileSync(path.join(this.dir,'signals.json'),'utf8'),'scalp-gate/crash-study/windows.jsonl':fs.readFileSync(path.join(this.dir,'windows.jsonl'),'utf8')}}catch{return {}}
- }
- sent(){if(this.state.status==='DONE'&&!this.state.sentAt){this.state.sentAt=this.now();this.#save()}}
 }

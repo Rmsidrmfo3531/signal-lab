@@ -1,4 +1,4 @@
-// Child process of the server's crash study (crash_study.mjs CrashStudyJob): node scripts/crash-study.mjs <folder>.
+// The crash study (crash_study.mjs): node scripts/crash-study.mjs <folder>.
 // Public Gate.io candle files only: no keys, no account, no orders. Progress and the result go to stdout, one JSON line each.
 import {archiveReader} from '../gate_archives.mjs';
 import {runCrashStudy} from '../crash_study.mjs';
