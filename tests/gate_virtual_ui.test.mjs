@@ -208,15 +208,23 @@ test('가상 Gate 진입 실패·건너뜀: renders skip counts, symbols, Korean
 });
 
 
-test('가상 비교 has its own panel immediately after 가상 - Gate in both navigation bars',()=>{
+test('가상 비교 has its own panel immediately after 가상 - Gate with only active 추매 단계 비교 and 체결 품질 tabs',()=>{
  assert.match(html,/href="#gatepaper" class="navlink"[^]*?<\/a>\s*<a href="#gatecompare" class="navlink"/);
  assert.match(html,/mobile-bottom-nav[^]*?href="#gatepaper"[^]*?<\/a>\s*<a href="#gatecompare"/);
  const paper=html.indexOf('<section id="gatepaper"'),comparison=html.indexOf('<section id="gatecompare"');
  assert.ok(comparison>paper);
  assert.doesNotMatch(html.slice(paper,comparison),/gateUniverseComparison/);
- const compare=html.slice(comparison,html.indexOf('<section id="orderflow"'));
- assert.match(compare,/id="gateUniverseComparison"/);
- assert.match(compare,/id="gateSlotPair"/);
+ const compare=html.slice(comparison,html.indexOf('<section id="gatenet"'));
+ assert.doesNotMatch(compare,/id="gateUniverseComparison"|id="gateSlotPair"/);
+ assert.match(compare,/id="gateStrategies"/);
+ assert.match(compare,/id="gateEntryQuality"/);
  assert.doesNotMatch(compare,/<input|<form|onclick=|type="submit"/);
- assert.deepEqual(Array.from(compare.matchAll(/<button[^>]*>/g),m=>m[0].match(/type="button".*?aria-controls="(\w+)"/)?.[1]),['gateSlotPair','gateUniverseComparison','gateEntryQuality','gateStrategies']);
+ assert.deepEqual(Array.from(compare.matchAll(/<button[^>]*>/g),m=>m[0].match(/type="button".*?aria-controls="(\w+)"/)?.[1]),['gateStrategies','gateEntryQuality']);
+ // Retired paper comparison runners default to opt-in OFF in server.mjs while ladder trial stays ON.
+ const srv=readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
+ assert.match(srv,/const pairEnabled=!!gatePaper&&envOptIn\(process\.env\.GATE_SLOT_PAIR\)/);
+ assert.match(srv,/const shadowEnabled=!!gatePaper&&envOptIn\(process\.env\.GATE_UNIVERSE_SHADOW\)/);
+ assert.match(srv,/const legacyStrategyOn=envOptIn\(process\.env\.GATE_LEGACY_STRATEGY_TRIAL\)/);
+ assert.match(srv,/const sevenTrialOn=envOptIn\(process\.env\.GATE_SEVEN_TRIAL\)/);
+ assert.match(srv,/const ladderTrialOn=process\.env\.GATE_LADDER_TRIAL!=='off'/);
 });

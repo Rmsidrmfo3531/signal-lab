@@ -31,9 +31,10 @@ const usd=v=>(Number(v)>=0?'+':'−')+'$'+Math.abs(Number(v)||0).toFixed(2);
 
 export function btcFollowPaperConfig(env=process.env){
  const on=v=>!['off','false','0','no'].includes(String(v??'on').trim().toLowerCase());
+ const optIn=v=>['on','true','1','yes'].includes(String(v??'off').trim().toLowerCase());
  const n=(k,d,lo,hi)=>{const v=Number(env[k]);return env[k]!==undefined&&env[k]!==''&&Number.isFinite(v)&&v>=lo&&v<=hi?v:d};
  const alts=String(env.BTC_FOLLOW_ALTS||'').split(',').map(s=>s.trim().toUpperCase()).filter(s=>/^[A-Z0-9]{2,15}USDT$/.test(s)&&s!=='BTCUSDT');
- return {enabled:on(env.BTC_FOLLOW_PAPER),telegram:on(env.BTC_FOLLOW_PAPER_TELEGRAM),alts:alts.length?alts:[...BTC_FOLLOW_ALTS],
+ return {enabled:optIn(env.BTC_FOLLOW_PAPER),telegram:on(env.BTC_FOLLOW_PAPER_TELEGRAM),alts:alts.length?alts:[...BTC_FOLLOW_ALTS],
   maxOpen:n('BTC_FOLLOW_MAX_OPEN',BTC_FOLLOW_PAPER_RULES.maxOpen,1,10),notionalMult:n('BTC_FOLLOW_NOTIONAL_X',BTC_FOLLOW_PAPER_RULES.notionalMult,0.1,3)};
 }
 

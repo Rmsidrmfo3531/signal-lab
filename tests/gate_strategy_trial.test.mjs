@@ -314,4 +314,7 @@ test('ladder comparison: a file from before the run-long counts gets them from i
  saved.books['wide-235'].trades=saved.books['wide-235'].entries=1;fs.writeFileSync(file,JSON.stringify(saved));assert.throws(()=>new GateStrategyTrial({directory,ladder:true}),/LADDER_COUNTS/);
  const main=make(directory);main.tick(pack(T+5000));
  assert.match(strategyHTML({...main.status(),ladder:s},T+6000),/판정까지 \(모두 채우거나 60일\): 실계좌 조건 0\/60건/);
+ const cleanOnly=strategyHTML({enabled:true,ready:true,legacyRetired:true,stream:'LIVE',ladder:s,entry:null,seven:null,preparation:null},T+6000);
+ assert.match(cleanOnly,/단타 추매 단계 비교/);
+ assert.doesNotMatch(cleanOnly,/A · 간격과 숏 조건|7개 가상 전략/);
 });

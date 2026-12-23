@@ -279,8 +279,14 @@ function preparationHTML(s,now){
  <small>@ 뒤는 종목별 증거금 상한입니다. G는 KST 당일 평가손익 포함 −1%에서 신규 진입 보류, −2%에서 당일 신규 진입과 추매 정지입니다. 이탈은 신호 종가와 첫 유효 표시가격을 비교합니다. 실제 체결가는 다를 수 있습니다.</small></section>`;
 }
 export function strategyHTML(s,now=Date.now()){
+ if(!s?.enabled)return '<div class="gs-pair eq-view"><p class="empty-small">가상 전략 비교가 꺼져 있습니다.</p>'+annualHTML(s)+'</div>';
+ if(s.legacyRetired||!s.profiles||!s.books){
+  const warning=s.error?'계산이 중단되어 마지막 저장값을 표시합니다.':s.stream==='OFF'?'표시가격 구독이 꺼져 있습니다.':'';
+  const blocks=[entryHTML(s.entry,now),ladderHTML(s.ladder,now),sevenHTML(s.seven,now),preparationHTML(s.preparation,now)].filter(Boolean).join('');
+  return `<div class="gs-pair eq-view gs-strategies">${warning?'<p class="gs-warn" role="status">'+warning+'</p>':''}${blocks||'<p class="empty-small">활성화된 가상 비교 장부가 없습니다.</p>'}</div>`;
+ }
  const annual=annualHTML(s);
- if(!s?.ready)return '<div class="gs-pair eq-view"><p class="empty-small">'+(!s.enabled?'가상 전략 비교가 꺼져 있습니다.':s.error?'장부를 열지 못했습니다. 기존 기록을 보존합니다.':'가상 장부 시작 환율을 기다립니다.')+'</p>'+annual+'</div>';
+ if(!s.ready)return '<div class="gs-pair eq-view"><p class="empty-small">'+(s.error?'장부를 열지 못했습니다. 기존 기록을 보존합니다.':'가상 장부 시작 환율을 기다립니다.')+'</p>'+annual+'</div>';
  const {books,profiles,fx}=s,ids=Object.keys(profiles);
  const title=id=>esc(profiles[id].label);
  const warning=s.error?'계산이 중단되어 마지막 저장값을 표시합니다.':now-s.asOf>30000?'장부 갱신이 지연되고 있습니다.':
@@ -330,15 +336,16 @@ export function strategyHTML(s,now=Date.now()){
 
 export function bindSlotPair(universe,syncUniverse){
  const root=document.getElementById('gateSlotPair'),tab=document.getElementById('gateSlotTab'),old=document.getElementById('gateUniverseTab');
- if(!root||!tab||!old)return;
  const strategies=document.getElementById('gateStrategies'),strategiesTab=document.getElementById('gateStrategiesTab');
  const quality=document.getElementById('gateEntryQuality'),qualityTab=document.getElementById('gateQualityTab');
+ if(!root&&!strategies&&!quality)return;
  let active;
- const visible=()=>(!root.hidden||quality?.hidden===false||strategies?.hidden===false)&&location.hash==='#gatecompare'&&!document.hidden;
+ const visible=()=>((root&&!root.hidden)||quality?.hidden===false||strategies?.hidden===false)&&location.hash==='#gatecompare'&&!document.hidden;
  async function refresh(){
   if(!visible()||active)return;
   const showQuality=quality?.hidden===false,showStrategies=strategies?.hidden===false;
   const target=showStrategies?strategies:showQuality?quality:root;
+  if(!target)return;
   const request=new AbortController();active=request;
   const timer=setTimeout(()=>request.abort(),8000);
   try{
@@ -361,16 +368,16 @@ export function bindSlotPair(universe,syncUniverse){
  }
  function sync(){if(visible())void refresh();else{active?.abort();active=null}}
  function select(view){
-  if(view===quality&&!quality)return;
+  if(!view)return;
   active?.abort();active=null;
   for(const [panel,button] of [[root,tab],[universe,old],[quality,qualityTab],[strategies,strategiesTab]]){
    if(!panel||!button)continue;
    panel.hidden=panel!==view;button.setAttribute('aria-pressed',String(panel===view));
   }
-  syncUniverse(view===quality,view===strategies);sync();
+  syncUniverse?.(view===quality,view===strategies);sync();
  }
- tab.addEventListener('click',()=>select(root));
- old.addEventListener('click',()=>select(universe));
+ tab?.addEventListener('click',()=>select(root));
+ old?.addEventListener('click',()=>select(universe));
  strategiesTab?.addEventListener('click',()=>select(strategies));
  qualityTab?.addEventListener('click',()=>select(quality));
  document.addEventListener('visibilitychange',sync);

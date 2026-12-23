@@ -1530,9 +1530,9 @@ if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
   },{periodMs:60000,offsetMs:1500,enabled:ALIGNED_SCHEDULE});
  }
 }
-// Separate forward comparison. Copy only the paper signal feed and public market inputs.
-// Its websocket, checkpoints and add observations do not change the original account.
-const pairEnabled=!!gatePaper&&process.env.GATE_SLOT_PAIR!=='off';
+// Separate forward comparison. Retired by default (opt-in: GATE_SLOT_PAIR=on); saved history stays on disk.
+const envOptIn=v=>['on','true','1','yes'].includes(String(v??'off').trim().toLowerCase());
+const pairEnabled=!!gatePaper&&envOptIn(process.env.GATE_SLOT_PAIR);
 let gateSlotPair=null,pairError=null,pairStream=null;
 function slotPairSnapshot(){
  if(!pairEnabled)return {enabled:false};
@@ -1580,31 +1580,39 @@ if(pairEnabled){
  }catch(e){pairError='INIT_FAILED';console.warn('[GATE_PAIR] init',e.message)}
 }
 
-// Read-only strategy comparison. Use the latest completed scan immediately rather than
-// waiting for the full paper replay. No account balance, order hooks or Telegram output.
-const strategyEnabled=!!gatePaper&&process.env.GATE_STRATEGY_TRIAL!=='off';
+// Read-only strategy comparison. Retired trials (legacy 5-book A/B/C, entry, preparation, seven) default to OFF
+// (opt-in via GATE_LEGACY_STRATEGY_TRIAL / GATE_ENTRY_TRIAL / GATE_PREPARATION_TRIAL / GATE_SEVEN_TRIAL=on),
+// while the active ladder shape comparison (GATE_LADDER_TRIAL) stays ON by default.
+const legacyStrategyOn=envOptIn(process.env.GATE_LEGACY_STRATEGY_TRIAL);
+const entryTrialOn=envOptIn(process.env.GATE_ENTRY_TRIAL);
+const prepTrialOn=envOptIn(process.env.GATE_PREPARATION_TRIAL);
+const sevenTrialOn=envOptIn(process.env.GATE_SEVEN_TRIAL);
+const ladderTrialOn=process.env.GATE_LADDER_TRIAL!=='off';
+const strategyEnabled=!!gatePaper&&process.env.GATE_STRATEGY_TRIAL!=='off'&&(legacyStrategyOn||entryTrialOn||prepTrialOn||sevenTrialOn||ladderTrialOn);
 let sevenTrial=null,sevenFeed=null,sevenError=null;
 let entryTrial=null,entryTrialError=null; // 단타 진입 조건 개선 비교
 let ladderTrial=null,ladderTrialError=null; // 단타 추매 단계 비교
 let prepTrial=null,prepError=null,strategyTrial=null,strategyStream=null,strategyError=null,strategySourceAt=null;
 function strategySnapshot(){
  if(!strategyEnabled)return {enabled:false};
- return {...(strategyTrial?.status()??{enabled:true,ready:false}),stream:strategyStream?.state??'OFF',
+ const ladderStatus=ladderTrial?{...ladderTrial.status(),error:ladderTrialError}:ladderTrialError?{error:ladderTrialError}:null;
+ const base=strategyTrial?strategyTrial.status():{enabled:true,ready:Boolean(ladderStatus?.ready),legacyRetired:true,asOf:ladderStatus?.asOf??null,stale:ladderStatus?.stale??[]};
+ return {...base,stream:strategyStream?.state??'OFF',
   seven:sevenFeed?{...sevenTrial.status(gateEntryReport().actual?.recent),sampling:sevenFeed.stats,error:sevenError}:sevenError?{error:sevenError}:null,
   entry:entryTrial?{...entryTrial.status(),error:entryTrialError}:entryTrialError?{error:entryTrialError}:null,
-  ladder:ladderTrial?{...ladderTrial.status(),error:ladderTrialError}:ladderTrialError?{error:ladderTrialError}:null,
+  ladder:ladderStatus,
   preparation:prepTrial?{...prepTrial.status(),error:prepError}:prepError?{error:prepError}:null,
   sourceAt:strategySourceAt,error:strategyError};
 }
 if(strategyEnabled){
  try{
-  strategyTrial=new GateStrategyTrial({directory:storage.dir});
-  if(process.env.GATE_ENTRY_TRIAL!=='off')try{entryTrial=new GateStrategyTrial({directory:storage.dir,entry:true})}catch{entryTrialError='INIT_FAILED'}
-  if(process.env.GATE_LADDER_TRIAL!=='off')try{ladderTrial=new GateStrategyTrial({directory:storage.dir,ladder:true})}catch{ladderTrialError='INIT_FAILED'}
-  if(process.env.GATE_PREPARATION_TRIAL!=='off'){
+  if(legacyStrategyOn)strategyTrial=new GateStrategyTrial({directory:storage.dir});
+  if(entryTrialOn)try{entryTrial=new GateStrategyTrial({directory:storage.dir,entry:true})}catch{entryTrialError='INIT_FAILED'}
+  if(ladderTrialOn)try{ladderTrial=new GateStrategyTrial({directory:storage.dir,ladder:true})}catch{ladderTrialError='INIT_FAILED'}
+  if(prepTrialOn){
    try{prepTrial=new GateStrategyTrial({directory:storage.dir,preparation:true})}catch{prepError='INIT_FAILED'}
   }
-  if(process.env.GATE_SEVEN_TRIAL!=='off')try{
+  if(sevenTrialOn)try{
    const pub=new GateMarketData({minIntervalMs:150,maxInFlight:2,timeoutMs:2400,bookCacheMs:0});
    sevenTrial=new GateStrategyTrial({directory:storage.dir,seven:true});
    sevenFeed=new SevenFeed({trial:sevenTrial,readHours:s=>pub.klines(s,'1h',18),
@@ -1647,7 +1655,7 @@ if(strategyEnabled){
     }
     const marks=new Map(),rates=new Map();
     if(strategyStream.openedAt)for(const [k,v] of strategyStream.marks)marks.set(k.replace(/_USDT$/,'USDT'),{mark:v.mark,at:v.at});
-    for(const s of new Set([...strategyTrial.watched(),...(prepTrial?.watched()??[]),...(entryTrial?.watched()??[]),...(ladderTrial?.watched()??[])]))rates.set(s,readAdds.market.rawContracts?.get(s)?.taker_fee_rate);
+    for(const s of new Set([...(strategyTrial?.watched()??[]),...(prepTrial?.watched()??[]),...(entryTrial?.watched()??[]),...(ladderTrial?.watched()??[])]))rates.set(s,readAdds.market.rawContracts?.get(s)?.taker_fee_rate);
     const signals=latest.concat(source.signals.filter(x=>x.at>=now-300000));
     const log={...readAdds.state.addLog};
     for(const [k,e] of Object.entries(source.addLog??{})){
@@ -1657,17 +1665,17 @@ if(strategyEnabled){
     }
     const input={now,config:SCALP_GATE_EXEC,fx:source.fxLive?.rate??source.fx?.rate,marks,rates,
      signals,bars:gatePaper.bars??new Map(),addLog:readAdds.addInputs?log:null};
-    strategyTrial.tick(input);
+    if(strategyTrial)strategyTrial.tick(input);
     if(entryTrial)try{entryTrial.tick(input);entryTrialError=null}catch{entryTrialError='CHECK_FAILED'}
     if(ladderTrial)try{ladderTrial.tick(input);ladderTrialError=null}catch{ladderTrialError='CHECK_FAILED'}
     if(prepTrial)try{prepTrial.tick(input);prepError=null}catch{prepError='CHECK_FAILED'}
     if(sevenFeed)try{void sevenFeed.tick(input);sevenError=null}catch{sevenError='CHECK_FAILED'}
-    const watch=[...new Set([...strategyTrial.watched(),...(prepTrial?.watched()??[]),...(entryTrial?.watched()??[]),...(ladderTrial?.watched()??[]),...(sevenTrial?.watched()??[])])];
+    const watch=[...new Set([...(strategyTrial?.watched()??[]),...(prepTrial?.watched()??[]),...(entryTrial?.watched()??[]),...(ladderTrial?.watched()??[]),...(sevenTrial?.watched()??[])])];
     if(watch.length||strategyStream.contracts.size)strategyStream.setContracts(watch);
     strategyError=null;
     if(!readAdds.gathering&&readAdds.addInputs){
      const held=new Map(),distance=p=>Math.abs(1-p.currentPrice/p.nextAddPrice);
-     for(const p of [...strategyTrial.positions(),...(prepTrial?.positions()??[]),...(entryTrial?.positions()??[]),...(ladderTrial?.positions()??[]),...(sevenTrial?.positions()??[])]){
+     for(const p of [...(strategyTrial?.positions()??[]),...(prepTrial?.positions()??[]),...(entryTrial?.positions()??[]),...(ladderTrial?.positions()??[]),...(sevenTrial?.positions()??[])]){
       if(p.runner||!p.nextAddPrice)continue;
       const k=p.symbol+'|'+p.direction;
       if(!held.has(k)||distance(p)<distance(held.get(k)))held.set(k,p);
@@ -1684,7 +1692,7 @@ if(strategyEnabled){
 }
 
 let gateUniverseShadow=null,shadowError=null;
-const shadowEnabled=!!gatePaper&&['on','true','1','yes'].includes(String(process.env.GATE_UNIVERSE_SHADOW??'on').trim().toLowerCase());
+const shadowEnabled=!!gatePaper&&envOptIn(process.env.GATE_UNIVERSE_SHADOW);
 function shadowSnapshot(historyBook=null){
  if(!shadowEnabled)return {ok:false,enabled:false,reason:'SHADOW_DISABLED'};
  if(!gateUniverseShadow)return {ok:false,enabled:true,reason:shadowError||'STARTING'};
