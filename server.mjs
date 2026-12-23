@@ -526,7 +526,7 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    directory:storage.dir,log:(...a)=>console.log('[SCALP:GATE]',...a),
    // Every event to the trade Telegram (real account).
    // OPENED also marks "a position seen" for 포지션 모두 종료, so a scalp closed before the next ~5 s read is still told.
-   onEvent:ev=>{if(ev?.type==='OPENED'){try{gateTickerStream?.setContracts([...(lastGateRows||[]).map(r=>r?.venueSymbol||r?.symbol),...scalpGateExec.heldSymbols()])}catch{}if(SCALP_GATE_EXEC.mode==='LIVE'&&ev.symbol)checkGateAllClosed([{symbol:ev.symbol,direction:ev.direction}],{now:Number(ev.at)||Date.now(),readAt:Number(ev.at)||Date.now()})}if(GATE_CLOSE_EVENTS.has(ev?.type))gateDailyPnl?.afterClose(Date.now());const t=scalpEventText(ev);if(t)void sendTradeTelegram(`[Gate.io] ${t}`)},
+   onEvent:ev=>{if(ev?.type==='OPENED'){try{gateTickerStream?.setContracts([...(lastGateRows||[]).map(r=>r?.venueSymbol||r?.symbol),...scalpGateExec.heldSymbols()])}catch{}if(SCALP_GATE_EXEC.mode==='LIVE'&&ev.symbol)checkGateAllClosed([{symbol:ev.symbol,direction:ev.direction}],{now:Number(ev.at)||Date.now(),readAt:Number(ev.at)||Date.now()})}if(GATE_CLOSE_EVENTS.has(ev?.type))gateDailyPnl?.afterClose(Date.now());const t=scalpEventText(ev);if(t)void sendTradeTelegram(`[Gate.io] ${t}`,TELEGRAM_PRIORITY.TRADE)},
    ...gateScalpKlineHooks(),
    budget:null});
   if(process.env.GATE_PAPER!=='off'){
@@ -632,10 +632,12 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
     if(gateManualBusy)return;gateManualBusy=true;
     try{
      if(Date.now()-gatePositionsReadAt>=4000)await readGatePositions();
-     if(gateManualLedger.hasPending()&&Date.now()-gateManualSettleAt>=15000){gateManualSettleAt=Date.now();await gateManualLedger.settle()}
      gateManualLastError=null;
     }catch(e){const code=e?.code||e?.message;if(code!==gateManualLastError)console.warn('[GATE_MANUAL] position read',code);gateManualLastError=code}
     finally{gateManualBusy=false}
+    // Settling a manual close reads Gate.io's account book and can take a while: it no longer holds up the ~5 s position read
+    // (Sung 2026-12-23 "매매에 관한 알림은 빠르게"). settle() runs one at a time on its own.
+    if(gateManualLedger.hasPending()&&Date.now()-gateManualSettleAt>=15000){gateManualSettleAt=Date.now();void Promise.resolve().then(()=>gateManualLedger.settle()).catch(e=>console.warn('[GATE_MANUAL] settle',e?.message))}
    },5000).unref?.();
   }
  }else{
@@ -802,6 +804,13 @@ function haltAllTrading(reason='MANUAL'){
   if(at!=null)gateSummaryLast={at,sentAt:Date.now(),source,rows:positions.length,liveMarks:live,readAt:v.readAt??null,restMarksAt:v.restAt||null};
   return positions;
  };
+ // The newest successful position read wins (Sung 2026-12-23 12:15 KST "진작에 매매 끝났는데 알림이 오고 … 매매에 관한 알림은
+ // 빠르게"): the ~5 s reader may have seen a close after the slot's own read, and a position closed by hand must not stay in
+ // the summary. Display only.
+ const newestGateSummaryValue=value=>{
+  try{const c=gateLive?.lastPositions?.();if(c?.rows&&Number.isFinite(c.at)&&c.at>(Number(value?.readAt)||0))return {...value,rows:c.rows,readAt:c.at}}catch{}
+  return value;
+ };
  const gateSummaryJob={
   // Figures as the Gate.io app shows them (user 2026-12-12 "서로 안맞는데 너무?"): ROI on the margin Gate.io states
   // (gateSummaryFigures), unrealized profit from the mark price at the moment of the send (gateSummaryAt).
@@ -816,6 +825,7 @@ function haltAllTrading(reason='MANUAL'){
    if(gateSummaryBusy||!accountAlerts)return;
    gateSummaryBusy=true;
    let flatPositions=null;
+   value=newestGateSummaryValue(value);
    try{
     const positions=gateSummaryAt(value,{at,source});
     flatPositions=positions;
