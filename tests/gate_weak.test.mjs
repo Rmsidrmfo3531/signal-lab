@@ -192,6 +192,11 @@ test('turned on while it rests: what that means is said in plain words, once, al
  for(let i=0;i<3;i++)await go(x,T0+i*BAR+L);assert.equal(v.sent.length,0);const s=x.r.status();assert.equal(s.resting,true);near(s.restPct,5,1e-3);assert.equal(s.restUntil,T0+10*BAR);
  const told=x.said.filter(t=>t.includes('쉬는 중'));assert.equal(told.length,1);for(const w of ['비트코인이 4시간 만에 5.0% 올라','새로 잡지 않습니다','포지션은 지금 없습니다','하실 일은 없습니다'])assert.ok(told[0].includes(w),w);
  const page=weakLiveHTML(s);assert.ok(page.includes('4시간 만에 5.0% 올라')&&page.includes('고장 아님'));assert.ok(weakLiveHTML({...s,restPct:null}).includes('4시간 만에 크게 올라'));
+ // off and on again (another size) meanwhile: it says when it really starts
+ const {weakAskText}=await import('../public/gate_weak_ui.js');await x.r.disarm();const off=x.r.status();assert.ok(weakLiveHTML(off).includes('쉬는 기간이 끝나는'));assert.ok(weakAskText('arm',off).includes('쉬는 중입니다')&&!weakAskText('arm',off).includes('다음 4시간봉에'));
+ x.said.length=0;await x.r.arm({scale:.25,confirm:'GATE_WEAK_ARM'});assert.ok(x.said.at(-1).includes('쉬는 중입니다. 12/12 01:00에 첫 점검'),x.said.at(-1));assert.equal(x.r.status().nextAt,T0+10*BAR);
+ await go(x,T0+3*BAR+L);assert.equal(v.sent.length,0);await go(x,T0+10*BAR+L);assert.equal(shorts(v).length,10);
+ assert.ok(weakAskText('arm',{...off,resting:false}).includes('다음 4시간봉에 첫 점검'));
 });
 
 test('coins with anything else on them are passed over; the other runner gets time to take its orders down',async()=>{
