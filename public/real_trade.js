@@ -200,7 +200,7 @@ export function realTradePanelHTML(st){
   :`<div class="rt-chart-hint">💡 차트에서 원하는 가격을 클릭하면 지정가·TP·SL 설정 또는 바로 롱/숏 지정가 주문을 넣을 수 있습니다. (휠: 확대/축소 · 드래그: 이동)</div>`;
 
  const posPills=symPositions.length
-  ?`<div class="rt-chart-posbar">${symPositions.map(p=>`<span class="rt-pos-pill ${p.direction==='LONG'?'is-long':'is-short'}">${p.origin==='copy'?'[카피] ':p.origin==='scalp'?'[단타] ':p.origin==='net'?'[급락 그물] ':'[수동] '}${p.direction==='LONG'?'롱':'숏'} 진입 <b>${fmtPx(p.avg)}</b> · 수량 ${fmtQty(p.size)} · <b class="${Number(p.unrealized)>=0?'paper-profit':'paper-loss'}">${fin(p.unrealized)?`${Number(p.unrealized)>=0?'+':'-'}$${Math.abs(Number(p.unrealized)).toFixed(2)}`:'—'} (${fmtPct(p.roePct)})</b></span>`).join('')}</div>`
+  ?`<div class="rt-chart-posbar">${symPositions.map(p=>`<span class="rt-pos-pill ${p.direction==='LONG'?'is-long':'is-short'}">${p.origin==='copy'?'[카피] ':p.origin==='scalp'?'[단타] ':p.origin==='net'?'[급락 그물] ':p.origin==='weak'?'[처진 알트 숏] ':'[수동] '}${p.direction==='LONG'?'롱':'숏'} 진입 <b>${fmtPx(p.avg)}</b> · 수량 ${fmtQty(p.size)} · <b class="${Number(p.unrealized)>=0?'paper-profit':'paper-loss'}">${fin(p.unrealized)?`${Number(p.unrealized)>=0?'+':'-'}$${Math.abs(Number(p.unrealized)).toFixed(2)}`:'—'} (${fmtPct(p.roePct)})</b></span>`).join('')}</div>`
   :'';
 
  return `<details class="rt-fold"${st.open?' open':''}>

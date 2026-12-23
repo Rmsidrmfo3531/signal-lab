@@ -34,7 +34,7 @@ const SETTLED=new Set(['EXCHANGE']);
 export class GateManualLedger{
  /** incomeRows(since, now) -> account-book rows in the BingX income shape ({symbol, incomeType, income, time});
   * scalpRecords() -> the Gate scalp's open and closed trades ({symbol, openedAt, closedAt});
-  * netRecords() -> the 급락 그물 trades, open and closed: a manual trade that overlaps one is only an estimate.
+  * netRecords() -> the 급락 그물 and 처진 알트 숏 trades, open and closed: a manual trade that overlaps one is only an estimate.
   * scalpReserved() -> Map symbol -> direction of the entries the Gate scalp is checking right now (scalp_executor
   * reservedDirections). A row the position read tags 'scalp' only counts as the scalp's when the scalp holds that coin
   * and side, or, for a coin and side with no manual record yet, is entering it: a reservation alone (the scalp looking at a
@@ -71,7 +71,7 @@ export class GateManualLedger{
  }
  #event(type,detail={}){this.store.events.push({type,at:this.now(),...detail});this.log(`[GATE_MANUAL] ${type} ${detail.symbol||''}`.trim())}
  #scalpList(){try{const l=this.scalpRecords();return Array.isArray(l)?l.filter(Boolean):[]}catch{return []}}
- /** The 급락 그물 trades (gate_net_live.mjs records): {id, symbol, openedAt, closedAt}. */
+ /** The trades of 급락 그물 and 처진 알트 숏 (records() of each): {id, symbol, openedAt, closedAt}. */
  #netList(){try{const l=this.netRecords();return Array.isArray(l)?l.filter(Boolean):[]}catch{return []}}
  /** Keys (symbol|direction) the scalp holds now: its open records. */
  #scalpOpenKeys(){const k=new Set();for(const c of this.#scalpList())if(c.closedAt==null&&c.symbol&&c.direction){k.add(keyOf(c.symbol,c.direction));if(c.venueSymbol)k.add(keyOf(c.venueSymbol,c.direction))}return k}
@@ -85,8 +85,8 @@ export class GateManualLedger{
   const manual=new Map(),scalp=new Set(),held=this.#scalpOpenKeys(),reserved=this.#reserved();
   for(const r of rows){
    if(!r?.symbol||!['LONG','SHORT'].includes(r.direction)||!(num(r.size)>0))continue;
-   // 급락 그물 keeps its own record (gate_net_live.mjs).
-   if(r.origin==='net')continue;
+   // 급락 그물 and 처진 알트 숏 keep their own records (gate_net_live.mjs, gate_weak_live.mjs).
+   if(r.origin==='net'||r.origin==='weak')continue;
    const key=keyOf(r.symbol,r.direction);
    if(r.origin==='scalp'){
     const entering=!this.store.positions[key]&&[r.symbol,r.venueSymbol].some(sym=>sym&&reserved.get(sym)===r.direction);
@@ -174,7 +174,8 @@ export class GateManualLedger{
   const live=(a0,a1,b0,b1)=>a0<=b1&&b0<=a1;
   if(x.mergedIntoScalp)return 'MIXED_WITH_SCALP';
   if(this.#scalpList().some(c=>c.symbol===x.symbol&&num(c.openedAt)!=null&&live(c.openedAt,num(c.closedAt)??Infinity,start,x.closedAt)))return 'MIXED_WITH_SCALP';
-  if(this.#netList().some(c=>c.symbol===x.symbol&&num(c.openedAt)!=null&&live(c.openedAt,num(c.closedAt)??Infinity,start,x.closedAt)))return 'MIXED_WITH_NET';
+  const other=this.#netList().find(c=>c.symbol===x.symbol&&num(c.openedAt)!=null&&live(c.openedAt,num(c.closedAt)??Infinity,start,x.closedAt));
+  if(other)return other.origin==='weak'?'MIXED_WITH_WEAK':'MIXED_WITH_NET';
   if([...this.store.closed,...Object.values(this.store.positions)].some(m=>m!==x&&m.id!==x.id&&m.symbol===x.symbol&&live(m.openedAt,m.closedAt??Infinity,x.openedAt,x.closedAt)))return 'MIXED_WITH_MANUAL';
   return null;
  }

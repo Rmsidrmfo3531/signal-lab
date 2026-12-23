@@ -216,7 +216,19 @@ export class GateTradeClient{
  placeTrigger(order){return this.request('POST','/futures/usdt/price_orders',{body:order})}
  getTrigger(id){return this.request('GET','/futures/usdt/price_orders/'+encodeURIComponent(id))}
  cancelTrigger(id){return this.request('DELETE','/futures/usdt/price_orders/'+encodeURIComponent(id))}
- openTriggers(contract){return this.request('GET','/futures/usdt/price_orders',{query:{...(contract?{contract}:{}),status:'open'}})}
+ /** Every open price order, 100 a page as well. */
+ async openTriggers(contract){
+  const query={...(contract?{contract}:{}),status:'open'},out=[],seen=new Set();
+  for(let page=0;page<20;page++){
+   const rows=await this.request('GET','/futures/usdt/price_orders',{query:page?{...query,limit:'100',offset:String(page*100)}:query});
+   if(!Array.isArray(rows))return page?Promise.reject(new VenueHttpError('GATE_OPEN_TRIGGERS_UNREADABLE')):rows;
+   for(const o of rows){const key=o?.id==null?null:String(o.id_string??o.id);if(key===null||!seen.has(key)){out.push(o);if(key!==null)seen.add(key)}}
+   if(rows.length<100)return out;
+  }
+  throw new VenueHttpError('GATE_OPEN_TRIGGERS_PAGES');
+ }
+ /** Price orders of one coin that are over: gone off, cancelled, failed or expired (up to a hundred). */
+ finishedTriggers(contract){return this.request('GET','/futures/usdt/price_orders',{query:{contract,status:'finished',limit:'100'}})}
  accountBook(query={}){return this.request('GET','/futures/usdt/account_book',{query})}
 }
 
