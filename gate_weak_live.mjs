@@ -91,7 +91,7 @@ export class GateWeakLive{
   if(drainOnly){this.state.armed=false;if(this.#holding())this.state.flatten=true}
   this.queue=Promise.resolve();this.busy=false;this.reserved=new Set();this.sending=new Set();this.marks=new Map();this.stops=0;
   this.guardAt=0;this.stopsAt=0;this.fundsAt=0;this.askedAt=-Infinity;this.retryAt=0;this.lateSaidAt=-Infinity;this.saveSaidAt=-Infinity;
-  this.lastError=null;this.saveError=null;this.accountError=null;this.funds=null;this.halting=false;this.lossReads=0;this.rest=null;this.seen=null;this.since={};this.strayAt=0;this.fails={bar:null,n:0};this.shared=new Set();this.handed=[];this.reads=new Map();this.clockTold=false;
+  this.lastError=null;this.saveError=null;this.accountError=null;this.funds=null;this.halting=false;this.lossReads=0;this.rest=null;this.seen=null;this.since={};this.strayAt=0;this.fails={bar:null,n:0};this.shared=new Set();this.handed=[];this.reads=new Map();this.clockTold=false;this.stopLife=null;
  }
  /** Whether the file of a runner still has something on the venue: true, false, or null when it cannot be read. */
  static leftover(directory,fileName=WEAK_LIVE_FILE){
@@ -180,6 +180,7 @@ export class GateWeakLive{
   try{await this.disarm('FLATTEN')}catch(e){failed=e}
   return this.#alone(async()=>{
    try{await this.#closeAll('FLATTEN')}catch(e){failed??=e}
+   if(this.state.orphans.length)try{await this.#sweepStops()}catch{}
    if(failed||this.state.lanes.length||this.state.hedge?.qty>0)throw err('WEAK_FLATTEN_PARTIAL',`아직 정리하지 못한 것이 있습니다${failed?` (${labelOf(failed)})`:''}. 몇 초마다 자동으로 다시 시도합니다`,502);
    return this.status();
   });
@@ -387,6 +388,27 @@ export class GateWeakLive{
   }catch(e){bad??=e}
   this.#save();
   if(bad)throw bad;
+ }
+ /** Gate takes a price order down once it is past its time (trigger.expiration, seconds). Which time one gets that was sent without it is not
+  * documented: what Gate has for it is read from the order itself, and it is laid anew at half of that. So also with the server gone a
+  * short keeps its stop for that long at least. */
+ #aged(t){
+  const life=num(t.trigger?.expiration)??0,at=num(t.create_time)??0,born=at>1e11?at:at*1000;
+  this.stopLife=life>0?life:0;
+  return life>0&&born>0&&this.now()-born>=life*500;
+ }
+ /** The new stop first, then the old one is taken down (#sweepStops); where the new one is refused the old one stays. With somebody else's
+  * short in the same position the two together would buy more than its own: there the old one goes first. */
+ async #renew(l){
+  const s=this.state,id=l.stopId,qty=l.stopQty;
+  try{
+   if(l.mixed){await this.trade.cancelTrigger(id);l.stopId=null;l.stopQty=0;this.#save()}else this.#dropStop(l);
+   await this.#protect(l);this.#event('STOP_RENEWED',{symbol:l.symbol});
+  }catch(e){
+   if(!l.mixed&&!l.stopId){s.orphans=s.orphans.filter(o=>o.id!==id);l.stopId=id;l.stopQty=qty}
+   // Looked at again with the next read of the positions, not a minute later.
+   this.stopsAt=0;this.#save();throw e;
+  }
  }
  #dropStop(l){if(l.stopId){this.state.orphans.push({id:l.stopId,contract:l.contract,lane:l.id,at:this.now()});l.stopId=null;l.stopQty=0}}
  /** Stops that no longer belong to a position are taken off the venue. Until the venue says one is gone its coin stays taken
@@ -895,7 +917,7 @@ export class GateWeakLive{
  async #checkStops(){
   const list=await this.trade.openTriggers();
   if(!Array.isArray(list))throw err('GATE_TRIGGERS_UNREADABLE','조건 주문을 읽지 못했습니다');
-  const open=new Set(list.map(idOf));let bad=null;
+  const open=new Map(list.map(t=>[idOf(t),t]));let bad=null;
   for(const l of [...this.state.lanes])try{
    if(!(this.#left(l)>1e-9))continue;
    if(this.state.sent.some(r=>r.lane===l.id)){if(!l.stopId)this.stopsAt=0;continue}
@@ -903,8 +925,10 @@ export class GateWeakLive{
    // Being closed, and that keeps failing: until it goes through it has a stop like any other.
    if(l.closing){if(l.fails>0&&!l.stopId&&!reached){await this.#protect(l,list);this.#event('STOP_LAID_AGAIN',{symbol:l.symbol})}continue}
    if(l.stopId&&l.stopQty===this.#left(l)){
+    const t=open.get(l.stopId);
+    if(t){if(this.#aged(t)&&!reached)await this.#renew(l);continue}
     // Not on the list: it went off, is there all the same, or has been taken down.
-    if(open.has(l.stopId)||await this.#stopped(l)!=='NONE')continue;
+    if(await this.#stopped(l)!=='NONE')continue;
    }else this.#dropStop(l);
    // The price is there already: it is closed from here (#guard), Gate takes no stop below the price.
    if(reached)continue;
@@ -1004,6 +1028,6 @@ export class GateWeakLive{
    stop:s.stop,flattening:s.flatten,limitUSD:r4(this.#limit()),sinceArmUSD:s.armedAt?r4(s.realizedSinceArm+open-(s.openAtArm||0)):null,realizedSinceArm:s.realizedSinceArm,
    resting:Boolean(s.restUntil>now),restUntil:s.restUntil,nextAt:next,look:s.look,positions,hedge,shortUSD:sum(positions,p=>p.notionalUSD),openNetUSD:open,unrealizedUSD:r4(sum(positions,p=>p.unrealized)+(hedge?.unrealized??0)),
    stats:{trades:t.trades,wins:t.wins,winPct:t.trades?100*t.wins/t.trades:null,shortNet:r4(t.shortNet),btcNet:r4(t.btcNet),net:r4(t.shortNet+t.btcNet),fees:r4(t.fees),funding:r4(t.funding),profitFactor:t.loss>0?t.gain/t.loss:null},
-   days:s.days,closed:s.closed.slice(-recent).reverse(),events:s.events.slice(-30).reverse(),unconfirmed:s.sent.length,error:this.lastError??(this.fails.bar===bar&&s.lastBar!==bar?this.fails.error?.code??null:null)??(this.saveError?'SAVE_FAILED':null),accountError:this.accountError};
+   stopLifeSec:this.stopLife,days:s.days,closed:s.closed.slice(-recent).reverse(),events:s.events.slice(-30).reverse(),unconfirmed:s.sent.length,error:this.lastError??(this.fails.bar===bar&&s.lastBar!==bar?this.fails.error?.code??null:null)??(this.saveError?'SAVE_FAILED':null),accountError:this.accountError};
  }
 }

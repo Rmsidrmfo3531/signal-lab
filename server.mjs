@@ -3269,7 +3269,7 @@ const server=http.createServer(async(req,res)=>{
   if(pathname==='/api/scalp/gate/disarm'&&req.method==='POST'){
    return response(res,200,scalpGateExec?scalpGateExec.disarm():{mode:SCALP_GATE_EXEC.mode,armed:false});
   }
-  if(pathname==='/api/trading/halt-all'&&req.method==='POST'){const resHalt=haltAllTrading('MANUAL_UI');void sendTradeTelegram('⛔ 전체 자동매매 정지 (수동 버튼)\n단타 · 급락 그물 · 수동 주문 패널이 모두 꺼졌습니다. 보유 포지션은 그대로입니다.');return response(res,200,resHalt);}
+  if(pathname==='/api/trading/halt-all'&&req.method==='POST'){const resHalt=haltAllTrading('MANUAL_UI');void sendTradeTelegram('⛔ 전체 자동매매 정지 (수동 버튼)\n단타 · 급락 그물 · 처진 알트 숏 · 수동 주문 패널이 모두 꺼졌습니다. 보유 포지션은 그대로입니다.');return response(res,200,resHalt);}
   if(pathname==='/api/account/alerts'&&req.method==='GET'){
    if(!accountAlerts)return response(res,404,{error:'ACCOUNT_ALERTS_UNAVAILABLE'});
    return response(res,200,{alerts:accountAlerts.status()});
