@@ -678,3 +678,33 @@ test('cross margin on one side of the coin only does not count as cross margin',
  await assert.rejects(x.r.arm({scale:1,confirm:'GATE_WEAK_ARM'}),{code:'WEAK_BTC_MODE'});
  v.pos.clear();await start(x);assert.ok(v.log.some(t=>t.startsWith('lev '+top10[0]+'_USDT')),'set for both sides where nothing is open');
 });
+test('a stop is laid anew at half of the time Gate gives it, the new one before the old one goes; without a time it stays',async()=>{
+ for(const life of [86_400,0,null]){
+  const v=venue(),x=runner(v),lay=v.trade.placeTrigger;v.trade.placeTrigger=async b=>{assert.equal('expiration' in b.trigger,false);const r=await lay(b),t=v.triggers.get(r.id);if(life!==null)t.trigger.expiration=life;return r};
+  let least=99;const cancel=v.trade.cancelTrigger;v.trade.cancelTrigger=async id=>{const r=await cancel(id);least=Math.min(least,stops(v).length);return r};
+  await start(x);const first=new Set(stops(v).map(t=>t.id));await wait(x,3,61_000);assert.equal(x.r.status().stopLifeSec,life?86_400:0);
+  await go(x,T0+11*3_600_000);await wait(x,2,61_000);assert.ok(stops(v).every(t=>first.has(t.id)),'not before half of it');
+  await go(x,T0+13*3_600_000);await wait(x,3,61_000);assert.equal(stops(v).length,10);assert.equal(x.r.state.orphans.length,0);
+  assert.equal(stops(v).filter(t=>first.has(t.id)).length,life?0:10);if(life){assert.equal(least,10,'never one short less with a stop');assert.equal(x.r.status().events.filter(e=>e.type==='STOP_RENEWED').length,10)}
+  for(const l of x.r.state.lanes)assert.equal(stops(v).filter(t=>t.initial.contract===l.contract&&t.initial.size===l.qty&&t.id===l.stopId).length,1);
+ }
+});
+test('a stop is laid anew with a short by hand in the same position: never two of them at once, which would buy that one too',async()=>{
+ const v=venue(),x=runner(v),lay=v.trade.placeTrigger;let most=0;v.trade.placeTrigger=async b=>{const r=await lay(b);v.triggers.get(r.id).trigger.expiration=86_400;most=Math.max(most,stops(v).filter(t=>t.initial.contract===b.initial.contract).length);return r};
+ await start(x);const l=x.r.state.lanes[4],c=l.contract,first=l.stopId;v.pos.set(c+'|-1',l.qty+300);await wait(x,2);most=0;v.trade.placeTrigger=(f=>async b=>{const r=await f(b);if(b.initial.contract===c)assert.equal(stops(v).filter(t=>t.initial.contract===c).length,1);return r})(v.trade.placeTrigger);
+ await go(x,T0+13*3_600_000);await wait(x,3,61_000);assert.notEqual(l.stopId,first);assert.equal(stops(v).filter(t=>t.initial.contract===c).length,1);assert.equal(stops(v).length,10);
+ v.move(c,130);assert.equal(v.pos.get(c+'|-1'),300);
+});
+test('a stop that cannot be laid anew stays the one it has, until it can',async()=>{
+ const v=venue(),x=runner(v),lay=v.trade.placeTrigger;v.trade.placeTrigger=async b=>{const r=await lay(b);v.triggers.get(r.id).trigger.expiration=86_400;return r};
+ await start(x);const first=stops(v).map(t=>t.id).sort();v.failTrigger=()=>Object.assign(Error('TOO_BUSY'),{code:'HTTP_400'});
+ await go(x,T0+13*3_600_000);await wait(x,4,61_000);assert.deepEqual(stops(v).map(t=>t.id).sort(),first);assert.equal(x.r.state.orphans.length,0);assert.ok(x.r.state.lanes.every(l=>l.stopId));assert.equal(shorts(v).length,10,'nothing is closed for that');
+ v.failTrigger=null;await wait(x,4,61_000);assert.equal(stops(v).length,10);assert.ok(stops(v).every(t=>!first.includes(t.id)));assert.equal(x.r.lastError,null);
+});
+test('when everything has been closed at once its stops are gone as well, not a few seconds later',async()=>{
+ const v=venue(),x=runner(v);await start(x);await x.r.flatten({confirm:'GATE_WEAK_FLATTEN'});assert.equal(stops(v).length,0);assert.equal(x.r.state.orphans.length,0);assert.deepEqual(shorts(v),[]);
+});
+test('Gate: finished price orders are read to the end',async()=>{
+ const asked=[],g=new GateTradeClient({apiKey:'k'.repeat(12),secret:'s'.repeat(12),mode:'LIVE',fetcher:async url=>{const u=new URL(url),o=Number(u.searchParams.get('offset')||0);asked.push(o);assert.equal(u.searchParams.get('status'),'finished');return new Response(JSON.stringify(Array.from({length:o<200?100:7},(_,i)=>({id:o+i}))),{status:200})}});
+ assert.equal((await g.finishedTriggers('A_USDT')).length,207);assert.deepEqual(asked,[0,100,200]);
+});

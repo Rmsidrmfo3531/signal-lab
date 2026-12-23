@@ -16,8 +16,9 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
  const names=Array.from({length:115},(_,i)=>'C'+String(i).padStart(3,'0')),clock={now:T0-60_000},dir=fs.mkdtempSync(path.join(os.tmpdir(),'fz-')),file=path.join(dir,WEAK_LIVE_FILE);
  const drift=new Map(names.map((n,i)=>[n,i*.1])),mark=new Map(names.map((n,i)=>[n+'_USDT',100-i*.1]).concat([[BTC,50000]]));
  const own=new Map(),hand=new Map(),since=new Map(),cool=new Map(),past=new Map(),orders=new Map(),trig=new Map(),tape=[],late=[],theirs=new Map();
+ const life=pick([0,0,4,12])*3600; // how long a stop stands that was sent without a time of its own (seconds, 0 = for good)
  const skew=(rnd()-.5)*6000,venueTime=()=>(clock.now+skew)/1000; // Gate's clock is not quite ours
- let id=1,calm=true,dead=0,epoch=0,alive=0,off=false,problems=[],cash=0,byHand=0,blur=0,surge=null,frozen=null,updating=0;
+ let id=1,calm=true,dead=0,epoch=0,alive=0,off=false,problems=[],cash=0,byHand=0,blur=0,expired=0,surge=null,frozen=null,updating=0;
  const http=(code,m)=>Object.assign(Error(m),{code}),K=(c,s)=>c+'|'+s,get=(m,k)=>m.get(k)??0,total=k=>get(own,k)+get(hand,k);
  const wrong=t=>problems.push(new Date(clock.now).toISOString().slice(5,19)+' '+t);
  // Every change is kept for a while: some reads show what was there a few seconds ago.
@@ -67,7 +68,7 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
    myTrades:api(async q=>tape.filter(t=>t.contract===q.contract).slice(0,100)),setDualCrossLeverage:api(async()=>[lev,lev]),
    // By its number an order stays known, by its text for a minute after it is done.
    getOrder:api(async q=>{const o=[...orders.values()].find(o=>o.id===String(q)||o.text===String(q)&&clock.now-o.at<60_000);if(!o)throw http('HTTP_404','ORDER_NOT_FOUND');return shape(o)}),cancelOrder:api(async()=>{throw http('HTTP_404','ORDER_NOT_FOUND')}),
-   placeTrigger:api(async b=>{const t={id:String(id++),status:'open',create_time:venueTime(),...structuredClone(b)};trig.set(t.id,t);return {id:t.id}},{mutates:true}),
+   placeTrigger:api(async b=>{const t={id:String(id++),status:'open',create_time:venueTime(),...structuredClone(b)};t.trigger.expiration=life;trig.set(t.id,t);return {id:t.id}},{mutates:true}),
    getTrigger:api(async i=>{const t=trig.get(String(i));if(!t)throw http('HTTP_404','AUTO_ORDER_NOT_FOUND');const c=view(t);if(t.firedAt>ago(.3,25_000)){c.status='open';delete c.finish_as;delete c.trade_id;delete c.finish_time}return c}),
    cancelTrigger:api(async i=>{const t=trig.get(String(i));if(t?.status!=='open')throw http('HTTP_400','AUTO_ORDER_NOT_FOUND');t.status='finished';t.finish_as='cancelled';return t},{mutates:true})};
   // Killed at one of its calls, before that got out or after it was carried out. What the old process still does counts for nothing.
@@ -89,7 +90,7 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
   };
   return out;
  };
- const fire=()=>{for(const t of trig.values()){if(t.status!=='open')continue;const c=t.initial.contract;if(!(mark.get(c)>=Number(t.trigger.price)))continue;
+ const fire=()=>{for(const t of trig.values()){if(t.status!=='open')continue;if(life&&venueTime()-t.create_time>life){t.status='finished';t.finish_as='expired';expired++;continue}const c=t.initial.contract;if(!(mark.get(c)>=Number(t.trigger.price)))continue;
   // Never named and filled in part, with a short by hand in it already: there nobody can tell (it says so), so that is left out.
   const never=!calm&&rnd()<.1;let n=Math.min(total(K(c,-1)),t.initial.size);if(!calm&&rnd()<.15&&!(never&&get(hand,K(c,-1))))n=Math.floor(n*rnd());
   const o={id:String(id++),contract:c,size:t.initial.size,left:t.initial.size-n,text:'ao',fill:mark.get(c),at:clock.now};orders.set(o.id,o);Object.assign(t,{status:'finished',finish_as:'succeeded',trade_id:o.id,finish_time:venueTime(),firedAt:clock.now,namedAt:calm?0:never?Infinity:clock.now+(rnd()<.3?rnd()*30_000:0)});
@@ -138,15 +139,15 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
  if(st.flattening||r.state.lanes.length||r.state.hedge||r.state.orphans.length||r.state.laying.length||r.state.sent.length)wrong('not finished '+JSON.stringify({f:st.flattening,l:r.state.lanes.length,h:r.state.hedge,o:r.state.orphans.length,y:r.state.laying,s:r.state.sent,err:r.lastError}));
  for(const [k,n] of handBefore)if(get(hand,k)!==n)wrong('changed what was opened by hand '+k+' '+n+' → '+get(hand,k));
  fs.rmSync(dir,{recursive:true,force:true});
- return {seed,problems,restarts,closed:st.stats.trades,reasons:r.state.closed.reduce((o,c)=>(o[c.reason]=(o[c.reason]??0)+1,o),{}),orders:orders.size,cash,booked:st.stats.shortNet+st.stats.btcNet,byHand,blur};
+ return {seed,problems,restarts,closed:st.stats.trades,reasons:r.state.closed.reduce((o,c)=>(o[c.reason]=(o[c.reason]??0)+1,o),{}),orders:orders.size,cash,booked:st.stats.shortNet+st.stats.btcNet,byHand,blur,expired,renewed:r.state.events.filter(e=>e.type==='STOP_RENEWED').length};
 }
 
 const only=Number(process.env.WEAK_FUZZ_SEED)||0,runs=Number(process.env.WEAK_FUZZ_RUNS)||12;
 test('trouble, trades by hand and crashes in any order: only its own is ever closed, and nothing is left behind',async()=>{
- let restarts=0,trades=0;const reasons={};
+ let restarts=0,trades=0,renewed=0;const reasons={};
  for(const [seed,options] of only?[[only,{}],[only,{trouble:.2,hands:.05,crash:.02}]]:Array.from({length:runs},(_,i)=>[i+1,i%2?{trouble:.2,hands:.05,crash:.02}:{}])){
-  const r=await run(seed,options);assert.deepEqual(r.problems,[],`seed ${seed}`);assert.ok(Math.abs(r.booked-r.cash)<=6+r.byHand*.02+r.blur*1.01,`seed ${seed}: the books say ${r.booked.toFixed(2)}, the money ${r.cash.toFixed(2)}, closed by hand ${r.byHand.toFixed(0)}, price of a stop not known ${r.blur.toFixed(0)}`);restarts+=r.restarts;trades+=r.closed;for(const k of Object.keys(r.reasons))reasons[k]=true;
-  if(process.env.WEAK_FUZZ_SHOW)console.log(seed,'cash',r.cash.toFixed(2),'booked',r.booked.toFixed(2),'off by',(r.booked-r.cash).toFixed(2),'closed by hand',r.byHand.toFixed(0),'restarts',r.restarts,JSON.stringify(r.reasons));
+  const r=await run(seed,options);assert.deepEqual(r.problems,[],`seed ${seed}`);assert.ok(Math.abs(r.booked-r.cash)<=6+r.byHand*.02+r.blur*1.01,`seed ${seed}: the books say ${r.booked.toFixed(2)}, the money ${r.cash.toFixed(2)}, closed by hand ${r.byHand.toFixed(0)}, price of a stop not known ${r.blur.toFixed(0)}`);restarts+=r.restarts;trades+=r.closed;renewed+=r.renewed;for(const k of Object.keys(r.reasons))reasons[k]=true;
+  if(process.env.WEAK_FUZZ_SHOW)console.log(seed,'cash',r.cash.toFixed(2),'booked',r.booked.toFixed(2),'off by',(r.booked-r.cash).toFixed(2),'closed by hand',r.byHand.toFixed(0),'restarts',r.restarts,'expired',r.expired,'renewed',r.renewed,JSON.stringify(r.reasons));
  }
- if(!only)assert.ok(restarts>runs*3&&trades>runs*4&&['STOP','RANK','REST','HEDGE','BY_HAND'].every(k=>reasons[k]),'the runs cover the ways out '+JSON.stringify({restarts,trades,reasons}));
+ if(!only)assert.ok(restarts>runs*3&&trades>runs*4&&renewed>0&&['STOP','RANK','REST','HEDGE','BY_HAND'].every(k=>reasons[k]),'the runs cover the ways out '+JSON.stringify({restarts,trades,renewed,reasons}));
 });

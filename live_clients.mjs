@@ -232,8 +232,17 @@ export class GateTradeClient{
   }
   throw new VenueHttpError('GATE_OPEN_TRIGGERS_PAGES');
  }
- /** Price orders of one coin that are over: gone off, cancelled, failed or expired (up to a hundred). */
- finishedTriggers(contract){return this.request('GET','/futures/usdt/price_orders',{query:{contract,status:'finished',limit:'100'}})}
+ /** Price orders of one coin that are over: gone off, cancelled, failed or expired. In which order they come is not documented, so they
+  * are read to the end (a thousand at most). */
+ async finishedTriggers(contract){
+  const out=[];
+  for(let page=0;page<10;page++){
+   const rows=await this.request('GET','/futures/usdt/price_orders',{query:{contract,status:'finished',limit:'100',...(page?{offset:String(page*100)}:{})}});
+   if(!Array.isArray(rows))return page?Promise.reject(new VenueHttpError('GATE_FINISHED_TRIGGERS_UNREADABLE')):rows;
+   out.push(...rows);if(rows.length<100)break;
+  }
+  return out;
+ }
  accountBook(query={}){return this.request('GET','/futures/usdt/account_book',{query})}
 }
 
