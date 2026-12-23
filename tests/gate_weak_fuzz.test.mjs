@@ -39,7 +39,7 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
   return out;
  };
  const lev={leverage:'0',cross_leverage_limit:'10'},rowOf=(c,s,t)=>({contract:c,size:s*seenAt(K(c,s),t),mode:s>0?'dual_long':'dual_short',mark_price:String(mark.get(c)),...lev});
- const shape=o=>({id:o.id,contract:o.contract,size:o.size,left:o.left,text:o.text,status:'finished',finish_as:'ioc',fill_price:String(o.fill??0),tkfr:'0.0005'});
+ const shape=o=>({id:o.id,contract:o.contract,size:o.size,left:o.left,text:o.text,status:'finished',finish_as:'ioc',fill_price:String(o.fill??0),tkfr:'0.0005',tif:o.tif??'ioc',is_reduce_only:o.reduce??true,create_time:o.made??0});
  const worth=(c,n,p)=>n*(c===BTC?.0001:.01)*p,pay=(c,signed,p)=>{const v=worth(c,signed,p);cash-=v+Math.abs(v)*.0005};
  // What an order of the runner closes comes off its own part: more than that is somebody else's. By hand first the hand part goes.
  const reduce=(c,s,n,who)=>{
@@ -49,8 +49,8 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
  };
  const traded=(o,n,price,text=o.text)=>{if(n>0)tape.unshift({contract:o.contract,size:Math.sign(o.size)*n,price:String(price),text,order_id:o.id,create_time:venueTime(),at:clock.now})};
  // By hand, or by a program or a stop of Sung's: a short or long opened, or part of the position closed.
- const theirsDid=(c,signed)=>{const o={id:String(id++),contract:c,size:signed,left:0,text:pick(['web','app','api','ao-77','t-mine']),fill:mark.get(c),at:clock.now};orders.set(o.id,o);traded(o,Math.abs(signed),mark.get(c))};
- const handOpen=(c,s,n)=>{const k=K(c,s);if(clock.now<(cool.get(k)??0))return;put(hand,k,get(hand,k)+n);theirsDid(c,s*n)};
+ const theirsDid=(c,signed,reduce)=>{const o={id:String(id++),contract:c,size:signed,left:0,text:pick(['web','app','api','ao-77','t-mine']),fill:mark.get(c),at:clock.now,made:venueTime(),reduce,tif:pick(['ioc','gtc'])};orders.set(o.id,o);traded(o,Math.abs(signed),mark.get(c))};
+ const handOpen=(c,s,n)=>{const k=K(c,s);if(clock.now<(cool.get(k)??0))return;put(hand,k,get(hand,k)+n);theirsDid(c,s*n,false)};
  const foreign=c=>{const w=theirs.get(c);return w&&clock.now>=w.from&&clock.now<w.to?w:null};
  const place=api(async(b,limit)=>{
   if(limit&&clock.now+skew>limit){untimed.add(b.text);throw http('HTTP_400','REQUEST_EXPIRED')}
@@ -59,7 +59,7 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
   if(!Number.isInteger(b.size))wrong('a fraction of a contract');
   let n=Math.min(Math.abs(b.size),b.reduce_only?have:Infinity);if(!calm&&rnd()<.08)n=Math.floor(n*rnd());
   const m=mark.get(c);if(Number(b.price)>0&&Number(b.price)>m)n=0;
-  const o={id:String(id++),contract:c,size:b.size,left:b.size-Math.sign(b.size)*n,text:b.text,fill:m,at:clock.now};orders.set(o.id,o);
+  const o={id:String(id++),contract:c,size:b.size,left:b.size-Math.sign(b.size)*n,text:b.text,fill:m,at:clock.now,made:venueTime(),reduce:!!b.reduce_only};orders.set(o.id,o);
   if(n>0){traded(o,n,m);pay(c,Math.sign(b.size)*n,m);if(b.reduce_only)reduce(c,s,n,'own');else put(own,k,get(own,k)+n)}
   return shape(o)},{mutates:true,far:apart?24_000:180_000});
  // The number of the order a stop became comes a little late, or never.
@@ -99,8 +99,8 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
  };
  const fire=()=>{for(const t of trig.values()){if(t.status!=='open')continue;if(life&&venueTime()-t.create_time>life){t.status='finished';t.finish_as='expired';expired++;continue}const c=t.initial.contract;if(!(mark.get(c)>=Number(t.trigger.price)))continue;
   const never=!calm&&rnd()<.1;let n=Math.min(total(K(c,-1)),t.initial.size);if(!calm&&rnd()<.15)n=Math.floor(n*rnd());
-  const o={id:String(id++),contract:c,size:t.initial.size,left:t.initial.size-n,text:'ao',fill:mark.get(c),at:clock.now};orders.set(o.id,o);Object.assign(t,{status:'finished',finish_as:'succeeded',trade_id:o.id,finish_time:venueTime(),firedAt:clock.now,namedAt:calm?0:never?Infinity:clock.now+(rnd()<.3?rnd()*30_000:0)});
-  if(!calm&&rnd()<hands*8)soon.push({at:clock.now+rnd()*20_000,c,n:1+Math.floor(rnd()*1500)}); // somebody goes short right there
+  const o={id:String(id++),contract:c,size:t.initial.size,left:t.initial.size-n,text:'ao',fill:mark.get(c),at:clock.now,made:venueTime()};orders.set(o.id,o);Object.assign(t,{status:'finished',finish_as:'succeeded',trade_id:o.id,finish_time:venueTime(),firedAt:clock.now,namedAt:calm?0:never?Infinity:clock.now+(rnd()<.3?rnd()*30_000:0)});
+  if(!calm&&rnd()<hands*8)soon.push({at:clock.now+rnd()*20_000,c,n:rnd()<.3?t.initial.size:1+Math.floor(rnd()*1500)}); // somebody goes short right there, now and then for just as much
   // Of one that is never named only the trades have the price: where they are read too early it is taken for the price of the stop.
   if(n>0){traded(o,n,mark.get(c),pick(['api','ao-'+t.id]));pay(c,n,mark.get(c));reduce(c,-1,n,'own');if(t.namedAt===Infinity)blur+=worth(c,n,Math.abs(mark.get(c)-Number(t.trigger.price)))}}};
  const row=(t,p,c)=>[t,p,Math.max(p,c)+1,Math.min(p,c)-1,c,1,t+BAR-1,1e6];
@@ -126,7 +126,7 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
    const c=rnd()<.25?BTC:pick([...own.keys()].map(k=>k.split('|')[0]).concat(names.map(n=>n+'_USDT').slice(-30))),s=pick([1,-1]),k=K(c,s),tot=total(k),what=rnd();
    // Closed by hand beyond the hand part: not opened again there for a while (within one position nobody can tell whose is whose).
    if(what<.55)handOpen(c,s,1+Math.floor(rnd()*900));
-   else if(tot>0){const n=what<.8?get(hand,k):Math.ceil(rnd()*tot);if(n>get(hand,k))cool.set(k,clock.now+600_000);if(n>0){theirsDid(c,-s*n);reduce(c,s,n,'hand')}}
+   else if(tot>0){const n=what<.8?get(hand,k):Math.ceil(rnd()*tot);if(n>get(hand,k))cool.set(k,clock.now+600_000);if(n>0){theirsDid(c,-s*n,true);reduce(c,s,n,'hand')}}
   }
   if(rnd()<hands*.5){const c=pick(names.slice(-30))+'_USDT';if(!foreign(c))theirs.set(c,{kind:pick(['order','trigger']),from:clock.now,to:clock.now+rnd()*DAY})}
   if(clock.now>=down.until&&rnd()<.002){down.name=pick(['trades','trades','trigger','order','finished']);down.until=clock.now+60_000+rnd()*1_200_000}

@@ -442,8 +442,8 @@ export class GateWeakLive{
   if(bad)throw bad;
  }
  /** What the order of a stop that went off bought back: {n, price, tkfr, order}. Where Gate gives no number for that order it is looked for
-  * among the orders that bought in the coin since then: the one that is for just as much as the stop was. unread: not known, or not yet;
-  * failed: because something could not be read just now. */
+  * among the orders that bought in the coin from then on: the one of just that size, sent just then. unread: not known (none like that,
+  * or more than one), or not yet; failed: because something could not be read just now. */
  async #fired(t){
   const size=Math.abs(num(t.initial?.size)??0),id=String(t.trade_id??''),named=/^[1-9]\d*$/.test(id);
   const get=async q=>{try{return await this.trade.getOrder(q)}catch(e){if(!missing(e))throw e;return null}};
@@ -469,12 +469,16 @@ export class GateWeakLive{
     if(page.length<100||!(at(page.at(-1).create_time)>=from))break;
    }
    if(named){const x=by.get(id);if(x)return {n:Math.min(size,x.n),size,price:x.sum/x.n,order:id,unread:x.n<size-1e-9,failed}}
-   // The trades come newest first; it was among the first after the stop went off.
-   else for(const o of [...by.keys()].reverse().filter(o=>/^[1-9]\d*$/.test(o)&&by.get(o).n<=size+1e-9).slice(0,20)){
-    const row=await get(o);
-    if(row&&Math.abs(num(row.size)??0)===size&&(row.is_reduce_only??row.reduce_only)!==false)return did(row,o);
+   else{
+    // The trades come newest first; it was among the first after the stop went off. An immediate order never rests in the book.
+    const like=[],near=v=>at(v)===null||!pos(t.finish_time)||Math.abs(at(v)-at(t.finish_time))<=5000;
+    for(const o of [...by.keys()].reverse().filter(o=>/^[1-9]\d*$/.test(o)&&by.get(o).n<=size+1e-9).slice(0,20)){
+     const row=await get(o);
+     if(row&&row.status!=='open'&&Math.abs(num(row.size)??0)===size&&(row.is_reduce_only??row.reduce_only)!==false&&(row.tif??'ioc')==='ioc'&&near(row.create_time))like.push([row,o]);
+    }
+    if(like.length===1)return did(...like[0]);
    }
-  }catch(e){if(e?.code==='WEAK_STOP_PENDING')throw e;failed=true}
+  }catch{failed=true}
   return {n:0,size,price:null,unread:true,failed};
  }
  /** What was left of a short after its stop went off, where Gate does not say how much that bought back: the least that was there since.

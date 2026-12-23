@@ -57,7 +57,7 @@ function venue({mode='dual',coins=120}={}){
  for(let i=0;i<coins;i++)v.drop.set(C(i),i*.1);
  const http=(code,message)=>Object.assign(Error(message),{code}),key=(c,s)=>c+(s>0?'|1':'|-1');
  v.markOf=c=>v.mark.get(c)??(c==='BTC_USDT'?50000:100-(v.drop.get(c.replace('_USDT',''))??0));
- const out=o=>({id:o.id,contract:o.contract,size:o.size,left:o.left,price:o.price,text:o.text,status:'finished',finish_as:'ioc',fill_price:String(o.fill??0),tkfr:'0.0005'});
+ const out=o=>({id:o.id,contract:o.contract,size:o.size,left:o.left,price:o.price,text:o.text,status:o.status??'finished',finish_as:'ioc',fill_price:String(o.fill??0),tkfr:'0.0005',...(o.tif?{tif:o.tif}:{}),...(o.create_time?{create_time:o.create_time}:{})});
  const list=()=>[...v.pos].filter(([,n])=>n>0).map(([k,n])=>{const [contract,s]=k.split('|');return {contract,size:Number(s)*n,mode:s==='1'?'dual_long':'dual_short',leverage:'0',cross_leverage_limit:'10',mark_price:String(v.markOf(contract))}});
  const fire=t=>{const c=t.initial.contract,have=v.pos.get(key(c,-1))??0,n=Math.min(have,t.initial.size,v.stopThin??Infinity),o={id:String(v.id++),contract:c,size:t.initial.size,left:t.initial.size-n,fill:Number(t.trigger.price)*1.001,text:'ao-'+t.id};
   v.orders.set(o.id,o);v.pos.set(key(c,-1),have-n);v.filled(o,n,o.fill,'api');Object.assign(t,{status:'finished',finish_as:'succeeded',trade_id:o.id,finish_time:(v.clock?.now??0)/1000})};
@@ -645,7 +645,7 @@ const unnamed=(v,c,fill,{tape=true,price=119.7}={})=>{
  v.pos.set(c+'|-1',(v.pos.get(c+'|-1')??0)-fill);if(tape){v.orders.set(o.id,o);v.filled(o,fill,price)}Object.assign(t,{status:'finished',finish_as:'succeeded',trade_id:0,finish_time:v.clock.now/1000});return o;
 };
 /** Somebody else trades in the coin: n contracts more (or less) on one side of it. */
-const byHand=(v,c,n,{side=-1,text='web'}={})=>{const o={id:String(v.id++),contract:c,size:side*n,left:0,fill:v.markOf(c),text};v.pos.set(c+'|'+side,(v.pos.get(c+'|'+side)??0)+n);v.orders.set(o.id,o);v.filled({...o,size:Math.sign(o.size)},Math.abs(n),o.fill)};
+const byHand=(v,c,n,{side=-1,text='web',...more}={})=>{const o={id:String(v.id++),contract:c,size:side*n,left:0,fill:v.markOf(c),text,...more};v.pos.set(c+'|'+side,(v.pos.get(c+'|'+side)??0)+n);v.orders.set(o.id,o);v.filled({...o,size:Math.sign(o.size)},Math.abs(n),o.fill)};
 const bad=(code='HTTP_502')=>async()=>{throw Object.assign(Error('bad gateway'),{code})};
 test('a stop whose order Gate does not name: it is found by its trades, else what is still there tells',async()=>{
  for(const tape of [true,false])for(const part of [.2,1]){
@@ -681,6 +681,18 @@ test('half of an unnamed stop filled and somebody else bought in the same second
   if(hand)byHand(v,c,-hand,{text});else byHand(v,c,400,{side:1,text});
   await wait(x,12,20_000);assert.equal(v.pos.get(k),0,JSON.stringify({text,hand,finish}));if(!hand)assert.equal(v.pos.get(c+'|1'),400);
   assert.ok(!x.r.state.lanes.some(q=>q.contract===c));assert.equal(x.r.status().closed.find(q=>q.symbol===l.symbol).reason,'STOP');
+ }
+});
+test('an order of somebody else for just as much as the stop is not taken for it, resting or done, and nothing waits for ever',async()=>{
+ for(const kind of ['resting','resting, no tif','another time','the same second']){
+  const v=venue(),x=runner(v,{dir:tmp()});await start(x);const l=x.r.state.lanes[2],c=l.contract,k=c+'|-1',own=l.qty,hand=kind==='the same second'?own:400;byHand(v,c,hand);await wait(x,3);
+  // A buy order of the same size, partly or wholly filled a moment before the stop, which buys back half.
+  const n=kind==='the same second'?own:100,o={id:String(v.id++),contract:c,size:own,left:own-n,fill:119,text:'api',status:kind.startsWith('resting')?'open':'finished',...(kind==='resting'?{tif:'gtc'}:{}),create_time:x.clock.now/1000-(kind==='another time'?600:1)};
+  v.pos.set(k,v.pos.get(k)-n);v.orders.set(o.id,o);v.filled(o,n,119);unnamed(v,c,Math.floor(own/2));
+  await wait(x,20,20_000);assert.ok(!x.r.state.lanes.some(q=>q.contract===c),kind);assert.equal(x.r.lastError,null);
+  // Two alike: nobody can tell which one it was. That is said, and what is by hand is left alone.
+  if(kind==='the same second')assert.equal(x.said.filter(t=>t.includes('체결된 수량을 읽지 못했습니다')).length,1);else assert.equal(v.pos.get(k),hand-n,kind);
+  await x.r.flatten({confirm:'GATE_WEAK_FLATTEN'}).catch(()=>{});await wait(x,6);assert.equal(x.r.status().flattening,false);assert.equal(btc(v),0);
  }
 });
 test('the trades, or the stop itself, cannot be read for a long time: a short by hand in the same coin is never closed for it',async()=>{
