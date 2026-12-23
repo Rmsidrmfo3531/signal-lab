@@ -1836,7 +1836,7 @@ const btcFollowSnapshot=()=>btcFollowPaper?btcFollowPaper.status():{ok:false,ena
   gateWeakLive=new GateWeakLive({directory:storage.dir,trade,contracts:async()=>{const m=await market.loadContracts();return new Map([...m].map(([k,c])=>[k,{...c,raw:market.rawContracts.get(k)??null}]))},
    tickers:()=>market.tickers(),klines:(s,n)=>market.klines(s,'4h',n),income:(since,now)=>gateIncomeRows(trade,{since,now}),funding:s=>market.fundingHistory(s,{limit:20}),
    held:()=>scalpGateExec?.heldSymbols?.()??new Set(),available:()=>!updateGate.updating&&!updateGate.paused&&!shuttingDown,drainOnly,
-   now:()=>Date.now()+(venueQuotes.clients.GATEIO?.clockOffsetMs||0),notify:text=>sendTradeTelegram(text,TELEGRAM_PRIORITY.TRADE),log:(...a)=>console.log(...a)});
+   now:()=>Date.now()+(venueQuotes.clients.GATEIO?.clockOffsetMs||0),syncClock:()=>venueQuotes.clients.GATEIO.syncClock(),notify:text=>sendTradeTelegram(text,TELEGRAM_PRIORITY.TRADE),log:(...a)=>console.log(...a)});
   if(drainOnly)void gateWeakLive.disarm('GATE_WEAK_OFF').catch(e=>console.warn('[GATE_WEAK] drain',e?.message));
   const tick=()=>{if(!shuttingDown&&!updateGate.paused)gateWeakLive.tick().catch(e=>console.warn('[GATE_WEAK] tick',e?.message))};
   setInterval(tick,3000).unref?.();

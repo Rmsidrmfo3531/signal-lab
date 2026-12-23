@@ -30,7 +30,7 @@ export const WEAK_SCALES=Object.freeze([.25,.5,1]);
 /** Loss since it was turned on (closed and open, fees and funding in it), in % of the account x size, at which everything is closed
  * and it turns itself off. In the study the worst 5 % of 8-week stretches lost 12 %. */
 export const WEAK_STOP_PCT=12;
-const LEVERAGE=10,MIN_LEVERAGE=5,READ=300,LOOK_AT=220,PARALLEL=4,SETTLE=4000,GUARD=8000,SAID=40_000,STOP_CHECK=60_000,EXPIRES=15_000,UNKNOWN=30_000,LATE=600_000,GIVE_UP=2*3_600_000,MAX_CLOSED=2000,SLIP=.01,TAKER=.0005;
+const LEVERAGE=10,MIN_LEVERAGE=5,READ=300,LOOK_AT=220,PARALLEL=4,SETTLE=4000,GUARD=8000,SAID=40_000,STOP_CHECK=60_000,EXPIRES=15_000,UNKNOWN=30_000,UNTIMED=120_000,LATE=600_000,UNREAD=1_800_000,GIVE_UP=2*3_600_000,MAX_CLOSED=2000,SLIP=.01,TAKER=.0005;
 /** Share of the BTC side without a short from which on it is cut at once, not at the next 4H open. */
 export const WEAK_LOOSE=.25;
 /** The daily look starts this long after the 4H open: the server's other readers of the same public candles go first. */
@@ -78,11 +78,12 @@ export class GateWeakLive{
   * trade: GateTradeClient. contracts(): Map symbol -> normalized contract with .raw. tickers(): Gate public tickers.
   * klines(symbol, limit): public 4H candles. income(since, now): the account book's rows (gateIncomeRows). funding(symbol):
   * applied funding rates [{t, rate}] (public). held(): symbols the scalp holds or has reserved. available(): false while an update installs (nothing new; stops stay on the venue). drainOnly:
-  * switched off in the settings, only what is left over is closed (GATE_WEAK=off after it had been on).
+  * switched off in the settings, only what is left over is closed (GATE_WEAK=off after it had been on). syncClock(): measures again how far
+  * Gate's clock is from ours (now() has it in it).
   */
- constructor({directory,trade,contracts,tickers,klines,income=async()=>[],funding=async()=>[],held=()=>new Set(),available=()=>true,drainOnly=false,notify=null,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),log=()=>{},fileName=WEAK_LIVE_FILE}){
+ constructor({directory,trade,contracts,tickers,klines,income=async()=>[],funding=async()=>[],syncClock=async()=>{},held=()=>new Set(),available=()=>true,drainOnly=false,notify=null,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),log=()=>{},fileName=WEAK_LIVE_FILE}){
   if(!trade||[contracts,tickers,klines].some(f=>typeof f!=='function'))throw Error('WEAK_LIVE_DEPENDENCIES');
-  Object.assign(this,{trade,contracts,tickers,klines,income,funding,held,available,drainOnly,notify,now,sleep,log});
+  Object.assign(this,{trade,contracts,tickers,klines,income,funding,syncClock,held,available,drainOnly,notify,now,sleep,log});
   this.file=directory?path.join(directory,fileName):null;
   const saved=this.file&&fs.existsSync(this.file)?readStore(this.file):null;
   if(saved&&saved.v!==1)throw Error('WEAK_LIVE_VERSION');
@@ -245,7 +246,7 @@ export class GateWeakLive{
   catch{s.sent=s.sent.filter(x=>x!==rec);throw err('WEAK_SAVE_FAILED','기록 파일을 저장하지 못해 주문하지 않았습니다')}
   this.sending.add(key);
   try{
-   let row,timed=true;
+   let row,timed=true,synced=false;
    for(let i=0;;i++)try{
     if(i){rec.at=this.now();this.#save()}
     // Gate turns it away once it is fifteen seconds old: one that is looked up in vain after thirty (#resolve) can no longer arrive, and
@@ -255,11 +256,12 @@ export class GateWeakLive{
     break;
    }catch(e){
     if(throttled(e)&&i<3){await this.sleep(1000*(i+1));continue}
-    // The two clocks are too far apart for the time limit, or it is turned away by a name that is not one of the known ones: once more
-    // without it. Nothing must fail to be closed because of that limit.
+    // The two clocks are too far apart for the time limit: measured again, and once more with it. Turned away again, or by a name that is
+    // not one of the known ones: without it. Nothing must fail to be closed because of that limit.
     const word=String(e?.message||''),apart=/EXPIR/i.test(word)&&refused(e);
+    if(timed&&apart&&!synced){synced=true;try{await this.syncClock()}catch{}continue}
     if(timed&&(apart||turnedDown(e)&&!OF_THE_ORDER.test(word))){
-     timed=false;
+     timed=false;rec.untimed=true;rec.shared=this.shared.has(rec.contract)||Boolean(rec.lane&&this.#lane(rec.lane)?.mixed);
      if(apart){this.#event('CLOCK_APART',{symbol:rec.contract.replace('_','')});if(!this.clockTold){this.clockTold=true;this.#say('⚠️ 서버 시계와 Gate 시계가 크게 달라 주문이 거절되어 유효 시간 없이 다시 보냈습니다. 서버 시간을 확인해 주세요')}}
      continue;
     }
@@ -309,7 +311,9 @@ export class GateWeakLive{
    try{row=await this.trade.getOrder(rec.text)}catch(e){if(!turnedDown(e))throw e}
    if(row?.status==='open'){try{row=await this.trade.cancelOrder(idOf(row))}catch(e){if(!refused(e))throw e;continue}}
    if(!row){const did=await this.#trades(rec.contract,rec.text);if(did)row={size:rec.size,left:Math.max(0,Math.abs(rec.size)-did.size),fill_price:did.price}}
-   if(!row&&this.now()-rec.at<UNKNOWN)continue;
+   // A close without a time limit may still come in long after that: with a part of somebody else in the position it is waited for longer.
+   const long=rec.untimed&&(rec.kind==='EXIT'||rec.kind==='CUT')&&(rec.shared||this.shared.has(rec.contract)||this.#lane(rec.lane)?.mixed);
+   if(!row&&this.now()-rec.at<(long?UNTIMED:UNKNOWN))continue;
    if(row){this.#absorb(rec,row);this.guardAt=this.stopsAt=0}
    else if(rec.kind==='ENTRY'||rec.kind==='ADD')s.lost.push(rec);
    s.sent=s.sent.filter(x=>x!==rec);this.#event('ORDER_RESOLVED',{symbol:rec.contract.replace('_',''),reason:row?'FOUND':'NOT_TAKEN'});this.#save();
@@ -348,7 +352,7 @@ export class GateWeakLive{
    try{
     const res=await this.trade.placeTrigger({initial:{contract:l.contract,size:left,price:'0',tif:'ioc',reduce_only:true},trigger:{strategy_type:0,price_type:1,price:l.stopPrice,rule:1}});
     if(!idOf(res))throw err('WEAK_STOP_UNCONFIRMED','손절 주문 번호를 받지 못했습니다',502);
-    l.stopId=idOf(res);l.stopQty=left;s.laying=s.laying.filter(x=>x!==rec);this.#save();return;
+    l.stopId=idOf(res);l.stopQty=left;delete l.pastTo;s.laying=s.laying.filter(x=>x!==rec);this.#save();return;
    }catch(e){
     if(refused(e))s.laying=s.laying.filter(x=>x!==rec);
     // No answer: it may stand on the venue already, have gone off, or be about to arrive.
@@ -430,19 +434,52 @@ export class GateWeakLive{
     if(t?.finish_as==='succeeded')try{
      const l=this.#lane(o.lane);
      if(l)await this.#stopped(l);
-     else if(!((num(t.finish_time)??Infinity)*1000<=o.at)&&!s.counted?.includes(String(o.id))&&(await this.#fired(t)).n>0)this.#say(`⚠️ ${coinKo(o.contract.replace('_',''))} 정리 직후 남은 손절 주문이 체결되었습니다. 그 코인에 직접 잡은 숏이 있었다면 Gate에서 확인해 주세요`);
+     else if(!((num(t.finish_time)??Infinity)*1000<=o.at)&&!s.counted?.includes(String(o.id))&&(await this.#fired(t).then(x=>x.n>0||x.unread)))this.#say(`⚠️ ${coinKo(o.contract.replace('_',''))} 정리 직후 남은 손절 주문이 체결되었습니다. 그 코인에 직접 잡은 숏이 있었다면 Gate에서 확인해 주세요`);
     }catch(x){later(o,x);continue}
    }
    s.orphans=s.orphans.filter(x=>x!==o);this.#save();
   }
   if(bad)throw bad;
  }
- /** What the order of a stop that went off bought back: {n, price, tkfr}. */
+ /** What the order of a stop that went off bought back: {n, price, tkfr, order}. Where Gate gives no number for that order it is looked for
+  * among the orders that bought in the coin from then on: the one of just that size, sent just then. unread: not known (none like that,
+  * or more than one), or not yet; failed: because something could not be read just now. */
  async #fired(t){
-  let row=null;const id=String(t.trade_id??'');
-  if(/^[1-9]\d*$/.test(id))try{row=await this.trade.getOrder(id)}catch(e){if(!missing(e))throw e}
-  if(row?.status==='open')throw err('WEAK_STOP_PENDING','손절 주문이 체결되는 중입니다');
-  return row?{n:Math.abs(num(row.size)??0)-Math.abs(num(row.left)??0),price:pos(row.fill_price),tkfr:row.tkfr}:{n:Math.abs(num(t.initial?.size)??0),price:null,unread:true};
+  const size=Math.abs(num(t.initial?.size)??0),id=String(t.trade_id??''),named=/^[1-9]\d*$/.test(id);
+  const get=async q=>{try{return await this.trade.getOrder(q)}catch(e){if(!missing(e))throw e;return null}};
+  const did=(row,order)=>{
+   if(row.status==='open')throw err('WEAK_STOP_PENDING','손절 주문이 체결되는 중입니다');
+   return {n:Math.abs(num(row.size)??0)-Math.abs(num(row.left)??0),price:pos(row.fill_price),tkfr:row.tkfr,order};
+  };
+  let failed=false;
+  const own=named?await get(id).catch(()=>{failed=true;return null}):null;
+  if(own)return did(own,id);
+  // From the trades: those of the order with that number, else of the orders that are not known for somebody else's (a text of their own,
+  // made on the web or in the app, by Gate itself, or counted for another stop).
+  const at=v=>{const x=pos(v);return x===null?null:x>1e11?x:x*1000},from=(at(t.finish_time)??at(t.create_time)??Infinity)-5000,by=new Map();
+  try{
+   for(let i=0;i<10;i++){
+    const page=await this.trade.myTrades({contract:t.initial.contract,limit:'100',...(i?{offset:String(i*100)}:{})});
+    if(!Array.isArray(page))throw err('GATE_TRADES_UNREADABLE','체결 내역을 읽지 못했습니다');
+    for(const r of page){
+     const n=num(r.size),o=String(r.order_id??'');
+     if(!(n>0)||(named?o!==id:!(at(r.create_time)>=from)||/^(t-|web|app|liq|auto_del|insur)/i.test(String(r.text??''))||this.state.counted?.includes('o'+o)))continue;
+     const x=by.get(o)??{n:0,sum:0};x.n+=n;x.sum+=n*num(r.price);by.set(o,x);
+    }
+    if(page.length<100||!(at(page.at(-1).create_time)>=from))break;
+   }
+   if(named){const x=by.get(id);if(x)return {n:Math.min(size,x.n),size,price:x.sum/x.n,order:id,unread:x.n<size-1e-9,failed}}
+   else{
+    // The trades come newest first; it was among the first after the stop went off. An immediate order never rests in the book.
+    const like=[],near=v=>at(v)===null||!pos(t.finish_time)||Math.abs(at(v)-at(t.finish_time))<=5000;
+    for(const o of [...by.keys()].reverse().filter(o=>/^[1-9]\d*$/.test(o)&&by.get(o).n<=size+1e-9).slice(0,20)){
+     const row=await get(o);
+     if(row&&row.status!=='open'&&Math.abs(num(row.size)??0)===size&&(row.is_reduce_only??row.reduce_only)!==false&&(row.tif??'ioc')==='ioc'&&near(row.create_time))like.push([row,o]);
+    }
+    if(like.length===1)return did(...like[0]);
+   }
+  }catch{failed=true}
+  return {n:0,size,price:null,unread:true,failed};
  }
  /** What was left of a short after its stop went off, where Gate does not say how much that bought back: the least that was there since.
   * null when somebody else's short was in the same position at that time already: then nobody can tell. */
@@ -471,29 +508,36 @@ export class GateWeakLive{
    const own=id===l.stopId;
    if(!(t?.status==='finished'&&t.finish_as==='succeeded')){if(own){if(t){l.stopId=null;l.stopQty=0}else this.#dropStop(l)}continue}
    const did=await this.#fired(t);let n=did.n;
-   // The order it became has no number yet, or is gone from Gate. It may have filled in part only: what is still there tells, and the
-   // rest is closed from here instead of being forgotten without a stop.
-   if(did.unread&&n>0){
-    const since=(num(t.finish_time)??0)*1000,low=this.#leftover(l,String(id),since-5000);
+   // The order it became has no number yet and is not found, or is gone from Gate. It may have filled in part only: what is still there
+   // tells, and the rest is closed from here instead of being forgotten without a stop.
+   if(did.unread){
+    if(l.ask?.id!==String(id))l.ask={id:String(id),at:this.now(),n:0};
+    const since=(num(t.finish_time)??0)*1000,low=this.#leftover(l,String(id),since-5000),asked=this.now()-Math.max(since,l.ask.at);
     if(low!==null&&!(l.low?.id===String(id)&&l.low.n<=low)){l.low={id:String(id),n:low};this.#save()}
-    if(this.now()-since<SAID)throw err('WEAK_STOP_PENDING','손절 주문이 체결된 수량을 확인하는 중입니다');
+    // Order and trades cannot be read just now: such an order fills whole as a rule, and what is there may be somebody's new short. Only
+    // where theirs was in it before is it written off soon.
+    if(asked<SAID||did.failed&&(low===null?++l.ask.n<4:asked<UNREAD))throw err('WEAK_STOP_PENDING','손절 주문이 체결된 수량을 확인하는 중입니다');
     if(low!==null){
-     const there=await this.#steady(l.contract,'SHORT');
-     n=Math.min(n,Math.max(0,p12(this.#left(l)-Math.min(low,there))));
-     // More than the least that was there since: somebody has gone short in the same coin meanwhile.
-     if(there>low+1e-9)l.mixed=true;
-    }else this.#say(`⚠️ ${coinKo(l.symbol)} 손절이 나갔는데 체결된 수량을 읽지 못했습니다. 직접 잡은 숏과 섞여 있어 전부 체결된 것으로 적습니다. Gate에서 남은 숏을 확인해 주세요`);
+     const there=await this.#steady(l.contract,'SHORT'),left=this.#left(l);
+     n=Math.min(did.size,Math.max(n,p12(left-Math.min(low,there))));
+     // More than is left of its own: somebody has gone short in the same coin meanwhile.
+     if(there>left-n+1e-9)l.mixed=true;
+    }else if(!(n>0)){
+     n=did.size;this.#say(`⚠️ ${coinKo(l.symbol)} 손절이 나갔는데 체결된 수량을 읽지 못했습니다. 직접 잡은 숏과 섞여 있어 전부 체결된 것으로 적습니다. Gate에서 남은 숏을 확인해 주세요`);
+    }
    }
    // It had gone off before a smaller size was seen and booked as closed by hand, and only now says so: not counted twice. What is
-   // there now tells; only with somebody else's short in the position the time it went off has to.
-   if(n>0&&l.hands?.length){
+   // there now tells; only with somebody else's short in the position (or where it bought more than was booked) the time it went off has
+   // to. One that went off after that booking is not in it, whatever a read that lags behind shows.
+   const done=(num(t.finish_time)??0)*1000,hands=(l.hands??[]).filter(h=>!(done>(h.by??h.at)+30_000));
+   if(n>0&&hands.length){
     const there=(await this.#sides(l.contract)).SHORT,left=this.#left(l);
-    if(Math.abs(there-left)<=1e-9)n=0;
-    else if(Math.abs(there-Math.max(0,left-n))>1e-9)for(const h of l.hands)if(!((num(t.finish_time)??0)*1000>h.at)){const k=Math.min(h.n,n);h.n=p12(h.n-k);n=p12(n-k)}
+    if(Math.abs(there-left)<=1e-9&&n<=hands.reduce((a,h)=>a+h.n,1e-9))n=0;
+    else if(Math.abs(there-Math.max(0,left-n))>1e-9)for(const h of hands)if(!(done>h.at)){const k=Math.min(h.n,n);h.n=p12(h.n-k);n=p12(n-k)}
    }
    n=p12(Math.min(n,this.#left(l)));
    if(own){l.stopId=null;l.stopQty=0}
-   s.orphans=s.orphans.filter(o=>o.id!==id);s.counted=[...(s.counted??[]),String(id)].slice(-200);
+   s.orphans=s.orphans.filter(o=>o.id!==id);s.counted=[...(s.counted??[]),String(id),...(did.order?['o'+did.order]:[])].slice(-300);
    // Whatever is left of it is closed from here.
    hit=true;l.closing='STOP';if(!(n>1e-9))continue;
    this.#absorb({kind:'EXIT',contract:l.contract,lane:l.id},{size:n,left:0,fill_price:did.price??l.stopPrice,tkfr:did.tkfr});
@@ -512,7 +556,7 @@ export class GateWeakLive{
   const mark=this.marks.get(l.contract)?.mark??l.cost/l.qty;
   this.#sold(l,n,mark,n*mark*l.mult*TAKER);this.#event('CLOSED_BY_HAND',{symbol:l.symbol,contracts:n});
   // The size had stood still from when it was first seen until now: what went off before the middle of that is in it.
-  (l.hands??=[]).push({n,at:((l.seenAt??this.now())+this.now())/2});
+  (l.hands??=[]).push({n,at:((l.seenAt??this.now())+this.now())/2,by:this.now()});
   if(!(this.#left(l)>1e-9))this.#book(l);else{this.#dropStop(l);this.stopsAt=0}
   this.#save();
  }
@@ -529,10 +573,20 @@ export class GateWeakLive{
   if(!this.#lane(l.id))return;
   l.closing??=reason;
   if(this.state.sent.some(r=>r.lane===l.id))throw err('WEAK_ORDER_UNCONFIRMED','앞선 주문 결과를 확인하는 중입니다');
-  // Its stop may have gone off a moment ago: what that one bought back is not bought back again. Where that cannot be read, closing
-  // goes on without it after three tries; after eight where what is there is not just its own size, which leaves a doubt.
-  try{await this.#stopped(l);l.blind=0}
-  catch(e){l.blind=(l.blind??0)+1;if(l.blind<3||l.blind<8&&Math.abs((await this.#sides(l.contract)).SHORT-this.#left(l))>1e-9)throw e}
+  // Its stop may have gone off a moment ago: what that one bought back is not bought back again. Where the stop cannot be read, closing
+  // goes on without it after three tries, after eight where nothing is there; after half an hour where less is there than its own size,
+  // and with somebody else's short in it not at all: what is there may all be theirs. A stop that has not gone off stands meanwhile.
+  try{
+   const stop=await this.#stopped(l);l.blind=0;delete l.blindAt;
+   // The price has just been past its stop and Gate has that standing yet: it may have gone off a moment ago all the same, and what is
+   // there now be somebody's new short.
+   if(stop==='OPEN'&&this.now()-(l.pastAt??-Infinity)<SAID)throw err('WEAK_STOP_PENDING','손절 주문이 나갔는지 확인하는 중입니다');
+  }catch(e){
+   l.blind=(l.blind??0)+1;l.blindAt??=this.now();
+   if(l.blind<3||e?.code==='WEAK_STOP_PENDING')throw e;
+   const there=(await this.#sides(l.contract)).SHORT,left=this.#left(l);
+   if(l.mixed||there>left+1e-9||there<left-1e-9&&(there>1e-9?this.now()-l.blindAt<UNREAD:l.blind<8))throw e;
+  }
   if(!this.#lane(l.id))return;
   // The price is past its stop and the venue did not carry it out. The stop stays all the same: both orders are reduce-only and
   // cannot buy more than there is, and it is what is left should the order below not get through. Only with somebody else's short in
@@ -549,7 +603,7 @@ export class GateWeakLive{
    const left=this.#left(l),there=(await this.#sides(l.contract)).SHORT,size=there>1e-9?Math.min(left,there):left;
    // Less there than its own, in a position that is not only its own: its stop has just gone off, or part was closed by hand. What is
    // there may be all somebody else's: the guard finds out first (seconds, a minute at most).
-   if(!i&&l.mixed&&there>1e-9&&there<left-1e-9&&(l.fails??0)<10)throw err('WEAK_SIZE_UNSETTLED','기록보다 적은 수량을 확인하는 중입니다');
+   if(!i&&l.mixed&&there>1e-9&&there<left-1e-9)throw err('WEAK_SIZE_UNSETTLED','기록보다 적은 수량을 확인하는 중입니다');
    let n=0;
    try{n=await this.#send({kind:'EXIT',contract:l.contract,size,lane:l.id})}
    catch(e){if(!turnedDown(e)||there>1e-9)throw e}
@@ -885,17 +939,25 @@ export class GateWeakLive{
    this.reads.set(l.id,[...(this.reads.get(l.id)??[]).filter(x=>x[0]>=this.now()-180_000),[this.now(),there]]);
    // Somebody else's short was in the same position when it was last read.
    if(there>left+1e-9)l.mixed=true;else if(!(there<left-1e-9))l.mixed=false;
+   // When the price first went past its stop: that is when it goes off, however often the price comes back within ten minutes.
+   const past=mark&&l.stopPrice&&mark>=Number(l.stopPrice);
+   if(past){if(!(this.now()-(l.pastTo??-Infinity)<LATE))l.pastAt=this.now();l.pastTo=this.now()}
    try{
     if(less(l,left,there)&&(await this.#sides(l.contract)).SHORT===there){
      const stop=await this.#stopped(l);dirty=true;
-     // With somebody else's short in it, and its stop said to stand: Gate gets some time to say otherwise before that is taken for a
-     // close by hand, or the rest, which is not its own, would be.
-     if(stop==='NONE'||stop==='OPEN'&&(!l.mixed||this.now()-l.seenAt>=SAID)){l.short=0;await this.#fresh(l.contract);this.#byHand(l,p12(left-there))}
+     // With somebody else's short in it, or the price just past its stop, and the stop said to stand: Gate gets some time to say otherwise
+     // before that is taken for a close by hand, or the rest, which is not its own, would be.
+     if(stop==='NONE'||stop==='OPEN'&&(!l.mixed&&!(this.now()-(l.pastTo??-Infinity)<SAID)||this.now()-l.seenAt>=SAID)){l.short=0;await this.#fresh(l.contract);this.#byHand(l,p12(left-there))}
      continue;
     }
-    // The stop on the venue should have closed it by now.
-    l.over=mark&&l.stopPrice&&there>0&&mark>=Number(l.stopPrice)?(l.over??0)+1:0;
-    if(l.over>=2){l.over=0;dirty=true;l.closing??='STOP';await this.#finish(l)}
+    // The price is past its stop, which should have closed it by now.
+    l.over=past&&there>0?(l.over??0)+1:0;
+    if(l.over>=2){
+     dirty=true;let stop='OPEN';
+     try{stop=await this.#stopped(l)}catch(e){bad??=e}
+     if(stop==='HIT'||stop==='OPEN'&&this.now()-l.pastAt<SAID)continue;
+     l.over=0;l.closing??='STOP';await this.#finish(l);
+    }
    }catch(e){bad??=e}
   }
   const h=s.hedge;
