@@ -1966,8 +1966,9 @@ if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
   setTimeout(onceTick,150_000).unref?.();setInterval(onceTick,10*60_000).unref?.();
   process.once('exit',()=>{for(const j of onceStudies)j.stop()});
  }
- // The same settlements as they happen, second by second (gate_settle_watch.mjs): public data, no orders. Off: SETTLE_WATCH=off.
- if(process.env.SETTLE_WATCH!=='off'){
+ // The same settlements as they happen, second by second (gate_settle_watch.mjs): public data, no orders. It showed what it was for (the fall is
+ // over within a second to ten, research/short_term_alternatives.md) and rests since 2026-12-24. On: SETTLE_WATCH=on.
+ if(process.env.SETTLE_WATCH==='on'){
   settleWatch=new SettleWatch({directory:storage.dir,market:new GateMarketData({minIntervalMs:140,maxInFlight:2,timeoutMs:6000,bookCacheMs:0}),onRound:()=>{reportsDirty=true},log:(...a)=>console.warn('[SETTLE_WATCH]',...a)});
   settleWatch.start();process.once('exit',()=>settleWatch.stop());
  }
