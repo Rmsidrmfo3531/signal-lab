@@ -2,7 +2,7 @@
 // by hand). Calls fail before they were carried out, after it, or arrive long after they were given up (orders up to three minutes, but
 // Gate turns away one that is past its time limit); positions, lists, stops and trades are read as they were a few seconds ago; an
 // order is known by its text for a minute only, the order a stop became has no number for a while or never; the clocks differ, now and
-// then by so much that Gate takes every time limit for over; fills are partial, stops go off, there are trades and orders by hand in the
+// then by so much that Gate takes every time limit for over; one kind of read may fail for minutes on end; fills are partial, stops go off, there are trades and orders by hand in the
 // same coins, some right after a stop went off there, updates, and the process is killed in the middle of a call, before or after it was
 // carried out, with its file as it was at that moment, and may stay away for minutes. Whatever happens the runner never closes more than its own, opens nothing once it is off, while an
 // update installs or where somebody else has something, leaves nothing behind when it is told to close everything, and its books
@@ -27,7 +27,9 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
  const seenAt=(k,t)=>{const h=past.get(k);if(!h)return 0;for(let i=h.length-1;i>=0;i--)if(h[i][0]<=t)return h[i][1];return h[0][1]};
  const ago=(p,ms)=>!calm&&rnd()<p?clock.now-rnd()*ms:clock.now;
  // A call fails before it got there, is turned away (429), is carried out and its answer lost, or arrives long after it was given up.
- const api=(fn,{mutates=false,far=24_000}={})=>async(...a)=>{
+ const down={name:null,until:0};
+ const api=(fn,{mutates=false,far=24_000,name=null}={})=>async(...a)=>{
+  if(!calm&&name&&down.name===name&&clock.now<down.until)throw http('HTTP_502','down');
   const r=calm?0:rnd();
   if(r>0&&r<trouble*.4)throw http(pick(['NETWORK_UNREACHABLE','HTTP_502','HTTP_503']),'before');
   if(r>=trouble*.4&&r<trouble*.6)throw http('HTTP_429','TOO_MANY_REQUESTS');
@@ -46,8 +48,9 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
   else{const mine=n-Math.min(h,n);put(hand,k,h-(n-mine));put(own,k,o-mine);if(mine>0){pay(c,-s*mine,m);byHand+=worth(c,mine,m)}}
  };
  const traded=(o,n,price,text=o.text)=>{if(n>0)tape.unshift({contract:o.contract,size:Math.sign(o.size)*n,price:String(price),text,order_id:o.id,create_time:venueTime(),at:clock.now})};
- // By hand: a short or long opened, or part of the position closed.
- const handOpen=(c,s,n)=>{const k=K(c,s);if(clock.now<(cool.get(k)??0))return;put(hand,k,get(hand,k)+n);traded({id:String(id++),contract:c,size:s*n},n,mark.get(c),pick(['web','app']))};
+ // By hand, or by a program or a stop of Sung's: a short or long opened, or part of the position closed.
+ const theirsDid=(c,signed)=>{const o={id:String(id++),contract:c,size:signed,left:0,text:pick(['web','app','api','ao-77','t-mine']),fill:mark.get(c),at:clock.now};orders.set(o.id,o);traded(o,Math.abs(signed),mark.get(c))};
+ const handOpen=(c,s,n)=>{const k=K(c,s);if(clock.now<(cool.get(k)??0))return;put(hand,k,get(hand,k)+n);theirsDid(c,s*n)};
  const foreign=c=>{const w=theirs.get(c);return w&&clock.now>=w.from&&clock.now<w.to?w:null};
  const place=api(async(b,limit)=>{
   if(limit&&clock.now+skew>limit){untimed.add(b.text);throw http('HTTP_400','REQUEST_EXPIRED')}
@@ -68,12 +71,12 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
    dualPositions:api(async c=>{const t=ago(.2,3000);if(!calm&&rnd()<.01)throw http('HTTP_400','POSITION_NOT_FOUND');return [1,-1].map(s=>rowOf(c,s,t))}),
    openOrders:api(async c=>foreign(c)?.kind==='order'?[{id:'9'+c,contract:c,text:'web'}]:[]),
    openTriggers:api(async c=>[...trig.values()].filter(t=>t.status==='open'&&(!c||t.initial.contract===c)).map(view).concat([...theirs.keys()].filter(k=>(!c||k===c)&&foreign(k)?.kind==='trigger').map(k=>({id:'8'+k,status:'open',initial:{contract:k,size:0,is_close:true,is_reduce_only:true},trigger:{price:'120',rule:1}})))),
-   finishedTriggers:api(async c=>[...trig.values()].filter(t=>t.status==='finished'&&t.initial.contract===c).slice(-100).map(view)),
-   myTrades:api(async q=>{const t=ago(.2,3000),i=Number(q.offset)||0;return tape.filter(x=>x.contract===q.contract&&x.at<=t).slice(i,i+100)}),setDualCrossLeverage:api(async()=>[lev,lev]),
+   finishedTriggers:api(async c=>[...trig.values()].filter(t=>t.status==='finished'&&t.initial.contract===c).slice(-100).map(view),{name:'finished'}),
+   myTrades:api(async q=>{const t=ago(.2,3000),i=Number(q.offset)||0;return tape.filter(x=>x.contract===q.contract&&x.at<=t).slice(i,i+100)},{name:'trades'}),setDualCrossLeverage:api(async()=>[lev,lev]),
    // By its number an order stays known, by its text for a minute after it is done.
-   getOrder:api(async q=>{const o=[...orders.values()].find(o=>o.id===String(q)||o.text===String(q)&&clock.now-o.at<60_000);if(!o)throw http('HTTP_404','ORDER_NOT_FOUND');return shape(o)}),cancelOrder:api(async()=>{throw http('HTTP_404','ORDER_NOT_FOUND')}),
+   getOrder:api(async q=>{const o=[...orders.values()].find(o=>o.id===String(q)||o.text===String(q)&&clock.now-o.at<60_000);if(!o)throw http('HTTP_404','ORDER_NOT_FOUND');return shape(o)},{name:'order'}),cancelOrder:api(async()=>{throw http('HTTP_404','ORDER_NOT_FOUND')}),
    placeTrigger:api(async b=>{const t={id:String(id++),status:'open',create_time:venueTime(),...structuredClone(b)};t.trigger.expiration=life;trig.set(t.id,t);return {id:t.id}},{mutates:true}),
-   getTrigger:api(async i=>{const t=trig.get(String(i));if(!t)throw http('HTTP_404','AUTO_ORDER_NOT_FOUND');const c=view(t);if(t.firedAt>ago(.3,25_000)){c.status='open';delete c.finish_as;delete c.trade_id;delete c.finish_time}return c}),
+   getTrigger:api(async i=>{const t=trig.get(String(i));if(!t)throw http('HTTP_404','AUTO_ORDER_NOT_FOUND');const c=view(t);if(t.firedAt>ago(.3,25_000)){c.status='open';delete c.finish_as;delete c.trade_id;delete c.finish_time}return c},{name:'trigger'}),
    cancelTrigger:api(async i=>{const t=trig.get(String(i));if(t?.status!=='open')throw http('HTTP_400','AUTO_ORDER_NOT_FOUND');t.status='finished';t.finish_as='cancelled';return t},{mutates:true})};
   // Killed at one of its calls, before that got out or after it was carried out. What the old process still does counts for nothing.
   const guard=f=>async(...a)=>{
@@ -123,9 +126,10 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
    const c=rnd()<.25?BTC:pick([...own.keys()].map(k=>k.split('|')[0]).concat(names.map(n=>n+'_USDT').slice(-30))),s=pick([1,-1]),k=K(c,s),tot=total(k),what=rnd();
    // Closed by hand beyond the hand part: not opened again there for a while (within one position nobody can tell whose is whose).
    if(what<.55)handOpen(c,s,1+Math.floor(rnd()*900));
-   else if(tot>0){const n=what<.8?get(hand,k):Math.ceil(rnd()*tot);if(n>get(hand,k))cool.set(k,clock.now+600_000);if(n>0){traded({id:String(id++),contract:c,size:-s*n},n,mark.get(c),pick(['web','app']));reduce(c,s,n,'hand')}}
+   else if(tot>0){const n=what<.8?get(hand,k):Math.ceil(rnd()*tot);if(n>get(hand,k))cool.set(k,clock.now+600_000);if(n>0){theirsDid(c,-s*n);reduce(c,s,n,'hand')}}
   }
   if(rnd()<hands*.5){const c=pick(names.slice(-30))+'_USDT';if(!foreign(c))theirs.set(c,{kind:pick(['order','trigger']),from:clock.now,to:clock.now+rnd()*DAY})}
+  if(clock.now>=down.until&&rnd()<.002){down.name=pick(['trades','trades','trigger','order','finished']);down.until=clock.now+60_000+rnd()*1_200_000}
   if(!dead&&rnd()<crash)dead=1+Math.floor(rnd()*12); // the process dies in one of its next calls
   if(!updating&&rnd()<.0008)updating=clock.now+30_000+rnd()*240_000;
   if(epoch===alive)await r.tick();
