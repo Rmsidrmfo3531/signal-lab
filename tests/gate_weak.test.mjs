@@ -262,8 +262,8 @@ test('a short that cannot get its stop is closed again at once; an unanswered st
 test('a stop that disappears from the venue is laid again; the position is watched on its own as well',async()=>{
  const v=venue(),x=runner(v);await start(x);const c=top10[0]+'_USDT',t=stops(v).find(t=>t.initial.contract===c);t.status='finished';t.finish_as='cancelled';
  await wait(x,2,61_000);assert.equal(stops(v).filter(t=>t.initial.contract===c).length,1);
- // the venue does not carry it out: closed from here
- v.deaf=true;v.move(c,130);await wait(x,3);assert.equal(v.pos.get(c+'|-1'),0);assert.equal(x.r.status().closed[0].reason,'STOP');
+ // the venue does not carry it out: closed from here, once it has had forty seconds to say otherwise
+ v.deaf=true;v.move(c,130);await wait(x,3);assert.ok(v.pos.get(c+'|-1')>0);await wait(x,4);assert.equal(v.pos.get(c+'|-1'),0);assert.equal(x.r.status().closed[0].reason,'STOP');
 });
 
 test('closed by hand: booked, its stop taken down, not taken again for a day; a read that lags behind is not "closed"',async()=>{
@@ -326,7 +326,7 @@ test('past its stop and Gate did not carry it out: closed from here, and while n
  await wait(y,8);assert.equal(w.pos.get(c+'|-1'),0);const done=y.r.status().closed.filter(t=>t.symbol===coin+'USDT');assert.equal(done.length,1);assert.equal(done[0].reason,'STOP');assert.equal(stops(w).length,9);
  // with a short by hand in the same position both would buy: there the stop goes first, and comes back when the close fails
  const u=venue(),z=runner(u);await start(z);const own=u.pos.get(c+'|-1');u.pos.set(c+'|-1',own+300);u.deaf=true;u.move(c,125);let no=true;u.fail=b=>no&&b.contract===c&&b.reduce_only?busy():null;
- await wait(z,3);assert.equal(stops(u).filter(t=>t.initial.contract===c).length,0);assert.equal(u.pos.get(c+'|-1'),own+300);
+ await wait(z,7);assert.equal(stops(u).filter(t=>t.initial.contract===c).length,0);assert.equal(u.pos.get(c+'|-1'),own+300);
  u.move(c,101);await wait(z,8);for(let i=0;i<10;i++){await wait(z,1);assert.equal(stops(u).filter(t=>t.initial.contract===c&&t.initial.size===own).length,1,'laid again, and it stays')}
  u.deaf=false;u.move(c,130);assert.equal(u.pos.get(c+'|-1'),300,'only its own');no=false;await wait(z,12);assert.equal(u.pos.get(c+'|-1'),300);assert.equal(z.r.status().positions.length,9);assert.equal(stops(u).filter(t=>t.initial.contract===c).length,0,'and none left that would buy the other');
  // the stop cannot be read either: closed after three tries
@@ -713,6 +713,15 @@ test('its stop went off and somebody went short in the same coin before anything
   await wait(x,3);await x.r.flatten({confirm:'GATE_WEAK_FLATTEN'}).catch(()=>{});await wait(x,100,14_000);assert.equal(v.pos.get(c+'|-1'),own-7,down.join());
   if(down.length===1&&down[0]==='getOrder')assert.equal(x.r.state.lanes.length,0,'the trades tell by the number of the order');else assert.equal(x.r.state.lanes.length,1);
   Object.assign(v.trade,keep);await wait(x,12);assert.equal(v.pos.get(c+'|-1'),own-7);assert.equal(x.r.state.lanes.length,0);assert.equal(btc(v),0);assert.equal(x.r.status().closed.find(t=>t.symbol===l.symbol).reason,'STOP');
+ }
+});
+test('the stop went off and Gate still has it standing for some seconds: what somebody shorts there meanwhile is not taken for its own',async()=>{
+ // fuzz seeds 9048, 9214, 8245: closed from here ten seconds later, and with it a new short by hand
+ for(const by of [1,.6,2])for(const back of [false,true]){
+  const v=venue(),x=runner(v);await start(x);await wait(x,2);const l=x.r.state.lanes[2],c=l.contract,own=l.qty,hand=Math.floor(own*by),get=v.trade.getTrigger,until=x.clock.now+30_000;
+  v.move(c,125);byHand(v,c,hand);v.trade.getTrigger=async id=>{const t=await get(id);return t.finish_as==='succeeded'&&x.clock.now<until?{...t,status:'open',finish_as:undefined,finish_time:undefined,trade_id:0}:t};
+  await wait(x,2);if(back)v.mark.set(c,100);if(by!==2)await x.r.flatten({confirm:'GATE_WEAK_FLATTEN'}).catch(()=>{});
+  await wait(x,12);assert.equal(v.pos.get(c+'|-1'),hand,JSON.stringify({by,back}));assert.equal(x.r.state.lanes.some(q=>q.contract===c),false);assert.equal(x.r.status().closed.find(t=>t.symbol===l.symbol).reason,'STOP');
  }
 });
 test('a part was closed by hand long before its stop went off: a read that lags behind does not make that the stop',async()=>{

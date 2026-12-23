@@ -527,12 +527,12 @@ export class GateWeakLive{
     }
    }
    // It had gone off before a smaller size was seen and booked as closed by hand, and only now says so: not counted twice. What is
-   // there now tells; only with somebody else's short in the position the time it went off has to. One that went off after that booking
-   // is not in it, whatever a read that lags behind shows.
+   // there now tells; only with somebody else's short in the position (or where it bought more than was booked) the time it went off has
+   // to. One that went off after that booking is not in it, whatever a read that lags behind shows.
    const done=(num(t.finish_time)??0)*1000,hands=(l.hands??[]).filter(h=>!(done>(h.by??h.at)+30_000));
    if(n>0&&hands.length){
     const there=(await this.#sides(l.contract)).SHORT,left=this.#left(l);
-    if(Math.abs(there-left)<=1e-9)n=0;
+    if(Math.abs(there-left)<=1e-9&&n<=hands.reduce((a,h)=>a+h.n,1e-9))n=0;
     else if(Math.abs(there-Math.max(0,left-n))>1e-9)for(const h of hands)if(!(done>h.at)){const k=Math.min(h.n,n);h.n=p12(h.n-k);n=p12(n-k)}
    }
    n=p12(Math.min(n,this.#left(l)));
@@ -576,8 +576,12 @@ export class GateWeakLive{
   // Its stop may have gone off a moment ago: what that one bought back is not bought back again. Where the stop cannot be read, closing
   // goes on without it after three tries, after eight where nothing is there; after half an hour where less is there than its own size,
   // and with somebody else's short in it not at all: what is there may all be theirs. A stop that has not gone off stands meanwhile.
-  try{await this.#stopped(l);l.blind=0;delete l.blindAt}
-  catch(e){
+  try{
+   const stop=await this.#stopped(l);l.blind=0;delete l.blindAt;
+   // The price has just been past its stop and Gate has that standing yet: it may have gone off a moment ago all the same, and what is
+   // there now be somebody's new short.
+   if(stop==='OPEN'&&this.now()-(l.pastAt??-Infinity)<SAID)throw err('WEAK_STOP_PENDING','손절 주문이 나갔는지 확인하는 중입니다');
+  }catch(e){
    l.blind=(l.blind??0)+1;l.blindAt??=this.now();
    if(l.blind<3||e?.code==='WEAK_STOP_PENDING')throw e;
    const there=(await this.#sides(l.contract)).SHORT,left=this.#left(l);
@@ -935,17 +939,24 @@ export class GateWeakLive{
    this.reads.set(l.id,[...(this.reads.get(l.id)??[]).filter(x=>x[0]>=this.now()-180_000),[this.now(),there]]);
    // Somebody else's short was in the same position when it was last read.
    if(there>left+1e-9)l.mixed=true;else if(!(there<left-1e-9))l.mixed=false;
+   const past=mark&&l.stopPrice&&mark>=Number(l.stopPrice);
+   if(past){l.pastAt??=this.now();l.pastTo=this.now()}else if(l.pastAt&&this.now()-l.pastTo>=SAID){delete l.pastAt;delete l.pastTo}
    try{
     if(less(l,left,there)&&(await this.#sides(l.contract)).SHORT===there){
      const stop=await this.#stopped(l);dirty=true;
-     // With somebody else's short in it, and its stop said to stand: Gate gets some time to say otherwise before that is taken for a
-     // close by hand, or the rest, which is not its own, would be.
-     if(stop==='NONE'||stop==='OPEN'&&(!l.mixed||this.now()-l.seenAt>=SAID)){l.short=0;await this.#fresh(l.contract);this.#byHand(l,p12(left-there))}
+     // With somebody else's short in it, or the price just past its stop, and the stop said to stand: Gate gets some time to say otherwise
+     // before that is taken for a close by hand, or the rest, which is not its own, would be.
+     if(stop==='NONE'||stop==='OPEN'&&(!l.mixed&&!l.pastAt||this.now()-l.seenAt>=SAID)){l.short=0;await this.#fresh(l.contract);this.#byHand(l,p12(left-there))}
      continue;
     }
-    // The stop on the venue should have closed it by now.
-    l.over=mark&&l.stopPrice&&there>0&&mark>=Number(l.stopPrice)?(l.over??0)+1:0;
-    if(l.over>=2){l.over=0;dirty=true;l.closing??='STOP';await this.#finish(l)}
+    // The price is past its stop, which should have closed it by now.
+    l.over=past&&there>0?(l.over??0)+1:0;
+    if(l.over>=2){
+     dirty=true;let stop='OPEN';
+     try{stop=await this.#stopped(l)}catch(e){bad??=e}
+     if(stop==='HIT'||stop==='OPEN'&&this.now()-l.pastAt<SAID)continue;
+     l.over=0;l.closing??='STOP';await this.#finish(l);
+    }
    }catch(e){bad??=e}
   }
   const h=s.hedge;
