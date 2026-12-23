@@ -724,6 +724,19 @@ test('the stop went off and Gate still has it standing for some seconds: what so
   await wait(x,12);assert.equal(v.pos.get(c+'|-1'),hand,JSON.stringify({by,back}));assert.equal(x.r.state.lanes.some(q=>q.contract===c),false);assert.equal(x.r.status().closed.find(t=>t.symbol===l.symbol).reason,'STOP');
  }
 });
+test('Gate does not carry the stop out and the price goes back and forth over it: closed from here within some minutes',async()=>{
+ for(const [over,under] of [[3,5],[3,3],[5,5]]){
+  const v=venue(),x=runner(v);await start(x);const c=top10[9]+'_USDT';v.deaf=true;let n=0;
+  while((v.pos.get(c+'|-1')??0)>0&&n<400){v.move(c,125);for(let i=0;i<over&&v.pos.get(c+'|-1')>0;i++,n+=9)await wait(x,1);v.move(c,115);for(let i=0;i<under&&v.pos.get(c+'|-1')>0;i++,n+=9)await wait(x,1)}
+  assert.ok(n<150,`${over}/${under}: ${n} s`);assert.equal(x.r.status().closed[0].reason,'STOP');
+ }
+});
+test('the price was past the stop an hour ago, before a restart: the next time counts anew',async()=>{
+ const v=venue(),x=runner(v,{dir:tmp()});await start(x);const l=x.r.state.lanes[2],c=l.contract,own=l.qty,stop=v.trade.getTrigger;Object.assign(l,{pastAt:x.clock.now-3_600_000,pastTo:x.clock.now-3_600_000});x.r.state.lanes.find(q=>q===l);await x.r.disarm();
+ const y=runner(v,{dir:x.dir,clock:x.clock}),until=x.clock.now+30_000;assert.ok(y.r.state.lanes.find(q=>q.contract===c).pastAt);v.move(c,125);byHand(v,c,own);
+ v.trade.getTrigger=async id=>{const t=await stop(id);return t.finish_as==='succeeded'&&y.clock.now<until?{...t,status:'open',finish_as:undefined,finish_time:undefined,trade_id:0}:t};
+ await wait(y,14);assert.equal(v.pos.get(c+'|-1'),own);assert.equal(y.r.state.lanes.some(q=>q.contract===c),false);
+});
 test('a part was closed by hand long before its stop went off: a read that lags behind does not make that the stop',async()=>{
  const v=venue(),x=runner(v);await start(x);const l=x.r.state.lanes[2],c=l.contract,own=l.qty,k=c+'|-1';
  v.pos.set(k,own-100);await wait(x,6);assert.equal(l.out,100);assert.equal(l.hands.length,1);await wait(x,12,61_000);assert.equal(stops(v).find(t=>t.initial.contract===c).initial.size,own-100);

@@ -352,7 +352,7 @@ export class GateWeakLive{
    try{
     const res=await this.trade.placeTrigger({initial:{contract:l.contract,size:left,price:'0',tif:'ioc',reduce_only:true},trigger:{strategy_type:0,price_type:1,price:l.stopPrice,rule:1}});
     if(!idOf(res))throw err('WEAK_STOP_UNCONFIRMED','손절 주문 번호를 받지 못했습니다',502);
-    l.stopId=idOf(res);l.stopQty=left;s.laying=s.laying.filter(x=>x!==rec);this.#save();return;
+    l.stopId=idOf(res);l.stopQty=left;delete l.pastTo;s.laying=s.laying.filter(x=>x!==rec);this.#save();return;
    }catch(e){
     if(refused(e))s.laying=s.laying.filter(x=>x!==rec);
     // No answer: it may stand on the venue already, have gone off, or be about to arrive.
@@ -939,14 +939,15 @@ export class GateWeakLive{
    this.reads.set(l.id,[...(this.reads.get(l.id)??[]).filter(x=>x[0]>=this.now()-180_000),[this.now(),there]]);
    // Somebody else's short was in the same position when it was last read.
    if(there>left+1e-9)l.mixed=true;else if(!(there<left-1e-9))l.mixed=false;
+   // When the price first went past its stop: that is when it goes off, however often the price comes back within ten minutes.
    const past=mark&&l.stopPrice&&mark>=Number(l.stopPrice);
-   if(past){l.pastAt??=this.now();l.pastTo=this.now()}else if(l.pastAt&&this.now()-l.pastTo>=SAID){delete l.pastAt;delete l.pastTo}
+   if(past){if(!(this.now()-(l.pastTo??-Infinity)<LATE))l.pastAt=this.now();l.pastTo=this.now()}
    try{
     if(less(l,left,there)&&(await this.#sides(l.contract)).SHORT===there){
      const stop=await this.#stopped(l);dirty=true;
      // With somebody else's short in it, or the price just past its stop, and the stop said to stand: Gate gets some time to say otherwise
      // before that is taken for a close by hand, or the rest, which is not its own, would be.
-     if(stop==='NONE'||stop==='OPEN'&&(!l.mixed&&!l.pastAt||this.now()-l.seenAt>=SAID)){l.short=0;await this.#fresh(l.contract);this.#byHand(l,p12(left-there))}
+     if(stop==='NONE'||stop==='OPEN'&&(!l.mixed&&!(this.now()-(l.pastTo??-Infinity)<SAID)||this.now()-l.seenAt>=SAID)){l.short=0;await this.#fresh(l.contract);this.#byHand(l,p12(left-there))}
      continue;
     }
     // The price is past its stop, which should have closed it by now.
