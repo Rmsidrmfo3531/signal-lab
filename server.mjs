@@ -1955,10 +1955,12 @@ if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
  // nothing here trades on them. Off: SETTLE_STUDY=off, STATS_STUDY=off, MARK_STUDY=off.
  {
   // Not begun while another study runs, before the nightly backtest or around the 09:00 look of 처진 알트 숏.
-  const busy=()=>[1,2,3,4,8].includes(new Date(Date.now()+9*3600000).getUTCHours())||longBacktest?.status?.().status==='RUNNING'||[longStudy,gateHistory,gatePaperSweep,gateKstStudy,gateSlotStudy,gatePolicyStudy,gateStrategyStudy,gateDefenseStudy,gateComboStudy,gatePreparationStudy,gateC4Study,gateAtrStudy,gateCounterStudy,gateReboundStudy,...onceStudies].some(j=>j?.child);
-  for(const [name,version,outputs] of [['settle-study',SETTLE_STUDY_VERSION,SETTLE_OUTPUTS],['stats-study',STATS_STUDY_VERSION,STATS_OUTPUTS],['mark-study',MARK_STUDY_VERSION,MARK_OUTPUTS]]){
+  const busy=()=>[1,2,3,4,8].includes(new Date(Date.now()+9*3600000).getUTCHours())||longBacktest?.status?.().status==='RUNNING'||[longStudy,gateHistory,gatePaperSweep,gateKstStudy,gateSlotStudy,gatePolicyStudy,gateStrategyStudy,gateDefenseStudy,gateComboStudy,gatePreparationStudy,gateC4Study,gateAtrStudy,gateCounterStudy,gateReboundStudy,...onceStudies.filter(j=>j.name!=='stats-study')].some(j=>j?.child);
+  // The statistics are a quarter of an hour of waiting for small answers and no work: they do not wait for the others.
+  const light=()=>new Date(Date.now()+9*3600000).getUTCHours()===8;
+  for(const [name,version,outputs,wait=busy] of [['settle-study',SETTLE_STUDY_VERSION,SETTLE_OUTPUTS],['stats-study',STATS_STUDY_VERSION,STATS_OUTPUTS,light],['mark-study',MARK_STUDY_VERSION,MARK_OUTPUTS]]){
    const TAG=name.toUpperCase().replace('-','_');if(process.env[TAG]==='off')continue;
-   onceStudies.push(new OnceStudyJob({directory:storage.dir,name,version,outputs,script:path.join(__dirname,'scripts',name+'.mjs'),busy,log:(...a)=>console.log(`[${TAG}]`,...a),onDone:()=>{reportsDirty=true}}));
+   onceStudies.push(new OnceStudyJob({directory:storage.dir,name,version,outputs,script:path.join(__dirname,'scripts',name+'.mjs'),busy:wait,log:(...a)=>console.log(`[${TAG}]`,...a),onDone:()=>{reportsDirty=true}}));
   }
   const onceTick=()=>{for(const j of onceStudies)try{if(j.tick())reportsDirty=true}catch(e){console.warn('[ONCE_STUDY]',j.name,e?.message||'ERROR')}};
   setTimeout(onceTick,150_000).unref?.();setInterval(onceTick,10*60_000).unref?.();
@@ -2067,12 +2069,13 @@ async function uploadReport(force=false){
   // 단타 지연 계측 (user 2026-12-08, 1단계 측정만): candle close -> detection -> checks / reads -> order -> fill per stage, from
   // each executor's own signal lines (testnet scalp-signals, real account scalp-signals-live); read only, nothing decided on it.
   try{report.scalpLatency=scalpLatencyReport({gate:scalpGateExec?scalpGateExec.signals(500):null})}catch(e){console.warn('[REPORTS] scalpLatency',e.message)}
-  // Studies worked out once: where each stands, and its files once it is done (they go to the repository one time).
-  const sending=[];
-  try{report.onceStudies=onceStudies.map(j=>j.status());if(gateExport?.files)for(const j of onceStudies){const files=j.files();if(Object.keys(files).length){Object.assign(gateExport.files,files);sending.push(j)}}}catch(e){console.warn('[REPORTS] onceStudies',e.message)}
+  // Studies worked out once: where each stands, and its files once it is done (they go to the repository one time, one study an upload:
+  // tens of megabytes are held in memory for it).
+  let sending=null;
+  try{report.onceStudies=onceStudies.map(j=>j.status());if(gateExport?.files)for(const j of onceStudies){const files=j.files();if(Object.keys(files).length){Object.assign(gateExport.files,files);sending=j;break}}}catch(e){console.warn('[REPORTS] onceStudies',e.message)}
   try{if(settleWatch){report.settleWatch=settleWatch.status();if(gateExport?.files)Object.assign(gateExport.files,settleWatch.files())}}catch(e){console.warn('[REPORTS] settleWatch',e.message)}
   const r=await pushReport(REPORTS_DIR,report,{keyFile:fs.existsSync(REPORTS_KEY)?REPORTS_KEY:null,files:{...(gateExport?.files??{})}});
-  if(r.pushed)for(const j of sending)j.sent();
+  if(r.pushed&&sending){sending.sent();if(onceStudies.some(j=>j.status().status==='DONE'&&!j.status().sentAt))setTimeout(()=>{reportsDirty=true},1000).unref?.()}
   reportsDay=day;reportsHour=hourKey;reportsDirty=false;if(r.pushed)console.log('[REPORTS] 결과 업로드',r.day);
  }catch(e){console.error('[REPORTS]',e.message)}finally{reportsBusy=false}
 }
