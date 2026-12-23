@@ -381,7 +381,7 @@ test('a BTC order of its own that arrives late is not taken for one by hand',asy
  const v=venue(),x=runner(v),place=v.trade.placeOrder;let late=null;v.trade.placeOrder=async(b,o)=>{if(b.contract==='BTC_USDT'&&!b.reduce_only&&!late){o?.beforeSend?.();late=b;throw Object.assign(Error('timeout'),{code:'NETWORK_UNREACHABLE'})}return place(b,o)};
  await x.r.arm({scale:1,confirm:'GATE_WEAK_ARM'});await go(x,T0+L);assert.ok(late);
  while(x.r.state.sent.length)await wait(x,1);await place(late);const n=btc(v); // after it was given up
- await wait(x,90);assert.ok(!x.said.some(t=>t.includes('직접 잡은 BTC 롱')));assert.equal(x.r.state.hedge.qty,btc(v));near(btc(v)/n,1,.05);assert.equal(x.r.state.lanes.length,10);
+ await wait(x,90);assert.ok(!x.said.some(t=>t.includes('직접 잡은 BTC 롱')));assert.equal(x.r.state.hedge.qty,btc(v));near(btc(v)/n,.5,.05);assert.ok(x.said.some(t=>t.includes('BTC 롱이 숏보다 많아져')),'twice the shorts: cut at once');assert.equal(x.r.state.lanes.length,10);
 });
 test('a stop that cannot be taken down keeps its coin: nobody else gets in there until the venue says it is gone',async()=>{
  for(const code of ['HTTP_503','HTTP_403','HTTP_429']){
@@ -591,4 +591,90 @@ test('the list of price orders is read to its end, a hundred at a time',async()=
 test('positions on the account carry their owner',()=>{
  const rows=[{symbol:'AUSDT',direction:'SHORT',size:5},{symbol:'BUSDT',direction:'LONG',size:1},{symbol:'CUSDT',direction:'SHORT',size:1},{symbol:'DUSDT',direction:'LONG',size:1}];
  assert.deepEqual(tagGateOrigins(rows,new Set(['BUSDT']),s=>s==='CUSDT',s=>s==='AUSDT').map(r=>r.origin),['weak','scalp','net','manual']);
+});
+
+// ---- found by Neon's audit before the first order (2026-12-23) ---------------------------------
+test('Gate: 205 for a price order means that there is none, for taking one down that it is refused; the time limit goes into the header',async()=>{
+ const calls=[],client=status=>new GateTradeClient({apiKey:'k'.repeat(12),secret:'s'.repeat(12),mode:'LIVE',now:()=>1_700_000_000_000,fetcher:async(url,o)=>{calls.push({url,...o});return status===205?new Response(null,{status}):new Response('{"id":1,"size":1,"left":0}',{status:200})}});
+ await assert.rejects(client(205).getTrigger('7'),{code:'HTTP_404',message:'AUTO_ORDER_NOT_FOUND'});await assert.rejects(client(205).cancelTrigger('7'),{code:'HTTP_400'});
+ await assert.rejects(client(205).account(),{code:'RESPONSE_NOT_JSON'},'nowhere else');
+ calls.length=0;await client(200).placeOrder({contract:'A_USDT',size:1},{expireAt:1_700_000_020_000.7});await client(200).placeOrder({contract:'A_USDT',size:1});
+ assert.equal(calls[0].headers['x-gate-exptime'],'1700000020000');assert.equal('x-gate-exptime' in calls[1].headers,false);assert.equal(calls[0].headers.SIGN,calls[1].headers.SIGN,'not part of what is signed');
+});
+test('a stop that Gate no longer knows gets laid again, also through the real client (205)',async()=>{
+ const v=venue(),x=runner(v);await start(x);const l=x.r.state.lanes[0],client=new GateTradeClient({apiKey:'k'.repeat(12),secret:'s'.repeat(12),mode:'LIVE',fetcher:async()=>new Response(null,{status:205})});
+ v.triggers.delete(l.stopId);const get=v.trade.getTrigger;v.trade.getTrigger=async id=>v.triggers.has(String(id))?get(id):client.getTrigger(id);
+ await wait(x,3,61_000);assert.equal(stops(v).filter(t=>t.initial.contract===l.contract).length,1);assert.equal(x.r.lastError,null);
+});
+test('every order has a time limit shorter than the wait before it is given up: one that comes later buys back nobody\'s short',async()=>{
+ const v=venue(),x=runner(v),place=v.trade.placeOrder,limits=[];let held=null;
+ v.trade.placeOrder=async(b,o)=>{assert.ok(o?.expireAt>x.clock.now&&o.expireAt<=x.clock.now+20_000,'a time limit');limits.push(o.expireAt-x.clock.now);if(b.reduce_only&&!held&&b.contract===C(98)+'_USDT'){held={b,o};throw Object.assign(Error('timeout'),{code:'NETWORK_UNREACHABLE'})}return place(b,o)};
+ await start(x);const c=C(98)+'_USDT',own=x.r.state.lanes.find(l=>l.contract===c).qty;v.pos.set(c+'|-1',own+300);await wait(x,2);
+ v.drop.set(C(98),0);await go(x,T0+DAY+L);assert.ok(held);const sent=x.r.state.sent.find(r=>r.contract===c).at;
+ while(x.r.state.sent.some(r=>r.contract===c))await wait(x,1);assert.ok(x.clock.now-sent>=30_000);
+ await wait(x,8);assert.equal(v.pos.get(c+'|-1'),300,'its own is closed, the one by hand stays');assert.ok(x.clock.now>held.o.expireAt,'Gate would turn the first one away by now');assert.ok(limits.every(n=>n<30_000));
+});
+test('a time limit Gate will not have never keeps something from being closed',async()=>{
+ for(const [word,code] of [['REQUEST_EXPIRED','HTTP_400'],['REQUEST_EXPIRED','HTTP_401'],['request expired','HTTP_403'],['SOMETHING_ELSE','HTTP_400']]){
+  const v=venue(),x=runner(v),place=v.trade.placeOrder;v.trade.placeOrder=async(b,o)=>{if(o?.expireAt)throw Object.assign(Error(word),{code});return place(b,o)};
+  await start(x);assert.equal(shorts(v).length,10,word+code);assert.ok(btc(v)>0);
+  await x.r.flatten({confirm:'GATE_WEAK_FLATTEN'});assert.deepEqual(shorts(v),[]);assert.equal(btc(v),0);
+  const expired=/expired/i.test(word);assert.equal(x.r.status().events.some(e=>e.type==='CLOCK_APART'),expired);assert.equal(x.said.filter(t=>t.includes('시계')).length,expired?1:0);
+ }
+ // a refusal of the order itself is not tried a second time
+ const v=venue(),x=runner(v);await start(x);let n=0;const place=v.trade.placeOrder;v.trade.placeOrder=async(b,o)=>{if(b.reduce_only&&b.contract!=='BTC_USDT'){n++;throw Object.assign(Error('CONTRACT_IN_DELISTING'),{code:'HTTP_400'})}return place(b,o)};
+ v.drop.set(C(98),0);await go(x,T0+DAY+L);assert.equal(n,1);
+});
+test('a stop that filled in part, its order not named by Gate: the rest is not forgotten',async()=>{
+ const unnamed=(v,c,fill)=>{const t=stops(v).find(t=>t.initial.contract===c);v.pos.set(c+'|-1',(v.pos.get(c+'|-1')??0)-fill);Object.assign(t,{status:'finished',finish_as:'succeeded',trade_id:0,finish_time:v.clock.now/1000})};
+ for(const part of [.2,1]){
+  const v=venue(),x=runner(v);await start(x);const l=x.r.state.lanes[2],c=l.contract,n=Math.floor(l.qty*part);unnamed(v,c,n);await wait(x,12);
+  assert.equal(v.pos.get(c+'|-1'),0,`${part}`);const s=x.r.status(),one=s.closed.filter(t=>t.symbol===l.symbol);assert.equal(one.length,1);assert.equal(one[0].reason,'STOP');assert.equal(x.r.lastError,null);assert.equal(shorts(v).length,9);
+ }
+ // named after a few seconds: its own fill counts
+ {const v=venue(),x=runner(v);await start(x);const l=x.r.state.lanes[2],c=l.contract,t=stops(v).find(t=>t.initial.contract===c);unnamed(v,c,l.qty);await wait(x,2);v.orders.set('77',{id:'77',contract:c,size:l.qty,left:0,fill:119.5,text:'ao'});t.trade_id='77';await wait(x,8);near(x.r.status().closed.find(t=>t.symbol===l.symbol).exit,119.5)}
+ // with a short by hand in it nobody can tell: that is said, and what is by hand is left alone
+ {const v=venue(),x=runner(v);await start(x);const l=x.r.state.lanes[2],c=l.contract;v.pos.set(c+'|-1',l.qty+300);await wait(x,2);unnamed(v,c,l.qty);await wait(x,12,20_000);assert.equal(v.pos.get(c+'|-1'),300);assert.ok(!x.r.state.lanes.some(k=>k.contract===c));assert.equal(x.said.filter(t=>t.includes('체결된 수량을 읽지 못했습니다')).length,1)}
+ // somebody goes short in the same coin right after it, before anything is settled: that one stays, also when it is as large or larger,
+ // after a restart, and when a part of its own was left over
+ for(const part of [1,.2])for(const by of [.5,1,2])for(const again of [false,true]){
+  const v=venue(),x=runner(v);await start(x);await wait(x,2);const l=x.r.state.lanes[2],c=l.contract,own=l.qty,hand=Math.floor(own*by);unnamed(v,c,Math.floor(own*part));
+  await wait(x,2);v.pos.set(c+'|-1',(v.pos.get(c+'|-1')??0)+hand);await wait(x,1);
+  const y=again?runner(v,{dir:x.dir,clock:x.clock}):x;await wait(y,20,12_000);
+  assert.equal(v.pos.get(c+'|-1'),hand,JSON.stringify({part,by,again}));assert.ok(!y.r.state.lanes.some(k=>k.contract===c));assert.equal(y.r.status().closed.filter(t=>t.symbol===l.symbol).length,1);assert.equal(y.r.lastError,null);
+ }
+});
+test('the loss limit also counts once it is off, for as long as it holds something',async()=>{
+ const v=venue(),x=runner(v);await start(x);await x.r.disarm();assert.ok(x.said.at(-1).includes('손실 한도'));await wait(x,3);assert.equal(shorts(v).length,10);
+ for(const l of x.r.state.lanes)v.mark.set(l.contract,l.cost/l.qty*1.18);await wait(x,6);
+ assert.deepEqual(shorts(v),[]);assert.equal(btc(v),0);const s=x.r.status();assert.equal(s.stop.reason,'LOSS_LIMIT');assert.equal(s.flattening,false);assert.equal(x.said.filter(t=>t.includes('손실 한도 도달')).length,1);
+ const n=v.sent.length;await wait(x,20);assert.equal(v.sent.length,n);assert.equal(x.said.filter(t=>t.includes('손실 한도 도달')).length,1,'once');
+});
+test('at the daily look the stops of what was closed are gone before anything new is sold',async()=>{
+ const v=venue(),x=runner(v);await start(x);const c=C(98)+'_USDT',place=v.trade.placeOrder;let seen=null;
+ v.trade.placeOrder=async(b,o)=>{if(!b.reduce_only&&seen===null)seen=stops(v).filter(t=>t.initial.contract===c).length;return place(b,o)};
+ v.drop.set(C(98),0);await go(x,T0+DAY+L);assert.equal(seen,0);assert.equal(shorts(v).length,10);
+});
+test('several shorts stopped out within one bar: BTC follows at once, not up to four hours later',async()=>{
+ for(const n of [2,3,10]){
+  const v=venue(),x=runner(v);await start(x);x.r.state.realizedSinceArm=5000;const had=btc(v);
+  for(const c of top10.slice(0,n))v.move(c+'_USDT',125);await wait(x,6);assert.equal(shorts(v).length,10-n);
+  if(n<3)assert.equal(btc(v),had,'one or two wait for the next bar, as in the study');
+  else{near(btc(v)/had,1-n/10,.03);assert.equal(x.said.filter(t=>t.includes('BTC 롱이 숏보다 많아져')).length,1);if(n===10)assert.equal(x.r.state.hedge,null)}
+ }
+});
+test('orders and price orders that would touch a BTC long keep it from being turned on; those of a BTC short do not',async()=>{
+ const none=venue(),y=runner(none);none.trade.openTriggers=async()=>null;await assert.rejects(y.r.arm({scale:1,confirm:'GATE_WEAK_ARM'}),{code:'GATE_OPEN_ORDERS_UNREADABLE'});
+ const B='BTC_USDT',arm=async(orders,triggers=[])=>{const v=venue(),x=runner(v);v.foreign=orders;v.trade.openTriggers=async()=>triggers;try{await x.r.arm({scale:1,confirm:'GATE_WEAK_ARM'});return 'ON'}catch(e){assert.equal(x.r.status().armed,false);return e.code}};
+ for(const o of [{contract:B,size:100,text:'web'},{contract:B,size:-100,is_reduce_only:true},{contract:B,size:-5,reduce_only:true}])assert.equal(await arm([o]),'WEAK_BTC_ORDERS',JSON.stringify(o));
+ for(const o of [{contract:B,size:-100,text:'web'},{contract:B,size:100,is_reduce_only:true}])assert.equal(await arm([o]),'ON',JSON.stringify(o));
+ const t=(initial,order_type)=>({id:'5',status:'open',initial:{contract:B,...initial},trigger:{price:'1',rule:1},...(order_type?{order_type}:{})});
+ for(const o of [t({size:0,auto_size:'close_long'}),t({size:0},'close-long-position'),t({size:-3,is_reduce_only:true}),t({size:3}),t({size:0,is_close:true})])assert.equal(await arm([],[o]),'WEAK_BTC_ORDERS',JSON.stringify(o));
+ for(const o of [t({size:0,auto_size:'close_short'}),t({size:0},'close-short-position'),t({size:3,is_reduce_only:true})])assert.equal(await arm([],[o]),'ON',JSON.stringify(o));
+});
+test('cross margin on one side of the coin only does not count as cross margin',async()=>{
+ const v=venue(),x=runner(v),two=v.trade.dualPositions;v.pos.set('BTC_USDT|-1',5);
+ v.trade.dualPositions=async c=>(await two(c)).map(r=>r.mode==='dual_short'?{...r,leverage:'20',cross_leverage_limit:'0'}:r);
+ await assert.rejects(x.r.arm({scale:1,confirm:'GATE_WEAK_ARM'}),{code:'WEAK_BTC_MODE'});
+ v.pos.clear();await start(x);assert.ok(v.log.some(t=>t.startsWith('lev '+top10[0]+'_USDT')),'set for both sides where nothing is open');
 });
