@@ -615,10 +615,15 @@ test('every order has a time limit shorter than the wait before it is given up: 
  await wait(x,8);assert.equal(v.pos.get(c+'|-1'),300,'its own is closed, the one by hand stays');assert.ok(x.clock.now>held.o.expireAt,'Gate would turn the first one away by now');assert.ok(limits.every(n=>n<30_000));
 });
 test('a time limit Gate will not have never keeps something from being closed',async()=>{
- const v=venue(),x=runner(v),place=v.trade.placeOrder;let word='REQUEST_EXPIRED';
- v.trade.placeOrder=async(b,o)=>{if(o?.expireAt)throw Object.assign(Error(word),{code:'HTTP_400'});return place(b,o)};
- await start(x);assert.equal(shorts(v).length,10);assert.ok(btc(v)>0);assert.ok(x.r.status().events.some(e=>e.type==='CLOCK_APART'));
- word='SOMETHING_ELSE';await x.r.flatten({confirm:'GATE_WEAK_FLATTEN'});assert.deepEqual(shorts(v),[]);assert.equal(btc(v),0);
+ for(const [word,code] of [['REQUEST_EXPIRED','HTTP_400'],['REQUEST_EXPIRED','HTTP_401'],['request expired','HTTP_403'],['SOMETHING_ELSE','HTTP_400']]){
+  const v=venue(),x=runner(v),place=v.trade.placeOrder;v.trade.placeOrder=async(b,o)=>{if(o?.expireAt)throw Object.assign(Error(word),{code});return place(b,o)};
+  await start(x);assert.equal(shorts(v).length,10,word+code);assert.ok(btc(v)>0);
+  await x.r.flatten({confirm:'GATE_WEAK_FLATTEN'});assert.deepEqual(shorts(v),[]);assert.equal(btc(v),0);
+  const expired=/expired/i.test(word);assert.equal(x.r.status().events.some(e=>e.type==='CLOCK_APART'),expired);assert.equal(x.said.filter(t=>t.includes('시계')).length,expired?1:0);
+ }
+ // a refusal of the order itself is not tried a second time
+ const v=venue(),x=runner(v);await start(x);let n=0;const place=v.trade.placeOrder;v.trade.placeOrder=async(b,o)=>{if(b.reduce_only&&b.contract!=='BTC_USDT'){n++;throw Object.assign(Error('CONTRACT_IN_DELISTING'),{code:'HTTP_400'})}return place(b,o)};
+ v.drop.set(C(98),0);await go(x,T0+DAY+L);assert.equal(n,1);
 });
 test('a stop that filled in part, its order not named by Gate: the rest is not forgotten',async()=>{
  const unnamed=(v,c,fill)=>{const t=stops(v).find(t=>t.initial.contract===c);v.pos.set(c+'|-1',(v.pos.get(c+'|-1')??0)-fill);Object.assign(t,{status:'finished',finish_as:'succeeded',trade_id:0,finish_time:v.clock.now/1000})};
@@ -630,6 +635,14 @@ test('a stop that filled in part, its order not named by Gate: the rest is not f
  {const v=venue(),x=runner(v);await start(x);const l=x.r.state.lanes[2],c=l.contract,t=stops(v).find(t=>t.initial.contract===c);unnamed(v,c,l.qty);await wait(x,2);v.orders.set('77',{id:'77',contract:c,size:l.qty,left:0,fill:119.5,text:'ao'});t.trade_id='77';await wait(x,8);near(x.r.status().closed.find(t=>t.symbol===l.symbol).exit,119.5)}
  // with a short by hand in it nobody can tell: that is said, and what is by hand is left alone
  {const v=venue(),x=runner(v);await start(x);const l=x.r.state.lanes[2],c=l.contract;v.pos.set(c+'|-1',l.qty+300);await wait(x,2);unnamed(v,c,l.qty);await wait(x,12,20_000);assert.equal(v.pos.get(c+'|-1'),300);assert.ok(!x.r.state.lanes.some(k=>k.contract===c));assert.equal(x.said.filter(t=>t.includes('체결된 수량을 읽지 못했습니다')).length,1)}
+ // somebody goes short in the same coin right after it, before anything is settled: that one stays, also when it is as large or larger,
+ // after a restart, and when a part of its own was left over
+ for(const part of [1,.2])for(const by of [.5,1,2])for(const again of [false,true]){
+  const v=venue(),x=runner(v);await start(x);await wait(x,2);const l=x.r.state.lanes[2],c=l.contract,own=l.qty,hand=Math.floor(own*by);unnamed(v,c,Math.floor(own*part));
+  await wait(x,2);v.pos.set(c+'|-1',(v.pos.get(c+'|-1')??0)+hand);await wait(x,1);
+  const y=again?runner(v,{dir:x.dir,clock:x.clock}):x;await wait(y,20,12_000);
+  assert.equal(v.pos.get(c+'|-1'),hand,JSON.stringify({part,by,again}));assert.ok(!y.r.state.lanes.some(k=>k.contract===c));assert.equal(y.r.status().closed.filter(t=>t.symbol===l.symbol).length,1);assert.equal(y.r.lastError,null);
+ }
 });
 test('the loss limit also counts once it is off, for as long as it holds something',async()=>{
  const v=venue(),x=runner(v);await start(x);await x.r.disarm();assert.ok(x.said.at(-1).includes('손실 한도'));await wait(x,3);assert.equal(shorts(v).length,10);

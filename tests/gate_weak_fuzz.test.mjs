@@ -84,14 +84,15 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
     if(updating)wrong('opened while an update installs');if(off)wrong('opened after it was off '+c);
     if(c===BTC?there(1):there(1)||there(-1)||w&&clock.now-w.from>12_000)wrong('opened where somebody else has something '+c);
    }
-   if(!(expireAt<=clock.now+20_000))wrong('no time limit on an order');
+   if(!(expireAt<=clock.now+15_000))wrong('no time limit on an order');
    return send(b,expireAt);
   };
   return out;
  };
  const fire=()=>{for(const t of trig.values()){if(t.status!=='open')continue;const c=t.initial.contract;if(!(mark.get(c)>=Number(t.trigger.price)))continue;
-  let n=Math.min(total(K(c,-1)),t.initial.size);if(!calm&&rnd()<.15)n=Math.floor(n*rnd());
-  const o={id:String(id++),contract:c,size:t.initial.size,left:t.initial.size-n,text:'ao',fill:mark.get(c),at:clock.now};orders.set(o.id,o);Object.assign(t,{status:'finished',finish_as:'succeeded',trade_id:o.id,finish_time:venueTime(),firedAt:clock.now,namedAt:calm?0:clock.now+(rnd()<.3?rnd()*30_000:rnd()<.15&&!get(hand,K(c,-1))?Infinity:0)});
+  // Never named and filled in part, with a short by hand in it already: there nobody can tell (it says so), so that is left out.
+  const never=!calm&&rnd()<.1;let n=Math.min(total(K(c,-1)),t.initial.size);if(!calm&&rnd()<.15&&!(never&&get(hand,K(c,-1))))n=Math.floor(n*rnd());
+  const o={id:String(id++),contract:c,size:t.initial.size,left:t.initial.size-n,text:'ao',fill:mark.get(c),at:clock.now};orders.set(o.id,o);Object.assign(t,{status:'finished',finish_as:'succeeded',trade_id:o.id,finish_time:venueTime(),firedAt:clock.now,namedAt:calm?0:never?Infinity:clock.now+(rnd()<.3?rnd()*30_000:0)});
   // The price of one that is never named can only be taken for the price of the stop.
   if(n>0){pay(c,n,mark.get(c));reduce(c,-1,n,'own');if(t.namedAt===Infinity)blur+=worth(c,n,Math.abs(mark.get(c)-Number(t.trigger.price)))}}};
  const row=(t,p,c)=>[t,p,Math.max(p,c)+1,Math.min(p,c)-1,c,1,t+BAR-1,1e6];
@@ -108,10 +109,10 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
  const again=()=>{if(epoch===alive)return;fs.writeFileSync(file,frozen);restarts++;dead=0;updating=0;r=start()};
  const step=async ms=>{clock.now+=ms;walk(ms/20000);await arrive();
   if(rnd()<hands){ // a trade by hand
-   const c=rnd()<.25?BTC:pick([...own.keys()].map(k=>k.split('|')[0]).concat(names.map(n=>n+'_USDT').slice(-30))),s=pick([1,-1]),k=K(c,s),tot=total(k),what=[...trig.values()].some(t=>t.initial.contract===c&&t.namedAt===Infinity&&clock.now-t.firedAt<120_000)?NaN:rnd();
+   const c=rnd()<.25?BTC:pick([...own.keys()].map(k=>k.split('|')[0]).concat(names.map(n=>n+'_USDT').slice(-30))),s=pick([1,-1]),k=K(c,s),tot=total(k),what=rnd();
    // Closed by hand beyond the hand part: not opened again there for a while (within one position nobody can tell whose is whose).
    if(what<.55){const n=1+Math.floor(rnd()*900);if(clock.now>=(cool.get(k)??0))put(hand,k,get(hand,k)+n)}
-   else if(tot>0&&what>=.55){const n=what<.8?get(hand,k):Math.ceil(rnd()*tot);if(n>get(hand,k))cool.set(k,clock.now+600_000);if(n>0)reduce(c,s,n,'hand')}
+   else if(tot>0){const n=what<.8?get(hand,k):Math.ceil(rnd()*tot);if(n>get(hand,k))cool.set(k,clock.now+600_000);if(n>0)reduce(c,s,n,'hand')}
   }
   if(rnd()<hands*.5){const c=pick(names.slice(-30))+'_USDT';if(!foreign(c))theirs.set(c,{kind:pick(['order','trigger']),from:clock.now,to:clock.now+rnd()*DAY})}
   if(!dead&&rnd()<crash)dead=1+Math.floor(rnd()*12); // the process dies in one of its next calls
