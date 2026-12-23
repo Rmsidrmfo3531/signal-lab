@@ -89,6 +89,7 @@ import {LongStudyJob,studyStillPending} from './long_study.mjs';
 import {GateHistoryJob,slotWatchExpired,gateReader} from './gate_history.mjs';
 import {OnceStudyJob} from './once_study.mjs';
 import {SETTLE_OUTPUTS,SETTLE_STUDY_VERSION} from './settle_study.mjs';
+import {SettleWatch} from './gate_settle_watch.mjs';
 import {gateRiskReplay,eligibleGateSignals} from './gate_risk_replay.mjs';
 import {GatePaperAccount,GATE_PAPER_ACCOUNT_REASONS,GATE_PAPER_COMBO_DEFAULT,fetchKrwPerUsd} from './gate_paper.mjs';
 import {TRIAL_FILE,GateStrategyTrial,SevenFeed} from './gate_strategy_trial.mjs';
@@ -1849,7 +1850,7 @@ const btcFollowSnapshot=()=>btcFollowPaper?btcFollowPaper.status():{ok:false,ena
 }
 const gateWeakSnapshot=recent=>({ok:Boolean(gateWeakLive),error:gateWeakError,live:gateWeakLive?.status({recent})??null});
 const gateNetSnapshot=recent=>({ok:Boolean(gateNetPaper),error:gateNetError,paper:gateNetPaper?.status({recent,scale:gateNetLive?.state.scale})??null,live:gateNetLive?.status({recent})??null});
-let gateHistory=null,gatePaperSweep=null,gateKstStudy=null,gateSlotStudy=null,gatePolicyStudy=null,gateStrategyStudy=null,gateDefenseStudy=null,gateComboStudy=null,gatePreparationStudy=null,gateC4Study=null,gateAtrStudy=null,gateCounterStudy=null,gateReboundStudy=null,settleStudy=null;
+let gateHistory=null,gatePaperSweep=null,gateKstStudy=null,gateSlotStudy=null,gatePolicyStudy=null,gateStrategyStudy=null,gateDefenseStudy=null,gateComboStudy=null,gatePreparationStudy=null,gateC4Study=null,gateAtrStudy=null,gateCounterStudy=null,gateReboundStudy=null,settleStudy=null,settleWatch=null;
 /** The multi-year study still has work to do: on, not done, not given up after its tries. */
 function longStudyPending(){try{return studyStillPending(longStudy?.status?.())}catch{return false}}
 if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
@@ -1960,6 +1961,11 @@ if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
   setTimeout(settleTick,150_000).unref?.();setInterval(settleTick,10*60_000).unref?.();
   process.once('exit',()=>settleStudy.stop());
  }
+ // The same settlements as they happen, second by second (gate_settle_watch.mjs): public data, no orders. Off: SETTLE_WATCH=off.
+ if(process.env.SETTLE_WATCH!=='off'){
+  settleWatch=new SettleWatch({directory:storage.dir,market:new GateMarketData({minIntervalMs:140,maxInFlight:2,timeoutMs:6000,bookCacheMs:0}),onRound:()=>{reportsDirty=true},log:(...a)=>console.warn('[SETTLE_WATCH]',...a)});
+  settleWatch.start();process.once('exit',()=>settleWatch.stop());
+ }
  setTimeout(()=>{void refreshGateReplay()},12000).unref?.();
  setInterval(()=>{void refreshGateReplay()},6*3600000).unref?.();
 }
@@ -2061,6 +2067,7 @@ async function uploadReport(force=false){
   // 펀딩 정산 전후 1분봉 자료: where it stands, and its files once it is done (they go to the repository one time).
   let settleFiles=null;
   try{if(settleStudy){report.settleStudy=settleStudy.status();if(gateExport?.files){settleFiles=settleStudy.files();Object.assign(gateExport.files,settleFiles)}}}catch(e){console.warn('[REPORTS] settleStudy',e.message)}
+  try{if(settleWatch){report.settleWatch=settleWatch.status();if(gateExport?.files)Object.assign(gateExport.files,settleWatch.files())}}catch(e){console.warn('[REPORTS] settleWatch',e.message)}
   const r=await pushReport(REPORTS_DIR,report,{keyFile:fs.existsSync(REPORTS_KEY)?REPORTS_KEY:null,files:{...(gateExport?.files??{})}});
   if(r.pushed&&settleFiles&&Object.keys(settleFiles).length)settleStudy.sent();
   reportsDay=day;reportsHour=hourKey;reportsDirty=false;if(r.pushed)console.log('[REPORTS] 결과 업로드',r.day);
