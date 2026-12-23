@@ -36,25 +36,30 @@ export function statsGetter({fetcher=globalThis.fetch,gapMs=350,now=Date.now,sle
  get.stats=stats;return get;
 }
 export const STATS_OUTPUTS=Object.freeze(Object.fromEntries(['info.json','daily.jsonl','4h-0.jsonl','4h-1.jsonl','4h-2.jsonl','4h-3.jsonl'].map(f=>['scalp-gate/stats-study/'+f,f])));
-export async function runStatsStudy({dir,get=statsGetter(),onProgress=()=>{},now=Date.now}){
+/** How large a coin was this year: the middle one of its daily open interests. */
+const sizeOf=(x,from)=>{const v=x.rows.filter(r=>x.t0+r[0]*86400>=from&&r[1]!==null).map(r=>r[1]).sort((a,b)=>a-b);return v.length?v[v.length>>1]:0};
+/** A day each for every listed coin, then four hours each for the `large` coins with the most open interest this year. */
+export async function runStatsStudy({dir,get=statsGetter(),large=300,onProgress=()=>{},now=Date.now}){
  const store=path.join(dir,'coins-v'+STATS_STUDY_VERSION);fs.mkdirSync(store,{recursive:true});
  const coins=(await get('contracts')).filter(c=>/^[A-Z0-9]{1,30}_USDT$/.test(c?.name)&&c.type!=='inverse').map(c=>({contract:c.name,created:Number(c.create_time)||null})).sort((a,b)=>a.contract<b.contract?-1:1);
  if(coins.length<100)throw Error('CONTRACTS_FEW '+coins.length);
- let done=0;const missing=[];
- for(const c of coins){
-  const file=path.join(store,c.contract+'.json');
+ let done=0,rows=0;const missing=[],total=coins.length+Math.min(large,coins.length);
+ const one=async(c,name)=>{
+  const file=path.join(store,`${c.contract}-${name}.json`);
   if(!fs.existsSync(file)){
-   const out={contract:c.contract,created:c.created};
-   for(const [name,step] of Object.entries(STATS_STEPS))try{out[name]=statsRows(await get(`contract_stats?contract=${c.contract}&interval=${name}&limit=${STATS_ROWS}`),step)}
-   catch(e){if(!/^(HTTP_4\d\d|STATS_SCHEMA)$/.test(e?.code??''))throw e;out[name]={t0:null,rows:[],error:e.code}}
-   save(file,JSON.stringify(out));
+   let out;try{out=statsRows(await get(`contract_stats?contract=${c.contract}&interval=${name}&limit=${STATS_ROWS}`),STATS_STEPS[name])}
+   catch(e){if(!/^(HTTP_4\d\d|STATS_SCHEMA)$/.test(e?.code??''))throw e;out={t0:null,rows:[],error:e.code}}
+   save(file,JSON.stringify({contract:c.contract,created:c.created,...out}));
   }
-  onProgress({done:++done,total:coins.length,contract:c.contract,...get.stats});
- }
- const lines=[[],[],[],[],[]];let rows=0;// the four-hour rows in four files: the report repository takes 50 MB each
- coins.forEach((c,i)=>{const x=read(path.join(store,c.contract+'.json'));if(!x)return;for(const k of Object.keys(STATS_STEPS)){if(!x[k].rows.length){missing.push([c.contract,k,x[k].error??'EMPTY']);continue}rows+=x[k].rows.length;lines[k==='1d'?4:i%4].push(JSON.stringify({contract:c.contract,created:c.created,...x[k]}))}});
- if(missing.length>coins.length){fs.rmSync(store,{recursive:true,force:true});throw Error(`STATS_MISSING ${missing.length} ${missing[0][2]}`)}
- lines.forEach((l,i)=>save(path.join(dir,i===4?'daily.jsonl':`4h-${i}.jsonl`),l.join('\n')+'\n'));
+  onProgress({done:++done,total,contract:c.contract,...get.stats});
+  const x=read(file)??{rows:[]};if(!x.rows.length)missing.push([c.contract,name,x.error??'EMPTY']);rows+=x.rows.length;return x;
+ };
+ const year=Date.UTC(new Date(now()).getUTCFullYear(),0,1)/1000,daily=[],four=[[],[],[],[]];
+ for(const c of coins){const x=await one(c,'1d');c.size=sizeOf(x,year);if(x.rows.length)daily.push(JSON.stringify(x))}
+ if(missing.length>coins.length/2){fs.rmSync(store,{recursive:true,force:true});throw Error(`STATS_MISSING ${missing.length} ${missing[0][2]}`)}
+ // In four files: the report repository takes 50 MB each.
+ let i=0;for(const c of [...coins].sort((a,b)=>b.size-a.size).slice(0,large)){const x=await one(c,'4h');if(x.rows.length)four[i++%4].push(JSON.stringify(x))}
+ save(path.join(dir,'daily.jsonl'),daily.join('\n')+'\n');four.forEach((l,q)=>save(path.join(dir,`4h-${q}.jsonl`),l.join('\n')+'\n'));
  save(path.join(dir,'info.json'),JSON.stringify({version:STATS_STUDY_VERSION,generatedAt:now(),columns:STATS_COLUMNS,steps:STATS_STEPS,coins:coins.length,rows,missing}));
  return {ok:true,coins:coins.length,rows,missing:missing.length,finishedAt:now()};
 }
