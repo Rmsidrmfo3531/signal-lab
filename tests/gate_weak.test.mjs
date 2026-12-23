@@ -94,7 +94,8 @@ function venue({mode='dual',coins=120}={}){
  };
  return v;
 }
-function runner(v,{dir=tmp(),clock={now:T0-60_000},held=new Set(),said=[],drainOnly=false,available=()=>true}={}){
+// The file is written only where a test needs it (slow on Windows): {dir:tmp()}.
+function runner(v,{dir=null,clock={now:T0-60_000},held=new Set(),said=[],drainOnly=false,available=()=>true}={}){
  v.clock=clock;
  const names=[...v.drop.keys()].map(x=>x+'USDT').concat('BTCUSDT');
  const contracts=new Map(names.map(s=>[s,{symbol:s,tradable:!v.dead?.has(s),tradfi:v.stock?.has(s)??false,contractSizeBase:s==='BTCUSDT'?'0.0001':'0.01',contractStep:v.fraction?.has(s)?'0.1':'1',minContracts:v.fraction?.has(s)?.1:1,tickSize:s==='BTCUSDT'?'0.1':'0.01',raw:{leverage_max:'50'}}]));
@@ -229,7 +230,7 @@ test('no answer and the venue never took it: dropped after half a minute and tri
  assert.equal(v.pos.get(C(98)+'_USDT|-1'),own);assert.equal(x.r.state.lost.length,0);assert.ok(x.r.status().closed.some(c=>c.reason==='LATE'));
 });
 test('a restart between sending and writing down: the order and the stop are found, neither is sent again',async()=>{
- const v=venue(),x=runner(v);const file=path.join(x.dir,'gate-weak-live.json');let copy=null;
+ const v=venue(),x=runner(v,{dir:tmp()});const file=path.join(x.dir,'gate-weak-live.json');let copy=null;
  // the state as it was on disk while the third entry was out
  v.lost=b=>{if(b.contract===C(96)+'_USDT'&&!copy){copy=fs.readFileSync(file);v.gone=true;return true}return false};
  await x.r.arm({scale:1,confirm:'GATE_WEAK_ARM'});await go(x,T0+L);fs.writeFileSync(file,copy);v.lost=null;v.gone=false;
@@ -385,7 +386,7 @@ test('a BTC order of its own that arrives late is not taken for one by hand',asy
 });
 test('a stop that cannot be taken down keeps its coin: nobody else gets in there until the venue says it is gone',async()=>{
  for(const code of ['HTTP_503','HTTP_403','HTTP_429']){
-  const v=venue(),x=runner(v);await start(x);const c=C(98)+'_USDT',cancel=v.trade.cancelTrigger;let down=true;
+  const v=venue(),x=runner(v,{dir:tmp()});await start(x);const c=C(98)+'_USDT',cancel=v.trade.cancelTrigger;let down=true;
   v.trade.cancelTrigger=async id=>{if(down)throw Object.assign(Error('X'),{code});return cancel(id)};
   v.drop.set(C(98),0);await go(x,T0+DAY+L);await wait(x,8);
   assert.ok(!shorts(v).includes(C(98)));assert.equal(stops(v).filter(t=>t.initial.contract===c).length,1);assert.equal(x.r.holds(C(98)+'USDT'),true,code);assert.equal(x.r.uses(C(98)+'USDT','SHORT'),true);
@@ -437,7 +438,7 @@ test('funding of a coin somebody else holds as well: its own share, from the app
 });
 
 test('off: no new short, what it holds still leaves by rank and with a BTC rise, BTC only shrinks',async()=>{
- const v=venue(),x=runner(v);await start(x);await x.r.disarm();
+ const v=venue(),x=runner(v,{dir:tmp()});await start(x);await x.r.disarm();
  assert.equal(shorts(v).length,10);v.drop.set(C(98),0);await go(x,T0+DAY+L);
  assert.equal(shorts(v).length,9);assert.equal(opens(v).length,10);assert.equal(x.r.holds('BTCUSDT'),true);
  v.btc=bar=>btcRows(bar,1);await go(x,T0+DAY+BAR+6000);assert.deepEqual(shorts(v),[]);assert.equal(btc(v),0);assert.equal(x.r.holds('BTCUSDT'),false);
@@ -466,7 +467,7 @@ test('all closed by hand after it was turned off: the BTC side goes at once',asy
  const v=venue(),x=runner(v);await start(x);await x.r.disarm();for(const c of top10)v.pos.set(c+'_USDT|-1',0);await wait(x,4);assert.equal(btc(v),0);assert.equal(x.r.status().hedge,null);
 });
 test('everything closed at once with the confirmation; what fails is tried again by itself, also after a restart',async()=>{
- const v=venue(),x=runner(v);await start(x);await assert.rejects(x.r.flatten({}),{code:'CONFIRM_REQUIRED'});
+ const v=venue(),x=runner(v,{dir:tmp()});await start(x);await assert.rejects(x.r.flatten({}),{code:'CONFIRM_REQUIRED'});
  v.fail=b=>b.reduce_only&&b.contract===top10[0]+'_USDT'?Object.assign(Error('busy'),{code:'HTTP_503'}):null;v.forgets=true;
  await assert.rejects(x.r.flatten({confirm:'GATE_WEAK_FLATTEN'}),{code:'WEAK_FLATTEN_PARTIAL'});
  assert.deepEqual(shorts(v),[top10[0]]);assert.equal(x.r.status().armed,false);assert.equal(GateWeakLive.leftover(x.dir),true);
@@ -476,7 +477,7 @@ test('everything closed at once with the confirmation; what fails is tried again
  assert.deepEqual(shorts(v),[]);assert.equal(btc(v),0);await wait(y,2);assert.equal(y.r.status().flattening,false);assert.equal(stops(v).length,0);assert.equal(x.said.filter(t=>t.includes('모두 정리했습니다')).length,1);
 });
 test('switched off in the settings while it holds something: only closed',async()=>{
- const v=venue(),x=runner(v);await start(x);const y=runner(v,{dir:x.dir,clock:x.clock,drainOnly:true});
+ const v=venue(),x=runner(v,{dir:tmp()});await start(x);const y=runner(v,{dir:x.dir,clock:x.clock,drainOnly:true});
  await wait(y,3);assert.deepEqual(shorts(v),[]);assert.equal(btc(v),0);await assert.rejects(y.r.arm({scale:1,confirm:'GATE_WEAK_ARM'}),{code:'GATE_WEAK_OFF'});
 });
 
@@ -501,7 +502,7 @@ test('holes in the candles or too little margin: nothing is done, and it is trie
 });
 
 test('an update waits for nothing half done: no new order while it installs, the look goes on after the restart',async()=>{
- const v=venue();let ok=true;const x=runner(v,{available:()=>ok});v.fail=b=>{if(b.contract===C(95)+'_USDT')ok=false;return null};
+ const v=venue();let ok=true;const x=runner(v,{dir:tmp(),available:()=>ok});v.fail=b=>{if(b.contract===C(95)+'_USDT')ok=false;return null};
  await x.r.arm({scale:1,confirm:'GATE_WEAK_ARM'});await go(x,T0+L);assert.equal(shorts(v).length,4);assert.equal(x.r.busy,false);
  ok=true;v.fail=null;const y=runner(v,{dir:x.dir,clock:x.clock});await wait(y,15,5000);
  assert.deepEqual(shorts(v),top10);assert.equal(opens(v).length,10);assert.equal(stops(v).length,10);near(btc(v)*5,y.r.status().shortUSD,5);
@@ -516,7 +517,7 @@ test('funding goes to the coin it was paid on, also when it arrives after the cl
 });
 
 test('a full disk: nothing new is opened, what is there can still be closed',async()=>{
- const v=venue(),x=runner(v);await start(x);const file=path.join(x.dir,'gate-weak-live.json');
+ const v=venue(),x=runner(v,{dir:tmp()});await start(x);const file=path.join(x.dir,'gate-weak-live.json');
  fs.rmSync(x.dir,{recursive:true});fs.writeFileSync(x.dir,'not a folder');
  v.drop.set(C(98),0);await go(x,T0+DAY+L);assert.equal(opens(v).length,10);assert.ok(!shorts(v).includes(C(98)));assert.ok(x.said.some(t=>t.includes('저장하지 못하고')));
  await x.r.flatten({confirm:'GATE_WEAK_FLATTEN'});assert.deepEqual(shorts(v),[]);assert.equal(btc(v),0);assert.ok(file);fs.rmSync(x.dir);
@@ -527,7 +528,7 @@ test('for the manual ledger: its shorts for as long as they were there, BTC only
  const b=r.filter(t=>t.symbol==='BTCUSDT');assert.equal(b.length,1);assert.equal(b[0].openedAt,b[0].closedAt);
 });
 test('the totals keep what falls off the list of closed trades',async()=>{
- const v=venue(),x=runner(v);await start(x);const st=x.r.state,one={direction:'SHORT',symbol:'AUSDT',netUSD:2,feesUSD:.5,fundingUSD:-.25,closedAt:1,openedAt:0};
+ const v=venue(),x=runner(v,{dir:tmp()});await start(x);const st=x.r.state,one={direction:'SHORT',symbol:'AUSDT',netUSD:2,feesUSD:.5,fundingUSD:-.25,closedAt:1,openedAt:0};
  st.closed.push(...Array.from({length:2100},(_,i)=>i%3?{...one}:{...one,netUSD:-1}));const before=x.r.status().stats;assert.equal(before.trades,2100);
  await x.r.disarm();const s=x.r.status().stats;assert.equal(st.closed.length,2000);assert.deepEqual(s,before);near(s.shortNet,1400*2-700);near(s.funding,-525);
 });
@@ -628,17 +629,17 @@ test('a time limit Gate will not have never keeps something from being closed',a
 test('a stop that filled in part, its order not named by Gate: the rest is not forgotten',async()=>{
  const unnamed=(v,c,fill)=>{const t=stops(v).find(t=>t.initial.contract===c);v.pos.set(c+'|-1',(v.pos.get(c+'|-1')??0)-fill);Object.assign(t,{status:'finished',finish_as:'succeeded',trade_id:0,finish_time:v.clock.now/1000})};
  for(const part of [.2,1]){
-  const v=venue(),x=runner(v);await start(x);const l=x.r.state.lanes[2],c=l.contract,n=Math.floor(l.qty*part);unnamed(v,c,n);await wait(x,12);
+  const v=venue(),x=runner(v,{dir:tmp()});await start(x);const l=x.r.state.lanes[2],c=l.contract,n=Math.floor(l.qty*part);unnamed(v,c,n);await wait(x,12);
   assert.equal(v.pos.get(c+'|-1'),0,`${part}`);const s=x.r.status(),one=s.closed.filter(t=>t.symbol===l.symbol);assert.equal(one.length,1);assert.equal(one[0].reason,'STOP');assert.equal(x.r.lastError,null);assert.equal(shorts(v).length,9);
  }
  // named after a few seconds: its own fill counts
- {const v=venue(),x=runner(v);await start(x);const l=x.r.state.lanes[2],c=l.contract,t=stops(v).find(t=>t.initial.contract===c);unnamed(v,c,l.qty);await wait(x,2);v.orders.set('77',{id:'77',contract:c,size:l.qty,left:0,fill:119.5,text:'ao'});t.trade_id='77';await wait(x,8);near(x.r.status().closed.find(t=>t.symbol===l.symbol).exit,119.5)}
+ {const v=venue(),x=runner(v,{dir:tmp()});await start(x);const l=x.r.state.lanes[2],c=l.contract,t=stops(v).find(t=>t.initial.contract===c);unnamed(v,c,l.qty);await wait(x,2);v.orders.set('77',{id:'77',contract:c,size:l.qty,left:0,fill:119.5,text:'ao'});t.trade_id='77';await wait(x,8);near(x.r.status().closed.find(t=>t.symbol===l.symbol).exit,119.5)}
  // with a short by hand in it nobody can tell: that is said, and what is by hand is left alone
- {const v=venue(),x=runner(v);await start(x);const l=x.r.state.lanes[2],c=l.contract;v.pos.set(c+'|-1',l.qty+300);await wait(x,2);unnamed(v,c,l.qty);await wait(x,12,20_000);assert.equal(v.pos.get(c+'|-1'),300);assert.ok(!x.r.state.lanes.some(k=>k.contract===c));assert.equal(x.said.filter(t=>t.includes('체결된 수량을 읽지 못했습니다')).length,1)}
+ {const v=venue(),x=runner(v,{dir:tmp()});await start(x);const l=x.r.state.lanes[2],c=l.contract;v.pos.set(c+'|-1',l.qty+300);await wait(x,2);unnamed(v,c,l.qty);await wait(x,12,20_000);assert.equal(v.pos.get(c+'|-1'),300);assert.ok(!x.r.state.lanes.some(k=>k.contract===c));assert.equal(x.said.filter(t=>t.includes('체결된 수량을 읽지 못했습니다')).length,1)}
  // somebody goes short in the same coin right after it, before anything is settled: that one stays, also when it is as large or larger,
  // after a restart, and when a part of its own was left over
  for(const part of [1,.2])for(const by of [.5,1,2])for(const again of [false,true]){
-  const v=venue(),x=runner(v);await start(x);await wait(x,2);const l=x.r.state.lanes[2],c=l.contract,own=l.qty,hand=Math.floor(own*by);unnamed(v,c,Math.floor(own*part));
+  const v=venue(),x=runner(v,{dir:tmp()});await start(x);await wait(x,2);const l=x.r.state.lanes[2],c=l.contract,own=l.qty,hand=Math.floor(own*by);unnamed(v,c,Math.floor(own*part));
   await wait(x,2);v.pos.set(c+'|-1',(v.pos.get(c+'|-1')??0)+hand);await wait(x,1);
   const y=again?runner(v,{dir:x.dir,clock:x.clock}):x;await wait(y,20,12_000);
   assert.equal(v.pos.get(c+'|-1'),hand,JSON.stringify({part,by,again}));assert.ok(!y.r.state.lanes.some(k=>k.contract===c));assert.equal(y.r.status().closed.filter(t=>t.symbol===l.symbol).length,1);assert.equal(y.r.lastError,null);

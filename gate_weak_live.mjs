@@ -393,7 +393,7 @@ export class GateWeakLive{
   * documented: what Gate has for it is read from the order itself, and it is laid anew at half of that. So also with the server gone a
   * short keeps its stop for that long at least. */
  #aged(t){
-  const life=num(t.trigger?.expiration)??0,born=(num(t.create_time)??0)*1000;
+  const life=num(t.trigger?.expiration)??0,at=num(t.create_time)??0,born=at>1e11?at:at*1000;
   this.stopLife=life>0?life:0;
   return life>0&&born>0&&this.now()-born>=life*500;
  }

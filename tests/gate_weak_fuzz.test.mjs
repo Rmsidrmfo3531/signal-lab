@@ -142,7 +142,7 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
  return {seed,problems,restarts,closed:st.stats.trades,reasons:r.state.closed.reduce((o,c)=>(o[c.reason]=(o[c.reason]??0)+1,o),{}),orders:orders.size,cash,booked:st.stats.shortNet+st.stats.btcNet,byHand,blur,expired,renewed:r.state.events.filter(e=>e.type==='STOP_RENEWED').length};
 }
 
-const only=Number(process.env.WEAK_FUZZ_SEED)||0,runs=Number(process.env.WEAK_FUZZ_RUNS)||12;
+const only=Number(process.env.WEAK_FUZZ_SEED)||0,runs=Number(process.env.WEAK_FUZZ_RUNS)||(process.platform==='win32'?6:12); // the file it is killed with is written at every step: slow there
 test('trouble, trades by hand and crashes in any order: only its own is ever closed, and nothing is left behind',async()=>{
  let restarts=0,trades=0,renewed=0;const reasons={};
  for(const [seed,options] of only?[[only,{}],[only,{trouble:.2,hands:.05,crash:.02}]]:Array.from({length:runs},(_,i)=>[i+1,i%2?{trouble:.2,hands:.05,crash:.02}:{}])){
