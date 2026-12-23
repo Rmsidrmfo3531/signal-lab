@@ -28,7 +28,7 @@ export function scheduleAligned(fn,{periodMs,offsetMs=2000,enabled=true,now=()=>
  // A timer that fires before its wall-clock time (the system clock was set back after it was armed) would find the slot
  // it is running still ahead and run it again: the slot just run is never scheduled twice (review 2026-12-06).
  const arm=()=>{if(stopped)return;let next=nextAlignedAt(now(),periodMs,offsetMs);if(next===last)next+=p;at=next;timer=setTimer(run,Math.max(0,at-now()))};
- const run=()=>{if(stopped)return;last=at;arm();try{const r=fn();if(r&&typeof r.catch==='function')r.catch(()=>{})}catch{}};
+ const run=()=>{if(stopped)return;last=at;const slot=at;arm();try{const r=fn(slot);if(r&&typeof r.catch==='function')r.catch(()=>{})}catch{}};
  timer=setTimer(run,Math.max(0,at-now()));
  return {stop:()=>{stopped=true;if(timer)clearTimer(timer)},nextAt:()=>at,aligned:true};
 }
@@ -51,12 +51,16 @@ export async function runOnTheMinute({prepare,cached=()=>null,send,at,now=()=>Da
  return {sent:false,reason:'NO_SNAPSHOT'};
 }
 
-/** runOnTheMinute on every periodMs grid point: the read starts leadMs before it (scheduleAligned at periodMs - leadMs). */
+/** runOnTheMinute on every periodMs grid point: the read starts leadMs before it (scheduleAligned at periodMs - leadMs).
+ * A late timer still serves its own minute (sent at once, from a fresh or ≤ staleMs read), never the next one. */
 export function scheduleOnTheMinute({prepare,cached,send,periodMs=60000,leadMs=3000,enabled=true,now=()=>Date.now(),sleep,
  staleMs,extraWaitMs,...timers}){
  const p=Math.max(1,Math.round(periodMs)),lead=Math.min(Math.max(0,Math.round(leadMs)),p-1);
- return scheduleAligned(()=>{
-  const at=nextAlignedAt(now(),p,0);
+ return scheduleAligned(slot=>{
+  // The minute this run is for comes from the slot it was armed for, not from the clock when the timer fires (Sung 2026-12-23
+  // 12:15 KST "진작에 매매 끝났는데 알림이 오고"): a timer held up by a busy server more than leadMs used to take the NEXT
+  // minute, read the positions then and send that ~55 s old list at the next :00, while the minute it was for got nothing.
+  const at=Number.isFinite(slot)?slot+lead:nextAlignedAt(now(),p,0);
   return runOnTheMinute({prepare,cached,send,at,now,...(sleep?{sleep}:{}),...(staleMs!=null?{staleMs}:{}),...(extraWaitMs!=null?{extraWaitMs}:{})});
  },{periodMs:p,offsetMs:p-lead,enabled,now,...timers});
 }
