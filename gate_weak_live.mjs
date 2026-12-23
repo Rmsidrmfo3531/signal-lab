@@ -19,7 +19,7 @@ import {roundDecimalToStep} from './decimal_grid.mjs';
 import {gatePositionModeOf} from './gateio_scalp_adapter.mjs';
 import {displaySymbol} from './public/symbol_display.js';
 import {netContracts} from './gate_net.mjs';
-import {WEAK_BAR,WEAK_BTC,WEAK_RULES,weakBarOf,weakCoin,weakDueBar,weakFeatures,weakPlan,weakRestUntil} from './gate_weak.mjs';
+import {WEAK_BAR,WEAK_BTC,WEAK_RULES,weakBarOf,weakCoin,weakDueBar,weakFeatures,weakPlan,weakRestUntil,weakShockPct} from './gate_weak.mjs';
 
 export const WEAK_LIVE_FILE='gate-weak-live.json';
 export const WEAK_TEXT='t-cwk_';
@@ -187,6 +187,8 @@ export class GateWeakLive{
  }
 
  // ---- reads ----------------------------------------------------------------------
+ /** "4시간 만에 7.1% 올라" */
+ #rise(){const p=this.state.restPct;return p>0?`4시간 만에 ${p.toFixed(1)}% 올라`:'4시간 만에 크게 올라'}
  #clock(t){const d=new Date(t+9*3_600_000);return `${d.getUTCMonth()+1}/${d.getUTCDate()} ${String(d.getUTCHours()).padStart(2,'0')}:${String(d.getUTCMinutes()).padStart(2,'0')}`}
  async #account(){
   const a=await this.trade.account(),equity=num(a?.total),available=num(a?.available);
@@ -593,7 +595,7 @@ export class GateWeakLive{
   // The BTC side goes with the shorts that are gone, not before them.
   try{await this.#hedge(reason)}catch(e){bad??=e}
   if(!s.lanes.length&&!(s.hedge?.qty>0)&&!s.sent.length){
-   if(s.wind)this.#say(`모두 정리했습니다 · 숏 ${s.wind.n}개와 BTC 롱 ${usd(r4(s.realizedSinceArm-s.wind.before))}${s.restUntil?` · BTC가 급등해 ${this.#clock(s.restUntil)}까지 쉽니다`:''}`);
+   if(s.wind)this.#say(`모두 정리했습니다 · 숏 ${s.wind.n}개와 BTC 롱 ${usd(r4(s.realizedSinceArm-s.wind.before))}${s.restUntil?` · 비트코인이 ${this.#rise()} ${this.#clock(s.restUntil)}까지 쉽니다`:''}`);
    s.wind=null;s.flatten=false;this.#save();
   }else bad??=err('WEAK_STILL_CLOSING','아직 정리하는 중입니다');
   if(bad)throw bad;
@@ -722,11 +724,11 @@ export class GateWeakLive{
   // The candle that just closed needs a moment; while an update installs the bar waits for the restart.
   if(now-bar<SETTLE||now<this.retryAt||!this.available())return;
   try{
-   if(this.rest?.bar!==bar)this.rest={bar,until:weakRestUntil(await this.klines(WEAK_BTC,READ),bar)};
+   if(this.rest?.bar!==bar){const rows=await this.klines(WEAK_BTC,READ),end=weakRestUntil(rows,bar);this.rest={bar,until:end,pct:end?weakShockPct(rows,end):null}}
    const until=this.rest.until;
-   s.restUntil=until!==null&&until>bar?until:null;
+   s.restUntil=until!==null&&until>bar?until:null;s.restPct=s.restUntil?r4(this.rest.pct)||null:null;
    if(s.restUntil){
-    if(!s.resting){s.resting=true;this.#event('REST',{reason:'BTC_RISE',until});this.#save();if(!s.lanes.length&&s.armed)this.#say(`BTC가 급등해 ${this.#clock(until)}까지 새로 잡지 않습니다`)}
+    if(!s.resting){s.resting=true;this.#event('REST',{reason:'BTC_RISE',until});this.#save();if(!s.lanes.length&&s.armed)this.#say(`😴 쉬는 중입니다. 비트코인이 ${this.#rise()} ${this.#clock(until)}까지 새로 잡지 않습니다. 이런 때는 알트가 한꺼번에 튀어 오를 수 있어 들어가지 않는 규칙입니다 · 이 방식의 포지션은 지금 없습니다 · 하실 일은 없습니다`)}
     if(s.lanes.length||s.hedge?.qty>0||s.sent.length)await this.#closeAll('REST');
    }else{
     const due=(s.resting||s.check===null||s.check<weakDueBar(bar))&&(s.armed||s.lanes.length>0);let bad=null;
@@ -1026,7 +1028,7 @@ export class GateWeakLive{
   const day=weakDueBar(bar),next=s.restUntil>now?s.restUntil:s.check===null&&s.armed||s.resting?(s.lastBar===bar?bar+WEAK_BAR:bar):day+86_400_000;
   return {ok:true,armed:s.armed,scale:s.scale,scales:WEAK_SCALES,rules:WEAK_RULES,stopLimitPct:WEAK_STOP_PCT,armedAt:s.armedAt,baseUSD:s.baseUSD,equityUSD:this.funds?.equity??null,availableUSD:this.funds?.available??null,
    stop:s.stop,flattening:s.flatten,limitUSD:r4(this.#limit()),sinceArmUSD:s.armedAt?r4(s.realizedSinceArm+open-(s.openAtArm||0)):null,realizedSinceArm:s.realizedSinceArm,
-   resting:Boolean(s.restUntil>now),restUntil:s.restUntil,nextAt:next,look:s.look,positions,hedge,shortUSD:sum(positions,p=>p.notionalUSD),openNetUSD:open,unrealizedUSD:r4(sum(positions,p=>p.unrealized)+(hedge?.unrealized??0)),
+   resting:Boolean(s.restUntil>now),restUntil:s.restUntil,restPct:s.restPct??null,nextAt:next,look:s.look,positions,hedge,shortUSD:sum(positions,p=>p.notionalUSD),openNetUSD:open,unrealizedUSD:r4(sum(positions,p=>p.unrealized)+(hedge?.unrealized??0)),
    stats:{trades:t.trades,wins:t.wins,winPct:t.trades?100*t.wins/t.trades:null,shortNet:r4(t.shortNet),btcNet:r4(t.btcNet),net:r4(t.shortNet+t.btcNet),fees:r4(t.fees),funding:r4(t.funding),profitFactor:t.loss>0?t.gain/t.loss:null},
    stopLifeSec:this.stopLife,days:s.days,closed:s.closed.slice(-recent).reverse(),events:s.events.slice(-30).reverse(),unconfirmed:s.sent.length,error:this.lastError??(this.fails.bar===bar&&s.lastBar!==bar?this.fails.error?.code??null:null)??(this.saveError?'SAVE_FAILED':null),accountError:this.accountError};
  }

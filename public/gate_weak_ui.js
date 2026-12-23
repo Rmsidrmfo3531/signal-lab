@@ -60,7 +60,7 @@ export function weakLiveHTML(live,{scale=null}={}){
  if(!live)return '<div class="copy-mode live"><p class="empty-small">Gate.io 실계좌가 연결되어 있지 않습니다.</p></div>';
  const on=live.armed===true,pick=on?live.scale:scale??live.scale??.25,eq=on?live.baseUSD:live.equityUSD??live.baseUSD,s=live.stats||{},n=(live.positions||[]).length,R=live.rules||{};
  const state=live.flattening?'<span class="live-warn-text">전부 정리하는 중입니다</span>':!on?(live.stop?`<span class="live-warn-text">손실 한도에 닿아 꺼졌습니다 (${money(live.stop.netUSD)})</span>`:n?`새로 잡지 않습니다 · 들고 있는 숏 ${n}개는 끝까지 관리합니다`:'켜면 다음 4시간봉에 첫 점검을 합니다')
-  :live.resting?`<span class="live-warn-text">BTC가 급등해 쉬는 중</span> · ${kst(live.restUntil)}에 다시 점검`:`다음 점검 ${kst(live.nextAt)} (한국 시간)`;
+  :live.resting?`<span class="live-warn-text">쉬는 중</span> · 비트코인이 4시간 만에 ${fin(live.restPct)?Number(live.restPct).toFixed(1)+'%':'크게'} 올라 ${kst(live.restUntil)}까지 새로 잡지 않습니다 (고장 아님)`:`다음 점검 ${kst(live.nextAt)} (한국 시간)`;
  const k=live.look,skips=Object.entries((k?.skipped||[]).reduce((o,x)=>(o[x.reason]=(o[x.reason]??0)+1,o),{})).map(([r,c])=>`${esc(SKIP[r]??r)} ${c}개`).join(' · ');
  const days=Object.entries(live.days||{}).sort((a,b)=>a[0]<b[0]?1:-1).slice(0,14).map(([d,v])=>`<span class="copy-chip ${cls(v)}">${esc(d.slice(5))} ${money(v)}</span>`).join(' ');
  const each=fin(eq)?[eq*pick/10*(R.sizeMin??.4),eq*pick/10*(R.sizeMax??1.5)]:null;

@@ -55,6 +55,11 @@ export function weakRestUntil(rows,bar){
  }
  return null;
 }
+/** How much BTC rose (%) in the 4H bar that began the rest which ends at `until`; null when those candles are not there. */
+export function weakShockPct(rows,until){
+ const at=until-(WEAK_RULES.restBars+1)*WEAK_BAR,i=rows.findIndex(r=>r[0]===at);
+ return i>0&&rows[i-1][0]===at-WEAK_BAR&&rows[i-1][4]>0?(rows[i][4]/rows[i-1][4]-1)*100:null;
+}
 /** What the daily look asks for. coins: [{symbol, day, atrPct, score}] of every coin that could be read; held: symbols short now.
  * -> {coins, size, exits:[symbol], wants:[symbol] weakest first (more than the free seats, so a coin that is taken can be passed
  * over), rank: Map symbol -> 0 for the weakest} or null when there are too few coins to rank. BTC counts among the largest 100 but

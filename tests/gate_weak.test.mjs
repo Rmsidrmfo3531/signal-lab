@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {WEAK_BAR as BAR,WEAK_RULES,weakFeatures,weakPlan,weakRestUntil,weakDueBar} from '../gate_weak.mjs';
+import {WEAK_BAR as BAR,WEAK_RULES,weakFeatures,weakPlan,weakRestUntil,weakShockPct,weakDueBar} from '../gate_weak.mjs';
 import {GateWeakLive,WEAK_LOOK_AFTER,WEAK_TEXT,WEAK_STOP_PCT} from '../gate_weak_live.mjs';
 import {tagGateOrigins} from '../gate_position_actions.mjs';
 import {GateTradeClient} from '../live_clients.mjs';
@@ -184,7 +184,14 @@ test('a sharp BTC rise closes everything for 48 hours, right after the 4H close;
  let s=x.r.status();assert.equal(s.resting,true);assert.equal(s.restUntil,T0+2*BAR+12*BAR);assert.equal(s.nextAt,s.restUntil);assert.equal(s.armed,true);assert.ok(s.closed.every(c=>c.reason==='REST'));
  const n=v.sent.length;for(let i=3;i<14;i++)await go(x,T0+i*BAR+L);assert.equal(v.sent.length,n,'also past the daily look');
  assert.equal(await go(x,T0+14*BAR+L),true,x.r.lastError);assert.equal(shorts(v).length,10);assert.equal(x.r.status().resting,false);
- assert.equal(x.said.filter(t=>t.includes('쉽니다')).length,1);
+ const told=x.said.filter(t=>t.includes('쉽니다'));assert.equal(told.length,1);assert.ok(/비트코인이 4시간 만에 5\.\d% 올라 12\/12 17:00까지 쉽니다/.test(told[0]),told[0]);
+});
+test('turned on while it rests: what that means is said in plain words, once, also on the page',async()=>{
+ const {weakLiveHTML}=await import('../public/gate_weak_ui.js'),rows=btcRows(T0,3);near(weakShockPct(rows,weakRestUntil(rows,T0)),5,1e-6);assert.equal(weakShockPct(rows,T0+50*BAR),null);
+ const v=venue(),x=runner(v);v.btc=bar=>btcRows(bar,(bar-T0)/BAR+3);await x.r.arm({scale:1,confirm:'GATE_WEAK_ARM'});
+ for(let i=0;i<3;i++)await go(x,T0+i*BAR+L);assert.equal(v.sent.length,0);const s=x.r.status();assert.equal(s.resting,true);near(s.restPct,5,1e-3);assert.equal(s.restUntil,T0+10*BAR);
+ const told=x.said.filter(t=>t.includes('쉬는 중'));assert.equal(told.length,1);for(const w of ['비트코인이 4시간 만에 5.0% 올라','새로 잡지 않습니다','포지션은 지금 없습니다','하실 일은 없습니다'])assert.ok(told[0].includes(w),w);
+ const page=weakLiveHTML(s);assert.ok(page.includes('4시간 만에 5.0% 올라')&&page.includes('고장 아님'));assert.ok(weakLiveHTML({...s,restPct:null}).includes('4시간 만에 크게 올라'));
 });
 
 test('coins with anything else on them are passed over; the other runner gets time to take its orders down',async()=>{
