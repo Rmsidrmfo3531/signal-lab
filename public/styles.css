@@ -486,6 +486,10 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 .copy-list li.gate-net-row{border-color:rgba(255,122,89,.3)}
 .copy-table tr.gate-net-row td:first-child{box-shadow:inset 2px 0 rgba(255,122,89,.6)}
 .gate-net-card{border-color:rgba(255,122,89,.35)}
+.vp-badge.weak{background:rgba(94,176,255,.14);color:#8cc8ff;border-color:rgba(94,176,255,.45)}
+.copy-list li.gate-weak-row{border-color:rgba(94,176,255,.26)}
+.copy-table tr.gate-weak-row td:first-child{box-shadow:inset 2px 0 rgba(94,176,255,.6)}
+.gate-weak-card{border-color:rgba(94,176,255,.35)}.gate-weak-card header a{margin-left:auto;color:#8cc8ff}
 .vp-badge.manual{background:rgba(242,196,109,.12);color:#f2c46d;border-color:rgba(242,196,109,.35)}
 .copy-list li.vp-manual{border-color:rgba(242,196,109,.28)}
 .copy-table tr.vp-manual td:first-child{box-shadow:inset 2px 0 rgba(242,196,109,.55)}

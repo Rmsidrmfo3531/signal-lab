@@ -44,7 +44,7 @@ const money=v=>{const n=Number(v);return v==null||!Number.isFinite(n)?'—':`${n
 const usd=v=>{const n=Number(v);return v==null||!Number.isFinite(n)?'—':`$${n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}`};
 const px=v=>{const n=Number(v);return Number.isFinite(n)&&n>0?String(+n.toPrecision(6)):'—'};
 const sideKo=d=>d==='LONG'?'🟢 롱':d==='SHORT'?'🔴 숏':String(d||'');
-const originKo=o=>o==='copy'?'카피':o==='net'?'급락 그물':'수동';
+const originKo=o=>o==='copy'?'카피':o==='net'?'급락 그물':o==='weak'?'처진 알트 숏':'수동';
 const err=msg=>Object.assign(Error(msg),{code:'INVALID_ACCOUNT_ALERTS',httpStatus:400});
 
 const escHtml=s=>String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
@@ -281,7 +281,7 @@ function formatPositionsSummaryStacked(list,{dailyPnlUSD=null,dailySettling=fals
  const countSplit=manualCount>0?(scalpCount>0?` (단타 ${scalpCount} · 수동 ${manualCount})`:` (수동 ${manualCount})`):'';
  const lines=[`💼 <b>${who}포지션 ${sorted.length}개</b>${countSplit}`];
  // 급락 그물 can hold dozens at once: one line for all of them, the page lists each.
- const nets=sorted.filter(p=>p?.origin==='net');
+ const nets=sorted.filter(p=>p?.origin==='net'),weaks=sorted.filter(p=>p?.origin==='weak'),shorts=weaks.filter(p=>p.direction==='SHORT').length;
  if(hasTotal)lines.push(`미실현 <b>${fmtSigned(totalVal)}</b>`);
  if(dayVal!=null){
   lines.push(`오늘 실현 <b>${fmtSigned(dayVal)}</b>${note}`);
@@ -299,7 +299,8 @@ function formatPositionsSummaryStacked(list,{dailyPnlUSD=null,dailySettling=fals
   lines.push(parts.length?`총 증거금 <b>${escHtml(usd(totalMargin))}</b> (${parts.join(' · ')})`:`총 증거금 <b>${escHtml(usd(totalMargin))}</b>`);
  }
  if(nets.length)lines.push('',`🕸 <b>급락 그물 ${nets.length}개</b> · 미실현 <b>${fmtSigned(nets.reduce((s,p)=>s+(Number(p.unrealized)||0),0))}</b>`);
- for(const p of sorted)if(p?.origin!=='net')lines.push('',formatPositionCellStacked(p,now));
+ if(weaks.length)lines.push('',`📉 <b>처진 알트 숏 ${shorts}개${weaks.length>shorts?' + BTC 롱':''}</b> · 미실현 <b>${fmtSigned(weaks.reduce((s,p)=>s+(Number(p.unrealized)||0),0))}</b>`);
+ for(const p of sorted)if(p?.origin!=='net'&&p?.origin!=='weak')lines.push('',formatPositionCellStacked(p,now));
  return lines.join('\n');
 }
 
@@ -351,7 +352,7 @@ export function formatDailyReport({day,copyClosed=[],manualClosed=[],dailyByDay=
  * funding, scalp and manual together); 단타 is the scalp's own closed trades of that day (net after fees as Gate settled
  * them); 수동 is the rest (합계 - 단타), because the account book cannot be split by owner. With no account-book value
  * the total is unknown and only 단타 is shown. Display only: nothing here reads or changes a position or an order. */
-export function formatGateDailyReport({day,scalpClosed=[],manualClosed=[],netClosed=[],dailyByDay=null,flowsByDay=null,late=false}){
+export function formatGateDailyReport({day,scalpClosed=[],manualClosed=[],netClosed=[],weakClosed=[],weakByDay=null,dailyByDay=null,flowsByDay=null,late=false}){
  const onDay=list=>(Array.isArray(list)?list:[]).filter(x=>Number(x?.closedAt)>0&&kstDay(x.closedAt)===day);
  const sc=onDay(scalpClosed).filter(x=>x?.netUSD!=null&&Number.isFinite(Number(x.netUSD)));
  const scalpNet=Math.round(sc.reduce((a,x)=>a+Number(x.netUSD),0)*100)/100,wins=sc.filter(x=>Number(x.netUSD)>0).length;
@@ -359,18 +360,21 @@ export function formatGateDailyReport({day,scalpClosed=[],manualClosed=[],netClo
  const total=dailyByDay&&dailyByDay[day]!=null&&Number.isFinite(Number(dailyByDay[day]))?Math.round(Number(dailyByDay[day])*100)/100:null;
  // 급락 그물 (gate_net_live.mjs) has its own record too, so it does not end up in 수동.
  const nc=onDay(netClosed).filter(x=>Number.isFinite(Number(x?.netUSD))),netNet=Math.round(nc.reduce((a,x)=>a+Number(x.netUSD),0)*100)/100;
- const manualNet=total==null?null:Math.round((total-scalpNet-netNet)*100)/100;
+ // 처진 알트 숏 (gate_weak_live.mjs) holds for days: what it did to the account that day (realized, fees, funding), not only its closes.
+ const wk=onDay(weakClosed).filter(x=>x.direction==='SHORT'),weakDay=Number(weakByDay?.[day])||0,weakNet=Math.round(weakDay*100)/100,hasWeak=wk.length>0||weakNet!==0;
+ const manualNet=total==null?null:Math.round((total-scalpNet-netNet-weakNet)*100)/100;
  const lines=[
   `📅 <b>하루 손익 · ${escHtml(day)}</b>`,
   '',
   `단타: <b>${escHtml(money(scalpNet))}</b> (${sc.length}건${sc.length?` · 승 ${wins}`:''})`,
   ...(nc.length?[`급락 그물: <b>${escHtml(money(netNet))}</b> (${nc.length}건 · 승 ${nc.filter(x=>Number(x.netUSD)>0).length})`]:[]),
+  ...(hasWeak?[`처진 알트 숏: <b>${escHtml(money(weakNet))}</b>${wk.length?` (정리 ${wk.length}건 · 승 ${wk.filter(x=>Number(x.netUSD)>0).length})`:' (수수료·펀딩)'}`]:[]),
   `수동: <b>${escHtml(manualNet==null?'—':money(manualNet))}</b>${manualCount?` (${manualCount}건)`:''}`,
   `합계: <b>${escHtml(total==null?'—':money(total))}</b>`,
   // 입출금 (gate_capital_flows.mjs, Sung 2026-12-19): money moved in or out that day, shown apart and never in the 합계.
   ...(flowsByDay&&Number.isFinite(Number(flowsByDay[day]))&&Number(flowsByDay[day])!==0?[`입출금: ${escHtml(money(Math.round(Number(flowsByDay[day])*100)/100))} <i>(손익에 넣지 않음)</i>`]:[]),
   '',
-  total==null?'Gate 거래 내역을 읽지 못해 합계와 수동을 계산하지 못했습니다.':`수수료·펀딩 포함 · 합계는 Gate 거래 내역 기준 · 수동은 합계에서 단타${nc.length?'와 급락 그물':''}를 뺀 값`,
+  total==null?'Gate 거래 내역을 읽지 못해 합계와 수동을 계산하지 못했습니다.':`수수료·펀딩 포함 · 합계는 Gate 거래 내역 기준 · 수동은 합계에서 ${['단타',...(nc.length?['급락 그물']:[]),...(hasWeak?['처진 알트 숏']:[])].join('·')}${nc.length||hasWeak?'을':'를'} 뺀 값`,
   ...(late?['(자정 직후 거래 내역이 늦게 읽혀 마지막 몇 분 청산분이 빠졌을 수 있습니다)']:[]),
  ];
  return lines.join('\n');
@@ -674,7 +678,7 @@ export class AccountAlerts{
   * daily = the Gate account-book cache's status() ({at, byDay}); refresh() asks it for a fresh read. At midnight the
   * report waits for a read taken at least freshMs after 00:00 (refresh is asked once), and goes after waitMs anyway,
   * marked late. Same switch as the daily report (dailyReport). Sent once per day; the day is marked after the send. */
- async checkGateDailyReport({scalpClosed=[],manualClosed=[],netClosed=[],daily=null,flowsByDay=null,refresh=null,now=this.now(),force=false,freshMs=50000,waitMs=5*60000}={}){
+ async checkGateDailyReport({scalpClosed=[],manualClosed=[],netClosed=[],weakClosed=[],weakByDay=null,daily=null,flowsByDay=null,refresh=null,now=this.now(),force=false,freshMs=50000,waitMs=5*60000}={}){
   if(!force&&!this.store.dailyReport)return {sent:false,reason:'DISABLED'};
   const midnight=Math.floor((now+KST_MS)/86400000)*86400000-KST_MS;
   const targetDay=force?kstDay(now):kstDay(now-86400000);
@@ -693,7 +697,7 @@ export class AccountAlerts{
     late=true;
    }
   }
-  const text=formatGateDailyReport({day:targetDay,scalpClosed,manualClosed,netClosed,dailyByDay:daily?.byDay??null,flowsByDay,late});
+  const text=formatGateDailyReport({day:targetDay,scalpClosed,manualClosed,netClosed,weakClosed,weakByDay,dailyByDay:daily?.byDay??null,flowsByDay,late});
   await this.sendText(text);
   if(!force){this.store.lastGateDailyReportDay=targetDay;this.#save()}
   return {sent:true,day:targetDay,text};
@@ -708,6 +712,8 @@ export class AccountAlerts{
   if(!force&&!this.store.positionSummaryAlerts)return {sent:false,reason:'DISABLED'};
   const list=Array.isArray(positions)?positions:[];
   if(!list.length)return {sent:false,reason:'NO_POSITIONS'};
+  // 처진 알트 숏 holds its coins for weeks and says itself what changes: alone it is no reason for a message every minute.
+  if(!force&&list.every(p=>p?.origin==='weak'))return {sent:false,reason:'WEAK_ONLY'};
   const intervalMs=(this.store.positionSummaryIntervalMin||ACCOUNT_ALERTS_DEFAULTS.positionSummaryIntervalMin)*60000;
   // One summary per clock slot (user 2026-12-06 "4시 42분 00초에 갱신되어야하는데 거의 4시 42분 50초"): due once a new
   // interval slot (KST-aligned minute / n minutes) has started, so it never drifts through the minute.

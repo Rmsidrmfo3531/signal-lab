@@ -63,9 +63,9 @@ export function gateTickerMarks(tickers){
 }
 
 /** origin 'scalp' for a coin the Gate.io scalp holds (or has reserved), 'net' for a side the 급락 그물 runner holds
- * (gate_net_live.mjs owns), 'manual' for anything else. */
-export function tagGateOrigins(positions,scalpHeld=new Set(),netOwns=()=>false){
- return positions.map(p=>({...p,origin:scalpHeld.has(p.symbol)||scalpHeld.has(p.venueSymbol)?'scalp':netOwns(p.symbol,p.direction,p.size)?'net':'manual'}));
+ * (gate_net_live.mjs owns), 'weak' for one the 처진 알트 숏 runner holds (gate_weak_live.mjs owns), 'manual' for anything else. */
+export function tagGateOrigins(positions,scalpHeld=new Set(),netOwns=()=>false,weakOwns=()=>false){
+ return positions.map(p=>({...p,origin:scalpHeld.has(p.symbol)||scalpHeld.has(p.venueSymbol)?'scalp':netOwns(p.symbol,p.direction,p.size)?'net':weakOwns(p.symbol,p.direction,p.size)?'weak':'manual'}));
 }
 
 /** Open orders and price (trigger) orders of the Gate.io account, in the shape real_trailing.mjs reads (side, type,
@@ -123,6 +123,7 @@ export function createGatePositionAction({adapter,readPositions,feePct=()=>REAL_
   // The Gate.io scalp manages its own positions (TP, final stop, max hold): never touched from here.
   if(p.origin==='scalp')return fail(409,'GATE_SCALP_POSITION','Gate 단타가 관리하는 포지션입니다');
   if(p.origin==='net')return fail(409,'GATE_NET_POSITION','급락 그물이 관리하는 포지션입니다');
+  if(p.origin==='weak')return fail(409,'GATE_WEAK_POSITION','처진 알트 숏이 관리하는 포지션입니다');
   const dir=p.direction==='LONG'?1:-1,closeSide=p.direction==='LONG'?'SELL':'BUY';
   const c=(await adapter.contracts(p.symbol).catch(()=>new Map()))?.get?.(p.symbol)||null;
   const disp=displaySymbol(p.symbol),sideKo=p.direction==='LONG'?'롱':'숏';

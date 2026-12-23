@@ -98,6 +98,8 @@ import {BtcFollowPaper,btcFollowPaperConfig} from './btc_follow_paper.mjs';
 import {GateNetPaper} from './gate_net_paper.mjs';
 import {GateNetLive} from './gate_net_live.mjs';
 import {NET_BAR,netBarOf} from './gate_net.mjs';
+import {GateWeakLive} from './gate_weak_live.mjs';
+import {WEAK_BAR} from './gate_weak.mjs';
 import {GATE_UNIVERSE_SHADOW_FILE,shadowRules} from './gate_universe_shadow.mjs';
 import {GateMarketData} from './gateio_market.mjs';
 import {MemoryMonitor,approxJsonBytes,sweepExpiredEntries} from './memory_monitor.mjs';
@@ -376,8 +378,10 @@ const venueQuotes=new VenueQuoteService();
 // Update restarts wait for the Gate.io scalp queue (a market fill is saved before the next step).
 // 급락 그물 (gate_net_paper.mjs, gate_net_live.mjs), set up below; declared here because the position reads above it ask it.
 let gateNetPaper=null,gateNetLive=null,gateNetError=null;
+// 처진 알트 숏 (gate_weak_live.mjs), set up below as well.
+let gateWeakLive=null,gateWeakError=null;
 const STUDY_UNIVERSE=120;
-function allIdle(){return (scalpGateExec?.idle?.()??true)&&!gateNetLive?.busy}
+function allIdle(){return (scalpGateExec?.idle?.()??true)&&!gateNetLive?.busy&&!gateWeakLive?.busy}
 // Paused while an update installs (no new Gate.io scalp entry then).
 const updateGate={updating:false,paused:false};
 let accountAlerts=null,cvdSrMonitor=null,sweepDivMonitor=null,onchainWhaleMonitor=null,longBacktest=null,longStudy=null;
@@ -415,8 +419,9 @@ let gateCapitalFlows=null;
 function checkGateAllClosed(positions,{now=Date.now(),readAt=now}={}){
  if(!accountAlerts||!Array.isArray(positions))return null;
  try{
-  // The 급락 그물 positions come and go by the clock: they are neither "a position seen" nor what keeps the account open.
-  return accountAlerts.checkAllClosed({venue:'GATEIO',positions:positions.filter(p=>p?.origin!=='net'),now,readAt,
+  // The 급락 그물 positions come and go by the clock, those of 처진 알트 숏 are there for weeks: they are neither "a position
+  // seen" nor what keeps the account open.
+  return accountAlerts.checkAllClosed({venue:'GATEIO',positions:positions.filter(p=>p?.origin!=='net'&&p?.origin!=='weak'),now,readAt,
    resetAt:SCALP_GATE_EXEC.historyResetAt??null,refresh:when=>gateDailyPnl?.afterClose(when),krwPerUsd:()=>liveFxForGate()?.rate??null,
    ledger:()=>({trades:gateFlatTrades({scalpJournal:scalpGateExec?.journalRows??[],scalpClosed:scalpGateExec?.store?.closed??[],manualClosed:gateManualLedger?.store?.closed??[]}),
     openCount:(scalpGateExec?.store?.open?.length||0)+Object.keys(gateManualLedger?.store?.positions||{}).length})})
@@ -516,8 +521,8 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    ...gateScalpFiles(SCALP_GATE_EXEC.mode),
    // 박스 리테스트 never applied to Gate.io (its scanner ran only with the BingX testnet scalp, now removed).
    ...scanReads,
-   // A coin the 급락 그물 holds (its positions would merge, and Gate.io keeps one leverage for both sides).
-   isBusy:symbol=>gateNetLive?.holds(symbol)===true,
+   // A coin the 급락 그물 or 처진 알트 숏 holds (positions would merge, and Gate.io keeps one leverage for both sides).
+   isBusy:symbol=>gateNetLive?.holds(symbol)===true||gateWeakLive?.holds(symbol)===true,
    // The $300 real-account cap is applied inside ScalpExecutor (config.balanceCapUSD).
    balance:()=>gateAdapter.balance(),
    // No new entry while an update installs. (The BingX kill switch and BingX daily-loss breaker it also read are gone; the
@@ -592,7 +597,7 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
   let gatePositionsReadAt=0,lastGateRows=null;
   if(SCALP_GATE_EXEC.mode==='LIVE'){
    const readGatePositions=async()=>{
-    const rows=tagGateOrigins(gatePositionRows(await gateAdapter.positions()),scalpGateExec.heldSymbols(),(symbol,direction,size)=>gateNetLive?.owns(symbol,direction,size)===true),at=Date.now();
+    const rows=tagGateOrigins(gatePositionRows(await gateAdapter.positions()),scalpGateExec.heldSymbols(),(symbol,direction,size)=>gateNetLive?.owns(symbol,direction,size)===true,(symbol,direction,size)=>gateWeakLive?.owns(symbol,direction,size)===true),at=Date.now();
     gateCloseWatch?.observe({venuePositions:rows,venuePositionsAt:at});
     gatePositionsReadAt=at;lastGateRows=rows;
     try{gateTickerStream?.setContracts(rows.map(r=>r?.venueSymbol||r?.symbol).concat(scalpGateExec.heldSymbols()))}catch{}
@@ -626,7 +631,7 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    // positions opened by hand on the Gate.io real account, recorded with a 수동 tag and settled from the account book.
    // Read-only (no orders); it reads the position list every 5 s unless another reader (the trailing) just did.
    gateManualLedger=new GateManualLedger({directory:storage.dir,resetAt:SCALP_GATE_EXEC.historyResetAt??null,incomeRows:(since,now)=>gateIncomeRows(gateTrade,{since,now}),
-    scalpRecords:()=>[...(scalpGateExec.store.open||[]),...(scalpGateExec.store.closed||[]).slice(-300)],scalpReserved:()=>scalpGateExec.reservedDirections,netRecords:()=>gateNetLive?.records()??[],log:(...a)=>console.log(...a)});
+    scalpRecords:()=>[...(scalpGateExec.store.open||[]),...(scalpGateExec.store.closed||[]).slice(-300)],scalpReserved:()=>scalpGateExec.reservedDirections,netRecords:()=>[...(gateNetLive?.records()??[]),...(gateWeakLive?.records()??[])],log:(...a)=>console.log(...a)});
    let gateManualBusy=false,gateManualSettleAt=0,gateManualLastError=null;
    setInterval(async()=>{
     if(gateManualBusy)return;gateManualBusy=true;
@@ -698,6 +703,7 @@ function haltAllTrading(reason='MANUAL'){
  try{if(gateManual?.enabled){gateManual.set(false);stopped.push('Gate 수동 주문')}}catch{}
  // Always, not only when it is on: a 시작 that is still being worked out must not come through after this.
  try{if(gateNetLive){if(gateNetLive.state.armed)stopped.push('급락 그물');void gateNetLive.disarm('HALT').catch(e=>console.warn('[GATE_NET] halt',e?.message))}}catch{}
+ try{if(gateWeakLive){if(gateWeakLive.state.armed)stopped.push('처진 알트 숏');void gateWeakLive.disarm('HALT').catch(e=>console.warn('[GATE_WEAK] halt',e?.message))}}catch{}
  try{fs.rmSync(path.join(storage.dir,'rearm-after-update.json'),{force:true})}catch{}
  console.log(`[HALT ALL] 모든 자동매매 정지 (${reason})`,stopped.length?stopped.join(', '):'이미 모두 중지됨');
  return {ok:true,reason,stopped,at:Date.now()};
@@ -854,6 +860,7 @@ function haltAllTrading(reason='MANUAL'){
   try{
    if(gateDailyPnl&&scalpGateExec)await accountAlerts.checkGateDailyReport({
     scalpClosed:scalpGateExec.store.closed,manualClosed:gateManualLedger?.store.closed??[],netClosed:gateNetLive?.state.closed??[],
+    weakClosed:gateWeakLive?.state.closed??[],weakByDay:gateWeakLive?.state.days??null,
     daily:gateDailyPnl.status(),refresh:when=>gateDailyPnl.afterClose(when),
     flowsByDay:gateCapitalFlows?.status({limit:0})?.byDay??null,
    });
@@ -1804,7 +1811,7 @@ const btcFollowSnapshot=()=>btcFollowPaper?btcFollowPaper.status():{ok:false,ena
   if(!trade)throw Error('Gate.io API 키 없음');
   const drainOnly=!(wanted&&live);
   gateNetLive=new GateNetLive({directory:storage.dir,trade,contracts,tickers:()=>market.tickers(),funding:s=>market.fundingHistory(s,{limit:100}),
-   held:()=>scalpGateExec?.heldSymbols?.()??new Set(),available:()=>!updateGate.updating&&!updateGate.paused&&!shuttingDown,drainOnly,
+   held:()=>new Set([...(scalpGateExec?.heldSymbols?.()??[]),...(gateWeakLive?.heldSymbols()??[])]),available:()=>!updateGate.updating&&!updateGate.paused&&!shuttingDown,drainOnly,
    notify:text=>sendTradeTelegram(text),log:(...a)=>console.log(...a)});
   if(drainOnly)void gateNetLive.disarm('GATE_NET_OFF').catch(e=>console.warn('[GATE_NET] drain',e?.message));
   // A restart in the middle of a bar: the round already worked out for it is handed over again.
@@ -1813,6 +1820,32 @@ const btcFollowSnapshot=()=>btcFollowPaper?btcFollowPaper.status():{ok:false,ena
   scheduleAligned(tickLive,{periodMs:NET_BAR,offsetMs:400});
  }catch(e){gateNetError='LIVE_INIT';console.warn('[GATE_NET] live init',e?.message);if(left!==false)warnLeft(e?.message)}
 }
+// 처진 알트 숏 + BTC 롱 (Sung 2026-12-23 "아니 현재 실계좌에 넣어보고 또 해볼 만한 시도들이 있는지 검증해줘"; rules gate_weak.mjs,
+// research/weak_short.md): once a day the ten weakest of the hundred largest coins short, as much BTC long. Real account only, off
+// until its button is pressed; on / off is kept in gate-weak-live.json. GATE_WEAK=off removes it. As with the runner above, what it
+// left on the venue is never abandoned: then it is still made, only to close what is there.
+{
+ const wanted=process.env.GATE_WEAK!=='off',live=Boolean(gateLive)&&SCALP_GATE_EXEC.mode==='LIVE',left=GateWeakLive.leftover(storage.dir);
+ if(wanted&&live||left!==false)try{
+  const key=process.env.GATEIO_API_KEY,secret=process.env.GATEIO_API_SECRET;
+  const trade=gateLive?.trade??(key&&secret?new GateTradeClient({apiKey:key,secret,mode:'LIVE',now:()=>Date.now()+(venueQuotes.clients.GATEIO?.clockOffsetMs||0)}):null);
+  if(!trade)throw Error('Gate.io API 키 없음');
+  // Its own spaced queue: the daily look reads some 220 coins and must not stand in the scalp's way.
+  const market=new GateMarketData({minIntervalMs:160,maxInFlight:3,timeoutMs:8000,bookCacheMs:0}),drainOnly=!(wanted&&live);
+  gateWeakLive=new GateWeakLive({directory:storage.dir,trade,contracts:async()=>{const m=await market.loadContracts();return new Map([...m].map(([k,c])=>[k,{...c,raw:market.rawContracts.get(k)??null}]))},
+   tickers:()=>market.tickers(),klines:(s,n)=>market.klines(s,'4h',n),income:(since,now)=>gateIncomeRows(trade,{since,now}),funding:s=>market.fundingHistory(s,{limit:20}),
+   held:()=>scalpGateExec?.heldSymbols?.()??new Set(),available:()=>!updateGate.updating&&!updateGate.paused&&!shuttingDown,drainOnly,
+   now:()=>Date.now()+(venueQuotes.clients.GATEIO?.clockOffsetMs||0),notify:text=>sendTradeTelegram(text,TELEGRAM_PRIORITY.TRADE),log:(...a)=>console.log(...a)});
+  if(drainOnly)void gateWeakLive.disarm('GATE_WEAK_OFF').catch(e=>console.warn('[GATE_WEAK] drain',e?.message));
+  const tick=()=>{if(!shuttingDown&&!updateGate.paused)gateWeakLive.tick().catch(e=>console.warn('[GATE_WEAK] tick',e?.message))};
+  setInterval(tick,3000).unref?.();
+  scheduleAligned(tick,{periodMs:WEAK_BAR,offsetMs:4500});
+ }catch(e){
+  gateWeakError='INIT';console.warn('[GATE_WEAK] init',e?.message);
+  if(left!==false)setTimeout(()=>void sendTradeTelegram(`📉 [처진 알트 숏 · 실계좌] ⚠️ 실행기를 열지 못해 들고 있는 숏과 BTC 롱을 관리할 수 없습니다 (${e?.message}). 숏의 손절 주문은 Gate에 남아 있습니다. Gate에서 직접 확인해 주세요`).catch(()=>{}),15_000).unref?.();
+ }
+}
+const gateWeakSnapshot=recent=>({ok:Boolean(gateWeakLive),error:gateWeakError,live:gateWeakLive?.status({recent})??null});
 const gateNetSnapshot=recent=>({ok:Boolean(gateNetPaper),error:gateNetError,paper:gateNetPaper?.status({recent,scale:gateNetLive?.state.scale})??null,live:gateNetLive?.status({recent})??null});
 let gateHistory=null,gatePaperSweep=null,gateKstStudy=null,gateSlotStudy=null,gatePolicyStudy=null,gateStrategyStudy=null,gateDefenseStudy=null,gateComboStudy=null,gatePreparationStudy=null,gateC4Study=null,gateAtrStudy=null,gateCounterStudy=null,gateReboundStudy=null;
 /** The multi-year study still has work to do: on, not done, not given up after its tries. */
@@ -1958,6 +1991,7 @@ async function uploadReport(force=false){
   if(gateFlow&&gateExport?.files)gateExport.files['scalp-gate/flow-study.json']=JSON.stringify(gateFlow.state);
   if(shadowEnabled)report.gateUniverseShadow=shadowSnapshot();
   report.gateNet=gateNetSnapshot(200);
+  report.gateWeak=gateWeakSnapshot(300);
   try{const f=btcFollowSnapshot();report.btcFollowPaper=f.ok?{...f,recent:f.recent.slice(0,50)}:f}catch(e){console.warn('[REPORTS] btcFollowPaper',e.message)}
   if(gatePaperTickers)report.gatePaperTickers=gatePaperTickers.status();
   if(gateHistory){
@@ -3208,6 +3242,20 @@ const server=http.createServer(async(req,res)=>{
     return response(res,200,{ok:true,live:status});
    }catch(e){return response(res,e.httpStatus||502,{ok:false,error:e.code||'GATE_NET_FAILED',message:e.httpStatus?e.message:'Gate.io 요청에 실패했습니다. 상태를 다시 확인해 주세요'})}
   }
+  // 처진 알트 숏: the three POSTs are the only way to turn it on, off or flat.
+  if(pathname==='/api/gate/weak'&&req.method==='GET')return response(res,200,gateWeakSnapshot(100));
+  if(['/api/gate/weak/arm','/api/gate/weak/disarm','/api/gate/weak/flatten'].includes(pathname)&&req.method==='POST'){
+   const body=await bodyJson(req);
+   if(!gateWeakLive)return response(res,409,{error:'GATE_WEAK_UNAVAILABLE',message:'Gate.io 실계좌가 연결되어 있지 않습니다'});
+   const action=pathname.split('/').pop();
+   // Turning it off and closing must work while an update waits for its turn as well.
+   if(shuttingDown||updateGate.updating&&action==='arm')return response(res,409,{error:'UPDATE_IN_PROGRESS',message:'업데이트 중입니다. 잠시 뒤 다시 눌러 주세요'});
+   try{
+    const status=action==='arm'?await gateWeakLive.arm(body):action==='flatten'?await gateWeakLive.flatten(body):await gateWeakLive.disarm('MANUAL');
+    reportsDirty=true;
+    return response(res,200,{ok:true,live:status});
+   }catch(e){return response(res,e.httpStatus||502,{ok:false,error:e.code||'GATE_WEAK_FAILED',message:e.httpStatus?e.message:'Gate.io 요청에 실패했습니다. 상태를 다시 확인해 주세요'})}
+  }
   if(pathname==='/api/shadow/gate/universe'&&req.method==='GET'){
    return response(res,200,shadowSnapshot(url.searchParams.get('book')));
   }
@@ -3326,7 +3374,7 @@ const server=http.createServer(async(req,res)=>{
      return response(res,200,info);
     }
     if(sub==='open-orders'&&req.method==='GET'){
-     const orders=await listGateOrdersForPanel({tradeClient:trade,contracts:await adapter.contracts()});
+     const orders=await listGateOrdersForPanel({tradeClient:trade,contracts:await adapter.contracts(),hidden:gateWeakLive?.stopIds()});
      return response(res,200,{orders});
     }
     if(sub==='order'&&req.method==='POST'){
@@ -3335,7 +3383,7 @@ const server=http.createServer(async(req,res)=>{
       confirm:body?.confirm,enabled:gateManual.enabled,symbol:body?.symbol,side:body?.side,
       orderType:body?.orderType,amountMode:body?.amountMode,amount:body?.amount,price:body?.price,
       leverage:body?.leverage,marginMode:body?.marginMode,tpPrice:body?.tpPrice,slPrice:body?.slPrice,postOnly:body?.postOnly===true,
-      adapter,scalpHeld:held(),maxMarginUSD:GATE_MANUAL_MAX_MARGIN_USD,
+      adapter,scalpHeld:held(),weakUses:(symbol,direction)=>gateWeakLive?.uses(symbol,direction)===true,maxMarginUSD:GATE_MANUAL_MAX_MARGIN_USD,
      });
      console.log('[GATE_MANUAL]',r.summary);
      reportsDirty=true;

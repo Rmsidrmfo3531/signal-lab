@@ -58,23 +58,24 @@ test('Gate page: the balance line has no switch of its own; the trailing line ke
 
 test('실계좌 스위치 (Sung 2026-12-22 "단타든 뭐든 각자 on off 버튼을 만들어줘야하지 않을까"): one row and one switch for each',async()=>{
  const {gateSwitchesHTML}=await import('../public/gate_ui.js');
- const scalp={configured:true,mode:'LIVE',armed:true,positions:[]},net={armed:false,scale:.25,scales:[.25,.5,1],positions:[]},manual={enabled:false,maxMarginUSD:300};
+ const scalp={configured:true,mode:'LIVE',armed:true,positions:[]},net={armed:false,scale:.25,scales:[.25,.5,1],positions:[]},weak={armed:false,scale:.25,scales:[.25,.5,1],positions:[],nextAt:Date.UTC(2026,11,24)},manual={enabled:false,maxMarginUSD:300};
  const rowsOf=h=>[...h.matchAll(/<div class="gsw-text"><b>([^<]+)<\/b>[\s\S]*?aria-checked="(true|false)"[^>]*?(data-[^>]*)>/g)].map(m=>[m[1],m[2],m[3].trim()]);
- const h=gateSwitchesHTML({scalp,net,manual});
- assert.deepEqual(rowsOf(h),[['단타','true','data-gate-page-disarm'],['급락 그물','false','data-gsw-net="arm"'],['수동 주문 패널','false','data-gate-manual-page="on"']]);
+ const h=gateSwitchesHTML({scalp,net,weak,manual});
+ assert.deepEqual(rowsOf(h),[['단타','true','data-gate-page-disarm'],['급락 그물','false','data-gsw-net="arm"'],['처진 알트 숏','false','data-gsw-weak="arm"'],['수동 주문 패널','false','data-gate-manual-page="on"']]);
  assert.match(h,/data-net-scale[\s\S]*value="0\.25" selected/,'the size is chosen on the row before turning it on');
+ assert.match(h,/data-weak-scale[\s\S]*value="0\.25" selected/);
  assert.match(h,/data-gsw-halt>전부 끄기/);
- const on=gateSwitchesHTML({scalp:{...scalp,armed:false},net:{...net,armed:true,orders:{open:171,waiting:9}},manual:{enabled:true}});
- assert.deepEqual(rowsOf(on).map(r=>r[2]),['data-gate-page-arm','data-gsw-net="disarm"','data-gate-manual-page="off"']);
- assert.match(on,/지정가 180개 대기/);assert.doesNotMatch(on,/data-net-scale/);
- const off=gateSwitchesHTML({scalp:{...scalp,armed:false},net,manual});
+ const on=gateSwitchesHTML({scalp:{...scalp,armed:false},net:{...net,armed:true,orders:{open:171,waiting:9}},weak:{...weak,armed:true,scale:.5,positions:[{},{}]},manual:{enabled:true}});
+ assert.deepEqual(rowsOf(on).map(r=>r[2]),['data-gate-page-arm','data-gsw-net="disarm"','data-gsw-weak="disarm"','data-gate-manual-page="off"']);
+ assert.match(on,/지정가 180개 대기/);assert.doesNotMatch(on,/data-net-scale|data-weak-scale/);assert.match(on,/1\/2 크기[\s\S]*다음 점검 12-24 09:00 · 보유 2개/);
+ const off=gateSwitchesHTML({scalp:{...scalp,armed:false},net,weak,manual});
  assert.match(off,/data-gsw-halt disabled/,'nothing on: nothing to turn off');
  // Not read yet: neither ON nor OFF is claimed, the switches wait, and 전부 끄기 still works.
  const unread=gateSwitchesHTML();
- assert.equal((unread.match(/상태 확인 중/g)||[]).length,3);assert.equal((unread.match(/class="gsw"[^>]* disabled/g)||[]).length,3);
+ assert.equal((unread.match(/상태 확인 중/g)||[]).length,4);assert.equal((unread.match(/class="gsw"[^>]* disabled/g)||[]).length,4);
  assert.doesNotMatch(unread,/>(ON|OFF)</);assert.match(unread,/data-gsw-halt>/);
- // Not set up on this server: 급락 그물 and 수동 주문 have no row, 단타 says why.
- const none=gateSwitchesHTML({scalp:{configured:false,mode:'OFF'},net:null,manual:null});
+ // Not set up on this server: 급락 그물, 처진 알트 숏 and 수동 주문 have no row, 단타 says why.
+ const none=gateSwitchesHTML({scalp:{configured:false,mode:'OFF'},net:null,weak:null,manual:null});
  assert.equal((none.match(/class="gsw-row/g)||[]).length,1);assert.match(none,/서버 설정에서 꺼져 있습니다/);
  const html=fs.readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
  assert.ok(html.indexOf('id="gateSwitches"')<html.indexOf('id="gateSummary"'),'at the very top of the page');

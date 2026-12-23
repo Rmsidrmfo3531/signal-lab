@@ -93,9 +93,10 @@ export async function lookupGateTradeSymbol({rawSymbol,adapter,availableUSD=null
 }
 
 /** Open orders and price orders for the panel's list (BingX panel shape), sizes in coins. */
-export async function listGateOrdersForPanel({tradeClient,contracts}){
+/** hidden: ids of price orders that belong to 처진 알트 숏 (its stops): it looks after them itself. */
+export async function listGateOrdersForPanel({tradeClient,contracts,hidden=null}){
  // The 급락 그물 orders (up to 240 at a time) have their own page and are not the user's to cancel one by one.
- const rows=(await listGateOpenOrders(tradeClient)).filter(o=>!String(o.clientOrderId||'').startsWith(NET_TEXT));
+ const rows=(await listGateOpenOrders(tradeClient)).filter(o=>!String(o.clientOrderId||'').startsWith(NET_TEXT)&&!hidden?.has(String(o.orderId).replace(/^tr:/,'')));
  const byVenue=new Map([...(contracts instanceof Map?contracts.values():[])].map(c=>[fromGate(c.venueSymbol),c]));
  return rows.map(o=>{
   const mult=pos(byVenue.get(o.venueSymbol)?.contractSizeBase)??1;
@@ -110,7 +111,7 @@ export async function listGateOrdersForPanel({tradeClient,contracts}){
 export async function executeGateManualOrder({
  confirm,enabled,symbol,side,orderType='MARKET',amountMode='MARGIN_USDT',amount,price=null,
  leverage,marginMode='CROSSED',tpPrice=null,slPrice=null,postOnly=false,
- adapter,scalpHeld=new Set(),maxMarginUSD=null,clientId=null,
+ adapter,scalpHeld=new Set(),weakUses=()=>false,maxMarginUSD=null,clientId=null,
 }){
  if(confirm!==GATE_MANUAL_CONFIRM)throw err('CONFIRM_REQUIRED','Gate 실계좌 수동 주문 확인 문구가 필요합니다');
  if(enabled!==true)throw err('GATE_MANUAL_OFF','Gate 수동 주문이 꺼져 있습니다. Gate 단타 화면에서 켠 뒤 주문하세요',409);
@@ -137,6 +138,9 @@ export async function executeGateManualOrder({
   contract:{...c,minNotionalUSDT:0,makerFeeRate:0.0002,takerFeeRate:0.0005},
   markPrice:mark,availableUSD:bal?.available??null,maxLeverage:pos(lev?.maxLongLeverage)??20,maxMarginUSD,
  });
+ // The same side of a coin that 처진 알트 숏 uses (BTC long while it is on): Gate.io would make one position of the two, and a TP / SL
+ // of this panel closes the whole side.
+ if(weakUses(c.symbol,plan.side))throw err('GATE_WEAK_HOLDS',`처진 알트 숏이 ${displaySymbol(c.symbol)} ${plan.side==='LONG'?'롱':'숏'}을 쓰고 있어 같은 방향으로는 주문하지 않습니다 (Gate가 두 포지션을 하나로 합칩니다)`,409);
  const lane=hedge?{positionSide:plan.side}:{};
  try{await adapter.setLeverage(c.venueSymbol,hedge?plan.side:'BOTH',plan.leverage)}
  catch(e){

@@ -43,9 +43,9 @@ test('수동 매매 기록 section keeps the stats and points to the lists above
 
 test('page code feeds the manual ledger into 보유 중 and 종료된 거래 and never posts for manual positions', ()=>{
  const src=fs.readFileSync(new URL('../public/gate_ui.js',import.meta.url),'utf8');
- assert.match(src,/gatePositionsHTML\(s,lastManual,\{net:lastNet\}\)/);
- assert.match(src,/gateClosedTradesHTML\(gateMergedClosed\(closed,lastManual,lastNet\)/);
- assert.match(src,/const list=gateMergedClosed\(Array\.isArray\(last\.closed\)\?last\.closed:\[\],lastManual,lastNet\)/);
+ assert.match(src,/gatePositionsHTML\(s,lastManual,\{net:lastNet,weak:lastWeak\}\)/);
+ assert.match(src,/gateClosedTradesHTML\(gateMergedClosed\(closed,lastManual,lastNet,lastWeak\)/);
+ assert.match(src,/const list=gateMergedClosed\(Array\.isArray\(last\.closed\)\?last\.closed:\[\],lastManual,lastNet,lastWeak\)/);
  const card=src.slice(src.indexOf('export function gateManualPositionCardHTML'),src.indexOf('/** 실계좌 진입 실패'));
  assert.doesNotMatch(card,/fetch|data-close|button/);
 });
