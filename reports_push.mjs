@@ -9,7 +9,9 @@ import {execFile} from 'node:child_process';
 import {tradeNet,SETTLED_SOURCES} from './pnl_attribution.mjs';
 
 // git gets only what it needs (never the server's keys or tokens from the environment).
-const run=(cwd,args,env)=>new Promise((ok,fail)=>execFile('git',args,{cwd,env:{PATH:process.env.PATH,HOME:process.env.HOME,LANG:'C',...env},timeout:60000},(e,out,err)=>e?fail(Error(String(err||e.message).trim().split('\n').pop())):ok(String(out).trim())));
+// The files of a study are tens of megabytes, packed on one busy core: the commands that do that get ten minutes.
+const SLOW_MS=600_000;
+const run=(cwd,args,env,timeout=60_000)=>new Promise((ok,fail)=>execFile('git',args,{cwd,env:{PATH:process.env.PATH,HOME:process.env.HOME,LANG:'C',...env},timeout},(e,out,err)=>e?fail(Error(String(err||e.message).trim().split('\n').pop())):ok(String(out).trim())));
 const SECRET=/(api[_-]?key|secret|token|password|passphrase|signature)/i;
 
 /** Plain results for one closed live record (no order ids, no client ids). */
@@ -180,10 +182,11 @@ export async function pushReport(dir,report,{keyFile,git=run,now=Date.now(),file
   assertNoSecrets(text,rel);
   fs.mkdirSync(path.dirname(target),{recursive:true});fs.writeFileSync(target,text);extra.push(rel);
  }
- await git(dir,['add','latest.json','days/'+day+'.json',...extra],env);
+ await git(dir,['add','latest.json','days/'+day+'.json',...extra],env,SLOW_MS);
  const changed=await git(dir,['status','--porcelain'],env);
  if(!changed)return {pushed:false,reason:'NO_CHANGE'};
- await git(dir,['-c','user.name=signal-lab-server','-c','user.email=signal-lab-server@users.noreply.github.com','commit','-q','-m','report '+day],env);
- await git(dir,['push','-q','origin','HEAD'],env);
+ await git(dir,['-c','user.name=signal-lab-server','-c','user.email=signal-lab-server@users.noreply.github.com','commit','-q','-m','report '+day],env,SLOW_MS);
+ // No search for differences between those files: it takes longer than sending them.
+ await git(dir,['-c','pack.window=0','push','-q','origin','HEAD'],env,SLOW_MS);
  return {pushed:true,day};
 }
