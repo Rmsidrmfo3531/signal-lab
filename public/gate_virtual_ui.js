@@ -402,7 +402,13 @@ function bindComparison(root){
  setInterval(load,15000);
  sync();
 }
-if(typeof document!=='undefined'&&$('gateUniverseComparison'))bindComparison($('gateUniverseComparison'));
+if(typeof document!=='undefined'){
+ if($('gateUniverseComparison'))bindComparison($('gateUniverseComparison'));
+ else if($('gateStrategies')||$('gateEntryQuality')){
+  const badge=$('navCompareMode');
+  bindSlotPair(null,(quality,strategies)=>{if(badge)badge.textContent=quality?'체결':strategies?'추매':'추매'});
+ }
+}
 
 async function refresh(){
  const root=$('gatePaperBody'),sum=$('gatePaperSummary');

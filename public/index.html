@@ -16,8 +16,7 @@
     <nav class="nav" aria-label="메뉴">
       <a href="#livegate" class="navlink active"><span class="navi">◉</span><span id="navGateLabel">Gate 단타</span><span class="navright" id="navGateMode">…</span></a>
       <a href="#gatepaper" class="navlink"><span class="navi">◌</span><span>가상 - Gate</span><span class="navright" id="navPaperMode">…</span></a>
-      <a href="#gatecompare" class="navlink"><span class="navi">◫</span><span>가상 비교</span><span class="navright" id="navCompareMode">한도</span></a>
-      <a href="#gatefollow" class="navlink"><span class="navi">◌</span><span>가상 - 알트 추종</span><span class="navright" id="navFollowMode">…</span></a>
+      <a href="#gatecompare" class="navlink"><span class="navi">◫</span><span>가상 비교</span><span class="navright" id="navCompareMode">추매</span></a>
       <a href="#gatenet" class="navlink"><span class="navi">◈</span><span>급락 그물</span><span class="navright" id="navNetMode">…</span></a>
       <a href="#orderflow" class="navlink"><span class="navi">◎</span><span>호가·CVD·청산맵</span><span class="navright">FIRE</span></a>
       <a href="#calendar" class="navlink"><span class="navi">◫</span><span>주요 발표 일정</span><span class="navright" id="navEconBadge">★★★</span></a>
@@ -81,22 +80,12 @@
         <div class="live-control" aria-labelledby="gateCompareHeading">
           <h3 class="sr-only" id="gateCompareHeading">Gate 가상매매 비교</h3>
           <div class="gs-tabs" role="group" aria-label="가상 비교 유형">
-            <button type="button" aria-pressed="true" aria-controls="gateSlotPair" id="gateSlotTab">보유 한도</button>
-            <button type="button" aria-pressed="false" aria-controls="gateUniverseComparison" id="gateUniverseTab">종목 범위 · C50</button>
+            <button type="button" aria-pressed="true" aria-controls="gateStrategies" id="gateStrategiesTab">추매 단계 비교</button>
             <button type="button" aria-pressed="false" aria-controls="gateEntryQuality" id="gateQualityTab">체결 품질</button>
-            <button type="button" aria-pressed="false" aria-controls="gateStrategies" id="gateStrategiesTab">전략 A·B·C</button>
           </div>
-          <div id="gateStrategies" hidden></div>
+          <div id="gateStrategies"><p class="empty-small">추매 단계 비교 장부를 불러오는 중입니다.</p></div>
           <div id="gateEntryQuality" hidden></div>
-          <div id="gateSlotPair"><p class="empty-small">보유 한도 비교 장부를 불러오는 중입니다.</p></div>
           <p class="empty-small" id="gateCompareNotice" role="status" hidden></p>
-          <div id="gateUniverseComparison" hidden><p class="empty-small">가상 비교 장부를 불러오는 중입니다.</p></div>
-        </div>
-      </section>
-      <section id="gatefollow" class="panel paper-panel live-screen" data-workspace-route="gatefollow" hidden>
-        <div class="live-control" aria-labelledby="gateFollowHeading">
-          <h3 class="sr-only" id="gateFollowHeading">가상 - 알트 추종 (BTC 반등 눌림 롱 · 하락 반등 숏)</h3>
-          <div id="btcFollowRoot"><p class="empty-small">가상 알트 추종 장부를 불러오는 중입니다.</p></div>
         </div>
       </section>
       <section id="gatenet" class="panel paper-panel live-screen" data-workspace-route="gatenet" hidden>
@@ -162,7 +151,6 @@
 <script type="module" src="/gate_net_ui.js"></script>
 <script type="module" src="/gate_ui.js"></script>
 <script type="module" src="/gate_virtual_ui.js"></script>
-<script type="module" src="/btc_follow_ui.js"></script>
 <script type="module" src="/orderflow_ui.js"></script>
 <script type="module" src="/hyperliquid_book_ui.js"></script>
 <script type="module" src="/dominance_ui.js"></script>
@@ -171,7 +159,7 @@
 <script type="module" src="/external_signal_ui.js"></script>
 <script type="module" src="/mini_launcher.js"></script>
 <nav class="mobile-bottom-nav" aria-label="모바일 빠른 이동">
-<a href="#livegate"><span>◉</span>Gate 단타</a><a href="#gatepaper"><span>◌</span>가상 Gate</a><a href="#gatecompare"><span>◫</span>가상 비교</a><a href="#gatefollow"><span>◌</span>알트 추종</a><a href="#gatenet"><span>◈</span>급락 그물</a><a href="#orderflow"><span>◎</span>호가·CVD·청산맵</a><a href="#calendar"><span>◫</span>발표 일정</a><a href="#dominance"><span>◐</span>도미넌스</a><a href="#signals"><span>⚡</span>외부신호</a>
+<a href="#livegate"><span>◉</span>Gate 단타</a><a href="#gatepaper"><span>◌</span>가상 Gate</a><a href="#gatecompare"><span>◫</span>가상 비교</a><a href="#gatenet"><span>◈</span>급락 그물</a><a href="#orderflow"><span>◎</span>호가·CVD·청산맵</a><a href="#calendar"><span>◫</span>발표 일정</a><a href="#dominance"><span>◐</span>도미넌스</a><a href="#signals"><span>⚡</span>외부신호</a>
 </nav>
 </body>
 </html>

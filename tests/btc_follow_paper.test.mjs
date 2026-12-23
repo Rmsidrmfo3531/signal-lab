@@ -29,8 +29,9 @@ function market(t0,state){
 }
 const tmp=()=>fs.mkdtempSync(path.join(os.tmpdir(),'bf-'));
 
-test('config: on by default, off switches, alt list',()=>{
- assert.equal(btcFollowPaperConfig({}).enabled,true);assert.equal(btcFollowPaperConfig({}).telegram,true);
+test('config: retired off by default, opt-in on switch, alt list',()=>{
+ assert.equal(btcFollowPaperConfig({}).enabled,false);assert.equal(btcFollowPaperConfig({}).telegram,true);
+ assert.equal(btcFollowPaperConfig({BTC_FOLLOW_PAPER:'on'}).enabled,true);
  assert.equal(btcFollowPaperConfig({BTC_FOLLOW_PAPER:'off'}).enabled,false);
  assert.equal(btcFollowPaperConfig({BTC_FOLLOW_PAPER_TELEGRAM:'off'}).telegram,false);
  assert.deepEqual(btcFollowPaperConfig({BTC_FOLLOW_ALTS:'solusdt, BTCUSDT,bad'}).alts,['SOLUSDT']);
