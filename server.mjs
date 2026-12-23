@@ -91,6 +91,7 @@ import {OnceStudyJob} from './once_study.mjs';
 import {SETTLE_OUTPUTS,SETTLE_STUDY_VERSION} from './settle_study.mjs';
 import {MARK_OUTPUTS,MARK_STUDY_VERSION} from './mark_study.mjs';
 import {STATS_OUTPUTS,STATS_STUDY_VERSION} from './stats_study.mjs';
+import {LISTING_OUTPUTS,LISTING_STUDY_VERSION} from './listing_study.mjs';
 import {SettleWatch} from './gate_settle_watch.mjs';
 import {gateRiskReplay,eligibleGateSignals} from './gate_risk_replay.mjs';
 import {GatePaperAccount,GATE_PAPER_ACCOUNT_REASONS,GATE_PAPER_COMBO_DEFAULT,fetchKrwPerUsd} from './gate_paper.mjs';
@@ -1951,14 +1952,14 @@ if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
   process.once('exit',()=>{try{gateHistory.stop();gatePaperSweep.stop();gateKstStudy?.stop();gateSlotStudy?.stop();gatePolicyStudy?.stop();gateStrategyStudy?.stop();gateDefenseStudy?.stop();gateComboStudy?.stop();gatePreparationStudy?.stop();gateC4Study?.stop();gateAtrStudy?.stop();gateCounterStudy?.stop();gateReboundStudy?.stop()}catch{}});
  }
  // Sung 2026-12-23 21:24 "다른 대안을 꺼내봐야지": 다른 원리의 단기 매매를 확인할 자료를 한 번씩 만든다. settle_study.mjs 펀딩 정산 전후 1분봉,
- // stats_study.mjs 미결제약정·청산·롱숏 비율, mark_study.mjs 지수 가격에서 벗어난 체결. Public files only, lowest priority, one at a time,
- // nothing here trades on them. Off: SETTLE_STUDY=off, STATS_STUDY=off, MARK_STUDY=off.
+ // stats_study.mjs 미결제약정·청산·롱숏 비율, mark_study.mjs 지수 가격에서 벗어난 체결, listing_study.mjs 큰 거래소에 상장된 뒤의 며칠. Public files
+ // only, lowest priority, one at a time, nothing here trades on them. Off: SETTLE_STUDY=off, STATS_STUDY=off, MARK_STUDY=off, LISTING_STUDY=off.
  {
   // Not begun while another study runs, in the hour of the nightly backtest (03) or before the 09:00 look of 처진 알트 숏.
-  const busy=()=>[3,8].includes(new Date(Date.now()+9*3600000).getUTCHours())||longBacktest?.status?.().status==='RUNNING'||[longStudy,gateHistory,gatePaperSweep,gateKstStudy,gateSlotStudy,gatePolicyStudy,gateStrategyStudy,gateDefenseStudy,gateComboStudy,gatePreparationStudy,gateC4Study,gateAtrStudy,gateCounterStudy,gateReboundStudy,...onceStudies.filter(j=>j.name!=='stats-study')].some(j=>j?.child);
-  // The statistics are a quarter of an hour of waiting for small answers and no work: they do not wait for the others.
+  const busy=()=>[3,8].includes(new Date(Date.now()+9*3600000).getUTCHours())||longBacktest?.status?.().status==='RUNNING'||[longStudy,gateHistory,gatePaperSweep,gateKstStudy,gateSlotStudy,gatePolicyStudy,gateStrategyStudy,gateDefenseStudy,gateComboStudy,gatePreparationStudy,gateC4Study,gateAtrStudy,gateCounterStudy,gateReboundStudy,...onceStudies.filter(j=>!['stats-study','listing-study'].includes(j.name))].some(j=>j?.child);
+  // The statistics and the listings are half an hour of waiting for small answers and no work: they do not wait for the others.
   const light=()=>new Date(Date.now()+9*3600000).getUTCHours()===8;
-  for(const [name,version,outputs,wait=busy] of [['settle-study',SETTLE_STUDY_VERSION,SETTLE_OUTPUTS],['stats-study',STATS_STUDY_VERSION,STATS_OUTPUTS,light],['mark-study',MARK_STUDY_VERSION,MARK_OUTPUTS]]){
+  for(const [name,version,outputs,wait=busy] of [['settle-study',SETTLE_STUDY_VERSION,SETTLE_OUTPUTS],['stats-study',STATS_STUDY_VERSION,STATS_OUTPUTS,light],['mark-study',MARK_STUDY_VERSION,MARK_OUTPUTS],['listing-study',LISTING_STUDY_VERSION,LISTING_OUTPUTS,light]]){
    const TAG=name.toUpperCase().replace('-','_');if(process.env[TAG]==='off')continue;
    onceStudies.push(new OnceStudyJob({directory:storage.dir,name,version,outputs,script:path.join(__dirname,'scripts',name+'.mjs'),busy:wait,log:(...a)=>console.log(`[${TAG}]`,...a),onDone:()=>{reportsDirty=true}}));
   }
