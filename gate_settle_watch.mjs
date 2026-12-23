@@ -5,7 +5,7 @@
 // comes back. One-minute candles do not show the order inside that minute, nor what an order of ours would have been filled at. So at every
 // full hour this looks which coins settle with 0.3 % or more, listens to their trades and best bid and ask from 45 seconds before to five
 // minutes after (Gate.io's public socket), reads the depth a few times, and writes one line a coin into settle-watch/<KST day>/<hour>.jsonl.
-// Half an hour later a second line follows with the rate that was applied and the minutes around it. Off: SETTLE_WATCH=off.
+// Half an hour later a second line follows with the rate that was applied and the minutes around it. On: SETTLE_WATCH=on.
 import fs from 'node:fs';
 import path from 'node:path';
 
