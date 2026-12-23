@@ -172,15 +172,19 @@ export class GateTradeClient{
   if(!['LIVE','TESTNET'].includes(mode))throw Error('LIVE_MODE_INVALID');
   if(!apiKey||!secret)throw Error('LIVE_CREDENTIALS_MISSING');
   const host=LIVE_HOSTS.GATEIO[mode];
-  this.request=async(method,path,{query={},body,beforeSend}={})=>{
+  this.request=async(method,path,{query={},body,beforeSend,headers={}}={})=>{
    checkOrderDispatch(beforeSend);
    const fullPath='/api/v4'+path,search=new URLSearchParams(query).toString(),payload=body===undefined?'':JSON.stringify(body);
    const timestamp=String(Math.floor(now()/1000));
    const SIGN=gateSign({method,path:fullPath,query:decodeURIComponent(search.replace(/\+/g,' ')),body:payload,timestamp},secret);
    let response;
    try{response=await fetcher(host+fullPath+(search?'?'+search:''),{method,redirect:'error',signal:AbortSignal.timeout(timeoutMs),
-    headers:{KEY:apiKey,Timestamp:timestamp,SIGN,Accept:'application/json',...(payload?{'Content-Type':'application/json'}:{})},...(payload?{body:payload}:{})})}
+    headers:{...headers,KEY:apiKey,Timestamp:timestamp,SIGN,Accept:'application/json',...(payload?{'Content-Type':'application/json'}:{})},...(payload?{body:payload}:{})})}
    catch(error){throw new VenueHttpError('NETWORK_UNREACHABLE',clean(error?.message))}
+   // 205 is Gate.io's refusal for price orders; reading one that does not exist gets it (AUTO_ORDER_NOT_FOUND in the API documents).
+   // fetch drops the body of a 205, so it counted as an answer that could not be read (2026-12-23).
+   if(response.status===205&&path.startsWith('/futures/usdt/price_orders/'))
+    throw Object.assign(method==='GET'?new VenueHttpError('HTTP_404','AUTO_ORDER_NOT_FOUND'):new VenueHttpError('HTTP_400','PRICE_ORDER_REFUSED'),{request:`${method} ${path}`});
    const data=response.status===204?null:await readLimitedJSON(response,2_000_000,{bigIds:'gate'});
    // The request (method and path, no query or body) goes with the error, so a refused call says which one it was.
    if(!response.ok)throw Object.assign(new VenueHttpError('HTTP_'+response.status,clean(data?.label??data?.message)),{request:`${method} ${path}`});
@@ -196,7 +200,8 @@ export class GateTradeClient{
  /** Hedge (dual) mode: the two sides of one contract, and their cross leverage (one value for both sides). */
  dualPositions(contract){return this.request('GET','/futures/usdt/dual_comp/positions/'+encodeURIComponent(contract))}
  setDualCrossLeverage(contract,leverage){return this.request('POST','/futures/usdt/dual_comp/positions/'+encodeURIComponent(contract)+'/leverage',{query:{leverage:'0',cross_leverage_limit:String(leverage)}})}
- placeOrder(order,{beforeSend}={}){return this.request('POST','/futures/usdt/orders',{body:order,beforeSend})}
+ /** expireAt (ms): Gate.io turns the order away when it gets there later than that (header x-gate-exptime). */
+ placeOrder(order,{beforeSend,expireAt}={}){return this.request('POST','/futures/usdt/orders',{body:order,beforeSend,...(expireAt?{headers:{'x-gate-exptime':String(Math.floor(expireAt))}}:{})})}
  getOrder(id){return this.request('GET','/futures/usdt/orders/'+encodeURIComponent(id))}
  cancelOrder(id){return this.request('DELETE','/futures/usdt/orders/'+encodeURIComponent(id))}
  /** Up to 20 orders by id in one request (official SDK cancel_batch_future_orders): [{id, succeeded, message}]. */
