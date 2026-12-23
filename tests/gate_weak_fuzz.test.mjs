@@ -19,7 +19,7 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
  const own=new Map(),hand=new Map(),since=new Map(),cool=new Map(),past=new Map(),orders=new Map(),trig=new Map(),tape=[],late=[],theirs=new Map();
  const life=pick([0,0,4,12])*3600; // how long a stop stands that was sent without a time of its own (seconds, 0 = for good)
  const apart=seed%11===5,skew=apart?16_000+rnd()*8000:(rnd()-.5)*6000,untimed=new Set(),soon=[],venueTime=()=>(clock.now+skew)/1000; // Gate's clock is not quite ours
- let id=1,calm=true,dead=0,epoch=0,alive=0,off=false,problems=[],cash=0,byHand=0,blur=0,expired=0,surge=null,frozen=null,updating=0;
+ let stirred=-Infinity,id=1,calm=true,dead=0,epoch=0,alive=0,off=false,problems=[],cash=0,byHand=0,blur=0,expired=0,surge=null,frozen=null,updating=0;
  const http=(code,m)=>Object.assign(Error(m),{code}),K=(c,s)=>c+'|'+s,get=(m,k)=>m.get(k)??0,total=k=>get(own,k)+get(hand,k);
  const wrong=t=>problems.push(new Date(clock.now).toISOString().slice(5,19)+' '+t);
  // Every change is kept for a while: some reads show what was there a few seconds ago.
@@ -49,13 +49,13 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
  };
  const traded=(o,n,price,text=o.text)=>{if(n>0)tape.unshift({contract:o.contract,size:Math.sign(o.size)*n,price:String(price),text,order_id:o.id,create_time:venueTime(),at:clock.now})};
  // By hand, or by a program or a stop of Sung's: a short or long opened, or part of the position closed.
- const theirsDid=(c,signed,reduce)=>{const o={id:String(id++),contract:c,size:signed,left:0,text:pick(['web','app','api','ao-77','t-mine']),fill:mark.get(c),at:clock.now,made:venueTime(),reduce,tif:pick(['ioc','gtc'])};orders.set(o.id,o);traded(o,Math.abs(signed),mark.get(c))};
+ const theirsDid=(c,signed,reduce)=>{stirred=clock.now;const o={id:String(id++),contract:c,size:signed,left:0,text:pick(['web','app','api','ao-77','t-mine']),fill:mark.get(c),at:clock.now,made:venueTime(),reduce,tif:pick(['ioc','gtc'])};orders.set(o.id,o);traded(o,Math.abs(signed),mark.get(c))};
  const handOpen=(c,s,n)=>{const k=K(c,s);if(clock.now<(cool.get(k)??0))return;put(hand,k,get(hand,k)+n);theirsDid(c,s*n,false)};
  const foreign=c=>{const w=theirs.get(c);return w&&clock.now>=w.from&&clock.now<w.to?w:null};
  const place=api(async(b,limit)=>{
   if(limit&&clock.now+skew>limit){untimed.add(b.text);throw http('HTTP_400','REQUEST_EXPIRED')}
   const s=Math.sign(b.reduce_only?-b.size:b.size),k=K(b.contract,s),have=total(k),c=b.contract;
-  if(b.reduce_only&&!have)throw http('HTTP_400','POSITION_EMPTY');
+  stirred=clock.now;if(b.reduce_only&&!have)throw http('HTTP_400','POSITION_EMPTY');
   if(!Number.isInteger(b.size))wrong('a fraction of a contract');
   let n=Math.min(Math.abs(b.size),b.reduce_only?have:Infinity);if(!calm&&rnd()<.08)n=Math.floor(n*rnd());
   const m=mark.get(c);if(Number(b.price)>0&&Number(b.price)>m)n=0;
@@ -100,7 +100,7 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
  const fire=()=>{for(const t of trig.values()){if(t.status!=='open')continue;if(life&&venueTime()-t.create_time>life){t.status='finished';t.finish_as='expired';expired++;continue}const c=t.initial.contract;if(!(mark.get(c)>=Number(t.trigger.price)))continue;
   const never=!calm&&rnd()<.1;let n=Math.min(total(K(c,-1)),t.initial.size);if(!calm&&rnd()<.15)n=Math.floor(n*rnd());
   const o={id:String(id++),contract:c,size:t.initial.size,left:t.initial.size-n,text:'ao',fill:mark.get(c),at:clock.now,made:venueTime()};orders.set(o.id,o);Object.assign(t,{status:'finished',finish_as:'succeeded',trade_id:o.id,finish_time:venueTime(),firedAt:clock.now,namedAt:calm?0:never?Infinity:clock.now+(rnd()<.3?rnd()*30_000:0)});
-  if(!calm&&rnd()<hands*8)soon.push({at:clock.now+rnd()*20_000,c,n:rnd()<.3?t.initial.size:1+Math.floor(rnd()*1500)}); // somebody goes short right there, now and then for just as much
+  stirred=clock.now;if(!calm&&rnd()<hands*8)soon.push({at:clock.now+rnd()*20_000,c,n:rnd()<.3?t.initial.size:1+Math.floor(rnd()*1500)}); // somebody goes short right there, now and then for just as much
   // Of one that is never named only the trades have the price: where they are read too early it is taken for the price of the stop.
   if(n>0){traded(o,n,mark.get(c),pick(['api','ao-'+t.id]));pay(c,n,mark.get(c));reduce(c,-1,n,'own');if(t.namedAt===Infinity)blur+=worth(c,n,Math.abs(mark.get(c)-Number(t.trigger.price)))}}};
  const row=(t,p,c)=>[t,p,Math.max(p,c)+1,Math.min(p,c)-1,c,1,t+BAR-1,1e6];
@@ -110,7 +110,8 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
   const n=s.replace('USDT',''),d=drift.get(n)+((Math.floor(bar/DAY)*7919+Number(n.slice(1))*104729)%97)/12;for(let i=260;i>=0;i--){const c=100-(i>=40?0:d*(40-i)/40),p=100-(i+1>=40?0:d*(39-i)/40);const r=row(bar-i*BAR,p,c);r[7]=2e6-Number(n.slice(1))*1e3;out.push(r)}return out};
  const contracts=new Map([...names,'BTC'].map(n=>[n+'USDT',{symbol:n+'USDT',tradable:true,tradfi:false,contractSizeBase:n==='BTC'?'0.0001':'0.01',contractStep:'1',minContracts:1,tickSize:n==='BTC'?'0.1':'0.01',raw:{leverage_max:'50'}}]));
  const arrive=async()=>{for(;;){const i=late.findIndex(o=>o.at<=clock.now);if(i<0)return;const [o]=late.splice(i,1);await o.go().catch(()=>{})}};
- const byThen=()=>{for(let i;(i=soon.findIndex(o=>o.at<=clock.now))>=0;){const [o]=soon.splice(i,1);handOpen(o.c,-1,o.n)}};
+ // While stops cannot be read one of exactly the same size cannot be told from its own: that is left out.
+ const byThen=()=>{for(let i;(i=soon.findIndex(o=>o.at<=clock.now))>=0;){const [o]=soon.splice(i,1);handOpen(o.c,-1,down.name==='trigger'&&clock.now<down.until?Math.max(1,o.n-7):o.n)}};
  const walk=k=>{for(const c of mark.keys())if(rnd()<.3)mark.set(c,mark.get(c)*(1+(rnd()-.5)*.012*Math.sqrt(Math.min(1,k))*(c===BTC?.1:1)));if(rnd()<.0012*k){const c=pick([...own.keys()].filter(k=>k.endsWith('|-1')&&own.get(k)>0));if(c)mark.set(c.split('|')[0],mark.get(c.split('|')[0])*1.25)}fire()};
  const said=[],start=()=>{const ep=epoch;alive=ep;return new GateWeakLive({directory:dir,trade:make(ep),contracts:async()=>contracts,klines,income:async()=>[],now:()=>clock.now,available:()=>!updating,sleep:async ms=>{clock.now+=ms;if(!calm)walk(ms/20000);byThen();await arrive()},notify:t=>said.push(t),
   tickers:async()=>{if(!calm&&rnd()<trouble*.3)throw http('NETWORK_UNREACHABLE','x');return [...mark].map(([c,m])=>({contract:c,mark_price:String(m),volume_24h_quote:'6e6'}))}})};
@@ -138,7 +139,8 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
  };
  const until=T0+hours*3_600_000;
  while(clock.now<until){
-  const inBar=clock.now%BAR,busy=inBar<20*60_000;await step(busy?5000+rnd()*5000:60_000+rnd()*240_000);
+  // The server looks every three seconds; here only where something has just happened, or the hours would take too long.
+  const inBar=clock.now%BAR,busy=inBar<20*60_000||clock.now-stirred<180_000;await step(busy?5000+rnd()*5000:60_000+rnd()*240_000);
   if(surge===null&&rnd()<.0004)surge=Math.floor(clock.now/BAR)*BAR;
   if(rnd()<.0006&&r.state.armed)await r.disarm();
   if(rnd()<.002&&!r.state.armed&&!r.state.flatten)await r.arm({scale:pick([.25,.5,1]),confirm:'GATE_WEAK_ARM'}).catch(()=>{});
