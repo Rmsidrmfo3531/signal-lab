@@ -156,7 +156,7 @@ export class GateWeakLive{
    s.openAtArm=r4(this.#openNet());this.halting=false;this.retryAt=0;this.lossReads=0;
    this.#event('ARMED',{scale:size,baseUSD:r4(a.equity)});
    try{this.#write()}catch{s.armed=false;throw err('WEAK_SAVE_FAILED','기록 파일을 저장하지 못해 켜지 않았습니다')}
-   this.#say(`켜짐 · ${size}배 크기 (코인당 최대 $${(a.equity*size/WEAK_RULES.slots*WEAK_RULES.sizeMax).toFixed(0)}) · ${this.#clock(s.lastBar+WEAK_BAR)}에 첫 점검을 하고 약한 코인 ${WEAK_RULES.slots}개를 숏, 같은 금액의 BTC를 롱으로 잡습니다 · 켠 뒤 손실이 $${this.#limit().toFixed(0)}에 닿으면 모두 정리하고 꺼집니다`);
+   this.#say(`켜짐 · ${size}배 크기 (코인당 최대 $${(a.equity*size/WEAK_RULES.slots*WEAK_RULES.sizeMax).toFixed(0)}) · ${s.restUntil>this.now()?`지금은 비트코인이 크게 오른 뒤라 쉬는 중입니다. ${this.#clock(s.restUntil)}`:this.#clock(s.lastBar+WEAK_BAR)}에 첫 점검을 하고 약한 코인 ${WEAK_RULES.slots}개를 숏, 같은 금액의 BTC를 롱으로 잡습니다 · 켠 뒤 손실이 $${this.#limit().toFixed(0)}에 닿으면 모두 정리하고 꺼집니다`);
    return this.status();
   });
  }
