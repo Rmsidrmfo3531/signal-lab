@@ -246,6 +246,9 @@ const openOrderRows=d=>{
  const rows=Array.isArray(d)?d:d&&typeof d==='object'&&Object.hasOwn(d,'orders')&&(Array.isArray(d.orders)||d.orders===null)?d.orders||[]:null;
  return rows&&rows.every(o=>orderId(o)!==null)?rows:null;
 };
+// A resting take-profit sent without an answer: looked for by its client id for this long before it counts as never arrived (the client's own
+// time-out is shorter). PENDING_BY_TEXT: a 취소 대기 kept by the client id because the order's own id was never learnt.
+const RESTING_TP_ARRIVE_MS=15000,PENDING_BY_TEXT='text:';
 const pendingCancelRow=x=>x&&typeof x==='object'&&typeof x.id==='string'&&x.id!==''&&typeof x.venueSymbol==='string'&&x.venueSymbol!=='';
 const kstDay=t=>new Date(t+9*3600000).toISOString().slice(0,10);
 const grid=(v,step,mode)=>{try{return roundDecimalToStep(v,step,mode)}catch{return null}};
@@ -4460,7 +4463,15 @@ export class ScalpExecutor{
   // Not while the take-profit outcome is unknown, and not after it filled (a position read that lags is not an add).
   if(!L.exit){
    if(size>L.size+step/2){if(p.exitReason!=='LADDER_TAKE_PROFIT')this.#ladderBook(p,{qty:+(size-L.size).toFixed(12),size,avg:pos(row?.avgPrice),prevAvg:pos(L.avg)??pos(L.lastFill),prevSize:L.size,adopted:true})}
-   else if(size<L.size-step/2){L.size=size;p.everReduced=true;if(L.state==='WATCH'){L.state='STOPPED';L.lastReason='POSITION_CHANGED'}this.#save()}
+   else if(size<L.size-step/2){
+    // Its resting take-profit, whose own answer has not come yet, may have sold it: counted as that order's fill, so the answer does not take it
+    // off a second time. More than that order could sell: something else closed part of it.
+    const rt=L.restingTp,less=+(L.size-size).toFixed(12),byTp=!!rt&&less<=rt.qty-(Number(rt.bookedQty)||0)+step/2;
+    L.size=size;p.everReduced=true;
+    if(byTp){rt.bookedQty=+((Number(rt.bookedQty)||0)+less).toFixed(12);rt.unread=true;rt.guessedAt=this.now()}
+    else if(L.state==='WATCH'){L.state='STOPPED';L.lastReason='POSITION_CHANGED'}
+    this.#save();
+   }
   }
   p.riskUSD=ladderHeldRisk(p);
   // The final line runs whatever else is unresolved (review 2026-11-24: it used to wait for the take-profit lookup).
@@ -4470,7 +4481,8 @@ export class ScalpExecutor{
   // so a last step filled after 8 h was closed at once). fullStepCapped only when the 8 h cap is the one that closes it.
   const opened=p.openedAt??p.createdAt,hold=this.#ladderHold(p);
   if(this.now()>=hold.at){
-   await this.#cancelLadderRestingTp(p);
+   // Its last fill may have ended the trade: nothing is left to close then.
+   if(await this.#cancelLadderRestingTp(p)&&!(L.size>step/2)||p.status!=='OPEN')return;
    const holdMin=Math.round((this.now()-(Number(opened)||hold.fullStepFrom))/60000);
    const fullStepCapped=hold.fullStepCapped,maxHoldMin=fullStepCapped?hold.fullStepMaxHoldMin:hold.maxHoldMin;
    const full=fullStepCapped?{fullStepCapped:true,sinceLastFillMin:Math.round((this.now()-hold.fullStepFrom)/60000)}:{};
@@ -4480,7 +4492,7 @@ export class ScalpExecutor{
    return;
   }
   // The take-profit order's outcome still unknown: no new order on this position until it is known.
-  if(L.exit)return;
+  if(L.exit||L.restingTp?.unread)return;
   if(L.runner){await this.#ladderRunnerManage(p,mark,size);return}
   if(await this.#ladderTakeProfit(p,mark,size))return;
   if(this.config.venue==='GATEIO'&&!protectedOk)return;
@@ -4498,7 +4510,7 @@ export class ScalpExecutor{
   const fullLine=L.filled>=L.units.length&&pos(L.fullStepFinalLineRoePct)?Number(L.fullStepFinalLineRoePct):0;
   const line=fullLine&&baseLine?Math.min(fullLine,baseLine):fullLine||baseLine;
   if(!(line>0&&roePct!==null&&roePct<=-line))return false;
-  await this.#cancelLadderRestingTp(p);
+  if(await this.#cancelLadderRestingTp(p)&&!(L.size>(Number(p.quantityStep)||0)/2)||p.status!=='OPEN')return true;
   const pending=L.pending||null;
   if(pending)await this.#ladderCancelAttempt(p,pending);
   const reason=L.filled>=L.units.length?'LADDER_FINAL_LINE':'EMERGENCY_ROE_STOP';
@@ -4522,17 +4534,24 @@ export class ScalpExecutor{
   }
   return {qty:fullQty,isPartial:false,takePct:100};
  }
- /** Check if a pre-placed resting exchange TP order filled (or partially filled) and immediately activate runner / finish. */
+ /** Check if a pre-placed resting exchange TP order filled (or partially filled) and immediately activate runner / finish. An order that was
+  * sent and never answered for (no orderId yet) is asked for by its client id; not there after 15 seconds, it never arrived. */
  async #checkLadderRestingTp(p,mark){
   const L=p.ladder,rt=L.restingTp;
   if(!rt||typeof this.client?.getOrder!=='function')return false;
   let o=null;
-  try{o=orderOf(await this.client.getOrder(p.venueSymbol,{orderId:rt.orderId,clientOrderId:rt.clientOrderId}))}
-  catch(e){if(orderAbsent(e)){delete L.restingTp;this.#save()}return false}
-  if(!o)return false;
+  const gone=()=>{if(rt.orderId||this.now()-(Number(rt.at)||0)>=RESTING_TP_ARRIVE_MS){delete L.restingTp;this.#save()}};
+  try{o=orderOf(await this.client.getOrder(p.venueSymbol,{...(rt.orderId?{orderId:rt.orderId}:{}),clientOrderId:rt.clientOrderId}))}
+  catch(e){if(orderAbsent(e))gone();return false}
+  if(!o){if(!rt.orderId)gone();return false}
+  if(!rt.orderId&&orderId(o))rt.orderId=orderId(o);
+  delete rt.unread;
   const st=String(o.status||'').toUpperCase(),step=Number(p.quantityStep)||0;
   const filled=pos(o.executedQty)??0,booked=Number(rt.bookedQty)||0,delta=Math.max(0,+(filled-booked).toFixed(12));
   const terminal=['FILLED','CANCELED','CANCELLED','EXPIRED','REJECTED','FAILED'].includes(st);
+  // Taken for its fill when the position got smaller (#manageLadder), and not its own when it is over or ten seconds later: something else closed
+  // that part, so no more adds.
+  if(booked>filled+step/2&&(terminal||this.now()-(Number(rt.guessedAt)||0)>=10000)&&L.state==='WATCH'){L.state='STOPPED';L.lastReason='POSITION_CHANGED';this.#save()}
   if(delta>step/2){
    const oid=orderId(o)??rt.orderId;
    if(oid&&!p.exitIds.includes(oid))p.exitIds.push(oid);
@@ -4562,16 +4581,15 @@ export class ScalpExecutor{
   }
   return false;
  }
- /** Cancel any active resting exchange TP order before modifying TP, taking profit on server, or closing. */
+ /** Cancel any active resting exchange TP order before modifying TP, taking profit on server, or closing. L.restingTp still there afterwards:
+  * not known to be gone (no answer). It is never forgotten then: nothing is sent on top of it, and #finish takes it back again (취소 대기). */
  async #cancelLadderRestingTp(p){
   const L=p.ladder,rt=L.restingTp;
   if(!rt)return false;
   if(typeof this.client?.cancelOrder==='function'){
    try{await this.client.cancelOrder(p.venueSymbol,rt.orderId??undefined,{clientOrderId:rt.clientOrderId})}catch{}
   }
-  const done=await this.#checkLadderRestingTp(p,pos(p.mark)??rt.price);
-  if(L.restingTp){delete L.restingTp;this.#save()}
-  return done;
+  return this.#checkLadderRestingTp(p,pos(p.mark)??rt.price);
  }
  /** Keep a resting reduceOnly PostOnly TP limit order on the exchange so even a 1ms chart touch fills at maker fee (0.02%). */
  async #ensureLadderRestingTp(p,mark,size){
@@ -4585,22 +4603,28 @@ export class ScalpExecutor{
   const favPx=live?(dir>0?Math.max(mark||0,live.mark||0,live.last||0):Math.min(mark||Infinity,live.mark||Infinity,live.last||Infinity)):mark;
   // Already at or past TP: let #ladderTakeProfit execute immediately rather than resting.
   if(favPx>0&&dir*(favPx-tp)>=0)return;
-  const {qty,isPartial,takePct}=this.#ladderTpSplit(p,size,tp);
+  let {qty,isPartial,takePct}=this.#ladderTpSplit(p,size,tp);
   if(!(qty>0))return;
   const rt=L.restingTp;
   if(rt&&Math.abs(rt.price-tp)<=tick/2&&Math.abs(rt.qty-qty)<=step/2&&rt.partial===isPartial)return;
   if(rt){
    const filled=await this.#cancelLadderRestingTp(p);
-   if(filled||p.status!=='OPEN'||L.runner)return;
+   if(filled||p.status!=='OPEN'||L.runner||L.restingTp)return;
+   // What it still filled on its way out is sold: the new one is for what is left.
+   ({qty,isPartial,takePct}=this.#ladderTpSplit(p,Math.min(size,L.size),tp));
+   if(!(qty>0))return;
   }
   const n=L.restingTpSeq=(L.restingTpSeq||0)+1,cid=(p.id+'lt'+n).slice(0,40);
   const side=closeSide(p.direction),posSide=positionSideFor({hedge:p.hedge===true,direction:p.direction});
   const tpStr=grid(tp,p.tickSize,beMode(p.direction))??String(tp);
+  // On file before it is sent: an answer that never comes leaves an order to ask for, not a second one beside it.
+  L.restingTp={orderId:null,clientOrderId:cid,price:Number(tpStr),qty,partial:isPartial,partialPct:takePct,bookedQty:0,at:this.now()};this.#save();
   try{
    const res=orderOf(await this.client.placeOrder(forMode({symbol:p.venueSymbol,side,positionSide:posSide,
     type:'LIMIT',timeInForce:'PostOnly',price:tpStr,quantity:String(qty),reduceOnly:'true',clientOrderId:cid},p.hedge===true)));
    const st=String(res?.status||'NEW').toUpperCase(),oid=orderId(res);
    if(st==='FILLED'){
+    delete L.restingTp;
     const fQty=pos(res?.executedQty)??qty,fPx=pos(res?.avgPrice)??tp;
     if(oid&&!p.exitIds.includes(oid))p.exitIds.push(oid);
     noteExitKind(p,oid,'MAKER');
@@ -4609,11 +4633,13 @@ export class ScalpExecutor{
     else if(L.size<=step/2){p.exitReason='LADDER_TAKE_PROFIT';this.#save();await this.#finish(p,'LADDER_TAKE_PROFIT')}
     return;
    }
-   if(oid&&!['CANCELED','CANCELLED','EXPIRED','REJECTED','FAILED'].includes(st)){
-    L.restingTp={orderId:oid,clientOrderId:cid,price:Number(tpStr),qty,partial:isPartial,partialPct:takePct,bookedQty:0,at:this.now()};
-    this.#save();
-   }
-  }catch{}
+   if(['CANCELED','CANCELLED','EXPIRED','REJECTED','FAILED'].includes(st))delete L.restingTp;
+   else if(oid)L.restingTp.orderId=oid;
+   this.#save();
+  }catch(e){
+   // Refused: nothing was placed. Anything else (no answer, HTTP 5xx) stays on file and is asked for at the next check.
+   if(/^(?:VENUE_ERROR_\d+|HTTP_4\d\d)$/.test(String(e?.code||''))&&L.restingTp?.clientOrderId===cid){delete L.restingTp;this.#save()}
+  }
  }
  /** Whole position (or 20%/50% partial TP1 when ladderPartialTrail is enabled and splittable) at the average + tpNetPct % net of fees:
   * when makerExit !== false, tries a reduce-only PostOnly limit at/above tp first and falls back to MARKET (when above fee-net
@@ -4627,6 +4653,7 @@ export class ScalpExecutor{
   if(L.restingTp){
    const alreadyDone=await this.#cancelLadderRestingTp(p);
    if(alreadyDone||p.status!=='OPEN'||L.runner)return true;
+   if(L.restingTp)return true; // not known to be gone: it rests at this very price, so nothing goes on top of it
    size=Math.min(size,L.size);
   }
   const {qty,isPartial,takePct}=this.#ladderTpSplit(p,size,triggerPx);
@@ -5046,6 +5073,7 @@ export class ScalpExecutor{
   const price=avg&&prevAvg&&prevSize>0?(avg*size-prevAvg*prevSize)/qty:avg;
   const fill=pos(price)??pos(pending?.reportedPrice)??avg??p.avg;
   if(pending?.plannedUnits)L.units=[...pending.plannedUnits];
+  if(p.manualSeen&&pos(p.avg)&&prevSize>0&&size>0)avg=(p.avg*prevSize+fill*qty)/size; // its own average (see the reconcile)
   L.filled++;L.lastFill=fill;L.size=size;if(avg)L.avg=avg;
   L.fills.push({step:L.filled,units:pending?.units??L.units[L.filled-1]??null,qty,price:fill,at:this.now(),zone:pending?.zone?{tf:pending.zone.tf,kind:pending.zone.kind??'VOLUME',low:pending.zone.low,high:pending.zone.high,why:[...(pending.zone.why||[])],at:pending.zone.at,...(pending.zone.kind==='WHALE'?{netUSD:pending.zone.netUSD??null}:{})}:null,
    boost:pending?.boost||0,executionMode:pending?.executionMode||null,...(adopted?{adopted:true}:{}),...(pos(pending?.refPrice)?{ref:pos(pending.refPrice)}:{})});
@@ -5573,7 +5601,8 @@ export class ScalpExecutor{
       const qty=+(p.size-size).toFixed(12);p.everReduced=true;p.steps.push({kind:'REDUCE',at:this.now(),qty,mark});
       this.#event('PARTIAL_EXIT',{symbol:p.symbol,direction:p.direction,qty,left:size});
      }
-     p.size=size;if(!(p.manualQty>0))p.avg=pos(row.avgPrice)??p.avg;p.mark=mark??p.mark;
+     // Once a manual position shared the lane, the venue's average is of both, also after one of them is gone: the scalp keeps its own.
+     p.size=size;if(!(p.manualQty>0)&&!p.manualSeen)p.avg=pos(row.avgPrice)??p.avg;p.mark=mark??p.mark;
      p.unrealized=p.manualQty>0?(mark&&p.avg?dirOf(p.direction)*(mark-p.avg)*size:null):num(row.unrealizedProfit)??(mark&&p.avg?dirOf(p.direction)*(mark-p.avg)*size:null);unrealized+=p.unrealized||0;
      p.exchangePosition={size,entryPrice:p.avg,markPrice:mark,unrealizedPnLUSD:row.unrealizedProfit??null,
       marginUSD:pos(row.initialMargin)??pos(row.margin),realizedPnLUSD:row.realisedProfit??row.realizedProfit??null,at:this.now()};
@@ -5773,7 +5802,7 @@ export class ScalpExecutor{
  #openPositionOrderIds(){
   // Read leniently (review 2026-12-01): one malformed open record must not fail the sweep for every position.
   const s=new Set(),list=v=>Array.isArray(v)?v:[];
-  for(const p of this.store.open)for(const id of [p?.stopOrderId,p?.hardStopOrderId,...list(p?.stopIds),...list(p?.tpOrderIds),...list(p?.addTargets).flatMap(g=>list(g?.ids))])if(id)s.add(String(id));
+  for(const p of this.store.open)for(const id of [p?.stopOrderId,p?.hardStopOrderId,p?.ladder?.restingTp?.orderId,...list(p?.stopIds),...list(p?.tpOrderIds),...list(p?.addTargets).flatMap(g=>list(g?.ids))])if(id)s.add(String(id));
   return s;
  }
  /** A closed position's stop / target ids whose cancel failed, kept on file (each id once). */
@@ -5826,7 +5855,10 @@ export class ScalpExecutor{
     // The listed id is the one cancelled: a pending id saved before 2026-12-11 may have lost its last digits (sameOrderId).
     const listed=rows.map(o=>orderId(o)).filter(x=>x!=null).map(String);
     for(const x of mine){
-     const hit=listed.find(id=>sameOrderId(id,x.id));
+     let hit=listed.find(id=>sameOrderId(id,x.id));
+     // Kept by its client id (never answered for): asked for by it. Gate.io finds such an order for as long as it rests.
+     if(x.id.startsWith(PENDING_BY_TEXT))try{const o=orderOf(await cl.getOrder(vs,{clientOrderId:x.id.slice(PENDING_BY_TEXT.length)})),st=String(o?.status||'').toUpperCase();hit=o&&!['FILLED','CANCELED','CANCELLED','EXPIRED','REJECTED','FAILED'].includes(st)?orderId(o):null}
+     catch(e){if(!orderAbsent(e)){x.lastAt=now;x.lastError=String(e?.code||e?.message||e);continue}hit=null}
      if(!hit){this.store.pendingCancels=this.store.pendingCancels.filter(y=>y!==x);continue}
      x.tries=(Number(x.tries)||0)+1;x.lastAt=now;
      try{await cl.cancelOrder(vs,hit);x.lastError=null}
@@ -5839,12 +5871,16 @@ export class ScalpExecutor{
  async #finish(p,forced=null,{verifyCleanup=false,ghost=null}={}){
   const cl=this.client,vs=p.venueSymbol,targets=new Map(),fills=[];
   for(const group of [{ids:p.tpOrderIds},...(p.addTargets||[])])group.ids.forEach((id,i)=>{if(id)targets.set(id,i)});
-  const restingTpId=p.ladder?.restingTp?.orderId??null;
+  // A resting take-profit that was never answered for: its id first, by the client id, so that it is taken back with the others.
+  const rt=p.ladder?.restingTp;let lostTp=null;
+  if(rt&&!rt.orderId&&!ghost)try{const o=typeof cl.getOrder==='function'?orderOf(await cl.getOrder(vs,{clientOrderId:rt.clientOrderId})):null;if(orderId(o))rt.orderId=orderId(o)}
+  catch(e){if(!orderAbsent(e))lostTp={id:PENDING_BY_TEXT+rt.clientOrderId,kind:'TP',error:String(e?.code||e?.message||e)}}
+  const restingTpId=rt?.orderId??null;
   const exits=[...new Set([...p.stopIds,...targets.keys(),...(restingTpId?[restingTpId]:[])].filter(Boolean))],ids=[...new Set([...exits,...p.exitIds].filter(Boolean))];
   // 취소 대기 (review 2026-12-01): a stop / take-profit whose cancel fails is no longer forgotten (it could close the next
   // position on this coin). Kept below, once the position has left the open list (#sweepPendingCancels).
   // A ghost (#clearGhost): its coin's open orders were just read without any of the scalp's, so nothing is cancelled.
-  const failedExits=[];
+  const failedExits=lostTp?[lostTp]:[];
   for(const id of ghost?[]:exits){try{await cl.cancelOrder(vs,id)}catch(e){failedExits.push({id:String(id),kind:p.stopIds.includes(id)?'SL':'TP',error:String(e?.code||e?.message||e)})}}
   let stopOrderFilled=false;const tpOrderFilledIds=new Set();
   for(const id of ids){try{const o=orderOf(await cl.getOrder(vs,{orderId:id})),st=String(o?.status||'').toUpperCase(),q=pos(o?.executedQty),price=pos(o?.avgPrice);if(st==='FILLED'){if(p.stopIds.includes(id))stopOrderFilled=true;if(targets.has(id))tpOrderFilledIds.add(targets.get(id))}if(q&&price)fills.push({id,qty:q,price,status:o?.status})}catch{}}
