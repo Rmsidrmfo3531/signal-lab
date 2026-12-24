@@ -46,7 +46,7 @@ const G={
  CRIME_PUMP_NO_SHORT:['entry','크라임 펌핑 숏 보류',S=>`크라임 레이더 세력 펌핑·스퀴즈 경보(${n(S.crimeGuardMinScore||75)}점 이상)가 감지돼 숏 진입·후반 추매를 보류합니다.`],
  CRIME_TOP_NO_LONG:['entry','크라임 고점 롱 보류',()=>'크라임 레이더 거래소 대량입금·고래 매도 경보(고점 경고)가 감지돼 롱 진입·후반 추매를 보류합니다.'],
  CRIME_GUARD_OBSERVE:['entry','크라임 경보 관찰',()=>'실계좌 관찰 모드에서 크라임 레이더 역방향 경보가 감지된 진입을 기록했습니다(매매 차단 없음).'],
- CRIME_ADD_OBSERVE:['entry','크라임 추매 관찰',()=>'실계좌 관찰 모드에서 3·4단계 추매 시점 크라임·뉴스 역방향 경보를 기록했습니다(추매 차단 없음).'],
+ CRIME_ADD_OBSERVE:['entry','크라임 추매 관찰',()=>'실계좌 관찰 모드에서 3단계부터 추매할 때 크라임·뉴스 역방향 경보를 기록했습니다(추매 차단 없음).'],
  // 점수 항목 — scoreScalpSetup (items are in SCORE_ITEMS below)
  SCORE_BELOW_MINIMUM:['score','점수 미달',S=>`8개 항목 100점 만점 점수가 기준 ${n(S.minScore)}점(B급)보다 낮아 진입하지 않았습니다(등급별 비중 ${scoreTierRangesText(S)}).`],
  // 고래 CVD (user 2026-11-25 09:05 "갈색 고래, 보라 고래, 빨강 고래", 09:12 "(나) 진행", 09:20 FireCharts 범례; whale_cvd.mjs):
