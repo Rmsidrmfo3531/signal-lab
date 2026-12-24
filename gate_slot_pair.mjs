@@ -126,7 +126,7 @@ function admit(b,id,sig,m,t,cfg,rate,atr,stale,paid=null){
  if(d.paused&&!d.stopped)return reject('DAILY_EQUITY_PAUSE');
  if(d.stopped)return reject('DAILY_LOSS_LIMIT');
  if(stale)return reject('STALE_POSITION');
- const why=portfolioSkipReason({...sig,at:t},[...b.closed,...b.open.map(view)],{...cfg,...limits[id]});
+ const why=portfolioSkipReason({...sig,at:t},[...b.closed,...b.open.map(view)],{...cfg,...(cfg.openLimits??limits[id])});
  if(why)return reject(why);
  const deep=cfg.blockSideDepth??PAPER_COMBOS[RULES.combo].blockSideDepth;
  if(deep&&b.open.some(p=>!p.snap.runner&&p.direction===sig.direction&&p.snap.filled>=deep))return reject('DEEP_SAME_SIDE_BLOCKED');
@@ -140,7 +140,8 @@ function admit(b,id,sig,m,t,cfg,rate,atr,stale,paid=null){
  const share=cfg.steps[0]/cfg.steps.reduce((a,b)=>a+b,0);
  const drag=share*sig.leverage*((paid??rate)+(cfg.entryBps??RULES.entryBps)/10000);
  const cap=Math.min(room/(1+drag*total/100),eq*coin/(100+drag*coin),basis*coin/100);
- if(!(cap>1e-6))return reject('MARGIN_CAP');
+ // With its own number of coins (추매 횟수 × 최대 포지션) the last bit of room is no position: at least 1 % of the account.
+ if(!(cap>(cfg.openLimits?eq*.01:1e-6)))return reject('MARGIN_CAP');
  const p={symbol:sig.symbol,direction:sig.direction,at:t,rate,...(paid?{paid}:{}),cap,scale:basis/replayCapitalUSD(cfg),
   n:b.open.filter(x=>!x.snap.runner).length+1,slip:0,
   sig:{...sig,signalAt:sig.at,at:t,entry:m.mark,atr1hPct:atr}};

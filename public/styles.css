@@ -1753,6 +1753,10 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
 .eq-view .gs-scroll tr>:first-child{position:sticky;left:0;background:var(--panel-deep);padding:8px 7px;z-index:1}
 .eq-view .gs-scroll th{z-index:2}
 .eq-view .gs-scroll thead tr>:first-child{z-index:3}
+/* 추매 횟수 × 최대 포지션: the whole table on a phone, no scrolling either way. */
+.gs-scroll.gs-matrix{max-height:none;margin-bottom:8px}
+.eq-view .gs-matrix td,.eq-view .gs-matrix th,.eq-view .gs-matrix tr>:first-child{padding:7px 4px}
+.eq-view .gs-matrix td{line-height:1.4}
 .gs-warn{color:#f1c275;font-size:13px;margin:0}
 @media(max-width:860px){.gs-gap{grid-template-columns:1fr 1fr}}
 @media(max-width:560px){
