@@ -1520,7 +1520,7 @@ if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
  // the real account's marks, its 1-min summary and its scalp never see a paper coin. Display only. Off: GATE_PAPER_TICKERS=off.
  gatePaperTickers=new GateTickerStream({enabled:gateTickerStreamEnabled()&&process.env.GATE_PAPER_TICKERS!=='off',log:(...a)=>console.warn('[GATE_PAPER_TICKERS]',...a)});
  // marks: the paper's own socket only (gatePaperTickers), never the real account's gateTickerStream.
- const paperMarks=()=>{const m=new Map();if(gatePaperTickers?.openedAt)for(const [c,v] of gatePaperTickers.marks)if(v?.mark)m.set(c.replace('_',''),{mark:v.mark,at:v.at});return m};
+ const paperMarks=()=>{const m=new Map();if(gatePaperTickers?.openedAt)for(const [c,v] of gatePaperTickers.marks)if(v?.mark)m.set(c.replace('_',''),{mark:v.mark,last:v.last,at:v.at});return m};
  gatePaper=new GatePaperAccount({directory:storage.dir,config:()=>SCALP_GATE_EXEC,marks:paperMarks,
   records:()=>paperRecords(),confirmed:()=>[...scalpGateExec.store.open,...scalpGateExec.store.closed.slice(-300)],
   market:venueQuotes.clients.GATEIO,isBusy:()=>Boolean(scalpGateExec?.scanning||updateJob?.active),

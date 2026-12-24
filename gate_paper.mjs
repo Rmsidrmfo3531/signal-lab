@@ -25,14 +25,34 @@ export const GATE_PAPER_TICKS_FILE='gate-paper-ticks.json';
  * short 0.75x; 2 years +1,657% vs +1,008% now, drawdown −52% vs −53%, better in both years) applied to the paper entries
  * from the moment it is switched on; trades opened before keep their rules. The real account never reads these.
  * Off: GATE_PAPER_COMBO=live. */
+/** What an order of the real account costs beyond the last traded price, in bp (118 trades to 2026-12-23, research/scalp_fill_orders.md): the entry
+ * against the open of its candle, an add, an exit by market, a final line. */
+const PAPER_SLIP=Object.freeze({entry:10,add:5,exit:12,stop:25});
 export const PAPER_COMBOS=Object.freeze({
  'best-s75':Object.freeze({label:'최고 조합 · 숏 0.75배',detail:'첫 진입 2배(4·2·4·6) · 4단계 후 최종선 −60% · 4단계 후 보유 3시간 · 최대 보유 6시간 · 숏 0.75배',
   apply:c=>({...c,steps:[4,2,4,6],fullStepFinalLineRoePct:60,fullStepMaxHoldMin:180,maxHoldMin:360,sideMult:{...(c.sideMult||{}),SHORT:0.75}})}),
  'best-s75-v2':Object.freeze({label:'최고 조합 v2 · 숏 0.75배',detail:'첫 진입 2배(4·2·4·6) · 추매 최소 간격 4% · 숏 급변 ≥5% · 3단계 물림 시 같은 방향 차단 · 4단계 후 최종선 −60% · 보유 3h/6h · 숏 0.75배',
   shortMinMovePct:5,blockSideDepth:3,
   apply:c=>({...c,steps:[4,2,4,6],spacingMinPct:4,shortMinMovePct:5,fullStepFinalLineRoePct:60,fullStepMaxHoldMin:180,maxHoldMin:360,sideMult:{...(c.sideMult||{}),SHORT:0.75}})}),
+ // Sung 2026-12-25 06:00 "종목 늘리는 건 냅두고 추매횟수를 늘리고 최대 포지션을 무제한으로 늘린 조건을 가상매매에 적용시켜줘 지금": v2's entries, spacing and exits with a small first
+ // entry and four adds, each twice the one before, on the same coin limit; as many positions at once as the account's own money carries (a fifth of it
+ // stays free, the real account's rule). Filled as the real account is, at traded prices and at its measured costs (PAPER_SLIP; 2026-12-24 21:32 "그럼
+ // 의미가 없잖아 실계좌도 그런 식을 진행을 해야지"): the combinations before it sell at the mark, a price nobody pays, which put the fifths left after the
+ // take profit 0.67 % above it on average (221 trades to 2026-12-25; the real account sold them 0.09 % below).
+ 'adds4-free':Object.freeze({label:'추매 4번 · 포지션 무제한',detail:'첫 진입 작게, 추매마다 2배(1·2·4·8·16) · 동시 보유 개수 제한 없음(계좌 여유 20%까지) · 추매 최소 간격 4% · 숏 급변 ≥5% · 5단계 후 최종선 −60% · 보유 3h/6h · 숏 0.75배 · 실제 거래 가격으로 체결',
+  shortMinMovePct:5,unlimited:Object.freeze({minFreePct:20}),slip:PAPER_SLIP,
+  apply:c=>({...c,steps:[1,2,4,8,16],spacingMinPct:4,shortMinMovePct:5,fullStepFinalLineRoePct:60,fullStepMaxHoldMin:180,maxHoldMin:360,sideMult:{...(c.sideMult||{}),SHORT:0.75},
+   tradeFills:true,entrySlipBps:PAPER_SLIP.entry,addSlipBps:PAPER_SLIP.add,exitSlipBps:PAPER_SLIP.exit,stopSlipBps:PAPER_SLIP.stop})}),
 });
-export const GATE_PAPER_COMBO_DEFAULT='best-s75-v2';
+export const GATE_PAPER_COMBO_DEFAULT='adds4-free';
+/** The rules for the whole account over time: each combination's hold from its switch until the next one's, so an entry decided before a switch is
+ * decided the same way again (a replay goes back up to two hours). */
+export function paperAccountRules(combo){
+ const chain=[];for(let c=combo;c;c=c.prev)if(PAPER_COMBOS[c.key]&&Number.isFinite(Number(c.from)))chain.push({from:Number(c.from),until:chain.at(-1)?.from,spec:PAPER_COMBOS[c.key]});
+ const deep=chain.find(c=>c.spec.blockSideDepth>0),open=chain.find(c=>c.spec.unlimited);
+ return {...(deep?{blockSideDepth:deep.spec.blockSideDepth,blockSideDepthFrom:deep.from,...(deep.until!==undefined?{blockSideDepthUntil:deep.until}:{})}:{}),
+  ...(open?{unlimited:{from:open.from,until:open.until??null,minFreePct:open.spec.unlimited.minFreePct}}:{})};
+}
 /** The rules of one paper entry: follows combo -> combo.prev so older entries keep the combo they were opened with. */
 export function paperSignalConfig(c,sig,combo){
  const at=Number(sig?.at);
@@ -148,16 +168,19 @@ export function paperEntryBar(s){
  * One symbol's bars for the replay: the closed Gate 5m candles, except a 5m period with kept 5-second marks, which is those
  * marks (one bar each, o = h = l = c, sub) with the entry's own price first when a paper entry opened it; the 5m bar formed
  * so far rides on each (f) for the 3rd / 4th add's adverse-candle check. The bar still forming has only its marks.
+ * A check kept since 2026-12-25 also has the last traded price (x), and with it the candle of those so far (fx).
  */
 export function paperBars(candles,samples,entries,endBar){
  const out=[],byP=new Map();
- for(const [t,p] of samples||[]){if(!(p>0))continue;const P=Math.floor(t/BAR)*BAR;(byP.get(P)||byP.set(P,[]).get(P)).push([t,p])}
+ for(const [t,p,x] of samples||[]){if(!(p>0))continue;const P=Math.floor(t/BAR)*BAR;(byP.get(P)||byP.set(P,[]).get(P)).push([t,p,x])}
  const ent=new Map();for(const e of entries||[])if(e.entry>0)ent.set(e.at,e.entry);
  const fine=(P,list)=>{
-  const xs=[];if(ent.has(P))xs.push([P,ent.get(P)]);
+  const xs=[];if(ent.has(P))xs.push([P,ent.get(P),ent.get(P)]);
   for(const x of list.sort((a,b)=>a[0]-b[0]))if(!xs.length||x[0]>xs.at(-1)[0])xs.push(x);
-  let o=null,h=-Infinity,l=Infinity;
-  for(const [t,p] of xs){if(o===null)o=p;if(p>h)h=p;if(p<l)l=p;out.push({t,o:p,h:p,l:p,c:p,sub:true,f:{o,h,l,c:p}})}
+  let o=null,h=-Infinity,l=Infinity,fx=null;
+  for(const [t,p,x] of xs){if(o===null)o=p;if(p>h)h=p;if(p<l)l=p;
+   if(x>0)fx={o:fx?.o??x,h:Math.max(fx?.h??x,x),l:Math.min(fx?.l??x,x),c:x};
+   out.push({t,o:p,h:p,l:p,c:p,sub:true,f:{o,h,l,c:p},...(x>0?{x,fx}:{})})}
  };
  for(const c of candles||[]){if(c.t>=endBar)break;const list=byP.get(c.t);if(list&&list.length){fine(c.t,list);byP.delete(c.t)}else out.push(c)}
  for(const [P,list] of byP)fine(P,list);
@@ -168,7 +191,7 @@ export function paperBars(candles,samples,entries,endBar){
  * One replay of the paper account: the selected signals (entry at the open of the Gate 5m bar right after the signal bar,
  * paperEntryBar), the live package and day stop on the normalized capital, every dollar figure scaled to capitalUSD (sizes
  * compound: start capital plus closed PnL at each entry, since 2026-12-16). bars: Map symbol -> [{t,o,h,l,c}] (closed Gate candles); samples: Map symbol ->
- * [[t, mark]] (the 5-second checks); entryOpens: key -> the open of an entry bar still forming; rates: Map symbol -> Gate
+ * [[t, mark, last]] (the 5-second checks); entryOpens: key -> the open of an entry bar still forming; rates: Map symbol -> Gate
  * taker rate. cut / frozen: the saved point the replay goes on from and what was settled before it; cutAt: a new point.
  */
 export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},rates,capitalUSD,krwPerUsd,startKrwPerUsd=krwPerUsd,startedAt,end,now=end,dayStopPct=GATE_PAPER_DEFAULTS.dayStopPct,capitalKRW=null,manualCloses={},cut=null,frozen=null,cutAt=null,compound=GATE_PAPER_DEFAULTS.compound,combo=null,realFee=null,liveAdds=null,addLog=null}){
@@ -210,7 +233,7 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
  const recs=new Map((Array.isArray(signals)?signals:[]).map(r=>[`${r.symbol}|${r.direction}|${Number(r.at)}`,r]));
  const bySig=new Map([...(cut?.open||[]).map(o=>o.sig),...usable].map(u=>[paperPositionKey(u),u]));
  const comboSpec=combo&&PAPER_COMBOS[combo.key]?PAPER_COMBOS[combo.key]:null;
- const replayRule={dayStopPct,...(Number(comboSpec?.blockSideDepth)>0&&Number.isFinite(Number(combo?.from))?{blockSideDepth:Number(comboSpec.blockSideDepth),blockSideDepthFrom:Number(combo.from)}:{})};
+ const replayRule={dayStopPct,...paperAccountRules(combo)};
  // 전량 청산 on the page (manualCloses: key -> press time): that paper trade closes at the next check (5-second mark, or the
  // next 5m open without one), nothing else.
  const run=runExposureReplay(usable,null,cfg,{rule:replayRule,capitalUSD:C0,now,barsFor:s=>barsOf(s.symbol),seed:cut,cutAt,heldOpenRows:true,compound,recordSkips:true,
@@ -258,6 +281,9 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
  const stopDaysAll=[...(frozen?.stopDays||[]),...(run.stopDays||[]).map(d=>d.day)];
  const realized=closed.reduce((a,r)=>a+r.net,0),unreal=positions.reduce((a,r)=>a+r.net,0);
  const wins=closed.filter(r=>r.net>0).length;
+ // The combination in force by itself: what came in since its switch, so the trades of the rules before do not hide how it does.
+ const sinceCombo=()=>{const a=Number(combo.from),c=closed.filter(r=>r.at>=a),o=positions.filter(r=>r.at>=a),got=c.reduce((x,r)=>x+r.net,0),run=o.reduce((x,r)=>x+r.net,0);
+  return {trades:c.length,wins:c.filter(r=>r.net>0).length,open:o.length,realizedUSD:usd(got),realizedKRW:krw(got),unrealizedUSD:usd(run),unrealizedKRW:krw(run)}};
  const grossWin=closed.reduce((a,r)=>a+(r.net>0?r.net:0),0),grossLoss=closed.reduce((a,r)=>a+(r.net<0?-r.net:0),0);
  const equity=C0+realized+unreal;
  const days=curveDays(curve,C0,kstDay(startedAt),kstDay(Math.max(end,now)-1)).map(d=>({day:d.day,pnlUSD:usd(d.changeUSD),pnlKRW:krw(d.changeUSD),pct:d.pct}));
@@ -283,7 +309,7 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
   const mc=Number(manualCloses?.[paperPositionKey(r)]);
   return {...trade(r),key:paperPositionKey(r),closeRequestedAt:mc>0?mc:null,firstEntryPrice:v.firstEntry,averageEntryPrice:v.avg,currentPrice:v.mark,markAt:v.markAt,quantity:v.qty*k,
    unrealizedUSD:usd(v.unrealizedUSD),unrealizedPct:v.marginUSD>0?r2(v.unrealizedUSD/v.marginUSD*100):null,openMarginUSD:usd(v.marginUSD),realizedOpenUSD:usd(v.realizedUSD),
-   filled:v.filled,stepsPlanned:v.stepsPlanned,tpPrice:v.tpPrice,tpNetPct:v.tpNetPct,nextAddPrice:v.nextAddPrice,nextAddZone:v.nextAddZone??null,zoneAdds:v.zoneAdds??null,lastFillPrice:v.lastFill??null,spacingPct:v.spacingPct,
+   filled:v.filled,stepsPlanned:v.stepsPlanned,tpPrice:v.tpPrice,tpNetPct:v.tpNetPct,nextAddPrice:v.nextAddPrice,nextAddZone:v.nextAddZone??null,zoneAdds:v.zoneAdds??null,...(v.tradeFills?{tradeFills:true}:{}),lastFillPrice:v.lastFill??null,spacingPct:v.spacingPct,
    linePrice:v.linePrice,lineRoePct:v.lineRoePct,runner:v.runner,addWaitUntil:v.addWaitUntil??null,addDelays:v.addDelays??0,
    holdCapAt:v.holdCapAt??null,holdCapMin:v.holdCapMin??null,holdCapKind:v.holdCapKind??null,holdCapRuleMin:v.holdCapRuleMin??null,scalpScore:score,evidence:rec?.evidence??null,trend4h:u?.trend4h??null};
  };
@@ -300,7 +326,8 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
   realizedUSD:usd(realized),realizedKRW:krw(realized),unrealizedUSD:usd(unreal),
   // 복리: the balance the next entry is sized from (start + closed PnL); the start capital when compounding is off.
   compound:Boolean(compound),sizingUSD:usd(compound?C0+realized:C0),
-  combo:comboSpec?{key:combo.key,label:comboSpec.label,detail:comboSpec.detail,from:Number(combo.from),...(comboSpec.shortMinMovePct>0?{shortMinMovePct:comboSpec.shortMinMovePct}:{})}:null,
+  combo:comboSpec?{key:combo.key,label:comboSpec.label,detail:comboSpec.detail,from:Number(combo.from),...(comboSpec.shortMinMovePct>0?{shortMinMovePct:comboSpec.shortMinMovePct}:{}),
+   ...(comboSpec.unlimited?{minFreePct:comboSpec.unlimited.minFreePct}:{}),...(comboSpec.slip?{slip:{...comboSpec.slip}}:{}),since:sinceCombo()}:null,
   realFee:realFee&&Number.isFinite(Number(realFee.from))?{from:Number(realFee.from),paidPct:+(REAL_FEE.paid*100).toFixed(4)}:null,
   liveAdds:liveAdds&&Number.isFinite(Number(liveAdds.from))?{label:PAPER_LIVE_ADDS.label,detail:PAPER_LIVE_ADDS.detail,from:Number(liveAdds.from)}:null,
   trades:closed.length,wins,winRate:closed.length?r2(wins/closed.length*100):null,
@@ -334,7 +361,7 @@ export class GatePaperAccount{
   // addInputs {zoneCandles(symbol, interval, limit), whaleZones(symbol, o), orderflow(symbol)}: the real account's add inputs,
   // read for the paper's own held ladders (public market data only). null: the paper adds at the fixed spacing.
   this.addInputs=addInputs&&typeof addInputs==='object'?addInputs:null;this.zoneMemo=new Map();this.gathering=false;
-  // marks(): Map symbol -> {mark, at} from the paper's own Gate public ticker socket (never the real account's stream).
+  // marks(): Map symbol -> {mark, last, at} from the paper's own Gate public ticker socket (never the real account's stream).
   this.marks=typeof marks==='function'?marks:null;
   // notify(text): the paper entries / adds / partial takes / closes (gate_paper_alerts.mjs), null = none sent.
   Object.assign(this,{directory,config,records,confirmed,market,isBusy,fetchFn,now,wait,log,enabled,capitalKRW,notify});
@@ -349,7 +376,7 @@ export class GatePaperAccount{
   this.ticksFile=directory?path.join(directory,GATE_PAPER_TICKS_FILE):null;
   this.running=false;this.bars=null;this.checks=new Set();this.ticksSavedAt=0;this.stateSavedAt=0;
   this.samples=new Map();
-  if(this.ticksFile){const raw=readJson(this.ticksFile,{});for(const [sym,list] of Object.entries(raw||{}))if(Array.isArray(list))this.samples.set(sym,list.filter(x=>Array.isArray(x)&&x.length===2))}
+  if(this.ticksFile){const raw=readJson(this.ticksFile,{});for(const [sym,list] of Object.entries(raw||{}))if(Array.isArray(list))this.samples.set(sym,list.filter(x=>Array.isArray(x)&&(x.length===2||x.length===3)))}
   const s=this.file?readJson(this.file,null):null;
   this.state=s&&s.version===GATE_PAPER_VERSION?s:{version:GATE_PAPER_VERSION,startedAt:null,capitalKRW:capitalKRW,fx:null,capitalUSD:null,signals:[],result:null,error:null,lastRunAt:null};
   if(!this.state.manualCloses||typeof this.state.manualCloses!=='object')this.state.manualCloses={};
@@ -431,7 +458,7 @@ export class GatePaperAccount{
   for(const s of sel){
    const at=paperEntryBar(s);if(at!==end)continue;
    const key=paperPositionKey({...s,at});if(this.state.entryOpens[key])continue;
-   if(this.isBusy()||reads>=5)break;
+   if(this.isBusy()||reads>=GATE_PAPER_DEFAULTS.maxReadsPerTick)break;
    try{reads++;const row=normalizeBars(await this.market.klines(s.symbol,'5m',3)).find(b=>b.t===at);if(row?.o>0)this.state.entryOpens[key]=row.o}catch{}
   }
   // Older than two days: the candle's own open is used.
@@ -624,7 +651,7 @@ export class GatePaperAccount{
    const m=marks.get(sym),p=Number(m?.mark);
    if(!(p>0)||!(now-Number(m.at)<=GATE_PAPER_DEFAULTS.markMaxAgeMs))continue;
    const l=this.samples.get(sym)||[];if(l.length&&l.at(-1)[0]>=t)continue;
-   l.push([t,p]);this.samples.set(sym,l);added++;
+   const x=Number(m.last);l.push(x>0?[t,p,x]:[t,p]);this.samples.set(sym,l);added++;
   }
   if(!added)return null;
   this.running=true;
@@ -662,7 +689,7 @@ export class GatePaperAccount{
   return {venue:'GATEIO',kind:'PAPER',enabled:this.enabled,version:s.version,startedAt:s.startedAt,capitalKRW:s.capitalKRW,
    fx:s.fx,fxLive:s.fxLive??null,capitalUSD:s.capitalUSD,lastRunAt:s.lastRunAt,error:s.error,result:s.result,
    lastCheckAt:s.lastCheckAt??null,
-   basis:'Gate 본넷 공개 시세 · 실계좌 Gate 단타와 같은 신호·조건 · 신호 봉이 닫힌 직후 5분봉 시가 체결 가정 · 보유 중엔 5초마다 Gate 표시가격으로 익절·추매·손절선 판단 · 실제 주문 없음'};
+   basis:'Gate 본넷 공개 시세 · 실계좌 Gate 단타와 같은 신호·조건 · 신호 봉이 닫힌 직후 5분봉 시가 체결 가정 · 보유 중엔 5초마다 Gate 표시가격과 거래 가격으로 익절·추매·손절선 판단 · 실제 주문 없음'};
  }
 }
 

@@ -96,7 +96,7 @@ export function paperOpenCardHTML(t,{busy=false,readOnly=false}={}){
  const p={symbol:t.symbol,direction:t.direction,kind:t.kind,trigger:'SCAN',leverage:t.leverage,management:'TRADER_LADDER',status:'OPEN',size:t.quantity,
   evidence:t.evidence,scalpScore:t.scalpScore||(fin(t.score)?{score:t.score,grade:t.grade}:null),
   holdCap:fin(t.holdCapAt)?{at:t.holdCapAt,kind:t.holdCapKind,ruleMin:t.holdCapRuleMin}:null,
-  ladderView:{tpPrice:t.tpPrice,tpNetPct:t.tpNetPct,nextAdd:fin(t.nextAddPrice)?{price:t.nextAddPrice,...(t.nextAddZone?{zone:t.nextAddZone}:{})}:null,
+  ladderView:{of:t.stepsPlanned,tpPrice:t.tpPrice,tpNetPct:t.tpNetPct,nextAdd:fin(t.nextAddPrice)?{price:t.nextAddPrice,...(t.nextAddZone?{zone:t.nextAddZone}:{})}:null,
    runner:t.runner?{bePrice:t.runner.bePrice,peakPrice:t.runner.peakPrice,trailPct:t.runner.trailPct}:null,
    finalLinePrice:t.linePrice,finalLineRoePct:t.lineRoePct,addWaitUntil:t.addWaitUntil??null},
   details:{firstEntryPrice:t.firstEntryPrice,averageEntryPrice:t.averageEntryPrice,currentPrice:t.currentPrice,currentPriceSource:readOnly?'VENUE_BOOK':fin(t.liveAt)?'PAPER_LIVE':'PAPER_BAR',
@@ -128,8 +128,10 @@ export function applyLiveMarks(result,live,{krwPerUsd=null,now=Date.now()}={}){
   if(!(px>0)||!(now-Number(m.at)<=15000)||!fin(p.averageEntryPrice)||!fin(p.quantity))return p;
   const dir=p.direction==='SHORT'?-1:1,u=dir*(px-Number(p.averageEntryPrice))*Number(p.quantity);
   const was=fin(p.unrealizedUSD)?Number(p.unrealizedUSD):u;delta+=u-was;n++;
-  const past=v=>fin(v)&&dir*(px-Number(v));
-  const cross=p.runner?null:past(p.linePrice)!==false&&past(p.linePrice)<=0?'LINE':past(p.tpPrice)!==false&&past(p.tpPrice)>=0?'TP':past(p.nextAddPrice)!==false&&past(p.nextAddPrice)<=0?'ADD':null;
+  const past=(v,q=px)=>fin(v)&&dir*(q-Number(v));
+  // tradeFills (since 2026-12-25): the take profit is reached at the last traded price, as the replay decides it.
+  const tpAt=past(p.tpPrice,p.tradeFills&&Number(m?.last)>0?Number(m.last):px);
+  const cross=p.runner?null:past(p.linePrice)!==false&&past(p.linePrice)<=0?'LINE':tpAt!==false&&tpAt>=0?'TP':past(p.nextAddPrice)!==false&&past(p.nextAddPrice)<=0?'ADD':null;
   const r2=v=>+v.toFixed(2);
   return {...p,currentPrice:px,liveAt:Number(m.at),unrealizedUSD:r2(u),unrealizedPct:fin(p.openMarginUSD)&&p.openMarginUSD>0?r2(u/p.openMarginUSD*100):p.unrealizedPct,
    pnlUSD:fin(p.pnlUSD)?r2(Number(p.pnlUSD)+u-was):p.pnlUSD,liveCross:cross};
@@ -169,6 +171,12 @@ const scoreBadge=t=>{if(!fin(t.score)&&!t.grade)return '';const g=t.grade||'';co
  return `<span class="vp-badge tn-scalp-score${gc}">${fin(t.score)?esc(t.score)+'점':''}${g?`${fin(t.score)?' ':''}${esc(g)}급`:''}</span>`};
 const addsCell=t=>{const a=fin(t.adds)?Number(t.adds):null;return a===null?'—':a>0?`<b>${a}회</b>`:'<span class="muted">0회</span>'};
 const reasonText=t=>esc(REASON_KO[t.reason]||t.reason||'');
+/** The combination in force by itself, since its switch (Sung 2026-12-25): the totals above also hold the trades of the rules before it. */
+export function paperComboHTML(r){
+ const c=r?.combo,x=c?.since;if(!x||!fin(c.from))return '';
+ const n=x.trades,both=v=>`<b class="${cls(v.usd)}">${money(v.usd)}</b> (${wonSigned(v.krw)})`;
+ return `<div class="copy-mode tn-budget gp-since" role="status"><b>새 조건 성적</b> · ${esc(when(c.from))}부터 들어간 거래만 · 종료 <b>${esc(n)}건</b>${n?` (${esc(x.wins)}승 ${esc(n-x.wins)}패 · 승률 ${(100*x.wins/n).toFixed(1)}%)`:''} · 실현 ${both({usd:x.realizedUSD,krw:x.realizedKRW})} · 보유 <b>${esc(x.open)}개</b>${x.open?` · 미실현 ${both({usd:x.unrealizedUSD,krw:x.unrealizedKRW})}`:''}</div>`;
+}
 const paperSplit=t=>pnlSplitSmallHTML(fin(t.partialUSD)&&fin(t.runnerUSD)?{partialUSD:t.partialUSD,runnerUSD:t.runnerUSD,runnerKind:t.reason}:null);
 const pnlCell=t=>`<b class="${cls(t.pnlUSD)}">${money(t.pnlUSD)}</b><small class="gp-won">${wonSigned(t.pnlKRW)}</small>${paperSplit(t)}`;
 const feeNote=t=>`<small class="ls-close-entry">수수료 ${usd(t.feeUSD)}${fin(t.fundingUSD)&&Number(t.fundingUSD)!==0?' · 펀딩 '+usd(t.fundingUSD):''}${t.steps?` · ${esc(t.steps)}단계`:''}</small>`;
@@ -194,7 +202,7 @@ export function paperOpenHTML(r,{readOnly=false}={}){
 
 /** 가상 매매 진입 실패·건너뜀 사유 요약 및 최근 종목 목록 (사유 클릭 시 설명 툴팁). */
 export function paperSkipsHTML(r){
- const S={...(fin(r?.dayStopPct)?{dailyRealizedLossPct:Number(r.dayStopPct)}:{}),...(fin(r?.combo?.shortMinMovePct)?{shortMinMovePct:Number(r.combo.shortMinMovePct)}:{})};
+ const S={...(fin(r?.dayStopPct)?{dailyRealizedLossPct:Number(r.dayStopPct)}:{}),...(fin(r?.combo?.minFreePct)?{minFreeAccountMarginPct:Number(r.combo.minFreePct)}:{}),...(fin(r?.combo?.shortMinMovePct)?{shortMinMovePct:Number(r.combo.shortMinMovePct)}:{})};
  const counts=Array.isArray(r?.skipCounts)
   ?r.skipCounts.filter(c=>c&&Number(c.count)>0).slice(0,8)
   :Object.entries(r?.skipped||{}).filter(([,n])=>Number(n)>0).map(([reason,count])=>({reason,count:Number(count)})).sort((a,b)=>b.count-a.count).slice(0,8);
@@ -239,14 +247,14 @@ export function paperBodyHTML(s){
   '실계좌 단타 중지 · 가상 전용 스캔'+(scanner.error?' 오류':scanner.finishedAt?' · '+esc(when(scanner.finishedAt))+' 확인':' · 첫 봉 대기'):
   scanner?.source==='LIVE_SCAN'?'실계좌 신호 공유':scanner?'신호 수집 중지':'';
  const scanLine=`<div class="copy-mode tn-budget gp-scanline" role="status">${chip} <span class="muted">가상 · 실제 주문 없음</span>${feed?` · <span>${feed}</span>`:''}${s?.lastRunAt?` · 마지막 갱신 <b>${esc(when(s.lastRunAt))}</b>`:''}${sig?` · ${sig}`:''}${s?.startedAt?` <span class="muted">· 시작 ${esc(when(s.startedAt))}</span>`:''}${r?.combo?` · <span class="copy-chip gp-combo" title="${esc(r.combo.detail||'')}">${esc(r.combo.label)} · ${esc(when(r.combo.from))}부터 진입</span>`:''}${r?.liveAdds?` · <span class="copy-chip gp-combo gp-liveadds" title="${esc(r.liveAdds.detail||'')}">${esc(r.liveAdds.label)} · ${esc(when(r.liveAdds.from))}부터 진입</span>`:''}${s?.error&&s?.startedAt?` · <span class="live-warn-text">갱신 실패 ${esc(s.error)}</span>`:''}</div>`;
- return `${limitLine}${scanLine}
+ return `${limitLine}${scanLine}${paperComboHTML(r)}
  <div class="paper-section" id="gatePaperOpen">${paperOpenHTML(r)}</div>
  ${paperHistoryHTML(s)}
  <div class="paper-section" id="gatePaperSkips">${paperSkipsHTML(r)}</div>
  <details class="paper-settings-fold"><summary>설명 · 실계좌와 분리</summary>
  <p class="section-note"><strong>실제 주문은 나가지 않습니다.</strong> API 키를 쓰지 않고, 실계좌 잔고·포지션·손익·하루 손실 한도와 섞이지 않습니다. 기록은 서버의 별도 파일에만 남습니다. 진입·추매·일부 청산·청산은 텔레그램 매매 알림 채팅에 <strong>🧪 [가상 Gate]</strong> 표시로 옵니다. 보유 중인 가상 포지션이 있으면 실계좌처럼 1분마다 요약도 따로 옵니다.</p>
- <p class="section-note">매매 조건·진입 조건·추매·익절·손절·보유 시간·동시 보유 수·하루 손실 한도 10%는 실계좌 Gate 단타 설정을 읽어 씁니다(실계좌 설정이 바뀌면 다음 갱신부터 따라옵니다).${r?.combo?` 단, 위에 보라색으로 표시한 조합(${esc(r.combo.label)})은 가상 계좌에만 넣은 것이라 그 부분은 실계좌와 다를 수 있습니다.`:''} 신호는 실계좌 Gate 단타의 5분 검사가 남긴 기록에서 가져오며, 실계좌가 잔고·보유·증거금 이유로 건너뛴 신호도 가상 계좌는 자기 기준으로 판단합니다.</p>
- <p class="section-note">체결은 신호 봉이 닫힌 직후 시작하는 Gate 5분봉의 시가로 가정하고(실계좌가 시장가로 주문하는 시점), 보유 중에는 실계좌처럼 5초마다 Gate 표시가격으로 익절·추매·마지막 선·보유 시간을 판단합니다(그 시세는 저장해 두어 다시 계산해도 같은 결과가 나오고, 실시간 시세가 끊긴 동안은 5분봉으로 판단합니다). 수수료는 ${r?.realFee?`${esc(when(r.realFee.from))}부터 들어간 거래는 실계좌와 같은 요율(체결마다 약 ${esc(r.realFee.paidPct)}%)이고, 그 전 거래는 Gate 종목별 시장가 수수료(약 0.075%)`:'Gate 종목별 테이커 수수료'}, 펀딩은 8시간 모형입니다. 호가 충격·체결 잔량은 반영하지 않습니다. ${r?.compound?'주문 크기는 시작 잔고에 실현 손익을 더한 잔고 기준(복리)입니다.':'주문 크기는 시작 잔고 기준으로 고정(복리 없음)입니다.'} 실계좌 Gate 단타가 꺼져 있으면 5분 검사가 돌지 않아 새 신호도 없습니다.</p>
+ <p class="section-note">매매 조건·진입 조건·추매·익절·손절·보유 시간·동시 보유 수·하루 손실 한도 10%는 실계좌 Gate 단타 설정을 읽어 씁니다(실계좌 설정이 바뀌면 다음 갱신부터 따라옵니다).${r?.combo?` 단, 위에 보라색으로 표시한 조합(${esc(r.combo.label)})은 가상 계좌에만 넣은 것이라 그 부분은 실계좌와 다를 수 있습니다.${fin(r.combo.minFreePct)?` 이 조합은 동시 보유 개수에 제한이 없습니다. 대신 주문을 넣으면 남는 돈이 잔고의 ${esc(r.combo.minFreePct)}%보다 적어질 때 새 진입은 건너뛰고 추매는 기다립니다.`:''}`:''} 신호는 실계좌 Gate 단타의 5분 검사가 남긴 기록에서 가져오며, 실계좌가 잔고·보유·증거금 이유로 건너뛴 신호도 가상 계좌는 자기 기준으로 판단합니다.</p>
+ <p class="section-note">체결은 신호 봉이 닫힌 직후 시작하는 Gate 5분봉의 시가로 가정하고(실계좌가 시장가로 주문하는 시점), 보유 중에는 실계좌처럼 5초마다 Gate 표시가격으로 익절·추매·마지막 선·보유 시간을 판단합니다(그 시세는 저장해 두어 다시 계산해도 같은 결과가 나오고, 실시간 시세가 끊긴 동안은 5분봉으로 판단합니다). 수수료는 ${r?.realFee?`${esc(when(r.realFee.from))}부터 들어간 거래는 실계좌와 같은 요율(체결마다 약 ${esc(r.realFee.paidPct)}%)이고, 그 전 거래는 Gate 종목별 시장가 수수료(약 0.075%)`:'Gate 종목별 테이커 수수료'}, 펀딩은 8시간 모형입니다. ${r?.combo?.slip?`${esc(when(r.combo.from))}부터 들어간 거래는 익절·추매·청산을 표시가격이 아니라 실제로 거래된 가격으로 셉니다. 실계좌처럼 주문이 밀리는 비용도 뺍니다(진입 ${(r.combo.slip.entry/100).toFixed(2)}%, 추매 ${(r.combo.slip.add/100).toFixed(2)}%, 시장가 청산 ${(r.combo.slip.exit/100).toFixed(2)}%, 손절 ${(r.combo.slip.stop/100).toFixed(2)}%). 체결 잔량은 반영하지 않습니다.`:'호가 충격·체결 잔량은 반영하지 않습니다.'} ${r?.compound?'주문 크기는 시작 잔고에 실현 손익을 더한 잔고 기준(복리)입니다.':'주문 크기는 시작 잔고 기준으로 고정(복리 없음)입니다.'} 실계좌 Gate 단타가 꺼져 있으면 5분 검사가 돌지 않아 새 신호도 없습니다.</p>
  </details>`;
 }
 

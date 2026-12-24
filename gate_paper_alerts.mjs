@@ -89,6 +89,8 @@ export function paperAlertTexts(events,totals,{max=PAPER_ALERT_MAX_PER_TICK}={})
 }
 
 export const PAPER_SUMMARY_TITLE='🧪 가상 Gate';
+/** Positions listed one by one in the summary: there is no limit on their number since 2026-12-25. */
+export const PAPER_SUMMARY_SHOW=8;
 const kstDayOf=t=>new Date(Number(t)+9*3600000).toISOString().slice(0,10);
 // A paper position as a row of the real account's summary (account_alerts.mjs formatPositionsSummary): unrealized, ROI on the
 // paper margin, mark and average, what a partial take already realized, the scalp score and the ladder step / next add.
@@ -131,7 +133,7 @@ export function paperSummaryText(result,{now=Date.now()}={}){
  const today=kstDayOf(now);
  const closedToday=(Array.isArray(result?.recent)?result.recent:[]).filter(t=>fin(t?.exitAt)&&kstDayOf(t.exitAt)===today&&fin(t?.pnlUSD));
  const dayRealized=closedToday.length?closedToday.reduce((a,t)=>a+Number(t.pnlUSD),0):0;
- const text=formatPositionsSummary(list.map(p=>paperSummaryRow(p,now)),{dailyPnlUSD:Math.round(dayRealized*100)/100,title:PAPER_SUMMARY_TITLE,layout:'stacked'});
+ const text=formatPositionsSummary(list.map(p=>paperSummaryRow(p,now)),{dailyPnlUSD:Math.round(dayRealized*100)/100,title:PAPER_SUMMARY_TITLE,layout:'stacked',show:PAPER_SUMMARY_SHOW});
  const bal=fin(result?.equityKRW)?`잔고 ${won(result.equityKRW)}${fin(result?.pnlUSD)?` (누적 ${usd(result.pnlUSD)})`:''}`:null;
  return [text,'',...(bal?[bal]:[]),'🧪 가상 매매 · 실제 주문 없음'].join('\n');
 }
