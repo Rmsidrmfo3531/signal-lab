@@ -17,7 +17,7 @@ test('live Gate and testnet BingX ladder cards show the colored 남은 시간 ba
  assert.match(scalpHoldBadgeHTML(card({},{closeBy:NOW+90*60000})),/gp-hold-warn/);
  assert.match(scalpHoldBadgeHTML(card({},{closeBy:NOW+10*60000})),/gp-hold-hot/);
  assert.match(scalpHoldBadgeHTML(card({},{closeBy:NOW-60000})),/남은 시간 00:00/);
- assert.match(scalpHoldBadgeHTML(card({},{closeBy:NOW+60*60000,closeByFullStep:true})),/· 4단계 기준/);
+ assert.match(scalpHoldBadgeHTML(card({},{closeBy:NOW+60*60000,closeByFullStep:true})),/· 4단계 기준/);assert.match(scalpHoldBadgeHTML(card({},{closeBy:NOW+60*60000,closeByFullStep:true,of:5})),/· 5단계 기준/);
 });
 
 test('a runner (추매 끝) uses its own time limit when earlier and shows 🏃 러너 (추매 끝) in the 추매 cell',()=>{

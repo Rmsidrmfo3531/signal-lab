@@ -252,20 +252,20 @@ export function entryHTML(s,now){
 export function growHTML(s,now){
  if(!s)return '';
  if(!s.ready)return '<p class="gs-warn">'+(s.error?'추매 금액 늘리기 장부 확인 필요':'추매 금액 늘리기 비교 시작 대기')+'</p>';
- const R=s.rules,v=s.verdict,p=v.progress,name=id=>(id==='now'?'지금 방식 ':'늘리기 ')+esc(s.profiles[id].label);
+ const R=s.rules,v=s.verdict,p=v.progress,name=id=>(id==='now'?'이전 방식 ':'늘리기 ')+esc(s.profiles[id].label);
  const man=x=>{const m=x/10000;return m>=10?n(Math.round(m)):n(Math.round(m*10)/10)},steps=x=>{const all=x.steps.reduce((a,b)=>a+b,0);return x.steps.map((u,i)=>i===5?`(${man(s.coinKRW*u/all)})`:man(s.coinKRW*u/all)).join(' → ')};
  const say={EARNS:()=>`판정: ${name(v.id)} 방식이 스스로 이익을 냈습니다. 실계좌는 바뀌지 않으며, 다시 검증한 뒤 정합니다.`,
-  LESS_LOSS:()=>`판정: ${name(v.id)} 방식이 지금보다 나았지만, 스스로 번다는 기준은 채우지 못했습니다.`,
-  KEEP:()=>'판정: 금액을 늘리는 방식이 지금 방식보다 낫지 않았습니다.',TOO_FEW:()=>'판정: 거래가 모자라 결론을 내지 않습니다.'}[v.state];
+  LESS_LOSS:()=>`판정: ${name(v.id)} 방식이 이전 방식보다 나았지만, 스스로 번다는 기준은 채우지 못했습니다.`,
+  KEEP:()=>'판정: 금액을 늘리는 방식이 이전 방식보다 낫지 않았습니다.',TOO_FEW:()=>'판정: 거래가 모자라 결론을 내지 않습니다.'}[v.state];
  return `<section class="paper-section"><h4>추매 금액 늘리기 비교 · 가상</h4>
  <div><small>실계좌 단타와 같은 신호, 같은 코인당 한도에서 추매마다 넣는 돈만 다릅니다. 실제 주문은 없습니다.</small></div>
  <div><small>${kst(s.startedAt)} KST 시작 · 각 ${man(s.capitalKRW)}만 원</small></div>
- ${say?`<p><b>${say()}</b></p>`:`<div><small>판정까지: 거래 ${n(p.trades)}/${n(R.trades)}건 · 지금 방식의 손절 ${n(p.stops)}/${n(R.stops)}번 · ${n(p.days)}/${n(R.minDays)}일 (늦어도 ${n(R.maxDays)}일)</small></div>`}
+ ${say?`<p><b>${say()}</b></p>`:`<div><small>판정까지: 거래 ${n(p.trades)}/${n(R.trades)}건 · 이전 방식의 손절 ${n(p.stops)}/${n(R.stops)}번 · ${n(p.days)}/${n(R.minDays)}일 (늦어도 ${n(R.maxDays)}일)</small></div>`}
  ${s.error||now-s.asOf>30000||s.stale.length?'<p class="gs-warn">추매 금액 늘리기 비교 시세 또는 장부 갱신 확인 필요</p>':''}
  ${table(['방식','손익','수익률','승률','손절','최대 낙폭','거래당 쓴 돈','종료','보유'],Object.entries(s.books).map(([id,b])=>[name(id),money(b.netUSD,s.fx),pct(b.netPct),pct(b.winPct),n(b.stops)+'번',pct(b.mddPct),b.avgMarginUSD>0?'₩'+n(Math.round(b.avgMarginUSD*s.fx)):'—',n(b.trades),n(b.positions.length)]))}
  ${table(['방식','단계마다 넣는 돈 (만 원, 80점대 롱 기준)'],Object.entries(s.profiles).map(([id,x])=>[name(id),steps(x)]))}
  <div><small>괄호 안 6번째 단계는 손절 자리와 거의 같은 곳이라 실제로는 거의 들어가지 않습니다.</small></div>
- <div><small>과거 4년 시험(같은 원금, 계산기 두 개의 범위): 지금 방식 −788만 ~ −612만 원, 1·2·4·9 −175만 ~ +145만 원, 1·1·2·3·4·5 −80만 ~ +86만 원. 지금보다 덜 잃지만 본전 근처라, 미리 정한 합격 기준은 채우지 못했습니다.</small></div>
+ <div><small>과거 4년 시험(같은 원금, 계산기 두 개의 범위): 이전 방식 −788만 ~ −612만 원, 1·2·4·9 −175만 ~ +145만 원, 1·1·2·3·4·5 −80만 ~ +86만 원. 이전 방식보다 덜 잃지만 본전 근처라, 미리 정한 합격 기준은 채우지 못했습니다.</small></div>
  <div><small>비용은 실계좌에서 잰 값(수수료 ${n(s.costs.fee*100)}%, 진입 0.14%, 추매 ${n(s.costs.add/100)}%, 청산 ${n(s.costs.exit/100)}%, 손절 ${n(s.costs.stop/100)}%)입니다.</small></div></section>`;
 }
 // 추매 횟수 × 최대 포지션 over 2023-01 to 2026-11, 9M KRW, 10,000 KRW (research/scalp_growing_adds.md).
@@ -280,7 +280,7 @@ export function gridHTML(s,now){
  const row=(u,a,cells)=>[`<b>${a}번</b><br><small>첫 ${first(u)}만</small>`,...cells],head=['추매',...s.open.map((o,i)=>i?`${n(o)}개`:`최대 ${n(o)}개`)],fit=t=>t.replace('gs-scroll','gs-scroll gs-matrix');
  const say={PASS:()=>`판정: ${v.passed.map(name).join(', ')} 칸이 기준을 채웠습니다. 실계좌는 바뀌지 않으며, 다시 검증한 뒤 정합니다.`,NONE:()=>'판정: 기준을 채운 칸이 없습니다.',TOO_FEW:()=>'판정: 거래가 모자라 결론을 내지 않습니다.'}[v.state];
  return `<section class="paper-section"><h4>추매 횟수와 최대 포지션 비교 · 가상</h4>
- <div><small>실계좌 단타와 같은 신호, 같은 코인당 한도로 움직이는 가상 계좌 ${n(Object.keys(s.cells).length)}개입니다. 추매할 때마다 금액을 약 2배로 늘리고, 추매 횟수와 동시에 들고 있는 코인 수만 다릅니다. 실제 주문은 없습니다.</small></div>
+ <div><small>실계좌 단타와 같은 신호, 같은 코인당 한도로 움직이는 가상 계좌 ${n(Object.keys(s.cells).length)}개입니다. 추매할 때마다 금액을 약 2배로 늘리고, 추매 횟수와 동시에 들고 있는 코인 수만 다릅니다. 실계좌 단타의 방식은 추매 4번 · 최대 3개 칸입니다. 실제 주문은 없습니다.</small></div>
  <div><small>${kst(s.startedAt)} KST 시작 · 칸마다 ${n(Math.round(s.capitalKRW/10000))}만 원 · 칸 안은 손익과 최대 낙폭입니다.</small></div>
  ${say?`<p><b>${say()}</b></p>`:`<div><small>판정까지: 추매 3번·최대 3개 칸의 거래 ${n(p.trades)}/${n(R.trades)}건 · 손절 ${n(p.stops)}/${n(R.stops)}번 · ${n(p.days)}/${n(R.minDays)}일 (늦어도 ${n(R.maxDays)}일)</small></div>`}
  ${s.error||now-s.asOf>30000||s.stale.length?'<p class="gs-warn">추매 횟수와 최대 포지션 비교 시세 또는 장부 갱신 확인 필요</p>':''}
@@ -298,14 +298,14 @@ export function ladderHTML(s,now){
  if(!s.ready)return '<p class="gs-warn">'+(s.error?'추매 단계 비교 장부 확인 필요':'추매 단계 비교 시작 대기')+'</p>';
  const two=(a,b)=>`${a}<br><small>${b}</small>`,signed=x=>{const t=Number.isFinite(x)?Math.abs(x).toFixed(1):'';return t?(Number(t)?x>0?'+':'−':'')+t+'%':'—'};
  const part=(group,title)=>`<h5>${title}</h5>${table(['비율','손익','승률','최대 낙폭','거래'],Object.entries(s.books).filter(([id])=>s.profiles[id].group===group).map(([id,b])=>[
-  two(`<b>${esc(s.profiles[id].label)}</b>`,id.endsWith('-4246')?'지금 방식':'후보'),two(money(b.netUSD,s.fx),signed(b.netPct)),
+  two(`<b>${esc(s.profiles[id].label)}</b>`,id.endsWith('-4246')?'이전 방식':'후보'),two(money(b.netUSD,s.fx),signed(b.netPct)),
   two(Number.isFinite(b.winPct)?b.winPct.toFixed(1)+'%':'—','손익비 '+(Number.isFinite(b.pf)?b.pf.toFixed(b.pf<10?2:0):'—')),signed(b.mddPct),two(n(b.trades)+'건','보유 '+n(b.positions.length))]))
   .replace('gs-scroll','gs-scroll gs-matrix')}`;
  const v=s.verdict,R=s.rules,p=v?.progress,say={CHANGE:()=>`기준 통과: ${Object.values(s.profiles).find(x=>x.steps.join('')===v.steps)?.label??v.steps} · 실계좌는 승인 뒤에만 바꿉니다`,
-  KEEP:()=>'판정: 지금 방식(4·2·4·6) 유지',ALL_LOSING:()=>'판정: 세 방식 모두 손실 · 단타 운영을 다시 정해야 합니다'};
+  KEEP:()=>'판정: 4·2·4·6보다 나은 방식이 없습니다',ALL_LOSING:()=>'판정: 세 방식 모두 손실 · 단타 운영을 다시 정해야 합니다'};
  const judge=!v?'':v.state==='WAIT'?`<div><small>판정까지 (모두 채우거나 ${R.maxDays}일): 실계좌 조건 ${n(p.strict.trades)}/${R.strict.trades}건, 3단계 이상 ${n(p.strict.deep)}/${R.strict.deep}건 · 75점부터 ${n(p.wide.trades)}/${R.wide.trades}건, 3단계 이상 ${n(p.wide.deep)}/${R.wide.deep}건 · ${n(p.days)}/${R.minDays}일</small></div>`:`<p><b>${esc(say[v.state]())}</b></p>`;
  return `<section class="paper-section"><h4>단타 추매 단계 비교 · 가상</h4>
- <div><small>추매할 때 돈을 어떤 비율로 나눠 넣는 것이 나은지 봅니다. 4·2·4·6은 첫 진입에 4, 추매마다 2, 4, 6을 넣는다는 뜻이고, 지금 실계좌 단타의 방식입니다. 종목당 총금액은 세 방식이 같고, 실제 주문은 없습니다.</small></div>
+ <div><small>추매할 때 돈을 어떤 비율로 나눠 넣는 것이 나은지 봅니다. 4·2·4·6은 첫 진입에 4, 추매마다 2, 4, 6을 넣는다는 뜻이고, 2026-12-25까지 실계좌 단타의 방식이었습니다. 종목당 총금액은 세 방식이 같고, 실제 주문은 없습니다.</small></div>
  <div><small>${kst(s.startedAt)} KST 시작 · 각 ${n(Math.round(s.capitalKRW/10000))}만 원 · 손익에는 보유 중인 거래의 평가손익도 들어 있습니다. 손익비는 번 돈 ÷ 잃은 돈입니다.</small></div>
  ${judge}
  ${s.error||now-s.asOf>30000||s.stale.length?'<p class="gs-warn">추매 단계 비교 시세 또는 장부 갱신 확인 필요</p>':''}
