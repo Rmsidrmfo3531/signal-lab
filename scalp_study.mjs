@@ -92,24 +92,25 @@ export function scalpReplay(signals,{cost=SCALP_COST,maxGap=600}={}){
 }
 const failure=code=>Object.assign(Error(code),{code}),GONE=/^ARCHIVE_(HTTP_40[034]|EMPTY)$/;
 /** One coin and month: {contract, month, drawn, rows, passed, signals: how many, trades}. */
-export async function scalpMonth(item,{bytes=archiveBytes,...o}={}){
- const book=scalpReplay(item.signals),rows=markRows(book.feed);
+export async function scalpMonth(item,{bytes=archiveBytes,replay=scalpReplay,...o}={}){
+ const book=replay(item.signals),rows=markRows(book.feed);
  for await(const b of bytes(archiveUrl(item.contract,'mark_prices',item.month),o))rows.push(b);
  rows.end();if(!rows.stats.rows)throw failure('ARCHIVE_EMPTY');
- return {contract:item.contract,month:item.month,drawn:item.drawn,...rows.stats,signals:item.signals.length,trades:book.done()};
+ const got=book.done();return {contract:item.contract,month:item.month,drawn:item.drawn,...rows.stats,signals:item.signals.length,...(Array.isArray(got)?{trades:got}:got)};
 }
 const tag=t=>new Date(t).toISOString().slice(0,7);
 export const SCALP_MONTHS=Object.freeze([...new Set(scalpItems().map(x=>tag(x.month)))]);
 export const SCALP_OUTPUTS=Object.freeze(Object.fromEntries([['scalp-gate/scalp-study/info.json','info.json'],...SCALP_MONTHS.map(m=>[`scalp-gate/scalp-study/trades-${m}.jsonl`,`trades-${m}.jsonl`])]));
-export async function runScalpStudy({dir,items=scalpItems(),workers=2,gapMs=700,onProgress=()=>{},sleep=ms=>new Promise(f=>setTimeout(f,ms)),now=Date.now,...o}){
- const store=path.join(dir,'items-v'+SCALP_STUDY_VERSION);fs.mkdirSync(store,{recursive:true});let done=0,next=0;
+/** version, month, facts: the study that these files are read for, this one or fill_study.mjs. */
+export async function runScalpStudy({dir,items=scalpItems(),version=SCALP_STUDY_VERSION,month=scalpMonth,facts={ladders:SCALP_LADDERS,runners:SCALP_RUNNERS,cost:SCALP_COST,columns:SCALP_COLUMNS},workers=2,gapMs=700,onProgress=()=>{},sleep=ms=>new Promise(f=>setTimeout(f,ms)),now=Date.now,...o}){
+ const store=path.join(dir,'items-v'+version);fs.mkdirSync(store,{recursive:true});let done=0,next=0;
  const name=x=>path.join(store,x.contract+'-'+tag(x.month)+'.json'),left=new Map(),months=[...new Set(items.map(x=>tag(x.month)))];for(const x of items)left.set(tag(x.month),(left.get(tag(x.month))??0)+1);
  // A month is written as soon as all of it is known, the newest first.
  const write=m=>save(path.join(dir,`trades-${m}.jsonl`),items.filter(x=>tag(x.month)===m).map(x=>read(name(x))).filter(g=>g&&!g.missing).map(g=>JSON.stringify(g)).join('\n')+'\n');
  const one=async x=>{
   if(!fs.existsSync(name(x))){
    const wait=next-now();next=Math.max(next,now())+gapMs;if(wait>0)await sleep(wait);
-   let got;try{got=await scalpMonth(x,o)}catch(e){if(!GONE.test(e?.code))throw e;got={contract:x.contract,month:x.month,missing:e.code}}
+   let got;try{got=await month(x,o)}catch(e){if(!GONE.test(e?.code))throw e;got={contract:x.contract,month:x.month,missing:e.code}}
    save(name(x),JSON.stringify(got));
   }
   const m=tag(x.month);onProgress({done:++done,total:items.length,contract:x.contract,month:m});left.set(m,left.get(m)-1);if(!left.get(m))write(m);
@@ -121,6 +122,6 @@ export async function runScalpStudy({dir,items=scalpItems(),workers=2,gapMs=700,
  const missing=[];let trades=0;for(const x of items){const g=read(name(x));if(!g)continue;if(g.missing)missing.push([g.contract,g.month,g.missing]);else trades+=g.trades.length}
  if(missing.length>items.length*.5)throw Error(`MONTHS_MISSING ${missing.length} ${missing[0][2]}`);
  for(const m of months)write(m);
- save(path.join(dir,'info.json'),JSON.stringify({version:SCALP_STUDY_VERSION,generatedAt:now(),ladders:SCALP_LADDERS,runners:SCALP_RUNNERS,cost:SCALP_COST,columns:SCALP_COLUMNS,items:items.length,trades,missing,failed}));
+ save(path.join(dir,'info.json'),JSON.stringify({version,generatedAt:now(),...facts,items:items.length,trades,missing,failed}));
  return {ok:true,items:items.length,trades,missing:missing.length,failed:failed.length,finishedAt:now()};
 }
