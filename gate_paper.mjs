@@ -11,6 +11,7 @@ import {ladderReplayConfig,selectReplaySignals,normalizeBars,replayCapitalUSD,ru
 import {eligibleGateSignals} from './gate_risk_replay.mjs';
 import {scoreScalpSetup} from './scalp_reversal.mjs';
 import {ladderTpPrice,strongZones} from './scalp_ladder.mjs';
+import {REAL_FEE} from './gate_strategy_variants.mjs';
 import {zoneBook,ZONE_PROFILES} from './backtest.mjs';
 import {buildWhaleZones,whaleLadderZones,whaleSnapshotUsable,whaleZoneLookbackMs,WHALE_ZONE_DEFAULTS} from './whale_zones.mjs';
 import {paperAlertEvents,paperAlertTexts,paperSummaryText} from './gate_paper_alerts.mjs';
@@ -170,7 +171,7 @@ export function paperBars(candles,samples,entries,endBar){
  * [[t, mark]] (the 5-second checks); entryOpens: key -> the open of an entry bar still forming; rates: Map symbol -> Gate
  * taker rate. cut / frozen: the saved point the replay goes on from and what was settled before it; cutAt: a new point.
  */
-export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},rates,capitalUSD,krwPerUsd,startKrwPerUsd=krwPerUsd,startedAt,end,now=end,dayStopPct=GATE_PAPER_DEFAULTS.dayStopPct,capitalKRW=null,manualCloses={},cut=null,frozen=null,cutAt=null,compound=GATE_PAPER_DEFAULTS.compound,combo=null,liveAdds=null,addLog=null}){
+export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},rates,capitalUSD,krwPerUsd,startKrwPerUsd=krwPerUsd,startedAt,end,now=end,dayStopPct=GATE_PAPER_DEFAULTS.dayStopPct,capitalKRW=null,manualCloses={},cut=null,frozen=null,cutAt=null,compound=GATE_PAPER_DEFAULTS.compound,combo=null,realFee=null,liveAdds=null,addLog=null}){
  const cfg=ladderReplayConfig(config,{name:'gate-paper'}),C0=replayCapitalUSD(cfg)??100,k=capitalUSD/C0;
  const sel=selectReplaySignals(signals,cfg,{maxSignals:GATE_PAPER_DEFAULTS.maxSignals,recordExcluded:true});
  const held=new Set((cut?.open||[]).map(o=>paperPositionKey(o.sig)));
@@ -216,7 +217,9 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
   configForSignal:sig=>{const mc=Number(manualCloses?.[paperPositionKey(sig)]);
    // 실계좌 추매 규칙 for entries from its switch time: the recorded zones (×2 step) and CVD readings of that ladder.
    const la=liveAdds&&Number.isFinite(Number(liveAdds.from))&&Number(sig.at)>=Number(liveAdds.from)?paperAddInputs(addLog,sig.symbol,sig.direction):null;
-   return {...paperSignalConfig(cfg,sig,combo),takerRate:rates.get(sig.symbol),openView:true,ladderDelayMs:Number(config?.ladderDelayMs)||5000,...(mc>0?{manualCloseAt:mc}:{}),...(la?{addZones:la.addZones,cvdAt:la.cvdAt}:{})}}});
+   // 실계좌 실제 수수료 for entries from its switch time (REAL_FEE); the contract list's fee for the ones before.
+   const rf=realFee&&Number.isFinite(Number(realFee.from))&&Number(sig.at)>=Number(realFee.from);
+   return {...paperSignalConfig(cfg,sig,combo),takerRate:rf?REAL_FEE.plan:rates.get(sig.symbol),...(rf?{paidFeeRate:REAL_FEE.paid}:{}),openView:true,ladderDelayMs:Number(config?.ladderDelayMs)||5000,...(mc>0?{manualCloseAt:mc}:{}),...(la?{addZones:la.addZones,cvdAt:la.cvdAt}:{})}}});
  const usd=v=>r2(v*k),krw=v=>r0(v*k*krwPerUsd);
  const dayLimitOf=()=>{
   const today=kstDay(Math.max(end,now));let prevEq=C0,peakToday=-Infinity;
@@ -298,6 +301,7 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
   // 복리: the balance the next entry is sized from (start + closed PnL); the start capital when compounding is off.
   compound:Boolean(compound),sizingUSD:usd(compound?C0+realized:C0),
   combo:comboSpec?{key:combo.key,label:comboSpec.label,detail:comboSpec.detail,from:Number(combo.from),...(comboSpec.shortMinMovePct>0?{shortMinMovePct:comboSpec.shortMinMovePct}:{})}:null,
+  realFee:realFee&&Number.isFinite(Number(realFee.from))?{from:Number(realFee.from),paidPct:+(REAL_FEE.paid*100).toFixed(4)}:null,
   liveAdds:liveAdds&&Number.isFinite(Number(liveAdds.from))?{label:PAPER_LIVE_ADDS.label,detail:PAPER_LIVE_ADDS.detail,from:Number(liveAdds.from)}:null,
   trades:closed.length,wins,winRate:closed.length?r2(wins/closed.length*100):null,
   // PF over every closed paper trade (null with no loss yet: the page shows ∞ when there are wins).
@@ -324,7 +328,8 @@ function downsample(points){const m=new Map();for(const p of points)m.set(Math.c
 
 export class GatePaperAccount{
  constructor({directory,config,records,confirmed=()=>[],market,isBusy=()=>false,fetchFn=globalThis.fetch,now=()=>Date.now(),wait=sleep,
-  log=()=>{},enabled=true,capitalKRW=GATE_PAPER_DEFAULTS.capitalKRW,krwPerUsd=null,notify=null,notifySummary=null,summary=true,summaryOnMinute=false,marks=null,combo=null,addInputs=null}={}){
+  log=()=>{},enabled=true,capitalKRW=GATE_PAPER_DEFAULTS.capitalKRW,krwPerUsd=null,notify=null,notifySummary=null,summary=true,summaryOnMinute=false,marks=null,combo=null,addInputs=null,realFee=false}={}){
+  this.realFee=realFee===true; // true (server.mjs): entries from the first run on pay the real account's fee
   this.comboKey=combo&&PAPER_COMBOS[combo]?combo:null; // null (GATE_PAPER_COMBO=live): the package's rules for every entry
   // addInputs {zoneCandles(symbol, interval, limit), whaleZones(symbol, o), orderflow(symbol)}: the real account's add inputs,
   // read for the paper's own held ladders (public market data only). null: the paper adds at the fixed spacing.
@@ -443,6 +448,12 @@ export class GatePaperAccount{
   }
   return this.state.combo;
  }
+ /** 실계좌 실제 수수료 (REAL_FEE) and since when (saved once, 2026-12-24); null when it is off. */
+ realFeeState(now){
+  if(!this.realFee)return null;
+  if(!Number.isFinite(Number(this.state.realFee?.from)))this.state.realFee={from:Number(now)||this.now()};
+  return this.state.realFee;
+ }
  /** 실계좌 추매 규칙 in force and since when (saved once); null without its inputs. */
  liveAddsState(now){
   if(!this.addInputs){return null}
@@ -519,7 +530,7 @@ export class GatePaperAccount{
   for(const s of new Set(this.state.signals.map(x=>x.symbol))){const v=Number(this.market.rawContracts?.get?.(s)?.taker_fee_rate);if(v>0&&v<0.01)rates.set(s,v)}
   const r=paperRun({config:this.config(),signals:this.state.signals,bars:this.bars||new Map(),samples:this.samples,entryOpens:this.state.entryOpens,rates,
    capitalUSD:this.state.capitalUSD,krwPerUsd:this.state.fxLive?.rate??this.state.fx.rate,startKrwPerUsd:this.state.fx.rate,startedAt:this.state.startedAt,end,now,dayStopPct:GATE_PAPER_DEFAULTS.dayStopPct,
-   capitalKRW:this.state.capitalKRW,manualCloses:this.state.manualCloses,cut:this.state.cut??null,frozen:this.state.frozen??null,cutAt,combo:this.comboState(now),liveAdds:this.liveAddsState(now),addLog:this.state.addLog});
+   capitalKRW:this.state.capitalKRW,manualCloses:this.state.manualCloses,cut:this.state.cut??null,frozen:this.state.frozen??null,cutAt,combo:this.comboState(now),realFee:this.realFeeState(now),liveAdds:this.liveAddsState(now),addLog:this.state.addLog});
   const next=r._next;delete r._next;
   if(next&&next.cut&&!(next.cut.at<=(this.state.cut?.at??-Infinity))){
    this.state.cut=next.cut;this.state.frozen=next.frozen;

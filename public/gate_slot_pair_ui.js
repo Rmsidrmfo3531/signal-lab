@@ -281,7 +281,8 @@ export function ladderHTML(s,now){
  <small>${kst(s.startedAt)} KST부터 각 ${n(s.capitalKRW)}원 · 종목당 총금액은 같고 나누는 비율만 다릅니다.</small>
  ${judge}
  ${s.error||now-s.asOf>30000||s.stale.length?'<p class="gs-warn">추매 단계 비교 시세 또는 장부 갱신 확인 필요</p>':''}
- ${part('strict','실계좌와 같은 진입 (75점부터 + 4시간 횡보)')}${part('wide','75점부터 전부 (비교를 빨리 쌓는 용도)')}</section>`;
+ ${part('strict','실계좌와 같은 진입 (75점부터 + 4시간 횡보)')}${part('wide','75점부터 전부 (비교를 빨리 쌓는 용도)')}
+ ${s.feeFrom?`<div><small>${kst(s.feeFrom)} KST부터 들어간 거래는 실계좌와 같은 수수료(체결마다 약 0.047%)와 익절 자리로 계산합니다. 그 전 거래의 수수료는 약 0.075%로 실제보다 높습니다.</small></div>`:''}</section>`;
 }
 function preparationHTML(s,now){
  if(!s)return '';

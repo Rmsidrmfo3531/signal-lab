@@ -347,7 +347,7 @@ test('추매 금액 늘리기: the real entries and one coin limit, a small firs
   assert.ok(['FINAL_LINE','EMERGENCY_ROE_STOP'].includes(b.recent[0].reason));near(b.slip,p.slip+80*p.snap.qty*35/10000,1e-9);
   near(b.used,p.snap.margin,1e-9);near(s.books[id].avgMarginUSD,b.used);
   // The fee the real account pays (0.047 %), not the contract list's (0.05 % here).
-  assert.equal(p.rate,.00047);near(b.fees,p.snap.feeUSD+80*p.snap.qty*.00047,1e-4);
+  assert.deepEqual([p.rate,p.paid],[.0006,.00047]);near(b.fees,p.snap.feeUSD+80*p.snap.qty*.00047,1e-4);
  }
  assert.ok(fs.existsSync(path.join(directory,'gate-grow-trial.json')));const plain=x=>JSON.parse(JSON.stringify(x));
  assert.deepEqual(plain(new GateStrategyTrial({directory,grow:true}).status()),plain(s));
