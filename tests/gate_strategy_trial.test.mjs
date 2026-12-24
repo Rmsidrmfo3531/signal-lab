@@ -329,6 +329,9 @@ test('the comparisons of today: a file filled at the mark is put away, shown fol
   a=new GateStrategyTrial({directory,[kind]:true});assert.deepEqual(JSON.parse(JSON.stringify(a.status())),JSON.parse(JSON.stringify(s)));
   fs.writeFileSync(at(file+'.json'),JSON.stringify({...old,startedAt:T+1}));a=new GateStrategyTrial({directory,[kind]:true});assert.equal(read(file+'-mark2.json').startedAt,T+1);assert.equal(a.status().old.startedAt,T);
  }
+ // Other settings do not open a file, and the server hands over the last traded price.
+ const y=new GateStrategyTrial({directory,ladder:true});y.tick(pack(T+2*BAR));const f=at('gate-ladder-trial.json'),z=read('gate-ladder-trial.json');z.configs['wide-235'].tradeFills=false;fs.writeFileSync(f,JSON.stringify(z));assert.throws(()=>new GateStrategyTrial({directory,ladder:true}),/FILL_RULES/);
+ const server=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');for(const x of ['strategyStream','gatePaperTickers'])assert.match(server,new RegExp(x+"\\.marks\\)[^\\n]*\\{mark:v\\.mark,last:v\\.last,at:v\\.at\\}"),x);
  // The retired ones are not touched.
  const x=new GateStrategyTrial({directory,entry:true});x.tick(pack(T));assert.equal(read('gate-entry-trial.json').fills,undefined);assert.equal(new GateStrategyTrial({directory,entry:true}).status().startedAt,T);
 });
@@ -338,11 +341,15 @@ test('the comparisons of today: filled at the last traded price; the mark decide
  const near=(x,y,e=1e-6)=>assert.ok(Math.abs(x-y)<=e,`${x} / ${y}`),fee=.00047,go=(...ticks)=>{const a=new GateStrategyTrial({ladder:true});a.tick(pack(T));let t=T+5000;for(const [m,x] of ticks){a.tick(at(t,m,x,t===T+5000?[flatLong(0)]:[]));t+=5000}return a.state.books['strict-4246']};
  // In at the last price and 0.14 %, whatever the mark. No take profit while nobody trades there.
  let b=go([101,100]),p=b.open[0];near(p.snap.avg,100.14);assert.equal(p.mark,101);const e=100.14,tp=p.target,lv=p.next,q=p.snap.qty;assert.ok(tp>101&&lv<98);
+ near(go([106,100]).open[0].snap.avg,100.14); // the mark may be far away then
  b=go([101,100],[tp+3,100.5],[tp+3,100.6]);assert.equal(b.open.length,1);assert.equal(b.open[0].snap.runner,null);
  // The take profit where it is traded, the rest sold 0.12 % under the last price once it is 0.3 % back.
  b=go([101,100],[tp-.1,tp+.1],[tp+.1,tp-.25]);const out=(tp-.25)*(1-.0012);assert.equal(b.recent[0].reason,'RUNNER_TRAIL');near(b.recent[0].net,.2*q*(tp-e)+.8*q*(out-e)-fee*q*(e+.2*tp+.8*out),1e-3);
  // An add when the mark is there, at the last price and 0.05 %.
  b=go([101,100],[lv+.01,lv-1]);assert.equal(b.open[0].snap.filled,1);b=go([101,100],[lv-.01,lv-1]);p=b.open[0];assert.equal(p.snap.filled,2);near(p.snap.lastFill,(lv-1)*1.0005);
+ // The third one waits while the candle of the traded prices falls hard, however calm the mark is.
+ const third=first=>{const x=new GateStrategyTrial({ladder:true});x.tick(pack(T));x.tick(at(T+5000,101,100,[flatLong(0)]));x.tick(at(T+10000,lv-.01,lv-1));const l=x.status().books['strict-4246'].positions[0].nextAddPrice;
+  x.tick(at(T+BAR+5000,l+.01,first??l));x.tick(at(T+BAR+10000,l-.01,l-.01));return x.state.books['strict-4246'].open[0].snap.filled};assert.equal(third(99),2);assert.equal(third(),3);
  // The stop when the mark is there, 0.25 % under the last price.
  b=go([101,100],[98,60]);assert.equal(b.stops,0);b=go([101,100],[92,87]);assert.equal(b.stops,1);const m=87*(1-.0025);near(b.recent[0].net,q*(m-e)-fee*q*(e+m),1e-3);
  // Nothing is entered without a traded price.
