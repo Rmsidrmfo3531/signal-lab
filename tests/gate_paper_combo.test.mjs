@@ -6,7 +6,7 @@ import {paperBodyHTML} from '../public/gate_virtual_ui.js';
 const base={steps:[2,2,4,6],maxHoldMin:960,fullStepMaxHoldMin:480,finalLineRoePct:75,sideMult:{SHORT:0.5},tpNetPct:0.8};
 
 test('best combination applies only to entries at or after its switch time; prev combo is preserved and real config is untouched',()=>{
- assert.equal(GATE_PAPER_COMBO_DEFAULT,'best-s75-v2');
+ assert.equal(GATE_PAPER_COMBO_DEFAULT,'adds4-free'); // since 2026-12-25 (tests/gate_paper_unlimited.test.mjs)
  const combo={key:'best-s75',from:1000};
  assert.equal(paperSignalConfig(base,{at:999},combo),base,'older entry keeps the package rules');
  const c=paperSignalConfig(base,{at:1000},combo);

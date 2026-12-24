@@ -238,9 +238,9 @@ export function formatPositionsTable(positions=[],now=Date.now()){
 // dailySettling (daily_pnl.mjs status().settling): a close was just seen and the exchange income has not moved yet, so
 // today's figure may not include it (user 2026-12-08). The figure itself is never estimated.
 export const DAILY_SETTLING_NOTE=' (방금 청산분 정산 대기)';
-export function formatPositionsSummary(positions=[],{dailyPnlUSD=null,dailySettling=false,title=null,layout=null,now=Date.now()}={}){
+export function formatPositionsSummary(positions=[],{dailyPnlUSD=null,dailySettling=false,title=null,layout=null,show=Infinity,now=Date.now()}={}){
  const list=Array.isArray(positions)?positions:[];
- if(layout==='stacked')return formatPositionsSummaryStacked(list,{dailyPnlUSD,dailySettling,title,now});
+ if(layout==='stacked')return formatPositionsSummaryStacked(list,{dailyPnlUSD,dailySettling,title,show,now});
  const dayVal=dailyPnlUSD!=null&&String(dailyPnlUSD).trim()!==''&&Number.isFinite(Number(dailyPnlUSD))?Number(dailyPnlUSD):null;
  const fmtSigned=v=>`${v>=0?'+':'−'}$${Math.abs(v).toFixed(2)}`;
  const note=dailySettling===true?DAILY_SETTLING_NOTE:'';
@@ -263,7 +263,7 @@ export function formatPositionsSummary(positions=[],{dailyPnlUSD=null,dailySettl
  return lines.join('\n');
 }
 
-function formatPositionsSummaryStacked(list,{dailyPnlUSD=null,dailySettling=false,title=null,now=Date.now()}={}){
+function formatPositionsSummaryStacked(list,{dailyPnlUSD=null,dailySettling=false,title=null,show=Infinity,now=Date.now()}={}){
  const dayVal=dailyPnlUSD!=null&&String(dailyPnlUSD).trim()!==''&&Number.isFinite(Number(dailyPnlUSD))?Number(dailyPnlUSD):null;
  const fmtSigned=v=>`${v>=0?'+':'−'}$${Math.abs(v).toFixed(2)}`;
  const note=dailySettling===true?DAILY_SETTLING_NOTE:'';
@@ -300,7 +300,10 @@ function formatPositionsSummaryStacked(list,{dailyPnlUSD=null,dailySettling=fals
  }
  if(nets.length)lines.push('',`🕸 <b>급락 그물 ${nets.length}개</b> · 미실현 <b>${fmtSigned(nets.reduce((s,p)=>s+(Number(p.unrealized)||0),0))}</b>`);
  if(weaks.length)lines.push('',`📉 <b>처진 알트 숏 ${shorts}개${weaks.length>shorts?' + BTC 롱':''}</b> · 미실현 <b>${fmtSigned(weaks.reduce((s,p)=>s+(Number(p.unrealized)||0),0))}</b>`);
- for(const p of sorted)if(p?.origin!=='net'&&p?.origin!=='weak')lines.push('',formatPositionCellStacked(p,now));
+ // show: at most that many one by one, those with the most won or lost so far (a message has a longest length); the totals above are of all.
+ const each=sorted.filter(p=>p?.origin!=='net'&&p?.origin!=='weak'),big=p=>Math.abs(Number(p?.unrealized)||0),few=each.length>show?new Set([...each].sort((a,b)=>big(b)-big(a)).slice(0,show)):null;
+ for(const p of each)if(!few||few.has(p))lines.push('',formatPositionCellStacked(p,now));
+ if(few)lines.push('',`외 ${each.length-few.size}개는 화면에서 볼 수 있습니다`);
  return lines.join('\n');
 }
 

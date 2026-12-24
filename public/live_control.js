@@ -1168,9 +1168,9 @@ export function scalpNearBadgesHTML(p,now=Date.now()){
 export function scalpHoldBadgeHTML(p,now=Date.now()){
  const cap=scalpHoldCap(p);if(!cap)return '';
  const left=cap.at-now,m=left/60000,tone=m<30?'hot':m<120?'warn':'ok';
- const basis=cap.kind==='FULL_STEP'?' · 4단계 기준':cap.kind==='RUNNER'?' · 러너 기준':'';
+ const of=Number(p?.ladderView?.of)||4,basis=cap.kind==='FULL_STEP'?` · ${of}단계 기준`:cap.kind==='RUNNER'?' · 러너 기준':'';
  const rule=cap.ruleMin?holdDur(cap.ruleMin):null;
- const why=cap.kind==='FULL_STEP'?`4단계 다 채움 · 마지막 추매 후${rule?' '+rule:''}`:cap.kind==='RUNNER'?`익절 후 남은 물량${rule?' '+rule:''}`:`진입 후${rule?' '+rule:''}`;
+ const why=cap.kind==='FULL_STEP'?`${of}단계 다 채움 · 마지막 추매 후${rule?' '+rule:''}`:cap.kind==='RUNNER'?`익절 후 남은 물량${rule?' '+rule:''}`:`진입 후${rule?' '+rule:''}`;
  return `<span class="vp-badge gp-hold gp-hold-${tone}" title="${esc(why)} · 이 시간이 지나면 보유 시간 제한으로 정리 (${esc(tnWhen(cap.at))})">⏱ 남은 시간 ${holdHHMM(left)}${basis}</span>`;
 }
 export function scalpPositionCardHTML(p,{allowClose=false,budget=null,venueLabel='BingX',footer=true}={}){
