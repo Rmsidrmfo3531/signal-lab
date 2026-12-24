@@ -102,6 +102,7 @@ import {GateEntryQuality,lossWindows} from './gate_entry_quality.mjs';
 import {GateUniverseShadow} from './gate_universe_shadow.mjs';
 import {BtcFollowPaper,btcFollowPaperConfig} from './btc_follow_paper.mjs';
 import {GateNetPaper} from './gate_net_paper.mjs';
+import {GateListingPaper} from './gate_listing_paper.mjs';
 import {GateNetLive} from './gate_net_live.mjs';
 import {NET_BAR,netBarOf} from './gate_net.mjs';
 import {GateWeakLive} from './gate_weak_live.mjs';
@@ -1852,6 +1853,17 @@ const btcFollowSnapshot=()=>btcFollowPaper?btcFollowPaper.status():{ok:false,ena
  }
 }
 const gateWeakSnapshot=recent=>({ok:Boolean(gateWeakLive),error:gateWeakError,live:gateWeakLive?.status({recent})??null});
+// 상장 뒤 숏 (Sung 2026-12-23 "다른 대안을 꺼내봐야지"; rules gate_listing.mjs, research/listing_short.md): a paper ledger of selling short, a day
+// later, the coins that large exchanges list. Public data, its own spaced queue, no key and no order. Off: GATE_LISTING=off.
+let gateListingPaper=null,gateListingError=null;
+if(process.env.GATE_LISTING!=='off')try{
+ const market=new GateMarketData({minIntervalMs:250,maxInFlight:2,timeoutMs:8000,bookCacheMs:0});
+ gateListingPaper=new GateListingPaper({directory:storage.dir,log:(...a)=>console.warn(...a),onChange:()=>{reportsDirty=true},
+  market:{contracts:()=>market.loadContracts(),klines:(s,i,l)=>market.klines(s,i,l,{priority:false}),funding:(s,o)=>market.fundingHistory(s,o),bid:async s=>{const b=await market.book(s);return b?.ok?Number(b.bid):null}}});
+ const tick=()=>{if(!shuttingDown&&!updateJob?.active)void gateListingPaper.tick()};
+ setTimeout(tick,75_000).unref?.();setInterval(tick,300_000).unref?.();scheduleAligned(tick,{periodMs:NET_BAR,offsetMs:65_000});
+}catch(e){gateListingError='INIT';console.warn('[GATE_LISTING] init',e?.message)}
+const gateListingSnapshot=recent=>({ok:Boolean(gateListingPaper),error:gateListingError,paper:gateListingPaper?.status({recent})??null});
 const gateNetSnapshot=recent=>({ok:Boolean(gateNetPaper),error:gateNetError,paper:gateNetPaper?.status({recent,scale:gateNetLive?.state.scale})??null,live:gateNetLive?.status({recent})??null});
 let gateHistory=null,gatePaperSweep=null,gateKstStudy=null,gateSlotStudy=null,gatePolicyStudy=null,gateStrategyStudy=null,gateDefenseStudy=null,gateComboStudy=null,gatePreparationStudy=null,gateC4Study=null,gateAtrStudy=null,gateCounterStudy=null,gateReboundStudy=null,settleWatch=null;const onceStudies=[];
 /** The multi-year study still has work to do: on, not done, not given up after its tries. */
@@ -2020,6 +2032,7 @@ async function uploadReport(force=false){
   if(shadowEnabled)report.gateUniverseShadow=shadowSnapshot();
   report.gateNet=gateNetSnapshot(200);
   report.gateWeak=gateWeakSnapshot(300);
+  report.gateListing=gateListingSnapshot(300);
   try{const f=btcFollowSnapshot();report.btcFollowPaper=f.ok?{...f,recent:f.recent.slice(0,50)}:f}catch(e){console.warn('[REPORTS] btcFollowPaper',e.message)}
   if(gatePaperTickers)report.gatePaperTickers=gatePaperTickers.status();
   if(gateHistory){
@@ -3278,6 +3291,7 @@ const server=http.createServer(async(req,res)=>{
   }
   // 처진 알트 숏: the three POSTs are the only way to turn it on, off or flat.
   if(pathname==='/api/gate/weak'&&req.method==='GET')return response(res,200,gateWeakSnapshot(100));
+  if(pathname==='/api/gate/listing'&&req.method==='GET')return response(res,200,gateListingSnapshot(60));
   if(['/api/gate/weak/arm','/api/gate/weak/disarm','/api/gate/weak/flatten'].includes(pathname)&&req.method==='POST'){
    const body=await bodyJson(req);
    if(!gateWeakLive)return response(res,409,{error:'GATE_WEAK_UNAVAILABLE',message:'Gate.io 실계좌가 연결되어 있지 않습니다'});
