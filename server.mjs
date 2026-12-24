@@ -1704,7 +1704,7 @@ if(strategyEnabled){
      strategySourceAt=scan;
     }
     const marks=new Map(),rates=new Map();
-    if(strategyStream.openedAt)for(const [k,v] of strategyStream.marks)marks.set(k.replace(/_USDT$/,'USDT'),{mark:v.mark,at:v.at});
+    if(strategyStream.openedAt)for(const [k,v] of strategyStream.marks)marks.set(k.replace(/_USDT$/,'USDT'),{mark:v.mark,last:v.last,at:v.at});
     for(const s of new Set([...(strategyTrial?.watched()??[]),...(prepTrial?.watched()??[]),...(entryTrial?.watched()??[]),...(ladderTrial?.watched()??[]),...(growTrial?.watched()??[]),...(gridTrial?.watched()??[])]))rates.set(s,readAdds.market.rawContracts?.get(s)?.taker_fee_rate);
     const signals=latest.concat(source.signals.filter(x=>x.at>=now-300000));
     const log={...readAdds.state.addLog};

@@ -248,6 +248,14 @@ export function entryHTML(s,now){
  ${s.error||now-s.asOf>30000||s.stale.length?'<p class="gs-warn">진입 조건 비교 시세 또는 장부 갱신 확인 필요</p>':''}
  ${table(['가상 장부','손익','수익률','승률','최대 낙폭','종료','보유'],rows)}</section>`;
 }
+/** How the comparisons of today are filled since 2026-12-25, and folded what they showed before it, counted at the mark: rows [name, book], or only a count. */
+function fillNote(s,key,rows){
+ const c=s.costs,p=x=>n(x/100),o=s.old;
+ return `<div><small>체결은 표시가격이 아니라 실제로 거래된 가격으로 셉니다. 실계좌처럼 수수료(체결마다 ${n(c.fee*100)}%)와 주문이 밀리는 비용(진입 ${p(c.entry)}%, 추매 ${p(c.add)}%, 시장가 청산 ${p(c.exit)}%, 손절 ${p(c.stop)}%)도 뺍니다.</small></div>${o?
+ `<details class="paper-settings-fold" data-gs="old-${key}"><summary>예전 계산 기록 (${kst(o.startedAt)} ~ ${kst(o.endedAt)})</summary>
+ <div><small>남은 물량을 표시가격에 판 것으로 세어 실제보다 좋게 나온 기록입니다. 판정에는 쓰지 않습니다.</small></div>
+ ${Array.isArray(rows)?table(['방식','손익','승률','거래'],rows.map(([name,b])=>[name,money(b.netUSD,o.fx),b.trades?pct(100*b.wins/b.trades):'—',n(b.trades)+'건'])):`<div><small>끝난 거래는 ${n(rows)}건이었습니다.</small></div>`}</details>`:''}`;
+}
 /** 추매 금액 늘리기 비교 (Sung 2026-12-24): the real account's entries and coin limit; only the money of each step differs. */
 export function growHTML(s,now){
  if(!s)return '';
@@ -266,7 +274,7 @@ export function growHTML(s,now){
  ${table(['방식','단계마다 넣는 돈 (만 원, 80점대 롱 기준)'],Object.entries(s.profiles).map(([id,x])=>[name(id),steps(x)]))}
  <div><small>괄호 안 6번째 단계는 손절 자리와 거의 같은 곳이라 실제로는 거의 들어가지 않습니다.</small></div>
  <div><small>과거 4년 시험(같은 원금, 계산기 두 개의 범위): 지금 방식 −788만 ~ −612만 원, 1·2·4·9 −175만 ~ +145만 원, 1·1·2·3·4·5 −80만 ~ +86만 원. 지금보다 덜 잃지만 본전 근처라, 미리 정한 합격 기준은 채우지 못했습니다.</small></div>
- <div><small>비용은 실계좌에서 잰 값(수수료 ${n(s.costs.fee*100)}%, 진입 0.14%, 추매 ${n(s.costs.add/100)}%, 청산 ${n(s.costs.exit/100)}%, 손절 ${n(s.costs.stop/100)}%)입니다.</small></div></section>`;
+ ${fillNote(s,'grow',Object.entries(s.old?.books??{}).map(([id,b])=>[name(id),b]))}</section>`;
 }
 // 추매 횟수 × 최대 포지션 over 2023-01 to 2026-11, 9M KRW, 10,000 KRW (research/scalp_growing_adds.md).
 const GRID_PAST=[[-2776,-3192,-3212,-3388],[-668,-849,-815,-902],[-302,-342,-410,-540],[63,144,112,155],[35,48,-2,18],[-20,-4,-25,-15]];
@@ -289,7 +297,8 @@ export function gridHTML(s,now){
  <div><small>최대 10개는 계좌 돈이 먼저 다 차서 실제로는 5~9개까지 들어갑니다. 가장 좋은 칸은 운으로도 좋아 보일 수 있습니다. 그래서 손절을 ${n(R.stops)}번 이상 겪고도 이익이고, 비용이 0.1% 더 들어도 이익이고, 위아래와 옆 칸도 이익일 때만 합격입니다.</small></div>
  <details class="paper-settings-fold" data-gs="gridpast"><summary>과거 4년 계산 (같은 원금)</summary>
  ${fit(table(head,s.steps.map((u,a)=>row(u,a,GRID_PAST[a].map(x=>man(x*10000))))))}
- <div><small>2023년 1월부터 2026년 11월까지입니다. 추매 횟수가 결과를 크게 바꾸고, 최대 개수는 거의 바꾸지 않았습니다. 추매 3번부터는 본전 근처입니다. 더 엄격한 계산기에서는 최대 3개일 때 위에서부터 −2,879만, −1,001만, −528만, −175만, −72만, −95만 원으로 이익인 칸이 없었습니다.</small></div></details></section>`;
+ <div><small>2023년 1월부터 2026년 11월까지입니다. 추매 횟수가 결과를 크게 바꾸고, 최대 개수는 거의 바꾸지 않았습니다. 추매 3번부터는 본전 근처입니다. 더 엄격한 계산기에서는 최대 3개일 때 위에서부터 −2,879만, −1,001만, −528만, −175만, −72만, −95만 원으로 이익인 칸이 없었습니다.</small></div></details>
+ ${fillNote(s,'grid',s.old?.books.a3m3?.trades)}</section>`;
 }
 /** 단타 추매 단계 비교: the same signals, money and coin limit, only the steps of the ladder differ. Five columns of two lines each, so that
  * the whole table is on a phone (Sung 2026-12-24 "이건 뭐지": it was cut off, said too little, and its 손익비 was always empty). */
@@ -310,7 +319,7 @@ export function ladderHTML(s,now){
  ${judge}
  ${s.error||now-s.asOf>30000||s.stale.length?'<p class="gs-warn">추매 단계 비교 시세 또는 장부 갱신 확인 필요</p>':''}
  ${part('strict','실계좌와 같은 진입 (75점부터 + 4시간 횡보)')}${part('wide','75점부터 전부 (횡보 조건 없이, 거래를 빨리 모으는 용도)')}
- ${s.feeFrom?`<div><small>${kst(s.feeFrom)} KST부터 들어간 거래는 실계좌와 같은 수수료(체결마다 약 0.047%)와 익절 자리로 계산합니다. 그 전 거래의 수수료는 약 0.075%로 실제보다 높습니다.</small></div>`:''}</section>`;
+ ${fillNote(s,'ladder',Object.entries(s.old?.books??{}).map(([id,b])=>[`${s.profiles[id]?.group==='wide'?'75점부터 전부':'실계좌 조건'} ${esc(s.profiles[id]?.label)}`,b]))}</section>`;
 }
 function preparationHTML(s,now){
  if(!s)return '';

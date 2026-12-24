@@ -65,11 +65,13 @@ function settle(b,p,r,t){
  }
  b.closed.push(row);b.recent.unshift(row);if(b.recent.length>100)b.recent.pop();
 }
-function quote(p,m,t){
- const bar=Math.floor(t/BAR)*BAR,px=m.mark;
- const f=p.bar===bar?p.candle:{o:px,h:px,l:px};
- p.bar=bar;p.candle={o:f.o,h:Math.max(f.h,px),l:Math.min(f.l,px),c:px};
- return {t,o:px,h:px,l:px,c:px,sub:true,f:p.candle};
+const candle=(c,px)=>({o:c?.o??px,h:Math.max(c?.h??px,px),l:Math.min(c?.l??px,px),c:px});
+// real: with the last traded price (x) and the candle of those so far (fx), for books that fill at it (cfg.tradeFills).
+function quote(p,m,t,real){
+ const bar=Math.floor(t/BAR)*BAR,px=m.mark,next=p.bar!==bar;
+ p.bar=bar;p.candle=candle(next?null:p.candle,px);
+ if(real)p.traded=m.last>0?candle(next?null:p.traded,m.last):next?null:p.traded;
+ return {t,o:px,h:px,l:px,c:px,sub:true,f:p.candle,...(real&&m.last>0?{x:m.last,fx:p.traded}:{})};
 }
 // Only new protected comparison books use this overlay. A hard stop latches
 // through the KST day. The soft stop affects first entries only.
@@ -82,7 +84,7 @@ function protect(b,t,{pause=1,stop=2}={}){
 }
 function step(b,p,m,t,cfg,addLog,staleRisk=false){
  const inp=paperAddInputs(addLog,p.symbol,p.direction);
- const st=ladderReplayStepper(p.sig,[quote(p,m,t)],{...cfg,postCapBudgetMult:p.scale,fullMarginCapUSD:p.cap,
+ const st=ladderReplayStepper(p.sig,[quote(p,m,t,cfg.tradeFills)],{...cfg,postCapBudgetMult:p.scale,fullMarginCapUSD:p.cap,
   takerRate:p.rate,...(p.paid?{paidFeeRate:p.paid}:{}),openView:true,resume:p.snap,...(addLog?inp:{})});
  if(!st?.hasNext())throw Error('PAIR_REPLAY');
  const prev=p.snap?.margin??0;
@@ -108,10 +110,10 @@ function step(b,p,m,t,cfg,addLog,staleRisk=false){
  p.mark=m.mark;p.lastAt=m.at;p.planned=st.plannedMarginUSD;p.snap=st.snapshot();
  // Model execution cost on filled notional, never on the unfilled reserve
  // or a hypothetical exit on an open position. TP fills are limit fills.
- // cfg.costs {add, exit, stop} (추매 금액 늘리기 비교 only): the real account's measured costs instead of one figure for all.
- p.slip+=(p.snap.margin-prev)*st.lev*(prev?cfg.costs?.add??RULES.marketBps:(cfg.entryBps??RULES.entryBps))/10000;
+ // cfg.tradeFills (the comparisons of today): the measured costs are in the fill prices already.
+ if(!cfg.tradeFills)p.slip+=(p.snap.margin-prev)*st.lev*(prev?RULES.marketBps:(cfg.entryBps??RULES.entryBps))/10000;
  if(r){
-  if(r.reason!=='TP')p.slip+=m.mark*(p.snap.runner?.qty??p.snap.qty)*((isStop(r.reason)?cfg.costs?.stop:cfg.costs?.exit)??RULES.marketBps)/10000;
+  if(!cfg.tradeFills&&r.reason!=='TP')p.slip+=m.mark*(p.snap.runner?.qty??p.snap.qty)*RULES.marketBps/10000;
   settle(b,p,r,t);return false;
  }
  // finish() estimates an exit fee. Use it for the card only, after taking the snapshot.
@@ -144,8 +146,9 @@ function admit(b,id,sig,m,t,cfg,rate,atr,stale,paid=null){
  if(!(cap>(cfg.openLimits?eq*.01:1e-6)))return reject('MARGIN_CAP');
  const p={symbol:sig.symbol,direction:sig.direction,at:t,rate,...(paid?{paid}:{}),cap,scale:basis/replayCapitalUSD(cfg),
   n:b.open.filter(x=>!x.snap.runner).length+1,slip:0,
-  sig:{...sig,signalAt:sig.at,at:t,entry:m.mark,atr1hPct:atr}};
- if(!step(b,p,m,t,cfg,null))throw Error('PAIR_ENTRY');
+  sig:{...sig,signalAt:sig.at,at:t,entry:cfg.tradeFills?m.last:m.mark,atr1hPct:atr}};
+ if(!step(b,p,cfg.tradeFills?{...m,mark:m.last}:m,t,cfg,null))throw Error('PAIR_ENTRY');
+ p.mark=m.mark;
  return p;
 }
 function card(p){

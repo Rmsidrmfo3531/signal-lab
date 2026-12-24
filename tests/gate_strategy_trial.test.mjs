@@ -14,7 +14,7 @@ const sig=(i,direction='SHORT',barAt=T,movePct=6)=>({kind:'MOVE_REVERSAL',at:bar
  entered:true,symbol:names[i],score:{score:82},plan:{entry:100},direction,trend4h:direction==='LONG'?'up':'down',btcTrend4h:direction==='LONG'?'up':'down',
  evidence:{movePct,moveAtr:4,retracedPct:22,climaxVolumeRatio:6,rsiPeak:direction==='LONG'?20:80,rejection:'WICK',interval:'5m'}});
 const pack=(time,signals=[],price=100,extra={})=>({now:time,config,signals,capitalKRW:10000000,fx:1250,
- rates:new Map(names.map(s=>[s,.0005])),marks:new Map(names.map((s,i)=>[s,{at:time,mark:typeof price==='function'?price(i):price}])),addLog:{},...extra});
+ rates:new Map(names.map(s=>[s,.0005])),marks:new Map(names.map((s,i)=>{const p=typeof price==='function'?price(i):price;return [s,{at:time,mark:p,last:p}]})),addLog:{},...extra});
 function make(directory){
  const pair=new GateStrategyTrial({directory});pair.tick(pack(T));return pair;
 }
@@ -313,18 +313,40 @@ test('ladder verdict: the rules fixed beforehand',async()=>{
  const lose=b(500,700,-8,-200,60);assert.equal(ladderVerdict(make({'strict-4246':lose,'strict-235':lose,'strict-135':lose})).state,'ALL_LOSING');
  assert.equal(LADDER_RULES.strict.trades,60);assert.ok(Object.isFrozen(LADDER_RULES)&&Object.isFrozen(LADDER_RULES.strict));
 });
-test('ladder comparison: a file from before the run-long counts gets them from its trades',t=>{
- const directory=temp(t),a=new GateStrategyTrial({directory,ladder:true});a.tick(pack(T));a.tick(pack(T+5000,[{...sig(2,'LONG'),evidence:undefined,score:{score:82,breakdown:{rsiExtreme:0}},trend4h:'range',withTrend:null}]));
- const file=path.join(directory,'gate-ladder-trial.json'),saved=JSON.parse(fs.readFileSync(file,'utf8'));
- for(const x of Object.values(saved.books)){assert.deepEqual([x.deep,x.worst,x.best],[0,0,0]);delete x.deep;delete x.worst;delete x.best}
- fs.writeFileSync(file,JSON.stringify(saved));
- const s=new GateStrategyTrial({directory,ladder:true}).status();assert.equal(s.books['strict-4246'].deep,0);assert.equal(s.verdict.state,'WAIT');
- saved.books['wide-235'].trades=saved.books['wide-235'].entries=1;fs.writeFileSync(file,JSON.stringify(saved));assert.throws(()=>new GateStrategyTrial({directory,ladder:true}),/LADDER_COUNTS/);
- const main=make(directory);main.tick(pack(T+5000));
- assert.match(strategyHTML({...main.status(),ladder:s},T+6000),/판정까지 \(모두 채우거나 60일\): 실계좌 조건 0\/60건/);
- const cleanOnly=strategyHTML({enabled:true,ready:true,legacyRetired:true,stream:'LIVE',ladder:s,entry:null,seven:null,preparation:null},T+6000);
- assert.match(cleanOnly,/단타 추매 단계 비교/);
- assert.doesNotMatch(cleanOnly,/A · 간격과 숏 조건|7개 가상 전략/);
+test('the comparisons of today: a file filled at the mark is put away, shown folded, and the comparison starts again (2026-12-25)',t=>{
+ const directory=temp(t),long={...sig(2,'LONG'),evidence:undefined,score:{score:82,breakdown:{rsiExtreme:0}},trend4h:'range',withTrend:null},at=f=>path.join(directory,f),read=f=>JSON.parse(fs.readFileSync(at(f),'utf8'));
+ for(const [kind,file,id] of [['ladder','gate-ladder-trial','wide-235'],['grow','gate-grow-trial','now'],['grid','gate-grid-trial','a3m3']]){
+  let a=new GateStrategyTrial({directory,[kind]:true});a.tick(pack(T));a.tick(pack(T+5000,[long]));assert.equal(read(file+'.json').fills,'last');assert.equal(a.status().old,undefined,'a new one has nothing before it');
+  // As the server's file is now: other rules, no `fills`, 12 closed trades.
+  const old=read(file+'.json');delete old.fills;old.rules='{}';const b=old.books[id];Object.assign(b,{trades:12,wins:11,balance:old.capital+80,open:[]});fs.writeFileSync(at(file+'.json'),JSON.stringify(old));
+  a=new GateStrategyTrial({directory,[kind]:true});assert.equal(a.status().ready,false);assert.deepEqual(read(file+'-mark.json'),old,'kept as it was');assert.equal(fs.existsSync(at(file+'.json')),false);
+  a.tick(pack(T+BAR+5000));let s=a.status();assert.equal(s.startedAt,T+BAR+5000);assert.equal((s.books??s.cells)[id].trades,0);
+  assert.deepEqual([s.old.startedAt,s.old.endedAt,s.old.books[id].trades,s.old.books[id].wins,Math.round(s.old.books[id].netUSD)],[T,T+5000,12,11,80]);
+  const html=strategyHTML({enabled:true,ready:true,legacyRetired:true,stream:'LIVE',[kind]:s},T+BAR+6000);
+  assert.match(html,/체결은 표시가격이 아니라 실제로 거래된 가격으로 셉니다\. 실계좌처럼 수수료\(체결마다 0\.047%\)와 주문이 밀리는 비용\(진입 0\.14%, 추매 0\.05%, 시장가 청산 0\.12%, 손절 0\.25%\)도 뺍니다/);
+  assert.match(html,/예전 계산 기록 \(12-19 13:00 ~ 12-19 13:00\)[\s\S]*실제보다 좋게 나온 기록입니다\. 판정에는 쓰지 않습니다/);assert.match(html,kind==='grid'?/끝난 거래는 12건이었습니다/:/91\.67%<\/td><td>12건/);
+  // A restart goes on, and still knows what was before. A second file of the old kind (a server put back for a while) is put away under a name of its own.
+  a=new GateStrategyTrial({directory,[kind]:true});assert.deepEqual(JSON.parse(JSON.stringify(a.status())),JSON.parse(JSON.stringify(s)));
+  fs.writeFileSync(at(file+'.json'),JSON.stringify({...old,startedAt:T+1}));a=new GateStrategyTrial({directory,[kind]:true});assert.equal(read(file+'-mark2.json').startedAt,T+1);assert.equal(a.status().old.startedAt,T);
+ }
+ // The retired ones are not touched.
+ const x=new GateStrategyTrial({directory,entry:true});x.tick(pack(T));assert.equal(read('gate-entry-trial.json').fills,undefined);assert.equal(new GateStrategyTrial({directory,entry:true}).status().startedAt,T);
+});
+
+test('the comparisons of today: filled at the last traded price; the mark decides the adds and the stop',()=>{
+ const both=(m,x)=>({marks:new Map(names.map(s=>[s,{at:0,mark:m,last:x}]))}),at=(t,m,x,signals=[])=>{const p=pack(t,signals);for(const v of p.marks.values())Object.assign(v,both(m,x).marks.get(names[0]),{at:t});return p};
+ const near=(x,y,e=1e-6)=>assert.ok(Math.abs(x-y)<=e,`${x} / ${y}`),fee=.00047,go=(...ticks)=>{const a=new GateStrategyTrial({ladder:true});a.tick(pack(T));let t=T+5000;for(const [m,x] of ticks){a.tick(at(t,m,x,t===T+5000?[flatLong(0)]:[]));t+=5000}return a.state.books['strict-4246']};
+ // In at the last price and 0.14 %, whatever the mark. No take profit while nobody trades there.
+ let b=go([101,100]),p=b.open[0];near(p.snap.avg,100.14);assert.equal(p.mark,101);const e=100.14,tp=p.target,lv=p.next,q=p.snap.qty;assert.ok(tp>101&&lv<98);
+ b=go([101,100],[tp+3,100.5],[tp+3,100.6]);assert.equal(b.open.length,1);assert.equal(b.open[0].snap.runner,null);
+ // The take profit where it is traded, the rest sold 0.12 % under the last price once it is 0.3 % back.
+ b=go([101,100],[tp-.1,tp+.1],[tp+.1,tp-.25]);const out=(tp-.25)*(1-.0012);assert.equal(b.recent[0].reason,'RUNNER_TRAIL');near(b.recent[0].net,.2*q*(tp-e)+.8*q*(out-e)-fee*q*(e+.2*tp+.8*out),1e-3);
+ // An add when the mark is there, at the last price and 0.05 %.
+ b=go([101,100],[lv+.01,lv-1]);assert.equal(b.open[0].snap.filled,1);b=go([101,100],[lv-.01,lv-1]);p=b.open[0];assert.equal(p.snap.filled,2);near(p.snap.lastFill,(lv-1)*1.0005);
+ // The stop when the mark is there, 0.25 % under the last price.
+ b=go([101,100],[98,60]);assert.equal(b.stops,0);b=go([101,100],[92,87]);assert.equal(b.stops,1);const m=87*(1-.0025);near(b.recent[0].net,q*(m-e)-fee*q*(e+m),1e-3);
+ // Nothing is entered without a traded price.
+ const a=new GateStrategyTrial({ladder:true});a.tick(pack(T));a.tick(at(T+5000,100,null,[flatLong(0)]));assert.equal(a.state.pending.length,1);assert.equal(a.state.books['strict-4246'].open.length,0);a.tick(at(T+10000,100,100));assert.equal(a.state.books['strict-4246'].open.length,1);
 });
 
 const flatLong=(i,score=82)=>({...sig(i,'LONG'),evidence:undefined,score:{score,breakdown:{rsiExtreme:0}},trend4h:'range',withTrend:null});
@@ -340,39 +362,39 @@ test('추매 금액 늘리기: the real entries and one coin limit, a small firs
  near(first('grow4')/first('now'),.25,1e-3);near(first('grow6')/first('now'),.25,1e-3);
  assert.deepEqual(ids.map(id=>open(id).steps),[4,4,6]);
  for(const id of ids)near(open(id).planned/open('now').planned,1,.01);
- // One spacing down: every book adds at the same price, and the add costs 6 bp of what it buys (the comparison above: 3 bp).
- const next=s.books.now.positions[0].nextAddPrice,slip=Object.fromEntries(ids.map(id=>[id,open(id).slip])),before=Object.fromEntries(ids.map(id=>[id,first(id)]));
+ // One spacing down: every book adds at the same price, 0.05 % worse than the last one traded.
+ const next=s.books.now.positions[0].nextAddPrice,before=Object.fromEntries(ids.map(id=>[id,first(id)]));
  for(const id of ids)near(s.books[id].positions[0].nextAddPrice,next);
  a.tick(pack(T+10000,[],i=>i?100:next*.9999));s=a.status();
  for(const [id,k] of [['now',2/4],['grow4',2],['grow6',1]]){
-  const p=open(id);assert.equal(p.snap.filled,2,id);near(p.snap.margin/before[id],1+k,1e-6);near(p.slip-slip[id],before[id]*k*p.sig.leverage*6/10000,1e-9);
+  const p=open(id);assert.equal(p.snap.filled,2,id);near(p.snap.margin/before[id],1+k,1e-6);near(p.snap.lastFill,next*.9999*1.0005);near(p.snap.avg,(1+k)/(1/100.14+k/p.snap.lastFill));
  }
- // The stop: 35 bp worse, counted, and the money that trade had in it kept.
+ // The stop: 25 bp worse, counted, and the money that trade had in it kept.
  const was=ids.map(id=>open(id));
  a.tick(pack(T+15000,[],i=>i?100:80));s=a.status();
  for(const [i,id] of ids.entries()){
   const b=a.state.books[id],p=was[i];assert.equal(b.open.length,0,id);assert.equal(b.stops,1);assert.equal(b.trades,1);assert.ok(b.worst<0);
-  assert.ok(['FINAL_LINE','EMERGENCY_ROE_STOP'].includes(b.recent[0].reason));near(b.slip,p.slip+80*p.snap.qty*35/10000,1e-9);
+  assert.ok(['FINAL_LINE','EMERGENCY_ROE_STOP'].includes(b.recent[0].reason));assert.equal(b.slip,0,'in the prices');const out=80*(1-.0025);near(-b.recent[0].net,(p.snap.avg-out)*p.snap.qty+p.snap.feeUSD+out*p.snap.qty*.00047,1e-3);
   near(b.used,p.snap.margin,1e-9);near(s.books[id].avgMarginUSD,b.used);
   // The fee the real account pays (0.047 %), not the contract list's (0.05 % here).
-  assert.deepEqual([p.rate,p.paid],[.0006,.00047]);near(b.fees,p.snap.feeUSD+80*p.snap.qty*.00047,1e-4);
+  assert.deepEqual([p.rate,p.paid],[.0006,.00047]);near(b.fees,p.snap.feeUSD+out*p.snap.qty*.00047,1e-4);
  }
  assert.ok(fs.existsSync(path.join(directory,'gate-grow-trial.json')));const plain=x=>JSON.parse(JSON.stringify(x));
  assert.deepEqual(plain(new GateStrategyTrial({directory,grow:true}).status()),plain(s));
  // Its file cannot be read with other rules, and nothing of the comparison above moved.
  const file=path.join(directory,'gate-grow-trial.json'),saved=JSON.parse(fs.readFileSync(file,'utf8'));saved.configs.grow4.costs.stop=3;
- fs.writeFileSync(file,JSON.stringify(saved));assert.throws(()=>new GateStrategyTrial({directory,grow:true}),/GROW_RULES/);
+ fs.writeFileSync(file,JSON.stringify(saved));assert.throws(()=>new GateStrategyTrial({directory,grow:true}),/FILL_RULES/);
  const html=strategyHTML({enabled:true,ready:true,legacyRetired:true,stream:'LIVE',grow:s},T+16000);
  assert.match(html,/추매 금액 늘리기 비교 · 가상/);assert.match(html,/지금 방식 4·2·4·6[\s\S]*늘리기 1·2·4·9[\s\S]*늘리기 1·1·2·3·4·5/);
  assert.match(html,/36 → 18 → 36 → 54/);assert.match(html,/9 → 18 → 36 → 81/);assert.match(html,/9 → 9 → 18 → 27 → 36 → \(45\)/);
  assert.match(html,/거래 1\/200건 · 지금 방식의 손절 1\/5번 · 0\/30일 \(늦어도 120일\)/);assert.match(html,/실제 주문은 없습니다/);
 });
-test('추매 금액 늘리기: the costs of the older comparisons are as before',()=>{
- const a=new GateStrategyTrial({ladder:true});a.tick(pack(T));a.tick(pack(T+5000,[flatLong(0)]));
- const p=a.state.books['strict-4246'].open[0],m=p.snap.margin,slip=p.slip;
- a.tick(pack(T+10000,[],i=>i?100:a.status().books['strict-4246'].positions[0].nextAddPrice*.9999));
- const q=a.state.books['strict-4246'].open[0];assert.equal(q.snap.filled,2);
- assert.ok(Math.abs(q.slip-slip-(q.snap.margin-m)*q.sig.leverage*3/10000)<1e-9);assert.equal(a.state.books['strict-4246'].used,undefined);
+test('the retired comparisons fill as before: at the mark, their costs apart from the price',()=>{
+ const a=new GateStrategyTrial({entry:true});a.tick(pack(T));const off=p=>{for(const v of p.marks.values())v.last=50;return p};a.tick(off(pack(T+5000,[flatLong(0)])));
+ const p=a.state.books.strict.open[0],m=p.snap.margin,slip=p.slip;assert.equal(p.snap.avg,100);assert.ok(Math.abs(slip-m*p.sig.leverage*14/10000)<1e-9);assert.equal('traded' in p,false);
+ const next=a.status().books.strict.positions[0].nextAddPrice*.9999;a.tick(off(pack(T+10000,[],i=>i?100:next)));
+ const q=a.state.books.strict.open[0];assert.equal(q.snap.filled,2);assert.equal(q.snap.lastFill,next);
+ assert.ok(Math.abs(q.slip-slip-(q.snap.margin-m)*q.sig.leverage*3/10000)<1e-9);assert.equal(a.state.books.strict.used,undefined);
 });
 test('추매 금액 늘리기: it starts only from the real account\'s configuration',()=>{
  const a=new GateStrategyTrial({grow:true});a.tick({...pack(T),config:{...config,mode:'OFF'}});assert.equal(a.status().ready,false);
@@ -382,7 +404,7 @@ test('추매 금액 늘리기: a close on time costs 12 bp, a take profit nothin
  const a=new GateStrategyTrial({grow:true});a.tick(pack(T));a.tick(pack(T+5000,[flatLong(0)]));
  const was=Object.fromEntries(a.ids.map(id=>[id,a.state.books[id].open[0]]));
  a.tick(pack(T+6*3600000+10000));
- for(const id of a.ids){const b=a.state.books[id];assert.equal(b.recent[0].reason,'MAX_HOLD');assert.ok(Math.abs(b.slip-was[id].slip-100*was[id].snap.qty*12/10000)<1e-9);assert.equal(b.stops,0)}
+ const out=100*(1-.0012);for(const id of a.ids){const b=a.state.books[id],p=was[id].snap;assert.equal(b.recent[0].reason,'MAX_HOLD');assert.ok(Math.abs(b.recent[0].net-(out-p.avg)*p.qty+p.feeUSD+out*p.qty*.00047+b.funding)<1e-3);assert.equal(b.stops,0)}
 });
 test('추매 금액 늘리기: judged once, by the rules fixed beforehand',async t=>{
  const D=86400000,b=(profit,loss,best=20,mdd=-6,trades=220,stops=6)=>({profit,loss,best,mdd,trades,stops,wins:200});
