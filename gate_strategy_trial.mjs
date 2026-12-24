@@ -5,7 +5,7 @@ import path from 'node:path';
 import {ladderReplayConfig,prepareReplaySignal,atr1hFromBars} from './daily_backtest.mjs';
 import {paperLedger as ledger} from './gate_slot_pair.mjs';
 import {atrPct} from './scalp_ladder.mjs';
-import {hourlyCap,ENTRY_PROFILES,LADDER_PROFILES,GROW_PROFILES,GROW_COSTS,SEVEN_PROFILES,preparationCases,TRIAL_VARIANTS,TRIAL_CAPITAL_KRW,TRIAL_ENTRY_BPS} from './gate_strategy_variants.mjs';
+import {hourlyCap,ENTRY_PROFILES,LADDER_PROFILES,GROW_PROFILES,GROW_COSTS,REAL_FEE,SEVEN_PROFILES,preparationCases,TRIAL_VARIANTS,TRIAL_CAPITAL_KRW,TRIAL_ENTRY_BPS} from './gate_strategy_variants.mjs';
 
 export const TRIAL_FILE='gate-strategy-trial.json';
 const BAR=300000,DAY=86400000,VERSION=1;
@@ -203,7 +203,9 @@ function advance(s,{now:t,signals=[],rates=new Map(),marks=new Map(),bars=new Ma
    if(profiles[id].drift&&drift>profiles[id].drift+1e-8){
     ledger.count(b.rejected,'ENTRY_DRIFT');continue;
    }
-   const p=ledger.admit(b,'base',sig,m,t,s.configs[id],profiles[id].costs?.fee??rate,Number.isFinite(atr)?atr:null,b.open.some(p=>stale.has(p.symbol)));
+   // The two running ladder comparisons pay what the real account pays and take profit where it does.
+   const real=profiles===GROW_PROFILES||profiles===LADDER_PROFILES;
+   const p=ledger.admit(b,'base',sig,m,t,s.configs[id],real?REAL_FEE.plan:rate,Number.isFinite(atr)?atr:null,b.open.some(p=>stale.has(p.symbol)),real?REAL_FEE.paid:null);
    if(!p)continue;
    if(seven){
     p.entryAudit={signalAt:e.at,barAt:sig.barAt,signalClose:sig.driftReference,quote:m.mark,quoteAt:q.sourceTime,
@@ -247,6 +249,7 @@ export class GateStrategyTrial{
   }
   const s=prev?structuredClone(prev):start(now,fx,config,this.profiles);
   if(!s)return;
+  if(this.profiles===LADDER_PROFILES)s.feeFrom??=now; // entries before it paid the contract list's fee (2026-12-24)
   advance(s,input,this.profiles);verify(s,this.profiles);
   // Judged once: the first answer the rules give is kept, whatever the books do afterwards.
   if(this.#due(s,now)){const v=growVerdict(s);s.judged={at:now,...v,books:Object.fromEntries(this.ids.map(k=>{const b=s.books[k];return [k,{trades:b.trades,wins:b.wins,stops:b.stops,net:b.profit-b.loss,mddPct:b.mdd}]}))};}
@@ -294,7 +297,7 @@ export class GateStrategyTrial{
    books[id]={...stats,positions:b.open.map(describe),passed:b.passed,winPct:b.trades?100*b.wins/b.trades:null,
     ...(b.deep===undefined?{}:{deep:b.deep,worstUSD:b.worst,bestUSD:b.best}),...(b.used===undefined?{}:{avgMarginUSD:b.trades?b.used/b.trades:null}),lossDays:closedDays.filter(d=>d.net<0).length,days:closedDays.length,recent:b.recent.slice(0,15)};
   }
-  return {enabled:true,ready:true,startedAt:s.startedAt,asOf:s.asOf,capitalKRW:TRIAL_CAPITAL_KRW,capitalUSD:s.capital,
+  return {enabled:true,ready:true,startedAt:s.startedAt,...(s.feeFrom>s.startedAt?{feeFrom:s.feeFrom}:{}),asOf:s.asOf,capitalKRW:TRIAL_CAPITAL_KRW,capitalUSD:s.capital,
    fx:s.fx,signals:s.signals,waiting:s.pending.length,expired:s.expired,stale:s.stale,entryBps:TRIAL_ENTRY_BPS,
    profiles:this.profiles,books,...(this.profiles===LADDER_PROFILES?{verdict:ladderVerdict(s),rules:LADDER_RULES}:{}),
    ...(this.profiles===GROW_PROFILES?{verdict:s.judged??growVerdict(s),rules:GROW_RULES,costs:GROW_COSTS,

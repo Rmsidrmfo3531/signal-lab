@@ -83,7 +83,7 @@ function protect(b,t,{pause=1,stop=2}={}){
 function step(b,p,m,t,cfg,addLog,staleRisk=false){
  const inp=paperAddInputs(addLog,p.symbol,p.direction);
  const st=ladderReplayStepper(p.sig,[quote(p,m,t)],{...cfg,postCapBudgetMult:p.scale,fullMarginCapUSD:p.cap,
-  takerRate:p.rate,openView:true,resume:p.snap,...(addLog?inp:{})});
+  takerRate:p.rate,...(p.paid?{paidFeeRate:p.paid}:{}),openView:true,resume:p.snap,...(addLog?inp:{})});
  if(!st?.hasNext())throw Error('PAIR_REPLAY');
  const prev=p.snap?.margin??0;
  const r=st.step(({step})=>{
@@ -119,7 +119,8 @@ function step(b,p,m,t,cfg,addLog,staleRisk=false){
  p.spacing=v.spacingPct;p.next=v.nextAddPrice;p.target=v.tpPrice;p.deadline=v.holdCapAt;p.steps=v.stepsPlanned;
  return true;
 }
-function admit(b,id,sig,m,t,cfg,rate,atr,stale){
+// rate: the fee the take profit is planned with; paid: what a fill costs when that is another one (the real account's, REAL_FEE).
+function admit(b,id,sig,m,t,cfg,rate,atr,stale,paid=null){
  const reject=k=>{count(b.rejected,k);return null};
  const d=cfg.trialLimits?.protect?protect(b,t,cfg.trialLimits):update(b,t);
  if(d.paused&&!d.stopped)return reject('DAILY_EQUITY_PAUSE');
@@ -137,10 +138,10 @@ function admit(b,id,sig,m,t,cfg,rate,atr,stale){
  const room=available*total/100-reserve(b);
  // Count the opening taker fee and entry cost in the equity used for the caps.
  const share=cfg.steps[0]/cfg.steps.reduce((a,b)=>a+b,0);
- const drag=share*sig.leverage*(rate+(cfg.entryBps??RULES.entryBps)/10000);
+ const drag=share*sig.leverage*((paid??rate)+(cfg.entryBps??RULES.entryBps)/10000);
  const cap=Math.min(room/(1+drag*total/100),eq*coin/(100+drag*coin),basis*coin/100);
  if(!(cap>1e-6))return reject('MARGIN_CAP');
- const p={symbol:sig.symbol,direction:sig.direction,at:t,rate,cap,scale:basis/replayCapitalUSD(cfg),
+ const p={symbol:sig.symbol,direction:sig.direction,at:t,rate,...(paid?{paid}:{}),cap,scale:basis/replayCapitalUSD(cfg),
   n:b.open.filter(x=>!x.snap.runner).length+1,slip:0,
   sig:{...sig,signalAt:sig.at,at:t,entry:m.mark,atr1hPct:atr}};
  if(!step(b,p,m,t,cfg,null))throw Error('PAIR_ENTRY');

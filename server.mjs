@@ -1528,6 +1528,7 @@ if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
   combo:process.env.GATE_PAPER_COMBO==='live'?null:(process.env.GATE_PAPER_COMBO||GATE_PAPER_COMBO_DEFAULT),
   // Live's add rules on the paper only (Sung 2026-12-16 "둘 다 지금 하고"): 4H·1D·whale zone adds and the CVD add delay,
   // read live from Gate like the real account. GATE_PAPER_LIVE_ADDS=off keeps the plain fixed-step adds.
+  realFee:true, // 수수료 (2026-12-24): what the real account pays (REAL_FEE), for the paper entries from the first run with it
   addInputs:process.env.GATE_PAPER_LIVE_ADDS==='off'?null:{zoneCandles:(s,i,l)=>venueQuotes.clients.GATEIO.klines(s,i,l),
    orderflow:s=>fetchOrderflow(s,{interval:'5m',budget:publicReadBudget}),whaleZones:(s,o)=>scalpWhaleZones(s,o)},
   notifySummary:gatePaperTelegramOn?text=>(sendPaperSummaryTelegram||sendTradeTelegram)(text):null});

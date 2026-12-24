@@ -503,7 +503,9 @@ export function ladderReplayStepper(sig,bars,opts={}){
  let zoneAdds=0;
  if(ZA)steps=[...steps];
  const unitM=budget/(baseSteps.reduce((a,b)=>a+b,0)||1);
- const fee=cfg.takerRate,line=cfg.finalLineRoePct/100/lev;
+ // cfg.paidFeeRate (Gate 가상 and its comparisons only, unset everywhere else): what the account really pays a fill, less than the rate
+ // the take profit and the breakeven stop are planned with (cfg.takerRate, the executor's SCALP_EXEC_COSTS).
+ const plan=cfg.takerRate,fee=pos(cfg.paidFeeRate)??plan,line=cfg.finalLineRoePct/100/lev;
  // The line once every step is filled: the executor's #ladderFinalLine (−line % ROE on the average and the position margin,
  // LADDER_FINAL_LINE); before that the same check is EMERGENCY_ROE_STOP at finalLineRoePct. Alternatives move only the former.
  const fullLinePct=pos(cfg.fullStepFinalLineRoePct),fullLine=fullLinePct?fullLinePct/100/lev:line;
@@ -610,14 +612,14 @@ export function ladderReplayStepper(sig,bars,opts={}){
    const px=dir*(b.o-fl)<=0?b.o:fl;
    return row(filled>=steps.length?'FINAL_LINE':'EMERGENCY_ROE_STOP',px,b.t,qty);
   }
-  const tp=ladderTpPrice({direction:sig.direction,avg,takerRate:fee,tpNetPct:cfg.tpNetPct,reservePct:cfg.reservePct});
+  const tp=ladderTpPrice({direction:sig.direction,avg,takerRate:plan,tpNetPct:cfg.tpNetPct,reservePct:cfg.reservePct});
   const hit=addedThisBar?dir*(b.c-tp)>=0:dir*(fav-tp)>=0;
   if(!hit)return null;
   const pp=Number(cfg.partialPct)||0;
   if(cfg.partialTrail&&pp>0&&pp<100){
    const q1=qty*pp/100;
    realized+=dir*(tp-avg)*q1;feeUSD+=tp*q1*fee;
-   const be=avg*(1+dir*(2*fee+cfg.reservePct));
+   const be=avg*(1+dir*(2*plan+cfg.reservePct));
    // partialNet: what the partial take made after its own entry + exit fees (the executor's scalpPartialSplit); on the row
    // as partialNetUSD for Gate 가상 only (opts.openView), so every other replay row stays as it was.
    runner={qty:qty-q1,be,peak:addedThisBar?b.c:fav,at:b.t,partialNet:dir*(tp-avg)*q1-(avg+tp)*q1*fee};
@@ -646,7 +648,7 @@ export function ladderReplayStepper(sig,bars,opts={}){
   const full=filled>=steps.length,lp=full?fullLine:line,mark=last?last.c:entry;
   return {firstEntry:entry,avg,lastFill,qty:q,mark,markAt:last?(last.sub?last.t:last.t+BAR_MS):null,filled,stepsPlanned:steps.length,
    marginUSD:runner?margin*q/qty:margin,unrealizedUSD:dir*(mark-avg)*q,realizedUSD:realized-feeUSD-fundingUSD,
-   tpPrice:runner?null:ladderTpPrice({direction:sig.direction,avg,takerRate:fee,tpNetPct:cfg.tpNetPct,reservePct:cfg.reservePct}),tpNetPct:cfg.tpNetPct,
+   tpPrice:runner?null:ladderTpPrice({direction:sig.direction,avg,takerRate:plan,tpNetPct:cfg.tpNetPct,reservePct:cfg.reservePct}),tpNetPct:cfg.tpNetPct,
    nextAddPrice:!runner&&!stopped&&filled<steps.length?nextView().price:null,spacingPct:sp.pct,
    ...(ZA&&!runner&&!stopped&&filled<steps.length&&nextView().zone?{nextAddZone:nextView().zone}:{}),...(ZA?{zoneAdds}:{}),
    linePrice:runner?null:avg*(1-dir*lp),lineRoePct:full?(fullLinePct||cfg.finalLineRoePct):cfg.finalLineRoePct,
@@ -666,7 +668,7 @@ export function ladderReplayStepper(sig,bars,opts={}){
  // Everything a resume (opts.resume) needs to go on from the last replayed bar (Gate 가상's checkpoint).
  const snapshot=()=>({qty,avg,lastFill,filled,margin,feeUSD,fundingUSD,realized,delays,runner:runner?{...runner}:null,stopped:stopped?{...stopped}:null,
   fills:fills.map(f=>({...f})),delayUntil,heldLow:heldLow?{...heldLow}:null,trailPct,...(ZA?{units:[...steps],zoneAdds}:{}),lastT:last?last.t:at-1,lastC:last?last.c:entry,lastSub:Boolean(last?.sub)});
- return {sig,cfg,dir,at,lev,budget,unitM,steps,fee,plannedMarginUSD:unitM*steps.reduce((a,b)=>a+b,0),
+ return {sig,cfg,dir,at,lev,budget,unitM,steps,fee,plan,plannedMarginUSD:unitM*steps.reduce((a,b)=>a+b,0),
   linePct:cfg.finalLineRoePct,fullLinePct:fullLinePct||cfg.finalLineRoePct,
   hasNext:()=>bars!==null&&i<bars.length,nextT:()=>bars!==null&&i<bars.length?bars[i].t:null,step,finish,state,snapshot,initial:state(),
   fillTimes:()=>fills.map(f=>f.t),runnerAt:()=>runner?.at??null,
@@ -800,7 +802,7 @@ const rowKey=r=>`${r.symbol}|${r.direction}|${r.at}`;
 export function ladderWorstLossUSD(st,s=null){
  if(!st||s?.runner)return 0;
  const stopped=Boolean(s?.stopped);
- return ladderReserve({totalMarginUSD:stopped?s.margin:st.plannedMarginUSD,leverage:st.lev,finalLineRoePct:stopped?st.linePct:st.fullLinePct,takerRate:st.fee,reservePct:Number(st.cfg?.reservePct)||0}).riskUSD;
+ return ladderReserve({totalMarginUSD:stopped?s.margin:st.plannedMarginUSD,leverage:st.lev,finalLineRoePct:stopped?st.linePct:st.fullLinePct,takerRate:st.plan??st.fee,reservePct:Number(st.cfg?.reservePct)||0}).riskUSD;
 }
 const unrealOf=(st,s)=>st.dir*(s.close-s.avg)*s.qty;
 const mtmOf=(st,s)=>s.realized-s.feeUSD-s.fundingUSD+st.dir*(s.close-s.avg)*s.qty;

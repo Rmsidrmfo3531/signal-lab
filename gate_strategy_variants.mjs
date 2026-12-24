@@ -26,9 +26,13 @@ export const LADDER_PROFILES=Object.freeze(Object.fromEntries([['strict',true],[
  * the comparison above goes on undisturbed. `costs`: what the real account pays, the taker fee (the contract list says 0.075 %, which the
  * other paper books use) and, beyond it, each kind of fill in bp of the notional. The sixth step of grow6 lies about where the stop does
  * (scalp_ladder.mjs caps the spacing for four steps): one trade in two thousand fills it. */
-export const GROW_COSTS=Object.freeze({fee:.00047,add:6,exit:12,stop:35});
+export const GROW_COSTS=Object.freeze({fee:.00047,add:6,exit:12,stop:35}); // fee: REAL_FEE.paid
 export const GROW_PROFILES=Object.freeze(Object.fromEntries(Object.entries({now:[4,2,4,6],grow4:[1,2,4,9],grow6:[1,1,2,3,4,5]}).map(([id,steps])=>[id,
  {...TRIAL_VARIANTS.live,label:steps.join('·'),from75:true,flat:true,steps,costs:GROW_COSTS}])));
+/** The real account's Gate fees (its 100 trades to 2026-12-23: taker 0.05 %, maker 0.02 %; 0.047 % a fill on a trade that sells a fifth by
+ * limit, 0.042-0.044 % over all of its fills): `paid` for every fill of the paper books, `plan` the rate the executor sets its take profit and breakeven stop with. The contract
+ * list the books read before says 0.075 %. */
+export const REAL_FEE=Object.freeze({plan:.0006,paid:.00047});
 export const TRIAL_CAPITAL_KRW=9_000_000;
 export const TRIAL_ENTRY_BPS=14;
 export function trialCases(){
