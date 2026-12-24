@@ -17,10 +17,10 @@ function live({direction='LONG',size=1000,hedge=true,minNotional=0}={}){
   async positions(){return venue.amt>0?[{symbol:'CLO-USDT',positionSide:hedge?direction:'BOTH',positionAmt:String(hedge?venue.amt:dir*venue.amt),avgPrice:String(venue.avg),markPrice:String(venue.mark)}]:[]},
   async openOrders(){return orders.filter(r=>r.status==='NEW').map(r=>({...r}))},
   async placeOrder(o){
-   placed.push(o);const market=o.type==='MARKET',r={orderId:'o'+placed.length,clientOrderId:o.clientOrderId,symbol:o.symbol,type:o.type,status:market?'FILLED':'NEW',executedQty:market?String(o.quantity):'0',avgPrice:String(market?venue.last:o.price??0),price:o.price,quantity:o.quantity};
+   placed.push(o);const market=o.type==='MARKET',all=Number(o.quantity??venue.amt),r={orderId:'o'+placed.length,clientOrderId:o.clientOrderId,symbol:o.symbol,type:o.type,status:market?'FILLED':'NEW',executedQty:market?String(all):'0',avgPrice:String(market?venue.last:o.price??0),price:o.price,quantity:o.quantity};
    const f=o.type==='LIMIT'?fault.place:null;if(f)fault.place=null;
    if(f==='canceled')return {...r,status:'CANCELED'};if(f==='refused')throw Object.assign(Error('refused'),{code:'HTTP_400'});if(f==='never')throw lost();
-   orders.push(r);if(market)venue.amt-=Number(o.quantity);if(f==='lost')throw lost();return {...r};
+   orders.push(r);if(market)venue.amt-=all;if(f==='lost')throw lost();return {...r};
   },
   async getOrder(_,q){if(fault.get>0){fault.get--;throw lost()}if(fault.deaf&&q.clientOrderId===fault.deaf)throw lost();const r=find(q);if(!r)throw absent();return fault.stale?.(r)??{...r}},
   async cancelOrder(_,orderId,o={}){if(fault.cancel>0){fault.cancel--;throw lost()}if(fault.deaf&&o.clientOrderId===fault.deaf)throw lost();const r=find({orderId,...o});if(!r)throw absent();if(r.status==='NEW')r.status='CANCELED';return {...r}},
@@ -57,8 +57,36 @@ test('somebody else closed a part: no more adds once the order says that it was 
 });
 test('small sales that leave the order as it is: its own go on, another\'s are never taken for its own later',async()=>{
  const x=live({size:1004});await x.step();x.fill(3);x.fault.get=1;await x.step();assert.equal(x.L.size,1001);for(let i=0;i<4;i++)await x.step();assert.deepEqual([x.L.state,x.L.size,x.limits().length],['WATCH',1001,1]);
- const y=live({size:1004});await y.step();y.venue.amt=1001;for(let i=0;i<4;i++)await y.step();assert.deepEqual([y.L.state,y.L.size,y.limits().length],['STOPPED',1001,1]);
+ const y=live({size:1004});await y.step();y.venue.amt=1001;for(let i=0;i<4;i++)await y.step();assert.deepEqual([y.L.state,y.L.size,y.limits().map(r=>r.status)],['STOPPED',1001,['CANCELED','NEW']],'placed anew');
  y.venue.amt+=500;await y.step();y.fill(200);await y.step({mark:TP,last:TP});assert.equal(y.L.size,801);await y.step({mark:TP,last:TP});assert.deepEqual([y.L.size,y.venue.amt,y.p.manualQty],[801,1301,500]);
+});
+for(const hedge of [true,false])test(`answers of before the fill for longer than ten seconds (${hedge?'hedge':'one-way'}): still sold once`,async()=>{
+ const x=live({hedge});await x.step();x.fill(100);x.fault.stale=r=>r.type==='LIMIT'?{...r,executedQty:'0',status:'NEW'}:null;for(let i=0;i<4;i++){await x.step({mark:TP*.999,last:TP*.999});assert.equal(x.L.size,900);assert.equal(x.limits().length,1)}
+ x.fault.stale=null;for(let i=0;i<3;i++)await x.step({mark:TP*.999,last:TP*.999});assert.deepEqual([x.L.size,x.p.size,x.venue.amt,x.p.manualQty||0,manualEvents(x)],[900,900,900,0,0]);assert.ok(x.L.runner);assert.equal(x.resting().length,0);
+});
+/** An add of 500 at 0.0465 sent and filled, not yet booked. */
+const adding=(x,o={})=>{x.L.pending={step:2,index:1,units:2,clientOrderId:'p-cloL2n1',maker:false,attemptedAt:x.T.t,preSize:x.L.size,preAvg:.048,requestedQty:500,reportedPrice:.0465,...o};x.venue.avg=(.048*1000+.0465*500)/1500;x.venue.amt+=500};
+for(const hedge of [true,false])test(`the take-profit sells while an add is under way (${hedge?'hedge':'one-way'}): both are booked in full, once`,async()=>{
+ const x=live({hedge});await x.step();adding(x);x.fill(200);for(let i=0;i<4;i++)await x.step({mark:TP*.999,last:TP*.999});
+ assert.deepEqual([x.L.fills[1].qty,x.L.size,x.p.size,x.venue.amt,x.p.manualQty||0,manualEvents(x)],[500,1300,1300,1300,0,0]);assert.ok(x.L.runner);
+ // It sells between the questions: settled at the next check, not from two moments.
+ const y=live({hedge});await y.step();adding(y);const pos0=y.ex.client.positions;let n=0;y.ex.client.positions=async()=>{const r=await pos0();if(++n===2)y.fill(200);return r};await y.step({mark:TP*.999,last:TP*.999});assert.ok(y.L.pending);
+ for(let i=0;i<3;i++)await y.step({mark:TP*.999,last:TP*.999});assert.deepEqual([y.L.fills[1].qty,y.L.size,y.venue.amt,manualEvents(y)],[500,1300,1300,0]);
+ // Three of its 200 were booked before.
+ const z=live({hedge,size:1004});await z.step();z.fill(3);await z.step();assert.equal(z.L.restingTp.bookedQty,3);adding(z);z.fill(197);for(let i=0;i<3;i++)await z.step({mark:TP*.999,last:TP*.999});
+ assert.deepEqual([z.L.fills[1].qty,z.L.size,z.venue.amt,manualEvents(z),z.p.manualSeen],[500,1304,1304,0,undefined]);
+});
+test('an add is not left open for long because the take-profit does not answer',async()=>{
+ const x=live();await x.step();const tp=x.resting()[0],get=x.ex.client.getOrder;x.ex.client.getOrder=async(s,q)=>{if(q.orderId===tp.orderId)throw lost();return get(s,q)};adding(x);
+ for(let i=0;i<11;i++){await x.step({mark:.0466,last:.0466});assert.ok(x.L.pending)}await x.step({mark:.0466,last:.0466});await x.step({mark:.0466,last:.0466});assert.equal(x.L.pending,undefined);assert.equal(x.L.size,1500);
+ // And one that is not there any more does not hold it up at all.
+ const y=live();await y.step();adding(y);y.orders.length=0;await y.step({mark:.0466,last:.0466});assert.deepEqual([y.L.pending,y.L.size],[undefined,1500]);
+});
+test('a manual position opened in the very moment of an add stays manual',async()=>{
+ for(const [reportedQty,own] of [[undefined,1500],[300,1300]]){
+  const x=live();await x.step();adding(x,{reportedQty});if(reportedQty)x.venue.amt-=200;x.venue.amt+=2000;x.venue.avg=.0467;await x.step({mark:.0466,last:.0466});await x.step({mark:.0466,last:.0466});
+  assert.deepEqual([x.L.size,x.p.size,x.p.manualQty,x.L.fills[1].qty,x.L.fills[1].price],[own,own,2000,own-1000,.0465]);assert.ok(Math.abs(x.L.avg-(.048*1000+.0465*(own-1000))/own)<1e-9);
+ }
 });
 test('whose sale it was is not known: no add on that position until it is',async()=>{
  const low={mark:.0462,last:.0462},adds=y=>y.placed.filter(o=>o.side==='BUY').length;
@@ -89,6 +117,10 @@ test('the time is up and the order cannot be taken back: the trade is closed and
  const x=live();await x.step();x.venue.amt+=500;await x.step();assert.equal(x.p.manualQty,500);const tp=x.resting()[0];x.fault.cancel=2;
  await x.step({mark:.0476,last:.0476},361*60000);for(let i=0;i<3;i++)await x.step();
  assert.equal(x.ex.store.closed.length,1);assert.equal(x.ex.store.closed[0].closeReason,'LADDER_MAX_HOLD');assert.equal(x.venue.amt,500,'the manual part stays');assert.equal(tp.status,'CANCELED');assert.equal(x.ex.store.pendingCancels.length,0);
+});
+test('the time is up and the order does not answer: a minute, then closed all the same',async()=>{
+ const x=live();await x.step();x.fault.cancel=99;await x.step({mark:.0476,last:.0476},21_535_000);assert.equal(x.placed.length,1);for(let i=0;i<20&&!x.placed.some(o=>o.type==='MARKET');i++)await x.step({mark:.0476,last:.0476});
+ const due=x.p.openedAt+360*60000;assert.ok(x.T.t>=due+60000&&x.T.t<=due+70000,String(x.T.t-due));await x.step();assert.equal(x.ex.store.closed[0].closeReason,'LADDER_MAX_HOLD');assert.equal(x.venue.amt,0);
 });
 test('never answered for and still not known at the end: kept by its client id, found and taken back later',async()=>{
  const x=live();x.fault.place='lost';await x.step();const tp=x.limits()[0];x.fault.deaf=tp.clientOrderId;await x.step({mark:.0476,last:.0476},361*60000);await x.step();await x.step();

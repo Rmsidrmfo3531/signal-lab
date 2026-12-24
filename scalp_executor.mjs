@@ -4483,6 +4483,8 @@ export class ScalpExecutor{
   if(this.now()>=hold.at){
    // Its last fill may have ended the trade: nothing is left to close then.
    if(await this.#cancelLadderRestingTp(p)&&!(L.size>step/2)||p.status!=='OPEN')return;
+   // Not known to be gone: tried again for a minute, or it could sell a manual part of the lane once the scalp's own is closed.
+   if(L.restingTp&&this.now()<hold.at+60000)return;
    const holdMin=Math.round((this.now()-(Number(opened)||hold.fullStepFrom))/60000);
    const fullStepCapped=hold.fullStepCapped,maxHoldMin=fullStepCapped?hold.fullStepMaxHoldMin:hold.maxHoldMin;
    const full=fullStepCapped?{fullStepCapped:true,sinceLastFillMin:Math.round((this.now()-hold.fullStepFrom)/60000)}:{};
@@ -4540,8 +4542,9 @@ export class ScalpExecutor{
   const L=p.ladder,rt=L.restingTp;
   if(!rt||typeof this.client?.getOrder!=='function')return false;
   let o=null;
-  // What was taken for its fill (#manageLadder) and was not: something else closed that part, so no more adds.
-  const notIts=()=>{delete rt.guessedAt;if(L.state==='WATCH'){L.state='STOPPED';L.lastReason='POSITION_CHANGED'}this.#save()};
+  // What was taken for its fill (#manageLadder) and is not told by its answers: something else closed that part, so no more adds. The order is
+  // placed anew (renew), so that what the new one sells is counted from nothing; the old count stays, an answer may only have been late.
+  const notIts=()=>{delete rt.guessedAt;rt.renew=true;if(L.state==='WATCH'){L.state='STOPPED';L.lastReason='POSITION_CHANGED'}this.#save()};
   const gone=()=>{if(rt.orderId||this.now()-(Number(rt.at)||0)>=RESTING_TP_ARRIVE_MS){if(rt.guessedAt)notIts();delete L.restingTp;this.#save()}};
   try{o=orderOf(await this.client.getOrder(p.venueSymbol,{...(rt.orderId?{orderId:rt.orderId}:{}),clientOrderId:rt.clientOrderId}))}
   catch(e){if(orderAbsent(e))gone();return false}
@@ -4551,7 +4554,7 @@ export class ScalpExecutor{
   const filled=pos(o.executedQty)??0,booked=Number(rt.bookedQty)||0,delta=Math.max(0,+(filled-booked).toFixed(12));
   const terminal=['FILLED','CANCELED','CANCELLED','EXPIRED','REJECTED','FAILED'].includes(st);
   if(rt.guessedAt&&booked<=filled+step/2)delete rt.guessedAt;
-  else if(rt.guessedAt&&(terminal||this.now()-rt.guessedAt>=10000)){rt.bookedQty=filled;notIts()}
+  else if(rt.guessedAt&&(terminal||this.now()-rt.guessedAt>=10000))notIts();
   if(delta>step/2){
    const oid=orderId(o)??rt.orderId;
    if(oid&&!p.exitIds.includes(oid))p.exitIds.push(oid);
@@ -4606,7 +4609,7 @@ export class ScalpExecutor{
   let {qty,isPartial,takePct}=this.#ladderTpSplit(p,size,tp);
   if(!(qty>0))return;
   const rt=L.restingTp;
-  if(rt&&Math.abs(rt.price-tp)<=tick/2&&Math.abs(rt.qty-qty)<=step/2&&rt.partial===isPartial)return;
+  if(rt&&!rt.renew&&Math.abs(rt.price-tp)<=tick/2&&Math.abs(rt.qty-qty)<=step/2&&rt.partial===isPartial)return;
   if(rt){
    const filled=await this.#cancelLadderRestingTp(p);
    if(filled||p.status!=='OPEN'||L.runner||L.restingTp)return;
@@ -5010,14 +5013,22 @@ export class ScalpExecutor{
   * cancelling a PostOnly child that may rest, then gives the step back (tried again 15 s later at the same level). */
  async #ladderSettle(p){
   const L=p.ladder,a=L.pending;if(!a)return;
+  // The resting take-profit may sell while an add is under way: asked before and after the position, so that the add is not counted short by that
+  // sale (and the sale not taken off twice). Not known for a minute: as if it had sold nothing.
+  const rt=typeof this.client?.getOrder==='function'?L.restingTp:null,sold=rt?await this.#restingTpSold(p,rt):0;
   const fresh=await this.#position(p.venueSymbol,p.direction,p.hedge===true).catch(()=>null);
   if(!fresh)return;
-  const stepQ=Number(p.quantityStep)||0,added=+(fresh.size-a.preSize).toFixed(12);
+  if(rt&&(sold===null||await this.#restingTpSold(p,rt)!==sold)&&this.now()-(a.attemptedAt||0)<60000)return;
+  const off=rt?Math.max(0,+((sold??0)-(Number(rt.bookedQty)||0)).toFixed(12)):0;
+  const stepQ=Number(p.quantityStep)||0,added=+(fresh.size+off-a.preSize).toFixed(12);
   if(added>stepQ/2){
    // An outcome never read: a PostOnly child may still rest; cancelled so no more of it fills (what still does is a
    // late fill, booked from the position and bounded by this attempt's quantity).
    if(a.unknown)await this.#ladderCancelAttempt(p,a);
-   return this.#ladderBook(p,{qty:added,size:fresh.size,avg:pos(fresh.avg),prevAvg:pos(a.preAvg),prevSize:a.preSize,pending:a});
+   // Real account: more than was ordered came in, so the user opened a position of his own in the same moment. Only the order's part is the ladder's.
+   const asked=pos(a.requestedQty),other=this.#manualApart()&&asked&&added>asked+stepQ/2?+(added-(pos(a.reportedQty)??asked)).toFixed(12):0;
+   if(other)p.manualSeen=true;
+   return this.#ladderBook(p,{qty:+(added-other).toFixed(12),size:+(fresh.size+off-other).toFixed(12),avg:other?null:pos(fresh.avg),prevAvg:pos(a.preAvg),prevSize:a.preSize,pending:a});
   }
   const age=this.now()-(a.attemptedAt||0);
   // Any add not yet seen in the position (an answer lost, a restart between sending and booking, a slow position read)
@@ -5037,6 +5048,11 @@ export class ScalpExecutor{
   }
   L.lastReason='NOT_FILLED';L.retryAfterAt=this.now()+15000;
   this.#save();
+ }
+ /** What the resting take-profit has sold by its own answer; null: no answer. */
+ async #restingTpSold(p,rt){
+  try{const o=orderOf(await this.client.getOrder(p.venueSymbol,{...(rt.orderId?{orderId:rt.orderId}:{}),clientOrderId:rt.clientOrderId}));return o?pos(o.executedQty)??0:null}
+  catch(e){return orderAbsent(e)?Number(rt.bookedQty)||0:null}
  }
  /** Best effort: the PostOnly child of an add attempt cancelled (a market order cannot rest). */
  async #ladderCancelAttempt(p,a){
