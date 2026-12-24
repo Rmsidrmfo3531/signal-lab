@@ -5,7 +5,7 @@ import path from 'node:path';
 import {ladderReplayConfig,prepareReplaySignal,atr1hFromBars} from './daily_backtest.mjs';
 import {paperLedger as ledger} from './gate_slot_pair.mjs';
 import {atrPct} from './scalp_ladder.mjs';
-import {hourlyCap,ENTRY_PROFILES,LADDER_PROFILES,SEVEN_PROFILES,preparationCases,TRIAL_VARIANTS,TRIAL_CAPITAL_KRW,TRIAL_ENTRY_BPS} from './gate_strategy_variants.mjs';
+import {hourlyCap,ENTRY_PROFILES,LADDER_PROFILES,GROW_PROFILES,GROW_COSTS,SEVEN_PROFILES,preparationCases,TRIAL_VARIANTS,TRIAL_CAPITAL_KRW,TRIAL_ENTRY_BPS} from './gate_strategy_variants.mjs';
 
 export const TRIAL_FILE='gate-strategy-trial.json';
 const BAR=300000,DAY=86400000,VERSION=1;
@@ -13,6 +13,7 @@ export const SEVEN_FILE='gate-seven-atr-v1.json';
 export const PREP_FILE='gate-preparation-trial.json';
 export const ENTRY_FILE='gate-entry-trial.json';
 export const LADDER_FILE='gate-ladder-trial.json';
+export const GROW_FILE='gate-grow-trial.json';
 const prepProfiles={live:TRIAL_VARIANTS.live,C:TRIAL_VARIANTS.C};
 for(const {id,change:c} of preparationCases()){
  if(id==='halfAll')prepProfiles[id]={...TRIAL_VARIANTS.live,label:'기존 절반',coin:10};
@@ -23,16 +24,19 @@ const entryKey=(r,end)=>[r.symbol,r.direction,end].join('|');
 function start(at,fx,config,profiles){
  const rules=JSON.stringify(profiles);
  if(!Number.isFinite(fx)||fx<500||fx>5000)return null;
+ // The real account's rules, so only from its configuration: any other one has another coin limit, trail and grades.
+ if(profiles===GROW_PROFILES&&config?.mode!=='LIVE')return null;
  const capital=TRIAL_CAPITAL_KRW/fx;
  const common={...ladderReplayConfig(config,{name:'strategies'}),maxMarginPct:20,steps:[4,2,4,6],
   finalLineRoePct:75,fullStepFinalLineRoePct:60,maxHoldMin:360,fullStepMaxHoldMin:180,
   entryBps:TRIAL_ENTRY_BPS,ladderDelayMs:Number(config.ladderDelayMs)||5000};
  const books={},configs={};
  for(const [id,v] of Object.entries(profiles)){
-  configs[id]={...common,...(v.steps?{steps:v.steps}:{}),...(v.coin?{maxMarginPct:v.coin,trialLimits:{coin:v.coin,total:v.total??60,protect:!!v.protect,...(v.stop?{pause:v.pause,stop:v.stop}:{})}}:{}),sideMult:{SHORT:v.short},spacingMinPct:v.gap,shortMinMovePct:v.move,
+  configs[id]={...common,...(v.steps?{steps:v.steps}:{}),...(v.costs?{costs:v.costs}:{}),...(v.coin?{maxMarginPct:v.coin,trialLimits:{coin:v.coin,total:v.total??60,protect:!!v.protect,...(v.stop?{pause:v.pause,stop:v.stop}:{})}}:{}),sideMult:{SHORT:v.short},spacingMinPct:v.gap,shortMinMovePct:v.move,
    rsiExtremeOff:!v.rsi,blockSideDepth:v.depth,availableCap:id!=='paper'};
   books[id]={...ledger.book(capital),cooldown:{},passed:0};
-  if(profiles===LADDER_PROFILES)Object.assign(books[id],{deep:0,worst:0,best:0});
+  if(profiles===LADDER_PROFILES||profiles===GROW_PROFILES)Object.assign(books[id],{deep:0,worst:0,best:0});
+  if(profiles===GROW_PROFILES)books[id].used=0;
   if(profiles===SEVEN_PROFILES){
    books[id].filtered={trades:0,wins:0,net:0};
    books[id].evaluated=0;
@@ -51,6 +55,7 @@ function verify(s,profiles){
     c.trialLimits?.pause!==v.pause||c.trialLimits?.stop!==v.stop))throw Error('SEVEN_RULES');
   if(v.coin&&(c.maxMarginPct!==v.coin||c.trialLimits?.coin!==v.coin||c.trialLimits.total!==(v.total??60)||c.trialLimits.protect!==!!v.protect))throw Error('PREP_LIMITS');
   if(v.steps&&JSON.stringify(c.steps)!==JSON.stringify(v.steps))throw Error('LADDER_STEPS');
+  if(v.costs&&(JSON.stringify(c.costs)!==JSON.stringify(v.costs)||![b.used,b.worst,b.best].every(Number.isFinite)))throw Error('GROW_RULES');
   if(c.spacingMinPct!==v.gap||c.rsiExtremeOff!==!v.rsi||c.sideMult.SHORT!==v.short||c.shortMinMovePct!==v.move||
     !Number.isFinite(ledger.equity(b))||!Number.isFinite(ledger.reserve(b))||
     Math.abs(b.balance-s.capital-b.profit+b.loss)>.0001||b.entries!==b.trades+b.open.length||
@@ -83,6 +88,23 @@ export function ladderVerdict(s){
  const rate=k=>{const b=of('strict',k);return net(b)/Math.max(1e-9,-b.mdd)};
  const pass=['235','135'].filter(k=>Object.values(checks[k]).every(Boolean)).sort((x,y)=>rate(y)-rate(x));
  return pass.length?{state:'CHANGE',steps:pass[0],...out}:{state:'KEEP',...out};
+}
+/** When and how 추매 금액 늘리기 is judged, once, fixed before it had a trade (2026-12-24, research/scalp_growing_adds.md). A win of these ladders
+ * is about 1 % of the coin limit and a stop 60-75 % of it, so nothing is said before the present shape has met `stops` of them. */
+export const GROW_RULES=Object.freeze({trades:200,stops:5,minDays:30,maxDays:120,pf:1.15});
+/** {state:'WAIT'|'EARNS'|'LESS_LOSS'|'KEEP'|'TOO_FEW', id?, progress, checks}. EARNS: the shape makes money by itself, also without its best
+ * trade, more than the present one and with no deeper a drawdown. LESS_LOSS: only better than the present one. The real account is never
+ * changed by it. */
+export function growVerdict(s){
+ const R=GROW_RULES,base=s.books.now,days=(s.asOf-s.startedAt)/DAY,net=b=>b.profit-b.loss,pf=b=>b.loss>1e-9?b.profit/b.loss:b.profit>1e-9?Infinity:0;
+ const progress={days:Math.floor(days),trades:base.trades,stops:base.stops},enough=base.trades>=R.trades&&base.stops>=R.stops,ids=Object.keys(s.books).filter(k=>k!=='now');
+ const checks=Object.fromEntries(ids.map(k=>{const b=s.books[k];
+  return [k,{profit:net(b)>0,pf:pf(b)>=R.pf,withoutBest:net(b)-Math.max(0,b.best)>0,more:net(b)>net(base),mdd:-b.mdd<=-base.mdd+1e-9}]}));
+ const out={progress,checks},top=list=>list.sort((x,y)=>net(s.books[y])-net(s.books[x]))[0];
+ if(!(days>=R.maxDays||enough&&days>=R.minDays))return {state:'WAIT',...out};
+ if(!enough)return {state:'TOO_FEW',...out};
+ const earns=top(ids.filter(k=>Object.values(checks[k]).every(Boolean)));if(earns)return {state:'EARNS',id:earns,...out};
+ const less=top(ids.filter(k=>checks[k].more));return less?{state:'LESS_LOSS',id:less,...out}:{state:'KEEP',...out};
 }
 function eligible(r,s,t){
  const end=Math.floor(t/BAR)*BAR;
@@ -181,7 +203,7 @@ function advance(s,{now:t,signals=[],rates=new Map(),marks=new Map(),bars=new Ma
    if(profiles[id].drift&&drift>profiles[id].drift+1e-8){
     ledger.count(b.rejected,'ENTRY_DRIFT');continue;
    }
-   const p=ledger.admit(b,'base',sig,m,t,s.configs[id],rate,Number.isFinite(atr)?atr:null,b.open.some(p=>stale.has(p.symbol)));
+   const p=ledger.admit(b,'base',sig,m,t,s.configs[id],profiles[id].costs?.fee??rate,Number.isFinite(atr)?atr:null,b.open.some(p=>stale.has(p.symbol)));
    if(!p)continue;
    if(seven){
     p.entryAudit={signalAt:e.at,barAt:sig.barAt,signalClose:sig.driftReference,quote:m.mark,quoteAt:q.sourceTime,
@@ -200,10 +222,11 @@ function describe(p){
   removed:p.sig.rsiPts??0,lagMs:p.at-p.sig.signalAt};
 }
 export class GateStrategyTrial{
- constructor({directory,preparation=false,seven=false,entry=false,ladder=false}={}){
-  this.profiles=ladder?LADDER_PROFILES:entry?ENTRY_PROFILES:seven?SEVEN_PROFILES:preparation?prepProfiles:TRIAL_VARIANTS;
+ constructor({directory,preparation=false,seven=false,entry=false,ladder=false,grow=false,onVerdict=null}={}){
+  this.onVerdict=onVerdict;
+  this.profiles=grow?GROW_PROFILES:ladder?LADDER_PROFILES:entry?ENTRY_PROFILES:seven?SEVEN_PROFILES:preparation?prepProfiles:TRIAL_VARIANTS;
   this.ids=Object.keys(this.profiles);
-  this.file=directory?path.join(directory,ladder?LADDER_FILE:entry?ENTRY_FILE:seven?SEVEN_FILE:preparation?PREP_FILE:TRIAL_FILE):null;
+  this.file=directory?path.join(directory,grow?GROW_FILE:ladder?LADDER_FILE:entry?ENTRY_FILE:seven?SEVEN_FILE:preparation?PREP_FILE:TRIAL_FILE):null;
   this.state=null;
   if(this.file&&fs.existsSync(this.file)){
    const saved=JSON.parse(fs.readFileSync(this.file,'utf8'));
@@ -219,19 +242,30 @@ export class GateStrategyTrial{
   const {now,signals=[],config,fx}=input,prev=this.state;
   if(!(now>0)||prev&&prev.asOf>=now)return;
   if(prev&&!prev.pending.length&&this.ids.every(id=>!prev.books[id].open.length)&&
-    ledger.day(prev.asOf)===ledger.day(now)&&!signals.some(r=>eligible(r,prev,now))){
-   prev.asOf=now;return;
+    ledger.day(prev.asOf)===ledger.day(now)&&!signals.some(r=>eligible(r,prev,now))&&!this.#due(prev,now)){
+   prev.asOf=now;this.#tell(now);return;
   }
   const s=prev?structuredClone(prev):start(now,fx,config,this.profiles);
   if(!s)return;
   advance(s,input,this.profiles);verify(s,this.profiles);
+  // Judged once: the first answer the rules give is kept, whatever the books do afterwards.
+  if(this.#due(s,now)){const v=growVerdict(s);s.judged={at:now,...v,books:Object.fromEntries(this.ids.map(k=>{const b=s.books[k];return [k,{trades:b.trades,wins:b.wins,stops:b.stops,net:b.profit-b.loss,mddPct:b.mdd}]}))};}
   // All books commit together. A failed write or bad ledger never resets the comparison.
-  if(this.file){
-   fs.mkdirSync(path.dirname(this.file),{recursive:true});
-   fs.writeFileSync(this.file+'.tmp',JSON.stringify(s));
-   fs.renameSync(this.file+'.tmp',this.file);
-  }
-  this.state=s;
+  this.#save(s);
+  this.state=s;this.#tell(now);
+ }
+ #save(s){
+  if(!this.file)return;
+  fs.mkdirSync(path.dirname(this.file),{recursive:true});
+  fs.writeFileSync(this.file+'.tmp',JSON.stringify(s));
+  fs.renameSync(this.file+'.tmp',this.file);
+ }
+ #due(s,now){return this.profiles===GROW_PROFILES&&!s.judged&&growVerdict({...s,asOf:now}).state!=='WAIT'}
+ /** The judgement is told once: onVerdict answers true when the message has gone out, else it is tried again ten minutes later. */
+ #tell(now){
+  const j=this.state?.judged;if(!j||j.toldAt||!this.onVerdict||this.telling||now-(this.triedAt??-Infinity)<600000)return;
+  this.telling=true;this.triedAt=now;
+  void Promise.resolve().then(()=>this.onVerdict(j,this.state)).then(ok=>{const s=this.state;if(ok===true&&s.judged&&!s.judged.toldAt){s.judged.toldAt=now;this.#save(s)}}).catch(()=>{}).finally(()=>{this.telling=false});
  }
  positions(){return this.state?this.ids.flatMap(id=>this.state.books[id].open.map(describe)):[]}
  watched(){return this.state?[...new Set([...this.state.pending,...this.positions()].map(x=>x.symbol))]:[]}
@@ -258,11 +292,13 @@ export class GateStrategyTrial{
     });
    }
    books[id]={...stats,positions:b.open.map(describe),passed:b.passed,winPct:b.trades?100*b.wins/b.trades:null,
-    ...(b.deep===undefined?{}:{deep:b.deep,worstUSD:b.worst,bestUSD:b.best}),lossDays:closedDays.filter(d=>d.net<0).length,days:closedDays.length,recent:b.recent.slice(0,15)};
+    ...(b.deep===undefined?{}:{deep:b.deep,worstUSD:b.worst,bestUSD:b.best}),...(b.used===undefined?{}:{avgMarginUSD:b.trades?b.used/b.trades:null}),lossDays:closedDays.filter(d=>d.net<0).length,days:closedDays.length,recent:b.recent.slice(0,15)};
   }
   return {enabled:true,ready:true,startedAt:s.startedAt,asOf:s.asOf,capitalKRW:TRIAL_CAPITAL_KRW,capitalUSD:s.capital,
    fx:s.fx,signals:s.signals,waiting:s.pending.length,expired:s.expired,stale:s.stale,entryBps:TRIAL_ENTRY_BPS,
-   profiles:this.profiles,books,...(this.profiles===LADDER_PROFILES?{verdict:ladderVerdict(s),rules:LADDER_RULES}:{})};
+   profiles:this.profiles,books,...(this.profiles===LADDER_PROFILES?{verdict:ladderVerdict(s),rules:LADDER_RULES}:{}),
+   ...(this.profiles===GROW_PROFILES?{verdict:s.judged??growVerdict(s),rules:GROW_RULES,costs:GROW_COSTS,
+    coinKRW:TRIAL_CAPITAL_KRW*s.configs.now.maxMarginPct/100*(s.configs.now.capShare||1)}:{})};
  }
 }
 
