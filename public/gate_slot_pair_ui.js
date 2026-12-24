@@ -265,8 +265,31 @@ export function growHTML(s,now){
  ${table(['방식','손익','수익률','승률','손절','최대 낙폭','거래당 쓴 돈','종료','보유'],Object.entries(s.books).map(([id,b])=>[name(id),money(b.netUSD,s.fx),pct(b.netPct),pct(b.winPct),n(b.stops)+'번',pct(b.mddPct),b.avgMarginUSD>0?'₩'+n(Math.round(b.avgMarginUSD*s.fx)):'—',n(b.trades),n(b.positions.length)]))}
  ${table(['방식','단계마다 넣는 돈 (만 원, 80점대 롱 기준)'],Object.entries(s.profiles).map(([id,x])=>[name(id),steps(x)]))}
  <div><small>괄호 안 6번째 단계는 손절 자리와 거의 같은 곳이라 실제로는 거의 들어가지 않습니다.</small></div>
- <div><small>과거 4년 시험(같은 원금, 계산기 두 개의 범위): 지금 방식 −171만 ~ −612만 원, 1·2·4·9 +145만 ~ +255만 원, 1·1·2·3·4·5 +86만 ~ +158만 원. 지금보다 낫지만 본전 근처라, 미리 정한 합격 기준은 채우지 못했습니다.</small></div>
+ <div><small>과거 4년 시험(같은 원금, 계산기 두 개의 범위): 지금 방식 −788만 ~ −612만 원, 1·2·4·9 −175만 ~ +145만 원, 1·1·2·3·4·5 −80만 ~ +86만 원. 지금보다 덜 잃지만 본전 근처라, 미리 정한 합격 기준은 채우지 못했습니다.</small></div>
  <div><small>비용은 실계좌에서 잰 값(수수료 ${n(s.costs.fee*100)}%, 진입 0.14%, 추매 ${n(s.costs.add/100)}%, 청산 ${n(s.costs.exit/100)}%, 손절 ${n(s.costs.stop/100)}%)입니다.</small></div></section>`;
+}
+// 추매 횟수 × 최대 포지션 over 2023-01 to 2026-11, 9M KRW, 10,000 KRW (research/scalp_growing_adds.md).
+const GRID_PAST=[[-2776,-3192,-3212,-3388],[-668,-849,-815,-902],[-302,-342,-410,-540],[63,144,112,155],[35,48,-2,18],[-20,-4,-25,-15]];
+/** 추매 횟수 × 최대 포지션 (Sung 2026-12-24): one cell, one paper account; the signals and the coin limit are the same for all 24. */
+export function gridHTML(s,now){
+ if(!s)return '';
+ if(!s.ready)return '<p class="gs-warn">'+(s.error?'추매 횟수와 최대 포지션 장부 확인 필요':'추매 횟수와 최대 포지션 비교 시작 대기')+'</p>';
+ const R=s.rules,v=s.verdict,p=v.progress,name=id=>{const [,a,o]=id.match(/^a(\d+)m(\d+)$/);return `추매 ${a}번 · 최대 ${o}개`};
+ const man=x=>{const m=Math.round(x/1000)/10,t=Math.abs(m)>=100?n(Math.round(Math.abs(m))):Math.abs(m).toFixed(1).replace(/\.0$/,'');return `<span class="${m>0?'paper-profit':m<0?'paper-loss':''}">${m>0?'+':m<0?'−':''}${t}만</span>`};
+ const first=u=>{const m=s.coinKRW*u[0]/u.reduce((a,b)=>a+b,0)/10000;return m>=10?n(Math.round(m)):n(Math.round(m*10)/10)};
+ const row=(u,a,cells)=>[`<b>${a}번</b><br><small>첫 ${first(u)}만</small>`,...cells],head=['추매',...s.open.map((o,i)=>i?`${n(o)}개`:`최대 ${n(o)}개`)],fit=t=>t.replace('gs-scroll','gs-scroll gs-matrix');
+ const say={PASS:()=>`판정: ${v.passed.map(name).join(', ')} 칸이 기준을 채웠습니다. 실계좌는 바뀌지 않으며, 다시 검증한 뒤 정합니다.`,NONE:()=>'판정: 기준을 채운 칸이 없습니다.',TOO_FEW:()=>'판정: 거래가 모자라 결론을 내지 않습니다.'}[v.state];
+ return `<section class="paper-section"><h4>추매 횟수와 최대 포지션 비교 · 가상</h4>
+ <div><small>실계좌 단타와 같은 신호, 같은 코인당 한도로 움직이는 가상 계좌 ${n(Object.keys(s.cells).length)}개입니다. 추매할 때마다 금액을 약 2배로 늘리고, 추매 횟수와 동시에 들고 있는 코인 수만 다릅니다. 실제 주문은 없습니다.</small></div>
+ <div><small>${kst(s.startedAt)} KST 시작 · 칸마다 ${n(Math.round(s.capitalKRW/10000))}만 원 · 칸 안은 손익과 최대 낙폭입니다.</small></div>
+ ${say?`<p><b>${say()}</b></p>`:`<div><small>판정까지: 추매 3번·최대 3개 칸의 거래 ${n(p.trades)}/${n(R.trades)}건 · 손절 ${n(p.stops)}/${n(R.stops)}번 · ${n(p.days)}/${n(R.minDays)}일 (늦어도 ${n(R.maxDays)}일)</small></div>`}
+ ${s.error||now-s.asOf>30000||s.stale.length?'<p class="gs-warn">추매 횟수와 최대 포지션 비교 시세 또는 장부 갱신 확인 필요</p>':''}
+ ${fit(table(head,[...s.steps.map((u,a)=>row(u,a,s.open.map(o=>{const c=s.cells[`a${a}m${o}`];return `${man(c.netUSD*s.fx)}<br><small>${Number.isFinite(c.mddPct)?c.mddPct.toFixed(1).replace('-','−').replace('−0.0','0.0')+'%':'—'}</small>`}))),
+  ['<small>끝난 거래<br>(추매 3번)</small>',...s.open.map(o=>`<small>${n(s.cells[`a3m${o}`].trades)}건</small>`)]]))}
+ <div><small>최대 10개는 계좌 돈이 먼저 다 차서 실제로는 5~9개까지 들어갑니다. 가장 좋은 칸은 운으로도 좋아 보일 수 있습니다. 그래서 손절을 ${n(R.stops)}번 이상 겪고도 이익이고, 비용이 0.1% 더 들어도 이익이고, 위아래와 옆 칸도 이익일 때만 합격입니다.</small></div>
+ <details class="paper-settings-fold" data-gs="gridpast"><summary>과거 4년 계산 (같은 원금)</summary>
+ ${fit(table(head,s.steps.map((u,a)=>row(u,a,GRID_PAST[a].map(x=>man(x*10000))))))}
+ <div><small>2023년 1월부터 2026년 11월까지입니다. 추매 횟수가 결과를 크게 바꾸고, 최대 개수는 거의 바꾸지 않았습니다. 추매 3번부터는 본전 근처입니다. 더 엄격한 계산기에서는 최대 3개일 때 위에서부터 −2,879만, −1,001만, −528만, −175만, −72만, −95만 원으로 이익인 칸이 없었습니다.</small></div></details></section>`;
 }
 /** 단타 추매 단계 비교: the same signals, money and coin limit, only the steps of the ladder differ. */
 export function ladderHTML(s,now){
@@ -303,7 +326,7 @@ export function strategyHTML(s,now=Date.now()){
  if(!s?.enabled)return '<div class="gs-pair eq-view"><p class="empty-small">가상 전략 비교가 꺼져 있습니다.</p>'+annualHTML(s)+'</div>';
  if(s.legacyRetired||!s.profiles||!s.books){
   const warning=s.error?'계산이 중단되어 마지막 저장값을 표시합니다.':s.stream==='OFF'?'표시가격 구독이 꺼져 있습니다.':'';
-  const blocks=[growHTML(s.grow,now),entryHTML(s.entry,now),ladderHTML(s.ladder,now),sevenHTML(s.seven,now),preparationHTML(s.preparation,now)].filter(Boolean).join('');
+  const blocks=[growHTML(s.grow,now),gridHTML(s.grid,now),entryHTML(s.entry,now),ladderHTML(s.ladder,now),sevenHTML(s.seven,now),preparationHTML(s.preparation,now)].filter(Boolean).join('');
   return `<div class="gs-pair eq-view gs-strategies">${warning?'<p class="gs-warn" role="status">'+warning+'</p>':''}${blocks||'<p class="empty-small">활성화된 가상 비교 장부가 없습니다.</p>'}</div>`;
  }
  const annual=annualHTML(s);
@@ -328,6 +351,7 @@ export function strategyHTML(s,now=Date.now()){
  <small>공통 신호 ${n(s.signals)}건 · 시세 대기 ${n(s.waiting)}건 · 만료 ${n(s.expired)}건</small></header>
  ${warning?'<p class="gs-warn" role="status">'+warning+'</p>':''}
  ${growHTML(s.grow,now)}
+ ${gridHTML(s.grid,now)}
  ${entryHTML(s.entry,now)}
  ${ladderHTML(s.ladder,now)}
  ${sevenHTML(s.seven,now)}

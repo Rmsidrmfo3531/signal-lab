@@ -29,6 +29,13 @@ export const LADDER_PROFILES=Object.freeze(Object.fromEntries([['strict',true],[
 export const GROW_COSTS=Object.freeze({fee:.00047,add:6,exit:12,stop:35}); // fee: REAL_FEE.paid
 export const GROW_PROFILES=Object.freeze(Object.fromEntries(Object.entries({now:[4,2,4,6],grow4:[1,2,4,9],grow6:[1,1,2,3,4,5]}).map(([id,steps])=>[id,
  {...TRIAL_VARIANTS.live,label:steps.join('·'),from75:true,flat:true,steps,costs:GROW_COSTS}])));
+/** 추매 횟수 × 최대 포지션 (Sung 2026-12-24 14:05 "추매 횟수와 최대 포지션 개수도 각각 경우의 수 따져서 가상 비교에 넣어줘"; research/scalp_growing_adds.md): none to
+ * five adds, each about twice the one before, on the same coin limit, and one, three, five or ten coins at once. One and three keep the
+ * real account's 60 % of reserved margin (three also its two while a ladder adds); five and ten may reserve the whole account, no more. */
+export const GRID_STEPS=Object.freeze([[1],[1,2],[1,2,4],[1,2,4,9],[1,2,4,8,16],[1,2,4,8,16,32]].map(Object.freeze)),GRID_OPEN=Object.freeze([1,3,5,10]);
+export const gridId=(adds,open)=>`a${adds}m${open}`;
+export const GRID_PROFILES=Object.freeze(Object.fromEntries(GRID_STEPS.flatMap((steps,adds)=>GRID_OPEN.map(open=>[gridId(adds,open),
+ {...TRIAL_VARIANTS.live,label:`추매 ${adds}번 · 최대 ${open}개`,from75:true,flat:true,steps,costs:GROW_COSTS,coin:20,total:open>3?100:60,adds,open}]))));
 /** The real account's Gate fees (its 100 trades to 2026-12-23: taker 0.05 %, maker 0.02 %; 0.047 % a fill on a trade that sells a fifth by
  * limit, 0.042-0.044 % over all of its fills): `paid` for every fill of the paper books, `plan` the rate the executor sets its take profit and breakeven stop with. The contract
  * list the books read before says 0.075 %. */

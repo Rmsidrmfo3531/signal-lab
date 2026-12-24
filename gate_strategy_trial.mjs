@@ -5,7 +5,7 @@ import path from 'node:path';
 import {ladderReplayConfig,prepareReplaySignal,atr1hFromBars} from './daily_backtest.mjs';
 import {paperLedger as ledger} from './gate_slot_pair.mjs';
 import {atrPct} from './scalp_ladder.mjs';
-import {hourlyCap,ENTRY_PROFILES,LADDER_PROFILES,GROW_PROFILES,GROW_COSTS,REAL_FEE,SEVEN_PROFILES,preparationCases,TRIAL_VARIANTS,TRIAL_CAPITAL_KRW,TRIAL_ENTRY_BPS} from './gate_strategy_variants.mjs';
+import {hourlyCap,ENTRY_PROFILES,LADDER_PROFILES,GROW_PROFILES,GROW_COSTS,GRID_PROFILES,GRID_STEPS,GRID_OPEN,gridId,REAL_FEE,SEVEN_PROFILES,preparationCases,TRIAL_VARIANTS,TRIAL_CAPITAL_KRW,TRIAL_ENTRY_BPS} from './gate_strategy_variants.mjs';
 
 export const TRIAL_FILE='gate-strategy-trial.json';
 const BAR=300000,DAY=86400000,VERSION=1;
@@ -14,6 +14,7 @@ export const PREP_FILE='gate-preparation-trial.json';
 export const ENTRY_FILE='gate-entry-trial.json';
 export const LADDER_FILE='gate-ladder-trial.json';
 export const GROW_FILE='gate-grow-trial.json';
+export const GRID_FILE='gate-grid-trial.json';
 const prepProfiles={live:TRIAL_VARIANTS.live,C:TRIAL_VARIANTS.C};
 for(const {id,change:c} of preparationCases()){
  if(id==='halfAll')prepProfiles[id]={...TRIAL_VARIANTS.live,label:'기존 절반',coin:10};
@@ -21,22 +22,25 @@ for(const {id,change:c} of preparationCases()){
   drift:c.entryDriftBps,protect:Boolean(c.gateAddsHard)};
 }
 const entryKey=(r,end)=>[r.symbol,r.direction,end].join('|');
+// Three at once is the real account's rule: two while a ladder adds, three on a side. The other numbers are only a number.
+const openLimits=open=>({maxOpen:open,maxOpenWhenAdding:open===3?2:0,maxSameSide:open===3?3:0});
+const isGrowing=profiles=>profiles===GROW_PROFILES||profiles===GRID_PROFILES;
 function start(at,fx,config,profiles){
  const rules=JSON.stringify(profiles);
  if(!Number.isFinite(fx)||fx<500||fx>5000)return null;
  // The real account's rules, so only from its configuration: any other one has another coin limit, trail and grades.
- if(profiles===GROW_PROFILES&&config?.mode!=='LIVE')return null;
+ if(isGrowing(profiles)&&config?.mode!=='LIVE')return null;
  const capital=TRIAL_CAPITAL_KRW/fx;
  const common={...ladderReplayConfig(config,{name:'strategies'}),maxMarginPct:20,steps:[4,2,4,6],
   finalLineRoePct:75,fullStepFinalLineRoePct:60,maxHoldMin:360,fullStepMaxHoldMin:180,
   entryBps:TRIAL_ENTRY_BPS,ladderDelayMs:Number(config.ladderDelayMs)||5000};
  const books={},configs={};
  for(const [id,v] of Object.entries(profiles)){
-  configs[id]={...common,...(v.steps?{steps:v.steps}:{}),...(v.costs?{costs:v.costs}:{}),...(v.coin?{maxMarginPct:v.coin,trialLimits:{coin:v.coin,total:v.total??60,protect:!!v.protect,...(v.stop?{pause:v.pause,stop:v.stop}:{})}}:{}),sideMult:{SHORT:v.short},spacingMinPct:v.gap,shortMinMovePct:v.move,
+  configs[id]={...common,...(v.steps?{steps:v.steps}:{}),...(v.costs?{costs:v.costs}:{}),...(v.open?{openLimits:openLimits(v.open)}:{}),...(v.coin?{maxMarginPct:v.coin,trialLimits:{coin:v.coin,total:v.total??60,protect:!!v.protect,...(v.stop?{pause:v.pause,stop:v.stop}:{})}}:{}),sideMult:{SHORT:v.short},spacingMinPct:v.gap,shortMinMovePct:v.move,
    rsiExtremeOff:!v.rsi,blockSideDepth:v.depth,availableCap:id!=='paper'};
   books[id]={...ledger.book(capital),cooldown:{},passed:0};
-  if(profiles===LADDER_PROFILES||profiles===GROW_PROFILES)Object.assign(books[id],{deep:0,worst:0,best:0});
-  if(profiles===GROW_PROFILES)books[id].used=0;
+  if(profiles===LADDER_PROFILES||isGrowing(profiles))Object.assign(books[id],{deep:0,worst:0,best:0});
+  if(isGrowing(profiles))books[id].used=0;
   if(profiles===SEVEN_PROFILES){
    books[id].filtered={trades:0,wins:0,net:0};
    books[id].evaluated=0;
@@ -55,6 +59,7 @@ function verify(s,profiles){
     c.trialLimits?.pause!==v.pause||c.trialLimits?.stop!==v.stop))throw Error('SEVEN_RULES');
   if(v.coin&&(c.maxMarginPct!==v.coin||c.trialLimits?.coin!==v.coin||c.trialLimits.total!==(v.total??60)||c.trialLimits.protect!==!!v.protect))throw Error('PREP_LIMITS');
   if(v.steps&&JSON.stringify(c.steps)!==JSON.stringify(v.steps))throw Error('LADDER_STEPS');
+  if(v.open&&JSON.stringify(c.openLimits)!==JSON.stringify(openLimits(v.open)))throw Error('GRID_LIMITS');
   if(v.costs&&(JSON.stringify(c.costs)!==JSON.stringify(v.costs)||![b.used,b.worst,b.best].every(Number.isFinite)))throw Error('GROW_RULES');
   if(c.spacingMinPct!==v.gap||c.rsiExtremeOff!==!v.rsi||c.sideMult.SHORT!==v.short||c.shortMinMovePct!==v.move||
     !Number.isFinite(ledger.equity(b))||!Number.isFinite(ledger.reserve(b))||
@@ -106,6 +111,25 @@ export function growVerdict(s){
  const earns=top(ids.filter(k=>Object.values(checks[k]).every(Boolean)));if(earns)return {state:'EARNS',id:earns,...out};
  const less=top(ids.filter(k=>checks[k].more));return less?{state:'LESS_LOSS',id:less,...out}:{state:'KEEP',...out};
 }
+/** 추매 횟수 × 최대 포지션, judged once by rules fixed before it had a trade (2026-12-24). The best of 24 looks good by luck alone, and many adds
+ * look good until their first stops, so a cell passes only when it has met `stops` of them and still makes money: also without its best
+ * trade, with `extraCost` more on every fill, with `pf`, and with the cells above, below and beside it making money too. Drawn again from
+ * the four years, cells that only break even pass one time in three (more than one in two without the stops and the extra cost). */
+export const GRID_RULES=Object.freeze({trades:200,stops:3,minDays:30,maxDays:120,pf:1.15,extraCost:.001});
+/** {state:'WAIT'|'PASS'|'NONE'|'TOO_FEW', passed, id?, progress}. progress counts the cell with three adds and three coins. */
+export function gridVerdict(s){
+ const R=GRID_RULES,ref=s.books[gridId(3,3)],days=(s.asOf-s.startedAt)/DAY,net=b=>b.profit-b.loss,enough=ref.trades>=R.trades&&ref.stops>=R.stops;
+ const at=(a,i)=>s.books[gridId(a,GRID_OPEN[i])],passed=[];
+ for(let a=0;a<GRID_STEPS.length;a++)for(let i=0;i<GRID_OPEN.length;i++){
+  const b=at(a,i),near=[at(a-1,i),at(a+1,i),at(a,i-1),at(a,i+1)].filter(Boolean);
+  // The fees are the filled notional at REAL_FEE.paid, so the extra cost of the same fills follows from them.
+  if(b.stops>=R.stops&&net(b)-b.fees/REAL_FEE.paid*R.extraCost>0&&b.profit>=R.pf*b.loss&&net(b)-Math.max(0,b.best)>0&&near.every(x=>net(x)>0))passed.push(gridId(a,GRID_OPEN[i]));
+ }
+ const out={progress:{days:Math.floor(days),trades:ref.trades,stops:ref.stops},passed};
+ if(!(days>=R.maxDays||enough&&days>=R.minDays))return {state:'WAIT',...out};
+ if(!enough)return {state:'TOO_FEW',...out};
+ return passed.length?{state:'PASS',id:[...passed].sort((x,y)=>net(s.books[y])-net(s.books[x]))[0],...out}:{state:'NONE',...out};
+}
 function eligible(r,s,t){
  const end=Math.floor(t/BAR)*BAR;
  return r&&r.at>=Math.max(s.startedAt,end)&&r.at<=t&&
@@ -154,6 +178,8 @@ function advance(s,{now:t,signals=[],rates=new Map(),marks=new Map(),bars=new Ma
   const b=s.books[id];
   ledger.update(b,t);
   b.closed=b.closed.filter(x=>x.exitAt>t-2*DAY);
+  // 24 books: only what the table and the rules read is kept.
+  if(profiles===GRID_PROFILES){if(b.recent.length>10)b.recent.length=10;const k=Object.keys(b.days);for(const d of k.slice(0,Math.max(0,k.length-7)))delete b.days[d]}
   if(seven&&entryOnly){
    for(const p of b.open)if(!ledger.fresh({at:p.lastAt,mark:p.mark},t))stale.add(p.symbol);
    continue;
@@ -204,7 +230,7 @@ function advance(s,{now:t,signals=[],rates=new Map(),marks=new Map(),bars=new Ma
     ledger.count(b.rejected,'ENTRY_DRIFT');continue;
    }
    // The two running ladder comparisons pay what the real account pays and take profit where it does.
-   const real=profiles===GROW_PROFILES||profiles===LADDER_PROFILES;
+   const real=isGrowing(profiles)||profiles===LADDER_PROFILES;
    const p=ledger.admit(b,'base',sig,m,t,s.configs[id],real?REAL_FEE.plan:rate,Number.isFinite(atr)?atr:null,b.open.some(p=>stale.has(p.symbol)),real?REAL_FEE.paid:null);
    if(!p)continue;
    if(seven){
@@ -224,11 +250,11 @@ function describe(p){
   removed:p.sig.rsiPts??0,lagMs:p.at-p.sig.signalAt};
 }
 export class GateStrategyTrial{
- constructor({directory,preparation=false,seven=false,entry=false,ladder=false,grow=false,onVerdict=null}={}){
-  this.onVerdict=onVerdict;
-  this.profiles=grow?GROW_PROFILES:ladder?LADDER_PROFILES:entry?ENTRY_PROFILES:seven?SEVEN_PROFILES:preparation?prepProfiles:TRIAL_VARIANTS;
+ constructor({directory,preparation=false,seven=false,entry=false,ladder=false,grow=false,grid=false,onVerdict=null}={}){
+  this.onVerdict=onVerdict;this.judge=grid?gridVerdict:grow?growVerdict:null;
+  this.profiles=grid?GRID_PROFILES:grow?GROW_PROFILES:ladder?LADDER_PROFILES:entry?ENTRY_PROFILES:seven?SEVEN_PROFILES:preparation?prepProfiles:TRIAL_VARIANTS;
   this.ids=Object.keys(this.profiles);
-  this.file=directory?path.join(directory,grow?GROW_FILE:ladder?LADDER_FILE:entry?ENTRY_FILE:seven?SEVEN_FILE:preparation?PREP_FILE:TRIAL_FILE):null;
+  this.file=directory?path.join(directory,grid?GRID_FILE:grow?GROW_FILE:ladder?LADDER_FILE:entry?ENTRY_FILE:seven?SEVEN_FILE:preparation?PREP_FILE:TRIAL_FILE):null;
   this.state=null;
   if(this.file&&fs.existsSync(this.file)){
    const saved=JSON.parse(fs.readFileSync(this.file,'utf8'));
@@ -252,9 +278,11 @@ export class GateStrategyTrial{
   if(this.profiles===LADDER_PROFILES)s.feeFrom??=now; // entries before it paid the contract list's fee (2026-12-24)
   advance(s,input,this.profiles);verify(s,this.profiles);
   // Judged once: the first answer the rules give is kept, whatever the books do afterwards.
-  if(this.#due(s,now)){const v=growVerdict(s);s.judged={at:now,...v,books:Object.fromEntries(this.ids.map(k=>{const b=s.books[k];return [k,{trades:b.trades,wins:b.wins,stops:b.stops,net:b.profit-b.loss,mddPct:b.mdd}]}))};}
+  if(this.#due(s,now)){const v=this.judge(s);s.judged={at:now,...v,books:Object.fromEntries(this.ids.map(k=>{const b=s.books[k];return [k,{trades:b.trades,wins:b.wins,stops:b.stops,net:b.profit-b.loss,mddPct:b.mdd}]}))};}
   // All books commit together. A failed write or bad ledger never resets the comparison.
-  this.#save(s);
+  // The 24 books are 0.2 MB: written when something happened (an entry, a fill, a take, a close, a new day, the judgement), else twice a minute.
+  const mark=this.profiles===GRID_PROFILES?JSON.stringify([ledger.day(now),s.pending.length,!!s.judged,...this.ids.map(id=>{const b=s.books[id];return [b.entries,b.trades,...b.open.map(p=>p.snap.runner?-1:p.snap.filled)]})]):null;
+  if(mark===null||mark!==this.savedMark||now-this.savedAt>=30000){this.#save(s);this.savedMark=mark;this.savedAt=now}
   this.state=s;this.#tell(now);
  }
  #save(s){
@@ -263,7 +291,7 @@ export class GateStrategyTrial{
   fs.writeFileSync(this.file+'.tmp',JSON.stringify(s));
   fs.renameSync(this.file+'.tmp',this.file);
  }
- #due(s,now){return this.profiles===GROW_PROFILES&&!s.judged&&growVerdict({...s,asOf:now}).state!=='WAIT'}
+ #due(s,now){return !!this.judge&&!s.judged&&this.judge({...s,asOf:now}).state!=='WAIT'}
  /** The judgement is told once: onVerdict answers true when the message has gone out, else it is tried again ten minutes later. */
  #tell(now){
   const j=this.state?.judged;if(!j||j.toldAt||!this.onVerdict||this.telling||now-(this.triedAt??-Infinity)<600000)return;
@@ -274,6 +302,12 @@ export class GateStrategyTrial{
  watched(){return this.state?[...new Set([...this.state.pending,...this.positions()].map(x=>x.symbol))]:[]}
  status(actual=[]){
   const s=this.state;if(!s)return {enabled:true,ready:false};
+  if(this.profiles===GRID_PROFILES){
+   const c=s.configs[gridId(3,3)];
+   return {enabled:true,ready:true,startedAt:s.startedAt,asOf:s.asOf,capitalKRW:TRIAL_CAPITAL_KRW,fx:s.fx,signals:s.signals,waiting:s.pending.length,stale:s.stale,
+    coinKRW:TRIAL_CAPITAL_KRW*c.maxMarginPct/100*(c.capShare||1),steps:GRID_STEPS,open:GRID_OPEN,rules:GRID_RULES,verdict:s.judged??gridVerdict(s),
+    cells:Object.fromEntries(this.ids.map(id=>{const b=s.books[id];return [id,{netUSD:ledger.equity(b)-s.capital,mddPct:b.mdd,trades:b.trades,winPct:b.trades?100*b.wins/b.trades:null,stops:b.stops,held:b.open.length,avgMarginUSD:b.trades?b.used/b.trades:null}]}))};
+  }
   const books={};
   for(const id of this.ids){
    const b=s.books[id],result=ledger.summary(b,'base',s.capital);

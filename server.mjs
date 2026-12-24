@@ -1608,18 +1608,26 @@ if(pairEnabled){
 
 // Read-only strategy comparison. Retired trials (legacy 5-book A/B/C, entry, preparation, seven) default to OFF
 // (opt-in via GATE_LEGACY_STRATEGY_TRIAL / GATE_ENTRY_TRIAL / GATE_PREPARATION_TRIAL / GATE_SEVEN_TRIAL=on),
-// while the active ladder comparisons (GATE_LADDER_TRIAL, GATE_GROW_TRIAL) stay ON by default.
+// while the active ladder comparisons (GATE_LADDER_TRIAL, GATE_GROW_TRIAL, GATE_GRID_TRIAL) stay ON by default.
 const legacyStrategyOn=envOptIn(process.env.GATE_LEGACY_STRATEGY_TRIAL);
 const entryTrialOn=envOptIn(process.env.GATE_ENTRY_TRIAL);
 const prepTrialOn=envOptIn(process.env.GATE_PREPARATION_TRIAL);
 const sevenTrialOn=envOptIn(process.env.GATE_SEVEN_TRIAL);
 const ladderTrialOn=process.env.GATE_LADDER_TRIAL!=='off';
 const growTrialOn=process.env.GATE_GROW_TRIAL!=='off';
-const strategyEnabled=!!gatePaper&&process.env.GATE_STRATEGY_TRIAL!=='off'&&(legacyStrategyOn||entryTrialOn||prepTrialOn||sevenTrialOn||ladderTrialOn||growTrialOn);
+const gridTrialOn=process.env.GATE_GRID_TRIAL!=='off';
+const strategyEnabled=!!gatePaper&&process.env.GATE_STRATEGY_TRIAL!=='off'&&(legacyStrategyOn||entryTrialOn||prepTrialOn||sevenTrialOn||ladderTrialOn||growTrialOn||gridTrialOn);
 let sevenTrial=null,sevenFeed=null,sevenError=null;
 let entryTrial=null,entryTrialError=null; // 단타 진입 조건 개선 비교
 let ladderTrial=null,ladderTrialError=null; // 단타 추매 단계 비교
 let growTrial=null,growTrialError=null; // 추매 금액 늘리기 비교 (Sung 2026-12-24 "그럼 추매할 때마다 금액늘리기로 테스트해보자"): paper books only
+let gridTrial=null,gridTrialError=null; // 추매 횟수 × 최대 포지션 (Sung 2026-12-24 "추매 횟수와 최대 포지션 개수도 각각 경우의 수 따져서 가상 비교에 넣어줘"): 24 paper books
+function gridVerdictText(v,s){
+ const L=id=>{const [,a,o]=id.match(/^a(\d+)m(\d+)$/);return `추매 ${a}번·최대 ${o}개`},won=x=>`${x>0?'+':x<0?'−':''}${Math.round(Math.abs(x)*s.fx/10000).toLocaleString('ko-KR')}만`;
+ const best=Object.entries(v.books).sort((x,y)=>y[1].net-x[1].net).slice(0,3).map(([k,b])=>`${L(k)}: ${won(b.net)} 원 (${b.trades}건, 손절 ${b.stops}번)`).join('\n');
+ return `📋 [추매 횟수와 최대 포지션 · 가상] 24가지를 비교했습니다 (실제 주문 아님)\n손익이 좋은 세 칸\n${best}\n${{PASS:`판정: 기준을 채운 칸은 ${v.passed.map(L).join(', ')}입니다. 실계좌는 그대로이며, 다시 검증한 뒤 정합니다`,
+  NONE:'판정: 기준을 채운 칸이 없습니다',TOO_FEW:'판정: 거래가 모자라 결론을 내지 않습니다'}[v.state]}`;
+}
 function growVerdictText(v,s){
  const L={now:'지금 방식 4·2·4·6',grow4:'늘리기 1·2·4·9',grow6:'늘리기 1·1·2·3·4·5'},won=x=>`${x>0?'+':x<0?'−':''}${Math.round(Math.abs(x)*s.fx/10000).toLocaleString('ko-KR')}만 원`;
  return `📋 [추매 금액 늘리기 · 가상] ${v.progress.trades}건을 비교했습니다 (실제 주문 아님)\n${Object.entries(v.books).map(([k,b])=>`${L[k]}: ${won(b.net)} · 승률 ${b.trades?Math.round(100*b.wins/b.trades):0}% · 손절 ${b.stops}번`).join('\n')}\n${
@@ -1630,13 +1638,15 @@ let prepTrial=null,prepError=null,strategyTrial=null,strategyStream=null,strateg
 function strategySnapshot(){
  if(!strategyEnabled)return {enabled:false};
  const ladderStatus=ladderTrial?{...ladderTrial.status(),error:ladderTrialError}:ladderTrialError?{error:ladderTrialError}:null;
- const growStatus=growTrial?{...growTrial.status(),error:growTrialError}:growTrialError?{error:growTrialError}:null,active=ladderStatus?.ready?ladderStatus:growStatus;
+ const growStatus=growTrial?{...growTrial.status(),error:growTrialError}:growTrialError?{error:growTrialError}:null;
+ const gridStatus=gridTrial?{...gridTrial.status(),error:gridTrialError}:gridTrialError?{error:gridTrialError}:null,active=[ladderStatus,growStatus,gridStatus].find(x=>x?.ready);
  const base=strategyTrial?strategyTrial.status():{enabled:true,ready:Boolean(active?.ready),legacyRetired:true,asOf:active?.asOf??null,stale:active?.stale??[]};
  return {...base,stream:strategyStream?.state??'OFF',
   seven:sevenFeed?{...sevenTrial.status(gateEntryReport().actual?.recent),sampling:sevenFeed.stats,error:sevenError}:sevenError?{error:sevenError}:null,
   entry:entryTrial?{...entryTrial.status(),error:entryTrialError}:entryTrialError?{error:entryTrialError}:null,
   ladder:ladderStatus,
   grow:growStatus,
+  grid:gridStatus,
   preparation:prepTrial?{...prepTrial.status(),error:prepError}:prepError?{error:prepError}:null,
   sourceAt:strategySourceAt,error:strategyError};
 }
@@ -1646,6 +1656,7 @@ if(strategyEnabled){
   if(entryTrialOn)try{entryTrial=new GateStrategyTrial({directory:storage.dir,entry:true})}catch{entryTrialError='INIT_FAILED'}
   if(ladderTrialOn)try{ladderTrial=new GateStrategyTrial({directory:storage.dir,ladder:true})}catch{ladderTrialError='INIT_FAILED'}
   if(growTrialOn)try{growTrial=new GateStrategyTrial({directory:storage.dir,grow:true,onVerdict:(v,s)=>{reportsDirty=true;return sendTradeTelegram(growVerdictText(v,s))}})}catch{growTrialError='INIT_FAILED'}
+  if(gridTrialOn)try{gridTrial=new GateStrategyTrial({directory:storage.dir,grid:true,onVerdict:(v,s)=>{reportsDirty=true;return sendTradeTelegram(gridVerdictText(v,s))}})}catch{gridTrialError='INIT_FAILED'}
   if(prepTrialOn){
    try{prepTrial=new GateStrategyTrial({directory:storage.dir,preparation:true})}catch{prepError='INIT_FAILED'}
   }
@@ -1692,7 +1703,7 @@ if(strategyEnabled){
     }
     const marks=new Map(),rates=new Map();
     if(strategyStream.openedAt)for(const [k,v] of strategyStream.marks)marks.set(k.replace(/_USDT$/,'USDT'),{mark:v.mark,at:v.at});
-    for(const s of new Set([...(strategyTrial?.watched()??[]),...(prepTrial?.watched()??[]),...(entryTrial?.watched()??[]),...(ladderTrial?.watched()??[]),...(growTrial?.watched()??[])]))rates.set(s,readAdds.market.rawContracts?.get(s)?.taker_fee_rate);
+    for(const s of new Set([...(strategyTrial?.watched()??[]),...(prepTrial?.watched()??[]),...(entryTrial?.watched()??[]),...(ladderTrial?.watched()??[]),...(growTrial?.watched()??[]),...(gridTrial?.watched()??[])]))rates.set(s,readAdds.market.rawContracts?.get(s)?.taker_fee_rate);
     const signals=latest.concat(source.signals.filter(x=>x.at>=now-300000));
     const log={...readAdds.state.addLog};
     for(const [k,e] of Object.entries(source.addLog??{})){
@@ -1706,14 +1717,15 @@ if(strategyEnabled){
     if(entryTrial)try{entryTrial.tick(input);entryTrialError=null}catch{entryTrialError='CHECK_FAILED'}
     if(ladderTrial)try{ladderTrial.tick(input);ladderTrialError=null}catch{ladderTrialError='CHECK_FAILED'}
     if(growTrial)try{growTrial.tick(input);growTrialError=null}catch{growTrialError='CHECK_FAILED'}
+    if(gridTrial)try{gridTrial.tick(input);gridTrialError=null}catch{gridTrialError='CHECK_FAILED'}
     if(prepTrial)try{prepTrial.tick(input);prepError=null}catch{prepError='CHECK_FAILED'}
     if(sevenFeed)try{void sevenFeed.tick(input);sevenError=null}catch{sevenError='CHECK_FAILED'}
-    const watch=[...new Set([...(strategyTrial?.watched()??[]),...(prepTrial?.watched()??[]),...(entryTrial?.watched()??[]),...(ladderTrial?.watched()??[]),...(growTrial?.watched()??[]),...(sevenTrial?.watched()??[])])];
+    const watch=[...new Set([...(strategyTrial?.watched()??[]),...(prepTrial?.watched()??[]),...(entryTrial?.watched()??[]),...(ladderTrial?.watched()??[]),...(growTrial?.watched()??[]),...(gridTrial?.watched()??[]),...(sevenTrial?.watched()??[])])];
     if(watch.length||strategyStream.contracts.size)strategyStream.setContracts(watch);
     strategyError=null;
     if(!readAdds.gathering&&readAdds.addInputs){
      const held=new Map(),distance=p=>Math.abs(1-p.currentPrice/p.nextAddPrice);
-     for(const p of [...(strategyTrial?.positions()??[]),...(prepTrial?.positions()??[]),...(entryTrial?.positions()??[]),...(ladderTrial?.positions()??[]),...(growTrial?.positions()??[]),...(sevenTrial?.positions()??[])]){
+     for(const p of [...(strategyTrial?.positions()??[]),...(prepTrial?.positions()??[]),...(entryTrial?.positions()??[]),...(ladderTrial?.positions()??[]),...(growTrial?.positions()??[]),...(gridTrial?.positions()??[]),...(sevenTrial?.positions()??[])]){
       if(p.runner||!p.nextAddPrice)continue;
       const k=p.symbol+'|'+p.direction;
       if(!held.has(k)||distance(p)<distance(held.get(k)))held.set(k,p);
