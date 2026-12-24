@@ -14,6 +14,7 @@ const day=t=>new Date(t+KST).toISOString().slice(0,10);
 // Keep sub-cent differences until conversion to KRW in the view.
 const round=n=>Math.round(n*1e7)/1e7;
 const count=(o,k)=>{o[k]=(o[k]||0)+1};
+const isStop=reason=>reason==='FINAL_LINE'||reason==='EMERGENCY_ROE_STOP';
 const fresh=(m,t)=>Number.isFinite(m?.mark)&&m.mark>0&&m.at<=t&&t-m.at<=GATE_PAPER_DEFAULTS.markMaxAgeMs;
 const sum=(a,f)=>a.reduce((s,p)=>s+f(p),0);
 const direction=p=>p.direction==='LONG'?1:-1;
@@ -43,7 +44,7 @@ function settle(b,p,r,t){
  b.fees+=r.feeUSD;b.funding+=r.fundingUSD;b.slip+=p.slip;
  b.trades++;if(profit>0){b.wins++;b.profit+=profit}else b.loss-=profit;
  for(const g of dist(b,p)){g.closed++;g.pnl+=profit}
- if(r.reason==='FINAL_LINE'||r.reason==='EMERGENCY_ROE_STOP'){
+ if(isStop(r.reason)){
   b.stops++;
   const bucket=Math.floor(t/BAR);
   if(b.bucket!==bucket){b.bucket=bucket;b.bucketStops=0}
@@ -52,6 +53,7 @@ function settle(b,p,r,t){
  // Kept for the whole run (the closed trades themselves only for two days): trades that filled three steps or more, and the
  // largest single loss and win. Only in books that ask for it (gate_strategy_trial.mjs, 단타 추매 단계 비교).
  if(b.deep!==undefined){if(r.filled>=3)b.deep++;b.worst=Math.min(b.worst,profit);b.best=Math.max(b.best,profit)}
+ if(b.used!==undefined)b.used+=p.snap.margin; // the money each trade really put in, summed (추매 금액 늘리기 비교)
  const row={symbol:p.symbol,direction:p.direction,at:p.at,exitAt:t,net:profit,reason:r.reason,only:p.only,n:p.n,steps:r.filled};
  if(p.entryAudit){
   row.entryAudit=p.entryAudit;
@@ -106,9 +108,10 @@ function step(b,p,m,t,cfg,addLog,staleRisk=false){
  p.mark=m.mark;p.lastAt=m.at;p.planned=st.plannedMarginUSD;p.snap=st.snapshot();
  // Model execution cost on filled notional, never on the unfilled reserve
  // or a hypothetical exit on an open position. TP fills are limit fills.
- p.slip+=(p.snap.margin-prev)*st.lev*(prev?RULES.marketBps:(cfg.entryBps??RULES.entryBps))/10000;
+ // cfg.costs {add, exit, stop} (추매 금액 늘리기 비교 only): the real account's measured costs instead of one figure for all.
+ p.slip+=(p.snap.margin-prev)*st.lev*(prev?cfg.costs?.add??RULES.marketBps:(cfg.entryBps??RULES.entryBps))/10000;
  if(r){
-  if(r.reason!=='TP')p.slip+=m.mark*(p.snap.runner?.qty??p.snap.qty)*RULES.marketBps/10000;
+  if(r.reason!=='TP')p.slip+=m.mark*(p.snap.runner?.qty??p.snap.qty)*((isStop(r.reason)?cfg.costs?.stop:cfg.costs?.exit)??RULES.marketBps)/10000;
   settle(b,p,r,t);return false;
  }
  // finish() estimates an exit fee. Use it for the card only, after taking the snapshot.

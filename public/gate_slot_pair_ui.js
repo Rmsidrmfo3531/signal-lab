@@ -248,6 +248,26 @@ export function entryHTML(s,now){
  ${s.error||now-s.asOf>30000||s.stale.length?'<p class="gs-warn">진입 조건 비교 시세 또는 장부 갱신 확인 필요</p>':''}
  ${table(['가상 장부','손익','수익률','승률','최대 낙폭','종료','보유'],rows)}</section>`;
 }
+/** 추매 금액 늘리기 비교 (Sung 2026-12-24): the real account's entries and coin limit; only the money of each step differs. */
+export function growHTML(s,now){
+ if(!s)return '';
+ if(!s.ready)return '<p class="gs-warn">'+(s.error?'추매 금액 늘리기 장부 확인 필요':'추매 금액 늘리기 비교 시작 대기')+'</p>';
+ const R=s.rules,v=s.verdict,p=v.progress,name=id=>(id==='now'?'지금 방식 ':'늘리기 ')+esc(s.profiles[id].label);
+ const man=x=>{const m=x/10000;return m>=10?n(Math.round(m)):n(Math.round(m*10)/10)},steps=x=>{const all=x.steps.reduce((a,b)=>a+b,0);return x.steps.map((u,i)=>i===5?`(${man(s.coinKRW*u/all)})`:man(s.coinKRW*u/all)).join(' → ')};
+ const say={EARNS:()=>`판정: ${name(v.id)} 방식이 스스로 이익을 냈습니다. 실계좌는 바뀌지 않으며, 다시 검증한 뒤 정합니다.`,
+  LESS_LOSS:()=>`판정: ${name(v.id)} 방식이 지금보다 나았지만, 스스로 번다는 기준은 채우지 못했습니다.`,
+  KEEP:()=>'판정: 금액을 늘리는 방식이 지금 방식보다 낫지 않았습니다.',TOO_FEW:()=>'판정: 거래가 모자라 결론을 내지 않습니다.'}[v.state];
+ return `<section class="paper-section"><h4>추매 금액 늘리기 비교 · 가상</h4>
+ <div><small>실계좌 단타와 같은 신호, 같은 코인당 한도에서 추매마다 넣는 돈만 다릅니다. 실제 주문은 없습니다.</small></div>
+ <div><small>${kst(s.startedAt)} KST 시작 · 각 ${man(s.capitalKRW)}만 원</small></div>
+ ${say?`<p><b>${say()}</b></p>`:`<div><small>판정까지: 거래 ${n(p.trades)}/${n(R.trades)}건 · 지금 방식의 손절 ${n(p.stops)}/${n(R.stops)}번 · ${n(p.days)}/${n(R.minDays)}일 (늦어도 ${n(R.maxDays)}일)</small></div>`}
+ ${s.error||now-s.asOf>30000||s.stale.length?'<p class="gs-warn">추매 금액 늘리기 비교 시세 또는 장부 갱신 확인 필요</p>':''}
+ ${table(['방식','손익','수익률','승률','손절','최대 낙폭','거래당 쓴 돈','종료','보유'],Object.entries(s.books).map(([id,b])=>[name(id),money(b.netUSD,s.fx),pct(b.netPct),pct(b.winPct),n(b.stops)+'번',pct(b.mddPct),b.avgMarginUSD>0?'₩'+n(Math.round(b.avgMarginUSD*s.fx)):'—',n(b.trades),n(b.positions.length)]))}
+ ${table(['방식','단계마다 넣는 돈 (만 원, 80점대 롱 기준)'],Object.entries(s.profiles).map(([id,x])=>[name(id),steps(x)]))}
+ <div><small>괄호 안 6번째 단계는 손절 자리와 거의 같은 곳이라 실제로는 거의 들어가지 않습니다.</small></div>
+ <div><small>과거 4년 시험(같은 원금, 계산기 두 개의 범위): 지금 방식 −171만 ~ −612만 원, 1·2·4·9 +145만 ~ +255만 원, 1·1·2·3·4·5 +86만 ~ +158만 원. 지금보다 낫지만 본전 근처라, 미리 정한 합격 기준은 채우지 못했습니다.</small></div>
+ <div><small>비용은 실계좌에서 잰 값(수수료 ${n(s.costs.fee*100)}%, 진입 0.14%, 추매 ${n(s.costs.add/100)}%, 청산 ${n(s.costs.exit/100)}%, 손절 ${n(s.costs.stop/100)}%)입니다.</small></div></section>`;
+}
 /** 단타 추매 단계 비교: the same signals, money and coin limit, only the steps of the ladder differ. */
 export function ladderHTML(s,now){
  if(!s)return '';
@@ -282,7 +302,7 @@ export function strategyHTML(s,now=Date.now()){
  if(!s?.enabled)return '<div class="gs-pair eq-view"><p class="empty-small">가상 전략 비교가 꺼져 있습니다.</p>'+annualHTML(s)+'</div>';
  if(s.legacyRetired||!s.profiles||!s.books){
   const warning=s.error?'계산이 중단되어 마지막 저장값을 표시합니다.':s.stream==='OFF'?'표시가격 구독이 꺼져 있습니다.':'';
-  const blocks=[entryHTML(s.entry,now),ladderHTML(s.ladder,now),sevenHTML(s.seven,now),preparationHTML(s.preparation,now)].filter(Boolean).join('');
+  const blocks=[growHTML(s.grow,now),entryHTML(s.entry,now),ladderHTML(s.ladder,now),sevenHTML(s.seven,now),preparationHTML(s.preparation,now)].filter(Boolean).join('');
   return `<div class="gs-pair eq-view gs-strategies">${warning?'<p class="gs-warn" role="status">'+warning+'</p>':''}${blocks||'<p class="empty-small">활성화된 가상 비교 장부가 없습니다.</p>'}</div>`;
  }
  const annual=annualHTML(s);
@@ -306,6 +326,7 @@ export function strategyHTML(s,now=Date.now()){
  <header><div><h4>진입 조건 비교 · 가상 전용</h4><small>각 ${n(s.capitalKRW)}원 · ${kst(s.startedAt)} KST 동시 시작</small></div>
  <small>공통 신호 ${n(s.signals)}건 · 시세 대기 ${n(s.waiting)}건 · 만료 ${n(s.expired)}건</small></header>
  ${warning?'<p class="gs-warn" role="status">'+warning+'</p>':''}
+ ${growHTML(s.grow,now)}
  ${entryHTML(s.entry,now)}
  ${ladderHTML(s.ladder,now)}
  ${sevenHTML(s.seven,now)}

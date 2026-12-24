@@ -21,6 +21,14 @@ export const ENTRY_PROFILES=Object.freeze({
 export const LADDER_PROFILES=Object.freeze(Object.fromEntries([['strict',true],['wide',false]].flatMap(([group,flat])=>
  [[4,2,4,6],[2,3,5],[1,3,5]].map(steps=>[`${group}-${steps.join('')}`,
   {...TRIAL_VARIANTS.live,label:steps.join('·'),group,from75:true,...(flat?{flat}:{}),steps}]))));
+/** 추매 금액 늘리기 비교 (Sung 2026-12-24 "그럼 추매할 때마다 금액늘리기로 테스트해보자"; research/scalp_growing_adds.md): the real account's
+ * entries and its coin limit, with a small first entry and every add bigger than the one before. Books and file of its own, so
+ * the comparison above goes on undisturbed. `costs`: what the real account pays, the taker fee (the contract list says 0.075 %, which the
+ * other paper books use) and, beyond it, each kind of fill in bp of the notional. The sixth step of grow6 lies about where the stop does
+ * (scalp_ladder.mjs caps the spacing for four steps): one trade in two thousand fills it. */
+export const GROW_COSTS=Object.freeze({fee:.00047,add:6,exit:12,stop:35});
+export const GROW_PROFILES=Object.freeze(Object.fromEntries(Object.entries({now:[4,2,4,6],grow4:[1,2,4,9],grow6:[1,1,2,3,4,5]}).map(([id,steps])=>[id,
+ {...TRIAL_VARIANTS.live,label:steps.join('·'),from75:true,flat:true,steps,costs:GROW_COSTS}])));
 export const TRIAL_CAPITAL_KRW=9_000_000;
 export const TRIAL_ENTRY_BPS=14;
 export function trialCases(){
