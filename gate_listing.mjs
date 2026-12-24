@@ -10,6 +10,9 @@ export const LISTING_BAR=14_400_000,LISTING_HOUR=3_600_000,LISTING_DAY=86_400_00
  * 처진 알트 숏 has it, and out at the next 4H open once the short has paid 5 % in funding. The ledger counts both. */
 export const LISTING_RULES=Object.freeze({ageDays:7,tolerance:.25,priceHours:6,delayHours:24,holdBars:42,stopPct:30,stopSlipPct:1,slots:10,share:.1,
  careful:Object.freeze({minDayUSD:1e6,maxFundingPaid:.05})});
+/** When the paper trades are judged, written down on 2026-12-24 with ten of them known: at `trades` of them, whether the sum is a gain and one trade
+ * is worth `avgPct` or more on average. Under that it is not proposed for the real account. */
+export const LISTING_REVIEW=Object.freeze({trades:40,avgPct:1});
 /** What the ledger takes off, each way: the study's fee, its slippage for a small coin, and BTC's. */
 export const LISTING_COSTS=Object.freeze({fee:.0005,slip:.002,btcSlip:.0005});
 export const LISTING_VENUE_KO=Object.freeze({upbit:'업비트',bithumb:'빗썸','binance-spot':'바이낸스 현물','binance-futures':'바이낸스 선물',coinbase:'코인베이스'});

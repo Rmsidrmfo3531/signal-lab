@@ -1858,7 +1858,7 @@ const gateWeakSnapshot=recent=>({ok:Boolean(gateWeakLive),error:gateWeakError,li
 let gateListingPaper=null,gateListingError=null;
 if(process.env.GATE_LISTING!=='off')try{
  const market=new GateMarketData({minIntervalMs:250,maxInFlight:2,timeoutMs:8000,bookCacheMs:0});
- gateListingPaper=new GateListingPaper({directory:storage.dir,log:(...a)=>console.warn(...a),onChange:()=>{reportsDirty=true},
+ gateListingPaper=new GateListingPaper({directory:storage.dir,log:(...a)=>console.warn(...a),onChange:()=>{reportsDirty=true},notify:text=>void sendTradeTelegram(text).catch(()=>{}),
   market:{contracts:()=>market.loadContracts(),klines:(s,i,l)=>market.klines(s,i,l,{priority:false}),funding:(s,o)=>market.fundingHistory(s,o),bid:async s=>{const b=await market.book(s);return b?.ok?Number(b.bid):null}}});
  const tick=()=>{if(!shuttingDown&&!updateJob?.active)void gateListingPaper.tick()};
  setTimeout(tick,75_000).unref?.();setInterval(tick,300_000).unref?.();scheduleAligned(tick,{periodMs:NET_BAR,offsetMs:65_000});
