@@ -565,7 +565,9 @@ export function ladderReplayStepper(sig,bars,opts={}){
  let last=R?{t:Number(R.lastT),o:Number(R.lastC),h:Number(R.lastC),l:Number(R.lastC),c:Number(R.lastC),sub:R.lastSub===true}:null,i=startIdx;
  const step=(addGate=null)=>{
   const prevT=last?last.t:null;
-  const b=bars[i++];last=b;
+  const b=bars[i++];
+  if(real&&b.ent&&b.t>at)return null; // the price another signal of this coin would have entered at: no check of this trade
+  last=b;
   const q=runner?runner.qty:qty,X=real&&b.sub&&b.x>0?b.x:null;
   // A 5-second bar pays the funding when it is the first bar past a funding time (5m bars: the bar that opens on it).
   if((b.sub?prevT!==null&&Math.floor(b.t/FUNDING_MS)>Math.floor(prevT/FUNDING_MS)&&b.t%FUNDING_MS!==0||fundingCrossed(b.t):fundingCrossed(b.t))&&b.t>at)fundingUSD+=cfg.fundingRate*q*b.o;
@@ -576,6 +578,11 @@ export function ladderReplayStepper(sig,bars,opts={}){
    const raw=HS.scoreAt(b.t),sc=raw==null?NaN:Number(raw);
    if(Number.isFinite(sc)&&sc<Number(HS.min)){heldLow={at:b.t,score:sc};if(HS.mode==='close')return row('HELD_SCORE_CLOSE',b.o,b.t,q,{heldScore:{...heldLow}})}
   }
+  const adv=dir>0?b.l:b.h,fav=dir>0?b.h:b.l;
+  const lineAt=()=>avg*(1-dir*(filled>=steps.length?fullLine:line)),lineWhy=()=>filled>=steps.length?'FINAL_LINE':'EMERGENCY_ROE_STOP';
+  // The executor's order (#manageLadder): the final line first, before the hold caps and before an add, so an add that had to wait does not save the
+  // trade at its line.
+  if(X!==null&&!runner&&dir*(adv-lineAt())<=0)return row(lineWhy(),X,b.t,qty);
   // Hold caps (scalp_executor #manageLadder runs them before the runner): at the first bar open past the cap.
   const cap=holdCap();
   if(b.t>=cap.at)return row(runner?'RUNNER_MAX_HOLD':'MAX_HOLD',X??b.o,b.t,q,{fullStepCapped:cap.fullStepCapped});
@@ -598,11 +605,7 @@ export function ladderReplayStepper(sig,bars,opts={}){
    if(dir*(b.c-s1)<=0)return row(why(s1),s1,b.t,q);
    return null;
   }
-  const adv=dir>0?b.l:b.h,fav=dir>0?b.h:b.l;
   let addedThisBar=false;
-  const lineAt=()=>avg*(1-dir*(filled>=steps.length?fullLine:line)),lineWhy=()=>filled>=steps.length?'FINAL_LINE':'EMERGENCY_ROE_STOP';
-  // The executor's order (#manageLadder): the final line before an add, so one that had to wait does not save the trade at its line.
-  if(X!==null&&dir*(adv-lineAt())<=0)return row(lineWhy(),X,b.t,qty);
   while(filled<steps.length&&!stopped){
    const nx=ZA?ladderNextAdd({direction:sig.direction,lastFill,spacingPct:sp.pct,zones:ZA(b.t)||[]}):null;
    const np=nx?nx.level:lastFill*(1-dir*sp.pct/100);
@@ -859,10 +862,12 @@ export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=n
  let si=0,head=null;
  const peek=()=>{while(!head&&si<sorted.length){const s=sorted[si++],b=getBars(s);head=b?ladderReplayStepper(s,b,cfgFor(s)):null}return head};
  const limit=pos(rule.budgetPct)?rule.budgetPct/100*C:null,pause=pos(rule.softPausePct)?-rule.softPausePct/100*C:null;
- // rule.unlimited {from, until, minFreePct} (Gate 가상 only, Sung 2026-12-25 "최대 포지션을 무제한으로"; unset everywhere else): an entry in that time has no
- // limit on the number of positions. The account's own money is the limit, as on the real account: an entry or an add that would leave less than
- // minFreePct % of it free is not made; the add is looked at again at the next price.
- const U=rule.unlimited&&num(rule.unlimited.from)!==null?{from:num(rule.unlimited.from),until:num(rule.unlimited.until)??Infinity,use:1-(num(rule.unlimited.minFreePct)??0)/100}:null;
+ // rule.unlimited {from, until, minFreePct, log} (Gate 가상 only, Sung 2026-12-25 "최대 포지션을 무제한으로"; unset everywhere else): an entry in that time
+ // has no limit on the number of positions. The account's own money is the limit, as on the real account: an entry or an add that would leave less than
+ // minFreePct % of it free is not made; the add is looked at again at the next price. log: what was decided for each trade, {in, [step]: {a: added at,
+ // h: held until}}, written here and read by the next replay: a signal is only known some seconds after its candle opened, and its entry there must not
+ // take back an add that was made in between.
+ const U=rule.unlimited&&num(rule.unlimited.from)!==null?{from:num(rule.unlimited.from),until:num(rule.unlimited.until)??Infinity,use:1-(num(rule.unlimited.minFreePct)??0)/100,log:rule.unlimited.log??{}}:null;
  const free=t=>U!==null&&t>=U.from&&t<U.until,freeCfg=U?{...cfg,maxOpen:0,maxSameSide:0,maxOpenWhenAdding:0}:cfg;
  const trades=[],skipped={},blocked=[],curve=[],addBlocks=[],skipLog=[];
  const logSkip=(sig,at,reason)=>{
@@ -970,9 +975,15 @@ export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=n
    for(const x of trades){if(!x.st||x.row&&!stillHeld(x)&&knownAt(x.row)<=T)continue;if(x.row)eq-=x.row.net;const s=x.asOf??x.st.initial;eq+=mtmOf(x.st,s);used+=Number(s.margin)||0}
    return used<=eq*U.use+1e-9;
   };
+  const decided=r=>U.log[rowKey(r)]??={},enters=(r,m)=>{const d=decided(r);d.in??=hasRoom(m);return d.in};
+  const adds=(r,{t,step,marginUSD})=>{
+   const d=decided(r)[step]??={},ok=d.a!==undefined?t>=d.a:t>(d.h??-Infinity)&&hasRoom(marginUSD);
+   if(ok){d.a??=t;grown+=marginUSD}else if(!(d.h>=t))d.h=t;
+   return ok?true:'HOLD_TICK';
+  };
   const gateFor=tr=>{
    const bg=budgetGate(tr);
-   if(free(tr.st.at))return ctx=>{if(!hasRoom(ctx.marginUSD))return 'HOLD_TICK';grown+=ctx.marginUSD;return true};
+   if(free(tr.st.at))return ctx=>adds({symbol:tr.st.sig.symbol,direction:tr.st.sig.direction,at:tr.st.at},ctx);
    if(!MM)return bg;
    return ctx=>{
     if(!ctx.entryBar){
@@ -994,7 +1005,7 @@ export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=n
    // Only the trades that can bear on this entry (open, or closed within keepMs: today's losses and the loss cooldown);
    // the rules read nothing older, so the decisions are the same as on every trade (a year's replay stays fast).
    const views=[];for(const x of trades)if(!x.row||x.row.exitAt>t-keepMs)views.push(view(x));
-   const why=portfolioSkipReason(r,views,free(t)?freeCfg:cfg)??(free(t)&&!hasRoom(Number(st.steps[0])*st.unitM)?'PAPER_MONEY_FULL':null);
+   const why=portfolioSkipReason(r,views,free(t)?freeCfg:cfg)??(free(t)&&!enters(r,Number(st.steps[0])*st.unitM)?'PAPER_MONEY_FULL':null);
    if(why){skipped[why]=(skipped[why]||0)+1;logSkip(st.sig,t,why);continue}
    const alt=(dayStop!==null?dayStopCheck(T):null)??exposureRuleSkip({st,r,T,views,rule,cfg,limit,pause,known:()=>openAt(T,t),dayLoss:()=>dayLossAt(T)});
    if(alt){skipped[alt.reason]=(skipped[alt.reason]||0)+1;blocked.push({key:rowKey(r),...r,...alt});logSkip(st.sig,t,alt.reason);continue}

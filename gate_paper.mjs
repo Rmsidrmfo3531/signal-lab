@@ -168,19 +168,19 @@ export function paperEntryBar(s){
  * One symbol's bars for the replay: the closed Gate 5m candles, except a 5m period with kept 5-second marks, which is those
  * marks (one bar each, o = h = l = c, sub) with the entry's own price first when a paper entry opened it; the 5m bar formed
  * so far rides on each (f) for the 3rd / 4th add's adverse-candle check. The bar still forming has only its marks.
- * A check kept since 2026-12-25 also has the last traded price (x), and with it the candle of those so far (fx).
+ * A check kept since 2026-12-25 also has the last traded price (x), and with it the candle of those so far (fx). ent: the entry's own price.
  */
 export function paperBars(candles,samples,entries,endBar){
  const out=[],byP=new Map();
  for(const [t,p,x] of samples||[]){if(!(p>0))continue;const P=Math.floor(t/BAR)*BAR;(byP.get(P)||byP.set(P,[]).get(P)).push([t,p,x])}
  const ent=new Map();for(const e of entries||[])if(e.entry>0)ent.set(e.at,e.entry);
  const fine=(P,list)=>{
-  const xs=[];if(ent.has(P))xs.push([P,ent.get(P),ent.get(P)]);
+  const xs=[];if(ent.has(P))xs.push([P,ent.get(P),ent.get(P),true]);
   for(const x of list.sort((a,b)=>a[0]-b[0]))if(!xs.length||x[0]>xs.at(-1)[0])xs.push(x);
   let o=null,h=-Infinity,l=Infinity,fx=null;
-  for(const [t,p,x] of xs){if(o===null)o=p;if(p>h)h=p;if(p<l)l=p;
+  for(const [t,p,x,own] of xs){if(o===null)o=p;if(p>h)h=p;if(p<l)l=p;
    if(x>0)fx={o:fx?.o??x,h:Math.max(fx?.h??x,x),l:Math.min(fx?.l??x,x),c:x};
-   out.push({t,o:p,h:p,l:p,c:p,sub:true,f:{o,h,l,c:p},...(x>0?{x,fx}:{})})}
+   out.push({t,o:p,h:p,l:p,c:p,sub:true,f:{o,h,l,c:p},...(x>0?{x,fx}:{}),...(own?{ent:true}:{})})}
  };
  for(const c of candles||[]){if(c.t>=endBar)break;const list=byP.get(c.t);if(list&&list.length){fine(c.t,list);byP.delete(c.t)}else out.push(c)}
  for(const [P,list] of byP)fine(P,list);
@@ -192,9 +192,10 @@ export function paperBars(candles,samples,entries,endBar){
  * paperEntryBar), the live package and day stop on the normalized capital, every dollar figure scaled to capitalUSD (sizes
  * compound: start capital plus closed PnL at each entry, since 2026-12-16). bars: Map symbol -> [{t,o,h,l,c}] (closed Gate candles); samples: Map symbol ->
  * [[t, mark, last]] (the 5-second checks); entryOpens: key -> the open of an entry bar still forming; rates: Map symbol -> Gate
- * taker rate. cut / frozen: the saved point the replay goes on from and what was settled before it; cutAt: a new point.
+ * taker rate. cut / frozen: the saved point the replay goes on from and what was settled before it; cutAt: a new point. moneyLog: what the money
+ * rule decided for each trade so far (runExposureReplay rule.unlimited.log), added to here.
  */
-export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},rates,capitalUSD,krwPerUsd,startKrwPerUsd=krwPerUsd,startedAt,end,now=end,dayStopPct=GATE_PAPER_DEFAULTS.dayStopPct,capitalKRW=null,manualCloses={},cut=null,frozen=null,cutAt=null,compound=GATE_PAPER_DEFAULTS.compound,combo=null,realFee=null,liveAdds=null,addLog=null}){
+export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},rates,capitalUSD,krwPerUsd,startKrwPerUsd=krwPerUsd,startedAt,end,now=end,dayStopPct=GATE_PAPER_DEFAULTS.dayStopPct,capitalKRW=null,manualCloses={},cut=null,frozen=null,cutAt=null,compound=GATE_PAPER_DEFAULTS.compound,combo=null,realFee=null,liveAdds=null,addLog=null,moneyLog={}}){
  const cfg=ladderReplayConfig(config,{name:'gate-paper'}),C0=replayCapitalUSD(cfg)??100,k=capitalUSD/C0;
  const sel=selectReplaySignals(signals,cfg,{maxSignals:GATE_PAPER_DEFAULTS.maxSignals,recordExcluded:true});
  const held=new Set((cut?.open||[]).map(o=>paperPositionKey(o.sig)));
@@ -234,6 +235,7 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
  const bySig=new Map([...(cut?.open||[]).map(o=>o.sig),...usable].map(u=>[paperPositionKey(u),u]));
  const comboSpec=combo&&PAPER_COMBOS[combo.key]?PAPER_COMBOS[combo.key]:null;
  const replayRule={dayStopPct,...paperAccountRules(combo)};
+ if(replayRule.unlimited)replayRule.unlimited.log=moneyLog;
  // 전량 청산 on the page (manualCloses: key -> press time): that paper trade closes at the next check (5-second mark, or the
  // next 5m open without one), nothing else.
  const run=runExposureReplay(usable,null,cfg,{rule:replayRule,capitalUSD:C0,now,barsFor:s=>barsOf(s.symbol),seed:cut,cutAt,heldOpenRows:true,compound,recordSkips:true,
@@ -382,6 +384,7 @@ export class GatePaperAccount{
   if(!this.state.manualCloses||typeof this.state.manualCloses!=='object')this.state.manualCloses={};
   if(!this.state.entryOpens||typeof this.state.entryOpens!=='object')this.state.entryOpens={};
   if(!this.state.addLog||typeof this.state.addLog!=='object')this.state.addLog={};
+  if(!this.state.moneyLog||typeof this.state.moneyLog!=='object')this.state.moneyLog={};
  }
  saveTicks(){if(!this.ticksFile)return;const o={};for(const [s,l] of this.samples)if(l.length)o[s]=l;try{writeJson(this.ticksFile,o);this.ticksSavedAt=this.now()}catch(e){this.log('[GATE_PAPER] ticks',e.message)}}
  save(){if(this.file)try{writeJson(this.file,this.state)}catch(e){this.log('[GATE_PAPER] save',e.message)}}
@@ -557,12 +560,14 @@ export class GatePaperAccount{
   for(const s of new Set(this.state.signals.map(x=>x.symbol))){const v=Number(this.market.rawContracts?.get?.(s)?.taker_fee_rate);if(v>0&&v<0.01)rates.set(s,v)}
   const r=paperRun({config:this.config(),signals:this.state.signals,bars:this.bars||new Map(),samples:this.samples,entryOpens:this.state.entryOpens,rates,
    capitalUSD:this.state.capitalUSD,krwPerUsd:this.state.fxLive?.rate??this.state.fx.rate,startKrwPerUsd:this.state.fx.rate,startedAt:this.state.startedAt,end,now,dayStopPct:GATE_PAPER_DEFAULTS.dayStopPct,
-   capitalKRW:this.state.capitalKRW,manualCloses:this.state.manualCloses,cut:this.state.cut??null,frozen:this.state.frozen??null,cutAt,combo:this.comboState(now),realFee:this.realFeeState(now),liveAdds:this.liveAddsState(now),addLog:this.state.addLog});
+   capitalKRW:this.state.capitalKRW,manualCloses:this.state.manualCloses,cut:this.state.cut??null,frozen:this.state.frozen??null,cutAt,combo:this.comboState(now),realFee:this.realFeeState(now),liveAdds:this.liveAddsState(now),addLog:this.state.addLog,moneyLog:this.state.moneyLog});
   const next=r._next;delete r._next;
   if(next&&next.cut&&!(next.cut.at<=(this.state.cut?.at??-Infinity))){
    this.state.cut=next.cut;this.state.frozen=next.frozen;
    // 5-second marks before the saved point are never read again.
    for(const [sym,l] of this.samples){const k=l.filter(x=>x[0]>=next.cut.at);if(k.length)this.samples.set(sym,k);else this.samples.delete(sym)}
+   // Nor is anything decided again for a trade from before it that is not held any more.
+   const held=new Set(next.cut.open.map(o=>paperPositionKey(o.sig)));for(const k of Object.keys(this.state.moneyLog))if(Number(k.split('|')[2])<next.cut.at&&!held.has(k))delete this.state.moneyLog[k];
    this.saveTicks();
   }
   return r;
