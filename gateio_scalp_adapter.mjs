@@ -70,6 +70,11 @@ const parseResetAt=(raw,fallback)=>{
  * (steps 4·2·4·6), final line −60% once all 4 steps are filled, 3 h after the 4th step, at most 6 h. Short stays 0.5x and the
  * 20% / 60% / 3-at-once limits, the day stop and cross two-way mode are unchanged. New entries only: an open ladder keeps
  * the steps, hold caps and final line it was planned with (its ladder record). */
+/** 전량 지정가 익절 (Sung 2026-12-24 21:32 "실계좌도 그런 식을 진행을 해야지"; research/scalp_limit_exit.md): all of the position rests at the take-profit price as
+ * one reduce-only PostOnly order instead of a fifth of it, the rest following the peak. On 102 real trades that rest was sold by market
+ * 0.09 % below the take-profit on average (0.13 % by amount). New entries only: an open ladder keeps the way it was planned with.
+ * SCALP_GATE_FULL_LIMIT_TP=off goes back. */
+export const gateFullLimitTp=(env=process.env)=>!['off','false','0','no'].includes(String(env?.SCALP_GATE_FULL_LIMIT_TP??'on').trim().toLowerCase());
 export const GATE_LIVE_BEST=Object.freeze({ladderSteps:Object.freeze([4,2,4,6]),ladderFullStepFinalLineRoePct:60,ladderFullStepMaxHoldMin:180,ladderMaxHoldMin:360});
 /** How many coins the real account scans, by 24 h volume, and how the ones past `from` are traded (see tailFrom below). */
 export const GATE_LIVE_UNIVERSE=200;
@@ -80,7 +85,8 @@ export const GATE_TAIL=Object.freeze({from:120,sizeMult:.5,entryBps:15,addBps:30
 export function gateLiveRunConfig(cfg,env=process.env){
  if(cfg?.mode!=='LIVE'||String(env?.SCALP_GATE_BEST_COMBO??'').trim().toLowerCase()==='off')return cfg;
  return {...cfg,ladderSteps:[...GATE_LIVE_BEST.ladderSteps],ladderFullStepFinalLineRoePct:GATE_LIVE_BEST.ladderFullStepFinalLineRoePct,
-  ladderFullStepMaxHoldMin:GATE_LIVE_BEST.ladderFullStepMaxHoldMin,ladderMaxHoldMin:GATE_LIVE_BEST.ladderMaxHoldMin,bestCombo:true};
+  ladderFullStepMaxHoldMin:GATE_LIVE_BEST.ladderFullStepMaxHoldMin,ladderMaxHoldMin:GATE_LIVE_BEST.ladderMaxHoldMin,
+  ...(cfg.ladderRestingTp===true&&gateFullLimitTp(env)?{ladderFullLimitTp:true}:{}),bestCombo:true};
 }
 
 /** Dedicated opt-in Gate.io scalp config (default OFF).

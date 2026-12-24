@@ -714,7 +714,7 @@ export function scalpLiveConfigSummary(c,env=process.env){
   hardStopRoePct:c?.hardStopRoePct??null,minFreeAccountMarginPct:c?.minFreeAccountMarginPct??null,maxSpreadPct:c?.maxSpreadPct??null,stopLossEnabled:c?.stopLossEnabled!==false,
   finalLineRoePct:c?.emergencyStopRoePct??null,fullStepFinalLineRoePct:c?.ladderFullStepFinalLineRoePct??null,shortMinMovePct:c?.shortMinMovePct??null,crimeGuardMode:c?.crimeGuardMode??null,
   ladderSteps:[...(c?.ladderSteps??TRADER_LADDER.steps)],ladderCapShare:c?.ladderCapShare??TRADER_LADDER.capShare??1,ladderShortSizeMult:scalpLadderSideMult(c,'SHORT'),ladderSpacingMinPct:c?.ladderSpacingMinPct??null,ladderSpacingAtrMult:c?.ladderSpacingAtrMult??TRADER_LADDER.spacingAtrMult,ladderTpNetPct:c?.ladderTpNetPct??null,ladderMaxHoldMin:c?.ladderMaxHoldMin??null,ladderFullStepMaxHoldMin:c?.ladderFullStepMaxHoldMin??null,ladderDelayMinStep:c?.ladderDelayMinStep??null,
-  ladderPartialTrail:c?.ladderPartialTrail===true,ladderPartialPct:c?.ladderPartialPct??null,ladderTrailPct:c?.ladderTrailPct??null,ladderRunnerMaxHoldMin:c?.ladderRunnerMaxHoldMin??null,
+  ladderPartialTrail:c?.ladderPartialTrail===true&&c?.ladderFullLimitTp!==true,ladderFullLimitTp:c?.ladderFullLimitTp===true,ladderPartialPct:c?.ladderPartialPct??null,ladderTrailPct:c?.ladderTrailPct??null,ladderRunnerMaxHoldMin:c?.ladderRunnerMaxHoldMin??null,
   scoreTierMults:c?.scoreTierMults?{...c.scoreTierMults}:null,
   pumpAlerts:c?.pumpAlerts===true,pumpQuick:c?.pumpQuick===true,scaleInMarketFallback:c?.scaleInMarketFallback!==false,scaleInRetrySlippagePct:c?.scaleInRetrySlippagePct??null,
   defaults:{...SCALP_LIVE_DEFAULTS},envOverrides:SCALP_LIVE_SIZING_ENV.filter(set)};
@@ -1478,8 +1478,8 @@ export class ScalpExecutor{
   }
   // 3) TP touch (either triggers server #ladderTakeProfit or detects instant fill of L.restingTp -> runner!)
   if(!urgent&&!L.runner){
-   const tp=pos(L.tpPrice)??this.#ladderTp(p);
-   if(tp>0&&dir*(favPx-tp)>=0)urgent=true;
+   const tp=pos(L.tpPrice)??this.#ladderTp(p),touch=L.fullLimitTp&&L.restingTp&&ls?ls:favPx;
+   if(tp>0&&dir*(touch-tp)>=0)urgent=true;
   }
   // 4) Next ladder add level touched
   if(!urgent&&L.state==='WATCH'&&!L.pending&&L.filled<L.units.length){
@@ -2772,6 +2772,7 @@ export class ScalpExecutor{
    sizeMult:lad.sizeMult,...(cut?{sideMult}:{}),...(tailMult<1?{tailMult}:{}),capped:lad.capped,raised:lad.raised,shortened:lad.shortened,minQty:lad.minQty,
    spacingPct:sp.spacingPct,spacingBasePct:sp.basePct,spacingCapPct:sp.capPct,spacingCapped:sp.capped,atrPct:sp.atrPct,
    ...(this.config.legacyLadderRules?{entryRules:ladderPositionRules(this.config)}:{}),
+   ...(this.config.ladderFullLimitTp===true&&this.config.ladderRestingTp===true?{fullLimitTp:true}:{}),
    tpNetPct,maxHoldMin:this.config.ladderMaxHoldMin,fullStepMaxHoldMin:this.config.ladderFullStepMaxHoldMin,finalLineRoePct:finalLine,
    ...(fullStepFinalLine&&fullStepFinalLine<finalLine?{fullStepFinalLineRoePct:fullStepFinalLine}:{}),reservePct,
    reserveMarginUSD:reserve.marginUSD,reserveRiskUSD:reserve.riskUSD,filled:0,fills:[],attempt:0,lastFill:null,size:0,state:'WATCH',source:{...TRADER_LADDER.source}};
@@ -4511,7 +4512,8 @@ export class ScalpExecutor{
  #ladderTpSplit(p,size,refPrice){
   const L=p.ladder,fullQty=Number(grid(size,p.quantityStep,'DOWN'));
   if(!(fullQty>0))return {qty:0,isPartial:false,takePct:100};
-  if(this.config.ladderPartialTrail===true&&!L.runner){
+  // 전량 지정가 익절 (L.fullLimitTp, written when the ladder was planned): never split, no runner.
+  if(L.fullLimitTp!==true&&this.config.ladderPartialTrail===true&&!L.runner){
    const wantPct=Number(this.#ladderRules(L).ladderPartialPct)||50;
    const partQty=Number(grid(fullQty*(wantPct/100),p.quantityStep,'DOWN'));
    const leftQty=Number(grid(Math.max(0,Number((fullQty-partQty).toPrecision(12))),p.quantityStep,'DOWN'));
@@ -4540,6 +4542,8 @@ export class ScalpExecutor{
    L.size=Math.max(0,+(L.size-delta).toFixed(12));
    rt.bookedQty=filled;
    this.#ladderOwnSize(p);
+   // Filled bit by bit at its own price, the rest still resting: booked here, so the next check does not tell it as a reduction from outside.
+   if(L.fullLimitTp===true)p.size=L.size;
    p.everReduced=true;
    this.#save();
   }
@@ -4561,6 +4565,12 @@ export class ScalpExecutor{
    }
   }
   return false;
+ }
+ /** 전량 지정가 익절: the order resting at the take-profit is for all that is left of the position (what it has filled already is booked). It keeps
+  * its place in the queue then: neither replaced after a partial fill nor taken away once the price is there. */
+ #restingTpHolds(p,tp,size){
+  const L=p.ladder,rt=L.restingTp,step=Number(p.quantityStep)||0;
+  return L.fullLimitTp===true&&!!rt&&rt.partial!==true&&Math.abs(rt.price-tp)<=(pos(p.tickSize)||0)/2+1e-15&&Math.abs(rt.qty-(Number(rt.bookedQty)||0)-Number(grid(size,p.quantityStep,'DOWN')))<=step/2;
  }
  /** Cancel any active resting exchange TP order before modifying TP, taking profit on server, or closing. */
  async #cancelLadderRestingTp(p){
@@ -4588,7 +4598,8 @@ export class ScalpExecutor{
   const {qty,isPartial,takePct}=this.#ladderTpSplit(p,size,tp);
   if(!(qty>0))return;
   const rt=L.restingTp;
-  if(rt&&Math.abs(rt.price-tp)<=tick/2&&Math.abs(rt.qty-qty)<=step/2&&rt.partial===isPartial)return;
+  if(this.#restingTpHolds(p,tp,qty))return;
+  if(rt&&L.fullLimitTp!==true&&Math.abs(rt.price-tp)<=tick/2&&Math.abs(rt.qty-qty)<=step/2&&rt.partial===isPartial)return;
   if(rt){
    const filled=await this.#cancelLadderRestingTp(p);
    if(filled||p.status!=='OPEN'||L.runner)return;
@@ -4624,6 +4635,13 @@ export class ScalpExecutor{
   const live=this.#freshLiveTick(p.symbol);
   const triggerPx=live?(dir>0?Math.max(mark||0,live.mark||0,live.last||0):Math.min(mark||Infinity,live.mark||Infinity,live.last||Infinity)):mark;
   if(!(tp>0&&triggerPx>0&&dir*(triggerPx-tp)>=0))return false;
+  // The price is there and so is the order for all of it: whoever trades at or beyond it takes it, at that price and the maker fee. Trades
+  // well past it for ten seconds and the order still open: it is not what it seems, so the way below sells instead.
+  if(this.#restingTpHolds(p,tp,size)){
+   const rt=L.restingTp,past=live?.last>0&&dir*(live.last/tp-1)>=.003;
+   if(!past)delete rt.pastAt;else rt.pastAt??=this.now();
+   if(!past||this.now()-rt.pastAt<10000)return false;
+  }
   if(L.restingTp){
    const alreadyDone=await this.#cancelLadderRestingTp(p);
    if(alreadyDone||p.status!=='OPEN'||L.runner)return true;
@@ -4722,7 +4740,7 @@ export class ScalpExecutor{
   L.exit={clientOrderId:cid,qty:remQty,price:useMarket?nowPx:limitPrice,at:this.now(),partial:isPartial,partialPct:takePct,priorFilled:makerFilledTotal,mark:nowPx};this.#save();
   let o;
   try{
-   const closeAll=useMarket&&!isPartial&&this.config.venue==='GATEIO'&&!(p.manualQty>0);
+   const closeAll=useMarket&&!isPartial&&this.config.venue==='GATEIO'&&!(p.manualQty>0)&&L.fullLimitTp!==true; // 전량 지정가: its own quantity only, never the whole side
    const orderParams=useMarket
     ?{symbol:p.venueSymbol,side,positionSide:posSide,type:'MARKET',...(closeAll?{closePosition:'true'}:{quantity:String(remQty),reduceOnly:'true'}),clientOrderId:cid}
     :{symbol:p.venueSymbol,side,positionSide:posSide,type:'LIMIT',timeInForce:'IOC',price:String(limitPrice),quantity:String(remQty),reduceOnly:'true',clientOrderId:cid};
@@ -5562,6 +5580,8 @@ export class ScalpExecutor{
      // Manual first with a ladder (real account): its own take-profit closed all of its own size and the lane still holds the
      // user's manual quantity (or the position read after the close failed): finished here, never re-read as ours.
      if(this.#ladderOwnGone(p)){await this.#finish(p,'LADDER_TAKE_PROFIT');continue}
+     // 전량 지정가 익절: what its order has filled is booked before the sizes are compared, so it is not told as a reduction from outside.
+     if(isLadder(p)&&p.ladder.fullLimitTp===true&&p.ladder.restingTp&&size<p.size-1e-12&&await this.#checkLadderRestingTp(p,mark))continue;
      // Manual first (real account): a lane that grew beyond our own size holds a manual position: never adopted as ours
      // (closes stay at our own size, adds see POSITION_CHANGED), told once.
      if((this.#manualApart()||p.crime)&&pos(p.size)&&size>p.size+(Number(p.quantityStep)||0)/2){
@@ -6056,7 +6076,7 @@ export class ScalpExecutor{
     ladderTpNetPct:c.ladderTpNetPct??TRADER_LADDER.tpNetPct,pumpLadderTpNetPct:c.pumpLadderTpNetPct??2,ladderMaxHoldMin:c.ladderMaxHoldMin??TRADER_LADDER.maxHoldMin,ladderMaxHoldHours:+((c.ladderMaxHoldMin??TRADER_LADDER.maxHoldMin)/60).toFixed(1),
     ladderFullStepMaxHoldHours:+((c.ladderFullStepMaxHoldMin??TRADER_LADDER.fullStepMaxHoldMin)/60).toFixed(1),
     // Screen text only (2026-12-16 UI audit): the partial take and the runner the ladder really uses.
-    ladderPartialTrail:c.ladderPartialTrail===true,ladderPartialPct:c.ladderPartialPct??null,ladderTrailPct:c.ladderTrailPct??null,ladderRunnerMaxHoldMin:c.ladderRunnerMaxHoldMin??null,euShortMinScore:Number(c.euShortMinScore)||0,
+    ladderPartialTrail:c.ladderPartialTrail===true&&c.ladderFullLimitTp!==true,ladderFullLimitTp:c.ladderFullLimitTp===true,ladderPartialPct:c.ladderPartialPct??null,ladderTrailPct:c.ladderTrailPct??null,ladderRunnerMaxHoldMin:c.ladderRunnerMaxHoldMin??null,euShortMinScore:Number(c.euShortMinScore)||0,
     shortMinMovePct:Number(c.shortMinMovePct)||0,crimeGuardMode:c.crimeGuardMode??'off',crimeGuardMinScore:Number(c.crimeGuardMinScore)||75,ladderDelayMinStep:Number(c.ladderDelayMinStep??(this.execMode==='LIVE'?3:2)),ladderDelayMs:Number(c.ladderDelayMs)||5000,
     ladderFinalLineRoePct:c.emergencyStopRoePct??75,ladderFullStepFinalLineRoePct:c.ladderFullStepFinalLineRoePct??(this.execMode==='LIVE'?(c.emergencyStopRoePct??75):TRADER_LADDER.fullStepFinalLineRoePct),ladderZoneTouchPct:TRADER_LADDER.zoneTouchPct,ladderZoneMinRejections:TRADER_LADDER.zoneMinRejections,ladderZoneBoost:TRADER_LADDER.zoneBoost,ladderSource:{...TRADER_LADDER.source}},
    pumpWatch:[...this.pumpWatch.values()].map(w=>({symbol:w.symbol,direction:w.direction,until:w.until,tries:w.tries,lastReason:w.lastReason??null})),

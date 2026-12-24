@@ -1414,7 +1414,7 @@ function scalpExitRule(S){
   const euTag=S.sessionWeighting!==false?` · 유럽장(17~23시) ${esc(S.sessionEuMult??0.5)}x${S.euBlockCounterTrend!==false?'·4H 역추세 차단':''}`:'';
   // UI audit 2026-12-16: the partial take + runner, the step-4 hold, both stop lines and the short size the run really uses.
   const partial=S.ladderPartialTrail===true&&fin(S.ladderPartialPct)&&Number(S.ladderPartialPct)>0&&Number(S.ladderPartialPct)<100;
-  const takeRule=partial?`평단 +${esc(S.ladderTpNetPct)}%(수수료 뺀)에 ${esc(S.ladderPartialPct)}% 부분 익절, 나머지 ${esc(100-Number(S.ladderPartialPct))}%는 러너로 고점 대비 ${esc(S.ladderTrailPct??'—')}% 되돌림에서 청산(러너 최대 ${esc(+((Number(S.ladderRunnerMaxHoldMin)||120)/60).toFixed(1))}시간)`:`평단 +${esc(S.ladderTpNetPct)}%(수수료 뺀)에 전량 익절`;
+  const takeRule=partial?`평단 +${esc(S.ladderTpNetPct)}%(수수료 뺀)에 ${esc(S.ladderPartialPct)}% 부분 익절, 나머지 ${esc(100-Number(S.ladderPartialPct))}%는 러너로 고점 대비 ${esc(S.ladderTrailPct??'—')}% 되돌림에서 청산(러너 최대 ${esc(+((Number(S.ladderRunnerMaxHoldMin)||120)/60).toFixed(1))}시간)`:`평단 +${esc(S.ladderTpNetPct)}%(수수료 뺀)에 전량 익절${S.ladderFullLimitTp===true?'(그 가격에 미리 걸어 둔 지정가)':''}`;
   const fullHold=fin(S.ladderFullStepMaxHoldHours)&&Number(S.ladderFullStepMaxHoldHours)>0&&Number(S.ladderFullStepMaxHoldHours)<Number(S.ladderMaxHoldHours)?`(마지막 단계까지 다 찬 뒤에는 마지막 추매부터 ${esc(S.ladderFullStepMaxHoldHours)}시간)`:'';
   const before=Number(S.ladderFinalLineRoePct),after=Number(S.ladderFullStepFinalLineRoePct);
   const lineRule=fin(S.ladderFullStepFinalLineRoePct)&&after>0&&after<before?`마지막 단계 전에는 −${esc(before)}% ROE, 다 찬 뒤에는 −${esc(after)}% ROE에서 정리`:`−${esc(fin(after)&&after>0?after:before)}% ROE 마지막 선`;

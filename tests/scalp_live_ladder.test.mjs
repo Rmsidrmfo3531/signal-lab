@@ -111,6 +111,12 @@ test('defaults: TRADER_LADDER, AVAILABLE basis, $2,500 cap, 40 % / 90 % / max 3 
  assert.equal(scalpLiveCapitalBasis('equity'),'EQUITY');assert.equal(scalpLiveCapitalBasis(undefined),'AVAILABLE');assert.equal(scalpLiveCapitalBasis('free'),'AVAILABLE');
 });
 
+test('전량 지정가 익절 is written into a new ladder when it is on, kept across a restart, and only then (2026-12-24)',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'scalp-full-tp-')),clock={t:T0},v=fakeVenue();t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const on=makeExec({v,clock,dir});Object.assign(on.config,{ladderFullLimitTp:true,ladderRestingTp:true});await on.scan(T0);assert.equal(on.store.open[0].ladder.fullLimitTp,true);
+ assert.equal(makeExec({v,clock,dir}).store.open[0].ladder.fullLimitTp,true,'its own rule, whatever is set later');
+ for(const c of [{ladderRestingTp:true},{ladderFullLimitTp:true}]){const ex=makeExec({v:fakeVenue()});Object.assign(ex.config,{ladderRestingTp:false},c);await ex.scan(T0);assert.equal(ex.store.open.length,1);assert.equal(ex.store.open[0].ladder.fullLimitTp,undefined)}
+});
 test('live v8 rollout keeps exposure limits and the active position policy across a restart',async t=>{
  const current=scalpLiveExecConfig(LIVE_ENV,{v8Entries:true});
  const baseline=scalpLiveExecConfig(LIVE_ENV);
