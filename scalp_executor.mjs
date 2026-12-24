@@ -597,7 +597,7 @@ export function scalpLadderSizeMult({euMult=1,tierMult=1,direction=null,config=n
  const baseMult=+(Number(euMult)*Number(tierMult)).toFixed(4),t=Number(config?.tailSizeMult),tailMult=tail===true&&t>0&&t<1?t:1,cut=sideMult*tailMult;
  return {sideMult,...(tailMult<1?{tailMult}:{}),baseMult,sizeMult:cut<1?+(baseMult*cut).toFixed(6):baseMult};
 }
-function parseLadderSteps(raw,fallback){
+export function parseLadderSteps(raw,fallback){
  if(raw==null||String(raw).trim()==='')return [...fallback];
  const arr=String(raw).split(',').map(v=>Number(v.trim())).filter(v=>Number.isFinite(v)&&v>0);
  return arr.length>=2&&arr.length<=8?arr:[...fallback];

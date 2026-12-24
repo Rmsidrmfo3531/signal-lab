@@ -11,7 +11,7 @@ import {createGateCapitalFlows,GATE_CAPITAL_FLOWS_SINCE,GATE_CAPITAL_FLOWS_VIEW_
 import {GateManualLedger} from './gate_manual_ledger.mjs';
 import {buildBingxMarketList,REAL_CHART_INTERVALS} from './real_manual_trade.mjs';
 import {ScalpExecutor,scalpLiveExecConfig} from './scalp_executor.mjs';
-import {pauseGateForReview,GateScalpAdapter,scalpGateExecConfig,gateScalpFiles,gateLiveRunConfig} from './gateio_scalp_adapter.mjs';
+import {pauseGateForReview,GateScalpAdapter,scalpGateExecConfig,gateScalpFiles,gateLiveRunConfig,gateLiveSteps} from './gateio_scalp_adapter.mjs';
 import {scalpEventText} from './scalp_telegram.mjs';
 import {scalpReportFiles,scalpLatencyReport} from './scalp_journal.mjs';
 import {randomUUID,randomBytes,timingSafeEqual} from 'node:crypto';
@@ -523,7 +523,7 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    priceOf:async(symbol,venueSymbol)=>{try{const b=await venueQuotes.clients.GATEIO.book(symbol);if(b?.ok&&b.mid>0)return b.mid}catch{}return gateAdapter.lastPrice(venueSymbol,5000)},
    markOf:venueSymbol=>gateAdapter.lastPrice(venueSymbol,20000),
   };
-  scalpGateExec=new ScalpExecutor({config:pilotConfig(gateLiveRunConfig(SCALP_GATE_EXEC),process.env),client:gateAdapter,
+  scalpGateExec=new ScalpExecutor({config:pilotConfig(gateLiveSteps(gateLiveRunConfig(SCALP_GATE_EXEC)),process.env),client:gateAdapter,
    onFlowObservation:gateFlow?event=>gateFlow.record(event):null,
    onEntryObservation:entryQuality?event=>entryQuality.observe(event):null,
    // The real account's own files (gateScalpFiles); the old testnet files are never read.
@@ -1631,10 +1631,10 @@ function gridVerdictText(v,s){
   NONE:'판정: 기준을 채운 칸이 없습니다',TOO_FEW:'판정: 거래가 모자라 결론을 내지 않습니다'}[v.state]}`;
 }
 function growVerdictText(v,s){
- const L={now:'지금 방식 4·2·4·6',grow4:'늘리기 1·2·4·9',grow6:'늘리기 1·1·2·3·4·5'},won=x=>`${x>0?'+':x<0?'−':''}${Math.round(Math.abs(x)*s.fx/10000).toLocaleString('ko-KR')}만 원`;
+ const L={now:'이전 방식 4·2·4·6',grow4:'늘리기 1·2·4·9',grow6:'늘리기 1·1·2·3·4·5'},won=x=>`${x>0?'+':x<0?'−':''}${Math.round(Math.abs(x)*s.fx/10000).toLocaleString('ko-KR')}만 원`;
  return `📋 [추매 금액 늘리기 · 가상] ${v.progress.trades}건을 비교했습니다 (실제 주문 아님)\n${Object.entries(v.books).map(([k,b])=>`${L[k]}: ${won(b.net)} · 승률 ${b.trades?Math.round(100*b.wins/b.trades):0}% · 손절 ${b.stops}번`).join('\n')}\n${
-  {EARNS:`판정: ${L[v.id]} 방식이 스스로 이익을 냈습니다. 실계좌는 그대로이며, 다시 검증한 뒤 정합니다`,LESS_LOSS:`판정: ${L[v.id]} 방식이 지금보다 나았지만 스스로 번다는 기준은 채우지 못했습니다`,
-   KEEP:'판정: 금액을 늘리는 방식이 지금보다 낫지 않았습니다',TOO_FEW:'판정: 거래가 모자라 결론을 내지 않습니다'}[v.state]}`;
+  {EARNS:`판정: ${L[v.id]} 방식이 스스로 이익을 냈습니다. 실계좌는 그대로이며, 다시 검증한 뒤 정합니다`,LESS_LOSS:`판정: ${L[v.id]} 방식이 이전 방식보다 나았지만 스스로 번다는 기준은 채우지 못했습니다`,
+   KEEP:'판정: 금액을 늘리는 방식이 이전 방식보다 낫지 않았습니다',TOO_FEW:'판정: 거래가 모자라 결론을 내지 않습니다'}[v.state]}`;
 }
 let prepTrial=null,prepError=null,strategyTrial=null,strategyStream=null,strategyError=null,strategySourceAt=null;
 function strategySnapshot(){

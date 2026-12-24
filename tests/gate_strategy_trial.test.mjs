@@ -283,9 +283,9 @@ test('ladder comparison: the same signal and the same coin limit, only the steps
  assert.deepEqual(new GateStrategyTrial({directory,ladder:true}).status(),s);
  const main=make(directory);main.tick(pack(T+5000));
  const html=strategyHTML({...main.status(),ladder:s},T+6000);
- assert.match(html,/단타 추매 단계 비교 · 가상[\s\S]*4·2·4·6<\/b><br><small>지금 방식[\s\S]*2·3·5<\/b><br><small>후보[\s\S]*1·3·5/);
+ assert.match(html,/단타 추매 단계 비교 · 가상[\s\S]*4·2·4·6<\/b><br><small>이전 방식[\s\S]*2·3·5<\/b><br><small>후보[\s\S]*1·3·5/);
  // What it is, in words; five columns (no scrolling on a phone); no trade closed yet, so there is no 손익비 to show.
- assert.match(html,/4·2·4·6은 첫 진입에 4, 추매마다 2, 4, 6을 넣는다는 뜻이고, 지금 실계좌 단타의 방식입니다\. 종목당 총금액은 세 방식이 같고, 실제 주문은 없습니다/);
+ assert.match(html,/4·2·4·6은 첫 진입에 4, 추매마다 2, 4, 6을 넣는다는 뜻이고, 2026-12-25까지 실계좌 단타의 방식이었습니다\. 종목당 총금액은 세 방식이 같고, 실제 주문은 없습니다/);
  const part=html.slice(html.indexOf('단타 추매 단계 비교 · 가상')),heads=part.match(/<thead>.*?<\/thead>/g).slice(0,2);
  for(const h of heads)assert.deepEqual([...h.matchAll(/<th scope="col">([^<]*)/g)].map(x=>x[1]),['비율','손익','승률','최대 낙폭','거래']);
  assert.equal((part.match(/손익비 —/g)||[]).length,6);assert.ok(ids.every(id=>s.books[id].pf===null));
@@ -363,9 +363,9 @@ test('추매 금액 늘리기: the real entries and one coin limit, a small firs
  const file=path.join(directory,'gate-grow-trial.json'),saved=JSON.parse(fs.readFileSync(file,'utf8'));saved.configs.grow4.costs.stop=3;
  fs.writeFileSync(file,JSON.stringify(saved));assert.throws(()=>new GateStrategyTrial({directory,grow:true}),/GROW_RULES/);
  const html=strategyHTML({enabled:true,ready:true,legacyRetired:true,stream:'LIVE',grow:s},T+16000);
- assert.match(html,/추매 금액 늘리기 비교 · 가상/);assert.match(html,/지금 방식 4·2·4·6[\s\S]*늘리기 1·2·4·9[\s\S]*늘리기 1·1·2·3·4·5/);
+ assert.match(html,/추매 금액 늘리기 비교 · 가상/);assert.match(html,/이전 방식 4·2·4·6[\s\S]*늘리기 1·2·4·9[\s\S]*늘리기 1·1·2·3·4·5/);
  assert.match(html,/36 → 18 → 36 → 54/);assert.match(html,/9 → 18 → 36 → 81/);assert.match(html,/9 → 9 → 18 → 27 → 36 → \(45\)/);
- assert.match(html,/거래 1\/200건 · 지금 방식의 손절 1\/5번 · 0\/30일 \(늦어도 120일\)/);assert.match(html,/실제 주문은 없습니다/);
+ assert.match(html,/거래 1\/200건 · 이전 방식의 손절 1\/5번 · 0\/30일 \(늦어도 120일\)/);assert.match(html,/실제 주문은 없습니다/);
 });
 test('추매 금액 늘리기: the costs of the older comparisons are as before',()=>{
  const a=new GateStrategyTrial({ladder:true});a.tick(pack(T));a.tick(pack(T+5000,[flatLong(0)]));

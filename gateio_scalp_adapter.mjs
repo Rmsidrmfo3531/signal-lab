@@ -1,6 +1,6 @@
 // Gate.io USDT-settled perpetual futures adapter for ScalpExecutor.
 // Translates ScalpExecutor's base-asset client contract to Gate.io's contract-based API (GateTradeClient + GateMarketData).
-import {scalpExecConfig,scalpLiveExecConfig,SCALP_LIVE_CONFIRM_TOKEN} from './scalp_executor.mjs';
+import {scalpExecConfig,scalpLiveExecConfig,parseLadderSteps,SCALP_LIVE_CONFIRM_TOKEN} from './scalp_executor.mjs';
 import {canonicalSymbol} from './venue_market_data.mjs';
 
 import {createHash} from 'node:crypto';
@@ -81,6 +81,15 @@ export function gateLiveRunConfig(cfg,env=process.env){
  if(cfg?.mode!=='LIVE'||String(env?.SCALP_GATE_BEST_COMBO??'').trim().toLowerCase()==='off')return cfg;
  return {...cfg,ladderSteps:[...GATE_LIVE_BEST.ladderSteps],ladderFullStepFinalLineRoePct:GATE_LIVE_BEST.ladderFullStepFinalLineRoePct,
   ladderFullStepMaxHoldMin:GATE_LIVE_BEST.ladderFullStepMaxHoldMin,ladderMaxHoldMin:GATE_LIVE_BEST.ladderMaxHoldMin,bestCombo:true};
+}
+
+/** 추매 단계 on the real account (Sung 2026-12-24 21:08 "진입금 낮추고 … 추매 횟수 늘리는 방법", 21:32; research/scalp_fill_orders.md): a small first entry and
+ * four adds, each twice the one before, on the same coin limit, spacing, take-profit, stop and hold limits. On prices seconds apart, with what the real
+ * account pays, it lost far less than 4·2·4·6. Only the executor that places the orders: the studies, the paper books and the shadow keep the steps they
+ * began with. An open ladder keeps its own. SCALP_GATE_LADDER_STEPS=4,2,4,6 goes back. */
+export const GATE_LIVE_STEPS=Object.freeze([1,2,4,8,16]);
+export function gateLiveSteps(cfg,env=process.env){
+ return cfg?.mode==='LIVE'&&cfg.bestCombo===true?{...cfg,ladderSteps:parseLadderSteps(env?.SCALP_GATE_LADDER_STEPS,GATE_LIVE_STEPS)}:cfg;
 }
 
 /** Dedicated opt-in Gate.io scalp config (default OFF).
