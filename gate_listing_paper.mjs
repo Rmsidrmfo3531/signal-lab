@@ -9,7 +9,7 @@ import path from 'node:path';
 import {atomicWriteStore,readStore} from './persistence.mjs';
 import {NET_EXCLUDED,netSegmentStart} from './gate_net.mjs';
 import {listingGetters,krwListing,binanceListing,coinbaseListing} from './listing_study.mjs';
-import {LISTING_BAR,LISTING_HOUR,LISTING_DAY,LISTING_RULES,LISTING_VENUE_KO,listingBarOf,listingEntryAt,listingAliases,listingFirstPrice,listingSamePrice,listingNote,listingTrade,listingStats} from './gate_listing.mjs';
+import {LISTING_BAR,LISTING_HOUR,LISTING_DAY,LISTING_RULES,LISTING_REVIEW,LISTING_VENUE_KO,listingBarOf,listingEntryAt,listingAliases,listingFirstPrice,listingSamePrice,listingNote,listingTrade,listingStats} from './gate_listing.mjs';
 
 export const LISTING_PAPER_FILE='gate-listing-paper.json';
 /** About ₩9M, as the other ledgers of the Gate page. */
@@ -34,11 +34,11 @@ function studyRows(dir,venue){
 }
 
 export class GateListingPaper{
- constructor({directory,market,get=listingGetters(),capitalUSD=LISTING_PAPER_CAPITAL_USD,now=Date.now,log=()=>{},onChange=()=>{}}){
+ constructor({directory,market,get=listingGetters(),capitalUSD=LISTING_PAPER_CAPITAL_USD,now=Date.now,log=()=>{},onChange=()=>{},notify=()=>{}}){
   for(const f of ['contracts','klines','funding'])if(typeof market?.[f]!=='function')throw Error('LISTING_MARKET_REQUIRED');
   // Public reads only: anything else handed in is dropped.
   this.market={contracts:()=>market.contracts(),klines:(s,i,l)=>market.klines(s,i,l),funding:(s,o)=>market.funding(s,o),bid:s=>market.bid?.(s)??null};
-  Object.assign(this,{get,now,log,onChange,study:directory?path.join(directory,'listing-study'):null});
+  Object.assign(this,{get,now,log,onChange,notify,study:directory?path.join(directory,'listing-study'):null});
   this.file=directory?path.join(directory,LISTING_PAPER_FILE):null;
   const saved=this.file&&fs.existsSync(this.file)?readStore(this.file):null;
   if(saved&&saved.v!==1)throw Error('LISTING_PAPER_VERSION');
@@ -78,8 +78,9 @@ export class GateListingPaper{
  }
  /** Is it a coin of Gate.io, the same one, and had Gate.io had it for a week? -> {symbol} or {skip}. */
  async #coin(e,btc,contracts){
-  const names=listingAliases(e.base).map(([n,k])=>[n+'USDT',k]).filter(([n])=>contracts.get(n)&&!contracts.get(n).tradfi&&!NET_EXCLUDED.has(n)&&n!=='BTCUSDT');
-  if(!names.length)return {skip:'NOT_ON_GATE'};
+  // The study left out names that are also a stock, an index or a dollar coin: so does the ledger.
+  const there=listingAliases(e.base).map(([n,k])=>[n+'USDT',k]).filter(([n])=>contracts.get(n)&&!contracts.get(n).tradfi&&n!=='BTCUSDT'),names=there.filter(([n])=>!NET_EXCLUDED.has(n));
+  if(!names.length)return {skip:there.length?'EXCLUDED':'NOT_ON_GATE'};
   const x=await READ[e.venue](this.get,e.market,this.now()),p=listingFirstPrice(x?.hours);
   if(!p)return {skip:'NO_PRICE'};
   const t=e.t0+p.hour*LISTING_HOUR,b=btc.find(r=>r[0]===listingBarOf(t))?.[4];let usd=p.price;
@@ -123,6 +124,13 @@ export class GateListingPaper{
   }catch(err){e.fault=code(err);this.log('[GATE_LISTING]',e.market,e.fault)}
   s.lastLookAt=now;
  }
+ /** Enough trades to judge: said once, with what came out and whether it is what was asked for beforehand. */
+ #review(){
+  const s=this.state,x=s.reviewedAt?null:this.status({recent:0}).stats;if(!x||x.trades<LISTING_REVIEW.trades)return;
+  s.reviewedAt=this.now();const good=x.netUSD>0&&x.avgPct>=LISTING_REVIEW.avgPct,n=(v,d=1)=>(v>0?'+':v<0?'−':'')+Math.abs(v).toFixed(d);
+  s.review={at:s.reviewedAt,good,trades:x.trades,winPct:x.winPct,avgPct:x.avgPct,netPct:x.netPct};
+  try{this.notify(`📋 [상장 뒤 숏 · 가상] 거래 ${x.trades}건이 쌓였습니다 (실제 주문 아님)\n승률 ${x.winPct.toFixed(0)}% · 한 건 평균 ${n(x.avgPct)}% · 합 원금의 ${n(x.netPct)}%\n미리 정한 기준(합계 이익, 한 건 평균 +${LISTING_REVIEW.avgPct}% 이상): ${good?'충족. 실계좌에 작은 크기로 넣을지 검토할 때입니다':'미달. 실계좌에는 넣지 않는 것이 맞습니다'}`)}catch{}
+ }
  /** Every few minutes: the exchanges' lists once an hour, the ledger every half hour and soon after a 4H open. One run at a time. */
  tick(){
   if(this.running)return this.running;
@@ -134,7 +142,7 @@ export class GateListingPaper{
    for(const v of polls){(this.triedAt??={})[v]=now;try{await this.#poll(v)}catch(e){s.errors[v]=code(e);this.log('[GATE_LISTING]',v,code(e))}}
    if(polls.length)await this.#begin();
    try{await this.#look();s.error=null}catch(e){s.error=code(e);this.log('[GATE_LISTING] look',s.error)}
-   this.#save();if(sign()!==was)try{this.onChange()}catch{}return true;
+   this.#review();this.#save();if(sign()!==was)try{this.onChange()}catch{}return true;
   })().finally(()=>{this.running=null});
   return this.running;
  }
@@ -145,7 +153,7 @@ export class GateListingPaper{
   const stats=(list,pick)=>listingStats(list.filter(e=>pick(e)?.closed&&!e.late).map(pick),{amount,capital}),usd=(list,pick)=>list.filter(e=>pick(e)&&!pick(e).closed&&!e.late).reduce((a,e)=>a+pick(e).net*amount,0);
   const row=e=>({id:e.id,venue:e.venue,market:e.market,base:e.base,symbol:e.symbol??null,t0:e.t0,entryAt:e.entryAt,seed:e.seed===true,late:e.late===true,...(e.trade?{counted:Boolean(e.careful),trade:view(e),netUSD:view(e).net*amount,plain:{net:e.trade.net,reason:e.trade.reason},note:e.note}:{}),...(e.reason?{reason:e.reason}:{}),...(e.fault?{fault:e.fault}:{})});
   const newest=l=>[...l].sort((a,b)=>b.entryAt-a.entryAt).slice(0,recent).map(row),careful=e=>e.careful,plain=e=>e.trade;
-  return {ok:true,startedAt:s.startedAt,from:LISTING_PAPER_FROM,capitalUSD:capital,amountUSD:amount,rules:LISTING_RULES,polledAt:s.polledAt,errors:s.errors,error:s.error,lastLookAt:s.lastLookAt,markets:Object.fromEntries(Object.entries(s.known).map(([k,v])=>[k,v.length])),
+  return {ok:true,startedAt:s.startedAt,from:LISTING_PAPER_FROM,capitalUSD:capital,amountUSD:amount,rules:LISTING_RULES,review:{...LISTING_REVIEW,result:s.review??null},polledAt:s.polledAt,errors:s.errors,error:s.error,lastLookAt:s.lastLookAt,markets:Object.fromEntries(Object.entries(s.known).map(([k,v])=>[k,v.length])),
    stats:stats(took,careful),openUSD:usd(took,careful),sinceStart:stats(took.filter(e=>!e.seed),careful),all:stats(took,plain),allOpenUSD:usd(took,plain),
    waiting:s.events.filter(e=>e.status==='WAIT'&&(e.entryAt+60_000>now||e.fault)).sort((a,b)=>a.entryAt-b.entryAt).map(row),open:newest(took.filter(e=>!view(e).closed)),
    closed:took.filter(e=>view(e).closed).sort((a,b)=>view(b).out-view(a).out).slice(0,recent).map(row),skipped:newest(s.events.filter(e=>e.status==='SKIP'))};

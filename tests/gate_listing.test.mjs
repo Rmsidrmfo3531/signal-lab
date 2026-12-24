@@ -51,7 +51,7 @@ function world({start=AT,coins={},markets={}}){
  const cb=async p=>{bad('coinbase');if(p==='products')return [...filler('coinbase',x=>({id:x+'-USD',base_currency:x,quote_currency:'USD'})),{id:'OLD1-EUR',quote_currency:'EUR'},...seen('coinbase').map(([m])=>({id:m,base_currency:m.split('-')[0],quote_currency:'USD'}))];const m=markets.coinbase[p.split('/')[1]],u=new URL('https://x/'+p).searchParams,a=Date.parse(u.get('start')),b=Date.parse(u.get('end'));return u.get('granularity')==='86400'?(m.t0<=w.now&&m.t0>=a&&m.t0<=b?[[Math.floor(m.t0/D)*D/1000,1,1,1,1,1]]:[]):hours(m).map(([t,q])=>[t/1000,q,q,q,q,1])};
  w.get={upbit:kr('upbit'),bithumb:kr('bithumb'),spot:bn('binance-spot'),futures:bn('binance-futures'),coinbase:cb};
  w.market={contracts:async()=>{bad('gate');return w.contracts()},klines:async(s,i,n)=>{assert.equal(i,'4h');w.reads++;const c=coins[s.replace('USDT','')]??{price:50_000},last=Math.floor(w.now/B)*B,out=[];for(let t=last-(n-1)*B;t<=last;t+=B)if(t>=(c.from??0)){const p=typeof c.price==='function'?c.price(t):c.price;out.push([t,p,p,p,p,0,0,c.usd??1e6])}return out},funding:async()=>[],bid:async s=>coins[s.replace('USDT','')].bid??null,place:async()=>{throw Error('no order')}};
- w.paper=dir=>new GateListingPaper({directory:dir,market:w.market,get:w.get,now:()=>w.now});
+ w.said=[];w.paper=dir=>new GateListingPaper({directory:dir,market:w.market,get:w.get,now:()=>w.now,notify:t=>w.said.push(t)});
  w.run=async(p,until,step=30*60_000)=>{for(;w.now<until;w.now+=step)await p.tick();await p.tick()};return w;
 }
 const T0=AT+13*H,E0=listingEntryAt(T0);
@@ -65,10 +65,10 @@ test('the ledger: finds a new market within the hour, waits for its first trade,
  assert.match(listingPaperHTML(s),/7일 뒤 정리/);assert.match(listingPaperHTML(s),/승률 100%/);assert.doesNotMatch(listingPaperHTML(s),/data-|<button/,'nothing to press');
 });
 test('which ones count: another coin of the same name, one that Gate.io has not or only just has, one it already holds, and packs of a thousand',async()=>{
- const mk=(price,t0=T0)=>({t0,price}),w=world({coins:{SAME:{price:2},YOUNG:{price:2,from:T0-6*D},PEPE:{price:.00001},TWICE:{price:3},STOCK:{price:5,tradfi:true},BTC:{price:50_000}},
-  markets:{'binance-spot':{SAMEUSDT:mk(3),YOUNGUSDT:mk(2),NOWHEREUSDT:mk(1),STOCKUSDT:mk(5),TWICEBTC:mk(3/50_000)},'binance-futures':{'1000PEPEUSDT':mk(.0101)},bithumb:{'KRW-TWICE':mk(3*1400,T0+6*H)},coinbase:{'TWICE-USD':mk(3,T0+20*D)}}}),p=w.paper(tmp());
+ const mk=(price,t0=T0)=>({t0,price}),w=world({coins:{SAME:{price:2},YOUNG:{price:2,from:T0-6*D},PEPE:{price:.00001},TWICE:{price:3},STOCK:{price:5,tradfi:true},USDE:{price:1},BTC:{price:50_000}},
+  markets:{'binance-spot':{SAMEUSDT:mk(3),YOUNGUSDT:mk(2),NOWHEREUSDT:mk(1),STOCKUSDT:mk(5),USDEUSDT:mk(1),TWICEBTC:mk(3/50_000)},'binance-futures':{'1000PEPEUSDT':mk(.0101)},bithumb:{'KRW-TWICE':mk(3*1400,T0+6*H)},coinbase:{'TWICE-USD':mk(3,T0+20*D)}}}),p=w.paper(tmp());
  await w.run(p,E0+3*B);const by=Object.fromEntries(p.state.events.map(e=>[e.venue+':'+e.market,[e.status,e.reason??e.symbol]]));
- assert.deepEqual(by,{'binance-spot:SAMEUSDT':['SKIP','OTHER_COIN'],'binance-spot:YOUNGUSDT':['SKIP','TOO_YOUNG'],'binance-spot:NOWHEREUSDT':['SKIP','NOT_ON_GATE'],'binance-spot:STOCKUSDT':['SKIP','NOT_ON_GATE'],'binance-spot:TWICEBTC':['OPEN','TWICEUSDT'],'binance-futures:1000PEPEUSDT':['OPEN','PEPEUSDT'],'bithumb:KRW-TWICE':['SKIP','SAME_COIN']});
+ assert.deepEqual(by,{'binance-spot:SAMEUSDT':['SKIP','OTHER_COIN'],'binance-spot:YOUNGUSDT':['SKIP','TOO_YOUNG'],'binance-spot:NOWHEREUSDT':['SKIP','NOT_ON_GATE'],'binance-spot:STOCKUSDT':['SKIP','NOT_ON_GATE'],'binance-spot:USDEUSDT':['SKIP','EXCLUDED'],'binance-spot:TWICEBTC':['OPEN','TWICEUSDT'],'binance-futures:1000PEPEUSDT':['OPEN','PEPEUSDT'],'bithumb:KRW-TWICE':['SKIP','SAME_COIN']});
  await w.run(p,listingEntryAt(T0+20*D)+H,4*H);assert.equal(p.state.events.find(e=>e.venue==='coinbase').status,'OPEN','free again after the first one closed');assert.match(listingPaperHTML(p.status()),/이름만 같은 다른 코인 1건/);
 });
 test('a coin with little turnover is followed and not counted; an earlier contract of the same name is another coin; what pays too much leaves early',async()=>{
@@ -81,6 +81,13 @@ test('ten at a time, a venue that fails does not hold up the others, and one tha
  const names=Array.from({length:12},(_,i)=>'C'+String.fromCharCode(65+i)),w=world({coins:{BTC:{price:50_000},...Object.fromEntries(names.map(n=>[n,{price:1}]))},markets:{coinbase:Object.fromEntries(names.map((n,i)=>[n+'-USD',{t0:T0+i*60_000*0,price:1}])),upbit:{'KRW-CA':{t0:T0+9*D,price:1400}}}}),p=w.paper(tmp());
  await p.tick();w.fail={upbit:'HTTP_502',gate:'HTTP_502'};await w.run(p,E0+H);assert.equal(p.state.errors.upbit,'HTTP_502');assert.equal(p.state.error,'HTTP_502');assert.equal(p.status().open.length,0);assert.match(listingPaperHTML(p.status()),/업비트 목록을 읽지 못해/);
  w.fail={};await w.run(p,E0+3*H);const s=p.status();assert.equal(s.open.length,R.slots);assert.deepEqual(s.skipped.map(e=>e.reason),['SLOTS_FULL','SLOTS_FULL']);assert.deepEqual(s.errors,{});assert.equal(s.open.every(e=>e.entryAt===E0),true);
+});
+test('judged once at forty trades, by what was written down beforehand',async()=>{
+ const t=(i,net)=>({id:'x'+i,venue:'upbit',market:'KRW-X'+i,base:'X'+i,quote:'KRW',t0:AT-60*D,entryAt:AT-50*D+i*B,status:'CLOSED',symbol:'X'+i+'USDT',note:{dayUSD:2e6},trade:{net,closed:true,out:AT-40*D+i*B,reason:'TIME',entry:1,exit:1,mark:1},careful:{net,closed:true,out:AT-40*D+i*B,reason:'TIME',entry:1,exit:1,mark:1}});
+ for(const [net,want] of [[.02,/충족\. 실계좌에 작은 크기로/],[.005,/미달\. 실계좌에는 넣지 않는/]]){
+  const dir=tmp(),w=world({coins:{BTC:{price:50_000}}}),p=w.paper(dir);p.state.events=Array.from({length:39},(_,i)=>t(i,net));await p.tick();assert.equal(w.said.length,0);assert.match(listingPaperHTML(p.status()),/40건이 쌓이면 판단합니다\. 지금 39건/);
+  p.state.events.push(t(39,net));w.now+=H;await p.tick();assert.equal(w.said.length,1);assert.match(w.said[0],want);assert.match(w.said[0],/실제 주문 아님/);const q=w.paper(dir);w.now+=H;await q.tick();assert.equal(w.said.length,1,'once, also after a restart');assert.match(listingPaperHTML(q.status()),net>.01?/기준 충족/:/기준 미달/);
+ }
 });
 test('from the study: its markets are known, its events since 12-01 are worked out at once and marked, older ones are left alone',async()=>{
  const dir=tmp(),f=LISTING_PAPER_FROM,line=(market,t0,extra={})=>({market,base:market.split('-')[1],quote:'KRW',t0:t0/1000,hours:[],...extra});fs.mkdirSync(path.join(dir,'listing-study'));

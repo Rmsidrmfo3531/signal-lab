@@ -10,7 +10,7 @@ const px=v=>{if(!fin(v))return '—';const x=Number(v),a=Math.abs(x);return a>=1
 const kst=t=>{if(!fin(t))return '—';const d=new Date(Number(t)+9*3600000);return `${d.getUTCMonth()+1}/${d.getUTCDate()} ${String(d.getUTCHours()).padStart(2,'0')}:${String(d.getUTCMinutes()).padStart(2,'0')}`};
 const VENUE={upbit:'업비트',bithumb:'빗썸','binance-spot':'바이낸스 현물','binance-futures':'바이낸스 선물',coinbase:'코인베이스'};
 export const LISTING_REASON={TIME:'7일 뒤 정리',STOP:'손절 (+30%)',FUNDING:'펀딩을 5% 내서 정리',GONE:'거래가 끊겨 정리'};
-const SKIP={NOT_ON_GATE:'Gate에 없음',TOO_YOUNG:'Gate에 상장된 지 7일이 안 됨',OTHER_COIN:'이름만 같은 다른 코인',SAME_COIN:'이미 들고 있음',SLOTS_FULL:'열 자리가 다 참',NO_CANDLE:'Gate 시세 없음',NO_PRICE:'상장 가격을 확인하지 못함'};
+const SKIP={NOT_ON_GATE:'Gate에 없음',EXCLUDED:'주식·스테이블코인과 이름이 겹쳐 제외',TOO_YOUNG:'Gate에 상장된 지 7일이 안 됨',OTHER_COIN:'이름만 같은 다른 코인',SAME_COIN:'이미 들고 있음',SLOTS_FULL:'열 자리가 다 참',NO_CANDLE:'Gate 시세 없음',NO_PRICE:'상장 가격을 확인하지 못함'};
 const name=e=>esc(String(e.symbol??e.base??'').replace(/USDT$/,'')),venue=e=>esc(`${VENUE[e.venue]??e.venue}${e.venue==='upbit'&&e.market?` ${String(e.market).split('-')[0]==='KRW'?'원화':String(e.market).split('-')[0]}`:''}`);
 /** Listed, but not in the sums. */
 const aside=e=>e.late?' <small class="live-warn-text">늦게 발견 · 합계에서 뺌</small>':e.counted===false?' <small class="muted">거래대금 적음 · 합계에서 뺌</small>':'';
@@ -47,6 +47,7 @@ export function listingPaperHTML(p){
   <div><span>보유 중</span><strong>${esc(held)}건</strong><small class="${cls(p.openUSD)}">${money(p.openUSD)}</small></div>
   <div><span>가장 많이 빠졌을 때</span><strong>${s.maxDrawdownUSD>0?'−'+usd(s.maxDrawdownUSD):'—'}</strong><small>손익비 ${fin(s.profitFactor)?Number(s.profitFactor).toFixed(2):'—'} · 손절 ${esc(s.stops??0)}건</small></div></div>
  <div class="copy-mode tn-budget gp-scanline"><span>하루 거래대금이 100만 달러를 넘는 코인만 센 결과입니다. 거래대금이 적은 코인까지 모두 세면 끝난 거래 ${esc(a.trades??0)}건, 승률 ${fin(a.winPct)?Number(a.winPct).toFixed(0)+'%':'—'}, <b class="${cls(a.netUSD)}">${money(a.netUSD)}</b>입니다.</span></div>
+ ${p.review?`<div class="copy-mode tn-budget gp-scanline"><span>${p.review.result?`${esc(p.review.result.trades)}건으로 판단: 한 건 평균 ${pct(p.review.result.avgPct)} · ${p.review.result.good?'<b class="paper-profit">기준 충족</b>':'<b class="paper-loss">기준 미달</b>'}`:`실계좌에 넣을지는 끝난 거래 ${esc(p.review.trades)}건이 쌓이면 판단합니다. 지금 ${esc(s.trades??0)}건입니다. 기준은 합계 이익이고 한 건 평균 +${esc(p.review.avgPct)}% 이상입니다.`}</span></div>`:''}
  <div class="paper-section"><h4>진입 예정 <small>상장 하루 뒤에 숏</small></h4>${waitingHTML(p.waiting)}</div>
  <div class="paper-section"><h4>보유 중 <small>수수료·펀딩 포함</small></h4>${openHTML(p.open)}</div>
  <div class="paper-section"><h4>끝난 거래 <small>최근 ${esc((p.closed||[]).length)}건 · 수수료·미끄러짐·펀딩 포함</small></h4>${closedHTML(p.closed)}</div>
