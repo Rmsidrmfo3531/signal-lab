@@ -291,20 +291,25 @@ export function gridHTML(s,now){
  ${fit(table(head,s.steps.map((u,a)=>row(u,a,GRID_PAST[a].map(x=>man(x*10000))))))}
  <div><small>2023년 1월부터 2026년 11월까지입니다. 추매 횟수가 결과를 크게 바꾸고, 최대 개수는 거의 바꾸지 않았습니다. 추매 3번부터는 본전 근처입니다. 더 엄격한 계산기에서는 최대 3개일 때 위에서부터 −2,879만, −1,001만, −528만, −175만, −72만, −95만 원으로 이익인 칸이 없었습니다.</small></div></details></section>`;
 }
-/** 단타 추매 단계 비교: the same signals, money and coin limit, only the steps of the ladder differ. */
+/** 단타 추매 단계 비교: the same signals, money and coin limit, only the steps of the ladder differ. Five columns of two lines each, so that
+ * the whole table is on a phone (Sung 2026-12-24 "이건 뭐지": it was cut off, said too little, and its 손익비 was always empty). */
 export function ladderHTML(s,now){
  if(!s)return '';
  if(!s.ready)return '<p class="gs-warn">'+(s.error?'추매 단계 비교 장부 확인 필요':'추매 단계 비교 시작 대기')+'</p>';
- const part=(group,title)=>`<h5>${title}</h5>${table(['추매 단계','손익','수익률','손익비','승률','최대 낙폭','종료','보유'],Object.entries(s.books).filter(([id])=>s.profiles[id].group===group)
-  .map(([id,b])=>[esc(s.profiles[id].label)+(id.endsWith('-4246')?' <small>실계좌 방식</small>':''),money(b.netUSD,s.fx),pct(b.netPct),b.pf==null?'—':n(b.pf),pct(b.winPct),pct(b.mddPct),n(b.trades),n(b.positions.length)]))}`;
+ const two=(a,b)=>`${a}<br><small>${b}</small>`,signed=x=>{const t=Number.isFinite(x)?Math.abs(x).toFixed(1):'';return t?(Number(t)?x>0?'+':'−':'')+t+'%':'—'};
+ const part=(group,title)=>`<h5>${title}</h5>${table(['비율','손익','승률','최대 낙폭','거래'],Object.entries(s.books).filter(([id])=>s.profiles[id].group===group).map(([id,b])=>[
+  two(`<b>${esc(s.profiles[id].label)}</b>`,id.endsWith('-4246')?'지금 방식':'후보'),two(money(b.netUSD,s.fx),signed(b.netPct)),
+  two(Number.isFinite(b.winPct)?b.winPct.toFixed(1)+'%':'—','손익비 '+(Number.isFinite(b.pf)?b.pf.toFixed(b.pf<10?2:0):'—')),signed(b.mddPct),two(n(b.trades)+'건','보유 '+n(b.positions.length))]))
+  .replace('gs-scroll','gs-scroll gs-matrix')}`;
  const v=s.verdict,R=s.rules,p=v?.progress,say={CHANGE:()=>`기준 통과: ${Object.values(s.profiles).find(x=>x.steps.join('')===v.steps)?.label??v.steps} · 실계좌는 승인 뒤에만 바꿉니다`,
   KEEP:()=>'판정: 지금 방식(4·2·4·6) 유지',ALL_LOSING:()=>'판정: 세 방식 모두 손실 · 단타 운영을 다시 정해야 합니다'};
- const judge=!v?'':v.state==='WAIT'?`<small>판정까지 (모두 채우거나 ${R.maxDays}일): 실계좌 조건 ${n(p.strict.trades)}/${R.strict.trades}건, 3단계 이상 ${n(p.strict.deep)}/${R.strict.deep}건 · 75점부터 ${n(p.wide.trades)}/${R.wide.trades}건, 3단계 이상 ${n(p.wide.deep)}/${R.wide.deep}건 · ${n(p.days)}/${R.minDays}일</small>`:`<p><b>${esc(say[v.state]())}</b></p>`;
- return `<section class="paper-section"><h4>단타 추매 단계 비교</h4>
- <small>${kst(s.startedAt)} KST부터 각 ${n(s.capitalKRW)}원 · 종목당 총금액은 같고 나누는 비율만 다릅니다.</small>
+ const judge=!v?'':v.state==='WAIT'?`<div><small>판정까지 (모두 채우거나 ${R.maxDays}일): 실계좌 조건 ${n(p.strict.trades)}/${R.strict.trades}건, 3단계 이상 ${n(p.strict.deep)}/${R.strict.deep}건 · 75점부터 ${n(p.wide.trades)}/${R.wide.trades}건, 3단계 이상 ${n(p.wide.deep)}/${R.wide.deep}건 · ${n(p.days)}/${R.minDays}일</small></div>`:`<p><b>${esc(say[v.state]())}</b></p>`;
+ return `<section class="paper-section"><h4>단타 추매 단계 비교 · 가상</h4>
+ <div><small>추매할 때 돈을 어떤 비율로 나눠 넣는 것이 나은지 봅니다. 4·2·4·6은 첫 진입에 4, 추매마다 2, 4, 6을 넣는다는 뜻이고, 지금 실계좌 단타의 방식입니다. 종목당 총금액은 세 방식이 같고, 실제 주문은 없습니다.</small></div>
+ <div><small>${kst(s.startedAt)} KST 시작 · 각 ${n(Math.round(s.capitalKRW/10000))}만 원 · 손익에는 보유 중인 거래의 평가손익도 들어 있습니다. 손익비는 번 돈 ÷ 잃은 돈입니다.</small></div>
  ${judge}
  ${s.error||now-s.asOf>30000||s.stale.length?'<p class="gs-warn">추매 단계 비교 시세 또는 장부 갱신 확인 필요</p>':''}
- ${part('strict','실계좌와 같은 진입 (75점부터 + 4시간 횡보)')}${part('wide','75점부터 전부 (비교를 빨리 쌓는 용도)')}
+ ${part('strict','실계좌와 같은 진입 (75점부터 + 4시간 횡보)')}${part('wide','75점부터 전부 (횡보 조건 없이, 거래를 빨리 모으는 용도)')}
  ${s.feeFrom?`<div><small>${kst(s.feeFrom)} KST부터 들어간 거래는 실계좌와 같은 수수료(체결마다 약 0.047%)와 익절 자리로 계산합니다. 그 전 거래의 수수료는 약 0.075%로 실제보다 높습니다.</small></div>`:''}</section>`;
 }
 function preparationHTML(s,now){
