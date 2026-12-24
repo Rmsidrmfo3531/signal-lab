@@ -4465,10 +4465,10 @@ export class ScalpExecutor{
    if(size>L.size+step/2){if(p.exitReason!=='LADDER_TAKE_PROFIT')this.#ladderBook(p,{qty:+(size-L.size).toFixed(12),size,avg:pos(row?.avgPrice),prevAvg:pos(L.avg)??pos(L.lastFill),prevSize:L.size,adopted:true})}
    else if(size<L.size-step/2){
     // Its resting take-profit, whose own answer has not come yet, may have sold it: counted as that order's fill, so the answer does not take it
-    // off a second time. More than that order could sell: something else closed part of it.
+    // off a second time (guessedAt: until that answer tells the same, no new order). More than that order could sell: something else closed it.
     const rt=L.restingTp,less=+(L.size-size).toFixed(12),byTp=!!rt&&less<=rt.qty-(Number(rt.bookedQty)||0)+step/2;
     L.size=size;p.everReduced=true;
-    if(byTp){rt.bookedQty=+((Number(rt.bookedQty)||0)+less).toFixed(12);rt.unread=true;rt.guessedAt=this.now()}
+    if(byTp){rt.bookedQty=+((Number(rt.bookedQty)||0)+less).toFixed(12);rt.guessedAt=this.now()}
     else if(L.state==='WATCH'){L.state='STOPPED';L.lastReason='POSITION_CHANGED'}
     this.#save();
    }
@@ -4491,8 +4491,8 @@ export class ScalpExecutor{
    await this.#emergency(p,'LADDER_MAX_HOLD');
    return;
   }
-  // The take-profit order's outcome still unknown: no new order on this position until it is known.
-  if(L.exit||L.restingTp?.unread)return;
+  // The take-profit order's outcome still unknown, or whose sale it was: no new order on this position until it is known.
+  if(L.exit||L.restingTp?.guessedAt)return;
   if(L.runner){await this.#ladderRunnerManage(p,mark,size);return}
   if(await this.#ladderTakeProfit(p,mark,size))return;
   if(this.config.venue==='GATEIO'&&!protectedOk)return;
@@ -4540,18 +4540,18 @@ export class ScalpExecutor{
   const L=p.ladder,rt=L.restingTp;
   if(!rt||typeof this.client?.getOrder!=='function')return false;
   let o=null;
-  const gone=()=>{if(rt.orderId||this.now()-(Number(rt.at)||0)>=RESTING_TP_ARRIVE_MS){delete L.restingTp;this.#save()}};
+  // What was taken for its fill (#manageLadder) and was not: something else closed that part, so no more adds.
+  const notIts=()=>{delete rt.guessedAt;if(L.state==='WATCH'){L.state='STOPPED';L.lastReason='POSITION_CHANGED'}this.#save()};
+  const gone=()=>{if(rt.orderId||this.now()-(Number(rt.at)||0)>=RESTING_TP_ARRIVE_MS){if(rt.guessedAt)notIts();delete L.restingTp;this.#save()}};
   try{o=orderOf(await this.client.getOrder(p.venueSymbol,{...(rt.orderId?{orderId:rt.orderId}:{}),clientOrderId:rt.clientOrderId}))}
   catch(e){if(orderAbsent(e))gone();return false}
   if(!o){if(!rt.orderId)gone();return false}
   if(!rt.orderId&&orderId(o))rt.orderId=orderId(o);
-  delete rt.unread;
   const st=String(o.status||'').toUpperCase(),step=Number(p.quantityStep)||0;
   const filled=pos(o.executedQty)??0,booked=Number(rt.bookedQty)||0,delta=Math.max(0,+(filled-booked).toFixed(12));
   const terminal=['FILLED','CANCELED','CANCELLED','EXPIRED','REJECTED','FAILED'].includes(st);
-  // Taken for its fill when the position got smaller (#manageLadder), and not its own when it is over or ten seconds later: something else closed
-  // that part, so no more adds.
-  if(booked>filled+step/2&&(terminal||this.now()-(Number(rt.guessedAt)||0)>=10000)&&L.state==='WATCH'){L.state='STOPPED';L.lastReason='POSITION_CHANGED';this.#save()}
+  if(rt.guessedAt&&booked<=filled+step/2)delete rt.guessedAt;
+  else if(rt.guessedAt&&(terminal||this.now()-rt.guessedAt>=10000)){rt.bookedQty=filled;notIts()}
   if(delta>step/2){
    const oid=orderId(o)??rt.orderId;
    if(oid&&!p.exitIds.includes(oid))p.exitIds.push(oid);
