@@ -11,7 +11,7 @@ import {ladderReplayConfig,selectReplaySignals,normalizeBars,replayCapitalUSD,ru
 import {eligibleGateSignals} from './gate_risk_replay.mjs';
 import {scoreScalpSetup} from './scalp_reversal.mjs';
 import {ladderTpPrice,strongZones} from './scalp_ladder.mjs';
-import {REAL_FEE} from './gate_strategy_variants.mjs';
+import {REAL_FEE,FILL_COSTS} from './gate_strategy_variants.mjs';
 import {zoneBook,ZONE_PROFILES} from './backtest.mjs';
 import {buildWhaleZones,whaleLadderZones,whaleSnapshotUsable,whaleZoneLookbackMs,WHALE_ZONE_DEFAULTS} from './whale_zones.mjs';
 import {paperAlertEvents,paperAlertTexts,paperSummaryText} from './gate_paper_alerts.mjs';
@@ -25,9 +25,9 @@ export const GATE_PAPER_TICKS_FILE='gate-paper-ticks.json';
  * short 0.75x; 2 years +1,657% vs +1,008% now, drawdown −52% vs −53%, better in both years) applied to the paper entries
  * from the moment it is switched on; trades opened before keep their rules. The real account never reads these.
  * Off: GATE_PAPER_COMBO=live. */
-/** What an order of the real account costs beyond the last traded price, in bp (118 trades to 2026-12-23, research/scalp_fill_orders.md): the entry
- * against the open of its candle, an add, an exit by market, a final line. */
-const PAPER_SLIP=Object.freeze({entry:10,add:5,exit:12,stop:25});
+/** What an order of the real account costs beyond the last traded price, in bp (FILL_COSTS); its entries were 10 bp worse than the open of their candle,
+ * which is what the paper enters at. */
+const PAPER_SLIP=Object.freeze({entry:10,add:FILL_COSTS.add,exit:FILL_COSTS.exit,stop:FILL_COSTS.stop});
 export const PAPER_COMBOS=Object.freeze({
  'best-s75':Object.freeze({label:'최고 조합 · 숏 0.75배',detail:'첫 진입 2배(4·2·4·6) · 4단계 후 최종선 −60% · 4단계 후 보유 3시간 · 최대 보유 6시간 · 숏 0.75배',
   apply:c=>({...c,steps:[4,2,4,6],fullStepFinalLineRoePct:60,fullStepMaxHoldMin:180,maxHoldMin:360,sideMult:{...(c.sideMult||{}),SHORT:0.75}})}),

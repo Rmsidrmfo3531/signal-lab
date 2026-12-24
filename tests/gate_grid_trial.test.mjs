@@ -12,7 +12,7 @@ import {strategyHTML} from '../public/gate_slot_pair_ui.js';
 const T=Date.parse('2026-12-24T06:00:00Z'),BAR=300000,D=86400000,config=scalpGateExecConfig({SCALP_GATE_MODE:'LIVE',SCALP_GATE_CONFIRM:'REAL_MONEY_SCALP'});
 const names=Array.from({length:14},(_,i)=>'COIN'+i+'USDT');
 const sig=(i,score=82,barAt=T,direction='LONG')=>({kind:'MOVE_REVERSAL',at:barAt+5000+i,barAt,entered:true,symbol:names[i],score:{score,breakdown:{rsiExtreme:0}},plan:{entry:100},direction,trend4h:'range',btcTrend4h:'range',withTrend:null});
-const pack=(now,signals=[],px=()=>100)=>({now,config,signals,fx:1250,rates:new Map(names.map(s=>[s,.00075])),marks:new Map(names.map((s,i)=>[s,{at:now,mark:px(i)}])),addLog:{}});
+const pack=(now,signals=[],px=()=>100)=>({now,config,signals,fx:1250,rates:new Map(names.map(s=>[s,.00075])),marks:new Map(names.map((s,i)=>[s,{at:now,mark:px(i),last:px(i)}])),addLog:{}});
 const temp=t=>{const d=fs.mkdtempSync(path.join(os.tmpdir(),'grid-'));t.after(()=>fs.rmSync(d,{recursive:true,force:true}));return d};
 const open=(a,id)=>a.state.books[id].open.map(p=>p.symbol).length;
 

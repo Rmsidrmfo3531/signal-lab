@@ -14,28 +14,30 @@ export const ENTRY_PROFILES=Object.freeze({
  from75:{...TRIAL_VARIANTS.live,label:'75점부터',from75:true},
  strict:{...TRIAL_VARIANTS.live,label:'75점부터 + 4시간 횡보',from75:true,flat:true},
 });
+/** What the comparisons of today pay, and 가상 Gate with them (Sung 2026-12-25 07:22 "그렇게 해줘" to "가상 비교 표들도 실제 거래된 가격으로 체결을 세도록"): an order
+ * is filled at the last traded price, not at the mark, and that many bp worse, as the real account's 118 trades to 2026-12-23 were
+ * (research/scalp_fill_orders.md): the entry, an add, an exit by market, a final line. `fee`: REAL_FEE.paid. */
+export const FILL_COSTS=Object.freeze({fee:.00047,entry:14,add:5,exit:12,stop:25});
 /** 단타 추매 단계 비교 (2026-12-22, research/scalp_ladder_shape.md): the same coin limit split over other steps. Neon's check
  * found the advantage of the three-step shapes only in dear fills, so they are compared forward before the real account may
  * change. `strict` books take the real account's entries (a few a day), `wide` ones every signal from 75 points (more
  * trades, sooner). */
 export const LADDER_PROFILES=Object.freeze(Object.fromEntries([['strict',true],['wide',false]].flatMap(([group,flat])=>
  [[4,2,4,6],[2,3,5],[1,3,5]].map(steps=>[`${group}-${steps.join('')}`,
-  {...TRIAL_VARIANTS.live,label:steps.join('·'),group,from75:true,...(flat?{flat}:{}),steps}]))));
+  {...TRIAL_VARIANTS.live,label:steps.join('·'),group,from75:true,...(flat?{flat}:{}),steps,costs:FILL_COSTS}]))));
 /** 추매 금액 늘리기 비교 (Sung 2026-12-24 "그럼 추매할 때마다 금액늘리기로 테스트해보자"; research/scalp_growing_adds.md): the real account's
  * entries and its coin limit, with a small first entry and every add bigger than the one before. Books and file of its own, so
- * the comparison above goes on undisturbed. `costs`: what the real account pays, the taker fee (the contract list says 0.075 %, which the
- * other paper books use) and, beyond it, each kind of fill in bp of the notional. The sixth step of grow6 lies about where the stop does
- * (scalp_ladder.mjs caps the spacing for four steps): one trade in two thousand fills it. */
-export const GROW_COSTS=Object.freeze({fee:.00047,add:6,exit:12,stop:35}); // fee: REAL_FEE.paid
+ * the comparison above goes on undisturbed. The sixth step of grow6 lies about where the stop does (scalp_ladder.mjs caps the spacing for
+ * four steps): one trade in two thousand fills it. */
 export const GROW_PROFILES=Object.freeze(Object.fromEntries(Object.entries({now:[4,2,4,6],grow4:[1,2,4,9],grow6:[1,1,2,3,4,5]}).map(([id,steps])=>[id,
- {...TRIAL_VARIANTS.live,label:steps.join('·'),from75:true,flat:true,steps,costs:GROW_COSTS}])));
+ {...TRIAL_VARIANTS.live,label:steps.join('·'),from75:true,flat:true,steps,costs:FILL_COSTS}])));
 /** 추매 횟수 × 최대 포지션 (Sung 2026-12-24 14:05 "추매 횟수와 최대 포지션 개수도 각각 경우의 수 따져서 가상 비교에 넣어줘"; research/scalp_growing_adds.md): none to
  * five adds, each about twice the one before, on the same coin limit, and one, three, five or ten coins at once. One and three keep the
  * real account's 60 % of reserved margin (three also its two while a ladder adds); five and ten may reserve the whole account, no more. */
 export const GRID_STEPS=Object.freeze([[1],[1,2],[1,2,4],[1,2,4,9],[1,2,4,8,16],[1,2,4,8,16,32]].map(Object.freeze)),GRID_OPEN=Object.freeze([1,3,5,10]);
 export const gridId=(adds,open)=>`a${adds}m${open}`;
 export const GRID_PROFILES=Object.freeze(Object.fromEntries(GRID_STEPS.flatMap((steps,adds)=>GRID_OPEN.map(open=>[gridId(adds,open),
- {...TRIAL_VARIANTS.live,label:`추매 ${adds}번 · 최대 ${open}개`,from75:true,flat:true,steps,costs:GROW_COSTS,coin:20,total:open>3?100:60,adds,open}]))));
+ {...TRIAL_VARIANTS.live,label:`추매 ${adds}번 · 최대 ${open}개`,from75:true,flat:true,steps,costs:FILL_COSTS,coin:20,total:open>3?100:60,adds,open}]))));
 /** The real account's Gate fees (its 100 trades to 2026-12-23: taker 0.05 %, maker 0.02 %; 0.047 % a fill on a trade that sells a fifth by
  * limit, 0.042-0.044 % over all of its fills): `paid` for every fill of the paper books, `plan` the rate the executor sets its take profit and breakeven stop with. The contract
  * list the books read before says 0.075 %. */
