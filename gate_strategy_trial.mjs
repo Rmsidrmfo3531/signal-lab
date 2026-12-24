@@ -328,7 +328,7 @@ export class GateStrategyTrial{
       actualBps:r.signalBps,quoteAt:a.quoteAt,quote:a.quote,quoteBps:a.drift}];
     });
    }
-   books[id]={...stats,positions:b.open.map(describe),passed:b.passed,winPct:b.trades?100*b.wins/b.trades:null,
+   books[id]={...stats,positions:b.open.map(describe),passed:b.passed,winPct:b.trades?100*b.wins/b.trades:null,pf:b.loss>1e-9?b.profit/b.loss:null,
     ...(b.deep===undefined?{}:{deep:b.deep,worstUSD:b.worst,bestUSD:b.best}),...(b.used===undefined?{}:{avgMarginUSD:b.trades?b.used/b.trades:null}),lossDays:closedDays.filter(d=>d.net<0).length,days:closedDays.length,recent:b.recent.slice(0,15)};
   }
   return {enabled:true,ready:true,startedAt:s.startedAt,...(s.feeFrom>s.startedAt?{feeFrom:s.feeFrom}:{}),asOf:s.asOf,capitalKRW:TRIAL_CAPITAL_KRW,capitalUSD:s.capital,

@@ -283,7 +283,15 @@ test('ladder comparison: the same signal and the same coin limit, only the steps
  assert.deepEqual(new GateStrategyTrial({directory,ladder:true}).status(),s);
  const main=make(directory);main.tick(pack(T+5000));
  const html=strategyHTML({...main.status(),ladder:s},T+6000);
- assert.match(html,/단타 추매 단계 비교[\s\S]*4·2·4·6 <small>실계좌 방식[\s\S]*2·3·5[\s\S]*1·3·5/);
+ assert.match(html,/단타 추매 단계 비교 · 가상[\s\S]*4·2·4·6<\/b><br><small>지금 방식[\s\S]*2·3·5<\/b><br><small>후보[\s\S]*1·3·5/);
+ // What it is, in words; five columns (no scrolling on a phone); no trade closed yet, so there is no 손익비 to show.
+ assert.match(html,/4·2·4·6은 첫 진입에 4, 추매마다 2, 4, 6을 넣는다는 뜻이고, 지금 실계좌 단타의 방식입니다\. 종목당 총금액은 세 방식이 같고, 실제 주문은 없습니다/);
+ const part=html.slice(html.indexOf('단타 추매 단계 비교 · 가상')),heads=part.match(/<thead>.*?<\/thead>/g).slice(0,2);
+ for(const h of heads)assert.deepEqual([...h.matchAll(/<th scope="col">([^<]*)/g)].map(x=>x[1]),['비율','손익','승률','최대 낙폭','거래']);
+ assert.equal((part.match(/손익비 —/g)||[]).length,6);assert.ok(ids.every(id=>s.books[id].pf===null));
+ // 손익비 = what was won over what was lost, on the page and in the report (it was never filled in before 2026-12-24).
+ const b=a.state.books['wide-235'];Object.assign(b,{profit:300,loss:120});
+ const w=a.status();assert.equal(w.books['wide-235'].pf,2.5);assert.match(strategyHTML({enabled:true,ready:true,legacyRetired:true,stream:'LIVE',ladder:w},T+6000),/손익비 2\.50/);
 });
 
 test('ladder verdict: the rules fixed beforehand',async()=>{
