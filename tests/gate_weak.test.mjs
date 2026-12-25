@@ -333,6 +333,21 @@ test('past its stop and Gate did not carry it out: closed from here, and while n
  const q=venue(),m=runner(q);await start(m);const id=m.r.state.lanes.find(l=>l.contract===c).stopId,get=q.trade.getTrigger;q.trade.getTrigger=async i=>{if(String(i)===id)throw busy();return get(i)};
  q.deaf=true;q.move(c,125);await wait(m,8);assert.equal(q.pos.get(c+'|-1'),0);
 });
+test('past its stop, and Gate neither carries that out nor takes it back: with a short by hand beside it nothing is sent on top of it, however long',async()=>{
+ // audit 2026-12-25: after three tries the close was sent with the stop still standing; the stop went off later and bought back the one by hand
+ for(const code of ['HTTP_502','NETWORK_UNREACHABLE','HTTP_429','HTTP_400','HTTP_403'])for(const end of ['goes off','can be taken down']){
+  const v=venue(),x=runner(v);await start(x);const coin=top10[9],c=coin+'_USDT',own=v.pos.get(c+'|-1'),cancel=v.trade.cancelTrigger;let tries=0;
+  v.pos.set(c+'|-1',own+400);await wait(x,3);v.trade.cancelTrigger=async()=>{tries++;throw Object.assign(Error('busy'),{code})};v.deaf=true;v.move(c,125);await wait(x,60);
+  assert.ok(tries>4);assert.equal(v.sent.filter(o=>o.contract===c&&o.reduce_only).length,0);assert.equal(v.pos.get(c+'|-1'),own+400);assert.equal(stops(v).filter(t=>t.initial.contract===c).length,1,'its stop still stands');
+  const told=()=>x.said.filter(t=>t.includes('실행하지도 취소하지도')).length;assert.equal(told(),1,'told once');
+  if(code==='HTTP_502'){const at=x.clock.now;while(x.clock.now-at<31*60_000)await wait(x,1);assert.equal(told(),2,'and again every half an hour');assert.equal(v.pos.get(c+'|-1'),own+400);assert.equal(v.sent.filter(o=>o.contract===c&&o.reduce_only).length,0)}
+  if(end==='goes off'){v.deaf=false;v.move(c,126)}else v.trade.cancelTrigger=cancel;
+  await wait(x,12);assert.equal(v.pos.get(c+'|-1'),400,`${code} ${end}: only its own`);v.trade.cancelTrigger=cancel;v.deaf=false;v.move(c,140);await wait(x,6);assert.equal(v.pos.get(c+'|-1'),400);
+  const done=x.r.status().closed.filter(t=>t.symbol===coin+'USDT');assert.equal(done.length,1);assert.equal(done[0].reason,'STOP');assert.equal(x.r.status().positions.length,9);
+ }
+ // alone in the position: closed from here all the same, as before
+ const v=venue(),x=runner(v);await start(x);const c=top10[9]+'_USDT';v.trade.cancelTrigger=async()=>{throw Object.assign(Error('busy'),{code:'HTTP_502'})};v.deaf=true;v.move(c,125);await wait(x,8);assert.equal(v.pos.get(c+'|-1'),0);
+});
 test('one read that is wrong decides nothing: not that something is gone, nor that a coin is free',async()=>{
  // second review 2026-12-23, harsher fuzz: a coin's own read said "no such position" once
  const v=venue(),x=runner(v);await start(x);const own=btc(v),c=top10[2]+'_USDT',n=v.pos.get(c+'|-1'),dual=v.trade.dualPositions;let bad=0;
@@ -630,10 +645,16 @@ test('every order has a time limit shorter than the wait before it is given up: 
 });
 test('a time limit Gate will not have never keeps something from being closed',async()=>{
  for(const [word,code] of [['REQUEST_EXPIRED','HTTP_400'],['REQUEST_EXPIRED','HTTP_401'],['request expired','HTTP_403'],['SOMETHING_ELSE','HTTP_400']]){
-  const v=venue(),x=runner(v),place=v.trade.placeOrder;v.trade.placeOrder=async(b,o)=>{if(o?.expireAt)throw Object.assign(Error(word),{code});return place(b,o)};
-  await start(x);assert.equal(shorts(v).length,10,word+code);assert.ok(btc(v)>0);
+  const v=venue(),x=runner(v),place=v.trade.placeOrder,expired=/expired/i.test(word);let on=expired;v.trade.placeOrder=async(b,o)=>{if(on&&o?.expireAt)throw Object.assign(Error(word),{code});return place(b,o)};
+  await start(x);on=true;assert.equal(shorts(v).length,10,word+code);assert.ok(btc(v)>0);
   await x.r.flatten({confirm:'GATE_WEAK_FLATTEN'});assert.deepEqual(shorts(v),[]);assert.equal(btc(v),0);
-  const expired=/expired/i.test(word);assert.equal(x.r.status().events.some(e=>e.type==='CLOCK_APART'),expired);assert.equal(x.said.filter(t=>t.includes('시계')).length,expired?1:0);
+  assert.equal(x.r.status().events.some(e=>e.type==='CLOCK_APART'),expired);assert.equal(x.said.filter(t=>t.includes('시계')).length,expired?1:0);
+ }
+ // what opens something is sent once: turned away by a name nobody knows it is passed over, never sent a second time without its time limit
+ for(const word of ['BALANCE_NOT_ENOUGH','CANCEL_ONLY','TOO_MANY_ORDERS','SOMETHING_ELSE']){
+  const v=venue(),x=runner(v),place=v.trade.placeOrder,all=[];v.trade.placeOrder=async(b,o)=>{all.push([b,o]);if(b.contract===C(98)+'_USDT'||b.contract==='BTC_USDT'&&!v.btcOpen)throw Object.assign(Error(word),{code:'HTTP_400'});return place(b,o)};
+  await x.r.arm({scale:1,confirm:'GATE_WEAK_ARM'});await go(x,T0+L);assert.ok(!shorts(v).includes(C(98)));assert.equal(x.r.status().look.skipped.find(k=>k.symbol===C(98)+'USDT').reason,word);
+  assert.equal(all.filter(([b])=>b.contract===C(98)+'_USDT').length,1);assert.ok(all.every(([,o])=>o?.expireAt>0),'always with a time limit');
  }
  // a refusal of the order itself is not tried a second time
  const v=venue(),x=runner(v);await start(x);let n=0;const place=v.trade.placeOrder;v.trade.placeOrder=async(b,o)=>{if(b.reduce_only&&b.contract!=='BTC_USDT'){n++;throw Object.assign(Error('CONTRACT_IN_DELISTING'),{code:'HTTP_400'})}return place(b,o)};

@@ -112,11 +112,14 @@ import {WEAK_BAR} from './gate_weak.mjs';
 import {GATE_UNIVERSE_SHADOW_FILE,shadowRules} from './gate_universe_shadow.mjs';
 import {GateMarketData} from './gateio_market.mjs';
 import {MemoryMonitor,approxJsonBytes,sweepExpiredEntries} from './memory_monitor.mjs';
+import {FaultGuard} from './fault_guard.mjs';
 import {displaySymbol} from './public/symbol_display.js';
 import {selectVenueOnlyCoins,venueVolumes,parseMarketCaps,screenByMarketCap,marketCapFor} from './venue_charts.mjs';
 import {prepareData,readStore,atomicWriteStore,backupStore,acquireDataLock,recordHost,findConflictCopies} from './persistence.mjs';
 
 const __dirname=path.dirname(fileURLToPath(import.meta.url));
+// A background job that fails is written down and does not end the server, and the real account's runners with it.
+const faults=new FaultGuard().install();
 const appPackage=JSON.parse(fs.readFileSync(path.join(__dirname,'package.json'),'utf8'));
 const appVersion={version:appPackage.version,displayVersion:headDisplayVersionSync(__dirname)||displayVersionOf(appPackage)};
 const storage=prepareData(__dirname);
@@ -1129,7 +1132,7 @@ async function refreshVenueExecution(){
   state.venueRefreshAt=Date.now();state.executionRefreshAt=state.venueRefreshAt;
  }finally{venueRefreshActive=false}
 }
-setInterval(()=>{void refreshVenueExecution()},CONFIG.venueRefreshMs).unref?.();
+setInterval(()=>{refreshVenueExecution().catch(e=>console.warn('[VENUE REFRESH]',e?.message))},CONFIG.venueRefreshMs).unref?.();
 
 async function binance(url,ttl=30000){
  const cache=apiCache.get(url);
@@ -1455,7 +1458,7 @@ memoryMonitor
  .registerProbe('journal',()=>listSize(persisted.journal))
  .registerProbe('paperAlerts',()=>listSize(persisted.alerts||[]))
  .registerProbe('sseClients',()=>({count:state.clients.size}));
-memoryMonitor.registerSection('sweeps',()=>cacheSweeps);
+memoryMonitor.registerSection('sweeps',()=>cacheSweeps).registerSection('faults',()=>faults.status());
 // Expired entries of the two REST TTL caches are dropped every minute instead of at the size cap (1,200 / 600): binance()
 // and venueKlines() return an entry only while `until` is ahead (or its pending read), so what they return is unchanged.
 setInterval(()=>{
@@ -1830,12 +1833,12 @@ const btcFollowSnapshot=()=>btcFollowPaper?btcFollowPaper.status():{ok:false,ena
  const left=GateNetLive.leftover(storage.dir),market=new GateMarketData({minIntervalMs:160,maxInFlight:3,timeoutMs:8000,bookCacheMs:0});
  const contracts=async()=>{const m=await market.loadContracts();return new Map([...m].map(([k,c])=>[k,{...c,raw:market.rawContracts.get(k)??null}]))};
  const warnLeft=why=>{console.warn('[GATE_NET] left on the venue',why);setTimeout(()=>void sendTradeTelegram(`🕸 [급락 그물 · 실계좌] ⚠️ 실행기를 열지 못해 걸어 둔 주문이나 포지션을 정리할 수 없습니다 (${why}). Gate에서 미체결 주문과 포지션을 직접 확인해 주세요`).catch(()=>{}),15_000).unref?.()};
- const tickLive=()=>{if(gateNetLive&&!shuttingDown&&!updateGate.paused)void gateNetLive.tick()};
+ const tickLive=()=>{if(gateNetLive&&!shuttingDown&&!updateGate.paused)gateNetLive.tick().catch(e=>console.warn('[GATE_NET] tick',e?.message))};
  if(wanted)try{
   gateNetPaper=new GateNetPaper({directory:storage.dir,log:(...a)=>console.warn(...a),
    market:{contracts,klines:(s,i,l)=>market.klines(s,i,l,{priority:false}),funding:(s,o)=>market.fundingHistory(s,o)},
    onRound:round=>{reportsDirty=true;gateNetLive?.onRound(round);tickLive()}});
-  const tickPaper=()=>{if(!shuttingDown&&!updateJob?.active)void gateNetPaper.tick()};
+  const tickPaper=()=>{if(!shuttingDown&&!updateJob?.active)gateNetPaper.tick().catch(e=>console.warn('[GATE_NET] paper tick',e?.message))};
   scheduleAligned(tickPaper,{periodMs:NET_BAR,offsetMs:1500});
   setInterval(tickPaper,60_000).unref?.();
   setTimeout(tickPaper,20_000).unref?.();
@@ -1886,9 +1889,9 @@ const gateWeakSnapshot=recent=>({ok:Boolean(gateWeakLive),error:gateWeakError,li
 let gateListingPaper=null,gateListingError=null;
 if(process.env.GATE_LISTING!=='off')try{
  const market=new GateMarketData({minIntervalMs:250,maxInFlight:2,timeoutMs:8000,bookCacheMs:0});
- gateListingPaper=new GateListingPaper({directory:storage.dir,log:(...a)=>console.warn(...a),onChange:()=>{reportsDirty=true},notify:text=>void sendTradeTelegram(text).catch(()=>{}),
+ gateListingPaper=new GateListingPaper({directory:storage.dir,log:(...a)=>console.warn(...a),onChange:()=>{reportsDirty=true},notify:text=>sendTradeTelegram(text),
   market:{contracts:()=>market.loadContracts(),klines:(s,i,l)=>market.klines(s,i,l,{priority:false}),funding:(s,o)=>market.fundingHistory(s,o),bid:async s=>{const b=await market.book(s);return b?.ok?Number(b.bid):null}}});
- const tick=()=>{if(!shuttingDown&&!updateJob?.active)void gateListingPaper.tick()};
+ const tick=()=>{if(!shuttingDown&&!updateJob?.active)gateListingPaper.tick().catch(e=>console.warn('[GATE_LISTING] tick',e?.message))};
  setTimeout(tick,75_000).unref?.();setInterval(tick,300_000).unref?.();scheduleAligned(tick,{periodMs:NET_BAR,offsetMs:65_000});
 }catch(e){gateListingError='INIT';console.warn('[GATE_LISTING] init',e?.message)}
 const gateListingSnapshot=recent=>({ok:Boolean(gateListingPaper),error:gateListingError,paper:gateListingPaper?.status({recent})??null});

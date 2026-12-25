@@ -194,3 +194,10 @@ test('A-4: placeMakerThenMarket accepts terminal CANCELED response directly from
  assert.equal(placed[1].quantity,'1');
 });
 
+
+test('no answer to the PostOnly order is never a refusal (408 as little as 5xx): no market order on top of one that may rest (audit 2026-12-25)',async()=>{
+ const go=async code=>{const placed=[],client={placeOrder:async p=>{placed.push(p.type);if(p.type==='LIMIT')throw Object.assign(Error('x'),{code});return {order:{orderId:'m',status:'FILLED',executedQty:p.quantity,avgPrice:'100'}}},getOrder:async()=>({order:null}),cancelOrder:async()=>({})};
+  const r=await placeMakerThenMarket({client,symbol:'BTC-USDT',side:'BUY',positionSide:'BOTH',quantity:1,quantityStep:'0.001',minQuantity:0.001,tickSize:'0.1',markPrice:100,clientOrderId:'c1',waitMs:100,pollMs:20,sleep:noSleep}).catch(e=>e.code);return [placed.join(),typeof r==='string'?r:r.executionMode]};
+ for(const code of ['HTTP_408','HTTP_502','HTTP_504'])assert.deepEqual(await go(code),['LIMIT',code]);
+ for(const code of ['HTTP_400','VENUE_ERROR_101400'])assert.deepEqual(await go(code),['LIMIT,MARKET','MARKET']);
+});

@@ -105,3 +105,13 @@ test('the page: one table of 24 cells in words, and the four-year figures folded
  assert.equal((live.match(/<small>1건<\/small>/g)||[]).length,4);assert.equal((live.match(/<td><span class="paper-(?:profit|loss)">/g)||[]).length,24);assert.match(html,/class="gs-scroll gs-matrix"/);assert.match(html,/과거 4년 계산[\s\S]*−3,192만[\s\S]*\+144만[\s\S]*이익인 칸이 없었습니다/);assert.match(html,/거래 1\/200건 · 손절 0\/3번 · 0\/30일 \(늦어도 120일\)/);
  assert.match(strategyHTML({enabled:true,ready:false,legacyRetired:true,grid:{error:'INIT_FAILED'}},T),/추매 횟수와 최대 포지션 장부 확인 필요/);
 });
+
+test('no traded price of a held coin: that look is left out, never decided by the mark alone (audit 2026-12-25)',()=>{
+ // The mark is far below the last line; whether the coin has traded there is not known.
+ for(const missing of [null,undefined,0]){
+  const a=new GateStrategyTrial({grid:true});a.tick(pack(T));a.tick(pack(T+6000,[sig(0,76)]));assert.equal(open(a,'a0m1'),1);
+  const blind=pack(T+10000,[],()=>90);for(const m of blind.marks.values())m.last=missing;a.tick(blind);
+  assert.equal(a.state.books.a0m1.trades,0);assert.equal(open(a,'a0m1'),1);assert.deepEqual(a.state.stale,['COIN0USDT']);
+  a.tick(pack(T+15000,[],()=>90));assert.equal(a.state.books.a0m1.trades,1);assert.equal(a.state.books.a0m1.recent[0].reason,'FINAL_LINE');assert.deepEqual(a.state.stale,[]);
+ }
+});

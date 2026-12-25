@@ -318,6 +318,8 @@ export const SCALP_STUCK_RULES=Object.freeze({globalMs:10*60000,alertMs:30*60000
 // Testnet market close retries (#testnetExitRetry): a gone attempt is sent again after retryMs; an order still open after
 // staleMs is asked to cancel; a refusal that is not a rate limit is retried maxRefused times.
 export const SCALP_TESTNET_EXIT_RETRY=Object.freeze({retryMs:60000,staleMs:5*60000,maxRefused:8});
+// The real account's (#liveExitRetry): the first pause and the longest one, how long one without an answer is waited for, and with a manual part beside it.
+export const SCALP_LIVE_EXIT_RETRY=Object.freeze({firstMs:3000,maxMs:60000,lostMs:30000,sharedMs:120000});
 // Testnet ladder fill gap (user 2026-12-15 STRNUSDT −$691, "bingx만 넣는 거야"): the BingX testnet book can fill far off the
 // real price (entry 0.06573 vs 0.06291 checked, adds 0.0660–0.0667 while the mark was ~0.0622). Each fill keeps the price
 // checked right before its order (ref); once any fill of a ladder is more than maxPct worse than that, the ladder adds no
@@ -4299,7 +4301,7 @@ export class ScalpExecutor{
      makerRes=orderOf(await this.client.placeOrder(forMode({symbol:p.venueSymbol,side,positionSide:posSide,
       type:'LIMIT',timeInForce:'PostOnly',price:makerPxStr,quantity:String(orderQty),reduceOnly:'true',clientOrderId:makerCid},p.hedge===true)));
     }catch(e){
-     if(/^(?:VENUE_ERROR_|HTTP_4\d\d$)/.test(String(e?.code||''))||/post.?only|gtx|immediately|would match|cross|101415|101400|80014/i.test(String(e?.code||'')+' '+String(e?.message||''))){
+     if(/^(?:VENUE_ERROR_|HTTP_4(?!08)\d\d$)/.test(String(e?.code||''))||/post.?only|gtx|immediately|would match|cross|101415|101400|80014/i.test(String(e?.code||'')+' '+String(e?.message||''))){
       makerRejected=true;delete p.earlyTakeProfit;this.#save();
      }else{
       throw e;
@@ -4570,7 +4572,9 @@ export class ScalpExecutor{
    this.#save();
    if(filled>step/2){
     const fillPx=pos(o.avgPrice)??rt.price??mark;
-    if(rt.partial&&L.size>step/2){
+    // Taken back for a new average (moved) with only a part of it sold: the trade went on with an add after that, and the price is far below. A runner
+    // begun here would be under its own breakeven and sell everything at once. By its quantity: Gate.io's 'finished' with anything sold reads as FILLED.
+    if(rt.partial&&L.size>step/2&&!(rt.moved&&filled<Number(rt.qty)-step/2)){
      await this.#activateLadderRunner(p,pos(mark)??fillPx,filled,Number(rt.partialPct)||20,fillPx);
      return true;
     }
@@ -4611,6 +4615,7 @@ export class ScalpExecutor{
   const rt=L.restingTp;
   if(rt&&!rt.renew&&Math.abs(rt.price-tp)<=tick/2&&Math.abs(rt.qty-qty)<=step/2&&rt.partial===isPartial)return;
   if(rt){
+   if(Math.abs(rt.price-tp)>tick/2)rt.moved=true;
    const filled=await this.#cancelLadderRestingTp(p);
    if(filled||p.status!=='OPEN'||L.runner||L.restingTp)return;
    // What it still filled on its way out is sold: the new one is for what is left.
@@ -4641,7 +4646,7 @@ export class ScalpExecutor{
    this.#save();
   }catch(e){
    // Refused: nothing was placed. Anything else (no answer, HTTP 5xx) stays on file and is asked for at the next check.
-   if(/^(?:VENUE_ERROR_\d+|HTTP_4\d\d)$/.test(String(e?.code||''))&&L.restingTp?.clientOrderId===cid){delete L.restingTp;this.#save()}
+   if(venueRefused(e)&&L.restingTp?.clientOrderId===cid){delete L.restingTp;this.#save()}
   }
  }
  /** Whole position (or 20%/50% partial TP1 when ladderPartialTrail is enabled and splittable) at the average + tpNetPct % net of fees:
@@ -4688,7 +4693,7 @@ export class ScalpExecutor{
       type:'LIMIT',timeInForce:'PostOnly',price:makerPxStr,quantity:String(qty),reduceOnly:'true',clientOrderId:makerCid},p.hedge===true)));
     }catch(e){
      if(e?.code==='HTTP_429'||e?.code==='VENUE_ERROR_109429')this.cooldownUntil=this.now()+60000;
-     if(/^(?:VENUE_ERROR_\d+|HTTP_4\d\d)$/.test(String(e?.code||''))||/post.?only|gtx|immediately|would match|cross|101415|101400|80014/i.test(String(e?.code||'')+' '+String(e?.message||''))){
+     if(venueRefused(e)||/post.?only|gtx|immediately|would match|cross|101415|101400|80014/i.test(String(e?.code||'')+' '+String(e?.message||''))){
       makerRejected=true;delete L.exit;this.#save();
      }else{
       this.#event('RECONCILE_ERROR',{symbol:p.symbol,reason:e?.code||e?.message});
@@ -4760,7 +4765,7 @@ export class ScalpExecutor{
   }catch(e){
    if(e?.code==='HTTP_429'||e?.code==='VENUE_ERROR_109429')this.cooldownUntil=this.now()+60000;
    // A refusal from the venue: nothing was placed. Anything else (no answer): looked up by its id at the next check.
-   if(/^(?:VENUE_ERROR_\d+|HTTP_4\d\d)$/.test(String(e?.code||''))){delete L.exit;L.lastReason=e.code;this.#save()}
+   if(venueRefused(e)){delete L.exit;L.lastReason=e.code;this.#save()}
    else this.#event('RECONCILE_ERROR',{symbol:p.symbol,reason:e?.code||e?.message});
    return true;
   }
@@ -5001,7 +5006,7 @@ export class ScalpExecutor{
   }catch(e){
    if(e?.code==='ENTRY_NOT_SENT'){delete L.pending;L.lastReason=e.reason||'ENTRY_NOT_SENT';this.#save();return}
    // Refused by the venue: nothing was placed (a PostOnly part that filled is returned, not thrown, by the helper).
-   if(/^(?:VENUE_ERROR_\d+|HTTP_4\d\d)$/.test(String(e?.code||''))){delete L.pending;L.lastReason=e.code;L.retryAfterAt=nowTs+60000;this.#save();return}
+   if(venueRefused(e)){delete L.pending;L.lastReason=e.code;L.retryAfterAt=nowTs+60000;this.#save();return}
    // No answer, HTTP 5xx, PostOnly state unknown: kept pending and settled from the position.
    Object.assign(L.pending,{unknown:e?.code||e?.message||'UNKNOWN',...(e?.makerClientOrderId?{makerClientOrderId:e.makerClientOrderId}:{})});
    this.#event('SCALE_IN_PENDING',{symbol:p.symbol,reason:'ORDER_OUTCOME_UNKNOWN'});this.#save();return;
@@ -5014,13 +5019,20 @@ export class ScalpExecutor{
  async #ladderSettle(p){
   const L=p.ladder,a=L.pending;if(!a)return;
   // The resting take-profit may sell while an add is under way: asked before and after the position, so that the add is not counted short by that
-  // sale (and the sale not taken off twice). Not known for a minute: as if it had sold nothing.
+  // sale (and the sale not taken off twice). Not known for a minute: what the add bought by its own answer tells what was sold meanwhile. Where that
+  // is not known either and only a part of what was ordered is there, ten minutes; then as if nothing had been sold.
   const rt=typeof this.client?.getOrder==='function'?L.restingTp:null,sold=rt?await this.#restingTpSold(p,rt):0;
   const fresh=await this.#position(p.venueSymbol,p.direction,p.hedge===true).catch(()=>null);
   if(!fresh)return;
-  if(rt&&(sold===null||await this.#restingTpSold(p,rt)!==sold)&&this.now()-(a.attemptedAt||0)<60000)return;
-  const off=rt?Math.max(0,+((sold??0)-(Number(rt.bookedQty)||0)).toFixed(12)):0;
-  const stepQ=Number(p.quantityStep)||0,added=+(fresh.size+off-a.preSize).toFixed(12);
+  const unsure=!!rt&&(sold===null||await this.#restingTpSold(p,rt)!==sold),age=this.now()-(a.attemptedAt||0),stepQ=Number(p.quantityStep)||0;
+  if(unsure&&age<60000)return;
+  let off=rt?Math.max(0,+((sold??0)-(Number(rt.bookedQty)||0)).toFixed(12)):0;
+  if(unsure){
+   const bought=pos(a.reportedQty),short=+(a.preSize+(bought??pos(a.requestedQty)??0)-fresh.size).toFixed(12);
+   if(bought===null&&short>stepQ/2&&fresh.size>a.preSize+stepQ/2&&age<LADDER_PENDING_MAX_MS)return;
+   off=bought===null?0:Math.min(Math.max(0,short),Math.max(0,+(rt.qty-(Number(rt.bookedQty)||0)).toFixed(12)));
+  }
+  const added=+(fresh.size+off-a.preSize).toFixed(12);
   if(added>stepQ/2){
    // An outcome never read: a PostOnly child may still rest; cancelled so no more of it fills (what still does is a
    // late fill, booked from the position and bounded by this attempt's quantity).
@@ -5030,7 +5042,6 @@ export class ScalpExecutor{
    if(other)p.manualSeen=true;
    return this.#ladderBook(p,{qty:+(added-other).toFixed(12),size:+(fresh.size+off-other).toFixed(12),avg:other?null:pos(fresh.avg),prevAvg:pos(a.preAvg),prevSize:a.preSize,pending:a});
   }
-  const age=this.now()-(a.attemptedAt||0);
   // Any add not yet seen in the position (an answer lost, a restart between sending and booking, a slow position read)
   // is waited for; only after that is the step given back.
   if(age<120000){await this.#ladderCancelAttempt(p,a);return}
@@ -5145,9 +5156,11 @@ export class ScalpExecutor{
  }
  async #advanceMarketExit(p){
   const x=p.marketExit;
-  const read=()=>this.#position(p.venueSymbol,p.direction,p.hedge===true,{strict:true});
+  // Real account: once nothing was there, what is there later was opened by hand (#exitLeft, #liveExitRetry leave it alone).
+  const read=async()=>{const r=await this.#position(p.venueSymbol,p.direction,p.hedge===true,{strict:true});if(r.size===0&&this.execMode==='LIVE')x.flatAt??=this.now();return r};
   const tolerance=Math.max(Number(p.quantityStep)||0,1e-10)/2;
   try{
+   if(x.manualFloor>tolerance)await this.#exitRestingTp(p);
    if(!x.attempt){
     const current=await read();
     if(x.remaining==null){
@@ -5157,7 +5170,10 @@ export class ScalpExecutor{
      x.manualFloor=ownedOnly?Math.max(pos(p.manualQty)??0,current.size-(booked??0)):0;
      if(x.manualFloor>tolerance){p.manualSeen=true;p.manualQty=x.manualFloor}
      x.remaining=+(Math.max(0,Math.min(ownedOnly||p.ladder?.pending?(booked??0):current.size,current.size-x.manualFloor))).toFixed(12);
-    }
+     // Less there than booked, and a take-profit that could not be taken back: it has sold that. Its answer does not take it off again (#exitRestingTp).
+     const rt=p.ladder?.restingTp,gone=(booked??0)-x.remaining;
+     if(rt&&gone>tolerance)rt.bookedQty=+Math.min(rt.qty,(Number(rt.bookedQty)||0)+gone).toFixed(12);
+    }else this.#exitLess(p,current,tolerance);
     if(current.size===0){
      if(!p.ladder?.pending)return this.#confirmFlatMarketExit(p);
      if(!await this.#resolveMarketExitAdd(p))return;
@@ -5190,14 +5206,15 @@ export class ScalpExecutor{
     const gone=await this.#marketExitOrderGone(p,a);
     if(gone){
      // Nothing of this attempt can fill any more: two strict flat reads of the coin end the exit, as after a terminal order.
-     // With a position still there no new order is sent: the close waits (told once by UNRESOLVED_STUCK; real account:
-     // every new entry stays stopped). The testnet sends the close again instead (#testnetExitRetry).
+     // With a position still there the close is sent again (real account: #liveExitRetry; testnet: #testnetExitRetry).
      if(!await this.#resolveMarketExitAdd(p))return this.#marketExitPending(p,'CLOSE_UNCONFIRMED');
      const current=await read();
      this.#exitLog(p,'gone',{why:gone,qty:a.qty,size:current.size});
-     if(current.size===0)return this.#confirmFlatMarketExit(p);
+     // Real account, never answered for: nothing there is not taken for closed on two reads; #stuckPass settles that (SCALP_STUCK_RULES).
+     if(current.size===0)return gone==='CLOSE_ORDER_NOT_FOUND'&&this.execMode==='LIVE'?this.#marketExitPending(p,'CLOSE_UNCONFIRMED'):this.#confirmFlatMarketExit(p);
      delete x.flatSeen;
-     this.#testnetExitRetry(p,a,current,tolerance);
+     this.#exitLess(p,current,tolerance);
+     if(!this.#liveExitRetry(p,a,current,tolerance))this.#testnetExitRetry(p,a,current,tolerance);
      return this.#marketExitPending(p,gone);
     }
     // A testnet close order still open long after it was sent (STRNUSDT 2026-12-15: a market close that never finished):
@@ -5211,7 +5228,12 @@ export class ScalpExecutor{
    }
 
    const a=x.attempt;
-   if(!LADDER_TERMINAL.has(a.status)){this.#exitLog(p,'wait_order',{qty:a.qty,status:a.status??null,filled:a.filled??null,id:Boolean(a.orderId)});return this.#marketExitPending(p,'CLOSE_UNCONFIRMED')}
+   if(!LADDER_TERMINAL.has(a.status)){
+    this.#exitLog(p,'wait_order',{qty:a.qty,status:a.status??null,filled:a.filled??null,id:Boolean(a.orderId)});
+    // Whether the position is gone meanwhile is noted at every check (read): one that is there afterwards is somebody's new one.
+    if(this.execMode==='LIVE')await read();
+    return this.#marketExitPending(p,'CLOSE_UNCONFIRMED');
+   }
    if(!await this.#resolveMarketExitAdd(p)){this.#exitLog(p,'wait_add',{});return this.#marketExitPending(p,'CLOSE_UNCONFIRMED')}
    const current=await read();
    this.#exitLog(p,'done_order',{qty:a.qty,status:a.status,filled:a.filled??null,size:current.size});
@@ -5223,7 +5245,7 @@ export class ScalpExecutor{
    }
    delete x.flatSeen;
    if(a.filled==null||a.filled>a.qty+tolerance||a.status==='FILLED'&&a.filled<a.qty-tolerance)return this.#marketExitPending(p,'CLOSE_UNCONFIRMED');
-   const remaining=+(Math.max(0,x.remaining-a.filled)).toFixed(12);
+   const remaining=this.#exitLeft(p,current,+(Math.max(0,x.remaining-a.filled)).toFixed(12),tolerance);
    if(Math.abs(current.size-x.manualFloor-remaining)>tolerance)return this.#marketExitPending(p,'CLOSE_POSITION_MISMATCH');
    if(remaining<=tolerance){
     if(!(x.manualFloor>0)&&current.size>0&&this.config.venue==='GATEIO'){
@@ -5257,10 +5279,54 @@ export class ScalpExecutor{
    this.#marketExitPending(p,e?.code||e?.message||'CLOSE_UNCONFIRMED');
   }
  }
+ /** What is left to close where the position has less than that: the resting take-profit that could not be taken back may have sold it meanwhile, as much as that
+  * order still could, and with no manual part in the position what is there is the rest of its own. The close waited for ever for the two to agree (2026-12-25).
+  * Anything else that is missing was closed by somebody else, or what is there is not its own any more: left as it is, and it waits. */
+ #exitLeft(p,current,left,tolerance){
+  const x=p.marketExit,rt=p.ladder?.restingTp,less=+(left-current.size).toFixed(12);
+  if(!rt||x.flatAt||x.manualFloor>tolerance||!(current.size>0)||!(less>tolerance)||less>rt.qty-(Number(rt.bookedQty)||0)+tolerance)return left;
+  rt.bookedQty=+((Number(rt.bookedQty)||0)+less).toFixed(12);p.everReduced=true;
+  return current.size;
+ }
+ #exitLess(p,current,tolerance){
+  const x=p.marketExit,left=this.#exitLeft(p,current,x.remaining,tolerance);
+  if(left===x.remaining)return;
+  x.remaining=p.size=left;if(p.ladder)p.ladder.size=left;this.#save();
+ }
+ /** The resting take-profit that could not be taken back before a market close (#cancelLadderRestingTp) may still sell while that goes on. With a manual part in
+  * the position it is taken back again at every check until it is known to be gone, and what it sold comes off what is left to close by its own answer. Without
+  * one the position tells (#exitLeft), and #finish takes it back. */
+ async #exitRestingTp(p){
+  const L=p.ladder,rt=L?.restingTp,x=p.marketExit;
+  if(!rt||typeof this.client.getOrder!=='function')return;
+  if(typeof this.client.cancelOrder==='function')try{await this.client.cancelOrder(p.venueSymbol,rt.orderId??undefined,{clientOrderId:rt.clientOrderId})}catch{}
+  let o=null,none=false;
+  try{o=orderOf(await this.client.getOrder(p.venueSymbol,{...(rt.orderId?{orderId:rt.orderId}:{}),clientOrderId:rt.clientOrderId}));none=!o&&!rt.orderId}
+  catch(e){if(!orderAbsent(e))return;none=true}
+  if(!o){if(none&&(rt.orderId||this.now()-(Number(rt.at)||0)>=RESTING_TP_ARRIVE_MS)){delete L.restingTp;this.#save()}return}
+  const id=orderId(o),filled=pos(o.executedQty)??0,sold=+(filled-(Number(rt.bookedQty)||0)).toFixed(12);
+  if(id)rt.orderId??=id;
+  if(id&&filled>0&&!p.exitIds.includes(id)){p.exitIds.push(id);noteExitKind(p,id,'MAKER')}
+  if(sold>0){rt.bookedQty=filled;p.everReduced=true;x.remaining=p.size=L.size=Math.max(0,+(x.remaining-sold).toFixed(12))}
+  if(LADDER_TERMINAL.has(String(o.status||'').toUpperCase()))delete L.restingTp;
+  this.#save();
+ }
+ /** Real account: a close that the venue turned away, or that never got there (no answer, and no such order half a minute later), is sent again under a new id for
+  * as long as the position is there: 3, 6, 12 ... 60 seconds apart. Only while the position is just what was left to close and has been so all the time: then
+  * nothing of the one before has filled, and nobody else has opened one there since. One without an answer waits two minutes where a manual part is in the same
+  * position: should it arrive after all, the two would close that as well. (2026-12-25: until then one "too many requests" at the last line, and nothing more
+  * was sent from here.) */
+ #liveExitRetry(p,a,current,tolerance){
+  const x=p.marketExit;if(this.execMode!=='LIVE')return false;
+  const n=Number(x.retries)||0,wait=Math.max(a.refused?0:x.manualFloor>tolerance?SCALP_LIVE_EXIT_RETRY.sharedMs:SCALP_LIVE_EXIT_RETRY.lostMs,Math.min(SCALP_LIVE_EXIT_RETRY.maxMs,SCALP_LIVE_EXIT_RETRY.firstMs*2**Math.min(8,n)));
+  if(x.flatAt||this.now()-(Number(a.at)||0)<wait||!(x.remaining>tolerance)||Math.abs(current.size-(x.manualFloor||0)-x.remaining)>tolerance)return false;
+  x.retries=n+1;delete x.attempt;this.#save();
+  return true;
+ }
  /** Testnet only (user 2026-12-15 "해결해", STRNUSDT: a close refused by a rate limit left the position open for good): an
   * attempt that can no longer fill while the position is still there, as much as the close was for, is dropped so the next
   * check sends the close again with a fresh id. At least retryMs after the attempt, never while rate limited; a refusal
-  * other than a rate limit is retried maxRefused times, then the close waits as before. The real account keeps waiting. */
+  * other than a rate limit is retried maxRefused times, then the close waits as before. The real account: #liveExitRetry. */
  #testnetExitRetry(p,a,current,tolerance){
   const x=p.marketExit;
   if(this.execMode!=='TESTNET')return false;
@@ -5298,8 +5364,8 @@ export class ScalpExecutor{
   log.push(e);if(log.length>16)log.splice(0,log.length-16);
  }
  /** The exit attempt's order read back by its ids (recorded when found). Returns why it can no longer fill, or null:
-  * CLOSE_REFUSED — the venue refused it when it was sent and has no such order; CLOSE_ORDER_NOT_FOUND — testnet only, the
-  * venue never acknowledged it and has no such order 2 minutes after it was sent. A failed lookup throws as before. */
+  * CLOSE_REFUSED — the venue refused it when it was sent and has no such order; CLOSE_ORDER_NOT_FOUND — the venue never
+  * acknowledged it and has no such order 2 minutes (real account: half a minute) after it was sent. A failed lookup throws as before. */
  async #marketExitOrderGone(p,a){
   let o=null;
   try{o=ladderOrderOf(await this.client.getOrder(p.venueSymbol,{clientOrderId:a.clientOrderId,...(a.orderId?{orderId:a.orderId}:{})}))}
@@ -5307,7 +5373,7 @@ export class ScalpExecutor{
   if(o&&typeof o==='object'&&(orderId(o)||o.status)){this.#recordMarketExitOrder(p,o);this.#exitLog(p,'lookup',{status:a.status??null,filled:a.filled??null,id:Boolean(a.orderId)});return null}
   this.#exitLog(p,'lookup_none',{refused:a.refused??null});
   if(a.refused)return 'CLOSE_REFUSED';
-  if(this.execMode==='TESTNET'&&!a.orderId&&this.now()-(Number(a.at??p.marketExit?.at)||0)>=120000)return 'CLOSE_ORDER_NOT_FOUND';
+  if(!a.orderId&&this.now()-(Number(a.at??p.marketExit?.at)||0)>=(this.execMode==='LIVE'?SCALP_LIVE_EXIT_RETRY.lostMs:120000))return 'CLOSE_ORDER_NOT_FOUND';
   return null;
  }
  #confirmFlatMarketExit(p){

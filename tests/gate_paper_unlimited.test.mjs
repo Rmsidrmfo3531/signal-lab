@@ -212,3 +212,17 @@ test('the page: the new conditions by themselves, the money rule, traded prices,
  const rows=Array.from({length:4},(_,i)=>({symbol:`Z${i}USDT`,direction:'LONG',unrealized:i-1.5,margin:1,mark:1,avg:1}));
  assert.doesNotMatch(formatPositionsSummary(rows,{layout:'stacked'}),/외 \d+개/);const two=formatPositionsSummary(rows,{layout:'stacked',show:2});assert.match(two,/외 2개/);assert.match(two,/Z0/);assert.match(two,/Z3/);assert.doesNotMatch(two,/Z1/);
 });
+
+test('everything held falls at once and the whole account would be gone: that moment is on record, said once and shown; the ones before the saved point stay',async()=>{
+ const at=end-30*BAR,list=Array.from({length:6},(_,i)=>signal(sym(i),at)),gap=at+22*BAR,path=(s,t)=>100*Math.exp(-Math.min(20,Math.max(0,(t-at)/BAR))*.008)*(t>=gap?.8:1);
+ const r=run(list,{path,from:at,to:gap+60*S});assert.ok(r.gone,'gone');assert.equal(r.gone.at,gap);assert.ok(r.gone.equityUSD<=r.gone.heldUSD*.02+.01);assert.ok(r.gone.heldUSD>4*C);
+ const calm=run(list,{path,from:at,to:gap-5*S});assert.equal(calm.gone,undefined);assert.ok(calm.positions.length>=4);
+ assert.equal(run(list,{path,from:at,to:gap+60*S,combo:{key:'best-s75-v2',from:0}}).gone,undefined,'the rules before hold three at most: not asked');
+ // Later it is still the first moment, also from a saved point after it.
+ const next=run(list,{path,from:at,to:gap+4*BAR,cutAt:gap+3*BAR});assert.deepEqual(next._next.frozen.gone&&Math.round(next._next.frozen.gone.at),gap);
+ const on=run(list,{path,from:at,to:gap+6*BAR,cut:next._next.cut,frozen:next._next.frozen});assert.equal(on.gone.at,gap);assert.deepEqual(on.gone,next.gone);
+ assert.equal(run(list,{path,from:at,to:gap+60*S,cutAt:gap-BAR})._next.frozen.gone,undefined,'not yet settled: found again from the saved point');
+ assert.match(paperComboHTML(next),/계좌가 바닥났습니다/);assert.doesNotMatch(paperComboHTML(calm),/바닥났습니다/);
+ const said=[],a=new GatePaperAccount({config:()=>config,records:()=>[],market:{klines:async()=>[]},now:()=>gap,notify:async t=>{said.push(t)}});a.state.result=r;await a.afterReplay();await a.afterReplay();
+ assert.equal(said.filter(t=>t.includes('바닥난 순간')).length,1);assert.match(said.find(t=>t.includes('바닥난 순간')),/실제 주문 없음/);
+});

@@ -17,6 +17,8 @@ export const LISTING_PAPER_CAPITAL_USD=6751.34;
 /** Trades are counted from the first 4H open after the last month of the study. */
 export const LISTING_PAPER_FROM=Date.UTC(2026,11,1);
 const POLL=LISTING_HOUR,LOOK=30*60_000,PENDING_DAYS=10,MAX_EVENTS=2000,VENUES=Object.keys(LISTING_VENUE_KO);
+/** What each of the two ledgers holds of an event: the careful one (counted; what a real account would have) and the plain one of the study (every coin). */
+const careful=e=>e.careful??null,plain=e=>e.only==='careful'?null:e.trade??null;
 const QUOTES=['USDT','FDUSD','USDC','BUSD','BTC'],code=e=>String(e?.code||e?.message||'FAILED').slice(0,60);
 const spotOf=s=>{const quote=QUOTES.find(q=>s.endsWith(q)&&s.length>q.length);return quote?{base:s.slice(0,-quote.length),quote}:null};
 /** The markets of a venue now: Map key -> {market, base, quote}. Binance spot: one a coin, the dollar one where there is one, as in the study. */
@@ -98,6 +100,12 @@ export class GateListingPaper{
   return {skip:young?'TOO_YOUNG':'OTHER_COIN'};
  }
  #bars(from){return Math.min(2000,Math.ceil((this.now()-from)/LISTING_BAR)+2)}
+ /** Why a ledger has no place for it: it holds the coin, or as many as it may. In order of time: who had a place when this one came up, also when the ledger is
+  * worked out afterwards. Each ledger has seats of its own: a coin that is followed only (too little turnover) takes none from those that are counted. */
+ #taken(e,view){
+  const held=this.state.events.filter(o=>o!==e&&view(o)&&o.entryAt<=e.entryAt&&!(view(o).out!==null&&view(o).out<=e.entryAt));
+  return held.some(o=>o.symbol===e.symbol)?'SAME_COIN':held.length>=LISTING_RULES.slots?'SLOTS_FULL':null;
+ }
  async #look(){
   const s=this.state,now=this.now(),live=s.events.filter(e=>e.status==='OPEN'||e.status==='WAIT'&&e.entryAt+60_000<=now).sort((a,b)=>a.entryAt-b.entryAt||a.t0-b.t0||(a.id<b.id?-1:1));
   if(!live.length)return;
@@ -106,53 +114,68 @@ export class GateListingPaper{
   for(const e of live)try{
    if(e.status==='WAIT'){
     const c=e.symbol?{symbol:e.symbol}:await this.#coin(e,btc,contracts);
+    // No price of its first hours: an empty answer may be a passing one, so it is asked for again until its first bar is over.
+    if(c.skip==='NO_PRICE'&&now<e.entryAt+LISTING_BAR)throw Error(c.skip);
     if(c.skip){Object.assign(e,{status:'SKIP',reason:c.skip});continue}
-    // In order of time: who had a place when this one came up, also when the ledger is worked out afterwards.
-    e.symbol=c.symbol;const busy=s.events.filter(o=>o!==e&&(o.status==='OPEN'||o.status==='CLOSED')&&o.entryAt<=e.entryAt&&!(o.trade.out<=e.entryAt&&o.trade.out!==null));
-    if(busy.some(o=>o.symbol===e.symbol)){Object.assign(e,{status:'SKIP',reason:'SAME_COIN'});continue}
-    if(busy.length>=LISTING_RULES.slots){Object.assign(e,{status:'SKIP',reason:'SLOTS_FULL'});continue}
+    e.symbol=c.symbol;const full=this.#taken(e,plain);
+    if(full&&full===this.#taken(e,careful)){Object.assign(e,{status:'SKIP',reason:full});continue}
    }
    const [rows,funding]=await data(e.symbol,e.entryAt),args={rows,btc,funding,btcFunding,at:e.entryAt,now},trade=listingTrade(args);
    if(!trade){if(now>=e.entryAt+LISTING_BAR)Object.assign(e,{status:'SKIP',reason:'NO_CANDLE'});continue}
-   // Seen too late to have been traded: counted on its own.
-   if(e.status==='WAIT'&&!e.seed&&e.seenAt>e.entryAt+LISTING_BAR)e.late=true;
-   e.note??=listingNote(rows,funding,e.entryAt);
+   const note=e.note??listingNote(rows,funding,e.entryAt),counts=note.dayUSD>=LISTING_RULES.careful.minDayUSD;
+   if(e.status==='WAIT'){
+    // One ledger may have a place for it when the other has not.
+    const noPlain=this.#taken(e,plain),noCareful=counts&&this.#taken(e,careful);
+    if(noPlain&&(noCareful||!counts)){Object.assign(e,{status:'SKIP',reason:noCareful||noPlain});continue}
+    if(noPlain)e.only='careful';else if(noCareful)e.only='plain';
+    // Seen too late to have been traded: counted on its own.
+    if(!e.seed&&e.seenAt>e.entryAt+LISTING_BAR)e.late=true;
+   }
+   e.note??=note;
    // What a real order would have got a minute or a few after the open the study counts from.
    if(!e.trade&&now-e.entryAt<20*60_000){const bid=await Promise.resolve(this.market.bid(e.symbol)).catch(()=>null);if(bid>0)e.note.bid={price:bid,at:this.now()}}
-   e.trade=trade;e.careful=e.note.dayUSD>=LISTING_RULES.careful.minDayUSD?listingTrade({...args,maxFundingPaid:LISTING_RULES.careful.maxFundingPaid}):null;
+   e.trade=trade;e.careful=counts&&e.only!=='plain'?listingTrade({...args,maxFundingPaid:LISTING_RULES.careful.maxFundingPaid}):null;
    e.status=trade.closed?'CLOSED':'OPEN';delete e.fault;
   }catch(err){e.fault=code(err);this.log('[GATE_LISTING]',e.market,e.fault)}
   s.lastLookAt=now;
  }
- /** Enough trades to judge: said once, with what came out and whether it is what was asked for beforehand. */
+ /** Enough trades to judge: judged once, with what came out and whether it is what was asked for beforehand. Said until it has gone out (notify answers false
+  * when it has not), for three days at most. */
  #review(){
-  const s=this.state,x=s.reviewedAt?null:this.status({recent:0}).stats;if(!x||x.trades<LISTING_REVIEW.trades)return;
-  s.reviewedAt=this.now();const good=x.netUSD>0&&x.avgPct>=LISTING_REVIEW.avgPct,n=(v,d=1)=>(v>0?'+':v<0?'−':'')+Math.abs(v).toFixed(d);
-  s.review={at:s.reviewedAt,good,trades:x.trades,winPct:x.winPct,avgPct:x.avgPct,netPct:x.netPct};
-  try{this.notify(`📋 [상장 뒤 숏 · 가상] 거래 ${x.trades}건이 쌓였습니다 (실제 주문 아님)\n승률 ${x.winPct.toFixed(0)}% · 한 건 평균 ${n(x.avgPct)}% · 합 원금의 ${n(x.netPct)}%\n미리 정한 기준(합계 이익, 한 건 평균 +${LISTING_REVIEW.avgPct}% 이상): ${good?'충족. 실계좌에 작은 크기로 넣을지 검토할 때입니다':'미달. 실계좌에는 넣지 않는 것이 맞습니다'}`)}catch{}
+  const s=this.state,now=this.now(),n=(v,d=1)=>(v>0?'+':v<0?'−':'')+Math.abs(v).toFixed(d);
+  if(!s.reviewedAt){
+   const x=this.status({recent:0}).stats;if(x.trades<LISTING_REVIEW.trades)return;
+   s.reviewedAt=now;s.review={at:now,good:x.netUSD>0&&x.avgPct>=LISTING_REVIEW.avgPct,trades:x.trades,winPct:x.winPct,avgPct:x.avgPct,netPct:x.netPct};
+  }
+  const v=s.review;if(!v||v.toldAt||this.telling||now-v.at>3*LISTING_DAY)return;
+  const text=`📋 [상장 뒤 숏 · 가상] 거래 ${v.trades}건이 쌓였습니다 (실제 주문 아님)\n승률 ${v.winPct.toFixed(0)}% · 한 건 평균 ${n(v.avgPct)}% · 합 원금의 ${n(v.netPct)}%\n미리 정한 기준(합계 이익, 한 건 평균 +${LISTING_REVIEW.avgPct}% 이상): ${v.good?'충족. 실계좌에 작은 크기로 넣을지 검토할 때입니다':'미달. 실계좌에는 넣지 않는 것이 맞습니다'}`;
+  this.telling=true;
+  void Promise.resolve().then(()=>this.notify(text)).then(ok=>{if(ok!==false){v.toldAt=this.now();this.#save()}}).catch(()=>{}).finally(()=>{this.telling=false});
  }
- /** Every few minutes: the exchanges' lists once an hour, the ledger every half hour and soon after a 4H open. One run at a time. */
+ /** Every few minutes: the exchanges' lists once an hour, the ledger every half hour and soon after a 4H open. One run at a time. Never throws. */
  tick(){
-  if(this.running)return this.running;
+  return this.running??=this.#tick().catch(e=>{this.log('[GATE_LISTING] tick',code(e));return false}).finally(()=>{this.running=null});
+ }
+ async #tick(){
   const s=this.state,now=this.now(),polls=VENUES.filter(v=>now-(s.polledAt[v]??0)>=POLL&&now-(this.triedAt?.[v]??0)>=10*60_000);
   const look=now-(s.lastLookAt??0)>=LOOK||listingBarOf(now-60_000)>listingBarOf((s.lastLookAt??0)-60_000);
-  if(!polls.length&&!look)return Promise.resolve(false);
+  if(!polls.length&&!look)return false;
   const sign=()=>s.events.map(e=>e.status[0]).join('')+s.pending.length,was=sign();
-  this.running=(async()=>{
-   for(const v of polls){(this.triedAt??={})[v]=now;try{await this.#poll(v)}catch(e){s.errors[v]=code(e);this.log('[GATE_LISTING]',v,code(e))}}
-   if(polls.length)await this.#begin();
-   try{await this.#look();s.error=null}catch(e){s.error=code(e);this.log('[GATE_LISTING] look',s.error)}
-   this.#review();this.#save();if(sign()!==was)try{this.onChange()}catch{}return true;
-  })().finally(()=>{this.running=null});
-  return this.running;
+  // Each step on its own: what goes wrong in one does not keep the next from its turn.
+  for(const v of polls){(this.triedAt??={})[v]=now;try{await this.#poll(v)}catch(e){s.errors[v]=code(e);this.log('[GATE_LISTING]',v,code(e))}}
+  if(polls.length)try{await this.#begin()}catch(e){this.log('[GATE_LISTING] first hour',code(e))}
+  try{await this.#look();s.error=null}catch(e){s.error=code(e);this.log('[GATE_LISTING] look',s.error)}
+  try{this.#review()}catch(e){this.log('[GATE_LISTING] review',code(e))}
+  this.#save();if(sign()!==was)try{this.onChange()}catch{}
+  return true;
  }
  /** What the page and the report show. A trade is shown as the careful rule had it where that applies; `all` counts every one by the plain rule
   * of the study, also those with too little turnover. Trades found too late to have been made are listed and not counted. */
  status({recent=60}={}){
-  const s=this.state,capital=s.capitalUSD,amount=capital*LISTING_RULES.share,now=this.now(),view=e=>e.careful??e.trade,took=s.events.filter(e=>e.trade);
+  const s=this.state,capital=s.capitalUSD,amount=capital*LISTING_RULES.share,now=this.now(),view=e=>careful(e)??e.trade,took=s.events.filter(e=>e.trade);
   const stats=(list,pick)=>listingStats(list.filter(e=>pick(e)?.closed&&!e.late).map(pick),{amount,capital}),usd=(list,pick)=>list.filter(e=>pick(e)&&!pick(e).closed&&!e.late).reduce((a,e)=>a+pick(e).net*amount,0);
   const row=e=>({id:e.id,venue:e.venue,market:e.market,base:e.base,symbol:e.symbol??null,t0:e.t0,entryAt:e.entryAt,seed:e.seed===true,late:e.late===true,...(e.trade?{counted:Boolean(e.careful),trade:view(e),netUSD:view(e).net*amount,plain:{net:e.trade.net,reason:e.trade.reason},note:e.note}:{}),...(e.reason?{reason:e.reason}:{}),...(e.fault?{fault:e.fault}:{})});
-  const newest=l=>[...l].sort((a,b)=>b.entryAt-a.entryAt).slice(0,recent).map(row),careful=e=>e.careful,plain=e=>e.trade;
+  const newest=l=>[...l].sort((a,b)=>b.entryAt-a.entryAt).slice(0,recent).map(row);
   return {ok:true,startedAt:s.startedAt,from:LISTING_PAPER_FROM,capitalUSD:capital,amountUSD:amount,rules:LISTING_RULES,review:{...LISTING_REVIEW,result:s.review??null},polledAt:s.polledAt,errors:s.errors,error:s.error,lastLookAt:s.lastLookAt,markets:Object.fromEntries(Object.entries(s.known).map(([k,v])=>[k,v.length])),
    stats:stats(took,careful),openUSD:usd(took,careful),sinceStart:stats(took.filter(e=>!e.seed),careful),all:stats(took,plain),allOpenUSD:usd(took,plain),
    waiting:s.events.filter(e=>e.status==='WAIT'&&(e.entryAt+60_000>now||e.fault)).sort((a,b)=>a.entryAt-b.entryAt).map(row),open:newest(took.filter(e=>!view(e).closed)),

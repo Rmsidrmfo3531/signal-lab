@@ -826,6 +826,8 @@ export function ladderWorstLossUSD(st,s=null){
 }
 const unrealOf=(st,s)=>st.dir*(s.close-s.avg)*s.qty;
 const mtmOf=(st,s)=>s.realized-s.feeUSD-s.fundingUSD+st.dir*(s.close-s.avg)*s.qty;
+/** The maintenance margin as a share of what is held, about what Gate asks for on small coins. */
+const GONE_RATE=.02;
 /** One chronological replay of the package's signals in which every taken trade is replayed bar by bar side by side (5m
  * steps), so an alternative's rule reads the other positions at that time. Each step T (a bar open): (1) every open trade's
  * state before bar T is kept (asOf: what was known at T); (2) every open trade replays bar T (rule.budgetAdds may hold an add);
@@ -899,7 +901,7 @@ export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=n
    if(st.hasNext())open.push(tr);else{tr.row=st.finish();if(tr.row.open&&tr.row.exitAt<now-30*MIN)tr.row.reason='DATA_END'}
   }
  }
- let cut=null;
+ let cut=null,gone=null;
  const takeCut=at=>({at,closedNet,day:{stopDay,peakDay,peakEq,lastEq,dayStartEq},stopDays:stopDays.map(d=>({...d})),skipped:{...skipped},
   ...(recordSkips?{skipLog:skipLog.slice(-60)}:{}),
   open:trades.filter(tr=>!tr.row&&tr.st).map(tr=>({sig:tr.st.sig,snap:tr.st.snapshot()})),
@@ -957,6 +959,7 @@ export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=n
   if(!Number.isFinite(T))break;
   if(cutAt!==null&&!cut&&T>=cutAt)cut=takeCut(cutAt);
   for(const tr of open)tr.asOf=tr.st.state();
+  const before=!gone&&free(T)?open.reduce((a,tr)=>a+tr.asOf.qty*tr.asOf.close,0):0;
   let used=null;
   const usedAt=()=>used??=dayLossAt(T)+openAt(T,T).reduce((a,x)=>a+ladderWorstLossUSD(x.st,x.asOf),0);
   const budgetGate=tr=>limit!==null&&rule.budgetAdds?ctx=>{
@@ -1039,10 +1042,14 @@ export function runExposureReplay(signals,barsBySymbol,cfg,{rule={},capitalUSD=n
   }
   const eq=C+closedNet+open.reduce((a,tr)=>a+mtmOf(tr.st,tr.st.state()),0);
   curve.push({t:T%BAR_MS===0?T+BAR_MS:T,eq});
+  // rule.unlimited: with that many at once the whole account can go in one fall. The first moment what is left no longer covers the maintenance margin of
+  // what was held going into it is on record (gone): a cross account ends there, before anything could be closed. The replay goes on; what comes after
+  // is worth nothing.
+  if(before>0&&!gone&&eq<=before*GONE_RATE)gone={at:T,eqUSD:r4(eq),heldUSD:r4(before)};
   if(dayStop!==null){const d=kstDay(T);if(peakDay!==d){peakDay=d;dayStartEq=lastEq;peakEq=Math.max(lastEq,eq)}else if(eq>peakEq)peakEq=eq;lastEq=eq}
  }
  if(cutAt!==null&&!cut)cut=takeCut(cutAt);
- return {rows:trades.filter(tr=>!tr.seed).map(tr=>tr.row),skipped,blocked,addBlocks,curve,capitalUSD:C,...(MM?{marginStats:{...mstats,peakHeldPct:r4(mstats.peakHeldPct),peakFilledPct:r4(mstats.peakFilledPct),shrinkSum:r4(mstats.shrinkSum)}}:{}),...(recordSkips?{skipLog:skipLog.slice(-60)}:{}),...(dayStop!==null?{stopDays}:{}),...(cutAt!==null?{cut}:{})};
+ return {rows:trades.filter(tr=>!tr.seed).map(tr=>tr.row),skipped,blocked,addBlocks,curve,capitalUSD:C,...(MM?{marginStats:{...mstats,peakHeldPct:r4(mstats.peakHeldPct),peakFilledPct:r4(mstats.peakFilledPct),shrinkSum:r4(mstats.shrinkSum)}}:{}),...(recordSkips?{skipLog:skipLog.slice(-60)}:{}),...(dayStop!==null?{stopDays}:{}),...(cutAt!==null?{cut}:{}),...(gone?{gone}:{})};
 }
 /** The alternative's own entry rule (after the package's): {reason, ...detail} or null. */
 function exposureRuleSkip({st,r,T,views,rule,cfg,limit,pause,known,dayLoss}){

@@ -186,7 +186,9 @@ function advance(s,{now:t,signals=[],rates=new Map(),marks=new Map(),bars=new Ma
  const ids=Object.keys(profiles);
  collect(s,signals,t,profiles);
  const stale=new Set();
- const seven=profiles===SEVEN_PROFILES;
+ const seven=profiles===SEVEN_PROFILES,real=isReal(profiles);
+ // The comparisons that fill at the last traded price look at a coin only with one: by the mark alone a held position could end otherwise.
+ const known=(p,m)=>ledger.fresh(m,t)&&m.at>=p.lastAt&&(!real||m.last>0);
  for(const id of ids){
   const b=s.books[id];
   ledger.update(b,t);
@@ -199,7 +201,7 @@ function advance(s,{now:t,signals=[],rates=new Map(),marks=new Map(),bars=new Ma
   }
   for(const p of b.open){
    const m=marks.get(p.symbol);
-   if(ledger.fresh(m,t)&&m.at>=p.lastAt)p.mark=m.mark;
+   if(known(p,m))p.mark=m.mark;
    else stale.add(p.symbol);
   }
   // Revalue all holdings together before any new exposure.
@@ -207,7 +209,7 @@ function advance(s,{now:t,signals=[],rates=new Map(),marks=new Map(),bars=new Ma
   if(guarded)ledger.protect(b,t,s.configs[id].trialLimits);
   for(const p of [...b.open]){
    const m=marks.get(p.symbol);
-   if(!ledger.fresh(m,t)||m.at<p.lastAt)continue;
+   if(!known(p,m))continue;
    const staleRisk=guarded&&b.open.some(h=>stale.has(h.symbol));
    if(!ledger.step(b,p,m,t,s.configs[id],addLog,staleRisk))b.open.splice(b.open.indexOf(p),1);
    if(guarded)ledger.protect(b,t,s.configs[id].trialLimits);
@@ -229,7 +231,6 @@ function advance(s,{now:t,signals=[],rates=new Map(),marks=new Map(),bars=new Ma
    const dir=Object.values(e.accepted)[0].direction;
    m={mark:dir==='LONG'?q.ask:q.bid,at:q.receivedAt};
   }
-  const real=isReal(profiles);
   if(!ledger.fresh(m,t)||m.at<e.at||!(rate>0&&rate<.01)||real&&!(m.last>0)){wait.push(e);continue}
   const atr=seven?q.atr:atr1hFromBars(bars.get(e.symbol)||[],t);
   for(const [id,sig] of Object.entries(e.accepted)){

@@ -14,7 +14,7 @@ import {ladderTpPrice,strongZones} from './scalp_ladder.mjs';
 import {REAL_FEE,FILL_COSTS} from './gate_strategy_variants.mjs';
 import {zoneBook,ZONE_PROFILES} from './backtest.mjs';
 import {buildWhaleZones,whaleLadderZones,whaleSnapshotUsable,whaleZoneLookbackMs,WHALE_ZONE_DEFAULTS} from './whale_zones.mjs';
-import {paperAlertEvents,paperAlertTexts,paperSummaryText} from './gate_paper_alerts.mjs';
+import {paperAlertEvents,paperAlertTexts,paperGoneText,paperSummaryText} from './gate_paper_alerts.mjs';
 
 export const GATE_PAPER_VERSION=1;
 export const GATE_PAPER_FILE='gate-paper.json';
@@ -281,6 +281,8 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
  };
  const skips=mergeSkips(frozen?.skipLog,run.skipLog,sel.excludedList,comboSkips,missingSkips).slice(0,20);
  const stopDaysAll=[...(frozen?.stopDays||[]),...(run.stopDays||[]).map(d=>d.day)];
+ // The moment a real account would have been liquidated as a whole (runExposureReplay gone): the first one stands.
+ const gone=frozen?.gone??run.gone??null;
  const realized=closed.reduce((a,r)=>a+r.net,0),unreal=positions.reduce((a,r)=>a+r.net,0);
  const wins=closed.filter(r=>r.net>0).length;
  // The combination in force by itself: what came in since its switch, so the trades of the rules before do not hide how it does.
@@ -340,6 +342,7 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
   dayLimit:dayLimitOf(),
   maxDrawdownUSD:usd(dd),maxDrawdownPct:r2(mddPct),
   stopDays:[...new Set(stopDaysAll)],skipped:skippedAll,skipCounts,skips,
+  ...(gone?{gone:{at:gone.at,equityUSD:usd(gone.eqUSD),heldUSD:usd(gone.heldUSD)}}:{}),
   signals:{logged:signals.length,selected:sel.signals.length,waiting,missingBars:missing,replayed:usable.length},
   positions:positions.map(openCard),manualCloses:Object.keys(manualCloses||{}).length,recent:closed.slice(-GATE_PAPER_DEFAULTS.recentMax).reverse().map(trade),days,
   // The new saved point (cutAt only) and what is settled before it: kept by the account, not shown.
@@ -349,6 +352,7 @@ export function paperRun({config,signals,bars,samples=new Map(),entryOpens={},ra
    skipped:Object.fromEntries(frozenSkippedMap),
    skipLog:mergeSkips(frozen?.skipLog,run.cut.skipLog,cutComboSkips).slice(0,60),
    stopDays:[...new Set([...(frozen?.stopDays||[]),...(run.cut.stopDays||[]).map(d=>d.day).filter(Boolean)])],
+   ...(gone&&gone.at<run.cut.at?{gone}:{}),
   }}}:{}),
  };
 }
@@ -579,6 +583,8 @@ export class GatePaperAccount{
   this.state.alertSeen=seen;
   const send=typeof this.notify==='function'?this.notify:null;
   const out=(events.length?paperAlertTexts(events,this.state.result):[]).map(t=>[t,send]);
+  const gone=this.state.result.gone;
+  if(send&&gone&&!this.state.goneToldAt){out.push([paperGoneText(gone),send]);this.state.goneToldAt=this.now()}
   // Hourly summary of the positions still held (user 2026-12-14 "실시간으로 오게는 하는데 자주는 말고"; "실계좌 알림 내용 처럼"):
   // the first run of each KST hour with a position, none while flat, none for the hour already sent (a restart sends no
   // second one). It goes where the real summary goes (notifySummary), else with the other paper alerts.
