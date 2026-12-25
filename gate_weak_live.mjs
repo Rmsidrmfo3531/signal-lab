@@ -256,11 +256,12 @@ export class GateWeakLive{
     break;
    }catch(e){
     if(throttled(e)&&i<3){await this.sleep(1000*(i+1));continue}
-    // The two clocks are too far apart for the time limit: measured again, and once more with it. Turned away again, or by a name that is
-    // not one of the known ones: without it. Nothing must fail to be closed because of that limit.
+    // The two clocks are too far apart for the time limit: measured again, and once more with it. Turned away again: without it. A close also
+    // when it is turned away by a name that is not one of the known ones: nothing must fail to be closed because of that limit. What opens
+    // something is not sent a second time for that: it is not opened.
     const word=String(e?.message||''),apart=/EXPIR/i.test(word)&&refused(e);
     if(timed&&apart&&!synced){synced=true;try{await this.syncClock()}catch{}continue}
-    if(timed&&(apart||turnedDown(e)&&!OF_THE_ORDER.test(word))){
+    if(timed&&(apart||!opens&&turnedDown(e)&&!OF_THE_ORDER.test(word))){
      timed=false;rec.untimed=true;rec.shared=this.shared.has(rec.contract)||Boolean(rec.lane&&this.#lane(rec.lane)?.mixed);
      if(apart){this.#event('CLOCK_APART',{symbol:rec.contract.replace('_','')});if(!this.clockTold){this.clockTold=true;this.#say('⚠️ 서버 시계와 Gate 시계가 크게 달라 주문이 거절되어 유효 시간 없이 다시 보냈습니다. 서버 시간을 확인해 주세요')}}
      continue;
@@ -591,14 +592,19 @@ export class GateWeakLive{
   // The price is past its stop and the venue did not carry it out. The stop stays all the same: both orders are reduce-only and
   // cannot buy more than there is, and it is what is left should the order below not get through. Only with somebody else's short in
   // the same position, where both would buy, it is taken down first (and laid again when the close fails, #checkStops); not once the
-  // price has come back under it, where it cannot go off meanwhile.
+  // price has come back under it, where it cannot go off meanwhile. Where it can neither be taken down nor goes off nothing is sent on top
+  // of it, however long that takes: it closes what is its own as soon as Gate carries it out, the two together would close the other as well.
   if(l.closing==='STOP'&&l.stopId&&!((this.marks.get(l.contract)?.mark??Infinity)<Number(l.stopPrice)*.99)&&(await this.#sides(l.contract)).SHORT>this.#left(l)+1e-9)try{await this.trade.cancelTrigger(l.stopId);l.stopId=null;l.stopQty=0;this.#save()}
   catch(e){
    let stands=true;
    if(refused(e))try{stands=await this.#stopped(l)==='OPEN'}catch{}
    if(!this.#lane(l.id))return;
-   if(stands&&(l.stuck=(l.stuck??0)+1)<3)throw e;
+   if(stands){
+    if((l.stuck=(l.stuck??0)+1)===3)this.#say(`⚠️ ${coinKo(l.symbol)} 가격이 손절선을 넘었는데 Gate가 손절 주문을 실행하지도 취소하지도 않고 있습니다. 같은 코인에 직접 잡은 숏이 있어, 여기서 정리 주문을 또 내면 그 숏까지 줄어들 수 있어 보내지 않습니다. 몇 초에서 1분마다 다시 확인합니다. 급하면 Gate에서 직접 정리해 주세요`);
+    throw e;
+   }
   }
+  l.stuck=0;
   for(let i=0;i<6&&this.#left(l)>1e-9;i++){
    const left=this.#left(l),there=(await this.#sides(l.contract)).SHORT,size=there>1e-9?Math.min(left,there):left;
    // Less there than its own, in a position that is not only its own: its stop has just gone off, or part was closed by hand. What is

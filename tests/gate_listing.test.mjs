@@ -82,6 +82,45 @@ test('ten at a time, a venue that fails does not hold up the others, and one tha
  await p.tick();w.fail={upbit:'HTTP_502',gate:'HTTP_502'};await w.run(p,E0+H);assert.equal(p.state.errors.upbit,'HTTP_502');assert.equal(p.state.error,'HTTP_502');assert.equal(p.status().open.length,0);assert.match(listingPaperHTML(p.status()),/업비트 목록을 읽지 못해/);
  w.fail={};await w.run(p,E0+3*H);const s=p.status();assert.equal(s.open.length,R.slots);assert.deepEqual(s.skipped.map(e=>e.reason),['SLOTS_FULL','SLOTS_FULL']);assert.deepEqual(s.errors,{});assert.equal(s.open.every(e=>e.entryAt===E0),true);
 });
+test('two ledgers, each with its own ten places: a coin that is only followed takes none from those that are counted, and the other way round',async()=>{
+ // audit 2026-12-25: on the server four of the five places in use belonged to coins that are not counted
+ const mk=(names,t0)=>Object.fromEntries(names.map(n=>[n+'-USD',{t0,price:1}])),abc=(x,n)=>Array.from({length:n},(_,i)=>x+String.fromCharCode(65+i));
+ for(const [first,usd,then,usd2] of [[abc('T',10),1e5,abc('B',11),1e6],[abc('B',10),1e6,abc('T',2),1e5]]){
+  const w=world({coins:{BTC:{price:50_000},...Object.fromEntries(first.map(n=>[n,{price:1,usd}])),...Object.fromEntries(then.map(n=>[n,{price:1,usd:usd2}]))},markets:{coinbase:{...mk(first,T0),...mk(then,T0+D)}}}),p=w.paper(tmp());
+  await w.run(p,E0+2*D,2*H);const s=p.status(),counted=s.open.filter(e=>e.counted).length;assert.equal(counted,10,'ten that count');
+  // The plain ledger of the study holds ten as well, never more: what it had no place for is not in its sum.
+  assert.equal(p.state.events.filter(e=>e.trade&&e.only!=='careful').length,10);assert.deepEqual(s.skipped.map(e=>e.reason),usd<usd2?['SLOTS_FULL']:['SLOTS_FULL','SLOTS_FULL']);
+  await w.run(p,E0+9*D,6*H);const z=p.status();assert.equal(z.stats.trades,10);assert.equal(z.all.trades,10);
+ }
+ // The same coin again while only the plain ledger holds it: with more turnover by now it counts.
+ const w=world({coins:{ONE:{price:1,usd:1e5},BTC:{price:50_000}},markets:{coinbase:{'ONE-USD':{t0:T0,price:1}},upbit:{'KRW-ONE':{t0:T0+2*D,price:1400}}}}),p=w.paper(tmp());
+ await w.run(p,E0+H);assert.deepEqual(p.status().open.map(e=>[e.venue,e.counted]),[['coinbase',false]]);w.coins.ONE.usd=1e6;await w.run(p,E0+2*D+H,H);
+ assert.deepEqual(p.status().open.map(e=>[e.venue,e.counted]),[['upbit',true],['coinbase',false]]);assert.deepEqual(p.status().skipped,[]);await w.run(p,E0+10*D,6*H);assert.deepEqual([p.status().stats.trades,p.status().all.trades],[1,1]);
+ // Both hold it already: passed over, as before.
+ const v=world({coins:{TWO:{price:1},BTC:{price:50_000}},markets:{coinbase:{'TWO-USD':{t0:T0,price:1}},upbit:{'KRW-TWO':{t0:T0+2*D,price:1400}}}}),q=v.paper(tmp());await v.run(q,E0+2*D+H,H);assert.deepEqual(q.status().skipped.map(e=>e.reason),['SAME_COIN']);
+});
+test('no price of the first hours: an empty answer is asked for again until the first bar is over, then it is passed over',async()=>{
+ for(const back of [true,false]){
+  const w=world({coins:{NEW:{price:10},BTC:{price:50_000}},markets:{upbit:{'KRW-NEW':{t0:T0,price:14_000}}}}),p=w.paper(tmp()),up=w.get.upbit;let empty=false;w.get.upbit=async q=>empty&&q.includes('KRW-NEW')?[]:up(q);
+  await w.run(p,E0);empty=true;await w.run(p,E0+90*60_000);assert.deepEqual(p.state.events.map(e=>[e.status,e.fault]),[['WAIT','NO_PRICE']]);assert.equal(p.status().waiting.length,1);
+  if(back)empty=false;await w.run(p,E0+B+H);const e=p.state.events[0];assert.deepEqual([e.status,e.reason,e.fault],back?['OPEN',undefined,undefined]:['SKIP','NO_PRICE','NO_PRICE']);if(back)assert.equal(e.trade.at??e.entryAt,E0);
+ }
+});
+test('the judgement is said until it has gone out, and only then no more',async()=>{
+ const dir=tmp(),w=world({coins:{BTC:{price:50_000}}}),p=w.paper(dir),t=i=>({id:'x'+i,venue:'upbit',market:'KRW-X'+i,base:'X'+i,quote:'KRW',t0:AT-60*D,entryAt:AT-50*D+i*B,status:'CLOSED',symbol:'X'+i+'USDT',note:{dayUSD:2e6},trade:{net:.02,closed:true,out:AT-40*D+i*B,reason:'TIME',entry:1,exit:1,mark:1},careful:{net:.02,closed:true,out:AT-40*D+i*B,reason:'TIME',entry:1,exit:1,mark:1}});
+ p.state.events=Array.from({length:40},(_,i)=>t(i));let out=false,n=0;p.notify=async()=>{n++;if(n===2)throw Error('down');return out};
+ for(let i=0;i<3;i++){await p.tick();w.now+=H}assert.equal(n,3);assert.equal(p.state.review.toldAt,undefined);const at=p.state.reviewedAt;
+ // Judged once: what comes later does not change it.
+ p.state.events.push({...t(41),careful:{...t(41).careful,net:-9}});out=true;await p.tick();await new Promise(r=>setImmediate(r));assert.equal(n,4);assert.ok(p.state.review.toldAt>0);assert.equal(p.state.review.good,true);assert.equal(p.state.reviewedAt,at);
+ for(let i=0;i<3;i++){w.now+=H;await p.tick()}assert.equal(n,4);const q=w.paper(dir);w.now+=H;await q.tick();assert.equal(w.said.length,0,'also after a restart');
+ // Three days without getting through: given up, the page has it.
+ const late=w.paper(null);late.state.events=Array.from({length:40},(_,i)=>t(i));let m=0;late.notify=async()=>{m++;return false};await late.tick();w.now+=4*D;await late.tick();assert.equal(m,1);
+});
+test('whatever breaks inside, a look never throws: the server goes on (audit 2026-12-25)',async()=>{
+ const w=world({coins:{BTC:{price:50_000}}}),p=w.paper(null);p.state.events=null;assert.equal(await p.tick(),false);assert.equal(p.running,null);p.state.events=[];w.now+=H;assert.equal(await p.tick(),true,'and it goes on afterwards');
+ const q=w.paper(null);q.state.pending=[{venue:'nowhere',market:'X',since:w.now},{venue:'upbit',market:'KRW-Q',since:w.now}];q.notify=()=>{throw Error('x')};q.onChange=()=>{throw Error('x')};w.fail={upbit:'HTTP_502',gate:'HTTP_502'};
+ for(let i=0;i<5;i++){w.now+=H;assert.equal(await q.tick(),true)}
+});
 test('judged once at forty trades, by what was written down beforehand',async()=>{
  const t=(i,net)=>({id:'x'+i,venue:'upbit',market:'KRW-X'+i,base:'X'+i,quote:'KRW',t0:AT-60*D,entryAt:AT-50*D+i*B,status:'CLOSED',symbol:'X'+i+'USDT',note:{dayUSD:2e6},trade:{net,closed:true,out:AT-40*D+i*B,reason:'TIME',entry:1,exit:1,mark:1},careful:{net,closed:true,out:AT-40*D+i*B,reason:'TIME',entry:1,exit:1,mark:1}});
  for(const [net,want] of [[.02,/충족\. 실계좌에 작은 크기로/],[.005,/미달\. 실계좌에는 넣지 않는/]]){

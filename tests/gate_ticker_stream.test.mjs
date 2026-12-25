@@ -101,3 +101,12 @@ test('server: the Gate summary works out its figures at the send, from live mark
  assert.match(src,/send:async\(value,\{at,source\}\)=>\{[\s\S]{0,200}const positions=gateSummaryAt\(value,\{at,source\}\)/);
  assert.match(src,/report\.gateTickerStream=\{\.\.\.gateTickerStream\.status\(\),lastSummary:gateSummaryLast\}/);
 });
+
+test('a push with one of the two prices keeps the other only while that one is fresh itself: an old traded price never goes on under a new time (audit 2026-12-25)',()=>{
+ let now=1_000_000;const ticks=[],s=new GateTickerStream({WebSocketImpl:FakeWS,now:()=>now,onTick:t=>ticks.push(t),setTimer:()=>0,clearTimer:()=>{}});s.setContracts(['XRP_USDT']);
+ const push=r=>s.handleMessage(JSON.stringify({channel:'futures.tickers',event:'update',result:[{contract:'XRP_USDT',...r}]})),of=()=>{const {mark,last,at,markAt,lastAt}=s.marks.get('XRP_USDT');return [mark,last,at-1_000_000,markAt-1_000_000,lastAt-1_000_000]};
+ push({mark_price:'2',last:'2.01'});assert.deepEqual(of(),[2,2.01,0,0,0]);
+ now+=15_000;push({mark_price:'2.1'});assert.deepEqual(of(),[2.1,2.01,15_000,15_000,0]);
+ now+=1;push({mark_price:'2.2'});assert.deepEqual(of(),[2.2,null,15_001,15_001,0]);assert.deepEqual([ticks.at(-1).mark,ticks.at(-1).last],[2.2,null]);
+ push({last:'2.3'});assert.deepEqual(of(),[2.2,2.3,15_001,15_001,15_001]);now+=20_000;push({last:'2.4'});assert.deepEqual(of().slice(0,2),[null,2.4]);
+});

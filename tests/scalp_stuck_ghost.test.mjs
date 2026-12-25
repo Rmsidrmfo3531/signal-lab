@@ -301,11 +301,18 @@ test('testnet: a close order still open 5 minutes after it was sent is cancelled
  assert.equal(ex.store.open.length,0);assert.equal(v.st('SOL-USDT').amt,0);
 });
 
-test('real account: a refused close is never sent again by itself, rate limit or not',async()=>{
- const {v,clock,ex,p}=await stuckClose({live:true});
- p.marketExit.attempt.refused='VENUE_ERROR_109429';v.knob.refuseCode='VENUE_ERROR_109429';
- for(let i=0;i<40;i++){clock.t+=15000;await ex.reconcile()}
- assert.equal(closeOrders(v).length,1);assert.equal(ex.store.open[0],p);
+test('real account: a refused close is sent again, whole, with growing pauses of a minute at most, until it goes through',async()=>{
+ // 2026-12-25: it was sent once and never again; the position stayed until somebody looked (or its stop on the venue went off)
+ for(const code of ['VENUE_ERROR_109429','VENUE_ERROR_101290','HTTP_429','HTTP_400']){
+  const {v,clock,ex,p}=await stuckClose({live:true});v.knob.refuseCode=code;const size=p.size,at=[clock.t];let n=closeOrders(v).length;
+  for(let i=0;i<120;i++){clock.t+=1000;await ex.reconcile();if(closeOrders(v).length>n){n=closeOrders(v).length;at.push(clock.t)}}
+  assert.deepEqual(at.slice(1).map((t,i)=>t-at[i]),[4000,7000,13000,25000,49000],'a check later than 3, 6, 12, 24, 48 seconds');
+  for(let i=0;i<400;i++){clock.t+=1000;await ex.reconcile();if(closeOrders(v).length>n){n=closeOrders(v).length;at.push(clock.t)}}
+  assert.ok(at.slice(6).every((t,i)=>t-at[i+5]===61000));assert.equal(ex.store.open[0],p);assert.ok(closeOrders(v).every(o=>Number(o.quantity)===size),'never in pieces');
+  assert.equal(new Set(closeOrders(v).map(o=>o.clientOrderId)).size,closeOrders(v).length,'a new id each');
+  v.knob.refuseClose=false;for(let i=0;i<70;i++){clock.t+=1000;await ex.reconcile()}
+  assert.equal(ex.store.open.length,0);assert.equal(ex.store.closed.at(-1).closeReason,'EMERGENCY_ROE_STOP');assert.equal(v.st('SOL-USDT').amt,0);
+ }
 });
 
 test('a position still on the venue is never taken out of the ledger (hours of checks), and is told once',async()=>{

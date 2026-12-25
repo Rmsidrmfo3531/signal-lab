@@ -175,7 +175,7 @@ const reasonText=t=>esc(REASON_KO[t.reason]||t.reason||'');
 export function paperComboHTML(r){
  const c=r?.combo,x=c?.since;if(!x||!fin(c.from))return '';
  const n=x.trades,both=v=>`<b class="${cls(v.usd)}">${money(v.usd)}</b> (${wonSigned(v.krw)})`;
- return `<div class="copy-mode tn-budget gp-since" role="status"><b>새 조건 성적</b> · ${esc(when(c.from))}부터 들어간 거래만 · 종료 <b>${esc(n)}건</b>${n?` (${esc(x.wins)}승 ${esc(n-x.wins)}패 · 승률 ${(100*x.wins/n).toFixed(1)}%)`:''} · 실현 ${both({usd:x.realizedUSD,krw:x.realizedKRW})} · 보유 <b>${esc(x.open)}개</b>${x.open?` · 미실현 ${both({usd:x.unrealizedUSD,krw:x.unrealizedKRW})}`:''}</div>`;
+ return `<div class="copy-mode tn-budget gp-since" role="status"><b>새 조건 성적</b> · ${esc(when(c.from))}부터 들어간 거래만 · 종료 <b>${esc(n)}건</b>${n?` (${esc(x.wins)}승 ${esc(n-x.wins)}패 · 승률 ${(100*x.wins/n).toFixed(1)}%)`:''} · 실현 ${both({usd:x.realizedUSD,krw:x.realizedKRW})} · 보유 <b>${esc(x.open)}개</b>${x.open?` · 미실현 ${both({usd:x.unrealizedUSD,krw:x.unrealizedKRW})}`:''}${r.gone?` · <b class="paper-loss">❗ ${esc(when(r.gone.at))}에 계좌가 바닥났습니다. 실계좌였다면 이때 전부 강제 청산되어 끝났습니다. 이 뒤 성적은 참고만 하세요</b>`:''}</div>`;
 }
 const paperSplit=t=>pnlSplitSmallHTML(fin(t.partialUSD)&&fin(t.runnerUSD)?{partialUSD:t.partialUSD,runnerUSD:t.runnerUSD,runnerKind:t.reason}:null);
 const pnlCell=t=>`<b class="${cls(t.pnlUSD)}">${money(t.pnlUSD)}</b><small class="gp-won">${wonSigned(t.pnlKRW)}</small>${paperSplit(t)}`;

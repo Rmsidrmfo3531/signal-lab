@@ -88,6 +88,11 @@ export function paperAlertTexts(events,totals,{max=PAPER_ALERT_MAX_PER_TICK}={})
  return out;
 }
 
+/** Once: the moment the whole account would have been gone on the real one (gate_paper.mjs result.gone). */
+export function paperGoneText(gone){
+ return `${PAPER_ALERT_LABEL} ❗ 계좌가 바닥난 순간이 있었습니다\n${kst(gone.at)} · 남은 돈 ${usd(gone.equityUSD).replace('+','')} · 들고 있던 금액 $${Math.round(Number(gone.heldUSD)||0).toLocaleString('en-US')}\n실계좌였다면 이때 전부 강제 청산되어 끝났습니다. 이 뒤의 성적은 참고만 하세요.\n실제 주문 없음 (가상 매매)`;
+}
+
 export const PAPER_SUMMARY_TITLE='🧪 가상 Gate';
 /** Positions listed one by one in the summary: there is no limit on their number since 2026-12-25. */
 export const PAPER_SUMMARY_SHOW=8;

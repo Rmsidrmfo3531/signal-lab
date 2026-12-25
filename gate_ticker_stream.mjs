@@ -119,9 +119,10 @@ export class GateTickerStream{
   for(const r of rows){
    const c=gateContractOf(r?.contract);if(!c||!this.contracts.has(c))continue;
    const mark=pos(r.mark_price),last=pos(r.last);if(!mark&&!last)continue;
-   const prev=this.marks.get(c);
-   const nextMark=mark??prev?.mark??null,nextLast=last??prev?.last??null;
-   this.marks.set(c,{mark:nextMark,last:nextLast,at,exchangeAt:Number(r.t)||null});n++;
+   // A push that has only one of the two keeps the other only for as long as that one is fresh itself: an old traded price never goes on under a new time.
+   const prev=this.marks.get(c),keep=(v,t)=>v&&at-t<=this.o.freshMs?v:null;
+   const nextMark=mark??keep(prev?.mark,prev?.markAt),nextLast=last??keep(prev?.last,prev?.lastAt);
+   this.marks.set(c,{mark:nextMark,last:nextLast,at,markAt:mark?at:prev?.markAt??null,lastAt:last?at:prev?.lastAt??null,exchangeAt:Number(r.t)||null});n++;
    if(this.onTick){try{this.onTick({symbol:c.replace(/_USDT$/,'USDT'),contract:c,mark:nextMark,last:nextLast,at})}catch{}}
   }
   this.c.updates+=n;
