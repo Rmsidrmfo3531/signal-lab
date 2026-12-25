@@ -472,7 +472,8 @@ test('closed far from its stop beside a short by hand: the stop is taken down ri
  v.trade.cancelTrigger=async id=>{const k=v.triggers.get(String(id))?.initial.contract;calls.push(['cancel',k,x.clock.now]);return cancel(id)};
  v.trade.placeOrder=async(b,o)=>{const r=await place(b,o);if(b.reduce_only)calls.push(['close',b.contract,x.clock.now]);return r};
  x.r.state.realizedSinceArm=-x.r.status().limitUSD-20;await wait(x,3);
- const mine=calls.filter(q=>q[1]===c);assert.deepEqual(mine.map(q=>q[0]),['close','cancel']);assert.ok(mine[1][2]-mine[0][2]<1000,'at once');v.move(c,stop*1.05);assert.equal(v.pos.get(c+'|-1'),400);
+ const mine=calls.filter(q=>q[1]===c);assert.deepEqual(mine.map(q=>q[0]),['close','cancel']);assert.ok(mine[1][2]-mine[0][2]<1000,'at once');
+ assert.ok(calls.indexOf(mine[1])<calls.findLastIndex(q=>q[0]==='close'),'before the last of the others is closed');v.move(c,stop*1.05);assert.equal(v.pos.get(c+'|-1'),400);
 });
 test('past its stop, and Gate neither carries that out nor takes it back: with a short by hand beside it nothing is sent on top of it, however long',async()=>{
  // audit 2026-12-25: after three tries the close was sent with the stop still standing; the stop went off later and bought back the one by hand
