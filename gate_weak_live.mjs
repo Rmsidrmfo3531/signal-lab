@@ -404,12 +404,19 @@ export class GateWeakLive{
   this.stopLife=life>0?life:0;
   return life>0&&born>0&&this.now()-born>=life*500;
  }
+ /** Takes the stop of a short down where somebody else's short is in the same position: afterwards it is known to be gone. Gate may answer
+  * for one that went off at that very moment, too: what that one bought back is counted first. Throws while it may still stand. */
+ async #takeDown(l){
+  const t=await this.trade.cancelTrigger(l.stopId);
+  if(t?.finish_as==='cancelled'){l.stopId=null;l.stopQty=0;this.#save();return}
+  if(await this.#stopped(l)==='OPEN')throw err('WEAK_STOP_PENDING','손절 주문이 취소되었는지 확인하는 중입니다');
+ }
  /** The new stop first, then the old one is taken down (#sweepStops); where the new one is refused the old one stays. With somebody else's
   * short in the same position the two together would buy more than its own: there the old one goes first. */
  async #renew(l){
   const s=this.state,id=l.stopId,qty=l.stopQty;
   try{
-   if(l.mixed){await this.trade.cancelTrigger(id);l.stopId=null;l.stopQty=0;this.#save()}else this.#dropStop(l);
+   if(l.mixed){await this.#takeDown(l);if(!this.#lane(l.id)||l.closing)return}else this.#dropStop(l);
    await this.#protect(l);this.#event('STOP_RENEWED',{symbol:l.symbol});
   }catch(e){
    if(!l.mixed&&!l.stopId){s.orphans=s.orphans.filter(o=>o.id!==id);l.stopId=id;l.stopQty=qty}
@@ -420,24 +427,25 @@ export class GateWeakLive{
  #dropStop(l){if(l.stopId){this.state.orphans.push({id:l.stopId,contract:l.contract,lane:l.id,at:this.now()});l.stopId=null;l.stopQty=0}}
  /** Stops that no longer belong to a position are taken off the venue. Until the venue says one is gone its coin stays taken
   * (heldSymbols): it would buy back anybody's short there. */
- async #sweepStops(){
+ async #sweepStops(lane=null){
   const s=this.state;let bad=null;
   const later=(o,e)=>{o.fails=(o.fails??0)+1;o.retryAt=this.now()+Math.min(600_000,3000*2**Math.min(8,o.fails));bad??=e};
   for(const o of [...s.orphans]){
-   if(this.now()<(o.retryAt??0)||!s.orphans.includes(o))continue;
-   try{await this.trade.cancelTrigger(o.id)}
+   if(lane&&o.lane!==lane||this.now()<(o.retryAt??0)||!s.orphans.includes(o))continue;
+   let t=null;
+   try{t=await this.trade.cancelTrigger(o.id)}
    catch(e){
     // Only "there is no such order" counts as gone; a missing right or a full queue does not.
-    let t=null,gone=false;
+    let gone=false;
     if(missing(e)||turnedDown(e))try{t=await this.trade.getTrigger(o.id);gone=t?.status!=='open'}catch(x){gone=missing(x)}
     if(!gone){later(o,e);continue}
-    // It went off after all: for a short it still holds that is its stop; else it met somebody else's.
-    if(t?.finish_as==='succeeded')try{
-     const l=this.#lane(o.lane);
-     if(l)await this.#stopped(l);
-     else if(!((num(t.finish_time)??Infinity)*1000<=o.at)&&!s.counted?.includes(String(o.id))&&(await this.#fired(t).then(x=>x.n>0||x.unread)))this.#say(`⚠️ ${coinKo(o.contract.replace('_',''))} 정리 직후 남은 손절 주문이 체결되었습니다. 그 코인에 직접 잡은 숏이 있었다면 Gate에서 확인해 주세요`);
-    }catch(x){later(o,x);continue}
    }
+   // It went off after all: for a short it still holds that is its stop; else it met somebody else's.
+   if(t?.finish_as==='succeeded')try{
+    const l=this.#lane(o.lane);
+    if(l)await this.#stopped(l);
+    else if(!((num(t.finish_time)??Infinity)*1000<=o.at)&&!s.counted?.includes(String(o.id))&&(await this.#fired(t).then(x=>x.n>0||x.unread)))this.#say(`⚠️ ${coinKo(o.contract.replace('_',''))} 정리 직후 남은 손절 주문이 체결되었습니다. 그 코인에 직접 잡은 숏이 있었다면 Gate에서 확인해 주세요`);
+   }catch(x){later(o,x);continue}
    s.orphans=s.orphans.filter(x=>x!==o);this.#save();
   }
   if(bad)throw bad;
@@ -595,7 +603,7 @@ export class GateWeakLive{
   // before it can be taken down afterwards (2026-12-25: closed by the loss limit just under its stop, which went off seconds later and
   // bought back the short by hand). Where it can neither be taken down nor goes off nothing is sent on top of it, however long that takes:
   // it closes what is its own as soon as Gate carries it out, the two together would close the other as well.
-  if(l.stopId&&!((this.marks.get(l.contract)?.mark??Infinity)<Number(l.stopPrice)*NEAR_STOP)&&(await this.#sides(l.contract)).SHORT>this.#left(l)+1e-9)try{await this.trade.cancelTrigger(l.stopId);l.stopId=null;l.stopQty=0;this.#save()}
+  if(l.stopId&&!((this.marks.get(l.contract)?.mark??Infinity)<Number(l.stopPrice)*NEAR_STOP)&&(await this.#sides(l.contract)).SHORT>this.#left(l)+1e-9)try{await this.#takeDown(l);if(!this.#lane(l.id))return}
   catch(e){
    let stands=true;
    if(refused(e))try{stands=await this.#stopped(l)==='OPEN'}catch{}
@@ -605,9 +613,9 @@ export class GateWeakLive{
     throw e;
    }
   }
-  l.stuck=0;delete l.stuckToldAt;
+  l.stuck=0;delete l.stuckToldAt;let beside=false;
   for(let i=0;i<6&&this.#left(l)>1e-9;i++){
-   const left=this.#left(l),there=(await this.#sides(l.contract)).SHORT,size=there>1e-9?Math.min(left,there):left;
+   const left=this.#left(l),there=(await this.#sides(l.contract)).SHORT,size=there>1e-9?Math.min(left,there):left;beside||=there>left+1e-9;
    // Less there than its own, in a position that is not only its own: its stop has just gone off, or part was closed by hand. What is
    // there may be all somebody else's: the guard finds out first (seconds, a minute at most).
    if(!i&&l.mixed&&there>1e-9&&there<left-1e-9)throw err('WEAK_SIZE_UNSETTLED','기록보다 적은 수량을 확인하는 중입니다');
@@ -625,6 +633,8 @@ export class GateWeakLive{
   }
   if(this.#left(l)>1e-9)throw err('WEAK_EXIT_PARTIAL','정리 주문이 일부만 체결되었습니다');
   this.#book(l);this.#save();
+  // From here on its stop could only buy back the other short: down at once, not with the next turn.
+  if(beside)try{await this.#sweepStops(l.id)}catch{}
  }
  /** Finishes a close that was begun, again and again with growing pauses. False while it pauses. */
  async #finish(l,reason=l.closing){

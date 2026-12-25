@@ -440,6 +440,40 @@ test('closed for another reason just under its stop: with a short by hand beside
   assert.ok(back>=least,`${code}: laid again between the tries, ${back} of 20`);bad=false;await wait(u.x,12);assert.equal(u.v.pos.get(u.c+'|-1'),400);assert.equal(stops(u.v).filter(t=>t.initial.contract===u.c).length,0);
  }
 });
+test('a stop that goes off while it is taken down is counted, whatever Gate answers: the short by hand beside it stays whole',async()=>{
+ // review 2026-12-25: Gate may answer the cancel of a stop that has just gone off with that order instead of an error
+ for(const answer of ['the order','nothing','an error','still open'])for(const hand of [400,5000])for(const thin of [Infinity,300]){
+  const v=venue(),x=runner(v);await start(x);const coin=top10[9],c=coin+'_USDT',own=v.pos.get(c+'|-1'),stop=Number(x.r.state.lanes.find(l=>l.contract===c).stopPrice),cancel=v.trade.cancelTrigger;let hit=0;
+  v.pos.set(c+'|-1',own+hand);v.mark.set(c,stop*.99);await wait(x,3);
+  v.trade.cancelTrigger=async id=>{
+   const t=v.triggers.get(String(id));if(t?.initial.contract!==c||hit++)return cancel(id);
+   if(answer==='still open'){const r={...structuredClone(t),status:'open',finish_as:''};await cancel(id);return r}
+   v.stopThin=thin;v.move(c,stop*1.001);v.stopThin=undefined;v.mark.set(c,stop*.99);
+   if(answer==='an error')throw Object.assign(Error('AUTO_ORDER_NOT_FOUND'),{code:'HTTP_400'});
+   return answer==='nothing'?null:structuredClone(t);
+  };
+  x.r.state.realizedSinceArm=-x.r.status().limitUSD-20;await wait(x,12);const at=`${answer} ${hand} ${thin}`;
+  assert.equal(v.pos.get(c+'|-1'),hand,at);assert.deepEqual(shorts(v),[coin]);assert.equal(stops(v).length,0,at);
+  const bought=v.tape.filter(t=>t.contract===c&&t.size>0).reduce((q,t)=>q+t.size,0);assert.equal(bought,own,at+': its own once');
+  const done=x.r.state.closed.filter(t=>t.symbol===coin+'USDT');assert.equal(done.length,1,at);assert.equal(done[0].reason,answer==='still open'?'LOSS_LIMIT':'STOP',at);
+ }
+});
+test('a stop renewed beside a short by hand that goes off just then: nothing new is laid for what is closed',async()=>{
+ for(const thin of [Infinity,300]){
+  const v=venue(),x=runner(v);await start(x);const coin=top10[9],c=coin+'_USDT',own=v.pos.get(c+'|-1'),cancel=v.trade.cancelTrigger;let hit=0;v.pos.set(c+'|-1',own+400);await wait(x,3);
+  const id=x.r.state.lanes.find(l=>l.contract===c).stopId,t=v.triggers.get(id),stop=Number(t.trigger.price);t.trigger.expiration=86_400;t.create_time-=50_000;
+  v.trade.cancelTrigger=async i=>{if(String(i)!==id||hit++)return cancel(i);v.stopThin=thin;v.move(c,stop*1.001);v.stopThin=undefined;v.mark.set(c,stop*.9);return structuredClone(t)};
+  await wait(x,24);assert.equal(hit>0,true,'renewed');assert.equal(v.pos.get(c+'|-1'),400);assert.equal(stops(v).filter(q=>q.initial.contract===c).length,0);assert.equal(x.r.status().positions.length,9);assert.equal(x.r.state.closed.find(q=>q.symbol===coin+'USDT').reason,'STOP');
+ }
+});
+test('closed far from its stop beside a short by hand: the stop is taken down right after, in the same turn',async()=>{
+ const v=venue(),x=runner(v);await start(x);const coin=top10[9],c=coin+'_USDT',own=v.pos.get(c+'|-1'),stop=Number(x.r.state.lanes.find(l=>l.contract===c).stopPrice),calls=[],cancel=v.trade.cancelTrigger,place=v.trade.placeOrder;
+ v.pos.set(c+'|-1',own+400);v.mark.set(c,stop*.85);await wait(x,3);
+ v.trade.cancelTrigger=async id=>{const k=v.triggers.get(String(id))?.initial.contract;calls.push(['cancel',k,x.clock.now]);return cancel(id)};
+ v.trade.placeOrder=async(b,o)=>{const r=await place(b,o);if(b.reduce_only)calls.push(['close',b.contract,x.clock.now]);return r};
+ x.r.state.realizedSinceArm=-x.r.status().limitUSD-20;await wait(x,3);
+ const mine=calls.filter(q=>q[1]===c);assert.deepEqual(mine.map(q=>q[0]),['close','cancel']);assert.ok(mine[1][2]-mine[0][2]<1000,'at once');v.move(c,stop*1.05);assert.equal(v.pos.get(c+'|-1'),400);
+});
 test('past its stop, and Gate neither carries that out nor takes it back: with a short by hand beside it nothing is sent on top of it, however long',async()=>{
  // audit 2026-12-25: after three tries the close was sent with the stop still standing; the stop went off later and bought back the one by hand
  for(const code of ['HTTP_502','NETWORK_UNREACHABLE','HTTP_429','HTTP_400','HTTP_403'])for(const end of ['goes off','can be taken down']){

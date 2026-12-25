@@ -81,7 +81,8 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
    getOrder:api(async q=>{const o=[...orders.values()].find(o=>o.id===String(q)||o.text===String(q)&&clock.now-o.at<60_000);if(!o)throw http('HTTP_404','ORDER_NOT_FOUND');return shape(o)},{name:'order'}),cancelOrder:api(async()=>{throw http('HTTP_404','ORDER_NOT_FOUND')}),
    placeTrigger:api(async b=>{const t={id:String(id++),status:'open',create_time:venueTime(),...structuredClone(b)};t.trigger.expiration=life;trig.set(t.id,t);return {id:t.id}},{mutates:true}),
    getTrigger:api(async i=>{const t=trig.get(String(i));if(!t)throw http('HTTP_404','AUTO_ORDER_NOT_FOUND');const c=view(t);if(t.firedAt>ago(.3,25_000)){c.status='open';delete c.finish_as;delete c.trade_id;delete c.finish_time}return c},{name:'trigger'}),
-   cancelTrigger:api(async i=>{const t=trig.get(String(i));if(t?.status!=='open')throw http('HTTP_400','AUTO_ORDER_NOT_FOUND');t.status='finished';t.finish_as='cancelled';return t},{mutates:true})};
+   // One that is over already: an error, or the order as it ended.
+   cancelTrigger:api(async i=>{const t=trig.get(String(i));if(t&&t.status!=='open'&&rnd()<.5)return view(t);if(t?.status!=='open')throw http('HTTP_400','AUTO_ORDER_NOT_FOUND');t.status='finished';t.finish_as='cancelled';return t},{mutates:true})};
   // Killed at one of its calls, before that got out or after it was carried out. What the old process still does counts for nothing.
   const guard=f=>async(...a)=>{
    if(ep!==epoch)throw http('NETWORK_UNREACHABLE','dead process');
