@@ -408,6 +408,38 @@ test('past its stop and Gate did not carry it out: closed from here, and while n
  const q=venue(),m=runner(q);await start(m);const id=m.r.state.lanes.find(l=>l.contract===c).stopId,get=q.trade.getTrigger;q.trade.getTrigger=async i=>{if(String(i)===id)throw busy();return get(i)};
  q.deaf=true;q.move(c,125);await wait(m,8);assert.equal(q.pos.get(c+'|-1'),0);
 });
+test('closed for another reason just under its stop: with a short by hand beside it the stop goes first, and never buys that one back',async()=>{
+ // 2026-12-25, random faults: closed by the loss limit at 108.70 with the stop at 108.72 still standing; seven seconds later that bought back 322 by hand
+ const prep=async(near,{hand=400}={})=>{
+  const v=venue(),x=runner(v);await start(x);const coin=top10[9],c=coin+'_USDT',own=v.pos.get(c+'|-1'),stop=Number(x.r.state.lanes.find(l=>l.contract===c).stopPrice),calls=[];
+  if(hand)v.pos.set(c+'|-1',own+hand);v.mark.set(c,stop*near);await wait(x,3);
+  const cancel=v.trade.cancelTrigger,place=v.trade.placeOrder;
+  v.trade.cancelTrigger=async id=>{if(v.triggers.get(String(id))?.initial.contract===c)calls.push('cancel');return cancel(id)};
+  // The price goes through the stop right after its part was closed.
+  v.trade.placeOrder=async(b,o)=>{const r=await place(b,o);if(b.contract===c&&b.reduce_only){calls.push('close');v.move(c,stop*1.02)}return r};
+  return {v,x,c,coin,own,stop,calls,cancel,limit:()=>{x.r.state.realizedSinceArm=-x.r.status().limitUSD-20}};
+ };
+ for(const near of [.9999,.97]){
+  const t=await prep(near);t.limit();await wait(t.x,8);assert.deepEqual(t.calls.slice(0,2),['cancel','close'],`${near}`);
+  assert.equal(t.v.pos.get(t.c+'|-1'),400,'the one by hand stands');assert.equal(t.x.r.status().stop.reason,'LOSS_LIMIT');assert.deepEqual(shorts(t.v),[t.coin]);assert.equal(stops(t.v).length,0);
+ }
+ // The same when it leaves by its rank or everything is closed by hand from here.
+ const q=await prep(.98);q.v.drop.set(q.coin,0);q.v.mark.set(q.c,q.stop*.98);await go(q.x,T0+DAY+L);await wait(q.x,3);assert.deepEqual(q.calls.slice(0,2),['cancel','close']);assert.equal(q.v.pos.get(q.c+'|-1'),400);assert.equal(q.x.r.state.closed.find(t=>t.symbol===q.coin+'USDT').reason,'RANK');
+ const f=await prep(.98);await f.x.r.flatten({confirm:'GATE_WEAK_FLATTEN'});await wait(f.x,6);assert.equal(f.v.pos.get(f.c+'|-1'),400);
+ // Alone in the position, or far from its stop: the stop stands until the short is closed, as before.
+ for(const [near,o] of [[.98,{hand:0}],[.9,{}]]){const t=await prep(near,o);t.v.trade.placeOrder=(p=>async(b,o)=>{if(b.contract===t.c&&b.reduce_only)assert.equal(stops(t.v).filter(y=>y.initial.contract===t.c).length,1,'stands');return p(b,o)})(t.v.trade.placeOrder);t.v.deaf=true;t.limit();await wait(t.x,8);assert.equal(t.calls[0],'close');assert.equal(t.v.pos.get(t.c+'|-1'),o.hand===0?0:400)}
+ // Gate does not take the stop back: nothing is sent on top of it, he is told once, and it goes on when it can be taken back.
+ const n=await prep(.98);let no=true;const can=n.v.trade.cancelTrigger;n.v.trade.cancelTrigger=async id=>{if(no&&n.v.triggers.get(String(id))?.initial.contract===n.c)throw Object.assign(Error('busy'),{code:'HTTP_502'});return can(id)};
+ n.limit();await wait(n.x,30);assert.ok(!n.calls.includes('close'));assert.equal(n.v.pos.get(n.c+'|-1'),n.own+400);assert.equal(n.x.said.filter(t=>t.includes('정리하려는데 Gate가 손절 주문을 취소하지 않고')).length,1);
+ no=false;await wait(n.x,12);assert.equal(n.v.pos.get(n.c+'|-1'),400);assert.deepEqual(n.calls.slice(0,2),['cancel','close']);
+ // The close fails after its stop was taken down: that is laid again for its own size, once it is known that nothing was closed.
+ for(const [code,least] of [['HTTP_400',12],['HTTP_503',5]]){
+  const u=await prep(.96);let bad=true;const put=u.v.trade.placeOrder;u.v.trade.placeOrder=async(b,o)=>{if(bad&&b.contract===u.c&&b.reduce_only){u.calls.push('refused');throw Object.assign(Error('ORDER_REJECTED'),{code})}return put(b,o)};
+  u.v.drop.set(u.coin,0);u.v.mark.set(u.c,u.stop*.96);await go(u.x,T0+DAY+L);assert.deepEqual(u.calls.slice(0,2),['cancel','refused']);let back=0;
+  for(let i=0;i<20;i++){await wait(u.x,1);const of=stops(u.v).filter(t=>t.initial.contract===u.c);assert.ok(of.length<=1&&of.every(t=>t.initial.size===u.own));back+=of.length}
+  assert.ok(back>=least,`${code}: laid again between the tries, ${back} of 20`);bad=false;await wait(u.x,12);assert.equal(u.v.pos.get(u.c+'|-1'),400);assert.equal(stops(u.v).filter(t=>t.initial.contract===u.c).length,0);
+ }
+});
 test('past its stop, and Gate neither carries that out nor takes it back: with a short by hand beside it nothing is sent on top of it, however long',async()=>{
  // audit 2026-12-25: after three tries the close was sent with the stop still standing; the stop went off later and bought back the one by hand
  for(const code of ['HTTP_502','NETWORK_UNREACHABLE','HTTP_429','HTTP_400','HTTP_403'])for(const end of ['goes off','can be taken down']){
