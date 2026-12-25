@@ -308,12 +308,16 @@ function formatPositionsSummaryStacked(list,{dailyPnlUSD=null,dailySettling=fals
 
 /** 처진 알트 숏 in a message of its own every minute, apart from the positions held by hand (Sung 2026-12-25 17:56 KST "1분마다
  * 수동포지션과 별개로 알림이 오는데 대신 더 간략하게 보여줘 종목과 수익률만, 어차피 알트는 모두 숏이니까" and "증거금으로 분리하지 말고 그냥 처진
- * 알트숏으로 통합해줘"): one list, coin and return on its margin (as in the other summary), best first, its BTC long last. */
+ * 알트숏으로 통합해줘"; 18:21 "이렇게 오지 말고 −$10.08 (−5.1%) 이런식으로"): one list, coin with its result and return on its margin (as in the
+ * other summary), best return first, its BTC long last; the total in the same form. */
 export function formatWeakSummary(weaks=[]){
  const rows=(Array.isArray(weaks)?weaks:[]).map(p=>({p,r:positionRowParts(p)})),pct=x=>{const n=Number.parseFloat(x.r.roe);return Number.isNaN(n)?-1e9:n};
  const shorts=rows.filter(x=>x.p?.direction==='SHORT').sort((a,b)=>pct(b)-pct(a)),btc=rows.filter(x=>x.p?.direction!=='SHORT'),known=rows.filter(x=>x.r.u!=null);
- const line=({r},side='')=>`${r.dot} <b>${escHtml(r.sym.replace(/[-_]?USDT$/,'')||'—')}</b>${side}  ${escHtml(tabMinus(r.roe??'—'))}`;
- const total=known.length?` · <b>${money(known.reduce((s,x)=>s+x.r.u,0))}</b>`:'';
+ const result=(pnl,roe)=>`<b>${escHtml(tabMinus(pnl))}</b>${roe?` (${escHtml(tabMinus(roe))})`:''}`;
+ const line=({r},side='')=>`${r.dot} <b>${escHtml(r.sym.replace(/[-_]?USDT$/,'')||'—')}</b>${side}  ${result(r.pnl,r.roe)}`;
+ // The return of all of it: on all of its margin, so only when every row states its own.
+ const sum=known.reduce((s,x)=>s+x.r.u,0),margins=rows.map(x=>posMarginOf(x.p)),all=known.length===rows.length&&margins.every(m=>m!=null)?sum/margins.reduce((s,m)=>s+m,0)*100:null;
+ const total=known.length?` · ${result(money(sum),all===null?null:`${all>=0?'+':'-'}${Math.abs(all).toFixed(1)}%`)}`:'';
  return [`📉 <b>처진 알트 숏 ${shorts.length}개${btc.length?' + BTC 롱':''}</b>${total}`,...shorts.map(x=>line(x)),...btc.map(x=>line(x,' 롱'))].join('\n');
 }
 
