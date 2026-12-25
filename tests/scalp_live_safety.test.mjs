@@ -201,13 +201,9 @@ test('emergency close resumes after restart and retries only the confirmed remai
  transientFlat=true;
  clock+=15000;await ex.reconcile();
  assert.equal(ex.store.closed.length,0,'a single empty symbol snapshot conflicts with the terminal partial receipt');
- clock+=15000;await ex.reconcile();
- assert.equal(ex.store.open[0].size,qty,'the venue position has not reflected the partial fill yet');
+ assert.equal(ex.store.open[0].size,left,'what is left is known by the order\'s own answer');
  assert.equal(emergencyOrders.length,1);
- v.setPos(left,PX);clock+=15000;await ex.reconcile();
- assert.equal(ex.store.open[0].size,left);
- assert.equal(ex.store.closed.length,0);
-
+ v.setPos(left,PX);
  ex=start();clock+=15000;await ex.reconcile();
  assert.equal(emergencyOrders.length,2);
  assert.notEqual(emergencyOrders[0].clientOrderId,emergencyOrders[1].clientOrderId);
@@ -236,7 +232,7 @@ test('emergency close keeps mixed manual quantity and needs a readable position 
  await ex.scan(T0);
  assert.ok(ownQty>0);
  assert.equal(ex.store.open.length,1,'a FILLED acknowledgement alone does not close the ledger');
- assert.equal(ex.store.open[0].size,ownQty);
+ assert.equal(ex.store.open[0].size,0,'all of its own is closed by the order\'s own answer');
  assert.equal(ex.store.closed.length,0);
  badRead=false;await ex.reconcile();
  assert.equal(ex.store.open.length,0);

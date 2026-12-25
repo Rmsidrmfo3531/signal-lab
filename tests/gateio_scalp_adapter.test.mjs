@@ -358,7 +358,7 @@ test('ScalpExecutor on Gate.io (RIVERUSDT 2026-12-22): runner market exit uses c
  assert.equal(ex.store.open.length,0);
  assert.equal(ex.store.closed.length,1);
 
- // Second scenario: if a prior sized attempt left 0.5 dust (<= quantityStep/2), executor refuses to finish and sweeps it!
+ // Second scenario: a prior sized attempt left 0.5 dust (<= quantityStep/2): not finished with that still there, it is swept at once.
  posSize=0.5;
  placed.length=0;
  ex.store.open.push({
@@ -371,13 +371,8 @@ test('ScalpExecutor on Gate.io (RIVERUSDT 2026-12-22): runner market exit uses c
  });
  nowMs+=6000;
  await ex.tick();
- assert.equal(ex.store.open.length,1,'must NOT finish while 0.5 dust remains on Gate.io');
- assert.equal(ex.store.open[0].marketExit.lastReason,'CLOSE_DUST_SWEEP');
- assert.equal(ex.store.open[0].marketExit.remaining,0.5);
- nowMs+=6000;
- await ex.tick();
  assert.equal(posSize,0,'dust sweep closed the remaining 0.5 to exact 0');
- assert.equal(placed[0].closePosition,'true');
+ assert.equal(placed.length,1);assert.equal(placed[0].closePosition,'true');
  assert.equal(ex.store.open.length,0);
 });
 
@@ -386,4 +381,43 @@ test('coin list of the real account: 200 coins, the ones past 120 at half size; 
  assert.deepEqual([c.universeSize,c.tailFrom,c.tailSizeMult,c.tailMaxImpactBps,c.tailAddMaxImpactBps,c.tailExitMaxImpactBps],[200,120,.5,15,30,100]);
  assert.equal(scalpGateExecConfig({...live,SCALP_GATE_UNIVERSE_SIZE:'120'}).universeSize,120);
  assert.equal(scalpGateExecConfig({}).tailFrom,undefined);
+});
+
+test('an order that Gate.io does not find by its text any more is told by the account\'s own trades; one that is not among them never filled',async()=>{
+ const gone=()=>Object.assign(Error('ORDER_NOT_FOUND'),{code:'HTTP_404'}),T=1_800_000_000,asked=[];
+ const row=(text,size,price,ago=0,order='55')=>({contract:'BTC_USDT',order_id:order,size,price:String(price),text,create_time:T-ago});
+ let trades=[row('web',9,90000,1),row('t-mine1',-300,91000,2),row('t-mine1',-100,90000,2),row('t-other',5,90000,3)];
+ const tradeClient={mode:'LIVE',async getOrder(){throw gone()},async myTrades(q){asked.push(q);const at=Number(q.offset)||0;return trades.slice(at,at+Number(q.limit))}},adapter=new GateScalpAdapter({tradeClient,market:fakeMarket()});
+ const o=await adapter.getOrder('BTC-USDT',{clientOrderId:'mine1',since:(T-60)*1000});
+ assert.deepEqual([o.status,Number(o.executedQty),Number(o.avgPrice),o.orderId,o.clientOrderId,o.symbol],['FILLED',.04,90750,'55','mine1','BTC-USDT']);
+ // Not there: a page that is not full holds every trade, a full one down to its oldest.
+ const never=async q=>{try{await adapter.getOrder('BTC-USDT',q)}catch(e){assert.equal(e.code,'HTTP_404');return e.neverTraded===true}};
+ assert.equal(await never({clientOrderId:'mine2',since:(T-60)*1000}),true);assert.equal(asked.at(-1).contract,'BTC_USDT');
+ trades=Array.from({length:700},(_,i)=>row('web',1,90000,i));assert.equal(await never({clientOrderId:'mine2',since:(T-250)*1000}),true);assert.equal(await never({clientOrderId:'mine2',since:(T-5000)*1000}),false,'older ones were not read');assert.equal(await never({clientOrderId:'mine2'}),false);
+ trades=trades.slice(0,600).reverse();assert.equal(await never({clientOrderId:'mine2',since:(T-250)*1000}),false,'oldest first: the newest were not read');
+ // The trades cannot be read: not known, and not "no such order".
+ tradeClient.myTrades=async()=>{throw Object.assign(Error('busy'),{code:'HTTP_502'})};await assert.rejects(adapter.getOrder('BTC-USDT',{clientOrderId:'mine1'}),{code:'HTTP_502'});
+});
+test('what its orders have filled from a moment on, by the time of each trade; not all trades read: not known',async()=>{
+ const T=1_700_000_000,row=(text,size,price,ago)=>({contract:'BTC_USDT',text,size,price:String(price),order_id:text,create_time:T-ago});let trades=[row('t-mine1p',100,90000,5),row('web',900,1,6),row('t-mine1m',300,89000,20),row('t-mine1p',200,88000,30),row('t-other',7,1,40)];
+ const tradeClient={mode:'LIVE',async myTrades(q){return trades.slice(Number(q.offset)||0,(Number(q.offset)||0)+100)}},adapter=new GateScalpAdapter({tradeClient,market:fakeMarket()}),ask=ago=>adapter.filledSince('BTC-USDT',['mine1','mine1p','mine1m'],{sentAt:(T-60)*1000,at:(T-ago)*1000});
+ assert.deepEqual(await ask(25),{total:.06,qty:.04,avgPrice:89250});assert.deepEqual(await ask(1),{total:.06,qty:0,avgPrice:null});assert.equal((await ask(60)).qty,.06);
+ trades=Array.from({length:700},(_,i)=>row('web',1,90000,i/20));assert.equal(await ask(25),null,'more trades since than are read');
+ tradeClient.myTrades=async()=>({});await assert.rejects(ask(25),{code:'GATE_TRADES_UNREADABLE'});
+});
+test('the stops that are over: what each was for and when it was made; not a list: an error, never "none"',async()=>{
+ const made=(id,finish_as,at)=>({id,status:'finished',finish_as,trade_id:finish_as==='succeeded'?9:0,create_time:at,initial:{contract:'BTC_USDT',size:-500,reduce_only:true},trigger:{price:'89000',rule:2}});let rows=[made(7,'succeeded',1_700_000_000),made(8,'cancelled',1_700_000_001_000)];
+ const tradeClient={mode:'LIVE',async finishedTriggers(c){assert.equal(c,'BTC_USDT');return rows}},adapter=new GateScalpAdapter({tradeClient,market:fakeMarket()});
+ assert.deepEqual((await adapter.finishedStops('BTC-USDT')).map(o=>[o.orderId,o.type,o.status,Number(o.stopPrice),Number(o.quantity),o.time]),[['tr:7','STOP_MARKET','FILLED',89000,.05,1_700_000_000_000],['tr:8','STOP_MARKET','CANCELED',89000,.05,1_700_000_001_000]]);
+ rows=null;await assert.rejects(adapter.finishedStops('BTC-USDT'),{code:'GATE_FINISHED_TRIGGERS_UNREADABLE'});
+});
+test('a stop that has gone off: how much it sold is told by its trades where its order cannot be read; an open one says for how much it is',async()=>{
+ const fired={id:7,status:'finished',finish_as:'succeeded',trade_id:88,initial:{contract:'BTC_USDT',size:-500,reduce_only:true},trigger:{price:'89000',rule:2}};
+ const tradeClient={mode:'LIVE',async getTrigger(){return fired},async getOrder(){throw Object.assign(Error('ORDER_NOT_FOUND'),{code:'HTTP_404'})},async myTrades(q){assert.equal(q.order,'88');return [{order_id:'88',size:-200,price:'89000'},{order_id:'88',size:-200,price:'88900'}]},
+  async openOrders(){return []},async openTriggers(){return [{...fired,status:'open',finish_as:'',trade_id:0}]}},adapter=new GateScalpAdapter({tradeClient,market:fakeMarket()});
+ const o=await adapter.getOrder('BTC-USDT',{orderId:'tr:7'});assert.deepEqual([o.status,Number(o.executedQty),Number(o.avgPrice),o.fillOrderId],['FILLED',.04,88950,'88']);assert.equal(Number(o.quantity),.05,'what it was for');
+ // Read, and it found nobody to sell to: nothing sold, and that is known. Not readable at all: 0 as well, and not known.
+ tradeClient.getOrder=async()=>({id:88,contract:'BTC_USDT',size:-500,left:-500,status:'finished',finish_as:'ioc'});const none=await adapter.getOrder('BTC-USDT',{orderId:'tr:7'});assert.deepEqual([none.status,Number(none.executedQty),none.fillKnown],['FILLED',0,true]);assert.equal(o.fillKnown,true);
+ tradeClient.getOrder=tradeClient.myTrades=async()=>{throw Object.assign(Error('busy'),{code:'HTTP_502'})};const dark=await adapter.getOrder('BTC-USDT',{orderId:'tr:7'});assert.deepEqual([dark.status,Number(dark.executedQty),dark.fillKnown],['FILLED',0,undefined]);
+ const [open]=await adapter.openOrders('BTC-USDT');assert.deepEqual([open.orderId,open.type,Number(open.stopPrice),Number(open.quantity),open.status],['tr:7','STOP_MARKET',89000,.05,'NEW']);
 });

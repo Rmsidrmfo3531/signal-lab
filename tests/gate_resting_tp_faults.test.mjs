@@ -22,8 +22,8 @@ function live({direction='LONG',size=1000,hedge=true,minNotional=0}={}){
    if(f==='canceled')return {...r,status:'CANCELED'};if(f==='refused')throw Object.assign(Error('refused'),{code:'HTTP_400'});if(f==='never')throw lost();
    orders.push(r);if(market)venue.amt-=all;if(f==='lost')throw lost();return {...r};
   },
-  async getOrder(_,q){if(fault.get>0){fault.get--;throw lost()}if(fault.deaf&&q.clientOrderId===fault.deaf)throw lost();const r=find(q);if(!r)throw absent();return fault.stale?.(r)??{...r}},
-  async cancelOrder(_,orderId,o={}){if(fault.cancel>0){fault.cancel--;throw lost()}if(fault.deaf&&o.clientOrderId===fault.deaf)throw lost();const r=find({orderId,...o});if(!r)throw absent();if(r.status==='NEW')r.status=Number(r.executedQty)>0?'FILLED':'CANCELED';return {...r}}, // as gateio_scalp_adapter.mjs says it: over, with anything filled, is FILLED
+  async getOrder(_,q){if(fault.get>0){fault.get--;throw lost()}if([].concat(fault.deaf??[]).includes(q.clientOrderId))throw lost();const r=find(q);if(!r)throw absent();return fault.stale?.(r)??{...r}},
+  async cancelOrder(_,orderId,o={}){if(fault.cancel>0){fault.cancel--;throw lost()}if([].concat(fault.deaf??[]).includes(o.clientOrderId))throw lost();const r=find({orderId,...o});if(!r)throw absent();if(r.status==='NEW')r.status=Number(r.executedQty)>0?'FILLED':'CANCELED';return {...r}}, // as gateio_scalp_adapter.mjs says it: over, with anything filled, is FILLED
  };
  const cfg={...scalpLiveExecConfig({SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,SCALP_STOP_LOSS:'off'}),venue:'GATEIO',ownSizeStops:true,hardStopRoePct:0,ladderPartialTrail:true,ladderPartialPct:20,ladderTrailPct:.3,ladderRestingTp:true,ladderTpMarketFallback:true,makerExit:true,makerExitWaitMs:10};
  const ex=new ScalpExecutor({config:cfg,client,balance:async()=>({equity:5000,available:5000}),bookOf:async()=>({bid:venue.mark*.9999,ask:venue.mark*1.0001}),candles:async()=>[],now:()=>T.t,log:()=>{},onEvent:e=>events.push(e)});
@@ -65,22 +65,21 @@ for(const hedge of [true,false])test(`answers of before the fill for longer than
  x.fault.stale=null;for(let i=0;i<3;i++)await x.step({mark:TP*.999,last:TP*.999});assert.deepEqual([x.L.size,x.p.size,x.venue.amt,x.p.manualQty||0,manualEvents(x)],[900,900,900,0,0]);assert.ok(x.L.runner);assert.equal(x.resting().length,0);
 });
 /** An add of 500 at 0.0465 sent and filled, not yet booked. */
-const adding=(x,o={})=>{x.L.pending={step:2,index:1,units:2,clientOrderId:'p-cloL2n1',maker:false,attemptedAt:x.T.t,preSize:x.L.size,preAvg:.048,requestedQty:500,reportedPrice:.0465,...o};x.venue.avg=(.048*1000+.0465*500)/1500;x.venue.amt+=500};
+const adding=(x,o={})=>{x.L.pending={step:2,index:1,units:2,clientOrderId:'p-cloL2n1',maker:false,attemptedAt:x.T.t,preSize:x.L.size,preAvg:.048,requestedQty:500,reportedPrice:.0465,...o};x.venue.avg=(.048*1000+.0465*500)/1500;x.venue.amt+=500;
+ x.orders.push({orderId:'a1',clientOrderId:'p-cloL2n1',symbol:'CLO-USDT',type:'ADD',status:'FILLED',executedQty:String(o.reportedQty??500),avgPrice:'0.0465',quantity:'500'})};
 for(const hedge of [true,false])test(`the take-profit sells while an add is under way (${hedge?'hedge':'one-way'}): both are booked in full, once`,async()=>{
  const x=live({hedge});await x.step();adding(x);x.fill(200);for(let i=0;i<4;i++)await x.step({mark:TP*.999,last:TP*.999});
  assert.deepEqual([x.L.fills[1].qty,x.L.size,x.p.size,x.venue.amt,x.p.manualQty||0,manualEvents(x)],[500,1300,1300,1300,0,0]);assert.ok(x.L.runner);
- // It sells between the questions: settled at the next check, not from two moments.
- const y=live({hedge});await y.step();adding(y);const pos0=y.ex.client.positions;let n=0;y.ex.client.positions=async()=>{const r=await pos0();if(++n===2)y.fill(200);return r};await y.step({mark:TP*.999,last:TP*.999});assert.ok(y.L.pending);
+ // It sells while the add is being settled: neither is counted for the other.
+ const y=live({hedge});await y.step();adding(y);const pos0=y.ex.client.positions;let n=0;y.ex.client.positions=async()=>{const r=await pos0();if(++n===2)y.fill(200);return r};await y.step({mark:TP*.999,last:TP*.999});
  for(let i=0;i<3;i++)await y.step({mark:TP*.999,last:TP*.999});assert.deepEqual([y.L.fills[1].qty,y.L.size,y.venue.amt,manualEvents(y)],[500,1300,1300,0]);
  // Three of its 200 were booked before.
  const z=live({hedge,size:1004});await z.step();z.fill(3);await z.step();assert.equal(z.L.restingTp.bookedQty,3);adding(z);z.fill(197);for(let i=0;i<3;i++)await z.step({mark:TP*.999,last:TP*.999});
  assert.deepEqual([z.L.fills[1].qty,z.L.size,z.venue.amt,manualEvents(z),z.p.manualSeen],[500,1304,1304,0,undefined]);
 });
-test('an add is not left open for long because the take-profit does not answer',async()=>{
- const x=live();await x.step();const tp=x.resting()[0],get=x.ex.client.getOrder;x.ex.client.getOrder=async(s,q)=>{if(q.orderId===tp.orderId)throw lost();return get(s,q)};adding(x);
- for(let i=0;i<11;i++){await x.step({mark:.0466,last:.0466});assert.ok(x.L.pending)}await x.step({mark:.0466,last:.0466});await x.step({mark:.0466,last:.0466});assert.equal(x.L.pending,undefined);assert.equal(x.L.size,1500);
- // And one that is not there any more does not hold it up at all.
- const y=live();await y.step();adding(y);y.orders.length=0;await y.step({mark:.0466,last:.0466});assert.deepEqual([y.L.pending,y.L.size],[undefined,1500]);
+test('an add is booked by its own order\'s answer, whatever the take-profit says or does not say',async()=>{
+ const x=live();await x.step();x.fault.deaf=x.resting()[0].clientOrderId;adding(x);await x.step({mark:.0466,last:.0466});assert.deepEqual([x.L.pending,x.L.size,x.L.fills[1].qty],[undefined,1500,500]);
+ const y=live();await y.step();adding(y);y.orders.splice(0,1);await y.step({mark:.0466,last:.0466});assert.deepEqual([y.L.pending,y.L.size],[undefined,1500]);
 });
 test('a manual position opened in the very moment of an add stays manual',async()=>{
  for(const [reportedQty,own] of [[undefined,1500],[300,1300]]){
@@ -198,23 +197,25 @@ test('408 is no answer, never a refusal: nothing is sent a second time on top of
 });
 for(const hedge of [true,false])test(`the take-profit sells while an add is settled and does not answer for minutes (${hedge?'hedge':'one-way'}): what the add bought is known, nothing is left over as manual`,async()=>{
  for(const known of [true,false]){
-  const x=live({hedge});await x.step();const tp=x.resting()[0];x.fault.deaf=tp.clientOrderId;adding(x,known?{reportedQty:500}:{});x.fill(200,tp);
+  const x=live({hedge});await x.step();const tp=x.resting()[0];adding(x,known?{reportedQty:500}:{});x.fault.deaf=known?tp.clientOrderId:[tp.clientOrderId,'p-cloL2n1'];x.fill(200,tp);
   for(let i=0;i<16;i++)await x.step({mark:TP*.999,last:TP*.999});
   // Without the add's own answer either: not guessed from what is there, waited for (ten minutes at most).
   assert.equal(Boolean(x.L.pending),!known);if(known)assert.deepEqual([x.L.fills[1].qty,x.L.size],[500,1300]);
   x.fault.deaf=null;for(let i=0;i<4;i++)await x.step({mark:TP*.999,last:TP*.999});
   assert.deepEqual([x.L.pending,x.L.fills[1].qty,x.L.size,x.p.size,x.venue.amt,x.p.manualQty||0,manualEvents(x)],[undefined,500,1300,1300,1300,0,0]);assert.ok(x.L.runner);
  }
- // Never answered: ten minutes, then as if it had sold nothing.
- const y=live({hedge});await y.step();const tp=y.resting()[0];y.fault.deaf=tp.clientOrderId;adding(y);y.fill(200,tp);for(let i=0;i<119;i++)await y.step(LOW);assert.ok(y.L.pending);for(let i=0;i<4;i++)await y.step(LOW);assert.equal(y.L.pending,undefined);assert.equal(y.L.size,1300);
+});
+test('an add whose orders cannot be read is asked for as long as that takes: told once, no other add on top of it, then booked by its own answer',async()=>{
+ const y=live();await y.step();adding(y,{maker:true});y.fault.deaf=['p-cloL2n1','p-cloL2n1p','p-cloL2n1m'];for(let i=0;i<300;i++)await y.step(LOW);assert.ok(y.L.pending);assert.deepEqual([y.L.size,y.p.manualQty||0,manualEvents(y),y.orders.filter(o=>o.type==='ADD').length],[1000,0,0,1]);
+ assert.equal(y.events.filter(e=>e.type==='SCALE_IN_PENDING').length,1);y.fault.deaf=null;await y.step(LOW);await y.step(LOW);assert.deepEqual([y.L.pending,y.L.size,y.p.size,y.p.manualQty||0,manualEvents(y),y.L.filled],[undefined,1500,1500,0,0,2]);
 });
 for(const hedge of [true,false])for(const manual of [0,500])test(`the time is up, the order cannot be taken back and sells while the close goes through in parts (${hedge?'hedge':'one-way'}, ${manual} by hand): closed to the last one, no more`,async()=>{
  for(const silent of [true,false]){
   const x=live({hedge});await x.step();const tp=x.resting()[0];if(manual){x.venue.amt+=manual;await x.step();assert.equal(x.p.manualQty,manual)}
-  x.fault.cancel=999;if(silent)x.fault.deaf=tp.clientOrderId;const sent=closing(x,[600,200],n=>{if(n<=2)x.fill(n===1?50:20,tp)});
+  x.fault.cancel=999;if(silent)x.fault.deaf=tp.clientOrderId;const sent=closing(x,[600,200],n=>{if(n<=2&&!manual)x.fill(n===1?50:20,tp)});
   await x.step(LOW,UP);for(let i=0;i<24;i++)await x.step(LOW);
-  // With a part by hand in it only the order's own answer tells who sold what: until then nothing more is sent.
-  if(manual&&silent){assert.equal(sent.length,1);assert.equal(x.p.marketExit.lastReason,'CLOSE_POSITION_MISMATCH');assert.equal(x.venue.amt,1500-600-50);x.fault.deaf=null;for(let i=0;i<24;i++)await x.step(LOW)}
+  // Beside a part by hand nothing is sent while that order may still rest: the two together would sell that part.
+  if(manual){assert.equal(sent.length,0);assert.equal(x.p.marketExit.lastReason,'OWN_ORDER_STANDS');x.fill(70,tp);for(let i=0;i<4;i++)await x.step(LOW);assert.deepEqual([sent.length,x.venue.amt],[0,1430]);x.fault.deaf=null;x.fault.cancel=0;for(let i=0;i<24;i++)await x.step(LOW);assert.equal(sent.length,3)}
   assert.equal(x.venue.amt,manual,`${silent}: only what is by hand is left`);assert.equal(x.ex.store.open.length,0);const c=x.ex.store.closed[0];assert.equal(c.closeReason,'LADDER_MAX_HOLD');
   x.fault.deaf=null;x.fault.cancel=0;for(let i=0;i<4;i++)await x.step(LOW,60000);assert.notEqual(tp.status,'NEW');assert.equal(x.venue.amt,manual);assert.equal(x.ex.store.pendingCancels.length,0);
  }
@@ -223,7 +224,7 @@ test('the last line and the close is turned away: sent again until it goes throu
  for(const code of ['HTTP_429','HTTP_400','HTTP_403'])for(const manual of [0,700]){
   const x=live();await x.step();if(manual){x.venue.amt+=manual;await x.step()}
   const sent=closing(x,[code,code,code]);for(let i=0;i<30;i++)await x.step(DEEP,1000);
-  assert.equal(x.venue.amt,manual,code);assert.equal(sent.length,4);assert.deepEqual(sent.slice(1).map((s,i)=>s.at-sent[i].at),[4000,7000,13000]);assert.equal(new Set(sent.map(s=>s.id)).size,4);if(manual)assert.ok(sent.every(s=>s.qty==='1000'));
+  assert.equal(x.venue.amt,manual,code);assert.equal(sent.length,4);assert.deepEqual(sent.slice(1).map((s,i)=>s.at-sent[i].at),[3000,6000,12000]);assert.equal(new Set(sent.map(s=>s.id)).size,4);if(manual)assert.ok(sent.every(s=>s.qty==='1000'));
   assert.equal(x.ex.store.closed[0].closeReason,'EMERGENCY_ROE_STOP');assert.equal(x.events.filter(e=>e.type==='EMERGENCY_CLOSE_FAILED').length,1,'told once');
  }
 });

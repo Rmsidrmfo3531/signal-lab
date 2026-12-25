@@ -374,14 +374,15 @@ test('Gate.io: an unfilled add answered 404 ORDER_NOT_FOUND by client id comes b
  assert.equal(addOrders(v).filter(c=>c.type==='MARKET').length,0);assert.equal(v.st.amt,p.size,'nothing added on the venue');
 });
 
-test('Gate.io: a 404 without ORDER_NOT_FOUND is not taken as "no such order": the add stays pending, then the ladder stops',async()=>{
- const clock={t:T0},v=fakeVenue();v.iocFill=false;v.gateLookup='NOT_FOUND';
- const ex=makeExec({v,clock});await ex.scan(T0);const p=ex.store.open[0];
+test('Gate.io: a 404 without ORDER_NOT_FOUND is not taken as "no such order": the add stays pending until its orders can be read, told once',async()=>{
+ const clock={t:T0},v=fakeVenue(),events=[];v.iocFill=false;v.gateLookup='NOT_FOUND';
+ const ex=makeExec({v,clock,events});await ex.scan(T0);const p=ex.store.open[0];
  v.setMark(nextAddMark(p));clock.t+=10000;await ex.reconcile();
  clock.t+=130000;await ex.reconcile();
- assert.ok(p.ladder.pending,'an unexplained 404 is not proof that the order is gone');
- clock.t+=10*60000;await ex.reconcile();
- assert.equal(p.ladder.state,'STOPPED');assert.equal(p.ladder.lastReason,'MAKER_STATE_UNCONFIRMED');
+ assert.ok(p.ladder.pending,'an unexplained 404 is not proof that the order is gone');const sent=v.calls.length;
+ for(let i=0;i<4;i++){clock.t+=10*60000;await ex.reconcile()}
+ assert.ok(p.ladder.pending);assert.equal(v.calls.length,sent,'nothing is sent on top of it');assert.equal(events.filter(e=>e.type==='SCALE_IN_PENDING'&&e.reason==='MAKER_STATE_UNCONFIRMED').length,1);
+ v.gateLookup=null;clock.t+=10000;await ex.reconcile();assert.equal(p.ladder.pending,undefined);assert.equal(p.ladder.state,'WATCH');
 });
 
 test('final line (-75 % ROE) closes at market before the venue stop (-85 %); the venue stop is then cancelled',async()=>{
