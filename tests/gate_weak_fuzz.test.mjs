@@ -19,7 +19,7 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
  const own=new Map(),hand=new Map(),since=new Map(),cool=new Map(),past=new Map(),orders=new Map(),trig=new Map(),tape=[],late=[],theirs=new Map();
  const life=pick([0,0,4,12])*3600; // how long a stop stands that was sent without a time of its own (seconds, 0 = for good)
  const apart=seed%11===5,skew=apart?16_000+rnd()*8000:(rnd()-.5)*6000,untimed=new Set(),soon=[],venueTime=()=>(clock.now+skew)/1000; // Gate's clock is not quite ours
- let stirred=-Infinity,id=1,calm=true,dead=0,epoch=0,alive=0,off=false,problems=[],cash=0,byHand=0,blur=0,expired=0,surge=null,frozen=null,updating=0;
+ let r,lag=0,stirred=-Infinity,id=1,calm=true,dead=0,epoch=0,alive=0,off=false,problems=[],cash=0,byHand=0,blur=0,expired=0,surge=null,frozen=null,updating=0;
  const http=(code,m)=>Object.assign(Error(m),{code}),K=(c,s)=>c+'|'+s,get=(m,k)=>m.get(k)??0,total=k=>get(own,k)+get(hand,k);
  const wrong=t=>problems.push(new Date(clock.now).toISOString().slice(5,19)+' '+t);
  // Every change is kept for a while: some reads show what was there a few seconds ago.
@@ -91,7 +91,7 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
   const out=Object.fromEntries(Object.entries(T).map(([k,f])=>[k,guard(f)])),send=guard(place);
   const change=out.setDualCrossLeverage;out.setDualCrossLeverage=async(c,l)=>{
    if(ep===epoch){if(c===BTC&&!unknown.has(c))wrong('the leverage of BTC changed');if([1,-1].some(z=>total(K(c,z))>0&&clock.now-(since.get(K(c,z))??-Infinity)>12_000))wrong('the leverage changed under a position '+c)}
-   try{const r=await change(c,l);told.delete(c);return r}catch(e){told.set(c,e.code);throw e}};
+   try{const r=await change(c,l);told.delete(c);return r}catch(e){told.set(c,clock.now);throw e}};
   // What opens something is judged when it is sent, not when it arrives.
   out.placeOrder=async(b,{beforeSend,expireAt}={})=>{
    const stop=beforeSend?.(),c=b.contract,there=z=>clock.now-(since.get(K(c,z))??Infinity)>12_000,w=foreign(c);if(stop)throw http('ENTRY_NOT_SENT',stop);
@@ -99,7 +99,7 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
     if(updating)wrong('opened while an update installs');if(off)wrong('opened after it was off '+c);
     if(c===BTC?there(1):there(1)||there(-1)||w&&clock.now-w.from>12_000)wrong('opened where somebody else has something '+c);
     if(c!==BTC&&lev.get(c).leverage!=='0')wrong('sold on isolated margin '+c);
-    if(c!==BTC&&lev.get(c).cross_leverage_limit!=='10'&&!told.has(c))wrong('sold at another leverage than ten '+c);
+    if(c!==BTC&&lev.get(c).cross_leverage_limit!=='10'&&!(clock.now-told.get(c)<30_000))wrong('sold at another leverage than ten '+c);
    }
    if(!(expireAt<=clock.now+15_000||untimed.has(b.text)))wrong('no time limit on an order');
    return send(b,expireAt);
@@ -123,10 +123,10 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
  const byThen=()=>{for(let i;(i=soon.findIndex(o=>o.at<=clock.now))>=0;){const [o]=soon.splice(i,1);handOpen(o.c,-1,down.name==='trigger'&&clock.now<down.until?Math.max(1,o.n-7):o.n)}};
  const walk=k=>{for(const c of mark.keys())if(rnd()<.3)mark.set(c,mark.get(c)*(1+(rnd()-.5)*.012*Math.sqrt(Math.min(1,k))*(c===BTC?.1:1)));if(rnd()<.0012*k){const c=pick([...own.keys()].filter(k=>k.endsWith('|-1')&&own.get(k)>0));if(c){const n=c.split('|')[0],m=mark.get(n);mark.set(n,m*1.25);
   // What was closed by hand is booked at the price of the moment it is noticed: here that is after the jump.
-  for(const x of cuts)if(x.c===n&&clock.now-x.at<300_000)blur+=worth(n,x.n,m*.25)}}fire()};
+  for(const x of cuts)if(x.c===n&&!r?.state.events.some(e=>e.type==='CLOSED_BY_HAND'&&e.at>=x.at&&e.symbol===n.replace('_','')))lag+=worth(n,x.n,m*.25)}}fire()};
  const said=[],start=()=>{const ep=epoch;alive=ep;return new GateWeakLive({directory:dir,trade:make(ep),contracts:async()=>contracts,klines,income:async()=>[],now:()=>clock.now,available:()=>!updating,sleep:async ms=>{clock.now+=ms;if(!calm)walk(ms/20000);byThen();await arrive()},notify:t=>said.push(t),
   tickers:async()=>{if(!calm&&rnd()<trouble*.3)throw http('NETWORK_UNREACHABLE','x');return [...mark].map(([c,m])=>({contract:c,mark_price:String(m),volume_24h_quote:'6e6'}))}})};
- let r=start();await r.arm({scale:1,confirm:'GATE_WEAK_ARM'});calm=false;let restarts=0;
+ r=start();await r.arm({scale:1,confirm:'GATE_WEAK_ARM'});calm=false;let restarts=0;
  const again=async()=>{
   if(epoch===alive)return;
   // Mostly back at once, now and then only after minutes: stops go off and somebody trades meanwhile.
@@ -166,14 +166,14 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
  if(st.flattening||r.state.lanes.length||r.state.hedge||r.state.orphans.length||r.state.laying.length||r.state.sent.length)wrong('not finished '+JSON.stringify({f:st.flattening,l:r.state.lanes.length,h:r.state.hedge,o:r.state.orphans.length,y:r.state.laying,s:r.state.sent,err:r.lastError}));
  for(const [k,n] of handBefore)if(get(hand,k)!==n)wrong('changed what was opened by hand '+k+' '+n+' → '+get(hand,k));
  fs.rmSync(dir,{recursive:true,force:true});
- return {seed,problems,restarts,closed:st.stats.trades,reasons:r.state.closed.reduce((o,c)=>(o[c.reason]=(o[c.reason]??0)+1,o),{}),orders:orders.size,cash,booked:st.stats.shortNet+st.stats.btcNet,byHand,blur,expired,renewed:r.state.events.filter(e=>e.type==='STOP_RENEWED').length};
+ return {seed,problems,restarts,closed:st.stats.trades,reasons:r.state.closed.reduce((o,c)=>(o[c.reason]=(o[c.reason]??0)+1,o),{}),orders:orders.size,cash,booked:st.stats.shortNet+st.stats.btcNet,byHand,blur,lag,expired,renewed:r.state.events.filter(e=>e.type==='STOP_RENEWED').length};
 }
 
 const only=Number(process.env.WEAK_FUZZ_SEED)||0,first=Number(process.env.WEAK_FUZZ_FROM)||1,runs=Number(process.env.WEAK_FUZZ_RUNS)||(process.platform==='win32'?6:12); // the file it is killed with is written at every step: slow there
 test('trouble, trades by hand and crashes in any order: only its own is ever closed, and nothing is left behind',async()=>{
  let restarts=0,trades=0,renewed=0;const reasons={};
  for(const [seed,options] of only?[[only,{}],[only,{trouble:.2,hands:.05,crash:.02}]]:Array.from({length:runs},(_,i)=>[first+i,i%2?{trouble:.2,hands:.05,crash:.02}:{}])){
-  const r=await run(seed,options);assert.deepEqual(r.problems,[],`seed ${seed}`);assert.ok(Math.abs(r.booked-r.cash)<=6+r.byHand*.02+r.blur*1.01,`seed ${seed}: the books say ${r.booked.toFixed(2)}, the money ${r.cash.toFixed(2)}, closed by hand ${r.byHand.toFixed(0)}, price of a stop not known ${r.blur.toFixed(0)}`);restarts+=r.restarts;trades+=r.closed;renewed+=r.renewed;for(const k of Object.keys(r.reasons))reasons[k]=true;
+  const r=await run(seed,options);assert.deepEqual(r.problems,[],`seed ${seed}`);const off=r.booked-r.cash,room=6+r.byHand*.02+r.blur*1.01;assert.ok(off<=room&&-off<=room+r.lag*1.01,`seed ${seed}: the books say ${r.booked.toFixed(2)}, the money ${r.cash.toFixed(2)}, closed by hand ${r.byHand.toFixed(0)}, price of a stop not known ${r.blur.toFixed(0)}, booked after a jump ${r.lag.toFixed(0)}`);restarts+=r.restarts;trades+=r.closed;renewed+=r.renewed;for(const k of Object.keys(r.reasons))reasons[k]=true;
   if(process.env.WEAK_FUZZ_SHOW)console.log(seed,'cash',r.cash.toFixed(2),'booked',r.booked.toFixed(2),'off by',(r.booked-r.cash).toFixed(2),'closed by hand',r.byHand.toFixed(0),'restarts',r.restarts,'expired',r.expired,'renewed',r.renewed,JSON.stringify(r.reasons));
  }
  if(!only)assert.ok(restarts>runs*3&&trades>runs*4&&(runs<12||renewed>0&&['STOP','RANK','REST','HEDGE','BY_HAND'].every(k=>reasons[k])),'the runs cover the ways out '+JSON.stringify({restarts,trades,renewed,reasons}));

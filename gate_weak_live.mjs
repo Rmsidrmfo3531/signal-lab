@@ -92,7 +92,7 @@ export class GateWeakLive{
   if(drainOnly){this.state.armed=false;if(this.#holding())this.state.flatten=true}
   this.queue=Promise.resolve();this.busy=false;this.reserved=new Set();this.sending=new Set();this.marks=new Map();this.stops=0;
   this.guardAt=0;this.stopsAt=0;this.fundsAt=0;this.askedAt=-Infinity;this.retryAt=0;this.lateSaidAt=-Infinity;this.saveSaidAt=-Infinity;
-  this.lastError=null;this.saveError=null;this.accountError=null;this.funds=null;this.halting=false;this.lossReads=0;this.rest=null;this.seen=null;this.since={};this.strayAt=0;this.fails={bar:null,n:0};this.shared=new Set();this.handed=[];this.reads=new Map();this.clockTold=false;this.stopLife=null;
+  this.lastError=null;this.saveError=null;this.accountError=null;this.funds=null;this.kept=[];this.halting=false;this.lossReads=0;this.rest=null;this.seen=null;this.since={};this.strayAt=0;this.fails={bar:null,n:0};this.shared=new Set();this.handed=[];this.reads=new Map();this.clockTold=false;this.stopLife=null;
  }
  /** Whether the file of a runner still has something on the venue: true, false, or null when it cannot be read. */
  static leftover(directory,fileName=WEAK_LIVE_FILE){
@@ -678,7 +678,7 @@ export class GateWeakLive{
    if(target>have){
     // Off: nothing is bought any more. The shorts that have no BTC side yet are closed instead (tick).
     if(!s.armed)return;
-    await this.#leverage(BTC_CONTRACT,k,await this.#btcFree());
+    if(await this.#leverage(BTC_CONTRACT,k,await this.#btcFree()))await this.#btcFree();
     for(let i=0;i<3&&(s.hedge?.qty??0)<target;i++)await this.#send({kind:'ADD',contract:BTC_CONTRACT,size:p12(target-(s.hedge?.qty??0)),mult});
    }else for(let i=0;i<4&&(s.hedge?.qty??0)>target;i++){
     const own=s.hedge.qty,there=Math.max((await this.#sides(BTC_CONTRACT)).LONG,(await this.#positions()).get(BTC_CONTRACT+'|LONG')?.size??0);
@@ -716,25 +716,28 @@ export class GateWeakLive{
   return of.length&&limit>=MIN_LEVERAGE?limit:null;
  }
  /** Cross margin. The coins it sells all stand at ten times (`same`), so that each locks the same margin; one that allows less has its own most.
-  * BTC, which is also traded by hand, keeps what it has from five times on. Nothing is changed under anybody's position. */
+  * BTC, which is also traded by hand, keeps what it has from five times on. Nothing is changed under anybody's position. True when Gate was
+  * asked for a change: somebody may have gone into the coin meanwhile, so the caller reads it again. */
  async #leverage(contract,k,sides,same=false){
   const has=this.#crossOf(sides.rows),lev=Math.min(LEVERAGE,pos(k?.raw?.leverage_max)??LEVERAGE),taken=sides.LONG||sides.SHORT;
-  if(has&&(!same||taken||sides.rows.every(r=>num(r.cross_leverage_limit)===lev)))return has;
+  if(has&&(!same||taken||sides.rows.every(r=>num(r.cross_leverage_limit)===lev)))return false;
   if(taken)throw err('WEAK_MARGIN_MODE',`${contract.replace('_USDT','')}에 다른 포지션이 있어 교차 마진으로 바꿀 수 없습니다`);
   // Gate says that it does not know the coin, and still has a position there in its list: it is asked again later.
   if(!sides.rows.length){const all=await this.#positions();if(all.has(contract+'|LONG')||all.has(contract+'|SHORT'))throw err('GATE_POSITIONS_UNREADABLE','포지션을 읽지 못했습니다')}
-  let res;
-  try{res=[].concat(await this.trade.setDualCrossLeverage(contract,lev))}
+  let res,now=sides;
+  for(let i=0;;i++)try{res=[].concat(await this.trade.setDualCrossLeverage(contract,lev));break}
   catch(e){
+   if(throttled(e)&&i<3){await this.sleep(1000*(i+1));now=await this.#sides(contract);if(now.LONG||now.SHORT)return true;continue}
    // The amount does not depend on it: a coin that is on cross margin of five times or more all the same is sold as it is. Without an answer
    // it is read again first, which also shows that calls get through.
-   const now=refused(e)?sides:await this.#sides(contract),kept=now.LONG||now.SHORT?null:this.#crossOf(now.rows);
+   if(!refused(e))now=await this.#sides(contract);
+   const kept=now.LONG||now.SHORT?null:this.#crossOf(now.rows);
    if(!kept)throw e;
-   if(kept!==lev)this.#event('LEVERAGE_KEPT',{symbol:contract.replace('_',''),leverage:kept,reason:labelOf(e)});
-   return kept;
+   if(kept!==lev){this.kept.push({symbol:contract.replace('_',''),leverage:kept});this.#event('LEVERAGE_KEPT',{symbol:contract.replace('_',''),leverage:kept,reason:labelOf(e)})}
+   return true;
   }
   if(!res.length||res.some(r=>num(r?.leverage)!==0))throw err('CROSS_NOT_CONFIRMED','교차 마진을 확인하지 못했습니다');
-  return lev;
+  return true;
  }
 
  // ---- the clock ------------------------------------------------------------------
@@ -852,17 +855,19 @@ export class GateWeakLive{
   if(!plan)throw err('WEAK_TOO_FEW_COINS','순위를 매길 코인이 부족합니다');
   for(const l of s.lanes)l.rank=plan.rank.get(l.symbol)??null;
   const out=s.lanes.filter(l=>plan.exits.includes(l.symbol)),before=s.realizedSinceArm,skipped=[],taken=[];let bad=null;
+  this.kept=[];
   // One the venue refuses to close now is finished later (tick); only an order without an answer holds the rest back.
   try{await each(out,l=>this.#finish(l,'RANK'))}catch(e){if(s.sent.length||!refused(e)&&!e?.httpStatus)bad=e}
   const sold=out.length-s.lanes.filter(l=>out.includes(l)).length;
   // Their stops go first: filling the seats takes a minute or two, and a stop left standing would buy back anybody's short there.
   if(s.orphans.length)try{await this.#sweepStops()}catch{}
   if(s.armed&&!s.flatten&&!bad)try{await this.#fill(bar,plan,contracts,skipped,taken)}catch(e){bad=e}
+  const kept=this.kept.filter(x=>taken.includes(x.symbol));
   s.look={at:this.now(),bar,read:coins.length,ranked:plan.coins,failed,size:r4(plan.size),out:sold,taken,skipped};
   if(!bad){s.check=bar;s.resting=false}
   if(!bad||taken.length||sold)this.#event('LOOKED',{bar,taken:taken.length,out:sold,held:s.lanes.length});
   this.#save();
-  if(taken.length||sold||!bad&&s.armed)this.#say(`점검${bad?' (도중에 멈춤, 다시 시도합니다)':''} · 새 숏 ${taken.length}개${taken.length?` (${taken.map(coinKo).join(', ')})`:''} · 정리 ${sold}개${sold?` ${usd(r4(s.realizedSinceArm-before))}`:''} · 보유 ${s.lanes.length}개 · 켠 뒤 ${usd(r4(s.realizedSinceArm+this.#openNet()-(s.openAtArm||0)))}`);
+  if(taken.length||sold||!bad&&s.armed)this.#say(`점검${bad?' (도중에 멈춤, 다시 시도합니다)':''} · 새 숏 ${taken.length}개${taken.length?` (${taken.map(coinKo).join(', ')})`:''} · 정리 ${sold}개${sold?` ${usd(r4(s.realizedSinceArm-before))}`:''} · 보유 ${s.lanes.length}개 · 켠 뒤 ${usd(r4(s.realizedSinceArm+this.#openNet()-(s.openAtArm||0)))}${kept.length?` · Gate가 배율을 바꾸지 않아 있던 배율로 잡음: ${kept.map(x=>`${coinKo(x.symbol)} ${x.leverage}배`).join(', ')}`:''}`);
   if(bad)throw bad;
  }
  async #fill(bar,plan,contracts,skipped,taken){
@@ -920,7 +925,7 @@ export class GateWeakLive{
     await this.sleep(2000);
    }
    if(this.held().has(symbol))return 'SCALP_HOLDS';
-   await this.#leverage(contract,k,sides,true);
+   if(await this.#leverage(contract,k,sides,true)){sides=await this.#sides(contract);if(sides.LONG||sides.SHORT)return 'OTHER_POSITION'}
    // The coin's own mark, seconds old; the list may be a minute old by now.
    const fresh=pos(sides.row?.mark_price),px=fresh&&Math.abs(fresh/mark-1)<.05?fresh:mark;
    const l={id:`${contract}|${bar}|${(s.seq++).toString(36)}`,symbol,contract,mult,tick:String(k.tickSize),scale:s.scale,openedAt:this.now(),rank:plan.rank.get(symbol)??null,covered:false,qty:0,cost:0,feeIn:0,out:0,proceeds:0,feeOut:0,funding:0};

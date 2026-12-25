@@ -234,6 +234,7 @@ test('margin: a leverage that Gate does not change is no reason to leave a coin 
  await start(x);assert.deepEqual(shorts(v),[C(88),...top10.filter(c=>c!==C(97))].sort(),'the isolated one is passed over, the next weakest takes its place');
  assert.deepEqual(x.r.status().look.skipped,[{symbol:C(97)+'USDT',reason:'RISK_LIMIT_EXCEEDED'}]);
  assert.deepEqual(x.r.state.events.filter(e=>e.type==='LEVERAGE_KEPT').map(e=>[e.symbol,e.leverage,e.reason]),[[C(98)+'USDT',20,'RISK_LIMIT_EXCEEDED']]);
+ assert.equal(x.said.filter(t=>t.includes(`있던 배율로 잡음: ${C(98)} 20배`)).length,1,'told with the look');assert.ok(!x.said.some(t=>t.includes(`${C(97)} 20배`)));
 });
 test('margin: no answer to the leverage: what the coin has now is read again, and only an isolated one waits for the next try',async()=>{
  const gone=()=>Object.assign(Error('timeout'),{code:'NETWORK_UNREACHABLE'}),v=venue(),x=runner(v),B=C(97)+'_USDT';
@@ -250,6 +251,24 @@ test('margin: no answer to the leverage: what the coin has now is read again, an
  const z=venue(),q=runner(z);z.levOf=c=>c===C(98)+'_USDT'?cross(20):null;z.failLev=c=>{z.pos.set(c+'|1',5);return gone()};
  await q.r.arm({scale:1,confirm:'GATE_WEAK_ARM'});await go(q,T0+L);for(let i=0;i<60&&shorts(z).length<10;i++)await wait(q,1);
  assert.deepEqual(shorts(z),[C(88),...top10.filter(c=>c!==C(98))]);assert.equal(z.pos.get(C(98)+'_USDT|1'),5);assert.equal(levs(z).length,1);
+});
+test('margin: too many requests: asked again after a pause, and only then sold at what it has',async()=>{
+ const many=()=>Object.assign(Error('TOO_MANY_REQUESTS'),{code:'HTTP_429'}),v=venue(),x=runner(v);v.levOf=c=>c===C(98)+'_USDT'?cross(20):null;let n=0;v.failLev=()=>n++<2?many():null;
+ await start(x);assert.deepEqual(shorts(v),top10);assert.equal(levs(v).length,3);assert.deepEqual(v.set.get(C(98)+'_USDT'),cross(10));assert.ok(!x.r.state.events.some(e=>e.type==='LEVERAGE_KEPT'));
+ const w=venue(),y=runner(w);w.levOf=v.levOf;w.failLev=many;await start(y);assert.deepEqual(shorts(w),top10);assert.equal(levs(w).length,4);assert.equal(y.r.state.events.filter(e=>e.type==='LEVERAGE_KEPT').length,1);
+ // Somebody goes into the coin during the pause: it is not asked again.
+ const z=venue(),q=runner(z);z.levOf=v.levOf;z.failLev=many;z.onSleep=()=>{if(levs(z).length)z.pos.set(C(98)+'_USDT|-1',7)};
+ await start(q);assert.equal(levs(z).length,1);assert.equal(z.pos.get(C(98)+'_USDT|-1'),7);assert.deepEqual(q.r.status().look.skipped,[{symbol:C(98)+'USDT',reason:'OTHER_POSITION'}]);assert.ok(!opens(z).some(o=>o.contract===C(98)+'_USDT'));
+});
+test('margin: somebody goes into the coin while its leverage is changed: the coin is his, and so is BTC',async()=>{
+ const v=venue(),x=runner(v);v.levOf=c=>c===C(98)+'_USDT'?cross(20):null;v.failLev=c=>{v.pos.set(c+'|1',5);return null};
+ await start(x);assert.deepEqual(shorts(v),[C(88),...top10.filter(c=>c!==C(98))]);assert.equal(v.pos.get(C(98)+'_USDT|1'),5);assert.ok(!opens(v).some(o=>o.contract===C(98)+'_USDT'));
+ assert.deepEqual(x.r.status().look.skipped,[{symbol:C(98)+'USDT',reason:'OTHER_POSITION'}]);
+ // BTC stood on isolated margin again when its side was to be bought
+ const w=venue(),y=runner(w);let n=0;const two=w.trade.dualPositions;
+ w.trade.dualPositions=async c=>(await two(c)).map(r=>c==='BTC_USDT'&&!w.set.has(c)&&shorts(w).length===10?{...r,leverage:'20',cross_leverage_limit:'0'}:r);
+ w.failLev=c=>{if(c==='BTC_USDT'&&!n++)w.pos.set('BTC_USDT|1',9);return null};
+ await y.r.arm({scale:1,confirm:'GATE_WEAK_ARM'});assert.equal(await go(y,T0+L),false);assert.equal(y.r.lastError,'WEAK_BTC_TAKEN');assert.equal(n,1);assert.equal(btc(w),9,'none of its own was put to it');
 });
 test('margin: a coin Gate does not know but has in its list of positions is not touched; one that never had anything is set',async()=>{
  const none=()=>Object.assign(Error('POSITION_NOT_FOUND'),{code:'HTTP_400'}),v=venue(),x=runner(v),two=v.trade.dualPositions;
