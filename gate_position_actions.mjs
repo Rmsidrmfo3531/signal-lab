@@ -68,6 +68,29 @@ export function tagGateOrigins(positions,scalpHeld=new Set(),netOwns=()=>false,w
  return positions.map(p=>({...p,origin:scalpHeld.has(p.symbol)||scalpHeld.has(p.venueSymbol)?'scalp':netOwns(p.symbol,p.direction,p.size)?'net':weakOwns(p.symbol,p.direction,p.size)?'weak':'manual'}));
 }
 
+/** For the position summary only. Gate.io keeps one position per coin and side, so what is added by hand to a position of 처진 알트 숏
+ * (its BTC long above all) comes back as one row, tagged manual. Told apart there as two rows: what the runner holds (held: its own
+ * {symbol, direction, size, avg}) and the rest, by hand. Margin by size; the two results add up to the row's. New rows, nothing
+ * that trades reads them. */
+export function splitWeakShare(rows,held=[]){
+ return (Array.isArray(rows)?rows:[]).flatMap(p=>{
+  const h=p?.origin==='manual'?held.find(h=>h?.symbol===p.symbol&&h.direction===p.direction):null,size=pos(p?.size),own=pos(h?.size),avg=pos(p?.avg),ownAvg=pos(h?.avg);
+  if(!size||!own||!avg||!ownAvg||size<=own*(1+1e-6))return [p];
+  const rest=size-own,restAvg=pos((avg*size-ownAvg*own)/rest);
+  // A part of it closed by hand moves the rest's average away from any real price: both then show the average Gate.io states.
+  const known=restAvg&&restAvg>avg/2&&restAvg<avg*2,sign=p.direction==='LONG'?1:-1,total=p.unrealized==null?null:num(p.unrealized),mark=pos(p.mark);
+  const ownPnl=total===null?null:known&&mark?sign*(mark-ownAvg)*own:total*own/size;
+  const part=(origin,qty,entry,unrealized)=>{
+   const out={...p,origin,size:qty,avg:entry,unrealized};
+   for(const k of ['margin','initialMargin','venueMargin'])if(pos(p[k]))out[k]=p[k]*qty/size;
+   const m=pos(out.venueMargin)??pos(out.initialMargin)??pos(out.margin);
+   out.roePct=m&&unrealized!==null?unrealized/m*100:null;
+   return out;
+  };
+  return [part('weak',own,known?ownAvg:avg,ownPnl),part('manual',rest,known?restAvg:avg,total===null?null:total-ownPnl)];
+ });
+}
+
 /** Open orders and price (trigger) orders of the Gate.io account, in the shape real_trailing.mjs reads (side, type,
  * reduceOnly, closePosition), so a user TP / SL on a position keeps the trailing off it. Throws when unreadable.
  * Hedge (dual) mode: each order states the side it belongs to (gateOrderLane); one it does not tell, or any order while
