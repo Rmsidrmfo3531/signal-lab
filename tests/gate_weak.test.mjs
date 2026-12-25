@@ -719,14 +719,18 @@ test('screens: the switch, what it holds and closed, and what is asked before it
  assert.doesNotMatch(sum,/undefined|NaN/);
 });
 
-test('Telegram: one line for all of it, none of its own every minute, and a day of its own in the midnight report',async()=>{
- const {AccountAlerts,formatPositionsSummary,formatGateDailyReport,kstDay}=await import('../account_alerts.mjs');
- const own=[...top10.map(c=>({symbol:c+'USDT',direction:'SHORT',origin:'weak',unrealized:1})),{symbol:'BTCUSDT',direction:'LONG',origin:'weak',unrealized:-4}],mine={symbol:'ETHUSDT',direction:'LONG',origin:'manual',unrealized:2,avg:1,mark:1,size:1};
- const text=formatPositionsSummary([...own,mine],{layout:'stacked'});assert.match(text,/처진 알트 숏 10개 \+ BTC 롱<\/b> · 미실현 <b>\+\$6\.00/);assert.match(text,/ETH/);assert.doesNotMatch(text,/C098/);
- const sent=[],a=new AccountAlerts({directory:tmp(),sendText:async t=>sent.push(t),sendSummaryText:async t=>sent.push(t)});
- a.store.positionSummaryAlerts=true;
- assert.equal((await a.checkPositionSummary({positions:own,venue:'GATEIO',layout:'stacked',now:T0})).reason,'WEAK_ONLY');assert.equal((await a.checkPositionSummary({positions:[...own,mine],venue:'GATEIO',layout:'stacked',now:T0})).sent,true);
- assert.equal((await a.checkPositionSummary({positions:own,venue:'GATEIO',layout:'stacked',now:T0+60_000,force:true})).sent,true,'asked for with /pos');
+test('Telegram: a short message of its own every minute, and a day of its own in the midnight report',async()=>{
+ const {AccountAlerts,formatWeakSummary,formatGateDailyReport,kstDay}=await import('../account_alerts.mjs');const {gateSummaryFigures}=await import('../gate_position_actions.mjs');
+ const own=[...top10.map(c=>({symbol:c+'USDT',direction:'SHORT',origin:'weak',unrealized:1,venueMargin:50})),{symbol:'BTCUSDT',direction:'LONG',origin:'weak',unrealized:-4,venueMargin:50}];
+ const rows=gateSummaryFigures(own),text=formatWeakSummary(rows),lines=text.split('\n');assert.equal(lines.length,12);assert.match(lines[0],/처진 알트 숏 10개 \+ BTC 롱<\/b> · <b>\+\$6\.00/);for(const c of top10)assert.ok(lines.includes(`🟢 <b>${c}</b>  +2.0%`),c);assert.equal(lines[11],'🔴 <b>BTC</b> 롱  −8.0%');
+ // On its own every minute, with or without anything held by hand; the two do not count as each other's message of the minute.
+ const sent=[],a=new AccountAlerts({directory:tmp(),sendText:async t=>sent.push(t),sendSummaryText:async t=>sent.push(t)}),mine={symbol:'ETHUSDT',direction:'LONG',origin:'manual',unrealized:2,avg:1,mark:1,size:1};
+ a.store.positionSummaryAlerts=true;a.store.positionSummaryIntervalMin=1;
+ const minute=(at,hand)=>Promise.all([a.checkPositionSummary({positions:hand,venue:'GATEIO',layout:'stacked',now:at}),a.checkPositionSummary({positions:rows,venue:'GATEIO_WEAK',layout:'weak',now:at})]);
+ let [x1,x2]=await minute(T0,[mine]);assert.ok(x1.sent&&x2.sent);assert.equal(sent.length,2);assert.match(sent[0],/ETH/);assert.doesNotMatch(sent[0],/처진 알트/);assert.equal(sent[1],text);
+ [x1,x2]=await minute(T0+60_000,[]);assert.equal(x1.reason,'NO_POSITIONS');assert.ok(x2.sent);assert.equal(sent.length,3);
+ [,x2]=await minute(T0+61_000,[]);assert.equal(x2.reason,'COOLDOWN');
+ a.store.positionSummaryAlerts=false;[,x2]=await minute(T0+120_000,[]);assert.equal(x2.reason,'DISABLED');
  const day=kstDay(T0),r=formatGateDailyReport({day,dailyByDay:{[day]:10},weakClosed:[{direction:'SHORT',closedAt:T0+1000,netUSD:3},{direction:'LONG',closedAt:T0+1000,netUSD:-1}],weakByDay:{[day]:-2.5}});
  assert.match(r,/처진 알트 숏: <b>−\$2\.50<\/b> \(정리 1건 · 승 1\)/);assert.match(r,/수동: <b>\+\$12\.50/);assert.match(r,/단타·처진 알트 숏을 뺀 값/);
  assert.match(formatGateDailyReport({day,dailyByDay:{[day]:10}}),/단타를 뺀 값/);assert.match(formatGateDailyReport({day,dailyByDay:{[day]:-1},weakByDay:{[day]:-1}}),/\(수수료·펀딩\)/);

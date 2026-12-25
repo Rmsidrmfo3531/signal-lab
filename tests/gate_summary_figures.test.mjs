@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {gatePositionRows,gateSummaryFigures,gateTickerMarks} from '../gate_position_actions.mjs';
-import {formatPositionsSummary} from '../account_alerts.mjs';
+import {gatePositionRows,gateSummaryFigures,gateTickerMarks,splitWeakShare} from '../gate_position_actions.mjs';
+import {formatPositionsSummary,formatWeakSummary} from '../account_alerts.mjs';
 
 // Gate.io adapter rows (GateScalpAdapter #normPosition) as read 2026-12-12 20:33:57 KST, BTC long 80x cross (manual).
 const btcRow={symbol:'BTC-USDT',positionSide:'LONG',positionAmt:'0.1502',avgPrice:'47530',markPrice:'47723.3',unrealizedProfit:'29.03',margin:'0',gateInitialMargin:'94.98',leverage:80};
@@ -68,4 +68,31 @@ test('Gate position summary (stacked): shows total margin and scale-in (추매) 
  const text3=formatPositionsSummary(gateSummaryFigures([skyMixed]),{layout:'stacked'});
  assert.match(text3,/✋ <b>수동 혼합<\/b> · 수동 증거금 <b>\$104\.54<\/b>/);
  assert.match(text3,/총 증거금 <b>\$424\.39<\/b> \(추매 <b>\$200\.00<\/b> · 수동 <b>\$104\.54<\/b>\)/);
+});
+
+// 처진 알트 숏 in a message of its own (Sung 2026-12-25 17:56 KST "종목과 수익률만", "처진 알트숏으로 통합해줘").
+const plain=t=>t.replace(/<[^>]+>/g,'');
+test('처진 알트 숏: one list of coin and return, best first, BTC last; nothing broken without figures',()=>{
+ const w=(symbol,mark,venueMargin,o={})=>({symbol,direction:'SHORT',origin:'weak',size:100,avg:2,mark,venueMargin,...o});
+ const rows=[w('AAAUSDT',2.1,64.8),w('BBBUSDT',1.9,32.7),w('CCCUSDT',2.01,32.5),w('BTCUSDT',49868.97,39.76,{avg:49931,size:.0637,direction:'LONG'})];
+ const text=plain(formatWeakSummary(gateSummaryFigures(rows,new Map(rows.map(r=>[r.symbol,r.mark])))));
+ assert.equal(text,['📉 처진 알트 숏 3개 + BTC 롱 · −$4.95','🟢 BBB  +30.6%','🔴 CCC  −3.1%','🔴 AAA  −15.4%','🔴 BTC 롱  −9.9%'].join('\n'));
+ assert.equal(plain(formatWeakSummary(gateSummaryFigures([w('AAAUSDT',null,null,{avg:null}),{...w('BBBUSDT',2,30),unrealized:-3}]))),'📉 처진 알트 숏 2개 · −$3.00\n🔴 BBB  −10.0%\n⚪ AAA  —');
+ assert.equal(plain(formatWeakSummary([w('AAAUSDT',null,null)])),'📉 처진 알트 숏 1개\n⚪ AAA  —');
+ // The other summary does not speak of it: count, margin and results are of what it lists.
+ const hand={symbol:'NVDAUSDT',direction:'SHORT',origin:'manual',unrealized:-12.9,venueMargin:199.44};
+ assert.doesNotMatch(formatPositionsSummary([hand],{layout:'stacked'}),/처진/);
+});
+test('BTC held by hand on top of the BTC long of 처진 알트 숏 (one position at Gate.io) is shown as two, adding up to it',()=>{
+ const own={symbol:'BTCUSDT',direction:'LONG',size:.06,avg:50000},row={symbol:'BTCUSDT',venueSymbol:'BTC-USDT',direction:'LONG',origin:'manual',size:.1,avg:49600,mark:49800,venueMargin:62,unrealized:20};
+ const [a,b,...rest]=splitWeakShare([row],[null,own]);assert.equal(rest.length,0);
+ assert.deepEqual([a.origin,b.origin],['weak','manual']);assert.ok(Math.abs(a.unrealized+12)<1e-9);assert.ok(Math.abs(b.unrealized-32)<1e-9);assert.ok(Math.abs(b.avg-49000)<1e-6);
+ assert.ok(Math.abs(a.size+b.size-.1)<1e-12);assert.ok(Math.abs(a.venueMargin+b.venueMargin-62)<1e-9);assert.ok(Math.abs(a.roePct+12/37.2*100)<1e-9);
+ assert.deepEqual(row.size,.1,'the row that is read elsewhere is unchanged');
+ assert.match(plain(formatPositionsSummary([b],{layout:'stacked'})),/포지션 1개 \(수동 1\)[\s\S]*BTCUSDT 롱  \+\$32\.00[\s\S]*✋ 수동 매매/);assert.match(plain(formatWeakSummary([a])),/🔴 BTC 롱  −32\.3%/);
+ // An average that cannot be right (part closed by hand): the venue's for both, the result by size.
+ const [c,d]=splitWeakShare([{...row,size:.0601,avg:40000}],[own]);assert.equal(c.avg,40000);assert.equal(d.avg,40000);assert.ok(Math.abs(c.unrealized+d.unrealized-20)<1e-9);
+ // Nothing to tell apart: the same rows.
+ for(const r of [{...row,size:.06},{...row,origin:'weak'},{...row,origin:'scalp'},{...row,direction:'SHORT'},{...row,symbol:'ETHUSDT'},{...row,avg:null}])assert.deepEqual(splitWeakShare([r],[own]),[r]);
+ assert.deepEqual(splitWeakShare(null,[own]),[]);
 });

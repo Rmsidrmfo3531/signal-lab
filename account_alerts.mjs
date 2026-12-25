@@ -281,7 +281,7 @@ function formatPositionsSummaryStacked(list,{dailyPnlUSD=null,dailySettling=fals
  const countSplit=manualCount>0?(scalpCount>0?` (단타 ${scalpCount} · 수동 ${manualCount})`:` (수동 ${manualCount})`):'';
  const lines=[`💼 <b>${who}포지션 ${sorted.length}개</b>${countSplit}`];
  // 급락 그물 can hold dozens at once: one line for all of them, the page lists each.
- const nets=sorted.filter(p=>p?.origin==='net'),weaks=sorted.filter(p=>p?.origin==='weak'),shorts=weaks.filter(p=>p.direction==='SHORT').length;
+ const nets=sorted.filter(p=>p?.origin==='net');
  if(hasTotal)lines.push(`미실현 <b>${fmtSigned(totalVal)}</b>`);
  if(dayVal!=null){
   lines.push(`오늘 실현 <b>${fmtSigned(dayVal)}</b>${note}`);
@@ -299,12 +299,22 @@ function formatPositionsSummaryStacked(list,{dailyPnlUSD=null,dailySettling=fals
   lines.push(parts.length?`총 증거금 <b>${escHtml(usd(totalMargin))}</b> (${parts.join(' · ')})`:`총 증거금 <b>${escHtml(usd(totalMargin))}</b>`);
  }
  if(nets.length)lines.push('',`🕸 <b>급락 그물 ${nets.length}개</b> · 미실현 <b>${fmtSigned(nets.reduce((s,p)=>s+(Number(p.unrealized)||0),0))}</b>`);
- if(weaks.length)lines.push('',`📉 <b>처진 알트 숏 ${shorts}개${weaks.length>shorts?' + BTC 롱':''}</b> · 미실현 <b>${fmtSigned(weaks.reduce((s,p)=>s+(Number(p.unrealized)||0),0))}</b>`);
  // show: at most that many one by one, those with the most won or lost so far (a message has a longest length); the totals above are of all.
- const each=sorted.filter(p=>p?.origin!=='net'&&p?.origin!=='weak'),big=p=>Math.abs(Number(p?.unrealized)||0),few=each.length>show?new Set([...each].sort((a,b)=>big(b)-big(a)).slice(0,show)):null;
+ const each=sorted.filter(p=>p?.origin!=='net'),big=p=>Math.abs(Number(p?.unrealized)||0),few=each.length>show?new Set([...each].sort((a,b)=>big(b)-big(a)).slice(0,show)):null;
  for(const p of each)if(!few||few.has(p))lines.push('',formatPositionCellStacked(p,now));
  if(few)lines.push('',`외 ${each.length-few.size}개는 화면에서 볼 수 있습니다`);
  return lines.join('\n');
+}
+
+/** 처진 알트 숏 in a message of its own every minute, apart from the positions held by hand (Sung 2026-12-25 17:56 KST "1분마다
+ * 수동포지션과 별개로 알림이 오는데 대신 더 간략하게 보여줘 종목과 수익률만, 어차피 알트는 모두 숏이니까" and "증거금으로 분리하지 말고 그냥 처진
+ * 알트숏으로 통합해줘"): one list, coin and return on its margin (as in the other summary), best first, its BTC long last. */
+export function formatWeakSummary(weaks=[]){
+ const rows=(Array.isArray(weaks)?weaks:[]).map(p=>({p,r:positionRowParts(p)})),pct=x=>{const n=Number.parseFloat(x.r.roe);return Number.isNaN(n)?-1e9:n};
+ const shorts=rows.filter(x=>x.p?.direction==='SHORT').sort((a,b)=>pct(b)-pct(a)),btc=rows.filter(x=>x.p?.direction!=='SHORT'),known=rows.filter(x=>x.r.u!=null);
+ const line=({r},side='')=>`${r.dot} <b>${escHtml(r.sym.replace(/[-_]?USDT$/,'')||'—')}</b>${side}  ${escHtml(tabMinus(r.roe??'—'))}`;
+ const total=known.length?` · <b>${money(known.reduce((s,x)=>s+x.r.u,0))}</b>`:'';
+ return [`📉 <b>처진 알트 숏 ${shorts.length}개${btc.length?' + BTC 롱':''}</b>${total}`,...shorts.map(x=>line(x)),...btc.map(x=>line(x,' 롱'))].join('\n');
 }
 
 function parseTierList(raw,lo,hi,field){
@@ -715,8 +725,6 @@ export class AccountAlerts{
   if(!force&&!this.store.positionSummaryAlerts)return {sent:false,reason:'DISABLED'};
   const list=Array.isArray(positions)?positions:[];
   if(!list.length)return {sent:false,reason:'NO_POSITIONS'};
-  // 처진 알트 숏 holds its coins for weeks and says itself what changes: alone it is no reason for a message every minute.
-  if(!force&&list.every(p=>p?.origin==='weak'))return {sent:false,reason:'WEAK_ONLY'};
   const intervalMs=(this.store.positionSummaryIntervalMin||ACCOUNT_ALERTS_DEFAULTS.positionSummaryIntervalMin)*60000;
   // One summary per clock slot (user 2026-12-06 "4시 42분 00초에 갱신되어야하는데 거의 4시 42분 50초"): due once a new
   // interval slot (KST-aligned minute / n minutes) has started, so it never drifts through the minute.
@@ -736,7 +744,7 @@ export class AccountAlerts{
   const resolvedDayPnl=dailyPnlUSD!=null&&Number.isFinite(Number(dailyPnlUSD))
    ?Number(dailyPnlUSD)
    :(dailyByDay&&Number.isFinite(Number(dailyByDay[dayKey]))?Number(dailyByDay[dayKey]):null);
-  const text=formatPositionsSummary(list,{dailyPnlUSD:resolvedDayPnl,dailySettling:resolvedDayPnl!=null&&dailySettling===true,title,layout,now});
+  const text=layout==='weak'?formatWeakSummary(list):formatPositionsSummary(list,{dailyPnlUSD:resolvedDayPnl,dailySettling:resolvedDayPnl!=null&&dailySettling===true,title,layout,now});
   await this.sendSummaryText(text);
   if(vs)Object.assign(vs,{at:now,sig,total});
   else{
