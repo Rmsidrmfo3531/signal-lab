@@ -830,7 +830,7 @@ function haltAllTrading(reason='MANUAL'){
   try{const c=gateLive?.lastPositions?.();if(c?.rows&&Number.isFinite(c.at)&&c.at>(Number(value?.readAt)||0))return {...value,rows:c.rows,readAt:c.at}}catch{}
   return value;
  };
- // BTC held by hand on top of the BTC long of 처진 알트 숏 (one position at Gate.io): two rows in the message (Sung 2026-12-25 17:16 KST).
+ // BTC held by hand on top of the BTC long of 처진 알트 숏 (one position at Gate.io): two rows, one in each message (Sung 2026-12-25 17:16 KST).
  const gateSummaryShown=rows=>{
   try{
    if(!gateWeakLive||!rows.some(p=>p?.origin==='manual'&&gateWeakLive.uses(p.symbol,p.direction)))return rows;
@@ -856,7 +856,14 @@ function haltAllTrading(reason='MANUAL'){
     const positions=gateSummaryAt(value,{at,source});
     flatPositions=positions;
     const daily=gateDailyPnl?.status();
-    await accountAlerts.checkPositionSummary({positions:gateSummaryShown(positions),dailyByDay:daily?.byDay??null,dailySettling:daily?.settling===true,now:at,venue:'GATEIO',layout:'stacked'});
+    // 처진 알트 숏 (and its BTC long) in a message of its own right after, also when nothing else is held (Sung 2026-12-25 17:56 KST).
+    // Both are handed over at once, so a slow send of the first does not hold up the second.
+    const shown=gateSummaryShown(positions),weak=shown.filter(p=>p?.origin==='weak');
+    const sends=await Promise.allSettled([
+     accountAlerts.checkPositionSummary({positions:shown.filter(p=>p?.origin!=='weak'),dailyByDay:daily?.byDay??null,dailySettling:daily?.settling===true,now:at,venue:'GATEIO',layout:'stacked'}),
+     accountAlerts.checkPositionSummary({positions:weak,now:at,venue:'GATEIO_WEAK',layout:'weak'}),
+    ]);
+    for(const r of sends)if(r.status==='rejected')console.warn('[ALERTS] gate summary',r.reason?.message);
    }catch(e){console.warn('[ALERTS] gate summary',e.message)}
    // 포지션 모두 종료 (user 2026-12-18 19:16 "진행"): value only ever comes from a successful position read (prepare throws on a
    // failed one and runOnTheMinute then sends nothing, or the last good list of the last 30 s), so an empty list here is a
