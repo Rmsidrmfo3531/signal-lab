@@ -211,7 +211,9 @@ const G={
  GATE_POSITIONS_UNREADABLE:['venue','게이트 잔량 미확인',()=>'종목 또는 수량을 확인할 수 없어 기존 포지션과 보호 주문을 유지합니다.'],
  POSITION_CHECK_FAILED:['venue','포지션 확인 실패',()=>'거래소 포지션 목록을 읽지 못했습니다.'],
  CLOSE_UNCONFIRMED:['venue','청산 체결 확인 중',()=>'거래소에서 청산 주문과 남은 수량을 확인할 때까지 포지션을 계속 추적합니다.'],
- CLOSE_POSITION_MISMATCH:['venue','청산 잔량 불일치',()=>'거래소에 남은 수량이 장부보다 많거나 직접 잡은 수량과 섞여 있어, 어느 쪽 수량인지 확인될 때까지 추가 청산을 보류합니다.'],
+ CLOSE_POSITION_MISMATCH:['venue','청산 잔량 불일치',()=>'직접 잡은 수량과 섞인 자리의 수량이 달라졌는데 단타 주문이 판 것인지 아직 확인되지 않아, 확인될 때까지 추가 청산을 보류합니다.'],
+ OWN_ORDER_STANDS:['venue','내 주문 정리 대기',()=>'직접 잡은 수량과 섞인 자리에서 거래소에 걸어 둔 단타의 손절이나 익절 주문이 아직 거둬지지 않아, 없어진 것을 확인한 뒤 청산합니다.'],
+ OWN_STOP_FILLED:['venue','거래소 손절 체결',()=>'거래소에 걸어 둔 단타의 손절 주문이 체결된 것을 확인해 그만큼 단타 수량에서 뺐습니다.'],
  CLOSE_DUST_SWEEP:['venue','소수 잔량 재청산',()=>'청산 후 거래소에 남은 소수점 잔량을 전량 청산 주문으로 마저 정리합니다.'],
  BAD_POSITIONS_RESPONSE:['venue','포지션 응답 오류',()=>'거래소 전체 포지션 목록 응답이 비정상이라 이번 확인을 건너뜁니다.'],
  // 고착 해소 (user 2026-12-13 "진행해", SCALP_STUCK_RULES): the stuck notice, the coin reads behind it and a refused close.

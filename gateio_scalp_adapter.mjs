@@ -223,6 +223,7 @@ function gateLeverageResult(res,lane='BOTH'){
  return cross!==null&&cross>0?{leverage:cross}:{};
 }
 
+const orderNotFound=e=>e?.code==='HTTP_404'||/ORDER_NOT_FOUND/i.test(String(e?.message||''));
 export class GateScalpAdapter{
  /** market: Gate.io's public market data (tickers for the universe, prices). contractsMarket: the contract list the orders
   * go to (defaults to market: the real account trades on Gate.io's main site). */
@@ -444,7 +445,7 @@ export class GateScalpAdapter{
   };
  }
 
- #normTrigger(t){
+ #normTrigger(t,c=null){
   if(!t)return null;
   const st=String(t.status||'').toLowerCase();
   const fin=String(t.finish_as||'').toLowerCase();
@@ -472,6 +473,8 @@ export class GateScalpAdapter{
    // Hedge mode closes a whole side with auto_size (close stays false there).
    closePosition:i.close===true||i.is_close===true||Boolean(i.auto_size)?'true':'false',
    ...(i.reduce_only===true||i.is_reduce_only===true?{reduceOnly:'true'}:{}),
+   // What it is for, so that a stop whose answer never came can be told from somebody else's (scalp_executor.mjs #adoptLostStops).
+   ...(c&&size?{quantity:String(this.#fromContracts(c,size))}:{}),
    executedQty:'0',
    avgPrice:String(pos(t.trigger?.price)??0),
   };
@@ -567,27 +570,73 @@ export class GateScalpAdapter{
   return out?{...out,positionSide:lane}:out;
  }
 
- async getOrder(venueSymbol,{orderId,clientOrderId}={}){
+ async getOrder(venueSymbol,{orderId,clientOrderId,since}={}){
   const id=orderId!=null?String(orderId):gateClientText(clientOrderId);
   if(!id)return null;
   if(id.startsWith(TRIGGER_PREFIX)){
-   const res=await this.tradeClient.getTrigger(id.slice(TRIGGER_PREFIX.length));
-   const out=this.#normTrigger(res);
+   const res=await this.tradeClient.getTrigger(id.slice(TRIGGER_PREFIX.length)),c=await this.#contractFor(venueSymbol).catch(()=>null);
+   const out=this.#normTrigger(res,c);
    // A trigger that fired placed an ordinary order (trade_id): its fill is the stop's fill. Read it so the trade is booked
    // at the price it closed at, not estimated from the price after (2026-12-11 audit). Unreadable: the trigger as it was.
    const fired=res?.trade_id==null?'':String(res.trade_id);
    if(out?.status==='FILLED'&&/^[1-9]\d*$/.test(fired)){
+    // fillKnown: read, also where it sold nothing (nobody was there to buy). Without it executedQty 0 only means that it could not be read.
     try{
-     const c=await this.#contractFor(venueSymbol);
-     const o=c?this.#normOrder(await this.tradeClient.getOrder(fired),c):null;
-     if(o&&pos(o.executedQty))return {...out,executedQty:o.executedQty,avgPrice:o.avgPrice,fillOrderId:o.orderId};
+     const raw=c?await this.tradeClient.getOrder(fired):null,o=raw?this.#normOrder(raw,c):null;
+     if(o&&(pos(o.executedQty)||String(raw.status).toLowerCase()==='finished'))return {...out,executedQty:o.executedQty,avgPrice:o.avgPrice,fillOrderId:o.orderId,fillKnown:true};
+    }catch{}
+    // Its order cannot be read: its trades tell the same.
+    if(c&&typeof this.tradeClient.myTrades==='function')try{
+     const rows=await this.tradeClient.myTrades({contract:toGateContract(venueSymbol),order:fired,limit:'100'}),sold=this.#sumTrades(rows,c,r=>String(r?.order_id)===fired);
+     if(sold)return {...out,...sold,fillOrderId:fired,...(rows.length<100?{fillKnown:true}:{})};
     }catch{}
    }
    return out;
   }
   const c=await this.#contractFor(venueSymbol);
-  const res=await this.#byIdOrText(id,clientOrderId,x=>this.tradeClient.getOrder(x));
+  let res;
+  try{res=await this.#byIdOrText(id,clientOrderId,x=>this.tradeClient.getOrder(x))}
+  catch(e){
+   if(!orderNotFound(e))throw e;
+   const {order,all}=await this.#fromTrades(venueSymbol,clientOrderId,c,since);
+   if(order)return order;
+   throw all?Object.assign(e,{neverTraded:true}):e;
+  }
   return withClientId(this.#normOrder(res,c),clientOrderId);
+ }
+
+ /** An order that Gate.io does not find by its text any more (it forgets that a minute after the order is over), from the account's own trades, which keep it: how much it filled and at what
+  * price. all: every trade of the coin since then was read (since, ms), so an order that is not among them has filled nothing. */
+ async #fromTrades(venueSymbol,clientOrderId,c,since){
+  const text=gateClientText(clientOrderId);
+  if(!text||typeof this.tradeClient.myTrades!=='function')return {order:null,all:false};
+  const {mine,all}=await this.#tradesOf(venueSymbol,[text],since),sold=this.#sumTrades(mine,c);
+  return {all,order:sold?{orderId:String(mine[0].order_id),clientOrderId,symbol:fromGateContract(toGateContract(venueSymbol)),status:'FILLED',...sold}:null};
+ }
+ /** The account's trades of the orders with these texts. all: the coin's trades were read down to when the first of them was sent (since, ms). */
+ async #tradesOf(venueSymbol,texts,since){
+  const contract=toGateContract(venueSymbol),mine=[];let all=false;
+  for(let page=0;page<5&&!all;page++){
+   const rows=await this.tradeClient.myTrades({contract,limit:'100',...(page?{offset:String(page*100)}:{})});
+   if(!Array.isArray(rows))throw modeErr('GATE_TRADES_UNREADABLE');
+   mine.push(...rows.filter(r=>texts.includes(r?.text)));
+   // Down to the end of the list, or newest first (as Gate.io gives them, though it does not say so) down to before it was sent.
+   const newest=Number(rows[0]?.create_time),oldest=Number(rows.at(-1)?.create_time);all=rows.length<100||since>0&&newest>oldest&&oldest*1000<since-5000;
+  }
+  return {mine,all};
+ }
+ /** What orders of its own (their client ids, sent at sentAt) have filled in all (total), and from a moment on (at, ms: qty, avgPrice), by the time of each trade. null: not all of it could be read. */
+ async filledSince(venueSymbol,clientOrderIds,{sentAt,at}){
+  const c=await this.#contractFor(venueSymbol),{mine,all}=await this.#tradesOf(venueSymbol,clientOrderIds.map(gateClientText).filter(Boolean),sentAt);
+  if(!all)return null;
+  const total=this.#sumTrades(mine,c),later=this.#sumTrades(mine,c,r=>Number(r?.create_time)*1000>=at);
+  return {total:Number(total?.executedQty)||0,qty:Number(later?.executedQty)||0,avgPrice:Number(later?.avgPrice)||null};
+ }
+ /** Quantity and average price of some of the account's trades; null: none. */
+ #sumTrades(rows,c,mine=()=>true){
+  let size=0,cost=0;
+  for(const r of Array.isArray(rows)?rows.filter(mine):[]){const n=Math.abs(Number(r?.size)||0);size+=n;cost+=n*Number(r?.price)}
+  return size>0?{executedQty:String(this.#fromContracts(c,size)),avgPrice:String(cost/size)}:null;
  }
 
  async cancelOrder(venueSymbol,orderId,{clientOrderId}={}){
@@ -607,8 +656,7 @@ export class GateScalpAdapter{
   try{return await call(id)}
   catch(e){
    const text=gateClientText(clientOrderId);
-   const notFound=e?.code==='HTTP_404'||/ORDER_NOT_FOUND/i.test(String(e?.message||''));
-   if(!notFound||!text||text===id)throw e;
+   if(!orderNotFound(e)||!text||text===id)throw e;
    return call(text);
   }
  }
@@ -623,8 +671,16 @@ export class GateScalpAdapter{
   if(!Array.isArray(orders)||!Array.isArray(triggers)||[...orders,...triggers].some(o=>!String(o?.id_string??o?.id??'').trim()))throw Object.assign(Error('GATE_OPEN_ORDERS_UNREADABLE'),{code:'GATE_OPEN_ORDERS_UNREADABLE'});
   return [
    ...orders.map(o=>this.#normOrder(o,c)).filter(Boolean),
-   ...triggers.map(t=>this.#normTrigger(t)).filter(Boolean),
+   ...triggers.map(t=>this.#normTrigger(t,c)).filter(Boolean),
   ];
+ }
+
+ /** The price orders of a coin that are over, with when each was made (time, ms): where a stop whose answer never came is found once it has gone off. */
+ async finishedStops(venueSymbol){
+  const c=await this.#contractFor(venueSymbol);await this.#accountMode().catch(()=>null);
+  const rows=await this.tradeClient.finishedTriggers(toGateContract(venueSymbol));
+  if(!Array.isArray(rows))throw modeErr('GATE_FINISHED_TRIGGERS_UNREADABLE');
+  return rows.map(t=>{const o=this.#normTrigger(t,c),at=Number(t?.create_time)||0;return o&&{...o,time:at>1e11?at:at*1000}}).filter(Boolean);
  }
 
  async income({symbol,startTime,endTime,limit=100}={}){

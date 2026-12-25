@@ -114,7 +114,7 @@ async function stuckClose({live=false,dir=tmp(),events=[]}={}){
 async function atusdtGhost({live=false,lookupError=()=>Object.assign(Error('bad'),{code:'VENUE_ERROR_109400'})}={}){
  const s=await stuckClose({live});
  const {v,p}=s;
- delete p.marketExit.attempt.refused;delete p.marketExit.attempt.at;
+ delete p.marketExit.attempt.refused;delete p.marketExit.attempt.gone;delete p.marketExit.attempt.at;
  v.knob.lookupError=lookupError;
  v.flat('SOL-USDT');
  return s;
@@ -306,9 +306,9 @@ test('real account: a refused close is sent again, whole, with growing pauses of
  for(const code of ['VENUE_ERROR_109429','VENUE_ERROR_101290','HTTP_429','HTTP_400']){
   const {v,clock,ex,p}=await stuckClose({live:true});v.knob.refuseCode=code;const size=p.size,at=[clock.t];let n=closeOrders(v).length;
   for(let i=0;i<120;i++){clock.t+=1000;await ex.reconcile();if(closeOrders(v).length>n){n=closeOrders(v).length;at.push(clock.t)}}
-  assert.deepEqual(at.slice(1).map((t,i)=>t-at[i]),[4000,7000,13000,25000,49000],'a check later than 3, 6, 12, 24, 48 seconds');
+  assert.deepEqual(at.slice(1).map((t,i)=>t-at[i]),[3000,6000,12000,24000,48000],'3, 6, 12, 24, 48 seconds');
   for(let i=0;i<400;i++){clock.t+=1000;await ex.reconcile();if(closeOrders(v).length>n){n=closeOrders(v).length;at.push(clock.t)}}
-  assert.ok(at.slice(6).every((t,i)=>t-at[i+5]===61000));assert.equal(ex.store.open[0],p);assert.ok(closeOrders(v).every(o=>Number(o.quantity)===size),'never in pieces');
+  assert.ok(at.slice(6).every((t,i)=>t-at[i+5]===60000));assert.equal(ex.store.open[0],p);assert.ok(closeOrders(v).every(o=>Number(o.quantity)===size),'never in pieces');
   assert.equal(new Set(closeOrders(v).map(o=>o.clientOrderId)).size,closeOrders(v).length,'a new id each');
   v.knob.refuseClose=false;for(let i=0;i<70;i++){clock.t+=1000;await ex.reconcile()}
   assert.equal(ex.store.open.length,0);assert.equal(ex.store.closed.at(-1).closeReason,'EMERGENCY_ROE_STOP');assert.equal(v.st('SOL-USDT').amt,0);
