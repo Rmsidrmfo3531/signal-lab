@@ -38,7 +38,9 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
   if(mutates&&r>=trouble*.7&&r<trouble)throw http(pick(['NETWORK_UNREACHABLE','HTTP_504']),'answer lost');
   return out;
  };
- const lev={leverage:'0',cross_leverage_limit:'10'},rowOf=(c,s,t)=>({contract:c,size:s*seenAt(K(c,s),t),mode:s>0?'dual_long':'dual_short',mark_price:String(mark.get(c)),...lev});
+ // Every coin starts at another leverage; Gate refuses to change that of some. It is never changed under a position, BTC's not at all.
+ const stands=n=>({leverage:'0',cross_leverage_limit:String(n)}),lev=new Map([...mark.keys()].map((c,i)=>[c,c===BTC?stands(75):[stands(10),stands(5),stands(7),stands(20),stands(50),stands(3),{leverage:'20',cross_leverage_limit:'0'}][(i*7+seed)%7]])),fixed=c=>c!==BTC&&(Number(c.slice(1,4))+seed)%9===0,told=new Map(),unknown=new Set();
+ const rowOf=(c,s,t)=>({contract:c,size:s*seenAt(K(c,s),t),mode:s>0?'dual_long':'dual_short',mark_price:String(mark.get(c)),...lev.get(c)});
  const shape=o=>({id:o.id,contract:o.contract,size:o.size,left:o.left,text:o.text,status:'finished',finish_as:'ioc',fill_price:String(o.fill??0),tkfr:'0.0005',tif:o.tif??'ioc',is_reduce_only:o.reduce??true,create_time:o.made??0});
  const worth=(c,n,p)=>n*(c===BTC?.0001:.01)*p,pay=(c,signed,p)=>{const v=worth(c,signed,p);cash-=v+Math.abs(v)*.0005};
  // What an order of the runner closes comes off its own part: more than that is somebody else's. By hand first the hand part goes.
@@ -68,11 +70,13 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
   const T={
    account:api(async()=>({total:'6000',available:'6000',position_mode:'dual',in_dual_mode:true})),
    positions:api(async()=>{const t=ago(.25,5000);return [...mark.keys()].flatMap(c=>[1,-1].map(s=>rowOf(c,s,t))).filter(r=>r.size)}),
-   dualPositions:api(async c=>{const t=ago(.2,3000);if(!calm&&rnd()<.01)throw http('HTTP_400','POSITION_NOT_FOUND');return [1,-1].map(s=>rowOf(c,s,t))}),
+   // Now and then Gate says that it does not know the coin: then nobody can tell what leverage it has.
+   dualPositions:api(async c=>{const t=ago(.2,3000);unknown.delete(c);if(!calm&&rnd()<.01){unknown.add(c);throw http('HTTP_400','POSITION_NOT_FOUND')}return [1,-1].map(s=>rowOf(c,s,t))}),
    openOrders:api(async c=>foreign(c)?.kind==='order'?[{id:'9'+c,contract:c,text:'web'}]:[]),
    openTriggers:api(async c=>[...trig.values()].filter(t=>t.status==='open'&&(!c||t.initial.contract===c)).map(view).concat([...theirs.keys()].filter(k=>(!c||k===c)&&foreign(k)?.kind==='trigger').map(k=>({id:'8'+k,status:'open',initial:{contract:k,size:0,is_close:true,is_reduce_only:true},trigger:{price:'120',rule:1}})))),
    finishedTriggers:api(async c=>[...trig.values()].filter(t=>t.status==='finished'&&t.initial.contract===c).slice(-100).map(view),{name:'finished'}),
-   myTrades:api(async q=>{const t=ago(.2,3000),i=Number(q.offset)||0;return tape.filter(x=>x.contract===q.contract&&x.at<=t).slice(i,i+100)},{name:'trades'}),setDualCrossLeverage:api(async()=>[lev,lev]),
+   myTrades:api(async q=>{const t=ago(.2,3000),i=Number(q.offset)||0;return tape.filter(x=>x.contract===q.contract&&x.at<=t).slice(i,i+100)},{name:'trades'}),
+   setDualCrossLeverage:api(async(c,l)=>{if(fixed(c))throw http('HTTP_400','RISK_LIMIT_EXCEEDED');lev.set(c,stands(l));return [lev.get(c),lev.get(c)]},{mutates:true}),
    // By its number an order stays known, by its text for a minute after it is done.
    getOrder:api(async q=>{const o=[...orders.values()].find(o=>o.id===String(q)||o.text===String(q)&&clock.now-o.at<60_000);if(!o)throw http('HTTP_404','ORDER_NOT_FOUND');return shape(o)},{name:'order'}),cancelOrder:api(async()=>{throw http('HTTP_404','ORDER_NOT_FOUND')}),
    placeTrigger:api(async b=>{const t={id:String(id++),status:'open',create_time:venueTime(),...structuredClone(b)};t.trigger.expiration=life;trig.set(t.id,t);return {id:t.id}},{mutates:true}),
@@ -85,12 +89,17 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
    return f(...a);
   };
   const out=Object.fromEntries(Object.entries(T).map(([k,f])=>[k,guard(f)])),send=guard(place);
+  const change=out.setDualCrossLeverage;out.setDualCrossLeverage=async(c,l)=>{
+   if(ep===epoch){if(c===BTC&&!unknown.has(c))wrong('the leverage of BTC changed');if([1,-1].some(z=>total(K(c,z))>0&&clock.now-(since.get(K(c,z))??-Infinity)>12_000))wrong('the leverage changed under a position '+c)}
+   try{const r=await change(c,l);told.delete(c);return r}catch(e){told.set(c,e.code);throw e}};
   // What opens something is judged when it is sent, not when it arrives.
   out.placeOrder=async(b,{beforeSend,expireAt}={})=>{
    const stop=beforeSend?.(),c=b.contract,there=z=>clock.now-(since.get(K(c,z))??Infinity)>12_000,w=foreign(c);if(stop)throw http('ENTRY_NOT_SENT',stop);
    if(!b.reduce_only&&ep===epoch){
     if(updating)wrong('opened while an update installs');if(off)wrong('opened after it was off '+c);
     if(c===BTC?there(1):there(1)||there(-1)||w&&clock.now-w.from>12_000)wrong('opened where somebody else has something '+c);
+    if(c!==BTC&&lev.get(c).leverage!=='0')wrong('sold on isolated margin '+c);
+    if(c!==BTC&&lev.get(c).cross_leverage_limit!=='10'&&!told.has(c))wrong('sold at another leverage than ten '+c);
    }
    if(!(expireAt<=clock.now+15_000||untimed.has(b.text)))wrong('no time limit on an order');
    return send(b,expireAt);

@@ -715,12 +715,24 @@ export class GateWeakLive{
   const of=rows.map(r=>num(r?.leverage)===0?num(r.cross_leverage_limit)??0:0),limit=Math.min(...of);
   return of.length&&limit>=MIN_LEVERAGE?limit:null;
  }
- /** Cross margin at five times or more. What a coin already has stays, and nothing is changed under anybody's position. */
- async #leverage(contract,k,sides){
-  const has=this.#crossOf(sides.rows);
-  if(has)return has;
-  if(sides.LONG||sides.SHORT)throw err('WEAK_MARGIN_MODE',`${contract.replace('_USDT','')}에 다른 포지션이 있어 교차 마진으로 바꿀 수 없습니다`);
-  const lev=Math.min(LEVERAGE,pos(k?.raw?.leverage_max)??LEVERAGE),res=[].concat(await this.trade.setDualCrossLeverage(contract,lev));
+ /** Cross margin. The coins it sells all stand at ten times (`same`), so that each locks the same margin; one that allows less has its own most.
+  * BTC, which is also traded by hand, keeps what it has from five times on. Nothing is changed under anybody's position. */
+ async #leverage(contract,k,sides,same=false){
+  const has=this.#crossOf(sides.rows),lev=Math.min(LEVERAGE,pos(k?.raw?.leverage_max)??LEVERAGE),taken=sides.LONG||sides.SHORT;
+  if(has&&(!same||taken||sides.rows.every(r=>num(r.cross_leverage_limit)===lev)))return has;
+  if(taken)throw err('WEAK_MARGIN_MODE',`${contract.replace('_USDT','')}에 다른 포지션이 있어 교차 마진으로 바꿀 수 없습니다`);
+  // Gate says that it does not know the coin, and still has a position there in its list: it is asked again later.
+  if(!sides.rows.length){const all=await this.#positions();if(all.has(contract+'|LONG')||all.has(contract+'|SHORT'))throw err('GATE_POSITIONS_UNREADABLE','포지션을 읽지 못했습니다')}
+  let res;
+  try{res=[].concat(await this.trade.setDualCrossLeverage(contract,lev))}
+  catch(e){
+   // The amount does not depend on it: a coin that is on cross margin of five times or more all the same is sold as it is. Without an answer
+   // it is read again first, which also shows that calls get through.
+   const now=refused(e)?sides:await this.#sides(contract),kept=now.LONG||now.SHORT?null:this.#crossOf(now.rows);
+   if(!kept)throw e;
+   if(kept!==lev)this.#event('LEVERAGE_KEPT',{symbol:contract.replace('_',''),leverage:kept,reason:labelOf(e)});
+   return kept;
+  }
   if(!res.length||res.some(r=>num(r?.leverage)!==0))throw err('CROSS_NOT_CONFIRMED','교차 마진을 확인하지 못했습니다');
   return lev;
  }
@@ -908,7 +920,7 @@ export class GateWeakLive{
     await this.sleep(2000);
    }
    if(this.held().has(symbol))return 'SCALP_HOLDS';
-   await this.#leverage(contract,k,sides);
+   await this.#leverage(contract,k,sides,true);
    // The coin's own mark, seconds old; the list may be a minute old by now.
    const fresh=pos(sides.row?.mark_price),px=fresh&&Math.abs(fresh/mark-1)<.05?fresh:mark;
    const l={id:`${contract}|${bar}|${(s.seq++).toString(36)}`,symbol,contract,mult,tick:String(k.tickSize),scale:s.scale,openedAt:this.now(),rank:plan.rank.get(symbol)??null,covered:false,qty:0,cost:0,feeIn:0,out:0,proceeds:0,feeOut:0,funding:0};
