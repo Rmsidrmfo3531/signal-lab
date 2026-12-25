@@ -39,9 +39,16 @@ test('real-time ticker, confirmed kline event, auto scan and manual scan work en
    assert.ok(info?.liveAnalyzed>0,'closed kline must trigger analysis');
    assert.ok(info?.scanSuccess>0,'background scan must complete');
    assert.equal(info?.intervalMs,60000,'one minute fallback scanning by default');
-   const result=await request(`http://127.0.0.1:${port}/api/scan`,{method:'POST'});
-   assert.equal(result.status,202);
-   assert.equal((await result.json()).accepted,true);
+   // The server's own scan at each minute may be running at this very moment: it is then rightly not accepted, and is once that ends.
+   let scan;
+   for(let tries=0;tries<30;tries++){
+    const result=await request(`http://127.0.0.1:${port}/api/scan`,{method:'POST'});
+    assert.equal(result.status,202);
+    scan=await result.json();
+    if(scan.accepted||scan.reason!=='스캔 진행 중')break;
+    await nap(100);
+   }
+   assert.equal(scan.accepted,true);
    const page=await (await request(`http://127.0.0.1:${port}/`)).text();
    // The scanner/system screens left the dashboard (user 2026-11-17); the server scan above and /api/scan keep working.
    assert.doesNotMatch(page,/id="runScanNow"|id="sysLiveHealth"|id="diagReasons"/);
