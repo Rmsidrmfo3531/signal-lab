@@ -578,10 +578,10 @@ test('screens: the switch, what it holds and closed, and what is asked before it
  assert.doesNotMatch(sum,/undefined|NaN/);
 });
 
-test('Telegram: one line for all of it, none of its own every minute, and a day of its own in the midnight report',async()=>{
+test('Telegram: every coin with its figures, none of its own every minute, and a day of its own in the midnight report',async()=>{
  const {AccountAlerts,formatPositionsSummary,formatGateDailyReport,kstDay}=await import('../account_alerts.mjs');
  const own=[...top10.map(c=>({symbol:c+'USDT',direction:'SHORT',origin:'weak',unrealized:1})),{symbol:'BTCUSDT',direction:'LONG',origin:'weak',unrealized:-4}],mine={symbol:'ETHUSDT',direction:'LONG',origin:'manual',unrealized:2,avg:1,mark:1,size:1};
- const text=formatPositionsSummary([...own,mine],{layout:'stacked'});assert.match(text,/처진 알트 숏 10개 \+ BTC 롱<\/b> · 미실현 <b>\+\$6\.00/);assert.match(text,/ETH/);assert.doesNotMatch(text,/C098/);
+ const text=formatPositionsSummary([...own,mine],{layout:'stacked'});assert.match(text,/처진 알트 숏 10개 \+ BTC 롱<\/b>\n미실현 <b>\+\$6\.00/);assert.match(text,/ETH/);for(const c of top10)assert.match(text,new RegExp(`<b>${c}USDT 숏</b>  <b>\\+\\$1\\.00</b>`));assert.ok(text.indexOf('ETH')<text.indexOf('처진 알트'),'by hand first');
  const sent=[],a=new AccountAlerts({directory:tmp(),sendText:async t=>sent.push(t),sendSummaryText:async t=>sent.push(t)});
  a.store.positionSummaryAlerts=true;
  assert.equal((await a.checkPositionSummary({positions:own,venue:'GATEIO',layout:'stacked',now:T0})).reason,'WEAK_ONLY');assert.equal((await a.checkPositionSummary({positions:[...own,mine],venue:'GATEIO',layout:'stacked',now:T0})).sent,true);

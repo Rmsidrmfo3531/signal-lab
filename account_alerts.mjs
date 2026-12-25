@@ -281,7 +281,7 @@ function formatPositionsSummaryStacked(list,{dailyPnlUSD=null,dailySettling=fals
  const countSplit=manualCount>0?(scalpCount>0?` (단타 ${scalpCount} · 수동 ${manualCount})`:` (수동 ${manualCount})`):'';
  const lines=[`💼 <b>${who}포지션 ${sorted.length}개</b>${countSplit}`];
  // 급락 그물 can hold dozens at once: one line for all of them, the page lists each.
- const nets=sorted.filter(p=>p?.origin==='net'),weaks=sorted.filter(p=>p?.origin==='weak'),shorts=weaks.filter(p=>p.direction==='SHORT').length;
+ const nets=sorted.filter(p=>p?.origin==='net'),weaks=sorted.filter(p=>p?.origin==='weak');
  if(hasTotal)lines.push(`미실현 <b>${fmtSigned(totalVal)}</b>`);
  if(dayVal!=null){
   lines.push(`오늘 실현 <b>${fmtSigned(dayVal)}</b>${note}`);
@@ -299,12 +299,51 @@ function formatPositionsSummaryStacked(list,{dailyPnlUSD=null,dailySettling=fals
   lines.push(parts.length?`총 증거금 <b>${escHtml(usd(totalMargin))}</b> (${parts.join(' · ')})`:`총 증거금 <b>${escHtml(usd(totalMargin))}</b>`);
  }
  if(nets.length)lines.push('',`🕸 <b>급락 그물 ${nets.length}개</b> · 미실현 <b>${fmtSigned(nets.reduce((s,p)=>s+(Number(p.unrealized)||0),0))}</b>`);
- if(weaks.length)lines.push('',`📉 <b>처진 알트 숏 ${shorts}개${weaks.length>shorts?' + BTC 롱':''}</b> · 미실현 <b>${fmtSigned(weaks.reduce((s,p)=>s+(Number(p.unrealized)||0),0))}</b>`);
  // show: at most that many one by one, those with the most won or lost so far (a message has a longest length); the totals above are of all.
  const each=sorted.filter(p=>p?.origin!=='net'&&p?.origin!=='weak'),big=p=>Math.abs(Number(p?.unrealized)||0),few=each.length>show?new Set([...each].sort((a,b)=>big(b)-big(a)).slice(0,show)):null;
  for(const p of each)if(!few||few.has(p))lines.push('',formatPositionCellStacked(p,now));
  if(few)lines.push('',`외 ${each.length-few.size}개는 화면에서 볼 수 있습니다`);
- return lines.join('\n');
+ if(!weaks.length)return lines.join('\n');
+ // Last, so the positions looked after by hand stay on top. Too long for one message: its one line, as before.
+ const full=[...lines,'',...weakSummaryLines(weaks)].join('\n');
+ return full.length<=TELEGRAM_TEXT_MAX?full:[...lines,'',`${weakSummaryHead(weaks)} · ${weakPnlText(weaks)}`,'종목별 내용은 화면에서 볼 수 있습니다'].join('\n');
+}
+
+// 처진 알트 숏 and its BTC long, coin by coin (Sung 2026-12-25 17:16 KST "처진 알트와 비트코인도 동일하게 정보를 알려주도록 해줘", 17:17
+// "증거금이 동일한 종목들은 묶어서 통일되도록 해도 좋아, 목록을 보기 쉽게 해줬으면 해"): coins with the same margin (within 3 %: each is a whole
+// number of contracts) stand under one margin line, one without a like has its own, BTC is last and says what it is, so it is not
+// taken for a BTC long opened by hand.
+const TELEGRAM_TEXT_MAX=4096,SAME_MARGIN=1.03;
+const weakPnlText=list=>`미실현 <b>${list.some(p=>p?.unrealized!=null&&Number.isFinite(Number(p.unrealized)))?money(list.reduce((s,p)=>s+(Number(p?.unrealized)||0),0)):'—'}</b>`;
+function weakSummaryHead(weaks){
+ const shorts=weaks.filter(p=>p.direction==='SHORT').length;
+ return `📉 <b>처진 알트 숏 ${shorts}개${weaks.length>shorts?' + BTC 롱':''}</b>`;
+}
+function weakCoinText(p){
+ const r=positionRowParts(p),pnl=r.u!=null?`  <b>${escHtml(tabMinus(r.pnl))}</b>${r.roe?` (${escHtml(tabMinus(r.roe))})`:''}`:'';
+ const mark=r.mark?`현재 ${r.mark}`:'',entry=r.entry?`진입 ${r.entry}`:'',one=[mark,entry].filter(Boolean).join(' · ');
+ // Wider than a phone's line: two lines, so no price is broken in the middle.
+ return [`${r.dot} <b>${escHtml(r.sym||'—')}${r.side?` ${r.side}`:''}</b>${pnl}`,...(one.length>32?[mark,entry]:[one]).filter(Boolean).map(escHtml)].join('\n');
+}
+function weakSummaryLines(weaks){
+ const margins=weaks.map(posMarginOf).filter(v=>v!=null),margin=margins.reduce((a,b)=>a+b,0);
+ const lines=[weakSummaryHead(weaks),`${weakPnlText(weaks)}${margins.length?` · 증거금 <b>${escHtml(usd(margin))}</b>`:''}`];
+ const groups=[];
+ for(const p of weaks.filter(p=>p.direction==='SHORT').map(p=>({p,m:posMarginOf(p)})).sort((a,b)=>(b.m??0)-(a.m??0))){
+  const g=groups.at(-1);
+  if(g&&p.m!=null&&g[0].m!=null&&g[0].m<=p.m*SAME_MARGIN)g.push(p);else groups.push([p]);
+ }
+ // The largest group first; inside one the order the caller gave (most won first).
+ for(const g of groups.sort((a,b)=>b.length-a.length)){
+  if(g.length===1){const [{p,m}]=g;lines.push('',weakCoinText(p),...(m!=null?[`증거금 <b>${escHtml(usd(m))}</b>`]:[]));continue}
+  const lo=usd(g.at(-1).m),hi=usd(g[0].m);
+  lines.push('',`▪️ 증거금 각 <b>${escHtml(lo===hi?lo:`${lo}~${hi}`)}</b> (${g.length}개)`,...weaks.filter(p=>g.some(x=>x.p===p)).map(weakCoinText));
+ }
+ for(const p of weaks.filter(p=>p.direction!=='SHORT')){
+  const m=posMarginOf(p);
+  lines.push('',weakCoinText(p),...(m!=null?[`증거금 <b>${escHtml(usd(m))}</b>`]:[]),'📉 <b>처진 알트 숏의 짝</b> (자동 매매)');
+ }
+ return lines;
 }
 
 function parseTierList(raw,lo,hi,field){

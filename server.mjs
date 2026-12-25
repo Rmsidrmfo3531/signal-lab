@@ -60,7 +60,7 @@ import {paperTelegramText} from './paper_telegram.mjs';
 import {tagOrigins} from './venue_positions.mjs';
 import {AccountAlerts} from './account_alerts.mjs';
 import {gateFlatTrades} from './gate_flat_alert.mjs';
-import {gatePositionRows,tagGateOrigins,gateSummaryFigures,gateTickerMarks} from './gate_position_actions.mjs';
+import {gatePositionRows,tagGateOrigins,gateSummaryFigures,gateTickerMarks,splitWeakShare} from './gate_position_actions.mjs';
 import {GateTickerStream,gateTickerStreamEnabled,summaryMarks} from './gate_ticker_stream.mjs';
 import {GateKlineStream,gateKlineStreamEnabled,GATE_KLINE_STREAM_DEFAULTS} from './gate_kline_stream.mjs';
 import {GateManualSwitch,gateTickerRows,lookupGateTradeSymbol,listGateOrdersForPanel,executeGateManualOrder,cancelGateOrder,gateManualMaxMarginUSD} from './gate_manual_trade.mjs';
@@ -830,6 +830,13 @@ function haltAllTrading(reason='MANUAL'){
   try{const c=gateLive?.lastPositions?.();if(c?.rows&&Number.isFinite(c.at)&&c.at>(Number(value?.readAt)||0))return {...value,rows:c.rows,readAt:c.at}}catch{}
   return value;
  };
+ // BTC held by hand on top of the BTC long of 처진 알트 숏 (one position at Gate.io): two rows in the message (Sung 2026-12-25 17:16 KST).
+ const gateSummaryShown=rows=>{
+  try{
+   if(!gateWeakLive||!rows.some(p=>p?.origin==='manual'&&gateWeakLive.uses(p.symbol,p.direction)))return rows;
+   const w=gateWeakLive.status();return splitWeakShare(rows,[...w.positions,w.hedge]);
+  }catch(e){console.warn('[ALERTS] gate summary share',e?.message);return rows}
+ };
  const gateSummaryJob={
   // Figures as the Gate.io app shows them (user 2026-12-12 "서로 안맞는데 너무?"): ROI on the margin Gate.io states
   // (gateSummaryFigures), unrealized profit from the mark price at the moment of the send (gateSummaryAt).
@@ -849,7 +856,7 @@ function haltAllTrading(reason='MANUAL'){
     const positions=gateSummaryAt(value,{at,source});
     flatPositions=positions;
     const daily=gateDailyPnl?.status();
-    await accountAlerts.checkPositionSummary({positions,dailyByDay:daily?.byDay??null,dailySettling:daily?.settling===true,now:at,venue:'GATEIO',layout:'stacked'});
+    await accountAlerts.checkPositionSummary({positions:gateSummaryShown(positions),dailyByDay:daily?.byDay??null,dailySettling:daily?.settling===true,now:at,venue:'GATEIO',layout:'stacked'});
    }catch(e){console.warn('[ALERTS] gate summary',e.message)}
    // 포지션 모두 종료 (user 2026-12-18 19:16 "진행"): value only ever comes from a successful position read (prepare throws on a
    // failed one and runOnTheMinute then sends nothing, or the last good list of the last 30 s), so an empty list here is a
