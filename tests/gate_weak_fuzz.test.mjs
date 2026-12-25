@@ -123,7 +123,7 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
  const byThen=()=>{for(let i;(i=soon.findIndex(o=>o.at<=clock.now))>=0;){const [o]=soon.splice(i,1);handOpen(o.c,-1,down.name==='trigger'&&clock.now<down.until?Math.max(1,o.n-7):o.n)}};
  const walk=k=>{for(const c of mark.keys())if(rnd()<.3)mark.set(c,mark.get(c)*(1+(rnd()-.5)*.012*Math.sqrt(Math.min(1,k))*(c===BTC?.1:1)));if(rnd()<.0012*k){const c=pick([...own.keys()].filter(k=>k.endsWith('|-1')&&own.get(k)>0));if(c){const n=c.split('|')[0],m=mark.get(n);mark.set(n,m*1.25);
   // What was closed by hand is booked at the price of the moment it is noticed: here that is after the jump.
-  for(const x of cuts)if(x.c===n&&!r?.state.events.some(e=>e.type==='CLOSED_BY_HAND'&&e.at>=x.at&&e.symbol===n.replace('_','')))lag+=worth(n,x.n,m*.25)}}fire()};
+  for(const x of cuts)if(x.c===n&&clock.now-x.at<900_000&&!(x.done||=!!r?.state.events.some(e=>e.type==='CLOSED_BY_HAND'&&e.at>=x.at&&e.symbol===n.replace('_',''))))lag+=worth(n,x.n,m*.25)}}fire()};
  const said=[],start=()=>{const ep=epoch;alive=ep;return new GateWeakLive({directory:dir,trade:make(ep),contracts:async()=>contracts,klines,income:async()=>[],now:()=>clock.now,available:()=>!updating,sleep:async ms=>{clock.now+=ms;if(!calm)walk(ms/20000);byThen();await arrive()},notify:t=>said.push(t),
   tickers:async()=>{if(!calm&&rnd()<trouble*.3)throw http('NETWORK_UNREACHABLE','x');return [...mark].map(([c,m])=>({contract:c,mark_price:String(m),volume_24h_quote:'6e6'}))}})};
  r=start();await r.arm({scale:1,confirm:'GATE_WEAK_ARM'});calm=false;let restarts=0;

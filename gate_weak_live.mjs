@@ -727,7 +727,12 @@ export class GateWeakLive{
   let res,now=sides;
   for(let i=0;;i++)try{res=[].concat(await this.trade.setDualCrossLeverage(contract,lev));break}
   catch(e){
-   if(throttled(e)&&i<3){await this.sleep(1000*(i+1));now=await this.#sides(contract);if(now.LONG||now.SHORT)return true;continue}
+   if(throttled(e)&&i<3){
+    await this.sleep(1000*(i+1));now=await this.#sides(contract);if(!(now.LONG||now.SHORT))continue;
+    // Somebody went into it meanwhile. A coin to be sold is his; BTC is bought beside his short, but never on isolated margin.
+    if(!same&&!this.#crossOf(now.rows))throw err('WEAK_MARGIN_MODE',`${contract.replace('_USDT','')}에 다른 포지션이 있어 교차 마진으로 바꿀 수 없습니다`);
+    return true;
+   }
    // The amount does not depend on it: a coin that is on cross margin of five times or more all the same is sold as it is. Without an answer
    // it is read again first, which also shows that calls get through.
    if(!refused(e))now=await this.#sides(contract);

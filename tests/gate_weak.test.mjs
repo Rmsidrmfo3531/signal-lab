@@ -260,6 +260,15 @@ test('margin: too many requests: asked again after a pause, and only then sold a
  const z=venue(),q=runner(z);z.levOf=v.levOf;z.failLev=many;z.onSleep=()=>{if(levs(z).length)z.pos.set(C(98)+'_USDT|-1',7)};
  await start(q);assert.equal(levs(z).length,1);assert.equal(z.pos.get(C(98)+'_USDT|-1'),7);assert.deepEqual(q.r.status().look.skipped,[{symbol:C(98)+'USDT',reason:'OTHER_POSITION'}]);assert.ok(!opens(z).some(o=>o.contract===C(98)+'_USDT'));
 });
+test('margin: BTC is never bought on isolated margin, also when a short by hand appears while Gate wants a pause',async()=>{
+ const many=()=>Object.assign(Error('TOO_MANY_REQUESTS'),{code:'HTTP_429'}),v=venue(),x=runner(v),two=v.trade.dualPositions;let iso=true;
+ v.trade.dualPositions=async c=>(await two(c)).map(r=>c==='BTC_USDT'&&iso&&shorts(v).filter(k=>k!=='BTC').length===10?{...r,leverage:'20',cross_leverage_limit:'0'}:r);
+ v.failLev=c=>c==='BTC_USDT'?many():null;v.onSleep=()=>{if(levs(v).includes('lev BTC_USDT 10'))v.pos.set('BTC_USDT|-1',3)};
+ await x.r.arm({scale:1,confirm:'GATE_WEAK_ARM'});assert.equal(await go(x,T0+L),false);assert.equal(x.r.lastError,'WEAK_MARGIN_MODE');assert.equal(btc(v),0);assert.equal(levs(v).length,1);
+ assert.ok(!v.sent.some(o=>o.contract==='BTC_USDT'));assert.equal(v.pos.get('BTC_USDT|-1'),3);
+ // On cross margin again it goes on, beside the short by hand.
+ iso=false;v.onSleep=null;for(let i=0;i<20&&!btc(v);i++)await wait(x,1);assert.ok(btc(v)>0);assert.equal(v.pos.get('BTC_USDT|-1'),3);
+});
 test('margin: somebody goes into the coin while its leverage is changed: the coin is his, and so is BTC',async()=>{
  const v=venue(),x=runner(v);v.levOf=c=>c===C(98)+'_USDT'?cross(20):null;v.failLev=c=>{v.pos.set(c+'|1',5);return null};
  await start(x);assert.deepEqual(shorts(v),[C(88),...top10.filter(c=>c!==C(98))]);assert.equal(v.pos.get(C(98)+'_USDT|1'),5);assert.ok(!opens(v).some(o=>o.contract===C(98)+'_USDT'));
