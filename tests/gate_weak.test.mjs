@@ -53,7 +53,7 @@ test('plan: the largest 100 by turnover, weakest first, BTC never sold, held coi
 // ---- the real account ----------------------------------------------------------------
 const C=i=>'C'+String(i).padStart(3,'0'),L=WEAK_LOOK_AFTER+5000;
 function venue({mode='dual',coins=120}={}){
- const v={orders:new Map(),pos:new Map(),triggers:new Map(),sent:[],log:[],id:1,mark:new Map(),equity:6000,available:6000,foreign:[],tape:[],drop:new Map(),btc:null,lag:0,income:[]};
+ const v={orders:new Map(),pos:new Map(),triggers:new Map(),set:new Map(),sent:[],log:[],id:1,mark:new Map(),equity:6000,available:6000,foreign:[],tape:[],drop:new Map(),btc:null,lag:0,income:[]};
  for(let i=0;i<coins;i++)v.drop.set(C(i),i*.1);
  const http=(code,message)=>Object.assign(Error(message),{code}),key=(c,s)=>c+(s>0?'|1':'|-1');
  v.markOf=c=>v.mark.get(c)??(c==='BTC_USDT'?50000:100-(v.drop.get(c.replace('_USDT',''))??0));
@@ -63,7 +63,7 @@ function venue({mode='dual',coins=120}={}){
   v.orders.set(o.id,o);v.pos.set(key(c,-1),have-n);v.filled(o,n,o.fill,'api');Object.assign(t,{status:'finished',finish_as:'succeeded',trade_id:o.id,finish_time:(v.clock?.now??0)/1000})};
  v.filled=(o,n,price,text=o.text)=>{if(n>0)v.tape.unshift({contract:o.contract,size:Math.sign(o.size)*n,price:String(price),text,order_id:o.id,create_time:(v.clock?.now??0)/1000})};
  v.move=(c,price)=>{v.mark.set(c,price);if(!v.deaf)for(const t of v.triggers.values())if(t.status==='open'&&t.initial.contract===c&&price>=Number(t.trigger.price))fire(t)};
- const lev=c=>v.levOf?.(c)??{leverage:'0',cross_leverage_limit:'10'};
+ const lev=c=>v.set.get(c)??v.levOf?.(c)??{leverage:'0',cross_leverage_limit:'10'};
  v.trade={
   account:async()=>({total:String(v.equity),available:String(v.available),position_mode:mode,in_dual_mode:mode==='dual'}),
   positions:async()=>v.stale??list(),
@@ -73,7 +73,7 @@ function venue({mode='dual',coins=120}={}){
   openTriggers:async c=>[...v.triggers.values()].filter(t=>t.status==='open'&&(!c||t.initial.contract===c)),
   finishedTriggers:async c=>[...v.triggers.values()].filter(t=>t.status==='finished'&&t.initial.contract===c),
   myTrades:async q=>v.tape.filter(t=>t.contract===q.contract).slice(Number(q.offset)||0,(Number(q.offset)||0)+(Number(q.limit)||100)),
-  setDualCrossLeverage:async(c,l)=>{v.log.push('lev '+c+' '+l);return [{leverage:'0',cross_leverage_limit:String(l)},{leverage:'0',cross_leverage_limit:String(l)}]},
+  setDualCrossLeverage:async(c,l)=>{v.log.push('lev '+c+' '+l);const e=v.failLev?.(c,l);if(e)throw e;const row={leverage:'0',cross_leverage_limit:String(l)};v.set.set(c,row);return [row,row]},
   placeOrder:async(b,{beforeSend}={})=>{
    const stop=beforeSend?.();if(stop)throw Object.assign(Error(stop),{code:'ENTRY_NOT_SENT'});
    if(v.gone)throw http('NETWORK_UNREACHABLE','the process is dead');
@@ -99,7 +99,7 @@ function venue({mode='dual',coins=120}={}){
 function runner(v,{dir=null,clock={now:T0-60_000},held=new Set(),said=[],drainOnly=false,available=()=>true}={}){
  v.clock=clock;
  const names=[...v.drop.keys()].map(x=>x+'USDT').concat('BTCUSDT');
- const contracts=new Map(names.map(s=>[s,{symbol:s,tradable:!v.dead?.has(s),tradfi:v.stock?.has(s)??false,contractSizeBase:s==='BTCUSDT'?'0.0001':'0.01',contractStep:v.fraction?.has(s)?'0.1':'1',minContracts:v.fraction?.has(s)?.1:1,tickSize:s==='BTCUSDT'?'0.1':'0.01',raw:{leverage_max:'50'}}]));
+ const contracts=new Map(names.map(s=>[s,{symbol:s,tradable:!v.dead?.has(s),tradfi:v.stock?.has(s)??false,contractSizeBase:s==='BTCUSDT'?'0.0001':'0.01',contractStep:v.fraction?.has(s)?'0.1':'1',minContracts:v.fraction?.has(s)?.1:1,tickSize:s==='BTCUSDT'?'0.1':'0.01',raw:{leverage_max:v.levMax?.[s]??'50'}}]));
  const r=new GateWeakLive({directory:dir,trade:v.trade,contracts:async()=>contracts,held:()=>held,notify:t=>said.push(t),now:()=>clock.now,sleep:async ms=>{clock.now+=ms;v.onSleep?.()},drainOnly,available,income:async(a,b)=>v.income.filter(x=>x.time>=a&&x.time<=b),funding:async s=>v.rates?.[s]??[],
   tickers:async()=>names.map(s=>{const c=s.replace(/USDT$/,'_USDT');return {contract:c,mark_price:String(v.markOf(c)),volume_24h_quote:s==='BTCUSDT'?'9e9':String(6e6)}}),
   klines:async(s,n)=>{v.reads=(v.reads??0)+1;if(v.dark?.has(s))throw Error('down');const bar=Math.floor(clock.now/BAR)*BAR;return s==='BTCUSDT'?(v.btc??btcRows)(bar):sliding(bar,v.drop.get(s.replace('USDT','')),2e6-Number(s.slice(1,4))*1e3)}});
@@ -212,9 +212,84 @@ test('coins with anything else on them are passed over; the other runner gets ti
  assert.equal(v.pos.get(C(97)+'_USDT|1'),3,'never touched');assert.equal(v.triggers.get('900').status,'open');
  assert.equal(x.r.holds(C(84)+'USDT'),false,'what was not taken is free again');
 });
-test('margin: cross at ten times where a coin has something else, kept where it is five or more, never under a position',async()=>{
- const v=venue(),x=runner(v);v.levOf=c=>c===C(98)+'_USDT'?{leverage:'20',cross_leverage_limit:'0'}:c===C(97)+'_USDT'?{leverage:'0',cross_leverage_limit:'3'}:{leverage:'0',cross_leverage_limit:'20'};
- await start(x);assert.deepEqual(v.log,['lev C098_USDT 10','lev C097_USDT 10']);
+const cross=n=>({leverage:'0',cross_leverage_limit:String(n)}),levs=v=>v.log.filter(t=>t.startsWith('lev '));
+test('margin: every coin it sells stands at ten times on both sides, whatever it had; BTC keeps what it has',async()=>{
+ const had={[C(98)]:{leverage:'20',cross_leverage_limit:'0'},[C(97)]:cross(3),[C(96)]:cross(5),[C(95)]:cross(7),[C(94)]:cross(20),[C(93)]:cross(50)};
+ const v=venue(),x=runner(v);v.levOf=c=>had[c.replace('_USDT','')]??(c==='BTC_USDT'?cross(75):null);
+ await start(x);assert.deepEqual(shorts(v),top10);
+ assert.deepEqual(levs(v),[98,97,96,95,94,93].map(i=>`lev ${C(i)}_USDT 10`),'one call for each coin that stood elsewhere, none for the four at ten, none for BTC');
+ // The amounts are those of coins that stood at ten times all along.
+ const w=venue(),y=runner(w);await start(y);assert.deepEqual(levs(w),[]);assert.deepEqual([...v.pos],[...w.pos]);assert.deepEqual(v.sent.map(o=>[o.contract,o.size]),w.sent.map(o=>[o.contract,o.size]));
+ // Nothing is told again, neither at the next looks nor for what it holds.
+ const n=v.log.length;await wait(x,60);await go(x,T0+6*BAR+L);assert.equal(v.log.length,n);
+});
+test('margin: a coin that allows less than ten times has its own most, told once; one side elsewhere counts as both',async()=>{
+ const v=venue(),two=v.trade.dualPositions;v.levMax={[C(98)+'USDT']:'8',[C(97)+'USDT']:'8'};v.levOf=c=>c===C(97)+'_USDT'?cross(8):null;const x=runner(v);
+ v.trade.dualPositions=async c=>(await two(c)).map(r=>c===C(96)+'_USDT'&&!v.set.has(c)&&r.mode==='dual_long'?{...r,...cross(25)}:r);
+ await start(x);assert.deepEqual(shorts(v),top10);assert.deepEqual(levs(v),[`lev ${C(98)}_USDT 8`,`lev ${C(96)}_USDT 10`]);
+});
+test('margin: a leverage that Gate does not change is no reason to leave a coin out that is on cross margin; an isolated one is left out',async()=>{
+ const no=(c,label='RISK_LIMIT_EXCEEDED')=>Object.assign(Error(`Gate.io HTTP 400 ${label} ${c}`),{code:'HTTP_400',httpStatus:400});
+ const v=venue(),x=runner(v);v.levOf=c=>c===C(98)+'_USDT'?cross(20):c===C(97)+'_USDT'?{leverage:'20',cross_leverage_limit:'0'}:null;v.failLev=c=>no(c);
+ await start(x);assert.deepEqual(shorts(v),[C(88),...top10.filter(c=>c!==C(97))].sort(),'the isolated one is passed over, the next weakest takes its place');
+ assert.deepEqual(x.r.status().look.skipped,[{symbol:C(97)+'USDT',reason:'RISK_LIMIT_EXCEEDED'}]);
+ assert.deepEqual(x.r.state.events.filter(e=>e.type==='LEVERAGE_KEPT').map(e=>[e.symbol,e.leverage,e.reason]),[[C(98)+'USDT',20,'RISK_LIMIT_EXCEEDED']]);
+ assert.equal(x.said.filter(t=>t.includes(`있던 배율로 잡음: ${C(98)} 20배`)).length,1,'told with the look');assert.ok(!x.said.some(t=>t.includes(`${C(97)} 20배`)));
+});
+test('margin: no answer to the leverage: what the coin has now is read again, and only an isolated one waits for the next try',async()=>{
+ const gone=()=>Object.assign(Error('timeout'),{code:'NETWORK_UNREACHABLE'}),v=venue(),x=runner(v),B=C(97)+'_USDT';
+ v.levOf=c=>c===C(98)+'_USDT'?cross(20):c===B?cross(7):null;
+ // The first call never got there; the second was carried out and only its answer was lost.
+ v.failLev=(c,l)=>{if(c===B)v.set.set(c,cross(l));return gone()};
+ await start(x);assert.deepEqual(shorts(v),top10);assert.deepEqual(levs(v),[`lev ${C(98)}_USDT 10`,`lev ${B} 10`]);
+ assert.deepEqual(x.r.state.events.filter(e=>e.type==='LEVERAGE_KEPT').map(e=>[e.symbol,e.leverage,e.reason]),[[C(98)+'USDT',20,'NETWORK_UNREACHABLE']]);
+ const w=venue(),y=runner(w);w.levOf=c=>c===C(98)+'_USDT'?{leverage:'20',cross_leverage_limit:'0'}:null;let n=0;w.failLev=()=>n++<2?gone():null;
+ await y.r.arm({scale:1,confirm:'GATE_WEAK_ARM'});assert.equal(await go(y,T0+L),false);assert.equal(y.r.lastError,'NETWORK_UNREACHABLE');assert.deepEqual(shorts(w),[]);
+ for(let i=0;i<60&&shorts(w).length<10;i++)await wait(y,1);
+ assert.deepEqual(shorts(w),top10);assert.equal(levs(w).length,3);assert.equal(opens(w).length,10,'each coin sold once');
+ // Somebody opened something there while the answer was waited for: the coin is his.
+ const z=venue(),q=runner(z);z.levOf=c=>c===C(98)+'_USDT'?cross(20):null;z.failLev=c=>{z.pos.set(c+'|1',5);return gone()};
+ await q.r.arm({scale:1,confirm:'GATE_WEAK_ARM'});await go(q,T0+L);for(let i=0;i<60&&shorts(z).length<10;i++)await wait(q,1);
+ assert.deepEqual(shorts(z),[C(88),...top10.filter(c=>c!==C(98))]);assert.equal(z.pos.get(C(98)+'_USDT|1'),5);assert.equal(levs(z).length,1);
+});
+test('margin: too many requests: asked again after a pause, and only then sold at what it has',async()=>{
+ const many=()=>Object.assign(Error('TOO_MANY_REQUESTS'),{code:'HTTP_429'}),v=venue(),x=runner(v);v.levOf=c=>c===C(98)+'_USDT'?cross(20):null;let n=0;v.failLev=()=>n++<2?many():null;
+ await start(x);assert.deepEqual(shorts(v),top10);assert.equal(levs(v).length,3);assert.deepEqual(v.set.get(C(98)+'_USDT'),cross(10));assert.ok(!x.r.state.events.some(e=>e.type==='LEVERAGE_KEPT'));
+ const w=venue(),y=runner(w);w.levOf=v.levOf;w.failLev=many;await start(y);assert.deepEqual(shorts(w),top10);assert.equal(levs(w).length,4);assert.equal(y.r.state.events.filter(e=>e.type==='LEVERAGE_KEPT').length,1);
+ // Somebody goes into the coin during the pause: it is not asked again.
+ const z=venue(),q=runner(z);z.levOf=v.levOf;z.failLev=many;z.onSleep=()=>{if(levs(z).length)z.pos.set(C(98)+'_USDT|-1',7)};
+ await start(q);assert.equal(levs(z).length,1);assert.equal(z.pos.get(C(98)+'_USDT|-1'),7);assert.deepEqual(q.r.status().look.skipped,[{symbol:C(98)+'USDT',reason:'OTHER_POSITION'}]);assert.ok(!opens(z).some(o=>o.contract===C(98)+'_USDT'));
+});
+test('margin: BTC is never bought on isolated margin, also when a short by hand appears while Gate wants a pause',async()=>{
+ const many=()=>Object.assign(Error('TOO_MANY_REQUESTS'),{code:'HTTP_429'}),v=venue(),x=runner(v),two=v.trade.dualPositions;let iso=true;
+ v.trade.dualPositions=async c=>(await two(c)).map(r=>c==='BTC_USDT'&&iso&&shorts(v).filter(k=>k!=='BTC').length===10?{...r,leverage:'20',cross_leverage_limit:'0'}:r);
+ v.failLev=c=>c==='BTC_USDT'?many():null;v.onSleep=()=>{if(levs(v).includes('lev BTC_USDT 10'))v.pos.set('BTC_USDT|-1',3)};
+ await x.r.arm({scale:1,confirm:'GATE_WEAK_ARM'});assert.equal(await go(x,T0+L),false);assert.equal(x.r.lastError,'WEAK_MARGIN_MODE');assert.equal(btc(v),0);assert.equal(levs(v).length,1);
+ assert.ok(!v.sent.some(o=>o.contract==='BTC_USDT'));assert.equal(v.pos.get('BTC_USDT|-1'),3);
+ // On cross margin again it goes on, beside the short by hand.
+ iso=false;v.onSleep=null;for(let i=0;i<20&&!btc(v);i++)await wait(x,1);assert.ok(btc(v)>0);assert.equal(v.pos.get('BTC_USDT|-1'),3);
+});
+test('margin: somebody goes into the coin while its leverage is changed: the coin is his, and so is BTC',async()=>{
+ const v=venue(),x=runner(v);v.levOf=c=>c===C(98)+'_USDT'?cross(20):null;v.failLev=c=>{v.pos.set(c+'|1',5);return null};
+ await start(x);assert.deepEqual(shorts(v),[C(88),...top10.filter(c=>c!==C(98))]);assert.equal(v.pos.get(C(98)+'_USDT|1'),5);assert.ok(!opens(v).some(o=>o.contract===C(98)+'_USDT'));
+ assert.deepEqual(x.r.status().look.skipped,[{symbol:C(98)+'USDT',reason:'OTHER_POSITION'}]);
+ // BTC stood on isolated margin again when its side was to be bought
+ const w=venue(),y=runner(w);let n=0;const two=w.trade.dualPositions;
+ w.trade.dualPositions=async c=>(await two(c)).map(r=>c==='BTC_USDT'&&!w.set.has(c)&&shorts(w).length===10?{...r,leverage:'20',cross_leverage_limit:'0'}:r);
+ w.failLev=c=>{if(c==='BTC_USDT'&&!n++)w.pos.set('BTC_USDT|1',9);return null};
+ await y.r.arm({scale:1,confirm:'GATE_WEAK_ARM'});assert.equal(await go(y,T0+L),false);assert.equal(y.r.lastError,'WEAK_BTC_TAKEN');assert.equal(n,1);assert.equal(btc(w),9,'none of its own was put to it');
+});
+test('margin: a coin Gate does not know but has in its list of positions is not touched; one that never had anything is set',async()=>{
+ const none=()=>Object.assign(Error('POSITION_NOT_FOUND'),{code:'HTTP_400'}),v=venue(),x=runner(v),two=v.trade.dualPositions;
+ await x.r.arm({scale:1,confirm:'GATE_WEAK_ARM'});v.pos.set('BTC_USDT|-1',4);let dumb=true;
+ v.trade.dualPositions=async c=>{if(dumb&&c==='BTC_USDT'||c===C(98)+'_USDT'&&!v.set.has(c))throw none();return two(c)};
+ assert.equal(await go(x,T0+L),false);assert.equal(x.r.lastError,'GATE_POSITIONS_UNREADABLE');assert.deepEqual(levs(v),[]);assert.equal(v.sent.length,0);
+ dumb=false;for(let i=0;i<60&&shorts(v).length<11;i++)await wait(x,1);
+ assert.deepEqual(shorts(v).filter(c=>c!=='BTC'),top10);assert.deepEqual(levs(v),[`lev ${C(98)}_USDT 10`]);assert.equal(v.pos.get('BTC_USDT|-1'),4);
+});
+test('margin: never under a position: a coin somebody else holds keeps its leverage, and so does BTC with a short by hand',async()=>{
+ const v=venue(),x=runner(v);v.levOf=c=>c===C(98)+'_USDT'||c==='BTC_USDT'?cross(20):null;await x.r.arm({scale:1,confirm:'GATE_WEAK_ARM'});
+ v.pos.set(C(98)+'_USDT|1',7);v.pos.set('BTC_USDT|-1',3);assert.equal(await go(x,T0+L),true,x.r.lastError);assert.deepEqual(levs(v),[]);assert.equal(shorts(v).filter(c=>c!=='BTC').length,10);assert.ok(!shorts(v).includes(C(98)));
  // BTC on isolated margin under a short by hand (after it was turned on): no short without its other side
  const w=venue(),y=runner(w);await y.r.arm({scale:1,confirm:'GATE_WEAK_ARM'});w.pos.set('BTC_USDT|-1',3);w.levOf=c=>c==='BTC_USDT'?{leverage:'20',cross_leverage_limit:'0'}:{leverage:'0',cross_leverage_limit:'10'};
  assert.equal(await go(y,T0+L),false);assert.equal(w.sent.length,0);assert.equal(y.r.lastError,'WEAK_MARGIN_MODE');assert.equal(w.pos.get('BTC_USDT|-1'),3);
@@ -332,6 +407,73 @@ test('past its stop and Gate did not carry it out: closed from here, and while n
  // the stop cannot be read either: closed after three tries
  const q=venue(),m=runner(q);await start(m);const id=m.r.state.lanes.find(l=>l.contract===c).stopId,get=q.trade.getTrigger;q.trade.getTrigger=async i=>{if(String(i)===id)throw busy();return get(i)};
  q.deaf=true;q.move(c,125);await wait(m,8);assert.equal(q.pos.get(c+'|-1'),0);
+});
+test('closed for another reason just under its stop: with a short by hand beside it the stop goes first, and never buys that one back',async()=>{
+ // 2026-12-25, random faults: closed by the loss limit at 108.70 with the stop at 108.72 still standing; seven seconds later that bought back 322 by hand
+ const prep=async(near,{hand=400}={})=>{
+  const v=venue(),x=runner(v);await start(x);const coin=top10[9],c=coin+'_USDT',own=v.pos.get(c+'|-1'),stop=Number(x.r.state.lanes.find(l=>l.contract===c).stopPrice),calls=[];
+  if(hand)v.pos.set(c+'|-1',own+hand);v.mark.set(c,stop*near);await wait(x,3);
+  const cancel=v.trade.cancelTrigger,place=v.trade.placeOrder;
+  v.trade.cancelTrigger=async id=>{if(v.triggers.get(String(id))?.initial.contract===c)calls.push('cancel');return cancel(id)};
+  // The price goes through the stop right after its part was closed.
+  v.trade.placeOrder=async(b,o)=>{const r=await place(b,o);if(b.contract===c&&b.reduce_only){calls.push('close');v.move(c,stop*1.02)}return r};
+  return {v,x,c,coin,own,stop,calls,cancel,limit:()=>{x.r.state.realizedSinceArm=-x.r.status().limitUSD-20}};
+ };
+ for(const near of [.9999,.97]){
+  const t=await prep(near);t.limit();await wait(t.x,8);assert.deepEqual(t.calls.slice(0,2),['cancel','close'],`${near}`);
+  assert.equal(t.v.pos.get(t.c+'|-1'),400,'the one by hand stands');assert.equal(t.x.r.status().stop.reason,'LOSS_LIMIT');assert.deepEqual(shorts(t.v),[t.coin]);assert.equal(stops(t.v).length,0);
+ }
+ // The same when it leaves by its rank or everything is closed by hand from here.
+ const q=await prep(.98);q.v.drop.set(q.coin,0);q.v.mark.set(q.c,q.stop*.98);await go(q.x,T0+DAY+L);await wait(q.x,3);assert.deepEqual(q.calls.slice(0,2),['cancel','close']);assert.equal(q.v.pos.get(q.c+'|-1'),400);assert.equal(q.x.r.state.closed.find(t=>t.symbol===q.coin+'USDT').reason,'RANK');
+ const f=await prep(.98);await f.x.r.flatten({confirm:'GATE_WEAK_FLATTEN'});await wait(f.x,6);assert.equal(f.v.pos.get(f.c+'|-1'),400);
+ // Alone in the position, or far from its stop: the stop stands until the short is closed, as before.
+ for(const [near,o] of [[.98,{hand:0}],[.9,{}]]){const t=await prep(near,o);t.v.trade.placeOrder=(p=>async(b,o)=>{if(b.contract===t.c&&b.reduce_only)assert.equal(stops(t.v).filter(y=>y.initial.contract===t.c).length,1,'stands');return p(b,o)})(t.v.trade.placeOrder);t.v.deaf=true;t.limit();await wait(t.x,8);assert.equal(t.calls[0],'close');assert.equal(t.v.pos.get(t.c+'|-1'),o.hand===0?0:400)}
+ // Gate does not take the stop back: nothing is sent on top of it, he is told once, and it goes on when it can be taken back.
+ const n=await prep(.98);let no=true;const can=n.v.trade.cancelTrigger;n.v.trade.cancelTrigger=async id=>{if(no&&n.v.triggers.get(String(id))?.initial.contract===n.c)throw Object.assign(Error('busy'),{code:'HTTP_502'});return can(id)};
+ n.limit();await wait(n.x,30);assert.ok(!n.calls.includes('close'));assert.equal(n.v.pos.get(n.c+'|-1'),n.own+400);assert.equal(n.x.said.filter(t=>t.includes('정리하려는데 Gate가 손절 주문을 취소하지 않고')).length,1);
+ no=false;await wait(n.x,12);assert.equal(n.v.pos.get(n.c+'|-1'),400);assert.deepEqual(n.calls.slice(0,2),['cancel','close']);
+ // The close fails after its stop was taken down: that is laid again for its own size, once it is known that nothing was closed.
+ for(const [code,least] of [['HTTP_400',12],['HTTP_503',5]]){
+  const u=await prep(.96);let bad=true;const put=u.v.trade.placeOrder;u.v.trade.placeOrder=async(b,o)=>{if(bad&&b.contract===u.c&&b.reduce_only){u.calls.push('refused');throw Object.assign(Error('ORDER_REJECTED'),{code})}return put(b,o)};
+  u.v.drop.set(u.coin,0);u.v.mark.set(u.c,u.stop*.96);await go(u.x,T0+DAY+L);assert.deepEqual(u.calls.slice(0,2),['cancel','refused']);let back=0;
+  for(let i=0;i<20;i++){await wait(u.x,1);const of=stops(u.v).filter(t=>t.initial.contract===u.c);assert.ok(of.length<=1&&of.every(t=>t.initial.size===u.own));back+=of.length}
+  assert.ok(back>=least,`${code}: laid again between the tries, ${back} of 20`);bad=false;await wait(u.x,12);assert.equal(u.v.pos.get(u.c+'|-1'),400);assert.equal(stops(u.v).filter(t=>t.initial.contract===u.c).length,0);
+ }
+});
+test('a stop that goes off while it is taken down is counted, whatever Gate answers: the short by hand beside it stays whole',async()=>{
+ // review 2026-12-25: Gate may answer the cancel of a stop that has just gone off with that order instead of an error
+ for(const answer of ['the order','nothing','an error','still open'])for(const hand of [400,5000])for(const thin of [Infinity,300]){
+  const v=venue(),x=runner(v);await start(x);const coin=top10[9],c=coin+'_USDT',own=v.pos.get(c+'|-1'),stop=Number(x.r.state.lanes.find(l=>l.contract===c).stopPrice),cancel=v.trade.cancelTrigger;let hit=0;
+  v.pos.set(c+'|-1',own+hand);v.mark.set(c,stop*.99);await wait(x,3);
+  v.trade.cancelTrigger=async id=>{
+   const t=v.triggers.get(String(id));if(t?.initial.contract!==c||hit++)return cancel(id);
+   if(answer==='still open'){const r={...structuredClone(t),status:'open',finish_as:''};await cancel(id);return r}
+   v.stopThin=thin;v.move(c,stop*1.001);v.stopThin=undefined;v.mark.set(c,stop*.99);
+   if(answer==='an error')throw Object.assign(Error('AUTO_ORDER_NOT_FOUND'),{code:'HTTP_400'});
+   return answer==='nothing'?null:structuredClone(t);
+  };
+  x.r.state.realizedSinceArm=-x.r.status().limitUSD-20;await wait(x,12);const at=`${answer} ${hand} ${thin}`;
+  assert.equal(v.pos.get(c+'|-1'),hand,at);assert.deepEqual(shorts(v),[coin]);assert.equal(stops(v).length,0,at);
+  const bought=v.tape.filter(t=>t.contract===c&&t.size>0).reduce((q,t)=>q+t.size,0);assert.equal(bought,own,at+': its own once');
+  const done=x.r.state.closed.filter(t=>t.symbol===coin+'USDT');assert.equal(done.length,1,at);assert.equal(done[0].reason,answer==='still open'?'LOSS_LIMIT':'STOP',at);
+ }
+});
+test('a stop renewed beside a short by hand that goes off just then: nothing new is laid for what is closed',async()=>{
+ for(const thin of [Infinity,300]){
+  const v=venue(),x=runner(v);await start(x);const coin=top10[9],c=coin+'_USDT',own=v.pos.get(c+'|-1'),cancel=v.trade.cancelTrigger;let hit=0;v.pos.set(c+'|-1',own+400);await wait(x,3);
+  const id=x.r.state.lanes.find(l=>l.contract===c).stopId,t=v.triggers.get(id),stop=Number(t.trigger.price);t.trigger.expiration=86_400;t.create_time-=50_000;
+  v.trade.cancelTrigger=async i=>{if(String(i)!==id||hit++)return cancel(i);v.stopThin=thin;v.move(c,stop*1.001);v.stopThin=undefined;v.mark.set(c,stop*.9);return structuredClone(t)};
+  await wait(x,24);assert.equal(hit>0,true,'renewed');assert.equal(v.pos.get(c+'|-1'),400);assert.equal(stops(v).filter(q=>q.initial.contract===c).length,0);assert.equal(x.r.status().positions.length,9);assert.equal(x.r.state.closed.find(q=>q.symbol===coin+'USDT').reason,'STOP');
+ }
+});
+test('closed far from its stop beside a short by hand: the stop is taken down right after, in the same turn',async()=>{
+ const v=venue(),x=runner(v);await start(x);const coin=top10[9],c=coin+'_USDT',own=v.pos.get(c+'|-1'),stop=Number(x.r.state.lanes.find(l=>l.contract===c).stopPrice),calls=[],cancel=v.trade.cancelTrigger,place=v.trade.placeOrder;
+ v.pos.set(c+'|-1',own+400);v.mark.set(c,stop*.85);await wait(x,3);
+ v.trade.cancelTrigger=async id=>{const k=v.triggers.get(String(id))?.initial.contract;calls.push(['cancel',k,x.clock.now]);return cancel(id)};
+ v.trade.placeOrder=async(b,o)=>{const r=await place(b,o);if(b.reduce_only)calls.push(['close',b.contract,x.clock.now]);return r};
+ x.r.state.realizedSinceArm=-x.r.status().limitUSD-20;await wait(x,3);
+ const mine=calls.filter(q=>q[1]===c);assert.deepEqual(mine.map(q=>q[0]),['close','cancel']);assert.ok(mine[1][2]-mine[0][2]<1000,'at once');
+ assert.ok(calls.indexOf(mine[1])<calls.findLastIndex(q=>q[0]==='close'),'before the last of the others is closed');v.move(c,stop*1.05);assert.equal(v.pos.get(c+'|-1'),400);
 });
 test('past its stop, and Gate neither carries that out nor takes it back: with a short by hand beside it nothing is sent on top of it, however long',async()=>{
  // audit 2026-12-25: after three tries the close was sent with the stop still standing; the stop went off later and bought back the one by hand
