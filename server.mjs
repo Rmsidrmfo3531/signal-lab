@@ -9,6 +9,7 @@ import {createDailyPnl,createPositionCloseWatcher} from './daily_pnl.mjs';
 import {gateDailyRead,gateIncomeRows,gateDayBreakdown,GATE_CLOSE_EVENTS} from './gate_daily_pnl.mjs';
 import {createGateCapitalFlows,GATE_CAPITAL_FLOWS_SINCE,GATE_CAPITAL_FLOWS_VIEW_FROM} from './gate_capital_flows.mjs';
 import {GateManualLedger} from './gate_manual_ledger.mjs';
+import {GateManualFills,GATE_EXACT_SIZES,gateManualFillsEnabled} from './gate_manual_fills.mjs';
 import {buildBingxMarketList,REAL_CHART_INTERVALS} from './real_manual_trade.mjs';
 import {ScalpExecutor,scalpLiveExecConfig} from './scalp_executor.mjs';
 import {pauseGateForReview,GateScalpAdapter,scalpGateExecConfig,gateScalpFiles,gateLiveRunConfig} from './gateio_scalp_adapter.mjs';
@@ -422,7 +423,7 @@ const SCALP_GATE_EXEC=scalpGateExecConfig(process.env);
 const gateDayCache=new Map();
 let gateTickerStream=null,gateKlineStream=null,gateSummaryLast=null;
 let scalpGateExec=null,gateTrailing=null,gateLive=null,gateManual=null,gateDailyPnl=null,gateCloseWatch=null,gateManualLedger=null;
-let gateCapitalFlows=null;
+let gateCapitalFlows=null,gateManualFills=null;
 // 포지션 모두 종료 (user 2026-12-18 19:16 "진행"; 20:07 "4분으로 하고 적용이 안된 것 같은데?"): fed by every SUCCESSFUL Gate.io
 // position read (readGatePositions, ~every 5 s; a failed read throws there and never gets here) and by the :00 summary, so
 // a position that opens and closes between two :00 summaries is still seen and its close told. readAt orders the reads
@@ -656,6 +657,23 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
     // (Sung 2026-12-23 "매매에 관한 알림은 빠르게"). settle() runs one at a time on its own.
     if(gateManualLedger.hasPending()&&Date.now()-gateManualSettleAt>=15000){gateManualSettleAt=Date.now();void Promise.resolve().then(()=>gateManualLedger.settle()).catch(e=>console.warn('[GATE_MANUAL] settle',e?.message))}
    },5000).unref?.();
+   // Gate 수동 체결 알림 (gate_manual_fills.mjs, Sung 2026-12-25 "수동 매매를 진행하는데 체결 알림도 오게 해줘"): each order filled by hand,
+   // the Gate.io app and web included, to the trade Telegram ahead of other messages. Read-only; GATE_MANUAL_FILL_ALERTS=off.
+   if(gateManualFillsEnabled())try{
+    const read=(what,query={})=>gateTrade.request('GET','/futures/usdt/'+what,{query,headers:GATE_EXACT_SIZES});
+    const stopsOf=p=>[p?.stopOrderId,p?.hardStopOrderId,...(p?.stopIds||[])].filter(Boolean).map(id=>String(id).replace(/^tr:/,''));
+    gateManualFills=new GateManualFills({directory:storage.dir,now:()=>Date.now()+(venueQuotes.clients.GATEIO?.clockOffsetMs||0),
+     trades:query=>read('my_trades',query),order:id=>read('orders/'+encodeURIComponent(id)),triggers:contract=>gateTrade.finishedTriggers(contract),
+     positions:()=>read('positions'),multiplier:async symbol=>(await gateAdapter.contracts(symbol)).get(symbol)?.contractSizeBase,
+     auto:()=>{
+      const w=gateWeakLive?.status({recent:1}),n=gateNetLive?.status({recent:1}),open=scalpGateExec.store.open||[],counted=(gateWeakLive?.state.counted||[]).map(String);
+      return {held:[...[...(w?.positions||[]),w?.hedge].filter(Boolean).map(p=>({...p,label:'처진 알트 숏',stops:!p.hedge})),...(n?.positions||[]).map(p=>({...p,label:'급락 그물'})),
+        ...open.map(p=>({symbol:p.symbol,direction:p.direction,size:p.size,avg:p.avg,label:'단타',stops:true}))],
+       triggers:[...(gateWeakLive?.stopIds()||[]),...counted.filter(x=>!x.startsWith('o')),...open.flatMap(stopsOf)],orders:counted.filter(x=>x.startsWith('o')).map(x=>x.slice(1))};
+     },
+     send:async text=>persisted.notifySettings?.telegramLive===false?'off':sendTradeTelegram(text,TELEGRAM_PRIORITY.TRADE),log:(...a)=>console.warn(...a)});
+    setInterval(()=>{if(!shuttingDown)void gateManualFills.tick()},2000).unref?.();
+   }catch(e){console.warn('[MANUAL_FILLS] init',e?.message)}
   }
  }else{
   console.warn('[SCALP:GATE] GATEIO_API_KEY/GATEIO_API_SECRET missing — Gate.io scalp stays OFF');
@@ -2068,6 +2086,7 @@ async function uploadReport(force=false){
   report.newsTranslation={provider:NEWS_PROVIDER.providerId,translated:state.newsTranslation?.done??null,total:state.newsTranslation?.total??null};
   try{report.scalpGate=await gateScalpReport(gateExport?.summary??null)}catch(e){console.warn('[REPORTS] scalpGate',e.message)}
   if(gateCapitalFlows){try{const f=gateCapitalFlows.status({limit:30,after:SCALP_GATE_EXEC.historyResetAt??null});report.gateCapitalFlows={since:f.since,viewFrom:f.viewFrom,hidden:f.hidden,base:f.base,at:f.at,error:f.error,total:f.total,totals:f.totals,afterTotals:f.afterTotals??null,rows:f.rows}}catch(e){console.warn('[REPORTS] gateCapitalFlows',e.message)}}
+  report.gateManualFills=gateManualFills?.status()??{enabled:false};
   if(longBacktest)report.longBacktest=longBacktest.status();
   if(longStudy)report.longStudy=longStudy.status();
   if(gatePaper)report.gatePaper={...gatePaper.status(),scanner:paperScanStatus()};
