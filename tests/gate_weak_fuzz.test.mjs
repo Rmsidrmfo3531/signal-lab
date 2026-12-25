@@ -39,7 +39,7 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
   return out;
  };
  // Every coin starts at another leverage; Gate refuses to change that of some. It is never changed under a position, BTC's not at all.
- const stands=n=>({leverage:'0',cross_leverage_limit:String(n)}),lev=new Map([...mark.keys()].map((c,i)=>[c,c===BTC?stands(75):[stands(10),stands(5),stands(7),stands(20),stands(50),stands(3),{leverage:'20',cross_leverage_limit:'0'}][(i*7+seed)%7]])),fixed=c=>c!==BTC&&(Number(c.slice(1,4))+seed)%9===0,told=new Map(),unknown=new Set();
+ const stands=n=>({leverage:'0',cross_leverage_limit:String(n)}),lev=new Map([...mark.keys()].map((c,i)=>[c,c===BTC?stands(75):[stands(10),stands(5),stands(7),stands(20),stands(50),stands(3),{leverage:'20',cross_leverage_limit:'0'}][(i*7+seed)%7]])),fixed=c=>c!==BTC&&(Number(c.slice(1,4))+seed)%9===0,told=new Map(),unknown=new Set(),cuts=[];
  const rowOf=(c,s,t)=>({contract:c,size:s*seenAt(K(c,s),t),mode:s>0?'dual_long':'dual_short',mark_price:String(mark.get(c)),...lev.get(c)});
  const shape=o=>({id:o.id,contract:o.contract,size:o.size,left:o.left,text:o.text,status:'finished',finish_as:'ioc',fill_price:String(o.fill??0),tkfr:'0.0005',tif:o.tif??'ioc',is_reduce_only:o.reduce??true,create_time:o.made??0});
  const worth=(c,n,p)=>n*(c===BTC?.0001:.01)*p,pay=(c,signed,p)=>{const v=worth(c,signed,p);cash-=v+Math.abs(v)*.0005};
@@ -47,7 +47,7 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
  const reduce=(c,s,n,who)=>{
   const k=K(c,s),o=get(own,k),h=get(hand,k),m=mark.get(c);
   if(who==='own'){if(n>o+1e-9)wrong(`${c} ${s>0?'LONG':'SHORT'}: closed ${n} with ${o} of its own (${h} by hand)`);put(own,k,Math.max(0,o-n));if(n>o)put(hand,k,h-(n-o))}
-  else{const mine=n-Math.min(h,n);put(hand,k,h-(n-mine));put(own,k,o-mine);if(mine>0){pay(c,-s*mine,m);byHand+=worth(c,mine,m)}}
+  else{const mine=n-Math.min(h,n);put(hand,k,h-(n-mine));put(own,k,o-mine);if(mine>0){pay(c,-s*mine,m);byHand+=worth(c,mine,m);cuts.push({c,n:mine,at:clock.now})}}
  };
  const traded=(o,n,price,text=o.text)=>{if(n>0)tape.unshift({contract:o.contract,size:Math.sign(o.size)*n,price:String(price),text,order_id:o.id,create_time:venueTime(),at:clock.now})};
  // By hand, or by a program or a stop of Sung's: a short or long opened, or part of the position closed.
@@ -121,7 +121,9 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
  const arrive=async()=>{for(;;){const i=late.findIndex(o=>o.at<=clock.now);if(i<0)return;const [o]=late.splice(i,1);await o.go().catch(()=>{})}};
  // While stops cannot be read one of exactly the same size cannot be told from its own: that is left out.
  const byThen=()=>{for(let i;(i=soon.findIndex(o=>o.at<=clock.now))>=0;){const [o]=soon.splice(i,1);handOpen(o.c,-1,down.name==='trigger'&&clock.now<down.until?Math.max(1,o.n-7):o.n)}};
- const walk=k=>{for(const c of mark.keys())if(rnd()<.3)mark.set(c,mark.get(c)*(1+(rnd()-.5)*.012*Math.sqrt(Math.min(1,k))*(c===BTC?.1:1)));if(rnd()<.0012*k){const c=pick([...own.keys()].filter(k=>k.endsWith('|-1')&&own.get(k)>0));if(c)mark.set(c.split('|')[0],mark.get(c.split('|')[0])*1.25)}fire()};
+ const walk=k=>{for(const c of mark.keys())if(rnd()<.3)mark.set(c,mark.get(c)*(1+(rnd()-.5)*.012*Math.sqrt(Math.min(1,k))*(c===BTC?.1:1)));if(rnd()<.0012*k){const c=pick([...own.keys()].filter(k=>k.endsWith('|-1')&&own.get(k)>0));if(c){const n=c.split('|')[0],m=mark.get(n);mark.set(n,m*1.25);
+  // What was closed by hand is booked at the price of the moment it is noticed: here that is after the jump.
+  for(const x of cuts)if(x.c===n&&clock.now-x.at<300_000)blur+=worth(n,x.n,m*.25)}}fire()};
  const said=[],start=()=>{const ep=epoch;alive=ep;return new GateWeakLive({directory:dir,trade:make(ep),contracts:async()=>contracts,klines,income:async()=>[],now:()=>clock.now,available:()=>!updating,sleep:async ms=>{clock.now+=ms;if(!calm)walk(ms/20000);byThen();await arrive()},notify:t=>said.push(t),
   tickers:async()=>{if(!calm&&rnd()<trouble*.3)throw http('NETWORK_UNREACHABLE','x');return [...mark].map(([c,m])=>({contract:c,mark_price:String(m),volume_24h_quote:'6e6'}))}})};
  let r=start();await r.arm({scale:1,confirm:'GATE_WEAK_ARM'});calm=false;let restarts=0;
