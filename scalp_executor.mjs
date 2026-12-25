@@ -4573,8 +4573,8 @@ export class ScalpExecutor{
    if(filled>step/2){
     const fillPx=pos(o.avgPrice)??rt.price??mark;
     // Taken back for a new average (moved) with only a part of it sold: the trade went on with an add after that, and the price is far below. A runner
-    // begun here would be under its own breakeven and sell everything at once.
-    if(rt.partial&&L.size>step/2&&!(rt.moved&&st!=='FILLED')){
+    // begun here would be under its own breakeven and sell everything at once. By its quantity: Gate.io's 'finished' with anything sold reads as FILLED.
+    if(rt.partial&&L.size>step/2&&!(rt.moved&&filled<Number(rt.qty)-step/2)){
      await this.#activateLadderRunner(p,pos(mark)??fillPx,filled,Number(rt.partialPct)||20,fillPx);
      return true;
     }

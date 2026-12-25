@@ -23,7 +23,7 @@ function live({direction='LONG',size=1000,hedge=true,minNotional=0}={}){
    orders.push(r);if(market)venue.amt-=all;if(f==='lost')throw lost();return {...r};
   },
   async getOrder(_,q){if(fault.get>0){fault.get--;throw lost()}if(fault.deaf&&q.clientOrderId===fault.deaf)throw lost();const r=find(q);if(!r)throw absent();return fault.stale?.(r)??{...r}},
-  async cancelOrder(_,orderId,o={}){if(fault.cancel>0){fault.cancel--;throw lost()}if(fault.deaf&&o.clientOrderId===fault.deaf)throw lost();const r=find({orderId,...o});if(!r)throw absent();if(r.status==='NEW')r.status='CANCELED';return {...r}},
+  async cancelOrder(_,orderId,o={}){if(fault.cancel>0){fault.cancel--;throw lost()}if(fault.deaf&&o.clientOrderId===fault.deaf)throw lost();const r=find({orderId,...o});if(!r)throw absent();if(r.status==='NEW')r.status=Number(r.executedQty)>0?'FILLED':'CANCELED';return {...r}}, // as gateio_scalp_adapter.mjs says it: over, with anything filled, is FILLED
  };
  const cfg={...scalpLiveExecConfig({SCALP_LIVE_MODE:'LIVE',SCALP_LIVE_CONFIRM:SCALP_LIVE_CONFIRM_TOKEN,SCALP_STOP_LOSS:'off'}),venue:'GATEIO',ownSizeStops:true,hardStopRoePct:0,ladderPartialTrail:true,ladderPartialPct:20,ladderTrailPct:.3,ladderRestingTp:true,ladderTpMarketFallback:true,makerExit:true,makerExitWaitMs:10};
  const ex=new ScalpExecutor({config:cfg,client,balance:async()=>({equity:5000,available:5000}),bookOf:async()=>({bid:venue.mark*.9999,ask:venue.mark*1.0001}),candles:async()=>[],now:()=>T.t,log:()=>{},onEvent:e=>events.push(e)});

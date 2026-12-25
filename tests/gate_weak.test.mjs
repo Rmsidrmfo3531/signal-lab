@@ -339,7 +339,8 @@ test('past its stop, and Gate neither carries that out nor takes it back: with a
   const v=venue(),x=runner(v);await start(x);const coin=top10[9],c=coin+'_USDT',own=v.pos.get(c+'|-1'),cancel=v.trade.cancelTrigger;let tries=0;
   v.pos.set(c+'|-1',own+400);await wait(x,3);v.trade.cancelTrigger=async()=>{tries++;throw Object.assign(Error('busy'),{code})};v.deaf=true;v.move(c,125);await wait(x,60);
   assert.ok(tries>4);assert.equal(v.sent.filter(o=>o.contract===c&&o.reduce_only).length,0);assert.equal(v.pos.get(c+'|-1'),own+400);assert.equal(stops(v).filter(t=>t.initial.contract===c).length,1,'its stop still stands');
-  assert.equal(x.said.filter(t=>t.includes('실행하지도 취소하지도')).length,1,'told once');
+  const told=()=>x.said.filter(t=>t.includes('실행하지도 취소하지도')).length;assert.equal(told(),1,'told once');
+  if(code==='HTTP_502'){const at=x.clock.now;while(x.clock.now-at<31*60_000)await wait(x,1);assert.equal(told(),2,'and again every half an hour');assert.equal(v.pos.get(c+'|-1'),own+400);assert.equal(v.sent.filter(o=>o.contract===c&&o.reduce_only).length,0)}
   if(end==='goes off'){v.deaf=false;v.move(c,126)}else v.trade.cancelTrigger=cancel;
   await wait(x,12);assert.equal(v.pos.get(c+'|-1'),400,`${code} ${end}: only its own`);v.trade.cancelTrigger=cancel;v.deaf=false;v.move(c,140);await wait(x,6);assert.equal(v.pos.get(c+'|-1'),400);
   const done=x.r.status().closed.filter(t=>t.symbol===coin+'USDT');assert.equal(done.length,1);assert.equal(done[0].reason,'STOP');assert.equal(x.r.status().positions.length,9);

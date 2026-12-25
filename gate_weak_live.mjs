@@ -30,7 +30,7 @@ export const WEAK_SCALES=Object.freeze([.25,.5,1]);
 /** Loss since it was turned on (closed and open, fees and funding in it), in % of the account x size, at which everything is closed
  * and it turns itself off. In the study the worst 5 % of 8-week stretches lost 12 %. */
 export const WEAK_STOP_PCT=12;
-const LEVERAGE=10,MIN_LEVERAGE=5,READ=300,LOOK_AT=220,PARALLEL=4,SETTLE=4000,GUARD=8000,SAID=40_000,STOP_CHECK=60_000,EXPIRES=15_000,UNKNOWN=30_000,UNTIMED=120_000,LATE=600_000,UNREAD=1_800_000,GIVE_UP=2*3_600_000,MAX_CLOSED=2000,SLIP=.01,TAKER=.0005;
+const LEVERAGE=10,MIN_LEVERAGE=5,READ=300,LOOK_AT=220,PARALLEL=4,SETTLE=4000,GUARD=8000,SAID=40_000,STOP_CHECK=60_000,EXPIRES=15_000,UNKNOWN=30_000,UNTIMED=120_000,LATE=600_000,UNREAD=1_800_000,STUCK_AGAIN=1_800_000,GIVE_UP=2*3_600_000,MAX_CLOSED=2000,SLIP=.01,TAKER=.0005;
 /** Share of the BTC side without a short from which on it is cut at once, not at the next 4H open. */
 export const WEAK_LOOSE=.25;
 /** The daily look starts this long after the 4H open: the server's other readers of the same public candles go first. */
@@ -600,11 +600,11 @@ export class GateWeakLive{
    if(refused(e))try{stands=await this.#stopped(l)==='OPEN'}catch{}
    if(!this.#lane(l.id))return;
    if(stands){
-    if((l.stuck=(l.stuck??0)+1)===3)this.#say(`⚠️ ${coinKo(l.symbol)} 가격이 손절선을 넘었는데 Gate가 손절 주문을 실행하지도 취소하지도 않고 있습니다. 같은 코인에 직접 잡은 숏이 있어, 여기서 정리 주문을 또 내면 그 숏까지 줄어들 수 있어 보내지 않습니다. 몇 초에서 1분마다 다시 확인합니다. 급하면 Gate에서 직접 정리해 주세요`);
+    if((l.stuck=(l.stuck??0)+1)>=3&&this.now()-(l.stuckToldAt??-Infinity)>=STUCK_AGAIN){l.stuckToldAt=this.now();this.#say(`⚠️ ${coinKo(l.symbol)} 가격이 손절선을 넘었는데 Gate가 손절 주문을 실행하지도 취소하지도 않고 있습니다. 같은 코인에 직접 잡은 숏이 있어, 여기서 정리 주문을 또 내면 그 숏까지 줄어들 수 있어 보내지 않습니다. 몇 초에서 1분마다 다시 확인합니다. 급하면 Gate에서 직접 정리해 주세요`);}
     throw e;
    }
   }
-  l.stuck=0;
+  l.stuck=0;delete l.stuckToldAt;
   for(let i=0;i<6&&this.#left(l)>1e-9;i++){
    const left=this.#left(l),there=(await this.#sides(l.contract)).SHORT,size=there>1e-9?Math.min(left,there):left;
    // Less there than its own, in a position that is not only its own: its stop has just gone off, or part was closed by hand. What is
