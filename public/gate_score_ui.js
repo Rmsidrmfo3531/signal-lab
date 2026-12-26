@@ -20,7 +20,7 @@ function openHTML(list){
 }
 function closedHTML(list){
  if(!list.length)return '<p class="empty-small">아직 끝난 거래가 없습니다.</p>';
- const why=o=>esc(SCORE_REASON[o.trade.reason]??o.trade.reason);
+ const why=o=>esc(SCORE_REASON[o.trade.reason]??o.trade.reason)+(o.trade.partial?' (중간 시세 일부 없음)':'');
  return both('점수 단타 끝난 거래','<th>정리</th><th>코인</th><th>방향</th><th class="num">점수</th><th class="num">진입가 → 정리가</th><th>까닭</th><th class="num">손익</th>',
   list.map(o=>`<tr class="gate-score-row"><td class="muted">${kst(o.trade.exitAt)}</td><td>${name(o)} ${label(o)}</td><td>${side(o)}</td><td class="num">${pct(o.score)}</td><td class="num">${px(o.entry)} → ${px(o.trade.exit)}</td><td>${why(o)}</td><td class="num"><b class="${cls(o.netUSD)}">${money(o.netUSD,1)}</b> <small class="muted">${pct(o.trade.net*100)}</small></td></tr>`).join(''),
   list.map(o=>`<li class="gate-score-row">${name(o)}<span>${side(o)}</span><b class="end ${cls(o.netUSD)}">${money(o.netUSD,1)} <small class="muted">${pct(o.trade.net*100)}</small></b><small class="ls-close-entry muted">${esc(o.book)} · ${kst(o.entryAt)} → ${kst(o.trade.exitAt)} · 점수 ${pct(o.score)} · ${px(o.entry)} → ${px(o.trade.exit)} · ${why(o)}</small></li>`).join(''));

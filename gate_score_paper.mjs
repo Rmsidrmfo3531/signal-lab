@@ -1,15 +1,15 @@
 // 점수 단타 · 가상 장부 (rules gate_score.mjs, prices gate_score_feed.mjs, research/score_scalp.md). Public data only: no key, no account, no order client,
 // and nothing of the real account reads this ledger.
 //
-// Right after each 5m candle the 200 largest coins are looked at; those whose spike has just turned are scored, and each book takes what it has a place for
-// at the price the real order book would have given. That is what this ledger is for: in the study the profit depended on the entry price. What
+// A minute after each 5m candle, when the real scalp has done its own reading, the 200 largest coins are looked at and those whose spike has just turned are
+// scored. Five minutes after the candle, as in the study, each book takes what it has a place for at the price the real order book would have given. That is what this ledger is for: in the study the profit depended on the entry price. What
 // became of a trade is worked out from traded prices (1m candles) at every look, so a restart changes nothing of a trade that is on. Candles that closed
 // while the server was down are not made up for. Off: GATE_SCORE=off.
 import fs from 'node:fs';
 import path from 'node:path';
 import {atomicWriteStore,readStore} from './persistence.mjs';
-import {SCORE_BAR,SCORE_BOOKS,SCORE_DAY,SCORE_RULES,scoreBookPrice,scoreCost,scoreEvent,scoreFeatures,scoreModel,scoreOrder,scorePick,scoreSize,scoreStats,scoreTrade} from './gate_score.mjs';
-import {eachOf} from './gate_score_feed.mjs';
+import {SCORE_BAR,SCORE_BOOKS,SCORE_DAY,SCORE_MIN,SCORE_RULES,scoreBookPrice,scoreCost,scoreEvent,scoreFeatures,scoreModel,scoreOrder,scorePick,scoreSize,scoreStats,scoreTrade} from './gate_score.mjs';
+import {eachOf,SCORE_READ_MS} from './gate_score_feed.mjs';
 
 export const SCORE_PAPER_FILE='gate-score-paper.json';
 /** About ₩9M, as the other ledgers of the Gate page. */
@@ -19,14 +19,15 @@ export const SCORE_PAPER_CAPITAL_USD=6751.34;
 export const SCORE_REVIEW=Object.freeze({trades:60,avgPct:.3,slipPct:.2});
 /** An entry this much worse than the middle of the book is left out: the book is too thin for the size. In per cent. */
 export const SCORE_MAX_SLIP=.4;
-// LAG: a candle is asked for this long after it closed. EXIT_BOOK: how long after the four hours the book still tells what the exit was worth.
-const LAG=6000,EXIT_BOOK=90_000,LOOK=55_000,PARALLEL=6,SCANS=288,MAX_CLOSED=4000;
+// LAG: a candle is looked at this long after it closed, SCAN_LATE: and no later than this. EXIT_BOOK: how long after the four hours the book still tells what
+// the exit was worth. FAULT: the wait after a failed read of a trade that is over.
+const LAG=60_000,SCAN_LATE=4*SCORE_MIN,EXIT_BOOK=90_000,LOOK=55_000,FAULT=5*SCORE_MIN,PARALLEL=6,SCANS=288,MAX_CLOSED=4000;
 const code=e=>String(e?.code||e?.message||'FAILED').replace(/[^\w .:-]/g,'').slice(0,60),r6=v=>Number.isFinite(v)?+v.toPrecision(6):null;
 
 export class GateScorePaper{
- constructor({directory,feed,model,capitalUSD=SCORE_PAPER_CAPITAL_USD,now=Date.now,log=()=>{},onChange=()=>{},notify=()=>{}}){
+ constructor({directory,feed,model,capitalUSD=SCORE_PAPER_CAPITAL_USD,busy=()=>false,now=Date.now,log=()=>{},onChange=()=>{},notify=()=>{}}){
   for(const f of ['universe','recent','inputs','minutes','funding','book','contract'])if(typeof feed?.[f]!=='function')throw Error('SCORE_FEED_REQUIRED');
-  Object.assign(this,{feed,now,log,onChange,notify});this.model=scoreModel(model);
+  Object.assign(this,{feed,busy,now,log,onChange,notify});this.model=scoreModel(model);
   this.file=directory?path.join(directory,SCORE_PAPER_FILE):null;
   const saved=this.file?readStore(this.file):null;
   if(saved&&(saved.v!==1||!Array.isArray(saved.trades)))throw Error('SCORE_PAPER_VERSION');
@@ -36,26 +37,32 @@ export class GateScorePaper{
  #save(){if(!this.file)return;try{fs.mkdirSync(path.dirname(this.file),{recursive:true});atomicWriteStore(this.file,this.state);this.saveError=null}catch(e){this.saveError=code(e);this.log('[GATE_SCORE] save',this.saveError)}}
  #leave(why,n=1){const l=this.state.left;l[why]=(l[why]??0)+n}
  #open(book=null){return this.state.trades.filter(t=>t.trade.status==='OPEN'&&(!book||t.book===book))}
- /** Every few seconds: the candle that has just closed, once, and the open trades once a minute. One run at a time. Never throws. */
+ /** Every few seconds: the open trades once a minute, the entries that are due, and the candle that has closed, once. One run at a time. Never throws. */
  tick(){return this.running??=this.#tick().catch(e=>{this.log('[GATE_SCORE] tick',code(e));return false}).finally(()=>{this.running=null})}
  async #tick(){
   const s=this.state,now=this.now(),at=Math.floor((now-LAG)/SCORE_BAR)*SCORE_BAR;let did=false;
-  // The open trades first: a place that has become free counts for the candle.
-  const due=this.#open().some(t=>now>=t.trade.endAt&&now-(t.lookedAt??0)>5000);
-  if(this.#open().length&&(due||now-this.lookAt>=LOOK||s.lastBar!==at)){await this.#look();this.lookAt=now;did=true}
-  if(s.lastBar!==at){
+  // The open trades first: a place that has become free counts for the entries.
+  const ready=this.#open().filter(t=>!t.fault||now-t.lookedAt>=(now>t.trade.endAt+EXIT_BOOK?FAULT:LOOK)),enter=s.pending&&now>=s.pending.at+SCORE_RULES.enterMs;
+  if(ready.length&&(enter||now-this.lookAt>=LOOK||ready.some(t=>now>=t.trade.endAt&&now-(t.lookedAt??0)>5000))){await this.#look(ready);this.lookAt=now;did=true}
+  if(enter){
+   // Off the record before the entries, for the same reason as below.
+   const p=s.pending;s.pending=null;this.#save();const taken=await this.#enter(p.at,p.signals),scan=s.scans.findLast(x=>x.at===p.at);if(scan)scan.taken=taken;did=true;
+  }
+  const late=now-at>SCAN_LATE;
+  if(s.lastBar!==at&&(late||!this.#busy())){
    if(s.lastBar!==null&&at-s.lastBar>SCORE_BAR)s.totals.missed+=(at-s.lastBar)/SCORE_BAR-1;
    // On record before it is looked at: a crash in the middle does not lead to the same candle twice.
    s.lastBar=at;did=true;
-   if(now-at<=SCORE_RULES.lateMs){this.#save();await this.#scan(at)}else s.totals.missed++;
+   if(late)s.totals.missed++;else{this.#save();await this.#scan(at)}
   }
   if(did){this.#prune();this.#review();this.#save()}
   return did;
  }
+ #busy(){try{return Boolean(this.busy())}catch{return false}}
  async #scan(at){
-  const s=this.state,scan={at,looked:0,cached:0,events:0,scored:0,taken:0,failed:0,missing:0};
+  const s=this.state,scan={at,looked:0,cached:0,events:0,scored:0,taken:0,failed:0,late:0};
   try{
-   const coins=await this.feed.universe(),events=[],signals=[];
+   const coins=await this.feed.universe(at),events=[],signals=[];
    await eachOf(coins,PARALLEL,async c=>{
     try{const {rows,cached}=await this.feed.recent(c.symbol,at);scan.looked++;if(cached)scan.cached++;const e=scoreEvent({rows,symbol:c.symbol,at});if(e)events.push({...c,...e,close:rows.filter(r=>r[0]<at).at(-1)[4]})}
     catch(e){scan.failed++;scan.why??=code(e)}
@@ -63,12 +70,13 @@ export class GateScorePaper{
    scan.events=events.length;
    await eachOf(events,PARALLEL,async e=>{
     try{
+     if(this.now()-at>SCORE_READ_MS)throw Error('NO_TIME');
      const x=await this.feed.inputs(e,at),f=scoreFeatures(x),score=f?this.model.score(f):null;if(score===null){this.#leave('TOO_YOUNG');return}
-     scan.scored++;if(x.binance?.missing)scan.missing++;
+     scan.scored++;if(x.binance?.late)scan.late++;
      const cost=scoreCost(e.rank);signals.push({...e,score,cost,edge:Math.abs(score)-cost,sd1d:f.sd1d,binance:x.binance?.name??null,close:x.rows.at(-1)[4]});
     }catch(err){scan.unread=(scan.unread??0)+1;scan.why??=code(err);this.#leave('UNREADABLE');this.log('[GATE_SCORE]',e.symbol,code(err))}
    });
-   scan.taken=await this.#enter(at,signals);s.error=null;
+   s.pending=signals.length?{at,signals:signals.filter(x=>SCORE_BOOKS.some(b=>x.edge>b.edge))}:null;if(!s.pending?.signals.length)s.pending=null;s.error=null;
   }catch(e){s.error=scan.why=code(e);this.log('[GATE_SCORE] scan',s.error)}
   scan.ms=this.now()-at;const t=s.totals;t.candles++;t.events+=scan.events;t.scored+=scan.scored;s.scans.push(scan);s.scans=s.scans.slice(-SCANS);
  }
@@ -101,8 +109,8 @@ export class GateScorePaper{
    sd1d:r6(x.sd1d),size:r6(size),close:x.close,slipPct:r6(slipPct),driftPct:r6(100*d*(b.mid/x.close-1)),tp:book.tp,stop:book.stop};
   t.trade=scoreTrade({rows:[],...t,now:entryAt});s.trades.push(t);return null;
  }
- async #look(){
-  const now=this.now(),by=new Map();for(const t of this.#open())(by.get(t.symbol)??by.set(t.symbol,[]).get(t.symbol)).push(t);
+ async #look(trades){
+  const now=this.now(),by=new Map();for(const t of trades)(by.get(t.symbol)??by.set(t.symbol,[]).get(t.symbol)).push(t);
   await eachOf([...by],3,async([symbol,list])=>{
    try{
     // The four hours are over just now: what does the book give?
@@ -110,12 +118,13 @@ export class GateScorePaper{
      if(now<t.trade.endAt||t.exitBook||now-t.trade.endAt>EXIT_BOOK)continue;
      const b=await this.feed.book(symbol).catch(()=>null),price=b?.ok?scoreBookPrice(t.direction==='LONG'?b.levels?.bids:b.levels?.asks,t.qty):null;if(price>0)t.exitBook={at:this.now(),price,mid:b.mid};
     }
-    const from=Math.min(...list.map(t=>t.entryAt)),rows=await this.feed.minutes(symbol,from),funding=await this.feed.funding(symbol),read=this.now();
-    // Gate.io gives 2,000 minutes at most: what came before is not known any more.
-    const gone=rows.length>=1990&&rows[0][0]>from;
+    const from=Math.min(...list.map(t=>t.entryAt)),read=this.now(),
+     rows=await this.feed.minutes(symbol,from,Math.min(read,Math.max(...list.map(t=>t.trade.endAt))+35*SCORE_MIN)),funding=await this.feed.funding(symbol);
+    // Minutes at the start that the venue has no more: what happened then is not known.
+    const gone=t=>!(rows[0]?.[0]<=t.entryAt+10*SCORE_MIN);
     for(const t of list){
      t.lookedAt=now;delete t.fault;
-     const x=scoreTrade({rows,funding,...t,now:read});t.trade=gone&&x.status==='CLOSED'&&x.reason!=='TIME'?{...x,partial:true}:x;
+     const x=scoreTrade({rows,funding,...t,now:read});t.trade=x.status==='CLOSED'&&gone(t)?{...x,partial:true}:x;
     }
    }catch(e){
     for(const t of list){t.lookedAt=now;t.fault=code(e);
@@ -149,7 +158,7 @@ export class GateScorePaper{
   const s=this.state,row=t=>({id:t.id,symbol:t.symbol,direction:t.direction,at:t.at,entryAt:t.entryAt,entry:t.entry,usd:t.usd,score:t.score,edge:t.edge,rank:t.rank,slipPct:t.slipPct,driftPct:t.driftPct,trade:t.trade,netUSD:t.trade.net*t.usd,...(t.exitBook?{exitBook:t.exitBook}:{}),...(t.fault?{fault:t.fault}:{})});
   const day=s.scans.filter(x=>x.at>=this.now()-SCORE_DAY),last=s.scans.at(-1)??null,sum=k=>day.reduce((a,x)=>a+(x[k]??0),0),times=day.map(x=>x.ms).sort((a,b)=>a-b);
   return {ok:true,startedAt:s.startedAt,capitalUSD:s.capitalUSD,model:s.model,rules:SCORE_RULES,review:{...SCORE_REVIEW,result:s.review??null},error:s.error??this.saveError??null,last,totals:s.totals,left:s.left,
-   day:{candles:day.length,events:sum('events'),scored:sum('scored'),taken:sum('taken'),failed:sum('failed'),unread:sum('unread'),missing:sum('missing'),medianMs:times.length?times[times.length>>1]:null},
+   day:{candles:day.length,events:sum('events'),scored:sum('scored'),taken:sum('taken'),failed:sum('failed'),unread:sum('unread'),late:sum('late'),medianMs:times.length?times[times.length>>1]:null},
    books:SCORE_BOOKS.map(b=>{const list=s.trades.filter(t=>t.book===b.key),of=(st,by)=>list.filter(t=>t.trade.status===st).sort((x,y)=>by(y)-by(x)).slice(0,recent).map(row);
     return {...b,stats:scoreStats(list,s.capitalUSD),before:s.before?.[b.key]??null,open:of('OPEN',t=>t.entryAt),closed:of('CLOSED',t=>t.trade.exitAt)}})};
  }

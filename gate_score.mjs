@@ -14,8 +14,8 @@ export const SCORE_DETECT=Object.freeze({minMovePct:2.5,minMoveAtr:1.5,climaxVol
 /** universe: the largest coins by 24h turnover. share: of the account, one place at size 1. volPct: the size is share x volPct / (what the coin moves in four hours),
  * within minSize and maxSize. sameSide: places that may point one way. gapPct: no entry when the price jumped by more than this between two candles. */
 export const SCORE_RULES=Object.freeze({universe:200,slots:10,sameSide:6,share:.1,volPct:5,minSize:.4,maxSize:1.5,holdMs:4*SCORE_HOUR,gapPct:30,minAgeBars:864,history:2400,
- /** An order that would have been later than this after the candle closed is not taken (the study entered five minutes after it). */
- lateMs:6*SCORE_MIN});
+ /** As in the study the entry is five minutes after the candle closed: right away was worse there. An order later than lateMs is not taken. */
+ enterMs:5*SCORE_MIN,lateMs:7*SCORE_MIN});
 /** The two books. edge: how much the score must be above the costs, in per cent. tp: of the price. stop: an emergency stop, far away; none: null. */
 export const SCORE_BOOKS=Object.freeze([
  Object.freeze({key:'main',label:'기본',edge:3,tp:6,stop:50}),

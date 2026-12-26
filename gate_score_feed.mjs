@@ -2,9 +2,10 @@
 // candles with the takers' side, open interest, the long/short ratios and the premium. No key, no account, no order client.
 //
 // The model was taught with Binance's figures left out for coins that are not listed there. So "not listed" and "could not be read" are not the same:
-// a coin whose Binance candles cannot be read is let go, it is never scored as if it were not listed.
-import {scoreBtc,scoreMarket,SCORE_BAR,SCORE_DAY,SCORE_HOUR,SCORE_RULES} from './gate_score.mjs';
+// a coin of which any of Binance's figures cannot be read is let go, it is never scored as if there were none.
+import {scoreBtc,scoreMarket,SCORE_BAR,SCORE_DAY,SCORE_HOUR,SCORE_MIN,SCORE_RULES} from './gate_score.mjs';
 import {NET_EXCLUDED} from './gate_net.mjs';
+import {binanceReadWeight} from './public_read_budget.mjs';
 
 const fin=Number.isFinite;
 /** Several calls at a time, every one tried. */
@@ -24,23 +25,62 @@ export function sameCoin(rows,klines){
  const gate=new Map(rows.map(r=>[r[0],r[4]])),x=(klines??[]).map(k=>gate.get(Number(k[0]))/Number(k[4])).filter(fin);if(x.length<30)return false;
  const mid=[...x].sort((a,b)=>a-b)[x.length>>1],off=x.map(v=>Math.abs(v/mid-1)).sort((a,b)=>a-b);return off[Math.floor(.8*(off.length-1))]<=.02;
 }
+/** Everything is read by then, counted from the close of the candle: the entries follow half a minute later. */
+export const SCORE_READ_MS=4.5*SCORE_MIN;
+/**
+ * Binance reads that stand back for everything else on the server. get(path): one budgeted public GET; budget: the shared PublicReadBudget. A read goes out only
+ * while less than `share` of the shared minute is used (the real scalp's whale zones stop at 60 %), and at most `stats` reads of /futures/data go out in five
+ * minutes (the venue allows 1,000 an address). Otherwise it waits, but not past the last half minute of the 5m candle: then it throws BINANCE_BUSY.
+ */
+export function patientBinance({get,budget,share=.4,stats=600,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
+ let sent=[];
+ return async path=>{
+  const until=Math.floor(now()/SCORE_BAR)*SCORE_BAR+SCORE_READ_MS,isStats=path.startsWith('/futures/data/');
+  for(;;){
+   const t=now(),b=budget.snapshot();sent=sent.filter(x=>x>t-5*SCORE_MIN);
+   if(!(t<b.cooldownUntil)&&b.usedWeight+binanceReadWeight(path)<=share*b.maxWeightPerMinute&&!(isStats&&sent.length>=stats)){if(isStats)sent.push(t);return get(path)}
+   if(t>=until)throw Error('BINANCE_BUSY');
+   await sleep(1000);
+  }
+ };
+}
+/** Coins whose hour is read, the largest by the ticker's turnover: more than are kept, as the ticker counts the unfinished hour as well. */
+const CANDIDATES=SCORE_RULES.universe+60;
 
 export class GateScoreFeed{
  /** gate: a GateMarketData of its own. cached(symbol, count): closed 5m candles the server already has, or null. binance(path): one budgeted public GET. */
  constructor({gate,binance,cached=()=>null,now=Date.now}){
   if(typeof gate?.klines!=='function'||typeof binance!=='function')throw Error('SCORE_FEED_REQUIRED');
-  Object.assign(this,{gate,binance,cached,now});this.names=null;this.namesAt=0;this.market=null;this.btc=null;this.coins=[];
+  Object.assign(this,{gate,binance,cached,now});this.names=null;this.namesAt=0;this.hour=null;this.btc=null;this.positions=new Map();
  }
- /** The largest coins by 24h turnover, rank from 0. */
- async universe(){
-  const contracts=await this.gate.loadContracts(),list=[];
-  for(const t of await this.gate.tickers()){
-   const c=contracts.get(String(t.contract).replace('_',''));if(!c||c.tradfi||c.tradable===false||NET_EXCLUDED.has(c.symbol))continue;
-   const v=Number(t.volume_24h_quote);if(v>0)list.push({symbol:c.symbol,turnover:v});
-  }
-  if(list.length<50)throw Error('SCORE_UNIVERSE_SHORT');
-  return this.coins=list.sort((a,b)=>b.turnover-a.turnover).slice(0,SCORE_RULES.universe).map((x,rank)=>({...x,rank}));
+ /**
+ * The 200 largest coins of the full hour at or before `at` and their mean move, read once an hour. As in the study the turnover is that of the 24 closed hours:
+ * the ticker's holds the spike itself, which would lift the very coin that is looked at. A failed read is not tried again before the next candle.
+ */
+ #hour(at){
+  const hour=Math.floor(at/SCORE_HOUR)*SCORE_HOUR,h=this.hour;if(h?.hour===hour&&(!h.failed||h.at===at))return h.value;
+  const x={hour,at,failed:false};x.value=(async()=>{
+   const contracts=await this.gate.loadContracts(),list=[],got=[];
+   for(const t of await this.gate.tickers()){
+    const c=contracts.get(String(t.contract).replace('_',''));if(!c||c.tradfi||c.tradable===false||NET_EXCLUDED.has(c.symbol))continue;
+    const v=Number(t.volume_24h_quote);if(v>0)list.push({symbol:c.symbol,v});
+   }
+   if(list.length<50)throw Error('SCORE_UNIVERSE_SHORT');
+   const ask=list.sort((a,b)=>b.v-a.v).slice(0,CANDIDATES);
+   await eachOf(ask,6,async({symbol})=>{try{
+    const rows=(await this.gate.klines(symbol,'1h',28,{priority:false})).filter(r=>r[0]<hour);
+    got.push({symbol,rows,launched:this.launched(symbol),turnover:rows.reduce((a,r)=>a+(r[0]>=hour-SCORE_DAY?r[7]:0),0)});
+   }catch{}});
+   if(got.length<ask.length*.95)throw Error('SCORE_HOUR_INCOMPLETE');
+   const top=got.sort((a,b)=>b.turnover-a.turnover||(a.symbol<b.symbol?-1:1)).slice(0,SCORE_RULES.universe),market=scoreMarket(top,hour);
+   if(!Object.values(market).every(fin))throw Error('SCORE_HOUR_INCOMPLETE');
+   return {market,coins:top.map(({symbol,turnover},rank)=>({symbol,turnover,rank}))};
+  })();
+  x.value.catch(()=>{x.failed=true});this.hour=x;return x.value;
  }
+ /** [{symbol, turnover, rank}], rank from 0. */
+ async universe(at){return (await this.#hour(at)).coins}
+ async marketAt(at){return (await this.#hour(at)).market}
  contract(symbol){return this.gate.contracts?.get(symbol)??null}
  launched(symbol){const r=this.gate.rawContracts?.get(symbol),t=Number(r?.launch_time||r?.create_time);return t>0?t*1000:null}
  /** The 60 closed candles before `at` (and more when they were read afresh). {rows, cached}. */
@@ -59,18 +99,8 @@ export class GateScoreFeed{
   if(rows.at(-1)?.[0]!==at-SCORE_BAR)throw Error('CANDLES_NOT_READY');
   return rows;
  }
- async btcAt(at){if(this.btc?.at!==at)this.btc={at,value:scoreBtc(await this.history('BTCUSDT',at,2020),at)};return this.btc.value}
- /** The mean move of the largest coins at the last full hour; read once an hour. */
- marketAt(at){
-  const hour=Math.floor(at/SCORE_HOUR)*SCORE_HOUR;if(this.market?.hour===hour)return this.market.value;
-  const coins=this.coins,value=(async()=>{
-   const list=[];await eachOf(coins,6,async({symbol})=>{try{list.push({rows:await this.gate.klines(symbol,'1h',28,{priority:false}),launched:this.launched(symbol)})}catch{}});
-   if(list.length<coins.length*.9)throw Error('SCORE_MARKET_INCOMPLETE');
-   const m=scoreMarket(list,hour);if(!Object.values(m).every(fin))throw Error('SCORE_MARKET_INCOMPLETE');return m;
-  })();
-  // A failed read is tried again by whoever asks next.
-  this.market={hour,value};value.catch(()=>{if(this.market?.value===value)this.market=null});return value;
- }
+ /** One read a candle, whoever asks; a failed one stands until the next candle. */
+ btcAt(at){if(this.btc?.at!==at){const value=this.history('BTCUSDT',at,2020).then(rows=>scoreBtc(rows,at));value.catch(()=>{});this.btc={at,value}}return this.btc.value}
  async #names(){
   if(!this.names||this.now()-this.namesAt>SCORE_DAY){
    try{this.names=binanceNames(await this.binance('/fapi/v1/exchangeInfo'));this.namesAt=this.now()}
@@ -79,20 +109,27 @@ export class GateScoreFeed{
   }
   return this.names;
  }
- /** Binance's part for one coin, null when it is not listed there; missing: how many of the lesser figures could not be read. */
+ /** Open interest and the long/short ratios of a coin. Only full quarters of an hour count, so one read does for the three candles that share a quarter. late:
+  * the newest quarter was not out yet, and the one before is used. */
+ async #positions(name,at,list){
+  const slot=Math.floor((at-SCORE_BAR)/(3*SCORE_BAR))*3*SCORE_BAR,hit=this.positions.get(name);if(hit?.slot===slot)return hit.value;
+  const q='symbol='+encodeURIComponent(name),ratio=path=>list(`/futures/data/${path}?${q}&period=5m&limit=310`,x=>({t:Number(x.timestamp),v:Number(x.longShortRatio)}));
+  const [oi,topAccounts,topPositions,accounts]=await Promise.all([list(`/futures/data/openInterestHist?${q}&period=5m&limit=310`,x=>({t:Number(x.timestamp),oi:Number(x.sumOpenInterest),usd:Number(x.sumOpenInterestValue)})),
+   ratio('topLongShortAccountRatio'),ratio('topLongShortPositionRatio'),ratio('globalLongShortAccountRatio')]);
+  const value={oi,topAccounts,topPositions,accounts,late:[oi,topAccounts,topPositions,accounts].some(l=>l.length&&!l.some(x=>x.t===slot))};
+  if(!value.late){for(const [k,v] of this.positions)if(v.slot!==slot)this.positions.delete(k);this.positions.set(name,{slot,value})}
+  return value;
+ }
+ /** Binance's part for one coin, null when it is not listed there. An empty answer is a figure that is not there; an error is not, it goes up. */
  async #flow(symbol,rows,at){
   const names=(await this.#names()).get(symbol)??[],read=path=>this.binance(path);
   for(const name of names){
    const q='symbol='+encodeURIComponent(name),klines=(await read(`/fapi/v1/klines?${q}&interval=5m&limit=499`)).filter(k=>Number(k[0])<at);
    if(!sameCoin(rows,klines))continue;
    if(Number(klines.at(-1)?.[0])<at-SCORE_BAR)throw Error('BINANCE_NOT_READY');
-   let missing=0;const soft=async(path,map)=>{try{const x=await read(path);if(!Array.isArray(x))throw Error('SCHEMA');return x.map(map)}catch{missing++;return []}};
-   const ratio=path=>soft(`/futures/data/${path}?${q}&period=5m&limit=310`,x=>({t:Number(x.timestamp),v:Number(x.longShortRatio)}));
-   const [oi,topAccounts,topPositions,accounts,premium]=await Promise.all([
-    soft(`/futures/data/openInterestHist?${q}&period=5m&limit=310`,x=>({t:Number(x.timestamp),oi:Number(x.sumOpenInterest),usd:Number(x.sumOpenInterestValue)})),
-    ratio('topLongShortAccountRatio'),ratio('topLongShortPositionRatio'),ratio('globalLongShortAccountRatio'),
-    soft(`/fapi/v1/premiumIndexKlines?${q}&interval=5m&limit=290`,x=>x)]);
-   return {name,klines,oi,topAccounts,topPositions,accounts,premium,missing};
+   const list=async(path,map)=>{const x=await read(path);if(!Array.isArray(x))throw Error('BINANCE_SCHEMA');return x.map(map)};
+   const [positions,premium]=await Promise.all([this.#positions(name,at,list),list(`/fapi/v1/premiumIndexKlines?${q}&interval=5m&limit=290`,x=>x)]);
+   return {name,klines,...positions,premium};
   }
   return null;
  }
@@ -102,7 +139,8 @@ export class GateScoreFeed{
   const [rows,btc,market,funding]=await Promise.all([this.history(symbol,at),this.btcAt(at),this.marketAt(at),this.gate.fundingHistory(symbol,{limit:60})]);
   return {rows,at,btc,market,funding,launched,rank,binance:await this.#flow(symbol,rows,at)};
  }
- minutes(symbol,from){return this.gate.klines(symbol,'1m',Math.min(2000,Math.ceil((this.now()-from)/60_000)+3),{priority:false})}
+ /** The traded minutes from `from` to `to`: of that stretch and not the newest ones, so that a trade is still worked out after days without the server. */
+ minutes(symbol,from,to){return this.gate.klines(symbol,'1m',Math.min(2000,Math.ceil((to-from)/SCORE_MIN)+3),{priority:false,to})}
  funding(symbol){return this.gate.fundingHistory(symbol,{limit:100})}
  book(symbol){return this.gate.depthBook(symbol)}
 }

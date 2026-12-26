@@ -108,7 +108,7 @@ import {BtcFollowPaper,btcFollowPaperConfig} from './btc_follow_paper.mjs';
 import {GateNetPaper} from './gate_net_paper.mjs';
 import {GateListingPaper} from './gate_listing_paper.mjs';
 import {GateDeepPaper,gateDeepMarket} from './gate_deep_paper.mjs';
-import {GateScoreFeed} from './gate_score_feed.mjs';
+import {GateScoreFeed,patientBinance} from './gate_score_feed.mjs';
 import {GateScorePaper} from './gate_score_paper.mjs';
 import {GateCrowdPaper,crowdStatsReader} from './gate_crowd_paper.mjs';
 import {CROWD_BAR,CROWD_DAY,CROWD_RULES} from './gate_crowd.mjs';
@@ -1959,10 +1959,11 @@ const gateDeepSnapshot=recent=>{try{return {ok:Boolean(gateDeepPaper),error:gate
 // no key, no order client, and nothing of the real account reads it. Off: GATE_SCORE=off.
 let gateScorePaper=null,gateScoreError=null;
 if(process.env.GATE_SCORE!=='off')try{
- const feed=new GateScoreFeed({gate:new GateMarketData({minIntervalMs:110,maxInFlight:4,timeoutMs:8000,bookCacheMs:0}),
+ const feed=new GateScoreFeed({gate:new GateMarketData({minIntervalMs:200,maxInFlight:4,timeoutMs:8000,bookCacheMs:0}),
   // Candles the server's own stream already holds are not read again.
-  cached:(symbol,count)=>gateKlineStream?.closed(symbol,'5m',count)??null,binance:path=>budgetedPublicRead(path,{budget:publicReadBudget,timeoutMs:8000})});
- gateScorePaper=new GateScorePaper({directory:storage.dir,feed,model:JSON.parse(fs.readFileSync(path.join(__dirname,'models','gate_score_4h.json'),'utf8')),log:(...a)=>console.warn(...a),onChange:()=>{reportsDirty=true},notify:text=>sendTradeTelegram(text)});
+  cached:(symbol,count)=>gateKlineStream?.closed(symbol,'5m',count)??null,binance:patientBinance({budget:publicReadBudget,get:path=>budgetedPublicRead(path,{budget:publicReadBudget,timeoutMs:8000})})});
+ // It stands back while the real scalp scans.
+ gateScorePaper=new GateScorePaper({directory:storage.dir,feed,busy:()=>scalpGateExec?.scanning===true,model:JSON.parse(fs.readFileSync(path.join(__dirname,'models','gate_score_4h.json'),'utf8')),log:(...a)=>console.warn(...a),onChange:()=>{reportsDirty=true},notify:text=>sendTradeTelegram(text)});
  const tick=()=>{if(!shuttingDown&&!updateJob?.active)void gateScorePaper.tick()};
  setTimeout(tick,60_000).unref?.();setInterval(tick,5_000).unref?.();
 }catch(e){gateScoreError='INIT';console.warn('[GATE_SCORE] init',e?.message)}
