@@ -15,8 +15,9 @@
 // Display only: no order, size, stop, score or limit is read or changed here. GATE_TICKER_STREAM=off: no socket, the
 // summary uses the REST tickers exactly as before.
 
+import {watchGateSocket} from './gate_stream_watch.mjs';
 export const GATE_TICKER_STREAM_URL='wss://fx-ws.gateio.ws/v4/ws/usdt';
-export const GATE_TICKER_STREAM_DEFAULTS=Object.freeze({pingMs:15000,idleMs:45000,watchdogMs:5000,backoffMs:1000,maxBackoffMs:60000,freshMs:15000});
+export const GATE_TICKER_STREAM_DEFAULTS=Object.freeze({connectMs:10000,pingMs:15000,idleMs:45000,dataIdleMs:120000,watchdogMs:5000,backoffMs:1000,maxBackoffMs:60000,freshMs:15000});
 const off=v=>['off','false','0','no'].includes(String(v??'').trim().toLowerCase());
 export const gateTickerStreamEnabled=(env=process.env)=>!off(env.GATE_TICKER_STREAM);
 
@@ -36,7 +37,7 @@ export class GateTickerStream{
   Object.assign(this,{WebSocketImpl,url,enabled,now,onTick:typeof onTick==='function'?onTick:null,setTimer,clearTimer,log,o:{...GATE_TICKER_STREAM_DEFAULTS,...opts}});
   this.contracts=new Set();this.subscribed=new Set();this.marks=new Map();
   this.ws=null;this.openedAt=0;this.lastMessageAt=0;this.attempt=0;this.retryTimer=null;this.pingTimer=null;this.watchdog=null;
-  this.c={opens:0,reconnects:0,openFailures:0,pushes:0,updates:0,badFrames:0,subErrors:0};
+  this.c={opens:0,reconnects:0,openFailures:0,connectTimeouts:0,pushes:0,updates:0,badFrames:0,subErrors:0};
   this.lastError=null;this.lastErrorAt=null;
   this.state=enabled?'IDLE':'OFF';this.reason=enabled?null:'GATE_TICKER_STREAM_OFF';
   if(enabled&&typeof WebSocketImpl!=='function'){this.state='OFF';this.reason='NO_WEBSOCKET'}
@@ -53,7 +54,12 @@ export class GateTickerStream{
   if(this.openedAt)this.#resubscribe();
   return !same;
  }
- #send(msg){try{this.ws?.send(JSON.stringify({time:Math.floor(this.now()/1000),...msg}));return true}catch(e){this.#error(e);return false}}
+ #send(msg){
+  const ws=this.ws;
+  if(!ws||this.state!=='OPEN')return false;
+  try{ws.send(JSON.stringify({time:Math.floor(this.now()/1000),...msg}));return this.ws===ws}
+  catch(e){if(this.ws===ws)this.#retry(ws,e);return false}
+ }
  #resubscribe(){
   const add=[...this.contracts].filter(c=>!this.subscribed.has(c)),drop=[...this.subscribed].filter(c=>!this.contracts.has(c));
   if(drop.length&&this.#send({channel:'futures.tickers',event:'unsubscribe',payload:drop}))for(const c of drop)this.subscribed.delete(c);
@@ -65,20 +71,22 @@ export class GateTickerStream{
   if(this.state==='OFF'||!this.contracts.size)return;
   this.openedAt=0;this.subscribed=new Set();this.state='CONNECTING';
   let ws;
-  try{ws=new this.WebSocketImpl(this.url)}catch(e){this.#error(e);this.#retry(ws);return}
+  try{ws=new this.WebSocketImpl(this.url)}catch(e){this.#retry(ws,e);return}
   this.ws=ws;
+  this.cancelOpening=watchGateSocket(ws,this,this,e=>this.#retry(ws,e));
   ws.addEventListener('open',()=>{
    if(this.ws!==ws)return;
    this.openedAt=this.now();this.lastMessageAt=this.openedAt;this.c.opens++;if(this.attempt)this.c.reconnects++;this.attempt=0;
-   this.state='OPEN';this.reason=null;
+   this.state='OPEN';this.reason=null;this.lastDataAt=null;
    this.#resubscribe();
    this.#startTimers();
   });
   ws.addEventListener('message',e=>{if(this.ws===ws){this.lastMessageAt=this.now();this.handleMessage(e.data)}});
-  ws.addEventListener('error',e=>{if(this.ws===ws)this.#error(e?.error||e)});
-  ws.addEventListener('close',e=>{if(this.ws===ws){if(!this.openedAt)this.c.openFailures++;this.#retry(ws,e)}});
  }
  #retry(ws,e){
+  this.cancelOpening?.();
+  if(this.state==='CONNECTING')this.c.openFailures++;
+  if(e==='CONNECT_TIMEOUT')this.c.connectTimeouts++;
   if(e)this.#error(e);
   if(this.ws===ws||ws===undefined){this.ws=null;this.openedAt=0;this.subscribed=new Set()}
   try{ws?.close()}catch{}
@@ -91,6 +99,7 @@ export class GateTickerStream{
   this.retryTimer=this.setTimer(()=>this.#connect(),delay);
  }
  #close(reason){
+  this.cancelOpening?.();
   const ws=this.ws;this.ws=null;this.openedAt=0;this.subscribed=new Set();this.marks.clear();
   if(this.retryTimer){this.clearTimer(this.retryTimer);this.retryTimer=null}
   try{ws?.close()}catch{}
@@ -103,6 +112,8 @@ export class GateTickerStream{
     this.watchdog=this.setTimer(tick,this.o.watchdogMs);
     const ws=this.ws;
     if(ws&&this.openedAt&&this.now()-this.lastMessageAt>this.o.idleMs){this.#error('IDLE_'+Math.round((this.now()-this.lastMessageAt)/1000)+'S');this.#retry(ws)}
+    // A responsive ping channel alone does not mean we are receiving prices.
+    else if(ws&&this.openedAt&&this.now()-(this.lastDataAt??this.openedAt)>this.o.dataIdleMs)this.#retry(ws,'NO_TICKER_DATA');
    };
    this.watchdog=this.setTimer(tick,this.o.watchdogMs);
   }
@@ -125,6 +136,7 @@ export class GateTickerStream{
    this.marks.set(c,{mark:nextMark,last:nextLast,at,markAt:mark?at:prev?.markAt??null,lastAt:last?at:prev?.lastAt??null,exchangeAt:Number(r.t)||null});n++;
    if(this.onTick){try{this.onTick({symbol:c.replace(/_USDT$/,'USDT'),contract:c,mark:nextMark,last:nextLast,at})}catch{}}
   }
+  if(n)this.lastDataAt=at;
   this.c.updates+=n;
   return n;
  }
@@ -132,7 +144,7 @@ export class GateTickerStream{
  freshMarks(maxAgeMs=this.o.freshMs){
   const out=new Map(),t=this.now();
   if(!this.openedAt)return out;
-  for(const [c,v] of this.marks)if(v.mark&&t-v.at<=maxAgeMs)out.set(c.replace(/_USDT$/,'-USDT'),{mark:v.mark,at:v.at});
+  for(const [c,v] of this.marks)if(v.mark&&t-v.markAt<=maxAgeMs)out.set(c.replace(/_USDT$/,'-USDT'),{mark:v.mark,at:v.markAt});
   return out;
  }
  stop(){

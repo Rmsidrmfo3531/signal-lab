@@ -63,6 +63,7 @@ import {AccountAlerts} from './account_alerts.mjs';
 import {gateFlatTrades} from './gate_flat_alert.mjs';
 import {gatePositionRows,tagGateOrigins,gateSummaryFigures,gateTickerMarks,splitWeakShare} from './gate_position_actions.mjs';
 import {GateTickerStream,gateTickerStreamEnabled,summaryMarks} from './gate_ticker_stream.mjs';
+import {GateStreamAlerts} from './gate_stream_watch.mjs';
 import {GateKlineStream,gateKlineStreamEnabled,GATE_KLINE_STREAM_DEFAULTS} from './gate_kline_stream.mjs';
 import {GateManualSwitch,gateTickerRows,lookupGateTradeSymbol,listGateOrdersForPanel,executeGateManualOrder,cancelGateOrder,gateManualMaxMarginUSD} from './gate_manual_trade.mjs';
 const GATE_MANUAL_MAX_MARGIN_USD=gateManualMaxMarginUSD();
@@ -422,6 +423,16 @@ async function scalpWsClosedCandles(symbol,interval,count){
 const SCALP_GATE_EXEC=scalpGateExecConfig(process.env);
 const gateDayCache=new Map();
 let gateTickerStream=null,gateKlineStream=null,gateSummaryLast=null;
+const gateStreamAlerts=new GateStreamAlerts({notify:text=>sendTradeTelegram(text)});
+setInterval(()=>{
+ if(shuttingDown||updateGate.paused)return;
+ for(const [feed,stream] of [['ticker',gateTickerStream],['kline',gateKlineStream]]){
+  if(!stream)continue;
+  try{
+   void gateStreamAlerts.check(feed,stream.status()).catch(e=>console.warn('[GATE_WS]',e?.message));
+  }catch(e){console.warn('[GATE_WS]',e?.message)}
+ }
+},10_000).unref();
 let scalpGateExec=null,gateTrailing=null,gateLive=null,gateManual=null,gateDailyPnl=null,gateCloseWatch=null,gateManualLedger=null;
 let gateCapitalFlows=null,gateManualFills=null;
 // 포지션 모두 종료 (user 2026-12-18 19:16 "진행"; 20:07 "4분으로 하고 적용이 안된 것 같은데?"): fed by every SUCCESSFUL Gate.io
