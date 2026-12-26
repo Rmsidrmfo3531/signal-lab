@@ -92,10 +92,11 @@ export class GateMarketData{
   if(!Array.isArray(data)||data.some(r=>!Number.isFinite(Number(r?.t))||!Number.isFinite(Number(r?.r))))throw new VenueHttpError('FUNDING_SCHEMA');
   return data.map(r=>({t:Number(r.t)*1000,rate:Number(r.r)})).sort((a,b)=>a.t-b.t);
  }
- /** Closed and forming candles in the Binance kline layout. Non-5m (1H ATR, 4H trend) and BTCUSDT 5m shock jump ahead of scan prefetches. */
- async klines(symbol,interval,limit,{priority}={}){
+ /** Closed and forming candles in the Binance kline layout. Non-5m (1H ATR, 4H trend) and BTCUSDT 5m shock jump ahead of scan prefetches.
+  * to: only candles that opened by then (ms), for more history than one read gives. */
+ async klines(symbol,interval,limit,{priority,to}={}){
   const urgent=priority??(interval!=='5m'||String(symbol||'').toUpperCase()==='BTCUSDT');
-  const data=await this.#get(PATHS.candles,{contract:venueSymbol('GATEIO',symbol),interval,limit:String(Math.min(2000,limit))},{priority:urgent});
+  const data=await this.#get(PATHS.candles,{contract:venueSymbol('GATEIO',symbol),interval,limit:String(Math.min(2000,limit)),...(to>0?{to:String(Math.floor(to/1000))}:{})},{priority:urgent});
   const rows=gateKlineRows(data,interval,{multiplier:this.contracts?.get(symbol)?.contractSizeBase??1});
   if(!rows)throw new VenueHttpError('KLINES_SCHEMA');return rows;
  }
