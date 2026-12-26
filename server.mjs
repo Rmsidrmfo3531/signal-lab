@@ -2079,7 +2079,14 @@ if(scalpGateExec&&process.env.DAILY_BACKTEST_STUDY!=='off'){
   const busy=()=>[3,8].includes(new Date(Date.now()+9*3600000).getUTCHours())||longBacktest?.status?.().status==='RUNNING'||[longStudy,gateHistory,gatePaperSweep,gateKstStudy,gateSlotStudy,gatePolicyStudy,gateStrategyStudy,gateDefenseStudy,gateComboStudy,gatePreparationStudy,gateC4Study,gateAtrStudy,gateCounterStudy,gateReboundStudy,...onceStudies.filter(j=>!['stats-study','listing-study'].includes(j.name))].some(j=>j?.child);
   // The statistics and the listings are half an hour of waiting for small answers and no work: they do not wait for the others.
   const light=()=>new Date(Date.now()+9*3600000).getUTCHours()===8;
-  for(const [name,version,outputs,wait=busy] of [['settle-study',SETTLE_STUDY_VERSION,SETTLE_OUTPUTS],['stats-study',STATS_STUDY_VERSION,STATS_OUTPUTS,light],['mark-study',MARK_STUDY_VERSION,MARK_OUTPUTS],['fill-study',FILL_STUDY_VERSION,FILL_OUTPUTS],['scalp-study',SCALP_STUDY_VERSION,SCALP_OUTPUTS],['listing-study',LISTING_STUDY_VERSION,LISTING_OUTPUTS,light]]){
+  // The reversal analysis reads only complete shards left by the previous Gate studies.
+  const awaitHistory=()=>gateReboundStudy?.state.status!=='DONE'||busy();
+  for(const [name,version,outputs,wait=busy] of [
+   ['settle-study',SETTLE_STUDY_VERSION,SETTLE_OUTPUTS],['stats-study',STATS_STUDY_VERSION,STATS_OUTPUTS,light],
+   ['mark-study',MARK_STUDY_VERSION,MARK_OUTPUTS],['fill-study',FILL_STUDY_VERSION,FILL_OUTPUTS],
+   ['scalp-study',SCALP_STUDY_VERSION,SCALP_OUTPUTS],['listing-study',LISTING_STUDY_VERSION,LISTING_OUTPUTS,light],
+   ['reversal-study',1,{'scalp-gate/reversal-study.json':'summary-v1.json'},awaitHistory],
+  ]){
    const TAG=name.toUpperCase().replace('-','_');if(process.env[TAG]==='off')continue;
    onceStudies.push(new OnceStudyJob({directory:storage.dir,name,version,outputs,script:path.join(__dirname,'scripts',name+'.mjs'),busy:wait,log:(...a)=>console.log(`[${TAG}]`,...a),onDone:()=>{reportsDirty=true}}));
   }
