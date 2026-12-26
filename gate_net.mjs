@@ -10,7 +10,7 @@ export const NET_BAR=14_400_000,DAY=86_400_000;
  * "거래대금 상위는 40개보단 많이 늘리고 … 그 중에서 가능성이 높은 것들 위주로, 증거금을 적은 종목만큼 크게"); its first 40 (studyN) are
  * still counted on their own. live: what the real account takes of it (netPicks; research/net_wide.md). */
 export const NET_RULES=Object.freeze({topN:300,studyN:40,rankDays:30,historyDays:90,atrBars:42,atrMinBars:34,
- live:Object.freeze({longN:300,shortN:40,minAtr:.04,maxUp:.10,seats:70,fills:15,shortSize:1/3}),
+ live:Object.freeze({longN:300,shortN:40,minAtr:.04,maxUp:.10,seats:70,fills:15,shortSize:1/3,longOnlyDefault:true}),
  long:Object.freeze([4,5,6]),short:Object.freeze([5,6,8]),slots:300});
 /** The two fill assumptions of the study: the order fills once price goes `through` past it. */
 export const NET_COSTS=Object.freeze({BASE:Object.freeze({through:.001,entry:.0002,exit:.002}),HARSH:Object.freeze({through:.01,entry:.0002,exit:.01})});
@@ -101,14 +101,14 @@ export function netContracts({notional,price,multiplier,step=1,min=1}){
 /** What the real account takes of a round: symbol -> the sides it lays (1 LONG, -1 SHORT), the liveliest coins first, `seats` sides
  * at most. LONG: a coin that usually moves enough and has not just run up (a crash after a run does not come back). SHORT: only
  * the largest coins (small ones have gone up three to eight times within one bar). Anything unknown is left out. */
-export function netPicks(coins){
+export function netPicks(coins,{longOnly=false}={}){
  const R=NET_RULES.live,seats=[],known=v=>typeof v==='number'&&Number.isFinite(v);
  coins.forEach((c,i)=>{
   if(!c.levels?.length||!(c.open>0&&c.atr>0))return;
   const rank=c.rank??i+1,move=c.atr/c.open;
   if(!(move>=R.minAtr))return;
   if(rank<=R.longN&&known(c.up)&&c.up<=R.maxUp)seats.push({symbol:c.symbol,side:1,move});
-  if(rank<=R.shortN)seats.push({symbol:c.symbol,side:-1,move});
+  if(!longOnly&&rank<=R.shortN)seats.push({symbol:c.symbol,side:-1,move});
  });
  const out=new Map();
  for(const x of seats.sort((a,b)=>b.move-a.move).slice(0,R.seats))out.set(x.symbol,[...(out.get(x.symbol)??[]),x.side]);
@@ -118,9 +118,9 @@ export function netPicks(coins){
 export const netSizeOf=side=>side<0?NET_RULES.live.shortSize:1;
 /** What the picked orders of the paper ledger would have made on the real account, at size 1: of each bar only the first
  * `fills` whole orders, the nearest to the open first (they fill first in a crash; the rest is cancelled then). */
-export function netCapped(trades){
+export function netCapped(trades,{longOnly=false}={}){
  const bars=new Map(),out=[];
- for(const x of trades)bars.set(x.bar,[...(bars.get(x.bar)??[]),x]);
+ for(const x of trades)if(!longOnly||x.side>0)bars.set(x.bar,[...(bars.get(x.bar)??[]),x]);
  for(const list of bars.values()){
   let used=0;
   for(const x of list.sort((a,b)=>Math.abs(a.price/a.open-1)-Math.abs(b.price/b.open-1))){
