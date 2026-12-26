@@ -12,7 +12,7 @@ export const SCORE_BAR=300_000,SCORE_MIN=60_000,SCORE_HOUR=3_600_000,SCORE_DAY=8
 /** The detector, loosened: it only says when a coin is looked at. Its own side is not used, the score picks the side. */
 export const SCORE_DETECT=Object.freeze({minMovePct:2.5,minMoveAtr:1.5,climaxVolume:0,rsiExtreme:50,wickShare:.35,maxRetracedBeforeEntry:.5,retracements:Object.freeze([.382,.5,.618]),stopAtr:.25});
 /** universe: the largest coins by 24h turnover. share: of the account, one place at size 1. volPct: the size is share x volPct / (what the coin moves in four hours),
- * within minSize and maxSize. sameSide: places that may point one way. gapPct: no entry when the price jumped by more than this between two candles. */
+ * within minSize and maxSize. sameSide: places that may point one way. holdMs: from the close of the signal's candle, not from the entry (as in the study). gapPct: no entry when the price jumped by more than this between two candles. */
 export const SCORE_RULES=Object.freeze({universe:200,slots:10,sameSide:6,share:.1,volPct:5,minSize:.4,maxSize:1.5,holdMs:4*SCORE_HOUR,gapPct:30,minAgeBars:864,history:2400,
  /** As in the study the entry is five minutes after the candle closed: right away was worse there. An order later than lateMs is not taken. */
  enterMs:5*SCORE_MIN,lateMs:7*SCORE_MIN});
@@ -184,10 +184,10 @@ export function scoreOrder({price,usd,contract}){
 /**
  * An entered trade from its 1m candles (rows, traded prices), as of `now`. Only whole minutes after the entry count. The target is a resting order: filled
  * when the price has traded beyond it. When a minute holds both, the stop is taken to have come first. exitBook: what the book gave when the four hours were
- * over, if it was read then. Shares of the amount.
+ * over, if it was read then. at: the close of the signal's candle, from which the four hours count. Shares of the amount.
  */
-export function scoreTrade({rows,funding=[],entryAt,entry,direction,tp,stop,now,exitBook=null,costs=SCORE_COSTS}){
- const d=direction==='LONG'?1:-1,end=entryAt+SCORE_RULES.holdMs,target=entry*(1+d*tp/100),out=stop?entry*(1-d*stop/100):null,from=Math.ceil(entryAt/SCORE_MIN)*SCORE_MIN,over=Math.ceil(end/SCORE_MIN)*SCORE_MIN;
+export function scoreTrade({rows,funding=[],entryAt,at=entryAt,entry,direction,tp,stop,now,exitBook=null,costs=SCORE_COSTS}){
+ const d=direction==='LONG'?1:-1,end=at+SCORE_RULES.holdMs,target=entry*(1+d*tp/100),out=stop?entry*(1-d*stop/100):null,from=Math.ceil(entryAt/SCORE_MIN)*SCORE_MIN,over=Math.ceil(end/SCORE_MIN)*SCORE_MIN;
  let mark=entry,worst=0,exit=null,exitAt=null,reason=null,fee=costs.taker,next=null;
  for(const r of rows){
   if(r[0]<from||!(r[4]>0))continue;

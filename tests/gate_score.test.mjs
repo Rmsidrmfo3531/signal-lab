@@ -125,16 +125,18 @@ test('the hour: ranked by its 24 closed hours without the spike of the running o
  const now=()=>AT+62*M,at=AT+H,rank=async quote=>(await venue({now,quote}).feed.universe(at)).map(c=>c.symbol);
  assert.equal((await rank((s,iv,t)=>s==='C7USDT'&&t<at?900:500))[0],'C7USDT');assert.notEqual((await rank((s,iv,t)=>s==='C7USDT'&&t>=at?1e9:s==='C9USDT'?600:500))[0],'C7USDT');
  let bad=true;const c=venue({now,fail:(s,iv)=>bad&&iv==='1h'&&/[05]USDT/.test(s)}),reads=()=>c.calls.filter(x=>x[1]==='1h').length;
- for(let i=0;i<20;i++)await assert.rejects(c.feed.marketAt(at),/SCORE_HOUR_INCOMPLETE/);assert.equal(reads(),61);
- bad=false;await c.feed.marketAt(at+B);assert.equal(reads(),122,'tried again at the next candle');await c.feed.marketAt(at+2*B);assert.equal(reads(),122);
+ for(let i=0;i<20;i++)await assert.rejects(c.feed.marketAt(at),/SCORE_HOUR_INCOMPLETE/);assert.equal(reads(),61+12,'and once more for those that failed');
+ bad=false;await c.feed.marketAt(at+B);assert.equal(reads(),73+61,'tried again at the next candle');await c.feed.marketAt(at+2*B);assert.equal(reads(),73+61);
+ const x=venue({now});await assert.rejects(x.feed.inputs({symbol:'C1USDT',rank:0},at));assert.equal(x.feed.contract('C1USDT'),null);const y=venue({now});await y.feed.ready();assert.ok(y.feed.contract('C1USDT'));
+ await y.feed.minutes('C1USDT',now()-8*D,now()-7*D+5*H);assert.ok(y.calls.at(-1)[2]<500);assert.deepEqual(await y.feed.minutes('C1USDT',now()-9*D,now()-8*D),[]);
 });
 test('Binance reads stand back for the rest of the server, wait, and give up in time for the entries',async()=>{
  const clock={t:AT+M},budget=new PublicReadBudget({now:()=>clock.t}),sent=[],get=async p=>{const r=budget.reserve(p);assert.ok(r.ok);sent.push([clock.t,p]);return []},sleep=async ms=>{clock.t+=ms};
  const read=patientBinance({get,budget,now:()=>clock.t,sleep});
  for(let i=0;i<72;i++)budget.reserve('/fapi/v1/aggTrades');assert.equal(budget.snapshot().usedWeight,1440);
- await read('/fapi/v1/klines?limit=499');assert.ok(sent[0][0]>=AT+2*M,'the others\' minute has passed');
- for(let i=0;i<718;i++)await read('/x');assert.equal(budget.snapshot().usedWeight,720);await read('/x');assert.ok(sent.at(-1)[0]>=sent[0][0]+M,'never over 40 %');
- budget.rateLimited(429,300);await assert.rejects(read('/x'),/BINANCE_BUSY/);assert.ok(clock.t<=AT+4.5*M+1000);
+ await read('/fapi/v1/klines?limit=499',AT+4.5*M);assert.ok(sent[0][0]>=AT+2*M,'the others\' minute has passed');
+ for(let i=0;i<718;i++)await read('/x',AT+4.5*M);assert.equal(budget.snapshot().usedWeight,720);await read('/x',AT+4.5*M);assert.ok(sent.at(-1)[0]>=sent[0][0]+M,'never over 40 %');
+ const until=clock.t+20_000;budget.rateLimited(429,300);await assert.rejects(read('/x',until),/BINANCE_BUSY/);assert.ok(clock.t<=until+1000);await assert.rejects(read('/x',until),/BINANCE_BUSY/,'no wait when it is over');
  const c2={t:AT},few=patientBinance({get:async()=>1,budget:{snapshot:()=>({usedWeight:0,maxWeightPerMinute:1800,cooldownUntil:0})},stats:3,now:()=>c2.t,sleep:async ms=>{c2.t+=ms}});
  for(let i=0;i<3;i++)await few('/futures/data/x');await assert.rejects(few('/futures/data/x'),/BINANCE_BUSY/);assert.equal(await few('/fapi/v1/klines'),1);c2.t=AT+6*M;assert.equal(await few('/futures/data/x'),1);
 });
@@ -143,7 +145,7 @@ test('Binance reads stand back for the rest of the server, wait, and give up in 
 function bench({dir=tmp(),scores={},start=AT+M+2000,mid=()=>100,spread=.0005,minutes=()=>[],notify,busy,fail={}}={}){
  const clock={t:start},reads=[];
  const feed={async universe(){if(fail.universe)throw Error('HTTP_429');return Object.keys(scores).map((symbol,rank)=>({symbol,rank}))},async recent(symbol,at){reads.push(symbol);return {rows:spike(at),cached:true}},
-  async inputs(){throw Error('SET_BY_RIG')},contract:()=>({contractSizeBase:'0.01',contractStep:'1',minContracts:1}),async minutes(s,from,to){reads.push('1m');if(fail.minutes)throw Error('HTTP_502');return minutes(s,from,to)},async funding(){return []},
+  async inputs(){throw Error('SET_BY_RIG')},async ready(){feed.known=true},contract:()=>feed.known===false?null:({contractSizeBase:'0.01',contractStep:'1',minContracts:1}),async minutes(s,from,to){reads.push('1m');if(fail.minutes)throw Error('HTTP_502');return minutes(s,from,to)},async funding(){return []},
   async book(s){if(fail.book)throw Error('X');const m=mid(s,clock.t);return {ok:true,mid:m,levels:{asks:[[m*(1+spread),1e9]],bids:[[m*(1-spread),1e9]]}}}};
  const p=new GateScorePaper({directory:dir,feed,model:RAW,capitalUSD:10_000,now:()=>clock.t,notify,busy});
  // The candle is scored, and four minutes later the entries are made.
@@ -168,7 +170,7 @@ test('the ledger: enters at the book, both books by their own rule, once a candl
  // A restart: the same trades.
  const again=new GateScorePaper({directory:b.dir,feed:b.feed,model:RAW,now:()=>b.clock.t});assert.deepEqual(again.status().books.map(x=>x.stats),n.books.map(x=>x.stats));await again.tick();assert.equal(again.status().totals.candles,2);
  // A restart between the score and the entry: entered all the same, unless it took too long.
- for(const [wait,n] of [[5.5*M,1],[8*M,0]]){const c=rig({scores:{AAAUSDT:4},mid:()=>px});await c.p.tick();c.clock.t=AT+wait;const q=new GateScorePaper({directory:c.dir,feed:c.feed,model:RAW,now:()=>c.clock.t});await q.tick();assert.equal(q.status().books[0].open.length,n);assert.equal(q.state.left['main:LATE']??0,1-n)}
+ for(const [wait,n] of [[5.5*M,1],[8*M,0]]){const c=rig({scores:{AAAUSDT:4},mid:()=>px});await c.p.tick();c.clock.t=AT+wait;c.feed.known=false;const q=new GateScorePaper({directory:c.dir,feed:c.feed,model:RAW,now:()=>c.clock.t});await q.tick();assert.equal(q.status().books[0].open.length,n);assert.equal(q.state.left['main:LATE']??0,1-n)}
 });
 test('a thin book, a jump and a late look are not entered; a free place goes to the next signal',async()=>{
  const px=study0.rows.at(-1)[4],one=async o=>{const b=rig({scores:{AAAUSDT:9},mid:()=>px,...o});await b.enter();return b.p.state};
@@ -184,13 +186,14 @@ test('faults stay inside: a coin, the list, the prices, the disk; missed candles
  const n=b.reads.length;b.clock.t+=5*H;await b.p.tick();for(let i=0;i<60;i++){b.clock.t+=5000;await b.p.tick()}assert.ok(b.reads.length-n<=4,'a trade that is over and cannot be read is not asked for every ten seconds');
  b.clock.t+=2*D;await b.p.tick();assert.equal(b.p.status().books[0].closed[0].trade.reason,'LOST');
  fail.universe=false;b.clock.t=Math.ceil(b.clock.t/B)*B+M;await b.p.tick();assert.equal(b.p.status().error,null);
+ {const missed=b.p.state.totals.missed,f=path.join(tmp(),SCORE_PAPER_FILE);fs.writeFileSync(f,JSON.stringify({...b.p.state,scanning:true}));assert.equal(new GateScorePaper({directory:path.dirname(f),feed:b.feed,model:RAW}).state.totals.missed,missed+1,'stopped in the middle of a candle')}
  b.p.file=path.join(b.dir,SCORE_PAPER_FILE,'x','y.json');b.clock.t+=B;await b.p.tick();assert.ok(b.p.status().error);
  assert.throws(()=>new GateScorePaper({feed:{},model:RAW}),/SCORE_FEED_REQUIRED/);
  const d=tmp();fs.writeFileSync(path.join(d,SCORE_PAPER_FILE),JSON.stringify({v:9}));assert.throws(()=>new GateScorePaper({directory:d,feed:b.feed,model:RAW}),/SCORE_PAPER_VERSION/);
 });
 test('four hours later the exit is what the book gives then',async()=>{
  const px=study0.rows.at(-1)[4],b=rig({scores:{AAAUSDT:9},mid:(s,t)=>t>AT+4*H?px*1.02:px,minutes:(s,from,now)=>mins(Math.ceil(from/M)*M,Array(Math.max(0,Math.floor((now-from)/M))).fill(px))});await b.enter();
- b.p.model={score:()=>0};b.clock.t=AT+4*H+5*M+12_000;await b.p.tick();const t=b.p.status().books[0].closed[0];assert.equal(t.trade.reason,'TIME');near(t.trade.exit,px*1.02*.9995,px*1e-9);
+ b.p.model={score:()=>0};b.clock.t=AT+4*H+12_000;await b.p.tick();const t=b.p.status().books[0].closed[0];assert.equal(t.trade.reason,'TIME');near(t.trade.exit,px*1.02*.9995,px*1e-9);
 });
 test('days without the server: the trade ends as it did then, and what is not known any more is marked',async()=>{
  const px=study0.rows.at(-1)[4],run=async first=>{const b=rig({scores:{AAAUSDT:9},mid:()=>px,minutes:(s,from,to)=>mins(Math.ceil(from/M)*M,Array(Math.floor((to-from)/M)).fill(0).map((_,i)=>i===60?[px,px*1.07,px,px]:px)).filter((_,i)=>i>=first)});

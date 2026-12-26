@@ -26,13 +26,15 @@ const code=e=>String(e?.code||e?.message||'FAILED').replace(/[^\w .:-]/g,'').sli
 
 export class GateScorePaper{
  constructor({directory,feed,model,capitalUSD=SCORE_PAPER_CAPITAL_USD,busy=()=>false,now=Date.now,log=()=>{},onChange=()=>{},notify=()=>{}}){
-  for(const f of ['universe','recent','inputs','minutes','funding','book','contract'])if(typeof feed?.[f]!=='function')throw Error('SCORE_FEED_REQUIRED');
+  for(const f of ['universe','recent','inputs','minutes','funding','book','ready','contract'])if(typeof feed?.[f]!=='function')throw Error('SCORE_FEED_REQUIRED');
   Object.assign(this,{feed,busy,now,log,onChange,notify});this.model=scoreModel(model);
   this.file=directory?path.join(directory,SCORE_PAPER_FILE):null;
   const saved=this.file?readStore(this.file):null;
   if(saved&&(saved.v!==1||!Array.isArray(saved.trades)))throw Error('SCORE_PAPER_VERSION');
   this.state=saved??{v:1,startedAt:now(),capitalUSD,model:this.model.name+' '+this.model.trainedTo,trades:[],left:{},totals:{candles:0,events:0,scored:0,missed:0},lastBar:null,scans:[],error:null};
   this.running=null;this.lookAt=0;
+  // Stopped while it looked at a candle: that one is not looked at again, so it counts as missed.
+  if(saved?.scanning){saved.scanning=false;saved.totals.missed++}
  }
  #save(){if(!this.file)return;try{fs.mkdirSync(path.dirname(this.file),{recursive:true});atomicWriteStore(this.file,this.state);this.saveError=null}catch(e){this.saveError=code(e);this.log('[GATE_SCORE] save',this.saveError)}}
  #leave(why,n=1){const l=this.state.left;l[why]=(l[why]??0)+n}
@@ -43,7 +45,7 @@ export class GateScorePaper{
   const s=this.state,now=this.now(),at=Math.floor((now-LAG)/SCORE_BAR)*SCORE_BAR;let did=false;
   // The open trades first: a place that has become free counts for the entries.
   const ready=this.#open().filter(t=>!t.fault||now-t.lookedAt>=(now>t.trade.endAt+EXIT_BOOK?FAULT:LOOK)),enter=s.pending&&now>=s.pending.at+SCORE_RULES.enterMs;
-  if(ready.length&&(enter||now-this.lookAt>=LOOK||ready.some(t=>now>=t.trade.endAt&&now-(t.lookedAt??0)>5000))){await this.#look(ready);this.lookAt=now;did=true}
+  if(ready.length&&(now-this.lookAt>=(enter?LOOK/2:LOOK)||ready.some(t=>now>=t.trade.endAt&&now-(t.lookedAt??0)>5000))){await this.#look(ready);this.lookAt=now;did=true}
   if(enter){
    // Off the record before the entries, for the same reason as below.
    const p=s.pending;s.pending=null;this.#save();const taken=await this.#enter(p.at,p.signals),scan=s.scans.findLast(x=>x.at===p.at);if(scan)scan.taken=taken;did=true;
@@ -53,7 +55,7 @@ export class GateScorePaper{
    if(s.lastBar!==null&&at-s.lastBar>SCORE_BAR)s.totals.missed+=(at-s.lastBar)/SCORE_BAR-1;
    // On record before it is looked at: a crash in the middle does not lead to the same candle twice.
    s.lastBar=at;did=true;
-   if(late)s.totals.missed++;else{this.#save();await this.#scan(at)}
+   if(late)s.totals.missed++;else{s.scanning=true;this.#save();await this.#scan(at);s.scanning=false}
   }
   if(did){this.#prune();this.#review();this.#save()}
   return did;
@@ -82,6 +84,7 @@ export class GateScorePaper{
  }
  async #enter(at,signals){
   const s=this.state,books=new Map();let taken=0;
+  await this.feed.ready().catch(e=>this.log('[GATE_SCORE] contracts',code(e)));
   for(const book of SCORE_BOOKS){
    // A place that turns out not to be had (thin book) goes to the next signal: picked again without it.
    let rest=signals;

@@ -30,12 +30,12 @@ export const SCORE_READ_MS=4.5*SCORE_MIN;
 /**
  * Binance reads that stand back for everything else on the server. get(path): one budgeted public GET; budget: the shared PublicReadBudget. A read goes out only
  * while less than `share` of the shared minute is used (the real scalp's whale zones stop at 60 %), and at most `stats` reads of /futures/data go out in five
- * minutes (the venue allows 1,000 an address). Otherwise it waits, but not past the last half minute of the 5m candle: then it throws BINANCE_BUSY.
+ * minutes (the venue allows 1,000 an address). Otherwise it waits, but not past `until`: then it throws BINANCE_BUSY.
  */
 export function patientBinance({get,budget,share=.4,stats=600,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
  let sent=[];
- return async path=>{
-  const until=Math.floor(now()/SCORE_BAR)*SCORE_BAR+SCORE_READ_MS,isStats=path.startsWith('/futures/data/');
+ return async (path,until=0)=>{
+  const isStats=path.startsWith('/futures/data/');
   for(;;){
    const t=now(),b=budget.snapshot();sent=sent.filter(x=>x>t-5*SCORE_MIN);
    if(!(t<b.cooldownUntil)&&b.usedWeight+binanceReadWeight(path)<=share*b.maxWeightPerMinute&&!(isStats&&sent.length>=stats)){if(isStats)sent.push(t);return get(path)}
@@ -48,7 +48,7 @@ export function patientBinance({get,budget,share=.4,stats=600,now=Date.now,sleep
 const CANDIDATES=SCORE_RULES.universe+60;
 
 export class GateScoreFeed{
- /** gate: a GateMarketData of its own. cached(symbol, count): closed 5m candles the server already has, or null. binance(path): one budgeted public GET. */
+ /** gate: a GateMarketData of its own. cached(symbol, count): closed 5m candles the server already has, or null. binance(path, until): one public GET that may wait till then. */
  constructor({gate,binance,cached=()=>null,now=Date.now}){
   if(typeof gate?.klines!=='function'||typeof binance!=='function')throw Error('SCORE_FEED_REQUIRED');
   Object.assign(this,{gate,binance,cached,now});this.names=null;this.namesAt=0;this.hour=null;this.btc=null;this.positions=new Map();
@@ -67,10 +67,13 @@ export class GateScoreFeed{
    }
    if(list.length<50)throw Error('SCORE_UNIVERSE_SHORT');
    const ask=list.sort((a,b)=>b.v-a.v).slice(0,CANDIDATES);
-   await eachOf(ask,6,async({symbol})=>{try{
+   const read=async({symbol})=>{try{
     const rows=(await this.gate.klines(symbol,'1h',28,{priority:false})).filter(r=>r[0]<hour);
     got.push({symbol,rows,launched:this.launched(symbol),turnover:rows.reduce((a,r)=>a+(r[0]>=hour-SCORE_DAY?r[7]:0),0)});
-   }catch{}});
+   }catch{}};
+   await eachOf(ask,6,read);
+   // Once more for those that failed: a coin that is left out moves the rank of all below it.
+   const have=new Set(got.map(x=>x.symbol));await eachOf(ask.filter(x=>!have.has(x.symbol)),6,read);
    if(got.length<ask.length*.95)throw Error('SCORE_HOUR_INCOMPLETE');
    const top=got.sort((a,b)=>b.turnover-a.turnover||(a.symbol<b.symbol?-1:1)).slice(0,SCORE_RULES.universe),market=scoreMarket(top,hour);
    if(!Object.values(market).every(fin))throw Error('SCORE_HOUR_INCOMPLETE');
@@ -81,6 +84,8 @@ export class GateScoreFeed{
  /** [{symbol, turnover, rank}], rank from 0. */
  async universe(at){return (await this.#hour(at)).coins}
  async marketAt(at){return (await this.#hour(at)).market}
+ /** Before the entries: right after a restart no contract is known yet. */
+ async ready(){if(!this.gate.contracts?.size)await this.gate.loadContracts()}
  contract(symbol){return this.gate.contracts?.get(symbol)??null}
  launched(symbol){const r=this.gate.rawContracts?.get(symbol),t=Number(r?.launch_time||r?.create_time);return t>0?t*1000:null}
  /** The 60 closed candles before `at` (and more when they were read afresh). {rows, cached}. */
@@ -99,11 +104,11 @@ export class GateScoreFeed{
   if(rows.at(-1)?.[0]!==at-SCORE_BAR)throw Error('CANDLES_NOT_READY');
   return rows;
  }
- /** One read a candle, whoever asks; a failed one stands until the next candle. */
- btcAt(at){if(this.btc?.at!==at){const value=this.history('BTCUSDT',at,2020).then(rows=>scoreBtc(rows,at));value.catch(()=>{});this.btc={at,value}}return this.btc.value}
- async #names(){
+ /** One read a candle, whoever asks, tried twice; a failed one stands until the next candle. */
+ btcAt(at){if(this.btc?.at!==at){const read=()=>this.history('BTCUSDT',at,2020),value=read().catch(read).then(rows=>scoreBtc(rows,at));value.catch(()=>{});this.btc={at,value}}return this.btc.value}
+ async #names(at){
   if(!this.names||this.now()-this.namesAt>SCORE_DAY){
-   try{this.names=binanceNames(await this.binance('/fapi/v1/exchangeInfo'));this.namesAt=this.now()}
+   try{this.names=binanceNames(await this.binance('/fapi/v1/exchangeInfo',at+SCORE_READ_MS));this.namesAt=this.now()}
    // An old list is better than none, for an hour more; without any nothing can be said about a coin.
    catch(e){if(!this.names)throw e;this.namesAt=this.now()-SCORE_DAY+SCORE_HOUR}
   }
@@ -122,7 +127,7 @@ export class GateScoreFeed{
  }
  /** Binance's part for one coin, null when it is not listed there. An empty answer is a figure that is not there; an error is not, it goes up. */
  async #flow(symbol,rows,at){
-  const names=(await this.#names()).get(symbol)??[],read=path=>this.binance(path);
+  const names=(await this.#names(at)).get(symbol)??[],read=path=>this.binance(path,at+SCORE_READ_MS);
   for(const name of names){
    const q='symbol='+encodeURIComponent(name),klines=(await read(`/fapi/v1/klines?${q}&interval=5m&limit=499`)).filter(k=>Number(k[0])<at);
    if(!sameCoin(rows,klines))continue;
@@ -140,7 +145,11 @@ export class GateScoreFeed{
   return {rows,at,btc,market,funding,launched,rank,binance:await this.#flow(symbol,rows,at)};
  }
  /** The traded minutes from `from` to `to`: of that stretch and not the newest ones, so that a trade is still worked out after days without the server. */
- minutes(symbol,from,to){return this.gate.klines(symbol,'1m',Math.min(2000,Math.ceil((to-from)/SCORE_MIN)+3),{priority:false,to})}
+ async minutes(symbol,from,to){
+  // Gate.io refuses a stretch that begins more than 10,000 minutes ago; what is older is not known any more.
+  from=Math.max(from,this.now()-9900*SCORE_MIN);if(from>=to)return [];
+  return this.gate.klines(symbol,'1m',Math.min(2000,Math.ceil((to-from)/SCORE_MIN)+3),{priority:false,to});
+ }
  funding(symbol){return this.gate.fundingHistory(symbol,{limit:100})}
  book(symbol){return this.gate.depthBook(symbol)}
 }
