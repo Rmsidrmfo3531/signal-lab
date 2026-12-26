@@ -9,13 +9,16 @@
 //  - Off switch: GATE_KLINE_STREAM=off.
 import {KlineCache,KLINE_INTERVAL_MS,withCandleSource} from './kline_stream.mjs';
 import {gateContractOf,GATE_TICKER_STREAM_URL} from './gate_ticker_stream.mjs';
+import {watchGateSocket} from './gate_stream_watch.mjs';
 
 export const GATE_KLINE_STREAM_URL=GATE_TICKER_STREAM_URL;
 export const GATE_KLINE_STREAM_DEFAULTS=Object.freeze({
  interval:'5m',
  contractsPerConnection:60,
+ connectMs:10000,
  pingMs:15000,
  idleMs:60000,
+ dataIdleMs:360000, // allow a whole 5m candle plus a minute between updates on thin markets
  watchdogMs:10000,
  backoffMs:1000,
  maxBackoffMs:60000,
@@ -51,7 +54,7 @@ export function gateWsKlineRow(k,{multiplier=1}={}){
 class GateKlineShard{
  constructor(parent,id){
   this.parent=parent;this.id=id;
-  this.contracts=new Set();this.subscribed=new Set();
+  this.contracts=new Set();this.subscribed=new Set();this.sentContracts=new Set();
   this.ws=null;this.openedAt=0;this.lastMessageAt=0;this.attempt=0;
   this.retryTimer=null;this.subTimer=null;this.subQueue=[];
   this.state='IDLE';
@@ -66,8 +69,10 @@ class GateKlineShard{
   return !same;
  }
  send(msg){
-  try{this.ws?.send(JSON.stringify({time:Math.floor(this.parent.now()/1000),...msg}));return true}
-  catch(e){this.parent._error(e);return false}
+  const ws=this.ws;
+  if(!ws||this.state!=='OPEN')return false;
+  try{ws.send(JSON.stringify({time:Math.floor(this.parent.now()/1000),...msg}));return this.ws===ws}
+  catch(e){if(this.ws===ws)this.retry(ws,e);return false}
  }
  syncSubs(){
   const iv=this.parent.o.interval;
@@ -89,8 +94,12 @@ class GateKlineShard{
    this.subTimer=null;
    if(!this.openedAt||!this.subQueue.length)return;
    const msg=this.subQueue.shift();
-   if(msg.event==='subscribe')this.parent.since.set(msg.payload[1],this.parent.now());
-   this.send(msg);
+   if(!this.send(msg))return;
+   const contract=msg.payload[1];
+   if(msg.event==='subscribe'){
+    this.parent.since.set(contract,this.parent.now());
+    this.sentContracts.add(contract);
+   }else this.sentContracts.delete(contract);
    if(this.subQueue.length){
     const d=Math.max(0,Number(this.parent.o.subBatchDelayMs)||0);
     if(d>0)this.subTimer=this.parent.setTimer(step,d);
@@ -104,8 +113,9 @@ class GateKlineShard{
   if(this.parent.stopped||!this.contracts.size)return;
   this.openedAt=0;this.subscribed=new Set();this.subQueue=[];this.state='CONNECTING';
   let ws;
-  try{ws=new this.parent.WebSocketImpl(this.parent.url)}catch(e){this.parent._error(e);this.retry(ws);return}
+  try{ws=new this.parent.WebSocketImpl(this.parent.url)}catch(e){this.retry(ws,e);return}
   this.ws=ws;
+  this.cancelOpening=watchGateSocket(ws,this,this.parent,e=>this.retry(ws,e));
   ws.addEventListener('open',()=>{
    if(this.ws!==ws)return;
    this.openedAt=this.parent.now();this.lastMessageAt=this.openedAt;
@@ -116,12 +126,15 @@ class GateKlineShard{
   ws.addEventListener('message',e=>{
    if(this.ws!==ws)return;
    this.lastMessageAt=this.parent.now();
-   this.parent.handleMessage(e.data);
+   this.parent.handleMessage(e.data,this);
   });
-  ws.addEventListener('error',e=>{if(this.ws===ws)this.parent._error(e?.error||e)});
-  ws.addEventListener('close',e=>{if(this.ws===ws){if(!this.openedAt)this.parent.c.openFailures++;this.retry(ws,e)}});
  }
  retry(ws,e){
+  this.cancelOpening?.();
+  this.sentContracts.clear();
+  this.lastDataAt=null;
+  if(this.state==='CONNECTING')this.parent.c.openFailures++;
+  if(e==='CONNECT_TIMEOUT')this.parent.c.connectTimeouts++;
   if(e)this.parent._error(e);
   if(this.ws===ws||ws===undefined){this.ws=null;this.openedAt=0;this.subscribed=new Set();this.subQueue=[]}
   if(this.subTimer){this.parent.clearTimer(this.subTimer);this.subTimer=null}
@@ -134,6 +147,9 @@ class GateKlineShard{
   this.retryTimer=this.parent.setTimer(()=>this.connect(),delay);
  }
  close(reason){
+  this.cancelOpening?.();
+  this.sentContracts.clear();
+  this.lastDataAt=null;
   const ws=this.ws;this.ws=null;this.openedAt=0;this.subscribed=new Set();this.subQueue=[];
   if(this.retryTimer){this.parent.clearTimer(this.retryTimer);this.retryTimer=null}
   if(this.subTimer){this.parent.clearTimer(this.subTimer);this.subTimer=null}
@@ -160,7 +176,7 @@ export class GateKlineStream{
   this.forming=new Map(); // symbol|interval -> {openTime, row}
   this.since=new Map(); // contract -> when it was subscribed (last)
   this.pingTimer=null;this.watchdog=null;this.stopped=false;
-  this.c={opens:0,reconnects:0,openFailures:0,pushes:0,closedBars:0,rolloverCloses:0,partialBars:0,badFrames:0,subErrors:0};
+  this.c={opens:0,reconnects:0,openFailures:0,connectTimeouts:0,pushes:0,closedBars:0,rolloverCloses:0,partialBars:0,badFrames:0,subErrors:0};
   this.lastClosedAt=null;this.lastError=null;this.lastErrorAt=null;
   this.reason=enabled?null:'GATE_KLINE_STREAM_OFF';
   if(enabled&&typeof WebSocketImpl!=='function'){this.enabled=false;this.reason='NO_WEBSOCKET'}
@@ -182,7 +198,7 @@ export class GateKlineStream{
      if(s.ws&&s.openedAt&&t-s.lastMessageAt>this.o.idleMs){
       this._error('IDLE_'+Math.round((t-s.lastMessageAt)/1000)+'S');
       s.retry(s.ws);
-     }
+     }else if(s.ws&&s.openedAt&&t-(s.lastDataAt??s.openedAt)>this.o.dataIdleMs)s.retry(s.ws,'NO_KLINE_DATA');
     }
    };
    this.watchdog=this.setTimer(tick,this.o.watchdogMs);
@@ -209,7 +225,7 @@ export class GateKlineStream{
   return true;
  }
  /** Handle a raw Gate.io WebSocket message. */
- handleMessage(raw){
+ handleMessage(raw,shard=null){
   const text=typeof raw==='string'?raw:Buffer.isBuffer(raw)?raw.toString('utf8'):raw instanceof ArrayBuffer?Buffer.from(raw).toString('utf8'):String(raw??'');
   let m;try{m=JSON.parse(text)}catch{this.c.badFrames++;return 0}
   if(m?.error){this.c.subErrors++;this._error(m.error?.message||JSON.stringify(m.error));return 0}
@@ -221,6 +237,7 @@ export class GateKlineStream{
    const mult=Number(this.multiplierOf?.(String(r?.n||'').split('_').slice(1).join('_').replace('_USDT','USDT')))||1;
    const parsed=gateWsKlineRow(r,{multiplier:mult});
    if(!parsed||parsed.interval!==this.o.interval)continue;
+   if(shard?.contracts.has(parsed.contract))shard.lastDataAt=this.now();
    const key=parsed.symbol+'|'+parsed.interval;
    const openTime=parsed.row[0];
    const prev=this.forming.get(key);
@@ -297,11 +314,14 @@ export class GateKlineStream{
  }
  status(){
   const open=this.shards.filter(s=>s.state==='OPEN').length;
-  const subscribed=this.shards.reduce((a,s)=>a+s.subscribed.size,0);
+  let subscribed=0;
+  for(const s of this.shards)for(const c of s.sentContracts)if(s.contracts.has(c))subscribed++;
+  const now=this.now();
+  const receivingConnections=this.shards.filter(s=>s.state==='OPEN'&&s.lastDataAt!=null&&now-s.lastDataAt<=this.o.idleMs).length;
   const state=!this.enabled?'OFF':!this.shards.length?'IDLE':open===this.shards.length?'OPEN':open>0?'DEGRADED':'CONNECTING';
   return {
    enabled:this.enabled,state,reason:this.reason,url:this.url,interval:this.o.interval,
-   contracts:this.contracts.size,subscribed,connections:this.shards.length,openConnections:open,
+   contracts:this.contracts.size,subscribed,connections:this.shards.length,openConnections:open,receivingConnections,
    ...this.c,warmed:this.warmed||0,lastClosedAt:this.lastClosedAt,lastError:this.lastError,lastErrorAt:this.lastErrorAt,
    cache:this.cache.status(),
   };
