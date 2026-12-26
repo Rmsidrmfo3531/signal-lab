@@ -8,6 +8,8 @@ export const MAX_MANIFEST_BYTES = 131072;
 export const MAX_FILE_BYTES = 2_000_000;
 export const MAX_UPDATE_BYTES = 20_000_000;
 const ALLOWED_ROOTS = new Set([
+ 'scripts/reversal-study.mjs','research/gate_scalp/context.mjs','research/gate_scalp/replay.mjs',
+ 'research/gate_scalp/candidates.mjs','research/gate_scalp/cached.mjs','research/gate_scalp/batch.mjs',
  'gate_stream_watch.mjs',
  // The staged copy is self-tested before installation, so every module the server
  // imports and every script a test executes must be listed (tests/update_bundle.test.mjs).
