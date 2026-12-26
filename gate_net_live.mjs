@@ -67,14 +67,16 @@ export class GateNetLive{
   * update installs (no new order; exits go on). drainOnly: the strategy is switched off in the settings, only what is left
   * over is cancelled and closed (GATE_NET=off after it had been on).
   */
- constructor({directory,trade,contracts,tickers,funding=async()=>[],held=()=>new Set(),available=()=>true,drainOnly=false,scales=NET_SCALES,pick=netPicks,notify=null,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),log=()=>{},fileName=NET_LIVE_FILE}){
+ constructor({directory,trade,contracts,tickers,funding=async()=>[],held=()=>new Set(),available=()=>true,drainOnly=false,scales=NET_SCALES,pick=netPicks,defaultLongOnly=NET_RULES.live.longOnlyDefault,notify=null,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),log=()=>{},fileName=NET_LIVE_FILE}){
   if(!trade||typeof contracts!=='function'||typeof tickers!=='function')throw Error('NET_LIVE_DEPENDENCIES');
-  Object.assign(this,{trade,contracts,tickers,funding,held,available,drainOnly,scales,pick,notify,now,sleep,log});
+  Object.assign(this,{trade,contracts,tickers,funding,held,available,drainOnly,scales,pick,defaultLongOnly:Boolean(defaultLongOnly),notify,now,sleep,log});
   this.file=directory?path.join(directory,fileName):null;
   const saved=this.file&&fs.existsSync(this.file)?readStore(this.file):null;
   if(saved&&saved.v!==1)throw Error('NET_LIVE_VERSION');
-  this.state=saved??{v:1,armed:false,scale:scales[0],armedAt:null,baseUSD:null,placedBar:null,round:null,orders:[],lanes:[],closed:[],realizedSinceArm:0,stop:null,
+  this.state=saved??{v:1,armed:false,scale:scales[0],longOnly:this.defaultLongOnly,armedAt:null,baseUSD:null,placedBar:null,round:null,orders:[],lanes:[],closed:[],realizedSinceArm:0,stop:null,
    rejects:{},deviate:{},cross:{},skipped:[],events:[],seq:0};
+  // A legacy file armed before the long-only option existed stays L+S until disarmed; an idle one uses the recommended default.
+  if(typeof this.state.longOnly!=='boolean')this.state.longOnly=this.state.armed?false:this.defaultLongOnly;
   // Turned on at a size that no longer exists: the largest that does, from the next bar on. The loss limit stays the one it
   // was turned on with (armedScale), and #changed tells it.
   if(!scales.includes(this.state.scale)){this.state.armedScale??=this.state.scale;this.state.scale=Math.max(...scales)}
@@ -110,8 +112,9 @@ export class GateNetLive{
  #changed(){
   const s=this.state,R=NET_RULES.live,scale=s.toldScale??s.armedScale??s.scale,rule=s.rule!==NET_RULE;
   if(!s.armed||scale===s.scale&&!rule)return;
-  s.rule=NET_RULE;s.toldScale=s.scale;this.#event('CHANGED',{rule:s.rule,scale:s.scale});this.#save();
-  const what=[rule&&`후보를 ${R.longN}개로 넓히고 평소 4시간 변동폭 ${100*R.minAtr}% 이상만 고릅니다 (롱은 하루 ${100*R.maxUp}% 넘게 오른 코인 제외, 숏은 상위 ${R.shortN}개만 1/3 크기) · 한 봉에 주문 ${R.fills}개 금액만큼 체결되면 나머지는 취소`,scale!==s.scale&&`주문 크기 ${scale}배 → ${s.scale}배`].filter(Boolean).join(' · ');
+  s.rule=NET_RULE;s.toldScale=s.scale;this.#event('CHANGED',{rule:s.rule,scale:s.scale,longOnly:s.longOnly===true});this.#save();
+  const sideDesc=s.longOnly?`롱 전용(하루 ${100*R.maxUp}% 넘게 오른 코인 제외 · 숏 없음)`:`롱은 하루 ${100*R.maxUp}% 넘게 오른 코인 제외, 숏은 상위 ${R.shortN}개만 1/3 크기`;
+  const what=[rule&&`후보를 ${R.longN}개로 넓히고 평소 4시간 변동폭 ${100*R.minAtr}% 이상만 고릅니다 (${sideDesc}) · 한 봉에 주문 ${R.fills}개 금액만큼 체결되면 나머지는 취소`,scale!==s.scale&&`주문 크기 ${scale}배 → ${s.scale}배`].filter(Boolean).join(' · ');
   this.#say(`${what} · 새 주문은 다음 4시간봉부터입니다. 과거 최악의 4시간이면 정리 전 평가손실이 계좌의 약 ${Math.round(NET_WORST_BAR_PCT*s.scale)}%, 취소가 늦으면 약 ${Math.round(NET_WORST_ALL_PCT*s.scale)}%까지입니다`);
  }
  #event(type,detail={}){this.state.events.push({at:this.now(),type,...detail});this.log('[GATE_NET]',type,detail.symbol??detail.reason??'')}
@@ -123,10 +126,12 @@ export class GateNetLive{
  }
 
  // ---- switch ---------------------------------------------------------------------
- async arm({scale,confirm}={}){
+ async arm({scale,longOnly,confirm}={}){
   if(confirm!==NET_ARM_CONFIRM)throw err('CONFIRM_REQUIRED','확인 문구가 필요합니다',400);
   const size=Number(scale);
   if(!this.scales.includes(size))throw err('NET_SCALE_INVALID','주문 크기는 1/4·1/2·1·2·3배 중에서 고릅니다',400);
+  if(longOnly!==undefined&&typeof longOnly!=='boolean')throw err('NET_LONG_ONLY_INVALID','방향 선택 값이 올바르지 않습니다',400);
+  const onlyLong=longOnly===undefined?this.defaultLongOnly:longOnly;
   if(this.drainOnly)throw err('GATE_NET_OFF','서버 설정에서 꺼져 있습니다 (GATE_NET=off)');
   if(!this.available())throw err('UPDATE_IN_PROGRESS','업데이트 중입니다. 잠시 뒤 다시 켜 주세요');
   const stops=this.stops;
@@ -137,14 +142,14 @@ export class GateNetLive{
    if(!(a.equity>0))throw err('NO_BALANCE','선물 계좌 잔고를 확인하지 못했습니다');
    // 중지 or 전체 정지 pressed while this was waiting wins.
    if(this.stops!==stops)throw err('ARM_CANCELLED','켜는 도중 정지를 눌러 켜지 않았습니다');
-   Object.assign(s,{armed:true,flatten:false,armedAt:this.now(),scale:size,armedScale:size,toldScale:size,rule:NET_RULE,baseUSD:a.equity,realizedSinceArm:0,stop:null,
+   Object.assign(s,{armed:true,flatten:false,armedAt:this.now(),scale:size,armedScale:size,toldScale:size,longOnly:onlyLong,rule:NET_RULE,baseUSD:a.equity,realizedSinceArm:0,stop:null,
     // Orders start with the next 4H bar, never in the middle of one.
     placedBar:netBarOf(this.now())});
    this.pending=this.again=null;this.halting=false;
    for(const o of s.orders)if(o.reason==='SCALP_HOLDS')o.reason='STOPPED';
-   this.#event('ARMED',{scale:size,baseUSD:r4(a.equity)});
+   this.#event('ARMED',{scale:size,longOnly:onlyLong,baseUSD:r4(a.equity)});
    try{this.#write()}catch(e){s.armed=false;throw err('NET_SAVE_FAILED','기록 파일을 저장하지 못해 켜지 않았습니다')}
-   this.#say(`켜짐 · 주문 크기 ${size}배 (주문 1개 약 $${(a.equity*size/NET_RULES.slots).toFixed(2)}) · 다음 4시간봉부터 주문을 겁니다`);
+   this.#say(`켜짐 · ${onlyLong?'롱 전용':'롱+숏'} · 주문 크기 ${size}배 (주문 1개 약 $${(a.equity*size/NET_RULES.slots).toFixed(2)}) · 다음 4시간봉부터 주문을 겁니다`);
    return this.status();
   });
  }
@@ -224,8 +229,8 @@ export class GateNetLive{
  /** A new round from the paper side (the same bar may come twice when a coin's first candle was late). */
  onRound(all){
   // The paper ledger's list is much longer: only what netPicks takes of it, the liveliest coins first, only the sides it takes.
-  const coins=all?.coins??[],picks=this.pick(coins),of=new Map(coins.map(c=>[c.symbol,c]));
-  const round=all&&{...all,looked:coins.length,coins:[...picks].map(([symbol,sides])=>({...of.get(symbol),levels:(of.get(symbol).levels??[]).filter(x=>sides.includes(x.side))}))};
+  const longOnly=this.state.longOnly===true,coins=all?.coins??[],picks=this.pick(coins,{longOnly}),of=new Map(coins.map(c=>[c.symbol,c]));
+  const round=all&&{...all,looked:coins.length,coins:[...picks].map(([symbol,sides])=>({...of.get(symbol),levels:(of.get(symbol).levels??[]).filter(x=>sides.includes(x.side)&&(!longOnly||x.side>0))}))};
   if(round?.t!==this.state.round?.t||round?.coins?.some(c=>c.levels?.length&&!this.state.round?.symbols?.includes(c.symbol)))this.pending=round}
  /** Called every few seconds and right after each 4H open. */
  tick(){
@@ -338,6 +343,7 @@ export class GateNetLive{
    if(others.has(gate)){skip(c.symbol,'OTHER_POSITION');continue}
    const mult=Number(k.contractSizeBase),list=[];
    for(const x of c.levels){
+    if(s.longOnly&&x.side<0)continue;
     // Away from the market side of the tick: a LONG never above, a SHORT never below its level.
     const price=Number(roundDecimalToStep(x.price,k.tickSize,x.side>0?'DOWN':'UP'));
     if(!(price>0))continue;
@@ -890,7 +896,7 @@ export class GateNetLive{
   });
   const base=s.baseUSD??this.funds?.equity??0;
   const late=s.lanes.filter(l=>l.bar<bar||l.closeNow).length+s.orders.filter(o=>o.bar<bar&&this.#live(o)).length;
-  return {ok:true,armed:s.armed,late,scale:s.scale,scales:this.scales,coins:NET_RULES.live.longN,rules:NET_RULES.live,worstBarPct:NET_WORST_BAR_PCT,worstAllPct:NET_WORST_ALL_PCT,armedAt:s.armedAt,baseUSD:s.baseUSD,stop:s.stop,
+  return {ok:true,armed:s.armed,late,scale:s.scale,scales:this.scales,longOnly:s.longOnly===true,coins:NET_RULES.live.longN,rules:NET_RULES.live,worstBarPct:NET_WORST_BAR_PCT,worstAllPct:NET_WORST_ALL_PCT,armedAt:s.armedAt,baseUSD:s.baseUSD,stop:s.stop,
    stopLimitUSD:base>0?r4(base*stopPct(s.armedScale??s.scale)/100):null,stopPct:NET_STOP_PCT,stopMaxPct:NET_STOP_MAX_PCT,realizedSinceArm:s.realizedSinceArm,
    slotUSD:s.round?.slotUSD??null,equityUSD:this.funds?.equity??null,nextAt:bar+NET_BAR,
    round:s.round?{t:s.round.t,looked:s.round.looked??null,picked:s.round.symbols?.length??0,filledUnits:r4(this.#units(bar)),capped:s.round.capped??null,blocked:s.round.blocked??null,laidMs:s.round.doneAt?s.round.doneAt-s.round.t:null}:null,

@@ -140,8 +140,8 @@ function venue({deviate=null,mode='dual'}={}){
 }
 const contractsOf=(list,extra={})=>new Map(list.map(s=>[s,{symbol:s,tradable:true,contractSizeBase:'0.01',contractStep:'1',minContracts:1,tickSize:'0.01',raw:{order_price_deviate:'0.05',leverage_max:'50'},...extra[s]}]));
 const roundOf=(t,list)=>({t,coins:list.map(symbol=>({symbol,open:100,atr:2,levels:netLevels(100,2)}))});
-function runner(v,{coins=['AUSDT','BUSDT'],extra={},dir=tmp(),clock={now:T0-60_000},held=new Set(),said=[],scales=[.25,.5,1],pick=list=>new Map(list.map(c=>[c.symbol,[1,-1]]))}={}){
- const r=new GateNetLive({directory:dir,...(scales?{scales}:{}),...(pick?{pick}:{}),trade:v.trade,contracts:async()=>contractsOf(coins,extra),tickers:async()=>coins.map(s=>({contract:s.replace('USDT','_USDT'),mark_price:String(v.mark.get(s.replace('USDT','_USDT'))??100)})),
+function runner(v,{coins=['AUSDT','BUSDT'],extra={},dir=tmp(),clock={now:T0-60_000},held=new Set(),said=[],scales=[.25,.5,1],pick=list=>new Map(list.map(c=>[c.symbol,[1,-1]])),defaultLongOnly=false}={}){
+ const r=new GateNetLive({directory:dir,...(scales?{scales}:{}),...(pick?{pick}:{}),...(defaultLongOnly===null?{}:{defaultLongOnly}),trade:v.trade,contracts:async()=>contractsOf(coins,extra),tickers:async()=>coins.map(s=>({contract:s.replace('USDT','_USDT'),mark_price:String(v.mark.get(s.replace('USDT','_USDT'))??100)})),
   funding:async()=>[{t:T0+BAR,rate:.001}],held:()=>held,notify:t=>said.push(t),now:()=>clock.now,sleep:async ms=>{clock.now+=ms}});
  return {r,clock,dir,said};
 }
@@ -679,4 +679,42 @@ test('third review: whose part is it — trades since the bar began are replayed
  // the trades cannot be read for a while, the size is exactly its own: closed in the end
  const w=venue(),y=runner(w);await start(y);l4(w);await go(y,T0+20_000);w.trade.myTrades=async()=>{throw Object.assign(Error('down'),{code:'HTTP_503'})};
  const z=runner(w,{dir:y.dir,clock:{now:T0+BAR+600_000}});for(let i=0;i<120;i++)await go(z,T0+BAR+600_000+i*3000);assert.equal(w.pos.get(L),0);
+});
+
+test('longOnly option: production default is true, refills all 70 seats with LONG only, preserves legacy armed L+S, and reports fitLong in paper/UI',async()=>{
+ // Pure rules: 80 lively coins -> L+S mixes 40 shorts + 30 longs = 70 seats; longOnly refills all 70 seats with LONG only.
+ const list=lively(80),picksLS=netPicks(list.coins),picksLO=netPicks(list.coins,{longOnly:true});
+ assert.equal([...picksLS.values()].filter(s=>s.includes(-1)).length,35,'L+S takes shorts among top 40');
+ assert.equal([...picksLO.values()].filter(s=>s.includes(-1)).length,0,'longOnly never picks shorts');
+ assert.equal(picksLO.size,70,'longOnly refills all 70 seats with longs');
+ assert.deepEqual(netCapped([{bar:T0,side:-1,price:110,open:100,net:10,harsh:10},{bar:T0,side:1,price:90,open:100,net:5,harsh:5}],{longOnly:true}).map(x=>x.side),[1]);
+
+ // GateNetLive production default (defaultLongOnly omitted -> true)
+ const coins=list.coins.map(c=>c.symbol),v=venue(),x=runner(v,{coins,scales:null,pick:null,defaultLongOnly:null});
+ assert.equal(x.r.status().longOnly,true);
+ await assert.rejects(x.r.arm({scale:1,longOnly:'yes',confirm:'GATE_NET_ARM'}),{code:'NET_LONG_ONLY_INVALID'});
+ await x.r.arm({scale:1,confirm:'GATE_NET_ARM'});
+ assert.equal(x.r.status().longOnly,true);
+ assert.ok(x.said.some(t=>t.includes('롱 전용')));
+ x.clock.now=T0+3000;x.r.onRound(list);await x.r.tick();
+ assert.equal(v.sent.length,210,'70 LONG seats x 3 levels = 210 orders');
+ assert.ok(v.sent.every(o=>o.size>0),'zero SHORT orders in longOnly mode');
+
+ // Legacy armed state saved before longOnly existed stays L+S until disarmed
+ const v2=venue(),dir2=tmp(),y=runner(v2,{coins:['AUSDT'],defaultLongOnly:false,dir:dir2});
+ await y.r.arm({scale:1,longOnly:false,confirm:'GATE_NET_ARM'});
+ const f2=path.join(dir2,'gate-net-live.json'),raw2=JSON.parse(fs.readFileSync(f2,'utf8'));
+ delete raw2.longOnly;fs.writeFileSync(f2,JSON.stringify(raw2));
+ const y2=runner(v2,{coins:['AUSDT'],defaultLongOnly:null,dir:dir2,clock:y.clock});
+ assert.equal(y2.r.status().longOnly,false,'legacy armed file stays L+S');
+
+ // Paper ledger exposes fitLong / fitLongHarsh and UI renders Long-Only direction selector + badge
+ const {netLiveHTML,netPaperHTML}=await import('../public/gate_net_ui.js');
+ const liveHtmlOff=netLiveHTML({...x.r.status(),armed:false});
+ assert.match(liveHtmlOff,/data-net-side/);assert.match(liveHtmlOff,/롱 전용 \(권장\)/);
+ assert.match(netLiveHTML(x.r.status()),/롱 전용/);
+ const clock={now:T0+2000},p=new GateNetPaper({directory:tmp(),market:paperMarket(clock,true),now:()=>clock.now,sleep:async()=>{}});
+ await p.tick();clock.now=T0+BAR+2000;await p.tick();
+ const ps=p.status();assert.equal(ps.allLong.trades,3);assert.ok(ps.fitLong&&ps.fitLongHarsh);
+ assert.match(netPaperHTML(ps),/롱 전용 · 권장/);
 });

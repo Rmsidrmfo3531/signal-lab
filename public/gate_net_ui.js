@@ -43,10 +43,10 @@ function tiles(s){
 const days=d=>Object.entries(d||{}).sort((a,b)=>a[0]<b[0]?1:-1).slice(0,14).map(([k,x])=>`<span class="copy-chip ${cls(x.net)}">${esc(k.slice(5))} ${money(x.net)} · ${esc(x.trades)}건</span>`).join(' ');
 
 /** The real-account part: switch, state, positions and closed trades. */
-export function netLiveHTML(live,{now=Date.now(),scale=null}={}){
+export function netLiveHTML(live,{now=Date.now(),scale=null,longOnly=null}={}){
  if(!live)return '<div class="copy-mode live"><p class="empty-small">Gate.io 실계좌가 연결되어 있지 않아 가상 장부만 계산합니다.</p></div>';
- const on=live.armed===true,pick=on?live.scale:scale??live.scale??.25,eq=live.equityUSD??live.baseUSD;
- const sizes=on?`<b>${esc(SCALE_KO[live.scale]??live.scale+'배')}</b>`:`<label>주문 크기 ${netScaleSelectHTML(live)}</label>`;
+ const on=live.armed===true,pick=on?live.scale:scale??live.scale??.25,onlyLong=on?live.longOnly===true:(longOnly??live.longOnly??true),eq=live.equityUSD??live.baseUSD;
+ const sizes=on?`<b>${esc(SCALE_KO[live.scale]??live.scale+'배')}</b> · <b>${esc(netSideKo(onlyLong))}</b>`:`<label>주문 크기 ${netScaleSelectHTML(live)}</label> <label>방향 ${netSideSelectHTML(live)}</label>`;
  const o=live.orders||{},state=!on?(live.stop?`<span class="live-warn-text">손실 한도에 닿아 꺼졌습니다 (${money(live.stop.netUSD)})</span>`:'켜면 다음 4시간봉부터 주문을 겁니다')
   :live.round?.capped?`<span class="live-warn-text">한 봉 체결 상한 ${esc(live.rules?.fills??15)}개에 닿아 나머지 주문을 거뒀습니다 · 다음 주문 ${kst(live.nextAt)} KST</span>`
   :live.round?.blocked==='MARGIN'?'<span class="live-warn-text">증거금이 부족해 이번 4시간봉은 주문하지 않았습니다</span>'
@@ -78,28 +78,33 @@ export function netPaperHTML(p){
  const rows=(p.recent||[]).slice(0,30).map(t=>`<tr><td>${kst(t.exitAt)}</td><td>${esc(t.symbol)}</td><td>${side(t.side)}</td><td>${px(t.price)} → ${px(t.exit)}</td><td class="${cls(t.net)}">${money(t.net)}</td></tr>`).join('');
  return `<div class="paper-metrics live-metrics tn-metrics">${tiles(a)}</div>
  <div class="copy-mode tn-budget gp-scanline" role="status">${r?`이번 4시간봉 ${esc(r.coins)}개 종목 · 가상 주문 ${esc(r.orders)}개 · `:'첫 종목 목록을 만드는 중입니다 · '}다음 계산 ${kst(p.nextAt)} KST${p.error?` · <span class="live-warn-text">확인 필요: ${esc(p.error)}</span>`:''}</div>
- <div class="table-wrap"><table class="mini-table"><thead><tr><th>가상 장부</th><th>거래</th><th>승률</th><th>보통 비용</th><th>나쁜 비용</th></tr></thead><tbody>${line(`${esc(p.coins??40)}개 종목 전부`,a,p.allHarsh)}${p.study?line(`그중 거래대금 상위 ${esc(p.studyCoins)}개만`,p.study,p.studyHarsh):''}${line(`실계좌 ${esc(SCALE_KO[p.fitScale]??'')}로 고른 종목만`,f,p.fitHarsh)}</tbody></table></div>
+ <div class="table-wrap"><table class="mini-table"><thead><tr><th>가상 장부</th><th>거래</th><th>승률</th><th>보통 비용</th><th>나쁜 비용</th></tr></thead><tbody>${line(`${esc(p.coins??40)}개 종목 전부`,a,p.allHarsh)}${p.study?line(`그중 거래대금 상위 ${esc(p.studyCoins)}개만`,p.study,p.studyHarsh):''}${p.fitLong?line(`실계좌 ${esc(SCALE_KO[p.fitScale]??'')}로 고른 종목만 (롱 전용 · 권장)`,p.fitLong,p.fitLongHarsh):''}${line(`실계좌 ${esc(SCALE_KO[p.fitScale]??'')}로 고른 종목만 (롱+숏)`,f,p.fitHarsh)}</tbody></table></div>
  ${days(a.days)?`<div class="paper-section"><h4>날짜별 손익 <small>한국 시간</small></h4><div>${days(a.days)}</div></div>`:''}
  ${rows?`<details class="paper-settings-fold"><summary>최근 가상 거래</summary><div class="table-wrap"><table class="mini-table"><thead><tr><th>정리</th><th>종목</th><th>방향</th><th>가격</th><th>손익</th></tr></thead><tbody>${rows}</tbody></table></div></details>`:''}
  <p class="muted">약 900만 원(${usd(p.capitalUSD)})으로 ${kst(p.startedAt)} KST부터 계산합니다. 실제 주문은 없습니다.</p>`;
 }
 
-/** The order size picked on either page (Gate 단타 · 스위치 or 급락 그물), until it is turned on. */
-export const netPick={scale:null};
+/** The order size and direction picked on either page (Gate 단타 · 스위치 or 급락 그물), until it is turned on. */
+export const netPick={scale:null,longOnly:null};
 /** Asks, then turns it on / off / flat. Returns null when done, 'CANCELLED', or what went wrong in words. */
 export async function netAction(action,live){
- const size=netPick.scale??live?.scale??.25,eq=live?.equityUSD??live?.baseUSD,pct=stopOf(live,size),R=live?.rules??{};
- const ask={arm:`【급락 그물】을 ${SCALE_KO[size]}로 켤까요? (실계좌)\n· 다음 4시간봉부터 Gate.io 실계좌에 지정가 주문이 나갑니다 \n· 거래대금 상위 ${R.longN??300}개 중 평소 4시간 변동폭 ${100*(R.minAtr??.04)}% 이상인 코인만 고릅니다. 롱은 하루 ${100*(R.maxUp??.1)}% 넘게 오른 코인을 빼고, 숏은 상위 ${R.shortN??40}개만 1/3 크기로 겁니다\n· 주문 1개 = 계좌의 ${(size/3).toFixed(2)}%${fin(eq)?`(약 $${(eq*size/300).toFixed(1)})`:''}, 한 봉에 주문 ${R.fills??15}개 금액만큼 체결되면 나머지는 취소합니다\n· 체결되면 손절 없이 다음 4시간봉 시작에 정리합니다\n· 켠 뒤 실현 손실이 계좌의 ${pct.toFixed(0)}%${fin(eq)?`(약 $${(eq*pct/100).toFixed(0)})`:''}에 닿으면 스스로 꺼집니다. 한 봉에서 한꺼번에 난 손실은 이 한도를 넘을 수 있습니다\n· 폭락 때는 여러 개가 한꺼번에 체결됩니다. 과거 최악의 4시간이면 정리 전 평가손실이 계좌의 약 ${Math.round(size*(live?.worstBarPct??3.8))}%${fin(eq)?`(약 $${(eq*size*(live?.worstBarPct??3.8)/100).toFixed(0)})`:''}까지 갔고, 취소가 늦으면 약 ${Math.round(size*(live?.worstAllPct??8.8))}%${fin(eq)?`(약 $${(eq*size*(live?.worstAllPct??8.8)/100).toFixed(0)})`:''}까지 갈 수 있습니다. 숏은 급등하면 주문 금액보다 크게 잃을 수 있습니다\n· 걸어 둔 주문이 증거금을 최대 약 ${Math.round(7*size)}% 잡고 있어, 단타를 같이 켜면 단타 진입이 그만큼 작아집니다`,
+ const size=netPick.scale??live?.scale??.25,longOnly=netPick.longOnly??live?.longOnly??true,eq=live?.equityUSD??live?.baseUSD,pct=stopOf(live,size),R=live?.rules??{};
+ const sideLine=longOnly?`· 【롱 전용 · 권장】 거래대금 상위 ${R.longN??300}개 중 평소 4시간 변동폭 ${100*(R.minAtr??.04)}% 이상 · 최근 하루 ${100*(R.maxUp??.1)}% 이하인 코인만 롱으로 최대 ${R.seats??70}자리를 채웁니다 (숏 주문 없음)`
+  :`· 거래대금 상위 ${R.longN??300}개 중 평소 4시간 변동폭 ${100*(R.minAtr??.04)}% 이상인 코인만 고릅니다. 롱은 하루 ${100*(R.maxUp??.1)}% 넘게 오른 코인을 빼고, 숏은 상위 ${R.shortN??40}개만 1/3 크기로 겁니다`;
+ const shortWarn=longOnly?'':' 숏은 급등하면 주문 금액보다 크게 잃을 수 있습니다';
+ const ask={arm:`【급락 그물】을 ${SCALE_KO[size]} · ${netSideKo(longOnly)}으로 켤까요? (실계좌)\n· 다음 4시간봉부터 Gate.io 실계좌에 지정가 주문이 나갑니다\n${sideLine}\n· 주문 1개 = 계좌의 ${(size/3).toFixed(2)}%${fin(eq)?`(약 $${(eq*size/300).toFixed(1)})`:''}, 한 봉에 주문 ${R.fills??15}개 금액만큼 체결되면 나머지는 취소합니다\n· 체결되면 손절 없이 다음 4시간봉 시작에 정리합니다\n· 켠 뒤 실현 손실이 계좌의 ${pct.toFixed(0)}%${fin(eq)?`(약 $${(eq*pct/100).toFixed(0)})`:''}에 닿으면 스스로 꺼집니다. 한 봉에서 한꺼번에 난 손실은 이 한도를 넘을 수 있습니다\n· 폭락 때는 여러 개가 한꺼번에 체결됩니다. 과거 최악의 4시간이면 정리 전 평가손실이 계좌의 약 ${Math.round(size*(live?.worstBarPct??3.8))}%${fin(eq)?`(약 $${(eq*size*(live?.worstBarPct??3.8)/100).toFixed(0)})`:''}까지 갔고, 취소가 늦으면 약 ${Math.round(size*(live?.worstAllPct??8.8))}%${fin(eq)?`(약 $${(eq*size*(live?.worstAllPct??8.8)/100).toFixed(0)})`:''}까지 갈 수 있습니다.${shortWarn}\n· 걸어 둔 주문이 증거금을 최대 약 ${Math.round(7*size)}% 잡고 있어, 단타를 같이 켜면 단타 진입이 그만큼 작아집니다`,
   disarm:'【급락 그물】을 끌까요?\n· 걸어 둔 주문을 모두 취소합니다\n· 이미 체결된 포지션은 다음 4시간봉 시작에 정리합니다',
   flatten:'【급락 그물】을 끄고, 급락 그물 포지션을 지금 시장가로 모두 정리할까요?'}[action];
  if(!confirm(ask))return 'CANCELLED';
  try{
-  const r=await fetch('/api/gate/net/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(action==='arm'?{scale:size,confirm:'GATE_NET_ARM'}:action==='flatten'?{confirm:'GATE_NET_FLATTEN'}:{})});
+  const r=await fetch('/api/gate/net/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(action==='arm'?{scale:size,longOnly,confirm:'GATE_NET_ARM'}:action==='flatten'?{confirm:'GATE_NET_FLATTEN'}:{})});
   const d=await r.json().catch(()=>({}));return !r.ok||!d.ok?d.message||d.error||'HTTP_'+r.status:null;
  }catch{return '연결이 끊겼습니다. 잠시 뒤 상태를 다시 확인해 주세요'}
 }
 export const netScaleSelectHTML=live=>`<select data-net-scale aria-label="급락 그물 주문 크기">${(live?.scales||[]).map(x=>`<option value="${esc(x)}"${x===(netPick.scale??live.scale??.25)?' selected':''}>${esc(SCALE_KO[x]??x+'배')}</option>`).join('')}</select>`;
+export const netSideSelectHTML=live=>{const only=netPick.longOnly??live?.longOnly??true;return `<select data-net-side aria-label="급락 그물 방향"><option value="long"${only?' selected':''}>롱 전용 (권장)</option><option value="both"${only?'':' selected'}>롱+숏</option></select>`};
 export const netScaleKo=x=>SCALE_KO[x]??x+'배';
+export const netSideKo=only=>only===false?'롱+숏':'롱 전용';
 
 if(typeof document!=='undefined'&&document.getElementById('gateNetRoot')){
  const $=id=>document.getElementById(id);
@@ -108,7 +113,7 @@ if(typeof document!=='undefined'&&document.getElementById('gateNetRoot')){
  const draw=()=>{
   if(!last)return;
   const a=$('gateNetLive'),b=$('gateNetPaper');
-  if(!a.contains(document.activeElement))a.innerHTML=netLiveHTML(last.live,{scale:netPick.scale});
+  if(!a.contains(document.activeElement))a.innerHTML=netLiveHTML(last.live,{scale:netPick.scale,longOnly:netPick.longOnly});
   b.innerHTML=netPaperHTML(last.paper);
   if($('navNetMode'))$('navNetMode').textContent=last.live?.armed?'ON':'OFF';
  };
@@ -118,7 +123,10 @@ if(typeof document!=='undefined'&&document.getElementById('gateNetRoot')){
   catch{if(!last)$('gateNetLive').innerHTML='<p class="empty-small">급락 그물 상태를 불러오지 못했습니다. 자동으로 다시 시도합니다.</p>'}
   finally{busy=false}
  }
- $('gateNetRoot').addEventListener('change',e=>{if(e.target.matches('[data-net-scale]')){netPick.scale=Number(e.target.value);e.target.blur();draw()}});
+ $('gateNetRoot').addEventListener('change',e=>{
+  if(e.target.matches('[data-net-scale]')){netPick.scale=Number(e.target.value);e.target.blur();draw()}
+  if(e.target.matches('[data-net-side]')){netPick.longOnly=e.target.value==='long';e.target.blur();draw()}
+ });
  $('gateNetRoot').addEventListener('click',async e=>{
   const b=e.target.closest('[data-net]');if(!b||acting)return;
   acting=true;b.disabled=true;

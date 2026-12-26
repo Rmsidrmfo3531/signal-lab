@@ -99,6 +99,12 @@ export class GateMarketData{
   const rows=gateKlineRows(data,interval,{multiplier:this.contracts?.get(symbol)?.contractSizeBase??1});
   if(!rows)throw new VenueHttpError('KLINES_SCHEMA');return rows;
  }
+ /** Public mark-price candles (mark_XXX_USDT) for restart-safe stop evaluation in paper ledgers. */
+ async markKlines(symbol,interval,limit,{priority=false}={}){
+  const data=await this.#get(PATHS.candles,{contract:'mark_'+venueSymbol('GATEIO',symbol),interval,limit:String(Math.min(2000,limit))},{priority});
+  const rows=gateKlineRows(data,interval,{multiplier:1});
+  if(!rows)throw new VenueHttpError('KLINES_SCHEMA');return rows;
+ }
  /** A deeper public snapshot for the separate paper simulator. Bypass the live five-level cache. */
  async depthBook(symbol){
   const data=await this.#get(PATHS.book,{contract:venueSymbol('GATEIO',symbol),limit:'20'},{priority:true});

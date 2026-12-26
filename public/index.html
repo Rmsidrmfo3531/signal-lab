@@ -21,6 +21,7 @@
       <a href="#gateweak" class="navlink"><span class="navi">◪</span><span>처진 알트 숏</span><span class="navright" id="navWeakMode">…</span></a>
       <a href="#gatelisting" class="navlink"><span class="navi">◩</span><span>상장 뒤 숏</span><span class="navright">가상</span></a>
       <a href="#gatedeep" class="navlink"><span class="navi">◧</span><span>깊은 지정가 단타</span><span class="navright">가상</span></a>
+      <a href="#gatecrowd" class="navlink"><span class="navi">◨</span><span>고래-개미 숏</span><span class="navright">기록</span></a>
       <a href="#orderflow" class="navlink"><span class="navi">◎</span><span>호가·CVD·청산맵</span><span class="navright">FIRE</span></a>
       <a href="#calendar" class="navlink"><span class="navi">◫</span><span>주요 발표 일정</span><span class="navright" id="navEconBadge">★★★</span></a>
     </nav>
@@ -100,7 +101,7 @@
             <div id="gateNetPaper"></div>
           </section>
           <details class="paper-settings-fold"><summary>어떻게 매매하나요</summary>
-          <p class="section-note">매달 1일, 직전 30일 거래대금이 가장 큰 코인을 고릅니다. 후보는 상위 300개입니다. 실계좌는 그중 평소 4시간 변동폭이 4% 이상인 코인만, 움직임이 큰 순서로 최대 70자리(롱 3개 또는 숏 3개가 한 자리)를 고릅니다. 롱은 최근 하루에 10% 넘게 오른 코인을 빼고, 숏은 상위 40개 코인만 1/3 크기로 겁니다. 가상 장부는 300개를 모두 계산합니다. 4시간봉이 시작될 때마다(KST 1·5·9·13·17·21시) 코인마다 지정가를 겁니다. 롱은 시작가보다 평소 4시간 변동폭의 4·5·6배 아래, 숏은 5·6·8배 위입니다.</p>
+          <p class="section-note">매달 1일, 직전 30일 거래대금이 가장 큰 코인을 고릅니다. 후보는 상위 300개입니다. 실계좌는 그중 평소 4시간 변동폭이 4% 이상인 코인만, 움직임이 큰 순서로 최대 70자리를 고릅니다. <b>롱 전용(권장)</b>은 최근 하루 10% 넘게 오른 코인을 뺀 롱만으로 70자리를 채우고 숏 주문은 걸지 않습니다(상한 없는 숏 급등 위험 제거). 롱+숏을 고르면 상위 40개 코인에 숏을 1/3 크기로 함께 겁니다. 가상 장부는 300개를 모두 계산하며 롱 전용과 롱+숏을 함께 보여 줍니다. 4시간봉이 시작될 때마다(KST 1·5·9·13·17·21시) 롱은 시작가보다 4·5·6×ATR 아래, 숏은 5·6·8×ATR 위에 지정가를 겁니다.</p>
           <p class="section-note">체결된 것은 다음 4시간봉이 시작될 때 전부 정리하고, 체결되지 않은 주문은 취소한 뒤 새 가격으로 다시 겁니다. 한 봉에 주문 15개만큼 체결되면 나머지 주문을 모두 취소합니다. 추매와 손절은 없습니다. 그래서 정리 전까지 평가손실이 커질 수 있습니다. 서버가 꺼지면 걸어 둔 주문은 만료 없이 Gate에 남아 계속 체결될 수 있고, 정리는 서버가 다시 켜진 뒤에 합니다.</p>
           <p class="section-note">단타·수동 포지션이나 다른 주문이 있는 코인은 건너뜁니다. 자기가 산 수량만 정리하며 수동 포지션은 건드리지 않습니다. 켠 뒤 실현 손실이 한도에 닿으면 스스로 꺼지지만, 한 봉에서 한꺼번에 체결된 손실은 한도를 넘을 수 있습니다. 포지션이 없는 코인이 격리 또는 5배 미만으로 설정돼 있으면 교차 10배로 바꿉니다. 급락 그물이 들고 있는 코인은 단타가 건너뛰고, 그동안 그 코인의 레버리지는 바꿀 수 없습니다.</p>
           </details>
@@ -156,6 +157,20 @@
           </details>
         </div>
       </section>
+      <section id="gatecrowd" class="panel paper-panel live-screen" data-workspace-route="gatecrowd" hidden>
+        <div class="live-control" id="gateCrowdRoot" aria-labelledby="gateCrowdHeading">
+          <h3 id="gateCrowdHeading" class="sr-only">고래-개미 괴리 숏 (S1 기록용 가상 장부)</h3>
+          <div id="gateCrowdPaper"><p class="empty-small">고래-개미 숏 기록용 장부를 불러오는 중입니다.</p></div>
+          <details class="paper-settings-fold"><summary>쉽게 설명 · 왜 기록용인가요</summary>
+          <p class="section-note">Gate.io 공개 통계(<code>contract_stats</code>)에서 <b>개인 계정은 롱에 몰려 있는데 큰손(고래) 포지션은 숏에 기운 코인</b>(<code>log(top_lsr_size / lsr_account)</code> 하위 10개)을 숏 잡고 같은 금액만큼 BTC를 롱으로 잡는 전략(S1)을 <b>실제 주문 없이 기록만</b> 합니다.</p>
+          <p class="section-note">과거 통계는 현재 상장된 코인만 남아 있어 상장폐지 편향이 완전히 풀리지 않았습니다. 매일 전 코인의 원본 통계를 그대로 압축 저장해 상장폐지 편향을 없애고, 8주간 API 확정 지연·누락·실제 호가 체결 차이를 재는 것이 목적입니다. 8주 성적으로 실계좌 합격·탈락을 정하지 않습니다.</p>
+          </details>
+          <details class="paper-settings-fold"><summary>기록 규칙 (Neon · Claude 확정)</summary>
+          <p class="section-note">매일 <b>00:10 UTC(09:10 KST)</b>와 <b>00:12 UTC</b>에 상위 후보의 전일 확정 일봉 통계를 2회 조회해 값이 일치하고, 전 코인 <code>mark</code>와 직전 00:00 종가 차이의 중앙값이 <b>0.3% 이내</b>일 때만 채택합니다(코인별 1% 초과는 제외). 실패하면 5분 간격으로 00:40 UTC까지 재시도하고, 넘으면 그날은 건너뜀(<code>API_STALE_SKIP</code>)으로 남깁니다.</p>
+          <p class="section-note">시작일 운을 없애기 위해 <b>+0 / +1 / +2일 세 슬리브에 1/3씩</b> 나눠 3일 주기로 점검합니다. BTC 4시간 +2σ 급등으로 48시간 쉬고 나면 바로 다시 잡지 않고 각 슬리브의 다음 점검일까지 기다립니다(규칙 가). <code>S1_Main</code>, 순수 W1 규칙 종목을 뺀 <code>S1_NoW1</code>, 같은 후보·같은 개수의 <b>시드 고정 무작위 숏 100벌</b>을 동시에 기록합니다. 진입은 매수 호가(<code>bid</code>), 정리는 매도 호가(<code>ask</code>) 기준이며 00:00 시가 대비 차이와 전 종목 원본 스냅샷(<code>s1-snapshots/YYYY-MM-DD.json.gz</code>)을 매일 저장합니다.</p>
+          </details>
+        </div>
+      </section>
       <section id="orderflow" class="panel orderflow-panel" data-workspace-route="orderflow" hidden>
         <h3 class="sr-only">호가·CVD·청산맵</h3>
         <div id="hyperliquidBookRoot" class="hl-book-wrap"></div>
@@ -205,6 +220,7 @@
 <script type="module" src="/gate_weak_ui.js"></script>
 <script type="module" src="/gate_listing_ui.js"></script>
 <script type="module" src="/gate_deep_ui.js"></script>
+<script type="module" src="/gate_crowd_ui.js"></script>
 <script type="module" src="/gate_ui.js"></script>
 <script type="module" src="/gate_virtual_ui.js"></script>
 <script type="module" src="/orderflow_ui.js"></script>
@@ -215,7 +231,7 @@
 <script type="module" src="/external_signal_ui.js"></script>
 <script type="module" src="/mini_launcher.js"></script>
 <nav class="mobile-bottom-nav" aria-label="모바일 빠른 이동">
-<a href="#livegate"><span>◉</span>Gate 단타</a><a href="#gatepaper"><span>◌</span>가상 Gate</a><a href="#gatecompare"><span>◫</span>가상 비교</a><a href="#gatenet"><span>◈</span>급락 그물</a><a href="#gateweak"><span>◪</span>처진 알트 숏</a><a href="#gatelisting"><span>◩</span>상장 뒤 숏</a><a href="#gatedeep"><span>◧</span>깊은 지정가</a><a href="#orderflow"><span>◎</span>호가·CVD·청산맵</a><a href="#calendar"><span>◫</span>발표 일정</a><a href="#dominance"><span>◐</span>도미넌스</a><a href="#signals"><span>⚡</span>외부신호</a>
+<a href="#livegate"><span>◉</span>Gate 단타</a><a href="#gatepaper"><span>◌</span>가상 Gate</a><a href="#gatecompare"><span>◫</span>가상 비교</a><a href="#gatenet"><span>◈</span>급락 그물</a><a href="#gateweak"><span>◪</span>처진 알트 숏</a><a href="#gatelisting"><span>◩</span>상장 뒤 숏</a><a href="#gatedeep"><span>◧</span>깊은 지정가</a><a href="#gatecrowd"><span>◨</span>고래-개미</a><a href="#orderflow"><span>◎</span>호가·CVD·청산맵</a><a href="#calendar"><span>◫</span>발표 일정</a><a href="#dominance"><span>◐</span>도미넌스</a><a href="#signals"><span>⚡</span>외부신호</a>
 </nav>
 </body>
 </html>

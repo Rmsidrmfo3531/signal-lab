@@ -139,7 +139,7 @@ export class GateNetPaper{
    if(p.skip==='HISTORY_BREAK')s.broken[symbol]=t;
    return {symbol,rank,...p,...(p.skip?{}:this.#venue(symbol))};
   });
-  const picks=netPicks(coins);for(const c of coins)c.pick=picks.get(c.symbol)??[];
+  const picks=netPicks(coins),longPicks=netPicks(coins,{longOnly:true});for(const c of coins){c.pick=picks.get(c.symbol)??[];c.pickLong=longPicks.get(c.symbol)?.includes(1)===true}
   const wait=coins.filter(c=>c.skip==='NO_BAR'||c.skip==='NO_DATA').map(c=>c.symbol);
   const late=this.now()-t>20*60_000;
   s.round={t,readyAt:this.now(),coins,wait:late?[]:wait};s.rounds++;s.lastRoundAt=this.now();s.error=null;
@@ -165,7 +165,7 @@ export class GateNetPaper{
    for(const x of c.levels){
     const adverse=x.side>0?bar[3]:bar[2];
     if(!(x.side>0?adverse<=x.price*(1-NET_COSTS.BASE.through):adverse>=x.price*(1+NET_COSTS.BASE.through)))continue;
-    done.push({symbol:c.symbol,rank:c.rank??null,side:x.side,key:x.key,bar:prev.t,open:c.open,atr:c.atr,up:c.up??null,pick:c.pick?.includes(x.side)===true,price:x.price,adverse,
+    done.push({symbol:c.symbol,rank:c.rank??null,side:x.side,key:x.key,bar:prev.t,open:c.open,atr:c.atr,up:c.up??null,pick:c.pick?.includes(x.side)===true,pickLong:x.side>0&&(c.pickLong??c.pick?.includes(1)===true),price:x.price,adverse,
      exit:broken?bar[4]*(1-x.side*.01):next[1],exitAt:broken?t:next[0],broken,deviate:c.deviate??null,readyLagMs:prev.readyAt-prev.t,
      // The order sizes of the real account at which this one can be placed at all (its minimum order).
      fits:c.tradable!==false&&c.multiplier>0?SIZES.filter(k=>netContracts({notional:slot*k*netSizeOf(x.side),price:x.price,multiplier:c.multiplier,step:c.step,min:c.min})>0):[]});
@@ -189,15 +189,20 @@ export class GateNetPaper{
   const size=SIZES.includes(scale)?scale:.25,
    // Trades from before the list was longer carry no rank: all of them were among the 40.
    study=s.trades.filter(x=>(x.rank??1)<=NET_RULES.studyN),
+   allLong=s.trades.filter(x=>x.side>0),
    // What the real account would have had: the orders it picks and can place, up to its limit of fills in one bar.
-   fit=netCapped(s.trades.filter(x=>x.pick&&x.fits?.includes(size)));
+   fit=netCapped(s.trades.filter(x=>x.pick&&x.fits?.includes(size))),
+   fitLong=netCapped(s.trades.filter(x=>x.side>0&&(x.pickLong??x.pick)&&x.fits?.includes(size)),{longOnly:true});
   const planned=s.round?.coins.filter(c=>c.levels?.length)??[];
   return {ok:true,startedAt:s.startedAt,capitalUSD:cap,slotUSD:cap/NET_RULES.slots,universe:s.universe?{month:s.universe.month,symbols:s.universe.symbols}:null,
    round:s.round?{t:s.round.t,readyAt:s.round.readyAt,coins:planned.length,orders:planned.reduce((a,c)=>a+c.levels.length,0),picked:planned.filter(c=>c.pick?.length).length,
+    pickedLong:planned.filter(c=>c.pickLong).length,
     skipped:s.round.coins.filter(c=>c.skip).map(c=>({symbol:c.symbol,reason:c.skip}))}:null,
    nextAt:netBarOf(this.now())+NET_BAR,rounds:s.rounds,missedBars:s.missedBars,error:s.error,
-   all:netStats(s.trades,cap),allHarsh:netStats(harsh(s.trades),cap),study:netStats(study,cap),studyHarsh:netStats(harsh(study),cap),
+   all:netStats(s.trades,cap),allHarsh:netStats(harsh(s.trades),cap),allLong:netStats(allLong,cap),allLongHarsh:netStats(harsh(allLong),cap),
+   study:netStats(study,cap),studyHarsh:netStats(harsh(study),cap),
    coins:NET_RULES.topN,studyCoins:NET_RULES.studyN,fitScale:size,fit:netStats(fit,cap),fitHarsh:netStats(harsh(fit),cap),
+   fitLong:netStats(fitLong,cap),fitLongHarsh:netStats(harsh(fitLong),cap),
    tagged:netStats(s.trades.filter(x=>x.fundTag),cap),recent:s.trades.slice(-recent).reverse()};
  }
 }

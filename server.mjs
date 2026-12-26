@@ -108,6 +108,8 @@ import {BtcFollowPaper,btcFollowPaperConfig} from './btc_follow_paper.mjs';
 import {GateNetPaper} from './gate_net_paper.mjs';
 import {GateListingPaper} from './gate_listing_paper.mjs';
 import {GateDeepPaper,gateDeepMarket} from './gate_deep_paper.mjs';
+import {GateCrowdPaper,crowdStatsReader} from './gate_crowd_paper.mjs';
+import {CROWD_BAR,CROWD_DAY,CROWD_RULES} from './gate_crowd.mjs';
 import {GateNetLive} from './gate_net_live.mjs';
 import {NET_BAR,netBarOf} from './gate_net.mjs';
 import {GateWeakLive} from './gate_weak_live.mjs';
@@ -1950,6 +1952,24 @@ if(process.env.GATE_DEEP!=='off')try{
  setTimeout(tick,50_000).unref?.();setInterval(tick,30_000).unref?.();
 }catch(e){gateDeepError='INIT';console.warn('[GATE_DEEP] init',e?.message)}
 const gateDeepSnapshot=recent=>{try{return {ok:Boolean(gateDeepPaper),error:gateDeepError,paper:gateDeepPaper?.status({recent})??null}}catch(e){console.warn('[GATE_DEEP] status',e?.message);return {ok:false,error:'STATUS',paper:null}}};
+// 고래-개미 포지션 괴리 숏 (S1, Neon & Claude 합의 2026-12-26): recording paper ledger + daily raw contract_stats snapshots.
+// Public GET reads ONLY, its own gentle spaced queue, no API key and no order. Off: GATE_CROWD=off.
+let gateCrowdPaper=null,gateCrowdError=null;
+if(process.env.GATE_CROWD!=='off')try{
+ const market=new GateMarketData({minIntervalMs:220,maxInFlight:2,timeoutMs:10_000,bookCacheMs:0});
+ const contracts=async()=>{const m=await market.loadContracts();return new Map([...m].map(([k,c])=>[k,{...c,raw:market.rawContracts.get(k)??null}]))};
+ const readStats=crowdStatsReader({gapMs:220,timeoutMs:12_000});
+ gateCrowdPaper=new GateCrowdPaper({directory:storage.dir,log:(...a)=>console.warn(...a),onChange:()=>{reportsDirty=true},
+  market:{contracts,tickers:()=>market.tickers(),klines:(s,i,l)=>market.klines(s,i,l,{priority:false}),
+   markKlines:(s,i,l)=>market.markKlines(s,i,l,{priority:false}),funding:(s,o)=>market.fundingHistory(s,o),
+   book:s=>market.depthBook(s),contractStats:(c,o)=>readStats(c,o)}});
+ const tick=()=>{if(!shuttingDown&&!updateJob?.active)gateCrowdPaper.tick().catch(e=>console.warn('[GATE_CROWD] tick',e?.message))};
+ setTimeout(tick,95_000).unref?.();
+ setInterval(tick,300_000).unref?.();
+ scheduleAligned(tick,{periodMs:CROWD_BAR,offsetMs:95_000});
+ scheduleAligned(tick,{periodMs:CROWD_DAY,offsetMs:CROWD_RULES.firstCheckMin*60_000+5_000});
+}catch(e){gateCrowdError='INIT';console.warn('[GATE_CROWD] init',e?.message)}
+const gateCrowdSnapshot=recent=>({ok:Boolean(gateCrowdPaper),error:gateCrowdError,paper:gateCrowdPaper?.status({recent})??null});
 const gateNetSnapshot=recent=>({ok:Boolean(gateNetPaper),error:gateNetError,paper:gateNetPaper?.status({recent,scale:gateNetLive?.state.scale})??null,live:gateNetLive?.status({recent})??null});
 let gateHistory=null,gatePaperSweep=null,gateKstStudy=null,gateSlotStudy=null,gatePolicyStudy=null,gateStrategyStudy=null,gateDefenseStudy=null,gateComboStudy=null,gatePreparationStudy=null,gateC4Study=null,gateAtrStudy=null,gateCounterStudy=null,gateReboundStudy=null,settleWatch=null;const onceStudies=[];
 /** The multi-year study still has work to do: on, not done, not given up after its tries. */
@@ -2123,6 +2143,7 @@ async function uploadReport(force=false){
   report.gateWeak=gateWeakSnapshot(300);
   report.gateListing=gateListingSnapshot(300);
   report.gateDeep=gateDeepSnapshot(300);
+  report.gateCrowd=gateCrowdSnapshot(100);
   try{const f=btcFollowSnapshot();report.btcFollowPaper=f.ok?{...f,recent:f.recent.slice(0,50)}:f}catch(e){console.warn('[REPORTS] btcFollowPaper',e.message)}
   if(gatePaperTickers)report.gatePaperTickers=gatePaperTickers.status();
   if(gateHistory){
@@ -3383,6 +3404,7 @@ const server=http.createServer(async(req,res)=>{
   if(pathname==='/api/gate/weak'&&req.method==='GET')return response(res,200,gateWeakSnapshot(100));
   if(pathname==='/api/gate/listing'&&req.method==='GET')return response(res,200,gateListingSnapshot(60));
   if(pathname==='/api/gate/deep'&&req.method==='GET')return response(res,200,gateDeepSnapshot(60));
+  if(pathname==='/api/gate/crowd'&&req.method==='GET')return response(res,200,gateCrowdSnapshot(60));
   if(['/api/gate/weak/arm','/api/gate/weak/disarm','/api/gate/weak/flatten'].includes(pathname)&&req.method==='POST'){
    const body=await bodyJson(req);
    if(!gateWeakLive)return response(res,409,{error:'GATE_WEAK_UNAVAILABLE',message:'Gate.io 실계좌가 연결되어 있지 않습니다'});

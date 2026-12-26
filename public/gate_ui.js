@@ -6,7 +6,7 @@ import {showDirection} from './gate_direction_ui.js';
 import {scalpScanStatusHTML,scalpPositionCardHTML,scalpDetailsHTML,pnlCalendarHTML,setCalMonth,pnlSplitSmallHTML} from './live_control.js';
 import {reasonHTML,skipRowHTML,reasonGlossaryHTML,bindReasonTips} from './scalp_reasons.js';
 import {createRealTradeController} from './real_trade.js';
-import {NET_BADGE,NET_REASON,netPositionCardHTML,netAction,netPick,netScaleSelectHTML,netScaleKo} from './gate_net_ui.js';
+import {NET_BADGE,NET_REASON,netPositionCardHTML,netAction,netPick,netScaleSelectHTML,netSideSelectHTML,netScaleKo,netSideKo} from './gate_net_ui.js';
 import {WEAK_BADGE,WEAK_REASON,weakSummaryCardHTML,weakAction,weakPick,weakScaleSelectHTML,weakScaleKo} from './gate_weak_ui.js';
 
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -36,7 +36,7 @@ export function gateSwitchesHTML({scalp,net,weak,manual}={}){
  }else rows.push(switchRowHTML({name:'단타',state:undefined,on:'',off:'',note:`서버 설정에서 꺼져 있습니다${scalp?.refused?` (${esc(REFUSED_KO[scalp.refused]||scalp.refused)})`:''}`}));
  if(net!==null){
   const n=net?.positions?.length??0,o=net?.orders;
-  rows.push(switchRowHTML({name:'급락 그물',state:net?net.armed===true:undefined,on:'data-gsw-net="arm"',off:'data-gsw-net="disarm"',extra:net&&!net.armed?netScaleSelectHTML(net):net?` <span class="gsw-tag">${esc(netScaleKo(net.scale))}</span>`:'',
+  rows.push(switchRowHTML({name:'급락 그물',state:net?net.armed===true:undefined,on:'data-gsw-net="arm"',off:'data-gsw-net="disarm"',extra:net&&!net.armed?`${netScaleSelectHTML(net)} ${netSideSelectHTML(net)}`:net?` <span class="gsw-tag">${esc(netScaleKo(net.scale))} · ${esc(netSideKo(net.longOnly))}</span>`:'',
    note:!net?'상태 확인 중':net.armed?(o?.open||o?.waiting?`4시간봉 지정가 ${esc((o.open||0)+(o.waiting||0))}개 대기`:'다음 4시간봉부터 주문을 겁니다')+held(n):net.stop?'<span class="live-warn-text">손실 한도에 닿아 스스로 꺼졌습니다</span>':`주문을 걸지 않습니다${n>0?` · 보유 ${n}개는 다음 4시간봉에 정리`:''}`}));
  }
  if(weak!==null){
@@ -493,7 +493,7 @@ if(typeof document!=='undefined'&&document.getElementById('livegate')){
   finally{actionBusy=false;busy=false;await load()}
  }
  const confirmArm=()=>window.confirm('【단타】를 켤까요? (실계좌)\n· Gate.io USDT 선물 실계좌로 주문이 나갑니다 (단방향·양방향 모드 모두)\n· 스프레드·펀딩비 가드와 거래소 비상스탑이 적용됩니다');
- $('livegate').addEventListener('change',e=>{if(e.target.matches('[data-net-scale]')){netPick.scale=Number(e.target.value);e.target.blur();drawSwitches()}if(e.target.matches('[data-weak-scale]')){weakPick.scale=Number(e.target.value);e.target.blur();drawSwitches()}});
+ $('livegate').addEventListener('change',e=>{if(e.target.matches('[data-net-scale]')){netPick.scale=Number(e.target.value);e.target.blur();drawSwitches()}if(e.target.matches('[data-net-side]')){netPick.longOnly=e.target.value==='long';e.target.blur();drawSwitches()}if(e.target.matches('[data-weak-scale]')){weakPick.scale=Number(e.target.value);e.target.blur();drawSwitches()}});
  $('livegate').addEventListener('click',e=>{
   const nb=e.target.closest('[data-gsw-net],[data-gsw-weak]');
   if(nb){
