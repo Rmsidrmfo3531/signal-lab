@@ -108,6 +108,8 @@ import {BtcFollowPaper,btcFollowPaperConfig} from './btc_follow_paper.mjs';
 import {GateNetPaper} from './gate_net_paper.mjs';
 import {GateListingPaper} from './gate_listing_paper.mjs';
 import {GateDeepPaper,gateDeepMarket} from './gate_deep_paper.mjs';
+import {GateScoreFeed,patientBinance} from './gate_score_feed.mjs';
+import {GateScorePaper} from './gate_score_paper.mjs';
 import {GateCrowdPaper,crowdStatsReader} from './gate_crowd_paper.mjs';
 import {CROWD_BAR,CROWD_DAY,CROWD_RULES} from './gate_crowd.mjs';
 import {GateNetLive} from './gate_net_live.mjs';
@@ -1952,6 +1954,20 @@ if(process.env.GATE_DEEP!=='off')try{
  setTimeout(tick,50_000).unref?.();setInterval(tick,30_000).unref?.();
 }catch(e){gateDeepError='INIT';console.warn('[GATE_DEEP] init',e?.message)}
 const gateDeepSnapshot=recent=>{try{return {ok:Boolean(gateDeepPaper),error:gateDeepError,paper:gateDeepPaper?.status({recent})??null}}catch(e){console.warn('[GATE_DEEP] status',e?.message);return {ok:false,error:'STATUS',paper:null}}};
+// 점수 단타 (Sung 2026-12-26 "단타는 무조건 켠다는 생각으로 다시 연구해봐 …"; rules gate_score.mjs, research/score_scalp.md): a paper ledger of a scalp that is chosen by
+// one score made of 59 figures, entered at what the real order book gives. Public reads through its own spaced queue (Gate.io) and the shared budget (Binance):
+// no key, no order client, and nothing of the real account reads it. Off: GATE_SCORE=off.
+let gateScorePaper=null,gateScoreError=null;
+if(process.env.GATE_SCORE!=='off')try{
+ const feed=new GateScoreFeed({gate:new GateMarketData({minIntervalMs:200,maxInFlight:4,timeoutMs:8000,bookCacheMs:0}),
+  // Candles the server's own stream already holds are not read again.
+  cached:(symbol,count)=>gateKlineStream?.closed(symbol,'5m',count)??null,binance:patientBinance({budget:publicReadBudget,get:path=>budgetedPublicRead(path,{budget:publicReadBudget,timeoutMs:8000})})});
+ // It stands back while the real scalp scans.
+ gateScorePaper=new GateScorePaper({directory:storage.dir,feed,busy:()=>scalpGateExec?.scanning===true,model:JSON.parse(fs.readFileSync(path.join(__dirname,'models','gate_score_4h.json'),'utf8')),log:(...a)=>console.warn(...a),onChange:()=>{reportsDirty=true},notify:text=>sendTradeTelegram(text)});
+ const tick=()=>{if(!shuttingDown&&!updateJob?.active)void gateScorePaper.tick()};
+ setTimeout(tick,60_000).unref?.();setInterval(tick,5_000).unref?.();
+}catch(e){gateScoreError='INIT';console.warn('[GATE_SCORE] init',e?.message)}
+const gateScoreSnapshot=recent=>{try{return {ok:Boolean(gateScorePaper),error:gateScoreError,paper:gateScorePaper?.status({recent})??null}}catch(e){console.warn('[GATE_SCORE] status',e?.message);return {ok:false,error:'STATUS',paper:null}}};
 // 고래-개미 포지션 괴리 숏 (S1, Neon & Claude 합의 2026-12-26): recording paper ledger + daily raw contract_stats snapshots.
 // Public GET reads ONLY, its own gentle spaced queue, no API key and no order. Off: GATE_CROWD=off.
 let gateCrowdPaper=null,gateCrowdError=null;
@@ -2143,6 +2159,7 @@ async function uploadReport(force=false){
   report.gateWeak=gateWeakSnapshot(300);
   report.gateListing=gateListingSnapshot(300);
   report.gateDeep=gateDeepSnapshot(300);
+  report.gateScore=gateScoreSnapshot(300);
   report.gateCrowd=gateCrowdSnapshot(100);
   try{const f=btcFollowSnapshot();report.btcFollowPaper=f.ok?{...f,recent:f.recent.slice(0,50)}:f}catch(e){console.warn('[REPORTS] btcFollowPaper',e.message)}
   if(gatePaperTickers)report.gatePaperTickers=gatePaperTickers.status();
@@ -3404,6 +3421,7 @@ const server=http.createServer(async(req,res)=>{
   if(pathname==='/api/gate/weak'&&req.method==='GET')return response(res,200,gateWeakSnapshot(100));
   if(pathname==='/api/gate/listing'&&req.method==='GET')return response(res,200,gateListingSnapshot(60));
   if(pathname==='/api/gate/deep'&&req.method==='GET')return response(res,200,gateDeepSnapshot(60));
+  if(pathname==='/api/gate/score'&&req.method==='GET')return response(res,200,gateScoreSnapshot(60));
   if(pathname==='/api/gate/crowd'&&req.method==='GET')return response(res,200,gateCrowdSnapshot(60));
   if(['/api/gate/weak/arm','/api/gate/weak/disarm','/api/gate/weak/flatten'].includes(pathname)&&req.method==='POST'){
    const body=await bodyJson(req);
