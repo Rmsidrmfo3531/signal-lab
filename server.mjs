@@ -107,6 +107,7 @@ import {GateUniverseShadow} from './gate_universe_shadow.mjs';
 import {BtcFollowPaper,btcFollowPaperConfig} from './btc_follow_paper.mjs';
 import {GateNetPaper} from './gate_net_paper.mjs';
 import {GateListingPaper} from './gate_listing_paper.mjs';
+import {GateDeepPaper,gateDeepMarket} from './gate_deep_paper.mjs';
 import {GateNetLive} from './gate_net_live.mjs';
 import {NET_BAR,netBarOf} from './gate_net.mjs';
 import {GateWeakLive} from './gate_weak_live.mjs';
@@ -1938,6 +1939,17 @@ if(process.env.GATE_LISTING!=='off')try{
  setTimeout(tick,75_000).unref?.();setInterval(tick,300_000).unref?.();scheduleAligned(tick,{periodMs:NET_BAR,offsetMs:65_000});
 }catch(e){gateListingError='INIT';console.warn('[GATE_LISTING] init',e?.message)}
 const gateListingSnapshot=recent=>({ok:Boolean(gateListingPaper),error:gateListingError,paper:gateListingPaper?.status({recent})??null});
+// 깊은 지정가 단타 (Sung 2026-12-26 "가상 기록 시작"; rules gate_deep.mjs, research/deep_limit_scalp.md): a paper ledger of one order 6 % further along the move
+// after a signal of the scan, for an hour. It reads the scan's log and public prices through its own spaced queue: no key, no order client, and nothing of the
+// real account reads it. What goes wrong here stays here. Off: GATE_DEEP=off.
+let gateDeepPaper=null,gateDeepError=null;
+if(process.env.GATE_DEEP!=='off')try{
+ gateDeepPaper=new GateDeepPaper({directory:storage.dir,records:all=>paperRecords(all?undefined:300),log:(...a)=>console.warn(...a),onChange:()=>{reportsDirty=true},notify:text=>sendTradeTelegram(text),
+  market:gateDeepMarket(new GateMarketData({minIntervalMs:200,maxInFlight:2,timeoutMs:8000,bookCacheMs:0}))});
+ const tick=()=>{if(!shuttingDown&&!updateJob?.active)gateDeepPaper.tick().catch(e=>console.warn('[GATE_DEEP] tick',e?.message))};
+ setTimeout(tick,50_000).unref?.();setInterval(tick,30_000).unref?.();
+}catch(e){gateDeepError='INIT';console.warn('[GATE_DEEP] init',e?.message)}
+const gateDeepSnapshot=recent=>{try{return {ok:Boolean(gateDeepPaper),error:gateDeepError,paper:gateDeepPaper?.status({recent})??null}}catch(e){console.warn('[GATE_DEEP] status',e?.message);return {ok:false,error:'STATUS',paper:null}}};
 const gateNetSnapshot=recent=>({ok:Boolean(gateNetPaper),error:gateNetError,paper:gateNetPaper?.status({recent,scale:gateNetLive?.state.scale})??null,live:gateNetLive?.status({recent})??null});
 let gateHistory=null,gatePaperSweep=null,gateKstStudy=null,gateSlotStudy=null,gatePolicyStudy=null,gateStrategyStudy=null,gateDefenseStudy=null,gateComboStudy=null,gatePreparationStudy=null,gateC4Study=null,gateAtrStudy=null,gateCounterStudy=null,gateReboundStudy=null,settleWatch=null;const onceStudies=[];
 /** The multi-year study still has work to do: on, not done, not given up after its tries. */
@@ -2110,6 +2122,7 @@ async function uploadReport(force=false){
   report.gateNet=gateNetSnapshot(200);
   report.gateWeak=gateWeakSnapshot(300);
   report.gateListing=gateListingSnapshot(300);
+  report.gateDeep=gateDeepSnapshot(300);
   try{const f=btcFollowSnapshot();report.btcFollowPaper=f.ok?{...f,recent:f.recent.slice(0,50)}:f}catch(e){console.warn('[REPORTS] btcFollowPaper',e.message)}
   if(gatePaperTickers)report.gatePaperTickers=gatePaperTickers.status();
   if(gateHistory){
@@ -3369,6 +3382,7 @@ const server=http.createServer(async(req,res)=>{
   // 처진 알트 숏: the three POSTs are the only way to turn it on, off or flat.
   if(pathname==='/api/gate/weak'&&req.method==='GET')return response(res,200,gateWeakSnapshot(100));
   if(pathname==='/api/gate/listing'&&req.method==='GET')return response(res,200,gateListingSnapshot(60));
+  if(pathname==='/api/gate/deep'&&req.method==='GET')return response(res,200,gateDeepSnapshot(60));
   if(['/api/gate/weak/arm','/api/gate/weak/disarm','/api/gate/weak/flatten'].includes(pathname)&&req.method==='POST'){
    const body=await bodyJson(req);
    if(!gateWeakLive)return response(res,409,{error:'GATE_WEAK_UNAVAILABLE',message:'Gate.io 실계좌가 연결되어 있지 않습니다'});
