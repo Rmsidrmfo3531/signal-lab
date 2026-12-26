@@ -20,6 +20,7 @@
       <a href="#gatenet" class="navlink"><span class="navi">◈</span><span>급락 그물</span><span class="navright" id="navNetMode">…</span></a>
       <a href="#gateweak" class="navlink"><span class="navi">◪</span><span>처진 알트 숏</span><span class="navright" id="navWeakMode">…</span></a>
       <a href="#gatelisting" class="navlink"><span class="navi">◩</span><span>상장 뒤 숏</span><span class="navright">가상</span></a>
+      <a href="#gatedeep" class="navlink"><span class="navi">◧</span><span>깊은 지정가 단타</span><span class="navright">가상</span></a>
       <a href="#gatecrowd" class="navlink"><span class="navi">◨</span><span>고래-개미 숏</span><span class="navright">기록</span></a>
       <a href="#orderflow" class="navlink"><span class="navi">◎</span><span>호가·CVD·청산맵</span><span class="navright">FIRE</span></a>
       <a href="#calendar" class="navlink"><span class="navi">◫</span><span>주요 발표 일정</span><span class="navright" id="navEconBadge">★★★</span></a>
@@ -140,6 +141,22 @@
           </details>
         </div>
       </section>
+      <section id="gatedeep" class="panel paper-panel live-screen" data-workspace-route="gatedeep" hidden>
+        <div class="live-control" id="gateDeepRoot" aria-labelledby="gateDeepHeading">
+          <h3 id="gateDeepHeading" class="sr-only">깊은 지정가 단타</h3>
+          <div id="gateDeepPaper"><p class="empty-small">깊은 지정가 단타 장부를 불러오는 중입니다.</p></div>
+          <details class="paper-settings-fold"><summary>쉽게 설명</summary>
+          <p class="section-note">코인이 갑자기 크게 떨어지거나 오르면 되돌아오는 일이 많습니다. 하지만 신호가 나자마자 들어가면 되돌아오는 폭이 수수료와 미끄러짐보다 작아서 남는 것이 없었습니다.</p>
+          <p class="section-note">그래서 신호가 나도 바로 들어가지 않습니다. 6% 더 밀린 가격에 주문을 걸어 두고, 한 시간 안에 거기까지 오면 한 번만 들어갑니다. 대부분은 거기까지 오지 않아 취소됩니다. 물타기는 하지 않습니다.</p>
+          </details>
+          <details class="paper-settings-fold"><summary>어떻게 매매하나요</summary>
+          <p class="section-note">서버가 5분마다 찾는 급락·급등 신호 가운데 4년 시험과 같은 조건(급변 2.5% 이상이면서 평소 변동의 4배, 거래량 3배, RSI 25 이하나 75 이상, 되돌림 30% 이하, 점수 70점 이상)만 씁니다. 숏은 75점부터입니다.</p>
+          <p class="section-note">들어간 가격에서 비용을 빼고 +8%가 되면 모두 팔고, 아니면 2시간 뒤에 정리합니다. 한 건은 원금의 3분의 1, 동시에 세 건까지입니다. 손실이 난 코인은 2시간 쉬고, 하루 손실이 10%에 닿으면 그날은 새로 들어가지 않습니다.</p>
+          <p class="section-note">비트코인 4시간 추세가 횡보일 때 나온 신호만 합계에 넣습니다. 나머지는 비교용으로만 적습니다. 체결은 실제 거래 가격이 주문가를 한 칸 이상 지나갔을 때만 인정합니다.</p>
+          <p class="section-note">과거 시험(2023-01~2026-11, 비용 포함, 원금 고정)은 285건, 승률 67%, 한 건 평균 +1.5%였고 가장 많이 빠졌을 때 원금의 −30%였습니다. 규칙을 고를 때 쓰지 않은 기간은 한 건 평균 +0.75%로 약했고, 우연이 아니라고 확신할 만큼은 아니었습니다. 그래서 가상으로 먼저 기록합니다.</p>
+          </details>
+        </div>
+      </section>
       <section id="gatecrowd" class="panel paper-panel live-screen" data-workspace-route="gatecrowd" hidden>
         <div class="live-control" id="gateCrowdRoot" aria-labelledby="gateCrowdHeading">
           <h3 id="gateCrowdHeading" class="sr-only">고래-개미 괴리 숏 (S1 기록용 가상 장부)</h3>
@@ -202,6 +219,7 @@
 <script type="module" src="/gate_net_ui.js"></script>
 <script type="module" src="/gate_weak_ui.js"></script>
 <script type="module" src="/gate_listing_ui.js"></script>
+<script type="module" src="/gate_deep_ui.js"></script>
 <script type="module" src="/gate_crowd_ui.js"></script>
 <script type="module" src="/gate_ui.js"></script>
 <script type="module" src="/gate_virtual_ui.js"></script>
@@ -213,7 +231,7 @@
 <script type="module" src="/external_signal_ui.js"></script>
 <script type="module" src="/mini_launcher.js"></script>
 <nav class="mobile-bottom-nav" aria-label="모바일 빠른 이동">
-<a href="#livegate"><span>◉</span>Gate 단타</a><a href="#gatepaper"><span>◌</span>가상 Gate</a><a href="#gatecompare"><span>◫</span>가상 비교</a><a href="#gatenet"><span>◈</span>급락 그물</a><a href="#gateweak"><span>◪</span>처진 알트 숏</a><a href="#gatelisting"><span>◩</span>상장 뒤 숏</a><a href="#gatecrowd"><span>◨</span>고래-개미</a><a href="#orderflow"><span>◎</span>호가·CVD·청산맵</a><a href="#calendar"><span>◫</span>발표 일정</a><a href="#dominance"><span>◐</span>도미넌스</a><a href="#signals"><span>⚡</span>외부신호</a>
+<a href="#livegate"><span>◉</span>Gate 단타</a><a href="#gatepaper"><span>◌</span>가상 Gate</a><a href="#gatecompare"><span>◫</span>가상 비교</a><a href="#gatenet"><span>◈</span>급락 그물</a><a href="#gateweak"><span>◪</span>처진 알트 숏</a><a href="#gatelisting"><span>◩</span>상장 뒤 숏</a><a href="#gatedeep"><span>◧</span>깊은 지정가</a><a href="#gatecrowd"><span>◨</span>고래-개미</a><a href="#orderflow"><span>◎</span>호가·CVD·청산맵</a><a href="#calendar"><span>◫</span>발표 일정</a><a href="#dominance"><span>◐</span>도미넌스</a><a href="#signals"><span>⚡</span>외부신호</a>
 </nav>
 </body>
 </html>

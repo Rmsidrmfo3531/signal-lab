@@ -1,0 +1,70 @@
+// 깊은 지정가 단타 (Sung 2026-12-26 "가상 기록 시작"): its own page. A paper ledger only: which orders wait 6 % away, which were filled and what became of
+// them. Nothing on this page places an order.
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fin=v=>v!==null&&v!==undefined&&v!==''&&Number.isFinite(Number(v));
+const sign=v=>Number(v)>0?'+':Number(v)<0?'−':'';
+const money=(v,d=0)=>fin(v)?sign(v)+'$'+Math.abs(Number(v)).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d}):'—';
+const usd=v=>fin(v)?'$'+Number(v).toLocaleString('en-US',{maximumFractionDigits:0}):'—';
+const pct=(v,d=1)=>fin(v)?`${sign(v)}${Math.abs(Number(v)).toFixed(d)}%`:'—';
+const cls=v=>fin(v)?(Number(v)>0?'paper-profit':Number(v)<0?'paper-loss':''):'';
+const px=v=>{if(!fin(v))return '—';const x=Number(v),a=Math.abs(x);return a>=1000?x.toLocaleString('en-US',{maximumFractionDigits:1}):a>=1?String(+x.toFixed(4)):String(+x.toPrecision(4))};
+const kst=t=>{if(!fin(t))return '—';const d=new Date(Number(t)+9*3600000);return `${d.getUTCMonth()+1}/${d.getUTCDate()} ${String(d.getUTCHours()).padStart(2,'0')}:${String(d.getUTCMinutes()).padStart(2,'0')}`};
+const TREND={up:'상승',down:'하락',range:'횡보'};
+export const DEEP_REASON={TP:'+8% 익절',TIME:'2시간 뒤 정리',GONE:'거래가 끊겨 정리',LOST:'시세를 읽지 못해 정리'};
+const WHY={BTC_TREND:'BTC 횡보 아님',DAY_STOP:'하루 정지',SAME_COIN:'이미 들고 있음',SLOTS_FULL:'세 자리가 다 참',LOSS_COOLDOWN:'손실 뒤 2시간 쉬기',COIN_DAY_LOSSES:'하루 두 번 손실'};
+const name=o=>`<b>${esc(String(o.symbol??'').replace(/USDT$/,''))}</b>`,side=o=>o.direction==='LONG'?'롱':'숏';
+/** Listed, but not in the sums. */
+const aside=o=>o.counted?'':` <small class="muted">${esc(WHY[o.why]??o.why)} · 합계에서 뺌</small>`;
+/** The phone's list and the desktop's table of the same rows, as the other lists of the Gate pages. */
+const both=(label,head,rows,items)=>`<ul class="copy-list only-mob">${items}</ul><div class="copy-table-scroll" role="region" aria-label="${label}" tabindex="0"><table class="copy-table only-desk"><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>`;
+function waitingHTML(list){
+ if(!list?.length)return '<p class="empty-small">기다리는 주문이 없습니다.</p>';
+ return both('깊은 지정가 단타 대기 주문','<th>코인</th><th>방향</th><th>신호</th><th class="num">신호가 → 주문가</th><th class="num">점수</th><th>취소 예정</th>',
+  list.map(o=>`<tr class="gate-deep-row"><td>${name(o)}</td><td>${side(o)}${aside(o)}</td><td class="muted">${kst(o.at)}</td><td class="num">${px(o.open)} → ${px(o.limit)}</td><td class="num">${esc(o.score)}</td><td>${kst(o.until)}</td></tr>`).join(''),
+  list.map(o=>`<li class="gate-deep-row">${name(o)}<span>${side(o)}</span><b class="end">${px(o.limit)}</b><small class="ls-close-entry muted">신호 ${kst(o.at)} · ${px(o.open)} · ${kst(o.until)}에 취소${aside(o)}</small></li>`).join(''));
+}
+function openHTML(list){
+ if(!list?.length)return '<p class="empty-small">들고 있는 포지션이 없습니다.</p>';
+ return both('깊은 지정가 단타 보유','<th>코인</th><th>방향</th><th>체결</th><th class="num">진입가 → 지금</th><th class="num">익절가</th><th>정리 예정</th><th class="num">손익</th>',
+  list.map(o=>`<tr class="gate-deep-row"><td>${name(o)}</td><td>${side(o)}${aside(o)}</td><td class="muted">${kst(o.trade.fillAt)}</td><td class="num">${px(o.trade.entry)} → ${px(o.trade.mark)}</td><td class="num">${px(o.trade.target)}</td><td class="muted">${kst(o.trade.endAt)}</td><td class="num"><b class="${cls(o.netUSD)}">${money(o.netUSD)}</b> <small class="muted">${pct(o.trade.net*100)}</small></td></tr>`).join(''),
+  list.map(o=>`<li class="gate-deep-row">${name(o)}<span>${side(o)}</span><b class="end ${cls(o.netUSD)}">${money(o.netUSD)} <small class="muted">${pct(o.trade.net*100)}</small></b><small class="ls-close-entry muted">${kst(o.trade.fillAt)} 체결 · ${px(o.trade.entry)} → ${px(o.trade.mark)} · 익절 ${px(o.trade.target)} · ${kst(o.trade.endAt)} 정리${aside(o)}</small></li>`).join(''));
+}
+/** What the order book would really have given at the end of the two hours, against the price the ledger counts with. */
+const book=o=>o.exitBook?.price>0?` · 실제 호가 ${px(o.exitBook.price)}`:o.exitBook?' · 호가가 얇음':'';
+function closedHTML(list){
+ if(!list?.length)return '<p class="empty-small">아직 끝난 거래가 없습니다.</p>';
+ const why=o=>esc(DEEP_REASON[o.trade.reason]??o.trade.reason);
+ return both('깊은 지정가 단타 끝난 거래','<th>정리</th><th>코인</th><th>방향</th><th class="num">진입가 → 정리가</th><th>까닭</th><th class="num">손익</th>',
+  list.map(o=>`<tr class="gate-deep-row"><td class="muted">${kst(o.trade.exitAt)}</td><td>${name(o)}</td><td>${side(o)}${aside(o)}</td><td class="num">${px(o.trade.entry)} → ${px(o.trade.exit)}</td><td>${why(o)}<small class="muted">${book(o)}</small></td><td class="num"><b class="${cls(o.netUSD)}">${money(o.netUSD)}</b> <small class="muted">${pct(o.trade.net*100)}</small></td></tr>`).join(''),
+  list.map(o=>`<li class="gate-deep-row">${name(o)}<span>${side(o)}</span><b class="end ${cls(o.netUSD)}">${money(o.netUSD)} <small class="muted">${pct(o.trade.net*100)}</small></b><small class="ls-close-entry muted">${kst(o.trade.fillAt)} → ${kst(o.trade.exitAt)} · ${px(o.trade.entry)} → ${px(o.trade.exit)} · ${why(o)}${book(o)}${aside(o)}</small></li>`).join(''));
+}
+export function deepPaperHTML(p){
+ if(!p)return '<p class="empty-small">깊은 지정가 단타 장부가 아직 준비되지 않았습니다.</p>';
+ const s=p.stats??{},c=p.counts??{},a=p.all?.stats??{},total=(s.netUSD??0)+(s.openUSD??0),flat=p.btc?.trend==='range',r=p.review?.result;
+ return `<div class="copy-mode live"><span class="copy-chip">신호 뒤 6% 더 밀리면 한 번 · 가상 장부</span>
+  <p class="muted">실제 주문은 내지 않습니다. ${kst(p.startedAt)}부터 기록합니다. 원금 ${usd(p.capitalUSD)}, 한 건 ${usd(p.amountUSD)}, 동시 ${esc(p.rules?.slots)}건입니다.${p.lastSignalAt?` 마지막 신호 ${kst(p.lastSignalAt)}.`:''}${p.error?` <span class="live-warn-text">시세를 읽지 못해 다시 시도합니다.</span>`:''}</p></div>
+ <div class="copy-mode tn-budget gp-scanline"><span>${p.btc?`지금 비트코인 4시간 추세는 <b>${esc(TREND[p.btc.trend]??'확인 안 됨')}</b>입니다. ${flat?'새 신호가 나오면 합계에 들어갑니다.':'횡보가 될 때까지 새 신호는 비교용으로만 적고 합계에서 뺍니다.'}`:'비트코인 4시간 추세를 확인하는 중입니다.'}</span></div>
+ <div class="paper-metrics live-metrics tn-metrics gate-listing-metrics">
+  <div><span>누적 손익 (끝난 거래 + 보유)</span><strong class="${cls(total)}">${money(total)}</strong><small>${pct(fin(p.capitalUSD)?100*total/p.capitalUSD:null)} · 끝난 거래 ${money(s.netUSD)}</small></div>
+  <div><span>끝난 거래 · 승률</span><strong>${esc(s.trades??0)}건</strong><small>승률 ${fin(s.winPct)?Number(s.winPct).toFixed(0)+'%':'—'} · 한 건 평균 ${pct(s.avgPct,2)}</small></div>
+  <div><span>주문 · 체결</span><strong>${esc(c.orders??0)}건 · ${esc(c.filled??0)}건</strong><small>안 닿아 취소 ${esc(c.expired??0)}건</small></div>
+  <div><span>가장 많이 빠졌을 때</span><strong>${s.maxDrawdownUSD>0?'−'+usd(s.maxDrawdownUSD):'—'}</strong><small>가장 나쁜 거래 ${money(s.worstUSD)} · 나쁜 날 ${money(s.worstDayUSD)}</small></div></div>
+ <div class="copy-mode tn-budget gp-scanline"><span>비트코인 추세를 가리지 않고 모두 세면 끝난 거래 ${esc(a.trades??0)}건, 승률 ${fin(a.winPct)?Number(a.winPct).toFixed(0)+'%':'—'}, <b class="${cls(a.netUSD)}">${money(a.netUSD)}</b>입니다. 비교용입니다.</span></div>
+ ${p.review?`<div class="copy-mode tn-budget gp-scanline"><span>${r?`${esc(r.trades)}건으로 판단: 한 건 평균 ${pct(r.avgPct,2)} · ${r.good?'<b class="paper-profit">기준 충족</b>':'<b class="paper-loss">기준 미달</b>'}`:`실계좌에 넣을지는 끝난 거래 ${esc(p.review.trades)}건이 쌓이면 다시 봅니다. 지금 ${esc(s.trades??0)}건입니다. 기준은 합계 이익이고 한 건 평균 +${esc(p.review.avgPct)}% 이상입니다.`}</span></div>`:''}
+ <div class="paper-section"><h4>기다리는 주문 <small>60분 안에 안 닿으면 취소</small></h4>${waitingHTML(p.waiting)}</div>
+ <div class="paper-section"><h4>보유 중 <small>수수료·펀딩 포함</small></h4>${openHTML(p.open)}</div>
+ <div class="paper-section"><h4>끝난 거래 <small>최근 ${esc((p.closed||[]).length)}건 · 수수료·미끄러짐·펀딩 포함</small></h4>${closedHTML(p.closed)}</div>`;
+}
+
+if(typeof document!=='undefined'&&document.getElementById('gateDeepRoot')){
+ const el=document.getElementById('gateDeepPaper'),visible=()=>location.hash==='#gatedeep'&&!document.hidden;let busy=false,seen=false;
+ async function load(){
+  if(busy)return;busy=true;
+  try{const r=await fetch('/api/gate/deep',{cache:'no-store',signal:AbortSignal.timeout(12000)});if(!r.ok)throw Error('HTTP_'+r.status);const d=await r.json();el.innerHTML=deepPaperHTML(d.paper);seen=true}
+  catch{if(!seen)el.innerHTML='<p class="empty-small">깊은 지정가 단타 장부를 불러오지 못했습니다. 자동으로 다시 시도합니다.</p>'}
+  finally{busy=false}
+ }
+ if(visible())void load();
+ setInterval(()=>{if(visible())void load()},30_000);
+ window.addEventListener('hashchange',()=>{if(visible())void load()});
+}

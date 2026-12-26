@@ -6,6 +6,7 @@ const workspaceRoutes = Object.freeze({
   gatenet: '급락 그물',
   gateweak: '처진 알트 숏',
   gatelisting: '상장 뒤 숏',
+  gatedeep: '깊은 지정가 단타',
   gatecrowd: '고래-개미 숏',
   orderflow: '호가·CVD·청산맵', // renamed from '수급 · 청산맵' (user 2026-11-25 09:51); the #orderflow hash stays
   calendar: '주요 발표 일정',
