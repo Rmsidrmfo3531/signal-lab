@@ -1,12 +1,12 @@
 // 깊은 지정가 단타 (gate_deep.mjs, gate_deep_paper.mjs, public/gate_deep_ui.js): the same signals and score as the four-year study, an order that counts as
 // filled only when the coin has traded beyond it, the hour, the two hours, the account's places, and that a restart, a late look or a fault anywhere
-// changes nothing. Nothing here can place an order.
+// changes nothing. Beside it the shape in two orders and three parts, on the same signals, which leaves the first one as it is. Nothing here can place an order.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {DEEP_BAR as B,DEEP_MIN as M,DEEP_HOUR as H,DEEP_DAY as D,DEEP_4H as H4,DEEP_RULES as R,DEEP_COSTS as C,DEEP_REVIEW,deepBook,deepCandidate,deepDetect,deepId,deepOrder,deepScore,deepStats,deepTouch,deepTrade,deepTrend} from '../gate_deep.mjs';
+import {DEEP_BAR as B,DEEP_MIN as M,DEEP_HOUR as H,DEEP_DAY as D,DEEP_4H as H4,DEEP_RULES as R,DEEP_COSTS as C,DEEP_REVIEW,DEEP_SPLIT,DEEP_SPLIT_REVIEW,deepBook,deepCandidate,deepDetect,deepId,deepOrder,deepParts,deepScore,deepSplitOrder,deepSplitTrade,deepStats,deepTouch,deepTrade,deepTrend} from '../gate_deep.mjs';
 import {GateDeepPaper,DEEP_PAPER_FILE,deepBookPrice,gateDeepMarket} from '../gate_deep_paper.mjs';
 import {GateMarketData} from '../gateio_market.mjs';
 import {deepPaperHTML} from '../public/gate_deep_ui.js';
@@ -108,6 +108,45 @@ test('held: +8 % net or the open after two hours; fees, slippage and funding on 
  assert.equal(deepTrade({rows:bars(AT,[100,[100,107,100,105],[105,105,96,97]]),at:AT,direction:'SHORT',limit:106,now:AT+3*B}).reason,'TP');
 });
 
+test('나눠 걸기, the orders: half at 6 %, half at 8 %, each sold in three parts of whole contracts',()=>{
+ const units=(q,u)=>deepParts(q,u).map(p=>[p.holdBars,p.qty]);assert.deepEqual([DEEP_SPLIT.offsetsPct,DEEP_SPLIT.holdBars],[[6,8],[12,24,36]]);
+ assert.deepEqual(units(9),[[12,3],[24,3],[36,3]]);assert.deepEqual(units(10),[[12,3],[24,4],[36,3]]);assert.deepEqual(units(11),[[12,4],[24,3],[36,4]]);assert.deepEqual(units(1),[[24,1]],'one contract: after two hours');assert.deepEqual(units(2),[[12,1],[36,1]]);
+ assert.deepEqual(units(47,10),[[12,10],[24,20],[36,17]],'never a part below what the venue takes, and nothing lost');for(const q of [1,2,3,7,100,119])near(deepParts(q).reduce((a,p)=>a+p.share,0),1);assert.deepEqual(deepParts(null).map(p=>p.share),[1/3,1/3,1/3]);
+ const c={tickSize:'0.01',contractSizeBase:'0.1',contractStep:1,minContracts:'1'},a=deepSplitOrder({open:100,direction:'LONG',usd:2250,contract:c}),one=deepOrder({open:100,direction:'LONG',usd:2250,contract:c});
+ assert.deepEqual(a.legs.map(l=>[l.offsetPct,l.limit,l.qty]),[[6,94,119],[8,92,122]]);assert.equal(a.legs[0].limit,one.limit,'the first half waits where the first shape does');assert.ok(a.usd<=2250&&a.usd>2230);near(a.usd,a.legs[0].usd+a.legs[1].usd);
+ assert.deepEqual(deepSplitOrder({open:100,direction:'SHORT',usd:2250,contract:c}).legs.map(l=>l.limit),[106,108]);
+ // The venue takes no order further than 7 % away: the nearer half alone, for half of the money.
+ const b=deepSplitOrder({open:100,direction:'LONG',usd:2250,contract:{...c,deviate:'0.07'}});assert.deepEqual([b.legs.length,b.legs[0].offsetPct,b.left],[1,6,[{offsetPct:8,skip:'PRICE_LIMIT'}]]);assert.ok(b.usd<1126);
+ assert.deepEqual(deepSplitOrder({open:50_000,direction:'LONG',usd:2250,contract:c}),{skip:'TOO_SMALL'});
+});
+const legsOf=(direction='LONG')=>deepSplitOrder({open:100,direction,usd:3000}).legs;
+const goSplit=(list,o={})=>deepSplitTrade({legs:legsOf(o.direction),rows:bars(AT,list),at:AT,direction:'LONG',tick:.01,now:AT+list.length*B,...o});
+test('나눠 걸기, what becomes of them: every part an order of its own, one result for the whole amount',()=>{
+ // 6 % in the second candle, 8 % never: half of the money, sold at 95, 96 and 97.
+ const half=[100,[100,100,93,95],...flat(11,95),95,...flat(11,96),96,...flat(11,97),97,97],x=goSplit(half),only=h=>go(half,{holdBars:h});
+ assert.deepEqual([x.status,x.reason,x.fillAt,x.exitAt,x.out],['CLOSED','TIME',AT+B,AT+37*B,AT+38*B]);near(x.filled,.5);near(x.net,.5*(only(12).net+only(24).net+only(36).net)/3);assert.equal(x.legs[1].status,'EXPIRED');near(x.legs[1].reachedPct,7);
+ assert.deepEqual(x.legs[0].parts.map(p=>[p.holdBars,p.reason,p.exitAt]),[[12,'TIME',AT+13*B],[24,'TIME',AT+25*B],[36,'TIME',AT+37*B]]);assert.deepEqual(go(half),only(24),'the first shape is the part of two hours');
+ // Both, at different times, each with its own clock and its own +8 %.
+ const both=[100,[100,100,93,95],94,[94,94,91,92],[92,99.9,92,99],...flat(36,99)],y=goSplit(both);assert.deepEqual(y.legs.map(l=>[l.fillAt,l.parts.map(p=>p.reason).join()]),[[AT+B,'TIME,TIME,TIME'],[AT+3*B,'TP,TP,TP']]);assert.equal(y.reason,'MIXED');near(y.filled,1);
+ near(y.net,y.legs.reduce((a,l)=>a+.5*l.parts.reduce((s,p)=>s+p.share*p.net,0),0));near(y.move+y.funding-y.cost,y.net);
+ // Nothing reached, not over yet, and the first five minutes minute by minute.
+ assert.deepEqual([goSplit(flat(3)).status,goSplit(flat(12)).status],['WAIT','EXPIRED']);assert.equal(goSplit([[100,100,90,95],95]).needs1m,true);assert.equal(goSplit([[100,100,90,95],95],{rows1m:[]}).status,'WAIT');
+ const s=goSplit([100,[100,109,100,107],...flat(36,104)],{direction:'SHORT'});assert.equal(s.status,'CLOSED');assert.ok(s.net>.02);assert.deepEqual(s.legs.map(l=>l.limit),[106,108]);
+});
+test('나눠 걸기, one place in the account: free once all is sold and nothing waits, and never in hindsight',()=>{
+ // The nearer half is sold at +8 % after ten minutes, the further one still waits: the place is kept until the hour is over.
+ const T=94*(1+C.plan+C.reserve+.08)/(1-C.plan),list=[100,[100,100,93,95],[95,T+1,95,101],...flat(12,101)],at=n=>goSplit(list,{now:AT+n*B});
+ assert.deepEqual([at(4).status,at(4).out,at(4).endAt],['OPEN',null,null]);assert.deepEqual([at(13).status,at(13).reason,at(13).out,at(13).exitAt],['CLOSED','TP',AT+12*B,AT+2*B]);
+ // Whatever is asked at a later moment, what was open at an earlier one was open then.
+ let x=5;const rnd=()=>(x=(x*48271)%2147483647)/2147483647;let seen=0;
+ for(let n=0;n<150;n++){
+  let p=100;const walk=Array.from({length:60},()=>{const o=p;p*=1+(rnd()-.5)*.05;return [o,Math.max(o,p)*(1+rnd()*.02),Math.min(o,p)*(1-rnd()*.02),p]});walk[0]=[100,100.1,99.9,walk[0][3]];
+  const end=goSplit(walk,{rows1m:[]});if(end.status!=='CLOSED')continue;seen++;
+  for(let k=1;k<60;k++){const then=goSplit(walk.slice(0,k+1),{now:AT+k*B,rows1m:[]});if(AT+k*B<end.out-B&&then.fillAt)assert.equal(then.status,'OPEN');if(then.status==='CLOSED'){assert.equal(then.out,end.out);near(then.net,end.net)}}
+ }
+ assert.ok(seen>20,`${seen} trades`);
+});
+
 const order=(id,symbol,fill,out,net,o={})=>({id,symbol,move:o.move??5,usd:o.usd??1000,trade:{status:out===null?'OPEN':'CLOSED',fillAt:fill,out,net,reason:'TIME'}});
 const book=(list,o)=>Object.fromEntries(deepBook(list,{capital:9000,...o}));
 test('the account: three at a time, one a coin, two hours off after a loss, two losses of a coin a day',()=>{
@@ -165,10 +204,35 @@ test('the ledger: a signal, an order for an hour, a fill, two hours, a trade; th
  assert.equal(x.exitBook.price.toFixed(1),'94.9');assert.ok(x.exitBook.at-x.trade.exitAt<60_000);assert.equal(s.stats.trades,1);near(s.stats.netUSD,x.netUSD);near(x.usd,s.amountUSD,10);assert.ok(w.changes>=3);
  const quiet=w.reads.length;w.now+=60_000;await p.tick();await p.tick();assert.equal(w.reads.length,quiet,'nothing to ask for when nothing is open');
 });
+test('나란히: the second shape on the same signal, in books of its own; the first one is as it would be alone',async()=>{
+ const deep=[100,100,[100,100,93,95],95,[95,95,91,93],...flat(40,95)],w=world({coins:{AAAUSDT:falling(deep)}}),p=w.paper(tmp());w.log.push(signal('AAAUSDT'));await w.run(p,AT+M);
+ let s=p.status();assert.deepEqual(s.waiting[0].limits,[94,92]);assert.equal(s.split.startedAt,AT);assert.deepEqual([s.split.open.length,s.split.counts.orders],[0,1]);
+ await w.run(p,AT+6*B);s=p.status();assert.equal(s.split.open.length,1);assert.equal(s.split.open[0].trade.filled>.99,true);near(s.split.stats.openUSD,s.split.open[0].netUSD);
+ await w.run(p,AT+27*B);s=p.status();assert.deepEqual([s.closed.length,s.split.open.length],[1,1],'the first is over after two hours, the second goes on');const one=JSON.stringify(p.state.orders[0].trade);
+ assert.equal(s.split.open[0].trade.legs[0].parts[0].reason,'TIME');near(s.split.open[0].trade.legs[0].parts[0].exitBook.price,94.9);
+ await w.run(p,AT+42*B);s=p.status();assert.equal(JSON.stringify(p.state.orders[0].trade),one,'what is written of the first one stays');assert.deepEqual([s.split.open.length,s.split.closed.length,s.split.stats.trades,s.split.same.stats.trades,s.stats.trades],[0,1,1,1,1]);
+ const rows=falling(deep).map((r,i)=>[START+i*B,...r]),x=s.split.closed[0],plan=p.state.orders[0],alone=deepTrade({rows,rows1m:plan.minutes??null,funding:[{t:AT+6*B,rate:.001}],at:AT,placedAt:plan.placedAt,direction:'LONG',limit:94,tick:.001,now:w.now});
+ assert.deepEqual(plan.trade,{...alone,barUSD:plan.trade.barUSD});near(s.split.same.stats.netUSD,s.stats.netUSD);near(x.netUSD,x.trade.net*x.usd);near(x.usd,s.amountUSD,20);assert.equal(x.counted,true);
+ for(const l of x.trade.legs)for(const part of l.parts)assert.ok(part.exitBook.at-part.exitAt<60_000,'the real book at each of the times');
+ const quiet=w.reads.length;w.now+=60_000;await p.tick();await p.tick();assert.equal(w.reads.length,quiet);
+});
+test('나란히: a ledger of before the second shape goes on as it was, and has the second one from the next signal on',async()=>{
+ const make=()=>{const w=world({coins:{AAAUSDT:falling(DOWN),CCCUSDT:falling(DOWN)}});w.log.push(signal('AAAUSDT'));return w},old=make(),dir=tmp(),file=path.join(dir,DEEP_PAPER_FILE);await old.run(old.paper(dir),AT+4*B);
+ // As the file of the version before looked: an order that is filled, no word of a second shape.
+ const was=JSON.parse(fs.readFileSync(file,'utf8'));delete was.split;for(const o of was.orders)delete o.split;fs.writeFileSync(file,JSON.stringify(was));
+ const p=old.paper(dir);assert.equal(p.status().split.startedAt,old.now);assert.equal(p.status().open.length,1);old.log.push(signal('CCCUSDT',{at:old.now}));await old.run(p,AT+44*B);const s=p.status();
+ assert.deepEqual([s.closed.length,s.split.closed.length,s.stats.trades,s.split.stats.trades,s.split.same.stats.trades],[2,1,2,1,1]);assert.equal(s.split.closed[0].symbol,'CCCUSDT');
+ const alone=make(),q=alone.paper(tmp());await alone.run(q,AT+44*B);const row=x=>({...x.status().closed.find(o=>o.symbol==='AAAUSDT'),exitBook:0,limits:0});assert.deepEqual(row(p),row(q));
+});
+test('나란히: what goes wrong in the second shape stays with it',async()=>{
+ const w=world({coins:{AAAUSDT:falling(DOWN)}}),p=w.paper(tmp());w.log.push(signal('AAAUSDT'));await w.run(p,AT+M);p.state.orders[0].split.legs=null;await w.run(p,AT+28*B);let s=p.status();assert.equal(s.closed.length,1);assert.equal(s.error,null);assert.ok(p.state.orders[0].split.fault);
+ const v=world({coins:{AAAUSDT:falling(DOWN)}}),q=v.paper(tmp());v.log.push(signal('AAAUSDT'));await v.run(q,AT+4*B);v.fail.AAAUSDT='CONTRACT_NOT_FOUND';await v.run(q,AT+D+60*B,5*M);s=q.status();assert.deepEqual([s.closed[0].trade.reason,s.split.closed[0].trade.reason,s.split.open.length],['LOST','LOST',0]);assert.doesNotMatch(deepPaperHTML(s),/undefined|NaN|null/);
+});
 test('a restart at every single look, one long absence, and no break at all come out the same',async()=>{
- const make=()=>{const w=world({coins:{AAAUSDT:falling(DOWN),CCCUSDT:falling([100,[100,100,93.5,94],[94,103,94,102],100]),DDDUSDT:falling(flat(20)),EEEUSDT:falling([[100,100,90,95],...flat(30,95)])}});w.log.push(...['AAAUSDT','CCCUSDT','DDDUSDT','EEEUSDT'].map(x=>signal(x)));return w};
- const end=AT+30*B,view=p=>{const s=p.status();return JSON.stringify([s.closed,s.missed,s.stats,s.all,s.counts].map(v=>v),(k,v)=>['exitBook','reachedPct'].includes(k)?undefined:v)};
+ const make=()=>{const w=world({coins:{AAAUSDT:falling([...DOWN,...flat(30,96)]),CCCUSDT:falling([100,[100,100,93.5,94],[94,103,94,102],...flat(60)]),DDDUSDT:falling(flat(60)),EEEUSDT:falling([[100,100,90,95],...flat(60,95)])}});w.log.push(...['AAAUSDT','CCCUSDT','DDDUSDT','EEEUSDT'].map(x=>signal(x)));return w};
+ const end=AT+52*B,view=p=>{const s=p.status();return JSON.stringify([s.closed,s.missed,s.stats,s.all,s.counts,{...s.split,startedAt:0}].map(v=>v),(k,v)=>['exitBook','reachedPct'].includes(k)?undefined:v)};
  const a=make(),pa=a.paper(tmp());await a.run(pa,end);assert.deepEqual(pa.status().closed.map(o=>o.symbol).sort(),['AAAUSDT','CCCUSDT','EEEUSDT']);assert.equal(pa.status().closed.find(o=>o.symbol==='CCCUSDT').trade.reason,'TP');assert.deepEqual(pa.status().missed.map(o=>o.symbol),['DDDUSDT']);
+ assert.deepEqual(pa.status().split.closed.map(o=>[o.symbol,o.trade.legs.map(l=>l.status).join()]).sort(),[['AAAUSDT','CLOSED,EXPIRED'],['CCCUSDT','CLOSED,EXPIRED'],['EEEUSDT','CLOSED,CLOSED']]);
  const b=make(),dir=tmp();for(;b.now<=end;b.now+=60_000)await b.paper(dir).tick();assert.equal(view(b.paper(dir)),view(pa));
  const c=make(),dc=tmp();await c.paper(dc).tick();c.now=AT+25_000;await c.paper(dc).tick();c.now=end;const pc=c.paper(dc);await pc.tick();assert.equal(view(pc),view(pa),'off from the signal to the end');
  assert.ok(!fs.readdirSync(dir).some(f=>f.includes('.tmp')));assert.equal(JSON.parse(fs.readFileSync(path.join(dir,DEEP_PAPER_FILE),'utf8')).orders.length,4);
@@ -212,6 +276,9 @@ test('twenty trades: looked at once, said until it has gone out',async()=>{
  done(19,.01);w.now=AT+B;await p.tick();assert.equal(p.status().review.result,null);done(20,.01);w.fail.notify=true;w.now+=B;await p.tick();await new Promise(r=>setTimeout(r,5));assert.equal(w.said.length,1);assert.equal(p.status().review.result.toldAt,undefined);
  w.fail.notify=false;w.now+=B;await p.tick();await new Promise(r=>setTimeout(r,5));assert.equal(w.said.length,2);assert.match(w.said[1],/가상.*20건[\s\S]*실제 주문 아님[\s\S]*충족/);w.now+=B;await p.tick();assert.equal(w.said.length,2);assert.equal(p.status().review.result.good,true);
  delete p.state.review;done(20,DEEP_REVIEW.avgPct/100-.001);w.now+=B;await p.tick();assert.equal(p.status().review.result.good,false);
+ // The second shape has a number of its own, and says what the first one made of the same signals.
+ await new Promise(r=>setTimeout(r,5));w.said.length=0;assert.equal(p.status().split.review.result,null);for(const o of p.state.orders)o.split={status:'CLOSED',usd:2000,legs:[],trade:{...o.trade,net:DEEP_SPLIT_REVIEW.avgPct/100+.001,legs:[]}};
+ w.now+=B;await p.tick();await new Promise(r=>setTimeout(r,5));assert.equal(w.said.length,1);assert.match(w.said[0],/나눠 걸기[\s\S]*20건[\s\S]*실제 주문 아님[\s\S]*같은 신호에 한 번만 걸었다면: 20건[\s\S]*충족/);w.now+=B;await p.tick();assert.equal(w.said.length,1);assert.equal(p.status().split.review.result.good,true);
 });
 test('the price of an order book for a whole order',()=>{near(deepBookPrice([[10,5],[9,5]],8),(50+27)/8);assert.equal(deepBookPrice([[10,5]],8),null);assert.equal(deepBookPrice(null,1),null)});
 
@@ -225,8 +292,10 @@ test('there is no way from this ledger to an order',()=>{
  assert.doesNotMatch(server,/\/api\/gate\/deep\/|'\/api\/gate\/deep'&&req\.method==='POST'/);
 });
 test('the page: what it says, and nothing from outside gets in as markup',async()=>{
- const w=world({coins:{AAAUSDT:falling(DOWN)}}),p=w.paper(tmp());w.log.push(signal('AAAUSDT'));assert.match(deepPaperHTML(null),/준비되지/);assert.match(deepPaperHTML(p.status()),/확인하는 중/);
+ const w=world({coins:{AAAUSDT:falling([...DOWN,...flat(30,96)])}}),p=w.paper(tmp());w.log.push(signal('AAAUSDT'));assert.match(deepPaperHTML(null),/준비되지/);assert.match(deepPaperHTML(p.status()),/확인하는 중/);
  w.now=AT+M;await p.tick();let html=deepPaperHTML(p.status());assert.match(html,/횡보/);assert.match(html,/AAA/);assert.match(html,/60분/);assert.doesNotMatch(html,/undefined|NaN|null/);
  await w.run(p,AT+4*B);html=deepPaperHTML(p.status());assert.match(html,/보유 중/);assert.doesNotMatch(html,/undefined|NaN|null/);await w.run(p,AT+28*B);html=deepPaperHTML(p.status());assert.match(html,/2시간 뒤 정리/);assert.match(html,/실제 호가 94\.9/);assert.doesNotMatch(html,/undefined|NaN|null/);
+ assert.match(html,/두 방식 비교/);assert.match(html,/나눠 걸기 보유 중/);assert.match(html,/6% 94: 1시간 /);assert.match(html,/8% 안 닿음/);await w.run(p,AT+41*B);const bad=JSON.parse(JSON.stringify(p.status()));assert.match(deepPaperHTML(bad),/나눠 걸기 끝난 거래/);
+ bad.split.closed[0].trade.legs[0].parts[0].reason='<i>x';bad.split.closed[0].trade.legs[1].offsetPct='<u>';assert.doesNotMatch(deepPaperHTML(bad),/<i>|<u>|undefined|NaN|null/);assert.doesNotMatch(deepPaperHTML({...bad,split:undefined}),/나눠 걸기|undefined/);
  const s=JSON.parse(JSON.stringify(p.status()));s.closed[0].symbol='<img src=x>';s.closed[0].counted=false;s.closed[0].why='<b>';s.btc.trend='down';html=deepPaperHTML(s);assert.doesNotMatch(html,/<img/);assert.match(html,/횡보가 될 때까지/);
 });
