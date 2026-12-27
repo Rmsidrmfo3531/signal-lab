@@ -1,11 +1,16 @@
 import numpy as np,json,os,time,lightgbm as lgb,warnings;warnings.filterwarnings('ignore')
 from sim import W,J,H0,NH,YR,MO,TOP,hour
-N=json.load(open(W+'/names.json'));NF=len(N);X=np.load(W+'/X.npy',mmap_mode='r');Q=np.load(W+'/Q.npy',mmap_mode='r');Y=np.load(W+'/Y.npy',mmap_mode='r');HZ=[1,2,4,8,12,24,48,72];T=len(J);ATR=np.array(X[:,:,0]);HR=H0+np.arange(T);t0=time.time()
-COL=['c_'+a for a in N]+['r_'+a for a in N]+['k']
+N=json.load(open(W+'/names.json'));NF=len(N);X=np.load(W+'/X.npy',mmap_mode='r');Q=np.load(W+'/Q.npy',mmap_mode='r');Y=np.load(W+'/Y.npy',mmap_mode='r');HZ=[1,2,4,8,12,24,48,72];
+X2=Q2=None;N2=[]
+if os.path.exists(W+'/X2.npy') and not os.environ.get('NOFLOW'):N2=json.load(open(W+'/names2.json'));X2=np.load(W+'/X2.npy',mmap_mode='r');Q2=np.load(W+'/Q2.npy',mmap_mode='r')
+M2=len(N2);T=len(J);ATR=np.array(X[:,:,0]);HR=H0+np.arange(T);t0=time.time()
+COL=['c_'+a for a in N]+['r_'+a for a in N]+['k']+['C_'+a for a in N2]+['R_'+a for a in N2]
 TH=int(os.environ.get('THREADS',os.cpu_count()))
 B0=dict(objective='regression',num_leaves=31,learning_rate=.04,max_bin=63,min_data_in_leaf=2000,feature_fraction=.3,bagging_fraction=.6,bagging_freq=1,lambda_l2=20,verbosity=-1,num_threads=TH)
 def matrix(w,ii=None):
-    a=np.empty((len(w),TOP,2*NF+1),np.float32);a[:,:,:NF]=X[w];q=Q[w].astype(np.float32);q[q==255]=np.nan;a[:,:,NF:2*NF]=q;a[:,:,2*NF]=np.arange(TOP);a=a.reshape(-1,2*NF+1);return a if ii is None else a[:,ii]
+    a=np.empty((len(w),TOP,2*NF+1+2*M2),np.float32);a[:,:,:NF]=X[w];q=Q[w].astype(np.float32);q[q==255]=np.nan;a[:,:,NF:2*NF]=q;a[:,:,2*NF]=np.arange(TOP)
+    if M2:a[:,:,2*NF+1:2*NF+1+M2]=X2[w];q=Q2[w].astype(np.float32);q[q==255]=np.nan;a[:,:,2*NF+1+M2:]=q
+    a=a.reshape(-1,a.shape[2]);return a if ii is None else a[:,ii]
 def target(h,top=TOP,kind='rel'):
     y=np.array(Y[:,:,HZ.index(h),0],np.float64);ok=np.isfinite(y)&(ATR>0)&(J>0);c=np.clip(y,-.8,2.);s=ATR*np.sqrt(h)+.004;m=ok[:,:top]
     if kind=='rel':c=c-(np.where(m,c[:,:top],0).sum(1)/np.maximum(m.sum(1),1))[:,None]

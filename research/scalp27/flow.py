@@ -3,7 +3,7 @@
 import asyncio,aiohttp,io,re,zipfile,time,os,json,sys,numpy as np,pandas as pd,requests
 from multiprocessing import Pool
 B='https://s3-ap-northeast-1.amazonaws.com/data.binance.vision';W=os.environ['DATA'];O=W+'/b';T0=1609459200;NH=51840
-COL='c qv n tb prem_o prem_c prem_h prem_l oi oiv tta ttp gla tkr'.split()
+COL='c qv n tb prem_o prem_c prem_h prem_l oi oiv tta ttp gla tkr sq stb'.split()
 def lst(p,delim=None):
     o=[];mk=None;S=requests.Session()
     while 1:
@@ -56,6 +56,12 @@ def coin(a):
         r=None if d is None else rows(d)
         if r is None or r.shape[1]<5:continue
         v=r.iloc[:,[0,1,4,2,3]].apply(pd.to_numeric,errors='coerce').values;h=((v[:,0]/1000-T0)//3600);m=(h>=0)&(h<NH);x[h[m].astype(int),4:8]=v[m,1:]
+    # the same coin on the spot market
+    b=re.sub(r'^(1000000|10000|1000|1M)(?=[A-Z])','',s)
+    for d in asyncio.run(many(lst(f'data/spot/monthly/klines/{b}/1h/'))):
+        r=None if d is None else rows(d)
+        if r is None or r.shape[1]<11:continue
+        v=r.iloc[:,[0,7,10]].apply(pd.to_numeric,errors='coerce').values;t=np.where(v[:,0]>1e14,v[:,0]/1e6,v[:,0]/1000);h=((t-T0)//3600);m=(h>=0)&(h<NH);x[h[m].astype(int),14:16]=v[m,1:]
     nd=0
     if do:
         ks=lst(f'data/futures/um/daily/metrics/{s}/');ks=[k for k in ks if '2021-'<k[-14:-4]<'2026-12-01'];nd=len(ks)
@@ -64,8 +70,8 @@ def coin(a):
                 r=None if d is None else rows(d)
                 if r is None or 'sum_open_interest' not in r:continue
                 t=(pd.to_datetime(r['create_time']).values.astype('datetime64[s]').astype(np.int64)-T0);v=r[['sum_open_interest','sum_open_interest_value','count_toptrader_long_short_ratio','sum_toptrader_long_short_ratio','count_long_short_ratio','sum_taker_long_short_vol_ratio']].apply(pd.to_numeric,errors='coerce').values
-                # row h holds what was known at the end of hour h
-                o=np.argsort(t);t=t[o];v=v[o];h=(t-1)//3600;l=np.flatnonzero(np.r_[np.diff(h)>0,True]);k=h[l].astype(int);m=(k>=0)&(k<NH);x[k[m],8:13]=v[l][m,:5];z=np.log(np.clip(v[:,5],1e-3,1e3));f=np.r_[0,l[:-1]+1];mm=np.add.reduceat(np.nan_to_num(z),f)/np.diff(np.r_[f,len(z)]);x[k[m],13]=mm[m]
+                # row h holds what was out five minutes before the end of hour h
+                o=np.argsort(t);t=t[o];v=v[o];h=(t+299)//3600;l=np.flatnonzero(np.r_[np.diff(h)>0,True]);k=h[l].astype(int);m=(k>=0)&(k<NH);x[k[m],8:13]=v[l][m,:5];z=np.log(np.clip(v[:,5],1e-3,1e3));f=np.r_[0,l[:-1]+1];mm=np.add.reduceat(np.nan_to_num(z),f)/np.diff(np.r_[f,len(z)]);x[k[m],13]=mm[m]
     np.save(f'{O}/{g}.npy',x);return g,s,round(float(q),3),nd
 if __name__=='__main__':
     t0=time.time();os.makedirs(O,exist_ok=True);os.makedirs(W+'/bh',exist_ok=True);S=json.load(open(W+'/segs.json'))
