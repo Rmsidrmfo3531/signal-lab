@@ -5,7 +5,7 @@ X2=Q2=None;N2=[]
 if os.path.exists(W+'/X2.npy') and not os.environ.get('NOFLOW'):N2=json.load(open(W+'/names2.json'));X2=np.load(W+'/X2.npy',mmap_mode='r');Q2=np.load(W+'/Q2.npy',mmap_mode='r')
 M2=len(N2);T=len(J);ATR=np.array(X[:,:,0]);HR=H0+np.arange(T);t0=time.time()
 COL=['c_'+a for a in N]+['r_'+a for a in N]+['k']+['C_'+a for a in N2]+['R_'+a for a in N2]
-TH=int(os.environ.get('THREADS',os.cpu_count()))
+TH=int(os.environ.get('THREADS',os.cpu_count()));SD0=int(os.environ.get('SEED0',0))
 B0=dict(objective='regression',num_leaves=31,learning_rate=.04,max_bin=63,min_data_in_leaf=2000,feature_fraction=.3,bagging_fraction=.6,bagging_freq=1,lambda_l2=20,verbosity=-1,num_threads=TH)
 def matrix(w,ii=None):
     a=np.empty((len(w),TOP,2*NF+1+2*M2),np.float32);a[:,:,:NF]=X[w];q=Q[w].astype(np.float32);q[q==255]=np.nan;a[:,:,NF:2*NF]=q;a[:,:,2*NF]=np.arange(TOP)
@@ -29,7 +29,7 @@ def walk(h,y0=2022,y1=2024,step=3,trees=250,seeds=2,par={},feats=None,kind='rel'
         if not len(q):continue
         st_=np.flatnonzero(mo>=a)[0];r=np.repeat((w<st_-h-gap)&(w>=(0 if back is None else st_-back)),TOP)&o;r=np.flatnonzero(r);xt=M['X'][r] if feats is None else M['X'][np.ix_(r,ii)];ds=lgb.Dataset(xt,tw[r],params={**B0,**par},free_raw_data=True);ds.construct();del xt;ms=[]
         for sd in range(seeds):
-            b=lgb.train({**B0,**par,'seed':sd+1},ds,trees);ms.append(b);im[ii]+=b.feature_importance('gain')
+            b=lgb.train({**B0,**par,'seed':sd+1+SD0},ds,trees);ms.append(b);im[ii]+=b.feature_importance('gain')
         for u in range(0,len(q),800):z=matrix(q[u:u+800],None if feats is None else ii);v=sum(b.predict(z,num_threads=TH) for b in ms)/seeds;p[q[u:u+800]]=v.reshape(-1,TOP)*s[q[u:u+800]]
     p[J<=0]=np.nan;walk.im=im;return p
 def rk(a):return np.argsort(np.argsort(a))

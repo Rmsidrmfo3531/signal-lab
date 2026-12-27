@@ -22,7 +22,7 @@ else:
         if not len(q):continue
         st_=np.flatnonzero(mo>=a)[0];r=np.flatnonzero(np.repeat(w4<st_-48-48,TOP)&ok.all(1));out=0
         for sd in range(3):
-            torch.manual_seed(sd);rng=np.random.default_rng(sd);n=Net(XT.shape[1]);o=torch.optim.AdamW(n.parameters(),lr=2e-3,weight_decay=.02);ep=6;B=8192;S_=len(r)//B*ep;sch=torch.optim.lr_scheduler.OneCycleLR(o,4e-3,total_steps=S_+5)
+            torch.manual_seed(sd+SD0);rng=np.random.default_rng(sd+SD0);n=Net(XT.shape[1]);o=torch.optim.AdamW(n.parameters(),lr=2e-3,weight_decay=.02);ep=6;B=8192;S_=len(r)//B*ep;sch=torch.optim.lr_scheduler.OneCycleLR(o,4e-3,total_steps=S_+5)
             for e in range(ep):
                 z=rng.permutation(r)
                 for u in range(0,len(z)-B+1,B):i=z[u:u+B];l=((n(torch.from_numpy(XT[i]))-torch.from_numpy(Y4[i]))**2).mean();o.zero_grad();l.backward();o.step();sch.step()
