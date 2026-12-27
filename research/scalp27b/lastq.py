@@ -3,13 +3,13 @@ import os,sys
 kind,m0=sys.argv[1],int(sys.argv[2])
 if kind=='n':os.environ['NOFLOW']='1'
 from learn import *
-Z=lambda p:(p-np.nanmean(p,1,keepdims=True))/(np.nanstd(p,1,keepdims=True)+1e-9);mo=MO[HR];q=np.flatnonzero((mo>=m0)&(mo<m0+3));st_=np.flatnonzero(mo>=m0)[0];nmq=f'q{m0}_{kind}'+(f'_{SD0}' if SD0 else '')
+TREES=int(os.environ.get('TREES',250));Z=lambda p:(p-np.nanmean(p,1,keepdims=True))/(np.nanstd(p,1,keepdims=True)+1e-9);mo=MO[HR];q=np.flatnonzero((mo>=m0)&(mo<m0+3));st_=np.flatnonzero(mo>=m0)[0];nmq=f'q{m0}_{kind}'+(f'_{SD0}' if SD0 else '')
 if kind in('n','f'):
     tot=0
     for h in(4,12,24):
-        t,ok,s=target(h);M=big(int(np.flatnonzero(mo<m0)[-1]+1));w=M['w'];o=ok[w].reshape(-1);r=np.flatnonzero(np.repeat(w<st_-h-48,TOP)&o);ds=lgb.Dataset(M['X'][r],t[w].reshape(-1)[r],params=B0,free_raw_data=True);ds.construct();ms=[lgb.train({**B0,'seed':sd+1+SD0},ds,250) for sd in range(2)];p=np.full((T,TOP),np.nan,np.float32)
+        t,ok,s=target(h);M=big(int(np.flatnonzero(mo<m0)[-1]+1));w=M['w'];o=ok[w].reshape(-1);r=np.flatnonzero(np.repeat(w<st_-h-48,TOP)&o);ds=lgb.Dataset(M['X'][r],t[w].reshape(-1)[r],params=B0,free_raw_data=True);ds.construct();ms=[lgb.train({**B0,'seed':sd+1+SD0},ds,TREES) for sd in range(2)];p=np.full((T,TOP),np.nan,np.float32)
         for u in range(0,len(q),800):p[q[u:u+800]]=(sum(b.predict(matrix(q[u:u+800]),num_threads=TH) for b in ms)/2).reshape(-1,TOP)*s[q[u:u+800]]
-        p[J<=0]=np.nan;save(nmq+str(h),p) if 0 else None;tot=tot+Z(p);print(kind,h,len(r),tm(),flush=True)
+        p[J<=0]=np.nan;tot=tot+Z(p);print(kind,h,len(r),tm(),flush=True)
     save(nmq,tot)
 else:
     import torch,torch.nn as nn

@@ -111,7 +111,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p $DATA/p
+          mkdir -p $DATA/p $DATA/out
           while read run name dir; do [ -z "$run" ] || gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$name" -D "$DATA/${dir:-p}"; done < research/scalp27b/need.txt
           ls $DATA/p | wc -l; touch $DATA/started
       - name: Study
@@ -128,6 +128,52 @@ jobs:
         if: always()
         with:
           name: ${{ matrix.part }}
+          path: /home/runner/out
+          if-no-files-found: ignore
+          retention-days: 7
+  new:
+    needs: plan
+    if: needs.plan.outputs.new != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        part: ${{ fromJSON(needs.plan.outputs.new) }}
+    name: ${{ matrix.part }}
+    env:
+      NH: '52464'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -q numpy pandas bottleneck lightgbm scipy requests aiohttp && pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Bars, twins and the scores of the study
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p $SRC $DATA/kept; RUN=$(sed -n 1p research/scalp27b/src.txt); RUN2=$(sed -n 2p research/scalp27b/src.txt)
+          gh run download $RUN -R "$GITHUB_REPOSITORY" -n bars -D $SRC; gh run download ${RUN2:-$RUN} -R "$GITHUB_REPOSITORY" -n sym -D $SRC/sym; ls $SRC; ls $SRC/sym | wc -l
+          gh run download 52133721522 -R "$GITHUB_REPOSITORY" -n v25 -D $DATA/kept; gh run download 52138890570 -R "$GITHUB_REPOSITORY" -n v26 -D $DATA/kept; df -h / | tail -1
+      - name: Measures
+        run: set -- ${{ matrix.part }}; cd research/scalp27b && PYTHONPATH=$PWD:$PWD/../scalp27 python3 -u prep2.py $2 $3; touch $DATA/started; free -g | sed -n 2p
+      - name: Study
+        run: |
+          set -- ${{ matrix.part }}; export TWINS=$3
+          (cd research/scalp27 && gcc -O3 -march=native -shared -fPIC -o sm.so sm.c -lm); cd research/scalp27b && gcc -O3 -march=native -shared -fPIC -o smx.so smx.c -lm
+          export PYTHONPATH=$PWD:$PWD/../scalp27; python3 -u parts/$1.py $4
+      - name: New scores
+        if: always()
+        id: out
+        run: mkdir -p /home/runner/out && find $DATA/p -type f -newer $DATA/started -exec cp {} /home/runner/out/ \; ; ls -la /home/runner/out; echo "name=$(echo '${{ matrix.part }}' | tr ' ' '_')" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ steps.out.outputs.name }}
           path: /home/runner/out
           if-no-files-found: ignore
           retention-days: 7

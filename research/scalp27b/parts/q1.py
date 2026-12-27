@@ -1,7 +1,7 @@
 # Q1. 2026-12-01 ~ 12-26 with the model of the fourth quarter (learnt on what was over two days before 2026-10-01) and the final rule as it is
 import os,sys,subprocess
 D0=int(os.environ.get('D0',51840));D1=int(os.environ.get('NH'));M0=int(os.environ.get('M0',(2026-1970)*12+9));py=lambda *a,**e:subprocess.run([sys.executable,'-u',*map(str,a)],check=True,env=dict(os.environ,**e))
-for sd in(0,10,20):
+for sd in(0,10,20) if not os.environ.get('SKIP') else():
     for k in('n','f','net'):py('lastq.py',k,M0,SEED0=str(sd))
 from common import *
 from collections import Counter
