@@ -208,7 +208,7 @@ test('가상 Gate 진입 실패·건너뜀: renders skip counts, symbols, Korean
 });
 
 
-test('가상 비교 has its own panel immediately after 가상 - Gate with only active 추매 단계 비교 and 체결 품질 tabs',()=>{
+test('가상 비교 has its own panel immediately after 가상 - Gate with active 추매 단계 비교, 단타 검증 and 체결 품질 tabs',()=>{
  assert.match(html,/href="#gatepaper" class="navlink"[^]*?<\/a>\s*<a href="#gatecompare" class="navlink"/);
  assert.match(html,/mobile-bottom-nav[^]*?href="#gatepaper"[^]*?<\/a>\s*<a href="#gatecompare"/);
  const paper=html.indexOf('<section id="gatepaper"'),comparison=html.indexOf('<section id="gatecompare"');
@@ -218,8 +218,9 @@ test('가상 비교 has its own panel immediately after 가상 - Gate with only 
  assert.doesNotMatch(compare,/id="gateUniverseComparison"|id="gateSlotPair"/);
  assert.match(compare,/id="gateStrategies"/);
  assert.match(compare,/id="gateEntryQuality"/);
+ assert.match(compare,/id="gateReversal" hidden/);
  assert.doesNotMatch(compare,/<input|<form|onclick=|type="submit"/);
- assert.deepEqual(Array.from(compare.matchAll(/<button[^>]*>/g),m=>m[0].match(/type="button".*?aria-controls="(\w+)"/)?.[1]),['gateStrategies','gateEntryQuality']);
+ assert.deepEqual(Array.from(compare.matchAll(/<button[^>]*>/g),m=>m[0].match(/type="button".*?aria-controls="(\w+)"/)?.[1]),['gateStrategies','gateReversal','gateEntryQuality']);
  // Retired paper comparison runners default to opt-in OFF in server.mjs while ladder trial stays ON.
  const srv=readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
  assert.match(srv,/const pairEnabled=!!gatePaper&&envOptIn\(process\.env\.GATE_SLOT_PAIR\)/);
