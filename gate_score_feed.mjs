@@ -44,6 +44,8 @@ export function patientBinance({get,budget,share=.4,stats=600,now=Date.now,sleep
   }
  };
 }
+/** 5m rows of open interest and ratios asked for. The figures reach 24 hours back and bridge two more, 316 rows with the newest; 500 is the most in one read. */
+const POSITIONS=500;
 /** Coins whose hour is read, the largest by the ticker's turnover: more than are kept, as the ticker counts the unfinished hour as well. */
 const CANDIDATES=SCORE_RULES.universe+60;
 
@@ -118,10 +120,12 @@ export class GateScoreFeed{
   * the newest quarter was not out yet, and the one before is used. */
  async #positions(name,at,list){
   const slot=Math.floor((at-SCORE_BAR)/(3*SCORE_BAR))*3*SCORE_BAR,hit=this.positions.get(name);if(hit?.slot===slot)return hit.value;
-  const q='symbol='+encodeURIComponent(name),ratio=path=>list(`/futures/data/${path}?${q}&period=5m&limit=310`,x=>({t:Number(x.timestamp),v:Number(x.longShortRatio)}));
-  const [oi,topAccounts,topPositions,accounts]=await Promise.all([list(`/futures/data/openInterestHist?${q}&period=5m&limit=310`,x=>({t:Number(x.timestamp),oi:Number(x.sumOpenInterest),usd:Number(x.sumOpenInterestValue)})),
+  const q='symbol='+encodeURIComponent(name),ratio=path=>list(`/futures/data/${path}?${q}&period=5m&limit=${POSITIONS}`,x=>({t:Number(x.timestamp),v:Number(x.longShortRatio)}));
+  const [oi,topAccounts,topPositions,accounts]=await Promise.all([list(`/futures/data/openInterestHist?${q}&period=5m&limit=${POSITIONS}`,x=>({t:Number(x.timestamp),oi:Number(x.sumOpenInterest),usd:Number(x.sumOpenInterestValue)})),
    ratio('topLongShortAccountRatio'),ratio('topLongShortPositionRatio'),ratio('globalLongShortAccountRatio')]);
-  const value={oi,topAccounts,topPositions,accounts,late:[oi,topAccounts,topPositions,accounts].some(l=>l.length&&!l.some(x=>x.t===slot))};
+  // What was used of the newest quarter, to be held against the archive the model was taught with (research/score_live_check.mjs).
+  const of=l=>l.find(x=>x.t===slot),seen=[name,slot,this.now(),of(oi)?.oi??null,of(oi)?.usd??null,of(topAccounts)?.v??null,of(topPositions)?.v??null,of(accounts)?.v??null];
+  const value={seen,oi,topAccounts,topPositions,accounts,late:[oi,topAccounts,topPositions,accounts].some(l=>l.length&&!l.some(x=>x.t===slot))};
   if(!value.late){for(const [k,v] of this.positions)if(v.slot!==slot)this.positions.delete(k);this.positions.set(name,{slot,value})}
   return value;
  }

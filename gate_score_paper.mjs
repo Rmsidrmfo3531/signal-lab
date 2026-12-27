@@ -14,14 +14,18 @@ import {eachOf,SCORE_READ_MS} from './gate_score_feed.mjs';
 export const SCORE_PAPER_FILE='gate-score-paper.json';
 /** About ₩9M, as the other ledgers of the Gate page. */
 export const SCORE_PAPER_CAPITAL_USD=6751.34;
-/** When the main book is judged, written down on 2026-12-26 before its first trade: at `trades` closed ones, whether the sum is a gain, one trade is worth
- * `avgPct` or more, and the entries were at most `slipPct` worse than the middle of the book (at 0.4 the study's profit of 2025 is half gone). */
-export const SCORE_REVIEW=Object.freeze({trades:60,avgPct:.3,slipPct:.2});
+/** Two looks at the main book, written down on 2026-12-26 and 27 before its first trade. SCORE_CHECK: after `trades` closed trades, whether prices and data
+ * are what the study took them to be: the entries against the middle of the book, the share left out as too thin, the coins that could not be read, and
+ * Binance's newest quarter that was not out yet, in per cent. It says nothing about profit: at 60 trades one that earns nothing passes nearly every other time. */
+export const SCORE_CHECK=Object.freeze({trades:60,slipPct:.2,thinPct:15,unreadPct:10,latePct:10});
+/** SCORE_REVIEW: the profit, after each of these numbers of closed trades until it is clear: the whole 90 % interval of a trade's mean above or below zero.
+ * Not clear after the last: no real money. */
+export const SCORE_REVIEW=Object.freeze({trades:Object.freeze([300,600,900])});
 /** An entry this much worse than the middle of the book is left out: the book is too thin for the size. In per cent. */
 export const SCORE_MAX_SLIP=.4;
 // LAG: a candle is looked at this long after it closed, SCAN_LATE: and no later than this. EXIT_BOOK: how long after the four hours the book still tells what
 // the exit was worth. FAULT: the wait after a failed read of a trade that is over.
-const LAG=60_000,SCAN_LATE=4*SCORE_MIN,EXIT_BOOK=90_000,LOOK=55_000,FAULT=5*SCORE_MIN,PARALLEL=6,SCANS=288,MAX_CLOSED=4000;
+const LAG=60_000,SCAN_LATE=4*SCORE_MIN,EXIT_BOOK=90_000,LOOK=55_000,FAULT=5*SCORE_MIN,PARALLEL=6,SCANS=288,MAX_CLOSED=4000,SEEN=400,SLIPS=1000;
 const code=e=>String(e?.code||e?.message||'FAILED').replace(/[^\w .:-]/g,'').slice(0,60),r6=v=>Number.isFinite(v)?+v.toPrecision(6):null;
 
 export class GateScorePaper{
@@ -60,9 +64,11 @@ export class GateScorePaper{
   if(did){this.#prune();this.#review();this.#save()}
   return did;
  }
+ /** Binance's figures as they were read, the last SEEN of them, a coin once a quarter. */
+ #seen(row){const l=this.state.seen??=[];if(!row||l.some(x=>x[0]===row[0]&&x[1]===row[1]))return;l.push(row);if(l.length>SEEN)l.splice(0,l.length-SEEN)}
  #busy(){try{return Boolean(this.busy())}catch{return false}}
  async #scan(at){
-  const s=this.state,scan={at,looked:0,cached:0,events:0,scored:0,taken:0,failed:0,late:0};
+  const s=this.state,scan={at,looked:0,cached:0,events:0,scored:0,taken:0,failed:0,binance:0,late:0};
   try{
    const coins=await this.feed.universe(at),events=[],signals=[];
    await eachOf(coins,PARALLEL,async c=>{
@@ -74,13 +80,13 @@ export class GateScorePaper{
     try{
      if(this.now()-at>SCORE_READ_MS)throw Error('NO_TIME');
      const x=await this.feed.inputs(e,at),f=scoreFeatures(x),score=f?this.model.score(f):null;if(score===null){this.#leave('TOO_YOUNG');return}
-     scan.scored++;if(x.binance?.late)scan.late++;
+     scan.scored++;if(x.binance){scan.binance++;if(x.binance.late)scan.late++;this.#seen(x.binance.seen)}
      const cost=scoreCost(e.rank);signals.push({...e,score,cost,edge:Math.abs(score)-cost,sd1d:f.sd1d,binance:x.binance?.name??null,close:x.rows.at(-1)[4]});
     }catch(err){scan.unread=(scan.unread??0)+1;scan.why??=code(err);this.#leave('UNREADABLE');this.log('[GATE_SCORE]',e.symbol,code(err))}
    });
    s.pending=signals.length?{at,signals:signals.filter(x=>SCORE_BOOKS.some(b=>x.edge>b.edge))}:null;if(!s.pending?.signals.length)s.pending=null;s.error=null;
   }catch(e){s.error=scan.why=code(e);this.log('[GATE_SCORE] scan',s.error)}
-  scan.ms=this.now()-at;const t=s.totals;t.candles++;t.events+=scan.events;t.scored+=scan.scored;s.scans.push(scan);s.scans=s.scans.slice(-SCANS);
+  scan.ms=this.now()-at;const t=s.totals;t.candles++;t.events+=scan.events;t.scored+=scan.scored;for(const k of ['unread','binance','late'])t[k]=(t[k]??0)+(scan[k]??0);s.scans.push(scan);s.scans=s.scans.slice(-SCANS);
  }
  async #enter(at,signals){
   const s=this.state,books=new Map();let taken=0;
@@ -106,8 +112,9 @@ export class GateScorePaper{
   const b=books.get(x.symbol),entryAt=this.now();if(!b?.ok||!(b.mid>0))return 'NO_BOOK';
   if(Math.abs(b.mid/x.close-1)*100>SCORE_RULES.gapPct)return 'GAP';
   const size=scoreSize(x.sd1d),order=scoreOrder({price:b.mid,usd:s.capitalUSD*SCORE_RULES.share*size,contract:this.feed.contract(x.symbol)});if(!order)return 'TOO_SMALL';
-  const entry=scoreBookPrice(d>0?b.levels?.asks:b.levels?.bids,order.qty);if(entry===null)return 'BOOK_THIN';
-  const slipPct=100*d*(entry/b.mid-1);if(slipPct>SCORE_MAX_SLIP)return 'BOOK_THIN';
+  const entry=scoreBookPrice(d>0?b.levels?.asks:b.levels?.bids,order.qty),slipPct=entry===null?null:100*d*(entry/b.mid-1),thin=slipPct===null||slipPct>SCORE_MAX_SLIP;
+  // Every try on record, also what is left out: the mean slip of the trades alone would flatter the market.
+  const f=(s.fills??={})[book.key]??={tries:0,thin:0,slips:[]};f.tries++;if(thin)f.thin++;f.slips.push(r6(slipPct));if(f.slips.length>SLIPS)f.slips.shift();if(thin)return 'BOOK_THIN';
   const t={id:`${x.symbol}|${at}|${book.key}`,book:book.key,symbol:x.symbol,direction,at,entryAt,entry,qty:order.qty,usd:order.qty*Number(this.feed.contract(x.symbol).contractSizeBase)*entry,score:r6(x.score),edge:r6(x.edge),rank:x.rank,spike:x.spike,movePct:x.movePct,
    sd1d:r6(x.sd1d),size:r6(size),close:x.close,slipPct:r6(slipPct),driftPct:r6(100*d*(b.mid/x.close-1)),tp:book.tp,stop:book.stop};
   t.trade=scoreTrade({rows:[],...t,now:entryAt});s.trades.push(t);return null;
@@ -145,24 +152,41 @@ export class GateScorePaper{
   for(const t of drop){const b=s.before[t.book]??={trades:0,netUSD:0};b.trades++;b.netUSD+=t.trade.net*t.usd}
   s.trades=s.trades.filter(t=>!drop.has(t));
  }
- /** Judged once, by what was written down beforehand; said until it has gone out (notify answers true), for three days at most. */
+ /** What the main book met at the entries. The middle one of all tries counts the ones left out as well; the mean of the trades cannot, they were cut off. */
+ #fills(key){
+  const f=this.state.fills?.[key];if(!f?.tries)return {tries:0,thin:0,thinPct:null,medianSlipPct:null};
+  const l=f.slips.map(x=>x??Infinity).sort((a,b)=>a-b),m=l[(l.length-1)>>1];return {tries:f.tries,thin:f.thin,thinPct:100*f.thin/f.tries,medianSlipPct:Number.isFinite(m)?m:null};
+ }
+ #check(){
+  const t=this.state.totals,x=this.#fills('main'),share=(a,b)=>b>0?100*a/b:null;
+  return {slipPct:scoreStats(this.state.trades.filter(t=>t.book==='main'),1).slipPct,...x,unreadPct:share(t.unread??0,t.events),latePct:share(t.late??0,t.binance??0)};
+ }
+ /** Both looks. Each is said until it has gone out (notify answers true), for three days at most. */
  #review(){
-  const s=this.state,now=this.now(),n=(v,d)=>(v>0?'+':v<0?'−':'')+Math.abs(v).toFixed(d);
-  if(!s.review){
-   const x=scoreStats(s.trades.filter(t=>t.book==='main'),s.capitalUSD);if(x.trades<SCORE_REVIEW.trades)return;
-   s.review={at:now,good:x.netUSD>0&&x.avgPct>=SCORE_REVIEW.avgPct&&x.slipPct<=SCORE_REVIEW.slipPct,trades:x.trades,winPct:x.winPct,avgPct:x.avgPct,netPct:x.netPct,slipPct:x.slipPct};
+  const s=this.state,n=(v,d)=>(v>0?'+':v<0?'−':'')+Math.abs(v).toFixed(d),p=(v,d=1)=>Number.isFinite(v)?v.toFixed(d)+'%':'없음',list=s.trades.filter(t=>t.book==='main'),closed=list.filter(t=>t.trade.status==='CLOSED').length+(s.before?.main?.trades??0);
+  if(!s.check&&closed>=SCORE_CHECK.trades){
+   const c=this.#check(),over=['slipPct','thinPct','unreadPct','latePct'].filter(k=>c[k]>SCORE_CHECK[k]);s.check={at:this.now(),trades:closed,...c,over};
+   const name={slipPct:'진입 미끄러짐',thinPct:'호가 부족 탈락',unreadPct:'자료 못 읽음',latePct:'Binance 자료 지연'};
+   s.check.text=`📋 [점수 단타 · 가상] ${closed}건 1차 점검 (체결과 자료만, 실제 주문 아님)\n진입 미끄러짐 평균 ${p(c.slipPct,2)} · 탈락 포함 가운데 값 ${p(c.medianSlipPct,2)}\n호가 부족 탈락 ${p(c.thinPct)} · 자료 못 읽음 ${p(c.unreadPct)} · Binance 자료 지연 ${p(c.latePct)}\n${over.length?'정한 한도를 넘은 것: '+over.map(k=>name[k]).join(', '):'모두 정한 한도 안'}\n수익은 아직 판단하지 않습니다. ${SCORE_REVIEW.trades[0]}건부터 봅니다`;
   }
-  const v=s.review;if(v.toldAt||this.telling||now-v.at>3*SCORE_DAY)return;
-  const text=`📋 [점수 단타 · 가상] 거래 ${v.trades}건이 쌓였습니다 (실제 주문 아님)\n승률 ${v.winPct.toFixed(0)}% · 한 건 평균 ${n(v.avgPct,2)}% · 합 원금의 ${n(v.netPct,1)}% · 진입 미끄러짐 ${v.slipPct.toFixed(2)}%\n미리 정한 기준(합계 이익, 한 건 평균 +${SCORE_REVIEW.avgPct}% 이상, 미끄러짐 ${SCORE_REVIEW.slipPct}% 이하): ${v.good?'충족. 실계좌에 작은 크기로 넣을지 정할 때입니다':'미달. 실계좌에는 넣지 않는 것이 맞습니다'}`;
-  this.telling=true;
-  void Promise.resolve().then(()=>this.notify(text)).then(ok=>{if(ok===true){v.toldAt=this.now();this.#save()}}).catch(()=>{}).finally(()=>{this.telling=false});
+  const next=SCORE_REVIEW.trades.find(k=>k>(s.review?.step??0));
+  if(next&&closed>=next&&(!s.review||s.review.verdict==='OPEN')){
+   const x=scoreStats(list,s.capitalUSD),verdict=x.avgLowPct>0?'GOOD':x.avgHighPct<0?'BAD':'OPEN',last=next===SCORE_REVIEW.trades.at(-1);
+   s.review={at:this.now(),step:next,trades:closed,verdict,last,winPct:x.winPct,avgPct:x.avgPct,lowPct:x.avgLowPct,highPct:x.avgHighPct,netPct:x.netPct,slipPct:x.slipPct};
+   s.review.text=`📋 [점수 단타 · 가상] ${closed}건 수익 점검 (실제 주문 아님)\n승률 ${x.winPct.toFixed(0)}% · 한 건 평균 ${n(x.avgPct,2)}% (90% 범위 ${x.avgLowPct===null?'아직 없음':n(x.avgLowPct,2)+'~'+n(x.avgHighPct,2)+'%'}) · 합 원금의 ${n(x.netPct,1)}%\n${verdict==='GOOD'?'우연으로 보기 어려운 이익입니다. 실계좌에 작은 크기로 넣을지 정할 때입니다':verdict==='BAD'?'손실로 보입니다. 실계좌에는 넣지 않는 것이 맞습니다':last?'끝까지 이익인지 우연인지 가려지지 않았습니다. 실계좌에는 넣지 않는 것이 맞습니다':'아직 이익인지 우연인지 알 수 없습니다. '+SCORE_REVIEW.trades.find(k=>k>next)+'건에서 다시 봅니다'}`;
+  }
+  for(const v of [s.check,s.review])this.#tell(v);
+ }
+ #tell(v){
+  if(!v||v.toldAt||this.telling||this.now()-v.at>3*SCORE_DAY)return;this.telling=true;
+  void Promise.resolve().then(()=>this.notify(v.text)).then(ok=>{if(ok===true){v.toldAt=this.now();this.#save()}}).catch(()=>{}).finally(()=>{this.telling=false});
  }
  status({recent=60}={}){
   const s=this.state,row=t=>({id:t.id,symbol:t.symbol,direction:t.direction,at:t.at,entryAt:t.entryAt,entry:t.entry,usd:t.usd,score:t.score,edge:t.edge,rank:t.rank,slipPct:t.slipPct,driftPct:t.driftPct,trade:t.trade,netUSD:t.trade.net*t.usd,...(t.exitBook?{exitBook:t.exitBook}:{}),...(t.fault?{fault:t.fault}:{})});
   const day=s.scans.filter(x=>x.at>=this.now()-SCORE_DAY),last=s.scans.at(-1)??null,sum=k=>day.reduce((a,x)=>a+(x[k]??0),0),times=day.map(x=>x.ms).sort((a,b)=>a-b);
-  return {ok:true,startedAt:s.startedAt,capitalUSD:s.capitalUSD,model:s.model,rules:SCORE_RULES,review:{...SCORE_REVIEW,result:s.review??null},error:s.error??this.saveError??null,last,totals:s.totals,left:s.left,
+  return {ok:true,startedAt:s.startedAt,capitalUSD:s.capitalUSD,model:s.model,rules:SCORE_RULES,review:{check:{...SCORE_CHECK,now:this.#check(),result:s.check??null},steps:SCORE_REVIEW.trades,result:s.review??null},...(recent>100?{seen:s.seen??[]}:{}),error:s.error??this.saveError??null,last,totals:s.totals,left:s.left,
    day:{candles:day.length,events:sum('events'),scored:sum('scored'),taken:sum('taken'),failed:sum('failed'),unread:sum('unread'),late:sum('late'),medianMs:times.length?times[times.length>>1]:null},
    books:SCORE_BOOKS.map(b=>{const list=s.trades.filter(t=>t.book===b.key),of=(st,by)=>list.filter(t=>t.trade.status===st).sort((x,y)=>by(y)-by(x)).slice(0,recent).map(row);
-    return {...b,stats:scoreStats(list,s.capitalUSD),before:s.before?.[b.key]??null,open:of('OPEN',t=>t.entryAt),closed:of('CLOSED',t=>t.trade.exitAt)}})};
+    return {...b,stats:scoreStats(list,s.capitalUSD),fills:this.#fills(b.key),before:s.before?.[b.key]??null,open:of('OPEN',t=>t.entryAt),closed:of('CLOSED',t=>t.trade.exitAt)}})};
  }
 }

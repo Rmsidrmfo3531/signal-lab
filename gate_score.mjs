@@ -207,15 +207,27 @@ export function scoreTrade({rows,funding=[],entryAt,at=entryAt,entry,direction,t
  const price=reason?exit:mark,until=reason?exitAt:now,paid=funding.filter(f=>f.t>entryAt&&f.t<=until).reduce((a,f)=>a+f.rate,0),move=d*(price/entry-1),cost=costs.taker+fee*price/entry;
  return {status:reason?'CLOSED':'OPEN',reason,mark:price,exit:reason?exit:null,exitAt,target,stop:out,endAt:end,move,funding:-d*paid,cost,net:move-d*paid-cost,worst};
 }
+/**
+ * The mean result of closed trades in per cent and its 90 % interval. Trades of one day go up and down together, so the day and not the trade is the unit
+ * of chance. {avg, low, high}; low and high are null with fewer than ten days.
+ */
+export function scoreInterval(trades){
+ const days=new Map(),n=trades.length;if(!n)return {avg:null,low:null,high:null};
+ let sum=0;for(const t of trades){const x=100*t.trade.net,d=kstDay(t.at??t.trade.exitAt),e=days.get(d)??[0,0];e[0]+=x;e[1]++;days.set(d,e);sum+=x}
+ const avg=sum/n,m=days.size;if(m<10)return {avg,low:null,high:null};
+ let v=0;for(const [s,k] of days.values())v+=(s-k*avg)**2;const w=1.645*Math.sqrt(v*m/(m-1))/n;return {avg,low:avg-w,high:avg+w};
+}
 const kstDay=t=>new Date(t+9*SCORE_HOUR).toISOString().slice(0,10);
 /** Trades -> the figures of the page and the report. capital: USD, never compounded. */
 export function scoreStats(trades,capital){
  const done=trades.filter(t=>t.trade.status==='CLOSED').sort((a,b)=>a.trade.exitAt-b.trade.exitAt||(a.id<b.id?-1:1)),open=trades.filter(t=>t.trade.status==='OPEN'),days={},side=k=>{const l=done.filter(t=>t.direction===k);return {trades:l.length,netUSD:l.reduce((a,t)=>a+t.trade.net*t.usd,0)}};
  let sum=0,peak=0,mdd=0,gain=0,loss=0,wins=0;
  for(const t of done){const x=t.trade.net*t.usd;sum+=x;if(x>0){wins++;gain+=x}else loss-=x;peak=Math.max(peak,sum);mdd=Math.max(mdd,peak-sum);const d=kstDay(t.trade.exitAt);days[d]=(days[d]??0)+x}
- const n=done.length,slip=trades.map(t=>t.slipPct).filter(fin);
- return {trades:n,wins,winPct:n?100*wins/n:null,netUSD:sum,netPct:100*sum/capital,avgPct:n?100*done.reduce((a,t)=>a+t.trade.net,0)/n:null,profitFactor:loss>0?gain/loss:null,maxDrawdownUSD:mdd,worstUSD:n?Math.min(...done.map(t=>t.trade.net*t.usd)):null,
+ const n=done.length,mean=k=>{const l=trades.map(t=>t[k]).filter(fin);return l.length?l.reduce((a,x)=>a+x,0)/l.length:null},range=scoreInterval(done);
+ return {trades:n,wins,winPct:n?100*wins/n:null,netUSD:sum,netPct:100*sum/capital,avgPct:range.avg,avgLowPct:range.low,avgHighPct:range.high,profitFactor:loss>0?gain/loss:null,maxDrawdownUSD:mdd,worstUSD:n?Math.min(...done.map(t=>t.trade.net*t.usd)):null,
   worstDayUSD:n?Math.min(...Object.values(days)):null,takeProfits:done.filter(t=>t.trade.reason==='TP').length,long:side('LONG'),short:side('SHORT'),open:open.length,openUSD:open.reduce((a,t)=>a+t.trade.net*t.usd,0),
   /** How much worse than the middle of the book the entries were, on average, in per cent. */
-  slipPct:slip.length?slip.reduce((a,x)=>a+x,0)/slip.length:null};
+  slipPct:mean('slipPct'),
+  /** How far the price had gone the trade's way between the signal's close and the entry: + is a worse entry. */
+  driftPct:mean('driftPct')};
 }

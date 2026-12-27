@@ -6,10 +6,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {gunzipSync} from 'node:zlib';
-import {SCORE_BAR as B,SCORE_BOOKS,SCORE_DAY as D,SCORE_HOUR as H,SCORE_MIN as M,SCORE_RULES as R,scoreBookPrice,scoreBtc,scoreCost,scoreEvent,scoreFeatures,scoreMarket,scoreModel,scoreOrder,scorePick,scoreSize,scoreStats,scoreTrade} from '../gate_score.mjs';
+import {deflateRawSync,gunzipSync} from 'node:zlib';
+import {SCORE_BAR as B,SCORE_BOOKS,SCORE_DAY as D,SCORE_HOUR as H,SCORE_MIN as M,SCORE_RULES as R,scoreBookPrice,scoreBtc,scoreCost,scoreEvent,scoreFeatures,scoreInterval,scoreMarket,scoreModel,scoreOrder,scorePick,scoreSize,scoreStats,scoreTrade} from '../gate_score.mjs';
 import {GateScoreFeed,binanceNames,patientBinance,sameCoin} from '../gate_score_feed.mjs';
-import {GateScorePaper,SCORE_PAPER_FILE,SCORE_REVIEW} from '../gate_score_paper.mjs';
+import {GateScorePaper,SCORE_PAPER_FILE} from '../gate_score_paper.mjs';
+import {archiveRows,compareSeen,seenVerdict,unzipOne} from '../research/score_live_check.mjs';
 import {PublicReadBudget} from '../public_read_budget.mjs';
 import {scorePaperHTML} from '../public/gate_score_ui.js';
 const root=path.resolve(import.meta.dirname,'..'),RAW=JSON.parse(fs.readFileSync(path.join(root,'models/gate_score_4h.json'))),model=scoreModel(RAW);
@@ -116,7 +117,7 @@ test('the feed: 2,400 candles in two reads, coins only, and a coin whose Binance
  const btc=reads('BTCUSDT');await Promise.all([1,2,3].map(()=>a.feed.btcAt(AT)));assert.equal(reads('BTCUSDT'),btc,'BTC once a candle');
  const b=venue({now,binance:{...listed('C1USDT'),'/klines':()=>Array.from({length:499},(_,i)=>{const t=AT-(498-i)*B;return [t,'1','1','1',String(b.price('C1USDT',t)),'1',t+B-1,'1000',10,'1','600']})}});await b.feed.universe(AT);await assert.rejects(b.feed.inputs({symbol:'C1USDT',rank:1},AT),/418/,'open interest that cannot be read');
  const slot=Math.floor((AT-B)/(3*B))*3*B;let newest=slot-3*B;b.binance['/futures/data/']=()=>[{timestamp:newest,longShortRatio:'1.5',sumOpenInterest:'10',sumOpenInterestValue:'20'}];b.binance['/premiumIndexKlines']=()=>[];
- const y=await b.feed.inputs({symbol:'C1USDT',rank:1},AT);assert.equal(y.binance.name,'C1USDT');assert.equal(y.binance.late,true);assert.deepEqual(y.binance.premium,[]);near(scoreFeatures(y).tk1h,.2);
+ const y=await b.feed.inputs({symbol:'C1USDT',rank:1},AT);assert.equal(y.binance.name,'C1USDT');assert.equal(y.binance.late,true);assert.deepEqual(y.binance.seen.slice(0,2),['C1USDT',slot]);assert.equal(y.binance.seen[3],null);assert.ok(b.calls.filter(c=>c[0]==='BN'&&c[1].includes('/futures/data/')).every(c=>c[1].includes('limit=500')));assert.deepEqual(y.binance.premium,[]);near(scoreFeatures(y).tk1h,.2);
  const n=()=>b.calls.filter(c=>c[0]==='BN'&&c[1].includes('/futures/data/')).length;newest=slot;let k=n();assert.equal((await b.feed.inputs({symbol:'C1USDT',rank:1},AT)).binance.late,false);assert.equal(n(),k+4,'a late quarter is asked for again');k=n();await b.feed.inputs({symbol:'C1USDT',rank:1},AT);assert.equal(n(),k,'a whole one is not');
  const old=venue({now:()=>AT-B-1000});await old.gate.loadContracts();await assert.rejects(old.feed.history('C5USDT',AT),/CANDLES_NOT_READY/);
 });
@@ -174,7 +175,7 @@ test('the ledger: enters at the book, both books by their own rule, once a candl
 });
 test('a thin book, a jump and a late look are not entered; a free place goes to the next signal',async()=>{
  const px=study0.rows.at(-1)[4],one=async o=>{const b=rig({scores:{AAAUSDT:9},mid:()=>px,...o});await b.enter();return b.p.state};
- let s=await one({spread:.006});assert.equal(s.trades.length,0);assert.equal(s.left['main:BOOK_THIN'],1);s=await one({mid:()=>px*1.4});assert.equal(s.left['main:GAP'],1);s=await one({fail:{book:true}});assert.equal(s.left['main:NO_BOOK'],1);
+ let s=await one({spread:.006});assert.equal(s.trades.length,0);assert.equal(s.left['main:BOOK_THIN'],1);assert.deepEqual([s.fills.main.tries,s.fills.main.thin],[1,1]);near(s.fills.main.slips[0],.6,1e-6);s=await one({mid:()=>px*1.4});assert.equal(s.left['main:GAP'],1);s=await one({fail:{book:true}});assert.equal(s.left['main:NO_BOOK'],1);
  s=await one({start:AT+4.5*M});assert.equal(s.totals.missed,1);assert.equal(s.totals.candles,0,'too late to be read before the entry');
  let busy=true;const w=rig({scores:{AAAUSDT:9},mid:()=>px,busy:()=>busy});assert.equal(await w.p.tick(),false,'the real scalp reads first');busy=false;w.clock.t+=5000;assert.equal(await w.p.tick(),true);
  const names=Object.fromEntries(Array.from({length:8},(_,i)=>[`C${i}USDT`,20-i])),b=rig({scores:names,mid:()=>px}),book=b.feed.book;b.feed.book=async n=>n==='C0USDT'?{ok:false}:book(n);await b.enter();
@@ -201,12 +202,19 @@ test('days without the server: the trade ends as it did then, and what is not kn
  const t=await run(0);assert.equal(t.reason,'TP');assert.equal(t.exitAt,AT+5*M+M+60*M);assert.equal(t.partial,undefined);
  const u=await run(100);assert.equal(u.reason,'TIME');assert.equal(u.partial,true);
 });
-test('judged once by what was written down, and said until it has gone out',async()=>{
- let ok=false;const said=[],b=rig({scores:{AAAUSDT:0},notify:t=>{said.push(t);return ok}});await b.p.tick();
- const t=i=>({id:'x'+i,book:'main',symbol:'AAAUSDT',direction:'LONG',usd:100,slipPct:.1,trade:{status:'CLOSED',reason:'TP',net:i%4?.02:-.03,exitAt:AT+i*M,entryAt:AT}});
- b.p.state.trades.push(...Array.from({length:SCORE_REVIEW.trades-1},(_,i)=>t(i)));b.clock.t+=B;await b.p.tick();assert.equal(said.length,0);
- b.p.state.trades.push(t(59));for(const good of [false,true,true]){ok=good;b.clock.t+=B;await b.p.tick();await new Promise(r=>setImmediate(r))}
- assert.equal(said.length,2);assert.match(said[0],/60건.*\n승률 75%.*[\s\S]*충족/);assert.equal(b.p.state.review.good,true);
+test('two looks: at 60 trades only the prices and the data, from 300 the profit and only when it is clear; each said until it has gone out',async()=>{
+ let ok=false;const said=[],b=rig({scores:{AAAUSDT:0},notify:t=>{said.push(t);return ok}}),p=b.p;await p.tick();
+ const t=(i,net)=>({id:'x'+i,book:'main',symbol:'AAAUSDT',direction:'LONG',usd:100,at:AT-(i%40)*D,slipPct:.1,driftPct:.3,trade:{status:'CLOSED',reason:'TP',net,exitAt:AT-(i%40)*D,entryAt:AT}}),next=async()=>{b.clock.t+=B;await p.tick();await new Promise(r=>setImmediate(r))},fill=(n,f)=>{for(let i=p.state.trades.length;i<n;i++)p.state.trades.push(t(i,f(i)))};
+ fill(59,()=>.05);await next();assert.equal(said.length,0);p.state.fills={main:{tries:80,thin:20,slips:[...Array(60).fill(.1),...Array(20).fill(null)]}};
+ fill(60,()=>.05);await next();ok=true;await next();await next();assert.equal(said.length,2);assert.match(said[0],/60건 1차 점검[\s\S]*탈락 25\.0%[\s\S]*한도를 넘은 것: 호가 부족 탈락[\s\S]*수익은 아직/);assert.doesNotMatch(said[0],/실계좌|승률/);assert.equal(p.state.review,undefined);
+ // 300 trades that go up and down with their days: not clear, asked again at 600; then clear.
+ fill(300,i=>i%40<20?.1:-.09);p.state.trades=p.state.trades.map((x,i)=>t(i,i%40<20?.1:-.09));await next();assert.equal(p.state.review.verdict,'OPEN');assert.match(said.at(-1),/300건 수익 점검[\s\S]*알 수 없습니다. 600건/);
+ await next();assert.equal(said.length,3);fill(600,i=>i%40<20?.1:-.09);await next();assert.equal(p.state.review.step,600);assert.equal(p.state.review.verdict,'OPEN');
+ fill(900,i=>i%2?.05:.03);p.state.trades=p.state.trades.map((x,i)=>t(i,i%2?.05:.03));await next();assert.equal(p.state.review.verdict,'GOOD');assert.equal(said.length,5);fill(1300,()=>-.05);await next();assert.equal(said.length,5);assert.equal(p.state.review.step,900);
+});
+test('the 90 % interval counts days, not trades',()=>{
+ const t=(d,net)=>({at:AT+d*D,trade:{net}}),same=Array.from({length:200},(_,i)=>t(i%20,(i%20)%2?.03:-.01)),lone=Array.from({length:200},(_,i)=>t(i,i%2?.03:-.01)),a=scoreInterval(same),b=scoreInterval(lone);
+ near(a.avg,1);assert.ok(a.high-a.low>2.9*(b.high-b.low));near((b.high-b.low)/2,1.645*2/Math.sqrt(199),1e-9);assert.equal(scoreInterval(same.filter(x=>x.at<AT+5*D)).low,null);assert.equal(scoreInterval([]).avg,null);
 });
 test('the figures of a book',()=>{
  const t=(net,exitAt,o={})=>({id:String(exitAt),symbol:'A',direction:'LONG',usd:1000,slipPct:.1,trade:{status:'CLOSED',reason:'TP',net,exitAt},...o}),s=scoreStats([t(.05,AT),t(-.08,AT+D),t(.01,AT+2*D,{direction:'SHORT'}),{id:'o',symbol:'B',direction:'SHORT',usd:500,slipPct:.3,trade:{status:'OPEN',net:.02}}],10_000);
@@ -214,7 +222,16 @@ test('the figures of a book',()=>{
 });
 test('the page: plain words, no order, nothing unescaped; and the ledger cannot reach the account',async()=>{
  const px=study0.rows.at(-1)[4],b=rig({scores:{'AAAUSDT':9},mid:()=>px});assert.match(scorePaperHTML(null),/준비되지/);await b.enter();const p=b.p.status();p.books[0].open[0].symbol='<img>USDT';
- const html=scorePaperHTML(p);assert.match(html,/실제 주문은 내지 않습니다/);assert.match(html,/승률형/);assert.doesNotMatch(html,/<img>|undefined|NaN|<button/);
+ const html=scorePaperHTML(p);assert.match(html,/실제 주문은 내지 않습니다/);assert.match(html,/승률형/);assert.match(html,/300건부터/);assert.match(html,/호가 부족 탈락/);assert.doesNotMatch(html,/<img>|undefined|NaN|<button/);
  for(const f of ['gate_score.mjs','gate_score_feed.mjs','gate_score_paper.mjs'])assert.doesNotMatch(fs.readFileSync(path.join(root,f),'utf8'),/live_clients|GateTradeClient|placeOrder|API_KEY|API_SECRET/,f);
  const server=fs.readFileSync(path.join(root,'server.mjs'),'utf8');assert.match(server,/GATE_SCORE!=='off'/);assert.match(server,/report\.gateScore=/);assert.match(server,/\/api\/gate\/score/);
+});
+
+test('live against the archive: the same row fits, a row of another time is noticed, and the zip is read',()=>{
+ const t0=Date.UTC(2026,11,24,3),head='create_time,symbol,sum_open_interest,sum_open_interest_value,count_toptrader_long_short_ratio,sum_toptrader_long_short_ratio,count_long_short_ratio,sum_taker_long_short_vol_ratio',v=i=>[100+i,(100+i)*7,1+i/50,2+i/70,3+i/90];
+ const day=archiveRows([head,...Array.from({length:200},(_,i)=>new Date(t0+i*B+2000).toISOString().slice(0,19).replace('T',' ')+',AUSDT,'+v(i).join(',')+',1')].join('\n')),seen=k=>Array.from({length:60},(_,i)=>['AUSDT',t0+(3*i+3)*B,0,...v(3*i+3+k)]),get=(n,d)=>d==='2026-12-24'?day:null;
+ const good=compareSeen(seen(0),get);assert.equal(good.rows,60);assert.equal(seenVerdict(good),'같음');const bad=compareSeen(seen(1),get);assert.match(seenVerdict(bad),/다름/);assert.equal(bad.fields[0].offsets.find(o=>o.minutes===5).same,60);
+ assert.match(seenVerdict(compareSeen(seen(0).slice(0,9),get)),/부족/);assert.equal(compareSeen([['B',t0,0,1,1,1,1,1]],()=>null).missing,1);
+ const body=deflateRawSync('hello'),local=Buffer.alloc(31),central=Buffer.alloc(47),end=Buffer.alloc(22);local.writeUInt16LE(1,26);central.writeUInt16LE(8,10);central.writeUInt32LE(body.length,20);central.writeUInt32LE(0,42);end.writeUInt32LE(0x06054b50,0);end.writeUInt32LE(31+body.length,16);
+ assert.equal(unzipOne(Buffer.concat([local,body,central,end])).toString(),'hello');assert.throws(()=>unzipOne(Buffer.from('x')),/ZIP_INVALID/);assert.throws(()=>archiveRows('a,b\n1,2'),/ARCHIVE_SCHEMA/);
 });

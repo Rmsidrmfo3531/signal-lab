@@ -10,6 +10,7 @@ const cls=v=>fin(v)?(Number(v)>0?'paper-profit':Number(v)<0?'paper-loss':''):'';
 const px=v=>{if(!fin(v))return '—';const x=Number(v),a=Math.abs(x);return a>=1000?x.toLocaleString('en-US',{maximumFractionDigits:1}):a>=1?String(+x.toFixed(4)):String(+x.toPrecision(4))};
 const kst=t=>{if(!fin(t))return '—';const d=new Date(Number(t)+9*3600000);return `${d.getUTCMonth()+1}/${d.getUTCDate()} ${String(d.getUTCHours()).padStart(2,'0')}:${String(d.getUTCMinutes()).padStart(2,'0')}`};
 export const SCORE_REASON={TP:'익절',STOP:'비상 손절',TIME:'4시간 뒤 정리',GONE:'거래가 끊겨 정리',LOST:'시세를 읽지 못해 정리'};
+const CHECK={slipPct:'진입 미끄러짐',thinPct:'호가 부족 탈락',unreadPct:'자료 못 읽음',latePct:'Binance 자료 지연'};
 const name=o=>`<b>${esc(String(o.symbol??'').replace(/USDT$/,''))}</b>`,side=o=>o.direction==='LONG'?'롱':'숏',label=o=>`<small class="muted">${esc(o.book)}</small>`;
 const both=(what,head,rows,items)=>`<ul class="copy-list only-mob">${items}</ul><div class="copy-table-scroll" role="region" aria-label="${what}" tabindex="0"><table class="copy-table only-desk"><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>`;
 function openHTML(list){
@@ -27,22 +28,22 @@ function closedHTML(list){
 }
 /** One book: the figures a decision is made on. */
 function bookHTML(b,capital){
- const s=b.stats??{},total=(s.netUSD??0)+(s.openUSD??0);
+ const s=b.stats??{},f=b.fills??{},total=(s.netUSD??0)+(s.openUSD??0);
  return `<div class="paper-section"><h4>${esc(b.label)} <small>점수 ${esc(b.edge)}%+ · 익절 ${esc(b.tp)}%${b.stop?` · 비상 손절 ${esc(b.stop)}%`:' · 손절 없음'}</small></h4>
  <div class="paper-metrics live-metrics tn-metrics gate-listing-metrics">
   <div><span>누적 손익 (끝난 거래 + 보유)</span><strong class="${cls(total)}">${money(total)}</strong><small>${pct(capital>0?100*total/capital:null)} · 끝난 거래 ${money(s.netUSD)}</small></div>
-  <div><span>끝난 거래 · 승률</span><strong>${esc(s.trades??0)}건 · ${fin(s.winPct)?Number(s.winPct).toFixed(0)+'%':'—'}</strong><small>한 건 평균 ${pct(s.avgPct,2)} · 보유 ${esc(s.open??0)}건</small></div>
-  <div><span>진입 미끄러짐</span><strong>${fin(s.slipPct)?Number(s.slipPct).toFixed(2)+'%':'—'}</strong><small>호가 가운데보다 불리했던 폭</small></div>
+  <div><span>끝난 거래 · 승률</span><strong>${esc(s.trades??0)}건 · ${fin(s.winPct)?Number(s.winPct).toFixed(0)+'%':'—'}</strong><small>한 건 평균 ${pct(s.avgPct,2)}${fin(s.avgLowPct)?` (90% 범위 ${pct(s.avgLowPct,2)}~${pct(s.avgHighPct,2)})`:''} · 보유 ${esc(s.open??0)}건</small></div>
+  <div><span>진입 미끄러짐</span><strong>${fin(s.slipPct)?Number(s.slipPct).toFixed(2)+'%':'—'}</strong><small>호가 부족 탈락 ${f.tries?`${esc(f.thin)}/${esc(f.tries)}건 (${Number(f.thinPct).toFixed(0)}%)`:'—'} · 신호 뒤 5분 움직임 ${pct(s.driftPct,2)}</small></div>
   <div><span>가장 많이 빠졌을 때</span><strong>${s.maxDrawdownUSD>0?'−'+usd(s.maxDrawdownUSD):'—'}</strong><small>가장 나쁜 거래 ${money(s.worstUSD)} · 나쁜 날 ${money(s.worstDayUSD)}</small></div></div></div>`;
 }
 export function scorePaperHTML(p){
  if(!p)return '<p class="empty-small">점수 단타 장부가 아직 준비되지 않았습니다.</p>';
- const books=p.books??[],r=p.review?.result,main=books.find(b=>b.key==='main')?.stats??{},d=p.day??{},all=k=>books.flatMap(b=>(b[k]??[]).map(o=>({...o,book:b.label}))),open=all('open').sort((a,b)=>b.entryAt-a.entryAt),closed=all('closed').sort((a,b)=>b.trade.exitAt-a.trade.exitAt).slice(0,60);
+ const books=p.books??[],r=p.review?.result,chk=p.review?.check,main=books.find(b=>b.key==='main')?.stats??{},d=p.day??{},all=k=>books.flatMap(b=>(b[k]??[]).map(o=>({...o,book:b.label}))),open=all('open').sort((a,b)=>b.entryAt-a.entryAt),closed=all('closed').sort((a,b)=>b.trade.exitAt-a.trade.exitAt).slice(0,60);
  return `<div class="copy-mode live"><span class="copy-chip">급변한 코인을 점수로 골라 롱·숏 · 가상 장부</span>
   <p class="muted">실제 주문은 내지 않습니다. ${kst(p.startedAt)}부터 기록합니다. 원금 ${usd(p.capitalUSD)}, 두 방식을 따로 셉니다.${p.error?' <span class="live-warn-text">시세를 읽지 못해 다시 시도합니다.</span>':''}</p></div>
  <div class="copy-mode tn-budget gp-scanline"><span>최근 하루 동안 5분봉 ${esc(d.candles??0)}개에서 급변 ${esc(d.events??0)}건을 찾아 ${esc(d.scored??0)}건을 채점했고 ${esc(d.taken??0)}건 들어갔습니다.${d.unread>0?` 자료를 읽지 못한 ${esc(d.unread)}건은 건너뛰었습니다.`:''}${p.last?` 마지막 확인 ${kst(p.last.at)}.`:''}</span></div>
  ${books.map(b=>bookHTML(b,p.capitalUSD)).join('')}
- ${p.review?`<div class="copy-mode tn-budget gp-scanline"><span>${r?`기본 ${esc(r.trades)}건으로 판단: 한 건 평균 ${pct(r.avgPct,2)}, 미끄러짐 ${Number(r.slipPct).toFixed(2)}% · ${r.good?'<b class="paper-profit">기준 충족</b>':'<b class="paper-loss">기준 미달</b>'}`:`실계좌에 넣을지는 기본 방식의 끝난 거래 ${esc(p.review.trades)}건이 쌓이면 봅니다. 지금 ${esc(main.trades??0)}건입니다. 기준은 합계 이익, 한 건 평균 +${esc(p.review.avgPct)}% 이상, 진입 미끄러짐 ${esc(p.review.slipPct)}% 이하입니다.`}</span></div>`:''}
+ ${chk?`<div class="copy-mode tn-budget gp-scanline"><span>${chk.result?`1차 점검(${esc(chk.result.trades)}건, 체결과 자료): ${chk.result.over.length?`<b class="paper-loss">한도를 넘은 것 ${esc(chk.result.over.map(k=>CHECK[k]).join(', '))}</b>`:'<b class="paper-profit">모두 한도 안</b>'}`:`끝난 거래 ${esc(chk.trades)}건에서 체결과 자료만 1차로 점검합니다. 지금 ${esc(main.trades??0)}건입니다`}. ${r?`수익 점검(${esc(r.trades)}건): 한 건 평균 ${pct(r.avgPct,2)}, ${r.verdict==='GOOD'?'<b class="paper-profit">이익으로 보임</b>':r.verdict==='BAD'?'<b class="paper-loss">손실로 보임</b>':'아직 가려지지 않음'}.`:`수익은 ${esc(p.review.steps?.[0])}건부터 봅니다. 그 전의 손익은 우연과 구별되지 않습니다.`}</span></div>`:''}
  <div class="paper-section"><h4>보유 중 <small>수수료·펀딩 포함</small></h4>${openHTML(open)}</div>
  <div class="paper-section"><h4>끝난 거래 <small>최근 ${esc(closed.length)}건 · 수수료·미끄러짐·펀딩 포함</small></h4>${closedHTML(closed)}</div>`;
 }
