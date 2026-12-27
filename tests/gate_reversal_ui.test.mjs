@@ -128,3 +128,35 @@ test('runner and immediate exits are separately identified, including exits with
   assert.match(read,/\+12\.00%<\/td><td>28<\/td><td>\+9\.74%<\/td><td>—<\/td><td>—/);
   assert.doesNotMatch(read,/undefined|NaN/);
 });
+
+test('recent evidence is bounded, distinguishes unavailable and zero and explains passive waiting',()=>{
+  const s=status(),b=s.books.recover;
+  b.trades=75;
+  b.evidence={n:48, symbols:1, net:15,top:{symbol:'<img/>',net:15},withoutTop:null,
+    clean:0, gaps:47,unknown:1,cleanNet:null,paired:0,pairedDelta:null,
+    timed:45,signalMs:2000,registerMs:2100,fillMs:563400};
+  const render=()=>reversalHTML({reversal:s,scanAt:now});
+  const original=structuredClone(s);
+  const html=render();
+  assert.match(html,/최근 48건 단일 종목<br>공백 여부 확인 필요/);
+  assert.doesNotMatch(html,/모두 시세 공백/);
+  assert.match(html,/장부별 최근 최대 48건/);
+  assert.match(html,/시세 간격 또는 거래 식별 정보/);
+  assert.match(html,/지정가 대기/);
+  assert.match(html,/2\.00초<\/td><td>2\.10초<\/td><td>563\.40초/);
+  assert.match(html,/&lt;img\/&gt;/);
+  assert.doesNotMatch(html,/NaN|undefined|Infinity|<img|<input|<button/);
+  assert.deepEqual(s,original);
+  b.evidence.gaps=48;
+  b.evidence.unknown=0;
+  assert.match(render(),/최근 48건 단일 종목<br>모두 시세 공백/);
+  b.evidence.clean=1;
+  b.evidence.cleanNet=0;
+  b.evidence.symbols=2;
+  b.evidence.withoutTop=0;
+  b.evidence.gaps=47;
+  const r=render().split('data-gs="rev-evidence"')[1].split('</details>')[0];
+  assert.equal((r.match(/₩0/g)??[]).length,2);
+  delete b.evidence;
+  assert.doesNotMatch(render(),/rev-evidence|단일 종목|undefined|NaN|Infinity/);
+});

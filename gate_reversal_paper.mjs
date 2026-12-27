@@ -281,12 +281,70 @@ const totals = ['admitted','expired','trades','wins','losses','full','stops','fi
 const tradeKeys = ['symbol','direction','n','lev','score','rank','close','reserve','avg','mark','entryAt','addAt',
   'fullAt','entryDriftBp','runnerAt','deadline','stop','next','tp','at','gaps','fees','funding','impact','spacing'];
 
-function reportBook(s,id) {
+// A descriptive window of closed trades. Read only the existing retained
+// history, so old checkpoints and new checkpoints have identical accounting.
+// A gap here refers to two successive usable prices WHILE HOLDING a position.
+function indexedCloses(rows) {
+  const index = new Map();
+  if (!Array.isArray(rows)) return null;
+  for (const p of rows.slice(-HISTORY)) {
+    if (!validSymbol(p?.symbol) || !Number.isSafeInteger(p.close) ||
+        !['LONG', 'SHORT'].includes(p.direction) || !Number.isFinite(p.net)) return null;
+    const key = [p.close,p.symbol,p.direction].join('|');
+    if (index.has(key)) return null;
+    index.set(key,p);
+  }
+  return index;
+}
+
+function evidence(index, baseline) {
+  if (!index?.size) return null;
+  const symbols = new Map();
+  let net=0, clean=0, gaps=0, cleanNet=0, paired=0, pairedDelta=0;
+  let timed=0, signal=0, register=0, fill=0;
+  for (const [key,p] of index) {
+    symbols.set(p.symbol,(symbols.get(p.symbol) ?? 0) + p.net);
+    net+=p.net;
+    if (p.gaps===0) {
+      clean++;
+      cleanNet+=p.net;
+      const ref=baseline?.get(key);
+      if (ref?.gaps===0) { paired++; pairedDelta+=p.net-ref.net; }
+    } else if (Number.isSafeInteger(p.gaps) && p.gaps>0) gaps++;
+    // The last interval also includes the deliberate delay and any limit wait.
+    if ([p.signalAt,p.registered,p.entryAt].every(Number.isSafeInteger) &&
+        p.close<=p.signalAt && p.signalAt<=p.registered && p.registered<=p.entryAt) {
+      timed++;
+      signal+=p.signalAt-p.close;
+      register+=p.registered-p.signalAt;
+      fill+=p.entryAt-p.registered;
+    }
+  }
+  let top=null;
+  for (const [symbol,pnl] of symbols) {
+    if (pnl>0 && (!top || pnl>top.net)) top={symbol,net:pnl};
+  }
+  return {n:index.size, symbols:symbols.size, net, top,
+    withoutTop:top && symbols.size>1 ? net-top.net : null,
+    gaps, unknown:index.size-clean-gaps, clean, cleanNet:clean ? cleanNet : null,
+    paired:baseline ? paired : null, pairedDelta:paired ? pairedDelta : null,
+    timed, signalMs:timed ? signal/timed : null, registerMs:timed ? register/timed : null,
+    fillMs:timed ? fill/timed : null};
+}
+
+// Expose aggregates only. A repeated key on either side must not inflate
+// the match count or silently replace an earlier exit.
+export function recentEvidence(trades, control) {
+  return evidence(indexedCloses(trades),indexedCloses(control));
+}
+
+function reportBook(s,id,baseline) {
   const b=s.books[id];
   const floating=sum(b.open,marked);
   const points=100/s.capital;
   const unresolved = Object.values(s.pairs).filter(p=>Object.hasOwn(p,id)&&p[id]!==null);
   return {...fields(b,totals), indicators:structuredClone(b.indicators), floating, netPct:b.net*points, equityPct:(b.net+floating)*points,
+    evidence:evidence(id==='current' ? baseline : indexedCloses(b.recent),baseline),
     netPlus10:b.net-b.turnover*.001, comparison:{...b.comparison,unmatched:unresolved.length},
     day:fields(b.day,['key','net','trades','stopped']), rejects:{...b.rejects},
     avgLatencyMs:b.trades?b.latency/b.trades:null, avgDriftBp:b.trades?b.drift/b.trades:null,
@@ -463,6 +521,7 @@ export class ReversalPaper {
     if (this.#failed) return {enabled:true,ready:false,error:'HALTED'};
     const s=this.#state;
     if (!s) return {enabled:true,ready:false,waiting:'FX'};
+    const baseline=indexedCloses(s.books.current.recent);
     const profiles=Object.fromEntries(ids.map(id=>[id,fields(ARMS[id],
       ['label','adds','steps','entry','gap','partial','cap','patience','offset'])]));
     return {enabled:true,ready:true,version:VERSION,model:MODEL,profiles,error:this.#storageError?'SAVE_FAILED':null,
@@ -471,7 +530,7 @@ export class ReversalPaper {
       persistedAt:this.#persisted, capitalUSD:s.capital, capitalKRW:MODEL.capitalKRW, waiting:s.inbox.length,
       stale:this.watched().filter(k=>s.asOf-(s.ticks[k]??s.inbox.find(r=>r.symbol===k)?.registered??0)>MODEL.gapMs),
       rejected:{...s.rejected}, unresolved:Object.keys(s.pairs).length,
-      books:Object.fromEntries(ids.map(id=>[id,reportBook(s,id)]))};
+      books:Object.fromEntries(ids.map(id=>[id,reportBook(s,id,baseline)]))};
   }
 }
 
