@@ -8,15 +8,67 @@ on:
     paths: ['research/scalp27/**', '.github/workflows/research-scalp27.yml']
 permissions:
   contents: read
-concurrency:
-  group: research-scalp27
-  cancel-in-progress: false
+  actions: read
+env:
+  DATA: /home/runner/data
 jobs:
+  prep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    outputs:
+      parts: ${{ steps.list.outputs.parts }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: list
+        working-directory: research/scalp27
+        run: echo "parts=$(cat now.txt | jq -R -s -c 'split("\n")|map(select(length>0))')" >> "$GITHUB_OUTPUT"
+      - name: Measures from an earlier run
+        id: feat
+        uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/data
+          key: scalp27-feat-${{ hashFiles('research/scalp27/hour.py', 'research/scalp27/feat.py') }}
+          lookup-only: true
+      - uses: actions/setup-python@v5
+        if: steps.feat.outputs.cache-hit != 'true'
+        with:
+          python-version: '3.12'
+      - if: steps.feat.outputs.cache-hit != 'true'
+        run: pip install -q numpy pandas bottleneck requests
+      - name: Bars from an earlier run
+        if: steps.feat.outputs.cache-hit != 'true'
+        id: bars
+        uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/data
+          key: scalp27-bars-v1
+      - name: Build the bars
+        if: steps.feat.outputs.cache-hit != 'true' && steps.bars.outputs.cache-hit != 'true'
+        working-directory: research/scalp27
+        run: python3 build.py
+      - name: Measures
+        if: steps.feat.outputs.cache-hit != 'true'
+        working-directory: research/scalp27
+        run: python3 hour.py && python3 feat.py && rm -rf $DATA/c $DATA/h && du -sh $DATA/*
+      - name: Keep the measures
+        if: steps.feat.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /home/runner/data
+          key: scalp27-feat-${{ hashFiles('research/scalp27/hour.py', 'research/scalp27/feat.py') }}
   study:
+    needs: prep
+    if: needs.prep.outputs.parts != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 350
-    env:
-      DATA: /home/runner/data
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        part: ${{ fromJSON(needs.prep.outputs.parts) }}
+    name: ${{ matrix.part }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,22 +76,33 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install -q numpy pandas polars pyarrow lightgbm requests scipy
-      - name: Bars from the last run
-        id: bars
-        uses: actions/cache/restore@v4
+      - run: pip install -q numpy pandas bottleneck lightgbm scipy
+      - uses: actions/cache/restore@v4
         with:
           path: /home/runner/data
-          key: scalp27-bars-v1
-      - name: Build the bars
-        if: steps.bars.outputs.cache-hit != 'true'
+          key: scalp27-feat-${{ hashFiles('research/scalp27/hour.py', 'research/scalp27/feat.py') }}
+          fail-on-cache-miss: true
+      - name: Scores of earlier runs
         working-directory: research/scalp27
-        run: python3 build.py
-      - name: Keep the bars
-        if: steps.bars.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p $DATA/p
+          touch need.txt
+          while read run name; do [ -z "$run" ] || gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$name" -D $DATA/p; done < need.txt
+          ls $DATA/p; touch $DATA/started
+      - name: Study
+        working-directory: research/scalp27
+        run: |
+          gcc -O3 -march=native -shared -fPIC -o sm.so sm.c -lm
+          PYTHONPATH=. python3 -u parts/${{ matrix.part }}.py
+      - name: New scores
+        if: always()
+        run: mkdir -p /home/runner/out && find $DATA/p -name '*.npz' -newer $DATA/started -exec cp {} /home/runner/out/ \; ; ls -la /home/runner/out
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          path: /home/runner/data
-          key: scalp27-bars-v1
-      - name: Run
-        run: bash research/scalp27/run.sh
+          name: ${{ matrix.part }}
+          path: /home/runner/out
+          if-no-files-found: ignore
+          retention-days: 7
