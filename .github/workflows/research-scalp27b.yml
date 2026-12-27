@@ -1,0 +1,33 @@
+name: Research - scalp study, second look
+
+# Research only, on the branch the user approved on 2026-12-27 21:55: measures the finished study again for the questions of an independent
+# reader (2026-12-28). Public exchange archives and Gate.io's public contract list. No keys, no orders, no server, nothing on main.
+on:
+  push:
+    branches: ['research/scalp-best-1227']
+    paths: ['research/scalp27b/**', '.github/workflows/research-scalp27b.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  DATA: /home/runner/data
+jobs:
+  probe:
+    if: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -q requests
+      - working-directory: research/scalp27b
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -u probe.py
+          gh api "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" --jq '.actions_caches[]|[.key,.ref,.size_in_bytes,.last_accessed_at]|@tsv'
+          df -h / /mnt; free -g; nproc
