@@ -5,10 +5,9 @@ sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)),'../sc
 import flow
 from flow import *
 NH=52464;OUT=os.environ['DATA']+'/sym'
-_s=requests.Session()
 def lst(p,delim=None):
-    # as in flow.py, but names that are not in Latin letters are read as they are written
-    o=[];mk=None
+    # as in flow.py, but names that are not in Latin letters are read as they are written (a connection of its own for every call)
+    o=[];mk=None;_s=requests.Session()
     while 1:
         a={'prefix':p,'max-keys':'1000'}
         if delim:a['delimiter']=delim
