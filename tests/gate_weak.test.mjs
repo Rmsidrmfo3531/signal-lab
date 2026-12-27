@@ -782,7 +782,7 @@ test('the BTC side is taken out while it holds one: its own part is sold at once
  const sent=v.sent.slice(n);assert.equal(sent.length,1);assert.deepEqual([sent[0].contract,sent[0].size,sent[0].reduce_only,sent[0].tif],['BTC_USDT',-own,true,'ioc']);
  assert.equal(btc(v),250,'what was bought by hand stays');assert.deepEqual(shorts(v),top10);assert.equal(stops(v).length,stands);
  const s=y.r.status();assert.equal(s.armed,true);assert.equal(s.hedge,null);assert.equal(s.positions.length,10);assert.equal(s.closed[0].reason,'NO_BTC');near(s.sinceArmUSD,before.sinceArmUSD-own*.0001*50000*.0005,.02);
- assert.equal(y.said.length,1);assert.match(y.said[0],/BTC 롱을 정리했습니다 −\$\d+\.\d\d · 이제 이 방식은 BTC를 잡지 않아 직접 잡은 BTC와 섞이지 않습니다 · 숏 10개는 그대로 관리합니다/);
+ assert.equal(y.said.length,1);assert.match(y.said[0],/BTC 롱이 모두 정리되었습니다 −\$\d+\.\d\d · 이제 이 방식은 BTC를 잡지 않아 직접 잡은 BTC와 섞이지 않습니다 · 숏 10개는 그대로 관리합니다/);
  for(const q of ['holds','uses'])assert.equal(y.r[q]('BTCUSDT','LONG'),false);assert.equal(y.r.owns('BTCUSDT','LONG',.01),false);
  await wait(y,20);for(let i=1;i<=6;i++)await go(y,T0+i*BAR+L);assert.equal(btc(v),250);assert.equal(v.sent.slice(n+1).filter(o=>o.contract==='BTC_USDT').length,0);assert.equal(y.said.filter(t=>/BTC 롱/.test(t)).length,1,'said once');
  // The manual ledger still knows the moment it traded BTC.
@@ -800,10 +800,10 @@ test('taking the BTC side out: less is there than on record, no answer, or a ref
  {const v=venue(),dir=tmp(),x=runner(v,{dir});await start(x);const place=v.trade.placeOrder;let down=true;v.trade.placeOrder=async(b,o)=>{if(down&&b.contract==='BTC_USDT')throw Object.assign(Error('SERVER_ERROR'),{code:'HTTP_400'});return place(b,o)};
   const y=runner(v,{dir,clock:x.clock,btc:false});await wait(y,30);assert.ok(btc(v)>0);assert.equal(y.said.filter(t=>/정리가 끝나지 않았습니다/.test(t)).length,1);assert.equal(y.r.status().positions.length,10,'the shorts are looked after meanwhile');
   for(let i=1;i<=6;i++)await go(y,T0+i*BAR+L);assert.ok(btc(v)>0);assert.equal(y.r.status().nextAt,T0+2*DAY,'the next day was looked at');assert.equal(y.r.state.lastBar,T0+6*BAR);assert.ok(stops(v).length===10);
-  down=false;await wait(y,2);assert.equal(btc(v),0);assert.equal(y.r.status().hedge,null);assert.equal(y.said.filter(t=>/BTC 롱을 정리했습니다/.test(t)).length,1)}
+  down=false;await wait(y,2);assert.equal(btc(v),0);assert.equal(y.r.status().hedge,null);assert.equal(y.said.filter(t=>/BTC 롱이 모두 정리되었습니다/.test(t)).length,1)}
  // The answer to it is lost: looked up, not sent a second time on the part by hand.
  {const v=venue(),dir=tmp(),x=runner(v,{dir});await start(x);const own=btc(v);v.pos.set('BTC_USDT|1',own+90);const place=v.trade.placeOrder;let lost=1;v.trade.placeOrder=async(b,o)=>{const r=await place(b,o);if(b.contract==='BTC_USDT'&&lost-->0)throw Object.assign(Error('timeout'),{code:'NETWORK_UNREACHABLE'});return r};
-  const y=runner(v,{dir,clock:x.clock,btc:false});await wait(y,8);assert.equal(btc(v),90);assert.equal(y.r.status().hedge,null);assert.equal(y.r.state.sent.length,0);assert.equal(y.said.filter(t=>/BTC 롱을 정리했습니다 −/.test(t)).length,1,'told also when it is known later')}
+  const y=runner(v,{dir,clock:x.clock,btc:false});await wait(y,8);assert.equal(btc(v),90);assert.equal(y.r.status().hedge,null);assert.equal(y.r.state.sent.length,0);assert.equal(y.said.filter(t=>/BTC 롱이 모두 정리되었습니다 −/.test(t)).length,1,'told also when it is known later')}
 });
 
 test('taking the BTC side out: an order Gate knows nothing of is never sold a second time out of a long by hand',async()=>{
@@ -818,7 +818,7 @@ test('taking the BTC side out: an order Gate knows nothing of is never sold a se
  };
  for(const hand of [0,250,5000]){
   const a=await setUp(hand,true);assert.deepEqual(a.sold,[a.own],`beside ${hand}`);assert.equal(btc(a.v),hand);assert.equal(a.y.r.status().hedge,null);assert.equal(a.y.r.status().positions.length,10);
-  assert.equal(a.y.said.filter(t=>/BTC 롱을 정리했습니다 −/.test(t)).length,1);assert.equal(a.y.r.state.sent.length,0);assert.equal(a.y.r.status().closed[0].reason,'NO_BTC');
+  assert.equal(a.y.said.filter(t=>/BTC 롱이 모두 정리되었습니다 −/.test(t)).length,1);assert.equal(a.y.r.state.sent.length,0);assert.equal(a.y.r.status().closed[0].reason,'NO_BTC');
   // It never got there: nothing has changed on the venue, so it is sold after all.
   const b=await setUp(hand,false);assert.deepEqual(b.sold,[b.own]);assert.equal(btc(b.v),hand);assert.equal(b.y.r.status().hedge,null);
  }

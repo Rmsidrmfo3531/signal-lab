@@ -732,7 +732,7 @@ export class GateWeakLive{
   const s=this.state,net=()=>s.past.btcNet+s.closed.reduce((a,x)=>x.direction==='SHORT'?a:a+x.netUSD,0);
   if(s.hedge?.qty>0){s.dropping??={net:net()};await this.#hedge('NO_BTC');if(s.hedge?.qty>0)return}
   const got=r4(net()-s.dropping.net);s.dropping=null;this.#event('BTC_SIDE_GONE',{coins:s.lanes.length,netUSD:got});this.#save();
-  this.#say(`BTC 롱을 정리했습니다 ${usd(got)} · 이제 이 방식은 BTC를 잡지 않아 직접 잡은 BTC와 섞이지 않습니다${s.lanes.length?` · 숏 ${s.lanes.length}개는 그대로 관리합니다`:''}`);
+  this.#say(`BTC 롱이 모두 정리되었습니다 ${usd(got)} · 이제 이 방식은 BTC를 잡지 않아 직접 잡은 BTC와 섞이지 않습니다${s.lanes.length?` · 숏 ${s.lanes.length}개는 그대로 관리합니다`:''}`);
  }
  #handCut(n,mark){this.#event('CLOSED_BY_HAND',{symbol:WEAK_BTC,contracts:n});this.#cut(n,mark,n*mark*this.state.hedge.mult*TAKER,'BY_HAND')}
  /** BTC as the venue has it now. Throws while there is a BTC long that is not its own: the two would become one position. */
