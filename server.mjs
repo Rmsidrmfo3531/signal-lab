@@ -46,7 +46,7 @@ import {ExternalSignalInbox,parseExternalSignalText,verifyWebhookSecret,formatEx
 import {TelegramChannelWatcher,parseChannelHandles,formatChannelAlertNotice,formatChannelAlertTelegram,channelPostPrefill} from './telegram_channel_watch.mjs';
 import {PublicReadBudget,budgetedPublicRead} from './public_read_budget.mjs';
 import {BinanceKlineStream,KlineCache,klineStreamEnabled,closedCandlesFirst} from './kline_stream.mjs';
-import {scheduleAligned,scheduleOnTheMinute,alignedScheduleEnabled,telegramPriorityEnabled,TelegramPriorityQueue,TELEGRAM_PRIORITY,BarLatencyLog} from './alert_timing.mjs';
+import {scheduleAligned,scheduleOnTheMinute,alignedScheduleEnabled,telegramPriorityEnabled,TelegramPriorityQueue,TELEGRAM_PRIORITY,BarLatencyLog,parseQuietHours,applyQuietHoursToTelegram,TelegramStormBundler} from './alert_timing.mjs';
 import {FEEDS,prepareNews,shouldNotifyArticle} from './news.mjs';
 import {VenueQuoteService,parseVenueSymbols} from './venue_service.mjs';
 import {GateTradeClient} from './live_clients.mjs';
@@ -84,6 +84,8 @@ import {SweepDivAlertMonitor,SWEEP_DIV_DEFAULT_SYMBOLS} from './sweep_div_alerts
 import {OnchainWhaleMonitor} from './onchain_whale.mjs';
 import {fetchCrimeCatalyst} from './crime_catalyst.mjs';
 import {HyperliquidBookTracker,HL_BOOK_DEFAULTS} from './hyperliquid_book.mjs';
+import {KimchiPremiumMonitor,KIMCHI_DEFAULTS,KIMCHI_SPANS} from './kimchi_premium.mjs';
+import {HyperliquidWhaleTracker,HL_WHALE_DEFAULTS} from './hyperliquid_whales.mjs';
 import {fetchBtcFundingByExchange} from './btc_funding.mjs';
 import {ladderReplayConfig} from './daily_backtest.mjs';
 import {LongBacktestJob} from './long_backtest.mjs';
@@ -310,7 +312,13 @@ if(!persisted.notifySettings||typeof persisted.notifySettings!=='object'||Array.
 // the one-time switch below turns them off once on existing installs, and the toggle still works.
 if(persisted.notifySettings.scannerAlertsOffV1!==true){persisted.notifySettings.telegramSignals=false;persisted.notifySettings.scannerAlertsOffV1=true}
 persisted.notifySettings.telegramSignals=persisted.notifySettings.telegramSignals===true;
+const envQuietHours=parseQuietHours(process.env.TELEGRAM_QUIET_HOURS);
+const envStormBundle=!['off','false','0','no'].includes(String(process.env.TELEGRAM_STORM_BUNDLE??'').trim().toLowerCase());
+const currentQuietHours=()=>parseQuietHours(persisted.notifySettings?.quietHours,envQuietHours);
+const stormBundleEnabled=()=>typeof persisted.notifySettings?.stormBundle==='boolean'?persisted.notifySettings.stormBundle:envStormBundle;
+const telegramStormBundler=new TelegramStormBundler({enabled:stormBundleEnabled()});
 function notificationSettings(){return {paperTrading:CONFIG.paperTrading,telegramSignals:persisted.notifySettings.telegramSignals,telegramLive:persisted.notifySettings.telegramLive!==false,telegramPaper:paperTelegramOn(),windowsPaper:persisted.paperNotify.enabled===true,
+ quietHours:currentQuietHours(),stormBundle:stormBundleEnabled(),stormStats:telegramStormBundler.status(),
  telegramConfigured:Boolean(CONFIG.tgToken&&CONFIG.tgChat),telegramPaperForced:CONFIG.paperTelegram!==null,windowsSupported:process.platform==='win32'}}
 const paperTelegramOn=()=>CONFIG.paperTelegram===true||CONFIG.paperTelegram===null&&persisted.paperNotify.telegram===true;
 // Create the first shared store file even if no trading event occurs yet.
@@ -410,6 +418,7 @@ let accountAlerts=null,cvdSrMonitor=null,sweepDivMonitor=null,onchainWhaleMonito
 let liqAlertMonitor=null;
 let domAlertMonitor=null;
 let leadAlertMonitor=null;
+let kimchiMonitor=null,hlWhaleTracker=null;
 // Scalp scan hooks (kline_stream.mjs): the scan order uses the Binance 5m cache (held / watchlist first, then coins whose
 // last closed 5m candles already moved).
 async function scalpWsClosedCandles(symbol,interval,count){
@@ -796,11 +805,11 @@ function haltAllTrading(reason='MANUAL'){
   const tok=String(token||'').trim();
   const cid=String(chatId||CONFIG.tgChat||'').trim();
   if(!tok||!cid)return fallback;
-  return async text=>{
+  return async (text,opts={})=>{
    if(persisted.notifySettings?.telegramLive===false)return;
    const html=/<(?:b|i|u|s|a|pre|code|blockquote)\b[^>]*>[\s\S]*<\/(?:b|i|u|s|a|pre|code|blockquote)>/.test(String(text||''));
    try{
-    const {response,error}=await sendRealTradeRequest({_botToken:tok,chat_id:cid,text,disable_web_page_preview:true,...(html?{parse_mode:'HTML'}:{})});
+    const {response,error}=await sendRealTradeRequest({_botToken:tok,chat_id:cid,text,disable_web_page_preview:true,...(opts?.urgent?{_urgent:true}:{}),...(html?{parse_mode:'HTML'}:{})});
     if(!response?.ok)console.warn(`[${label} TELEGRAM]`,error??`HTTP_${response?.status}`);
    }catch(e){console.warn(`[${label} TELEGRAM]`,e?.message||'SEND_FAILED')}
   };
@@ -983,7 +992,7 @@ function haltAllTrading(reason='MANUAL'){
    const hit=rows.find(r=>r.symbol===sym||r.venueSymbol===vs||r.symbol===vs);
    return hit&&Number(hit.lastPrice)>0?Number(hit.lastPrice):null;
   },
-  sendText:CONFIG.onchainTelegramAlerts?sendOnchainTelegram:async()=>{},
+  sendText:CONFIG.onchainTelegramAlerts?(text=>telegramStormBundler.submit({key:'onchain',title:'온체인 고래 알림',text,send:sendOnchainTelegram})):async()=>{},
   log:(...a)=>console.log('[ONCHAIN]',...a),
  });
  let onchainBusy=false;
@@ -1015,6 +1024,42 @@ function haltAllTrading(reason='MANUAL'){
   setTimeout(()=>{void pollOnchain()},30000).unref?.();
   setInterval(()=>{void continuousWhaleHunt()},10*60_000).unref?.();
   setTimeout(()=>{void continuousWhaleHunt()},120_000).unref?.();
+ }
+ kimchiMonitor=new KimchiPremiumMonitor({
+  directory:storage.dir,
+  alertsEnabled:/^(on|true|1|yes)$/i.test(String(process.env.KIMCHI_ALERTS||'').trim()),
+  sendAlert:(text,meta={})=>telegramStormBundler.submit({
+   key:meta.key||'kimchi',
+   title:meta.title||'김프 알림',
+   summary:meta.summary,
+   text,
+   dedupeKey:meta.dedupeKey||null,
+   urgent:Boolean(meta.urgent),
+   send:sendCvdTelegram,
+  }),
+  log:(...a)=>console.warn('[KIMCHI]',...a),
+ });
+ if(process.env.KIMCHI_MONITOR!=='off'&&process.env.NODE_ENV!=='test'){
+  setTimeout(()=>{void kimchiMonitor.pollOnce().catch(()=>{})},4000).unref?.();
+  setInterval(()=>{void kimchiMonitor.pollOnce().catch(()=>{})},KIMCHI_DEFAULTS.pollMs).unref?.();
+ }
+ hlWhaleTracker=new HyperliquidWhaleTracker({
+  directory:storage.dir,
+  alertsEnabled:/^(on|true|1|yes)$/i.test(String(process.env.HL_WHALE_ALERTS||'').trim()),
+  sendAlert:(text,meta={})=>telegramStormBundler.submit({
+   key:meta.key||'hl_whale',
+   title:meta.title||'하리 고래 알림',
+   summary:meta.summary,
+   text,
+   dedupeKey:meta.dedupeKey||null,
+   urgent:Boolean(meta.urgent),
+   send:sendOnchainTelegram,
+  }),
+  log:(...a)=>console.warn('[HL_WHALE]',...a),
+ });
+ if(process.env.HL_WHALE_MONITOR!=='off'&&process.env.NODE_ENV!=='test'){
+  setTimeout(()=>{void hlWhaleTracker.pollOnce().catch(()=>{})},6000).unref?.();
+  setInterval(()=>{void hlWhaleTracker.pollOnce().catch(()=>{})},HL_WHALE_DEFAULTS.pollMs).unref?.();
  }
  // 청산 근접 알림 (liq_alerts.mjs; user 2026-12-02 10:25 KST): the 추정 청산맵 TOP 3 clusters (1h) of BTC/ETH/SOL and every
  // real-account holding, read every 90 s under the public read budget; a message to the CVD Telegram channel when the mark
@@ -1307,7 +1352,11 @@ async function tgNotify(s){
 function telegramPost(payload,{ipv4=false,method='sendMessage'}={}){
  const botToken=payload?._botToken||CONFIG.tgToken;
  const priority=Number.isFinite(payload?._priority)?payload._priority:TELEGRAM_PRIORITY.NORMAL;
- let body=payload&&(Object.hasOwn(payload,'_botToken')||Object.hasOwn(payload,'_priority'))?(()=>{const {_botToken:_,_priority:__,...rest}=payload;return rest})():payload;
+ const urgent=payload?._urgent===true;
+ let body=payload&&(Object.hasOwn(payload,'_botToken')||Object.hasOwn(payload,'_priority')||Object.hasOwn(payload,'_urgent'))?(()=>{const {_botToken:_,_priority:__,_urgent:___,...rest}=payload;return rest})():payload;
+ if(method==='sendMessage'&&typeof applyQuietHoursToTelegram==='function'&&typeof currentQuietHours==='function'){
+  body=applyQuietHoursToTelegram(body,{quiet:currentQuietHours(),priority,urgent});
+ }
  if(typeof body?.text==='string'&&body.text.length>4096){
   let txt=body.text.slice(0,4080);
   if(String(body.parse_mode||'').toUpperCase()==='HTML'){
@@ -3350,14 +3399,17 @@ const server=http.createServer(async(req,res)=>{
   // One place for every server-side notification switch.
   if(pathname==='/api/notifications/settings'&&req.method==='GET')return response(res,200,notificationSettings());
   if(pathname==='/api/notifications/settings'&&req.method==='POST'){
-   const body=await bodyJson(req),keys=['telegramSignals','telegramLive','telegramPaper','windowsPaper'].filter(k=>typeof body?.[k]==='boolean');
-   if(!keys.length)return response(res,400,{error:'telegramSignals, telegramPaper or windowsPaper must be a boolean'});
+   const body=await bodyJson(req),keys=['telegramSignals','telegramLive','telegramPaper','windowsPaper','stormBundle'].filter(k=>typeof body?.[k]==='boolean');
+   const hasQuiet=body?.quietHours!==undefined&&(typeof body.quietHours==='string'||(typeof body.quietHours==='object'&&body.quietHours!==null&&!Array.isArray(body.quietHours)));
+   if(!keys.length&&!hasQuiet)return response(res,400,{error:'telegramSignals, telegramLive, telegramPaper, windowsPaper, stormBundle or quietHours required'});
    const before=structuredClone({notifySettings:persisted.notifySettings,paperNotify:{enabled:persisted.paperNotify.enabled,telegram:persisted.paperNotify.telegram}});
    if(typeof body.telegramSignals==='boolean')persisted.notifySettings.telegramSignals=body.telegramSignals;
    if(typeof body.telegramLive==='boolean')persisted.notifySettings.telegramLive=body.telegramLive;
    if(typeof body.telegramPaper==='boolean')persisted.paperNotify.telegram=body.telegramPaper;
    if(typeof body.windowsPaper==='boolean')persisted.paperNotify.enabled=body.windowsPaper;
-   try{save()}catch(e){persisted.notifySettings=before.notifySettings;Object.assign(persisted.paperNotify,before.paperNotify);throw e}
+   if(typeof body.stormBundle==='boolean'){persisted.notifySettings.stormBundle=body.stormBundle;telegramStormBundler.enabled=body.stormBundle}
+   if(hasQuiet)persisted.notifySettings.quietHours=parseQuietHours(body.quietHours,currentQuietHours());
+   try{save()}catch(e){persisted.notifySettings=before.notifySettings;telegramStormBundler.enabled=stormBundleEnabled();Object.assign(persisted.paperNotify,before.paperNotify);throw e}
    send('notify-settings',notificationSettings());send('paper-notify-settings',{enabled:persisted.paperNotify.enabled,telegram:paperTelegramOn()});
    return response(res,200,notificationSettings());
   }
@@ -3815,6 +3867,69 @@ const server=http.createServer(async(req,res)=>{
    const force=url.searchParams.get('force')==='1';
    try{return response(res,200,await hlBookTracker.getView({hours,force}))}
    catch(e){return response(res,502,{ok:false,error:e?.message||'HL_BOOK_FAILED'})}
+  }
+  if(pathname==='/api/hyperliquid-whales'&&req.method==='GET'){
+   if(!hlWhaleTracker)return response(res,503,{ok:false,error:'HL_WHALES_NOT_READY'});
+   try{
+    if(url.searchParams.get('force')==='1')await hlWhaleTracker.pollOnce();
+    return response(res,200,hlWhaleTracker.getView());
+   }catch(e){return response(res,502,{ok:false,error:e?.message||'HL_WHALES_FAILED'})}
+  }
+  if(pathname==='/api/hyperliquid-whales'&&req.method==='POST'){
+   if(!hlWhaleTracker)return response(res,503,{ok:false,error:'HL_WHALES_NOT_READY'});
+   try{
+    const body=await bodyJson(req);
+    const act=String(body?.action||'').trim().toLowerCase();
+    if(act==='add_wallet'){
+     const wallet=hlWhaleTracker.addWallet(body);
+     await hlWhaleTracker.pollOnce().catch(()=>{});
+     return response(res,200,{ok:true,wallet,view:hlWhaleTracker.getView()});
+    }
+    if(act==='remove_wallet')return response(res,200,{ok:true,...hlWhaleTracker.removeWallet(body?.address),view:hlWhaleTracker.getView()});
+    if(act==='settings')return response(res,200,{ok:true,settings:hlWhaleTracker.updateSettings(body),view:hlWhaleTracker.getView()});
+    if(act==='poll')return response(res,200,{...(await hlWhaleTracker.pollOnce()),view:hlWhaleTracker.getView()});
+    return response(res,400,{ok:false,error:'INVALID_ACTION'});
+   }catch(e){return response(res,e?.httpStatus||400,{ok:false,error:e?.message||'HL_WHALES_POST_FAILED'})}
+  }
+  if(pathname==='/api/kimchi'&&req.method==='GET'){
+   if(!kimchiMonitor)return response(res,503,{ok:false,error:'KIMCHI_NOT_READY'});
+   try{
+    if(url.searchParams.get('force')==='1'||!kimchiMonitor.latest.at)await kimchiMonitor.pollOnce();
+    const ex=String(url.searchParams.get('exchange')||'all').toLowerCase();
+    const incParam=url.searchParams.get('includeBlocked');
+    const includeBlocked=incParam===null?null:(incParam==='1'||incParam==='true');
+    const search=url.searchParams.get('search')||'';
+    const limit=Number(url.searchParams.get('limit'))||120;
+    return response(res,200,kimchiMonitor.getView({exchange:ex,includeBlocked,search,limit}));
+   }catch(e){return response(res,502,{ok:false,error:e?.message||'KIMCHI_FAILED'})}
+  }
+  if(pathname==='/api/kimchi/history'&&req.method==='GET'){
+   if(!kimchiMonitor)return response(res,503,{ok:false,error:'KIMCHI_NOT_READY'});
+   const exchange=url.searchParams.get('exchange')==='bithumb'?'bithumb':'upbit';
+   const symbol=String(url.searchParams.get('symbol')||'BTC').toUpperCase();
+   const span=String(url.searchParams.get('span')||'24h');
+   if(!Object.hasOwn(KIMCHI_SPANS,span))return response(res,400,{ok:false,error:'INVALID_SPAN'});
+   const basis=url.searchParams.get('basis')||null;
+   try{return response(res,200,await kimchiMonitor.getHistory({exchange,symbol,span,basis}))}
+   catch(e){return response(res,e?.httpStatus||502,{ok:false,error:e?.message||'KIMCHI_HISTORY_FAILED'})}
+  }
+  if(pathname==='/api/kimchi/settings'&&req.method==='POST'){
+   if(!kimchiMonitor)return response(res,503,{ok:false,error:'KIMCHI_NOT_READY'});
+   try{
+    const body=await bodyJson(req);
+    const settings=kimchiMonitor.updateSettings(body);
+    return response(res,200,{ok:true,settings,view:kimchiMonitor.getView()});
+   }catch(e){return response(res,e?.httpStatus||400,{ok:false,error:e?.message||'KIMCHI_SETTINGS_FAILED'})}
+  }
+  if(pathname==='/api/kimchi/targets'&&req.method==='POST'){
+   if(!kimchiMonitor)return response(res,503,{ok:false,error:'KIMCHI_NOT_READY'});
+   try{
+    const body=await bodyJson(req);
+    const act=String(body?.action||'add').trim().toLowerCase();
+    if(act==='remove')return response(res,200,{ok:true,...kimchiMonitor.removeTarget(body?.id),targets:kimchiMonitor.targets});
+    const target=kimchiMonitor.addTarget(body);
+    return response(res,200,{ok:true,target,targets:kimchiMonitor.targets});
+   }catch(e){return response(res,e?.httpStatus||400,{ok:false,error:e?.message||'KIMCHI_TARGET_FAILED'})}
   }
   if(pathname==='/api/btc-funding'&&req.method==='GET'){
    const force=url.searchParams.get('force')==='1';

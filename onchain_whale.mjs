@@ -7,6 +7,13 @@
 //   3) INSIDER_MOVE: user-registered reference/insider/MM wallet moving large size
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  getBundledCexFlatMap,
+  getOnchainLabelStats,
+  lookupCexWallet,
+  lookupProtocolAddress,
+  isProtocolNoiseAddress,
+} from './onchain_labels.mjs';
 
 // Addresses are normalized at the provider boundary (Solana addresses remain case-sensitive).
 const SCAN_WINDOW = 6 * 3600_000;
@@ -89,6 +96,8 @@ export const EVM_CHAIN_IDS = Object.freeze({
   op: 10,
   polygon: 137,
   matic: 137,
+  avalanche: 43114,
+  avax: 43114,
 });
 
 export const EXPLORER_TX_BASE = Object.freeze({
@@ -98,6 +107,7 @@ export const EXPLORER_TX_BASE = Object.freeze({
   arbitrum: 'https://arbiscan.io/tx/',
   optimism: 'https://optimistic.etherscan.io/tx/',
   polygon: 'https://polygonscan.com/tx/',
+  avalanche: 'https://snowtrace.io/tx/',
   solana: 'https://solscan.io/tx/',
 });
 
@@ -108,12 +118,12 @@ export const EXPLORER_ADDR_BASE = Object.freeze({
   arbitrum: 'https://arbiscan.io/address/',
   optimism: 'https://optimistic.etherscan.io/address/',
   polygon: 'https://polygonscan.com/address/',
+  avalanche: 'https://snowtrace.io/address/',
   solana: 'https://solscan.io/account/',
 });
 
-/** Curated major CEX hot wallets (lowercase for EVM, exact base58 for Solana). Extensible via onchain-watch.json. */
-export const KNOWN_CEX_WALLETS = Object.freeze({
-  // Binance EVM hot wallets
+const CURATED_CEX_OVERRIDES = Object.freeze({
+  // Binance EVM hot/cold wallets
   '0x28c6c06298d514db089934071355e5743bf21d60': 'Binance',
   '0x21a31ee1afc51d94c2efccaa2092ad1028285549': 'Binance',
   '0xdfd5293d8e347dfe59e90efd55b2956a1343963d': 'Binance',
@@ -137,7 +147,7 @@ export const KNOWN_CEX_WALLETS = Object.freeze({
   '0x97b9d2102a9a65a26e1ee82d59e42d1b73b68689': 'Bitget',
   '0x1ab4973a48dc892cd9971ece8e01dcc7688f8f23': 'Bitget',
   '0x0639556f03714a74a5feeaf5736a1a64947f203c': 'Bitget',
-  // BingX EVM hot wallets
+  // MEXC / BingX EVM hot wallets
   '0x75e89d5979e4f6fba9f97c104c2f0afb3f1dcb88': 'MEXC',
   '0x4982085c9e2f89f2ecb8131eca71afad896e89cb': 'MEXC',
   '0x18709e89bd403f470088abdacebe86cc60dda12e': 'BingX',
@@ -158,6 +168,12 @@ export const KNOWN_CEX_WALLETS = Object.freeze({
   'H8sMJSCQxfKiFTCfDR3DUMLPwcRbM61LGFJ8N4dK3WjS': 'Coinbase (SOL)',
 });
 
+/** Bundled MIT-licensed CEX hot/cold wallets (3,479 chain-entries across 10 CEXs + curated overrides). Extensible via onchain-watch.json. */
+export const KNOWN_CEX_WALLETS = Object.freeze({
+  ...getBundledCexFlatMap(),
+  ...CURATED_CEX_OVERRIDES,
+});
+
 export function normalizeChain(chain) {
   const c = String(chain || '').trim().toLowerCase();
   if (c === 'eth' || c === 'ethereum' || c === 'erc20') return 'ethereum';
@@ -166,6 +182,7 @@ export function normalizeChain(chain) {
   if (c === 'arb' || c === 'arbitrum') return 'arbitrum';
   if (c === 'op' || c === 'optimism') return 'optimism';
   if (c === 'matic' || c === 'polygon') return 'polygon';
+  if (c === 'avax' || c === 'avalanche') return 'avalanche';
   if (c === 'sol' || c === 'solana' || c === 'spl') return 'solana';
   return c || 'ethereum';
 }
@@ -223,9 +240,19 @@ export function classifyTransfer({
   const usdValue = Number.isFinite(px) && px > 0 ? qty * px : null;
   const supplyPct = Number(supplyTotal) > 0 ? (qty / Number(supplyTotal)) * 100 : null;
 
-  const cexLookup = a => cexWallets[a] || (ch !== 'solana' ? cexWallets[a.toLowerCase()] : null) || null;
-  const fromCex = cexLookup(f);
-  const toCex = cexLookup(t);
+  const useBundled = cexWallets === KNOWN_CEX_WALLETS;
+  const cexMetaOf = a => {
+    if (useBundled) return lookupCexWallet(a, ch, CURATED_CEX_OVERRIDES);
+    const direct = cexWallets[a] || (ch !== 'solana' ? cexWallets[a.toLowerCase()] : null) || null;
+    if (!direct) return null;
+    return lookupCexWallet(a, ch, { [a]: direct }) || { name: direct, exchange: direct, role: 'other', category: 'cex' };
+  };
+  const fromCexMeta = cexMetaOf(f);
+  const toCexMeta = cexMetaOf(t);
+  const fromCex = fromCexMeta?.name || null;
+  const toCex = toCexMeta?.name || null;
+  const fromProto = fromCex ? null : lookupProtocolAddress(f, ch);
+  const toProto = toCex ? null : lookupProtocolAddress(t, ch);
 
   const watchMap = new Map();
   for (const w of watchWallets || []) {
@@ -254,7 +281,7 @@ export function classifyTransfer({
     return null;
   }
 
-  // Ignore routine CEX-to-CEX internal rebalancing unless a user reference wallet is involved
+  // Ignore routine CEX-to-CEX & same-exchange hot<->cold internal rebalancing unless a user reference wallet is involved
   if (fromCex && toCex && !hasWatch) return null;
 
   let kind = null;
@@ -282,16 +309,25 @@ export function classifyTransfer({
     return null;
   }
 
+  const fmtCex = (label, meta) => {
+    if (!label) return '';
+    if (/(?:핫|콜드|금고|Hot|Cold)$/i.test(label)) return label;
+    return meta?.role === 'cold' ? `${label} 콜드월렛` : `${label} 핫월렛`;
+  };
   const fromLabel = fromWatch
     ? `참고지갑(${fromWatch.label || fromWatch.tag || '내부자'})`
     : fromCex
-      ? `${fromCex} 핫월렛`
-      : '외부 지갑';
+      ? fmtCex(fromCex, fromCexMeta)
+      : fromProto
+        ? `${fromProto.name} (${fromProto.category})`
+        : '외부 지갑';
   const toLabel = toWatch
     ? `참고지갑(${toWatch.label || toWatch.tag || '내부자'})`
     : toCex
-      ? `${toCex} 핫월렛`
-      : '외부 지갑';
+      ? fmtCex(toCex, toCexMeta)
+      : toProto
+        ? `${toProto.name} (${toProto.category})`
+        : '외부 지갑';
 
   return {
     kind,
@@ -304,6 +340,10 @@ export function classifyTransfer({
     toLabel,
     fromCex,
     toCex,
+    fromCexRole: fromCexMeta?.role || null,
+    toCexRole: toCexMeta?.role || null,
+    fromProtocol: fromProto ? { name: fromProto.name, category: fromProto.category } : null,
+    toProtocol: toProto ? { name: toProto.name, category: toProto.category } : null,
     fromWatchLabel: fromWatch?.label || null,
     toWatchLabel: toWatch?.label || null,
     amount: qty,
@@ -454,7 +494,7 @@ export function rankTokenWhales(transfers, {
   const ch = normalizeChain(chain);
   const px = Number(priceUSD) > 0 ? Number(priceUSD) : null;
   const cexLookup = a => cexWallets[a] || (ch !== 'solana' ? cexWallets[a.toLowerCase()] : null) || null;
-  const isIgnored = a => !a || ZERO_OR_BURN_ADDRS.has(a.toLowerCase()) || Boolean(cexLookup(a));
+  const isIgnored = a => !a || ZERO_OR_BURN_ADDRS.has(a.toLowerCase()) || Boolean(cexLookup(a)) || isProtocolNoiseAddress(a, ch);
 
   const map = new Map();
   const getRec = addr => {
@@ -1138,7 +1178,7 @@ export class OnchainWhaleMonitor {
     // Case A: Watched insider/whale sends large size to a fresh unknown wallet ("지갑갈이/지갑 분산" alt wallet)
     if (ev.kind === 'INSIDER_MOVE' && ev.fromWatchLabel && !ev.toWatchLabel && !ev.toCex && Number(ev.usdValue) >= splitFloor) {
       const addr = ev.to;
-      if (!addr || ZERO_OR_BURN_ADDRS.has(addr.toLowerCase()) || isCexAddr(addr)) return null;
+      if (!addr || ZERO_OR_BURN_ADDRS.has(addr.toLowerCase()) || isCexAddr(addr) || isProtocolNoiseAddress(addr, ch)) return null;
       const existing = this.watch.wallets.find(w => normalizeChain(w.chain) === ch && normalizeAddress(w.address, ch) === addr);
       if (existing) return null;
       const label = `전송 수신지(보낸 주소 ${shortAddr(ev.from)})`;
@@ -1169,7 +1209,7 @@ export class OnchainWhaleMonitor {
     if (!['CEX_OUTFLOW', 'CEX_INFLOW', 'INSIDER_CEX_OUTFLOW', 'INSIDER_CEX_INFLOW'].includes(ev.kind)) return null;
     const isOut = ev.kind === 'CEX_OUTFLOW' || ev.kind === 'INSIDER_CEX_OUTFLOW';
     const addr = isOut ? ev.to : ev.from;
-    if (!addr || ZERO_OR_BURN_ADDRS.has(addr.toLowerCase()) || isCexAddr(addr)) return null;
+    if (!addr || ZERO_OR_BURN_ADDRS.has(addr.toLowerCase()) || isCexAddr(addr) || isProtocolNoiseAddress(addr, ch)) return null;
 
     const existing = this.watch.wallets.find(w => normalizeChain(w.chain) === ch && normalizeAddress(w.address, ch) === addr);
     if (existing && (!existing.auto || existing.tag === 'AUTO_SIMILAR')) return null; // manual user reference wallet — keep untouched
@@ -1500,6 +1540,9 @@ export class OnchainWhaleMonitor {
       huntedSymbolsCount: Object.keys(this.state.symbolHuntAt || {}).length,
       customCexCount: Object.keys(this.watch.cexWallets || {}).length,
       builtinCexCount: Object.keys(KNOWN_CEX_WALLETS).length,
+      builtinCexChainEntries: getOnchainLabelStats().cexChainEntries,
+      builtinProtocolCount: getOnchainLabelStats().protocolUniqueAddresses,
+      builtinProtocolChainEntries: getOnchainLabelStats().protocolChainEntries,
       lastPollAt: this.state.lastPollAt || null,
       lastError: this.state.lastError || null,
       recentAlerts: this.state.recentAlerts.slice(0, 20),

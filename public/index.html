@@ -29,6 +29,7 @@
     <div class="sidebar-label sidebar-label-sub">시장 · 보조 도구</div>
     <nav class="nav" aria-label="시장 · 보조 도구">
       <a href="#dominance" class="navlink"><span class="navi">◐</span><span>도미넌스 · 주도권</span><span class="navright" id="navDomBadge">…</span></a>
+      <a href="#kimchi" class="navlink"><span class="navi">🌶</span><span>김프 모니터</span><span class="navright" id="navKimchiBadge">…</span></a>
       <a href="#signals" class="navlink"><span class="navi">⚡</span><span>외부 신호 · 수동</span><span class="navright" id="navExtBadge">수동</span></a>
     </nav>
   </aside>
@@ -195,6 +196,7 @@
         <h3 class="sr-only">호가·CVD·청산맵</h3>
         <div id="hyperliquidBookRoot" class="hl-book-wrap"></div>
         <div id="btcFundingRoot" class="btcf-wrap"></div>
+        <div id="hyperliquidWhalesRoot" class="hl-whales-wrap"></div>
         <div id="orderflowRoot" role="status" aria-live="polite"><p class="empty-small" style="padding:24px">호가·CVD·청산맵 데이터를 불러오는 중입니다…</p></div>
       </section>
       <section id="calendar" class="panel workspace-widget-panel" data-workspace-route="calendar" hidden>
@@ -205,6 +207,10 @@
         <h3 class="sr-only">도미넌스 · 시장 주도권</h3>
         <details class="dom-bar" id="dominanceBar" open><summary class="dom-summary"><span class="dom-badge neutral">⏳ 시장 주도권 조회 중</span><span class="dom-pills"><span class="dom-pill">BTC.D · ETH.D · SOL.D · USDT.D 불러오는 중…</span></span><span class="dom-chevron">상세 <span aria-hidden="true">▾</span></span></summary></details>
         <div class="mr-wrap" id="marketRatios" aria-live="polite"><div class="mr-head-row"><h3>도미넌스 · 비율 차트 지지/저항·추세</h3></div><p class="mr-loading">BTC.D · ETH/BTC · SOL/BTC · SOL/ETH 불러오는 중…</p></div>
+      </section>
+      <section id="kimchi" class="panel workspace-widget-panel" data-workspace-route="kimchi" hidden>
+        <h3 class="sr-only">김프 모니터</h3>
+        <div id="kimchiRoot" aria-live="polite"><p class="empty-small" style="padding:24px">김프 데이터를 불러오는 중입니다…</p></div>
       </section>
       <section id="signals" class="panel workspace-widget-panel" data-workspace-route="signals" hidden>
         <h3 class="sr-only">외부 신호 · 수동 매매</h3>
@@ -246,13 +252,15 @@
 <script type="module" src="/gate_virtual_ui.js"></script>
 <script type="module" src="/orderflow_ui.js"></script>
 <script type="module" src="/hyperliquid_book_ui.js"></script>
+<script type="module" src="/hyperliquid_whales_ui.js"></script>
+<script type="module" src="/kimchi_ui.js"></script>
 <script type="module" src="/dominance_ui.js"></script>
 <script type="module" src="/market_ratios_ui.js"></script>
 <script type="module" src="/econ_calendar_ui.js"></script>
 <script type="module" src="/external_signal_ui.js"></script>
 <script type="module" src="/mini_launcher.js"></script>
 <nav class="mobile-bottom-nav" aria-label="모바일 빠른 이동">
-<a href="#livegate"><span>◉</span>Gate 단타</a><a href="#gatepaper"><span>◌</span>가상 Gate</a><a href="#gatecompare"><span>◫</span>가상 비교</a><a href="#gatenet"><span>◈</span>급락 그물</a><a href="#gateweak"><span>◪</span>처진 알트 숏</a><a href="#gatelisting"><span>◩</span>상장 뒤 숏</a><a href="#gatedeep"><span>◧</span>깊은 지정가</a><a href="#gatescore"><span>◆</span>점수 단타</a><a href="#gatecrowd"><span>◨</span>고래-개미</a><a href="#orderflow"><span>◎</span>호가·CVD·청산맵</a><a href="#calendar"><span>◫</span>발표 일정</a><a href="#dominance"><span>◐</span>도미넌스</a><a href="#signals"><span>⚡</span>외부신호</a>
+<a href="#livegate"><span>◉</span>Gate 단타</a><a href="#gatepaper"><span>◌</span>가상 Gate</a><a href="#gatecompare"><span>◫</span>가상 비교</a><a href="#gatenet"><span>◈</span>급락 그물</a><a href="#gateweak"><span>◪</span>처진 알트 숏</a><a href="#gatelisting"><span>◩</span>상장 뒤 숏</a><a href="#gatedeep"><span>◧</span>깊은 지정가</a><a href="#gatescore"><span>◆</span>점수 단타</a><a href="#gatecrowd"><span>◨</span>고래-개미</a><a href="#orderflow"><span>◎</span>호가·CVD·청산맵</a><a href="#calendar"><span>◫</span>발표 일정</a><a href="#dominance"><span>◐</span>도미넌스</a><a href="#kimchi"><span>🌶</span>김프</a><a href="#signals"><span>⚡</span>외부신호</a>
 </nav>
 </body>
 </html>

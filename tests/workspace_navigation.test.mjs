@@ -18,12 +18,12 @@ test('the update completion popup uses the running server state rather than the 
  assert.match(notices[0],/카피 꺼짐 · 신호 전략 켜짐 · 되돌림 단타 꺼짐/);
 });
 // The release calendar occupies the former news position on desktop and mobile.
-const routes=['livegate','gatepaper','gatecompare','gatenet','gateweak','gatelisting','gatedeep','gatescore','gatecrowd','orderflow','calendar','dominance','signals'];
+const routes=['livegate','gatepaper','gatecompare','gatenet','gateweak','gatelisting','gatedeep','gatescore','gatecrowd','orderflow','calendar','dominance','kimchi','signals'];
 
-test('dashboard shows Gate 단타 / 가상 Gate / 가상 비교 / 호가·CVD·청산맵 / 발표 일정 / 도미넌스 / 외부신호',()=>{
+test('dashboard shows Gate 단타 / 가상 Gate / 가상 비교 / 호가·CVD·청산맵 / 발표 일정 / 도미넌스 / 김프 / 외부신호',()=>{
  const markers=[...html.matchAll(/<section\b[^>]*data-workspace-route="([^"]+)"/g)].map(x=>x[1]);
  assert.deepEqual(markers,routes);
- for(const id of ['gatepaper','livegate','orderflow','orderflowRoot','dominance','dominanceBar','calendar','econCalendarBar','signals','externalSignalBar'])
+ for(const id of ['gatepaper','livegate','orderflow','orderflowRoot','hyperliquidWhalesRoot','dominance','dominanceBar','kimchi','kimchiRoot','calendar','econCalendarBar','signals','externalSignalBar'])
   assert.match(html,new RegExp('id="'+id+'"'),'missing view '+id);
  // Removed pages: 대시보드 · 차트 (hero, metrics, chart, quote check, scanner), 알림 · 시스템, and retired 가상 - 알트 추종.
  for(const id of ['overview','scanner','workGrid','chartPanel','execution','matched','alerts','notifySettings','scanButton','refreshButton','testNotificationButton','journal','journalForm','closeTradeDialog',
@@ -38,6 +38,7 @@ test('dashboard shows Gate 단타 / 가상 Gate / 가상 비교 / 호가·CVD·�
  assert.match(html,/<title>[^<]*호가·CVD·청산맵[^<]*<\/title>/);
  assert.match(html,/href="#orderflow" class="navlink">[\s\S]*?<span>호가·CVD·청산맵<\/span>/);
  assert.match(html,/href="#dominance" class="navlink">[\s\S]*?<span>도미넌스 · 주도권<\/span>/);
+ assert.match(html,/href="#kimchi" class="navlink">[\s\S]*?<span>김프 모니터<\/span>/);
  assert.match(html,/href="#calendar" class="navlink">[\s\S]*?<span>주요 발표 일정<\/span>/);
  assert.match(html,/href="#signals" class="navlink">[\s\S]*?<span>외부 신호 · 수동<\/span>/);
  assert.match(bottom,/href="#orderflow"><span>◎<\/span>호가·CVD·청산맵<\/a>/);
@@ -48,6 +49,8 @@ test('dashboard shows Gate 단타 / 가상 Gate / 가상 비교 / 호가·CVD·�
  for(const id of ['socketStatus','clock','notificationButton','updateButton'])assert.match(html,new RegExp('id="'+id+'"'));
  assert.match(html,/<script type="module" src="\/workspace_nav\.js"><\/script>/);
  assert.match(html,/<script type="module" src="\/orderflow_ui\.js"><\/script>/);
+ assert.match(html,/<script type="module" src="\/kimchi_ui\.js"><\/script>/);
+ assert.match(html,/<script type="module" src="\/hyperliquid_whales_ui\.js"><\/script>/);
  assert.match(css,/\[data-workspace-route\]\[hidden\]\{display:none!important\}/);
 });
 
@@ -104,9 +107,11 @@ test('default landing is #livegate; old BingX, retired gatefollow and unknown ha
  h.go('#news');assert.deepEqual(h.shown(),['calendar']);assert.equal(h.window.location.hash,'#calendar');
  h.go('#dominance');assert.deepEqual(h.shown(),['dominance']);assert.equal(h.crumb.textContent,'도미넌스 · 시장 주도권');assert.equal(h.links[11].attributes['aria-current'],'page');
  h.go('#dom');assert.deepEqual(h.shown(),['dominance']);assert.equal(h.window.location.hash,'#dominance');
+ h.go('#kimchi');assert.deepEqual(h.shown(),['kimchi']);assert.equal(h.crumb.textContent,'김프 모니터');assert.equal(h.links[12].attributes['aria-current'],'page');
+ for(const alias of ['#kimp','#premium']){h.go(alias);assert.deepEqual(h.shown(),['kimchi'],alias);assert.equal(h.window.location.hash,'#kimchi',alias);}
  h.go('#calendar');assert.deepEqual(h.shown(),['calendar']);assert.equal(h.crumb.textContent,'주요 발표 일정');assert.equal(h.links[10].attributes['aria-current'],'page');
  h.go('#econ');assert.deepEqual(h.shown(),['calendar']);assert.equal(h.window.location.hash,'#calendar');
- h.go('#signals');assert.deepEqual(h.shown(),['signals']);assert.equal(h.crumb.textContent,'외부 신호 · 수동 매매');assert.equal(h.links[12].attributes['aria-current'],'page');
+ h.go('#signals');assert.deepEqual(h.shown(),['signals']);assert.equal(h.crumb.textContent,'외부 신호 · 수동 매매');assert.equal(h.links[13].attributes['aria-current'],'page');
  h.go('#external');assert.deepEqual(h.shown(),['signals']);assert.equal(h.window.location.hash,'#signals');
  h.go('#journal');assert.equal(h.document.title,'Signal Lab · Gate 단타');
 });

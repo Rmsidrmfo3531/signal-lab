@@ -127,3 +127,170 @@ export class BarLatencyLog{
   return {count:this.count,...pick(this.rows),byPath:by('path'),byKind:by('kind'),recent:this.rows.slice(-20).reverse()};
  }
 }
+
+const KST_OFFSET_MIN=9*60;
+const HHMM_RE=/^([01]?\d|2[0-3]):([0-5]\d)$/;
+
+function parseHm(v){
+ const m=HHMM_RE.exec(String(v??'').trim());
+ if(!m)return null;
+ return Number(m[1])*60+Number(m[2]);
+}
+
+function fmtHm(min){
+ const m=((Math.floor(min)%1440)+1440)%1440;
+ return `${String(Math.floor(m/60)).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`;
+}
+
+export const QUIET_HOURS_DEFAULTS=Object.freeze({
+ enabled:false,
+ from:'23:00',
+ to:'08:00',
+ allowTradeBreakthrough:true,
+});
+
+/** Parse KST quiet-hours spec ("23:00-08:00", "off", or config object) into normalized settings. */
+export function parseQuietHours(input,fallback=QUIET_HOURS_DEFAULTS){
+ const base={...QUIET_HOURS_DEFAULTS,...(fallback&&typeof fallback==='object'?fallback:{})};
+ if(input==null||input==='')return base;
+ if(typeof input==='string'){
+  const s=input.trim();
+  if(!s||off(s))return {...base,enabled:false};
+  const parts=s.split(/\s*[-~]\s*/);
+  if(parts.length===2){
+   const f=parseHm(parts[0]),t=parseHm(parts[1]);
+   if(f!=null&&t!=null)return {...base,enabled:true,from:fmtHm(f),to:fmtHm(t)};
+  }
+  return base;
+ }
+ if(typeof input==='object'&&!Array.isArray(input)){
+  const f=input.from!=null?parseHm(input.from):parseHm(base.from);
+  const t=input.to!=null?parseHm(input.to):parseHm(base.to);
+  return {
+   enabled:typeof input.enabled==='boolean'?input.enabled:base.enabled,
+   from:f!=null?fmtHm(f):base.from,
+   to:t!=null?fmtHm(t):base.to,
+   allowTradeBreakthrough:typeof input.allowTradeBreakthrough==='boolean'?input.allowTradeBreakthrough:base.allowTradeBreakthrough,
+  };
+ }
+ return base;
+}
+
+/** True when `nowMs` falls inside the KST [from, to) quiet window (supports overnight wrap such as 23:00 -> 08:00). */
+export function isKstQuietHour(nowMs,{from='23:00',to='08:00'}={}){
+ const f=parseHm(from),t=parseHm(to);
+ if(f==null||t==null||f===t)return false;
+ const ms=Number(nowMs);
+ if(!Number.isFinite(ms))return false;
+ const kstMin=((Math.floor(ms/60000)+KST_OFFSET_MIN)%1440+1440)%1440;
+ return f<t?(kstMin>=f&&kstMin<t):(kstMin>=f||kstMin<t);
+}
+
+/** Apply KST quiet-hours `disable_notification: true` to a Telegram sendMessage body unless trade/urgent breakthrough applies. */
+export function applyQuietHoursToTelegram(body,{quiet,now=Date.now(),priority=TELEGRAM_PRIORITY.NORMAL,urgent=false}={}){
+ if(!body||typeof body!=='object'||!quiet?.enabled)return body;
+ if(Object.hasOwn(body,'disable_notification'))return body;
+ if(urgent===true)return body;
+ if(quiet.allowTradeBreakthrough!==false&&priority===TELEGRAM_PRIORITY.TRADE)return body;
+ if(!isKstQuietHour(now,quiet))return body;
+ return {...body,disable_notification:true};
+}
+
+/**
+ * Bundles bursts of non-urgent Telegram alerts into a single digest message once a category exceeds
+ * `maxIndividual` messages within `windowMs` (e.g., 5 individual alerts per 10 minutes -> 6th+ bundled).
+ */
+export class TelegramStormBundler{
+ constructor({enabled=true,windowMs=10*60_000,maxIndividual=5,flushDelayMs=4000,maxBuffered=30,
+  now=()=>Date.now(),
+  setTimer=(f,ms)=>{const t=setTimeout(f,ms);t.unref?.();return t},
+  clearTimer=t=>clearTimeout(t)}={}){
+  Object.assign(this,{enabled,windowMs,maxIndividual,flushDelayMs,maxBuffered,now,setTimer,clearTimer});
+  this.lanes=new Map();
+  this.stats={individual:0,bundledItems:0,bundledMessages:0,urgentBypass:0};
+ }
+ #lane(key){
+  const k=String(key||'default');
+  let l=this.lanes.get(k);
+  if(!l){l={recent:[],buffer:[],timer:null,send:null,title:null,lastBundleAt:0};this.lanes.set(k,l)}
+  return l;
+ }
+ #prune(lane,nowMs){
+  const cutoff=nowMs-this.windowMs;
+  while(lane.recent.length&&lane.recent[0]<cutoff)lane.recent.shift();
+ }
+ /** Submit a single alert. Sends immediately while under burst limit or urgent; otherwise buffers into a digest. */
+ async submit({key='default',title='알림 묶음',summary,text,dedupeKey=null,urgent=false,send}){
+  if(typeof send!=='function')return {sent:false,reason:'NO_SENDER'};
+  const nowMs=this.now();
+  if(!this.enabled||urgent){
+   if(urgent)this.stats.urgentBypass++;
+   else this.stats.individual++;
+   await send(text,{urgent:Boolean(urgent),bundled:false});
+   return {sent:true,bundled:false,urgent:Boolean(urgent)};
+  }
+  const lane=this.#lane(key);
+  this.#prune(lane,nowMs);
+  if(lane.recent.length<this.maxIndividual&&lane.buffer.length===0){
+   lane.recent.push(nowMs);
+   this.stats.individual++;
+   await send(text,{urgent:false,bundled:false});
+   return {sent:true,bundled:false};
+  }
+  lane.send=send;
+  lane.title=title||lane.title||'알림 묶음';
+  const line=String(summary||String(text||'').split('\n')[0]||'').trim();
+  const item={dedupeKey:dedupeKey||null,line,at:nowMs};
+  if(item.dedupeKey){
+   const idx=lane.buffer.findIndex(x=>x.dedupeKey===item.dedupeKey);
+   if(idx>=0)lane.buffer[idx]=item;
+   else lane.buffer.push(item);
+  }else{
+   lane.buffer.push(item);
+  }
+  if(lane.buffer.length>=this.maxBuffered){
+   await this.flush(key);
+   return {sent:true,bundled:true,flushed:true};
+  }
+  if(!lane.timer){
+   lane.timer=this.setTimer(()=>{void this.flush(key).catch(()=>{})},this.flushDelayMs);
+  }
+  return {sent:false,bundled:true,buffered:lane.buffer.length};
+ }
+ async flush(key=null){
+  const keys=key==null?[...this.lanes.keys()]:[String(key)];
+  const results=[];
+  for(const k of keys){
+   const lane=this.lanes.get(k);
+   if(!lane)continue;
+   if(lane.timer){this.clearTimer(lane.timer);lane.timer=null}
+   if(!lane.buffer.length||typeof lane.send!=='function')continue;
+   const items=lane.buffer.splice(0);
+   const shown=items.slice(0,8);
+   const extra=items.length-shown.length;
+   const digest=[
+    `📦 [${lane.title||'알림 묶음'}] ${items.length}건 동시 감지`,
+    '━━━━━━━━━━━━━━━━━━',
+    ...shown.map(it=>`• ${it.line}`),
+    ...(extra>0?[`… 외 ${extra}건`]:[]),
+   ].join('\n');
+   lane.lastBundleAt=this.now();
+   this.stats.bundledItems+=items.length;
+   this.stats.bundledMessages+=1;
+   await lane.send(digest,{urgent:false,bundled:true,count:items.length});
+   results.push({key:k,count:items.length});
+  }
+  return results;
+ }
+ stop(){
+  for(const lane of this.lanes.values()){
+   if(lane.timer){this.clearTimer(lane.timer);lane.timer=null}
+  }
+ }
+ status(){
+  let buffered=0;
+  for(const lane of this.lanes.values())buffered+=lane.buffer.length;
+  return {enabled:this.enabled,windowMs:this.windowMs,maxIndividual:this.maxIndividual,buffered,...this.stats};
+ }
+}
+
