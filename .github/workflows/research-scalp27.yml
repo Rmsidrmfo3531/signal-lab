@@ -112,15 +112,10 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -q numpy pandas bottleneck lightgbm scipy requests
-      - name: Raw bars, for the check of what was known when
+      - name: Raw bars again, for the check of what was known when
         if: matrix.part == 'a1'
-        uses: actions/cache/restore@v4
-        with:
-          path: /home/runner/data
-          key: scalp27-bars-v2
-          fail-on-cache-miss: true
-      - if: matrix.part == 'a1'
-        run: mv /home/runner/data /home/runner/bars && ls /home/runner/bars && df -h /
+        working-directory: research/scalp27
+        run: mkdir -p /home/runner/bars && DATA=/home/runner/bars python3 build.py && ls /home/runner/bars && df -h /
       - uses: actions/cache/restore@v4
         with:
           path: /home/runner/data
