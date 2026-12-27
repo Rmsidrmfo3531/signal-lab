@@ -4,6 +4,9 @@
 //
 // The signals are those of the four-year study: the server's scan finds the candidates (its settings are the looser ones of the real account) and
 // each is judged again here with the detector's own defaults, the 4H trends and the score of the study. No network, no order, no file in this module.
+//
+// Beside it, on the same signals (Sung 2026-12-28 "나란히 기록해줘"): the same money in two orders, 6 % and 8 % away, each sold in thirds after one, two and
+// three hours, or all of it at its own +8 % (deepSplit…).
 import {detectScalpReversal,fourHourTrend,scoreScalpSetup,trendAllows,SCALP_SCORE_DEFAULTS,SCALP_SCORE_TIERS} from './scalp_reversal.mjs';
 import {sessionOfTs} from './daily_backtest.mjs';
 import {replayNetRR} from './long_backtest.mjs';
@@ -20,6 +23,10 @@ export const DEEP_COSTS=Object.freeze({maker:.0002,paid:.00047,plan:.0006,reserv
 /** When the paper trades are looked at again, written down on 2026-12-26 before the first one: at `trades` of them, whether the sum is a gain and one
  * trade is worth `avgPct` or more on average (what it was worth in the months the rule was not chosen on). */
 export const DEEP_REVIEW=Object.freeze({trades:20,avgPct:.75});
+/** The second shape: half of the amount at each of offsetsPct, a third of each half sold at each of holdBars after its own fill. All else as DEEP_RULES. */
+export const DEEP_SPLIT=Object.freeze({offsetsPct:Object.freeze([6,8]),holdBars:Object.freeze([12,24,36])});
+/** The same for the second shape, written down on 2026-12-28 before its first trade. avgPct: of the whole amount, of which only a part may have been filled. */
+export const DEEP_SPLIT_REVIEW=Object.freeze({trades:20,avgPct:.7});
 
 /** Why the scan left a coin out that says nothing about the signal: the real account's own money, positions and orders, what is judged again here (score,
  * trend), a price or a book it could not read just then (the candles are read again here), or a price that had already run on, which an order further down
@@ -67,8 +74,8 @@ export function deepScore({det,open,at,trend4h,btcTrend4h}){
 
 /** The order as Gate.io would take it: on the price grid (never closer than asked), a whole number of contracts. {limit, qty, usd} or {skip}. contract:
  * {tickSize, contractSizeBase, contractStep, minContracts, deviate}. deviate: how far from the mark price the venue takes an order at all. */
-export function deepOrder({open,direction,usd,contract={}}){
- const d=direction==='LONG'?1:-1,raw=open*(1-d*DEEP_RULES.offsetPct/100),tick=num(contract.tickSize),grid=tick>0?(d>0?Math.floor(raw/tick+1e-9):Math.ceil(raw/tick-1e-9))*tick:raw,limit=tick>0?+grid.toPrecision(12):raw;
+export function deepOrder({open,direction,usd,contract={},offsetPct=DEEP_RULES.offsetPct}){
+ const d=direction==='LONG'?1:-1,raw=open*(1-d*offsetPct/100),tick=num(contract.tickSize),grid=tick>0?(d>0?Math.floor(raw/tick+1e-9):Math.ceil(raw/tick-1e-9))*tick:raw,limit=tick>0?+grid.toPrecision(12):raw;
  if(!(limit>0))return {skip:'TOO_SMALL_PRICE'};
  const deviate=num(contract.deviate);if(deviate!==null&&Math.abs(limit/open-1)>deviate)return {skip:'PRICE_LIMIT'};
  const mult=num(contract.contractSizeBase),step=num(contract.contractStep)||1;if(!(mult>0))return {limit,qty:null,usd};
@@ -82,9 +89,9 @@ export const deepTouch=(limit,direction,tick=null)=>{const by=Math.max(limit*DEE
  * One order from its candles, as of `now`: waiting, gone after an hour, held, closed. Worked out from closed 5m candles of traded prices alone, so a restart
  * or a late look changes nothing. at: the open the order counts from. placedAt: when a real order could have been there (the scan needs some seconds); the
  * first five minutes are read minute by minute (rows1m, null: not read yet) and count from the first whole minute after it.
- * net and its parts are shares of the amount. out: from when its place is free again.
+ * net and its parts are shares of the amount. out: from when its place is free again. holdBars: how long it is held at most, from the candle of the fill.
  */
-export function deepTrade({rows,rows1m=null,funding=[],at,placedAt=at,direction,limit,tick=null,now,costs=DEEP_COSTS}){
+export function deepTrade({rows,rows1m=null,funding=[],at,placedAt=at,direction,limit,tick=null,now,holdBars=DEEP_RULES.holdBars,costs=DEEP_COSTS}){
  const R=DEEP_RULES,d=direction==='LONG'?1:-1,past=deepTouch(limit,direction,tick),end=at+R.waitBars*DEEP_BAR,adv=r=>d>0?r[3]:r[2],fav=r=>d>0?r[2]:r[3],hit=r=>d*(adv(r)-past)<=0;
  const bars=rows.filter(r=>r[0]>=at&&r[1]>0),closed=bars.filter(r=>r[0]+DEEP_BAR<=now),wait=closed.filter(r=>r[0]<end);
  let fill=null,first=null;
@@ -102,7 +109,7 @@ export function deepTrade({rows,rows1m=null,funding=[],at,placedAt=at,direction,
   if(now>=end&&(closed.some(r=>r[0]>=end-DEEP_BAR)||now>=end+30*DEEP_MIN))return {status:'EXPIRED',reachedPct:100*best};
   return {status:'WAIT',reachedPct:100*best,until:end};
  }
- const dead=fill[0]+R.holdBars*DEEP_BAR,target=limit*(1+d*(costs.plan+costs.reserve+R.tpPct/100))/(1-d*costs.plan);
+ const dead=fill[0]+holdBars*DEEP_BAR,target=limit*(1+d*(costs.plan+costs.reserve+R.tpPct/100))/(1-d*costs.plan);
  let exit=null,exitAt=null,out=null,reason=null,worst=0,last=fill;
  for(const r of bars){
   if(r[0]<fill[0])continue;
@@ -120,6 +127,41 @@ export function deepTrade({rows,rows1m=null,funding=[],at,placedAt=at,direction,
   mark,exit,exitAt,out,reason,move,funding:fund,cost,net:move+fund-cost,worst};
 }
 const firstOpen=(bars,at)=>bars.find(r=>r[0]===at)?.[1]??bars[0]?.[1]??NaN;
+
+/** `qty` contracts sold in n parts: as even as they go, what is left over in the middle, or first and last, so that the time held on average stays the same.
+ * unit: the smallest number that can be sold; an odd rest goes with the last part. A part that gets nothing is left out. Shares of the whole. */
+export function deepParts(qty,unit=1,holds=DEEP_SPLIT.holdBars){
+ const n=holds.length;if(qty===null)return holds.map(holdBars=>({holdBars,qty:null,share:1/n}));
+ const all=Math.floor(qty/unit+1e-9),each=Math.floor(all/n),left=all-each*n,extra=left===1?[(n-1)/2|0]:left===2?[0,n-1]:[];
+ const parts=holds.map((holdBars,i)=>({holdBars,qty:(each+(extra.includes(i)?1:0))*unit})).filter(p=>p.qty>0);
+ parts.at(-1).qty+=qty-all*unit;return parts.map(p=>({...p,share:p.qty/qty}));
+}
+/** The two orders of the second shape, for the amount of one trade: {usd, legs:[{offsetPct, limit, usd, qty, parts}]}, or {skip} when the venue takes neither. */
+export function deepSplitOrder({open,direction,usd,contract={}}){
+ const {offsetsPct}=DEEP_SPLIT,legs=[],left=[];
+ for(const offsetPct of offsetsPct){
+  const o=deepOrder({open,direction,usd:usd/offsetsPct.length,contract,offsetPct});
+  if(o.skip)left.push({offsetPct,skip:o.skip});else legs.push({offsetPct,...o,parts:deepParts(o.qty,Math.max(num(contract.contractStep)||1,num(contract.minContracts)||0))});
+ }
+ return legs.length?{usd:legs.reduce((a,l)=>a+l.usd,0),legs,...(left.length?{left}:{})}:{skip:left[0].skip};
+}
+/**
+ * What became of them: every part is an order of its own (deepTrade) with the price of its leg and its own time to be sold. The shape has one place in the
+ * account and one result: net and its parts are shares of the whole amount, filled or not. Over once all that was filled is sold and nothing waits any more;
+ * its place is free from then on (out), so what is decided at a moment never hangs on what comes later. filled: the share of the amount that was bought.
+ */
+export function deepSplitTrade({legs,at,...o}){
+ const all=legs.reduce((a,l)=>a+l.usd,0),done=legs.map(l=>({leg:l,parts:l.parts.map(p=>({part:p,t:deepTrade({...o,at,limit:l.limit,holdBars:p.holdBars})}))})),every=done.flatMap(l=>l.parts.map(p=>p.t));
+ if(every.some(t=>t.needs1m))return {status:'WAIT',needs1m:true};
+ const got=done.flatMap(l=>l.parts.filter(p=>p.t.fillAt).map(p=>({t:p.t,w:l.leg.usd/all*p.part.share}))),end=at+DEEP_RULES.waitBars*DEEP_BAR;
+ if(!got.length)return {status:every.every(t=>t.status==='EXPIRED')?'EXPIRED':'WAIT',reachedPct:every[0].reachedPct,until:end};
+ const sum=f=>got.reduce((a,x)=>a+x.w*f(x.t),0),open=got.filter(x=>x.t.status==='OPEN'),closed=got.filter(x=>x.t.status==='CLOSED'),over=!open.length&&every.every(t=>t.status==='CLOSED'||t.status==='EXPIRED'),kinds=new Set(closed.map(x=>x.t.reason));
+ return {status:over?'CLOSED':'OPEN',filled:sum(()=>1),fillAt:Math.min(...got.map(x=>x.t.fillAt)),endAt:open.length?Math.min(...open.map(x=>x.t.endAt)):null,
+  exitAt:over?Math.max(...closed.map(x=>x.t.exitAt)):null,out:over?Math.max(...closed.map(x=>x.t.out),...(got.length<every.length?[end]:[])):null,reason:over?(kinds.size===1?[...kinds][0]:'MIXED'):null,
+  move:sum(t=>t.move),funding:sum(t=>t.funding),cost:sum(t=>t.cost),net:sum(t=>t.net),worst:sum(t=>t.worst),
+  legs:done.map(({leg,parts})=>{const f=parts[0].t;return {offsetPct:leg.offsetPct,limit:leg.limit,usd:leg.usd,...(f.fillAt?{status:parts.every(p=>p.t.status==='CLOSED')?'CLOSED':'OPEN',fillAt:f.fillAt,filledMinute:f.filledMinute,throughPct:f.throughPct,barUSD:f.barUSD,target:f.target,
+   parts:parts.map(({part:p,t})=>({holdBars:p.holdBars,share:p.share,status:t.status,endAt:t.endAt,mark:t.mark,exit:t.exit,exitAt:t.exitAt,reason:t.reason,net:t.net}))}:{status:f.status,reachedPct:f.reachedPct})}})};
+}
 
 const kstDay=t=>Math.floor((t+9*DEEP_HOUR)/DEEP_DAY);
 /**
