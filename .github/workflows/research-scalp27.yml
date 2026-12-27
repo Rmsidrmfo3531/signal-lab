@@ -48,6 +48,10 @@ jobs:
         if: steps.feat.outputs.cache-hit != 'true' && steps.bars.outputs.cache-hit != 'true'
         working-directory: research/scalp27
         run: python3 build.py
+      - name: Look at the bars
+        if: steps.feat.outputs.cache-hit != 'true'
+        working-directory: research/scalp27
+        run: if [ -f diag.py ]; then python3 diag.py; exit 1; fi
       - name: Measures
         if: steps.feat.outputs.cache-hit != 'true'
         working-directory: research/scalp27
