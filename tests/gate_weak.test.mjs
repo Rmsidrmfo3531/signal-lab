@@ -709,7 +709,7 @@ test('screens: the switch, what it holds and closed, and what is asked before it
  const {weakLiveHTML,weakAskText,weakSummaryCardHTML,WEAK_BADGE}=await import('../public/gate_weak_ui.js'),{gatePositionsHTML,gateClosedTradesHTML,gateMergedClosed,gateSummaryHTML}=await import('../public/gate_ui.js');
  const v=venue(),x=runner(v);await go(x,T0-30_000);const off=weakLiveHTML(x.r.status());
  assert.match(off,/○ OFF/);assert.match(off,/data-weak="arm"/);assert.match(off,/value="0\.25" selected/);assert.match(off,/−\$180/,'12 % of a quarter of $6,000');assert.doesNotMatch(off,/data-weak="flatten"/);
- const ask=weakAskText('arm',x.r.status());assert.match(ask,/1\/4 크기/);assert.match(ask,/\$60~\$225/);assert.match(ask,/약 \$180/);assert.match(ask,/약 13%까지/,'a quarter of 52 %');assert.match(ask,/BTC는 잡지 않습니다/);assert.doesNotMatch(ask,/BTC 롱|BTC를 롱/);
+ const ask=weakAskText('arm',x.r.status());assert.match(ask,/1\/4 크기/);assert.match(ask,/\$60~\$225/);assert.match(ask,/약 \$180/);assert.match(ask,/약 13%를 잃었습니다/,'a quarter of 52 %');assert.match(ask,/BTC는 잡지 않습니다/);assert.doesNotMatch(ask,/BTC 롱|BTC를 롱/);
  await start(x);v.move(top10[2]+'_USDT',125);await wait(x,3);const st=x.r.status(),on=weakLiveHTML(st);
  assert.match(on,/● ON/);assert.match(on,/data-weak="disarm"/);assert.match(on,/지금 전부 정리하고 끄기/);assert.match(on,/다음 점검 12\/11 09:00/);assert.match(on,/손절 \(\+20%\)/);
  assert.equal((on.match(/<li class="gate-weak-row">/g)||[]).length,9+1+1,'nine shorts, BTC, one closed');assert.doesNotMatch(on,/undefined|NaN|\[object/);
