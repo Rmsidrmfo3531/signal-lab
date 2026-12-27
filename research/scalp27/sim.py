@@ -1,9 +1,9 @@
 import numpy as np,os,json,ctypes as C,time
 W=os.environ['DATA'];NH=int(os.environ.get('NH',51840));H0=int(os.environ.get('H0',744));T0=1609459200;HERE=os.path.dirname(os.path.abspath(__file__))
 S=json.load(open(W+'/segs.json'));J=np.load(W+'/J.npy');NS=len(S);TOP=J.shape[1];NM=[a[0].rsplit('.',1)[0] for a in S]
-class P(C.Structure):_fields_=[(a,C.c_int) for a in 'N K off sides in_ out delay emode etime xmode xtime maxhold cool nadd top unit'.split()]+[(a,C.c_double) for a in 'elim xlim stop tp trA trD addat addw fee mfee slip gross thin thout eps gap'.split()]
+class P(C.Structure):_fields_=[(a,C.c_int) for a in 'N K off sides in_ out delay emode etime xmode xtime maxhold cool nadd top unit ref'.split()]+[(a,C.c_double) for a in 'elim xlim stop tp trA trD addat addw fee mfee slip gross thin thout eps gap'.split()]
 TR=np.dtype([(a,'i4') for a in('s','d','e5','x5','why','k','na')]+[('pad','i4')]+[(a,'f8') for a in('r','w','px','xp')])
-DEF=dict(N=12,K=4,off=0,sides=3,in_=24,out=45,delay=1,emode=0,etime=12,xmode=0,xtime=12,maxhold=0,cool=6,nadd=0,top=100,unit=0,elim=.5,xlim=.5,stop=.3,tp=0,trA=0,trD=0,addat=0,addw=1,fee=5,mfee=2,slip=1,gross=1,thin=-999,thout=-999,eps=1e-4,gap=.3)
+DEF=dict(N=12,K=4,off=0,sides=3,in_=24,out=45,delay=1,emode=0,etime=12,xmode=0,xtime=12,maxhold=0,cool=6,nadd=0,top=100,unit=0,ref=0,elim=.5,xlim=.5,stop=.3,tp=0,trA=0,trD=0,addat=0,addw=1,fee=5,mfee=2,slip=1,gross=1,thin=-999,thout=-999,eps=1e-4,gap=.3)
 L=C.CDLL(HERE+'/sm.so');_d=[np.load(f'{W}/d/{a[0]}.npy',mmap_mode='r') for a in S];_f=[]
 for (s,h0,h1),nm in zip(S,NM):
     x=np.zeros(h1-h0,np.float32)

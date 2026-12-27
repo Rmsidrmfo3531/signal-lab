@@ -1,8 +1,9 @@
 // Holds the best and the worst coins of a score, walking through 5m bars. An order given at the hour works from `delay` bars later.
+// ref: a waiting order's price counts from the price when it is sent (1), or from the close of the hour (0).
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-typedef struct{int N,K,off,sides,in,out,delay,emode,etime,xmode,xtime,maxhold,cool,nadd,top,unit;double elim,xlim,stop,tp,trA,trD,addat,addw,fee,mfee,slip,gross,thin,thout,eps,gap;}P;
+typedef struct{int N,K,off,sides,in,out,delay,emode,etime,xmode,xtime,maxhold,cool,nadd,top,unit,ref;double elim,xlim,stop,tp,trA,trD,addat,addw,fee,mfee,slip,gross,thin,thout,eps,gap;}P;
 typedef struct{int s,d,k,st,eb,eu,xb,xu,e5,na,why;double w,w0,px,p1,lim,xlim,atr,ec,fd,pk,hi,lo;}Pos;
 typedef struct{int s,d,e5,x5,why,k,na;double r,w,px,xp;}Tr;
 typedef struct{double v;int s,k,c;}It;
@@ -33,7 +34,7 @@ int sm(int nseg,const float**D,const int*B5,const int*L5,const float**FH,int H0,
   for(b=b0;b<b0+12;b++)for(int x=0;x<nq;x++){Pos*a=&q[x];int u=b-B5[a->s];
    if(u>=L5[a->s]){if(a->st==0){DROP(x);x--;continue;}double pr=BAR(a->s,L5[a->s]-1,3)*(1-a->d*.01);SHUT(x,pr,p->fee,'X');x--;continue;}
    double o=BAR(a->s,u,0),h=BAR(a->s,u,1),l=BAR(a->s,u,2),sp=sl(kk[a->s],p->slip);int d=a->d,fresh=0;
-   if(a->st==0){if(b<a->eb)continue;double pr=0,bp=0;
+   if(a->st==0){if(b<a->eb)continue;double pr=0,bp=0;if(p->ref&&b==a->eb)a->lim=o*(1-d*p->elim*a->atr);
     if(b>=a->eu){if(p->emode==2){DROP(x);x--;continue;}pr=o;bp=p->fee+sp;fresh=1;}
     else if(d>0?l<a->lim*(1-p->eps):h>a->lim*(1+p->eps)){pr=a->lim;bp=p->mfee;fresh=2;}
     if(!pr)continue;
@@ -44,7 +45,7 @@ int sm(int nseg,const float**D,const int*B5,const int*L5,const float**FH,int H0,
    if(p->stop>0){double X=a->px*(1-d*p->stop*un);if(d>0?l<=X:h>=X){double pr=d>0?fmin(X,o):fmax(X,o);pr+=p->gap*((d>0?l:h)-pr);SHUT(x,pr,p->fee+2*sp,'S');x--;continue;}}
    if(p->trA>0&&fresh==0&&d*(a->pk/a->px-1)>=p->trA*un){double X=a->pk*(1-d*p->trD*un);if(d>0?l<=X:h>=X){double pr=d>0?fmin(X,o):fmax(X,o);pr+=p->gap*((d>0?l:h)-pr);SHUT(x,pr,p->fee+2*sp,'T');x--;continue;}}
    if(p->tp>0&&fresh!=2){double X=a->px*(1+d*p->tp*un);if(d>0?h>X*(1+p->eps):l<X*(1-p->eps)){SHUT(x,X,p->mfee,'P');x--;continue;}}
-   if(a->st==2&&b>=a->xb){if(b>=a->xu){SHUT(x,o,p->fee+sp,a->why);x--;continue;}if(d>0?h>a->xlim*(1+p->eps):l<a->xlim*(1-p->eps)){SHUT(x,a->xlim,p->mfee,a->why);x--;continue;}}
+   if(a->st==2&&b>=a->xb){if(p->ref&&b==a->xb)a->xlim=o*(1+d*p->xlim*a->atr);if(b>=a->xu){SHUT(x,o,p->fee+sp,a->why);x--;continue;}if(d>0?h>a->xlim*(1+p->eps):l<a->xlim*(1-p->eps)){SHUT(x,a->xlim,p->mfee,a->why);x--;continue;}}
    a->pk=d>0?fmax(a->pk,h):fmin(a->pk,l);if(h>a->hi)a->hi=h;if(l<a->lo)a->lo=l;}
   double op=0,lo=0,gr=0,net=0;
   for(int x=0;x<nq;x++){Pos*a=&q[x];if(a->st==0)continue;int u=b0+11-B5[a->s];if(u>=L5[a->s])u=L5[a->s]-1;double c=BAR(a->s,u,3),v=-a->ec-a->fd,z=a->hi<0?c:(a->d>0?a->lo:a->hi);op+=v+a->d*(c/a->px-1)*a->w;lo+=v+a->d*(z/a->px-1)*a->w;gr+=a->w;net+=a->d*a->w;}
