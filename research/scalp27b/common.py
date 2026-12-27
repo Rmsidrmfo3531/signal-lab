@@ -4,13 +4,13 @@ from simx import *
 N_=json.load(open(W+'/names.json'));_X=np.load(W+'/X.npy',mmap_mode='r');ATR=np.array(_X[:,:,0]);ft=lambda n:np.array(_X[:,:,N_.index(n)])
 RULE=dict(K=1,N=12,in_=24,out=45,emode=2,elim=.5,etime=12,tp=.1,stop=.3,ref=1);TWICE=dict(slip=2,fee=10,mfee=4)
 Z=lambda p:(p-np.nanmean(p,1,keepdims=True))/(np.nanstd(p,1,keepdims=True)+1e-9)
-nm=np.array([a.split('.')[0] for a in NM]);out_=np.array([a in('XBR_USDT','XTI_USDT','RDDTON_USDT') for a in nm]+[False])
+nm=np.array([a.split('.')[0] for a in NM]);out_=np.array([a in('XBR_USDT','XTI_USDT','RDDTON_USDT','XAUG_USDT','ORCLX_USDT','VIX_USDT','GSTOCKBSC_USDT') for a in nm]+[False]) # the last four are not in the study's data, only in universe B
 def clean(z):z=np.array(z);z[out_[J]]=np.nan;return z
 def fit(p):
     # scores of an earlier run end where that data ended
     if len(p)==len(J):return p
     q=np.full((len(J),TOP),np.nan,np.float32);n=min(len(p),len(J));q[:n]=p[:n];return q
-def ld(n):return fit(np.load(f'{W}/p/{n}.npz')['p'])
+def ld(n):return fit(np.load(next(f for f in(f'{W}/p/{n}.npz',f'{W}/kept/{n}.npz') if os.path.exists(f)))['p'])
 def save(n,p):os.makedirs(W+'/p',exist_ok=True);np.savez_compressed(f'{W}/p/{n}.npz',p=np.round(p,7))
 def five(a,b,ys=(2025,2026)):
     # 2022-2024 from one file, the two later years from theirs

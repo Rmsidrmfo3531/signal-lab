@@ -1,5 +1,7 @@
-old q5s
-old q4b_22
-old q4b_25
-old q4b_26
-old q4c
+new q1 A full
+new q3 B full 2025
+new q3 B full 2026
+new q5m A roll 2025
+new q5m A roll 2026
+new q5m A name 2025
+new q5m A name 2026

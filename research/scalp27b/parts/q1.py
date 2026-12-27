@@ -12,7 +12,7 @@ a,b=D0-H0-61*24,D0-H0
 for k in('n','f','net'):
     try:
         x=ld(f'q{M0}_{k}')[a:b];y=ld(f'y2026_{k}')[a:b];m=np.isfinite(x)&np.isfinite(y);print('10~11월 점수가 지난번과 같은가',k,'상관',round(float(np.corrcoef(x[m],y[m])[0,1]),6),'칸',int(m.sum()),'한쪽에만 있는 칸',int((np.isfinite(x)!=np.isfinite(y)).sum()))
-    except FileNotFoundError:print('지난 점수 없음',k)
+    except StopIteration:print('지난 점수 없음',k)
 def dec(t,z,**k):
     R=runk(z,ATR,None,a=D0,b=D1,**{**RULE,**k});E=R['E'];T=R['T'];pk=np.maximum.accumulate(np.maximum(E,0));days=len(E)/24;w=T['r'][T['r']>0].sum();l=-T['r'][T['r']<=0].sum();op=R['X6'][-1];dy=np.diff(np.r_[0,E[23::24]])
     print(f"{t:28s} 수익 {100*E[-1]:+6.1f}% 낙폭 {100*(pk-E).max():5.1f}% (봉 안 {100*(pk-R['LO']).max():.1f}%) 매매 {len(T)/R['c']:.0f}건 승률 {100*(T['r']>0).mean():.0f}% 손익비 {w/max(l,1e-9):.2f} 건당 {1e4*T['r'].sum()/T['w'].sum():+.0f}bp 롱 {100*(op[0]-op[1]-op[2]):+.1f}% 숏 {100*(op[3]-op[4]-op[5]):+.1f}% 이익 난 날 {(dy>0).sum()}/{len(dy)} 평균 금액 {R['G'].mean():.2f}배")
