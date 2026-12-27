@@ -1,7 +1,9 @@
 name: Research - scalp study, second look
 
 # Research only, on the branch the user approved on 2026-12-27 21:55: measures the finished study again for the questions of an independent
-# reader (2026-12-28). Public exchange archives and Gate.io's public contract list. No keys, no orders, no server, nothing on main.
+# reader (2026-12-28). Public exchange archives and Gate.io's public contract and funding lists. No keys, no orders, no server, nothing on main.
+# make.txt: "bars" and "bin" build the data with December in it. now.txt: one part a line, "old PART" on the data of the study as it was kept,
+# "new PART UNIVERSE TWINS" on the new data of the run named in src.txt.
 on:
   push:
     branches: ['research/scalp-best-1227']
@@ -11,11 +13,30 @@ permissions:
   actions: read
 env:
   DATA: /home/runner/data
+  SRC: /home/runner/src
 jobs:
-  probe:
-    if: true
+  plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 5
+    outputs:
+      old: ${{ steps.l.outputs.old }}
+      new: ${{ steps.l.outputs.new }}
+      make: ${{ steps.l.outputs.make }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: l
+        working-directory: research/scalp27b
+        run: |
+          echo "old=$(grep '^old ' now.txt | cut -d' ' -f2- | jq -R -s -c 'split("\n")|map(select(length>0))')" >> "$GITHUB_OUTPUT"
+          echo "new=$(grep '^new ' now.txt | cut -d' ' -f2- | jq -R -s -c 'split("\n")|map(select(length>0))')" >> "$GITHUB_OUTPUT"
+          echo "make=$(tr '\n' ' ' < make.txt)" >> "$GITHUB_OUTPUT"
+  bars:
+    needs: plan
+    if: contains(needs.plan.outputs.make, 'bars')
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,11 +44,90 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install -q requests
-      - working-directory: research/scalp27b
+      - run: pip install -q numpy pandas requests
+      - run: mkdir -p $DATA && python3 -u research/scalp27b/bars2.py && du -sh $DATA/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bars
+          path: /home/runner/data
+          compression-level: 1
+          retention-days: 7
+  bin:
+    needs: [plan, bars]
+    if: contains(needs.plan.outputs.make, 'bin') && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -q numpy pandas requests aiohttp
+      - name: The coins to look for
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 -u probe.py
-          gh api "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" --jq '.actions_caches[]|[.key,.ref,.size_in_bytes,.last_accessed_at]|@tsv'
-          df -h / /mnt; free -g; nproc
+          RUN=$GITHUB_RUN_ID; if [ "${{ needs.bars.result }}" != "success" ]; then RUN=$(cat research/scalp27b/src.txt | head -1); fi
+          gh run download $RUN -R "$GITHUB_REPOSITORY" -n bars -D /home/runner/bars && ls /home/runner/bars && cp /home/runner/bars/sets.json /home/runner/sets.json && rm -rf /home/runner/bars
+      - run: mkdir -p $DATA && python3 -u research/scalp27b/bin2.py /home/runner/sets.json && du -sh $DATA/sym
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sym
+          path: /home/runner/data/sym
+          compression-level: 0
+          retention-days: 7
+  old:
+    needs: plan
+    if: needs.plan.outputs.old != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        part: ${{ fromJSON(needs.plan.outputs.old) }}
+    name: ${{ matrix.part }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -q numpy pandas bottleneck lightgbm scipy requests aiohttp
+      - uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/data
+          key: scalp27-feat2-${{ hashFiles('research/scalp27/hour.py', 'research/scalp27/feat.py') }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/data/b
+          key: scalp27-flow-${{ hashFiles('research/scalp27/flow.py') }}
+          fail-on-cache-miss: true
+      - name: Scores of the study
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p $DATA/p
+          while read run name dir; do [ -z "$run" ] || gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$name" -D "$DATA/${dir:-p}"; done < research/scalp27b/need.txt
+          ls $DATA/p | wc -l; touch $DATA/started
+      - name: Study
+        env:
+          NH: '51840'
+        run: |
+          (cd research/scalp27 && gcc -O3 -march=native -shared -fPIC -o sm.so sm.c -lm); cd research/scalp27b && gcc -O3 -march=native -shared -fPIC -o smx.so smx.c -lm
+          export PYTHONPATH=$PWD:$PWD/../scalp27; if grep -q "NEEDS_FLOW" parts/${{ matrix.part }}.py; then (cd ../scalp27 && python3 feat2.py); fi
+          python3 -u parts/${{ matrix.part }}.py
+      - name: New scores
+        if: always()
+        run: mkdir -p /home/runner/out && find $DATA/p $DATA/out -type f -newer $DATA/started -exec cp {} /home/runner/out/ \; ; ls -la /home/runner/out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.part }}
+          path: /home/runner/out
+          if-no-files-found: ignore
+          retention-days: 7
