@@ -488,9 +488,14 @@ export function annualSummary(data) {
     const get=(phase,test)=>index.get([phase,test,key].join('/'));
     const base=get('base','standard'), minute=get('minute','m1');
     if (!base || !minute) continue;
-    const compact = r=>fields(r,['n','wr','net','mdd','pf','worst','noBest5']);
+    // A carried remainder can change how long a slot is occupied. It has
+    // its own fills and losses, so never borrow the target-only trade count.
+    const compact = r => r ? fields(r,['n','wins','profit','loss','wr','net','mdd','pf','worst','noBest5']) : null;
+    const trails = ARMS[id].partial < 100;
     rows.push({id,base:compact(base),minute:compact(minute),same:get('minute','same5')?.net,
-      extra:get('minute','m1Extra')?.net,late:get('minute','m1Late')?.net});
+      extra:get('minute','m1Extra')?.net,late:get('minute','m1Late')?.net, trails,
+      trail5:trails ? compact(get('base','runner')) : null,
+      trail1:trails ? compact(get('minute','m1Runner')) : null});
   }
   if (!rows.length) return null;
   return {from:data.window.from, to:data.window.to, input:data.coverage?.base?.signals,

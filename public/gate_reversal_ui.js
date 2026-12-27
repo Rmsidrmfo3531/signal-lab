@@ -44,17 +44,58 @@ function indicatorView(books,fmt,cash) {
   </details>`;
 }
 
+// Flat exits stay in the denominator, exactly like the displayed win rate.
+// No break-even estimate before we have observed both a profit and a loss.
+export function payoffStats({n, wins, profit, loss}) {
+  if (!Number.isSafeInteger(n) || !Number.isSafeInteger(wins) || wins<=0 || wins>=n ||
+      !Number.isFinite(profit) || !Number.isFinite(loss) || profit<=0 || loss<=0) return null;
+  const up=profit/wins, down=loss/(n-wins);
+  const threshold=100*down/(up+down);
+  return {up, down, threshold, room:100*wins/n-threshold, multiple:down/up};
+}
+
+function payoffView(list, {n,pct,table}, cash) {
+  const rows=list.filter(([,b])=>b.trades>0).map(([id,b])=>{
+    const x=payoffStats({n:b.trades,wins:b.wins,profit:b.profit,loss:b.loss});
+    return [name(id),n(b.trades),pct(b.wr),pct(x?.threshold),delta(x?.room,'%p'),
+      x?cash(x.up):'—',x?cash(-x.down):'—',x?x.multiple.toFixed(1)+'회':'—',
+      b.losses>0 && b.worst<0?cash(b.net+b.worst):'—'];
+  });
+  return `<details class="paper-settings-fold" data-gs="rev-payoff">
+   <summary>승률과 손익분기점 · 최악 손실이 한 번 더 난다면</summary>
+   <p>종료 거래만 사용합니다. 여유는 승률에서 손익분기 승률을 뺀 값입니다. 이익과 손실이 모두 관측돼야 계산하며, 보합은 비수익 거래에 포함합니다.</p>
+   ${table(['전략','종료','승률','손익분기 승률','여유','평균 이익','평균 비수익','손실 만회¹','최악 1건 추가²'],rows,'종료 거래를 기다리고 있습니다.')}
+   <p>¹ 평균 비수익액을 메우는 데 필요한 평균 이익 횟수입니다. ² 종료 순손익에 가장 큰 손실 한 건을 다시 더한 가정입니다. 손실 기록이 없으면 표시하지 않습니다.</p>
+  </details>`;
+}
+
 function historyView(a,{n,table,pct}) {
   if (!a?.rows?.length) return '';
-  const rate=x=>delta(x,'%');
+  const rate=x=>Number.isFinite(x) && x!==0 && Math.abs(x)<.005
+    ? (x<0?'−':'+')+Math.abs(x).toPrecision(2)+'%' : delta(x,'%');
   const rows=a.rows.map(r=>[name(r.id),n(r.base.n),rate(r.base.net),rate(r.same),n(r.minute.n),
-    rate(r.minute.net),pct(r.minute.wr),rate(r.minute.mdd),rate(r.extra),rate(r.minute.noBest5)]);
+    rate(r.minute.net),pct(r.minute.wr),rate(r.minute.mdd),rate(r.extra),rate(r.late),rate(r.minute.noBest5)]);
+  const exits=a.rows.filter(r=>r.trails && (r.trail5 || r.trail1)).map(r=>[
+    name(r.id),rate(r.base.net),rate(r.trail5?.net),n(r.trail5?.n),rate(r.minute.net),
+    rate(r.trail1?.net),n(r.trail1?.n),rate(r.trail1?.mdd)]);
+  const risk=a.rows.map(r=>{
+    const z=r.minute, x=payoffStats(z);
+    return [name(r.id),n(z.n),pct(z.wr),pct(x?.threshold),delta(x?.room,'%p'),rate(z.worst),
+      Number.isFinite(z.net) && Number.isFinite(z.worst) && z.worst<0?rate(z.net+z.worst):'—'];
+  });
   return `<details class="paper-settings-fold" data-gs="rev-history">
    <summary>365일 백테스트 · 5분봉과 1분봉</summary>
    <p>${atDate(a.from)} ~ ${atDate(a.to-1)} KST · 전월 거래대금 상위 120종목 · 고정 원금 기준입니다.
-    1분봉이 완성된 신호는 ${n(a.eligible)}건 중 ${n(a.minute)}건입니다. 동일 표본 5분봉과 1분봉을 비교하세요.</p>
-   ${table(['전략','5분 종료','5분 수익률','동일 표본 5분','1분 종료','1분 수익률','1분 승률','1분 최대 낙폭','비용 +10bp','상위 5일 제외'],rows,'')}
-   <p>오른쪽 두 열은 1분봉 기준입니다. 추가 비용은 각 체결대금의 0.1%이고, 상위 5일 제외는 수익이 가장 큰 5일을 차감한 값입니다. 과거 모의 결과는 새 가상 장부의 손익과 별도로 계산했습니다.</p>
+    전체 신호 ${n(a.input)}건 중 1분봉 요청 ${n(a.eligible)}건, 자료 완성 ${n(a.minute)}건입니다. 봉 간격의 영향은 동일 표본 5분봉과 1분봉에서 비교하세요.</p>
+   <p>아래 기본 계산은 부분 익절 후 잔량을 목표가에서 시장가 비용을 빼고 정리합니다. 실시간 가상 장부는 잔량을 추적합니다. 전량 익절형은 잔량이 없습니다.</p>
+   ${table(['전략','5분 종료','5분 수익률','동일 표본 5분','1분 종료','1분 수익률','1분 승률','1분 최대 낙폭','비용 +10bp','1분 지연','상위 5일 제외'],rows,'')}
+   <p>마지막 세 가지는 1분봉에서 따로 계산했습니다. 체결마다 0.1% 추가 비용, 진입 1분 지연, 수익 상위 5일 제외의 영향입니다.</p>
+   ${exits.length?`<h4>부분 익절 후 잔량을 추적하면</h4>
+    <p>20% 익절 후 남은 수량에 0.3% 추적 청산을 적용합니다. 마감가로 추적선을 갱신하므로 실시간 시세와 차이가 있습니다. 보유 시간이 바뀌면 다음 진입과 종료 건수도 달라질 수 있습니다.</p>
+    ${table(['전략','5분 기본','5분 추적','5분 추적 종료','1분 기본','1분 추적','1분 추적 종료','1분 추적 낙폭'],exits,'')}`:''}
+   <h4>1분봉 기본 계산 · 손실 민감도</h4>
+   <p>최악 1건 추가는 같은 규모의 손실을 한 번 더 가정한 누적 수익률입니다. 과거 모의 결과와 새 가상 장부의 손익은 별도입니다.</p>
+   ${table(['전략','종료','승률','손익분기 승률','여유','최악 1건','최악 1건 추가'],risk,'')}
   </details>`;
 }
 
@@ -127,6 +168,7 @@ export function renderReversal(data,fmt) {
    </section>
    ${held.length?`<section class="gr-result"><h4>현재 보유</h4>${table(['전략','종목','방향','단계','평단','표시가격','평가손익','다음 추매','보유 기한 KST'],held,'')}</section>`:''}
    ${waiting.length?`<section class="gr-result"><h4>첫 지정가 대기</h4>${table(['전략','종목','방향','가격','만료 KST'],waiting,'')}</section>`:''}
+   ${payoffView(list,fmt,cash)}
    <details class="paper-settings-fold" data-gs="rev-match"><summary>현행형 대비 차이 · 공통 거래와 놓친 거래</summary>
     <p>모든 장부에서 종료 또는 만료된 신호끼리 비교합니다. 미결 신호는 ${n(s.unresolved)}건입니다. 마지막 열은 공통 거래의 차액에 후보만 진입한 손익을 더하고 현행형만 진입한 손익을 뺀 값입니다.</p>
     ${table(['전략','공통 건수','공통 손익 차이','후보만','후보 손익','현행만','현행 손익','전체 차이'],paired,'')}
