@@ -10,7 +10,7 @@ import {deflateRawSync,gunzipSync} from 'node:zlib';
 import {SCORE_BAR as B,SCORE_BOOKS,SCORE_DAY as D,SCORE_HOUR as H,SCORE_MIN as M,SCORE_RULES as R,scoreBookPrice,scoreBtc,scoreCost,scoreEvent,scoreFeatures,scoreInterval,scoreMarket,scoreModel,scoreOrder,scorePick,scoreSize,scoreStats,scoreTrade} from '../gate_score.mjs';
 import {GateScoreFeed,binanceNames,patientBinance,sameCoin} from '../gate_score_feed.mjs';
 import {GateScorePaper,SCORE_PAPER_FILE} from '../gate_score_paper.mjs';
-import {archiveRows,compareSeen,seenVerdict,unzipOne} from '../research/score_live_check.mjs';
+import {archiveRows,compareSeen,mergeSeen,seenVerdict,unzipOne} from '../research/score_live_check.mjs';
 import {PublicReadBudget} from '../public_read_budget.mjs';
 import {scorePaperHTML} from '../public/gate_score_ui.js';
 const root=path.resolve(import.meta.dirname,'..'),RAW=JSON.parse(fs.readFileSync(path.join(root,'models/gate_score_4h.json'))),model=scoreModel(RAW);
@@ -205,16 +205,16 @@ test('days without the server: the trade ends as it did then, and what is not kn
 test('two looks: at 60 trades only the prices and the data, from 300 the profit and only when it is clear; each said until it has gone out',async()=>{
  let ok=false;const said=[],b=rig({scores:{AAAUSDT:0},notify:t=>{said.push(t);return ok}}),p=b.p;await p.tick();
  const t=(i,net)=>({id:'x'+i,book:'main',symbol:'AAAUSDT',direction:'LONG',usd:100,at:AT-(i%40)*D,slipPct:.1,driftPct:.3,trade:{status:'CLOSED',reason:'TP',net,exitAt:AT-(i%40)*D,entryAt:AT}}),next=async()=>{b.clock.t+=B;await p.tick();await new Promise(r=>setImmediate(r))},fill=(n,f)=>{for(let i=p.state.trades.length;i<n;i++)p.state.trades.push(t(i,f(i)))};
- fill(59,()=>.05);await next();assert.equal(said.length,0);p.state.fills={main:{tries:80,thin:20,slips:[...Array(60).fill(.1),...Array(20).fill(null)]}};
- fill(60,()=>.05);await next();ok=true;await next();await next();assert.equal(said.length,2);assert.match(said[0],/60건 1차 점검[\s\S]*탈락 25\.0%[\s\S]*한도를 넘은 것: 호가 부족 탈락[\s\S]*수익은 아직/);assert.doesNotMatch(said[0],/실계좌|승률/);assert.equal(p.state.review,undefined);
+ fill(59,()=>.05);await next();assert.equal(said.length,0);p.state.fills={main:{tries:80,thin:20,slips:[...Array(60).fill(.1),...Array(20).fill(null)]}};Object.assign(p.state.totals,{looked:9000,failed:900,scored:100,binance:80,late:2,events:100});
+ fill(60,()=>.05);await next();ok=true;await next();await next();assert.equal(said.length,2);assert.match(said[0],/60건 1차 점검[\s\S]*탈락 25\.0%[\s\S]*한도를 벗어난 것: 호가 부족 탈락, 캔들 읽기 실패\n[\s\S]*수익은 아직/);assert.doesNotMatch(said[0],/실계좌|승률/);assert.equal(p.state.review,undefined);
  // 300 trades that go up and down with their days: not clear, asked again at 600; then clear.
  fill(300,i=>i%40<20?.1:-.09);p.state.trades=p.state.trades.map((x,i)=>t(i,i%40<20?.1:-.09));await next();assert.equal(p.state.review.verdict,'OPEN');assert.match(said.at(-1),/300건 수익 점검[\s\S]*알 수 없습니다. 600건/);
  await next();assert.equal(said.length,3);fill(600,i=>i%40<20?.1:-.09);await next();assert.equal(p.state.review.step,600);assert.equal(p.state.review.verdict,'OPEN');
  fill(900,i=>i%2?.05:.03);p.state.trades=p.state.trades.map((x,i)=>t(i,i%2?.05:.03));await next();assert.equal(p.state.review.verdict,'GOOD');assert.equal(said.length,5);fill(1300,()=>-.05);await next();assert.equal(said.length,5);assert.equal(p.state.review.step,900);
 });
-test('the 90 % interval counts days, not trades',()=>{
+test('the range of chance counts days, not trades',()=>{
  const t=(d,net)=>({at:AT+d*D,trade:{net}}),same=Array.from({length:200},(_,i)=>t(i%20,(i%20)%2?.03:-.01)),lone=Array.from({length:200},(_,i)=>t(i,i%2?.03:-.01)),a=scoreInterval(same),b=scoreInterval(lone);
- near(a.avg,1);assert.ok(a.high-a.low>2.9*(b.high-b.low));near((b.high-b.low)/2,1.645*2/Math.sqrt(199),1e-9);assert.equal(scoreInterval(same.filter(x=>x.at<AT+5*D)).low,null);assert.equal(scoreInterval([]).avg,null);
+ near(a.avg,1);assert.ok(a.high-a.low>2.9*(b.high-b.low));near((b.high-b.low)/2,2.6*2/Math.sqrt(199),1e-9);assert.equal(scoreInterval(same.filter(x=>x.at<AT+5*D)).low,null);assert.equal(scoreInterval([]).avg,null);
 });
 test('the figures of a book',()=>{
  const t=(net,exitAt,o={})=>({id:String(exitAt),symbol:'A',direction:'LONG',usd:1000,slipPct:.1,trade:{status:'CLOSED',reason:'TP',net,exitAt},...o}),s=scoreStats([t(.05,AT),t(-.08,AT+D),t(.01,AT+2*D,{direction:'SHORT'}),{id:'o',symbol:'B',direction:'SHORT',usd:500,slipPct:.3,trade:{status:'OPEN',net:.02}}],10_000);
@@ -232,6 +232,7 @@ test('live against the archive: the same row fits, a row of another time is noti
  const day=archiveRows([head,...Array.from({length:200},(_,i)=>new Date(t0+i*B+2000).toISOString().slice(0,19).replace('T',' ')+',AUSDT,'+v(i).join(',')+',1')].join('\n')),seen=k=>Array.from({length:60},(_,i)=>['AUSDT',t0+(3*i+3)*B,0,...v(3*i+3+k)]),get=(n,d)=>d==='2026-12-24'?day:null;
  const good=compareSeen(seen(0),get);assert.equal(good.rows,60);assert.equal(seenVerdict(good),'같음');const bad=compareSeen(seen(1),get);assert.match(seenVerdict(bad),/다름/);assert.equal(bad.fields[0].offsets.find(o=>o.minutes===5).same,60);
  assert.match(seenVerdict(compareSeen(seen(0).slice(0,9),get)),/부족/);assert.equal(compareSeen([['B',t0,0,1,1,1,1,1]],()=>null).missing,1);
+ assert.deepEqual(mergeSeen([[['A',1,0,null],['B',1,0,2]],[['A',1,5,3],['B',1,9,7]]]),[['A',1,5,3],['B',1,0,2]]);
  const body=deflateRawSync('hello'),local=Buffer.alloc(31),central=Buffer.alloc(47),end=Buffer.alloc(22);local.writeUInt16LE(1,26);central.writeUInt16LE(8,10);central.writeUInt32LE(body.length,20);central.writeUInt32LE(0,42);end.writeUInt32LE(0x06054b50,0);end.writeUInt32LE(31+body.length,16);
  assert.equal(unzipOne(Buffer.concat([local,body,central,end])).toString(),'hello');assert.throws(()=>unzipOne(Buffer.from('x')),/ZIP_INVALID/);assert.throws(()=>archiveRows('a,b\n1,2'),/ARCHIVE_SCHEMA/);
 });

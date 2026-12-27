@@ -208,14 +208,15 @@ export function scoreTrade({rows,funding=[],entryAt,at=entryAt,entry,direction,t
  return {status:reason?'CLOSED':'OPEN',reason,mark:price,exit:reason?exit:null,exitAt,target,stop:out,endAt:end,move,funding:-d*paid,cost,net:move-d*paid-cost,worst};
 }
 /**
- * The mean result of closed trades in per cent and its 90 % interval. Trades of one day go up and down together, so the day and not the trade is the unit
- * of chance. {avg, low, high}; low and high are null with fewer than ten days.
+ * The mean result of closed trades in per cent and how far chance alone may have moved it: 2.6 standard errors either way. Trades of one day go up and down
+ * together, so the day and not the trade is the unit. 2.6 and not 1.645: neighbouring days are alike as well and the profit is looked at three times. With it a
+ * book that earns nothing passes 4 to 7 times in a hundred, with 1.645 16 to 21 times (scripts/neon5.py of the study). {avg, low, high}; low and high are null with fewer than ten days.
  */
 export function scoreInterval(trades){
  const days=new Map(),n=trades.length;if(!n)return {avg:null,low:null,high:null};
  let sum=0;for(const t of trades){const x=100*t.trade.net,d=kstDay(t.at??t.trade.exitAt),e=days.get(d)??[0,0];e[0]+=x;e[1]++;days.set(d,e);sum+=x}
  const avg=sum/n,m=days.size;if(m<10)return {avg,low:null,high:null};
- let v=0;for(const [s,k] of days.values())v+=(s-k*avg)**2;const w=1.645*Math.sqrt(v*m/(m-1))/n;return {avg,low:avg-w,high:avg+w};
+ let v=0;for(const [s,k] of days.values())v+=(s-k*avg)**2;const w=2.6*Math.sqrt(v*m/(m-1))/n;return {avg,low:avg-w,high:avg+w};
 }
 const kstDay=t=>new Date(t+9*SCORE_HOUR).toISOString().slice(0,10);
 /** Trades -> the figures of the page and the report. capital: USD, never compounded. */

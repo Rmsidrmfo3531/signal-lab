@@ -3,7 +3,9 @@
 // in the hourly report under gateScore.paper.seen); this holds each against the archive's row of that time and of the rows five and ten minutes around it. If
 // another row fits better than the one at 0, the times mean something else than the study took them to.
 //
-//   node research/score_live_check.mjs <report.json> [2026-12-28]        public files only, no key. The archive of a day is out one or two days later.
+//   node research/score_live_check.mjs 2026-12-28 <report.json> [<report.json> ...]
+//
+// Give it that day's hourly reports: one holds about half a day. Public files only, no key. The archive of a day is out one or two days later.
 import fs from 'node:fs';
 import {inflateRawSync} from 'node:zlib';
 import {pathToFileURL} from 'node:url';
@@ -22,6 +24,8 @@ export function archiveRows(csv){
  // Some rows are stamped some seconds late: they belong to the five minutes they are in.
  return new Map(lines.map(l=>[Math.floor(Date.parse(l[0].replace(' ','T')+'Z')/(5*MIN))*5*MIN,at.map(i=>l[i]===''?NaN:Number(l[i]))]));
 }
+/** The rows of several reports, each coin and quarter once; one without gaps before one with. */
+export function mergeSeen(lists){const m=new Map();for(const x of lists.flat()){const k=x[0]+'|'+x[1],y=m.get(k);if(!y||(y.includes(null)&&!x.includes(null)))m.set(k,x)}return [...m.values()]}
 /** seen: [name, slot, readAt, oi, usd, topAccounts, topPositions, accounts]; archive(name, day): Map or null. -> per field and offset {n, same, median}. */
 export function compareSeen(seen,archive,offsets=[-10,-5,0,5,10]){
  const out=SCORE_FIELDS.map(([label])=>({label,offsets:offsets.map(minutes=>({minutes,off:[]}))}));let rows=0,missing=0,empty=0;
@@ -35,8 +39,8 @@ export function compareSeen(seen,archive,offsets=[-10,-5,0,5,10]){
 export const seenVerdict=r=>r.rows<50?'자료 부족 (50건 미만)':r.fields.every(f=>{const z=f.offsets.find(o=>o.minutes===0);return z.n>=.9*r.rows&&z.same>=.98*z.n&&f.offsets.every(o=>o===z||!o.n||o.same/o.n<z.same/z.n)})?'같음':'다름: 표를 볼 것';
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
- const [file,day]=process.argv.slice(2);if(!file)throw Error('node research/score_live_check.mjs <report.json> [YYYY-MM-DD]');
- const r=JSON.parse(fs.readFileSync(file,'utf8')),all=(r.gateScore??r).paper?.seen??[],seen=all.filter(x=>!day||new Date(x[1]).toISOString().startsWith(day)),days=new Map();
+ const [day,...files]=process.argv.slice(2);if(!/^\d{4}-\d\d-\d\d$/.test(day??'')||!files.length)throw Error('node research/score_live_check.mjs YYYY-MM-DD <report.json> ...');
+ const seen=mergeSeen(files.map(f=>{const r=JSON.parse(fs.readFileSync(f,'utf8'));return (r.gateScore??r).paper?.seen??[]})).filter(x=>new Date(x[1]).toISOString().startsWith(day)),days=new Map();
  const need=new Set(seen.flatMap(([name,slot])=>[-10,0,10].map(m=>name+'|'+new Date(slot+m*MIN).toISOString().slice(0,10))));
  for(const k of need){const [name,d]=k.split('|');if(!/^[A-Z0-9]+$/.test(name))continue;
   try{const x=await fetch(`${BASE}/${name}/${name}-metrics-${d}.zip`,{signal:AbortSignal.timeout(20_000)});if(x.ok)days.set(k,archiveRows(unzipOne(Buffer.from(await x.arrayBuffer())).toString()))}catch(e){console.warn(k,e.message)}}

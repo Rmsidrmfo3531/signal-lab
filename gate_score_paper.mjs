@@ -15,10 +15,11 @@ export const SCORE_PAPER_FILE='gate-score-paper.json';
 /** About ₩9M, as the other ledgers of the Gate page. */
 export const SCORE_PAPER_CAPITAL_USD=6751.34;
 /** Two looks at the main book, written down on 2026-12-26 and 27 before its first trade. SCORE_CHECK: after `trades` closed trades, whether prices and data
- * are what the study took them to be: the entries against the middle of the book, the share left out as too thin, the coins that could not be read, and
- * Binance's newest quarter that was not out yet, in per cent. It says nothing about profit: at 60 trades one that earns nothing passes nearly every other time. */
-export const SCORE_CHECK=Object.freeze({trades:60,slipPct:.2,thinPct:15,unreadPct:10,latePct:10});
-/** SCORE_REVIEW: the profit, after each of these numbers of closed trades until it is clear: the whole 90 % interval of a trade's mean above or below zero.
+ * are what the study took them to be: the entries against the middle of the book, the share left out as too thin, the spikes, coins and candles
+ * that could not be read, Binance's newest quarter that was not out yet, and how many of the scored coins had Binance's figures at all (three in four in the
+ * study), in per cent. It says nothing about profit: at 60 trades one that earns nothing passes nearly every other time. */
+export const SCORE_CHECK=Object.freeze({trades:60,slipPct:.2,thinPct:15,unreadPct:10,coinPct:5,missedPct:10,latePct:10,binancePct:50});
+/** SCORE_REVIEW: the profit, after each of these numbers of closed trades until it is clear: the whole range of scoreInterval above or below zero.
  * Not clear after the last: no real money. */
 export const SCORE_REVIEW=Object.freeze({trades:Object.freeze([300,600,900])});
 /** An entry this much worse than the middle of the book is left out: the book is too thin for the size. In per cent. */
@@ -65,7 +66,9 @@ export class GateScorePaper{
   return did;
  }
  /** Binance's figures as they were read, the last SEEN of them, a coin once a quarter. */
- #seen(row){const l=this.state.seen??=[];if(!row||l.some(x=>x[0]===row[0]&&x[1]===row[1]))return;l.push(row);if(l.length>SEEN)l.splice(0,l.length-SEEN)}
+ #seen(row){const l=this.state.seen??=[];if(!row)return;
+  // A later read of the quarter that has what the first had not yet takes its place.
+  const i=l.findIndex(x=>x[0]===row[0]&&x[1]===row[1]);if(i>=0){if(l[i].includes(null)&&!row.includes(null))l[i]=row;return}l.push(row);if(l.length>SEEN)l.splice(0,l.length-SEEN)}
  #busy(){try{return Boolean(this.busy())}catch{return false}}
  async #scan(at){
   const s=this.state,scan={at,looked:0,cached:0,events:0,scored:0,taken:0,failed:0,binance:0,late:0};
@@ -86,7 +89,7 @@ export class GateScorePaper{
    });
    s.pending=signals.length?{at,signals:signals.filter(x=>SCORE_BOOKS.some(b=>x.edge>b.edge))}:null;if(!s.pending?.signals.length)s.pending=null;s.error=null;
   }catch(e){s.error=scan.why=code(e);this.log('[GATE_SCORE] scan',s.error)}
-  scan.ms=this.now()-at;const t=s.totals;t.candles++;t.events+=scan.events;t.scored+=scan.scored;for(const k of ['unread','binance','late'])t[k]=(t[k]??0)+(scan[k]??0);s.scans.push(scan);s.scans=s.scans.slice(-SCANS);
+  scan.ms=this.now()-at;const t=s.totals;t.candles++;t.events+=scan.events;t.scored+=scan.scored;for(const k of ['unread','binance','late','failed','looked'])t[k]=(t[k]??0)+(scan[k]??0);s.scans.push(scan);s.scans=s.scans.slice(-SCANS);
  }
  async #enter(at,signals){
   const s=this.state,books=new Map();let taken=0;
@@ -159,21 +162,22 @@ export class GateScorePaper{
  }
  #check(){
   const t=this.state.totals,x=this.#fills('main'),share=(a,b)=>b>0?100*a/b:null;
-  return {slipPct:scoreStats(this.state.trades.filter(t=>t.book==='main'),1).slipPct,...x,unreadPct:share(t.unread??0,t.events),latePct:share(t.late??0,t.binance??0)};
+  return {slipPct:scoreStats(this.state.trades.filter(t=>t.book==='main'),1).slipPct,...x,unreadPct:share(t.unread??0,t.events),coinPct:share(t.failed??0,(t.failed??0)+(t.looked??0)),missedPct:share(t.missed,t.candles+t.missed),latePct:share(t.late??0,t.binance??0),binancePct:share(t.binance??0,t.scored)};
  }
  /** Both looks. Each is said until it has gone out (notify answers true), for three days at most. */
  #review(){
   const s=this.state,n=(v,d)=>(v>0?'+':v<0?'−':'')+Math.abs(v).toFixed(d),p=(v,d=1)=>Number.isFinite(v)?v.toFixed(d)+'%':'없음',list=s.trades.filter(t=>t.book==='main'),closed=list.filter(t=>t.trade.status==='CLOSED').length+(s.before?.main?.trades??0);
   if(!s.check&&closed>=SCORE_CHECK.trades){
-   const c=this.#check(),over=['slipPct','thinPct','unreadPct','latePct'].filter(k=>c[k]>SCORE_CHECK[k]);s.check={at:this.now(),trades:closed,...c,over};
-   const name={slipPct:'진입 미끄러짐',thinPct:'호가 부족 탈락',unreadPct:'자료 못 읽음',latePct:'Binance 자료 지연'};
-   s.check.text=`📋 [점수 단타 · 가상] ${closed}건 1차 점검 (체결과 자료만, 실제 주문 아님)\n진입 미끄러짐 평균 ${p(c.slipPct,2)} · 탈락 포함 가운데 값 ${p(c.medianSlipPct,2)}\n호가 부족 탈락 ${p(c.thinPct)} · 자료 못 읽음 ${p(c.unreadPct)} · Binance 자료 지연 ${p(c.latePct)}\n${over.length?'정한 한도를 넘은 것: '+over.map(k=>name[k]).join(', '):'모두 정한 한도 안'}\n수익은 아직 판단하지 않습니다. ${SCORE_REVIEW.trades[0]}건부터 봅니다`;
+   // What could not be measured is not within its limit either.
+   const c=this.#check(),over=['slipPct','thinPct','unreadPct','coinPct','missedPct','latePct','binancePct'].filter(k=>!Number.isFinite(c[k])||(k==='binancePct'?c[k]<SCORE_CHECK[k]:c[k]>SCORE_CHECK[k]));s.check={at:this.now(),trades:closed,...c,over};
+   const name={slipPct:'진입 미끄러짐',thinPct:'호가 부족 탈락',unreadPct:'급변 채점 실패',coinPct:'캔들 읽기 실패',missedPct:'놓친 봉',latePct:'Binance 자료 지연',binancePct:'Binance 자료 비율'};
+   s.check.text=`📋 [점수 단타 · 가상] ${closed}건 1차 점검 (체결과 자료만, 실제 주문 아님)\n진입 미끄러짐 평균 ${p(c.slipPct,2)} · 탈락 포함 가운데 값 ${p(c.medianSlipPct,2)}\n호가 부족 탈락 ${p(c.thinPct)} · 급변 채점 실패 ${p(c.unreadPct)} · 캔들 읽기 실패 ${p(c.coinPct)} · 놓친 봉 ${p(c.missedPct)}\nBinance 자료가 있던 코인 ${p(c.binancePct,0)} · 그중 지연 ${p(c.latePct)}\n${over.length?'정한 한도를 벗어난 것: '+over.map(k=>name[k]).join(', '):'모두 정한 한도 안'}\n수익은 아직 판단하지 않습니다. ${SCORE_REVIEW.trades[0]}건부터 봅니다`;
   }
   const next=SCORE_REVIEW.trades.find(k=>k>(s.review?.step??0));
   if(next&&closed>=next&&(!s.review||s.review.verdict==='OPEN')){
    const x=scoreStats(list,s.capitalUSD),verdict=x.avgLowPct>0?'GOOD':x.avgHighPct<0?'BAD':'OPEN',last=next===SCORE_REVIEW.trades.at(-1);
    s.review={at:this.now(),step:next,trades:closed,verdict,last,winPct:x.winPct,avgPct:x.avgPct,lowPct:x.avgLowPct,highPct:x.avgHighPct,netPct:x.netPct,slipPct:x.slipPct};
-   s.review.text=`📋 [점수 단타 · 가상] ${closed}건 수익 점검 (실제 주문 아님)\n승률 ${x.winPct.toFixed(0)}% · 한 건 평균 ${n(x.avgPct,2)}% (90% 범위 ${x.avgLowPct===null?'아직 없음':n(x.avgLowPct,2)+'~'+n(x.avgHighPct,2)+'%'}) · 합 원금의 ${n(x.netPct,1)}%\n${verdict==='GOOD'?'우연으로 보기 어려운 이익입니다. 실계좌에 작은 크기로 넣을지 정할 때입니다':verdict==='BAD'?'손실로 보입니다. 실계좌에는 넣지 않는 것이 맞습니다':last?'끝까지 이익인지 우연인지 가려지지 않았습니다. 실계좌에는 넣지 않는 것이 맞습니다':'아직 이익인지 우연인지 알 수 없습니다. '+SCORE_REVIEW.trades.find(k=>k>next)+'건에서 다시 봅니다'}`;
+   s.review.text=`📋 [점수 단타 · 가상] ${closed}건 수익 점검 (실제 주문 아님)\n승률 ${x.winPct.toFixed(0)}% · 한 건 평균 ${n(x.avgPct,2)}% (우연으로 움직일 수 있는 범위 ${x.avgLowPct===null?'아직 없음':n(x.avgLowPct,2)+'~'+n(x.avgHighPct,2)+'%'}) · 합 원금의 ${n(x.netPct,1)}%\n${verdict==='GOOD'?'이익 쪽으로 보입니다 (이익 없는 방식도 100번에 4~7번은 이렇게 나옵니다). 실계좌에 작은 크기로 넣을지 정할 때입니다':verdict==='BAD'?'손실로 보입니다. 실계좌에는 넣지 않는 것이 맞습니다':last?'끝까지 이익인지 우연인지 가려지지 않았습니다. 실계좌에는 넣지 않는 것이 맞습니다':'아직 이익인지 우연인지 알 수 없습니다. '+SCORE_REVIEW.trades.find(k=>k>next)+'건에서 다시 봅니다'}`;
   }
   for(const v of [s.check,s.review])this.#tell(v);
  }
