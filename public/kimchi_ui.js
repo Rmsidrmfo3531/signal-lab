@@ -33,8 +33,15 @@ const state = {
   chart: null,
   chartLoading: false,
   loading: false,
+  again: false, // something changed while a request was under way
   err: '',
+  target: { dir: 'above', pct: '5' }, // what is being typed survives the refresh every ten seconds
+  quiet: null, // unsaved quiet hours
+  settingsOpen: false,
 };
+
+/** Is somebody typing or choosing on the page? Then only the table is renewed. */
+const typingIn = root => Boolean(root?.contains?.(document.activeElement) && /^(?:INPUT|SELECT)$/.test(document.activeElement.tagName));
 
 function isKimchiVisible() {
   const sec = document.getElementById('kimchi');
@@ -81,16 +88,43 @@ function renderSvgChart(chart) {
   </svg>`;
 }
 
+function rowsHTML(d, basis, set) {
+  const rows = Array.isArray(d?.rows) ? d.rows : [];
+  if (!rows.length) return `<tr><td colspan="8" style="padding:18px;text-align:center" class="muted">${state.loading && !d ? '업비트·빗썸 및 해외 시세를 불러오는 중…' : '표시할 종목이 없습니다.'}</td></tr>`;
+  return rows.slice(0, 80).map(r => {
+    const prem = basis === 'tether' ? r.tetherPremiumPct : r.bankPremiumPct;
+    const pColor = prem == null ? '#94a3b8' : prem >= 3 ? '#34d399' : prem <= -1 ? '#f87171' : '#e2e8f0';
+    const dColor = r.blocked ? '#f87171' : r.door?.unknown ? '#fbbf24' : r.door ? '#34d399' : '#94a3b8';
+    return `<tr style="border-bottom:1px solid rgba(148,163,184,0.08)">
+      <td style="padding:6px;font-weight:600">${esc(r.symbol)}</td>
+      <td style="padding:6px">${r.exchange === 'upbit' ? '업비트' : '빗썸'}</td>
+      <td style="padding:6px;text-align:right;font-weight:700;color:${pColor}">${fmtPct(prem)}</td>
+      <td style="padding:6px;text-align:right;color:${(r.jumpPct ?? 0) >= set.spikePct ? '#fbbf24' : '#94a3b8'}">${r.jumpPct != null ? `${r.jumpPct > 0 ? '+' : ''}${r.jumpPct.toFixed(2)}%p` : '-'}</td>
+      <td style="padding:6px;text-align:right">${fmtKrw(r.krwPrice)}</td>
+      <td style="padding:6px;text-align:right">${fmtUsd(r.globalPrice)} <span class="muted" style="font-size:0.75rem">${esc(r.globalVenue)}</span></td>
+      <td style="padding:6px;color:${dColor};font-size:0.8rem">${esc(r.doorLabel)}</td>
+      <td style="padding:6px;text-align:center"><button type="button" class="outline-btn small" data-kcoin="${esc(r.exchange)}:${esc(r.symbol)}">차트</button></td>
+    </tr>`;
+  }).join('');
+}
+
+/** After a refresh: the whole page, or only the table while something is being typed or the settings are open. */
+function refresh() {
+  const root = document.getElementById('kimchiRoot'), body = root?.querySelector?.('#kRows');
+  if (!body || !(typingIn(root) || state.settingsOpen)) return render();
+  const set = state.data?.settings || { basis: 'bank', spikePct: 3 };
+  body.innerHTML = rowsHTML(state.data, set.basis === 'tether' ? 'tether' : 'bank', set);
+}
+
 function render() {
   const root = document.getElementById('kimchiRoot');
   if (!root) return;
   const d = state.data;
   const set = d?.settings || { basis: 'bank', spikePct: 3, includeBlocked: false, alertsEnabled: false };
   const basis = set.basis === 'tether' ? 'tether' : 'bank';
-  const rows = Array.isArray(d?.rows) ? d.rows : [];
   const targets = Array.isArray(d?.targets) ? d.targets : [];
-  const qh = state.notify?.quietHours || { enabled: false, from: '23:00', to: '08:00', allowTradeBreakthrough: true };
-  const stormOn = state.notify?.stormBundle !== false;
+  const qh = state.quiet || state.notify?.quietHours || { enabled: false, from: '23:00', to: '08:00', allowTradeBreakthrough: true };
+  const stormOn = state.quiet ? state.quiet.storm : state.notify?.stormBundle !== false;
 
   const badge = document.getElementById('navKimchiBadge');
   if (badge && d?.usdtPremiumPct != null) {
@@ -108,11 +142,11 @@ function render() {
         </div>
       </div>
       ${state.chartLoading ? '<p class="empty-small" style="padding:12px">과거 김프 캔들을 불러오는 중…</p>' : renderSvgChart(state.chart)}
-      ${state.chart?.summary ? `<div class="muted" style="font-size:0.82rem;margin-top:6px">최근 <b>${fmtPct(state.chart.summary.latest)}</b> · 최저 ${fmtPct(state.chart.summary.min)} · 중앙 ${fmtPct(state.chart.summary.median)} · 최고 ${fmtPct(state.chart.summary.max)} (${esc(state.chart.globalVenue || '-')})</div>` : ''}
+      ${state.chart?.summary ? `<div class="muted" style="font-size:0.82rem;margin-top:6px">최근 <b>${fmtPct(state.chart.summary.latest)}</b> · 최저 ${fmtPct(state.chart.summary.min)} · 중앙 ${fmtPct(state.chart.summary.median)} · 최고 ${fmtPct(state.chart.summary.max)} (${esc(state.chart.globalVenue || '-')})${state.chart.rateApprox ? ' · ⚠ 과거 환율을 받지 못해 오늘 환율로 계산했습니다' : ''}</div>` : ''}
       <form id="kTargetForm" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:10px">
         <span class="muted" style="font-size:0.82rem">목표 알림:</span>
-        <select id="kTargetDir" style="padding:4px 6px"><option value="above">이상 (≥)</option><option value="below">이하 (≤)</option></select>
-        <input id="kTargetPct" type="number" step="0.1" value="5" style="width:76px;padding:4px 6px" />
+        <select id="kTargetDir" style="padding:4px 6px"><option value="above">이상 (≥)</option><option value="below" ${state.target.dir === 'below' ? 'selected' : ''}>이하 (≤)</option></select>
+        <input id="kTargetPct" type="number" step="0.1" value="${esc(state.target.pct)}" style="width:76px;padding:4px 6px" />
         <span class="muted">%</span>
         <button type="submit" class="outline-btn small">+ 알림 걸기</button>
       </form>
@@ -174,27 +208,13 @@ function render() {
               <th style="padding:6px;text-align:center">차트</th>
             </tr>
           </thead>
-          <tbody>
-            ${rows.length ? rows.slice(0, 80).map(r => {
-              const prem = basis === 'tether' ? r.tetherPremiumPct : r.bankPremiumPct;
-              const pColor = prem == null ? '#94a3b8' : prem >= 3 ? '#34d399' : prem <= -1 ? '#f87171' : '#e2e8f0';
-              const dColor = r.blocked ? '#f87171' : r.door ? '#34d399' : '#94a3b8';
-              return `<tr style="border-bottom:1px solid rgba(148,163,184,0.08)">
-                <td style="padding:6px;font-weight:600">${esc(r.symbol)}</td>
-                <td style="padding:6px">${r.exchange === 'upbit' ? '업비트' : '빗썸'}</td>
-                <td style="padding:6px;text-align:right;font-weight:700;color:${pColor}">${fmtPct(prem)}</td>
-                <td style="padding:6px;text-align:right;color:${(r.jumpPct ?? 0) >= set.spikePct ? '#fbbf24' : '#94a3b8'}">${r.jumpPct != null ? `${r.jumpPct > 0 ? '+' : ''}${r.jumpPct.toFixed(2)}%p` : '-'}</td>
-                <td style="padding:6px;text-align:right">${fmtKrw(r.krwPrice)}</td>
-                <td style="padding:6px;text-align:right">${fmtUsd(r.globalPrice)} <span class="muted" style="font-size:0.75rem">${esc(r.globalVenue)}</span></td>
-                <td style="padding:6px;color:${dColor};font-size:0.8rem">${esc(r.doorLabel)}</td>
-                <td style="padding:6px;text-align:center"><button type="button" class="outline-btn small" data-kcoin="${esc(r.exchange)}:${esc(r.symbol)}">차트</button></td>
-              </tr>`;
-            }).join('') : `<tr><td colspan="8" style="padding:18px;text-align:center" class="muted">${state.loading ? '업비트·빗썸 및 해외 시세를 불러오는 중…' : '표시할 종목이 없습니다.'}</td></tr>`}
+          <tbody id="kRows">
+            ${rowsHTML(d, basis, set)}
           </tbody>
         </table>
       </div>
 
-      <details style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(148,163,184,0.15)">
+      <details id="kSettings" ${state.settingsOpen ? 'open' : ''} style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(148,163,184,0.15)">
         <summary style="cursor:pointer;font-size:0.85rem">🌙 텔레그램 KST 조용한 시간 · 폭주 묶음 설정</summary>
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:8px;font-size:0.83rem">
           <label style="display:inline-flex;align-items:center;gap:4px">
@@ -233,7 +253,23 @@ function bindEvents(root) {
   root.querySelector('#kSpikePct')?.addEventListener('change', e => void updateKimchiSettings({ spikePct: Number(e.target.value) }));
   root.querySelector('#kSearch')?.addEventListener('input', e => {
     state.search = e.target.value;
-    void loadKimchi(false);
+    clearTimeout(state.searchTimer);
+    state.searchTimer = setTimeout(() => void loadKimchi(false), 250);
+  });
+  root.querySelector('#kTargetDir')?.addEventListener('change', e => { state.target.dir = e.target.value; });
+  root.querySelector('#kTargetPct')?.addEventListener('input', e => { state.target.pct = e.target.value; });
+  root.querySelector('#kSettings')?.addEventListener('toggle', e => {
+    state.settingsOpen = e.target.open;
+    if (!state.settingsOpen) state.quiet = null;
+  });
+  root.querySelector('#kSettings')?.addEventListener('input', () => {
+    state.quiet = {
+      enabled: Boolean(root.querySelector('#kQuietOn')?.checked),
+      from: root.querySelector('#kQuietFrom')?.value || '23:00',
+      to: root.querySelector('#kQuietTo')?.value || '08:00',
+      allowTradeBreakthrough: Boolean(root.querySelector('#kQuietBreak')?.checked),
+      storm: Boolean(root.querySelector('#kStormOn')?.checked),
+    };
   });
   for (const btn of root.querySelectorAll('[data-kex]')) {
     btn.addEventListener('click', () => {
@@ -241,13 +277,14 @@ function bindEvents(root) {
       void loadKimchi(false);
     });
   }
-  for (const btn of root.querySelectorAll('[data-kcoin]')) {
-    btn.addEventListener('click', () => {
-      const [exchange, symbol] = btn.dataset.kcoin.split(':');
-      state.selected = { exchange, symbol, span: state.selected?.span || '24h' };
-      void loadChart();
-    });
-  }
+  // On the table itself: its rows are renewed without the rest of the page.
+  root.querySelector('#kRows')?.addEventListener('click', e => {
+    const btn = e.target.closest?.('[data-kcoin]');
+    if (!btn) return;
+    const [exchange, symbol] = btn.dataset.kcoin.split(':');
+    state.selected = { exchange, symbol, span: state.selected?.span || '24h' };
+    void loadChart();
+  });
   for (const btn of root.querySelectorAll('[data-kspan]')) {
     btn.addEventListener('click', () => {
       if (!state.selected) return;
@@ -300,6 +337,7 @@ function bindEvents(root) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ quietHours, stormBundle }),
       });
+      state.quiet = null;
       state.err = '';
       render();
     } catch (err) {
@@ -328,22 +366,26 @@ async function loadChart() {
   if (!state.selected) return;
   state.chartLoading = true;
   render();
+  const asked = state.chartAsked = (state.chartAsked || 0) + 1;
   try {
     const { exchange, symbol, span } = state.selected;
     const basis = state.data?.settings?.basis || 'bank';
-    state.chart = await apiJson(`/api/kimchi/history?exchange=${encodeURIComponent(exchange)}&symbol=${encodeURIComponent(symbol)}&span=${encodeURIComponent(span)}&basis=${encodeURIComponent(basis)}`);
+    const chart = await apiJson(`/api/kimchi/history?exchange=${encodeURIComponent(exchange)}&symbol=${encodeURIComponent(symbol)}&span=${encodeURIComponent(span)}&basis=${encodeURIComponent(basis)}`);
+    // An answer that was overtaken by a later click is not shown under the later one's name.
+    if (asked !== state.chartAsked) return;
+    state.chart = chart;
     state.err = '';
   } catch (err) {
+    if (asked !== state.chartAsked) return;
     state.chart = null;
     state.err = `차트 로드 실패: ${err.message}`;
   } finally {
-    state.chartLoading = false;
-    render();
+    if (asked === state.chartAsked) { state.chartLoading = false; render(); }
   }
 }
 
 async function loadKimchi(force = false) {
-  if (state.loading) return;
+  if (state.loading) { state.again = true; return; }
   state.loading = true;
   if (!state.data) render();
   try {
@@ -361,12 +403,13 @@ async function loadKimchi(force = false) {
     state.err = `시세 조회 오류: ${err.message}`;
   } finally {
     state.loading = false;
-    render();
+    refresh();
+    if (state.again) { state.again = false; void loadKimchi(false); }
   }
 }
 
 function tick() {
-  if (isKimchiVisible()) void loadKimchi(false);
+  if (isKimchiVisible() && !document.hidden) void loadKimchi(false);
 }
 
 window.addEventListener('hashchange', tick);

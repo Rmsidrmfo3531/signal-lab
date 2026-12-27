@@ -113,3 +113,22 @@ test('classifyTransfer suppresses internal CEX hot<->cold shifts and annotates p
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('wallets an earlier version registered by itself are dropped once they are known as an exchange or a contract; the user\'s own stay', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'olb-'));
+  try {
+    const data = JSON.parse(fs.readFileSync(new URL('../onchain_labels_data.json', import.meta.url), 'utf8'));
+    const cex = Object.keys(data.exchanges['1'])[0], router = Object.entries(data.protocols['1']).find(([, x]) => x.category === 'router')[0], whale = '0x' + 'ab'.repeat(20);
+    const w = (address, auto) => ({ address, chain: 'ethereum', label: auto ? '자동발굴 고래(WLD 거래소 출금)' : '내가 넣은 지갑', tag: auto ? 'AUTO_WHALE' : 'WHALE', auto });
+    fs.writeFileSync(path.join(dir, 'onchain-watch.json'), JSON.stringify({ wallets: [w(cex, true), w(router, true), w(whale, true), w(Object.keys(data.exchanges['1'])[1], false)], tokens: [], cexWallets: {} }));
+    const m = new OnchainWhaleMonitor({ directory: dir, sendText: async () => {} });
+    assert.deepEqual(m.watch.wallets.map(x => x.auto), [true, false]);
+    assert.equal(m.watch.wallets[0].address, whale);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('an exchange wallet of which nobody knows whether it is hot or cold is not called hot', () => {
+  const data = JSON.parse(fs.readFileSync(new URL('../onchain_labels_data.json', import.meta.url), 'utf8'));
+  const to = Object.entries(data.exchanges['1']).find(([, x]) => x.name === '바이낸스' && !x.acts)[0];
+  assert.equal(classifyTransfer({ from: '0x' + 'ab'.repeat(20), to, amount: 1e6, priceUSD: 1, symbol: 'WLD', chain: 'ethereum', txHash: '0x1', timestamp: Date.now() }).toLabel, '바이낸스 지갑');
+});

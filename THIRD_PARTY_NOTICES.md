@@ -1,9 +1,13 @@
-# Third-Party Licenses for On-Chain Labels (`data/onchain-labels/`)
+# Third-Party Notices
 
-The CEX wallet labels (`exchanges/*.json`) and protocol contract labels (`protocols/*.json`)
-in this directory are sourced from [`extb001-afk/DG-Wallet-Tracker`](https://github.com/extb001-afk/DG-Wallet-Tracker)
-under the MIT License, including the Coinbase exchange address subset sourced from Dune Spellbook
-(commit `465dfce9`, 2023-05-30) under the MIT License.
+Parts of this repository come from [`extb001-afk/DG-Wallet-Tracker`](https://github.com/extb001-afk/DG-Wallet-Tracker), MIT License:
+
+- `onchain_labels_data.json` — exchange wallets (`config/labels/exchanges/*.json` there) and contract names (`config/labels/*.json`).
+  Some of the Coinbase wallets among them come from Dune Spellbook (commit `465dfce9`, 2023-05-30, MIT License).
+- `kimchi_premium.mjs`, `hyperliquid_whales.mjs`, `onchain_labels.mjs` and the quiet hours and bundling in `alert_timing.mjs` — design and
+  rules ported and adapted.
+
+This file goes wherever those files go.
 
 ---
 

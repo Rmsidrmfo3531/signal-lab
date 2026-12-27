@@ -7,6 +7,7 @@ import {
   normalizeHlAddress,
   parseClearinghouseState,
   diffPositions,
+  liqWarningStep,
   HyperliquidWhaleTracker,
 } from '../hyperliquid_whales.mjs';
 
@@ -114,4 +115,59 @@ test('HyperliquidWhaleTracker seeds silently, detects position opens with TWAP f
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ---- one wallet, twenty seconds at a time -----------------------------------------------------------------------------------
+const WALLET = '0x' + 'a1'.repeat(20);
+function rig({ dir = null } = {}) {
+  const w = { t: Date.parse('2026-12-27T12:00:00Z'), pos: [], btc: 100_000, answer: null, asked: [] }, sent = [];
+  const state = () => ({ marginSummary: { accountValue: '1000000' }, assetPositions: w.pos.map(p => ({ position: { coin: p.coin || 'BTC', szi: String(p.sz), entryPx: '100000', positionValue: String(Math.abs(p.sz) * w.btc), unrealizedPnl: '0', liquidationPx: p.liq == null ? null : String(p.liq), leverage: { type: 'cross', value: 10 } } })) });
+  const tracker = new HyperliquidWhaleTracker({ directory: dir, now: () => w.t, alertsEnabled: true, sendAlert: async (text, meta) => { sent.push({ text, meta }); }, fetcher: async (u, q) => {
+    const b = JSON.parse(q.body); w.asked.push(b.type);
+    if (w.answer) return w.answer(b);
+    return json(b.type === 'allMids' ? { BTC: String(w.btc) } : b.type === 'clearinghouseState' ? state() : []);
+  } });
+  return { w, sent, tracker, poll: async (seconds = 20) => { w.t += seconds * 1000; return tracker.pollOnce(); } };
+}
+
+test('a position built up in small steps (TWAP) is told of with the sum, at most once in ten minutes, and so is its end', async () => {
+  const { w, sent, tracker, poll } = rig(); tracker.addWallet({ address: WALLET, label: 'A' }); await poll();
+  let sz = 0;
+  for (let i = 0; i < 180; i++) { sz += 0.4; w.pos = [{ sz }]; await poll(); }
+  const up = sent.length; assert.match(sent[0].text, /신규 롱 진입/); assert.ok(up >= 5 && up <= 8, String(up));
+  for (let i = 0; i < 180; i++) { sz -= 0.4; w.pos = sz > 1e-6 ? [{ sz }] : []; await poll(); }
+  assert.match(sent.at(-1).text, /전량 청산/); assert.ok(sent.length - up <= 8, String(sent.length - up));
+});
+
+test('an answer without positions, or one that came to nothing, is not a close', async () => {
+  const { w, sent, tracker, poll } = rig(); w.pos = [{ sz: 20 }]; tracker.addWallet({ address: WALLET, label: 'A' }); await poll();
+  for (const bad of [{}, null, { error: 'x' }]) { w.answer = () => json(bad); await poll(); }
+  w.answer = null; await poll(); assert.deepEqual(sent, []);
+});
+
+test('liquidation levels: each once, not on the way back, again only after the price went well away', () => {
+  let warned = null; const said = [];
+  for (const d of [8, 4.9, 4.2, 1.9, 1.2, 2.1, 2.9, 1.8, 3.1, 1.9, 7.4, 8, 4.8]) { const r = liqWarningStep(d, warned); warned = r.warned; if (r.tell) said.push([d, r.tell]); }
+  assert.deepEqual(said, [[4.9, 5], [1.9, 2], [1.9, 2], [4.8, 5]]);
+});
+
+test('a position that is always near its liquidation price does not ring all night, nor after a restart', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hlw-'));
+  try {
+    const a = rig({ dir }); a.w.pos = [{ sz: 20, liq: 98_800 }]; a.tracker.addWallet({ address: WALLET, label: 'A' });
+    for (let i = 0; i < 200; i++) await a.poll();
+    assert.equal(a.sent.length, 0, 'near from the first look on: noted, not told');
+    const b = rig({ dir }); b.w.t = a.w.t; b.w.pos = a.w.pos; for (let i = 0; i < 5; i++) await b.poll(); assert.equal(b.sent.length, 0);
+    b.w.pos = [{ sz: 20, liq: 90_000 }]; await b.poll(); b.w.btc = 91_500; await b.poll(); await b.poll(); b.w.btc = 92_100; await b.poll();
+    assert.deepEqual(b.sent.map(s => s.meta.urgent), [true], 'once at 1.6%, nothing at 2.3%');
+    const c = rig({ dir }); c.w.t = b.w.t; c.w.pos = b.w.pos; c.w.btc = 91_500; await c.poll(); assert.equal(c.sent.length, 0, 'told before the restart');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('after HTTP 429 nothing is asked for a minute; after a long break the changes are listed, not rung for', async () => {
+  const { w, sent, tracker, poll } = rig(); w.pos = [{ sz: 5 }]; tracker.addWallet({ address: WALLET, label: 'A' }); await poll();
+  w.answer = b => (b.type === 'allMids' ? json({}) : { ok: false, status: 429, json: async () => ({}) }); await poll();
+  const n = w.asked.length; await poll(); assert.equal(w.asked.length, n); w.answer = null;
+  w.pos = [{ sz: -30 }]; await poll(3 * 86_400); assert.equal(sent.length, 0); assert.match(tracker.getView().events[0].text, /꺼져 있던 동안/);
+  w.pos = [{ sz: -60 }]; await poll(700); assert.equal(sent.length, 0); await poll(); w.pos = [{ sz: 20 }]; await poll(); assert.match(sent[0].text, /숏→롱/);
 });

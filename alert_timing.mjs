@@ -196,19 +196,30 @@ export function applyQuietHoursToTelegram(body,{quiet,now=Date.now(),priority=TE
  return {...body,disable_notification:true};
 }
 
+/** One line of a bundle: the title and the two facts that matter (how much, where), not the title alone. No markup. */
+export function digestLine(text){
+ const lines=String(text??'').replace(/<[^>]*>/g,'').split('\n').map(x=>x.trim()).filter(Boolean);
+ const facts=lines.slice(1).filter(x=>/^[•·]/.test(x)&&!/^[•·]\s*(?:종목|링크|지갑|라벨|신규|원본|기준)\s*:/.test(x)).map(x=>x.replace(/^[•·]\s*/,'')).slice(0,2);
+ return [lines[0]||'',...facts].filter(Boolean).join(' · ').slice(0,220);
+}
+
 /**
- * Bundles bursts of non-urgent Telegram alerts into a single digest message once a category exceeds
- * `maxIndividual` messages within `windowMs` (e.g., 5 individual alerts per 10 minutes -> 6th+ bundled).
+ * Bundles bursts of non-urgent Telegram alerts: after `maxIndividual` single messages within `windowMs` the rest go into
+ * one digest, at most one digest per `bundleGapMs`. An alert that is alone in its digest is sent whole.
  */
 export class TelegramStormBundler{
- constructor({enabled=true,windowMs=10*60_000,maxIndividual=5,flushDelayMs=4000,maxBuffered=30,
+ constructor({enabled=true,windowMs=10*60_000,maxIndividual=5,flushDelayMs=4000,bundleGapMs=2*60_000,maxBuffered=30,
   now=()=>Date.now(),
   setTimer=(f,ms)=>{const t=setTimeout(f,ms);t.unref?.();return t},
   clearTimer=t=>clearTimeout(t)}={}){
-  Object.assign(this,{enabled,windowMs,maxIndividual,flushDelayMs,maxBuffered,now,setTimer,clearTimer});
+  Object.assign(this,{windowMs,maxIndividual,flushDelayMs,bundleGapMs,maxBuffered,now,setTimer,clearTimer});
+  this.on=Boolean(enabled);
   this.lanes=new Map();
   this.stats={individual:0,bundledItems:0,bundledMessages:0,urgentBypass:0};
  }
+ get enabled(){return this.on}
+ // Switched off with something still waiting: it goes out now instead of never.
+ set enabled(v){this.on=Boolean(v);if(!this.on)void this.flush().catch(()=>{})}
  #lane(key){
   const k=String(key||'default');
   let l=this.lanes.get(k);
@@ -226,34 +237,30 @@ export class TelegramStormBundler{
   if(!this.enabled||urgent){
    if(urgent)this.stats.urgentBypass++;
    else this.stats.individual++;
-   await send(text,{urgent:Boolean(urgent),bundled:false});
-   return {sent:true,bundled:false,urgent:Boolean(urgent)};
+   const ok=await send(text,{urgent:Boolean(urgent),bundled:false});
+   return {sent:ok!==false,bundled:false,urgent:Boolean(urgent)};
   }
   const lane=this.#lane(key);
   this.#prune(lane,nowMs);
   if(lane.recent.length<this.maxIndividual&&lane.buffer.length===0){
    lane.recent.push(nowMs);
    this.stats.individual++;
-   await send(text,{urgent:false,bundled:false});
-   return {sent:true,bundled:false};
+   const ok=await send(text,{urgent:false,bundled:false});
+   return {sent:ok!==false,bundled:false};
   }
   lane.send=send;
   lane.title=title||lane.title||'알림 묶음';
-  const line=String(summary||String(text||'').split('\n')[0]||'').trim();
-  const item={dedupeKey:dedupeKey||null,line,at:nowMs};
-  if(item.dedupeKey){
-   const idx=lane.buffer.findIndex(x=>x.dedupeKey===item.dedupeKey);
-   if(idx>=0)lane.buffer[idx]=item;
-   else lane.buffer.push(item);
-  }else{
-   lane.buffer.push(item);
-  }
+  const item={dedupeKey:dedupeKey||null,line:String(summary||digestLine(text)).trim(),text,at:nowMs};
+  const idx=item.dedupeKey?lane.buffer.findIndex(x=>x.dedupeKey===item.dedupeKey):-1;
+  if(idx>=0)lane.buffer[idx]=item;else lane.buffer.push(item);
   if(lane.buffer.length>=this.maxBuffered){
    await this.flush(key);
    return {sent:true,bundled:true,flushed:true};
   }
   if(!lane.timer){
-   lane.timer=this.setTimer(()=>{void this.flush(key).catch(()=>{})},this.flushDelayMs);
+   // One digest per bundleGapMs: alerts that trickle in every few seconds do not each become a digest of one.
+   const wait=Math.max(this.flushDelayMs,lane.lastBundleAt+this.bundleGapMs-nowMs);
+   lane.timer=this.setTimer(()=>{void this.flush(key).catch(()=>{})},wait);
   }
   return {sent:false,bundled:true,buffered:lane.buffer.length};
  }
@@ -266,15 +273,16 @@ export class TelegramStormBundler{
    if(lane.timer){this.clearTimer(lane.timer);lane.timer=null}
    if(!lane.buffer.length||typeof lane.send!=='function')continue;
    const items=lane.buffer.splice(0);
+   lane.lastBundleAt=this.now();
+   if(items.length===1){this.stats.individual++;await lane.send(items[0].text,{urgent:false,bundled:false,count:1});results.push({key:k,count:1});continue}
    const shown=items.slice(0,8);
    const extra=items.length-shown.length;
    const digest=[
-    `📦 [${lane.title||'알림 묶음'}] ${items.length}건 동시 감지`,
+    `📦 [${lane.title||'알림 묶음'}] ${items.length}건 묶음`,
     '━━━━━━━━━━━━━━━━━━',
     ...shown.map(it=>`• ${it.line}`),
     ...(extra>0?[`… 외 ${extra}건`]:[]),
    ].join('\n');
-   lane.lastBundleAt=this.now();
    this.stats.bundledItems+=items.length;
    this.stats.bundledMessages+=1;
    await lane.send(digest,{urgent:false,bundled:true,count:items.length});

@@ -11,6 +11,7 @@ import {
   doorStatusLabel,
   KimchiPremiumMonitor,
   fetchKimchiHistory,
+  KIMCHI_SPANS,
 } from '../kimchi_premium.mjs';
 
 const json = data => ({ ok: true, status: 200, json: async () => data });
@@ -163,4 +164,85 @@ test('fetchKimchiHistory aligns Upbit candles, Binance klines, and Coinbase hist
   assert.equal(h.summary.latest, 5);
   assert.equal(h.summary.min, 3);
   assert.equal(h.summary.max, 5);
+});
+
+// ---- a made-up pair of worlds: Upbit against Binance, a minute at a time --------------------------------------------------
+function world() { return { t: Date.parse('2026-12-27T00:00:00Z'), krw: {}, usd: {}, doors: {}, doorHttp: 200, books: 0 }; }
+const worldFetcher = w => async url => {
+  const u = String(url);
+  if (u.includes('upbit.com/v1/ticker/all')) return json([...Object.entries(w.krw).map(([s, p]) => ({ market: `KRW-${s}`, trade_price: p, trade_timestamp: w.t })), { market: 'KRW-USDT', trade_price: 1400, trade_timestamp: w.t }]);
+  if (u.includes('upbit.com/v1/orderbook')) { w.books++; return json(new URL(u).searchParams.get('markets').split(',').map(m => ({ market: m, orderbook_units: [{ bid_price: w.krw[m.slice(4)], ask_price: w.krw[m.slice(4)] }] }))); }
+  if (u.includes('ccx.upbit.com')) return w.doorHttp === 200 ? json(Object.entries(w.doors).map(([currency, wallet_state]) => ({ currency, wallet_state }))) : { ok: false, status: w.doorHttp, json: async () => ({}) };
+  if (u.includes('api.bithumb.com')) return json({ data: {} });
+  if (u.includes('bookTicker')) return json(Object.entries(w.usd).map(([s, p]) => ({ symbol: `${s}USDT`, bidPrice: p, askPrice: p })));
+  if (u.includes('exchange-rates')) return json({ data: { rates: { KRW: '1400' } } });
+  return json({ result: { list: [] }, data: [] });
+};
+function monitor(w, options = {}) {
+  const sent = [];
+  const mon = new KimchiPremiumMonitor({ fetcher: worldFetcher(w), now: () => w.t, alertsEnabled: true, sendAlert: async text => { sent.push(text); return { sent: true }; }, ...options });
+  const run = async (minutes, step = 1) => { for (let i = 0; i < minutes; i += step) { w.t += step * 60_000; await mon.pollOnce(); } };
+  return { mon, sent, run };
+}
+
+test('a coin that was told of, went back to usual and jumps again is told of again; while it stays up it is not', async () => {
+  const w = world(); w.krw.AAA = 1400; w.usd.AAA = 1; w.doors.AAA = 'working';
+  const { sent, run } = monitor(w);
+  await run(30); w.krw.AAA = 1470; await run(20);
+  assert.equal(sent.length, 1, 'once while it is up');
+  w.krw.AAA = 1400; await run(180); w.krw.AAA = 1470; await run(1);
+  assert.equal(sent.length, 2, 'the next jump is news');
+});
+
+test('deposits and withdrawals that could not be read are "not known", never "normal"', async () => {
+  const w = world(); w.krw.AAA = 1400; w.usd.AAA = 1; w.doors.AAA = 'working';
+  const { mon, sent, run } = monitor(w);
+  await run(1); assert.equal(mon.getView().rows[0].doorLabel, '정상');
+  w.doors.AAA = 'paused'; w.doorHttp = 403;
+  await run(40); assert.equal(mon.getView().rows[0].doorLabel, '입출금 확인 불가'); assert.equal(mon.getView().doorsStatus.upbitKnown, false);
+  w.krw.AAA = 1500; await run(1); assert.match(sent.at(-1), /입출금: 입출금 확인 불가/);
+  w.doorHttp = 200; await run(20); assert.equal(mon.getView({ includeBlocked: true }).rows[0].doorLabel, '입출금 중단');
+});
+
+test('more than twenty coins at once are one message with the right number', async () => {
+  const w = world(); for (let i = 0; i < 120; i++) { w.krw[`C${i}`] = 1400; w.usd[`C${i}`] = 1; w.doors[`C${i}`] = 'working'; }
+  const { sent, run } = monitor(w);
+  await run(30); for (let i = 0; i < 55; i++) w.krw[`C${i}`] = 1470 + i / 10;
+  await run(2, 0.25);
+  assert.equal(sent.length, 1); assert.match(sent[0], /55개 코인 급등/);
+});
+
+test('nothing is read while there is no alert to give and nobody looks; a target that Telegram refused stays', async () => {
+  const w = world(); w.krw.AAA = 1500; w.usd.AAA = 1; w.doors.AAA = 'working'; let up = false;
+  const { mon, run } = monitor(w, { alertsEnabled: false, sendAlert: async () => ({ sent: up, bundled: false }) });
+  assert.equal(mon.wanted(), false); mon.seen(); assert.equal(mon.wanted(), true); w.t += 3 * 60_000; assert.equal(mon.wanted(), false);
+  mon.addTarget({ exchange: 'upbit', symbol: 'AAA', direction: 'above', pct: 5 }); assert.equal(mon.wanted(), true);
+  await run(1); assert.equal(mon.targets.length, 1, 'not told yet'); up = true; await run(1); assert.equal(mon.targets.length, 0);
+});
+
+test('the chart: same price on both sides is 0% on every span and exchange, over the whole span', async () => {
+  const H = 3600_000, D = 24 * H, now = Date.parse('2026-12-27T05:20:00Z');
+  const price = t => 100 * (1 + 0.3 * Math.sin(t / (17 * H)));
+  const day = { 'api.upbit.com': 0, 'api.bithumb.com': 15 * H }, zone = { 'api.upbit.com': 'Z', 'api.bithumb.com': '+09:00' };
+  const fetcher = async url => {
+    const u = new URL(url), q = u.searchParams;
+    if (u.host in day) {
+      const m = u.pathname.match(/minutes\/(\d+)/), step = m ? m[1] * 60_000 : D, shift = m ? 0 : day[u.host], to = q.get('to') ? Date.parse(q.get('to') + zone[u.host]) : now, out = [];
+      let t = Math.floor((to - 1 - shift) / step) * step + shift;
+      for (let i = 0; i < Math.min(200, Number(q.get('count'))); i++, t -= step) out.push({ candle_date_time_utc: new Date(t).toISOString().slice(0, 19), trade_price: price(Math.min(now, t + step)) * 1400 });
+      return json(out);
+    }
+    if (u.host === 'data-api.binance.vision') {
+      const step = { '1m': 60_000, '5m': 300_000, '15m': 900_000, '1h': H, '4h': 4 * H, '1d': D }[q.get('interval')], shift = step === D && q.get('timeZone') === '9' ? 15 * H : 0, out = [];
+      let t = Math.floor((now - shift) / step) * step + shift;
+      for (let i = 0; i < Number(q.get('limit')); i++, t -= step) out.unshift([t, '0', '0', '0', String(price(Math.min(now, t + step)))]);
+      return json(out);
+    }
+    return json({ data: { prices: Array.from({ length: 380 }, (_, i) => ({ time: String(Math.floor((now - i * D) / 1000)), price: '1400' })) } });
+  };
+  for (const exchange of ['upbit', 'bithumb']) for (const [span, spec] of Object.entries(KIMCHI_SPANS)) {
+    const h = await fetchKimchiHistory({ exchange, symbol: 'BTC', span, basis: 'bank', fetcher, now: () => now });
+    assert.ok(Math.max(...h.points.map(p => Math.abs(p.premiumPct))) < 0.01, `${exchange} ${span}: ${h.summary.min} ~ ${h.summary.max}`);
+    assert.ok(h.points.at(-1).t - h.points[0].t >= spec.ms * 0.97, `${exchange} ${span} covers ${(h.points.at(-1).t - h.points[0].t) / D} days`);
+  }
 });

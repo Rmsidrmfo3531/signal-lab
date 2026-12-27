@@ -21,7 +21,9 @@ const fmtKst = ms => {
   return `${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
 };
 
-const st = { data: null, loading: false, err: '' };
+const st = { data: null, loading: false, err: '', open: true, draft: { address: '', label: '', minUSD: null } };
+/** While an address is being typed or pasted the page is not drawn anew under it. */
+const typingIn = root => Boolean(root?.contains?.(document.activeElement) && document.activeElement.tagName === 'INPUT');
 
 function isOrderflowVisible() {
   const sec = document.getElementById('orderflow');
@@ -35,24 +37,24 @@ async function apiJson(url, opts) {
   return data;
 }
 
-function render() {
+function render(force = true) {
   const root = document.getElementById('hyperliquidWhalesRoot');
-  if (!root) return;
+  if (!root || (!force && typingIn(root))) return;
   const d = st.data;
   const set = d?.settings || { alertsEnabled: false, minUSD: 50_000 };
   const wallets = Array.isArray(d?.wallets) ? d.wallets : [];
   const events = Array.isArray(d?.events) ? d.events : [];
 
   root.innerHTML = `
-    <details open style="margin:12px 0;padding:12px 14px;border:1px solid rgba(56,189,248,0.22);border-radius:12px;background:rgba(4,11,24,0.7)">
+    <details id="hlWhaleBox" ${st.open ? 'open' : ''} style="margin:12px 0;padding:12px 14px;border:1px solid rgba(56,189,248,0.22);border-radius:12px;background:rgba(4,11,24,0.7)">
       <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
         <span><strong>🐋 Hyperliquid (하리) 고래 포지션 · 청산 근접 추적</strong> <span class="muted" style="font-size:0.82rem">추적 지갑 ${wallets.length}개 · 갱신 ${d?.updatedAt ? fmtKst(d.updatedAt) : '-'}</span></span>
       </summary>
       <div style="margin-top:10px">
         <form id="hlWhaleAddForm" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px;font-size:0.83rem">
-          <input id="hlAddr" type="text" placeholder="0x... Hyperliquid 지갑 주소" style="min-width:240px;flex:1;padding:4px 8px" autocomplete="off" />
-          <input id="hlLabel" type="text" placeholder="별칭 (예: 고래A)" style="width:130px;padding:4px 8px" autocomplete="off" />
-          <input id="hlMinUsd" type="number" min="1000" step="10000" placeholder="최소USD" value="${esc(set.minUSD)}" style="width:95px;padding:4px 6px" />
+          <input id="hlAddr" type="text" placeholder="0x... Hyperliquid 지갑 주소" value="${esc(st.draft.address)}" style="min-width:240px;flex:1;padding:4px 8px" autocomplete="off" />
+          <input id="hlLabel" type="text" placeholder="별칭 (예: 고래A)" value="${esc(st.draft.label)}" style="width:130px;padding:4px 8px" autocomplete="off" />
+          <input id="hlMinUsd" type="number" min="1000" step="10000" placeholder="최소USD" value="${esc(st.draft.minUSD ?? set.minUSD)}" style="width:95px;padding:4px 6px" />
           <button type="submit" class="outline-btn small">+ 지갑 추가</button>
           <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;margin-left:6px">
             <input type="checkbox" id="hlAlertsOn" ${set.alertsEnabled ? 'checked' : ''} />
@@ -109,6 +111,8 @@ function render() {
     </details>
   `;
 
+  root.querySelector('#hlWhaleBox')?.addEventListener('toggle', e => { st.open = e.target.open; });
+  for (const [id, key] of [['#hlAddr', 'address'], ['#hlLabel', 'label'], ['#hlMinUsd', 'minUSD']]) root.querySelector(id)?.addEventListener('input', e => { st.draft[key] = e.target.value; });
   root.querySelector('#hlWhaleAddForm')?.addEventListener('submit', async e => {
     e.preventDefault();
     const address = root.querySelector('#hlAddr')?.value || '';
@@ -120,6 +124,7 @@ function render() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'add_wallet', address, label, minUSD }),
       });
+      st.draft = { address: '', label: '', minUSD: null };
       st.data = res.view; st.err = ''; render();
     } catch (err) {
       st.err = err.message; render();
@@ -165,12 +170,12 @@ async function loadWhales(force = false) {
     st.err = err.message;
   } finally {
     st.loading = false;
-    render();
+    render(false);
   }
 }
 
 function tick() {
-  if (isOrderflowVisible()) void loadWhales(false);
+  if (isOrderflowVisible() && !document.hidden) void loadWhales(false);
 }
 
 window.addEventListener('hashchange', tick);

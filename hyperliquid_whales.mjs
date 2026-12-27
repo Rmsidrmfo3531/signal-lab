@@ -3,6 +3,7 @@
 // Polling & liquidation-warning architecture adapted from extb001-afk/DG-Wallet-Tracker (MIT).
 import fs from 'node:fs';
 import path from 'node:path';
+import { atomicWriteStore } from './persistence.mjs';
 
 export const HYPERLIQUID_INFO_URL = 'https://api.hyperliquid.xyz/info';
 
@@ -10,7 +11,12 @@ export const HL_WHALE_DEFAULTS = Object.freeze({
   pollMs: 20_000,
   minUSD: 50_000,
   warnAtPct: Object.freeze([5, 2]), // 5% caution, 2% urgent breakthrough
-  liqCooldownMs: 30 * 60_000,
+  liqCooldownMs: 30 * 60_000, // and not twice within this, however often the price goes back and forth
+  liqRelease: 1.5, // a level is armed again once the price is this many times further away than the level
+  stepGapMs: 10 * 60_000, // a position that keeps growing or shrinking is told of once in ten minutes, with the sum
+  lateMs: 10 * 60_000, // changes found after a longer break are listed, not rung for
+  restMs: 60_000, // after HTTP 429 nothing is asked for this long
+  maxFillLooks: 4, // per poll: a list costs 20 of the 1,200 a minute this address may use
   maxWallets: 50,
   maxEvents: 60,
   alertsEnabled: false,
@@ -49,16 +55,6 @@ function readJsonSafe(file, fallback) {
   return fallback;
 }
 
-function writeJsonAtomic(file, obj) {
-  if (!file) return;
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = `${file}.tmp.${process.pid}`;
-    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2));
-    fs.renameSync(tmp, file);
-  } catch {}
-}
-
 async function hlPost(body, { fetcher = globalThis.fetch, timeoutMs = 7000 } = {}) {
   const res = await fetcher(HYPERLIQUID_INFO_URL, {
     method: 'POST',
@@ -66,8 +62,20 @@ async function hlPost(body, { fetcher = globalThis.fetch, timeoutMs = 7000 } = {
     body: JSON.stringify(body),
     signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined,
   });
-  if (!res?.ok) throw Error(`Hyperliquid HTTP ${res?.status ?? 'ERR'}`);
+  if (!res?.ok) throw Object.assign(Error(`Hyperliquid HTTP ${res?.status ?? 'ERR'}`), { status: res?.status ?? 0 });
   return res.json();
+}
+
+/**
+ * How close to liquidation, and which warning that calls for. `warned` = the closest level told so far (null = none).
+ * Each level is told once, and again only after the price went well away from it; coming back from 2% to 3% is no news.
+ */
+export function liqWarningStep(distance, warned, levels = HL_WHALE_DEFAULTS.warnAtPct, release = HL_WHALE_DEFAULTS.liqRelease) {
+  const inside = levels.filter(l => distance <= l);
+  const closest = inside.length ? Math.min(...inside) : null;
+  if (closest !== null && (warned === null || closest < warned)) return { tell: closest, warned: closest };
+  const held = warned === null ? [] : levels.filter(l => l >= warned && distance <= l * release);
+  return { tell: null, warned: held.length ? Math.min(...held) : null };
 }
 
 /** Parse clearinghouseState into a normalized snapshot of equity and open perp positions. */
@@ -199,7 +207,7 @@ export function formatHlWhaleAlert(ev) {
     ? `• 체결: 평균 $${ev.fillSummary.avgPx}${ev.fillSummary.twap ? ' (TWAP 포함)' : ''}${ev.fillSummary.closedPnl ? ` · 실현PnL ${fmtUsd(ev.fillSummary.closedPnl)}` : ''}`
     : '';
   return [
-    `🐋 [하리 고래] ${ev.coin} · ${kindKo}`,
+    `🐋 [하리 고래] ${ev.coin} · ${kindKo}${ev.late ? ' (꺼져 있던 동안)' : ''}`,
     '━━━━━━━━━━━━━━━━━━',
     `• 지갑: ${who}`,
     `• 변동 규모: ${fmtUsd(ev.deltaUSD)} → 현재 포지션 ${fmtUsd(ev.notionalUSD)}${ev.leverage ? ` (${ev.leverage}x)` : ''}`,
@@ -232,20 +240,36 @@ export class HyperliquidWhaleTracker {
     this.wallets = Array.isArray(saved?.wallets) ? saved.wallets.slice(0, HL_WHALE_DEFAULTS.maxWallets) : [];
     this.snapshots = saved?.snapshots && typeof saved.snapshots === 'object' ? saved.snapshots : {};
     this.events = Array.isArray(saved?.events) ? saved.events.slice(0, HL_WHALE_DEFAULTS.maxEvents) : [];
-    this.liqWarnState = new Map(); // `${addr}:${coin}:${tier}` -> { at, active }
+    // Kept in the file: a restart (every update is one) does not ring for what was told before.
+    this.warned = saved?.warned && typeof saved.warned === 'object' ? saved.warned : {}; // `${addr}:${coin}:${side}` -> { level, at: { level: when } }
+    // Position size last told of, per coin: many small steps (a TWAP) add up against it instead of each being too small.
+    this.base = saved?.base && typeof saved.base === 'object' ? saved.base : {}; // addr -> coin -> { szi, at }
+    this.restUntil = 0;
+    this.saveError = null;
     this.lastPollAt = saved?.lastPollAt || null;
     this.lastError = null;
     this._busy = false;
   }
 
   #save() {
-    writeJsonAtomic(this.stateFile, {
+    if (!this.stateFile) return;
+    const state = {
       settings: this.settings,
       wallets: this.wallets,
       snapshots: this.snapshots,
+      warned: this.warned,
+      base: this.base,
       events: this.events.slice(0, HL_WHALE_DEFAULTS.maxEvents),
       lastPollAt: this.lastPollAt,
-    });
+    };
+    try {
+      fs.mkdirSync(path.dirname(this.stateFile), { recursive: true });
+      atomicWriteStore(this.stateFile, state);
+      this.saveError = null;
+    } catch (e) {
+      this.saveError = e?.code || e?.message || 'SAVE_FAILED';
+      this.log(`SAVE ${this.saveError}`);
+    }
   }
 
   updateSettings(patch = {}) {
@@ -284,12 +308,14 @@ export class HyperliquidWhaleTracker {
     const before = this.wallets.length;
     this.wallets = this.wallets.filter(w => w.address !== addr);
     delete this.snapshots[addr];
+    delete this.base[addr];
+    for (const k of Object.keys(this.warned)) if (k.startsWith(`${addr}:`)) delete this.warned[k];
     if (this.wallets.length !== before) this.#save();
     return { removed: before - this.wallets.length, remaining: this.wallets.length };
   }
 
   async #fetchRecentFillSummary(address, coin, sinceMs) {
-    const startTime = Math.max(0, sinceMs - 15_000);
+    const startTime = Math.max(0, sinceMs);
     const [fillsRes, twapRes] = await Promise.allSettled([
       hlPost({ type: 'userFillsByTime', user: address, startTime, aggregateByTime: true }, { fetcher: this.fetcher, timeoutMs: 5000 }),
       hlPost({ type: 'userTwapSliceFillsByTime', user: address, startTime }, { fetcher: this.fetcher, timeoutMs: 5000 }),
@@ -328,8 +354,10 @@ export class HyperliquidWhaleTracker {
   async pollOnce() {
     if (this._busy) return { ok: false, skipped: true };
     if (!this.wallets.length) return { ok: true, checked: 0, alerts: [] };
+    if (this.now() < this.restUntil) return { ok: false, resting: true, alerts: [] };
     this._busy = true;
     const nowMs = this.now();
+    let looks = 0;
     const alerts = [];
     let lastError = null;
     try {
@@ -343,28 +371,49 @@ export class HyperliquidWhaleTracker {
 
       for (const w of this.wallets) {
         try {
+          const askedAt = this.now();
           const raw = await hlPost({ type: 'clearinghouseState', user: w.address }, { fetcher: this.fetcher });
+          // An answer without the list of positions is no answer: it does not mean that everything was closed.
+          if (!Array.isArray(raw?.assetPositions)) throw Error('HL_BAD_STATE');
           const next = parseClearinghouseState(raw, mids);
           const prev = this.snapshots[w.address] || null;
           const minUSD = Number(w.minUSD) > 0 ? Number(w.minUSD) : this.settings.minUSD;
 
-          // First snapshot seeds baseline without spamming historical open positions
-          if (prev && Array.isArray(prev.positions)) {
-            const changes = diffPositions(prev.positions, next.positions, { minUSD });
-            for (const ch of changes) {
-              const fillSummary = await this.#fetchRecentFillSummary(w.address, ch.coin, prev.at || (nowMs - 60_000)).catch(() => null);
+          // The first look only takes note. After a long break the changes are listed but nobody is rung for them.
+          const seeded = Boolean(prev && Array.isArray(prev.positions));
+          const late = seeded && nowMs - Number(prev.at || 0) > HL_WHALE_DEFAULTS.lateMs;
+          let base = this.base[w.address];
+          if (!base) {
+            base = this.base[w.address] = {};
+            for (const p of (seeded ? prev : next).positions) base[p.coin] = { szi: p.szi, at: seeded ? prev.at : askedAt };
+          }
+          if (seeded) {
+            const before = Object.entries(base).map(([coin, b]) => ({ ...(prev.positions.find(p => p.coin === coin) || {}), coin, szi: b.szi, side: b.szi > 0 ? 'LONG' : 'SHORT' }));
+            for (const ch of diffPositions(before, next.positions, { minUSD: 0 })) {
+              const from = base[ch.coin];
+              // Too small so far: it is measured against the same size next time. The end of a position that was told of is always told.
+              if (ch.deltaUSD < minUSD && !(ch.kind === 'CLOSE' && from?.told)) {
+                if (ch.kind === 'CLOSE') delete base[ch.coin];
+                continue;
+              }
+              if ((ch.kind === 'ADD' || ch.kind === 'REDUCE') && from?.told && nowMs - from.told < HL_WHALE_DEFAULTS.stepGapMs) continue;
+              const since = Math.max(base[ch.coin]?.at || prev.at || 0, nowMs - 6 * 3600_000);
+              const fillSummary = looks < HL_WHALE_DEFAULTS.maxFillLooks && ++looks ? await this.#fetchRecentFillSummary(w.address, ch.coin, since).catch(() => null) : null;
+              if (ch.nextSz) base[ch.coin] = { szi: ch.nextSz, at: askedAt, told: nowMs };
+              else delete base[ch.coin];
               const ev = {
                 ...ch,
                 address: w.address,
                 label: w.label,
                 fillSummary,
+                late,
                 at: nowMs,
               };
               const text = formatHlWhaleAlert(ev);
               ev.text = text;
               this.events.unshift(ev);
               alerts.push(ev);
-              if (this.settings.alertsEnabled) {
+              if (this.settings.alertsEnabled && !late) {
                 await this.sendAlert(text, {
                   key: 'hl_whale',
                   title: '하리 고래 포지션',
@@ -376,58 +425,58 @@ export class HyperliquidWhaleTracker {
             }
           }
 
-          // Liquidation proximity checks (tightest tier first: 2% urgent breakthrough, 5% caution)
-          const sortedTiers = [...HL_WHALE_DEFAULTS.warnAtPct].sort((a, b) => a - b);
+          // Liquidation proximity: each level once (liqWarningStep). A position seen for the first time only takes note: one
+          // opened with 40x is never further away than that.
+          const open = new Set();
           for (const pos of next.positions) {
-            if (pos.liqDistPct === null || pos.liqDistPct < 0 || pos.notionalUSD < minUSD) continue;
-            for (const tier of sortedTiers) {
-              const k = `${w.address}:${pos.coin}:${tier}`;
-              const st = this.liqWarnState.get(k);
-              if (pos.liqDistPct > tier + 1.5) {
-                if (st) this.liqWarnState.delete(k);
-                continue;
-              }
-              if (pos.liqDistPct <= tier) {
-                if (st && nowMs - st.at < HL_WHALE_DEFAULTS.liqCooldownMs) break;
-                this.liqWarnState.set(k, { at: nowMs, active: true });
-                const urgent = tier <= 2;
-                const ev = {
-                  kind: 'LIQ_NEAR',
-                  tierPct: tier,
-                  urgent,
-                  address: w.address,
-                  label: w.label,
-                  coin: pos.coin,
-                  side: pos.side,
-                  markPx: pos.markPx,
-                  liquidationPx: pos.liquidationPx,
-                  liqDistPct: pos.liqDistPct,
-                  notionalUSD: pos.notionalUSD,
-                  leverage: pos.leverage,
-                  unrealizedPnl: pos.unrealizedPnl,
-                  at: nowMs,
-                };
-                ev.text = formatHlWhaleAlert(ev);
-                this.events.unshift(ev);
-                alerts.push(ev);
-                if (this.settings.alertsEnabled) {
-                  await this.sendAlert(ev.text, {
-                    key: 'hl_whale',
-                    title: '하리 고래 청산 근접',
-                    summary: `${w.label} · ${pos.coin} ${pos.side} 청산거리 ${pos.liqDistPct.toFixed(2)}%`,
-                    dedupeKey: `liq:${k}`,
-                    urgent,
-                  });
-                }
-                break; // fire tightest applicable tier once per tick
-              }
+            const k = `${w.address}:${pos.coin}:${pos.side}`;
+            open.add(k);
+            if (pos.liqDistPct === null || pos.notionalUSD < minUSD) continue;
+            const was = this.warned[k] || { level: null, at: {} };
+            const { tell, warned } = liqWarningStep(Math.max(0, pos.liqDistPct), was.level);
+            if (warned === null && was.level === null) continue;
+            this.warned[k] = { ...was, level: warned };
+            const known = seeded && prev.positions.some(p => p.coin === pos.coin && p.side === pos.side);
+            if (tell === null || !known || nowMs - (was.at[tell] || 0) < HL_WHALE_DEFAULTS.liqCooldownMs) continue;
+            this.warned[k].at = { ...was.at, [tell]: nowMs };
+            const urgent = tell <= 2;
+            const ev = {
+              kind: 'LIQ_NEAR',
+              tierPct: tell,
+              urgent,
+              address: w.address,
+              label: w.label,
+              coin: pos.coin,
+              side: pos.side,
+              markPx: pos.markPx,
+              liquidationPx: pos.liquidationPx,
+              liqDistPct: pos.liqDistPct,
+              notionalUSD: pos.notionalUSD,
+              leverage: pos.leverage,
+              unrealizedPnl: pos.unrealizedPnl,
+              at: nowMs,
+            };
+            ev.text = formatHlWhaleAlert(ev);
+            this.events.unshift(ev);
+            alerts.push(ev);
+            if (this.settings.alertsEnabled) {
+              await this.sendAlert(ev.text, {
+                key: 'hl_whale',
+                title: '하리 고래 청산 근접',
+                summary: `${w.label} · ${pos.coin} ${pos.side} 청산거리 ${pos.liqDistPct.toFixed(2)}%`,
+                dedupeKey: `liq:${k}`,
+                urgent,
+              });
             }
           }
+          for (const k of Object.keys(this.warned)) if (k.startsWith(`${w.address}:`) && !open.has(k)) delete this.warned[k];
 
-          this.snapshots[w.address] = { ...next, at: nowMs };
+          this.snapshots[w.address] = { ...next, at: askedAt };
         } catch (e) {
           lastError = `${shortAddr(w.address)}:${e?.message || e}`;
           this.log(`HL_WHALE_ERR ${lastError}`);
+          // Asked too often: this address is shared with the order-book page, so everything here rests.
+          if (e?.status === 429) { this.restUntil = this.now() + HL_WHALE_DEFAULTS.restMs; break; }
         }
       }
 
@@ -457,6 +506,7 @@ export class HyperliquidWhaleTracker {
       ok: true,
       updatedAt: this.lastPollAt,
       lastError: this.lastError,
+      saveError: this.saveError,
       settings: { ...this.settings },
       wallets,
       events: this.events.slice(0, 30),

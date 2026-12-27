@@ -3,6 +3,7 @@
 // Design ported & adapted from extb001-afk/DG-Wallet-Tracker (MIT) for signal-lab's zero-dependency Node >=22 runtime.
 import fs from 'node:fs';
 import path from 'node:path';
+import { atomicWriteStore } from './persistence.mjs';
 
 export const KIMCHI_DEFAULTS = Object.freeze({
   basis: 'bank', // 'bank' (USD/KRW FX) | 'tether' (KRW-USDT)
@@ -14,6 +15,9 @@ export const KIMCHI_DEFAULTS = Object.freeze({
   doorsAlertFreshMs: 30_000,
   shutHoldMs: 15 * 60_000,
   doorsBackoffMs: 10 * 60_000,
+  doorsMaxAgeMs: 20 * 60_000, // older than this, nobody knows whether deposits and withdrawals are open
+  viewIdleMs: 2 * 60_000, // with no alert to give, prices are read only while somebody looks
+  saveMs: 5 * 60_000,
   bankMaxAgeMs: 60 * 60_000,
   tetherMaxAgeMs: 10 * 60_000,
   rateOutlierPct: 0.02, // pause bank-basis alerts if USD/KRW deviates > 2% from 1h median
@@ -35,7 +39,7 @@ export const KIMCHI_SPANS = Object.freeze({
   '6h':  { ms: 6 * 3600_000,   stepMs: 5 * 60_000,   upbit: 'minutes/5',  bithumb: 'minutes/5',  binance: '5m',  limit: 75,  cbPeriod: 'day' },
   '24h': { ms: 24 * 3600_000,  stepMs: 15 * 60_000,  upbit: 'minutes/15', bithumb: 'minutes/15', binance: '15m', limit: 100, cbPeriod: 'day' },
   '7d':  { ms: 7 * 86400_000,  stepMs: 3600_000,     upbit: 'minutes/60', bithumb: 'minutes/60', binance: '1h',  limit: 170, cbPeriod: 'week' },
-  '30d': { ms: 30 * 86400_000, stepMs: 4 * 3600_000, upbit: 'minutes/240',bithumb: 'minutes/60', binance: '4h',  limit: 185, cbPeriod: 'month' },
+  '30d': { ms: 30 * 86400_000, stepMs: 4 * 3600_000, upbit: 'minutes/240',bithumb: 'minutes/60', bithumbStepMs: 3600_000, binance: '4h',  limit: 185, cbPeriod: 'month' },
   '1y':  { ms: 365 * 86400_000,stepMs: 86400_000,    upbit: 'days',       bithumb: 'days',       binance: '1d',  limit: 370, cbPeriod: 'year' },
 });
 
@@ -128,6 +132,7 @@ export function isDoorShut(door) {
 
 export function doorStatusLabel(door) {
   if (!door) return '입출금 모름';
+  if (door.unknown) return '입출금 확인 불가';
   if (door.in === true && door.out === true) return '정상';
   if (door.in === false && door.out === false) return '입출금 중단';
   if (door.in === false) return '입금 중단';
@@ -142,19 +147,9 @@ function readJsonSafe(file, fallback) {
   return fallback;
 }
 
-function writeJsonAtomic(file, obj) {
-  if (!file) return;
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = `${file}.tmp.${process.pid}`;
-    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2));
-    fs.renameSync(tmp, file);
-  } catch {}
-}
-
 /** Verify live Korean orderbook midpoint before firing an alert (prevents stale last-trade false positives). */
 export async function verifyKoreanOrderbook(exchange, symbols, { fetcher = globalThis.fetch, maxSpread = KIMCHI_DEFAULTS.maxSpreadKrw } = {}) {
-  const syms = [...new Set((symbols || []).map(s => String(s || '').trim().toUpperCase()).filter(Boolean))].slice(0, 20);
+  const syms = [...new Set((symbols || []).map(s => String(s || '').trim().toUpperCase()).filter(Boolean))].slice(0, 400);
   const out = new Map();
   if (!syms.length) return out;
   if (exchange === 'upbit') {
@@ -177,7 +172,7 @@ export async function verifyKoreanOrderbook(exchange, symbols, { fetcher = globa
         }
       }
     };
-    await queryBatch(syms);
+    for (let i = 0; i < syms.length; i += 40) await queryBatch(syms.slice(i, i + 40));
     return out;
   }
   if (exchange === 'bithumb') {
@@ -227,29 +222,32 @@ export async function fetchKimchiHistory({
     return pts.sort((a, b) => a.t - b.t);
   };
 
+  // The day of Bithumb ends at midnight in Korea (UTC+9), that of Upbit at 00:00 UTC (09:00 KST).
+  const dayZone = ex === 'bithumb' ? 9 : 0;
   const fetchKrCandles = async (venue, coin) => {
-    if (venue === 'upbit') {
-      const lim = Math.min(200, spec.limit);
-      const rows1 = await fetchJson(`https://api.upbit.com/v1/candles/${spec.upbit}?market=KRW-${coin}&count=${lim}`, { fetcher });
-      let pts = parseUpbitCandles(rows1);
-      if (spec.limit > 200 && pts.length >= 190) {
-        const toIso = new Date(pts[0].t - 1000).toISOString().replace(/\.\d+Z$/, 'Z');
-        try {
-          const rows2 = await fetchJson(`https://api.upbit.com/v1/candles/${spec.upbit}?market=KRW-${coin}&count=${Math.min(200, spec.limit - 200)}&to=${encodeURIComponent(toIso)}`, { fetcher });
-          pts = [...parseUpbitCandles(rows2), ...pts];
-        } catch {}
-      }
-      return pts;
+    const host = venue === 'upbit' ? 'https://api.upbit.com' : 'https://api.bithumb.com';
+    const step = venue === 'bithumb' && spec.bithumbStepMs ? spec.bithumbStepMs : spec.stepMs;
+    // `to` without a zone is UTC at Upbit and Korean time at Bithumb.
+    const text = ms => new Date(ms + (venue === 'bithumb' ? 9 * 3600_000 : 0)).toISOString().slice(0, 19);
+    const from = cutoff - 2 * spec.stepMs;
+    let pts = [], to = null;
+    for (let page = 0; page < 6; page++) {
+      const want = Math.min(200, Math.ceil(((to ?? nowMs) - from) / step) + 1);
+      const url = `${host}/v1/candles/${spec[venue]}?market=KRW-${coin}&count=${want}${to === null ? '' : `&to=${encodeURIComponent(text(to))}`}`;
+      let rows;
+      try { rows = parseUpbitCandles(await fetchJson(url, { fetcher })); }
+      catch (e) { if (page === 0) throw e; break; }
+      if (!rows.length || (to !== null && rows[0].t >= to)) break;
+      pts = [...rows.filter(r => to === null || r.t < to), ...pts];
+      to = rows[0].t;
+      if (to <= from || want < 200) break;
     }
-    // Bithumb v1 candles API mirrors Upbit schema
-    const lim = Math.min(200, spec.limit);
-    const rows = await fetchJson(`https://api.bithumb.com/v1/candles/${spec.bithumb}?market=KRW-${coin}&count=${lim}`, { fetcher });
-    return parseUpbitCandles(rows);
+    return pts;
   };
 
   const fetchGlobalCandles = async coin => {
-    // Binance spot klines (with KST timeZone=9 on 1d so daily boundary matches Upbit/Bithumb)
-    const tz = spec.binance === '1d' ? '&timeZone=9' : '';
+    // On daily candles Binance is asked for the same day as the Korean exchange's.
+    const tz = spec.binance === '1d' && dayZone ? `&timeZone=${dayZone}` : '';
     try {
       const rows = await fetchJson(`https://data-api.binance.vision/api/v3/klines?symbol=${coin}USDT&interval=${spec.binance}&limit=${Math.min(500, spec.limit)}${tz}`, { fetcher });
       if (Array.isArray(rows) && rows.length) {
@@ -259,9 +257,11 @@ export async function fetchKimchiHistory({
         };
       }
     } catch {}
-    // Fallback: Gate.io public spot candlesticks
+    // Fallback: Gate.io public spot candlesticks. Its day is Upbit's, not Bithumb's: there the day's close comes from 1h bars
+    // (as far back as they go) rather than from another moment.
     try {
-      const rows = await fetchJson(`https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=${coin}_USDT&interval=${spec.binance}&limit=${Math.min(500, spec.limit)}`, { fetcher });
+      const daily = spec.binance === '1d' && dayZone;
+      const rows = await fetchJson(`https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=${coin}_USDT&interval=${daily ? '1h' : spec.binance}&limit=${daily ? 999 : Math.min(500, spec.limit)}`, { fetcher });
       if (Array.isArray(rows) && rows.length) {
         return {
           venue: 'gate',
@@ -272,6 +272,8 @@ export async function fetchKimchiHistory({
     return { venue: null, points: [] };
   };
 
+  // Only today's rate was to be had: a chart over months is then off by as much as the won moved.
+  let rateApprox = false;
   const fetchRateSeries = async () => {
     if (effectiveBasis === 'tether') {
       try {
@@ -294,7 +296,7 @@ export async function fetchKimchiHistory({
     try {
       const res = await fetchJson('https://api.coinbase.com/v2/exchange-rates?currency=USD', { fetcher });
       const r = num(res?.data?.rates?.KRW);
-      if (r > 0) return [{ t: nowMs, price: r }];
+      if (r > 0) { rateApprox = true; return [{ t: nowMs, price: r }]; }
     } catch {}
     return [];
   };
@@ -323,7 +325,9 @@ export async function fetchKimchiHistory({
     return a.price + ((b.price - a.price) * (t - a.t)) / spanT;
   };
 
-  const snap = t => Math.floor(t / spec.stepMs) * spec.stepMs;
+  // Buckets begin where the candles of this exchange begin; what is compared is the price at the END of each candle.
+  const origin = spec.stepMs === 86400_000 ? -dayZone * 3600_000 : 0;
+  const snap = t => Math.floor((t - origin) / spec.stepMs) * spec.stepMs + origin;
   const globalByBucket = new Map();
   for (const p of globalRes.points) globalByBucket.set(snap(p.t), p.price);
 
@@ -333,7 +337,7 @@ export async function fetchKimchiHistory({
     if (kp.t < cutoff - spec.stepMs) continue;
     const bucket = snap(kp.t);
     const usd = globalByBucket.get(bucket) ?? interp(globalRes.points, kp.t, spec.stepMs * 2);
-    const rate = interp(ratePts, kp.t, rateMaxGap);
+    const rate = interp(ratePts, Math.min(nowMs, bucket + spec.stepMs), rateMaxGap);
     const prem = computePremiumPct(kp.price, usd, rate);
     if (prem === null) continue;
     points.push({
@@ -355,6 +359,7 @@ export async function fetchKimchiHistory({
     span,
     basis: effectiveBasis,
     globalVenue: globalRes.venue,
+    rateApprox,
     points: dedup,
     summary: dedup.length ? {
       latest: vals[vals.length - 1],
@@ -406,15 +411,31 @@ export class KimchiPremiumMonitor {
     this.rates = { bank: null, bankAt: 0, tether: null, tetherAt: 0 };
     this.latest = { at: 0, rows: [], globalVenueCounts: {}, errors: [] };
     this.chartCache = new Map();
+    this.saveError = null;
+    this.lastSeenAt = 0;
+    this._pending = new Map(); // chart key -> the request that is under way
     this._busy = false;
     this._lastSaveAt = 0;
   }
 
+  /** Somebody has the page open. */
+  seen() { this.lastSeenAt = this.now(); }
+  /** Prices are read when there is something to tell, or somebody looks. */
+  wanted() { return this.settings.alertsEnabled || this.targets.length > 0 || this.now() - this.lastSeenAt < KIMCHI_DEFAULTS.viewIdleMs; }
+  olderThan(ms) { return !this.latest.at || this.now() - this.latest.at > ms; }
+
+  /** Whether a coin can be moved in and out of the exchange. What was read too long ago is not "open", it is not known. */
+  #doorAt(ex, sym, nowMs) {
+    const slot = this.doors[ex];
+    if (!slot.fetchedAt || nowMs - slot.fetchedAt > KIMCHI_DEFAULTS.doorsMaxAgeMs) return { in: null, out: null, unknown: true };
+    return slot.data[sym] || null;
+  }
+
   #save(force = false) {
     const nowMs = this.now();
-    if (!force && nowMs - this._lastSaveAt < 45_000) return;
+    if (!this.stateFile || (!force && nowMs - this._lastSaveAt < KIMCHI_DEFAULTS.saveMs)) return;
     this._lastSaveAt = nowMs;
-    writeJsonAtomic(this.stateFile, {
+    const state = {
       settings: this.settings,
       targets: this.targets,
       history: {
@@ -422,11 +443,24 @@ export class KimchiPremiumMonitor {
         series: this.history.series,
       },
       recentAlerts: this.recentAlerts.slice(0, 40),
-    });
+    };
+    try {
+      fs.mkdirSync(path.dirname(this.stateFile), { recursive: true });
+      atomicWriteStore(this.stateFile, state);
+      this.saveError = null;
+    } catch (e) {
+      this.saveError = e?.code || e?.message || 'SAVE_FAILED';
+      this.log(`SAVE ${this.saveError}`);
+    }
   }
 
   updateSettings(patch = {}) {
-    if (patch.basis === 'bank' || patch.basis === 'tether') this.settings.basis = patch.basis;
+    if ((patch.basis === 'bank' || patch.basis === 'tether') && patch.basis !== this.settings.basis) {
+      // What is usual was measured by the other rate: it starts again.
+      this.settings.basis = patch.basis;
+      this.history.series = {};
+      this.alertMemory.clear();
+    }
     if (patch.spikePct != null) {
       const v = Number(patch.spikePct);
       if (Number.isFinite(v) && v >= 0.5 && v <= 50) this.settings.spikePct = Math.round(v * 10) / 10;
@@ -674,7 +708,7 @@ export class KimchiPremiumMonitor {
         if (!g || !(g.price > 0)) continue;
         const bankPrem = computePremiumPct(kr.krwPrice, g.price, bankRate);
         const tetherPrem = computePremiumPct(kr.krwPrice, g.price, tetherRate);
-        const door = this.doors[kr.exchange].data[kr.symbol] || null;
+        const door = this.#doorAt(kr.exchange, kr.symbol, nowMs);
         const blocked = isDoorShut(door);
         const usualPct = this.#usualOf(kr.exchange, kr.symbol, nowMs);
         const activePrem = this.settings.basis === 'tether' ? tetherPrem : bankPrem;
@@ -742,6 +776,13 @@ export class KimchiPremiumMonitor {
       if (hit) hitTargets.push({ tgt, row, rate });
     }
 
+    // Those that were told of and are near what is usual again: the next jump is news. Looked at every time, not only when
+    // the coin is up (then it can never be near usual).
+    for (const r of rows) {
+      const told = this.alertMemory.get(`${r.exchange}:${r.symbol}`);
+      if (told && !told.back && r.jumpPct !== null && r.jumpPct < this.settings.spikePct / 2) told.back = true;
+    }
+
     // B) 1h-median spike candidates (only when alertsEnabled)
     const spikeCandidates = [];
     if (this.settings.alertsEnabled && rateFor(activeBasis) > 0) {
@@ -757,10 +798,9 @@ export class KimchiPremiumMonitor {
         const key = `${r.exchange}:${r.symbol}`;
         const prev = this.alertMemory.get(key);
         if (prev) {
-          const cooled = r.jumpPct < this.settings.spikePct / 2;
-          const timeOk = nowMs - prev.at >= KIMCHI_DEFAULTS.cooldownMs;
+          const again = prev.back && nowMs - prev.at >= KIMCHI_DEFAULTS.cooldownMs;
           const jumpedMore = r.jumpPct >= prev.overPct + this.settings.spikePct;
-          if (!((cooled && timeOk) || jumpedMore)) continue;
+          if (!again && !jumpedMore) continue;
         }
         spikeCandidates.push({ row: r, tide });
       }
@@ -792,9 +832,8 @@ export class KimchiPremiumMonitor {
       if (verifiedPrem === null) continue;
       const stillHit = tgt.direction === 'below' ? verifiedPrem <= tgt.pct : verifiedPrem >= tgt.pct;
       if (!stillHit) continue;
-      triggeredIds.add(tgt.id);
       const exKo = row.exchange === 'upbit' ? '업비트' : '빗썸';
-      const door = this.doors[row.exchange].data[row.symbol] || null;
+      const door = this.#doorAt(row.exchange, row.symbol, nowMs);
       const text = [
         `🎯 [김프 목표 도달] ${row.symbol} (${exKo})`,
         '━━━━━━━━━━━━━━━━━━',
@@ -803,9 +842,12 @@ export class KimchiPremiumMonitor {
         `• 호가 확인가: ₩${Math.round(liveKrw).toLocaleString('en-US')} / $${row.globalPrice}`,
       ].join('\n');
       const alertObj = { kind: 'TARGET', exchange: row.exchange, symbol: row.symbol, premiumPct: Math.round(verifiedPrem * 100) / 100, text, at: nowMs };
+      const told = await this.sendAlert(text, { key: 'kimchi', title: '김프 알림', summary: `${row.symbol} (${exKo}) ${verifiedPrem >= 0 ? '+' : ''}${verifiedPrem.toFixed(2)}% 목표 도달`, dedupeKey: `tgt:${row.exchange}:${row.symbol}` });
+      // Telegram did not take it: the target stays and is told of at the next look.
+      if (told?.sent === false && !told?.bundled) continue;
+      triggeredIds.add(tgt.id);
       fired.push(alertObj);
       this.recentAlerts.unshift(alertObj);
-      await this.sendAlert(text, { key: 'kimchi', title: '김프 알림', summary: `${row.symbol} (${exKo}) ${verifiedPrem >= 0 ? '+' : ''}${verifiedPrem.toFixed(2)}% 목표 도달`, dedupeKey: `tgt:${row.exchange}:${row.symbol}` });
     }
     if (triggeredIds.size) {
       this.targets = this.targets.filter(t => !triggeredIds.has(t.id));
@@ -816,7 +858,7 @@ export class KimchiPremiumMonitor {
     const verifiedSpikes = [];
     const activeRate = rateFor(activeBasis);
     for (const { row, tide } of spikeCandidates) {
-      const door = this.doors[row.exchange].data[row.symbol] || null;
+      const door = this.#doorAt(row.exchange, row.symbol, nowMs);
       if (isDoorShut(door) && !this.settings.includeBlocked) continue;
       const liveKrw = liveBookOf(row.exchange, row.symbol);
       if (!(liveKrw > 0)) continue;
@@ -830,7 +872,7 @@ export class KimchiPremiumMonitor {
     if (verifiedSpikes.length >= KIMCHI_DEFAULTS.marketBundleCount) {
       verifiedSpikes.sort((a, b) => b.verifiedJump - a.verifiedJump);
       for (const s of verifiedSpikes) {
-        this.alertMemory.set(`${s.row.exchange}:${s.row.symbol}`, { at: nowMs, overPct: s.verifiedJump });
+        this.alertMemory.set(`${s.row.exchange}:${s.row.symbol}`, { at: nowMs, overPct: s.verifiedJump, back: false });
       }
       const top = verifiedSpikes.slice(0, 5);
       const extra = verifiedSpikes.length - top.length;
@@ -847,7 +889,7 @@ export class KimchiPremiumMonitor {
     } else {
       for (const s of verifiedSpikes) {
         const exKo = s.row.exchange === 'upbit' ? '업비트' : '빗썸';
-        this.alertMemory.set(`${s.row.exchange}:${s.row.symbol}`, { at: nowMs, overPct: s.verifiedJump });
+        this.alertMemory.set(`${s.row.exchange}:${s.row.symbol}`, { at: nowMs, overPct: s.verifiedJump, back: false });
         const text = [
           `🌶️ [김프 급등] ${s.row.symbol} (${exKo})`,
           '━━━━━━━━━━━━━━━━━━',
@@ -872,14 +914,17 @@ export class KimchiPremiumMonitor {
 
   async getHistory({ exchange = 'upbit', symbol = 'BTC', span = '24h', basis = null } = {}) {
     const b = basis === 'tether' || basis === 'bank' ? basis : this.settings.basis;
-    const key = `${exchange}:${String(symbol).toUpperCase()}:${span}:${b}`;
+    const key = `${exchange}:${String(symbol).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 20)}:${span}:${b}`;
     const ttl = span === '1h' ? 45_000 : span === '1y' ? 5 * 60_000 : 120_000;
     const cached = this.chartCache.get(key);
     const nowMs = this.now();
     if (cached && nowMs - cached.at < ttl) return cached.data;
-    const data = await fetchKimchiHistory({ exchange, symbol, span, basis: b, fetcher: this.fetcher, now: this.now });
-    if (data.ok) {
-      this.chartCache.set(key, { at: nowMs, data });
+    if (this._pending.has(key)) return this._pending.get(key);
+    const job = fetchKimchiHistory({ exchange, symbol, span, basis: b, fetcher: this.fetcher, now: this.now }).finally(() => this._pending.delete(key));
+    this._pending.set(key, job);
+    const data = await job;
+    {
+      this.chartCache.set(key, { at: data.ok ? nowMs : nowMs - ttl + 15_000, data });
       if (this.chartCache.size > 60) {
         const oldest = this.chartCache.keys().next().value;
         this.chartCache.delete(oldest);
@@ -909,6 +954,8 @@ export class KimchiPremiumMonitor {
       totalCount: rows.length,
       doorsStatus: {
         upbitAt: this.doors.upbit.fetchedAt || null,
+        upbitKnown: !this.#doorAt('upbit', '', this.now())?.unknown,
+        bithumbKnown: !this.#doorAt('bithumb', '', this.now())?.unknown,
         upbitCount: Object.keys(this.doors.upbit.data).length,
         bithumbAt: this.doors.bithumb.fetchedAt || null,
         bithumbCount: Object.keys(this.doors.bithumb.data).length,
@@ -916,6 +963,7 @@ export class KimchiPremiumMonitor {
       rows: rows.slice(0, Math.max(1, Math.min(300, Number(limit) || 120))),
       recentAlerts: this.recentAlerts.slice(0, 20),
       errors: this.latest.errors || [],
+      saveError: this.saveError,
     };
   }
 }

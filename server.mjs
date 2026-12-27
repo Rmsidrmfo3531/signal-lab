@@ -663,7 +663,7 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    // Shown from GATE_CAPITAL_FLOWS_VIEW_FROM (the ~₩9M deposit, Sung 2026-12-19); GATE_FLOWS_VIEW_FROM changes it.
    {const flowSince=Date.parse(String(process.env.GATE_FLOWS_SINCE||'').trim()),viewFrom=Date.parse(String(process.env.GATE_FLOWS_VIEW_FROM||'').trim());
     gateCapitalFlows=createGateCapitalFlows({tradeClient:gateTrade,directory:storage.dir,since:Number.isFinite(flowSince)?flowSince:GATE_CAPITAL_FLOWS_SINCE,viewFrom:Number.isFinite(viewFrom)?viewFrom:GATE_CAPITAL_FLOWS_VIEW_FROM,
-     notify:process.env.GATE_FLOW_ALERTS==='off'?null:text=>sendTradeTelegram(text),log:(...a)=>console.warn(...a)});
+     notify:process.env.GATE_FLOW_ALERTS==='off'?null:text=>sendTradeTelegram(text,TELEGRAM_PRIORITY.TRADE),log:(...a)=>console.warn(...a)});
     gateCapitalFlows.start();}
    // Gate 트레일링 is gone (user 2026-12-12 "수동은 내가 알아서 tp sl 추매 다 할테니까 수동은 절대 건들지마"): nothing
    // on the server acts on a manual Gate.io position or its orders. The old trailing file is left as it is, and the stops it
@@ -793,13 +793,14 @@ function haltAllTrading(reason='MANUAL'){
  }catch(e){console.warn('[UPDATE NOTICE]',e.message)}
 }
 {
- const sendAccountAlertTelegram=async text=>{
-  if(!/<(?:b|pre|blockquote)>[\s\S]*<\/(?:b|pre|blockquote)>/.test(String(text||'')))return sendTradeTelegram(text);
+ const sendAccountAlertTelegram=async (text,opts={})=>{
+  if(!/<(?:b|pre|blockquote)>[\s\S]*<\/(?:b|pre|blockquote)>/.test(String(text||'')))return sendTradeTelegram(text,opts?.urgent===true?TELEGRAM_PRIORITY.TRADE:TELEGRAM_PRIORITY.NORMAL);
   if(persisted.notifySettings?.telegramLive===false)return;
   const {chatId:chat_id,paused,error:destErr}=await resolveTradeTelegramDestination();
   if(!chat_id||persisted.notifySettings?.telegramLive===false){if(!chat_id&&!paused)console.warn('[TRADE TELEGRAM]',destErr);return}
-  const {response,error}=await sendRealTradeRequest({chat_id,text,parse_mode:'HTML'});
+  const {response,error}=await sendRealTradeRequest({chat_id,text,parse_mode:'HTML',...(opts?.urgent===true?{_urgent:true}:{})});
   if(!response?.ok)console.warn('[TRADE TELEGRAM]',error??`HTTP_${response?.status}`);
+  return Boolean(response?.ok);
  };
  const makeTopicTelegramSender=(token,chatId,label,fallback)=>{
   const tok=String(token||'').trim();
@@ -811,7 +812,8 @@ function haltAllTrading(reason='MANUAL'){
    try{
     const {response,error}=await sendRealTradeRequest({_botToken:tok,chat_id:cid,text,disable_web_page_preview:true,...(opts?.urgent?{_urgent:true}:{}),...(html?{parse_mode:'HTML'}:{})});
     if(!response?.ok)console.warn(`[${label} TELEGRAM]`,error??`HTTP_${response?.status}`);
-   }catch(e){console.warn(`[${label} TELEGRAM]`,e?.message||'SEND_FAILED')}
+    return Boolean(response?.ok);
+   }catch(e){console.warn(`[${label} TELEGRAM]`,e?.message||'SEND_FAILED');return false}
   };
  };
  const sendPosSummaryTelegram=makeTopicTelegramSender(CONFIG.tgPosToken,CONFIG.tgPosChat,'POS',sendAccountAlertTelegram);
@@ -1040,8 +1042,8 @@ function haltAllTrading(reason='MANUAL'){
   log:(...a)=>console.warn('[KIMCHI]',...a),
  });
  if(process.env.KIMCHI_MONITOR!=='off'&&process.env.NODE_ENV!=='test'){
-  setTimeout(()=>{void kimchiMonitor.pollOnce().catch(()=>{})},4000).unref?.();
-  setInterval(()=>{void kimchiMonitor.pollOnce().catch(()=>{})},KIMCHI_DEFAULTS.pollMs).unref?.();
+  setTimeout(()=>{if(kimchiMonitor.wanted())void kimchiMonitor.pollOnce().catch(()=>{})},4000).unref?.();
+  setInterval(()=>{if(kimchiMonitor.wanted())void kimchiMonitor.pollOnce().catch(()=>{})},KIMCHI_DEFAULTS.pollMs).unref?.();
  }
  hlWhaleTracker=new HyperliquidWhaleTracker({
   directory:storage.dir,
@@ -1963,7 +1965,7 @@ const btcFollowSnapshot=()=>btcFollowPaper?btcFollowPaper.status():{ok:false,ena
  const wanted=process.env.GATE_NET!=='off',live=Boolean(gateLive)&&SCALP_GATE_EXEC.mode==='LIVE';
  const left=GateNetLive.leftover(storage.dir),market=new GateMarketData({minIntervalMs:160,maxInFlight:3,timeoutMs:8000,bookCacheMs:0});
  const contracts=async()=>{const m=await market.loadContracts();return new Map([...m].map(([k,c])=>[k,{...c,raw:market.rawContracts.get(k)??null}]))};
- const warnLeft=why=>{console.warn('[GATE_NET] left on the venue',why);setTimeout(()=>void sendTradeTelegram(`🕸 [급락 그물 · 실계좌] ⚠️ 실행기를 열지 못해 걸어 둔 주문이나 포지션을 정리할 수 없습니다 (${why}). Gate에서 미체결 주문과 포지션을 직접 확인해 주세요`).catch(()=>{}),15_000).unref?.()};
+ const warnLeft=why=>{console.warn('[GATE_NET] left on the venue',why);setTimeout(()=>void sendTradeTelegram(`🕸 [급락 그물 · 실계좌] ⚠️ 실행기를 열지 못해 걸어 둔 주문이나 포지션을 정리할 수 없습니다 (${why}). Gate에서 미체결 주문과 포지션을 직접 확인해 주세요`,TELEGRAM_PRIORITY.TRADE).catch(()=>{}),15_000).unref?.()};
  const tickLive=()=>{if(gateNetLive&&!shuttingDown&&!updateGate.paused)gateNetLive.tick().catch(e=>console.warn('[GATE_NET] tick',e?.message))};
  if(wanted)try{
   gateNetPaper=new GateNetPaper({directory:storage.dir,log:(...a)=>console.warn(...a),
@@ -1981,7 +1983,7 @@ const btcFollowSnapshot=()=>btcFollowPaper?btcFollowPaper.status():{ok:false,ena
   const drainOnly=!(wanted&&live);
   gateNetLive=new GateNetLive({directory:storage.dir,trade,contracts,tickers:()=>market.tickers(),funding:s=>market.fundingHistory(s,{limit:100}),
    held:()=>new Set([...(scalpGateExec?.heldSymbols?.()??[]),...(gateWeakLive?.heldSymbols()??[])]),available:()=>!updateGate.updating&&!updateGate.paused&&!shuttingDown,drainOnly,
-   notify:text=>sendTradeTelegram(text),log:(...a)=>console.log(...a)});
+   notify:text=>sendTradeTelegram(text,TELEGRAM_PRIORITY.TRADE),log:(...a)=>console.log(...a)});
   if(drainOnly)void gateNetLive.disarm('GATE_NET_OFF').catch(e=>console.warn('[GATE_NET] drain',e?.message));
   // A restart in the middle of a bar: the round already worked out for it is handed over again.
   else if(gateNetPaper?.state.round?.t===netBarOf(Date.now()))gateNetLive.onRound(gateNetPaper.state.round);
@@ -2011,7 +2013,7 @@ const btcFollowSnapshot=()=>btcFollowPaper?btcFollowPaper.status():{ok:false,ena
   scheduleAligned(tick,{periodMs:WEAK_BAR,offsetMs:4500});
  }catch(e){
   gateWeakError='INIT';console.warn('[GATE_WEAK] init',e?.message);
-  if(left!==false)setTimeout(()=>void sendTradeTelegram(`📉 [처진 알트 숏 · 실계좌] ⚠️ 실행기를 열지 못해 들고 있는 숏과 BTC 롱을 관리할 수 없습니다 (${e?.message}). 숏의 손절 주문은 Gate에 남아 있습니다. Gate에서 직접 확인해 주세요`).catch(()=>{}),15_000).unref?.();
+  if(left!==false)setTimeout(()=>void sendTradeTelegram(`📉 [처진 알트 숏 · 실계좌] ⚠️ 실행기를 열지 못해 들고 있는 숏과 BTC 롱을 관리할 수 없습니다 (${e?.message}). 숏의 손절 주문은 Gate에 남아 있습니다. Gate에서 직접 확인해 주세요`,TELEGRAM_PRIORITY.TRADE).catch(()=>{}),15_000).unref?.();
  }
 }
 const gateWeakSnapshot=recent=>({ok:Boolean(gateWeakLive),error:gateWeakError,live:gateWeakLive?.status({recent})??null});
@@ -3545,7 +3547,7 @@ const server=http.createServer(async(req,res)=>{
   if(pathname==='/api/scalp/gate/disarm'&&req.method==='POST'){
    return response(res,200,scalpGateExec?scalpGateExec.disarm():{mode:SCALP_GATE_EXEC.mode,armed:false});
   }
-  if(pathname==='/api/trading/halt-all'&&req.method==='POST'){const resHalt=haltAllTrading('MANUAL_UI');void sendTradeTelegram('⛔ 전체 자동매매 정지 (수동 버튼)\n단타 · 급락 그물 · 처진 알트 숏 · 수동 주문 패널이 모두 꺼졌습니다. 보유 포지션은 그대로입니다.');return response(res,200,resHalt);}
+  if(pathname==='/api/trading/halt-all'&&req.method==='POST'){const resHalt=haltAllTrading('MANUAL_UI');void sendTradeTelegram('⛔ 전체 자동매매 정지 (수동 버튼)\n단타 · 급락 그물 · 처진 알트 숏 · 수동 주문 패널이 모두 꺼졌습니다. 보유 포지션은 그대로입니다.',TELEGRAM_PRIORITY.TRADE);return response(res,200,resHalt);}
   if(pathname==='/api/account/alerts'&&req.method==='GET'){
    if(!accountAlerts)return response(res,404,{error:'ACCOUNT_ALERTS_UNAVAILABLE'});
    return response(res,200,{alerts:accountAlerts.status()});
@@ -3663,7 +3665,7 @@ const server=http.createServer(async(req,res)=>{
      });
      console.log('[GATE_MANUAL]',r.summary);
      reportsDirty=true;
-     if(r.protectErrors?.length)void sendTradeTelegram(`⚠️ [Gate 수동 주문] ${r.summary}`).catch(()=>{});
+     if(r.protectErrors?.length)void sendTradeTelegram(`⚠️ [Gate 수동 주문] ${r.summary}`,TELEGRAM_PRIORITY.TRADE).catch(()=>{});
      return response(res,200,r);
     }
     if(sub==='cancel-order'&&req.method==='POST'){
@@ -3894,7 +3896,8 @@ const server=http.createServer(async(req,res)=>{
   if(pathname==='/api/kimchi'&&req.method==='GET'){
    if(!kimchiMonitor)return response(res,503,{ok:false,error:'KIMCHI_NOT_READY'});
    try{
-    if(url.searchParams.get('force')==='1'||!kimchiMonitor.latest.at)await kimchiMonitor.pollOnce();
+    kimchiMonitor.seen();
+    if(kimchiMonitor.olderThan(url.searchParams.get('force')==='1'?3000:KIMCHI_DEFAULTS.pollMs*2))await kimchiMonitor.pollOnce();
     const ex=String(url.searchParams.get('exchange')||'all').toLowerCase();
     const incParam=url.searchParams.get('includeBlocked');
     const includeBlocked=incParam===null?null:(incParam==='1'||incParam==='true');
@@ -4165,5 +4168,6 @@ const gracefulShutdown=async()=>{
  if(shuttingDown)return;shuttingDown=true;
  // No new venue work, then wait (max 15 s) for an order, cancel or position check in progress.
  try{updateGate.updating=true;updateGate.paused=true;for(let i=0;i<30&&!allIdle();i++)await new Promise(r=>setTimeout(r,500))}catch{}
- try{save()}catch(e){console.error('[SHUTDOWN STORE]',e.message)}try{liqSnapshotBook.flush({force:true})}catch{}server.close(()=>process.exit(0));setTimeout(()=>process.exit(0),2000)};
+ try{save()}catch(e){console.error('[SHUTDOWN STORE]',e.message)}try{liqSnapshotBook.flush({force:true})}catch{}
+ try{await Promise.race([telegramStormBundler.flush(),new Promise(r=>setTimeout(r,3000))])}catch{}server.close(()=>process.exit(0));setTimeout(()=>process.exit(0),2000)};
 process.on('SIGINT',gracefulShutdown);process.on('SIGTERM',gracefulShutdown);

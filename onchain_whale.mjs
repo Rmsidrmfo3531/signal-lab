@@ -312,7 +312,7 @@ export function classifyTransfer({
   const fmtCex = (label, meta) => {
     if (!label) return '';
     if (/(?:핫|콜드|금고|Hot|Cold)$/i.test(label)) return label;
-    return meta?.role === 'cold' ? `${label} 콜드월렛` : `${label} 핫월렛`;
+    return meta?.role === 'cold' ? `${label} 콜드월렛` : meta?.role === 'hot' ? `${label} 핫월렛` : `${label} 지갑`;
   };
   const fromLabel = fromWatch
     ? `참고지갑(${fromWatch.label || fromWatch.tag || '내부자'})`
@@ -712,6 +712,15 @@ export class OnchainWhaleMonitor {
       if (ev.txHash && ev.chain && ev.timestamp && this.now() - ev.timestamp <= SCAN_WINDOW) {
         this.state.seenEvents[`legacy:${ev.chain}:${ev.txHash}`] = ev.timestamp;
       }
+    }
+    // Wallets that an earlier version registered by itself and that are now known as an exchange's or a contract: as a
+    // "reference wallet" they would turn every move inside the exchange into an alert. What the user added stays.
+    const notWhale = w => w.auto && (this.#allCexWallets()[normalizeAddress(w.address, w.chain)] || isProtocolNoiseAddress(w.address, w.chain));
+    const dropped = this.watch.wallets.filter(notWhale);
+    if (dropped.length) {
+      this.watch.wallets = this.watch.wallets.filter(w => !dropped.includes(w));
+      this.#saveWatch();
+      this.log(`DROPPED ${dropped.length} auto wallets now known as exchange or contract addresses`);
     }
     for (const w of this.watch.wallets) {
       if (!w.auto || typeof w.label !== 'string') continue;

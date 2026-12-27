@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
   TELEGRAM_PRIORITY,
   parseQuietHours,
@@ -91,7 +92,7 @@ test('TelegramStormBundler sends first 5 alerts individually, bundles 6th+ into 
   await bundler.flush('kimchi');
   assert.equal(sent.length, 7);
   assert.equal(sent[6].meta.bundled, true);
-  assert.match(sent[6].text, /김프 급등.*2건 동시 감지/);
+  assert.match(sent[6].text, /김프 급등.*2건 묶음/);
   assert.match(sent[6].text, /COIN6 \+6%/);
   assert.match(sent[6].text, /COIN7 \+8%/);
 
@@ -100,4 +101,42 @@ test('TelegramStormBundler sends first 5 alerts individually, bundles 6th+ into 
   const rAfter = await bundler.submit({ key: 'kimchi', title: '김프 급등', summary: 'COIN9 +4%', text: 'Alert 9', send });
   assert.equal(rAfter.bundled, false);
   bundler.stop();
+});
+
+test('a trickle of alerts becomes one digest every two minutes that still says how much, and one alone is sent whole', async () => {
+  let clock = 1_800_000_000_000;
+  const timers = [], got = [];
+  const b = new TelegramStormBundler({ now: () => clock, setTimer: (f, ms) => { const t = { at: clock + ms, f, on: true }; timers.push(t); return t; }, clearTimer: t => { t.on = false; } });
+  const step = async ms => { clock += ms; for (const t of timers.filter(t => t.on && t.at <= clock)) { t.on = false; await t.f(); } };
+  const alert = i => `[온체인·거래소 입금] WLD (ETHEREUM)\n━━━\n• 종목: WLDUSDT\n• 관측: 외부 지갑 → 업비트\n• 규모: $${i}.0M (WLD)`;
+  for (let i = 1; i <= 30; i++) { await b.submit({ key: 'onchain', title: '온체인 고래 알림', text: alert(i), send: async (text, m) => { got.push({ text, m }); } }); await step(20_000); }
+  await b.flush();
+  assert.ok(got.length <= 12, `${got.length} messages for 30 alerts`);
+  const digests = got.filter(g => g.m.bundled);
+  assert.ok(digests.length >= 3 && digests.every(g => /규모: \$\d+\.0M/.test(g.text)), 'the amounts stay in the digest');
+  assert.equal(got.slice(0, 5).every(g => g.text.includes('종목: WLDUSDT')), true);
+  clock += 11 * 60_000; got.length = 0;
+  for (let i = 1; i <= 6; i++) await b.submit({ key: 'x', text: alert(i), send: async (text, m) => { got.push({ text, m }); } });
+  await b.flush('x');
+  assert.equal(got.at(-1).text, alert(6), 'alone in its digest: the whole message');
+});
+
+test('what waits in a bundle goes out when bundling is switched off, and a refused message is said to be refused', async () => {
+  const got = [], b = new TelegramStormBundler({ setTimer: () => 1, clearTimer: () => {} });
+  for (let i = 0; i < 8; i++) await b.submit({ key: 'k', text: `a${i}`, send: async t => { got.push(t); } });
+  assert.equal(got.length, 5);
+  b.enabled = false;
+  await new Promise(r => setImmediate(r));
+  assert.equal(got.length, 6);
+  assert.equal(b.status().buffered, 0);
+  assert.equal((await b.submit({ key: 'z', text: 'x', send: async () => false })).sent, false);
+});
+
+test('server.mjs: every message about the real account is sent as TRADE, so quiet hours leave its sound on', () => {
+  const src = fs.readFileSync(new URL('../server.mjs', import.meta.url), 'utf8');
+  const lines = src.split('\n').filter(l => /실계좌\]|\[Gate 수동 주문\]|전체 자동매매 정지 \(수동|GATE_FLOW_ALERTS/.test(l) && l.includes('sendTradeTelegram('));
+  assert.ok(lines.length >= 5, String(lines.length));
+  for (const l of lines) assert.match(l, /TELEGRAM_PRIORITY\.TRADE\)/, l.trim().slice(0, 120));
+  const net = src.slice(src.indexOf('gateNetLive=new GateNetLive('), src.indexOf("gateNetLive.disarm('GATE_NET_OFF')"));
+  assert.match(net, /notify:text=>sendTradeTelegram\(text,TELEGRAM_PRIORITY\.TRADE\)/);
 });
