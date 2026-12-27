@@ -6,7 +6,8 @@
 // same coins, some right after a stop went off there, updates, and the process is killed in the middle of a call, before or after it was
 // carried out, with its file as it was at that moment, and may stay away for minutes. Whatever happens the runner never closes more than its own, opens nothing once it is off, while an
 // update installs or where somebody else has something, leaves nothing behind when it is told to close everything, and its books
-// agree with the money. A failing seed is repeated with WEAK_FUZZ_SEED=<seed>; WEAK_FUZZ_RUNS=<n> tries more of them, from WEAK_FUZZ_FROM on.
+// agree with the money. A third of the seeds runs with the BTC side it had until 2026-12-28, a third without, and a third loses it at the
+// first restart, as with the update that took it out: from then on BTC is never bought. A failing seed is repeated with WEAK_FUZZ_SEED=<seed>; WEAK_FUZZ_RUNS=<n> tries more of them, from WEAK_FUZZ_FROM on.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
@@ -19,6 +20,7 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
  const own=new Map(),hand=new Map(),since=new Map(),cool=new Map(),past=new Map(),orders=new Map(),trig=new Map(),tape=[],late=[],theirs=new Map();
  const life=pick([0,0,4,12])*3600; // how long a stop stands that was sent without a time of its own (seconds, 0 = for good)
  const apart=seed%11===5,skew=apart?16_000+rnd()*8000:(rnd()-.5)*6000,untimed=new Set(),soon=[],venueTime=()=>(clock.now+skew)/1000; // Gate's clock is not quite ours
+ const side=[true,false,'drop'][seed%3],withBtc=()=>side==='drop'?alive===0:side;
  let r,lag=0,stirred=-Infinity,id=1,calm=true,dead=0,epoch=0,alive=0,off=false,problems=[],cash=0,byHand=0,blur=0,expired=0,surge=null,frozen=null,updating=0;
  const http=(code,m)=>Object.assign(Error(m),{code}),K=(c,s)=>c+'|'+s,get=(m,k)=>m.get(k)??0,total=k=>get(own,k)+get(hand,k);
  const wrong=t=>problems.push(new Date(clock.now).toISOString().slice(5,19)+' '+t);
@@ -97,7 +99,7 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
   out.placeOrder=async(b,{beforeSend,expireAt}={})=>{
    const stop=beforeSend?.(),c=b.contract,there=z=>clock.now-(since.get(K(c,z))??Infinity)>12_000,w=foreign(c);if(stop)throw http('ENTRY_NOT_SENT',stop);
    if(!b.reduce_only&&ep===epoch){
-    if(updating)wrong('opened while an update installs');if(off)wrong('opened after it was off '+c);
+    if(updating)wrong('opened while an update installs');if(c===BTC&&!withBtc())wrong('bought BTC without a BTC side');if(off)wrong('opened after it was off '+c);
     if(c===BTC?there(1):there(1)||there(-1)||w&&clock.now-w.from>12_000)wrong('opened where somebody else has something '+c);
     if(c!==BTC&&lev.get(c).leverage!=='0')wrong('sold on isolated margin '+c);
     if(c!==BTC&&lev.get(c).cross_leverage_limit!=='10'&&!(clock.now-told.get(c)<30_000))wrong('sold at another leverage than ten '+c);
@@ -125,7 +127,7 @@ async function run(seed,{hours=60,trouble=.06,hands=.02,crash=.004}={}){
  const walk=k=>{for(const c of mark.keys())if(rnd()<.3)mark.set(c,mark.get(c)*(1+(rnd()-.5)*.012*Math.sqrt(Math.min(1,k))*(c===BTC?.1:1)));if(rnd()<.0012*k){const c=pick([...own.keys()].filter(k=>k.endsWith('|-1')&&own.get(k)>0));if(c){const n=c.split('|')[0],m=mark.get(n);mark.set(n,m*1.25);
   // What was closed by hand is booked at the price of the moment it is noticed: here that is after the jump.
   for(const x of cuts)if(x.c===n&&clock.now-x.at<900_000&&!(x.done||=!!r?.state.events.some(e=>e.type==='CLOSED_BY_HAND'&&e.at>=x.at&&e.symbol===n.replace('_',''))))lag+=worth(n,x.n,m*.25)}}fire()};
- const said=[],start=()=>{const ep=epoch;alive=ep;return new GateWeakLive({directory:dir,trade:make(ep),contracts:async()=>contracts,klines,income:async()=>[],now:()=>clock.now,available:()=>!updating,sleep:async ms=>{clock.now+=ms;if(!calm)walk(ms/20000);byThen();await arrive()},notify:t=>said.push(t),
+ const said=[],start=()=>{const ep=epoch;alive=ep;return new GateWeakLive({directory:dir,trade:make(ep),btc:withBtc(),contracts:async()=>contracts,klines,income:async()=>[],now:()=>clock.now,available:()=>!updating,sleep:async ms=>{clock.now+=ms;if(!calm)walk(ms/20000);byThen();await arrive()},notify:t=>said.push(t),
   tickers:async()=>{if(!calm&&rnd()<trouble*.3)throw http('NETWORK_UNREACHABLE','x');return [...mark].map(([c,m])=>({contract:c,mark_price:String(m),volume_24h_quote:'6e6'}))}})};
  r=start();await r.arm({scale:1,confirm:'GATE_WEAK_ARM'});calm=false;let restarts=0;
  const again=async()=>{

@@ -1,9 +1,9 @@
 // 처진 알트 숏 (Sung 2026-12-23 "아니 현재 실계좌에 넣어보고 또 해볼 만한 시도들이 있는지 검증해줘"): the pure rules of the
 // strategy the studies call W1 (research/weak_short.md). It has nothing to do with the scalp: no 5m signal, no averaging in.
 //
-// Once a day (09:00 KST) the ten coins that hang lowest under their own 50-bar average of 4H closes are sold short, and as much
-// BTC is bought. A coin leaves when it is no longer among the twenty weakest, or 20 % above its entry. After a sharp BTC rise
-// everything is closed for 48 hours. No network, no order and no file in this module.
+// Once a day (09:00 KST) the ten coins that hang lowest under their own 50-bar average of 4H closes are sold short. A coin leaves
+// when it is no longer among the twenty weakest, or 20 % above its entry. After a sharp BTC rise everything is closed for 48 hours.
+// No network, no order and no file in this module.
 import {DAY,NET_EXCLUDED,netSegmentStart} from './gate_net.mjs';
 
 export const WEAK_BAR=14_400_000;
@@ -11,6 +11,10 @@ export const WEAK_BAR=14_400_000;
 export const WEAK_RULES=Object.freeze({top:100,minDayUSD:1e6,minAge:18,window:42,minBars:17,ema:50,slots:10,keep:20,fill:30,minCoins:15,
  stopPct:20,coolBars:6,restBars:12,shockZ:2,shockBars:180,shockMin:60,refAtr:.025,sizeMin:.4,sizeMax:1.5,hedgeBandPct:5,checkHour:0});
 export const WEAK_BTC='BTCUSDT';
+/** Until 2026-12-28 as much BTC was bought as the shorts were worth. Taken out: it got in the way of Sung's own BTC trades (Sung
+ * 2026-12-28 "처진 알트 숏에 btc롱은 빼줬으면 해 자꾸 내 수동매매에 방해가 돼"). In the study the largest fall from a peak goes from
+ * 30 % to 52 % at size 1 without it (research/weak_short.md). true brings it back; what is left of one is sold while this is false. */
+export const WEAK_BTC_SIDE=false;
 
 export const weakBarOf=t=>Math.floor(t/WEAK_BAR)*WEAK_BAR;
 /** The last daily look that should have happened by the open of bar `bar`. */
@@ -63,7 +67,7 @@ export function weakShockPct(rows,until){
 /** What the daily look asks for. coins: [{symbol, day, atrPct, score}] of every coin that could be read; held: symbols short now.
  * -> {coins, size, exits:[symbol], wants:[symbol] weakest first (more than the free seats, so a coin that is taken can be passed
  * over), rank: Map symbol -> 0 for the weakest} or null when there are too few coins to rank. BTC counts among the largest 100 but
- * is never sold: it is the other side of the trade. */
+ * is never sold: it was the other side of the trade in the study, and is traded by hand. */
 export function weakPlan(coins,held=new Set()){
  const R=WEAK_RULES;
  const top=coins.filter(c=>c&&c.day>=R.minDayUSD).sort((a,b)=>b.day-a.day||(a.symbol<b.symbol?-1:1)).slice(0,R.top);

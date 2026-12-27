@@ -1,6 +1,10 @@
 // 처진 알트 숏 · 실계좌 (Sung 2026-12-23 "아니 현재 실계좌에 넣어보고 또 해볼 만한 시도들이 있는지 검증해줘").
-// Carries out the daily look of gate_weak.mjs on the Gate.io real account: ten weak coins short, as much BTC long.
+// Carries out the daily look of gate_weak.mjs on the Gate.io real account: ten weak coins short.
 // Default OFF: only the button on the page (GATE_WEAK_ARM) turns it on; no code, deploy or restart does.
+//
+// The BTC side (`btc`, WEAK_BTC_SIDE): as much BTC long as the shorts are worth. Taken out by Sung on 2026-12-28, so that BTC is his to
+// trade by hand: nothing of it is bought, what is left of one is sold at once (its own size only), and from then on this runner keeps BTC
+// from nobody. What is written below about BTC is for a runner made with btc: true.
 //
 // Kept apart from everything else on the account:
 //  - its own file, its own order text (t-cwk_…) and its own size: every order that closes something is reduce-only and sized to
@@ -19,16 +23,16 @@ import {roundDecimalToStep} from './decimal_grid.mjs';
 import {gatePositionModeOf} from './gateio_scalp_adapter.mjs';
 import {displaySymbol} from './public/symbol_display.js';
 import {netContracts} from './gate_net.mjs';
-import {WEAK_BAR,WEAK_BTC,WEAK_RULES,weakBarOf,weakCoin,weakDueBar,weakFeatures,weakPlan,weakRestUntil,weakShockPct} from './gate_weak.mjs';
+import {WEAK_BAR,WEAK_BTC,WEAK_BTC_SIDE,WEAK_RULES,weakBarOf,weakCoin,weakDueBar,weakFeatures,weakPlan,weakRestUntil,weakShockPct} from './gate_weak.mjs';
 
 export const WEAK_LIVE_FILE='gate-weak-live.json';
 export const WEAK_TEXT='t-cwk_';
 export const WEAK_ARM_CONFIRM='GATE_WEAK_ARM',WEAK_FLATTEN_CONFIRM='GATE_WEAK_FLATTEN';
 /** 1 = the study's size: a tenth of the account a coin x 0.4 to 1.5, all shorts together about 60 % of the account while it holds them
- * (120 % at most in the study), and as much BTC. Above 1 needs Sung's word. */
+ * (120 % at most in the study), and with a BTC side as much BTC again. Above 1 needs Sung's word. */
 export const WEAK_SCALES=Object.freeze([.25,.5,1]);
 /** Loss since it was turned on (closed and open, fees and funding in it), in % of the account x size, at which everything is closed
- * and it turns itself off. In the study the worst 5 % of 8-week stretches lost 12 %. */
+ * and it turns itself off. In the study 28 % of the 8-week stretches fell that far with shorts only, 15 % with the BTC side. */
 export const WEAK_STOP_PCT=12;
 const LEVERAGE=10,MIN_LEVERAGE=5,READ=300,LOOK_AT=220,PARALLEL=4,SETTLE=4000,GUARD=8000,SAID=40_000,STOP_CHECK=60_000,EXPIRES=15_000,UNKNOWN=30_000,UNTIMED=120_000,LATE=600_000,UNREAD=1_800_000,STUCK_AGAIN=1_800_000,GIVE_UP=2*3_600_000,NEAR_STOP=.95,MAX_CLOSED=2000,SLIP=.01,TAKER=.0005;
 /** Share of the BTC side without a short from which on it is cut at once, not at the next 4H open. */
@@ -77,13 +81,13 @@ export class GateWeakLive{
  /**
   * trade: GateTradeClient. contracts(): Map symbol -> normalized contract with .raw. tickers(): Gate public tickers.
   * klines(symbol, limit): public 4H candles. income(since, now): the account book's rows (gateIncomeRows). funding(symbol):
-  * applied funding rates [{t, rate}] (public). held(): symbols the scalp holds or has reserved. available(): false while an update installs (nothing new; stops stay on the venue). drainOnly:
+  * applied funding rates [{t, rate}] (public). btc: with a BTC side (above). held(): symbols the scalp holds or has reserved. available(): false while an update installs (nothing new; stops stay on the venue). drainOnly:
   * switched off in the settings, only what is left over is closed (GATE_WEAK=off after it had been on). syncClock(): measures again how far
   * Gate's clock is from ours (now() has it in it).
   */
- constructor({directory,trade,contracts,tickers,klines,income=async()=>[],funding=async()=>[],syncClock=async()=>{},held=()=>new Set(),available=()=>true,drainOnly=false,notify=null,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),log=()=>{},fileName=WEAK_LIVE_FILE}){
+ constructor({directory,trade,contracts,tickers,klines,income=async()=>[],funding=async()=>[],syncClock=async()=>{},held=()=>new Set(),available=()=>true,btc=WEAK_BTC_SIDE,drainOnly=false,notify=null,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),log=()=>{},fileName=WEAK_LIVE_FILE}){
   if(!trade||[contracts,tickers,klines].some(f=>typeof f!=='function'))throw Error('WEAK_LIVE_DEPENDENCIES');
-  Object.assign(this,{trade,contracts,tickers,klines,income,funding,syncClock,held,available,drainOnly,notify,now,sleep,log});
+  Object.assign(this,{trade,contracts,tickers,klines,income,funding,syncClock,held,available,btc,drainOnly,notify,now,sleep,log});
   this.file=directory?path.join(directory,fileName):null;
   const saved=this.file&&fs.existsSync(this.file)?readStore(this.file):null;
   if(saved&&saved.v!==1)throw Error('WEAK_LIVE_VERSION');
@@ -140,14 +144,9 @@ export class GateWeakLive{
    const s=this.state;
    if(s.armed)throw err('ALREADY_ON','이미 켜져 있습니다. 크기를 바꾸려면 끈 뒤 다시 켜 주세요');
    if(s.flatten&&this.#holding())throw err('WEAK_STILL_CLOSING','아직 정리하는 중입니다. 끝난 뒤 다시 켜 주세요');
-   const a=await this.#account(),held=await this.#positions(),btc=await this.#sides(BTC_CONTRACT);
+   const a=await this.#account();
    if(!(a.equity>0))throw err('NO_BALANCE','선물 계좌 잔고를 확인하지 못했습니다');
-   // A BTC long that is not its own would merge with the BTC side: neither could be told apart afterwards.
-   if(this.held().has(WEAK_BTC)||Math.max(btc.LONG,held.get(BTC_CONTRACT+'|LONG')?.size??0)>(s.hedge?.qty??0)*(1+1e-9)+1e-9)throw err('WEAK_BTC_TAKEN','계좌에 다른 BTC 롱이 있어 섞입니다. 그 포지션이 끝난 뒤 켜 주세요');
-   const [resting,waiting]=await Promise.all([this.trade.openOrders(BTC_CONTRACT),this.trade.openTriggers(BTC_CONTRACT)]);
-   if(!Array.isArray(resting)||!Array.isArray(waiting))throw err('GATE_OPEN_ORDERS_UNREADABLE','미체결 주문을 읽지 못했습니다');
-   if([...resting,...waiting].some(o=>!String(o?.text||'').startsWith(WEAK_TEXT)&&touchesLong(o)))throw err('WEAK_BTC_ORDERS','BTC 롱에 걸린 미체결 주문이나 예약(익절·손절) 주문이 있어 섞입니다. 취소한 뒤 켜 주세요');
-   if((btc.LONG||btc.SHORT)&&!this.#crossOf(btc.rows))throw err('WEAK_BTC_MODE','BTC에 다른 포지션이 있는데 격리 마진이거나 배율이 5배보다 낮습니다. 그 포지션이 끝난 뒤 켜 주세요');
+   if(this.btc)await this.#btcReady();
    // 중지 or 전체 정지 pressed while this was waiting wins.
    if(this.stops!==stops)throw err('ARM_CANCELLED','켜는 도중 정지를 눌러 켜지 않았습니다');
    Object.assign(s,{armed:true,flatten:false,armedAt:this.now(),scale:size,baseUSD:a.equity,realizedSinceArm:0,stop:null,check:null,
@@ -157,9 +156,18 @@ export class GateWeakLive{
    s.openAtArm=r4(this.#openNet());this.halting=false;this.retryAt=0;this.lossReads=0;
    this.#event('ARMED',{scale:size,baseUSD:r4(a.equity)});
    try{this.#write()}catch{s.armed=false;throw err('WEAK_SAVE_FAILED','기록 파일을 저장하지 못해 켜지 않았습니다')}
-   this.#say(`켜짐 · ${size}배 크기 (코인당 최대 $${(a.equity*size/WEAK_RULES.slots*WEAK_RULES.sizeMax).toFixed(0)}) · ${s.restUntil>this.now()?`지금은 비트코인이 크게 오른 뒤라 쉬는 중입니다. ${this.#clock(s.restUntil)}`:this.#clock(s.lastBar+WEAK_BAR)}에 첫 점검을 하고 약한 코인 ${WEAK_RULES.slots}개를 숏, 같은 금액의 BTC를 롱으로 잡습니다 · 켠 뒤 손실이 $${this.#limit().toFixed(0)}에 닿으면 모두 정리하고 꺼집니다`);
+   this.#say(`켜짐 · ${size}배 크기 (코인당 최대 $${(a.equity*size/WEAK_RULES.slots*WEAK_RULES.sizeMax).toFixed(0)}) · ${s.restUntil>this.now()?`지금은 비트코인이 크게 오른 뒤라 쉬는 중입니다. ${this.#clock(s.restUntil)}`:this.#clock(s.lastBar+WEAK_BAR)}에 첫 점검을 하고 약한 코인 ${WEAK_RULES.slots}개를 숏${this.btc?', 같은 금액의 BTC를 롱으로 잡습니다':'으로 잡습니다 (BTC는 잡지 않습니다)'} · 켠 뒤 손실이 $${this.#limit().toFixed(0)}에 닿으면 모두 정리하고 꺼집니다`);
    return this.status();
   });
+ }
+ /** A BTC long that is not its own would merge with the BTC side: neither could be told apart afterwards. */
+ async #btcReady(){
+  const s=this.state,held=await this.#positions(),btc=await this.#sides(BTC_CONTRACT);
+  if(this.held().has(WEAK_BTC)||Math.max(btc.LONG,held.get(BTC_CONTRACT+'|LONG')?.size??0)>(s.hedge?.qty??0)*(1+1e-9)+1e-9)throw err('WEAK_BTC_TAKEN','계좌에 다른 BTC 롱이 있어 섞입니다. 그 포지션이 끝난 뒤 켜 주세요');
+  const [resting,waiting]=await Promise.all([this.trade.openOrders(BTC_CONTRACT),this.trade.openTriggers(BTC_CONTRACT)]);
+  if(!Array.isArray(resting)||!Array.isArray(waiting))throw err('GATE_OPEN_ORDERS_UNREADABLE','미체결 주문을 읽지 못했습니다');
+  if([...resting,...waiting].some(o=>!String(o?.text||'').startsWith(WEAK_TEXT)&&touchesLong(o)))throw err('WEAK_BTC_ORDERS','BTC 롱에 걸린 미체결 주문이나 예약(익절·손절) 주문이 있어 섞입니다. 취소한 뒤 켜 주세요');
+  if((btc.LONG||btc.SHORT)&&!this.#crossOf(btc.rows))throw err('WEAK_BTC_MODE','BTC에 다른 포지션이 있는데 격리 마진이거나 배율이 5배보다 낮습니다. 그 포지션이 끝난 뒤 켜 주세요');
  }
  /** Off: no new short. What it holds keeps its stop and is closed by the rules (rank, BTC rise). */
  disarm(reason='MANUAL'){
@@ -168,7 +176,7 @@ export class GateWeakLive{
   if(was){this.state.armed=false;this.#event('DISARMED',{reason});this.#save()}
   return this.#alone(async()=>{
    this.state.armed=false;this.#save();
-   if(was)this.#say(`꺼짐 · 새로 잡지 않습니다${this.state.lanes.length?` · 들고 있는 숏 ${this.state.lanes.length}개와 BTC 롱은 손절·매일 점검·손실 한도로 끝까지 관리합니다`:''}`);
+   if(was)this.#say(`꺼짐 · 새로 잡지 않습니다${this.state.lanes.length?` · 들고 있는 숏 ${this.state.lanes.length}개${this.state.hedge?'와 BTC 롱은':'는'} 손절·매일 점검·손실 한도로 끝까지 관리합니다`:''}`);
    return this.status();
   });
  }
@@ -315,9 +323,17 @@ export class GateWeakLive{
    // A close without a time limit may still come in long after that: with a part of somebody else in the position it is waited for longer.
    const long=rec.untimed&&(rec.kind==='EXIT'||rec.kind==='CUT')&&(rec.shared||this.shared.has(rec.contract)||this.#lane(rec.lane)?.mixed);
    if(!row&&this.now()-rec.at<(long?UNTIMED:UNKNOWN))continue;
+   // A sale of BTC that Gate knows nothing of. The position is smaller by just that much: it was carried out all the same, and is not sold a
+   // second time, out of a long by hand. As large as before: it never got there. Anything else: BTC is traded by hand right now, so it is
+   // looked for longer before Gate is believed (review 2026-12-28).
+   if(!row&&rec.kind==='CUT'&&rec.was>0){
+    const a=(await this.#sides(rec.contract)).LONG,b=(await this.#positions()).get(rec.contract+'|LONG')?.size??0,is=n=>Math.abs(a-n)<=1e-9&&Math.abs(b-n)<=1e-9;
+    if(is(p12(rec.was-Math.abs(rec.size)))){await this.#fresh(rec.contract);row={size:rec.size,left:0,bySize:true}}
+    else if(!is(rec.was)&&this.now()-rec.at<LATE)continue;
+   }
    if(row){this.#absorb(rec,row);this.guardAt=this.stopsAt=0}
    else if(rec.kind==='ENTRY'||rec.kind==='ADD')s.lost.push(rec);
-   s.sent=s.sent.filter(x=>x!==rec);this.#event('ORDER_RESOLVED',{symbol:rec.contract.replace('_',''),reason:row?'FOUND':'NOT_TAKEN'});this.#save();
+   s.sent=s.sent.filter(x=>x!==rec);this.#event('ORDER_RESOLVED',{symbol:rec.contract.replace('_',''),reason:row?.bySize?'BY_SIZE':row?'FOUND':'NOT_TAKEN'});this.#save();
   }catch(e){bad??=e}
   // A coin whose entry turned out not to exist.
   if(!s.sent.length&&s.lanes.some(l=>!(l.qty>0))){s.lanes=s.lanes.filter(l=>l.qty>0);this.#save()}
@@ -661,13 +677,13 @@ export class GateWeakLive{
  async #closeAll(reason){
   const s=this.state;let bad=null;
   if(s.sent.length)try{await this.#resolve()}catch(e){bad??=e}
-  if(s.lanes.length||s.hedge)s.wind??={n:s.lanes.length,before:s.realizedSinceArm};
+  if(s.lanes.length||s.hedge)s.wind??={n:s.lanes.length,btc:Boolean(s.hedge),before:s.realizedSinceArm};
   try{await each([...s.lanes],l=>this.#finish(l,reason))}catch(e){bad??=e}
   // The BTC side goes with the shorts that are gone, not before them.
   try{await this.#hedge(reason)}catch(e){bad??=e}
   if(!s.lanes.length&&!(s.hedge?.qty>0)&&!s.sent.length){
-   if(s.wind)this.#say(`모두 정리했습니다 · 숏 ${s.wind.n}개와 BTC 롱 ${usd(r4(s.realizedSinceArm-s.wind.before))}${s.restUntil?` · 비트코인이 ${this.#rise()} ${this.#clock(s.restUntil)}까지 쉽니다`:''}`);
-   s.wind=null;s.flatten=false;this.#save();
+   if(s.wind)this.#say(`모두 정리했습니다 · 숏 ${s.wind.n}개${s.wind.btc?'와 BTC 롱':''} ${usd(r4(s.realizedSinceArm-s.wind.before))}${s.restUntil?` · 비트코인이 ${this.#rise()} ${this.#clock(s.restUntil)}까지 쉽니다`:''}`);
+   s.wind=s.dropping=null;s.flatten=false;this.#save();
   }else bad??=err('WEAK_STILL_CLOSING','아직 정리하는 중입니다');
   if(bad)throw bad;
  }
@@ -675,9 +691,9 @@ export class GateWeakLive{
  #shortValue(){return this.state.lanes.reduce((a,l)=>a+(l.qty>0?this.#left(l)*l.mult*l.cost/l.qty:0),0)}
  #band(){const s=this.state;return (s.baseUSD??this.funds?.equity??0)*s.scale*WEAK_RULES.hedgeBandPct/100}
  /** BTC long to the size of the shorts (their entry value): moved only when it is off by more than 5 % of the account x size, or when
-  * nothing is left to balance. A short counts as covered once this has gone through. */
+  * nothing is left to balance. A short counts as covered once this has gone through. Without a BTC side: what is left of one is sold. */
  async #hedge(why='HEDGE'){
-  const s=this.state,want=this.#shortValue(),h=s.hedge;
+  const s=this.state,want=this.btc?this.#shortValue():0,h=s.hedge;
   if(!(want>0)&&!(h?.qty>0))return;
   if(s.sent.some(r=>r.contract===BTC_CONTRACT))throw err('WEAK_ORDER_UNCONFIRMED','앞선 BTC 주문 결과를 확인하는 중입니다');
   const k=(await this.contracts()).get(WEAK_BTC),mult=pos(k?.contractSizeBase),mark=pos((await this.tickers()).find(t=>t.contract===BTC_CONTRACT)?.mark_price);
@@ -695,7 +711,7 @@ export class GateWeakLive{
     const own=s.hedge.qty,there=Math.max((await this.#sides(BTC_CONTRACT)).LONG,(await this.#positions()).get(BTC_CONTRACT+'|LONG')?.size??0);
     // Smaller than on record in both lists: cut by hand. The guard settles that from reads of its own; nothing is taken off here on a guess.
     if(there<own-1e-9){this.guardAt=0;throw err('WEAK_BTC_READ','BTC 롱이 기록보다 작아 다시 확인합니다')}
-    await this.#send({kind:'CUT',contract:BTC_CONTRACT,size:-p12(own-target),why:target>0?'HEDGE':why});
+    await this.#send({kind:'CUT',contract:BTC_CONTRACT,size:-p12(own-target),was:there,why:target>0?'HEDGE':why});
    }
    if(Math.abs((s.hedge?.qty??0)-target)>=1)throw err('WEAK_HEDGE_PARTIAL','BTC 주문이 일부만 체결되었습니다');
   }
@@ -705,10 +721,18 @@ export class GateWeakLive{
  /** A quarter or more of the BTC side has no short (several were stopped out within one bar, or an order for it came late). Less than that
   * waits for the next 4H open, as in the study. */
  #loose(){
-  const s=this.state,h=s.hedge;if(!(h?.qty>0))return false;
+  const s=this.state,h=s.hedge;if(!this.btc||!(h?.qty>0))return false;
   // A little more than the band of #hedge, which counts in whole contracts at a price of its own.
   const one=h.mult*(this.marks.get(BTC_CONTRACT)?.mark??h.avg),has=h.qty*one,over=has-this.#shortValue();
   return over>=has*WEAK_LOOSE&&over>this.#band()*1.05+one;
+ }
+ /** The BTC side was taken out: what is left of it is sold now, not at the next 4H open. Its own size only: a BTC long by hand in the same
+  * position stays as it is. Told once it is gone, also when that is known only later (dropping: what BTC had brought until then). */
+ async #dropBtc(){
+  const s=this.state,net=()=>s.past.btcNet+s.closed.reduce((a,x)=>x.direction==='SHORT'?a:a+x.netUSD,0);
+  if(s.hedge?.qty>0){s.dropping??={net:net()};await this.#hedge('NO_BTC');if(s.hedge?.qty>0)return}
+  const got=r4(net()-s.dropping.net);s.dropping=null;this.#event('BTC_SIDE_GONE',{coins:s.lanes.length,netUSD:got});this.#save();
+  this.#say(`BTC 롱이 모두 정리되었습니다 ${usd(got)} · 이제 이 방식은 BTC를 잡지 않아 직접 잡은 BTC와 섞이지 않습니다${s.lanes.length?` · 숏 ${s.lanes.length}개는 그대로 관리합니다`:''}`);
  }
  #handCut(n,mark){this.#event('CLOSED_BY_HAND',{symbol:WEAK_BTC,contracts:n});this.#cut(n,mark,n*mark*this.state.hedge.mult*TAKER,'BY_HAND')}
  /** BTC as the venue has it now. Throws while there is a BTC long that is not its own: the two would become one position. */
@@ -764,10 +788,11 @@ export class GateWeakLive{
    const s=this.state,bar=weakBarOf(this.now());let bad=null;
    // Each step on its own: a failed one never keeps the next from protecting the account.
    const step=async fn=>{try{await fn()}catch(e){bad??=e}};
-   if(s.armed||this.#holding()||s.lost.length){
+   if(s.armed||this.#holding()||s.lost.length||s.dropping){
     if(s.sent.length)await step(()=>this.#resolve());
     if(s.lost.length)await step(()=>this.#late());
     if(this.now()-this.guardAt>=GUARD)await step(()=>this.#guard());
+    if(!this.btc&&(s.hedge?.qty>0||s.dropping)&&!s.flatten&&!s.sent.length)await step(()=>this.#dropBtc());
     if(s.flatten)await step(()=>this.#closeAll(s.stop?'LOSS_LIMIT':'FLATTEN'));
     else if(s.lastBar!==bar)await step(()=>this.#bar(bar));
     else if(!s.sent.length&&this.#loose())await step(async()=>{
@@ -778,7 +803,7 @@ export class GateWeakLive{
     // Turned off before their BTC side was bought: those shorts go again rather than stand alone.
     if(!s.armed&&!s.flatten&&!s.sent.length)this.#alones('끄는 순간 BTC 롱이 아직 없던');
     for(const l of s.lanes.filter(l=>l.closing))await step(()=>this.#finish(l));
-    if(!s.armed&&!s.flatten&&!s.lanes.length&&s.hedge?.qty>0&&!s.sent.length)await step(()=>this.#hedge('ALONE'));
+    if(this.btc&&!s.armed&&!s.flatten&&!s.lanes.length&&s.hedge?.qty>0&&!s.sent.length)await step(()=>this.#hedge('ALONE'));
     if(s.laying.length&&this.now()-this.strayAt>=STOP_CHECK){this.strayAt=this.now();await step(()=>this.#strays())}
     if(s.orphans.length)await step(()=>this.#sweepStops());
    }
@@ -797,7 +822,7 @@ export class GateWeakLive{
  }
  /** Shorts without a BTC side are marked to be closed. */
  #alones(why){
-  const list=this.state.lanes.filter(l=>l.qty>0&&!l.covered&&!l.closing);
+  const list=this.btc?this.state.lanes.filter(l=>l.qty>0&&!l.covered&&!l.closing):[];
   if(!list.length)return;
   for(const l of list)l.closing='NO_HEDGE';
   this.#event('NO_HEDGE',{coins:list.length});this.#save();this.#say(`${why} 숏 ${list.length}개를 정리합니다`);
@@ -805,7 +830,7 @@ export class GateWeakLive{
  /** Something that should have been done minutes ago: told, and again every 30 minutes. */
  #overdue(bar,bad){
   const s=this.state,now=this.now(),long=(key,on,ms)=>{if(!on){delete this.since[key];return false}return now-(this.since[key]??=now)>=ms};
-  const closing=long('closing',s.flatten||s.lanes.some(l=>l.closing),180_000),alone=long('alone',s.lanes.some(l=>l.qty>0&&!l.covered),180_000),late=s.armed&&s.lastBar!==bar&&now-bar>=1_800_000;
+  const closing=long('closing',s.flatten||s.lanes.some(l=>l.closing)||!this.btc&&s.hedge?.qty>0,180_000),alone=long('alone',this.btc&&s.lanes.some(l=>l.qty>0&&!l.covered),180_000),late=s.armed&&s.lastBar!==bar&&now-bar>=1_800_000;
   if(!(closing||alone||late)||now-this.lateSaidAt<1_800_000)return;
   this.lateSaidAt=now;bad??=this.fails.bar===bar?this.fails.error:null;
   this.#say(`⚠️ ${closing?'정리가 끝나지 않았습니다':alone?'숏만큼 BTC 롱을 맞추지 못했습니다':'이번 4시간봉 점검이 늦어지고 있습니다'}${bad?` (${bad.httpStatus?bad.message:labelOf(bad)})`:''} · 숏 ${s.lanes.length}개. 계속 다시 시도합니다. Gate에서 직접 확인해 주세요`);
@@ -827,7 +852,7 @@ export class GateWeakLive{
     if(due)try{await this.#look(bar)}catch(e){bad=e}
     else s.resting=false;
     // Also after a look that broke off half way: what is short is balanced.
-    try{await this.#hedge()}catch(e){bad??=e}
+    if(this.btc)try{await this.#hedge()}catch(e){bad??=e}
     if(bad)throw bad;
    }
    s.lastBar=bar;this.retryAt=0;this.#save();
@@ -889,14 +914,14 @@ export class GateWeakLive{
  async #fill(bar,plan,contracts,skipped,taken){
   const s=this.state,R=WEAK_RULES;
   if(s.lanes.length>=R.slots)return;
-  const account=await this.#account(),notional=account.equity*s.scale/R.slots*plan.size,free=R.slots-s.lanes.length,margin=2*free*notional/LEVERAGE;
-  // The shorts and as much BTC, at ten times leverage: never more than half of what is free on the account.
+  const account=await this.#account(),notional=account.equity*s.scale/R.slots*plan.size,free=R.slots-s.lanes.length,margin=(this.btc?2:1)*free*notional/LEVERAGE;
+  // The shorts (and as much BTC, where it has that side), at ten times leverage: never more than half of what is free on the account.
   if(margin>account.available*.5){
    for(const x of plan.wants.slice(0,free))skipped.push({symbol:x,reason:'MARGIN'});
    this.#event('SKIPPED',{reason:'MARGIN'});this.#say(`증거금이 부족해 새로 잡지 않았습니다 (필요 $${margin.toFixed(0)}, 사용 가능 $${account.available.toFixed(0)})`);return;
   }
   // First of all that the other side can be bought at all.
-  await this.#leverage(BTC_CONTRACT,contracts.get(WEAK_BTC),await this.#btcFree());
+  if(this.btc)await this.#leverage(BTC_CONTRACT,contracts.get(WEAK_BTC),await this.#btcFree());
   for(const [k,t] of Object.entries(s.cooling))if(t<=this.now())delete s.cooling[k];
   const marks=new Map((await this.tickers()).map(t=>[t.contract,pos(t.mark_price)??pos(t.last)])),wants=[];let row=0;
   for(const symbol of plan.wants)if(s.cooling[symbol])skipped.push({symbol,reason:'COOLING'});else wants.push(symbol);
@@ -944,7 +969,7 @@ export class GateWeakLive{
    if(await this.#leverage(contract,k,sides,true)){sides=await this.#sides(contract);if(sides.LONG||sides.SHORT)return 'OTHER_POSITION'}
    // The coin's own mark, seconds old; the list may be a minute old by now.
    const fresh=pos(sides.row?.mark_price),px=fresh&&Math.abs(fresh/mark-1)<.05?fresh:mark;
-   const l={id:`${contract}|${bar}|${(s.seq++).toString(36)}`,symbol,contract,mult,tick:String(k.tickSize),scale:s.scale,openedAt:this.now(),rank:plan.rank.get(symbol)??null,covered:false,qty:0,cost:0,feeIn:0,out:0,proceeds:0,feeOut:0,funding:0};
+   const l={id:`${contract}|${bar}|${(s.seq++).toString(36)}`,symbol,contract,mult,tick:String(k.tickSize),scale:s.scale,openedAt:this.now(),rank:plan.rank.get(symbol)??null,covered:!this.btc,qty:0,cost:0,feeIn:0,out:0,proceeds:0,feeOut:0,funding:0};
    s.lanes.push(l);
    const price=String(roundDecimalToStep(px*(1-SLIP),k.tickSize,'DOWN'));
    try{for(let i=0;i<3&&l.qty<size-1e-9;i++){const n=await this.#send({kind:'ENTRY',contract,size:-p12(size-l.qty),lane:l.id,make:{...l,qty:0,cost:0,feeIn:0,out:0,proceeds:0,feeOut:0,funding:0}},{price});if(!(n>0))await this.sleep(700)}}
@@ -1004,7 +1029,7 @@ export class GateWeakLive{
    shared(BTC_CONTRACT,h.qty,'LONG','SHORT');
    const there=size(BTC_CONTRACT,'LONG');
    try{
-    if(less(h,h.qty,there)&&(await this.#sides(BTC_CONTRACT)).LONG===there){await this.#fresh(BTC_CONTRACT);this.#handCut(p12(h.qty-there),this.marks.get(BTC_CONTRACT)?.mark??h.avg);dirty=true;this.#say(s.armed?'BTC 롱이 직접 줄어든 것을 확인했습니다. 다음 4시간봉에 숏 금액만큼 다시 맞춥니다. 그만하려면 스위치를 꺼 주세요':'BTC 롱이 직접 줄어든 것을 확인했습니다')}
+    if(less(h,h.qty,there)&&(await this.#sides(BTC_CONTRACT)).LONG===there){await this.#fresh(BTC_CONTRACT);this.#handCut(p12(h.qty-there),this.marks.get(BTC_CONTRACT)?.mark??h.avg);dirty=true;this.#say(this.btc&&s.armed?'BTC 롱이 직접 줄어든 것을 확인했습니다. 다음 4시간봉에 숏 금액만큼 다시 맞춥니다. 그만하려면 스위치를 꺼 주세요':'BTC 롱이 직접 줄어든 것을 확인했습니다')}
    }catch(e){bad??=e}
   }
   if(this.now()-this.stopsAt>=STOP_CHECK){this.stopsAt=this.now();try{await this.#checkStops()}catch(e){bad??=e}}
@@ -1089,10 +1114,10 @@ export class GateWeakLive{
 
  // ---- what the rest of the server asks ------------------------------------------------
  /** Coins the scalp and the other runner leave alone: what is short or about to be, one where a stop of its own may still stand, and
-  * BTC while it is on or still held. */
+  * BTC while it is on with a BTC side, or still held. */
  heldSymbols(){
   const s=this.state,out=new Set([...s.lanes.map(l=>l.symbol),...this.reserved,...[...s.orphans,...s.laying].map(o=>o.contract.replace('_',''))]);
-  if(s.armed||s.hedge?.qty>0||s.sent.some(r=>r.contract===BTC_CONTRACT))out.add(WEAK_BTC);
+  if(this.btc&&s.armed||s.hedge?.qty>0||s.sent.some(r=>r.contract===BTC_CONTRACT))out.add(WEAK_BTC);
   return out;
  }
  holds(symbol){return this.heldSymbols().has(symbol)}
@@ -1127,7 +1152,7 @@ export class GateWeakLive{
   const open=s.lanes.length||h?r4(this.#openNet()):0;
   // The next daily look; while it rests, when that ends; right after it is turned on, the next 4H bar.
   const day=weakDueBar(bar),next=s.restUntil>now?s.restUntil:s.check===null&&s.armed||s.resting?(s.lastBar===bar?bar+WEAK_BAR:bar):day+86_400_000;
-  return {ok:true,armed:s.armed,scale:s.scale,scales:WEAK_SCALES,rules:WEAK_RULES,stopLimitPct:WEAK_STOP_PCT,armedAt:s.armedAt,baseUSD:s.baseUSD,equityUSD:this.funds?.equity??null,availableUSD:this.funds?.available??null,
+  return {ok:true,armed:s.armed,scale:s.scale,scales:WEAK_SCALES,rules:WEAK_RULES,btc:this.btc,stopLimitPct:WEAK_STOP_PCT,armedAt:s.armedAt,baseUSD:s.baseUSD,equityUSD:this.funds?.equity??null,availableUSD:this.funds?.available??null,
    stop:s.stop,flattening:s.flatten,limitUSD:r4(this.#limit()),sinceArmUSD:s.armedAt?r4(s.realizedSinceArm+open-(s.openAtArm||0)):null,realizedSinceArm:s.realizedSinceArm,
    resting:Boolean(s.restUntil>now),restUntil:s.restUntil,restPct:s.restPct??null,nextAt:next,look:s.look,positions,hedge,shortUSD:sum(positions,p=>p.notionalUSD),openNetUSD:open,unrealizedUSD:r4(sum(positions,p=>p.unrealized)+(hedge?.unrealized??0)),
    stats:{trades:t.trades,wins:t.wins,winPct:t.trades?100*t.wins/t.trades:null,shortNet:r4(t.shortNet),btcNet:r4(t.btcNet),net:r4(t.shortNet+t.btcNet),fees:r4(t.fees),funding:r4(t.funding),profitFactor:t.loss>0?t.gain/t.loss:null},

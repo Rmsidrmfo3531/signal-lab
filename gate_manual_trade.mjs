@@ -138,7 +138,7 @@ export async function executeGateManualOrder({
   contract:{...c,minNotionalUSDT:0,makerFeeRate:0.0002,takerFeeRate:0.0005},
   markPrice:mark,availableUSD:bal?.available??null,maxLeverage:pos(lev?.maxLongLeverage)??20,maxMarginUSD,
  });
- // The same side of a coin that 처진 알트 숏 uses (BTC long while it is on): Gate.io would make one position of the two, and a TP / SL
+ // The same side of a coin that 처진 알트 숏 uses (BTC long only while one of its own is left): Gate.io would make one position of the two, and a TP / SL
  // of this panel closes the whole side.
  if(weakUses(c.symbol,plan.side))throw err('GATE_WEAK_HOLDS',`처진 알트 숏이 ${displaySymbol(c.symbol)} ${plan.side==='LONG'?'롱':'숏'}을 쓰고 있어 같은 방향으로는 주문하지 않습니다 (Gate가 두 포지션을 하나로 합칩니다)`,409);
  const lane=hedge?{positionSide:plan.side}:{};

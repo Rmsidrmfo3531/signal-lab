@@ -1940,8 +1940,9 @@ const btcFollowSnapshot=()=>btcFollowPaper?btcFollowPaper.status():{ok:false,ena
   scheduleAligned(tickLive,{periodMs:NET_BAR,offsetMs:400});
  }catch(e){gateNetError='LIVE_INIT';console.warn('[GATE_NET] live init',e?.message);if(left!==false)warnLeft(e?.message)}
 }
-// 처진 알트 숏 + BTC 롱 (Sung 2026-12-23 "아니 현재 실계좌에 넣어보고 또 해볼 만한 시도들이 있는지 검증해줘"; rules gate_weak.mjs,
-// research/weak_short.md): once a day the ten weakest of the hundred largest coins short, as much BTC long. Real account only, off
+// 처진 알트 숏 (Sung 2026-12-23 "아니 현재 실계좌에 넣어보고 또 해볼 만한 시도들이 있는지 검증해줘"; rules gate_weak.mjs,
+// research/weak_short.md): once a day the ten weakest of the hundred largest coins short. Its BTC long was taken out on
+// 2026-12-28 (Sung "btc롱은 빼줬으면 해 자꾸 내 수동매매에 방해가 돼"). Real account only, off
 // until its button is pressed; on / off is kept in gate-weak-live.json. GATE_WEAK=off removes it. As with the runner above, what it
 // left on the venue is never abandoned: then it is still made, only to close what is there.
 {
@@ -1962,7 +1963,7 @@ const btcFollowSnapshot=()=>btcFollowPaper?btcFollowPaper.status():{ok:false,ena
   scheduleAligned(tick,{periodMs:WEAK_BAR,offsetMs:4500});
  }catch(e){
   gateWeakError='INIT';console.warn('[GATE_WEAK] init',e?.message);
-  if(left!==false)setTimeout(()=>void sendTradeTelegram(`📉 [처진 알트 숏 · 실계좌] ⚠️ 실행기를 열지 못해 들고 있는 숏과 BTC 롱을 관리할 수 없습니다 (${e?.message}). 숏의 손절 주문은 Gate에 남아 있습니다. Gate에서 직접 확인해 주세요`).catch(()=>{}),15_000).unref?.();
+  if(left!==false)setTimeout(()=>void sendTradeTelegram(`📉 [처진 알트 숏 · 실계좌] ⚠️ 실행기를 열지 못해 들고 있는 포지션을 관리할 수 없습니다 (${e?.message}). 숏의 손절 주문은 Gate에 남아 있습니다. Gate에서 직접 확인해 주세요`).catch(()=>{}),15_000).unref?.();
  }
 }
 const gateWeakSnapshot=recent=>({ok:Boolean(gateWeakLive),error:gateWeakError,live:gateWeakLive?.status({recent})??null});

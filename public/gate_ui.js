@@ -42,7 +42,7 @@ export function gateSwitchesHTML({scalp,net,weak,manual}={}){
  if(weak!==null){
   const n=weak?.positions?.length??0,when=t=>new Date(t+9*3600000).toISOString().slice(5,16).replace('T',' ');
   rows.push(switchRowHTML({name:'처진 알트 숏',state:weak?weak.armed===true:undefined,on:'data-gsw-weak="arm"',off:'data-gsw-weak="disarm"',extra:weak&&!weak.armed?weakScaleSelectHTML(weak):weak?` <span class="gsw-tag">${esc(weakScaleKo(weak.scale))}</span>`:'',
-   note:!weak?'상태 확인 중':weak.flattening?'전부 정리하는 중입니다':weak.armed?`${weak.resting?'BTC 급등으로 쉬는 중':'매일 약한 알트 10개 숏 + BTC 롱'} · 다음 점검 ${esc(when(weak.nextAt))}${held(n)}`:weak.stop?'<span class="live-warn-text">손실 한도에 닿아 스스로 꺼졌습니다</span>':`새로 잡지 않습니다${n>0?` · 보유 ${n}개는 끝까지 관리`:''}`}));
+   note:!weak?'상태 확인 중':weak.flattening?'전부 정리하는 중입니다':weak.armed?`${weak.resting?'BTC 급등으로 쉬는 중':'매일 약한 알트 10개 숏'} · 다음 점검 ${esc(when(weak.nextAt))}${held(n)}`:weak.stop?'<span class="live-warn-text">손실 한도에 닿아 스스로 꺼졌습니다</span>':`새로 잡지 않습니다${n>0?` · 보유 ${n}개는 끝까지 관리`:''}`}));
  }
  if(manual!==null)rows.push(switchRowHTML({name:'수동 주문 패널',state:manual?manual.enabled===true:undefined,on:'data-gate-manual-page="on"',off:'data-gate-manual-page="off"',
   note:!manual?'상태 확인 중':`직접 주문할 때만 씁니다. 켜면 아래에 주문 화면이 열립니다${Number(manual.maxMarginUSD)>0?` (1회 증거금 최대 $${Number(manual.maxMarginUSD)})`:''}`}));
