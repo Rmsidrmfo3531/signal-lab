@@ -1771,3 +1771,43 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{ou
  .gs-scroll table,.gs-scroll th{font-size:11.5px}
  .gs-scroll td,.gs-scroll th{padding:9px 5px}
 }
+
+/* Gate 단타 검증 */
+#gatecompare .gs-tabs{grid-template-columns:repeat(3,minmax(0,1fr))}
+#gateReversal[hidden]{display:none}
+.gr-view{padding:14px 18px 18px}
+.gr-view .gr-title{display:flex;justify-content:space-between;align-items:center;gap:6px 12px;flex-wrap:wrap}
+.gr-view .gr-title h4{display:flex;gap:9px;align-items:center;margin:0}
+.gr-view .gr-title h4 span{font-size:11px;font-weight:600;border:1px solid #365474;border-radius:5px;color:#abd3ff;padding:3px 6px;letter-spacing:0}
+.gr-view .gr-status{color:#78dccd;font-size:12px;font-weight:600}
+.gr-view .gr-alert,.gr-view p.gs-warn{color:#ffbe82}
+.gr-view p{font-size:12px;line-height:1.6;word-break:keep-all;color:var(--muted);margin:8px 0}
+.gr-view .gr-stat{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-top:14px;background:var(--panel-deep);border:1px solid var(--line);border-radius:10px}
+.gr-view .gr-stat>div{display:grid;gap:5px;margin:14px 0;padding:0 15px;font-size:12px;color:var(--muted)}
+.gr-view .gr-stat>div+div{border-left:1px solid var(--line)}
+.gr-view .gr-stat strong{font-size:22px;color:var(--text);font-weight:700;letter-spacing:-.025em}
+.gr-view .gr-stat strong small{margin-left:4px;font-weight:500}
+.gr-result{min-width:0;padding-top:5px}
+.gr-view .gs-scroll{margin-top:10px;border-radius:7px}
+.gr-result>.gs-scroll{max-height:none}
+.gr-view .gs-scroll th{z-index:2}
+.gr-view .gs-scroll tr>:first-child{position:sticky;left:0;padding-left:8px;z-index:1;background:var(--panel-deep)}
+.gr-view .gs-scroll tbody th{top:auto;color:var(--text);font-weight:550}
+.gr-view .gs-scroll thead tr>:first-child{z-index:3}
+.gr-view .gs-scroll tbody tr:hover,.gr-view .gs-scroll tbody tr:hover>:first-child{background:#162537}
+.gr-view .gs-scroll tbody small{display:block;font-weight:400;line-height:1.4;font-size:11px;margin-top:4px}
+.gr-view .gs-scroll td b{font-weight:700}
+.gr-view .gs-scroll td:last-child,.gr-view .gs-scroll th:last-child{padding-right:8px}
+.gr-view .gs-scroll tbody th strong{font-weight:600}
+.gr-view .paper-settings-fold summary{cursor:pointer;line-height:1.55}
+@media(max-width:680px){
+ #gatecompare .gs-tabs{grid-template-columns:1.25fr 1fr 1fr}
+ .gr-view{padding:12px 9px 16px}
+ .gr-view .gr-stat{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .gr-view .gr-stat>div{gap:3px;margin:10px 0;padding:0 12px}
+ .gr-view .gr-stat>div:nth-child(odd){border-left:none}
+ .gr-view .gr-stat strong{font-size:19px}
+ .gr-view .gs-scroll tbody small{font-size:10.5px}
+ .gr-view .gs-scroll tr>:first-child{white-space:normal;word-break:keep-all;min-width:98px;max-width:119px;padding-left:5px}
+ .gr-view .gr-title h4{font-size:14px}
+}

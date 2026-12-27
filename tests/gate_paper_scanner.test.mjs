@@ -45,6 +45,7 @@ test('unarmed public scanner records a paper-only candidate once without orders,
  assert.equal(rows.length,1);
  assert.equal(rows[0].reason,'PAPER_ONLY',JSON.stringify(p.store.skips));
  assert.equal(rows[0].entered,false);
+ assert.ok(Math.abs(rows[0].signalAtr1hPct-.4)<.0001,'hourly ATR is retained on the public decision');
  assert.equal(eligibleGateSignals(rows,{from:1,to:T0}).length,0);
  assert.equal(eligibleGateSignals([...rows,...rows],{from:1,to:T0,alsoReasons:GATE_PAPER_ACCOUNT_REASONS}).length,1);
  assert.ok(fs.readdirSync(dir).every(f=>f.startsWith('gate-paper-signals-')));

@@ -24,7 +24,7 @@ function histogram(rows, f) {
   return Object.fromEntries([...group(rows, f)].map(([k, vs]) => [k, vs.length]));
 }
 
-function addFourHour(records, file, include) {
+export function addFourHour(records, file, include) {
   let prev = '';
   let rows;
   const data = gunzipSync(fs.readFileSync(file), {maxOutputLength: 256 * 1024 * 1024}).toString('utf8');
@@ -83,7 +83,7 @@ function attachSeconds(dir, byId) {
   check(linked * info.ladders.length === info.trades, 'SECOND_COUNT');
 }
 
-function cleanBars(w, step) {
+export function cleanBars(w, step) {
   check(w.bars.length > 0, 'EMPTY_WINDOW');
   let prev = w.entryAt - step;
   let gaps = 0;

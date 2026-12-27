@@ -247,6 +247,11 @@ export class KlineCache{
  }
  /** Whether closed() would answer; not counted as a hit or a miss. */
  ready(symbol,interval,count,now=this.now()){return Boolean(this.#lookup(symbol,interval,count,now).rows)}
+ /** Read-only diagnostic snapshots. Neither a cache hit nor an instruction to
+  * fall back to REST. Observers never receive a mutable cache row. */
+ peekClosed(symbol,interval,count,now=this.now()){
+  return this.#lookup(symbol,interval,count,now).rows?.map(row=>row.slice())??null;
+ }
  /** The last `count` closed candles when they are all here, contiguous, and end with the candle that closed last
   * (now's bucket - 1); else null and the reason is counted (the caller then reads REST). */
  #lookup(symbol,interval,count,now){

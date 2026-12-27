@@ -414,7 +414,7 @@ if(typeof document!=='undefined'){
  if($('gateUniverseComparison'))bindComparison($('gateUniverseComparison'));
  else if($('gateStrategies')||$('gateEntryQuality')){
   const badge=$('navCompareMode');
-  bindSlotPair(null,(quality,strategies)=>{if(badge)badge.textContent=quality?'체결':strategies?'추매':'추매'});
+  bindSlotPair(null,(quality,strategies,reversal)=>{if(badge)badge.textContent=reversal?'검증':quality?'체결':'추매'});
  }
 }
 
