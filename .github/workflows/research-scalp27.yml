@@ -1,0 +1,27 @@
+name: Research - scalp study
+
+# Research only. Approved by the user on 2026-12-27 21:55 for this branch: replays short-term strategies on public exchange archives
+# (Gate.io, Binance). No keys, no orders, no server, nothing on main. Results are printed to the job log.
+on:
+  push:
+    branches: ['research/scalp-best-1227']
+    paths: ['research/scalp27/**', '.github/workflows/research-scalp27.yml']
+permissions:
+  contents: read
+concurrency:
+  group: research-scalp27
+  cancel-in-progress: false
+jobs:
+  study:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -q numpy pandas polars pyarrow lightgbm requests scipy
+      - name: Run
+        run: bash research/scalp27/run.sh
