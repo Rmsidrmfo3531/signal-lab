@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {WEAK_BAR as BAR,WEAK_RULES,weakFeatures,weakPlan,weakRestUntil,weakShockPct,weakDueBar} from '../gate_weak.mjs';
+import {WEAK_BAR as BAR,WEAK_BTC_SIDE,WEAK_RULES,weakFeatures,weakPlan,weakRestUntil,weakShockPct,weakDueBar} from '../gate_weak.mjs';
 import {GateWeakLive,WEAK_LOOK_AFTER,WEAK_TEXT,WEAK_STOP_PCT} from '../gate_weak_live.mjs';
 import {tagGateOrigins} from '../gate_position_actions.mjs';
 import {GateTradeClient} from '../live_clients.mjs';
@@ -95,12 +95,13 @@ function venue({mode='dual',coins=120}={}){
  };
  return v;
 }
-// The file is written only where a test needs it (slow on Windows): {dir:tmp()}.
-function runner(v,{dir=null,clock={now:T0-60_000},held=new Set(),said=[],drainOnly=false,available=()=>true}={}){
+// The file is written only where a test needs it (slow on Windows): {dir:tmp()}. btc: with the BTC side it had until 2026-12-28; what is
+// left of one must still be handled, and most tests watch both halves. The server runs it without (shorts only, further down).
+function runner(v,{dir=null,clock={now:T0-60_000},held=new Set(),said=[],drainOnly=false,available=()=>true,btc=true}={}){
  v.clock=clock;
  const names=[...v.drop.keys()].map(x=>x+'USDT').concat('BTCUSDT');
  const contracts=new Map(names.map(s=>[s,{symbol:s,tradable:!v.dead?.has(s),tradfi:v.stock?.has(s)??false,contractSizeBase:s==='BTCUSDT'?'0.0001':'0.01',contractStep:v.fraction?.has(s)?'0.1':'1',minContracts:v.fraction?.has(s)?.1:1,tickSize:s==='BTCUSDT'?'0.1':'0.01',raw:{leverage_max:v.levMax?.[s]??'50'}}]));
- const r=new GateWeakLive({directory:dir,trade:v.trade,contracts:async()=>contracts,held:()=>held,notify:t=>said.push(t),now:()=>clock.now,sleep:async ms=>{clock.now+=ms;v.onSleep?.()},drainOnly,available,income:async(a,b)=>v.income.filter(x=>x.time>=a&&x.time<=b),funding:async s=>v.rates?.[s]??[],
+ const r=new GateWeakLive({directory:dir,trade:v.trade,btc,contracts:async()=>contracts,held:()=>held,notify:t=>said.push(t),now:()=>clock.now,sleep:async ms=>{clock.now+=ms;v.onSleep?.()},drainOnly,available,income:async(a,b)=>v.income.filter(x=>x.time>=a&&x.time<=b),funding:async s=>v.rates?.[s]??[],
   tickers:async()=>names.map(s=>{const c=s.replace(/USDT$/,'_USDT');return {contract:c,mark_price:String(v.markOf(c)),volume_24h_quote:s==='BTCUSDT'?'9e9':String(6e6)}}),
   klines:async(s,n)=>{v.reads=(v.reads??0)+1;if(v.dark?.has(s))throw Error('down');const bar=Math.floor(clock.now/BAR)*BAR;return s==='BTCUSDT'?(v.btc??btcRows)(bar):sliding(bar,v.drop.get(s.replace('USDT','')),2e6-Number(s.slice(1,4))*1e3)}});
  return {r,clock,dir,said,held};
@@ -708,7 +709,7 @@ test('screens: the switch, what it holds and closed, and what is asked before it
  const {weakLiveHTML,weakAskText,weakSummaryCardHTML,WEAK_BADGE}=await import('../public/gate_weak_ui.js'),{gatePositionsHTML,gateClosedTradesHTML,gateMergedClosed,gateSummaryHTML}=await import('../public/gate_ui.js');
  const v=venue(),x=runner(v);await go(x,T0-30_000);const off=weakLiveHTML(x.r.status());
  assert.match(off,/○ OFF/);assert.match(off,/data-weak="arm"/);assert.match(off,/value="0\.25" selected/);assert.match(off,/−\$180/,'12 % of a quarter of $6,000');assert.doesNotMatch(off,/data-weak="flatten"/);
- const ask=weakAskText('arm',x.r.status());assert.match(ask,/1\/4 크기/);assert.match(ask,/\$60~\$225/);assert.match(ask,/약 \$180/);assert.match(ask,/약 7%까지/);
+ const ask=weakAskText('arm',x.r.status());assert.match(ask,/1\/4 크기/);assert.match(ask,/\$60~\$225/);assert.match(ask,/약 \$180/);assert.match(ask,/약 13%까지/,'a quarter of 52 %');assert.match(ask,/BTC는 잡지 않습니다/);assert.doesNotMatch(ask,/BTC 롱|BTC를 롱/);
  await start(x);v.move(top10[2]+'_USDT',125);await wait(x,3);const st=x.r.status(),on=weakLiveHTML(st);
  assert.match(on,/● ON/);assert.match(on,/data-weak="disarm"/);assert.match(on,/지금 전부 정리하고 끄기/);assert.match(on,/다음 점검 12\/11 09:00/);assert.match(on,/손절 \(\+20%\)/);
  assert.equal((on.match(/<li class="gate-weak-row">/g)||[]).length,9+1+1,'nine shorts, BTC, one closed');assert.doesNotMatch(on,/undefined|NaN|\[object/);
@@ -754,6 +755,77 @@ test('server: made only for the real account, turned on by nothing but its own P
  assert.match(src,/isBusy:symbol=>gateNetLive\?\.holds\(symbol\)===true\|\|gateWeakLive\?\.holds\(symbol\)===true/);
  assert.match(src,/held:\(\)=>new Set\(\[\.\.\.\(scalpGateExec\?\.heldSymbols\?\.\(\)\?\?\[\]\),\.\.\.\(gateWeakLive\?\.heldSymbols\(\)\?\?\[\]\)\]\)/,'the other runner leaves its coins alone');
  assert.match(src,/p\?\.origin!=='net'&&p\?\.origin!=='weak'/);assert.doesNotMatch(fs.readFileSync(new URL('../gate_weak_live.mjs',import.meta.url),'utf8'),/process\.env/);
+});
+
+// ---- shorts only (Sung 2026-12-28 "처진 알트 숏에 btc롱은 빼줬으면 해 자꾸 내 수동매매에 방해가 돼") --------------------------------------
+test('shorts only is how the server runs it: no BTC is bought, and BTC is kept from nobody',async()=>{
+ assert.equal(WEAK_BTC_SIDE,false);const plain=new GateWeakLive({trade:{},contracts:()=>{},tickers:()=>{},klines:()=>{}});assert.equal(plain.btc,false);
+ assert.doesNotMatch(fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8').match(/gateWeakLive=new GateWeakLive\(\{[\s\S]*?\}\);/)[0],/\bbtc\b/);
+ // Whatever is there of BTC by hand: long and short, on isolated margin, with orders on it. It is turned on, looks and sells all the same.
+ const v=venue(),x=runner(v,{btc:false});v.pos.set('BTC_USDT|1',700);v.pos.set('BTC_USDT|-1',300);v.levOf=c=>c==='BTC_USDT'?{leverage:'20',cross_leverage_limit:'0'}:null;
+ v.foreign.push({contract:'BTC_USDT',text:'web',size:50});await v.trade.placeTrigger({initial:{contract:'BTC_USDT',size:0,price:'0',tif:'ioc',is_close:true},trigger:{strategy_type:0,price_type:1,price:'60000',rule:1},order_type:'close-long-position'});x.held.add('BTCUSDT');
+ v.available=460; // ten shorts of about $730 at ten times: $730 of margin would be more than half; with BTC beside them it would be twice that
+ await x.r.arm({scale:.25,confirm:'GATE_WEAK_ARM'});assert.equal(await go(x,T0+L),true,x.r.lastError);
+ assert.deepEqual(shorts(v),['BTC',...top10].sort());assert.ok(v.sent.every(o=>o.contract!=='BTC_USDT'));assert.equal(v.pos.get('BTC_USDT|1'),700);assert.equal(v.pos.get('BTC_USDT|-1'),300);assert.equal(v.set.has('BTC_USDT'),false,'its leverage is not touched');
+ const s=x.r.status();assert.equal(s.btc,false);assert.equal(s.hedge,null);assert.equal(s.positions.length,10);assert.ok(s.positions.every(p=>p.stopOnVenue));
+ for(const d of ['LONG','SHORT']){assert.equal(x.r.uses('BTCUSDT',d),false);assert.equal(x.r.owns('BTCUSDT',d,1),false)}
+ assert.equal(x.r.holds('BTCUSDT'),false);assert.deepEqual([...x.r.heldSymbols()].sort(),top10.map(c=>c+'USDT').sort());
+ for(let i=1;i<=6;i++)await go(x,T0+i*BAR+L);assert.ok(v.sent.every(o=>o.contract!=='BTC_USDT'));assert.equal(x.r.status().positions.length,10,'none is closed for want of a BTC side');
+ assert.ok(!x.said.some(t=>/BTC 롱/.test(t)),x.said.join('\n'));assert.match(x.said[0],/숏으로 잡습니다 \(BTC는 잡지 않습니다\)/);
+});
+
+test('the BTC side is taken out while it holds one: its own part is sold at once, the shorts and their stops stay',async()=>{
+ const v=venue(),dir=tmp(),x=runner(v,{dir});await start(x);const own=btc(v),before=x.r.status(),stands=stops(v).length;assert.ok(own>1000);
+ v.pos.set('BTC_USDT|1',own+250); // 250 by hand on top of it, one position at Gate
+ const n=v.sent.length,y=runner(v,{dir,clock:x.clock,btc:false});assert.equal(y.r.uses('BTCUSDT','LONG'),true,'until it is gone');
+ await wait(y,1,3000);
+ const sent=v.sent.slice(n);assert.equal(sent.length,1);assert.deepEqual([sent[0].contract,sent[0].size,sent[0].reduce_only,sent[0].tif],['BTC_USDT',-own,true,'ioc']);
+ assert.equal(btc(v),250,'what was bought by hand stays');assert.deepEqual(shorts(v),top10);assert.equal(stops(v).length,stands);
+ const s=y.r.status();assert.equal(s.armed,true);assert.equal(s.hedge,null);assert.equal(s.positions.length,10);assert.equal(s.closed[0].reason,'NO_BTC');near(s.sinceArmUSD,before.sinceArmUSD-own*.0001*50000*.0005,.02);
+ assert.equal(y.said.length,1);assert.match(y.said[0],/BTC 롱을 정리했습니다 −\$\d+\.\d\d · 이제 BTC는 잡지 않으니 직접 매매하셔도 섞이지 않습니다 · 숏 10개는 그대로 관리합니다/);
+ for(const q of ['holds','uses'])assert.equal(y.r[q]('BTCUSDT','LONG'),false);assert.equal(y.r.owns('BTCUSDT','LONG',.01),false);
+ await wait(y,20);for(let i=1;i<=6;i++)await go(y,T0+i*BAR+L);assert.equal(btc(v),250);assert.equal(v.sent.slice(n+1).filter(o=>o.contract==='BTC_USDT').length,0);assert.equal(y.said.filter(t=>/BTC 롱/.test(t)).length,1,'said once');
+ // The manual ledger still knows the moment it traded BTC.
+ assert.ok(y.r.records().some(r=>r.symbol==='BTCUSDT'));
+});
+
+test('taking the BTC side out: less is there than on record, no answer, or a refusal; never more than its own, and tried until it is gone',async()=>{
+ // Part of it had been closed by hand while the server was away.
+ {const v=venue(),dir=tmp(),x=runner(v,{dir});await start(x);const own=btc(v);v.pos.set('BTC_USDT|1',own-400);
+  const y=runner(v,{dir,clock:x.clock,btc:false});await wait(y,6);assert.equal(btc(v),0);assert.equal(y.r.status().hedge,null);const c=y.r.status().closed.filter(t=>t.symbol==='BTCUSDT');assert.deepEqual(c.map(t=>t.reason).sort(),['BY_HAND','NO_BTC']);
+  assert.ok(!y.said.some(t=>/다시 맞춥니다/.test(t)),'nothing is bought again')}
+ // All of it closed by hand.
+ {const v=venue(),dir=tmp(),x=runner(v,{dir});await start(x);v.pos.set('BTC_USDT|1',0);const n=v.sent.length,y=runner(v,{dir,clock:x.clock,btc:false});await wait(y,6);assert.equal(y.r.status().hedge,null);assert.equal(v.sent.slice(n).filter(o=>o.contract==='BTC_USDT').length,0);assert.equal(y.r.status().positions.length,10)}
+ // The order is turned away for a while: told after three minutes, tried on, done as soon as it goes.
+ {const v=venue(),dir=tmp(),x=runner(v,{dir});await start(x);const place=v.trade.placeOrder;let down=true;v.trade.placeOrder=async(b,o)=>{if(down&&b.contract==='BTC_USDT')throw Object.assign(Error('SERVER_ERROR'),{code:'HTTP_400'});return place(b,o)};
+  const y=runner(v,{dir,clock:x.clock,btc:false});await wait(y,30);assert.ok(btc(v)>0);assert.equal(y.said.filter(t=>/정리가 끝나지 않았습니다/.test(t)).length,1);assert.equal(y.r.status().positions.length,10,'the shorts are looked after meanwhile');
+  down=false;await wait(y,2);assert.equal(btc(v),0);assert.equal(y.r.status().hedge,null)}
+ // The answer to it is lost: looked up, not sent a second time on the part by hand.
+ {const v=venue(),dir=tmp(),x=runner(v,{dir});await start(x);const own=btc(v);v.pos.set('BTC_USDT|1',own+90);const place=v.trade.placeOrder;let lost=1;v.trade.placeOrder=async(b,o)=>{const r=await place(b,o);if(b.contract==='BTC_USDT'&&lost-->0)throw Object.assign(Error('timeout'),{code:'NETWORK_UNREACHABLE'});return r};
+  const y=runner(v,{dir,clock:x.clock,btc:false});await wait(y,8);assert.equal(btc(v),90);assert.equal(y.r.status().hedge,null);assert.equal(y.r.state.sent.length,0)}
+});
+
+test('shorts only: turned off in the middle of the look, or a bar that cannot be finished: what is short stays with its stop',async()=>{
+ const v=venue(),x=runner(v,{btc:false});await x.r.arm({scale:1,confirm:'GATE_WEAK_ARM'});let n=0;const place=v.trade.placeOrder;
+ v.trade.placeOrder=async(b,o)=>{const r=await place(b,o);if(++n===4)void x.r.disarm();return r};await go(x,T0+L);v.trade.placeOrder=place;await wait(x,30);
+ const held=shorts(v);assert.ok(held.length>=3&&held.length<10,String(held.length));assert.equal(stops(v).length,held.length);assert.equal(x.r.status().armed,false);assert.ok(!x.said.some(t=>/BTC/.test(t.replace('(BTC는 잡지 않습니다)',''))),x.said.join('\n'));assert.match(x.said.join('\n'),/숏 \d개는 손절·매일 점검/);
+ // Candles that cannot be read for hours: with a BTC side the shorts would be closed after two hours.
+ const w=venue(),y=runner(w,{btc:false});await start(y);w.dark=new Set(['BTCUSDT']);for(let i=0;i<10;i++)await go(y,T0+BAR+L+i*900_000);assert.equal(y.r.status().positions.length,10);assert.equal(stops(w).length,10);
+});
+
+test('shorts only: a sharp BTC rise still closes everything for 48 hours, the loss limit counts the shorts alone',async()=>{
+ const v=venue(),x=runner(v,{btc:false});await start(x);v.btc=bar=>btcRows(bar,1);await go(x,T0+BAR+5000);
+ assert.deepEqual(shorts(v),[]);assert.equal(stops(v).length,0);assert.equal(x.r.status().resting,true);assert.match(x.said.at(-1),/모두 정리했습니다 · 숏 10개 [+−]\$/);assert.ok(v.sent.every(o=>o.contract!=='BTC_USDT'));
+ const w=venue(),y=runner(w,{btc:false});await start(y);for(const c of top10)w.mark.set(c+'_USDT',w.markOf(c+'_USDT')*1.12);await wait(y,4);
+ assert.equal(y.r.status().armed,false);assert.equal(y.r.status().stop.reason,'LOSS_LIMIT');assert.deepEqual(shorts(w),[]);
+});
+
+test('screens without a BTC side: it is not spoken of, but what is left of one is shown until it is gone',async()=>{
+ const {weakLiveHTML,weakAskText,weakSummaryCardHTML,WEAK_REASON}=await import('../public/gate_weak_ui.js'),{gateSwitchesHTML}=await import('../public/gate_ui.js');
+ const v=venue(),x=runner(v,{btc:false});await start(x);const st=x.r.status(),on=weakLiveHTML(st);
+ assert.doesNotMatch(on.replace(/BTC 급등/g,''),/BTC/);assert.match(on,/<span>숏 금액<\/span>/);assert.doesNotMatch(weakSummaryCardHTML(st),/BTC/);assert.doesNotMatch(weakAskText('flatten',st)+weakAskText('disarm',st),/BTC/);assert.doesNotMatch(on,/undefined|NaN/);
+ assert.match(gateSwitchesHTML({weak:st,net:null,manual:null}),/매일 약한 알트 10개 숏 ·/);assert.ok(WEAK_REASON.NO_BTC);
+ const left=runner(venue());await start(left);const l=left.r.status();assert.match(weakLiveHTML(l),/남은 BTC 롱 \$/);assert.match(weakAskText('flatten',l),/숏과 BTC 롱/);assert.match(weakSummaryCardHTML(l),/BTC 롱 금액/);
 });
 
 test('the list of price orders is read to its end, a hundred at a time',async()=>{
