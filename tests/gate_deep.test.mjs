@@ -226,7 +226,9 @@ test('나란히: a ledger of before the second shape goes on as it was, and has 
 });
 test('나란히: what goes wrong in the second shape stays with it',async()=>{
  const w=world({coins:{AAAUSDT:falling(DOWN)}}),p=w.paper(tmp());w.log.push(signal('AAAUSDT'));await w.run(p,AT+M);p.state.orders[0].split.legs=null;await w.run(p,AT+28*B);let s=p.status();assert.equal(s.closed.length,1);assert.equal(s.error,null);assert.ok(p.state.orders[0].split.fault);
- const v=world({coins:{AAAUSDT:falling(DOWN)}}),q=v.paper(tmp());v.log.push(signal('AAAUSDT'));await v.run(q,AT+4*B);v.fail.AAAUSDT='CONTRACT_NOT_FOUND';await v.run(q,AT+D+60*B,5*M);s=q.status();assert.deepEqual([s.closed[0].trade.reason,s.split.closed[0].trade.reason,s.split.open.length],['LOST','LOST',0]);assert.doesNotMatch(deepPaperHTML(s),/undefined|NaN|null/);
+ const v=world({coins:{AAAUSDT:falling(DOWN)}}),q=v.paper(tmp());v.log.push(signal('AAAUSDT'));await v.run(q,AT+4*B);v.fail.AAAUSDT='CONTRACT_NOT_FOUND';await v.run(q,AT+D+60*B,5*M);s=q.status();assert.deepEqual([s.closed[0].trade.reason,s.split.closed[0].trade.reason,s.split.open.length],['LOST','LOST',0]);
+ // Nothing is left to ask for: a look in the same candle does nothing.
+ assert.equal(await q.tick(),false);assert.doesNotMatch(deepPaperHTML(s),/undefined|NaN|null/);
 });
 test('a restart at every single look, one long absence, and no break at all come out the same',async()=>{
  const make=()=>{const w=world({coins:{AAAUSDT:falling([...DOWN,...flat(30,96)]),CCCUSDT:falling([100,[100,100,93.5,94],[94,103,94,102],...flat(60)]),DDDUSDT:falling(flat(60)),EEEUSDT:falling([[100,100,90,95],...flat(60,95)])}});w.log.push(...['AAAUSDT','CCCUSDT','DDDUSDT','EEEUSDT'].map(x=>signal(x)));return w};

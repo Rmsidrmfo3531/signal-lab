@@ -183,7 +183,7 @@ export class GateDeepPaper{
   // The trend of BTC now, for the page: whether a signal would count.
   const four=Math.floor((now-20_000)/DEEP_4H)*DEEP_4H;
   if(s.btc?.bar!==four&&!(now-(this.btcTriedAt??0)<2*DEEP_MIN)){this.btcTriedAt=now;try{s.btc={bar:four,trend:await this.#trend('BTCUSDT',four),at:now};found||=1}catch(e){this.log('[GATE_DEEP] BTC 4H',code(e))}}
-  const due=bar>barOf((s.lastLookAt??0)-LAG)||s.orders.some(o=>o.status==='NEW'||o.fault||o.status==='OPEN'&&o.trade.endAt<=now-LAG||o.split?.status==='OPEN'&&o.split.trade.endAt!==null&&o.split.trade.endAt<=now-LAG);
+  const due=bar>barOf((s.lastLookAt??0)-LAG)||s.orders.some(o=>o.status==='NEW'||o.fault&&pending(o)||o.status==='OPEN'&&o.trade.endAt<=now-LAG||o.split?.status==='OPEN'&&o.split.trade.endAt!==null&&o.split.trade.endAt<=now-LAG);
   if(!found&&!due)return false;
   const sign=()=>s.orders.map(o=>o.id+o.status+(o.split?.status??'')).join(),was=sign();
   try{await this.#look();s.lastLookAt=now;s.error=null;this.#prune();this.#review()}
