@@ -29,7 +29,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: /home/runner/data
-          key: scalp27-feat-${{ hashFiles('research/scalp27/hour.py', 'research/scalp27/feat.py') }}
+          key: scalp27-feat2-${{ hashFiles('research/scalp27/hour.py', 'research/scalp27/feat.py') }}
           lookup-only: true
       - uses: actions/setup-python@v5
         if: steps.feat.outputs.cache-hit != 'true'
@@ -43,7 +43,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: /home/runner/data
-          key: scalp27-bars-v1
+          key: scalp27-bars-v2
       - name: Build the bars
         if: steps.feat.outputs.cache-hit != 'true' && steps.bars.outputs.cache-hit != 'true'
         working-directory: research/scalp27
@@ -57,7 +57,42 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: /home/runner/data
-          key: scalp27-feat-${{ hashFiles('research/scalp27/hour.py', 'research/scalp27/feat.py') }}
+          key: scalp27-feat2-${{ hashFiles('research/scalp27/hour.py', 'research/scalp27/feat.py') }}
+  flow:
+    needs: prep
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: flow
+        uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/data/b
+          key: scalp27-flow-${{ hashFiles('research/scalp27/flow.py') }}
+          lookup-only: true
+      - uses: actions/setup-python@v5
+        if: steps.flow.outputs.cache-hit != 'true'
+        with:
+          python-version: '3.12'
+      - if: steps.flow.outputs.cache-hit != 'true'
+        run: pip install -q numpy pandas requests aiohttp
+      - uses: actions/cache/restore@v4
+        if: steps.flow.outputs.cache-hit != 'true'
+        with:
+          path: /home/runner/data
+          key: scalp27-feat2-${{ hashFiles('research/scalp27/hour.py', 'research/scalp27/feat.py') }}
+          fail-on-cache-miss: true
+      - name: Binance flows
+        if: steps.flow.outputs.cache-hit != 'true'
+        working-directory: research/scalp27
+        run: python3 flow.py
+      - uses: actions/cache/save@v4
+        if: steps.flow.outputs.cache-hit != 'true'
+        with:
+          path: /home/runner/data/b
+          key: scalp27-flow-${{ hashFiles('research/scalp27/flow.py') }}
   study:
     needs: prep
     if: needs.prep.outputs.parts != '[]'
@@ -80,7 +115,7 @@ jobs:
       - uses: actions/cache/restore@v4
         with:
           path: /home/runner/data
-          key: scalp27-feat-${{ hashFiles('research/scalp27/hour.py', 'research/scalp27/feat.py') }}
+          key: scalp27-feat2-${{ hashFiles('research/scalp27/hour.py', 'research/scalp27/feat.py') }}
           fail-on-cache-miss: true
       - name: Scores of earlier runs
         working-directory: research/scalp27
