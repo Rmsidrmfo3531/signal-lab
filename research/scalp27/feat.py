@@ -2,7 +2,7 @@
 import numpy as np,os,json,time,sys,warnings;warnings.filterwarnings('ignore')
 import pandas as pd,bottleneck as bn
 from multiprocessing import Pool
-W=os.environ['DATA'];NH=int(os.environ.get('NH',52464));START=int(os.environ.get('H0',744));T0=1609459200;S=json.load(open(W+'/segs.json'));HZ=(1,2,4,8,12,24,48,72)
+W=os.environ['DATA'];NH=int(os.environ.get('NH',51840));START=int(os.environ.get('H0',744));T0=1609459200;S=json.load(open(W+'/segs.json'));HZ=(1,2,4,8,12,24,48,72)
 B=np.load(f'{W}/h/{S[0][0]}.npy');BH=S[0][1]
 def lagd(x,k):y=np.full(len(x),np.nan);y[k:]=x[k:]-x[:-k] if k<len(x) else np.nan;return y
 def make(i):
