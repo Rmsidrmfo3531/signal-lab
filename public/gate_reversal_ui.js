@@ -54,6 +54,37 @@ export function payoffStats({n, wins, profit, loss}) {
   return {up, down, threshold, room:100*wins/n-threshold, multiple:down/up};
 }
 
+function evidenceView(list,{n,esc,table},cash) {
+  const closed=list.filter(([,b])=>b.trades>0);
+  if (!closed.length || !closed.some(([,b])=>b.evidence)) return '';
+  const ready=closed.filter(([,b])=>b.evidence);
+  const seconds=ms=>Number.isFinite(ms)?(ms/1000).toFixed(2)+'초':'—';
+  const rows=ready.map(([id,b])=>{
+    const x=b.evidence;
+    return [name(id),n(x.n),n(x.symbols),cash(x.net),
+      x.top ? esc(x.top.symbol)+'<small>'+cash(x.top.net)+'</small>' : '—',cash(x.withoutTop),
+      n(x.gaps),n(x.clean),cash(x.cleanNet),id==='current'?'기준':n(x.paired),
+      id==='current'?'—':cash(x.pairedDelta)];
+  });
+  const timing=ready.map(([id,b])=>{
+    const x=b.evidence;
+    return [name(id),n(x.timed),seconds(x.signalMs),seconds(x.registerMs),seconds(x.fillMs)];
+  });
+  const one=ready.filter(([,b])=>b.evidence.symbols===1).length;
+  const none=ready.filter(([,b])=>b.evidence.clean===0).length;
+  return `<details class="paper-settings-fold" data-gs="rev-evidence">
+   <summary>종목 집중도와 시세 공백 · 장부별 최근 최대 48건</summary>
+   <p>집계 가능한 ${n(ready.length)}개 장부 중 ${n(one)}개는 종료 거래가 한 종목에 몰렸고, ${n(none)}개는 공백 없는 종료 거래가 없습니다.</p>
+   ${ready.length<closed.length||ready.some(([,b])=>b.evidence.unknown)?'<p>일부 종료 기록의 시세 간격 또는 거래 식별 정보가 없어 해당 비교에서 제외했습니다.</p>':''}
+   ${table(['전략','종료','종목 수','순손익','이익 1위 종목','1위 제외','공백 거래','공백 없음','공백 없는 손익','현행과 공통','공통 차이'],rows,'')}
+   <p>1위 제외는 가장 많이 번 종목의 거래를 모두 뺀 순손익입니다. 남은 종목이나 흑자 종목이 없으면 표시하지 않습니다. 거래를 다시 선택하지는 않습니다.</p>
+   <p>보유 중 유효 시세 사이가 15초를 넘으면 공백으로 셉니다. 공통 차이는 종목·방향·신호 시각이 같고 두 장부 모두 공백이 없는 거래에 한해 후보 손익에서 현행형 손익을 뺀 값입니다. 대기 중 시세 공백은 확인할 수 없습니다.</p>
+   <h4>봉 마감부터 첫 체결까지 · 구간별 평균</h4>
+   ${table(['전략','시각 확인','마감 → 신호 기록','신호 기록 → 장부 접수','접수 → 첫 체결'],timing,'')}
+   <p>마지막 구간에는 봉 마감 후 최소 10초를 기다리는 시간 중 접수 후 남은 시간과 지정가 대기가 포함됩니다. 실제 서버 처리 시간은 이 값과 다를 수 있습니다.</p>
+  </details>`;
+}
+
 function payoffView(list, {n,pct,table}, cash) {
   const rows=list.filter(([,b])=>b.trades>0).map(([id,b])=>{
     const x=payoffStats({n:b.trades,wins:b.wins,profit:b.profit,loss:b.loss});
@@ -121,9 +152,13 @@ export function renderReversal(data,fmt) {
     const prof=s.profiles?.[id];
     const strategy=esc(prof?.label??name(id));
     const steps=esc(prof?.steps?.join('·'));
+    const x=b.evidence;
+    const note=x && (x.symbols===1 || !x.clean)
+      ? '<small class="gr-alert">최근 '+n(x.n)+'건'+(x.symbols===1?' 단일 종목':'')+
+        (x.clean?'':x.gaps===x.n?'<br>모두 시세 공백':'<br>공백 여부 확인 필요')+'</small>' : '';
     return `<tr>
      <th scope="row"><strong>${strategy}</strong><small>${steps} · 최대 ${n(prof?.cap)}배</small></th>
-     <td><b>${cash(pnl(b))}</b><small>${delta(b.equityPct,'%')}</small></td>
+     <td><b>${cash(pnl(b))}</b><small>${delta(b.equityPct,'%')}</small>${note}</td>
      <td>${n(b.open.length)} / ${n(b.trades)}<small>대기 ${n(b.pending.length)}</small></td>
      <td>${pct(b.wr)}<small>${n(b.wins)}승 ${n(b.losses)}패</small></td>
      <td>${b.trades||b.open.length?pct(b.drawdown):'—'}<small>${n(b.stops)}회 손절</small></td>
@@ -168,14 +203,15 @@ export function renderReversal(data,fmt) {
    </section>
    ${held.length?`<section class="gr-result"><h4>현재 보유</h4>${table(['전략','종목','방향','단계','평단','표시가격','평가손익','다음 추매','보유 기한 KST'],held,'')}</section>`:''}
    ${waiting.length?`<section class="gr-result"><h4>첫 지정가 대기</h4>${table(['전략','종목','방향','가격','만료 KST'],waiting,'')}</section>`:''}
+   ${evidenceView(list,fmt,cash)}
    ${payoffView(list,fmt,cash)}
    <details class="paper-settings-fold" data-gs="rev-match"><summary>현행형 대비 차이 · 공통 거래와 놓친 거래</summary>
     <p>모든 장부에서 종료 또는 만료된 신호끼리 비교합니다. 미결 신호는 ${n(s.unresolved)}건입니다. 마지막 열은 공통 거래의 차액에 후보만 진입한 손익을 더하고 현행형만 진입한 손익을 뺀 값입니다.</p>
     ${table(['전략','공통 건수','공통 손익 차이','후보만','후보 손익','현행만','현행 손익','전체 차이'],paired,'')}
    </details>
    <details class="paper-settings-fold" data-gs="rev-cost"><summary>체결 비용과 지연 · 추가 10bp 검증</summary>
-    <p>종료 거래의 비용은 순손익에 이미 반영됩니다. 추가 비용은 매수·매도 체결금액마다 10bp를 더 뺀 결과입니다. 진입 이탈은 신호 종가 대비 불리하면 양수입니다.</p>
-    ${table(['전략','종료 손익','평가손익','수수료','펀딩 추정','체결 비용','추가 비용 후','진입 지연','진입 이탈','추매 보류','시세 공백 거래'],costs,'')}
+    <p>종료 거래의 비용은 순손익에 이미 반영됩니다. 추가 비용은 매수·매도 체결금액마다 10bp를 더 뺀 결과입니다. 마감 → 체결은 지정가 대기를 포함한 누적 평균입니다. 진입 이탈은 신호 종가 대비 불리하면 양수입니다.</p>
+    ${table(['전략','종료 손익','평가손익','수수료','펀딩 추정','체결 비용','추가 비용 후','마감 → 체결','진입 이탈','추매 보류','시세 공백 거래'],costs,'')}
    </details>
    <details class="paper-settings-fold" data-gs="rev-end"><summary>최근 종료 거래 · 장부별 최대 6건</summary>
     ${table(['전략','종목','방향','단계','순손익','종료 사유','진입 KST','종료 KST'],recent,'아직 종료된 거래가 없습니다.')}
