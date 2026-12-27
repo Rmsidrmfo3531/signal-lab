@@ -3,8 +3,8 @@
 // Default OFF: only the button on the page (GATE_WEAK_ARM) turns it on; no code, deploy or restart does.
 //
 // The BTC side (`btc`, WEAK_BTC_SIDE): as much BTC long as the shorts are worth. Taken out by Sung on 2026-12-28, so that BTC is his to
-// trade by hand: nothing of it is bought, what is left of one is sold at once (its own size only), and BTC is nobody's but his from then
-// on. What is written below about BTC is for a runner made with btc: true.
+// trade by hand: nothing of it is bought, what is left of one is sold at once (its own size only), and from then on this runner keeps BTC
+// from nobody. What is written below about BTC is for a runner made with btc: true.
 //
 // Kept apart from everything else on the account:
 //  - its own file, its own order text (t-cwk_…) and its own size: every order that closes something is reduce-only and sized to
@@ -323,9 +323,17 @@ export class GateWeakLive{
    // A close without a time limit may still come in long after that: with a part of somebody else in the position it is waited for longer.
    const long=rec.untimed&&(rec.kind==='EXIT'||rec.kind==='CUT')&&(rec.shared||this.shared.has(rec.contract)||this.#lane(rec.lane)?.mixed);
    if(!row&&this.now()-rec.at<(long?UNTIMED:UNKNOWN))continue;
+   // A sale of BTC that Gate knows nothing of. The position is smaller by just that much: it was carried out all the same, and is not sold a
+   // second time, out of a long by hand. As large as before: it never got there. Anything else: BTC is traded by hand right now, so it is
+   // looked for longer before Gate is believed (review 2026-12-28).
+   if(!row&&rec.kind==='CUT'&&rec.was>0){
+    const a=(await this.#sides(rec.contract)).LONG,b=(await this.#positions()).get(rec.contract+'|LONG')?.size??0,is=n=>Math.abs(a-n)<=1e-9&&Math.abs(b-n)<=1e-9;
+    if(is(p12(rec.was-Math.abs(rec.size)))){await this.#fresh(rec.contract);row={size:rec.size,left:0,bySize:true}}
+    else if(!is(rec.was)&&this.now()-rec.at<LATE)continue;
+   }
    if(row){this.#absorb(rec,row);this.guardAt=this.stopsAt=0}
    else if(rec.kind==='ENTRY'||rec.kind==='ADD')s.lost.push(rec);
-   s.sent=s.sent.filter(x=>x!==rec);this.#event('ORDER_RESOLVED',{symbol:rec.contract.replace('_',''),reason:row?'FOUND':'NOT_TAKEN'});this.#save();
+   s.sent=s.sent.filter(x=>x!==rec);this.#event('ORDER_RESOLVED',{symbol:rec.contract.replace('_',''),reason:row?.bySize?'BY_SIZE':row?'FOUND':'NOT_TAKEN'});this.#save();
   }catch(e){bad??=e}
   // A coin whose entry turned out not to exist.
   if(!s.sent.length&&s.lanes.some(l=>!(l.qty>0))){s.lanes=s.lanes.filter(l=>l.qty>0);this.#save()}
@@ -675,7 +683,7 @@ export class GateWeakLive{
   try{await this.#hedge(reason)}catch(e){bad??=e}
   if(!s.lanes.length&&!(s.hedge?.qty>0)&&!s.sent.length){
    if(s.wind)this.#say(`모두 정리했습니다 · 숏 ${s.wind.n}개${s.wind.btc?'와 BTC 롱':''} ${usd(r4(s.realizedSinceArm-s.wind.before))}${s.restUntil?` · 비트코인이 ${this.#rise()} ${this.#clock(s.restUntil)}까지 쉽니다`:''}`);
-   s.wind=null;s.flatten=false;this.#save();
+   s.wind=s.dropping=null;s.flatten=false;this.#save();
   }else bad??=err('WEAK_STILL_CLOSING','아직 정리하는 중입니다');
   if(bad)throw bad;
  }
@@ -686,7 +694,6 @@ export class GateWeakLive{
   * nothing is left to balance. A short counts as covered once this has gone through. Without a BTC side: what is left of one is sold. */
  async #hedge(why='HEDGE'){
   const s=this.state,want=this.btc?this.#shortValue():0,h=s.hedge;
-  if(!this.btc&&why==='HEDGE')why='NO_BTC';
   if(!(want>0)&&!(h?.qty>0))return;
   if(s.sent.some(r=>r.contract===BTC_CONTRACT))throw err('WEAK_ORDER_UNCONFIRMED','앞선 BTC 주문 결과를 확인하는 중입니다');
   const k=(await this.contracts()).get(WEAK_BTC),mult=pos(k?.contractSizeBase),mark=pos((await this.tickers()).find(t=>t.contract===BTC_CONTRACT)?.mark_price);
@@ -704,7 +711,7 @@ export class GateWeakLive{
     const own=s.hedge.qty,there=Math.max((await this.#sides(BTC_CONTRACT)).LONG,(await this.#positions()).get(BTC_CONTRACT+'|LONG')?.size??0);
     // Smaller than on record in both lists: cut by hand. The guard settles that from reads of its own; nothing is taken off here on a guess.
     if(there<own-1e-9){this.guardAt=0;throw err('WEAK_BTC_READ','BTC 롱이 기록보다 작아 다시 확인합니다')}
-    await this.#send({kind:'CUT',contract:BTC_CONTRACT,size:-p12(own-target),why:target>0?'HEDGE':why});
+    await this.#send({kind:'CUT',contract:BTC_CONTRACT,size:-p12(own-target),was:there,why:target>0?'HEDGE':why});
    }
    if(Math.abs((s.hedge?.qty??0)-target)>=1)throw err('WEAK_HEDGE_PARTIAL','BTC 주문이 일부만 체결되었습니다');
   }
@@ -720,13 +727,12 @@ export class GateWeakLive{
   return over>=has*WEAK_LOOSE&&over>this.#band()*1.05+one;
  }
  /** The BTC side was taken out: what is left of it is sold now, not at the next 4H open. Its own size only: a BTC long by hand in the same
-  * position stays as it is. */
+  * position stays as it is. Told once it is gone, also when that is known only later (dropping: what BTC had brought until then). */
  async #dropBtc(){
-  const s=this.state,before=s.realizedSinceArm;
-  await this.#hedge('NO_BTC');
-  if(s.hedge?.qty>0)return;
-  this.#event('BTC_SIDE_GONE',{coins:s.lanes.length});
-  this.#say(`BTC 롱을 정리했습니다 ${usd(r4(s.realizedSinceArm-before))} · 이제 BTC는 잡지 않으니 직접 매매하셔도 섞이지 않습니다${s.lanes.length?` · 숏 ${s.lanes.length}개는 그대로 관리합니다`:''}`);
+  const s=this.state,net=()=>s.past.btcNet+s.closed.reduce((a,x)=>x.direction==='SHORT'?a:a+x.netUSD,0);
+  if(s.hedge?.qty>0){s.dropping??={net:net()};await this.#hedge('NO_BTC');if(s.hedge?.qty>0)return}
+  const got=r4(net()-s.dropping.net);s.dropping=null;this.#event('BTC_SIDE_GONE',{coins:s.lanes.length,netUSD:got});this.#save();
+  this.#say(`BTC 롱을 정리했습니다 ${usd(got)} · 이제 이 방식은 BTC를 잡지 않아 직접 잡은 BTC와 섞이지 않습니다${s.lanes.length?` · 숏 ${s.lanes.length}개는 그대로 관리합니다`:''}`);
  }
  #handCut(n,mark){this.#event('CLOSED_BY_HAND',{symbol:WEAK_BTC,contracts:n});this.#cut(n,mark,n*mark*this.state.hedge.mult*TAKER,'BY_HAND')}
  /** BTC as the venue has it now. Throws while there is a BTC long that is not its own: the two would become one position. */
@@ -782,11 +788,11 @@ export class GateWeakLive{
    const s=this.state,bar=weakBarOf(this.now());let bad=null;
    // Each step on its own: a failed one never keeps the next from protecting the account.
    const step=async fn=>{try{await fn()}catch(e){bad??=e}};
-   if(s.armed||this.#holding()||s.lost.length){
+   if(s.armed||this.#holding()||s.lost.length||s.dropping){
     if(s.sent.length)await step(()=>this.#resolve());
     if(s.lost.length)await step(()=>this.#late());
     if(this.now()-this.guardAt>=GUARD)await step(()=>this.#guard());
-    if(!this.btc&&s.hedge?.qty>0&&!s.flatten&&!s.sent.length)await step(()=>this.#dropBtc());
+    if(!this.btc&&(s.hedge?.qty>0||s.dropping)&&!s.flatten&&!s.sent.length)await step(()=>this.#dropBtc());
     if(s.flatten)await step(()=>this.#closeAll(s.stop?'LOSS_LIMIT':'FLATTEN'));
     else if(s.lastBar!==bar)await step(()=>this.#bar(bar));
     else if(!s.sent.length&&this.#loose())await step(async()=>{
@@ -797,7 +803,7 @@ export class GateWeakLive{
     // Turned off before their BTC side was bought: those shorts go again rather than stand alone.
     if(!s.armed&&!s.flatten&&!s.sent.length)this.#alones('끄는 순간 BTC 롱이 아직 없던');
     for(const l of s.lanes.filter(l=>l.closing))await step(()=>this.#finish(l));
-    if(!s.armed&&!s.flatten&&!s.lanes.length&&s.hedge?.qty>0&&!s.sent.length)await step(()=>this.#hedge('ALONE'));
+    if(this.btc&&!s.armed&&!s.flatten&&!s.lanes.length&&s.hedge?.qty>0&&!s.sent.length)await step(()=>this.#hedge('ALONE'));
     if(s.laying.length&&this.now()-this.strayAt>=STOP_CHECK){this.strayAt=this.now();await step(()=>this.#strays())}
     if(s.orphans.length)await step(()=>this.#sweepStops());
    }
@@ -846,7 +852,7 @@ export class GateWeakLive{
     if(due)try{await this.#look(bar)}catch(e){bad=e}
     else s.resting=false;
     // Also after a look that broke off half way: what is short is balanced.
-    try{await this.#hedge()}catch(e){bad??=e}
+    if(this.btc)try{await this.#hedge()}catch(e){bad??=e}
     if(bad)throw bad;
    }
    s.lastBar=bar;this.retryAt=0;this.#save();
