@@ -4,6 +4,7 @@ import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import {annualReader,annualSummary,ReversalPaper} from '../gate_reversal_paper.mjs';
+import {payoffStats} from '../public/gate_reversal_ui.js';
 import {reversalHTML} from '../public/gate_slot_pair_ui.js';
 
 const now=Date.now(),day=86400000;
@@ -68,4 +69,62 @@ test('freshness, failure and disabled states, escaped labels and symbols, no exe
   assert.doesNotMatch(render(),/<iframe|<script|<img|<button|<input/);
   reversal.asOf=now;
   assert.match(reversalHTML({reversal,scanAt:now-660000}),/10분/);
+});
+
+test('break-even uses the same denominator as the win rate, including flat exits',()=>{
+  // Nine wins, one loss, two flats. Mean positive +4, mean non-positive -12.
+  assert.deepEqual(payoffStats({n:12,wins:9,profit:36,loss:36}),
+    {up:4,down:12,multiple:3,threshold:75,room:0});
+  const losing=payoffStats({n:20,wins:19,profit:19,loss:30});
+  assert.ok(losing.room<0);
+  assert.equal(losing.multiple,30);
+  for(const patch of [{wins:0},{wins:5},{wins:2.1},{n:0},{profit:0},{loss:0},{loss:null},
+    {loss:Infinity},{profit:'5'},{profit:NaN}]){
+    assert.equal(payoffStats({n:5,wins:4,profit:5,loss:2,...patch}),null);
+  }
+});
+
+test('the live comparison uses settled net, leaves an unseen loss blank and does not mutate books',()=>{
+  const s=status();
+  const b=s.books.current;
+  Object.assign(b,{trades:2,wins:2,net:2,profit:2,wr:100});
+  const read=()=>reversalHTML({reversal:s,scanAt:now}).split('data-gs="rev-payoff"')[1].split('</details>')[0];
+  assert.match(read(),/100\.00%<\/td><td>—<\/td><td>—/);
+  assert.doesNotMatch(read(),/₩|NaN|Infinity|undefined/);
+  Object.assign(b,{trades:10,wins:9,losses:1,wr:90,profit:9,loss:8,net:1,worst:-8,floating:40});
+  const before=structuredClone(s),html=read();
+  assert.match(html,/90\.00%<\/td><td>88\.89%<\/td><td>\+1\.11%p/);
+  assert.match(html,/8\.0회/);
+  assert.match(html,/−₩9,800/); // (1 - 8) * 1400, no open-position marks
+  assert.deepEqual(s,before);
+});
+
+test('runner and immediate exits are separately identified, including exits with no remainder',()=>{
+  const d=archive();
+  for(const id of ['current','recover','grow5Rest','foreign']) {
+    for (const [phase,scenario,n,net] of [['base','runner',45,13.87],['minute','m1Runner',41,2.83]]) {
+      d.rows.push({phase,scenario,id,n,net,mdd:-14.06,daily:[{unexpected:'secret'}]});
+    }
+    const minute=d.rows.find(t=>t.id===id&&t.scenario==='m1');
+    Object.assign(minute,{n:200,wins:196,profit:20.0685,loss:18.4659,wr:98,net:1.6026,worst:-7.3858});
+  }
+  const history=annualSummary(d);
+  const [control,five,all]=history.rows;
+  assert.equal(control.trail5.n,45);
+  assert.equal(control.trail1.n,41);
+  assert.equal(five.trail1.net,2.83);
+  assert.equal(all.trail1,null);
+  assert.equal(all.trail5,null);
+  assert.doesNotMatch(JSON.stringify(history),/foreign|secret|daily/);
+  const page=reversalHTML({history,reversal:status(),scanAt:now});
+  assert.match(page,/\+13\.87%<\/td><td>45<\/td><td>\+1\.60%<\/td><td>\+2\.83%<\/td><td>41/);
+  assert.match(page,/97\.83%<\/td><td>\+0\.17%p/);
+  assert.match(page,/-5\.78%/);
+  assert.match(page,/−0\.0040%/);
+  assert.doesNotMatch(page,/undefined|NaN|secret|<input|<button/);
+  const partial=archive();
+  partial.rows.push({phase:'base',scenario:'runner',id:'current',n:28,net:12});
+  const read=reversalHTML({history:annualSummary(partial),reversal:status()});
+  assert.match(read,/\+12\.00%<\/td><td>28<\/td><td>\+9\.74%<\/td><td>—<\/td><td>—/);
+  assert.doesNotMatch(read,/undefined|NaN/);
 });
