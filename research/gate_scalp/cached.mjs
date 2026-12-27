@@ -2,7 +2,7 @@
 // No order client, private account input, network call or history-cache write.
 import path from 'node:path';
 import {historyPages, readCache, readPage} from '../../gate_history.mjs';
-import {momentum, moneyFlow} from './context.mjs';
+import {fiveMinuteIndicators} from './context.mjs';
 import {BAR, DAY, MIN, KST} from './replay.mjs';
 
 const pct = (v, places) => Number(v.toFixed(places));
@@ -31,11 +31,7 @@ export function priorFeatures(s, rows, width = 6) {
   if (n >= 2*DAY/BAR) out.dd48h = 100 * (prev / Math.max(...tail.map(r=>r[2])) - 1);
   if (n >= 60) {
     const ready = tail.slice(-60).map(r => [r[0],r[1],r[2],r[3],r[4],r[6]]);
-    const flow = moneyFlow(ready);
-    const volume = ready.reduce((a,b) => a + b[5],0);
-    const approxUnits = ready.reduce((a,b) => a + b[5]*3/(b[2]+b[3]+b[4]),0);
-    out.five = {...momentum(ready), mfi:flow.mfi, poc:flow.poc,
-      vwap:approxUnits>0 ? volume/approxUnits : null};
+    out.five = fiveMinuteIndicators(ready);
   }
   return out;
 }

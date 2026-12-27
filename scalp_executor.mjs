@@ -3238,6 +3238,9 @@ export class ScalpExecutor{
  #logSignal(ctx,r){
   const line={v:1,...(this.#paperOnly?{source:'PAPER_SCAN'}:{}),at:ctx.at,symbol:ctx.symbol,venueSymbol:ctx.venueSymbol,kind:ctx.kind||SCALP_KINDS.MOVE,...(ctx.trigger?{trigger:ctx.trigger,pumpAlert:ctx.pumpAlert??null}:{}),...(ctx.zone?{zone:ctx.zone}:{}),direction:ctx.direction,barAt:ctx.barAt,entered:r?.entered===true,reason:r?.entered?null:ctx.reason||r?.reason||null,
    detail:ctx.detail,evidence:ctx.evidence,candle:ctx.candle,atr:ctx.atr,trend4h:ctx.trend4h??null,btcTrend4h:ctx.btcTrend4h??null,withTrend:ctx.withTrend??null,...(ctx.score?{score:ctx.score}:{}),plan:ctx.plan??null,universe:ctx.universe,scan:ctx.scan,
+   // Record only the already-completed hourly ATR read for this signal.
+   // Public observations must not need a second request after a restart.
+   ...(ctx.atr1hRead&&Number.isFinite(ctx.atr1h)&&ctx.atr1h>0?{signalAtr1hPct:ctx.atr1h}:{}),
    ...(ctx.recheckedAt?{recheckedAt:ctx.recheckedAt}:{}),...(ctx.wyckoff?{wyckoff:ctx.wyckoff,vsa:ctx.vsa,aiLens:ctx.aiLens}:{}),
    // 지연 계측 (user 2026-12-08, record only): stage times of this candidate (scalp_journal.mjs SCALP_LATENCY_STAGES).
    ...(ctx.latency&&typeof ctx.latency==='object'?{latency:ctx.latency}:{})};

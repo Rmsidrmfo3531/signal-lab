@@ -1,3 +1,4 @@
+import {renderReversal} from './gate_reversal_ui.js';
 // Read-only panel within 가상 비교. Render text from API values only after escaping.
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const price=x=>x>0?Number(x).toLocaleString('en-US',{maximumSignificantDigits:8}):'—';
@@ -394,29 +395,33 @@ export function strategyHTML(s,now=Date.now()){
  ${annual}</div>`;
 }
 
+export const reversalHTML=data=>renderReversal(data,{esc,price,n,kst,pct,money,table});
+
 export function bindSlotPair(universe,syncUniverse){
  const root=document.getElementById('gateSlotPair'),tab=document.getElementById('gateSlotTab'),old=document.getElementById('gateUniverseTab');
  const strategies=document.getElementById('gateStrategies'),strategiesTab=document.getElementById('gateStrategiesTab');
  const quality=document.getElementById('gateEntryQuality'),qualityTab=document.getElementById('gateQualityTab');
- if(!root&&!strategies&&!quality)return;
+ const reversal=document.getElementById('gateReversal'),reversalTab=document.getElementById('gateReversalTab');
+ if(!root&&!strategies&&!quality&&!reversal)return;
  let active;
- const visible=()=>((root&&!root.hidden)||quality?.hidden===false||strategies?.hidden===false)&&location.hash==='#gatecompare'&&!document.hidden;
+ const visible=()=>((root&&!root.hidden)||quality?.hidden===false||strategies?.hidden===false||reversal?.hidden===false)&&location.hash==='#gatecompare'&&!document.hidden;
  async function refresh(){
   if(!visible()||active)return;
   const showQuality=quality?.hidden===false,showStrategies=strategies?.hidden===false;
-  const target=showStrategies?strategies:showQuality?quality:root;
+  const showReversal=reversal?.hidden===false;
+  const target=showReversal?reversal:showStrategies?strategies:showQuality?quality:root;
   if(!target)return;
   const request=new AbortController();active=request;
   const timer=setTimeout(()=>request.abort(),8000);
   try{
-   const r=await fetch(showStrategies?'/api/shadow/gate/strategies':showQuality?'/api/shadow/gate/entry-quality':'/api/shadow/gate/slots',{cache:'no-store',signal:request.signal});
+   const r=await fetch(showReversal?'/api/shadow/gate/strategies?view=reversal':showStrategies?'/api/shadow/gate/strategies':showQuality?'/api/shadow/gate/entry-quality':'/api/shadow/gate/slots',{cache:'no-store',signal:request.signal});
    if(!r.ok)throw Error('HTTP');
    const data=await r.json();
    if(active!==request||!visible())return;
    const opened=[...target.querySelectorAll('details[open]')].map(d=>d.dataset.gs);
    const scroll=[...target.querySelectorAll('.gs-scroll')].map(d=>[d.scrollLeft,d.scrollTop]);
    const focus=target.contains(document.activeElement)?document.activeElement.closest('details')?.dataset.gs:null;
-   target.innerHTML=showStrategies?strategyHTML(data):showQuality?qualityHTML(data):pairHTML(data);
+   target.innerHTML=showReversal?reversalHTML(data):showStrategies?strategyHTML(data):showQuality?qualityHTML(data):pairHTML(data);
    for(const el of target.querySelectorAll('details')){
     el.open=opened.includes(el.dataset.gs);
     if(focus===el.dataset.gs)el.querySelector('summary').focus({preventScroll:true});
@@ -430,15 +435,16 @@ export function bindSlotPair(universe,syncUniverse){
  function select(view){
   if(!view)return;
   active?.abort();active=null;
-  for(const [panel,button] of [[root,tab],[universe,old],[quality,qualityTab],[strategies,strategiesTab]]){
+  for(const [panel,button] of [[root,tab],[universe,old],[quality,qualityTab],[strategies,strategiesTab],[reversal,reversalTab]]){
    if(!panel||!button)continue;
    panel.hidden=panel!==view;button.setAttribute('aria-pressed',String(panel===view));
   }
-  syncUniverse?.(view===quality,view===strategies);sync();
+  syncUniverse?.(view===quality,view===strategies,view===reversal);sync();
  }
  tab?.addEventListener('click',()=>select(root));
  old?.addEventListener('click',()=>select(universe));
  strategiesTab?.addEventListener('click',()=>select(strategies));
+ reversalTab?.addEventListener('click',()=>select(reversal));
  qualityTab?.addEventListener('click',()=>select(quality));
  document.addEventListener('visibilitychange',sync);
  window.addEventListener('hashchange',sync);

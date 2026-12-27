@@ -122,6 +122,9 @@ import {displaySymbol} from './public/symbol_display.js';
 import {selectVenueOnlyCoins,venueVolumes,parseMarketCaps,screenByMarketCap,marketCapFor} from './venue_charts.mjs';
 import {prepareData,readStore,atomicWriteStore,backupStore,acquireDataLock,recordHost,findConflictCopies} from './persistence.mjs';
 
+// Resolve optional research code before starting any timers. A missing study
+// bundle can disable this observer but cannot prevent the account server boot.
+const reversalModule=await import('./gate_reversal_paper.mjs').catch(()=>null);
 const __dirname=path.dirname(fileURLToPath(import.meta.url));
 // A background job that fails is written down and does not end the server, and the real account's runners with it.
 const faults=new FaultGuard().install();
@@ -1668,6 +1671,18 @@ const ladderTrialOn=process.env.GATE_LADDER_TRIAL!=='off';
 const growTrialOn=process.env.GATE_GROW_TRIAL!=='off';
 const gridTrialOn=process.env.GATE_GRID_TRIAL!=='off';
 const strategyEnabled=!!gatePaper&&process.env.GATE_STRATEGY_TRIAL!=='off'&&(legacyStrategyOn||entryTrialOn||prepTrialOn||sevenTrialOn||ladderTrialOn||growTrialOn||gridTrialOn);
+// Uses only the running public feed. Disabling all of the existing strategy
+// comparisons still disables the shared stream and this observer as well.
+const reversalOn=process.env.GATE_REVERSAL_TRIAL!=='off';
+let reversalTrial=null,reversalError=reversalOn&&!reversalModule?'MODULE_FAILED':null;
+const reversalHistory=reversalModule?.annualReader()??(()=>null);
+function reversalSnapshot(){
+ if(!reversalTrial)return {enabled:reversalOn,ready:false,error:reversalError};
+ try{
+  const status=reversalTrial.status();
+  return {...status,error:reversalError??status.error??null};
+ }catch{return {enabled:true,ready:false,error:'REPORT_FAILED'}}
+}
 let sevenTrial=null,sevenFeed=null,sevenError=null;
 let entryTrial=null,entryTrialError=null; // 단타 진입 조건 개선 비교
 let ladderTrial=null,ladderTrialError=null; // 단타 추매 단계 비교
@@ -1698,6 +1713,7 @@ function strategySnapshot(){
   ladder:ladderStatus,
   grow:growStatus,
   grid:gridStatus,
+  reversal:reversalSnapshot(),
   preparation:prepTrial?{...prepTrial.status(),error:prepError}:prepError?{error:prepError}:null,
   sourceAt:strategySourceAt,error:strategyError};
 }
@@ -1727,7 +1743,15 @@ if(strategyEnabled){
    const probeDelay=25_000+(phase<45_000?45_000-phase:phase>275_000?345_000-phase:0);
    setTimeout(()=>{if(!scalpGateExec?.scanning)void sevenFeed.probe().catch(()=>{})},probeDelay).unref?.();
   }catch{sevenError='INIT_FAILED'}
-  strategyStream=new GateTickerStream({enabled:gateTickerStreamEnabled()&&process.env.GATE_PAPER_TICKERS!=='off'});
+  if(reversalOn&&reversalModule)try{
+   reversalTrial=new reversalModule.ReversalPaper({directory:storage.dir});
+  }catch{reversalError='INIT_FAILED'}
+  strategyStream=new GateTickerStream({enabled:gateTickerStreamEnabled()&&process.env.GATE_PAPER_TICKERS!=='off',
+   onTick:reversalTrial?({symbol,contract})=>{
+    if(updateJob.active||shuttingDown)return;
+    try{reversalTrial.onQuote(symbol,strategyStream.marks.get(contract),Date.now())}
+    catch{reversalError='PRICE_FAILED'}
+   }:null});
   const market=new GateMarketData({minIntervalMs:250,maxInFlight:1,timeoutMs:4500});
   // Keep these add observations in memory only. Never warm the executor's whale or orderflow caches.
   const readAdds=new GatePaperAccount({config:()=>SCALP_GATE_EXEC,
@@ -1764,6 +1788,13 @@ if(strategyEnabled){
     }
     const input={now,config:SCALP_GATE_EXEC,fx:source.fxLive?.rate??source.fx?.rate,marks,rates,
      signals,bars:gatePaper.bars??new Map(),addLog:readAdds.addInputs?log:null};
+    if(reversalTrial)try{
+     // Deliberately no config, wallet, journal, order client, live hooks or
+     // market-data fetch. Only existing closed candles may enrich a signal.
+     reversalTrial.tick({now,fx:input.fx,signals,bars:input.bars,
+      closed:(symbol,n,at)=>gateKlineStream?.cache.peekClosed(symbol,'5m',n,at)??null});
+     reversalError=strategyStream.state==='OFF'?'FEED_OFF':null;
+    }catch{reversalError='CHECK_FAILED'}
     if(strategyTrial)strategyTrial.tick(input);
     if(entryTrial)try{entryTrial.tick(input);entryTrialError=null}catch{entryTrialError='CHECK_FAILED'}
     if(ladderTrial)try{ladderTrial.tick(input);ladderTrialError=null}catch{ladderTrialError='CHECK_FAILED'}
@@ -1771,7 +1802,7 @@ if(strategyEnabled){
     if(gridTrial)try{gridTrial.tick(input);gridTrialError=null}catch{gridTrialError='CHECK_FAILED'}
     if(prepTrial)try{prepTrial.tick(input);prepError=null}catch{prepError='CHECK_FAILED'}
     if(sevenFeed)try{void sevenFeed.tick(input);sevenError=null}catch{sevenError='CHECK_FAILED'}
-    const watch=[...new Set([...(strategyTrial?.watched()??[]),...(prepTrial?.watched()??[]),...(entryTrial?.watched()??[]),...(ladderTrial?.watched()??[]),...(growTrial?.watched()??[]),...(gridTrial?.watched()??[]),...(sevenTrial?.watched()??[])])];
+    const watch=[...new Set([...(strategyTrial?.watched()??[]),...(prepTrial?.watched()??[]),...(entryTrial?.watched()??[]),...(ladderTrial?.watched()??[]),...(growTrial?.watched()??[]),...(gridTrial?.watched()??[]),...(sevenTrial?.watched()??[]),...(reversalTrial?.watched()??[])])];
     if(watch.length||strategyStream.contracts.size)strategyStream.setContracts(watch);
     strategyError=null;
     if(!readAdds.gathering&&readAdds.addInputs){
@@ -1788,7 +1819,10 @@ if(strategyEnabled){
    }catch{if(!strategyError)console.warn('[GATE_STRATEGIES] update failed');strategyError='CHECK_FAILED'}
   };
   setInterval(tickStrategies,5000).unref?.();
-  process.once('exit',()=>strategyStream.stop());
+  process.once('exit',()=>{
+   strategyStream.stop();
+   try{reversalTrial?.flush()}catch{console.warn('[GATE_REVERSAL] checkpoint failed')}
+  });
  }catch{strategyError='INIT_FAILED';console.warn('[GATE_STRATEGIES] init failed')}
 }
 
@@ -3373,6 +3407,10 @@ const server=http.createServer(async(req,res)=>{
    return response(res,200,{...st,configured:true,fxLive});
   }
   if(pathname==='/api/shadow/gate/strategies'&&req.method==='GET'){
+   if(url.searchParams.get('view')==='reversal')return response(res,200,{
+    reversal:strategyEnabled?reversalSnapshot():{enabled:false},
+    stream:strategyStream?.state??'OFF',scanAt:strategySourceAt,
+    history:reversalHistory(onceStudies.find(j=>j.name==='reversal-study'))});
    const study=gateStrategyStudy?.status();
    let annual=null;
    if(study?.status==='DONE')try{annual=JSON.parse(gateStrategyStudy.reportFile())}catch{}

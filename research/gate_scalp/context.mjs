@@ -102,6 +102,18 @@ export function moneyFlow(rows) {
     vwap: base > 0 ? turnover / base : null, turnover, poc};
 }
 
+// Latest 60 consecutive, already closed 5m candles. Column 5 is quote turnover
+// in both the archive and normalized stream, not contract count.
+export function fiveMinuteIndicators(rows) {
+  if (rows.length !== 60 || rows.some((r, i) => !(r[5] > 0) ||
+      i > 0 && r[0] !== rows[i-1][0] + 300_000)) return null;
+  const flow = moneyFlow(rows);
+  const volume = rows.reduce((a,b) => a + b[5],0);
+  const approxUnits = rows.reduce((a,b) => a + b[5]*3/(b[2]+b[3]+b[4]),0);
+  return {...momentum(rows), mfi:flow.mfi, poc:flow.poc,
+    vwap:approxUnits>0 ? volume/approxUnits : null};
+}
+
 /** Unlike the legacy signal cache, unknown trend is never silently assigned to range.
  * The history needs 200 valid closes and the latest fully closed bar, including at a month boundary.
  * Expose gaps separately so a second run can test the requirement for consecutive bars. */

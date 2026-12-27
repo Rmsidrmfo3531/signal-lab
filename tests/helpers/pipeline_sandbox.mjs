@@ -25,6 +25,13 @@ export async function sandbox(config){
   if(!relative)return true;
   const first=relative.split(path.sep)[0];
   if(first.startsWith('.'))return false;
+  // Forward comparison and historical research share these pure modules.
+  // Include the server's import graph, never research data or local studies.
+  if(first==='research'){
+   const file=relative.split(path.sep).join('/');
+   return ['research','research/gate_scalp','research/gate_scalp/context.mjs',
+    'research/gate_scalp/replay.mjs','research/gate_scalp/candidates.mjs'].includes(file);
+  }
   if(['public','tests'].includes(first))return !relative.split(path.sep).some(part=>part.startsWith('.'));
   return relative==='package.json'||(!relative.includes(path.sep)&&relative.endsWith('.mjs'));
  }});
@@ -54,4 +61,3 @@ export async function sandbox(config){
  }
  return {get,write,start,stop,data,requests,base,logs:()=>logs,async close(){await stop();await fs.rm(root,{recursive:true,force:true,maxRetries:8,retryDelay:100})}};
 }
-
