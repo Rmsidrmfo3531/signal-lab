@@ -12,6 +12,7 @@ const workspaceRoutes = Object.freeze({
   orderflow: '호가·CVD·청산맵', // renamed from '수급 · 청산맵' (user 2026-11-25 09:51); the #orderflow hash stays
   calendar: '주요 발표 일정',
   dominance: '도미넌스 · 시장 주도권',
+  kimchi: '김프 모니터',
   signals: '외부 신호 · 수동 매매'
 });
 const defaultRoute = 'livegate';
@@ -24,6 +25,8 @@ const workspaceAliases = Object.freeze({
   cvd: 'orderflow',
   liquidation: 'orderflow',
   dom: 'dominance',
+  kimp: 'kimchi',
+  premium: 'kimchi',
   econ: 'calendar',
   news: 'calendar',
   external: 'signals',
