@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {ReversalPaper, REVERSAL_FILE} from '../gate_reversal_paper.mjs';
+import {ReversalPaper, REVERSAL_FILE, recentEvidence} from '../gate_reversal_paper.mjs';
 import {ARMS, MODEL, marked, budget, advanceTrade, openTrade} from '../gate_reversal_engine.mjs';
 import {candidate, signalKey, usableQuote} from '../gate_reversal_signals.mjs';
 import {KlineCache} from '../kline_stream.mjs';
@@ -532,4 +532,79 @@ test('warm-up uses the scanner ATR available on that same signal, without inferr
     const missing=record(signal('ETHUSDT',T,{signalAtr1hPct:v,ladder:{atrPct:7},plan:{entry:100,spacingPct:6}}));
     assert.equal(missing.atr1h,null);
   }
+});
+
+const done = (close, symbol, net, gaps=0, other={}) => ({
+  close,symbol,direction:'LONG',net,gaps,signalAt:close+1000,
+  registered:close+3000,entryAt:close+10000,...other,
+});
+
+test('closed evidence measures net per symbol and uses a gap-free intersection, not a union',()=>{
+  const rows=[
+    done(T,'AAAUSDT',7),
+    done(T+B,'AAAUSDT',-4),
+    done(T+2*B,'BBBUSDT',6,3),
+    done(T,'CCCUSDT',-1),
+    done(T+3*B,'CCCUSDT',2),
+  ];
+  const base=[
+    done(T,'AAAUSDT',-3),              // only clean match
+    done(T+B,'AAAUSDT',-40,1),         // gap on the control
+    done(T+2*B,'BBBUSDT',20),          // gap on the candidate
+    done(T,'CCCUSDT',90,0,{direction:'SHORT'}),
+    done(T+4*B,'CCCUSDT',-50),
+  ];
+  const before=structuredClone([rows,base]);
+  assert.deepEqual(recentEvidence(rows,base),{
+    n:5,symbols:3,net:10,top:{symbol:'BBBUSDT',net:6},withoutTop:4,
+    clean:4,gaps:1,unknown:0,cleanNet:4,paired:1,pairedDelta:10,
+    timed:5,signalMs:1000,registerMs:2000,fillMs:7000,
+  });
+  assert.deepEqual([rows,base],before);
+});
+
+test('empty, one-symbol, unavailable, zero P&L and inconsistent history remain distinct',()=>{
+  const one=done(T,'AAAUSDT',2,1), unknown=done(T+B,'AAAUSDT',-1,null,{registered:null});
+  assert.equal(recentEvidence([],[]),null);
+  assert.equal(recentEvidence([one,one],[]),null);
+  assert.equal(recentEvidence([{...one,net:NaN}],[]),null);
+  const x=recentEvidence([one,unknown],[one,one]);
+  assert.deepEqual([x.n,x.symbols,x.top.net,x.withoutTop],[2,1,1,null]);
+  assert.deepEqual([x.gaps,x.clean,x.unknown,x.cleanNet,x.paired,x.pairedDelta],[1,0,1,null,null,null]);
+  assert.equal(x.timed,1);
+  const zero=done(T+B,'BBBUSDT',0,0,{entryAt:T+B-1});
+  const y=recentEvidence([zero],[zero]);
+  assert.deepEqual([y.timed,y.fillMs,y.top,y.cleanNet,y.paired,y.pairedDelta],[0,null,null,0,1,0]);
+  const z=recentEvidence([done(T,'AAAUSDT',-4),done(T,'BBBUSDT',-2)],[]);
+  assert.deepEqual([z.net,z.top,z.withoutTop,z.paired,z.pairedDelta],[-6,null,null,0,null]);
+});
+
+test('both evidence windows are independently bounded to the 48 most recent exits',()=>{
+  const sequence=Array.from({length:50},(_,i)=>done(T+i*B,'XUSDT',i===0?700:1));
+  const other=sequence.slice(1).map(x=>({...x,net:-1}));
+  other.push(done(T+50*B,'XUSDT',100));
+  const e=recentEvidence(sequence,other);
+  assert.deepEqual([e.n,e.net,e.paired,e.pairedDelta],[48,48,47,94]);
+});
+
+test('status derives timing from real paper event order, excludes pending, and cannot change accounting',()=>{
+  const p=setup();
+  push(p,T+10*S,100);
+  assert.equal(current(p).evidence,null);
+  assert.equal(p.status().books.recover.evidence,null);
+  // Limit waits 50 seconds; a gap before entry does not count as a holding gap.
+  push(p,T+60*S,97.9);
+  assert.equal(p.status().books.recover.evidence,null);
+  push(p,T+65*S,101);
+  const out=p.status(), b=out.books.recover;
+  assert.equal(b.trades,1);
+  assert.equal(b.evidence.n,1);
+  assert.equal(b.evidence.clean,1);
+  assert.equal(b.evidence.paired,0);
+  assert.deepEqual([b.evidence.signalMs,b.evidence.registerMs,b.evidence.fillMs],[2000,2000,56000]);
+  assert.equal(b.evidence.net,b.net);
+  const snapshot=structuredClone(out);
+  b.evidence.top.net=-100;
+  assert.deepEqual(p.status(),snapshot);
+  assert.equal(out.unresolved,1);
 });
