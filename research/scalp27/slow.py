@@ -14,7 +14,13 @@ class _F:
     def get(s,k,d):return fund(k[0]).get(k[1],d)
 fr=_F()
 def slow(sc,atr,a,b,**k):
-    p={**DEF,**k};pos=[];tr=[];real=0;eq=[];cl={}
+    p={**DEF,**k};pos=[];tr=[];real=0;eq=[];cl={};seen={}
+    def rest(s,i):
+        q=[t for t in seen.get(s,[])];k=1
+        for a,b in zip(reversed(q),reversed(q[1:]+[i])):
+            if b-a>=720:break
+            k+=1
+        seen.setdefault(s,[]).append(i);return int(min(p['cool']*p['esc']**(k-1),2160))
     sl=lambda k:(5 if k<20 else 10 if k<100 else 20)*p['slip'];rk={}
     kk={}
     for i in range(a,b):
@@ -77,10 +83,10 @@ def slow(sc,atr,a,b,**k):
                     if d*(lv-stp())<=0 or not beyond(worst,lv,p['eps']):break
                     ad=x['w0']*p['addw']**(x['na']+1);coins=x['w']/x['px']+ad/lv;x['w']+=ad;x['px']=x['w']/coins;x['ec']+=ad*p['mfee']/1e4;x['na']+=1;new=new or 2
                 if p['stop']>0 and d*(worst-stp())<=0:
-                    pr=min(stp(),o) if d>0 else max(stp(),o);pr+=p['gap']*(worst-pr);real+=end(pr,p['fee']+2*sp,'S');cl[s]=i+p['cool'];continue
+                    pr=min(stp(),o) if d>0 else max(stp(),o);pr+=p['gap']*(worst-pr);real+=end(pr,p['fee']+2*sp,'S');cl[s]=i+rest(s,i);continue
                 if p['trA']>0 and not new and d*(x['pk']/x['px']-1)>=p['trA']*un:
                     X=x['pk']*(1-d*p['trD']*un)
-                    if d*(worst-X)<=0:pr=min(X,o) if d>0 else max(X,o);real+=end(pr+p['gap']*(worst-pr),p['fee']+2*sp,'T');cl[s]=i+p['cool'];continue
+                    if d*(worst-X)<=0:pr=min(X,o) if d>0 else max(X,o);real+=end(pr+p['gap']*(worst-pr),p['fee']+2*sp,'T');cl[s]=i+rest(s,i);continue
                 if p['tp']>0 and new!=2:
                     X=x['px']*(1+d*p['tp']*un)
                     if d*(best-X*(1+d*p['eps']))>0:real+=end(X,p['mfee'],'P');continue

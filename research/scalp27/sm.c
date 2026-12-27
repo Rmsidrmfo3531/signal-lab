@@ -1,9 +1,10 @@
 // Holds the best and the worst coins of a score, walking through 5m bars. An order given at the hour works from `delay` bars later.
+// esc: every further stop of the same coin within 30 days makes its rest that many times longer (at most 90 days).
 // ref: a waiting order's price counts from the price when it is sent (1), or from the close of the hour (0).
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-typedef struct{int N,K,off,sides,in,out,delay,emode,etime,xmode,xtime,maxhold,cool,nadd,top,unit,ref;double elim,xlim,stop,tp,trA,trD,addat,addw,fee,mfee,slip,gross,thin,thout,eps,gap;}P;
+typedef struct{int N,K,off,sides,in,out,delay,emode,etime,xmode,xtime,maxhold,cool,nadd,top,unit,ref;double elim,xlim,stop,tp,trA,trD,addat,addw,fee,mfee,slip,gross,thin,thout,eps,gap,esc;}P;
 typedef struct{int s,d,k,st,eb,eu,xb,xu,e5,na,why;double w,w0,px,p1,lim,xlim,atr,ec,fd,pk,hi,lo;}Pos;
 typedef struct{int s,d,e5,x5,why,k,na;double r,w,px,xp;}Tr;
 typedef struct{double v;int s,k,c;}It;
@@ -11,10 +12,10 @@ static int up(const void*a,const void*b){double x=((It*)a)->v,y=((It*)b)->v;retu
 static double sl(int k,double m){return (k<20?5:k<100?10:20)*m;}
 #define BAR(s,q,f) D[s][(long)(q)*5+(f)]
 int sm(int nseg,const float**D,const int*B5,const int*L5,const float**FH,int H0,int TOP,const short*J,const float*S,const float*A,const float*W,int btc,int i0,int i1,const P*p,double*E,double*LO,double*GR,double*NT,Tr*T,int cap){
- Pos*q=calloc(1200,sizeof(Pos));int nq=0,nt=0;It*it=malloc(TOP*sizeof(It));int*rk=malloc(nseg*sizeof(int)),*kk=malloc(nseg*sizeof(int)),*cl=malloc(nseg*sizeof(int));double*sc=malloc(nseg*sizeof(double));double real=0;
- for(int j=0;j<nseg;j++){kk[j]=TOP;cl[j]=-1;}
+ Pos*q=calloc(1200,sizeof(Pos));int nq=0,nt=0;It*it=malloc(TOP*sizeof(It));int*rk=malloc(nseg*sizeof(int)),*kk=malloc(nseg*sizeof(int)),*cl=malloc(nseg*sizeof(int)),*ns=calloc(nseg,sizeof(int)),*ls=malloc(nseg*sizeof(int));double*sc=malloc(nseg*sizeof(double));double real=0;
+ for(int j=0;j<nseg;j++){kk[j]=TOP;cl[j]=-1;ls[j]=-1;}
  #define DROP(x) q[x]=q[--nq]
- #define SHUT(x,pr,bp,ww) {Pos*a=&q[x];double rr=a->d*((pr)/a->px-1)*a->w,cc=a->w*((pr)/a->px)*(bp)/1e4,net=rr-a->ec-cc-a->fd;real+=net;if(nt<cap)T[nt]=(Tr){a->s,a->d,a->e5,b,ww,a->k,a->na,net,a->w,a->px,(pr)};nt++;if((ww)=='S'||(ww)=='T')cl[a->s]=i+p->cool;DROP(x);}
+ #define SHUT(x,pr,bp,ww) {Pos*a=&q[x];double rr=a->d*((pr)/a->px-1)*a->w,cc=a->w*((pr)/a->px)*(bp)/1e4,net=rr-a->ec-cc-a->fd;real+=net;if(nt<cap)T[nt]=(Tr){a->s,a->d,a->e5,b,ww,a->k,a->na,net,a->w,a->px,(pr)};nt++;if((ww)=='S'||(ww)=='T'){int z=a->s;ns[z]=ls[z]>=0&&i-ls[z]<720?ns[z]+1:1;ls[z]=i;cl[z]=i+(int)fmin(p->cool*pow(p->esc,ns[z]-1),2160);}DROP(x);}
  for(int i=i0;i<i1;i++){int b0=i*12,w=i-H0,b=b0;const short*jr=J+(long)w*TOP;const float*sr=S+(long)w*TOP,*ar=A+(long)w*TOP,*wr=W?W+(long)w*TOP:0;
   for(int x=0;x<nq;x++){Pos*a=&q[x];if(a->st==0)continue;int u=b0-B5[a->s];if(u<L5[a->s]&&u>=0)a->fd+=a->d*a->w*BAR(a->s,u,0)/a->px*FH[a->s][u/12];}
   if(((i-p->off)%p->K+p->K)%p->K==0){int g=0;for(int j=0;j<nseg;j++)rk[j]=-1;
@@ -50,4 +51,4 @@ int sm(int nseg,const float**D,const int*B5,const int*L5,const float**FH,int H0,
   double op=0,lo=0,gr=0,net=0;
   for(int x=0;x<nq;x++){Pos*a=&q[x];if(a->st==0)continue;int u=b0+11-B5[a->s];if(u>=L5[a->s])u=L5[a->s]-1;double c=BAR(a->s,u,3),v=-a->ec-a->fd,z=a->hi<0?c:(a->d>0?a->lo:a->hi);op+=v+a->d*(c/a->px-1)*a->w;lo+=v+a->d*(z/a->px-1)*a->w;gr+=a->w;net+=a->d*a->w;}
   E[i-i0]=real+op;LO[i-i0]=real+lo;GR[i-i0]=gr;NT[i-i0]=net;}
- free(q);free(it);free(rk);free(kk);free(cl);free(sc);return nt;}
+ free(q);free(it);free(rk);free(kk);free(cl);free(ns);free(ls);free(sc);return nt;}
