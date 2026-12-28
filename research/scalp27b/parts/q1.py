@@ -30,6 +30,7 @@ print('-- 10월 1일부터 이어서 돌린 뒤 12월 몫만')
 for t,k in CASES:
     R=runk(q,ATR,None,a=D0-61*24,b=D1,**{**RULE,**k});E=R['E'];n=61*24;print(f"{t:28s} 10월 {100*E[31*24-1]:+.1f}% 11월 {100*(E[n-1]-E[31*24-1]):+.1f}% 12월 {100*(E[-1]-E[n-1]):+.1f}%")
 A=np.exp(ft('age'))/24;w=np.arange(D0-H0,D1-H0);ok=(J[w]>=0)&(np.arange(TOP)<100);ag=A[w][ok];print('12월에 후보였던 자리(상위 100): 시간당 코인 수',round(float(ok.sum(1).mean()),1),'상장 30일 안',round(100*float((ag<30).mean()),1),'% 30~90일',round(100*float(((ag>=30)&(ag<90)).mean()),1),'% 90일~1년',round(100*float(((ag>=90)&(ag<365)).mean()),1),'%')
+last=D0-H0-1;end=[(nm[i],int(np.flatnonzero(J[last]==i)[0])+1) for i,(a_,h0_,h1_) in enumerate(S) if D0-2<=h1_<=D0 and (J[last]==i).any()];go_on=sum(h1_>D0 for _,_,h1_ in S);print('11월 끝까지 값이 있고 12월에 끊긴 코인 가운데 그때 상위 150위 안이던 것:',end,'| 12월까지 이어진 코인',go_on,'| 12월 하순까지 값이 다 있는 코인',sum(h1_>=D1-24 for _,_,h1_ in S))
 T=B['T'];h=np.minimum(T['e5']//12-H0,len(J)-1);pos=np.array([(np.flatnonzero(J[x]==s)[:1].tolist() or [-1])[0] for x,s in zip(h,T['s'])]);g=pos>=0;ag=A[h[g],pos[g]];r=1e4*T['r'][g]/T['w'][g]
 for n,lo,hi in(('30일 안',0,30),('30~90일',30,90),('90일~1년',90,365),('1년 넘음',365,1e9)):m=(ag>=lo)&(ag<hi);print('   매매한 코인의 나이',n,int(m.sum()),'건',f'건당 {r[m].mean():+.0f}bp' if m.any() else '')
 from slow import same
