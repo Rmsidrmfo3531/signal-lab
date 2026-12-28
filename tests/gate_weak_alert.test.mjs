@@ -1,13 +1,15 @@
 // The Telegram message of 처진 알트 숏 against what the server knows at the same moment (Sung 2026-12-28 13:23 KST "현재 텔레그램 매매 관련해서
 // 포지션에 대한 정확한 정보가 오지 않는 것 같아 다시 한 번 체크해줘", 13:24 "처진 알트 숏"). A coin that had fallen by 40 % stood there with several
 // hundred per cent, and the total was the open result only, where the page of the same server showed what it made since it was turned on.
+// The returns are those of the Gate.io app (14:08 "gate앱이랑 똑같이 해야지 수익률"): a short of ten times that had fallen by 16 % stood there at
+// about 159 %, not at the 189 % of the margin Gate.io states for a cross position, which follows the mark.
 // Coins and figures here are made up.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {AccountAlerts} from '../account_alerts.mjs';
-import {gateSummaryFigures,splitWeakShare} from '../gate_position_actions.mjs';
+import {gatePositionRows,gateSummaryFigures,splitWeakShare} from '../gate_position_actions.mjs';
 import {summaryMarks} from '../gate_ticker_stream.mjs';
 import {tagOrigins} from '../venue_positions.mjs';
 import {GateWeakLive} from '../gate_weak_live.mjs';
@@ -16,7 +18,8 @@ const M=Date.UTC(2026,11,28,4,19,0); // 13:19:00 KST
 // coin, entry, mark, coins held, leverage of its cross margin
 const HELD=[['AAA',1,.6,300,7],['BBB',2,1.66,150,5],['CCC',.05,.042,6000,10],['DDD',.5,.425,600,6],['EEE',.0004,.00035,750000,10],
  ['FFF',.02,.018,15000,10],['GGG',.16,.148,2000,10],['HHH',.48,.456,625,10],['III',.0008,.000796,375000,10],['JJJ',.025,.027,12000,5]];
-const weakRow=([c,avg,mark,size,lev])=>({symbol:c+'USDT',venueSymbol:c+'-USDT',direction:'SHORT',origin:'weak',avg,mark,size,unrealized:(avg-mark)*size,margin:0,venueMargin:mark*size*(1/lev+.00075)});
+/** As the server has it: the adapter's row (cross: no margin of its own, the initial margin at the mark), then read as a position. */
+const weakRow=([c,avg,mark,size,lev])=>({...gatePositionRows([{symbol:c+'-USDT',positionSide:'SHORT',positionAmt:String(size),avgPrice:String(avg),markPrice:String(mark),unrealizedProfit:String((avg-mark)*size),margin:'0',gateInitialMargin:String(mark*size*(1/lev+.00075*(1+1/lev))),leverage:lev}])[0],origin:'weak'});
 const plain=t=>t.replace(/<[^>]+>/g,'');
 /** A runner with the books of that minute. */
 function runner({armedAt=M-5*86_400_000,realized=-100.25,openAtArm=0}={}){
@@ -35,11 +38,11 @@ function job({weak,rows,byDay={'2026-12-28':-20}}){
  return {sent,send:()=>j.send({rows,rest:new Map(),restAt:0,readAt:M-2500},{at:M,source:'FRESH'})};
 }
 
-test('the message: every coin with the change from its entry, the open result, and what it made since it was turned on',async()=>{
+test('the message: every coin with its result and return as in the Gate.io app, the open result, and what it made since it was turned on',async()=>{
  const {sent,send}=job({weak:runner(),rows:HELD.map(weakRow)});await send();
  assert.equal(sent.length,1);
- assert.equal(plain(sent[0]),['📉 처진 알트 숏 10개','미실현 +$348.00 (+11.5%) · %는 진입가 대비','켠 뒤 손익 +$226.25 · 정리분·수수료·펀딩 포함','🟢 AAA  +$120.00 (+40.0%)','🟢 BBB  +$51.00 (+17.0%)','🟢 CCC  +$48.00 (+16.0%)',
-  '🟢 DDD  +$45.00 (+15.0%)','🟢 EEE  +$37.50 (+12.5%)','🟢 FFF  +$30.00 (+10.0%)','🟢 GGG  +$24.00 (+7.5%)','🟢 HHH  +$15.00 (+5.0%)','🟢 III  +$1.50 (+0.5%)','🔴 JJJ  −$24.00 (−8.0%)'].join('\n'));
+ assert.equal(plain(sent[0]),['📉 처진 알트 숏 10개','미실현 +$348.00 (+87.6%)','켠 뒤 손익 +$226.25 · 정리분·수수료·펀딩 포함','🟢 AAA  +$120.00 (+278.3%)','🟢 CCC  +$48.00 (+158.7%)','🟢 EEE  +$37.50 (+124.0%)','🟢 FFF  +$30.00 (+99.2%)',
+  '🟢 DDD  +$45.00 (+89.5%)','🟢 BBB  +$51.00 (+84.6%)','🟢 GGG  +$24.00 (+74.4%)','🟢 HHH  +$15.00 (+49.6%)','🟢 III  +$1.50 (+5.0%)','🔴 JJJ  −$24.00 (−39.8%)'].join('\n'));
 });
 
 test('beside a position by hand: two messages, and 오늘 실현 of the first says how much of it is of 처진 알트 숏',async()=>{
@@ -62,7 +65,7 @@ test('/pos: 처진 알트 숏 apart from the rest, with the same figures',async(
  const ask=async snap=>plain(await new AccountAlerts({allowedChatId:'1',now:()=>M,getSnapshot:async()=>snap}).handleCommand('/pos','1',M));
  const hand={symbol:'XYZUSDT',direction:'SHORT',origin:'manual',avg:100,mark:101,size:20,unrealized:-20,venueMargin:200},weak=HELD.map(weakRow),dailyByDay={'2026-12-28':-20};
  const both=await ask({positions:[hand,...weak],dailyByDay,weakSinceUSD:226.25});
- assert.match(both,/^💼 포지션 \(1개\) · 합계 −\$20\.00\n📅 오늘 실현 −\$20\.00 · 미실현 포함 −\$40\.00\n/);assert.match(both,/\n\n📉 처진 알트 숏 10개\n미실현 \+\$348\.00 \(\+11\.5%\)[^\n]*\n켠 뒤 손익 \+\$226\.25/);assert.match(both,/AAA  \+\$120\.00 \(\+40\.0%\)/);
+ assert.match(both,/^💼 포지션 \(1개\) · 합계 −\$20\.00\n📅 오늘 실현 −\$20\.00 · 미실현 포함 −\$40\.00\n/);assert.match(both,/\n\n📉 처진 알트 숏 10개\n미실현 \+\$348\.00 \(\+87\.6%\)\n켠 뒤 손익 \+\$226\.25/);assert.match(both,/AAA  \+\$120\.00 \(\+278\.3%\)/);
  const only=await ask({positions:weak,dailyByDay,weakSinceUSD:226.25});assert.match(only,/^📉 처진 알트 숏 10개\n/);assert.match(only,/\n\n📅 오늘 실현\(계좌 전체\) −\$20\.00$/);assert.doesNotMatch(only,/보유 중인 포지션이 없습니다/);
  assert.match(await ask({positions:[hand],dailyByDay}),/^💼 포지션 \(1개\)/);assert.match(await ask({positions:[],dailyByDay}),/보유 중인 포지션이 없습니다/);
 });
