@@ -90,6 +90,26 @@ jobs:
           path: /home/runner/data
           compression-level: 1
           retention-days: 7
+  deep:
+    needs: plan
+    if: contains(needs.plan.outputs.make, 'deep')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Bars
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: mkdir -p $DATA/o && gh run download $(sed -n 1p research/scalp27b/src.txt) -R "$GITHUB_REPOSITORY" -n bars -D $DATA && df -h / | tail -1
+      - name: Signals
+        run: cd research/scalp27b/deep && for p in 0 1 2 3; do node --max-old-space-size=3000 sig.mjs $DATA $DATA/o $p 4 & done; wait; ls -la $DATA/o
+      - name: Study
+        run: cd research/scalp27b/deep && node --max-old-space-size=12000 judge.mjs $DATA/o
   bin:
     needs: [plan, bars]
     if: contains(needs.plan.outputs.make, 'bin') && !cancelled()
