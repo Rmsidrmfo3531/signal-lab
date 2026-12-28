@@ -196,7 +196,8 @@ jobs:
         run: |
           mkdir -p $SRC $DATA/kept; RUN=$(sed -n 1p research/scalp27b/src.txt); RUN2=$(sed -n 2p research/scalp27b/src.txt)
           gh run download $RUN -R "$GITHUB_REPOSITORY" -n bars -D $SRC; gh run download ${RUN2:-$RUN} -R "$GITHUB_REPOSITORY" -n sym -D $SRC/sym; ls $SRC; ls $SRC/sym | wc -l
-          gh run download 52133721522 -R "$GITHUB_REPOSITORY" -n v25 -D $DATA/kept; gh run download 52138890570 -R "$GITHUB_REPOSITORY" -n v26 -D $DATA/kept; df -h / | tail -1
+          gh run download 52133721522 -R "$GITHUB_REPOSITORY" -n v25 -D $DATA/kept; gh run download 52138890570 -R "$GITHUB_REPOSITORY" -n v26 -D $DATA/kept
+          if [ -f research/scalp27b/more.txt ]; then while read run name dir; do [ -z "$run" ] || gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$name" -D "$DATA/$dir"; done < research/scalp27b/more.txt; fi; df -h / | tail -1
       - name: Measures
         run: set -- ${{ matrix.part }}; cd research/scalp27b && PYTHONPATH=$PWD:$PWD/../scalp27 python3 -u prep2.py $2 $3; touch $DATA/started; free -g | sed -n 2p
       - name: Study
