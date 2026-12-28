@@ -1,4 +1,4 @@
-// 점수 롱·숏 (research/scalp27, scalp27b): the pure part. At every fourth hour the 150 most traded coins of Gate.io are held against each other: 145 figures of
+// 점수 롱·숏 (research/scalp27, scalp27b): the pure part. At every fourth hour the 150 most traded coins of Gate.io are held against each other: 142 figures of
 // price, turnover, funding and Binance's order flow, and where each coin stands in them among the others, go into three sets of trees (4, 12 and 24 hours ahead).
 // Of the 100 most traded the twelve best are held long and the twelve worst short.
 //

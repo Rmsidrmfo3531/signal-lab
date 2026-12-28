@@ -24,7 +24,7 @@ export const RANK_BOOKS=Object.freeze([Object.freeze({key:'tp',label:'익절 10%
 export const RANK_COSTS=Object.freeze({maker:.0002,taker:.0005,touch:.0001,gap:.3});
 export const rankSlip=seat=>seat<20?.0005:seat<100?.001:.002;
 /** The looks at what came out, written down before the first trade: Neon's four measures of 2026-12-28 after eight weeks, and the same again after sixteen and twenty-six, because eight weeks
- * are passed by luck alone in every fourth case or so (research/rank_long_short.md). grew: from here on a coin's trade counts as having suddenly grown. */
+ * are passed by luck alone in every fifth case or so (research/rank_long_short.md). Whether the mean is beyond chance is said as well: a strong sign when it is, no failure when it is not. grew: from here on a coin's trade counts as having suddenly grown. */
 export const RANK_REVIEW=Object.freeze({days:Object.freeze([56,112,182]),trades:400,avgBp:30,slipTimes:1.5,oldDays:30,grew:3});
 /** Closed trades of a book that are kept in full, and how many of both are kept at all: older ones only with what the figures and the looks at the end are made of. */
 const KEEP_FULL=400,KEEP_CLOSED=12_000,SLIM=Object.freeze(['id','book','name','dir','status','reason','model','exitAt','usd','net','fees','funding','age','grew','assumed','slipBp','slipQuarterBp','outSlipBp']),ROUNDS=400,CURVE=24*200;
@@ -250,7 +250,7 @@ export class GateRankPaper{
  #review(){
   const s=this.state,V=RANK_REVIEW;s.reviews??={};for(const b of RANK_BOOKS){
    const past=s.reviews[b.key]??=[],day=V.days[past.length];if(!(this.now()-s.startedAt>=day*DAY)||!s.startedAt)continue;const m=this.measures(b.key);if(m.trades<V.trades)continue;const w=(ok,t)=>(ok?'✅ ':'❌ ')+t,n=(v,d=0)=>Number.isFinite(v)?(v>0?'+':v<0?'−':'')+Math.abs(v).toFixed(d):'없음';
-   past.push({at:this.now(),day,...m,text:`📋 [점수 롱·숏 · 가상] ${b.label} ${Math.floor(m.days)}일 ${m.trades}건 점검 ${past.length+1}/${V.days.length} (실제 주문 아님)\n${w(m.sum.ok,`합계 ${n(m.sum.value)}달러`)}\n${w(m.avg.ok,`한 건 평균 ${n(m.avg.value/100,2)}% (기준 +0.30%)`)}\n${w(m.slip.ok,`체결 미끄러짐이 과거 계산 가정의 ${Number.isFinite(m.slip.value)?m.slip.value.toFixed(2):'없음'}배 (기준 1.5배)`)}\n${w(m.old.ok,`상장 30일 넘은 코인만 ${n(m.old.value)}달러`)}\n${w(m.sure.ok,`평균이 우연의 폭(1.645배)을 넘었는지: ${Number.isFinite(m.sure.value)?m.sure.value.toFixed(1)+'배':'없음'}`)}`});
+   past.push({at:this.now(),day,...m,text:`📋 [점수 롱·숏 · 가상] ${b.label} ${Math.floor(m.days)}일 ${m.trades}건 점검 ${past.length+1}/${V.days.length} (실제 주문 아님)\n${w(m.sum.ok,`합계 ${n(m.sum.value)}달러`)}\n${w(m.avg.ok,`한 건 평균 ${n(m.avg.value/100,2)}% (기준 +0.30%)`)}\n${w(m.slip.ok,`체결 미끄러짐이 과거 계산 가정의 ${Number.isFinite(m.slip.value)?m.slip.value.toFixed(2):'없음'}배 (기준 1.5배)`)}\n${w(m.old.ok,`상장 30일 넘은 코인만 ${n(m.old.value)}달러`)}\n${m.sure.ok?'✅':'➖'} 참고: 평균이 우연의 폭의 ${Number.isFinite(m.sure.value)?m.sure.value.toFixed(1)+'배':'없음'} (1.645배를 넘으면 강한 증거, 못 넘어도 탈락은 아님)`});
   }
   for(const v of Object.values(s.reviews).flat()){if(v.toldAt||this.telling||this.now()-v.at>3*DAY)continue;this.telling=true;void Promise.resolve().then(()=>this.notify(v.text)).then(ok=>{if(ok===true){v.toldAt=this.now();this.#save()}}).catch(()=>{}).finally(()=>{this.telling=false})}
  }

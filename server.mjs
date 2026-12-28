@@ -2025,7 +2025,7 @@ let gateRankPaper=null,gateRankError=null;
 if(process.env.GATE_RANK!=='off')try{
  const model=JSON.parse(fs.readFileSync(path.join(__dirname,'models','gate_rank_4h.json'),'utf8')),log=(...a)=>console.warn(...a);
  const feed=new GateRankFeed({directory:storage.dir,starts:model.starts,read:gatePublicReader(),busy:()=>scalpGateExec?.scanning===true,log,
-  binance:patientBinance({budget:publicReadBudget,share:.3,stats:775,sent:binanceStatsReads,get:path=>budgetedPublicRead(path,{budget:publicReadBudget,timeoutMs:8000})})});
+  binance:patientBinance({budget:publicReadBudget,share:.3,stats:850,sent:binanceStatsReads,get:path=>budgetedPublicRead(path,{budget:publicReadBudget,timeoutMs:8000})})});
  const stream=new GateTickerStream({enabled:gateTickerStreamEnabled()&&process.env.GATE_PAPER_TICKERS!=='off',onTick:t=>gateRankPaper?.onTick(t),log:(...a)=>console.warn('[GATE_RANK_TICKERS]',...a)});
  gateRankPaper=new GateRankPaper({directory:storage.dir,feed,stream,model,log,onChange:()=>{reportsDirty=true},notify:text=>sendTradeTelegram(text)});
  const tick=()=>{if(!shuttingDown&&!updateJob?.active)void gateRankPaper.tick()};
