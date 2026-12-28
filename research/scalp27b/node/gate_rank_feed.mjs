@@ -5,10 +5,12 @@
 // same twelve 5m candles as in the study. What could not be read is said (`unread`): such a coin is compared with the others but no trade is decided on it.
 import fs from 'node:fs';
 import path from 'node:path';
+import {GATEIO_HOST,startSpacedQueue} from '../../../gateio_market.mjs';
+import {readLimitedJSON} from '../../../bingx_market.mjs';
 import {FLOW_COLUMNS,PRICE_FIGURES,RANK_BAR,RANK_EPOCH,RANK_HOUR,RANK_KEEP,RANK_UNIVERSE,flowFigures,priceFigures,rankBtc,rankCoin,rankNext,rankPush,rankTime,rankTurnover} from './gate_rank.mjs';
 
 export const RANK_HOURS_FILE='gate-rank-hours.bin';
-const FC=FLOW_COLUMNS.length,NC=24,fin=Number.isFinite,DAY=24,SEC=1000,BTC='BTC_USDT',LVOL=PRICE_FIGURES.indexOf('lvol'),NAN=Number.NaN;
+const FC=FLOW_COLUMNS.length,NC=24,fin=Number.isFinite,DAY=24,SEC=1000,BTC='BTC_USDT',LVOL=PRICE_FIGURES.indexOf('lvol'),GREW=PRICE_FIGURES.indexOf('vs168'),NAN=Number.NaN;
 /** Money kept in place, not coins that go up and down. */
 export const RANK_STABLE=Object.freeze(new Set(['BUSD','FDUSD','TRYB','USD1','UST','USDC','DAI','TUSD','USDE','PYUSD','USDD','EURT','EURC','FRAX','USTC'].map(x=>x+'_USDT')));
 /** Coins that have another name on Binance. */
@@ -35,11 +37,20 @@ export function rankLevel(a,b){
  if(l.length<6)return null;l.sort((x,y)=>x-y);const m=l.length>>1;return l.length%2?l[m]:(l[m-1]+l[m])/2;
 }
 
+/** Gate.io's public futures addresses through a spaced queue of their own: read(path, query). GET only. */
+export function gatePublicReader({minIntervalMs=200,maxInFlight=4,timeoutMs=10_000,fetcher=globalThis.fetch,now=Date.now}={}){
+ const queue=startSpacedQueue(minIntervalMs,{maxInFlight,now});
+ return (path,query={})=>queue(async()=>{
+  const q=new URLSearchParams(query).toString(),r=await fetcher(`${GATEIO_HOST}/api/v4/futures/usdt${path}${q?'?'+q:''}`,{method:'GET',redirect:'error',signal:AbortSignal.timeout(timeoutMs),headers:{Accept:'application/json'}});
+  if(!r.ok){if(r.status===429)queue.backoff(2000);throw Error('HTTP_'+r.status)}
+  return readLimitedJSON(r);
+ },{priority:path==='/order_book'});
+}
 export class GateRankFeed{
- /** read(path, query): one spaced public GET of Gate.io's futures. binance(path, until): one that waits for its turn. starts: models/gate_rank_starts.json, what each coin was when the study ended. */
- constructor({read,binance,starts,directory=null,now=Date.now,log=()=>{},sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
+ /** read(path, query): one spaced public GET of Gate.io's futures. binance(path, until): one that waits for its turn. busy(): something else reads the candles of Gate.io right now. starts: that of models/gate_rank_4h.json, what each coin was when the study ended: {at: hour, coins: {name: [first hour, first price, highest price, four slow means]}}. */
+ constructor({read,binance,starts,directory=null,busy=()=>false,now=Date.now,log=()=>{},sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
   if(typeof read!=='function'||typeof binance!=='function')throw Error('RANK_FEED_REQUIRED');
-  Object.assign(this,{read,binance,starts:starts??{at:0,coins:{}},now,log,sleep});
+  Object.assign(this,{read,binance,starts:starts??{at:0,coins:{}},busy,now,log,sleep});
   this.file=directory?path.join(directory,RANK_HOURS_FILE):null;this.coins=new Map();this.names=null;this.namesAt=0;this.checked=new Map();this.seen=[];this.saveError=null;this.#load();
  }
 
@@ -55,13 +66,16 @@ export class GateRankFeed{
    }
   }catch(e){this.coins.clear();this.loadError=code(e);this.log('[GATE_RANK] hours',code(e))}
  }
- save(){
+ /** Some 40 MB, written beside the rest of the server. Nothing changes the hours between two looks. */
+ async save(){
   if(!this.file)return;
   try{
    const parts=[],coins=[...this.coins.values()].map(e=>{const c=e.coin;parts.push(Buffer.from(c.rows.buffer,0,c.count*NC*8));if(e.flow)parts.push(Buffer.from(e.flow.rows.buffer,0,e.flow.count*FC*4));
     return {name:e.name,from:c.from,open:c.open,first:c.first,count:c.count,last:c.last,...(c.carry?{top:c.carry.top,means:c.carry.means}:{}),turnover:e.turnover,funding:[...e.funding],fundingTo:e.fundingTo,twinAt:e.twinAt,flow:e.flow?{name:e.flow.name,first:e.flow.first,count:e.flow.count}:null}});
    const head=Buffer.from(JSON.stringify({v:1,at:this.now(),coins})),size=Buffer.alloc(4);size.writeUInt32LE(head.length);
-   fs.mkdirSync(path.dirname(this.file),{recursive:true});const tmp=this.file+'.tmp',fd=fs.openSync(tmp,'w',0o600);try{fs.writevSync(fd,[size,head,...parts]);fs.fsyncSync(fd)}finally{fs.closeSync(fd)}fs.renameSync(tmp,this.file);this.saveError=null;
+   await fs.promises.mkdir(path.dirname(this.file),{recursive:true});const tmp=this.file+'.tmp',f=await fs.promises.open(tmp,'w',0o600);
+   try{let list=[size,head,...parts],total=0;for(const b of list)total+=b.length;for(let i=0;i<list.length;i+=64){const l=list.slice(i,i+64),want=l.reduce((n,b)=>n+b.length,0),{bytesWritten}=await f.writev(l);if(bytesWritten!==want)throw Error('RANK_HOURS_WRITE');total-=bytesWritten}if(total)throw Error('RANK_HOURS_WRITE');await f.sync()}finally{await f.close()}
+   await fs.promises.rename(tmp,this.file);this.saveError=null;
   }catch(e){this.saveError=code(e);this.log('[GATE_RANK] save',this.saveError)}
  }
 
@@ -85,10 +99,10 @@ export class GateRankFeed{
  }
  /** The highest price and the slow means of a coin at the hour `to`, carried on from `from` over its hourly candles. */
  async #roll(contract,state,from,to){
-  let {top,means}=state;
+  let {top,means}=state,last=null;
   for(let a=from;a<to;a+=1900){
    const b=Math.min(a+1900,to),l=await this.read('/candlesticks',{contract:contract.name,interval:'1h',from:rankTime(a)/SEC,to:rankTime(b)/SEC}),by=new Map((Array.isArray(l)?l:[]).map(k=>[Math.round((Number(k.t)*SEC-RANK_EPOCH)/RANK_HOUR),k]));
-   for(let h=a;h<b;h++){const k=by.get(h),c=Number(k?.c);if(!(c>0))continue;const x=Math.log(Math.fround(c));top=Math.max(top,Math.fround(Number(k.h)));means=means?means.map((m,i)=>{const w=2/([12,48,200,800][i]+1);return (1-w)*m+w*x}):[x,x,x,x]}
+   for(let h=a;h<b;h++){const k=by.get(h),c=Number(k?.c);if(c>0){last=Math.log(Math.fround(c));top=Math.max(top,Math.fround(Number(k.h)))}if(last===null)continue;const x=last;means=means?means.map((m,i)=>{const w=2/([12,48,200,800][i]+1);return (1-w)*m+w*x}):[x,x,x,x]}
   }
   return {top,means};
  }
@@ -117,10 +131,13 @@ export class GateRankFeed{
  }
  async #funding(e,contract,hour){
   if(e.fundingTo===hour)return;
-  const n=e.fundingTo===null?1000:Math.min(1000,Math.max(5,hour-e.fundingTo+3)),l=await this.read('/funding_rate',{contract:contract.name,limit:n});if(!Array.isArray(l))throw Error('RANK_FUNDING_SCHEMA');
-  const m=new Map();for(const x of l){const h=Math.round((Number(x.t)*SEC-RANK_EPOCH)/RANK_HOUR),r=Number(x.r);if(fin(h)&&fin(r)&&h<=hour)m.set(h,(m.get(h)??0)+r)}
-  // Was one settled at this very hour? Then it has to be there.
-  const step=Number(contract.funding_interval),next=Number(contract.funding_next_apply);if(step>0&&next>0&&next-step===rankTime(hour)/SEC&&!m.has(hour))throw Error('FUNDING_NOT_READY');
+  const n=e.fundingTo===null?1000:Math.min(1000,Math.max(5,hour-e.fundingTo+3)),step=Number(contract.funding_interval),next=Number(contract.funding_next_apply),due=step>0&&[next,next-step].includes(rankTime(hour)/SEC),m=new Map();
+  for(let i=0;;i++){
+   const l=await this.read('/funding_rate',{contract:contract.name,limit:n});if(!Array.isArray(l))throw Error('RANK_FUNDING_SCHEMA');
+   m.clear();for(const x of l){const h=Math.round((Number(x.t)*SEC-RANK_EPOCH)/RANK_HOUR),r=Number(x.r);if(fin(h)&&fin(r)&&h<=hour)m.set(h,(m.get(h)??0)+r)}
+   // One that is settled at this very hour is waited for, but not for long: it is one of some hundred that count.
+   if(!due||m.has(hour)||i>=3||this.now()>rankTime(hour)+RANK_HOUR/2)break;await this.sleep(8000);
+  }
   for(const [h,r] of m)e.funding.set(h,r);for(const h of e.funding.keys())if(h<=hour-RANK_KEEP)e.funding.delete(h);e.fundingTo=hour;
  }
 
@@ -138,24 +155,28 @@ export class GateRankFeed{
  }
  /** Hours [from, hour) of one symbol: a Float32Array of FLOW_COLUMNS an hour. Hours further back than a day and a half have their positions of five minutes later, the only ones Binance still gives in one read. */
  async #flowRows(name,from,hour,until){
-  const n=hour-from,rows=new Float32Array(n*FC).fill(NAN),q='symbol='+encodeURIComponent(name),put=(h,c,v)=>{const i=h-from;if(i>=0&&i<n)rows[i*FC+c]=v},hourOf=t=>Math.floor((Number(t)-RANK_EPOCH)/RANK_HOUR),has=l=>l.some(k=>hourOf(k[0])===hour-1);
-  for(const k of await this.#ask(`/fapi/v1/klines?${q}&interval=1h&limit=${Math.min(1000,n+2)}`,until,has)){const h=hourOf(k[0]);if(h<hour){put(h,0,Number(k[4]));put(h,1,Number(k[7]));put(h,2,Number(k[8]));put(h,3,Number(k[10]))}}
-  for(const k of await this.#ask(`/fapi/v1/premiumIndexKlines?${q}&interval=1h&limit=${Math.min(180,n+2)}`,until,l=>!l.length||has(l))){const h=hourOf(k[0]);if(h<hour)put(h,4,Number(k[4]))}
-  const last=rankTime(hour)-RANK_BAR,fresh=Math.min(500,n*12+3),cover=n*12+3>500,out=l=>!l.length||l.some(x=>Number(x.timestamp)>=last);
+  const n=hour-from,over=Math.max(0,this.now()-rankTime(hour)),far=n+Math.ceil(over/RANK_HOUR)+1,rows=new Float32Array(n*FC).fill(NAN),q='symbol='+encodeURIComponent(name),put=(h,c,v)=>{const i=h-from;if(i>=0&&i<n)rows[i*FC+c]=v},hourOf=t=>Math.floor((Number(t)-RANK_EPOCH)/RANK_HOUR),has=l=>l.some(k=>hourOf(k[0])===hour-1);
+  for(const k of await this.#ask(`/fapi/v1/klines?${q}&interval=1h&limit=${Math.min(1000,far)}`,until,has)){const h=hourOf(k[0]);if(h<hour){put(h,0,Number(k[4]));put(h,1,Number(k[7]));put(h,2,Number(k[8]));put(h,3,Number(k[10]))}}
+  for(const k of await this.#ask(`/fapi/v1/premiumIndexKlines?${q}&interval=1h&limit=${Math.min(180,far)}`,until,l=>!l.length||has(l))){const h=hourOf(k[0]);if(h<hour)put(h,4,Number(k[4]))}
+  const last=rankTime(hour)-RANK_BAR,want=n*12+Math.ceil(over/RANK_BAR)+2,fresh=Math.min(500,want),cover=want>500,out=l=>!l.length||l.some(x=>Number(x.timestamp)>=last);
+  // Binance keeps thirty days of these. What it does not give of the past stays empty: the figures know how to do without.
+  const older=async(p,end,step)=>{const since=Math.max(end-499*step,this.now()-29.5*DAY*RANK_HOUR);if(since>=end)return [];try{return await this.#ask(`${p}&startTime=${Math.ceil(since)}&endTime=${end}`,until)}catch(e){this.log('[GATE_RANK] older',name,code(e));return []}};
   const positions=async(p,cols,take)=>{
    // What is kept of an hour is what was out five minutes before it ended.
    const l=await this.#ask(`/futures/data/${p}?${q}&period=5m&limit=${fresh}`,until,out),best=new Map();for(const x of l){const t=Number(x.timestamp),h=hourOf(t);if(t<=last&&(!best.has(h)||best.get(h)[0]<t))best.set(h,[t,x])}
    for(const [h,[,x]] of best)take(x).forEach((v,i)=>put(h,cols[i],v));
-   if(cover&&l.length){let end=Math.min(...l.map(x=>Number(x.timestamp)));for(let page=0;page<2;page++){const o=await this.#ask(`/futures/data/${p}?${q}&period=1h&limit=500&endTime=${end}`,until);if(!o.length)break;for(const x of o){const h=hourOf(x.timestamp)-1;if(!best.has(h))take(x).forEach((v,i)=>put(h,cols[i],v))}const e=Math.min(...o.map(x=>Number(x.timestamp)))-1;if(!(e<end)||hourOf(e)<=from)break;end=e}}
+   if(cover&&l.length){let end=Math.min(...l.map(x=>Number(x.timestamp)));for(let page=0;page<2;page++){const o=await older(`/futures/data/${p}?${q}&period=1h&limit=500`,end,RANK_HOUR);if(!o.length)break;for(const x of o){const h=hourOf(x.timestamp)-1;if(!best.has(h))take(x).forEach((v,i)=>put(h,cols[i],v))}const e=Math.min(...o.map(x=>Number(x.timestamp)))-1;if(!(e<end)||hourOf(e)<=from)break;end=e}}
   };
   await positions('openInterestHist',[5,6],x=>[Number(x.sumOpenInterest),Number(x.sumOpenInterestValue)]);
   for(const [p,c] of [['topLongShortAccountRatio',7],['topLongShortPositionRatio',8],['globalLongShortAccountRatio',9]])await positions(p,[c],x=>[Number(x.longShortRatio)]);
   // The takers' ratio: the mean of its logarithm over the hour. Three days are looked back at.
-  const tk=await this.#ask(`/futures/data/takerlongshortRatio?${q}&period=5m&limit=${fresh}`,until,out),old=cover&&tk.length?await this.#ask(`/futures/data/takerlongshortRatio?${q}&period=5m&limit=500&endTime=${Math.min(...tk.map(x=>Number(x.timestamp)))-1}`,until):[],sum=new Map();
+  const tk=await this.#ask(`/futures/data/takerlongshortRatio?${q}&period=5m&limit=${fresh}`,until,out),old=cover&&tk.length?await older(`/futures/data/takerlongshortRatio?${q}&period=5m&limit=500`,Math.min(...tk.map(x=>Number(x.timestamp)))-1,RANK_BAR):[],sum=new Map();
   for(const x of [...old,...tk]){const t=Number(x.timestamp);if(t>last)continue;const h=hourOf(t),v=Math.log(Math.min(1e3,Math.max(1e-3,Number(x.buySellRatio)))),s=sum.get(h)??sum.set(h,[0,0]).get(h);s[0]+=fin(v)?v:0;s[1]++}
   for(const [h,[s,k]] of sum)put(h,10,s/k);
   return rows;
  }
+ /** Seven days of a coin's trade on Gate.io as a share of the same on Binance: tells a coin whose trade grew on Gate.io alone. */
+ #share(e,F,hour){let g=0,b=0;for(let h=Math.max(hour-168,F.first,e.coin.first);h<hour;h++){const v=F.rows[(h-F.first)*FC+1];if(v>0){b+=v;g+=e.coin.rows[(h-e.coin.first)*NC+4]}}return b>0?g/b:null}
  #level(e,rows,first,hour){const n=24,a=[],b=[];for(let h=hour-n;h<hour;h++){const i=h-first,j=h-e.coin.first;a.push(i>=0?rows[i*FC]:NAN);b.push(j>=0?e.coin.rows[j*NC+3]:NAN)}return rankLevel(a,b)}
  /** Brings Binance's hours of a coin up to `hour`. Its twin is found by name and by price, with what is known at that hour. */
  async #flow(e,hour,until){
@@ -166,7 +187,7 @@ export class GateRankFeed{
    // Not the same coin any more, or a price gone astray: another one is looked for, but not at every hour.
    if(e.twinAt!==null&&hour-e.twinAt<RANK_READ.twinHours)return;
   }else if(!F&&e.twinAt!==null&&hour-e.twinAt<RANK_READ.twinHours)return;
-  let best=null;const from=Math.max(e.coin.from,hour-RANK_KEEP);
+  let best=null;const from=hour-RANK_KEEP;
   for(const name of names.of(e.name)){
    const q='symbol='+encodeURIComponent(name),l=await this.#ask(`/fapi/v1/klines?${q}&interval=1h&limit=26`,until),x=new Float32Array(24*FC).fill(NAN);
    for(const k of l){const i=Math.floor((Number(k[0])-RANK_EPOCH)/RANK_HOUR)-(hour-24);if(i>=0&&i<24)x[i*FC]=Number(k[4])}
@@ -183,11 +204,14 @@ export class GateRankFeed{
  // ---- One look --------------------------------------------------------------------------------------------------------
  async #try(fn,until){for(let i=0;;i++){try{return await fn()}catch(e){if(i>=(until===Infinity?4:8)||this.now()+1500>until)throw e;await this.sleep(Math.min(15_000,1500*(i+1)))}}}
  /**
-  * Everything about the full hour `hour`, read by `until` (ms): {hour, seats: [{name, symbol, seat, turnover, price, flow, none, ageHours, twin, unread}], unread, ms}. The first look at a coin reads
+  * Everything about the full hour `hour`, read by `until` (ms): {hour, seats: [{name, symbol, seat, turnover, price, flow, none, ageHours, grew, share, twin, unread}], unread, ms}. grew: its trade of seven
+  * days against that of thirty. The first look at a coin reads
   * its thirty days, so an empty store takes a quarter of an hour. Throws when too much is missing.
   */
  async look(hour,until=Infinity){
-  const t0=this.now(),raw=await this.#try(()=>this.read('/contracts',{}),until),tick=await this.#try(()=>this.read('/tickers',{}),until);if(!Array.isArray(raw)||!Array.isArray(tick))throw Error('RANK_CONTRACTS_SCHEMA');
+  // The scalp's own scan of the same candles goes first, for a minute at most.
+  const t0=this.now();for(let i=0;i<30&&this.busy();i++)await this.sleep(2000);
+  const raw=await this.#try(()=>this.read('/contracts',{}),until),tick=await this.#try(()=>this.read('/tickers',{}),until);if(!Array.isArray(raw)||!Array.isArray(tick))throw Error('RANK_CONTRACTS_SCHEMA');
   const list=raw.filter(isCoin),by=new Map(list.map(c=>[c.name,c])),day=new Map(tick.map(t=>[t.contract,Number(t.volume_24h_quote)]));if(list.length<100||!by.has(BTC))throw Error('RANK_CONTRACTS_SHORT');
   this.contracts=by;for(const n of [...this.coins.keys()])if(!by.has(n))this.coins.delete(n);
   const fail=new Map(),miss=(n,w)=>fail.set(n,[...(fail.get(n)??[]),w]);
@@ -196,9 +220,9 @@ export class GateRankFeed{
   const week=new Set();if(until===Infinity)await eachOf(fresh,RANK_READ.parallelGate,async c=>{try{const l=await this.read('/candlesticks',{contract:c.name,interval:'1d',limit:8});this.checked.set(c.name,hour);if(l.slice(-8).reduce((a,k)=>a+Number(k.v)*Number(k.c)*Number(c.quanto_multiplier),0)/7>=RANK_READ.dayUSD)week.add(c.name)}catch{}});
   const ask=list.filter(c=>c.name===BTC||day.get(c.name)>=RANK_READ.dayUSD||this.coins.get(c.name)?.turnover>=RANK_READ.keepUSD||week.has(c.name));
   // The newest hour of coins that were kept comes first, a coin's thirty days after that.
-  ask.sort((a,b)=>Number(this.coins.has(b.name))-Number(this.coins.has(a.name))||day.get(b.name)-day.get(a.name));
+  ask.sort((a,b)=>Number(this.coins.has(b.name))-Number(this.coins.has(a.name))||(day.get(b.name)||0)-(day.get(a.name)||0));
   await eachOf(ask,RANK_READ.parallelGate,async c=>{try{const e=await this.#try(()=>this.#price(c,hour),until);e.turnover=rankTurnover(e.coin,hour,{...RANK_UNIVERSE,minTurnover:0})}catch(err){miss(c.name,'price:'+code(err))}});
-  for(const [n,e] of this.coins)if(e.turnover!==null&&e.turnover<RANK_READ.dropUSD&&!(day.get(n)>=RANK_READ.dayUSD))this.coins.delete(n);
+  for(const [n,e] of this.coins)if(n!==BTC&&(e.turnover??0)<RANK_READ.dropUSD&&!(day.get(n)>=RANK_READ.dayUSD))this.coins.delete(n);
   const seats=[];for(const c of ask){const e=this.coins.get(c.name);if(!e||rankNext(e.coin)!==hour)continue;const v=rankTurnover(e.coin,hour);if(v!==null)seats.push([v,e,c])}
   // Alike in turnover: by name, as in the study.
   seats.sort((a,b)=>b[0]-a[0]||(a[1].name<b[1].name?-1:1));seats.length=Math.min(seats.length,RANK_UNIVERSE.seats);
@@ -207,12 +231,14 @@ export class GateRankFeed{
   await Promise.all([eachOf(seats,2,async([,e,c])=>{try{await this.#try(()=>this.#funding(e,c,hour),until)}catch(err){miss(e.name,'funding:'+code(err))}}),
    eachOf(seats,RANK_READ.parallelBinance,async([,e])=>{try{await this.#flow(e,hour,until)}catch(err){miss(e.name,'binance:'+code(err))}})]);
   const btcAt=this.coins.get(BTC);if(!btcAt||rankNext(btcAt.coin)!==hour)throw Error('RANK_BTC_MISSING');
-  const btc=rankBtc(btcAt.coin,hour),out=seats.map(([turnover,e,c],seat)=>{
+  const btc=rankBtc(btcAt.coin,hour),out=[];
+  for(const [seat,[turnover,e,c]] of seats.entries()){
+   if(seat%10===9)await new Promise(setImmediate);
    const price=priceFigures(e.coin,hour,btc,e.funding),F=e.flow,ok=F&&F.first+F.count===hour&&this.#level(e,F.rows,F.first,hour)<=.05,a=ok?Math.max(0,F.count-726):0;
-   return {name:e.name,symbol:e.name.replace('_',''),seat,turnover,price,flow:ok&&price?flowFigures(F.rows.subarray(a*FC,F.count*FC),price[LVOL]):null,none:e.name===BTC,ageHours:hour-e.coin.from,twin:ok?F.name:null,...(fail.has(e.name)?{unread:fail.get(e.name)}:{}),close:e.coin.rows[(e.coin.count-1)*NC+3],contract:c};
-  });
+   out.push({name:e.name,symbol:e.name.replace('_',''),seat,turnover,price,flow:ok&&price?flowFigures(F.rows.subarray(a*FC,F.count*FC),price[LVOL]):null,none:e.name===BTC,ageHours:hour-e.coin.from,grew:price?Math.exp(price[GREW]):null,share:ok?this.#share(e,F,hour):null,twin:ok?F.name:null,...(fail.has(e.name)?{unread:fail.get(e.name)}:{}),close:e.coin.rows[(e.coin.count-1)*NC+3],contract:c});
+  }
   const unread=out.filter(s=>s.unread||!s.price).length+lost,result={hour,seats:out,asked:ask.length,unread,lost,failed:[...fail.keys()],why:[...new Set([...fail.values()].flat())].slice(0,6),ms:this.now()-t0};
-  this.save();if(out.length<25||unread>Math.max(3,out.length*RANK_READ.maxUnreadPct/100))throw Object.assign(Error('RANK_LOOK_INCOMPLETE'),{result});
+  await this.save();if(out.length<25||unread>Math.max(3,out.length*RANK_READ.maxUnreadPct/100))throw Object.assign(Error('RANK_LOOK_INCOMPLETE'),{result});
   return result;
  }
  /** Is everything that a look needs kept up to a day ago or less? Else the next look has to read thirty days and is not on time. */

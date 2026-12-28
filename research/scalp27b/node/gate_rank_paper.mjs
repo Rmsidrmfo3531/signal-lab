@@ -17,14 +17,15 @@ export const RANK_CAPITAL_USD=6751.34;
 const MIN=60_000,DAY=86_400_000;
 /** every, offset: rounds at 02, 06, 10 … UTC (11, 15, 19 … KST), away from the full 4h candles at which the other strategies read. slots: a side. reach: how deep into the ranking an
  * empty place is filled from. leave: out when it ranks this far down on its side. rest: hours without the coin after a stop. */
-export const RANK_RULES=Object.freeze({every:4,offset:2,slots:12,reach:24,leave:45,stopPct:30,rest:6,least:25,enterMs:5*MIN,lookMs:9*MIN,lateMs:12*MIN});
+export const RANK_RULES=Object.freeze({every:4,offset:2,slots:12,reach:24,leave:45,stopPct:30,rest:6,least:25,enterMs:5*MIN,startMs:4*MIN,lookMs:9*MIN,lateMs:12*MIN});
 export const RANK_BOOKS=Object.freeze([Object.freeze({key:'tp',label:'익절 10%',tp:10}),Object.freeze({key:'run',label:'익절 없음',tp:null})]);
 /** Shares of the price. slip: what the study took for a market order by turnover rank. touch: how far past the target the price must trade. gap: how much of the way from the stop to the
  * worst price of its five minutes a stop is taken to have slipped when no order book was read. */
 export const RANK_COSTS=Object.freeze({maker:.0002,taker:.0005,touch:.0001,gap:.3});
 export const rankSlip=seat=>seat<20?.0005:seat<100?.001:.002;
-/** The looks at the end, written down before the first trade (Neon's four measures of 2026-12-28 and what they are worth, research/scalp27b/NEON2.md). */
-export const RANK_REVIEW=Object.freeze({days:56,trades:400,avgBp:30,slipTimes:1.5,oldDays:30});
+/** The looks at what came out, written down before the first trade: Neon's four measures of 2026-12-28 after eight weeks, and the same again after sixteen and twenty-six, because eight weeks
+ * are passed by luck alone in every fourth case or so (research/scalp27b/NEON2.md). grew: from here on a coin's trade counts as having suddenly grown. */
+export const RANK_REVIEW=Object.freeze({days:Object.freeze([56,112,182]),trades:400,avgBp:30,slipTimes:1.5,oldDays:30,grew:3});
 const KEEP_CLOSED=6000,ROUNDS=400,CURVE=24*200;
 const code=e=>String(e?.code||e?.message||'FAILED').replace(/[^\w .:-]/g,'').slice(0,60),r7=v=>Number.isFinite(v)?+v.toPrecision(7):null,slot=t=>Math.floor((t-RANK_EPOCH)/RANK_BAR);
 
@@ -56,7 +57,8 @@ export function rankFill(levels,qty){
  return p===null?null:{price:(paid+Math.max(0,left)*p)/qty,thin:left>1e-9};
 }
 /**
- * One more 5m candle [open, high, low, close] of an open trade, in the order of the study: the stop, then the target. null while it stays open. exact: the fill of the stop when no book was read at that moment.
+ * One more 5m candle [open, high, low, close] of an open trade, in the order of the study: the stop, then the target. null while it stays open. A stop found here was not seen when it
+ * happened: its price is the study's estimate (`model`).
  */
 export function rankBar(t,b,C=RANK_COSTS){
  const d=t.dir,[o,h,l]=b,X=t.stop,bad=d>0?l:h;
@@ -73,10 +75,10 @@ export function rankStats(trades,capital){
  let gain=0,loss=0;for(const t of done)if(t.net>0)gain+=t.net;else loss-=t.net;
  const days=new Map();for(const t of done){const d=kst(t.exitAt),e=days.get(d)??days.set(d,[0,0]).get(d);e[0]+=bp(t);e[1]++}
  const avg=mean(done.map(bp)),m=days.size;let v=0;for(const [s,k] of days.values())v+=(s-k*avg)**2;
- const slip=l=>({both:mean(l.map(t=>t.slipBp+(t.reason==='TP'?0:t.outSlipBp??0))),assumed:mean(l.map(t=>1e4*t.assumed*(t.reason==='TP'?1:2)))}),filled=done.filter(t=>t.reason!=='STOP'||!t.model),s=slip(filled),old=done.filter(t=>t.age>=RANK_REVIEW.oldDays*24);
+ const slip=l=>({both:mean(l.map(t=>t.slipBp+(t.reason==='TP'?0:t.outSlipBp??0))),assumed:mean(l.map(t=>1e4*t.assumed*(t.reason==='TP'?1:2)))}),filled=done.filter(t=>t.reason!=='STOP'||!t.model),s=slip(filled),old=done.filter(t=>t.age>=RANK_REVIEW.oldDays*24),grew=done.filter(t=>t.grew>=RANK_REVIEW.grew);
  return {trades:done.length,wins:done.filter(t=>t.net>0).length,winPct:done.length?100*done.filter(t=>t.net>0).length/done.length:null,netUSD:sum(done),netPct:100*sum(done)/capital,avgBp:avg,seBp:m>=10?Math.sqrt(v*m/(m-1))/done.length:null,profitFactor:loss>0?gain/loss:null,
   long:side(1),short:side(-1),stops:done.filter(t=>t.reason==='STOP').length,targets:done.filter(t=>t.reason==='TP').length,open:open.length,openUSD:sum(open),fundingUSD:[...done,...open].reduce((a,t)=>a+t.funding,0),feesUSD:done.reduce((a,t)=>a+t.fees,0),
-  slipBp:s.both,assumedBp:s.assumed,slipTimes:s.assumed>0?s.both/s.assumed:null,quarterBp:mean(done.map(t=>t.slipQuarterBp).filter(Number.isFinite)),old:{trades:old.length,netUSD:sum(old),avgBp:mean(old.map(bp))},young:{trades:done.length-old.length,netUSD:sum(done)-sum(old)}};
+  slipBp:s.both,assumedBp:s.assumed,slipTimes:s.assumed>0?s.both/s.assumed:null,quarterBp:mean(done.map(t=>t.slipQuarterBp).filter(Number.isFinite)),old:{trades:old.length,netUSD:sum(old),avgBp:mean(old.map(bp))},young:{trades:done.length-old.length,netUSD:sum(done)-sum(old)},grew:{trades:grew.length,netUSD:sum(grew),avgBp:mean(grew.map(bp))}};
 }
 
 export class GateRankPaper{
@@ -89,11 +91,14 @@ export class GateRankPaper{
   this.running=null;this.priming=null;this.primedAt=0;this.watched=0;this.saveError=null;
   // Stopped in the middle of a look: that round is not looked at again.
   if(saved?.looking){saved.looking=false;saved.totals.missed++}
+  // Another model from here on: said, so that the trades of the two can be told apart.
+  const name=`${this.model.name} ${this.model.trainedTo}`;if(this.state.model!==name){(this.state.models??=[]).push({name:this.state.model,until:now()});this.state.model=name}
   this.#follow();
  }
  #save(){if(!this.file)return;try{fs.mkdirSync(path.dirname(this.file),{recursive:true});atomicWriteStore(this.file,this.state);this.saveError=null}catch(e){this.saveError=code(e);this.log('[GATE_RANK] save',this.saveError)}}
  #open(book=null){return this.state.trades.filter(t=>t.status==='OPEN'&&(!book||t.book===book))}
- #follow(){try{this.stream?.setContracts([...new Set(this.#open().map(t=>t.name))])}catch(e){this.log('[GATE_RANK] stream',code(e))}}
+ /** The coins whose traded prices are followed: those that are held. */
+ #follow(){this.held=new Map();for(const t of this.#open())(this.held.get(t.name)??this.held.set(t.name,[]).get(t.name)).push(t);try{this.stream?.setContracts([...this.held.keys()])}catch(e){this.log('[GATE_RANK] stream',code(e))}}
  /** Every few seconds. One run at a time. Never throws. */
  tick(){return this.running??=this.#tick().catch(e=>{this.log('[GATE_RANK] tick',code(e));this.state.error=code(e);return false}).finally(()=>{this.running=null})}
  async #tick(){
@@ -101,11 +106,13 @@ export class GateRankPaper{
   if(this.#open().length&&slot(t-8000)>this.watched){this.watched=slot(t-8000);await this.#watch(this.watched);did=true}
   if(t-rankTime(hour)>2*MIN&&s.fundedHour!==hour){s.fundedHour=hour;await this.#settle();this.#point(hour);did=true}
   if(s.pending&&this.now()>=s.pending.at){await this.#fill();did=true}
+  else if(!s.pending&&this.#open().some(t=>t.leave)){await this.#again();did=true}
   const round=rankRound(hour),at=rankTime(round);
   if(s.lastRound!==round&&t-at>=8000){
    // Off the list before it is looked at: a crash in the middle does not lead to the same round twice.
-   const skipped=s.lastRound===null?0:(round-s.lastRound)/R.every-1;s.totals.missed+=skipped;s.lastRound=round;did=true;
-   if(t-at>MIN){if(s.startedAt)s.totals.missed++}
+   if(s.startedAt)s.totals.missed+=(round-s.lastRound)/R.every-1;s.lastRound=round;did=true;
+   // A server that comes up within these minutes still has the time for a look.
+   if(t-at>R.startMs){if(s.startedAt)s.totals.missed++}
    else if(this.priming||!this.feed.ready(round)){if(s.startedAt)s.totals.missed++;s.rounds.push({hour:round,error:'WARMING'})}
    else{s.looking=true;this.#save();await this.#decide(round);s.looking=false}
    s.rounds=s.rounds.slice(-ROUNDS);
@@ -129,7 +136,7 @@ export class GateRankPaper{
    for(const x of m.out){const t=this.#open(b.key).find(t=>t.name===x.name);if(t)t.leave=x.why}
    row[b.key]=[m.out.length,m.take.length];
   }
-  for(const m of Object.values(moves))for(const x of m.take){const c=list.find(y=>y.name===x.name);coins[x.name]={seat:c.seat,score:r7(c.score),turnover:Math.round(c.turnover),age:c.ageHours,twin:Boolean(c.flow),close:c.close,contract:{name:c.name,quanto_multiplier:c.contract?.quanto_multiplier,order_size_min:c.contract?.order_size_min,enable_decimal:c.contract?.enable_decimal}}}
+  for(const m of Object.values(moves))for(const x of m.take){const c=list.find(y=>y.name===x.name);coins[x.name]={seat:c.seat,score:r7(c.score),turnover:Math.round(c.turnover),age:c.ageHours,grew:r7(c.grew),share:r7(c.share),twin:Boolean(c.flow),close:c.close,contract:{name:c.name,quanto_multiplier:c.contract?.quanto_multiplier,order_size_min:c.contract?.order_size_min,enable_decimal:c.contract?.enable_decimal}}}
   s.totals.rounds++;s.startedAt??=rankTime(round);s.error=null;s.rounds.push(row);
   s.pending={round,at:rankTime(round)+R.enterMs,take:Object.fromEntries(Object.entries(moves).map(([k,m])=>[k,m.take])),coins};
  }
@@ -144,19 +151,24 @@ export class GateRankPaper{
   for(const b of RANK_BOOKS)for(const x of p.take[b.key]??[]){if(this.#open(b.key).some(t=>t.name===x.name))continue;const why=this.#take(b,x,p.coins[x.name],books.get(x.name),p.round);if(why)s.totals[why]=(s.totals[why]??0)+1}
   this.#follow();try{this.onChange()}catch{}
  }
+ /** Those that had no order book when they were to go. */
+ async #again(){
+  let n=0;for(const name of new Set(this.#open().filter(t=>t.leave).map(t=>t.name)))try{const b=await this.feed.book(name);for(const t of this.#open().filter(t=>t.leave&&t.name===name))if(this.#sell(t,b,t.leave))n++}catch(e){this.log('[GATE_RANK] book',name,code(e))}
+  if(n){this.#follow();try{this.onChange()}catch{}}
+ }
  #take(b,x,c,book,round){
   if(!book||!c)return 'noBook';
   const d=x.dir,mult=Number(c.contract.quanto_multiplier),{step,least}=rankStep(c.contract),want=this.state.capitalUSD/2/RANK_RULES.slots;
   const qty=+(Math.floor(want/(book.mid*mult)/step+1e-9)*step).toPrecision(12);if(!(qty>=least))return 'tooSmall';
   const side=d>0?book.asks:book.bids,f=rankFill(side,qty),q=rankFill(side,qty/4),before=this.state.trades.filter(t=>t.book===b.key&&t.name===x.name&&t.reason==='STOP'&&t.exitAt>book.at-30*DAY),slip=p=>1e4*d*(p/book.mid-1),entry=f.price,tp=b.tp?entry*(1+d*b.tp/100):null;
-  const t={id:`${x.name}|${round}|${b.key}`,book:b.key,name:x.name,symbol:x.name.replace('_',''),dir:d,round,rank:x.rank,seat:c.seat,score:c.score,turnover:c.turnover,age:c.age,twin:c.twin,status:'OPEN',entryAt:book.at,lagMs:book.at-rankTime(round),entry:r7(entry),mid:r7(book.mid),spreadBp:r7(1e4*(book.ask/book.bid-1)),slipBp:r7(slip(entry)),slipQuarterBp:r7(slip(q.price)),assumed:rankSlip(c.seat),driftBp:r7(1e4*d*(book.mid/c.close-1)),
-   qty,usd:r7(qty*mult*entry),tp:tp?r7(tp):null,stop:r7(entry*(1-d*RANK_RULES.stopPct/100)),stopsBefore:before.length,sinceStopH:before.length?Math.round((book.at-Math.max(...before.map(t=>t.exitAt)))/RANK_HOUR):null,barTo:slot(book.at),mark:r7(entry),hourPx:{},funding:0,fundings:0,fundingTop:0,fundedTo:book.at,net:0,low:0};
+  const t={id:`${x.name}|${round}|${b.key}`,book:b.key,name:x.name,symbol:x.name.replace('_',''),dir:d,round,rank:x.rank,seat:c.seat,score:c.score,turnover:c.turnover,age:c.age,grew:c.grew,share:c.share,twin:c.twin,status:'OPEN',entryAt:book.at,lagMs:book.at-rankTime(round),entry:r7(entry),mid:r7(book.mid),spreadBp:r7(1e4*(book.ask/book.bid-1)),slipBp:r7(slip(entry)),slipQuarterBp:r7(slip(q.price)),assumed:rankSlip(c.seat),driftBp:r7(1e4*d*(book.mid/c.close-1)),
+   qty,usd:r7(qty*mult*entry),tp:tp?r7(tp):null,stop:r7(entry*(1-d*RANK_RULES.stopPct/100)),stopsBefore:before.length,sinceStopH:before.length?Math.round((book.at-Math.max(...before.map(t=>t.exitAt)))/RANK_HOUR):null,barTo:slot(book.at)+((book.at-RANK_EPOCH)%RANK_BAR>MIN?1:0),mark:r7(entry),hourPx:{},funding:0,fundings:0,fundingTop:0,fundedTo:book.at,net:0,low:0};
   if(f.thin){t.thin=true;this.state.totals.thin++}t.net=r7(rankMoney(t,t.mark).net);this.state.trades.push(t);return null;
  }
  /** Closes a trade against the order book. false when there is none: it is tried again. */
  #sell(t,book,why){
   if(!book)return false;const d=t.dir,f=rankFill(d>0?book.bids:book.asks,t.qty),q=rankFill(d>0?book.bids:book.asks,t.qty/4);if(f.thin)t.outThin=true;
-  t.outSlipBp=r7(1e4*d*(1-f.price/book.mid));t.outQuarterBp=r7(1e4*d*(1-q.price/book.mid));this.#close(t,{reason:why,price:f.price,fee:RANK_COSTS.taker},book.at);return true;
+  t.outMid=r7(book.mid);t.outSpreadBp=r7(1e4*(book.ask/book.bid-1));t.outSlipBp=r7(1e4*d*(1-f.price/book.mid));t.outQuarterBp=r7(1e4*d*(1-q.price/book.mid));this.#close(t,{reason:why,price:f.price,fee:RANK_COSTS.taker},book.at);return true;
  }
  #close(t,{reason,price,fee,model},at){
   const m=rankMoney(t,price,fee);Object.assign(t,{status:'CLOSED',reason,exit:r7(price),exitAt:at,outFee:fee,fees:r7(m.fees),net:r7(m.net),mark:r7(price),...(model?{model:true}:{})});delete t.leave;delete t.busy;
@@ -184,7 +196,7 @@ export class GateRankPaper{
  /** A traded price between two candles. Past the stop, the trade is closed at once at what the order book gives. */
  onTick({contract,last}={}){
   if(!(last>0))return;
-  for(const t of this.state.trades)if(t.status==='OPEN'&&t.name===contract&&!t.busy&&(t.dir>0?last<=t.stop:last>=t.stop)){
+  for(const t of this.held.get(contract)??[])if(t.status==='OPEN'&&!t.busy&&(t.dir>0?last<=t.stop:last>=t.stop)){
    t.busy=true;void this.feed.book(t.name).then(b=>{if(t.status==='OPEN'){this.#sell(t,b,'STOP');this.#follow();this.#save();try{this.onChange()}catch{}}}).catch(e=>this.log('[GATE_RANK] stop',t.name,code(e))).finally(()=>{delete t.busy});
   }
  }
@@ -195,8 +207,9 @@ export class GateRankPaper{
    try{
     const from=Math.min(...list.map(t=>t.fundedTo)),l=await this.feed.fundingSince(name,Math.min(1000,Math.ceil((now-from)/RANK_HOUR)+4));
     for(const t of list){
-     const end=t.status==='OPEN'?now:t.exitAt;
-     for(const f of l){if(!(f.t>t.fundedTo&&f.t<=end))continue;const px=t.hourPx[Math.round((f.t-RANK_EPOCH)/RANK_HOUR)]??t.mark,x=t.dir*t.usd*px/t.entry*f.rate;t.funding=r7(t.funding+x);t.fundings++;t.fundingTop=r7(Math.max(t.fundingTop,x));t.fundedTo=f.t}
+     // One that is settled at the very end of the candle a trade was closed in finds it closed.
+     const end=t.status==='OPEN'?now+1:t.exitAt;
+     for(const f of l){if(!(f.t>t.fundedTo&&f.t<end))continue;const px=t.hourPx[Math.round((f.t-RANK_EPOCH)/RANK_HOUR)]??t.mark,x=t.dir*t.usd*px/t.entry*f.rate;t.funding=r7(t.funding+x);t.fundings++;t.fundingTop=r7(Math.max(t.fundingTop,x));t.fundedTo=f.t}
      // Closed, and the list was read after its end: nothing more can come.
      if(t.status==='CLOSED'&&now>t.exitAt+2*MIN){t.fundedTo=t.exitAt;delete t.hourPx}
      t.net=r7(rankMoney(t,t.mark,t.status==='CLOSED'?t.outFee:0).net);
@@ -214,19 +227,19 @@ export class GateRankPaper{
  /** Neon's four measures and how sure the mean is, for one book. */
  measures(key){
   const s=this.state,x=rankStats(s.trades.filter(t=>t.book===key),s.capitalUSD),V=RANK_REVIEW,days=s.startedAt?(this.now()-s.startedAt)/DAY:0,total=x.netUSD+x.openUSD;
-  return {days,trades:x.trades,due:days>=V.days&&x.trades>=V.trades,sum:{value:total,ok:total>0},avg:{value:x.avgBp,ok:x.avgBp>=V.avgBp},slip:{value:x.slipTimes,ok:x.slipTimes!==null&&x.slipTimes<=V.slipTimes},old:{value:x.old.netUSD,ok:x.old.netUSD>0},sure:{value:x.seBp>0?x.avgBp/x.seBp:null,ok:x.seBp>0&&x.avgBp>1.645*x.seBp}};
+  return {days,trades:x.trades,sum:{value:total,ok:total>0},avg:{value:x.avgBp,ok:x.avgBp>=V.avgBp},slip:{value:x.slipTimes,ok:x.slipTimes!==null&&x.slipTimes<=V.slipTimes},old:{value:x.old.netUSD,ok:x.old.netUSD>0},sure:{value:x.seBp>0?x.avgBp/x.seBp:null,ok:x.seBp>0&&x.avgBp>1.645*x.seBp}};
  }
  #review(){
-  const s=this.state;for(const b of RANK_BOOKS){
-   s.reviews??={};if(s.reviews[b.key])continue;const m=this.measures(b.key);if(!m.due)continue;const w=(ok,t)=>(ok?'✅ ':'❌ ')+t,n=(v,d=0)=>Number.isFinite(v)?(v>0?'+':v<0?'−':'')+Math.abs(v).toFixed(d):'없음';
-   s.reviews[b.key]={at:this.now(),...m,text:`📋 [점수 롱·숏 · 가상] ${b.label} ${Math.floor(m.days)}일 ${m.trades}건 점검 (실제 주문 아님)\n${w(m.sum.ok,`합계 ${n(m.sum.value)}달러`)}\n${w(m.avg.ok,`한 건 평균 ${n(m.avg.value/100,2)}% (기준 +0.30%)`)}\n${w(m.slip.ok,`체결 미끄러짐이 과거 계산 가정의 ${Number.isFinite(m.slip.value)?m.slip.value.toFixed(2):'없음'}배 (기준 1.5배)`)}\n${w(m.old.ok,`상장 30일 넘은 코인만 ${n(m.old.value)}달러`)}\n${w(m.sure.ok,`평균이 우연의 폭(1.645배)을 넘었는지: ${Number.isFinite(m.sure.value)?m.sure.value.toFixed(1)+'배':'없음'}`)}`};
+  const s=this.state,V=RANK_REVIEW;s.reviews??={};for(const b of RANK_BOOKS){
+   const past=s.reviews[b.key]??=[],day=V.days[past.length];if(!(this.now()-s.startedAt>=day*DAY)||!s.startedAt)continue;const m=this.measures(b.key);if(m.trades<V.trades)continue;const w=(ok,t)=>(ok?'✅ ':'❌ ')+t,n=(v,d=0)=>Number.isFinite(v)?(v>0?'+':v<0?'−':'')+Math.abs(v).toFixed(d):'없음';
+   past.push({at:this.now(),day,...m,text:`📋 [점수 롱·숏 · 가상] ${b.label} ${Math.floor(m.days)}일 ${m.trades}건 점검 ${past.length+1}/${V.days.length} (실제 주문 아님)\n${w(m.sum.ok,`합계 ${n(m.sum.value)}달러`)}\n${w(m.avg.ok,`한 건 평균 ${n(m.avg.value/100,2)}% (기준 +0.30%)`)}\n${w(m.slip.ok,`체결 미끄러짐이 과거 계산 가정의 ${Number.isFinite(m.slip.value)?m.slip.value.toFixed(2):'없음'}배 (기준 1.5배)`)}\n${w(m.old.ok,`상장 30일 넘은 코인만 ${n(m.old.value)}달러`)}\n${w(m.sure.ok,`평균이 우연의 폭(1.645배)을 넘었는지: ${Number.isFinite(m.sure.value)?m.sure.value.toFixed(1)+'배':'없음'}`)}`});
   }
-  for(const v of Object.values(s.reviews??{})){if(v.toldAt||this.telling||this.now()-v.at>3*DAY)continue;this.telling=true;void Promise.resolve().then(()=>this.notify(v.text)).then(ok=>{if(ok===true){v.toldAt=this.now();this.#save()}}).catch(()=>{}).finally(()=>{this.telling=false})}
+  for(const v of Object.values(s.reviews).flat()){if(v.toldAt||this.telling||this.now()-v.at>3*DAY)continue;this.telling=true;void Promise.resolve().then(()=>this.notify(v.text)).then(ok=>{if(ok===true){v.toldAt=this.now();this.#save()}}).catch(()=>{}).finally(()=>{this.telling=false})}
  }
  status({recent=60}={}){
-  const s=this.state,row=({hourPx,contract,busy,...t})=>t,last=s.rounds.at(-1)??null,hour=Math.floor((this.now()-RANK_EPOCH)/RANK_HOUR);
+  const s=this.state,row=({hourPx,busy,symbol,qty,mid,openPx,...t})=>({...t,symbol}),last=s.rounds.at(-1)??null,hour=Math.floor((this.now()-RANK_EPOCH)/RANK_HOUR);
   return {ok:true,createdAt:s.createdAt,startedAt:s.startedAt,capitalUSD:s.capitalUSD,model:s.model,rules:RANK_RULES,review:RANK_REVIEW,totals:s.totals,error:s.error??this.saveError??this.feed.saveError??null,warming:Boolean(this.priming),primed:s.primed??null,ready:this.feed.ready(hour),kept:this.feed.coins?.size??null,last,rounds:s.rounds.slice(-Math.min(recent,120)),next:rankTime(rankRound(hour)+RANK_RULES.every),pending:s.pending?{round:s.pending.round,at:s.pending.at}:null,
    ...(recent>100?{seen:this.feed.seen??[]}:{}),curve:s.curve.slice(-24*60),
-   books:RANK_BOOKS.map((b,i)=>{const l=s.trades.filter(t=>t.book===b.key);return {...b,stats:rankStats(l,s.capitalUSD),drawdownUSD:this.#drawdown(i),before:s.before?.[b.key]??null,measures:this.measures(b.key),reviewed:s.reviews?.[b.key]??null,open:l.filter(t=>t.status==='OPEN').sort((a,b)=>b.dir-a.dir||a.rank-b.rank).map(row),closed:l.filter(t=>t.status==='CLOSED').sort((a,b)=>b.exitAt-a.exitAt).slice(0,recent).map(row)}})};
+   books:RANK_BOOKS.map((b,i)=>{const l=s.trades.filter(t=>t.book===b.key);return {...b,stats:rankStats(l,s.capitalUSD),drawdownUSD:this.#drawdown(i),before:s.before?.[b.key]??null,measures:this.measures(b.key),reviewed:s.reviews?.[b.key]??[],open:l.filter(t=>t.status==='OPEN').sort((a,b)=>b.dir-a.dir||a.rank-b.rank).map(row),closed:l.filter(t=>t.status==='CLOSED').sort((a,b)=>b.exitAt-a.exitAt).slice(0,recent).map(row)}})};
  }
 }
