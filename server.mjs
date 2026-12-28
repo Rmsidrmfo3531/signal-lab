@@ -858,7 +858,9 @@ function haltAllTrading(reason='MANUAL'){
  const gateSummaryAt=(v,{at,source}={})=>{
   const {marks,live}=summaryMarks(v.rest,v.restAt,gateTickerStream);
   const positions=gateSummaryFigures(gateSummaryRows(v.rows),marks);
-  if(at!=null)gateSummaryLast={at,sentAt:Date.now(),source,rows:positions.length,liveMarks:live,readAt:v.readAt??null,restMarksAt:v.restAt||null};
+  if(at!=null)gateSummaryLast={at,sentAt:Date.now(),source,rows:positions.length,liveMarks:live,readAt:v.readAt??null,restMarksAt:v.restAt||null,
+   // The returns the message of 처진 알트 숏 states, for the check from outside (latest.json): [return %, price against the entry %, leverage].
+   weak:Object.fromEntries(positions.filter(p=>p?.origin==='weak').map(p=>[p.symbol,[Number.isFinite(p.roePct)?+p.roePct.toFixed(1):null,p.mark&&p.avg?+((p.mark/p.avg-1)*100).toFixed(1):null,p.leverage??null]]))};
   return positions;
  };
  // The newest successful position read wins (Sung 2026-12-23 12:15 KST "진작에 매매 끝났는데 알림이 오고 … 매매에 관한 알림은

@@ -313,21 +313,20 @@ function formatPositionsSummaryStacked(list,{dailyPnlUSD=null,dailySettling=fals
  * 알트숏으로 통합해줘"; 18:21 "이렇게 오지 말고 −$10.08 (−5.1%) 이런식으로"): one list, coin with its result and return on its margin (as in the
  * other summary), best return first, but its BTC on top (18:22 "btc 롱도 롱 글자를 지우고 맨위로 정렬하게": the head says it is a long);
  * the total in the same form.
- * The returns are on the entry value, as on its page (Sung 2026-12-28 13:23 "포지션에 대한 정확한 정보가 오지 않는 것 같아", 13:24 "처진 알트 숏"):
- * on Gate.io's cross margin (mark value / leverage) the figure ran away as a coin fell (a price 16 % lower read close to +200 % at ten times) and two coins
- * with another leverage could not be compared. sinceUSD: what it made since it was turned on (GateWeakLive.sinceArm), closed trades, fees and
- * funding in it: the open result alone read as a profit on days the whole was a loss. */
+ * The returns are those of the Gate.io app (Sung 2026-12-28 14:08 "gate앱이랑 똑같이 해야지 수익률"), worked out in gateSummaryFigures and the
+ * same in the other summary; the one of all of them is on the same margins together. sinceUSD: what it made since it was turned on
+ * (GateWeakLive.sinceArm), closed trades, fees and funding in it: the open result alone read as a profit on days the whole was a loss. */
 export function formatWeakSummary(weaks=[],{sinceUSD=null}={}){
  const percent=v=>v===null?null:`${v>=0?'+':'-'}${Math.abs(v).toFixed(1)}%`;
- const rows=(Array.isArray(weaks)?weaks:[]).map(p=>{const r=positionRowParts(p),v=Number(p?.avg)*Number(p?.size),worth=v>0&&Number.isFinite(v)?v:null;return {p,r,worth,pct:r.u!=null&&worth?r.u/worth*100:null}});
+ const rows=(Array.isArray(weaks)?weaks:[]).map(p=>{const r=positionRowParts(p),m=Number(p?.roeMargin),margin=m>0&&Number.isFinite(m)?m:posMarginOf(p);return {p,r,margin,pct:r.u!=null&&margin?r.u/margin*100:null}});
  const shorts=rows.filter(x=>x.p?.direction==='SHORT').sort((a,b)=>(b.pct??-1e9)-(a.pct??-1e9)),btc=rows.filter(x=>x.p?.direction!=='SHORT'),known=rows.filter(x=>x.r.u!=null);
  const result=(pnl,pct)=>`<b>${escHtml(tabMinus(pnl))}</b>${pct===null?'':` (${escHtml(tabMinus(percent(pct)))})`}`;
  const line=({r,pct})=>`${r.dot} <b>${escHtml(r.sym.replace(/[-_]?USDT$/,'')||'—')}</b>  ${result(r.pnl,pct)}`;
- // The return of all of it: on all it was entered with, so only when every row is known.
- const sum=known.reduce((s,x)=>s+x.r.u,0),all=known.length&&rows.every(x=>x.pct!==null)?sum/rows.reduce((s,x)=>s+x.worth,0)*100:null;
+ // The return of all of it: on all of its margin, so only when every row is known.
+ const sum=known.reduce((s,x)=>s+x.r.u,0),all=known.length&&rows.every(x=>x.pct!==null)?sum/rows.reduce((s,x)=>s+x.margin,0)*100:null;
  const since=sinceUSD!=null&&Number.isFinite(Number(sinceUSD))?Number(sinceUSD):null;
  return [`📉 <b>처진 알트 숏 ${shorts.length}개${btc.length?' + BTC 롱':''}</b>`,
-  ...(known.length?[`미실현 ${result(money(sum),all)}${rows.some(x=>x.pct!==null)?' · %는 진입가 대비':''}`]:[]),
+  ...(known.length?[`미실현 ${result(money(sum),all)}`]:[]),
   ...(since===null?[]:[`켠 뒤 손익 <b>${escHtml(money(since))}</b> · 정리분·수수료·펀딩 포함`]),
   ...[...btc,...shorts].map(line)].join('\n');
 }

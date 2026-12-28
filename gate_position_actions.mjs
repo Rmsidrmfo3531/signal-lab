@@ -33,23 +33,29 @@ export function gatePositionRows(rows,{markOf=()=>null}={}){
    const m=pos(r?.margin);
    if(m){p.initialMargin=m;p.margin=m;p.roePct=p.unrealized!==null?p.unrealized/m*100:null}
   }
-  // venueMargin: the position margin as Gate.io states it (initial_margin, else margin): the figure its app divides
-  // the ROI by. Display only; nothing that trades reads it.
-  return {...p,venue:'GATEIO',venueMargin:pos(r?.gateInitialMargin)??pos(r?.margin)};
+  // venueMargin: the position margin as Gate.io states it (initial_margin, else margin). On cross margin (no margin of its own)
+  // it follows the mark price. roeMargin: the same at the entry price, which is what the ROI of its app fits (gateSummaryFigures).
+  // Display only; nothing that trades reads them.
+  const stated=pos(r?.gateInitialMargin),own=pos(r?.margin),readMark=pos(r?.markPrice);
+  return {...p,venue:'GATEIO',venueMargin:stated??own,roeMargin:stated&&!own&&readMark&&p.avg?stated*p.avg/readMark:stated??own};
  }).filter(Boolean);
 }
 
 /** Position summary figures as the Gate.io app shows them (user 2026-12-12 20:34 KST "서로 안맞는데 너무?"): the mark
  * price read right now from the public tickers (marks: contract -> mark price; a position row's mark_price can be older
- * than the app's), unrealized = (mark - entry) x size, ROI = unrealized / the position margin Gate.io states. A row
- * without a fresh mark keeps the venue's own figures. Display only: returns new rows, changes nothing that trades. */
+ * than the app's), unrealized = (mark - entry) x size, ROI = unrealized / the position margin. A row without a fresh mark
+ * keeps the venue's own figures. Display only: returns new rows, changes nothing that trades.
+ * The margin of the ROI is the one at the entry price (Sung 2026-12-28 14:08 KST "gate앱이랑 똑같이 해야지 수익률"): the margin
+ * Gate.io states for a cross position follows the mark, so it put a short that had fallen far above the app. The app's own screen
+ * of 2026-12-12 (31.15 % on a stated margin that gives 31.02 %, and −0.75 % where it gives −0.76 %) fits the entry price, and so does
+ * what Sung read off it on 12-28 for a short of ten times 16 % below its entry: about 160 %, where the stated margin gives 189 %. */
 export function gateSummaryFigures(rows,marks=new Map()){
  return (Array.isArray(rows)?rows:[]).map(p=>{
   if(!p||typeof p!=='object')return p;
   const mark=pos(marks.get?.(p.venueSymbol)??marks.get?.(p.symbol)),avg=pos(p.avg),size=pos(p.size),sign=p.direction==='LONG'?1:p.direction==='SHORT'?-1:0;
   const out={...p};
   if(mark&&avg&&size&&sign){out.mark=mark;out.unrealized=+(sign*(mark-avg)*size).toFixed(8)}
-  const m=pos(p.venueMargin)??pos(p.initialMargin)??pos(p.margin);
+  const m=pos(p.roeMargin)??pos(p.venueMargin)??pos(p.initialMargin)??pos(p.margin);
   if(m&&out.unrealized!=null&&Number.isFinite(Number(out.unrealized)))out.roePct=Number(out.unrealized)/m*100;
   return out;
  });
@@ -83,7 +89,8 @@ export function splitWeakShare(rows,held=[]){
   const part=(origin,qty,entry,unrealized)=>{
    const out={...p,origin,size:qty,avg:entry,unrealized};
    for(const k of ['margin','initialMargin','venueMargin'])if(pos(p[k]))out[k]=p[k]*qty/size;
-   const m=pos(out.venueMargin)??pos(out.initialMargin)??pos(out.margin);
+   if(pos(p.roeMargin))out.roeMargin=p.roeMargin*qty*entry/(size*avg);
+   const m=pos(out.roeMargin)??pos(out.venueMargin)??pos(out.initialMargin)??pos(out.margin);
    out.roePct=m&&unrealized!==null?unrealized/m*100:null;
    return out;
   };
