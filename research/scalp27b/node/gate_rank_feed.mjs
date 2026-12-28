@@ -252,4 +252,6 @@ export class GateRankFeed{
  }
  async fundingSince(name,limit=60){return (await this.read('/funding_rate',{contract:name,limit})).map(x=>({t:Number(x.t)*SEC,rate:Number(x.r)})).filter(x=>fin(x.t)&&fin(x.rate)).sort((a,b)=>a.t-b.t)}
  contract(name){return this.contracts?.get(name)??null}
+ /** Does Gate.io list the coin at this moment? Asked anew. Throws when that cannot be read. */
+ async listed(name){const l=await this.read('/contracts',{});if(!Array.isArray(l)||l.length<100)throw Error('RANK_CONTRACTS_SCHEMA');return l.some(c=>c?.name===name&&c.status==='trading')}
 }

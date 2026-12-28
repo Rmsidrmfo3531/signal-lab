@@ -26,8 +26,8 @@ export const rankSlip=seat=>seat<20?.0005:seat<100?.001:.002;
 /** The looks at what came out, written down before the first trade: Neon's four measures of 2026-12-28 after eight weeks, and the same again after sixteen and twenty-six, because eight weeks
  * are passed by luck alone in every fourth case or so (research/rank_long_short.md). grew: from here on a coin's trade counts as having suddenly grown. */
 export const RANK_REVIEW=Object.freeze({days:Object.freeze([56,112,182]),trades:400,avgBp:30,slipTimes:1.5,oldDays:30,grew:3});
-/** Closed trades that are kept in full, and how many are kept at all: older ones only with what the figures and the looks at the end are made of. */
-const KEEP_FULL=600,KEEP_CLOSED=12_000,SLIM=Object.freeze(['id','book','name','dir','status','reason','model','exitAt','usd','net','fees','funding','age','grew','assumed','slipBp','slipQuarterBp','outSlipBp']),ROUNDS=400,CURVE=24*200;
+/** Closed trades of a book that are kept in full, and how many of both are kept at all: older ones only with what the figures and the looks at the end are made of. */
+const KEEP_FULL=400,KEEP_CLOSED=12_000,SLIM=Object.freeze(['id','book','name','dir','status','reason','model','exitAt','usd','net','fees','funding','age','grew','assumed','slipBp','slipQuarterBp','outSlipBp']),ROUNDS=400,CURVE=24*200;
 /** How long an order book is asked for again before a coin that Gate.io no longer lists is let go at its last price. */
 const GONE_MS=60*MIN;
 const code=e=>String(e?.code||e?.message||'FAILED').replace(/[^\w .:-]/g,'').slice(0,60),r7=v=>Number.isFinite(v)?+v.toPrecision(7):null,slot=t=>Math.floor((t-RANK_EPOCH)/RANK_BAR);
@@ -87,7 +87,7 @@ export function rankStats(trades,capital){
 export class GateRankPaper{
  /** feed: GateRankFeed. stream: a GateTickerStream of its own or null; its traded prices trigger the stops between two candles. */
  constructor({directory,feed,model,stream=null,capitalUSD=RANK_CAPITAL_USD,now=Date.now,log=()=>{},onChange=()=>{},notify=()=>{}}){
-  for(const f of ['look','ready','book','bars','fundingSince','contract'])if(typeof feed?.[f]!=='function')throw Error('RANK_FEED_REQUIRED');
+  for(const f of ['look','ready','book','bars','fundingSince','contract','listed'])if(typeof feed?.[f]!=='function')throw Error('RANK_FEED_REQUIRED');
   Object.assign(this,{feed,stream,now,log,onChange,notify});this.model=rankModel(model);this.file=directory?path.join(directory,RANK_PAPER_FILE):null;
   const saved=this.file?readStore(this.file):null;if(saved&&(saved.v!==1||!Array.isArray(saved.trades)))throw Error('RANK_PAPER_VERSION');
   this.state=saved??{v:1,createdAt:now(),startedAt:null,capitalUSD,model:`${this.model.name} ${this.model.trainedTo}`,trades:[],rounds:[],totals:{rounds:0,missed:0,failed:0,late:0,thin:0,noBook:0,tooSmall:0},lastRound:null,pending:null,curve:[],fundedHour:null,error:null};
@@ -159,10 +159,11 @@ export class GateRankPaper{
  async #again(){
   let n=0;for(const name of new Set(this.#open().filter(t=>t.leave).map(t=>t.name))){
    const a=this.asks.get(name)??this.asks.set(name,{since:this.now(),next:0,n:0}).get(name),list=()=>this.#open().filter(t=>t.leave&&t.name===name);if(this.now()<a.next)continue;
-   try{const b=await this.feed.book(name);for(const t of list())if(this.#sell(t,b,t.leave))n++;this.asks.delete(name)}
+   try{const b=await this.feed.book(name);for(const t of list())if(this.#sell(t,b,t.leave))n++}
    catch(e){
     if(!a.n++)this.log('[GATE_RANK] book',name,code(e));a.next=this.now()+Math.min(10,2**(a.n-1))*MIN;
-    if(this.now()-a.since>=GONE_MS&&!this.feed.contract(name)){for(const t of list()){this.#close(t,{reason:'DELISTED',price:t.mark*(1-t.dir*t.assumed),fee:RANK_COSTS.taker,model:true},this.now());n++}this.asks.delete(name)}
+    // Asked anew: after a restart the list of the last look is not there, and a coin whose book cannot be read for an hour is not gone for that.
+    if(this.now()-a.since>=GONE_MS&&!await this.feed.listed(name).catch(()=>true)){for(const t of list()){this.#close(t,{reason:'DELISTED',price:t.mark*(1-t.dir*t.assumed),fee:RANK_COSTS.taker,model:true},this.now());t.fundedTo=t.exitAt;n++}this.asks.delete(name)}
    }
   }
   if(n){this.#follow();try{this.onChange()}catch{}}
@@ -179,7 +180,7 @@ export class GateRankPaper{
  }
  /** Closes a trade against the order book. false when there is none: it is tried again. */
  #sell(t,book,why){
-  if(!book)return false;const d=t.dir,f=rankFill(d>0?book.bids:book.asks,t.qty),q=rankFill(d>0?book.bids:book.asks,t.qty/4);if(f.thin)t.outThin=true;
+  if(!book)return false;this.asks.delete(t.name);const d=t.dir,f=rankFill(d>0?book.bids:book.asks,t.qty),q=rankFill(d>0?book.bids:book.asks,t.qty/4);if(f.thin)t.outThin=true;
   t.outMid=r7(book.mid);t.outSpreadBp=r7(1e4*(book.ask/book.bid-1));t.outSlipBp=r7(1e4*d*(1-f.price/book.mid));t.outQuarterBp=r7(1e4*d*(1-q.price/book.mid));this.#close(t,{reason:why,price:f.price,fee:RANK_COSTS.taker},book.at);return true;
  }
  #close(t,{reason,price,fee,model},at){
@@ -201,7 +202,7 @@ export class GateRankPaper{
      t.mark=b[3];t.low=r7(Math.min(t.low,t.dir*((t.dir>0?b[2]:b[1])/t.entry-1)));t.net=r7(rankMoney(t,t.mark,RANK_COSTS.taker).net);
     }
     for(const t of list)delete t.fault;
-   }catch(e){for(const t of list)t.fault=code(e);this.log('[GATE_RANK] watch',name,code(e))}
+   }catch(e){if(!list.every(t=>t.fault))this.log('[GATE_RANK] watch',name,code(e));for(const t of list)t.fault=code(e)}
   });
   if(shut){this.#follow();try{this.onChange()}catch{}}
  }
@@ -226,14 +227,17 @@ export class GateRankPaper{
      if(t.status==='CLOSED'&&now>t.exitAt+2*MIN){t.fundedTo=t.exitAt;delete t.hourPx}
      t.net=r7(rankMoney(t,t.mark,t.status==='CLOSED'?t.outFee:RANK_COSTS.taker).net);
     }
-   }catch(e){this.log('[GATE_RANK] funding',name,code(e))}
+   }catch(e){
+    // A coin that is no longer there has no list either: a day after a trade was closed its funding is left as it stands.
+    this.log('[GATE_RANK] funding',name,code(e));for(const t of list)if(t.status==='CLOSED'&&now>t.exitAt+DAY)t.fundedTo=t.exitAt;
+   }
   });
  }
  /** What each book stands at, once an hour. */
  #point(hour){const s=this.state;if(!s.startedAt)return;s.curve.push([hour,...RANK_BOOKS.map(b=>r7((s.before?.[b.key]?.netUSD??0)+s.trades.reduce((a,t)=>a+(t.book===b.key?t.net:0),0)))]);if(s.curve.length>CURVE)s.curve=s.curve.slice(-CURVE)}
  /** Old trades keep what the figures are made of; the oldest of all leave their sum. */
  #prune(){
-  const s=this.state,done=s.trades.filter(t=>t.status==='CLOSED'&&!(t.fundedTo<t.exitAt)).sort((a,b)=>b.exitAt-a.exitAt);if(done.length<=KEEP_FULL)return;const drop=new Set(done.slice(KEEP_CLOSED)),old=new Set(done.slice(KEEP_FULL).filter(t=>t.fundedTo!==undefined));if(!drop.size&&!old.size)return;s.before??={};
+  const s=this.state,done=s.trades.filter(t=>t.status==='CLOSED'&&!(t.fundedTo<t.exitAt)).sort((a,b)=>b.exitAt-a.exitAt);if(done.length<=KEEP_FULL)return;const drop=new Set(done.slice(KEEP_CLOSED)),old=new Set(RANK_BOOKS.flatMap(b=>done.filter(t=>t.book===b.key).slice(KEEP_FULL)).filter(t=>t.fundedTo!==undefined));if(!drop.size&&!old.size)return;s.before??={};
   for(const t of drop){const b=s.before[t.book]??={trades:0,netUSD:0};b.trades++;b.netUSD+=t.net}
   s.trades=s.trades.filter(t=>!drop.has(t)).map(t=>old.has(t)?Object.fromEntries(SLIM.filter(k=>t[k]!==undefined).map(k=>[k,t[k]])):t);
  }

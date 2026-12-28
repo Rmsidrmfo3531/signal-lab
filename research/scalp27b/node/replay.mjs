@@ -6,7 +6,7 @@ const D=process.argv[2],M=JSON.parse(fs.readFileSync(D+'/meta.json','utf8')),sim
 const coins=M.coins.map(c=>{const t=raw(c.i+'.t',Int32Array),x=raw(c.i+'.x',Float32Array),from=Math.max(M.from_,c.h0),slots=new Map();for(let i=0;i<t.length;i++)slots.set(t[i],i);return {...c,t,x,slots,at:0,flow:c.b?raw(c.i+'.b',Float32Array):null,funding:c.f.reduce((m,[h,r])=>m.set(h,(m.get(h)??0)+r),new Map()),coin:rankCoin({from:c.h0,open:c.open,first:from,top:c.top??null,means:c.means??null,last:c.last??null})}}),btc=coins.find(c=>c.g==='BTC_USDT'),live=new Map();
 const bar=(c,s)=>{const i=c.slots.get(s);return i===undefined?null:[c.x[i*5],c.x[i*5+1],c.x[i*5+2],c.x[i*5+3],c.x[i*5+4]]};
 let clock=rankTime(M.rounds[0])-60_000;
-const feed={coins:new Map(),ready:()=>true,contract:n=>({name:n,quanto_multiplier:1}),
+const feed={coins:new Map(),ready:()=>true,listed:async()=>true,contract:n=>({name:n,quanto_multiplier:1}),
  async look(hour){
   for(const c of coins)while(c.coin.first+c.coin.count<Math.min(hour,c.h1)){const h=c.coin.first+c.coin.count;rankPush(c.coin,Array.from({length:12},(_,i)=>bar(c,h*12+i)))}
   const list=[];for(const c of coins){if(c.h1<hour)continue;const v=rankTurnover(c.coin,hour);if(v!==null)list.push([v,c])}list.sort((a,b)=>b[0]-a[0]||a[1].i-b[1].i);list.length=Math.min(list.length,M.top);const bl=rankBtc(btc.coin,hour);
