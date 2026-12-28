@@ -16,7 +16,7 @@ export const RANK_STABLE=Object.freeze(new Set(['BUSD','FDUSD','TRYB','USD1','US
 /** Coins that have another name on Binance. */
 const ALIAS=Object.freeze({MEMECOIN:['MEMEUSDT'],BEAMX:['BEAMXUSDT'],NEIROCTO:['NEIROUSDT'],LUNA:['LUNA2USDT','LUNAUSDT'],TSTBSC:['TSTUSDT'],DODO:['DODOXUSDT','DODOUSDT']});
 /** A coin is read when it traded this much in a day, or did so on average when it was last looked at: well below what a seat needs. */
-export const RANK_READ=Object.freeze({dayUSD:6e5,keepUSD:6e5,dropUSD:3e5,maxUnreadPct:6,parallelGate:4,parallelBinance:8,twinHours:24});
+export const RANK_READ=Object.freeze({dayUSD:6e5,keepUSD:6e5,dropUSD:3e5,maxUnreadPct:6,parallelGate:4,parallelBinance:8,twinHours:24,oldest:9900});
 const code=e=>String(e?.code||e?.message||'FAILED').replace(/[^\w .:-]/g,'').slice(0,60);
 /** Several calls at a time, every one tried. */
 export async function eachOf(list,parallel,fn){let i=0;await Promise.all(Array.from({length:Math.min(parallel,list.length)},async()=>{while(i<list.length)await fn(list[i++])}))}
@@ -109,11 +109,11 @@ export class GateRankFeed{
  async #create(contract,hour){
   const name=contract.name,st=this.starts.coins[name],at=this.starts.at;let from=st?.[0],open=st?.[1],state=st?{top:st[2],means:st.slice(3)}:null,since=at;
   if(!st){
-   // Listed after the study ended, or not in it: its first traded candle.
-   const born=Math.max(0,Math.floor((Math.max(Number(contract.launch_time)||0,Number(contract.create_time)||0)*SEC-RANK_EPOCH)/RANK_HOUR));let k=null;
+   // Listed after the study ended, or not in it: its first traded candle. Gate.io gives the last 10,000 of a kind, 416 days of hours and 34 of five minutes: of a coin that is older, the oldest there is.
+   const born=Math.max(0,hour-RANK_READ.oldest,Math.floor((Math.max(Number(contract.launch_time)||0,Number(contract.create_time)||0)*SEC-RANK_EPOCH)/RANK_HOUR));let k=null;
    for(let a=born;a<hour&&!k;a+=1900)k=(await this.read('/candlesticks',{contract:name,interval:'1h',from:rankTime(a)/SEC,to:rankTime(Math.min(a+1900,hour))/SEC})).find(x=>Number(x.v)>0);
    if(!k)throw Error('RANK_NEVER_TRADED');
-   from=Math.round((Number(k.t)*SEC-RANK_EPOCH)/RANK_HOUR);const l=await this.bars(contract,rankTime(from),rankTime(from+1));open=[...l].sort((a,b)=>a[0]-b[0]).find(([,x])=>x[4]>0)?.[1][0]??Number(k.o);since=from;
+   from=Math.round((Number(k.t)*SEC-RANK_EPOCH)/RANK_HOUR);const l=hour-from<RANK_KEEP?await this.bars(contract,rankTime(from),rankTime(from+1)):new Map();open=[...l].sort((a,b)=>a[0]-b[0]).find(([,x])=>x[4]>0)?.[1][0]??Number(k.o);since=from;
   }
   const first=Math.max(from,hour-RANK_KEEP);
   if(first>since)state=await this.#roll(contract,state??{top:-Infinity,means:null},since,first);
