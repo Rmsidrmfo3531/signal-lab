@@ -12,8 +12,11 @@ for g,ss in C.items():
     if not os.path.exists(s):continue
     b=np.load(s)['x'][H0:H1];q=b[:,1];hrs=np.isfinite(b[:,0]).reshape(-1,24).sum(1);b24=np.nan_to_num(q).reshape(-1,24).sum(1);sq=np.nan_to_num(b[:,14]).reshape(-1,24).sum(1);out.append((g,ss[0],g24,b24,hrs,sq))
 G=np.array([o[2] for o in out]);B=np.array([o[3] for o in out]);HR=np.array([o[4] for o in out]);SQ=np.array([o[5] for o in out]);print('coins',len(out),'days',G.shape[1]);top=np.argsort(-G[:,-40:].sum(1))[:100];day=lambda i:str(np.datetime64('2021-01-01')+(H0//24+i))[5:]
-print('day | Gate sum of the 100 (M$) | Binance futures sum | spot sum | middle log share | coins with all 24 hours at Binance')
-for i in range(G.shape[1]):
-    g,b=G[top,i],B[top,i];ok=(g>0)&(b>0);print(day(i),f'{g.sum()/1e6:9.0f} {b.sum()/1e6:9.0f} {SQ[top,i].sum()/1e6:9.0f} {np.median(np.log(g[ok]/b[ok])):+.2f}  {int((HR[top,i]==24).sum())}/{int((HR[top,i]>0).sum())}')
-for n in('BTC_USDT','ETH_USDT','SOL_USDT','ONDO_USDT','GALA_USDT','PEPE_USDT'):
-    o=next(o for o in out if o[0]==n);w=lambda a:[round(a[k:k+7].sum()/7e6,1) for k in range(len(a)%7,len(a),7)];print(n,'Gate M$/day by week',w(o[2]),'Binance',w(o[3]))
+
+ls=lambda a,b:np.log(np.maximum(G[:,a:b].mean(1),1)/np.maximum(B[:,a:b].mean(1),1));n=G.shape[1];d4=n-23;pre=ls(d4-16,d4-2);post=ls(d4+1,d4+9);end=ls(n-7,n);names=np.array([o[0] for o in out]);ok=(G[:,d4-16:d4-2].mean(1)>2e5)&(B[:,d4-16:d4-2].mean(1)>1e5);j=(post-pre)[ok];print('첫날',day(d4),'코인',ok.sum(),'비중이 얼마나 뛰었나(로그) 분위',np.round(np.percentile(j,[1,5,10,25,50,75,90,95,99]),2).tolist());h,e=np.histogram(j,np.arange(-2,5.01,.25));print('막대',[(round(float(a),2),int(b)) for a,b in zip(e,h) if b])
+o=np.argsort(-(post-pre)*ok);print('가장 뛴 것',[(names[i],round(float(pre[i]),2),round(float(post[i]),2),round(float(end[i]),2),round(float(G[i,d4-16:d4-2].mean()/1e6),2),round(float(G[i,d4+1:d4+9].mean()/1e6),2)) for i in o[:30]])
+g=np.log(np.maximum(G[:,d4+1:d4+9].mean(1),1)/np.maximum(G[:,d4-16:d4-2].mean(1),1))[ok];b=np.log(np.maximum(B[:,d4+1:d4+9].mean(1),1)/np.maximum(B[:,d4-16:d4-2].mean(1),1))[ok];print('Gate 거래대금 변화(로그) 가운데',round(float(np.median(g)),2),'바이낸스',round(float(np.median(b)),2))
+for lo,hi in((2e5,1e6),(1e6,3e6),(3e6,1e7),(1e7,1e12)):m=ok&(G[:,d4-16:d4-2].mean(1)>=lo)&(G[:,d4-16:d4-2].mean(1)<hi);print(f'하루 {lo/1e6:.1f}~{hi/1e6:.0f}M$ 이던 코인 {m.sum()}개: 비중 변화 가운데 {np.median((post-pre)[m]):+.2f}')
+# the live list: 24 hours of money as Gate itself reports it, against the bars of the last whole day
+import requests
+t={x['contract']:float(x['volume_24h_quote']) for x in requests.get('https://api.gateio.ws/api/v4/futures/usdt/tickers',timeout=30).json()};c=requests.get('https://api.gateio.ws/api/v4/futures/usdt/contracts',timeout=30).json();mu={x['name']:float(x['quanto_multiplier']) for x in c};I=json.load(open(D+'/info.json'));bad=[(k,I[k][2],mu[k]) for k in I if k in mu and abs(np.log(I[k][2]/mu[k]))>.01];print('계약 크기가 지금 목록과 다른 코인',len(bad),bad[:20]);r=[np.log(t[a]/G[i,-1]) for i,a in enumerate(names) if a in t and t[a]>1e5 and G[i,-1]>1e5];print('지금 24시간 거래대금(거래소 값) ÷ 12-26 봉에서 더한 값, 로그 분위',np.round(np.percentile(r,[5,25,50,75,95]),2).tolist(),len(r))
