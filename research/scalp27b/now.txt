@@ -1,1 +1,1 @@
-new n2c D full
+new n2b A full
