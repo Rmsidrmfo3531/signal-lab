@@ -1,2 +1,1 @@
-old n2a
-new n2b A full
+new n2m A full
