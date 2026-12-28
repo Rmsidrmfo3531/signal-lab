@@ -8,7 +8,7 @@ const btcRow={symbol:'BTC-USDT',positionSide:'LONG',positionAmt:'0.1502',avgPric
 
 test('Gate position summary: ROI on the margin of the entry price, as its app (29.46 shown as 31.15 %), not on the stated margin at the mark (31.02 %) nor entry value / leverage (32.5 %)',()=>{
  const [p]=gatePositionRows([btcRow]);
- assert.equal(p.venueMargin,94.98);assert.ok(Math.abs(p.roeMargin-94.98*47530/47723.3)<1e-9);
+ assert.equal(p.venueMargin,94.98);assert.ok(Math.abs(p.roeMargin-.1502*47530*(1/80+.00075))<1e-9);
  // What the app showed for this position half a minute later: +29.46 and 31.15 % (both cut or rounded to two digits).
  assert.ok(29.455/p.roeMargin*100<31.15&&29.47/p.roeMargin*100>31.15);assert.ok(29.47/p.venueMargin*100<31.04);
  const [s]=gateSummaryFigures([p],gateTickerMarks([{contract:'BTC_USDT',mark_price:'47725.9',last:'47723.3'}]));
@@ -27,9 +27,9 @@ test('Gate position summary: a short gains as the mark falls; no fresh mark keep
  assert.equal(p.venueMargin,null);
  const [a]=gateSummaryFigures([p],new Map([['Q-USDT',0.024]]));
  assert.ok(Math.abs(a.unrealized-1000*(0.0242128-0.024))<1e-9);
- assert.ok(Math.abs(a.roePct-a.unrealized/(1000*0.0242128/10)*100)<1e-6);
+ const m=1000*0.0242128*(.1+.00075*1.1);assert.ok(Math.abs(a.roePct-a.unrealized/m*100)<1e-6);
  const [b]=gateSummaryFigures([p],new Map());
- assert.equal(b.unrealized,-0.24);assert.equal(b.mark,0.024451);assert.equal(b.roePct,p.roePct);
+ assert.equal(b.unrealized,-0.24);assert.equal(b.mark,0.024451);assert.ok(Math.abs(b.roePct+.24/m*100)<1e-9);
 });
 
 test('Gate position summary (stacked): shows total margin and scale-in (추매) margin from ladder fills',async()=>{
@@ -83,11 +83,16 @@ test('처진 알트 숏: one list of coin, result and return on the margin, BTC 
  assert.equal(plain(formatWeakSummary(gateSummaryFigures([w('AAAUSDT',null,null,{avg:null}),{...w('BBBUSDT',2,30),unrealized:-3}]))),'📉 처진 알트 숏 2개\n미실현 −$3.00\n🔴 BBB  −$3.00 (−10.0%)\n⚪ AAA  —');
  assert.equal(plain(formatWeakSummary([w('AAAUSDT',null,null)])),'📉 처진 알트 숏 1개\n⚪ AAA  —');
  // Cross margin as Gate.io states it shrinks as a short falls (mark value); the return does not run away with it. A fall of 16 % at ten times.
- const fell=(mark,o={})=>gateSummaryFigures(gatePositionRows([{symbol:'CCC-USDT',positionSide:'SHORT',positionAmt:'100',avgPrice:'2',markPrice:String(mark),unrealizedProfit:String((2-mark)*100),margin:'0',gateInitialMargin:String(100*mark*(.1+.00075)),leverage:10,...o}]));
- assert.match(plain(formatWeakSummary(fell(1.68))),/🟢 CCC  \+\$32\.00 \(\+158\.8%\)/);assert.ok(Math.abs(fell(1.68)[0].roeMargin-fell(1.2)[0].roeMargin)<1e-9);
+ const fell=(mark,o={})=>gateSummaryFigures(gatePositionRows([{symbol:'CCC-USDT',positionSide:'SHORT',positionAmt:'100',avgPrice:'2',markPrice:String(mark),unrealizedProfit:String((2-mark)*100),margin:'0',gateInitialMargin:String(100*mark*(.1+.00075*1.1)),leverage:10,...o}]));
+ assert.match(plain(formatWeakSummary(fell(1.68))),/🟢 CCC  \+\$32\.00 \(\+158\.7%\)/);assert.ok(Math.abs(fell(1.68)[0].roeMargin-fell(1.2)[0].roeMargin)<1e-9);
  // Its price between the read and the send moves the result, not the margin. Isolated: Gate.io's own margin as it is. Without a price in the row: the stated one.
- const [sent]=gateSummaryFigures(fell(1.68),new Map([['CCC-USDT',1.6]]));assert.ok(Math.abs(sent.roePct-40/20.15*100)<1e-9);
+ const [sent]=gateSummaryFigures(fell(1.68),new Map([['CCC-USDT',1.6]]));assert.ok(Math.abs(sent.roePct-40/20.165*100)<1e-9);
  assert.equal(fell(1.68,{margin:'25',gateInitialMargin:'20.15'})[0].roeMargin,20.15);assert.equal(fell(1.68,{margin:'25',gateInitialMargin:'0'})[0].roeMargin,25);assert.equal(fell(1.68,{markPrice:'0',gateInitialMargin:'17'})[0].roeMargin,17);
+ // The exit fee in it: of a short on the price of its bankruptcy (1 + 1 / leverage), of a long on its entry (gate.com help 22156).
+ const at=(side,lev,o={})=>gatePositionRows([{symbol:'CCC-USDT',positionSide:side,positionAmt:'100',avgPrice:'2',markPrice:'2',unrealizedProfit:'0',margin:'0',gateInitialMargin:'0',leverage:lev,...o}])[0].roeMargin;
+ for(const [side,lev,m] of [['SHORT',2,100.225],['SHORT',7,200/7+.15*8/7],['SHORT',10,20.165],['LONG',2,100.15],['LONG',10,20.15]])assert.ok(Math.abs(at(side,lev)-m)<1e-9,side+lev);
+ // Leverage not known, or not the one behind the margin Gate.io states: that margin, moved to the entry price. A little apart (another moment): the formula.
+ assert.equal(at('SHORT',0,{gateInitialMargin:'30',markPrice:'1.5'}),40);assert.equal(at('SHORT',10,{gateInitialMargin:'30',markPrice:'1.5'}),40);assert.ok(Math.abs(at('SHORT',10,{gateInitialMargin:'20.4'})-20.165)<1e-9);
  // What it made since it was turned on, below the open result; a loss of the whole is not hidden by open profits.
  assert.equal(plain(formatWeakSummary([{...w('BBBUSDT',1.9,30),unrealized:10}],{sinceUSD:-12.3456})),'📉 처진 알트 숏 1개\n미실현 +$10.00 (+33.3%)\n켠 뒤 손익 −$12.35 · 정리분·수수료·펀딩 포함\n🟢 BBB  +$10.00 (+33.3%)');
  for(const x of [null,undefined,NaN,'x'])assert.doesNotMatch(plain(formatWeakSummary([w('BBBUSDT',1.9,30)],{sinceUSD:x})),/켠 뒤/);

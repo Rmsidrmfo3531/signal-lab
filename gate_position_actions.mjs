@@ -23,6 +23,19 @@ const fail=(status,error,message)=>({ok:false,status,error,message});
 /** {positionSide} of a hedge-mode position (LONG / SHORT), nothing for a one-way one. */
 const laneOf=p=>p?.positionSide==='LONG'||p?.positionSide==='SHORT'?{positionSide:p.positionSide}:{};
 
+/** The margin the Gate.io app divides the ROI of a cross USDT position by: that of its entry value, value / leverage + the exit fee it keeps
+ * aside (gate.com help 22156 "Order Cost" and 22148: long value x fee, short value x (1 + 1 / leverage) x fee; 0.075 %). Checked on the
+ * app's own screen (2026-12-28, twelve positions at two, seven and ten times): the ROI to 0.02 points. The initial_margin the API states is
+ * the one at the mark price; moved to the entry price it stands in where the leverage is not known, or where the two are further apart than
+ * a price between two reads explains (another fee or leverage than thought). */
+const EXIT_FEE=.00075;
+const appRoeMargin=(p,stated,mark)=>{
+ const moved=stated&&mark&&p.avg?stated*p.avg/mark:stated;
+ if(!p.avg||!p.size||!p.leverage)return moved;
+ const at=p.avg*p.size*(1/p.leverage+EXIT_FEE*(p.direction==='SHORT'?1+1/p.leverage:1));
+ return moved&&Math.abs(at/moved-1)>.02?moved:at;
+};
+
 /** Gate.io adapter rows (BingX form, venue_positions.mjs) -> normalized positions. A cross position whose leverage the
  * venue does not report falls back to the venue's margin, so its ROE can still be worked out. */
 export function gatePositionRows(rows,{markOf=()=>null}={}){
@@ -34,10 +47,10 @@ export function gatePositionRows(rows,{markOf=()=>null}={}){
    if(m){p.initialMargin=m;p.margin=m;p.roePct=p.unrealized!==null?p.unrealized/m*100:null}
   }
   // venueMargin: the position margin as Gate.io states it (initial_margin, else margin). On cross margin (no margin of its own)
-  // it follows the mark price. roeMargin: the same at the entry price, which is what the ROI of its app fits (gateSummaryFigures).
+  // it follows the mark price. roeMargin: what its app divides the ROI by (appRoeMargin; isolated: the stated one).
   // Display only; nothing that trades reads them.
   const stated=pos(r?.gateInitialMargin),own=pos(r?.margin),readMark=pos(r?.markPrice);
-  return {...p,venue:'GATEIO',venueMargin:stated??own,roeMargin:stated&&!own&&readMark&&p.avg?stated*p.avg/readMark:stated??own};
+  return {...p,venue:'GATEIO',venueMargin:stated??own,roeMargin:own?stated??own:appRoeMargin(p,stated,readMark)};
  }).filter(Boolean);
 }
 
@@ -45,10 +58,8 @@ export function gatePositionRows(rows,{markOf=()=>null}={}){
  * price read right now from the public tickers (marks: contract -> mark price; a position row's mark_price can be older
  * than the app's), unrealized = (mark - entry) x size, ROI = unrealized / the position margin. A row without a fresh mark
  * keeps the venue's own figures. Display only: returns new rows, changes nothing that trades.
- * The margin of the ROI is the one at the entry price (Sung 2026-12-28 14:08 KST "gate앱이랑 똑같이 해야지 수익률"): the margin
- * Gate.io states for a cross position follows the mark, so it put a short that had fallen far above the app. The app's own screen
- * of 2026-12-12 (31.15 % on a stated margin that gives 31.02 %, and −0.75 % where it gives −0.76 %) fits the entry price, and so does
- * what Sung read off it on 12-28 for a short of ten times 16 % below its entry: about 160 %, where the stated margin gives 189 %. */
+ * The margin of the ROI is the one at the entry price (appRoeMargin; Sung 2026-12-28 14:08 KST "gate앱이랑 똑같이 해야지 수익률"): the
+ * margin Gate.io states for a cross position follows the mark, so it put a short that had fallen far above the app. */
 export function gateSummaryFigures(rows,marks=new Map()){
  return (Array.isArray(rows)?rows:[]).map(p=>{
   if(!p||typeof p!=='object')return p;
