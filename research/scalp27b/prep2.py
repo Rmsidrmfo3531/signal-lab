@@ -1,5 +1,6 @@
-# python3 prep2.py A|B full|roll|name   the measures of the study, made by its own code (hour.py, feat.py, feat2.py), from the bars of bars2.py
-# A: the coins of the study, B: with all that had been left out. How a coin of Gate finds its Binance twin:
+# python3 prep2.py A|B|D full|roll|name   the measures of the study, made by its own code (hour.py, feat.py, feat2.py), from the bars of bars2.py
+# A: the coins of the study, B: with all that had been left out, D: A, but as if Gate's share of the trade had stayed from 2026-12-04 on what it was in the thirty days before.
+# How a coin of Gate finds its Binance twin:
 #   full  as in the study: the candidate with the best correlation over the whole history up to 2026-11-30, if that is 0.8 or more
 #   roll  the best candidate by the correlation of the last 30 days, known at that hour (72 hours in common at least), if 0.8 or more
 #   name  the same name and, over the last 24 hours, the same price (or a power of ten of it) within 5 %
@@ -45,8 +46,24 @@ def make(a):
         if best is None:best=[w,np.where(np.isfinite(w)[:,None],M,np.nan),m,ok.copy()]
         else:k=w>best[0];best[1][k]=M[k];best[0]=np.maximum(best[0],w);best[3]|=ok
     shutil.rmtree(t);return (g,N,None,None,0) if best is None else (g,N,best[2],best[1].astype(np.float32),int(best[3].sum()))
+def steady(a):
+    # every day from 12-04 on: Gate's money times (its share of 11-04 ~ 12-03) / (its share of that day). Prices stay as they are
+    s,syms=a;D4=51840+72;z=np.load(f'{SRC}/c/{s}.npz');t=z['t'].astype(np.int64);x=z['x'].copy();m=t>=(D4-720)*12
+    if not m.any():return s,None
+    v=np.zeros((NH-D4+720)*12);k=t[m]-(D4-720)*12;ok=k<len(v);v[k[ok]]=x[m][ok,4];c=np.full(len(v),np.nan);c[k[ok]]=x[m][ok,3];G=v.reshape(-1,288).sum(1);h=c[11::12];best=None
+    for y in syms:
+        f=f'{SRC}/sym/{y}.npz'
+        if not os.path.exists(f):continue
+        b=np.load(f)['x'][D4-720:NH].astype(np.float64);u=np.diff(np.log(b[:,0]));w=np.diff(np.log(h));g=np.isfinite(u)&np.isfinite(w);q=np.corrcoef(u[g],w[g])[0,1] if g.sum()>100 else 0
+        if best is None or q>best[0]:best=(q,np.nan_to_num(b[:,1]).reshape(-1,24).sum(1))
+    if best is None or best[0]<.8 or G[:30].mean()<2e4 or best[1][:30].mean()<2e4:return s,None
+    r0=G[:30].sum()/best[1][:30].sum();r=np.where((G>0)&(best[1]>0),G/np.maximum(best[1],1e-9)/r0,1.);r[:30]=1;d=(t-(D4-720)*12)//288;on=(t>=D4*12)&(d<len(r));x[on,4]/=r[d[on]].astype(np.float32);np.savez(f'{W}/c/{s}.npz',t=z['t'],x=x);return s,float(np.exp(np.log(r[30:]).mean()))
 if __name__=='__main__':
-    t0=time.time();which,how=sys.argv[1:3];names=json.load(open(SRC+'/sets.json'))[which];os.makedirs(W+'/c',exist_ok=True)
+    t0=time.time();which,how=sys.argv[1:3];names=json.load(open(SRC+'/sets.json'))['A' if which=='D' else which];os.makedirs(W+'/c',exist_ok=True)
+    if which=='D':
+        cd=json.load(open(SRC+'/sym/cand.json'))
+        with Pool(4) as p:q=[r for r in p.imap_unordered(steady,[(s,cd[s]) for s in names if s in cd],chunksize=4) if r[1]]
+        z=np.array([r[1] for r in q]);print('coins whose money was put back',len(q),'how many times too much it had been, quantiles 5 25 50 75 95 %',np.round(np.percentile(z,[5,25,50,75,95]),2).tolist(),'over 3',int((z>3).sum()),flush=True)
     for s in names:
         if not os.path.exists(f'{W}/c/{s}.npz'):os.symlink(f'{SRC}/c/{s}.npz',f'{W}/c/{s}.npz')
     if not os.path.exists(W+'/f'):os.symlink(SRC+'/f',W+'/f')
