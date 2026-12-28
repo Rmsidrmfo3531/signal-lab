@@ -8,7 +8,7 @@ const names=['Node 22.x / ubuntu-latest','Node 24.x / ubuntu-latest','Node 22.x 
 const sha40=/^[a-f0-9]{40}$/i,hex=(algo,b)=>createHash(algo).update(b).digest('hex');
 // Sanity ceilings for one release, not a security boundary. The repository already
 // ships more than the former 180-file ceiling, which made every update fail here.
-export const MAX_UPDATE_FILES=600,MAX_UPDATE_TOTAL_BYTES=20000000;
+export const MAX_UPDATE_FILES=700,MAX_UPDATE_TOTAL_BYTES=20000000;
 const base=root=>path.join(root,'.updates');
 export const readAutoStatus=root=>{try{return JSON.parse(fs.readFileSync(path.join(base(root),'auto-status.json'),'utf8'))}catch{return {enabled:false}}};
 export function writeAutoStatus(root,state){fs.mkdirSync(base(root),{recursive:true});const to=path.join(base(root),'auto-status.json'),temp=to+'.tmp';fs.writeFileSync(temp,JSON.stringify(state,null,2));fs.renameSync(temp,to)}
