@@ -198,10 +198,12 @@ export class GateRankFeed{
   if(best.name===F?.name&&F.first+F.count===hour)return;
   const rows=new Float32Array(FC*RANK_KEEP),got=await this.#flowRows(best.name,from,hour,until);rows.set(got);e.flow={name:best.name,first:from,count:hour-from,rows};this.#note(e.name,e.flow,hour);
  }
- /** Binance's figures as they were read, the last 400 of them, to be held against its archive a day later. */
- #note(gate,F,hour){const i=(hour-1-F.first)*FC;this.seen.push([F.name,rankTime(hour-1),...Array.from(F.rows.subarray(i,i+FC),v=>fin(v)?+v.toPrecision(7):null)]);if(this.seen.length>400)this.seen.splice(0,this.seen.length-400)}
+ /** Binance's figures as they were read, those of the newest round, to be held against its archive a day later. */
+ #note(gate,F,hour){const i=(hour-1-F.first)*FC;this.seen.push([F.name,rankTime(hour-1),...Array.from(F.rows.subarray(i,i+FC),v=>fin(v)?+v.toPrecision(7):null)]);if(this.seen.length>RANK_UNIVERSE.seats)this.seen.splice(0,this.seen.length-RANK_UNIVERSE.seats)}
 
  // ---- One look --------------------------------------------------------------------------------------------------------
+ /** The scalp's own scan of the same candles goes first: a minute at most each time, and not past `end`. */
+ async #way(end){const stop=Math.min(end,this.now()+60_000);while(this.busy()&&this.now()<stop)await this.sleep(2000)}
  async #try(fn,until){for(let i=0;;i++){try{return await fn()}catch(e){if(i>=(until===Infinity?4:8)||this.now()+1500>until)throw e;await this.sleep(Math.min(15_000,1500*(i+1)))}}}
  /**
   * Everything about the full hour `hour`, read by `until` (ms): {hour, seats: [{name, symbol, seat, turnover, price, flow, none, ageHours, grew, share, twin, unread}], unread, ms}. grew: its trade of seven
@@ -209,8 +211,7 @@ export class GateRankFeed{
   * its thirty days, so an empty store takes a quarter of an hour. Throws when too much is missing.
   */
  async look(hour,until=Infinity){
-  // The scalp's own scan of the same candles goes first, for a minute at most.
-  const t0=this.now();for(let i=0;i<30&&this.busy();i++)await this.sleep(2000);
+  const t0=this.now(),way=until===Infinity?Infinity:t0+90_000;await this.#way(way);
   const raw=await this.#try(()=>this.read('/contracts',{}),until),tick=await this.#try(()=>this.read('/tickers',{}),until);if(!Array.isArray(raw)||!Array.isArray(tick))throw Error('RANK_CONTRACTS_SCHEMA');
   const list=raw.filter(isCoin),by=new Map(list.map(c=>[c.name,c])),day=new Map(tick.map(t=>[t.contract,Number(t.volume_24h_quote)]));if(list.length<100||!by.has(BTC))throw Error('RANK_CONTRACTS_SHORT');
   this.contracts=by;for(const n of [...this.coins.keys()])if(!by.has(n))this.coins.delete(n);
@@ -221,14 +222,14 @@ export class GateRankFeed{
   const ask=list.filter(c=>c.name===BTC||day.get(c.name)>=RANK_READ.dayUSD||this.coins.get(c.name)?.turnover>=RANK_READ.keepUSD||week.has(c.name));
   // The newest hour of coins that were kept comes first, a coin's thirty days after that.
   ask.sort((a,b)=>Number(this.coins.has(b.name))-Number(this.coins.has(a.name))||(day.get(b.name)||0)-(day.get(a.name)||0));
-  await eachOf(ask,RANK_READ.parallelGate,async c=>{try{const e=await this.#try(()=>this.#price(c,hour),until);e.turnover=rankTurnover(e.coin,hour,{...RANK_UNIVERSE,minTurnover:0})}catch(err){miss(c.name,'price:'+code(err))}});
+  await eachOf(ask,RANK_READ.parallelGate,async c=>{await this.#way(way);try{const e=await this.#try(()=>this.#price(c,hour),until);e.turnover=rankTurnover(e.coin,hour,{...RANK_UNIVERSE,minTurnover:0})}catch(err){miss(c.name,'price:'+code(err))}});
   for(const [n,e] of this.coins)if(n!==BTC&&(e.turnover??0)<RANK_READ.dropUSD&&!(day.get(n)>=RANK_READ.dayUSD))this.coins.delete(n);
   const seats=[];for(const c of ask){const e=this.coins.get(c.name);if(!e||rankNext(e.coin)!==hour)continue;const v=rankTurnover(e.coin,hour);if(v!==null)seats.push([v,e,c])}
   // Alike in turnover: by name, as in the study.
   seats.sort((a,b)=>b[0]-a[0]||(a[1].name<b[1].name?-1:1));seats.length=Math.min(seats.length,RANK_UNIVERSE.seats);
   // A coin that could not be read and had a seat before leaves its place to the next one: how many of those there are is part of what is missing.
   const lost=[...fail.keys()].filter(n=>(this.coins.get(n)?.turnover??day.get(n)??0)>=RANK_UNIVERSE.minTurnover).length;
-  await Promise.all([eachOf(seats,2,async([,e,c])=>{try{await this.#try(()=>this.#funding(e,c,hour),until)}catch(err){miss(e.name,'funding:'+code(err))}}),
+  await Promise.all([eachOf(seats,2,async([,e,c])=>{await this.#way(way);try{await this.#try(()=>this.#funding(e,c,hour),until)}catch(err){miss(e.name,'funding:'+code(err))}}),
    eachOf(seats,RANK_READ.parallelBinance,async([,e])=>{try{await this.#flow(e,hour,until)}catch(err){miss(e.name,'binance:'+code(err))}})]);
   const btcAt=this.coins.get(BTC);if(!btcAt||rankNext(btcAt.coin)!==hour)throw Error('RANK_BTC_MISSING');
   const btc=rankBtc(btcAt.coin,hour),out=[];

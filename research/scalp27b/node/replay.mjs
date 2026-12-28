@@ -16,10 +16,11 @@ const feed={coins:new Map(),ready:()=>true,contract:n=>({name:n,quanto_multiplie
  async bars(c,from,to){const m=new Map(),x=live.get(c.name);for(let s=Math.round((from-E)/B);s<Math.round((to-E)/B);s++){const b=bar(x,s);if(b)m.set(s,b)}return m},
  async fundingSince(n){return [...live.get(n).funding].filter(([h])=>rankTime(h)<=clock).map(([h,rate])=>({t:rankTime(h),rate}))}};
 const P=new GateRankPaper({feed,model:JSON.parse(fs.readFileSync(D+'/gate_rank_check.json','utf8')),now:()=>clock,log:(...a)=>console.log(...a)});
-for(clock=rankTime(M.rounds[0])+9000;clock<rankTime(M.nh);clock+=B)await P.tick();
-const s=P.status({recent:1e6}),why={RANK:'R',GONE:'U',STOP:'S',TP:'P'};console.log('ledger rounds',s.totals,s.error);
+// The ledger keeps only its newest trades in full: they are taken down as they are.
+const all=new Map();for(clock=rankTime(M.rounds[0])+9000;clock<rankTime(M.nh);clock+=B){await P.tick();for(const t of P.state.trades)if(t.status==='CLOSED'&&t.entryAt!==undefined)all.set(t.id,{...t})}
+const s=P.status(),why={RANK:'R',GONE:'U',STOP:'S',TP:'P'};console.log('ledger rounds',s.totals,s.error);
 for(const b of s.books){
- const mine=new Map(b.closed.map(t=>[`${t.name}|${t.dir}|${Math.floor((t.entryAt-E)/B)}`,t])),theirs=new Map(sim[b.key].map(t=>[`${t[0]}|${t[1]}|${t[2]}`,t]));let same=0,late=0,px=0,fd=0,sum=0,sumT=0;const odd=[];
+ const mine=new Map([...all.values()].filter(t=>t.book===b.key).map(t=>[`${t.name}|${t.dir}|${Math.floor((t.entryAt-E)/B)}`,t])),theirs=new Map(sim[b.key].map(t=>[`${t[0]}|${t[1]}|${t[2]}`,t]));let same=0,late=0,px=0,fd=0,sum=0,sumT=0;const odd=[];
  for(const [k,t] of theirs){const m=mine.get(k);if(!m){odd.push('빠짐 '+t.slice(0,5).join(' '));continue}
   const x=t[4]==='S'||t[4]==='P'?Math.round((m.exitAt-E)/B)-1:Math.floor((m.exitAt-E)/B);if(why[m.reason]!==t[4]||x!==t[3]){late++;odd.push(`다름 ${t.slice(0,5).join(' ')} ↔ ${x} ${m.reason}`);continue}
   same++;const a=m.dir*(m.exit/m.entry-1),c=t[1]*(t[6]/t[5]-1);px=Math.max(px,m.reason==='STOP'?0:Math.abs(a-c));fd=Math.max(fd,Math.abs(m.funding/m.usd-t[7]));sum+=a;sumT+=c}
