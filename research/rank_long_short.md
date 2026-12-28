@@ -2,7 +2,7 @@
 
 **가상 장부입니다. 실제 주문을 내는 길이 없습니다.** 계산 `gate_rank.mjs`, 시세 `gate_rank_feed.mjs`, 장부 `gate_rank_paper.mjs`(`gate-rank-paper.json`), 모형 `models/gate_rank_4h.json`, 화면 `#gaterank`, 보고서 `gateRank`. 끄기 `GATE_RANK=off`. 실계좌에 넣으려면 새 승인이 필요합니다.
 
-바탕: Sung 2026-12-27 "단타에 대한 모든 조건을 연구하고 개선할 방법을 찾아서 수익을 극대화하고 손실을 최소화할 수 있는 최고의 매매법을 찾아줘"의 연구(`research/scalp-best-1227` 가지의 `research/scalp27`, `scalp27b`)와, 그 결과를 독립 검토한 Neon의 제안(2026-12-28)입니다.
+바탕: Sung 2026-12-27 "단타에 대한 모든 조건을 연구하고 개선할 방법을 찾아서 수익을 극대화하고 손실을 최소화할 수 있는 최고의 매매법을 찾아줘"의 연구(`research/scalp-best-1227` 가지의 `research/scalp27`, `scalp27b`)와, 그 결과를 독립 검토한 Neon의 제안(2026-12-28)입니다. 서버에 가상 장부로 올리는 것은 Sung이 2026-12-29에 승인했습니다("올려 주세요"). 승인한 것은 가상 장부뿐입니다.
 
 ## 무엇인가
 
