@@ -15,9 +15,10 @@ def api(p,**a):
 def one(s):
     o=[]
     for a in range(DEC,END,1500*300):
-        r=api('candlesticks',contract=s,interval='5m',**{'from':a,'to':min(a+1499*300,END-300)})
+        # the last bar of an answer is cut off at the moment `to` (it comes back flat and without trade): one bar more is asked for and dropped
+        z=min(a+1500*300,END);r=api('candlesticks',contract=s,interval='5m',**{'from':a,'to':z})
         if r is None:return s,None
-        o+=r
+        o+=[q for q in r if int(q['t'])<z]
     if not o:return s,np.zeros((0,6))
     x=np.array([[float(q['t']),float(q['v']),float(q['c']),float(q['h']),float(q['l']),float(q['o'])] for q in o]);x=x[(x[:,0]>=DEC)&(x[:,0]<END)&(x[:,2:6]>0).all(1)];_,i=np.unique(x[:,0],return_index=True);return s,x[i]
 if __name__=='__main__':
