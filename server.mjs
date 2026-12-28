@@ -127,6 +127,7 @@ import {prepareData,readStore,atomicWriteStore,backupStore,acquireDataLock,recor
 // Resolve optional research code before starting any timers. A missing study
 // bundle can disable this observer but cannot prevent the account server boot.
 const reversalModule=await import('./gate_reversal_paper.mjs').catch(()=>null);
+const uptrendModule=await import('./gate_uptrend.mjs').catch(()=>null);
 const __dirname=path.dirname(fileURLToPath(import.meta.url));
 // A background job that fails is written down and does not end the server, and the real account's runners with it.
 const faults=new FaultGuard().install();
@@ -2000,6 +2001,19 @@ if(process.env.GATE_DEEP!=='off')try{
  setTimeout(tick,50_000).unref?.();setInterval(tick,30_000).unref?.();
 }catch(e){gateDeepError='INIT';console.warn('[GATE_DEEP] init',e?.message)}
 const gateDeepSnapshot=recent=>{try{return {ok:Boolean(gateDeepPaper),error:gateDeepError,paper:gateDeepPaper?.status({recent})??null}}catch(e){console.warn('[GATE_DEEP] status',e?.message);return {ok:false,error:'STATUS',paper:null}}};
+// 상승장 단타 (Sung 2026-12-29 "가상 기록 시작"; rules gate_uptrend.mjs, research/uptrend_scalp.md): a paper ledger of the scalp's signals while BTC's 4H trend is up.
+// It reads the scan's log and public prices through its own spaced queue: no key, no order client, and nothing of the real account or of the other ledgers reads
+// it. What goes wrong here stays here. Off: GATE_UPTREND=off.
+let gateUptrendPaper=null,gateUptrendError=uptrendModule?null:'MODULE_FAILED';
+if(uptrendModule&&process.env.GATE_UPTREND!=='off')try{
+ gateUptrendPaper=new uptrendModule.GateUptrendPaper({directory:storage.dir,log:(...a)=>console.warn(...a),onChange:()=>{reportsDirty=true},notify:text=>sendTradeTelegram(text),
+  signals:()=>eligibleGateSignals(paperRecords(150),{from:Date.now()-300000,to:Date.now(),alsoReasons:GATE_PAPER_ACCOUNT_REASONS}),
+  closed:(symbol,n,at)=>gateKlineStream?.cache.peekClosed(symbol,'5m',n,at)??null,
+  market:gateDeepMarket(new GateMarketData({minIntervalMs:150,maxInFlight:2,timeoutMs:6000,bookCacheMs:0}))});
+ const tick=()=>{if(!shuttingDown&&!updateJob?.active)gateUptrendPaper.tick().catch(e=>console.warn('[GATE_UPTREND] tick',e?.message))};
+ setTimeout(()=>{tick();setInterval(tick,2000).unref?.()},40_000).unref?.();
+}catch(e){gateUptrendError=e?.message==='UP_RULES_CHANGED'?'RULES_CHANGED':'INIT';console.warn('[GATE_UPTREND] init',e?.message)}
+const gateUptrendSnapshot=recent=>{try{return {ok:Boolean(gateUptrendPaper),error:gateUptrendError,paper:gateUptrendPaper?.status({recent})??null}}catch(e){console.warn('[GATE_UPTREND] status',e?.message);return {ok:false,error:'STATUS',paper:null}}};
 // 점수 단타 (Sung 2026-12-26 "단타는 무조건 켠다는 생각으로 다시 연구해봐 …"; rules gate_score.mjs, research/score_scalp.md): a paper ledger of a scalp that is chosen by
 // one score made of 59 figures, entered at what the real order book gives. Public reads through its own spaced queue (Gate.io) and the shared budget (Binance):
 // no key, no order client, and nothing of the real account reads it. Off: GATE_SCORE=off.
@@ -2212,6 +2226,7 @@ async function uploadReport(force=false){
   report.gateWeak=gateWeakSnapshot(300);
   report.gateListing=gateListingSnapshot(300);
   report.gateDeep=gateDeepSnapshot(300);
+  report.gateUptrend=gateUptrendSnapshot(100);
   report.gateScore=gateScoreSnapshot(300);
   report.gateCrowd=gateCrowdSnapshot(100);
   try{const f=btcFollowSnapshot();report.btcFollowPaper=f.ok?{...f,recent:f.recent.slice(0,50)}:f}catch(e){console.warn('[REPORTS] btcFollowPaper',e.message)}
@@ -3478,6 +3493,7 @@ const server=http.createServer(async(req,res)=>{
   if(pathname==='/api/gate/weak'&&req.method==='GET')return response(res,200,gateWeakSnapshot(100));
   if(pathname==='/api/gate/listing'&&req.method==='GET')return response(res,200,gateListingSnapshot(60));
   if(pathname==='/api/gate/deep'&&req.method==='GET')return response(res,200,gateDeepSnapshot(60));
+  if(pathname==='/api/gate/uptrend'&&req.method==='GET')return response(res,200,gateUptrendSnapshot(60));
   if(pathname==='/api/gate/score'&&req.method==='GET')return response(res,200,gateScoreSnapshot(60));
   if(pathname==='/api/gate/crowd'&&req.method==='GET')return response(res,200,gateCrowdSnapshot(60));
   if(['/api/gate/weak/arm','/api/gate/weak/disarm','/api/gate/weak/flatten'].includes(pathname)&&req.method==='POST'){
