@@ -899,7 +899,7 @@ export class GateWeakLive{
   this.kept=[];
   // One the venue refuses to close now is finished later (tick); only an order without an answer holds the rest back.
   try{await each(out,l=>this.#finish(l,'RANK'))}catch(e){if(s.sent.length||!refused(e)&&!e?.httpStatus)bad=e}
-  const sold=out.length-s.lanes.filter(l=>out.includes(l)).length;
+  const gone=out.filter(l=>!s.lanes.includes(l)),sold=gone.length;
   // Their stops go first: filling the seats takes a minute or two, and a stop left standing would buy back anybody's short there.
   if(s.orphans.length)try{await this.#sweepStops()}catch{}
   if(s.armed&&!s.flatten&&!bad)try{await this.#fill(bar,plan,contracts,skipped,taken)}catch(e){bad=e}
@@ -908,7 +908,7 @@ export class GateWeakLive{
   if(!bad){s.check=bar;s.resting=false}
   if(!bad||taken.length||sold)this.#event('LOOKED',{bar,taken:taken.length,out:sold,held:s.lanes.length});
   this.#save();
-  if(taken.length||sold||!bad&&s.armed)this.#say(`점검${bad?' (도중에 멈춤, 다시 시도합니다)':''} · 새 숏 ${taken.length}개${taken.length?` (${taken.map(coinKo).join(', ')})`:''} · 정리 ${sold}개${sold?` ${usd(r4(s.realizedSinceArm-before))}`:''} · 보유 ${s.lanes.length}개 · 켠 뒤 ${usd(r4(s.realizedSinceArm+this.#openNet()-(s.openAtArm||0)))}${kept.length?` · Gate가 배율을 바꾸지 않아 있던 배율로 잡음: ${kept.map(x=>`${coinKo(x.symbol)} ${x.leverage}배`).join(', ')}`:''}`);
+  if(taken.length||sold||!bad&&s.armed)this.#say(`점검${bad?' (도중에 멈춤, 다시 시도합니다)':''} · 새 숏 ${taken.length}개${taken.length?` (${taken.map(coinKo).join(', ')})`:''} · 정리 ${sold}개${sold?` (${gone.map(l=>coinKo(l.symbol)).join(', ')}) ${usd(r4(s.realizedSinceArm-before))}`:''} · 보유 ${s.lanes.length}개 · 켠 뒤 ${usd(r4(s.realizedSinceArm+this.#openNet()-(s.openAtArm||0)))}${kept.length?` · Gate가 배율을 바꾸지 않아 있던 배율로 잡음: ${kept.map(x=>`${coinKo(x.symbol)} ${x.leverage}배`).join(', ')}`:''}`);
   if(bad)throw bad;
  }
  async #fill(bar,plan,contracts,skipped,taken){
@@ -1071,12 +1071,20 @@ export class GateWeakLive{
   if(bad)throw bad;
  }
  /** Open result of everything it holds, fees and funding so far in it. */
- #openNet(){
+ #openNet(markOf=c=>this.marks.get(c)?.mark){
   const s=this.state;let v=0;
-  for(const l of s.lanes)if(l.qty>0){const e=l.cost/l.qty,m=this.marks.get(l.contract)?.mark??e,left=this.#left(l);v+=(e-m)*left*l.mult-l.feeIn-l.feeOut+(l.funding||0)+(l.out>0?(e-l.proceeds/l.out)*l.out*l.mult:0)}
-  const h=s.hedge;if(h?.qty>0)v+=((this.marks.get(h.contract)?.mark??h.avg)-h.avg)*h.qty*h.mult-h.fees+h.funding;
+  for(const l of s.lanes)if(l.qty>0){const e=l.cost/l.qty,m=markOf(l.contract)??e,left=this.#left(l);v+=(e-m)*left*l.mult-l.feeIn-l.feeOut+(l.funding||0)+(l.out>0?(e-l.proceeds/l.out)*l.out*l.mult:0)}
+  const h=s.hedge;if(h?.qty>0)v+=((markOf(h.contract)??h.avg)-h.avg)*h.qty*h.mult-h.fees+h.funding;
   return v;
  }
+ /** What it made since it was turned on (closed trades, open result, fees, funding), as on its page, at the prices of a message: priceOf(symbol),
+  * its own last one where that has none. null when it was never on. Reads only. */
+ sinceArm(priceOf=()=>null){
+  const s=this.state;
+  return s.armedAt?r4(s.realizedSinceArm+this.#openNet(c=>pos(priceOf(c.replace('_','')))??this.marks.get(c)?.mark)-(s.openAtArm||0)):null;
+ }
+ /** What it did to the account on a KST day so far (realized, fees, funding). */
+ dayUSD(at=this.now()){return this.state.days[kstDay(at)]??null}
  #limit(){return (this.state.baseUSD??0)*this.state.scale*WEAK_STOP_PCT/100}
  #lossLimit(){
   const s=this.state,limit=this.#limit(),net=s.realizedSinceArm+this.#openNet()-(s.openAtArm||0),was=s.armed;

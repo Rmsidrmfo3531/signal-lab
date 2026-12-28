@@ -723,8 +723,8 @@ test('screens: the switch, what it holds and closed, and what is asked before it
 
 test('Telegram: a short message of its own every minute, and a day of its own in the midnight report',async()=>{
  const {AccountAlerts,formatWeakSummary,formatGateDailyReport,kstDay}=await import('../account_alerts.mjs');const {gateSummaryFigures}=await import('../gate_position_actions.mjs');
- const own=[...top10.map(c=>({symbol:c+'USDT',direction:'SHORT',origin:'weak',unrealized:1,venueMargin:50})),{symbol:'BTCUSDT',direction:'LONG',origin:'weak',unrealized:-4,venueMargin:50}];
- const rows=gateSummaryFigures(own),text=formatWeakSummary(rows),lines=text.split('\n');assert.equal(lines.length,12);assert.match(lines[0],/처진 알트 숏 10개 \+ BTC 롱<\/b> · <b>\+\$6\.00<\/b> \(\+1\.1%\)$/);for(const c of top10)assert.ok(lines.includes(`🟢 <b>${c}</b>  <b>+$1.00</b> (+2.0%)`),c);assert.equal(lines[1],'🔴 <b>BTC</b>  <b>−$4.00</b> (−8.0%)');
+ const own=[...top10.map(c=>({symbol:c+'USDT',direction:'SHORT',origin:'weak',unrealized:1,avg:2,size:50,venueMargin:50})),{symbol:'BTCUSDT',direction:'LONG',origin:'weak',unrealized:-4,avg:50000,size:.02,venueMargin:50}];
+ const rows=gateSummaryFigures(own),text=formatWeakSummary(rows),lines=text.split('\n');assert.equal(lines.length,13);assert.match(lines[0],/처진 알트 숏 10개 \+ BTC 롱<\/b>$/);assert.equal(lines[1],'미실현 <b>+$6.00</b> (+0.3%) · %는 진입가 대비');for(const c of top10)assert.ok(lines.includes(`🟢 <b>${c}</b>  <b>+$1.00</b> (+1.0%)`),c);assert.equal(lines[2],'🔴 <b>BTC</b>  <b>−$4.00</b> (−0.4%)');
  // On its own every minute, with or without anything held by hand; the two do not count as each other's message of the minute.
  const sent=[],a=new AccountAlerts({directory:tmp(),sendText:async t=>sent.push(t),sendSummaryText:async t=>sent.push(t)}),mine={symbol:'ETHUSDT',direction:'LONG',origin:'manual',unrealized:2,avg:1,mark:1,size:1};
  a.store.positionSummaryAlerts=true;a.store.positionSummaryIntervalMin=1;
@@ -1097,4 +1097,13 @@ test('when everything has been closed at once its stops are gone as well, not a 
 test('Gate: finished price orders are read to the end',async()=>{
  const asked=[],g=new GateTradeClient({apiKey:'k'.repeat(12),secret:'s'.repeat(12),mode:'LIVE',fetcher:async url=>{const u=new URL(url),o=Number(u.searchParams.get('offset')||0);asked.push(o);assert.equal(u.searchParams.get('status'),'finished');return new Response(JSON.stringify(Array.from({length:o<200?100:7},(_,i)=>({id:o+i}))),{status:200})}});
  assert.equal((await g.finishedTriggers('A_USDT')).length,207);assert.deepEqual(asked,[0,100,200]);
+});
+
+test('the message of the daily look names the coins it closed, not only how many (Sung 2026-12-28 "포지션에 대한 정확한 정보가 오지 않는 것 같아")',async()=>{
+ const v=venue(),x=runner(v,{btc:false});await x.r.arm({scale:.25,confirm:'GATE_WEAK_ARM'});assert.equal(await go(x,T0+L),true,x.r.lastError);
+ assert.match(x.said.at(-1),/점검 · 새 숏 10개 \([^)]*\) · 정리 0개 · 보유 10개/,'none closed: nothing named');
+ const c=top10[0],d=top10[1];v.drop.set(c,0);v.drop.set(d,0);await go(x,T0+DAY+L);
+ const told=x.said.at(-1),names=/ · 정리 2개 \(([^)]*)\) [+−]\$\d/.exec(told);assert.ok(names,told);assert.deepEqual(names[1].split(', ').sort(),[c,d].sort());
+ assert.deepEqual(x.r.status().closed.filter(t=>t.reason==='RANK').map(t=>t.symbol).sort(),[c+'USDT',d+'USDT'].sort());
+ assert.equal(x.r.sinceArm(),x.r.status().sinceArmUSD);
 });
