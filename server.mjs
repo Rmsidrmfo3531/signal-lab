@@ -817,7 +817,8 @@ function haltAllTrading(reason='MANUAL'){
   const v=await gateSummaryJob.prepare();
   if(!v)return null;
   const daily=gateDailyPnl?.status();
-  return {positions:gateSummaryAt(v),dailyByDay:daily?.byDay??null,dailySettling:daily?.settling===true};
+  const positions=gateSummaryShown(gateSummaryAt(v));
+  return {positions,dailyByDay:daily?.byDay??null,dailySettling:daily?.settling===true,weakSinceUSD:weakFigures(positions,Date.now()).since};
  };
  accountAlerts=new AccountAlerts({
   directory:storage.dir,
@@ -874,6 +875,14 @@ function haltAllTrading(reason='MANUAL'){
    const w=gateWeakLive.status();return splitWeakShare(rows,[...w.positions,w.hedge]);
   }catch(e){console.warn('[ALERTS] gate summary share',e?.message);return rows}
  };
+ // 처진 알트 숏 (Sung 2026-12-28 "포지션에 대한 정확한 정보가 오지 않는 것 같아"): since, its result since it was turned on, at the prices of the
+ // message itself; day, its part of 오늘 실현.
+ const weakFigures=(positions,at)=>{
+  try{
+   const marks=new Map(positions.filter(p=>p?.origin==='weak').map(p=>[p.symbol,p.mark]));
+   return {since:gateWeakLive?.sinceArm(s=>marks.get(s))??null,day:gateWeakLive?.dayUSD(at)??null};
+  }catch(e){console.warn('[ALERTS] gate weak figures',e?.message);return {since:null,day:null}}
+ };
  const gateSummaryJob={
   // Figures as the Gate.io app shows them (user 2026-12-12 "서로 안맞는데 너무?"): ROI on the margin Gate.io states
   // (gateSummaryFigures), unrealized profit from the mark price at the moment of the send (gateSummaryAt).
@@ -895,10 +904,10 @@ function haltAllTrading(reason='MANUAL'){
     const daily=gateDailyPnl?.status();
     // 처진 알트 숏 (and its BTC long) in a message of its own right after, also when nothing else is held (Sung 2026-12-25 17:56 KST).
     // Both are handed over at once, so a slow send of the first does not hold up the second.
-    const shown=gateSummaryShown(positions),weak=shown.filter(p=>p?.origin==='weak');
+    const shown=gateSummaryShown(positions),weak=shown.filter(p=>p?.origin==='weak'),figures=weakFigures(weak,at);
     const sends=await Promise.allSettled([
-     accountAlerts.checkPositionSummary({positions:shown.filter(p=>p?.origin!=='weak'),dailyByDay:daily?.byDay??null,dailySettling:daily?.settling===true,now:at,venue:'GATEIO',layout:'stacked'}),
-     accountAlerts.checkPositionSummary({positions:weak,now:at,venue:'GATEIO_WEAK',layout:'weak'}),
+     accountAlerts.checkPositionSummary({positions:shown.filter(p=>p?.origin!=='weak'),dailyByDay:daily?.byDay??null,dailySettling:daily?.settling===true,now:at,venue:'GATEIO',layout:'stacked',weakDayUSD:figures.day}),
+     accountAlerts.checkPositionSummary({positions:weak,now:at,venue:'GATEIO_WEAK',layout:'weak',sinceUSD:figures.since}),
     ]);
     for(const r of sends)if(r.status==='rejected')console.warn('[ALERTS] gate summary',r.reason?.message);
    }catch(e){console.warn('[ALERTS] gate summary',e.message)}

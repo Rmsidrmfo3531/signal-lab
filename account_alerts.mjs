@@ -238,9 +238,9 @@ export function formatPositionsTable(positions=[],now=Date.now()){
 // dailySettling (daily_pnl.mjs status().settling): a close was just seen and the exchange income has not moved yet, so
 // today's figure may not include it (user 2026-12-08). The figure itself is never estimated.
 export const DAILY_SETTLING_NOTE=' (방금 청산분 정산 대기)';
-export function formatPositionsSummary(positions=[],{dailyPnlUSD=null,dailySettling=false,title=null,layout=null,show=Infinity,now=Date.now()}={}){
+export function formatPositionsSummary(positions=[],{dailyPnlUSD=null,dailySettling=false,title=null,layout=null,show=Infinity,weakDayUSD=null,now=Date.now()}={}){
  const list=Array.isArray(positions)?positions:[];
- if(layout==='stacked')return formatPositionsSummaryStacked(list,{dailyPnlUSD,dailySettling,title,show,now});
+ if(layout==='stacked')return formatPositionsSummaryStacked(list,{dailyPnlUSD,dailySettling,title,show,weakDayUSD,now});
  const dayVal=dailyPnlUSD!=null&&String(dailyPnlUSD).trim()!==''&&Number.isFinite(Number(dailyPnlUSD))?Number(dailyPnlUSD):null;
  const fmtSigned=v=>`${v>=0?'+':'−'}$${Math.abs(v).toFixed(2)}`;
  const note=dailySettling===true?DAILY_SETTLING_NOTE:'';
@@ -263,14 +263,16 @@ export function formatPositionsSummary(positions=[],{dailyPnlUSD=null,dailySettl
  return lines.join('\n');
 }
 
-function formatPositionsSummaryStacked(list,{dailyPnlUSD=null,dailySettling=false,title=null,show=Infinity,now=Date.now()}={}){
+function formatPositionsSummaryStacked(list,{dailyPnlUSD=null,dailySettling=false,title=null,show=Infinity,weakDayUSD=null,now=Date.now()}={}){
  const dayVal=dailyPnlUSD!=null&&String(dailyPnlUSD).trim()!==''&&Number.isFinite(Number(dailyPnlUSD))?Number(dailyPnlUSD):null;
  const fmtSigned=v=>`${v>=0?'+':'−'}$${Math.abs(v).toFixed(2)}`;
  const note=dailySettling===true?DAILY_SETTLING_NOTE:'';
+ // 오늘 실현 is of the whole account. The positions of 처진 알트 숏 are in a message of their own, so its part of the figure is named.
+ const weakDay=Number(weakDayUSD),ofWeak=weakDayUSD!=null&&Number.isFinite(weakDay)&&Math.abs(weakDay)>=.005?` (처진 알트 숏 ${fmtSigned(weakDay)} 포함)`:'';
  const who=title?`${escHtml(title)} `:'';
  if(!list.length){
   return dayVal!=null
-   ?`💼 <b>${who}포지션 없음</b>\n오늘 실현 <b>${fmtSigned(dayVal)}</b>${note}`
+   ?`💼 <b>${who}포지션 없음</b>\n오늘 실현 <b>${fmtSigned(dayVal)}</b>${ofWeak}${note}`
    :`💼 <b>${who}포지션 없음</b>`;
  }
  const sorted=[...list].sort((a,b)=>(Number(b?.unrealized)||0)-(Number(a?.unrealized)||0));
@@ -284,7 +286,7 @@ function formatPositionsSummaryStacked(list,{dailyPnlUSD=null,dailySettling=fals
  const nets=sorted.filter(p=>p?.origin==='net');
  if(hasTotal)lines.push(`미실현 <b>${fmtSigned(totalVal)}</b>`);
  if(dayVal!=null){
-  lines.push(`오늘 실현 <b>${fmtSigned(dayVal)}</b>${note}`);
+  lines.push(`오늘 실현 <b>${fmtSigned(dayVal)}</b>${ofWeak}${note}`);
   if(hasTotal)lines.push(`오늘 합계 <b>${fmtSigned(dayVal+totalVal)}</b>`);
  }
  const margins=sorted.map(posMarginOf).filter(v=>v!=null);
@@ -310,16 +312,24 @@ function formatPositionsSummaryStacked(list,{dailyPnlUSD=null,dailySettling=fals
  * 수동포지션과 별개로 알림이 오는데 대신 더 간략하게 보여줘 종목과 수익률만, 어차피 알트는 모두 숏이니까" and "증거금으로 분리하지 말고 그냥 처진
  * 알트숏으로 통합해줘"; 18:21 "이렇게 오지 말고 −$10.08 (−5.1%) 이런식으로"): one list, coin with its result and return on its margin (as in the
  * other summary), best return first, but its BTC on top (18:22 "btc 롱도 롱 글자를 지우고 맨위로 정렬하게": the head says it is a long);
- * the total in the same form. */
-export function formatWeakSummary(weaks=[]){
- const rows=(Array.isArray(weaks)?weaks:[]).map(p=>({p,r:positionRowParts(p)})),pct=x=>{const n=Number.parseFloat(x.r.roe);return Number.isNaN(n)?-1e9:n};
- const shorts=rows.filter(x=>x.p?.direction==='SHORT').sort((a,b)=>pct(b)-pct(a)),btc=rows.filter(x=>x.p?.direction!=='SHORT'),known=rows.filter(x=>x.r.u!=null);
- const result=(pnl,roe)=>`<b>${escHtml(tabMinus(pnl))}</b>${roe?` (${escHtml(tabMinus(roe))})`:''}`;
- const line=({r})=>`${r.dot} <b>${escHtml(r.sym.replace(/[-_]?USDT$/,'')||'—')}</b>  ${result(r.pnl,r.roe)}`;
- // The return of all of it: on all of its margin, so only when every row states its own.
- const sum=known.reduce((s,x)=>s+x.r.u,0),margins=rows.map(x=>posMarginOf(x.p)),all=known.length===rows.length&&margins.every(m=>m!=null)?sum/margins.reduce((s,m)=>s+m,0)*100:null;
- const total=known.length?` · ${result(money(sum),all===null?null:`${all>=0?'+':'-'}${Math.abs(all).toFixed(1)}%`)}`:'';
- return [`📉 <b>처진 알트 숏 ${shorts.length}개${btc.length?' + BTC 롱':''}</b>${total}`,...[...btc,...shorts].map(line)].join('\n');
+ * the total in the same form.
+ * The returns are on the entry value, as on its page (Sung 2026-12-28 13:23 "포지션에 대한 정확한 정보가 오지 않는 것 같아", 13:24 "처진 알트 숏"):
+ * on Gate.io's cross margin (mark value / leverage) the figure ran away as a coin fell (a price 16 % lower read close to +200 % at ten times) and two coins
+ * with another leverage could not be compared. sinceUSD: what it made since it was turned on (GateWeakLive.sinceArm), closed trades, fees and
+ * funding in it: the open result alone read as a profit on days the whole was a loss. */
+export function formatWeakSummary(weaks=[],{sinceUSD=null}={}){
+ const percent=v=>v===null?null:`${v>=0?'+':'-'}${Math.abs(v).toFixed(1)}%`;
+ const rows=(Array.isArray(weaks)?weaks:[]).map(p=>{const r=positionRowParts(p),v=Number(p?.avg)*Number(p?.size),worth=v>0&&Number.isFinite(v)?v:null;return {p,r,worth,pct:r.u!=null&&worth?r.u/worth*100:null}});
+ const shorts=rows.filter(x=>x.p?.direction==='SHORT').sort((a,b)=>(b.pct??-1e9)-(a.pct??-1e9)),btc=rows.filter(x=>x.p?.direction!=='SHORT'),known=rows.filter(x=>x.r.u!=null);
+ const result=(pnl,pct)=>`<b>${escHtml(tabMinus(pnl))}</b>${pct===null?'':` (${escHtml(tabMinus(percent(pct)))})`}`;
+ const line=({r,pct})=>`${r.dot} <b>${escHtml(r.sym.replace(/[-_]?USDT$/,'')||'—')}</b>  ${result(r.pnl,pct)}`;
+ // The return of all of it: on all it was entered with, so only when every row is known.
+ const sum=known.reduce((s,x)=>s+x.r.u,0),all=known.length&&rows.every(x=>x.pct!==null)?sum/rows.reduce((s,x)=>s+x.worth,0)*100:null;
+ const since=sinceUSD!=null&&Number.isFinite(Number(sinceUSD))?Number(sinceUSD):null;
+ return [`📉 <b>처진 알트 숏 ${shorts.length}개${btc.length?' + BTC 롱':''}</b>`,
+  ...(known.length?[`미실현 ${result(money(sum),all)}${rows.some(x=>x.pct!==null)?' · %는 진입가 대비':''}`]:[]),
+  ...(since===null?[]:[`켠 뒤 손익 <b>${escHtml(money(since))}</b> · 정리분·수수료·펀딩 포함`]),
+  ...[...btc,...shorts].map(line)].join('\n');
 }
 
 function parseTierList(raw,lo,hi,field){
@@ -722,7 +732,7 @@ export class AccountAlerts{
  }
 
  /** Periodic open-position PnL summary alert (one compact line per open position). */
- async checkPositionSummary({positions=[],dailyByDay=null,dailyPnlUSD=null,dailySettling=false,now=this.now(),force=false,venue=null,title=null,layout=null}={}){
+ async checkPositionSummary({positions=[],dailyByDay=null,dailyPnlUSD=null,dailySettling=false,now=this.now(),force=false,venue=null,title=null,layout=null,weakDayUSD=null,sinceUSD=null}={}){
   // venue (user 2026-12-11 "bingX 때처럼 1분마다 현재 포지션 현황 보내주고"): another exchange's summary (Gate.io) with its
   // own last-sent slot, same switch and period as the BingX one; without it the BingX fields below, as before.
   const vs=venue?((this.store.venueSummaries??={})[venue]??={at:null,sig:null,total:null}):null;
@@ -749,7 +759,7 @@ export class AccountAlerts{
   const resolvedDayPnl=dailyPnlUSD!=null&&Number.isFinite(Number(dailyPnlUSD))
    ?Number(dailyPnlUSD)
    :(dailyByDay&&Number.isFinite(Number(dailyByDay[dayKey]))?Number(dailyByDay[dayKey]):null);
-  const text=layout==='weak'?formatWeakSummary(list):formatPositionsSummary(list,{dailyPnlUSD:resolvedDayPnl,dailySettling:resolvedDayPnl!=null&&dailySettling===true,title,layout,now});
+  const text=layout==='weak'?formatWeakSummary(list,{sinceUSD}):formatPositionsSummary(list,{dailyPnlUSD:resolvedDayPnl,dailySettling:resolvedDayPnl!=null&&dailySettling===true,title,layout,weakDayUSD,now});
   await this.sendSummaryText(text);
   if(vs)Object.assign(vs,{at:now,sig,total});
   else{
@@ -890,7 +900,11 @@ export class AccountAlerts{
    if(!snap)return '⚠️ 현재 포지션을 조회하지 못했습니다.';
    const dayKey=kstDay(now);
    const dayPnl=snap.dailyByDay&&Number.isFinite(Number(snap.dailyByDay[dayKey]))?Number(snap.dailyByDay[dayKey]):null;
-   return formatPositionsSummary(snap.positions||[],{dailyPnlUSD:dayPnl,dailySettling:dayPnl!=null&&snap.dailySettling===true});
+   // 처진 알트 숏 apart from the rest and with the same figures, as in the messages of the minute.
+   const all=snap.positions||[],weak=all.filter(p=>p?.origin==='weak'),rest=all.filter(p=>p?.origin!=='weak'),settling=dayPnl!=null&&snap.dailySettling===true;
+   if(!weak.length)return formatPositionsSummary(all,{dailyPnlUSD:dayPnl,dailySettling:settling});
+   const own=formatWeakSummary(weak,{sinceUSD:snap.weakSinceUSD??null}),day=dayPnl===null?'':`\n\n📅 오늘 실현(계좌 전체) <b>${escHtml(money(dayPnl))}</b>${settling?DAILY_SETTLING_NOTE:''}`;
+   return rest.length?`${formatPositionsSummary(rest,{dailyPnlUSD:dayPnl,dailySettling:settling})}\n\n${own}`:own+day;
   }
 
   if(cmd==='/status'||cmd==='/상태'){

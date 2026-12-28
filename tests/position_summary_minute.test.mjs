@@ -111,7 +111,7 @@ test('stacked layout: one fact per line, no exchange name, nothing split mid-val
 
 test('Gate per-minute job sends the stacked layout without an exchange name', ()=>{
  const src=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
- assert.match(src,/venue:'GATEIO',layout:'stacked'\}\)/);
+ assert.match(src,/venue:'GATEIO',layout:'stacked',weakDayUSD:figures\.day\}\)/);
 });
 
 test('Gate holdings use the earliest actual deadline for the live ladder and runner at send time',async()=>{
