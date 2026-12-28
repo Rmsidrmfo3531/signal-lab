@@ -21,6 +21,7 @@
       <a href="#gateweak" class="navlink"><span class="navi">◪</span><span>처진 알트 숏</span><span class="navright" id="navWeakMode">…</span></a>
       <a href="#gatelisting" class="navlink"><span class="navi">◩</span><span>상장 뒤 숏</span><span class="navright">가상</span></a>
       <a href="#gatedeep" class="navlink"><span class="navi">◧</span><span>깊은 지정가 단타</span><span class="navright">가상</span></a>
+      <a href="#gateup" class="navlink"><span class="navi">◭</span><span>상승장 단타</span><span class="navright">가상</span></a>
       <a href="#gatescore" class="navlink"><span class="navi">◆</span><span>점수 단타</span><span class="navright">가상</span></a>
       <a href="#gatecrowd" class="navlink"><span class="navi">◨</span><span>고래-개미 숏</span><span class="navright">기록</span></a>
       <a href="#orderflow" class="navlink"><span class="navi">◎</span><span>호가·CVD·청산맵</span><span class="navright">FIRE</span></a>
@@ -160,6 +161,23 @@
           </details>
         </div>
       </section>
+      <section id="gateup" class="panel paper-panel live-screen" data-workspace-route="gateup" hidden>
+        <div class="live-control" id="gateUptrendRoot" aria-labelledby="gateUptrendHeading">
+          <h3 id="gateUptrendHeading" class="sr-only">상승장 단타</h3>
+          <div id="gateUptrendPaper"><p class="empty-small">상승장 단타 장부를 불러오는 중입니다.</p></div>
+          <details class="paper-settings-fold"><summary>쉽게 설명</summary>
+          <p class="section-note">비트코인이 오르는 흐름일 때는, 옆으로 움직이던 코인이 갑자기 떨어졌다가 금방 되돌아오는 일이 많았습니다. 그래서 이때만 신호가 나자마자 삽니다.</p>
+          <p class="section-note">처음에는 정해 둔 돈의 16분의 1만 넣습니다. 더 떨어지면 2, 4, 9만큼 나눠 더 사서 평균 가격을 낮춥니다. 평균 가격보다 조금만 올라오면 모두 팝니다. 자주 조금씩 벌지만, 네 번 다 산 뒤에도 계속 떨어지면 한 번에 크게 잃습니다.</p>
+          <p class="section-note">비트코인이 옆으로 움직일 때는 깊은 지정가 단타의 "나눠 걸기"가 맡고, 떨어지는 흐름일 때는 들어가지 않는 것이 이 구조입니다.</p>
+          </details>
+          <details class="paper-settings-fold"><summary>어떻게 매매하나요</summary>
+          <p class="section-note">서버가 5분마다 찾는 급변 되돌림 신호 가운데 점수 75점 이상이고 그 코인의 4시간 추세가 횡보인 것만 씁니다. 비트코인 4시간 추세가 상승일 때만 합계에 넣습니다. 대부분 롱이고, 숏은 절반 크기입니다.</p>
+          <p class="section-note">한 코인에 최대 144만 원(거래대금 121위부터는 절반), 배율은 지금 실계좌 단타와 같은 방식으로 최대 10배입니다. 평균가에서 비용을 빼고 +0.8%가 되면 전량 지정가로 팝니다. 6시간, 네 번 다 산 뒤로는 3시간이 지나면 정리합니다. 손절선은 넣은 돈의 −75%, 네 번 다 산 뒤에는 −60%입니다.</p>
+          <p class="section-note">첫 진입은 신호를 본 순간의 실제 호가로 계산합니다. 그 뒤는 Gate.io의 1분봉 실제 거래 가격으로 계산하며, 연구에 쓴 계산기와 같은 코드입니다. 추매와 정리에는 실계좌에서 잰 미끄러짐을 넣습니다.</p>
+          <p class="section-note">과거 시험(2023-01~2026-11, 비용 포함, 원금 900만 원 고정)은 494건, 승률 96%, 합계 +476만 원, 가장 많이 빠졌을 때 −101만 원이었습니다. 하지만 1분봉으로 본 표본에서는 진입이 1분 늦으면 −25만 원이 되어 튼튼하다고 보기 어렵습니다. 그래서 가상으로 먼저 기록합니다.</p>
+          </details>
+        </div>
+      </section>
       <section id="gatescore" class="panel paper-panel live-screen" data-workspace-route="gatescore" hidden>
         <div class="live-control" id="gateScoreRoot" aria-labelledby="gateScoreHeading">
           <h3 id="gateScoreHeading" class="sr-only">점수 단타</h3>
@@ -252,7 +270,7 @@
 <script type="module" src="/external_signal_ui.js"></script>
 <script type="module" src="/mini_launcher.js"></script>
 <nav class="mobile-bottom-nav" aria-label="모바일 빠른 이동">
-<a href="#livegate"><span>◉</span>Gate 단타</a><a href="#gatepaper"><span>◌</span>가상 Gate</a><a href="#gatecompare"><span>◫</span>가상 비교</a><a href="#gatenet"><span>◈</span>급락 그물</a><a href="#gateweak"><span>◪</span>처진 알트 숏</a><a href="#gatelisting"><span>◩</span>상장 뒤 숏</a><a href="#gatedeep"><span>◧</span>깊은 지정가</a><a href="#gatescore"><span>◆</span>점수 단타</a><a href="#gatecrowd"><span>◨</span>고래-개미</a><a href="#orderflow"><span>◎</span>호가·CVD·청산맵</a><a href="#calendar"><span>◫</span>발표 일정</a><a href="#dominance"><span>◐</span>도미넌스</a><a href="#signals"><span>⚡</span>외부신호</a>
+<a href="#livegate"><span>◉</span>Gate 단타</a><a href="#gatepaper"><span>◌</span>가상 Gate</a><a href="#gatecompare"><span>◫</span>가상 비교</a><a href="#gatenet"><span>◈</span>급락 그물</a><a href="#gateweak"><span>◪</span>처진 알트 숏</a><a href="#gatelisting"><span>◩</span>상장 뒤 숏</a><a href="#gatedeep"><span>◧</span>깊은 지정가</a><a href="#gateup"><span>◭</span>상승장 단타</a><a href="#gatescore"><span>◆</span>점수 단타</a><a href="#gatecrowd"><span>◨</span>고래-개미</a><a href="#orderflow"><span>◎</span>호가·CVD·청산맵</a><a href="#calendar"><span>◫</span>발표 일정</a><a href="#dominance"><span>◐</span>도미넌스</a><a href="#signals"><span>⚡</span>외부신호</a>
 </nav>
 </body>
 </html>
