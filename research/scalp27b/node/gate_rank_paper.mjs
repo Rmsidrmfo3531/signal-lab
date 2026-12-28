@@ -223,8 +223,8 @@ export class GateRankPaper{
      // One that is settled at the very end of the candle a trade was closed in finds it closed.
      const end=t.status==='OPEN'?now+1:t.exitAt;
      for(const f of l){if(!(f.t>t.fundedTo&&f.t<end))continue;const px=t.hourPx[Math.round((f.t-RANK_EPOCH)/RANK_HOUR)]??t.mark,x=t.dir*t.usd*px/t.entry*f.rate;t.funding=r7(t.funding+x);t.fundings++;t.fundingTop=r7(Math.max(t.fundingTop,x));t.fundedTo=f.t}
-     // Closed, and the list was read after its end: nothing more can come.
-     if(t.status==='CLOSED'&&now>t.exitAt+2*MIN){t.fundedTo=t.exitAt;delete t.hourPx}
+     // Closed, and the list was read well after its end: nothing more can come.
+     if(t.status==='CLOSED'&&now>t.exitAt+30*MIN){t.fundedTo=t.exitAt;delete t.hourPx}
      t.net=r7(rankMoney(t,t.mark,t.status==='CLOSED'?t.outFee:RANK_COSTS.taker).net);
     }
    }catch(e){
