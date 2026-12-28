@@ -66,6 +66,28 @@ jobs:
           path: /home/runner/data
           compression-level: 1
           retention-days: 7
+  dec:
+    needs: plan
+    if: contains(needs.plan.outputs.make, 'dec')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -q numpy requests
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: mkdir -p $DATA && gh run download $(sed -n 2p research/scalp27b/src.txt) -R "$GITHUB_REPOSITORY" -n bars -D $DATA && python3 -u research/scalp27b/dec2.py && du -sh $DATA/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bars
+          path: /home/runner/data
+          compression-level: 1
+          retention-days: 7
   bin:
     needs: [plan, bars]
     if: contains(needs.plan.outputs.make, 'bin') && !cancelled()
