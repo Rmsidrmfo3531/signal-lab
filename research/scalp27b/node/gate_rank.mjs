@@ -38,8 +38,9 @@ export function rankPush(coin,bars){
  }
  const before=coin.count?at-NC:-1,carry=coin.carry,lc=log(c0);coin.carry=null;last.c=c0;last.r=prev;
  R.set([O,H,L,c0,V,RV,UP,SV,MX,MN,AB,CV,VW,r[9]+r[10]+r[11],r[6]+r[7]+r[8]+r[9]+r[10]+r[11],r[11],V15,NT,RL],at);
- R[at+I.TOP]=max(H,before>=0?R[before+I.TOP]:carry?carry.top:-Infinity);
- for(let k=0;k<4;k++){const was=before>=0?R[before+I.E12+k]:carry?carry.means[k]:lc,a=2/(SPANS[k]+1);R[at+I.E12+k]=before>=0||carry?(1-a)*was+a*lc:lc}
+ // What was carried in from outside goes before what the kept hours say.
+ R[at+I.TOP]=max(H,carry?carry.top:before>=0?R[before+I.TOP]:-Infinity);
+ for(let k=0;k<4;k++){const was=carry?carry.means[k]:before>=0?R[before+I.E12+k]:null,a=2/(SPANS[k]+1);R[at+I.E12+k]=was===null?lc:(1-a)*was+a*lc}
  coin.count++;
 }
 /** The close of an hour that is kept, else NaN. */

@@ -1,0 +1,12 @@
+import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import assert from 'node:assert/strict';
+import {RANK_BAR as B,RANK_EPOCH as E,RANK_HOUR as H,rankHour,rankTime} from './gate_rank.mjs';
+import {GateRankFeed} from './gate_rank_feed.mjs';import {GateRankPaper,RANK_RULES as R,rankRound} from './gate_rank_paper.mjs';import {FakeVenue} from './fake_venue.mjs';
+let clock=Date.UTC(2027,0,20,6,13);const M=60e3,V=new FakeVenue({coins:125,start:Date.UTC(2026,11,10),end:Date.UTC(2027,1,1),now:()=>clock,money:i=>5e6/(1+i/60)});
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rank-')),model=JSON.parse(fs.readFileSync('/home/claude/n5/syn/node/gate_rank_4h.json','utf8')),logs=[];
+const make=()=>{const feed=new GateRankFeed({read:V.read,binance:V.binance,starts:{at:0,coins:{}},directory:dir,now:()=>clock,log:(...a)=>logs.push(a.join(' ')),sleep:async ms=>{clock+=ms}});return new GateRankPaper({directory:dir,feed,model,now:()=>clock,log:(...a)=>logs.push(a.join(' ')),notify:async t=>{console.log(t);return true}})};
+let P=make();const until=async t=>{while(clock<t){await P.tick();if(P.priming)await P.priming;clock+=20e3}};
+await until(Date.UTC(2027,0,20,14,30));let s=P.status({recent:300});console.log('시작',new Date(s.startedAt).toISOString(),s.totals,s.error,'열린',s.books.map(b=>b.open.length),'회차',JSON.stringify(s.rounds.at(-1)).slice(0,300));
+V.shock=(i,k)=>i===7&&k>=Math.floor((Date.UTC(2027,0,21,1)-E)/B)?.6:i===9&&k>=Math.floor((Date.UTC(2027,0,21,1)-E)/B)?1.5:1;
+await until(Date.UTC(2027,0,21,9));P=make();await until(Date.UTC(2027,0,23,12));s=P.status({recent:300});
+console.log('기록',logs.slice(0,5),'합계',s.totals,s.error);for(const b of s.books)console.log(b.key,JSON.stringify({...b.stats}),'열린',b.open.filter(t=>t.dir>0).length,b.open.filter(t=>t.dir<0).length,'이유',b.closed.reduce((m,t)=>(m[t.reason]=(m[t.reason]??0)+1,m),{}));
+console.log(s.books[0].closed.filter(t=>t.reason==='STOP'||t.reason==='TP').slice(0,3));console.log(s.books[0].closed.find(t=>t.reason==='RANK'));console.log('곡선',s.curve.length,s.curve.at(-1),'잣대',JSON.stringify(s.books[0].measures));
