@@ -44,7 +44,7 @@ import {activeAdpEvent,fetchChipNotices,buildEconomicCalendarReport,fetchEconomi
 import {fetchAndAdviseSymbol,formatTradeAdviceTelegram} from './trade_advisor.mjs';
 import {ExternalSignalInbox,parseExternalSignalText,verifyWebhookSecret,formatExternalSignalNotice,formatExternalSignalTelegram} from './external_signal_inbox.mjs';
 import {TelegramChannelWatcher,parseChannelHandles,formatChannelAlertNotice,formatChannelAlertTelegram,channelPostPrefill} from './telegram_channel_watch.mjs';
-import {PublicReadBudget,budgetedPublicRead} from './public_read_budget.mjs';
+import {PublicReadBudget,budgetedPublicRead,countedReads} from './public_read_budget.mjs';
 import {BinanceKlineStream,KlineCache,klineStreamEnabled,closedCandlesFirst} from './kline_stream.mjs';
 import {scheduleAligned,scheduleOnTheMinute,alignedScheduleEnabled,telegramPriorityEnabled,TelegramPriorityQueue,TELEGRAM_PRIORITY,BarLatencyLog} from './alert_timing.mjs';
 import {FEEDS,prepareNews,shouldNotifyArticle} from './news.mjs';
@@ -2046,7 +2046,9 @@ let gateRankPaper=null,gateRankError=null;
 if(process.env.GATE_RANK!=='off')try{
  const model=JSON.parse(fs.readFileSync(path.join(__dirname,'models','gate_rank_4h.json'),'utf8')),log=(...a)=>console.warn(...a);
  const feed=new GateRankFeed({directory:storage.dir,starts:model.starts,read:gatePublicReader(),busy:()=>scalpGateExec?.scanning===true,log,
-  binance:patientBinance({budget:publicReadBudget,share:.3,stats:850,sent:binanceStatsReads,get:path=>budgetedPublicRead(path,{budget:publicReadBudget,timeoutMs:8000})})});
+  // At a full hour the signal scan re-reads every coin and the shared minute stays more than a third used for long: a round that waited for less was not read in time (2026-12-29 19:00).
+  // Of a coin's seven reads five are counted by Binance and not weighed; the other two stay below the 60 % at which the real scalp's whale zones stop, so that they never push those out.
+  binance:patientBinance({budget:publicReadBudget,share:.55,stats:850,sent:binanceStatsReads,counted:countedReads(publicReadBudget),get:(path,budget)=>budgetedPublicRead(path,{budget,timeoutMs:8000})})});
  const stream=new GateTickerStream({enabled:gateTickerStreamEnabled()&&process.env.GATE_PAPER_TICKERS!=='off',onTick:t=>gateRankPaper?.onTick(t),log:(...a)=>console.warn('[GATE_RANK_TICKERS]',...a)});
  gateRankPaper=new GateRankPaper({directory:storage.dir,feed,stream,model,log,onChange:()=>{reportsDirty=true},notify:text=>sendTradeTelegram(text)});
  const tick=()=>{if(!shuttingDown&&!updateJob?.active)void gateRankPaper.tick()};

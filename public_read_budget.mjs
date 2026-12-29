@@ -23,6 +23,16 @@ export class PublicReadBudget{
   const seconds=Number(retryAfterSeconds),delay=Number.isFinite(seconds)&&seconds>0?Math.max(60,Math.min(300,seconds)):60;
   this.cooldownUntil=Math.max(this.cooldownUntil,this.now()+delay*1000);}
 }
+/**
+ * Reads of /futures/data. Binance limits those by their number, 1,000 in five minutes an address (patientBinance keeps that count), and not by the weight the other reads share. So they take none of
+ * the others' room and do not wait for it either; a pause the venue asks for holds for both. perMinute: no more than this in a minute, so that both together stay under the venue's 2,400
+ * even if it weighed them after all.
+ */
+export function countedReads(budget,{perMinute=400,now=Date.now}={}){
+ const own=new PublicReadBudget({now,maxWeight:perMinute});
+ return {snapshot:()=>({...own.snapshot(),cooldownUntil:budget.snapshot().cooldownUntil}),rateLimited:(...a)=>budget.rateLimited(...a),
+  reserve:route=>{const s=budget.snapshot();return now()<s.cooldownUntil?{ok:false,code:'BINANCE_PUBLIC_COOLDOWN',...s}:own.reserve(route)}};
+}
 /** One Binance public GET under the shared budget for an optional side read (고래 CVD aggTrades, review 2026-11-25):
  * the weight is reserved synchronously at the call (so a caller's room check and the reservation cannot interleave),
  * 418/429 start the shared cooldown, and its own timeout aborts the fetch. Unlike server.mjs binance() it never

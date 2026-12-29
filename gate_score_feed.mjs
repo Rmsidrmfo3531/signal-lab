@@ -31,18 +31,22 @@ export const SCORE_READ_MS=4.5*SCORE_MIN;
  * Binance reads that stand back for everything else on the server. get(path): one budgeted public GET; budget: the shared PublicReadBudget. A read goes out only
  * while less than `share` of the shared minute is used (the real scalp's whale zones stop at 60 %), and at most `stats` reads of /futures/data go out in five
  * minutes (the venue allows 1,000 an address). Otherwise it waits, but not past `until`: then it throws BINANCE_BUSY. sent: the times of those reads; readers that
- * are given the same list count each other's.
+ * are given the same list count each other's. counted: a budget of their own for the reads of /futures/data (countedReads), which then wait for their number alone;
+ * get() is told which budget a read is under. The function returned keeps `waited`: how often a read had to wait a second, and the most it saw used then.
  */
-export function patientBinance({get,budget,share=.4,stats=600,sent=[],now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
- return async (path,until=0)=>{
-  const isStats=path.startsWith('/futures/data/');
+export function patientBinance({get,budget,share=.4,stats=600,sent=[],counted=null,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
+ const read=async (path,until=0)=>{
+  const isStats=path.startsWith('/futures/data/'),own=isStats&&counted,from=own||budget,part=own?1:share;
   for(;;){
-   const t=now(),b=budget.snapshot();while(sent.length&&!(sent[0]>t-5*SCORE_MIN))sent.shift();
-   if(!(t<b.cooldownUntil)&&b.usedWeight+binanceReadWeight(path)<=share*b.maxWeightPerMinute&&!(isStats&&sent.length>=stats)){if(isStats)sent.push(t);return get(path)}
+   const t=now(),b=from.snapshot();while(sent.length&&!(sent[0]>t-5*SCORE_MIN))sent.shift();
+   if(!(t<b.cooldownUntil)&&b.usedWeight+binanceReadWeight(path)<=part*b.maxWeightPerMinute&&!(isStats&&sent.length>=stats)){if(isStats)sent.push(t);return get(path,from)}
    if(t>=until)throw Error('BINANCE_BUSY');
+   read.waited.times++;if(!own)read.waited.used=Math.max(read.waited.used,b.usedWeight);
    await sleep(1000);
   }
  };
+ read.waited={times:0,used:0};
+ return read;
 }
 /** 5m rows of open interest and ratios asked for. The figures reach 24 hours back and bridge two more, 316 rows with the newest; 500 is the most in one read. */
 const POSITIONS=500;
