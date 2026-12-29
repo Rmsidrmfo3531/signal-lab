@@ -91,7 +91,7 @@ export function deepPaperHTML(p){
 // of the scalp's signals while BTC's 4H trend is up, bought at once and added to three times, beside two other ways to trade the same signals.
 /** Won, in units of ten thousand: one place after the point below a hundred thousand. */
 const man=(v,plain=false)=>{if(!fin(v))return '—';const a=Math.abs(Number(v))/1e4,d=a>0&&a<10?1:0;return `${plain?'':sign(v)}${a.toLocaleString('ko-KR',{minimumFractionDigits:d,maximumFractionDigits:d})}만 원`};
-export const UP_REASON={TARGET:'익절',TAKE:'익절',TIME:'시간이 다 되어 정리',FINAL:'네 번 다 산 뒤 손절',STOP:'손절',LOST:'시세를 읽지 못해 정리'};
+export const UP_REASON={TARGET:'익절',TAKE:'익절',TIME:'시간이 다 되어 정리',FINAL:'네 번 다 산 뒤 손절',STOP:'손절',UNKNOWN:'결과 확인 불가'};
 const UP_WHY={DAY_STOP:'하루 정지',SAME_COIN:'이미 들고 있음',SLOTS_FULL:'자리가 다 참',LOSS_COOLDOWN:'손실 뒤 2시간 쉬기',COIN_DAY_LOSSES:'하루 두 번 손실',NO_MONEY:'남은 돈이 모자람'};
 const upAside=o=>o.why?` <small class="muted">${esc(UP_WHY[o.why]??o.why)} · 합계에서 뺌</small>`:'';
 const made=o=>`<b class="${cls(o.net)}">${o.netKRW===null?'—':man(o.netKRW)}</b> <small class="muted">${pct(o.net*100)}</small>`;
@@ -108,11 +108,11 @@ function upClosedHTML(list,label){
   list.map(o=>`<tr class="gate-uptrend-row"><td class="muted">${kst(o.exitAt)}</td><td>${name(o)}</td><td>${side(o)}${upAside(o)}</td><td class="num">${px(o.entryPx)}</td><td class="num">${late(o)}</td><td class="num">${esc(o.lev)}배 · ${esc(o.filled)}번</td><td>${why(o)}</td><td class="num">${made(o)}</td></tr>`).join(''),
   list.map(o=>`<li class="gate-uptrend-row">${name(o)}<span>${side(o)}</span><span class="end">${made(o)}</span><small class="ls-close-entry muted">${kst(o.entryAt)} → ${kst(o.exitAt)} · ${px(o.entryPx)} · ${esc(o.lev)}배 · ${esc(o.filled)}번 삼 · ${why(o)}${upAside(o)}</small></li>`).join(''));
 }
-const HOW={up:'신호 때 바로 1, 떨어질 때마다 2·4·9, 평균가 +0.8%에 전량 익절',rest:'신호가보다 2% 아래에 30분 지정가, 같은 추매, 산 만큼 익절폭도 넓게',now:'바로 4, 떨어질 때마다 2·4·6, 일부 익절 뒤 추적',other:'첫 방식 그대로, 비트코인이 횡보나 하락일 때'};
+const HOW={up:'신호 때 바로 1, 떨어질 때마다 2·4·9, 평균가 +0.8%에 전량 익절',rest:'신호가보다 2% 아래에 30분 지정가, 같은 추매, 산 만큼 익절폭도 넓게. 점수에 따라 108만~180만 원',restFlat:'바로 위와 같은 거래에 점수와 상관없이 144만 원(숏 72만 원)씩 넣었다면',now:'바로 4, 떨어질 때마다 2·4·6, 일부 익절 뒤 추적',other:'첫 방식 그대로, 비트코인이 횡보나 하락일 때'};
 const total=s=>(s?.netKRW??0)+(s?.openKRW??0),trades=s=>`${esc(s?.trades??0)}건${fin(s?.winPct)?` · ${Number(s.winPct).toFixed(0)}%`:''}`,down=s=>s?.downKRW>0?'−'+man(s.downKRW,true):'—';
 function upCompareHTML(p){
- const rows=['up','rest','now','other'].filter(id=>p.arms?.[id]).map(id=>({id,...p.arms[id]})),aside=id=>id==='other'?' <small class="muted">비교용</small>':'';
- return `<div class="paper-section"><h4>같은 신호, 다른 방식 <small>위 세 줄은 비트코인 상승 때의 같은 신호입니다</small></h4>${both('상승장 단타 방식 비교','<th>방식</th><th class="num">누적 손익</th><th class="num">끝난 거래 · 승률</th><th class="num">가장 많이 빠졌을 때</th><th class="num">가장 나쁜 거래</th><th class="num">큰 손절</th>',
+ const rows=['up','rest','restFlat','now','other'].map(id=>({id,...(p.arms?.[id]??p.views?.[id])})).filter(o=>o.stats),aside=id=>id==='other'?' <small class="muted">비교용</small>':'';
+ return `<div class="paper-section"><h4>같은 신호, 다른 방식 <small>마지막 줄을 뺀 나머지는 비트코인 상승 때의 같은 신호입니다</small></h4>${both('상승장 단타 방식 비교','<th>방식</th><th class="num">누적 손익</th><th class="num">끝난 거래 · 승률</th><th class="num">가장 많이 빠졌을 때</th><th class="num">가장 나쁜 거래</th><th class="num">큰 손절</th>',
   rows.map(o=>`<tr class="gate-uptrend-row"><td><b>${esc(o.label)}</b>${aside(o.id)}<br><small class="muted">${HOW[o.id]}</small></td><td class="num"><b class="${cls(total(o.stats))}">${man(total(o.stats))}</b></td><td class="num">${trades(o.stats)}</td><td class="num">${down(o.stats)}</td><td class="num">${man(o.stats?.worstKRW)}</td><td class="num">${esc(o.stats?.finals??0)}번</td></tr>`).join(''),
   rows.map(o=>`<li class="gate-uptrend-row"><b>${esc(o.label)}</b><span>${aside(o.id)}</span><b class="end ${cls(total(o.stats))}">${man(total(o.stats))}</b><small class="ls-close-entry muted">${HOW[o.id]}<br>끝난 거래 ${trades(o.stats)} · 가장 많이 빠졌을 때 ${down(o.stats)} · 큰 손절 ${esc(o.stats?.finals??0)}번</small></li>`).join(''))}</div>`;
 }
@@ -128,7 +128,7 @@ export function uptrendPaperHTML(p){
   <div><span>끝난 거래 · 승률</span><strong>${esc(s.trades??0)}건</strong><small>승률 ${fin(s.winPct)?Number(s.winPct).toFixed(0)+'%':'—'} · 한 건 평균 ${man(s.avgKRW)}</small></div>
   <div><span>가장 많이 빠졌을 때</span><strong>${down(s)}</strong><small>열린 손실 포함 · 나쁜 날 ${man(s.worstDayKRW)}</small></div>
   <div><span>네 번 다 산 뒤 손절</span><strong>${esc(s.finals??0)}번</strong><small>가장 나쁜 거래 ${man(s.worstKRW)}</small></div></div>
- <div class="copy-mode tn-budget gp-scanline"><span>${v?`${esc(v.trades)}건으로 판정: 합계 ${man(v.netKRW)} · ${v.pass?'<b class="paper-profit">합격</b>':`<b class="paper-loss">불합격</b> (${esc(FAILED[v.why]??v.why)})`}`:`합격 기준은 끝난 거래 ${esc(p.review?.trades)}건에 합계 이익이고 네 번 다 산 뒤 손절이 ${esc(p.review?.maxFinals)}번 이하입니다. 그 손절이 ${esc(p.review?.stopFinals)}번 나오거나 누적 손실이 ${man(p.review?.stopKRW,true)}에 닿으면 바로 불합격입니다. 지금 ${esc(s.trades??0)}건입니다.`}</span></div>
+ <div class="copy-mode tn-budget gp-scanline"><span>${v?`${esc(v.trades)}건으로 판정: 합계 ${man(v.netKRW)} · ${v.pass===null?'<b>판정 보류</b>. 기준은 넘었지만 결과를 확인하지 못한 거래가 있어 충족으로 보지 않습니다.':v.pass?'<b class="paper-profit">1차 관찰 기준 충족</b>. 실계좌에 넣을 근거로는 부족합니다.':`<b class="paper-loss">불합격</b> (${esc(FAILED[v.why]??v.why)})`}`:`1차 관찰 기준은 끝난 거래 ${esc(p.review?.trades)}건에 합계 이익이고 네 번 다 산 뒤 손절이 ${esc(p.review?.maxFinals)}번 이하입니다. 그 손절이 ${esc(p.review?.stopFinals)}번 나오거나 누적 손실이 ${man(p.review?.stopKRW,true)}에 닿으면 바로 불합격입니다. 지금 ${esc(s.trades??0)}건입니다. 이익이 없는 방식도 절반쯤은 이 기준을 넘으므로, 넘더라도 더 지켜볼 만하다는 뜻일 뿐입니다.`}${s.unknown>0?` 결과를 확인하지 못한 거래 ${esc(s.unknown)}건은 합계에서 뺐습니다.`:''}</span></div>
  ${upCompareHTML(p)}
  <div class="paper-section"><h4>보유 중 <small>지금 정리한다고 쳤을 때, 비용 포함</small></h4>${upOpenHTML(main.open,'상승장 단타 보유')}</div>
  <div class="paper-section"><h4>끝난 거래 <small>최근 ${esc((main.closed??[]).length)}건 · 수수료·미끄러짐·펀딩 포함</small></h4>${upClosedHTML(main.closed,'상승장 단타 끝난 거래')}</div>
