@@ -23,6 +23,7 @@ import {deepTrend} from './gate_deep.mjs';
 
 // The rules: no network, no order, no file down to the class.
 export const UP_HOUR=60*MIN,UP_DAY=1440*MIN,UP_4H=240*MIN;
+const minute=t=>Math.floor(t/MIN)*MIN;
 /** What the real account's own fills cost (basis points off the price seen, measured on its trades): market entry, market add, sale after the time
  * is up, sale at the final line. The study's result of this shape was worked out with these. */
 export const UP_COSTS=Object.freeze({fee:.00047,entry:12.6,add:6,exit:10,stop:35});
@@ -43,6 +44,14 @@ export const UP_RULES=Object.freeze({krw:9_000_000,tailRank:120,tailScale:.5,coo
  * (all four parts bought, then sold at the stop: about 960,000 won each); given up at once at stopFinals of them or when the sum has lost stopKRW. A stop
  * before the fourth part (STOP) costs far less and counts in the sum alone. */
 export const UP_REVIEW=Object.freeze({trades:60,maxFinals:1,stopFinals:2,stopKRW:1_000_000});
+/** How the candles are read and how the judgement is made, by number. Not part of the signature: a correction there does not end the record, but the ledger notes since when it holds.
+ * candles 2, judgement 2 (2026-12-29, after CO's check): no price is put in place of a missing one, a trade that cannot be worked out counts nowhere, all that ends in one minute counts together. */
+export const UP_METHOD=Object.freeze({candles:2,judgement:2});
+/** The orders of a book again with other money in them. rest puts in 12, 16 or 20 % by the score, as it did in the study, the book that is judged always 16 (shorts 8 there and 6 to 11.2 here):
+ * with the same money the two differ in how they trade alone. Worked out from rest's own orders, so nothing more is recorded. */
+export const UP_VIEWS=Object.freeze({restFlat:Object.freeze({of:'rest',label:'2% 아래 지정가, 금액 고정',arm:Object.freeze({...UP_ARMS.rest,flat:true})})});
+/** The longest a signal can take from its decision to its end, with ten minutes to spare. SEEK: a trade whose candles do not come in is looked for this long; Gate.io keeps 10,000 minutes. */
+export const UP_SPAN=(Math.max(...Object.values(UP_ARMS).map(a=>(a.entry==='limit'?a.patience:0)+a.hold))+10)*MIN,UP_SEEK=6*UP_DAY;
 /** Changes whenever a rule, a size or a cost does: a ledger that was begun under other rules is not gone on with. */
 export const upSignature=createHash('sha256').update(JSON.stringify({arms:Object.fromEntries(Object.entries(UP_ARMS).map(([id,{label,...a}])=>[id,a])),UP_RULES,UP_COSTS,
  fees:['maker','tradeThrough','funding','extra'].map(k=>feeModel[k])})).digest('hex').slice(0,16);
@@ -54,24 +63,23 @@ export const upAccepts=(s,a)=>signalPass(windowOf(s),a)&&(a.btc==='up'?s.btcTren
 /** What a book would put into the signal, in % of the account, if all of the account were free. */
 export const upShare=(s,a)=>allocation(windowOf(s),a)*(s.rank===null||s.rank>UP_RULES.tailRank?UP_RULES.tailScale:1);
 
-/** One-minute candles [t,o,h,l,c] from `from` on, closed by `now`. A minute without a trade has no candle: the price stood still. One that is missing at the end
- * is waited for five minutes; a coin that has not traded for longer stands still too, so that its time runs out all the same. */
+/** One-minute candles [t,o,h,l,c] from `from` on, closed by `now`, up to the first one that is missing. Gate.io sends one for every minute, also for one without a trade, at the last price (2026-12-29:
+ * 400,000 minutes of 200 coins, none missing). So of a minute that is not there we know nothing, and what comes after it waits until it has come in: no price is put in its place. */
 export function upRows(list,from,now,ms=MIN){
- const out=[];let last=null;
- const still=to=>{while(last&&last[0]+ms<to)out.push(last=[last[0]+ms,last[4],last[4],last[4],last[4]])};
+ const out=[];
  for(const r of list??[]){
-  if(!(r?.[0]>=from)||r[0]+ms>now||last&&r[0]<=last[0]||![r[1],r[2],r[3],r[4]].every(x=>Number(x)>0))continue;
-  if(!last&&r[0]>from)out.push(last=[from,r[1],r[1],r[1],r[1]]);
-  still(r[0]);out.push(last=[r[0],Number(r[1]),Number(r[2]),Number(r[3]),Number(r[4])]);
+  const at=from+out.length*ms;if(!(r?.[0]>=at)||r[0]+ms>now)continue;
+  if(r[0]>at||![r[1],r[2],r[3],r[4]].every(x=>Number(x)>0))break;
+  out.push([at,Number(r[1]),Number(r[2]),Number(r[3]),Number(r[4])]);
  }
- if(last&&now-(last[0]+ms)>5*MIN)still(Math.floor(now/ms)*ms);
  return out;
 }
 /**
  * One trade as of its candles. t: the minute of the decision, a whole one. price: what the order book gave for the first part at that moment (the first minute
  * then counts what it reached in our favour only by its close, for part of it had passed before the entry); null: bought at the open of `t` at the usual cost.
  * funding: [{t,rate}] of the venue, null: 0.01 % every eight hours as in the study. All amounts are shares of the money set aside for the coin.
- * {status: WAIT | OPEN | CLOSED | EXPIRED, ...}; null when the signal cannot be worked out at all.
+ * {status: WAIT | OPEN | CLOSED | EXPIRED, ...}; null when the signal cannot be worked out at all. asOf: the end of the last candle it was worked out from. early: the first part was bought at the
+ * book's price and the second one in the same minute, whose low may have been from before that. An order has expired once every minute of its wait has been looked at.
  */
 export function upTrade(a,{signal,t,price=null,rows,funding=null,ms=MIN,costs=UP_COSTS}){
  const w=windowOf(signal),d=w.d,limit=a.entry==='limit',until=limit?t+a.patience*MIN:null;
@@ -84,14 +92,14 @@ export function upTrade(a,{signal,t,price=null,rows,funding=null,ms=MIN,costs=UP
  if(list[0][0]!==t)return null;
  const r=trade({w,t,i:0,rows:list,ms},a,{costs,trace:true});if(!r)return null;
  const end=list.at(-1)[0]+ms;
- if(!r.filled)return end<until?{status:'WAIT',t,until}:{status:'EXPIRED',t,exitAt:r.exitAt};
+ if(!r.filled)return end<until?{status:'WAIT',t,until,asOf:end}:{status:'EXPIRED',t,exitAt:r.exitAt};
  // Money in at each moment, the deepest point on the way, and the venue's own funding in place of the study's.
  const fills=[];let low=Math.min(0,r.net),lowAt=r.exitAt,n=0;
  if(!limit)fills.push([t,a.steps[0]/a.steps.reduce((x,y)=>x+y,0)]);
  for(const [at,net,margin,filled] of r.timeline){if(filled>n){n=filled;if(margin!==fills.at(-1)?.[1])fills.push([at,margin])}if(net<low){low=net;lowAt=at}}
  if(r.held!==fills.at(-1)?.[1])fills.push([r.exitAt,r.held]);
  const open=r.reason==='TRUNCATED',real=funding===null?r.funding:funding.filter(f=>f.t>r.entryAt&&f.t<=r.exitAt).reduce((x,f)=>x+d*f.rate*r.lev*(fills.findLast(m=>m[0]<=f.t)?.[1]??0),0),net=r.net+r.funding-real;
- const out={status:open?'OPEN':'CLOSED',t,entryAt:r.entryAt,entryPx:r.entryPx,lev:r.lev,filled:r.filled,addAt:r.addAt,fullAt:r.fullAt,exitAt:open?null:r.exitAt,reason:open?null:r.reason,held:r.held,net,fees:r.fees,funding:real,impact:r.impact,turnover:r.turnover,low,lowAt,fills};
+ const out={status:open?'OPEN':'CLOSED',t,entryAt:r.entryAt,entryPx:r.entryPx,lev:r.lev,filled:r.filled,addAt:r.addAt,fullAt:r.fullAt,exitAt:open?null:r.exitAt,reason:open?null:r.reason,held:r.held,net,fees:r.fees,funding:real,impact:r.impact,turnover:r.turnover,low,lowAt,fills,...(!limit&&price>0&&r.addAt!==null&&r.addAt<t+ms?{early:true}:{})};
  if(open){
   // The average price paid, from what was paid and what the coins would fetch at the last price.
   const mark=list.at(-1)[4],qty=(r.turnover-r.held*r.lev)/(mark*(1-d*costs.exit/1e4)),avg=r.held*r.lev/qty,take=a.target?a.target(w,r.filled):a.take;
@@ -110,7 +118,8 @@ export function upBook(orders,a){
  const dayOf=t=>{const k=kstDay(t);if(!days.has(k))days.set(k,{peak:100+sum,net:0,losses:new Map(),locked:false});return days.get(k)};
  const settle=t=>{
   for(;;){
-   let k=-1;for(let i=0;i<held.length;i++){const e=held[i].r.exitAt;if(e!=null&&e<t&&(k<0||e<held[k].r.exitAt))k=i}
+   // One that has not been worked out to its end has ended by then all the same.
+   const ends=x=>x.r.status==='UNKNOWN'?x.r.t+UP_SPAN:x.r.exitAt??x.r.t+UP_SPAN;let k=-1;for(let i=0;i<held.length;i++)if(ends(held[i])<t&&(k<0||ends(held[i])<ends(held[k])))k=i;
    if(k<0)return;
    const {signal:s,r,share}=held.splice(k,1)[0];if(r.status!=='CLOSED')continue;
    const p=share*r.net,y=dayOf(r.exitAt);y.net+=p;sum+=p;
@@ -151,18 +160,25 @@ export function upStats(orders){
  const n=done.length,floating=open.reduce((x,o)=>x+o.share*o.r.net,0),W=v=>v===null?null:v*won,avg=f=>n?done.reduce((x,o)=>x+f(o),0)/n:null;
  return {trades:n,wins,winPct:n?100*wins/n:null,netKRW:W(sum),netPct:sum,avgKRW:n?W(sum/n):null,profitFactor:loss>0?gain/loss:null,downKRW:W(down),worstKRW:W(worst),bestKRW:W(best),worstDayKRW:days.size?W(Math.min(...days.values())):null,
   finals:done.filter(o=>o.r.reason==='FINAL').length,stops:done.filter(o=>o.r.reason==='FINAL'||o.r.reason==='STOP').length,full:done.filter(o=>o.r.fullAt!=null).length,targets:done.filter(o=>['TARGET','TAKE'].includes(o.r.reason)).length,
-  avgLev:avg(o=>o.r.lev),feesKRW:W(done.reduce((x,o)=>x+o.share*o.r.fees,0)),fundingKRW:W(done.reduce((x,o)=>x+o.share*o.r.funding,0)),open:open.length,openKRW:W(floating)};
+  unknown:orders.filter(o=>o.r.status==='UNKNOWN').length,avgLev:avg(o=>o.r.lev),feesKRW:W(done.reduce((x,o)=>x+o.share*o.r.fees,0)),fundingKRW:W(done.reduce((x,o)=>x+o.share*o.r.funding,0)),open:open.length,openKRW:W(floating)};
 }
-/** The judgement written down beforehand, from the closed trades in the order they closed: null while it is still open, else {pass, trades, ...} as of the trade that
- * settled it. What comes later does not change it. */
+/** The judgement written down beforehand, from the closed trades in the order they closed: null while it is still open, else {pass, trades, ...} as of the minute that
+ * settled it. What comes later does not change it. What closed in one minute counts together, for nobody knows which was first. Nothing is said as long as a trade of before
+ * that minute has not been worked out up to it. One that never could be counts in no sum, and there is no pass that it could have turned round, had it cost all of its money:
+ * then `pass` is null (UNSURE), said once like the others. */
 export function upVerdict(orders){
- const won=UP_RULES.krw/100,R=UP_REVIEW;let sum=0,finals=0,wins=0,n=0;
- for(const o of orders.filter(o=>o.r.status==='CLOSED').sort((x,y)=>x.r.exitAt-y.r.exitAt||(x.id<y.id?-1:1))){
-  const x=o.share*o.r.net*won;n++;sum+=x;if(x>0)wins++;if(o.r.reason==='FINAL')finals++;
-  const is=(pass,why)=>({pass,why,trades:n,netKRW:sum,finals,winPct:100*wins/n,closedAt:o.r.exitAt});
+ const won=UP_RULES.krw/100,R=UP_REVIEW,live=orders.filter(o=>o.r.status==='OPEN'||o.r.status==='WAIT'),blind=orders.filter(o=>o.r.status==='UNKNOWN'),minutes=new Map();let sum=0,finals=0,wins=0,n=0;
+ for(const o of orders)if(o.r.status==='CLOSED'){const at=minute(o.r.exitAt)+MIN;(minutes.get(at)??minutes.set(at,[]).get(at)).push(o)}
+ for(const at of [...minutes.keys()].sort((a,b)=>a-b)){
+  if(live.some(o=>o.r.t<at&&!(o.r.asOf>=at)))return null;
+  for(const o of minutes.get(at)){const x=o.share*o.r.net*won;n++;sum+=x;if(x>0)wins++;if(o.r.reason==='FINAL')finals++}
+  const dark=blind.filter(o=>o.r.t<at),is=(pass,why)=>({pass,why,trades:n,netKRW:sum,finals,unknown:dark.length,winPct:100*wins/n,closedAt:at-1});
   if(finals>=R.stopFinals)return is(false,'FINALS');
   if(sum<=-R.stopKRW)return is(false,'LOSS');
-  if(n>=R.trades)return sum>0&&finals<=R.maxFinals?is(true,'ENOUGH'):is(false,'NO_GAIN');
+  if(n>=R.trades){
+   if(!(sum>0&&finals<=R.maxFinals))return is(false,'NO_GAIN');
+   return finals+dark.length<=R.maxFinals&&sum>dark.reduce((x,o)=>x+o.share*won,0)?is(true,'ENOUGH'):is(null,'UNSURE');
+  }
  }
  return null;
 }
@@ -173,7 +189,7 @@ export const UP_PAPER_FILE='gate-uptrend-paper.json';
 export const UP_CAPITAL_USD=6751.34;
 // LAG: a candle is asked for this long after it closed. SCAN: signals are looked for this long after a five-minute candle closed. FUNDS: how old the funding read may be.
 const LAG=2500,BAR=5*MIN,SCAN=UP_RULES.lateMs+10_000,FUNDS=5*MIN;
-const ids=Object.keys(UP_ARMS),over=x=>x.r?.status==='CLOSED'||x.r?.status==='EXPIRED',pending=o=>Object.values(o.arms).some(x=>!over(x)),minute=t=>Math.floor(t/MIN)*MIN;
+const ids=Object.keys(UP_ARMS),over=x=>['CLOSED','EXPIRED','UNKNOWN'].includes(x.r?.status),pending=o=>Object.values(o.arms).some(x=>!over(x));
 const code=e=>String(e?.code||e?.message||'FAILED').slice(0,60),n=(v,d=0)=>(v>0?'+':v<0?'−':'')+Math.abs(v).toLocaleString('ko-KR',{minimumFractionDigits:d,maximumFractionDigits:d}),man=v=>n(v/1e4,Math.abs(v)<1e5?1:0)+'만 원';
 
 export class GateUptrendPaper{
@@ -181,14 +197,18 @@ export class GateUptrendPaper{
   for(const f of ['contracts','klines','funding','depth'])if(typeof market?.[f]!=='function')throw Error('UP_MARKET_REQUIRED');
   if(typeof signals!=='function')throw Error('UP_SIGNALS_REQUIRED');
   // Public reads only: anything else handed in is dropped.
-  this.market={contracts:()=>market.contracts(),klines:(s,i,l)=>market.klines(s,i,l),funding:(s,o)=>market.funding(s,o),depth:s=>market.depth(s)};
+  this.market={contracts:()=>market.contracts(),klines:(s,i,l,o)=>market.klines(s,i,l,o),funding:(s,o)=>market.funding(s,o),depth:s=>market.depth(s)};
   Object.assign(this,{signals,closed,now,log,onChange,notify});
   this.file=directory?path.join(directory,UP_PAPER_FILE):null;
   const saved=this.file?readStore(this.file):null;
   if(saved&&(saved.v!==1||!Array.isArray(saved.orders)))throw Error('UP_PAPER_VERSION');
   // Trades of other rules, sizes or costs do not go into the same sums. The file is left as it is.
   if(saved&&saved.signature!==upSignature)throw Error('UP_RULES_CHANGED');
-  this.state=saved??{v:1,signature:upSignature,startedAt:now(),orders:[],seen:{},cooldown:{},left:{},btc:null,lastSignalAt:null,lastLookAt:null,review:null};
+  this.state=saved??{v:1,signature:upSignature,startedAt:now(),orders:[],seen:{},cooldown:{},left:{},btc:null,lastSignalAt:null,lastLookAt:null,review:null,methods:[]};
+  // A record of before the methods had a number was begun with the first ones.
+  const known=this.state.methods??=[{candles:1,judgement:1,since:saved.startedAt}],last=known.at(-1);if(!last||last.candles!==UP_METHOD.candles||last.judgement!==UP_METHOD.judgement)known.push({...UP_METHOD,since:now()});
+  // What the first methods closed at the last price seen, or took for an order that was not filled, is not known either.
+  if(known.length>1)for(const o of this.state.orders)for(const x of Object.values(o.arms))if(x.r?.reason==='LOST'||x.r?.unread)x.r={...x.r,status:'UNKNOWN',reason:'UNKNOWN'};
   this.running={};this.errors={};this.funds=new Map();
   // From this moment on, also when the server is started again before the first signal.
   if(!saved)this.#save();
@@ -234,37 +254,39 @@ export class GateUptrendPaper{
   try{const list=await this.market.funding(symbol,{limit:100});this.funds.set(symbol,{at:this.now(),list});return list}catch(e){this.log('[GATE_UPTREND] funding',symbol,code(e));return have?.list??null}
  }
  async #look(){
-  const now=this.now()-LAG,memo=new Map(),live=this.state.orders.filter(pending);
+  const now=this.now()-LAG,memo=new Map(),live=this.state.orders.filter(o=>pending(o)&&!(this.now()<o.againAt));
   for(const o of live)try{
-   const {symbol}=o.signal,from=Math.min(...Object.values(o.arms).map(x=>x.t)),want=Math.ceil((this.now()-from)/MIN)+2;
-   if(!(memo.get(symbol)?.want>=want)){
-    const rows=await this.market.klines(symbol,'1m',Math.min(2000,want));
-    // The venue gives a good day of these candles at most: without the first ones nothing can be said about the trade.
-    if(want>2000&&!(rows[0]?.[0]<=from))throw Error('CANDLES_GONE');
-    memo.set(symbol,{want,rows});
-   }
-   const {rows}=memo.get(symbol);
+   // As many candles as the trade can take, those of its own time: a server that was off for days works it out all the same.
+   const {symbol}=o.signal,from=Math.min(...Object.values(o.arms).map(x=>x.t)),end=Math.min(this.now(),from+UP_SPAN),old=end<this.now(),key=symbol+(old?' '+end:''),want=Math.ceil((end-from)/MIN)+2;
+   if(!(memo.get(key)?.want>=want))memo.set(key,{want,rows:await this.market.klines(symbol,'1m',want,old?{to:end}:{})});
+   const {rows}=memo.get(key);let behind=false;
    for(const [id,x] of Object.entries(o.arms)){
     if(over(x))continue;
     const ask=funding=>upTrade(UP_ARMS[id],{signal:o.signal,t:x.t,price:x.price,rows:upRows(rows,x.t,now),funding});let r=ask(null);
     if(!r)throw Error('NOT_WORKED_OUT');
+    if(!over({r})){
+     if(!((r.asOf??x.t)>=now-5*MIN))behind=true;
+     // An answer that reaches less far than an earlier one says nothing new.
+     if((r.asOf??0)<(x.r?.asOf??0))continue;
+    }
     if(r.entryAt!=null&&Math.floor((r.exitAt??now)/UP_HOUR)>Math.floor(r.entryAt/UP_HOUR)){const list=await this.#funding(symbol,r.status==='CLOSED');if(list)r=ask(list);else r.fundingGuess=true}
     x.r=r;
    }
-   delete o.fault;
+   if(behind)throw Error('CANDLES_MISSING');
+   delete o.fault;delete o.tries;delete o.againAt;
   }catch(e){
-   o.fault=code(e);this.log('[GATE_UPTREND]',o.signal.symbol,o.fault);
-   // A coin that cannot be read at all must not be asked for for ever. A trade that was open is kept, at its last price, and marked.
-   if(this.now()>o.signal.close+UP_DAY)for(const x of Object.values(o.arms))if(!over(x))x.r=x.r?.status==='OPEN'?{...x.r,status:'CLOSED',exitAt:x.r.asOf,reason:'LOST'}:{status:'EXPIRED',t:x.t,exitAt:x.t,unread:true};
+   o.fault=code(e);o.tries=(o.tries??0)+1;if(o.tries>10)o.againAt=this.now()+10*MIN;this.log('[GATE_UPTREND]',o.signal.symbol,o.fault);
+   // It is asked for as long as the venue still has the candles. After that nobody knows what became of the trade, and it is kept as that: neither closed nor an order that was not filled.
+   if(this.now()>o.signal.close+UP_SEEK)for(const x of Object.values(o.arms))if(!over(x))x.r={...x.r,status:'UNKNOWN',was:x.r?.status??'WAIT',exitAt:x.r?.asOf??x.t,reason:'UNKNOWN'};
    if(o.fault==='HTTP_429')break;
   }
  }
  #books(){
-  const orders=this.state.orders;
-  return Object.fromEntries(ids.map(id=>{
-   const list=orders.filter(o=>o.arms[id]?.t).map(o=>({id:o.id,signal:o.signal,r:{...o.arms[id].r,t:o.arms[id].t}})),verdict=upBook(list,UP_ARMS[id]),taken=list.filter(o=>verdict.get(o.id)?.why===null).map(o=>({...o,share:verdict.get(o.id).share}));
-   return [id,{verdict,taken,signals:list.length,expired:list.filter(o=>o.r.status==='EXPIRED').length,stats:upStats(taken)}];
-  }));
+  const orders=this.state.orders,book=(of,a)=>{
+   const list=orders.filter(o=>o.arms[of]?.t).map(o=>({id:o.id,signal:o.signal,r:{...o.arms[of].r,t:o.arms[of].t}})),verdict=upBook(list,a),taken=list.filter(o=>verdict.get(o.id)?.why===null).map(o=>({...o,share:verdict.get(o.id).share}));
+   return {verdict,taken,signals:list.length,expired:list.filter(o=>o.r.status==='EXPIRED').length,stats:upStats(taken)};
+  };
+  return Object.fromEntries([...ids.map(id=>[id,book(id,UP_ARMS[id])]),...Object.entries(UP_VIEWS).map(([id,v])=>[id,book(v.of,v.arm)])]);
  }
  /** Judged once, by what was written down before the first trade, and said once: until it has gone out (notify answers true), for three days at most. */
  #review(){
@@ -276,7 +298,7 @@ export class GateUptrendPaper{
   }
   const v=s.review;if(v.toldAt||this.telling||this.now()-v.at>3*UP_DAY)return;
   const beside=[['같은 신호, 2% 아래 지정가',v.beside?.rest],['같은 신호, 지금 실계좌 규칙',v.beside?.now]].filter(([,x])=>x?.trades).map(([name,x])=>`\n${name}: ${x.trades}건 · ${man(x.netKRW)}`).join('');
-  const text=`📋 [상승장 단타 · 가상] 미리 정한 기준으로 판정했습니다 (실제 주문 아님)\n끝난 거래 ${v.trades}건 · 승률 ${v.winPct.toFixed(0)}% · 합계 ${man(v.netKRW)} · 네 번 다 산 뒤 손절 ${v.finals}번${beside}\n${v.pass?'합격: 실계좌에 작은 금액으로 넣을지 검토할 때입니다':`불합격: ${{FINALS:`큰 손절이 ${UP_REVIEW.stopFinals}번 나왔습니다`,LOSS:'누적 손실이 100만 원을 넘었습니다',NO_GAIN:'이익이 남지 않았거나 큰 손절이 많았습니다'}[v.why]??''}. 실계좌에는 넣지 않는 것이 맞습니다`}`;
+  const text=`📋 [상승장 단타 · 가상] 미리 정한 기준에 따른 결과입니다 (실제 주문 아님)\n끝난 거래 ${v.trades}건 · 승률 ${v.winPct.toFixed(0)}% · 합계 ${man(v.netKRW)} · 네 번 다 산 뒤 손절 ${v.finals}번${v.unknown?`\n결과를 확인하지 못한 거래 ${v.unknown}건은 합계에서 뺐습니다`:''}${beside}\n${v.pass===null?'판정 보류: 기준은 넘었지만, 결과를 확인하지 못한 거래가 손실이었다면 달라질 수 있어 충족으로 보지 않습니다':v.pass?'1차 관찰 기준을 충족했습니다. 자료 누락과 급락 손실을 더 확인한 뒤 다음 단계를 판단합니다. 이것만으로 실계좌에 넣을 근거는 되지 않습니다':`불합격: ${{FINALS:`큰 손절이 ${UP_REVIEW.stopFinals}번 나왔습니다`,LOSS:'누적 손실이 100만 원을 넘었습니다',NO_GAIN:'이익이 남지 않았거나 큰 손절이 많았습니다'}[v.why]??''}. 실계좌에는 넣지 않는 것이 맞습니다`}`;
   this.telling=true;void Promise.resolve().then(()=>this.notify(text)).then(ok=>{if(ok===true){v.toldAt=this.now();this.#save()}}).catch(()=>{}).finally(()=>{this.telling=false});
  }
  /** Every two seconds. Signals are taken as soon as the scan writes them down, whatever the candles of the open trades are doing: neither waits for the other.
@@ -314,9 +336,9 @@ export class GateUptrendPaper{
    return {id:o.id,symbol:o.signal.symbol,direction:o.signal.direction,at:o.signal.close,score:o.signal.score,rank:o.signal.rank,btc:o.signal.btcTrend,delayMs:o.decidedAt-o.signal.close,book:x.price!==null,why:v?.why??null,marginKRW:won||null,netKRW:won&&r.net!==undefined?won*r.net:null,...r,...(o.fault?{fault:o.fault}:{})}};
   const list=(id,st)=>s.orders.filter(o=>o.arms[id]?.r?.status===st).sort((a,b)=>(b.arms[id].r.exitAt??b.arms[id].t)-(a.arms[id].r.exitAt??a.arms[id].t)).slice(0,recent).map(o=>row(id,o));
   const arm=id=>{const {verdict,taken,...b}=books[id],a=UP_ARMS[id],why={};for(const v of verdict.values())if(v.why)why[v.why]=(why[v.why]??0)+1;
-   return {label:a.label,btc:a.btc,...b,taken:taken.filter(o=>o.r.status!=='EXPIRED').length,why,waiting:list(id,'WAIT'),open:list(id,'OPEN'),closed:list(id,'CLOSED')}};
+   return {label:a.label,btc:a.btc,...b,taken:taken.filter(o=>o.r.status!=='EXPIRED').length,why,waiting:list(id,'WAIT'),open:list(id,'OPEN'),closed:list(id,'CLOSED'),unknown:list(id,'UNKNOWN')}};
   return {ok:true,startedAt:s.startedAt,rulesId:s.signature,capitalKRW:UP_RULES.krw,coinKRW:UP_RULES.krw*upShare({d:1,score:UP_RULES.minScore,rank:1},UP_ARMS[UP_MAIN])/100,rules:{steps:UP_ARMS[UP_MAIN].steps,takePct:UP_ARMS[UP_MAIN].take,maxOpen:UP_ARMS[UP_MAIN].maxOpen,...UP_RULES},costs:UP_COSTS,review:{...UP_REVIEW,result:s.review??null},btc:s.btc,
    lastSignalAt:s.lastSignalAt,lastLookAt:s.lastLookAt,error:this.errors.enter??this.errors.follow??this.saveError??null,left:s.left,entry:{signals:s.orders.length,delayMs:mean(s.orders.map(o=>o.decidedAt-o.signal.close)),scanMs:mean(s.orders.map(o=>o.signalAt-o.signal.close)),priced:priced.length,driftBp:mean(priced)},
-   main:UP_MAIN,arms:Object.fromEntries(ids.map(id=>[id,arm(id)]))};
+   methods:s.methods,main:UP_MAIN,arms:Object.fromEntries(ids.map(id=>[id,arm(id)])),views:Object.fromEntries(Object.entries(UP_VIEWS).map(([id,v])=>{const {verdict,taken,...b}=books[id];return [id,{label:v.label,of:v.of,...b,taken:taken.filter(o=>o.r.status!=='EXPIRED').length}]}))};
  }
 }
