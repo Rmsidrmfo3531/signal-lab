@@ -7,6 +7,7 @@ const workspaceRoutes = Object.freeze({
   gateweak: '처진 알트 숏',
   gatelisting: '상장 뒤 숏',
   gatedeep: '깊은 지정가 단타',
+  gateup: '상승장 단타',
   gatescore: '점수 단타',
   gaterank: '점수 롱·숏',
   gatecrowd: '고래-개미 숏',

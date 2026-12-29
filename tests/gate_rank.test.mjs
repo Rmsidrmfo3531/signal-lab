@@ -11,6 +11,7 @@ import {FLOW_COLUMNS,FLOW_FIGURES,PRICE_FIGURES,RANK_BAR as B,RANK_EPOCH as E,RA
 import {GateRankFeed,RANK_HOURS_FILE,gatePublicReader,rankLevel,rankNames} from '../gate_rank_feed.mjs';
 import {GateRankPaper,RANK_BOOKS,RANK_PAPER_FILE,RANK_REVIEW,RANK_RULES as R,rankBar,rankFill,rankMoney,rankMoves,rankRound,rankStats,rankStep} from '../gate_rank_paper.mjs';
 import {rankPaperHTML} from '../public/gate_rank_ui.js';
+import {pushReport} from '../reports_push.mjs';
 import {FakeVenue} from './fixtures/gate_rank_venue.mjs';
 
 const root=path.resolve(import.meta.dirname,'..'),read=f=>JSON.parse(fs.readFileSync(path.join(root,f),'utf8')),RAW=read('models/gate_rank_4h.json'),STARTS=RAW.starts,model=rankModel(RAW);
@@ -183,6 +184,13 @@ test('the looks at what came out: after eight, sixteen and twenty-six weeks and 
  w.clock+=6*M;await P.tick();await new Promise(setImmediate);assert.equal(told.length,1,'once');let past=P.status().books[0].reviewed;assert.equal(past.length,1);assert.ok(past[0].toldAt);assert.equal(past[0].day,56);assert.deepEqual(P.status().books[1].reviewed,[],'the other book has too few');
  s.startedAt=AT-RANK_REVIEW.days[1]*D;w.clock+=6*M;await P.tick();await new Promise(setImmediate);w.clock+=6*M;await P.tick();await new Promise(setImmediate);assert.equal(told.length,2);assert.match(told[1],/112일.*점검 2\/3/);const h=rankPaperHTML(P.status());assert.match(h,/56일 점검/);assert.match(h,/112일 점검/);assert.doesNotMatch(h,/NaN|undefined|null/);
  s.startedAt=AT-400*D;w.clock+=6*M;await P.tick();await new Promise(setImmediate);w.clock+=60*M;await P.tick();await new Promise(setImmediate);assert.equal(told.length,3);assert.equal(P.status().books[0].reviewed.length,3);
+});
+test('the results upload takes what the ledger says: no name in it reads like a secret, not even with a coin that is called TOKEN',async()=>{
+ // reports_push.mjs refuses the whole report, every other ledger's part with it, for one key such as "signature" or "token".
+ const w=world({at:AT-50*M}),P=w.paper(),push=async v=>{const dir=tmp();fs.mkdirSync(path.join(dir,'.git'));await pushReport(dir,{gateRank:{ok:true,error:null,paper:v}},{git:async()=>''});return JSON.parse(fs.readFileSync(path.join(dir,'latest.json'),'utf8')).gateRank.paper};
+ assert.equal((await push(P.status({recent:100}))).startedAt,null);await w.run(P,AT+5*H);P.onTick({contract:P.state.trades.find(t=>t.status==='OPEN'&&t.dir>0).name,last:1e-6});await new Promise(r=>setTimeout(r,5));
+ for(const t of P.state.trades.filter(t=>t.name===P.state.trades[0].name)){t.id=t.id.replace(t.name,'TOKEN_USDT');t.name='TOKEN_USDT';t.symbol='TOKENUSDT'}P.state.rounds.at(-1).long[0]='TOKEN_USDT';P.state.rounds.at(-1).large=['TOKEN_USDT'];P.feed.seen[0][0]='TOKEN_USDT';for(const b of RANK_BOOKS)(P.state.reviews??={})[b.key]=[{at:AT,day:56,...P.measures(b.key),text:'x'}];
+ const v=P.status({recent:100}),x=await push(v);assert.deepEqual(x,JSON.parse(JSON.stringify(v)));assert.ok(x.books[0].open.length&&x.books[0].closed.length&&x.seen.length&&x.curve.length&&x.books[1].reviewed.length);assert.match(JSON.stringify(x),/TOKEN_USDT/);
 });
 test('the page: nothing yet, warming up, trades; names are escaped',async()=>{
  assert.match(rankPaperHTML(null),/준비되지 않았습니다/);const w=world({at:AT-50*M}),P=w.paper();assert.match(rankPaperHTML(P.status()),/가상 장부/);await w.run(P,AT+10*M);const s=P.status();s.books[0].open[0].symbol='<img src=x>USDT';const h=rankPaperHTML(s);assert.doesNotMatch(h,/<img/);assert.match(h,/보유 중 · 익절 10%/);assert.match(h,/실제 주문은 내지 않습니다/);assert.doesNotMatch(h,/NaN|undefined|null/);assert.equal(RANK_BOOKS.length,2);assert.equal(R.every,4);
