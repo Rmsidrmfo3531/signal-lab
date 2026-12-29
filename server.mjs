@@ -129,6 +129,7 @@ import {prepareData,readStore,atomicWriteStore,backupStore,acquireDataLock,recor
 // Resolve optional research code before starting any timers. A missing study
 // bundle can disable this observer but cannot prevent the account server boot.
 const reversalModule=await import('./gate_reversal_paper.mjs').catch(()=>null);
+const reversalAuditModule=await import('./gate_reversal_audit.mjs').catch(()=>null);
 const uptrendModule=await import('./gate_uptrend.mjs').catch(()=>null);
 const __dirname=path.dirname(fileURLToPath(import.meta.url));
 // A background job that fails is written down and does not end the server, and the real account's runners with it.
@@ -1697,7 +1698,8 @@ const strategyEnabled=!!gatePaper&&process.env.GATE_STRATEGY_TRIAL!=='off'&&(leg
 // Uses only the running public feed. Disabling all of the existing strategy
 // comparisons still disables the shared stream and this observer as well.
 const reversalOn=process.env.GATE_REVERSAL_TRIAL!=='off';
-let reversalTrial=null,reversalError=reversalOn&&!reversalModule?'MODULE_FAILED':null;
+const reversalAuditOn=reversalOn&&process.env.GATE_REVERSAL_AUDIT!=='off';
+let reversalTrial=null,reversalAudit=null,reversalError=reversalOn&&!reversalModule?'MODULE_FAILED':null;
 const reversalHistory=reversalModule?.annualReader()??(()=>null);
 function reversalSnapshot(){
  if(!reversalTrial)return {enabled:reversalOn,ready:false,error:reversalError};
@@ -1705,6 +1707,10 @@ function reversalSnapshot(){
   const status=reversalTrial.status();
   return {...status,error:reversalError??status.error??null};
  }catch{return {enabled:true,ready:false,error:'REPORT_FAILED'}}
+}
+function reversalAuditSnapshot(){
+ if(!reversalAudit)return {enabled:reversalAuditOn,ready:false};
+ try{return reversalAudit.status()}catch{return {enabled:true,ready:false,error:'AUDIT_STATUS_FAILED'}}
 }
 let sevenTrial=null,sevenFeed=null,sevenError=null;
 let entryTrial=null,entryTrialError=null; // 단타 진입 조건 개선 비교
@@ -1766,13 +1772,24 @@ if(strategyEnabled){
    const probeDelay=25_000+(phase<45_000?45_000-phase:phase>275_000?345_000-phase:0);
    setTimeout(()=>{if(!scalpGateExec?.scanning)void sevenFeed.probe().catch(()=>{})},probeDelay).unref?.();
   }catch{sevenError='INIT_FAILED'}
+  if(reversalAuditOn&&reversalAuditModule)try{
+   reversalAudit=new reversalAuditModule.ReversalAudit({directory:storage.dir});
+  }catch{reversalAudit=null}
   if(reversalOn&&reversalModule)try{
-   reversalTrial=new reversalModule.ReversalPaper({directory:storage.dir});
+   reversalTrial=new reversalModule.ReversalPaper({directory:storage.dir,audit:reversalAudit});
   }catch{reversalError='INIT_FAILED'}
   strategyStream=new GateTickerStream({enabled:gateTickerStreamEnabled()&&process.env.GATE_PAPER_TICKERS!=='off',
-   onTick:reversalTrial?({symbol,contract})=>{
-    if(updateJob.active||shuttingDown)return;
-    try{reversalTrial.onQuote(symbol,strategyStream.marks.get(contract),Date.now())}
+   onObserve:reversalAudit?ev=>{try{reversalAudit.onStreamEvent(ev)}catch{}}:null,
+   onTick:reversalTrial?(ev)=>{
+    const {symbol,contract}=ev;
+    if(updateJob.active||shuttingDown){
+     try{reversalAudit?.onTickSkipped({reason:updateJob.active?'UPDATING':'SHUTTING_DOWN',symbol,contract,meta:ev.meta??null,at:Date.now()})}catch{}
+     return;
+    }
+    if(reversalAudit&&!reversalTrial.watched().includes(symbol)){
+     try{reversalAudit.onTickSkipped({reason:'OTHER_STRATEGY_ONLY',symbol,contract,meta:ev.meta??null,at:Date.now()})}catch{}
+    }
+    try{reversalTrial.onQuote(symbol,strategyStream.marks.get(contract),Date.now(),ev.meta??null)}
     catch{reversalError='PRICE_FAILED'}
    }:null});
   const market=new GateMarketData({minIntervalMs:250,maxInFlight:1,timeoutMs:4500});
@@ -1815,7 +1832,8 @@ if(strategyEnabled){
      // Deliberately no config, wallet, journal, order client, live hooks or
      // market-data fetch. Only existing closed candles may enrich a signal.
      reversalTrial.tick({now,fx:input.fx,signals,bars:input.bars,
-      closed:(symbol,n,at)=>gateKlineStream?.cache.peekClosed(symbol,'5m',n,at)??null});
+      closed:(symbol,n,at)=>gateKlineStream?.cache.peekClosed(symbol,'5m',n,at)??null,
+      inspectClosed:reversalAudit?(symbol,iv,at)=>gateKlineStream?.cache.inspectClosed(symbol,iv,at)??null:null});
      reversalError=strategyStream.state==='OFF'?'FEED_OFF':null;
     }catch{reversalError='CHECK_FAILED'}
     if(strategyTrial)strategyTrial.tick(input);
@@ -1845,6 +1863,7 @@ if(strategyEnabled){
   process.once('exit',()=>{
    strategyStream.stop();
    try{reversalTrial?.flush()}catch{console.warn('[GATE_REVERSAL] checkpoint failed')}
+   try{reversalAudit?.flushSyncOnExit()}catch{}
   });
  }catch{strategyError='INIT_FAILED';console.warn('[GATE_STRATEGIES] init failed')}
 }
@@ -2244,6 +2263,7 @@ async function uploadReport(force=false){
   if(paperQuality)report.gatePaperQuality=paperQuality.paperStatus();
   if(pairEnabled)report.gateSlotPair=slotPairSnapshot();
   if(strategyEnabled)report.gateStrategyTrial=strategySnapshot();
+  if(reversalAudit)report.gateReversalAudit=reversalAuditSnapshot();
   if(entryQuality||entryQualityError)report.gateEntryQuality=gateEntryReport();
   if(gateFlow&&gateExport?.files)gateExport.files['scalp-gate/flow-study.json']=JSON.stringify(gateFlow.state);
   if(shadowEnabled)report.gateUniverseShadow=shadowSnapshot();
@@ -3491,6 +3511,7 @@ const server=http.createServer(async(req,res)=>{
   }
   if(pathname==='/api/shadow/gate/slots'&&req.method==='GET')return response(res,200,slotPairSnapshot());
   if(pathname==='/api/shadow/gate/entry-quality'&&req.method==='GET')return response(res,200,gateEntryReport());
+  if(pathname==='/api/shadow/gate/reversal-audit'&&req.method==='GET')return response(res,200,strategyEnabled?reversalAuditSnapshot():{enabled:false,ready:false});
   if(pathname==='/api/paper/btc-follow'&&req.method==='GET'){
    return response(res,200,btcFollowSnapshot());
   }
