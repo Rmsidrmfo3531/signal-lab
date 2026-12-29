@@ -1687,7 +1687,7 @@ if(pairEnabled){
 
 // Read-only strategy comparison. Retired trials (legacy 5-book A/B/C, entry, preparation, seven, ladder, grow, grid)
 // default to OFF (opt-in via GATE_*_TRIAL=on + GATE_PAPER=on); saved history stays on disk.
-// Active 4-arm 단타 검증 (reversalTrial) stays ON by default (opt-in all 10 arms: GATE_REVERSAL_ALL_ARMS=on).
+// Active 단타 검증 (reversalTrial) stays ON by default with all 10 arms preserved for Phase 1A verification.
 const legacyStrategyOn=envOptIn(process.env.GATE_LEGACY_STRATEGY_TRIAL);
 const entryTrialOn=envOptIn(process.env.GATE_ENTRY_TRIAL);
 const prepTrialOn=envOptIn(process.env.GATE_PREPARATION_TRIAL);
@@ -1698,7 +1698,6 @@ const gridTrialOn=envOptIn(process.env.GATE_GRID_TRIAL);
 // Uses only the running public feed. Disabling all of the existing strategy
 // comparisons still disables the shared stream and this observer as well.
 const reversalOn=process.env.GATE_REVERSAL_TRIAL!=='off';
-const reversalAllArmsOn=envOptIn(process.env.GATE_REVERSAL_ALL_ARMS);
 const legacyTrialsOn=!!gatePaper&&(legacyStrategyOn||entryTrialOn||prepTrialOn||sevenTrialOn||ladderTrialOn||growTrialOn||gridTrialOn);
 const strategyEnabled=!!scalpGateExec&&process.env.GATE_STRATEGY_TRIAL!=='off'&&(legacyTrialsOn||reversalOn);
 let reversalTrial=null,reversalError=reversalOn&&!reversalModule?'MODULE_FAILED':null;
@@ -1775,7 +1774,7 @@ if(strategyEnabled){
    }catch{sevenError='INIT_FAILED'}
   }
   if(reversalOn&&reversalModule)try{
-   reversalTrial=new reversalModule.ReversalPaper({directory:storage.dir,allArms:reversalAllArmsOn});
+   reversalTrial=new reversalModule.ReversalPaper({directory:storage.dir});
   }catch{reversalError='INIT_FAILED'}
   strategyStream=new GateTickerStream({enabled:gateTickerStreamEnabled()&&process.env.GATE_PAPER_TICKERS!=='off',
    onTick:reversalTrial?({symbol,contract})=>{

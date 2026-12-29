@@ -227,7 +227,7 @@ test('partial and runner resolve at actual market observations in both direction
 
 test('a BTC range can only expand the registered recovery universe with a known symbol trend',()=>{
   const p=setup([signal('BTCUSDT',T,{trend4h:'down',btcTrend4h:'range'}),
-    signal('UNKNOWNUSDT',T,{trend4h:null,btcTrend4h:'range'})],{allArms:true});
+    signal('UNKNOWNUSDT',T,{trend4h:null,btcTrend4h:'range'})]);
   assert.equal(p.status().core,0);
   assert.equal(p.status().accepted,1);
   assert.deepEqual(p.watched(),['BTCUSDT']);
@@ -318,7 +318,7 @@ test('three normal positions or two while adding, no retroactive freed slot',()=
   assert.equal(current(p).open.length,3);
   assert.equal(current(p).rejects.CAPACITY,1);
   assert.equal(p.status().books.recover.pending.length,3);
-  const p2=setup(['AUSDT','BUSDT','CUSDT'].map(k=>signal(k)),{allArms:true});
+  const p2=setup(['AUSDT','BUSDT','CUSDT'].map(k=>signal(k)));
   push(p2,T+10*S,100,'AUSDT');
   push(p2,T+10*S,100,'BUSDT');
   push(p2,T+12*S,97,'AUSDT');
@@ -334,7 +334,7 @@ test('three normal positions or two while adding, no retroactive freed slot',()=
 });
 
 test('a hard daily loss guard survives profitable closes and resets at KST midnight; no unfilled profit',()=>{
-  const p=setup([signal('CRASHUSDT')],{allArms:true});
+  const p=setup([signal('CRASHUSDT')]);
   push(p,T+10*S,100,'CRASHUSDT');
   push(p,T+11*S,70,'CRASHUSDT');
   push(p,T+13*S,65,'CRASHUSDT');
@@ -455,7 +455,7 @@ test('paper observer is scoped to existing public signals and isolated from exec
 
 
 test('BTC-only cooldown cannot remove a range entry in any of the nine controls',()=>{
-  const p=setup([signal('ETHUSDT',T,{reason:'TREND_4H_NOT_FLAT',trend4h:'up',btcTrend4h:'range'})],{allArms:true});
+  const p=setup([signal('ETHUSDT',T,{reason:'TREND_4H_NOT_FLAT',trend4h:'up',btcTrend4h:'range'})]);
   push(p,T+10*S,100);
   assert.equal(p.status().books.recover.admitted,1);
   const next=signal('ETHUSDT',T+B);
@@ -607,97 +607,4 @@ test('status derives timing from real paper event order, excludes pending, and c
   b.evidence.top.net=-100;
   assert.deepEqual(p.status(),snapshot);
   assert.equal(out.unresolved,1);
-});
-
-test('default 4-arm mode loads existing 10-arm checkpoints, drains open retired trades, preserves history, and freezes retired arms',async t=>{
-  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'gate-reversal-retire-'));
-  t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
-  // 1. Run legacy 10-arm mode: Trade 1 closes across arms; Trade 2 stays open in market arms and pending in limit arms.
-  const legacy=setup([signal('AAAUSDT',T)],{directory,allArms:true});
-  assert.equal(Object.keys(legacy.status().books).length,10);
-  push(legacy,T+10*S,100,'AAAUSDT');
-  push(legacy,T+11*S,97.9,'AAAUSDT');
-  push(legacy,T+12*S,102,'AAAUSDT');
-  push(legacy,T+13*S,101.2,'AAAUSDT');
-  push(legacy,T+15*S,101.1,'AAAUSDT');
-  assert.equal(legacy.status().books.growRest.trades,1);
-  assert.equal(legacy.status().books.recoverFlat.trades,1);
-  // Open Trade 2 (stays open/pending across restart).
-  tick(legacy,T+B+4*S,[signal('BBBUSDT',T+B)]);
-  push(legacy,T+B+10*S,100,'BBBUSDT');
-  assert.equal(legacy.status().books.growRest.open.length,1);
-  assert.equal(legacy.status().books.recoverFlat.pending.length,1);
-  legacy.flush();
-  await legacy.saved();
-
-  // 2. Restart with default 4-arm mode on the exact same file.
-  const upgraded=new ReversalPaper({directory});
-  const mid=upgraded.status();
-  assert.equal(mid.ready,true);
-  assert.deepEqual(mid.activeIds,['current','growFast','stepFlat','recover']);
-  assert.deepEqual(mid.retiredIds,['currentFast','grow','growRest','fiveFast','fiveRest','recoverFlat']);
-  // Retired arms still holding open/pending Trade 2 stay visible & flagged until drained.
-  assert.equal(mid.profiles.growRest.retired,true);
-  assert.equal(mid.profiles.recoverFlat.retired,true);
-  assert.equal(mid.books.growRest.open.length,1);
-  assert.equal(mid.books.recoverFlat.pending.length,1);
-  assert.equal(mid.profiles.current.retired,undefined);
-
-  // 3. New signal (Trade 3) arrives while Trade 2 is open: must NOT enter retired arms.
-  tick(upgraded,T+2*B+4*S,[signal('CCCUSDT',T+2*B)]);
-  push(upgraded,T+2*B+9*S,100,'BBBUSDT');
-  push(upgraded,T+2*B+10*S,100,'CCCUSDT');
-  assert.equal(upgraded.status().books.current.open.length,2);
-  assert.equal(upgraded.status().books.growRest.open.length,1);
-  assert.equal(upgraded.status().books.growRest.admitted,2);
-  assert.equal(upgraded.status().books.recoverFlat.pending.length,1);
-  assert.equal(upgraded.status().books.recoverFlat.admitted,2);
-
-  // 4. Close Trade 2 on BBBUSDT and expire recoverFlat pending -> all 6 retired arms drain and disappear from status().
-  push(upgraded,T+2*B+12*S,102,'BBBUSDT');
-  push(upgraded,T+2*B+13*S,101.2,'BBBUSDT');
-  push(upgraded,T+2*B+15*S,101.1,'BBBUSDT');
-  tick(upgraded,T+B+31*M);
-  const drained=upgraded.status();
-  assert.deepEqual(Object.keys(drained.books),['current','growFast','stepFlat','recover']);
-  assert.deepEqual(Object.keys(drained.profiles),['current','growFast','stepFlat','recover']);
-
-  // 5. Close Trade 3 on CCCUSDT -> must not mutate retired arms' comparison.missed.
-  push(upgraded,T+B+31*M+2*S,102,'CCCUSDT');
-  push(upgraded,T+B+31*M+3*S,101.2,'CCCUSDT');
-  push(upgraded,T+B+31*M+5*S,101.1,'CCCUSDT');
-  upgraded.flush();
-  await upgraded.saved();
-
-  // 6. Reopen with allArms:true to verify 100% of retired history is intact and frozen on disk.
-  const inspect=new ReversalPaper({directory,allArms:true}).status();
-  assert.equal(Object.keys(inspect.books).length,10);
-  assert.equal(inspect.books.growRest.trades,2);
-  assert.equal(inspect.books.growRest.open.length,0);
-  assert.equal(inspect.books.growRest.comparison.common,2);
-  assert.equal(inspect.books.growRest.comparison.missed,0);
-  assert.equal(inspect.books.recoverFlat.trades,1);
-  assert.equal(inspect.books.recoverFlat.expired,1);
-  assert.equal(inspect.books.recoverFlat.comparison.common,1);
-  assert.equal(inspect.books.recoverFlat.comparison.missed,0);
-});
-
-test('active 4 arms have bit-for-bit identical accounting in default 4-arm mode vs 10-arm mode',()=>{
-  const a=new ReversalPaper(), b=new ReversalPaper({allArms:true});
-  for (const p of [a,b]) {
-    tick(p,T-B);
-    tick(p,T+4*S,[signal('ETHUSDT',T),signal('BTCUSDT',T,{trend4h:'down',btcTrend4h:'range'})]);
-    push(p,T+10*S,100,'ETHUSDT');
-    push(p,T+10*S,100,'BTCUSDT');
-    push(p,T+11*S,97.9,'ETHUSDT');
-    push(p,T+12*S,97.9,'BTCUSDT');
-    push(p,T+13*S,102,'ETHUSDT');
-    push(p,T+14*S,101.2,'ETHUSDT');
-    push(p,T+16*S,101.1,'ETHUSDT');
-    push(p,T+17*S,101.5,'BTCUSDT');
-  }
-  const sa=a.status(), sb=b.status();
-  for (const id of ['current','growFast','stepFlat','recover']) {
-    assert.deepEqual(sa.books[id],sb.books[id],id);
-  }
 });

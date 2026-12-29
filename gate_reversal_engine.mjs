@@ -18,10 +18,6 @@ export const ARMS = Object.freeze({
   recoverFlat: profile('종목 횡보 · 회복 익절', {...finalists.recover, trend:'range', filter:undefined}),
   recover: profile('종목 또는 BTC 횡보 · 회복 익절', finalists.recover),
 });
-// Core 4 arms kept active in forward observation; the other 6 proved redundant or inferior
-// and are retired by default without altering ARMS (so existing checkpoint signatures stay valid).
-export const ACTIVE_ARMS = Object.freeze(['current', 'growFast', 'stepFlat', 'recover']);
-export const RETIRED_ARMS = Object.freeze(Object.keys(ARMS).filter(id => !ACTIVE_ARMS.includes(id)));
 export const MODEL = Object.freeze({
   maxAddDrift: .011, capitalKRW: 9_000_000, fees: feeModel, entryMs: 10_000, freshMs: 5000,
   marketMs: 2000, quoteTimeoutMs: 70_000, runnerMs: 120 * MIN,

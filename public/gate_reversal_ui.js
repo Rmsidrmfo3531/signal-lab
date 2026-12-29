@@ -152,13 +152,12 @@ export function renderReversal(data,fmt) {
     const prof=s.profiles?.[id];
     const strategy=esc(prof?.label??name(id));
     const steps=esc(prof?.steps?.join('·'));
-    const draining=prof?.retired?' · 종료 대기(신규 중지)':'';
     const x=b.evidence;
     const note=x && (x.symbols===1 || !x.clean)
       ? '<small class="gr-alert">최근 '+n(x.n)+'건'+(x.symbols===1?' 단일 종목':'')+
         (x.clean?'':x.gaps===x.n?'<br>모두 시세 공백':'<br>공백 여부 확인 필요')+'</small>' : '';
     return `<tr>
-     <th scope="row"><strong>${strategy}</strong><small>${steps} · 최대 ${n(prof?.cap)}배${draining}</small></th>
+     <th scope="row"><strong>${strategy}</strong><small>${steps} · 최대 ${n(prof?.cap)}배</small></th>
      <td><b>${cash(pnl(b))}</b><small>${delta(b.equityPct,'%')}</small>${note}</td>
      <td>${n(b.open.length)} / ${n(b.trades)}<small>대기 ${n(b.pending.length)}</small></td>
      <td>${pct(b.wr)}<small>${n(b.wins)}승 ${n(b.losses)}패</small></td>
@@ -226,7 +225,6 @@ export function renderReversal(data,fmt) {
     <p>공개 체결가와 표시가격으로 체결을 추정합니다. 첫 진입은 봉 마감 10초 이후 새 시세부터 평가합니다. 비용은 진입 14bp, 추매 5bp, 일반 청산 12bp, 손절 25bp이며 시장가 수수료 4.7bp, 지정가 수수료 2bp와 8시간마다 펀딩 1bp를 가정합니다. 호가 잔량과 대기 순서는 확인할 수 없습니다.</p>
     <p>환율 ${price(s.fx)}원 고정 · 시세 쌍 ${n(s.quotes)}건 · 장부 갱신 15초 초과 공백 ${n(s.gaps)}회 · 시간봉 ATR 미확보 ${n(s.missingAtr)}건 · 5분봉 지표 미확보 ${n(s.missingIndicators)}건 · 순위 미확보 ${n(s.missingRank)}건</p>
     <p>121위 이하와 순위 미확보 종목은 배정액을 절반으로 줄입니다. 마지막 스캔 ${kst(data.scanAt)} KST · 마지막 시세 ${kst(s.quoteAt)} KST</p>
-    ${s.retiredIds?.length?`<p>실효성이 낮거나 중복된 ${n(s.retiredIds.length)}개 장부는 신규 진입을 중지하고 화면에서 숨겼습니다. 기존 기록은 파일에 그대로 보존됩니다.</p>`:''}
    </details>
   </div>`;
 }

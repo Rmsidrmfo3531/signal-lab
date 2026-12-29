@@ -220,7 +220,7 @@ test('가상 비교 sits immediately after Gate 단타 with active 단타 검증
  assert.doesNotMatch(compare,/<input|<form|onclick=|type="submit"/);
  assert.deepEqual(Array.from(compare.matchAll(/<button[^>]*>/g),m=>m[0].match(/type="button".*?aria-controls="(\w+)"/)?.[1]),['gateReversal','gateEntryQuality']);
  // Retired paper ledgers and 33-book ladder/grow/grid trials default to opt-in OFF in server.mjs,
- // while paperScanner and 4-arm reversalTrial stay ON by default.
+ // while paperScanner and 10-arm reversalTrial stay ON by default.
  const srv=readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
  assert.match(srv,/process\.env\.GATE_PAPER_SCANNER!=='off'/);
  assert.match(srv,/const gatePaperOn=envOptIn\(process\.env\.GATE_PAPER\)/);
@@ -232,5 +232,4 @@ test('가상 비교 sits immediately after Gate 단타 with active 단타 검증
  assert.match(srv,/const growTrialOn=envOptIn\(process\.env\.GATE_GROW_TRIAL\)/);
  assert.match(srv,/const gridTrialOn=envOptIn\(process\.env\.GATE_GRID_TRIAL\)/);
  assert.match(srv,/const reversalOn=process\.env\.GATE_REVERSAL_TRIAL!=='off'/);
- assert.match(srv,/const reversalAllArmsOn=envOptIn\(process\.env\.GATE_REVERSAL_ALL_ARMS\)/);
 });

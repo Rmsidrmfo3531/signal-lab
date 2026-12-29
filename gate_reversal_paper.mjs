@@ -4,15 +4,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
-import {ARMS, ACTIVE_ARMS, MODEL, accepts, budget, openTrade, advanceTrade, limitReached, marked} from './gate_reversal_engine.mjs';
+import {ARMS, MODEL, accepts, budget, openTrade, advanceTrade, limitReached, marked} from './gate_reversal_engine.mjs';
 import {signalKey, candidate, validSymbol, usableQuote} from './gate_reversal_signals.mjs';
 import {kstDay, dayStr, MIN, DAY} from './research/gate_scalp/replay.mjs';
 
 export const REVERSAL_FILE = 'gate-reversal-paper-v1.json';
 const VERSION = 1, HISTORY = 48;
 const ids = Object.keys(ARMS);
-const allIdSet = new Set(ids);
-const activeDefaultSet = new Set(ACTIVE_ARMS);
 const signature = createHash('sha256').update(JSON.stringify({VERSION, ARMS, MODEL})).digest('hex');
 const positive = x => Number.isFinite(x) && x > 0;
 const sum = (arr, fn) => arr.reduce((n, v) => n + fn(v), 0);
@@ -54,11 +52,10 @@ function updateDraw(s,b) {
 
 // Do not compare a closed baseline against the still-floating result of
 // another book. Every completed event enters the decomposition exactly once.
-function match(s,key,activeIds=allIdSet) {
+function match(s,key) {
   const pair = s.pairs[key];
   if (Object.values(pair).includes(null)) return;
   for (const id of ids) {
-    if (!activeIds.has(id) && !(id in pair)) continue;
     const c = s.books[id].comparison;
     if (id in pair && 'current' in pair) {
       c.common++;
@@ -104,7 +101,7 @@ function observe(b,p,net) {
   }
 }
 
-function settle(s, b, id, p, reason, t, activeIds) {
+function settle(s, b, id, p, reason, t) {
   const net = marked(p);
   b.net += net;
   b.trades++;
@@ -139,7 +136,7 @@ function settle(s, b, id, p, reason, t, activeIds) {
   b.recent.push({...p, exitAt:t, reason, net});
   if (b.recent.length > HISTORY) b.recent.shift();
   s.pairs[p.key][id] = net;
-  match(s,p.key,activeIds);
+  match(s,p.key);
 }
 
 function reject(b, reason) {
@@ -163,10 +160,9 @@ function canEnter(s, b, arm, r, q) {
   return cash;
 }
 
-function submit(s,r,q,activeIds) {
+function submit(s,r,q) {
   const pair = s.pairs[r.key] = {};
   for (const id of ids) {
-    if (!activeIds.has(id)) continue;
     const b=s.books[id], arm=ARMS[id];
     if (!accepts(r,arm)) { reject(b,'TREND'); continue; }
     if (!(arm.trend==='known' ? r.extendedEligible : r.coreEligible)) { reject(b,'COOLDOWN'); continue; }
@@ -186,20 +182,20 @@ function submit(s,r,q,activeIds) {
     } else b.open.push(openTrade(r,arm,reserve,q));
     updateDraw(s,b);
   }
-  match(s,r.key,activeIds);
+  match(s,r.key);
 }
 
-function expireOrders(s,b,id,t,activeIds) {
+function expireOrders(s,b,id,t) {
   b.pending=b.pending.filter(order=>{
     if (t < order.until && !b.day.stopped) return true;
     b.expired++;
     delete s.pairs[order.r.key][id];
-    match(s,order.r.key,activeIds);
+    match(s,order.r.key);
     return false;
   });
 }
 
-function expire(s,t,activeIds) {
+function expire(s,t) {
   s.inbox = s.inbox.filter(r=>{
     if (t < r.close + MODEL.quoteTimeoutMs) return true;
     s.expired++;
@@ -208,15 +204,15 @@ function expire(s,t,activeIds) {
   for (const id of ids) {
     const b=s.books[id];
     checkDay(s,b,t);
-    if (b.pending.length) expireOrders(s,b,id,t,activeIds);
+    if (b.pending.length) expireOrders(s,b,id,t);
   }
 }
 
 
-function consume(s,symbol,q,activeIds) {
+function consume(s,symbol,q) {
   s.asOf = s.quoteAt = s.ticks[symbol] = q.at;
   s.quotes++;
-  expire(s,q.at,activeIds);
+  expire(s,q.at);
   for (const id of ids) {
     const b = s.books[id], arm = ARMS[id];
     const index = b.open.findIndex(p=>p.symbol === symbol);
@@ -225,8 +221,8 @@ function consume(s,symbol,q,activeIds) {
       const done = advanceTrade(p,arm,q);
       if (done) {
         b.open.splice(index,1);
-        settle(s,b,id,p,done,q.at,activeIds);
-        if (b.day.stopped && b.pending.length) expireOrders(s,b,id,q.at,activeIds);
+        settle(s,b,id,p,done,q.at);
+        if (b.day.stopped && b.pending.length) expireOrders(s,b,id,q.at);
       }
     }
     const waiting = b.pending.findIndex(o=>o.r.symbol === symbol);
@@ -242,17 +238,17 @@ function consume(s,symbol,q,activeIds) {
   s.inbox = s.inbox.filter(r=>{
     if (r.symbol !== symbol || Math.min(q.markAt,q.lastAt) < Math.max(r.close+MODEL.entryMs,r.registered))
       return true;
-    submit(s,r,q,activeIds);
+    submit(s,r,q);
     return false;
   });
 }
 
-function scan(s,input,activeIds) {
+function scan(s,input) {
   const {now, signals=[]} = input;
   const gap = now-s.heartbeat;
   if (gap>MODEL.gapMs) { s.gaps++; s.gapMs+=gap; }
   s.heartbeat = s.asOf = now;
-  expire(s,now,activeIds);
+  expire(s,now);
   for (const m of [s.cooldown,s.extendedCooldown,s.ticks,...ids.map(id=>s.books[id].cooldown)])
     for (const [k,t] of Object.entries(m)) if (t < now-DAY) delete m[k];
   for (const [k,t] of Object.entries(s.seen)) if (t < now-DAY) delete s.seen[k];
@@ -412,7 +408,6 @@ function verify(s) {
 
 export class ReversalPaper {
   #file;
-  #activeIds;
   #state=null;
   #dirty=false;
   #watch=new Set();
@@ -421,9 +416,8 @@ export class ReversalPaper {
   #storageError=false;
   #serial=0;
   #failed=false;
-  constructor({directory=null,allArms=false}={}) {
+  constructor({directory=null}={}) {
     this.#file=directory ? path.join(directory,REVERSAL_FILE) : null;
-    this.#activeIds=allArms ? allIdSet : activeDefaultSet;
     if (this.#file && fs.existsSync(this.#file)) {
       const envelope = JSON.parse(fs.readFileSync(this.#file,'utf8'));
       const data=JSON.stringify(envelope?.data);
@@ -449,7 +443,7 @@ export class ReversalPaper {
     const s=this.#state;
     const before=s.observed, active=this.#watch.size;
     try {
-      scan(s,input,this.#activeIds);
+      scan(s,input);
       this.#watch=new Set(list(s));
     } catch(err) {
       this.#failed=true;
@@ -469,7 +463,7 @@ export class ReversalPaper {
       return false;
     }
     try {
-      consume(s,symbol,q,this.#activeIds);
+      consume(s,symbol,q);
       this.#watch=new Set(list(s));
       this.#dirty=true;
       return true;
@@ -528,20 +522,15 @@ export class ReversalPaper {
     const s=this.#state;
     if (!s) return {enabled:true,ready:false,waiting:'FX'};
     const baseline=indexedCloses(s.books.current.recent);
-    const visibleIds=ids.filter(id=>this.#activeIds.has(id)||s.books[id].open.length>0||s.books[id].pending.length>0);
-    const profiles=Object.fromEntries(visibleIds.map(id=>[id,{
-      ...fields(ARMS[id],['label','adds','steps','entry','gap','partial','cap','patience','offset']),
-      ...(this.#activeIds.has(id)?{}:{retired:true}),
-    }]));
-    return {enabled:true,ready:true,version:VERSION,model:MODEL,profiles,
-      activeIds:[...this.#activeIds],retiredIds:ids.filter(id=>!this.#activeIds.has(id)),
-      error:this.#storageError?'SAVE_FAILED':null,
+    const profiles=Object.fromEntries(ids.map(id=>[id,fields(ARMS[id],
+      ['label','adds','steps','entry','gap','partial','cap','patience','offset'])]));
+    return {enabled:true,ready:true,version:VERSION,model:MODEL,profiles,error:this.#storageError?'SAVE_FAILED':null,
       ...fields(s,['startedAt','asOf','fx','heartbeat','signalAt','quoteAt','gaps','gapMs','observed',
         'accepted','core','missingRank','missingAtr','missingIndicators','expired','quotes','invalidTicks','duplicateTicks']),
       persistedAt:this.#persisted, capitalUSD:s.capital, capitalKRW:MODEL.capitalKRW, waiting:s.inbox.length,
       stale:this.watched().filter(k=>s.asOf-(s.ticks[k]??s.inbox.find(r=>r.symbol===k)?.registered??0)>MODEL.gapMs),
       rejected:{...s.rejected}, unresolved:Object.keys(s.pairs).length,
-      books:Object.fromEntries(visibleIds.map(id=>[id,reportBook(s,id,baseline)]))};
+      books:Object.fromEntries(ids.map(id=>[id,reportBook(s,id,baseline)]))};
   }
 }
 
