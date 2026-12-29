@@ -32,6 +32,13 @@ export const ACCOUNT_ALERTS_DEFAULTS=Object.freeze({
  remoteCommands:true,
 });
 
+export const WEAK_SUMMARY_MOVE_DEFAULTS=Object.freeze({
+ posRoePct:5,
+ posUsd:15,
+ totalRoePct:3,
+ totalUsd:30,
+});
+
 const KST_MS=9*3600000;
 const RISK_COOLDOWN_MS=30*60000;
 const SKIP_DEDUP_MS=5*60000;
@@ -478,12 +485,13 @@ export class AccountAlerts{
  #flatReadAt=new Map();
  #flatSavedAt=new Map();
  constructor({directory=null,fileName='account-alerts.json',now=()=>Date.now(),log=()=>{},
-  sendText=async()=>({ok:false}),sendSummaryText=null,post=null,allowedChatId='',
+  sendText=async()=>({ok:false}),sendSummaryText=null,sendWeakSummaryText=null,post=null,allowedChatId='',
   getSnapshot=async()=>null,getScalpStatus=async()=>null,getReadiness=async()=>null,getTradeAdvice=null,onControls=null,
   onPause=async()=>null,onResume=async()=>null,onClose=async()=>null,onPanic=null,onlyCommands=null}={}){
   // onlyCommands: when set, every other command answers that it is no longer available (BingX retired 2026-12-16).
   this.onlyCommands=Array.isArray(onlyCommands)?new Set(onlyCommands.map(c=>String(c).toLowerCase())):null;
-  Object.assign(this,{now,log,sendText,sendSummaryText:typeof sendSummaryText==='function'?sendSummaryText:sendText,allowedChatId:String(allowedChatId||'').trim(),getSnapshot,getScalpStatus,getReadiness,getTradeAdvice,onControls,onPause,onResume,onClose,onPanic});
+  const summarySender=typeof sendSummaryText==='function'?sendSummaryText:sendText;
+  Object.assign(this,{now,log,sendText,sendSummaryText:summarySender,sendWeakSummaryText:typeof sendWeakSummaryText==='function'?sendWeakSummaryText:summarySender,allowedChatId:String(allowedChatId||'').trim(),getSnapshot,getScalpStatus,getReadiness,getTradeAdvice,onControls,onPause,onResume,onClose,onPanic});
   this.file=directory?path.join(directory,fileName):null;
   const saved=this.file&&fs.existsSync(this.file)?readStore(this.file):null;
   this.store={
@@ -731,11 +739,11 @@ export class AccountAlerts{
  }
 
  /** Periodic open-position PnL summary alert (one compact line per open position). */
- async checkPositionSummary({positions=[],dailyByDay=null,dailyPnlUSD=null,dailySettling=false,now=this.now(),force=false,venue=null,title=null,layout=null,weakDayUSD=null,sinceUSD=null}={}){
+ async checkPositionSummary({positions=[],dailyByDay=null,dailyPnlUSD=null,dailySettling=false,now=this.now(),force=false,venue=null,title=null,layout=null,weakDayUSD=null,sinceUSD=null,weakMove=null}={}){
   // venue (user 2026-12-11 "bingX 때처럼 1분마다 현재 포지션 현황 보내주고"): another exchange's summary (Gate.io) with its
   // own last-sent slot, same switch and period as the BingX one; without it the BingX fields below, as before.
   const vs=venue?((this.store.venueSummaries??={})[venue]??={at:null,sig:null,total:null}):null;
-  const last=vs?{at:vs.at,sig:vs.sig,total:vs.total}:{at:this.store.lastPositionSummaryAt,sig:this.store.lastPositionSummarySig,total:this.store.lastPositionSummaryTotal};
+  const last=vs?{at:vs.at,sig:vs.sig,total:vs.total,totalPct:vs.totalPct??null,byPos:vs.byPos??null}:{at:this.store.lastPositionSummaryAt,sig:this.store.lastPositionSummarySig,total:this.store.lastPositionSummaryTotal,totalPct:null,byPos:null};
   if(!force&&!this.store.positionSummaryAlerts)return {sent:false,reason:'DISABLED'};
   const list=Array.isArray(positions)?positions:[];
   if(!list.length)return {sent:false,reason:'NO_POSITIONS'};
@@ -747,20 +755,51 @@ export class AccountAlerts{
   const sig=list.map(p=>`${displaySymbol(p?.symbol||p?.venueSymbol||'')}|${String(p?.direction||p?.side||'').toUpperCase()}`).sort().join(',');
   const hasTotal=list.some(p=>p?.unrealized!=null&&Number.isFinite(Number(p.unrealized)));
   const total=hasTotal?list.reduce((s,p)=>s+(Number(p?.unrealized)||0),0):null;
-  const minDelta=Number(this.store.positionSummaryMinDeltaUSD)||0;
-  const heartbeatMs=Math.max(intervalMs,30*60000);
-  if(!force&&minDelta>0&&last.at!=null&&now-last.at<heartbeatMs
-   &&sig===last.sig&&total!==null&&last.total!==null
-   &&Math.abs(total-last.total)<minDelta){
-   return {sent:false,reason:'UNCHANGED'};
+  let weakTotalPct=null,weakByPos=null;
+  if(layout==='weak'){
+   // 처진 알트 숏 (Sung 2026-12-29 "유지되고 있는 포지션마다 큰 폭의 변화가 있을 때, 미실현의 큰폭의 변화가 잇을 때만 알림을 보내줘"):
+   // send only on first sighting, lineup change, a big per-position ROE/PnL move, or a big total unrealized move.
+   const th={...WEAK_SUMMARY_MOVE_DEFAULTS,...(weakMove&&typeof weakMove==='object'?weakMove:{})};
+   weakByPos={};
+   let marginSum=0,allPctKnown=true;
+   for(const p of list){
+    const k=`${displaySymbol(p?.symbol||p?.venueSymbol||'')}|${String(p?.direction||p?.side||'').toUpperCase()}`;
+    const u=p?.unrealized!=null&&Number.isFinite(Number(p.unrealized))?Number(p.unrealized):null;
+    const rm=Number(p?.roeMargin),margin=rm>0&&Number.isFinite(rm)?rm:posMarginOf(p);
+    const pct=u!=null&&margin>0?u/margin*100:null;
+    if(pct==null)allPctKnown=false;
+    else marginSum+=margin;
+    weakByPos[k]={u,pct};
+   }
+   if(hasTotal&&allPctKnown&&marginSum>0)weakTotalPct=total/marginSum*100;
+   if(!force&&last.at!=null&&sig===last.sig){
+    const bigTotalUsd=total!=null&&last.total!=null&&Math.abs(total-last.total)>=th.totalUsd;
+    const bigTotalPct=weakTotalPct!=null&&last.totalPct!=null&&Math.abs(weakTotalPct-last.totalPct)>=th.totalRoePct;
+    let bigPos=false;
+    for(const [k,cur] of Object.entries(weakByPos)){
+     const prev=last.byPos?.[k];
+     if(!prev){bigPos=true;break}
+     if(cur.pct!=null&&prev.pct!=null){if(Math.abs(cur.pct-prev.pct)>=th.posRoePct){bigPos=true;break}}
+     else if(cur.u!=null&&prev.u!=null){if(Math.abs(cur.u-prev.u)>=th.posUsd){bigPos=true;break}}
+    }
+    if(!bigTotalUsd&&!bigTotalPct&&!bigPos)return {sent:false,reason:'UNCHANGED'};
+   }
+  }else{
+   const minDelta=Number(this.store.positionSummaryMinDeltaUSD)||0;
+   const heartbeatMs=Math.max(intervalMs,30*60000);
+   if(!force&&minDelta>0&&last.at!=null&&now-last.at<heartbeatMs
+    &&sig===last.sig&&total!==null&&last.total!==null
+    &&Math.abs(total-last.total)<minDelta){
+    return {sent:false,reason:'UNCHANGED'};
+   }
   }
   const dayKey=kstDay(now);
   const resolvedDayPnl=dailyPnlUSD!=null&&Number.isFinite(Number(dailyPnlUSD))
    ?Number(dailyPnlUSD)
    :(dailyByDay&&Number.isFinite(Number(dailyByDay[dayKey]))?Number(dailyByDay[dayKey]):null);
   const text=layout==='weak'?formatWeakSummary(list,{sinceUSD}):formatPositionsSummary(list,{dailyPnlUSD:resolvedDayPnl,dailySettling:resolvedDayPnl!=null&&dailySettling===true,title,layout,weakDayUSD,now});
-  await this.sendSummaryText(text);
-  if(vs)Object.assign(vs,{at:now,sig,total});
+  await (layout==='weak'?this.sendWeakSummaryText:this.sendSummaryText)(text);
+  if(vs)Object.assign(vs,{at:now,sig,total,...(layout==='weak'?{totalPct:weakTotalPct,byPos:weakByPos}:{})});
   else{
    this.store.lastPositionSummaryAt=now;
    this.store.lastPositionSummarySig=sig;
