@@ -23,6 +23,7 @@
       <a href="#gatedeep" class="navlink"><span class="navi">◧</span><span>깊은 지정가 단타</span><span class="navright">가상</span></a>
       <a href="#gateup" class="navlink"><span class="navi">◭</span><span>상승장 단타</span><span class="navright">가상</span></a>
       <a href="#gatescore" class="navlink"><span class="navi">◆</span><span>점수 단타</span><span class="navright">가상</span></a>
+      <a href="#gaterank" class="navlink"><span class="navi">◑</span><span>점수 롱·숏</span><span class="navright">가상</span></a>
       <a href="#gatecrowd" class="navlink"><span class="navi">◨</span><span>고래-개미 숏</span><span class="navright">기록</span></a>
       <a href="#orderflow" class="navlink"><span class="navi">◎</span><span>호가·CVD·청산맵</span><span class="navright">FIRE</span></a>
       <a href="#calendar" class="navlink"><span class="navi">◫</span><span>주요 발표 일정</span><span class="navright" id="navEconBadge">★★★</span></a>
@@ -195,6 +196,21 @@
           </details>
         </div>
       </section>
+      <section id="gaterank" class="panel paper-panel live-screen" data-workspace-route="gaterank" hidden>
+        <div class="live-control" id="gateRankRoot" aria-labelledby="gateRankHeading">
+          <h3 id="gateRankHeading" class="sr-only">점수 롱·숏</h3>
+          <div id="gateRankPaper"><p class="empty-small">점수 롱·숏 장부를 불러오는 중입니다.</p></div>
+          <details class="paper-settings-fold"><summary>쉽게 설명</summary>
+          <p class="section-note">한 코인이 오를지 내릴지를 맞히는 방식이 아닙니다. 거래가 많은 코인 100개를 한 줄로 세워, 다른 코인보다 나을 것 같은 12개는 사고(롱) 못할 것 같은 12개는 팝니다(숏). 롱과 숏을 같은 금액으로 함께 들고 있어서, 시장 전체가 오르거나 내려도 영향을 덜 받습니다.</p>
+          <p class="section-note">순위는 코인마다 가격 흐름, 거래대금, 펀딩, 바이낸스에서 사고파는 쪽의 쏠림과 롱숏 비율 같은 142가지 숫자로 매깁니다. 과거 6년 동안 어떤 코인이 다음 4~24시간에 다른 코인보다 나았는지를 컴퓨터가 배운 것입니다.</p>
+          </details>
+          <details class="paper-settings-fold"><summary>어떻게 매매하나요</summary>
+          <p class="section-note">네 시간마다(한국 시각 3·7·11·15·19·23시) 순위를 새로 매기고, 5분 뒤 실제 호가창에서 시장가로 샀을 때의 평균 가격으로 기록합니다. 들고 있던 코인이 자기 쪽 45위 밖으로 밀리면 정리하고 빈자리를 채웁니다. 가격이 30% 반대로 가면 손절하고, 그 코인은 6시간 쉽니다. 물타기는 하지 않습니다.</p>
+          <p class="section-note">같은 순위로 두 가지를 나란히 기록합니다. 하나는 10% 이익이 나면 정리하고(롱은 10% 오를 때, 숏은 10% 내릴 때), 하나는 순위가 밀릴 때까지 그냥 둡니다.</p>
+          <p class="section-note">과거 계산(2022~2026-11, 비용과 펀딩 포함)에서는 다섯 해 모두 이익이었지만, 한 건에 남는 폭이 0.6~1%로 얇습니다. 비용이 두 배로 들고 새로 상장된 코인까지 빼면 2025년은 손실이었습니다. 그래서 실제 호가에서 얼마에 체결되는지, 펀딩을 얼마나 내는지를 먼저 기록합니다. 8주·16주·26주가 지나고 400건이 넘으면 미리 정한 기준으로 점검해 텔레그램으로 알립니다.</p>
+          </details>
+        </div>
+      </section>
       <section id="gatecrowd" class="panel paper-panel live-screen" data-workspace-route="gatecrowd" hidden>
         <div class="live-control" id="gateCrowdRoot" aria-labelledby="gateCrowdHeading">
           <h3 id="gateCrowdHeading" class="sr-only">고래-개미 괴리 숏 (S1 기록용 가상 장부)</h3>
@@ -259,6 +275,7 @@
 <script type="module" src="/gate_listing_ui.js"></script>
 <script type="module" src="/gate_deep_ui.js"></script>
 <script type="module" src="/gate_score_ui.js"></script>
+<script type="module" src="/gate_rank_ui.js"></script>
 <script type="module" src="/gate_crowd_ui.js"></script>
 <script type="module" src="/gate_ui.js"></script>
 <script type="module" src="/gate_virtual_ui.js"></script>
@@ -270,7 +287,7 @@
 <script type="module" src="/external_signal_ui.js"></script>
 <script type="module" src="/mini_launcher.js"></script>
 <nav class="mobile-bottom-nav" aria-label="모바일 빠른 이동">
-<a href="#livegate"><span>◉</span>Gate 단타</a><a href="#gatepaper"><span>◌</span>가상 Gate</a><a href="#gatecompare"><span>◫</span>가상 비교</a><a href="#gatenet"><span>◈</span>급락 그물</a><a href="#gateweak"><span>◪</span>처진 알트 숏</a><a href="#gatelisting"><span>◩</span>상장 뒤 숏</a><a href="#gatedeep"><span>◧</span>깊은 지정가</a><a href="#gateup"><span>◭</span>상승장 단타</a><a href="#gatescore"><span>◆</span>점수 단타</a><a href="#gatecrowd"><span>◨</span>고래-개미</a><a href="#orderflow"><span>◎</span>호가·CVD·청산맵</a><a href="#calendar"><span>◫</span>발표 일정</a><a href="#dominance"><span>◐</span>도미넌스</a><a href="#signals"><span>⚡</span>외부신호</a>
+<a href="#livegate"><span>◉</span>Gate 단타</a><a href="#gatepaper"><span>◌</span>가상 Gate</a><a href="#gatecompare"><span>◫</span>가상 비교</a><a href="#gatenet"><span>◈</span>급락 그물</a><a href="#gateweak"><span>◪</span>처진 알트 숏</a><a href="#gatelisting"><span>◩</span>상장 뒤 숏</a><a href="#gatedeep"><span>◧</span>깊은 지정가</a><a href="#gateup"><span>◭</span>상승장 단타</a><a href="#gatescore"><span>◆</span>점수 단타</a><a href="#gaterank"><span>◑</span>점수 롱·숏</a><a href="#gatecrowd"><span>◨</span>고래-개미</a><a href="#orderflow"><span>◎</span>호가·CVD·청산맵</a><a href="#calendar"><span>◫</span>발표 일정</a><a href="#dominance"><span>◐</span>도미넌스</a><a href="#signals"><span>⚡</span>외부신호</a>
 </nav>
 </body>
 </html>

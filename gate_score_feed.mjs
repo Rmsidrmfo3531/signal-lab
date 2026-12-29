@@ -30,14 +30,14 @@ export const SCORE_READ_MS=4.5*SCORE_MIN;
 /**
  * Binance reads that stand back for everything else on the server. get(path): one budgeted public GET; budget: the shared PublicReadBudget. A read goes out only
  * while less than `share` of the shared minute is used (the real scalp's whale zones stop at 60 %), and at most `stats` reads of /futures/data go out in five
- * minutes (the venue allows 1,000 an address). Otherwise it waits, but not past `until`: then it throws BINANCE_BUSY.
+ * minutes (the venue allows 1,000 an address). Otherwise it waits, but not past `until`: then it throws BINANCE_BUSY. sent: the times of those reads; readers that
+ * are given the same list count each other's.
  */
-export function patientBinance({get,budget,share=.4,stats=600,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
- let sent=[];
+export function patientBinance({get,budget,share=.4,stats=600,sent=[],now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
  return async (path,until=0)=>{
   const isStats=path.startsWith('/futures/data/');
   for(;;){
-   const t=now(),b=budget.snapshot();sent=sent.filter(x=>x>t-5*SCORE_MIN);
+   const t=now(),b=budget.snapshot();while(sent.length&&!(sent[0]>t-5*SCORE_MIN))sent.shift();
    if(!(t<b.cooldownUntil)&&b.usedWeight+binanceReadWeight(path)<=share*b.maxWeightPerMinute&&!(isStats&&sent.length>=stats)){if(isStats)sent.push(t);return get(path)}
    if(t>=until)throw Error('BINANCE_BUSY');
    await sleep(1000);

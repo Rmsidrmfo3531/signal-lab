@@ -110,6 +110,8 @@ import {GateListingPaper} from './gate_listing_paper.mjs';
 import {GateDeepPaper,gateDeepMarket} from './gate_deep_paper.mjs';
 import {GateScoreFeed,patientBinance} from './gate_score_feed.mjs';
 import {GateScorePaper} from './gate_score_paper.mjs';
+import {GateRankFeed,gatePublicReader} from './gate_rank_feed.mjs';
+import {GateRankPaper} from './gate_rank_paper.mjs';
 import {GateCrowdPaper,crowdStatsReader} from './gate_crowd_paper.mjs';
 import {CROWD_BAR,CROWD_DAY,CROWD_RULES} from './gate_crowd.mjs';
 import {GateNetLive} from './gate_net_live.mjs';
@@ -2017,17 +2019,33 @@ const gateUptrendSnapshot=recent=>{try{return {ok:Boolean(gateUptrendPaper),erro
 // 점수 단타 (Sung 2026-12-26 "단타는 무조건 켠다는 생각으로 다시 연구해봐 …"; rules gate_score.mjs, research/score_scalp.md): a paper ledger of a scalp that is chosen by
 // one score made of 59 figures, entered at what the real order book gives. Public reads through its own spaced queue (Gate.io) and the shared budget (Binance):
 // no key, no order client, and nothing of the real account reads it. Off: GATE_SCORE=off.
+// When the ledgers read Binance's /futures/data: 1,000 in five minutes are allowed an address, so the readers count together.
+const binanceStatsReads=[];
 let gateScorePaper=null,gateScoreError=null;
 if(process.env.GATE_SCORE!=='off')try{
  const feed=new GateScoreFeed({gate:new GateMarketData({minIntervalMs:200,maxInFlight:4,timeoutMs:8000,bookCacheMs:0}),
   // Candles the server's own stream already holds are not read again.
-  cached:(symbol,count)=>gateKlineStream?.closed(symbol,'5m',count)??null,binance:patientBinance({budget:publicReadBudget,get:path=>budgetedPublicRead(path,{budget:publicReadBudget,timeoutMs:8000})})});
+  cached:(symbol,count)=>gateKlineStream?.closed(symbol,'5m',count)??null,binance:patientBinance({budget:publicReadBudget,stats:900,sent:binanceStatsReads,get:path=>budgetedPublicRead(path,{budget:publicReadBudget,timeoutMs:8000})})});
  // It stands back while the real scalp scans.
  gateScorePaper=new GateScorePaper({directory:storage.dir,feed,busy:()=>scalpGateExec?.scanning===true,model:JSON.parse(fs.readFileSync(path.join(__dirname,'models','gate_score_4h.json'),'utf8')),log:(...a)=>console.warn(...a),onChange:()=>{reportsDirty=true},notify:text=>sendTradeTelegram(text)});
  const tick=()=>{if(!shuttingDown&&!updateJob?.active)void gateScorePaper.tick()};
  setTimeout(tick,60_000).unref?.();setInterval(tick,5_000).unref?.();
 }catch(e){gateScoreError='INIT';console.warn('[GATE_SCORE] init',e?.message)}
 const gateScoreSnapshot=recent=>{try{return {ok:Boolean(gateScorePaper),error:gateScoreError,paper:gateScorePaper?.status({recent})??null}}catch(e){console.warn('[GATE_SCORE] status',e?.message);return {ok:false,error:'STATUS',paper:null}}};
+// 점수 롱·숏 (Sung 2026-12-28; rules gate_rank.mjs, research/rank_long_short.md): a paper ledger that ranks the 100 most traded coins every four hours and holds the twelve best long and
+// the twelve worst short, filled at what the real order book gives. Public reads through its own spaced queue (Gate.io), after the scalp's scan, and the shared budget (Binance):
+// no key, no order client, and nothing of the real account reads it. Off: GATE_RANK=off.
+let gateRankPaper=null,gateRankError=null;
+if(process.env.GATE_RANK!=='off')try{
+ const model=JSON.parse(fs.readFileSync(path.join(__dirname,'models','gate_rank_4h.json'),'utf8')),log=(...a)=>console.warn(...a);
+ const feed=new GateRankFeed({directory:storage.dir,starts:model.starts,read:gatePublicReader(),busy:()=>scalpGateExec?.scanning===true,log,
+  binance:patientBinance({budget:publicReadBudget,share:.3,stats:850,sent:binanceStatsReads,get:path=>budgetedPublicRead(path,{budget:publicReadBudget,timeoutMs:8000})})});
+ const stream=new GateTickerStream({enabled:gateTickerStreamEnabled()&&process.env.GATE_PAPER_TICKERS!=='off',onTick:t=>gateRankPaper?.onTick(t),log:(...a)=>console.warn('[GATE_RANK_TICKERS]',...a)});
+ gateRankPaper=new GateRankPaper({directory:storage.dir,feed,stream,model,log,onChange:()=>{reportsDirty=true},notify:text=>sendTradeTelegram(text)});
+ const tick=()=>{if(!shuttingDown&&!updateJob?.active)void gateRankPaper.tick()};
+ setTimeout(()=>setInterval(tick,5_000).unref?.(),40_000).unref?.();
+}catch(e){gateRankError='INIT';console.warn('[GATE_RANK] init',e?.message)}
+const gateRankSnapshot=recent=>{try{return {ok:Boolean(gateRankPaper),error:gateRankError,paper:gateRankPaper?.status({recent})??null}}catch(e){console.warn('[GATE_RANK] status',e?.message);return {ok:false,error:'STATUS',paper:null}}};
 // 고래-개미 포지션 괴리 숏 (S1, Neon & Claude 합의 2026-12-26): recording paper ledger + daily raw contract_stats snapshots.
 // Public GET reads ONLY, its own gentle spaced queue, no API key and no order. Off: GATE_CROWD=off.
 let gateCrowdPaper=null,gateCrowdError=null;
@@ -2228,6 +2246,7 @@ async function uploadReport(force=false){
   report.gateDeep=gateDeepSnapshot(300);
   report.gateUptrend=gateUptrendSnapshot(100);
   report.gateScore=gateScoreSnapshot(300);
+  report.gateRank=gateRankSnapshot(100);
   report.gateCrowd=gateCrowdSnapshot(100);
   try{const f=btcFollowSnapshot();report.btcFollowPaper=f.ok?{...f,recent:f.recent.slice(0,50)}:f}catch(e){console.warn('[REPORTS] btcFollowPaper',e.message)}
   if(gatePaperTickers)report.gatePaperTickers=gatePaperTickers.status();
@@ -3495,6 +3514,7 @@ const server=http.createServer(async(req,res)=>{
   if(pathname==='/api/gate/deep'&&req.method==='GET')return response(res,200,gateDeepSnapshot(60));
   if(pathname==='/api/gate/uptrend'&&req.method==='GET')return response(res,200,gateUptrendSnapshot(60));
   if(pathname==='/api/gate/score'&&req.method==='GET')return response(res,200,gateScoreSnapshot(60));
+  if(pathname==='/api/gate/rank'&&req.method==='GET')return response(res,200,gateRankSnapshot(40));
   if(pathname==='/api/gate/crowd'&&req.method==='GET')return response(res,200,gateCrowdSnapshot(60));
   if(['/api/gate/weak/arm','/api/gate/weak/disarm','/api/gate/weak/flatten'].includes(pathname)&&req.method==='POST'){
    const body=await bodyJson(req);

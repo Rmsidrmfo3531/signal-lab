@@ -140,6 +140,9 @@ test('Binance reads stand back for the rest of the server, wait, and give up in 
  const until=clock.t+20_000;budget.rateLimited(429,300);await assert.rejects(read('/x',until),/BINANCE_BUSY/);assert.ok(clock.t<=until+1000);await assert.rejects(read('/x',until),/BINANCE_BUSY/,'no wait when it is over');
  const c2={t:AT},few=patientBinance({get:async()=>1,budget:{snapshot:()=>({usedWeight:0,maxWeightPerMinute:1800,cooldownUntil:0})},stats:3,now:()=>c2.t,sleep:async ms=>{c2.t+=ms}});
  for(let i=0;i<3;i++)await few('/futures/data/x');await assert.rejects(few('/futures/data/x'),/BINANCE_BUSY/);assert.equal(await few('/fapi/v1/klines'),1);c2.t=AT+6*M;assert.equal(await few('/futures/data/x'),1);
+ // Two ledgers with one list: what one of them read counts for the other, which leaves the first some room.
+ const c3={t:AT},both=[],one=stats=>patientBinance({get:async()=>1,budget:{snapshot:()=>({usedWeight:0,maxWeightPerMinute:1800,cooldownUntil:0})},stats,sent:both,now:()=>c3.t,sleep:async ms=>{c3.t+=ms}}),a=one(5),b=one(3);
+ await a('/futures/data/x');for(let i=0;i<2;i++)await b('/futures/data/x');await assert.rejects(b('/futures/data/x'),/BINANCE_BUSY/);for(let i=0;i<2;i++)await a('/futures/data/x');await assert.rejects(a('/futures/data/x'),/BINANCE_BUSY/);assert.equal(both.length,5);assert.equal(await b('/futures/data/x',AT+6*M),1);assert.ok(c3.t>=AT+5*M);
 });
 
 /** A ledger on a clock of its own, with chosen prices and faults. */
