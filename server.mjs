@@ -1711,9 +1711,21 @@ function reversalSnapshot(){
   return {...status,error:reversalError??status.error??null};
  }catch{return {enabled:true,ready:false,error:'REPORT_FAILED'}}
 }
-function reversalAuditSnapshot(){
+function reversalAuditSnapshot({resetEventLoop=false}={}){
  if(!reversalAudit)return {enabled:reversalAuditOn,ready:false};
- try{return reversalAudit.status()}catch{return {enabled:true,ready:false,error:'AUDIT_STATUS_FAILED'}}
+ try{
+  const stream=strategyStream?{
+   state:strategyStream.state,
+   subscribed:strategyStream.subscribed.size,
+   opens:strategyStream.c.opens,
+   reconnects:strategyStream.c.reconnects,
+   pushes:strategyStream.c.pushes,
+   updates:strategyStream.c.updates,
+   badFrames:strategyStream.c.badFrames,
+   subErrors:strategyStream.c.subErrors,
+  }:null;
+  return reversalAudit.status({resetEventLoop,stream});
+ }catch{return {enabled:true,ready:false,error:'AUDIT_STATUS_FAILED'}}
 }
 let sevenTrial=null,sevenFeed=null,sevenError=null;
 let entryTrial=null,entryTrialError=null; // 단타 진입 조건 개선 비교
@@ -1780,23 +1792,21 @@ if(strategyEnabled){
    }catch{sevenError='INIT_FAILED'}
   }
   if(reversalAuditOn&&reversalAuditModule)try{
-   reversalAudit=new reversalAuditModule.ReversalAudit({directory:storage.dir});
+   reversalAudit=new reversalAuditModule.ReversalAudit();
   }catch{reversalAudit=null}
   if(reversalOn&&reversalModule)try{
    reversalTrial=new reversalModule.ReversalPaper({directory:storage.dir,audit:reversalAudit});
   }catch{reversalError='INIT_FAILED'}
   strategyStream=new GateTickerStream({enabled:gateTickerStreamEnabled()&&process.env.GATE_PAPER_TICKERS!=='off',
-   onObserve:reversalAudit?ev=>{try{reversalAudit.onStreamEvent(ev)}catch{}}:null,
-   onTick:reversalTrial?(ev)=>{
-    const {symbol,contract}=ev;
+   onTick:reversalTrial?({symbol,contract})=>{
     if(updateJob.active||shuttingDown){
-     try{reversalAudit?.onTickSkipped({reason:updateJob.active?'UPDATING':'SHUTTING_DOWN',symbol,contract,meta:ev.meta??null,at:Date.now()})}catch{}
+     try{reversalAudit?.onTickSkipped({reason:updateJob.active?'UPDATING':'SHUTTING_DOWN'})}catch{}
      return;
     }
     if(reversalAudit&&!reversalTrial.watched().includes(symbol)){
-     try{reversalAudit.onTickSkipped({reason:'OTHER_STRATEGY_ONLY',symbol,contract,meta:ev.meta??null,at:Date.now()})}catch{}
+     try{reversalAudit.onTickSkipped({reason:'OTHER_STRATEGY_ONLY'})}catch{}
     }
-    try{reversalTrial.onQuote(symbol,strategyStream.marks.get(contract),Date.now(),ev.meta??null)}
+    try{reversalTrial.onQuote(symbol,strategyStream.marks.get(contract),Date.now())}
     catch{reversalError='PRICE_FAILED'}
    }:null});
   let readAdds=null;
@@ -1875,7 +1885,7 @@ if(strategyEnabled){
   process.once('exit',()=>{
    strategyStream.stop();
    try{reversalTrial?.flush()}catch{console.warn('[GATE_REVERSAL] checkpoint failed')}
-   try{reversalAudit?.flushSyncOnExit()}catch{}
+   try{reversalAudit?.stop()}catch{}
   });
  }catch{strategyError='INIT_FAILED';console.warn('[GATE_STRATEGIES] init failed')}
 }
@@ -2278,7 +2288,7 @@ async function uploadReport(force=false){
   if(paperQuality)report.gatePaperQuality=paperQuality.paperStatus();
   if(pairEnabled)report.gateSlotPair=slotPairSnapshot();
   if(strategyEnabled)report.gateStrategyTrial=strategySnapshot();
-  if(reversalAudit)report.gateReversalAudit=reversalAuditSnapshot();
+  if(reversalAudit)report.gateReversalAudit=reversalAuditSnapshot({resetEventLoop:true});
   if(entryQuality||entryQualityError)report.gateEntryQuality=gateEntryReport();
   if(gateFlow&&gateExport?.files)gateExport.files['scalp-gate/flow-study.json']=JSON.stringify(gateFlow.state);
   if(shadowEnabled)report.gateUniverseShadow=shadowSnapshot();

@@ -103,7 +103,7 @@ function observe(b,p,net) {
 
 const note = (audit, fn) => { if (!audit) return; try { fn(audit); } catch {} };
 
-function settle(s, b, id, p, reason, t, meta = null, audit = null) {
+function settle(s, b, id, p, reason, t, audit = null) {
   const net = marked(p);
   b.net += net;
   b.trades++;
@@ -139,7 +139,7 @@ function settle(s, b, id, p, reason, t, meta = null, audit = null) {
   if (b.recent.length > HISTORY) b.recent.shift();
   s.pairs[p.key][id] = net;
   match(s,p.key);
-  note(audit, a => a.onOrderClosed({ledgerVersion: VERSION, bookId: id, trade: p, reason, net, at: t, meta}));
+  note(audit, a => a.onOrderClosed({ledgerVersion: VERSION, bookId: id, trade: p, reason, net, at: t}));
 }
 
 function reject(b, reason, onReject = null) {
@@ -164,11 +164,11 @@ function canEnter(s, b, arm, r, q, onReject = null) {
   return cash;
 }
 
-function submit(s,r,q,meta=null,audit=null) {
+function submit(s,r,q,audit=null) {
   const pair = s.pairs[r.key] = {};
   for (const id of ids) {
     const b=s.books[id], arm=ARMS[id];
-    const logReject = audit ? reason => note(audit, a => a.onOrderRejected({ledgerVersion: VERSION, bookId: id, record: r, reason, at: q.at, meta})) : null;
+    const logReject = audit ? reason => note(audit, a => a.onOrderRejected({ledgerVersion: VERSION, bookId: id, record: r, reason, at: q.at})) : null;
     if (!accepts(r,arm)) { reject(b,'TREND',logReject); continue; }
     if (!(arm.trend==='known' ? r.extendedEligible : r.coreEligible)) { reject(b,'COOLDOWN',logReject); continue; }
     const reserve=canEnter(s,b,arm,r,q,logReject);
@@ -182,16 +182,16 @@ function submit(s,r,q,meta=null,audit=null) {
       if (r.d*(q.last-level)>0) {
         const until = r.close+arm.patience*MIN;
         b.pending.push({r,level,reserve,until});
-        note(audit, a => a.onOrderPending({ledgerVersion: VERSION, bookId: id, record: r, level, reserve, until, at: q.at, meta}));
+        note(audit, a => a.onOrderPending({ledgerVersion: VERSION, bookId: id, record: r, level, reserve, until, at: q.at}));
         continue;
       }
       const trade = openTrade(r,arm,reserve,q,null,level);
       b.open.push(trade);
-      note(audit, a => a.onOrderOpened({ledgerVersion: VERSION, bookId: id, record: r, trade, fromPending: false, at: q.at, meta}));
+      note(audit, a => a.onOrderOpened({ledgerVersion: VERSION, bookId: id, record: r, trade, fromPending: false, at: q.at}));
     } else {
       const trade = openTrade(r,arm,reserve,q);
       b.open.push(trade);
-      note(audit, a => a.onOrderOpened({ledgerVersion: VERSION, bookId: id, record: r, trade, fromPending: false, at: q.at, meta}));
+      note(audit, a => a.onOrderOpened({ledgerVersion: VERSION, bookId: id, record: r, trade, fromPending: false, at: q.at}));
     }
     updateDraw(s,b);
   }
@@ -227,13 +227,13 @@ function expire(s,t,trigger=null,audit=null) {
 }
 
 
-function consume(s,symbol,q,meta=null,audit=null) {
+function consume(s,symbol,q,audit=null) {
   const prev = s.ticks[symbol];
   const prevAsOf = s.asOf;
   s.asOf = s.quoteAt = s.ticks[symbol] = q.at;
   s.quotes++;
-  note(audit, a => a.onQuoteOutcome({accepted: true, symbol, q, prev, asOf: prevAsOf, now: q.at, watched: true, meta}));
-  const trigger = audit ? {kind: 'QUOTE_EVENT', symbol, meta} : null;
+  note(audit, a => a.onQuoteOutcome({accepted: true, symbol, q, prev, asOf: prevAsOf, now: q.at, watched: true}));
+  const trigger = audit ? {kind: 'QUOTE_EVENT', symbol} : null;
   expire(s,q.at,trigger,audit);
   for (const id of ids) {
     const b = s.books[id], arm = ARMS[id];
@@ -243,15 +243,15 @@ function consume(s,symbol,q,meta=null,audit=null) {
       const before = audit ? {n: p.n, delayed: p.delayed, skipped: p.skipped, runnerAt: p.runnerAt, outReason: p.out?.reason ?? null} : null;
       const done = advanceTrade(p,arm,q);
       if (audit) {
-        if (p.n > before.n) note(audit, a => a.onOrderAction({ledgerVersion: VERSION, bookId: id, trade: p, action: 'ADD', detail: {fromStep: before.n, toStep: p.n}, at: q.at, meta}));
-        if (p.delayed > before.delayed) note(audit, a => a.onOrderAction({ledgerVersion: VERSION, bookId: id, trade: p, action: 'ADD_DELAYED', at: q.at, meta}));
-        if (p.skipped > before.skipped) note(audit, a => a.onOrderAction({ledgerVersion: VERSION, bookId: id, trade: p, action: 'ADD_SKIPPED', at: q.at, meta}));
-        if (!before.runnerAt && p.runnerAt) note(audit, a => a.onOrderAction({ledgerVersion: VERSION, bookId: id, trade: p, action: 'PARTIAL', at: q.at, meta}));
-        if (!before.outReason && p.out?.reason) note(audit, a => a.onOrderAction({ledgerVersion: VERSION, bookId: id, trade: p, action: 'ARM_EXIT', detail: {reason: p.out.reason, due: p.out.due}, at: q.at, meta}));
+        if (p.n > before.n) note(audit, a => a.onOrderAction({ledgerVersion: VERSION, bookId: id, trade: p, action: 'ADD', detail: {fromStep: before.n, toStep: p.n}, at: q.at}));
+        if (p.delayed > before.delayed) note(audit, a => a.onOrderAction({ledgerVersion: VERSION, bookId: id, trade: p, action: 'ADD_DELAYED', at: q.at}));
+        if (p.skipped > before.skipped) note(audit, a => a.onOrderAction({ledgerVersion: VERSION, bookId: id, trade: p, action: 'ADD_SKIPPED', at: q.at}));
+        if (!before.runnerAt && p.runnerAt) note(audit, a => a.onOrderAction({ledgerVersion: VERSION, bookId: id, trade: p, action: 'PARTIAL', at: q.at}));
+        if (!before.outReason && p.out?.reason) note(audit, a => a.onOrderAction({ledgerVersion: VERSION, bookId: id, trade: p, action: 'ARM_EXIT', detail: {reason: p.out.reason, due: p.out.due}, at: q.at}));
       }
       if (done) {
         b.open.splice(index,1);
-        settle(s,b,id,p,done,q.at,meta,audit);
+        settle(s,b,id,p,done,q.at,audit);
         if (b.day.stopped && b.pending.length) expireOrders(s,b,id,q.at,trigger,audit);
       }
     }
@@ -262,7 +262,7 @@ function consume(s,symbol,q,meta=null,audit=null) {
         b.pending.splice(waiting,1);
         const trade = openTrade(o.r,arm,o.reserve,q,o.level);
         b.open.push(trade);
-        note(audit, a => a.onOrderOpened({ledgerVersion: VERSION, bookId: id, record: o.r, trade, fromPending: true, at: q.at, meta}));
+        note(audit, a => a.onOrderOpened({ledgerVersion: VERSION, bookId: id, record: o.r, trade, fromPending: true, at: q.at}));
       }
     }
     if (index >= 0 || waiting >= 0) updateDraw(s,b);
@@ -270,7 +270,7 @@ function consume(s,symbol,q,meta=null,audit=null) {
   s.inbox = s.inbox.filter(r=>{
     if (r.symbol !== symbol || Math.min(q.markAt,q.lastAt) < Math.max(r.close+MODEL.entryMs,r.registered))
       return true;
-    submit(s,r,q,meta,audit);
+    submit(s,r,q,audit);
     return false;
   });
 }
@@ -280,7 +280,7 @@ function scan(s,input,audit=null) {
   const gap = now-s.heartbeat;
   if (gap>MODEL.gapMs) { s.gaps++; s.gapMs+=gap; }
   s.heartbeat = s.asOf = now;
-  const trigger = audit ? {kind: 'TIMER_SCAN', symbol: null, meta: null} : null;
+  const trigger = audit ? {kind: 'TIMER_SCAN', symbol: null} : null;
   if (audit) {
     const openCount = sum(ids, id => s.books[id].open.length);
     const pendingCount = sum(ids, id => s.books[id].pending.length);
@@ -510,22 +510,22 @@ export class ReversalPaper {
     if (this.#dirty || s.observed!==before || active || now-this.#persisted>=MIN) this.#schedule();
   }
 
-  onQuote(symbol,q,now,meta=null) {
+  onQuote(symbol,q,now) {
     const s=this.#state;
     if (this.#failed || !s || !this.#watch.has(symbol)) {
       if (!this.#failed && s && !this.#watch.has(symbol)) {
-        note(this.#audit, a => a.onQuoteOutcome({accepted: false, symbol, q, prev: s.ticks[symbol], asOf: s.asOf, now, watched: false, meta}));
+        note(this.#audit, a => a.onQuoteOutcome({accepted: false, symbol, q, prev: s.ticks[symbol], asOf: s.asOf, now, watched: false}));
       }
       return false;
     }
     const prev=s.ticks[symbol];
     if (!Number.isSafeInteger(now) || q?.at<s.asOf || !usableQuote(q,prev,now)) {
       if (prev && q?.at<=prev) s.duplicateTicks++; else s.invalidTicks++;
-      note(this.#audit, a => a.onQuoteOutcome({accepted: false, symbol, q, prev, asOf: s.asOf, now, watched: true, meta}));
+      note(this.#audit, a => a.onQuoteOutcome({accepted: false, symbol, q, prev, asOf: s.asOf, now, watched: true}));
       return false;
     }
     try {
-      consume(s,symbol,q,meta,this.#audit);
+      consume(s,symbol,q,this.#audit);
       this.#watch=new Set(list(s));
       this.#dirty=true;
       return true;

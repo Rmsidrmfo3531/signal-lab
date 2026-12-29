@@ -1,10 +1,12 @@
-// Gate Phase 1A pure observation & audit verification suite.
-// Covers Codex CO_Neon_Phase1.txt & CO_Neon_Phase1A_1229.txt items 1-4:
-//  - A01/A02/N01 raw-to-merged quote provenance & subscription confirmation separation
-//  - Signal/order/expiration IDs, secondary candidates, A04 cross-symbol expiry, -1/0/+1ms boundaries
-//  - ATR 4-level verification, A08 12-boundary cache diagnosis, A09 float boundary preservation
-//  - Checkpoint digest linking, 7 fault injections, disk rotation budget, 120-step sequential vs restart
-//    parity, and OFF vs ON vs FAULT 0-diff invariance across all 10 books.
+// Gate Phase 1A lightweight in-memory summary observation verification suite.
+// Covers:
+//  - Static isolation (zero fs/order/env/network calls) & reports_push SECRET key safety
+//  - monitorEventLoopDelay resolution subtraction, reset-per-report, runId & observedFromAt
+//  - Per-symbol >15s gaps with restart-span separation, same-1ms ratio, split markAt/lastAt (A02), reject breakdown
+//  - Signal/order/expiration separation (A04 cross-symbol, -1/0/+1ms, closed vs expired denominators, preAudit)
+//  - ATR 4 verification levels, scanner vs 5m source, A08 all 12 5m slots, A09 exact float boundary,
+//    and truly non-mutating KlineCache.inspectClosed() quarantine check
+//  - Observer exception isolation, checkpoint digest linking, and 161-step OFF/ON/FAULT/RESTART 0-diff invariance across all 10 books.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -15,26 +17,13 @@ import {ReversalPaper, REVERSAL_FILE} from '../gate_reversal_paper.mjs';
 import {ARMS} from '../gate_reversal_engine.mjs';
 import {
   ReversalAudit,
-  AUDIT_DIR_NAME,
   ATR_CALC_VERSION,
-  detectExchangeTimeUnit,
   inspectAtrObservation,
-  analyzeAuditLog,
 } from '../gate_reversal_audit.mjs';
-import {GateTickerStream} from '../gate_ticker_stream.mjs';
 import {KlineCache} from '../kline_stream.mjs';
 
 const T = Date.parse('2026-12-29T06:00:00Z');
 const S = 1000, M = 60 * S, B = 5 * M, H = 60 * M;
-
-class FakeWS {
-  static all = [];
-  constructor(url) { this.url = url; this.sent = []; this.l = {}; this.closed = false; FakeWS.all.push(this); }
-  addEventListener(k, f) { (this.l[k] ??= []).push(f); }
-  emit(k, e = {}) { for (const f of this.l[k] || []) f(e); }
-  send(t) { this.sent.push(JSON.parse(t)); }
-  close() { this.closed = true; }
-}
 
 function signal(symbol = 'ETHUSDT', stamp = T, patch = {}) {
   return {
@@ -57,272 +46,95 @@ function signal(symbol = 'ETHUSDT', stamp = T, patch = {}) {
 
 const quote = (at, last = 100, mark = last, extra = {}) => ({at, lastAt: at, markAt: at, last, mark, ...extra});
 
-function readAllAuditLines(dir) {
-  const auditDir = path.join(dir, AUDIT_DIR_NAME);
-  if (!fs.existsSync(auditDir)) return [];
-  const files = fs.readdirSync(auditDir).filter(f => /^audit-\d{6}\.jsonl$/.test(f)).sort();
-  return files.flatMap(f => fs.readFileSync(path.join(auditDir, f), 'utf8').split('\n').filter(Boolean));
+function canonicalBooks(paper) {
+  const st = paper.status();
+  const out = {};
+  for (const id of Object.keys(ARMS)) {
+    const b = st.books[id];
+    out[id] = {
+      net: b.net, fees: b.fees, funding: b.funding, impact: b.impact,
+      admitted: b.admitted, expired: b.expired, trades: b.trades, wins: b.wins, losses: b.losses,
+      rejects: b.rejects, open: b.open, pending: b.pending,
+    };
+  }
+  return JSON.stringify({version: st.version, asOf: st.asOf, accepted: st.accepted, expired: st.expired, quotes: st.quotes, books: out});
 }
 
-test('isolation: gate_reversal_audit.mjs has no execution, account, env, telegram or network calls', () => {
-  const src = fs.readFileSync(fileURLToPath(new URL('../gate_reversal_audit.mjs', import.meta.url)), 'utf8');
-  assert.doesNotMatch(src, /placeOrder|cancelOrder|GateTradeClient|API_KEY|process\.env|setLeverage|sendTradeTelegram|axios|fetch\(/);
-  assert.equal(detectExchangeTimeUnit(1798544700), 's');
-  assert.equal(detectExchangeTimeUnit(1798544700000), 'ms');
-  assert.equal(detectExchangeTimeUnit(1798544700000000), 'us');
-  assert.equal(detectExchangeTimeUnit(1798544700000000000), 'ns');
-  assert.equal(detectExchangeTimeUnit(null), 'missing');
-  assert.equal(detectExchangeTimeUnit(-1), 'invalid');
-});
+test('isolation: gate_reversal_audit.mjs has zero fs, order, account, env, telegram or network calls and passes reports_push key check', () => {
+  const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+  const src = fs.readFileSync(path.join(root, 'gate_reversal_audit.mjs'), 'utf8');
+  assert.doesNotMatch(src, /node:fs|from ['"]fs['"]|writeFile|appendFile|placeOrder|cancelOrder|GateTradeClient|API_KEY|process\.env|setLeverage|sendTradeTelegram|axios|fetch\(/);
 
-test('Pillar 1 (A01 & A02/N01): raw-to-merged provenance distinguishes rejected-mark reuse from fresh 2-field tick and logs sub error with subscribed=1', async t => {
-  const dir1 = fs.mkdtempSync(path.join(os.tmpdir(), 'p1a-a02-case1-'));
-  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'p1a-a02-case2-'));
-  t.after(() => {
-    fs.rmSync(dir1, {recursive: true, force: true});
-    fs.rmSync(dir2, {recursive: true, force: true});
+  // Verify reports_push.mjs SECRET regex never matches any key in populated ReversalAudit.status()
+  const SECRET = /(api[_-]?key|secret|token|password|passphrase|signature)/i;
+  const audit = new ReversalAudit({runId: 'run-secret-check', observedFromAt: T, eventLoopMonitor: false});
+  audit.onTickSkipped({reason: 'UPDATING'});
+  audit.onCheckpointCommit({digest: 'abc123', asOf: T, persistedAt: T, pendingCount: 1, openCount: 2, unresolvedCount: 1, mode: 'FLUSH'});
+  const st = audit.status({
+    stream: {state: 'OPEN', subscribed: 3, opens: 1, reconnects: 0, pushes: 10, updates: 10, badFrames: 0, subErrors: 0},
   });
-
-  async function runA02(dir, splitRows) {
-    FakeWS.all = [];
-    let now = T - B;
-    const audit = new ReversalAudit({directory: dir, runId: 'run-a02', now: () => now, flushMs: 60_000});
-    const paper = new ReversalPaper({directory: dir, audit});
-    const stream = new GateTickerStream({
-      WebSocketImpl: FakeWS,
-      now: () => now,
-      setTimer: () => 0,
-      clearTimer: () => {},
-      onObserve: ev => audit.onStreamEvent(ev),
-      onTick: ev => paper.onQuote(ev.symbol, stream.marks.get(ev.contract), now, ev.meta ?? null),
-    });
-    paper.tick({now, fx: 1500, signals: []});
-    now = T + 4 * S;
-    paper.tick({now, fx: 1500, signals: [signal('ETHUSDT', T)]});
-    stream.setContracts(paper.watched());
-    const ws = FakeWS.all[0];
-    ws.emit('open');
-
-    // A01: subscribe error leaves subscribed=1, audit explicitly captures error & subscribedSize=1
-    ws.emit('message', {data: JSON.stringify({channel: 'futures.tickers', event: 'subscribe', error: {code: 1, message: 'sub err'}, payload: ['ETH_USDT']})});
-    assert.equal(stream.subscribed.size, 1);
-
-    // Parse fail & untracked contract separated
-    ws.emit('message', {data: '{broken-json'});
-    ws.emit('message', {data: JSON.stringify({channel: 'futures.tickers', event: 'update', result: [{contract: 'OTHER_USDT', mark_price: '10', last: '10'}]})});
-
-    // Valid ack + initial fill at 100
-    ws.emit('message', {data: JSON.stringify({channel: 'futures.tickers', event: 'subscribe', result: {status: 'success'}, payload: ['ETH_USDT']})});
-    now = T + 10 * S;
-    ws.emit('message', {data: JSON.stringify({channel: 'futures.tickers', event: 'update', result: [{contract: 'ETH_USDT', mark_price: '100', last: '100', t: now}]})});
-    assert.equal(paper.status().books.current.open.length, 1);
-
-    // A02: same millisecond (T+12s): Case 1 = rejected stale/partial mark=80 alone, then last=100 alone;
-    // Case 2 = single row with mark=80 and last=100.
-    now = T + 12 * S;
-    if (splitRows) {
-      ws.emit('message', {data: JSON.stringify({channel: 'futures.tickers', event: 'update', result: [{contract: 'ETH_USDT', mark_price: '80', t: now}]})});
-      ws.emit('message', {data: JSON.stringify({channel: 'futures.tickers', event: 'update', result: [{contract: 'ETH_USDT', last: '100', t: now}]})});
-    } else {
-      ws.emit('message', {data: JSON.stringify({channel: 'futures.tickers', event: 'update', result: [{contract: 'ETH_USDT', mark_price: '80', last: '100', t: now}]})});
-    }
-
-    // 2 seconds later at 100 -> STOP finishes identically in both cases
-    now = T + 14 * S;
-    ws.emit('message', {data: JSON.stringify({channel: 'futures.tickers', event: 'update', result: [{contract: 'ETH_USDT', mark_price: '100', last: '100', t: now}]})});
-    paper.flush();
-    await paper.saved();
-    await audit.flushAsync();
-    audit.stop();
-    stream.stop();
-    return {status: paper.status(), auditStatus: audit.status(), report: analyzeAuditLog(readAllAuditLines(dir))};
+  const json = JSON.stringify({gateReversalAudit: st});
+  for (const m of json.matchAll(/"([^"]+)":/g)) {
+    assert.equal(SECRET.test(m[1]), false, `forbidden reports_push key found: ${m[1]}`);
   }
-
-  const c1 = await runA02(dir1, true);
-  const c2 = await runA02(dir2, false);
-
-  // Ledger outcome (STOP exit & net PnL) is identical across both cases (zero behavior change)
-  assert.equal(c1.status.books.current.stops, 1);
-  assert.equal(c2.status.books.current.stops, 1);
-  assert.equal(c1.status.books.current.net, c2.status.books.current.net);
-
-  // Audit clearly distinguishes Case 1 (reused rejected mark from distinct row) from Case 2 (fresh single row)
-  assert.equal(c1.auditStatus.streamCounters.subErrors, 1);
-  assert.equal(c1.auditStatus.streamCounters.parseFails, 1);
-  assert.ok(c1.auditStatus.streamCounters.distinctRowMerges >= 1);
-  assert.ok(c1.auditStatus.streamCounters.reusedPriorMark >= 1);
-  assert.ok(c1.auditStatus.streamCounters.reusedRejectedOrigin >= 1);
-  assert.ok(c1.report.reusedRejectedOriginEvents.length >= 1);
-
-  assert.equal(c2.auditStatus.streamCounters.distinctRowMerges, 0);
-  assert.equal(c2.auditStatus.streamCounters.reusedPriorMark, 0);
-  assert.equal(c2.auditStatus.streamCounters.reusedRejectedOrigin, 0);
-  assert.equal(c2.report.reusedRejectedOriginEvents.length, 0);
-
-  // Verify raw row records field presence before merge and sub error recorded subscribedSize=1
-  const subErrEv = c1.report.events.find(e => e.type === 'WS_SUB_ERROR');
-  assert.equal(subErrEv.subscribedSize, 1);
-  const splitRawRows = c1.report.events.filter(e => e.type === 'WS_RAW_ROW' && e.receivedAt === T + 12 * S);
-  assert.equal(splitRawRows.length, 2);
-  assert.deepEqual([splitRawRows[0].hasMarkField, splitRawRows[0].hasLastField], [true, false]);
-  assert.deepEqual([splitRawRows[1].hasMarkField, splitRawRows[1].hasLastField], [false, true]);
-  const mergedEv = c1.report.events.find(e => e.type === 'WS_MERGED_TICK' && e.at === T + 12 * S && e.reusedPriorMark);
-  assert.ok(mergedEv);
-  assert.notEqual(mergedEv.markOrigin.frameSeq, mergedEv.lastOrigin.frameSeq);
-  assert.equal(mergedEv.reusedRejectedOrigin, true);
-  assert.equal(mergedEv.localFrameSeq, true);
+  assert.equal(st.mode, 'summary');
+  assert.equal(st.runId, 'run-secret-check');
+  assert.equal(st.observedFromAt, T);
+  audit.stop();
 });
 
-test('Pillar 1 hot-path guarantee: onQuote performs ZERO file IO synchronously or inline', t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'p1a-no-io-'));
-  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
-  let appendCalls = 0;
+test('event-loop delay subtracts resolutionMs, returns null when empty, and resets ONLY when resetEventLoop=true', () => {
+  let resetCalls = 0, disableCalls = 0;
+  const fakeHistogram = {
+    count: 50,
+    percentile: p => (p === 50 ? 20.4e6 : p === 95 ? 25.5e6 : 42.25e6),
+    max: 68.75e6,
+    reset() { resetCalls++; this.count = 0; },
+    disable() { disableCalls++; },
+  };
+  let clk = T;
   const audit = new ReversalAudit({
-    directory: dir,
-    flushMs: 60_000,
-    fsOps: {
-      mkdir: async () => {},
-      appendFile: async () => { appendCalls++; },
-      stat: async () => ({size: 0}),
-      readdir: async () => [],
-      unlink: async () => {},
-      statfs: async () => ({bavail: 1e9, bsize: 4096}),
-    },
+    runId: 'run-el',
+    observedFromAt: T,
+    now: () => clk,
+    eventLoopMonitor: fakeHistogram,
+    eventLoopResolutionMs: 20,
   });
-  const paper = new ReversalPaper({audit});
-  paper.tick({now: T - B, fx: 1500});
-  paper.tick({now: T + 4 * S, fx: 1500, signals: [signal()]});
-  appendCalls = 0;
-  for (let i = 0; i < 50; i++) {
-    paper.onQuote('ETHUSDT', quote(T + (10 + i) * S, 100 + (i % 2) * 0.05), T + (10 + i) * S);
-  }
-  assert.equal(appendCalls, 0, 'zero file writes on ticker callback path');
-  assert.ok(audit.status().queueDepth > 0);
+
+  // Read-only peek (e.g. GET /api/shadow/gate/reversal-audit) must NOT reset histogram
+  const peek = audit.status({resetEventLoop: false});
+  assert.equal(resetCalls, 0);
+  assert.equal(peek.eventLoop.resolutionMs, 20);
+  assert.equal(peek.eventLoop.samples, 50);
+  assert.equal(peek.eventLoop.p50Ms, 0.4);
+  assert.equal(peek.eventLoop.p95Ms, 5.5);
+  assert.equal(peek.eventLoop.p99Ms, 22.25);
+  assert.equal(peek.eventLoop.maxMs, 48.75);
+
+  // Report upload passes resetEventLoop=true -> returns current window and resets for next report
+  clk = T + 15 * M;
+  const rep = audit.status({resetEventLoop: true});
+  assert.equal(resetCalls, 1);
+  assert.equal(rep.eventLoop.p95Ms, 5.5);
+
+  // Next peek right after reset has samples=0 and null percentiles (never negative / bogus min)
+  const after = audit.status({resetEventLoop: false});
+  assert.equal(after.eventLoop.samples, 0);
+  assert.equal(after.eventLoop.p50Ms, null);
+  assert.equal(after.eventLoop.p95Ms, null);
+  assert.equal(after.eventLoop.p99Ms, null);
+  assert.equal(after.eventLoop.maxMs, null);
+  assert.equal(after.eventLoop.lastResetAt, T + 15 * M);
+
   audit.stop();
+  assert.equal(disableCalls, 1);
 });
 
-test('Pillar 2: distinct signal/order IDs, secondary candidate preservation, A04 cross-symbol expiry, -1/0/+1ms boundaries, and denominator separation', async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'p1a-p2-'));
-  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
-  const audit = new ReversalAudit({directory: dir, runId: 'run-p2', flushMs: 60_000});
-  const paper = new ReversalPaper({directory: dir, audit});
-
-  // 1. Secondary candidate with same signalKey after 1st fails SCORE -> never overwrites; both logged in order
-  paper.tick({now: T - B, fx: 1500});
-  const bad1 = signal('DUPUSDT', T, {score: {score: 70}});
-  const good2 = signal('DUPUSDT', T, {at: T + 3 * S, score: {score: 88}});
-  paper.tick({now: T + 4 * S, fx: 1500, signals: [bad1, good2]});
-  assert.equal(paper.status().accepted, 0);
-
-  // 2. Two FIGHTUSDT shorts 1 hour apart get distinct signalKeys & orderIds.
-  // Confirm subscription for FIGHT_USDT so FIGHTUSDT #1 achieves COMPLETE (<= 15,000ms gap, full provenance),
-  // whereas YUSDT (unconfirmed sub + no ticks during pending) records CONFIRMED_GAP + overlapUnknown(SUB_UNCONFIRMED).
-  audit.onStreamEvent({type: 'WS_SUB_REQ', connGen: 1, subSeq: 1, event: 'subscribe', contracts: ['FIGHT_USDT'], at: T + B});
-  audit.onStreamEvent({type: 'WS_SUB_ACK', connGen: 1, subSeq: 1, event: 'subscribe', status: 'success', contracts: ['FIGHT_USDT'], at: T + B + 1 * S});
-  const f1 = signal('FIGHTUSDT', T + B, {direction: 'SHORT', candle: {close: 100}});
-  paper.tick({now: T + B + 4 * S, fx: 1500, signals: [f1]});
-  paper.onQuote('FIGHTUSDT', quote(T + B + 10 * S, 100), T + B + 10 * S);
-  // Exact 15,000ms gap vs 15,001ms gap check: 15,000ms is NOT a gap!
-  paper.onQuote('FIGHTUSDT', quote(T + B + 25 * S, 98), T + B + 25 * S); // +15,000ms
-  paper.onQuote('FIGHTUSDT', quote(T + B + 26 * S, 96.5), T + B + 26 * S); // SHORT PARTIAL -> runner
-  paper.onQuote('FIGHTUSDT', quote(T + B + 27 * S, 97.5), T + B + 27 * S); // arms TRAIL (+2s delay)
-  paper.onQuote('FIGHTUSDT', quote(T + B + 29 * S, 97.5), T + B + 29 * S); // fills TRAIL -> closes current
-
-  // 3. A04: Two symbols share identical 30m limit expiration; one quote on XUSDT expires BOTH XUSDT and YUSDT at exact 0ms boundary
-  const t2 = T + 2 * H;
-  paper.tick({now: t2 + 4 * S, fx: 1500, signals: [signal('XUSDT', t2), signal('YUSDT', t2)]});
-  paper.onQuote('XUSDT', quote(t2 + 10 * S, 100), t2 + 10 * S);
-  paper.onQuote('YUSDT', quote(t2 + 10 * S, 100), t2 + 10 * S);
-  assert.equal(paper.status().books.recover.pending.length, 2);
-  // At exact 30m boundary (delta = 0ms): quote on XUSDT alone triggers expiration for BOTH XUSDT and YUSDT!
-  paper.onQuote('XUSDT', quote(t2 + 30 * M, 97), t2 + 30 * M);
-  assert.equal(paper.status().books.recover.pending.length, 0);
-
-  // 4. Boundary check -1ms vs 0ms vs +1ms on 70s inbox timeout & 30m pending timeout (strict monotonic clock)
-  const t3 = T + 4 * H;
-  paper.tick({now: t3 + 4 * S, fx: 1500, signals: [signal('M1USDT', t3), signal('Z0USDT', t3)]});
-  // -1ms before 70s -> still enters!
-  paper.onQuote('M1USDT', quote(t3 + 70 * S - 1, 100), t3 + 70 * S - 1);
-  // 0ms at 70s -> expires first!
-  paper.tick({now: t3 + 70 * S, fx: 1500});
-  // 30m - 1ms limit fill on M1USDT (still fills BEFORE t4!)
-  paper.onQuote('M1USDT', quote(t3 + 30 * M - 1, 97.9), t3 + 30 * M - 1);
-  assert.equal(paper.status().books.recover.open.some(p => p.symbol === 'M1USDT'), true);
-
-  // +1ms test via separate signal at t4, and close XUSDT/YUSDT/M1USDT via PARTIAL -> TRAIL before 2nd FIGHTUSDT
-  const t4 = T + 5 * H;
-  paper.tick({now: t4 + 4 * S, fx: 1500, signals: [signal('P1BUSDT', t4)]});
-  paper.tick({now: t4 + 70 * S + 1, fx: 1500});
-
-  let ct = T + 6 * H;
-  for (const sym of ['XUSDT', 'YUSDT', 'M1USDT']) {
-    paper.onQuote(sym, quote(ct, 104), ct);
-    paper.onQuote(sym, quote(ct + 1 * S, 103), ct + 1 * S);
-    paper.onQuote(sym, quote(ct + 3 * S, 103), ct + 3 * S);
-    ct += 4 * S;
-  }
-  const t6 = T + 9 * H;
-  paper.tick({now: t6 + 4 * S, fx: 1500, signals: [signal('FIGHTUSDT', t6, {direction: 'SHORT'})]});
-  paper.onQuote('FIGHTUSDT', quote(t6 + 10 * S, 100), t6 + 10 * S);
-
-  paper.flush();
-  await paper.saved();
-  await audit.flushAsync();
-  audit.stop();
-
-  const report = analyzeAuditLog(readAllAuditLines(dir));
-  const cand1 = report.events.find(e => e.type === 'SIGNAL_CANDIDATE' && e.symbol === 'DUPUSDT');
-  const dup2 = report.events.find(e => e.type === 'SIGNAL_CANDIDATE_SEEN_DUPLICATE' && e.symbol === 'DUPUSDT');
-  assert.equal(cand1.candidateOrder, 1);
-  assert.equal(cand1.accepted, false);
-  assert.equal(dup2.candidateOrder, 2);
-  assert.equal(dup2.ignoredDueToPriorSeen, true);
-  assert.equal(dup2.adoptedCandidate.adopted, false);
-
-  // A04 verification: YUSDT expired by triggerSymbol XUSDT with deltaFromScheduledMs === 0
-  const yExp = report.events.find(e => e.type === 'PENDING_EXPIRED' && e.bookId === 'recover' && e.affectedSymbol === 'YUSDT');
-  assert.ok(yExp);
-  assert.equal(yExp.triggerKind, 'QUOTE_EVENT');
-  assert.equal(yExp.triggerSymbol, 'XUSDT');
-  assert.equal(yExp.deltaFromScheduledMs, 0);
-  assert.equal(yExp.atBoundaryExact, true);
-  assert.equal(yExp.noTickDuringPending, true);
-  assert.equal(yExp.completeness.status, 'CONFIRMED_GAP');
-  assert.equal(yExp.completeness.overlapUnknown, true);
-  assert.ok(yExp.completeness.unknownReasons.includes('SUB_UNCONFIRMED'));
-  assert.ok(yExp.completeness.unknownReasons.includes('NO_TICK_IN_PENDING_WAIT'));
-
-  // 70s inbox boundary expirations: 0ms and +1ms both recorded
-  assert.ok(report.boundaryExpirations.exact0ms >= 2);
-  assert.ok(report.boundaryExpirations.after1ms >= 1);
-
-  // Distinct FIGHTUSDT orderIds across 2 signals
-  const fightOrders = report.events.filter(e => e.type === 'ORDER_OPENED' && e.bookId === 'current' && e.symbol === 'FIGHTUSDT');
-  assert.equal(fightOrders.length, 2);
-  assert.notEqual(fightOrders[0].signalKey, fightOrders[1].signalKey);
-  assert.notEqual(fightOrders[0].orderId, fightOrders[1].orderId);
-  assert.equal(fightOrders[0].timestamps.tSignalClose, T + B);
-  assert.equal(fightOrders[0].timestamps.tEligibleAt, T + B + 10 * S);
-
-  // Exact 15,000ms gap on FIGHTUSDT #1 was NOT counted as >15s gap -> COMPLETE closed trade!
-  const fightQuote = report.events.find(e => e.type === 'QUOTE_ACCEPTED' && e.symbol === 'FIGHTUSDT' && e.qAt === T + B + 25 * S);
-  assert.equal(fightQuote.validGapMs, 15_000);
-  assert.equal(fightQuote.gapExact15s, true);
-  assert.equal(fightQuote.gapOver15s, false);
-  const fightClosed = report.events.find(e => e.type === 'ORDER_CLOSED' && e.bookId === 'current' && e.symbol === 'FIGHTUSDT');
-  assert.equal(fightClosed.completeness.status, 'COMPLETE');
-
-  // Separate closed vs expired denominators
-  assert.ok(report.denominators.closed.complete >= 1);
-  assert.ok(report.denominators.expired.total >= 4);
-  assert.ok(report.denominators.expired.confirmedGapOverlapUnknown >= 1);
-});
-
-test('Pillar 2: pre-1A existing open/pending positions are preserved and NEVER retroactively classified COMPLETE', async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'p1a-pre-'));
+test('per-symbol >15s gaps separate restart spans from steady-state, track same-1ms ratio, split markAt/lastAt (A02), and reject reasons', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'p1a-sym-'));
   t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
 
-  // Before Phase 1A: open a trade and leave a pending order, then persist
+  // Create pre-restart position on OLDUSDT with last tick at T + 10s
   const before = new ReversalPaper({directory: dir});
   before.tick({now: T - B, fx: 1500});
   before.tick({now: T + 4 * S, fx: 1500, signals: [signal('OLDUSDT', T)]});
@@ -330,370 +142,231 @@ test('Pillar 2: pre-1A existing open/pending positions are preserved and NEVER r
   before.flush();
   await before.saved();
 
-  // Start Phase 1A audit on existing ledger
-  const audit = new ReversalAudit({directory: dir, observedFromAt: T + 12 * S, flushMs: 60_000});
+  // Restart 4 minutes later with Phase 1A audit attached
+  const restartAt = T + 4 * M;
+  const audit = new ReversalAudit({runId: 'run-restart', observedFromAt: restartAt, eventLoopMonitor: false});
   const after = new ReversalPaper({directory: dir, audit});
-  // Close cleanly within 3s (zero gaps after 1A start!)
-  after.onQuote('OLDUSDT', quote(T + 12 * S, 102), T + 12 * S);
-  after.onQuote('OLDUSDT', quote(T + 13 * S, 101.2), T + 13 * S);
-  after.onQuote('OLDUSDT', quote(T + 15 * S, 101.1), T + 15 * S);
-  after.flush();
-  await after.saved();
-  await audit.flushAsync();
+
+  // 1st quote on OLDUSDT after restart (230s gap across restart) -> counted ONLY in afterRestart, NOT steady-state!
+  after.onQuote('OLDUSDT', quote(restartAt, 100), restartAt);
+  // Steady-state exact 15,000ms -> NOT >15s; 15,001ms -> steady-state >15s!
+  after.onQuote('OLDUSDT', quote(restartAt + 15_000, 100), restartAt + 15_000);
+  after.onQuote('OLDUSDT', quote(restartAt + 30_001, 100), restartAt + 30_001);
+  // Same-1ms pileup (duplicateTicks) -> counted in sameMsTicks & rejectsByReason.DUPLICATE_OR_OLD_TICK
+  after.onQuote('OLDUSDT', quote(restartAt + 30_001, 100), restartAt + 30_001);
+  // Split markAt !== lastAt (A02 diagnostic) accepted when both fresh and > prev
+  after.onQuote('OLDUSDT', {at: restartAt + 35_000, lastAt: restartAt + 35_000, markAt: restartAt + 34_000, last: 100, mark: 100}, restartAt + 35_000);
+  // Stale quote rejected with exact reason STALE_AT
+  after.onQuote('OLDUSDT', quote(restartAt + 36_000, 100), restartAt + 42_000);
+  // Invalid mark rejected with INVALID_MARK
+  after.onQuote('OLDUSDT', {at: restartAt + 43_000, lastAt: restartAt + 43_000, markAt: restartAt + 43_000, last: 100, mark: null}, restartAt + 43_000);
+
+  // Close OLDUSDT cleanly after restart -> must STILL be UNKNOWN / CONFIRMED_GAP with preAudit, NEVER COMPLETE
+  after.onQuote('OLDUSDT', quote(restartAt + 44_000, 104), restartAt + 44_000);
+  after.onQuote('OLDUSDT', quote(restartAt + 45_000, 103), restartAt + 45_000);
+  after.onQuote('OLDUSDT', quote(restartAt + 47_000, 103), restartAt + 47_000);
+
+  const st = audit.status();
+  const oldRow = st.bySymbol.find(r => r.symbol === 'OLDUSDT');
+  assert.ok(oldRow);
+  assert.equal(oldRow.afterRestartGapsOver15s, 1);
+  assert.equal(oldRow.afterRestartMaxGapMs, restartAt - (T + 10 * S));
+  assert.equal(oldRow.gapsOver15s, 1); // only the 15,001ms steady-state gap!
+  assert.equal(oldRow.gapsExact15s, 1); // exact 15,000ms tracked separately
+  assert.equal(oldRow.maxGapMs, 15_001);
+  assert.equal(oldRow.sameMsTicks, 1);
+  assert.equal(oldRow.splitMarkLastTicks, 1);
+
+  assert.equal(st.quotes.sameMsTicks, 1);
+  assert.ok(st.quotes.sameMsRatioPct > 0);
+  assert.equal(st.quotes.splitMarkLastTicks, 1);
+  assert.equal(st.quotes.rejectsByReason.DUPLICATE_OR_OLD_TICK, 1);
+  assert.equal(st.quotes.rejectsByReason.STALE_AT, 1);
+  assert.equal(st.quotes.rejectsByReason.INVALID_MARK, 1);
+
+  // Pre-1A existing position NEVER retroactively classified COMPLETE
+  assert.ok(st.denominators.preAuditAttached.open >= 1);
+  assert.equal(st.denominators.closed.complete, 0);
+  assert.ok(st.denominators.closed.confirmedGapOverlapUnknown >= 1 || st.denominators.closed.unknown >= 1);
   audit.stop();
-
-  const report = analyzeAuditLog(readAllAuditLines(dir));
-  const oldClose = report.events.find(e => e.type === 'ORDER_CLOSED' && e.bookId === 'current' && e.symbol === 'OLDUSDT');
-  assert.ok(oldClose);
-  assert.equal(oldClose.completeness.status, 'UNKNOWN');
-  assert.ok(oldClose.completeness.unknownReasons.includes('PRE_AUDIT_START'));
-  assert.equal(report.denominators.closed.complete, 0);
 });
 
-test('Pillar 3 (A08 & A09): ATR 4 verification levels, all 12 5m boundaries cache diagnosis, and exact IEEE-754 boundary preservation', () => {
-  const baseHour = Date.parse('2026-12-29T12:00:00Z');
-  // Test all 12 five-minute positions (:00 through :55) for A08 (180..191 bars present -> existing 192 fails!)
-  for (let slot = 0; slot < 12; slot++) {
-    const close = baseHour + slot * B;
-    const required = 180 + slot;
-    const cache = new KlineCache({now: () => close});
-    const rows = Array.from({length: required}, (_, i) => {
-      const t = close - (required - i) * B;
-      return [t, '100', '103', '99', '100', '100', t + B - 1, '10000'];
-    });
-    cache.seed('ETHUSDT', '5m', [...rows, [close, '100', '100', '100', '100', '10', close + B - 1, '1000']], close);
-    // Existing 192-bar peek returns null!
-    assert.equal(cache.peekClosed('ETHUSDT', '5m', 192, close), null, `slot ${slot} expected 192 peek null`);
-    const diag = cache.inspectClosed('ETHUSDT', '5m', close);
-    assert.equal(cache.hits, 0);
-    assert.deepEqual(cache.misses, {});
-    const atr = inspectAtrObservation({
-      signal: {symbol: 'ETHUSDT', signalAtr1hPct: null},
-      close,
-      cacheDiag: diag,
-      existingAtr1h: null,
-    });
-    assert.equal(atr.decisionTime.required5mCount, required, `slot ${slot}`);
-    assert.equal(atr.decisionTime.cacheCause, 'CACHE_RANGE_INSUFFICIENT', `slot ${slot}`);
-    assert.equal(atr.decisionTime.verificationLevel, 'INDEPENDENT_5M_COMPUTED', `slot ${slot}`);
-    assert.equal(atr.decisionTime.independent5mRaw, 4);
-    assert.equal(atr.postHoc, null);
-  }
-
-  // Cache AHEAD vs ACTUAL_MISSING vs CAUSE_UNKNOWN
-  const aheadCache = new KlineCache({now: () => baseHour + B});
-  aheadCache.seed('ETHUSDT', '5m', [
-    [baseHour - B, '100', '101', '99', '100', '10', baseHour - 1, '1000'],
-    [baseHour, '100', '101', '99', '100', '10', baseHour + B - 1, '1000'],
-    [baseHour + B, '100', '101', '99', '100', '10', baseHour + 2 * B - 1, '1000'],
-  ], baseHour + 2 * B);
-  assert.equal(
-    inspectAtrObservation({signal: {symbol: 'ETHUSDT', signalAtr1hPct: 3.5}, close: baseHour, cacheDiag: aheadCache.inspectClosed('ETHUSDT', '5m', baseHour), existingAtr1h: 3.5}).decisionTime.cacheCause,
-    'CACHE_AHEAD_OF_SIGNAL',
-  );
-  assert.equal(
-    inspectAtrObservation({signal: {symbol: 'ETHUSDT', signalAtr1hPct: 3.5}, close: baseHour, cacheDiag: null, existingAtr1h: 3.5}).decisionTime.verificationLevel,
-    'SCANNER_VALUE_ONLY',
-  );
-  const zeroCheck = inspectAtrObservation({signal: {symbol: 'ETHUSDT', signalAtr1hPct: 0}, close: baseHour, cacheDiag: null, existingAtr1h: null});
-  assert.equal(zeroCheck.decisionTime.verificationLevel, 'INSUFFICIENT_DATA');
-  assert.equal(zeroCheck.decisionTime.scannerValueZero, true);
-  assert.equal(zeroCheck.decisionTime.scannerValueMissing, false);
-
-  // RAW_1H_CONFIRMED + A09 exact IEEE-754 floating-point boundary preservation:
-  // decimal exact 3% yields 2.9999999999999916 (<3) at 0.0001/0.000103 vs 3.0000000000000027 (>3) at 0.3/0.309
-  const make1h = (cStr, hStr) => Array.from({length: 15}, (_, i) => {
-    const t = baseHour - (15 - i) * H;
-    return [t, cStr, hStr, cStr, cStr, '100', t + H - 1, '1000'];
-  });
-  const s1 = inspectAtrObservation({signal: {symbol: 'A09USDT', signalAtr1hPct: 3}, close: baseHour, hourlyRows: make1h('0.0001', '0.000103'), existingAtr1h: 3});
-  const s2 = inspectAtrObservation({signal: {symbol: 'A09USDT', signalAtr1hPct: 3}, close: baseHour, hourlyRows: make1h('0.3', '0.309'), existingAtr1h: 3});
-  assert.equal(s1.calcVersion, ATR_CALC_VERSION);
-  assert.equal(s1.decisionTime.verificationLevel, 'RAW_1H_CONFIRMED');
-  assert.equal(s1.decisionTime.boundaryCase, true);
-  assert.equal(s1.decisionTime.boundaryRawBuckets.length, 15);
-  assert.equal(s1.decisionTime.boundaryRawBuckets[0].h, '0.000103');
-  assert.equal(s1.decisionTime.verifiedRawStr, '2.9999999999999916');
-  assert.equal(s1.decisionTime.verifiedRaw < 3, true);
-  assert.equal(s1.decisionTime.independentGe3, false);
-  assert.equal(s1.decisionTime.rounded2dp, 3);
-  assert.equal(s1.decisionTime.judgmentMismatch, true);
-  assert.equal(s2.decisionTime.verifiedRaw > 3, true);
-  assert.equal(s2.decisionTime.independentGe3, true);
-  assert.equal(s2.decisionTime.boundaryCase, true);
-});
-
-test('Pillar 4: same asOf/persistedAt with pending 0->1->2 before save is never deduplicated by timestamp alone', async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'p1a-same-ts-'));
+test('signal/order/expiration separation: secondary duplicate, A04 cross-symbol expiry, -1/0/+1ms boundaries, and closed vs expired denominators', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'p1a-p2-'));
   t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
-  const audit = new ReversalAudit({directory: dir, runId: 'run-same-ts', flushMs: 60_000});
+  const audit = new ReversalAudit({runId: 'run-p2', observedFromAt: T - B, eventLoopMonitor: false});
   const paper = new ReversalPaper({directory: dir, audit});
+
+  // 1. Secondary candidate with same signalKey -> seenDuplicates++ without overwriting 1st decision
   paper.tick({now: T - B, fx: 1500});
-  paper.tick({now: T + 4 * S, fx: 1500, signals: [signal('AUSDT', T), signal('BUSDT', T)]});
-  paper.flush();
-  await paper.saved();
-  const savedBeforePending = JSON.parse(fs.readFileSync(path.join(dir, REVERSAL_FILE), 'utf8'));
-  const diskBefore = new ReversalPaper({directory: dir}).status();
-  assert.equal(diskBefore.books.recover.pending.length, 0);
+  paper.tick({now: T + 4 * S, fx: 1500, signals: [signal('DUPUSDT', T, {score: {score: 70}}), signal('DUPUSDT', T, {at: T + 3 * S, score: {score: 88}})]});
+  assert.equal(paper.status().accepted, 0);
 
-  // Two symbols receive quotes at the EXACT same timestamp (T+10s): pending goes 0 -> 1 -> 2 in memory BEFORE saving!
-  paper.onQuote('AUSDT', quote(T + 10 * S, 100), T + 10 * S);
-  assert.equal(paper.status().books.recover.pending.length, 1);
-  paper.onQuote('BUSDT', quote(T + 10 * S, 100), T + 10 * S);
-  assert.equal(paper.status().books.recover.pending.length, 2);
-  // Before flush(), disk STILL has 0 pending (same persistedAt as before)!
-  assert.equal(new ReversalPaper({directory: dir}).status().books.recover.pending.length, 0);
-  assert.equal(paper.status().persistedAt, T + 4 * S);
+  // 2. Clean post-1A trade on FIGHTUSDT with exact 15,000ms gap -> achieves COMPLETE in closed denominator
+  paper.tick({now: T + B + 4 * S, fx: 1500, signals: [signal('FIGHTUSDT', T + B, {direction: 'SHORT'})]});
+  paper.onQuote('FIGHTUSDT', quote(T + B + 10 * S, 100), T + B + 10 * S);
+  paper.onQuote('FIGHTUSDT', quote(T + B + 25 * S, 98), T + B + 25 * S); // exact 15,000ms
+  paper.onQuote('FIGHTUSDT', quote(T + B + 26 * S, 96.5), T + B + 26 * S); // PARTIAL
+  paper.onQuote('FIGHTUSDT', quote(T + B + 27 * S, 97.5), T + B + 27 * S); // ARM TRAIL
+  paper.onQuote('FIGHTUSDT', quote(T + B + 29 * S, 97.5), T + B + 29 * S); // FILL TRAIL
 
-  // Audit recorded BOTH pending events with distinct monotonic seq at identical timestamp!
-  await audit.flushAsync();
-  const midReport = analyzeAuditLog(readAllAuditLines(dir), {ledgerDigest: savedBeforePending.digest});
-  const recPendings = midReport.events.filter(e => e.type === 'ORDER_PENDING' && e.bookId === 'recover');
-  assert.equal(recPendings.length, 2);
-  assert.notEqual(recPendings[0].seq, recPendings[1].seq);
-  assert.notEqual(recPendings[0].orderId, recPendings[1].orderId);
-  assert.equal(midReport.lastCheckpoint.pendingCount, 0);
+  // 3. A04: quote on XUSDT at exact 30m (delta=0ms) expires BOTH XUSDT and YUSDT
+  const t2 = T + 2 * H;
+  paper.tick({now: t2 + 4 * S, fx: 1500, signals: [signal('XUSDT', t2), signal('YUSDT', t2)]});
+  paper.onQuote('XUSDT', quote(t2 + 10 * S, 100), t2 + 10 * S);
+  paper.onQuote('YUSDT', quote(t2 + 10 * S, 100), t2 + 10 * S);
+  paper.onQuote('XUSDT', quote(t2 + 30 * M, 97), t2 + 30 * M);
 
-  // After flush(), CHECKPOINT_COMMIT links the new digest with updated pendingCount (>0) and auditLastContiguousSeq
-  paper.flush();
-  await paper.saved();
-  await audit.flushAsync();
+  // 4. Boundary checks -1ms / 0ms / +1ms on 70s inbox timeout & 30m limit
+  const t3 = T + 4 * H;
+  paper.tick({now: t3 + 4 * S, fx: 1500, signals: [signal('M1USDT', t3), signal('Z0USDT', t3)]});
+  paper.onQuote('M1USDT', quote(t3 + 70 * S - 1, 100), t3 + 70 * S - 1);
+  paper.tick({now: t3 + 70 * S, fx: 1500}); // exact 0ms inbox expiry on Z0USDT
+  paper.onQuote('M1USDT', quote(t3 + 30 * M - 1, 97.9), t3 + 30 * M - 1);
+  const t4 = T + 5 * H;
+  paper.tick({now: t4 + 4 * S, fx: 1500, signals: [signal('P1BUSDT', t4)]});
+  paper.tick({now: t4 + 70 * S + 1, fx: 1500}); // +1ms inbox expiry on P1BUSDT
+
+  const st = audit.status();
+  assert.equal(st.signals.seenDuplicates, 1);
+  assert.ok(st.expirations.crossSymbol >= 1); // YUSDT expired by XUSDT quote
+  assert.ok(st.expirations.boundaryExact0ms >= 2);
+  assert.ok(st.expirations.boundaryAfter1ms >= 1);
+  assert.ok(st.expirations.noTickDuringWait >= 2);
+  assert.ok(st.denominators.closed.complete >= 1);
+  assert.ok(st.denominators.expired.total >= 4);
   audit.stop();
-  const savedAfter = JSON.parse(fs.readFileSync(path.join(dir, REVERSAL_FILE), 'utf8'));
-  const finalReport = analyzeAuditLog(readAllAuditLines(dir), {ledgerDigest: savedAfter.digest});
-  assert.equal(finalReport.checkpointDigestMismatch, false);
-  assert.ok(finalReport.lastCheckpoint.pendingCount >= 6);
-  assert.ok(finalReport.lastCheckpoint.auditLastContiguousSeq > 0);
 });
 
-test('Pillar 4: 7 fault injections, disk rotation budget, checkpoint digest linking, and non-repair guarantee', async t => {
-  // Fault 1: Queue saturation -> AUDIT_GAP + continuityBroken + ledger unaffected
-  const qAudit = new ReversalAudit({maxQueue: 3});
-  const qPaper = new ReversalPaper({audit: qAudit});
-  qPaper.tick({now: T - B, fx: 1500});
-  qPaper.tick({now: T + 4 * S, fx: 1500, signals: [signal()]});
-  qPaper.onQuote('ETHUSDT', quote(T + 10 * S, 100), T + 10 * S);
-  assert.ok(qAudit.status().dropped.queueFull > 0);
-  assert.equal(qAudit.status().continuityBroken, true);
-  assert.equal(qPaper.status().books.current.open.length, 1);
-
-  // Fault 2: Disk low / ENOSPC -> DISK_LOW + continuityBroken + ledger unaffected
-  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'p1a-f2-'));
-  t.after(() => fs.rmSync(dir2, {recursive: true, force: true}));
-  const dAudit = new ReversalAudit({
-    directory: dir2,
-    minFreeBytes: 1024 * 1024 * 1024,
-    flushMs: 60_000,
-    fsOps: {
-      mkdir: (d, o) => fs.promises.mkdir(d, o),
-      appendFile: (f, data, o) => fs.promises.appendFile(f, data, o),
-      stat: f => fs.promises.stat(f),
-      readdir: d => fs.promises.readdir(d),
-      unlink: f => fs.promises.unlink(f),
-      statfs: async () => ({bavail: 10, bsize: 4096}), // 40 KiB free < 1 GiB
-    },
-  });
-  const dPaper = new ReversalPaper({directory: dir2, audit: dAudit});
-  dPaper.tick({now: T - B, fx: 1500});
-  dPaper.tick({now: T + 4 * S, fx: 1500, signals: [signal()]});
-  const resLow = await dAudit.flushAsync();
-  assert.equal(resLow.ok, false);
-  assert.equal(resLow.error, 'DISK_LOW');
-  assert.equal(dAudit.status().continuityBroken, true);
-  assert.equal(dPaper.status().ready, true);
-  dAudit.stop();
-
-  // Fault 3: Write failure (EIO)
-  const dir3 = fs.mkdtempSync(path.join(os.tmpdir(), 'p1a-f3-'));
-  t.after(() => fs.rmSync(dir3, {recursive: true, force: true}));
-  const eAudit = new ReversalAudit({
-    directory: dir3,
-    flushMs: 60_000,
-    fsOps: {
-      mkdir: (d, o) => fs.promises.mkdir(d, o),
-      appendFile: async () => { throw Object.assign(Error('disk I/O error'), {code: 'EIO'}); },
-      stat: f => fs.promises.stat(f),
-      readdir: d => fs.promises.readdir(d),
-      unlink: f => fs.promises.unlink(f),
-      statfs: async () => ({bavail: 1e9, bsize: 4096}),
-    },
-  });
-  const ePaper = new ReversalPaper({directory: dir3, audit: eAudit});
-  ePaper.tick({now: T - B, fx: 1500});
-  ePaper.tick({now: T + 4 * S, fx: 1500, signals: [signal()]});
-  const resErr = await eAudit.flushAsync();
-  assert.equal(resErr.ok, false);
-  assert.equal(eAudit.status().writeErrors, 1);
-  assert.equal(eAudit.status().continuityBroken, true);
-  eAudit.stop();
-
-  // Faults 4, 5, 6, 7: partial line, seq gap, duplicate key conflicting content, checkpoint digest mismatch
-  const dir4 = fs.mkdtempSync(path.join(os.tmpdir(), 'p1a-f4-'));
-  t.after(() => fs.rmSync(dir4, {recursive: true, force: true}));
-  const a4 = new ReversalAudit({directory: dir4, runId: 'r4', flushMs: 60_000});
-  const p4 = new ReversalPaper({directory: dir4, audit: a4});
-  p4.tick({now: T - B, fx: 1500});
-  p4.tick({now: T + 4 * S, fx: 1500, signals: [signal()]});
-  p4.onQuote('ETHUSDT', quote(T + 10 * S, 100), T + 10 * S);
-  p4.onQuote('ETHUSDT', quote(T + 12 * S, 102), T + 12 * S);
-  p4.onQuote('ETHUSDT', quote(T + 13 * S, 101.2), T + 13 * S);
-  p4.onQuote('ETHUSDT', quote(T + 15 * S, 101.1), T + 15 * S);
-  p4.flush();
-  await p4.saved();
-  await a4.flushAsync();
-  a4.stop();
-
-  const ledgerFile = path.join(dir4, REVERSAL_FILE);
-  const ledgerRawBefore = fs.readFileSync(ledgerFile, 'utf8');
-  const ledgerDigest = JSON.parse(ledgerRawBefore).digest;
-  const cleanLines = readAllAuditLines(dir4);
-  const cleanRep = analyzeAuditLog(cleanLines, {ledgerDigest});
-  assert.equal(cleanRep.disrupted, false);
-  assert.equal(cleanRep.checkpointDigestMismatch, false);
-
-  // Inject Fault 4 (partial line) + Fault 5 (deleted middle line -> seq gap) + Fault 6 (same orderId conflicting payload) + Fault 7 (wrong digest)
-  const mutated = cleanLines.filter((_, idx) => idx !== 2); // seq gap
-  const closedLine = JSON.parse(cleanLines.find(l => l.includes('"ORDER_CLOSED"')));
-  mutated.push(JSON.stringify({...closedLine, seq: 99999, net: 999999})); // key content conflict
-  mutated.push('{"v":1,"runId":"r4","seq":100000,"type":"TRUNCAT'); // partial line
-  const badRep = analyzeAuditLog(mutated, {ledgerDigest: '0000deadbeef'});
-  assert.equal(badRep.partialLines, 1);
-  assert.ok(badRep.seqGaps.length >= 1);
-  assert.ok(badRep.keyContentConflicts.length >= 1);
-  assert.equal(badRep.checkpointDigestMismatch, true);
-  assert.equal(badRep.disrupted, true);
-  // Existing ledger file was NEVER rewritten or modified by analysis
-  assert.equal(fs.readFileSync(ledgerFile, 'utf8'), ledgerRawBefore);
-
-  // Disk retention & rotation cap check
-  const dirRot = fs.mkdtempSync(path.join(os.tmpdir(), 'p1a-rot-'));
-  t.after(() => fs.rmSync(dirRot, {recursive: true, force: true}));
-  const rotAudit = new ReversalAudit({directory: dirRot, maxFileBytes: 1024, maxFiles: 3, flushMs: 60_000});
-  for (let i = 0; i < 60; i++) {
-    rotAudit.onStreamEvent({type: 'WS_RAW_ROW', connGen: 1, subSeq: 1, frameSeq: i + 1, rowIdx: 0, contract: 'ETH_USDT', tracked: true, hasMarkField: true, markRaw: '100', markVal: 100, hasLastField: true, lastRaw: '100', lastVal: 100, exchangeTimeRaw: T + i * 1000, receivedAt: T + i * 1000, skipReason: null, at: T + i * 1000});
-    if (i % 4 === 3) await rotAudit.flushAsync();
-  }
-  await rotAudit.flushAsync();
-  rotAudit.stop();
-  const segFiles = fs.readdirSync(path.join(dirRot, AUDIT_DIR_NAME)).filter(f => /^audit-\d{6}\.jsonl$/.test(f));
-  assert.ok(segFiles.length <= 3, `rotated file count ${segFiles.length} exceeded maxFiles=3`);
-});
-
-test('Pillar 4 core proof: 128-step workload has 0 diffs across OFF vs ON vs FAULT vs per-step RESTART on all 10 books + latency p95/p99', async t => {
-  const mkDir = tag => {
-    const d = fs.mkdtempSync(path.join(os.tmpdir(), `p1a-inv-${tag}-`));
-    t.after(() => fs.rmSync(d, {recursive: true, force: true}));
-    return d;
+test('ATR 4 levels, scanner vs 5m source, A08 12 slots, A09 IEEE-754 boundary, and truly read-only KlineCache.inspectClosed()', () => {
+  const mk5mRows = (count, endCloseMs, base = 100, spanPct = 0.035) => {
+    const rows = [];
+    for (let i = count; i >= 1; i--) {
+      const openTime = endCloseMs - i * B;
+      const hi = Number((base * (1 + spanPct / 2)).toFixed(6));
+      const lo = Number((base * (1 - spanPct / 2)).toFixed(6));
+      rows.push([openTime, String(base), String(hi), String(lo), String(base), '10', openTime + B - 1]);
+    }
+    return rows;
   };
-  const dOff = mkDir('off'), dOn = mkDir('on'), dFault = mkDir('fault'), dRestart = mkDir('restart');
 
-  // Build deterministic 128-step synthetic scenario covering longs, shorts, BTC-range, adds,
-  // stops, trails, limit fills, 30m expirations, 70s timeouts, day stop, midnight reset, gaps & duplicate candidates.
-  const steps = [];
-  const syms = ['AAAUSDT', 'BBBUSDT', 'CCCUSDT', 'DDDUSDT', 'EEEUSDT'];
-  let clock = T;
-  for (let round = 0; round < 16; round++) {
-    const base = clock + round * (2 * H);
-    const sym = syms[round % syms.length];
-    const dir = round % 3 === 0 ? 'SHORT' : 'LONG';
-    const d = dir === 'LONG' ? 1 : -1;
-    const btcOnly = round % 4 === 3;
-    steps.push({kind: 'tick', now: base + 4 * S, signals: [
-      signal(sym, base, {direction: dir, trend4h: btcOnly ? 'down' : 'range', btcTrend4h: 'range', score: {score: 78 + (round % 15)}}),
-      signal(sym, base, {at: base + 3 * S, direction: dir, score: {score: 95}}), // duplicate candidate
-    ]});
-    // Entry quote
-    steps.push({kind: 'quote', symbol: sym, q: quote(base + 10 * S, 100), now: base + 10 * S});
-    if (round % 3 === 0) {
-      // Pullback for limit fill then favorable exit
-      steps.push({kind: 'quote', symbol: sym, q: quote(base + 12 * S, 100 - 2.2 * d), now: base + 12 * S});
-      steps.push({kind: 'quote', symbol: sym, q: quote(base + 15 * S, 100 + 2.5 * d), now: base + 15 * S});
-      steps.push({kind: 'quote', symbol: sym, q: quote(base + 17 * S, 100 + 1.5 * d), now: base + 17 * S});
-      steps.push({kind: 'quote', symbol: sym, q: quote(base + 19 * S, 100 + 1.4 * d), now: base + 19 * S});
-    } else if (round % 3 === 1) {
-      // Adverse move -> add -> stop
-      steps.push({kind: 'quote', symbol: sym, q: quote(base + 12 * S, 100 - 3.2 * d), now: base + 12 * S});
-      steps.push({kind: 'quote', symbol: sym, q: quote(base + 14 * S, 100 - 3.3 * d), now: base + 14 * S});
-      steps.push({kind: 'quote', symbol: sym, q: quote(base + 16 * S, 100 - 10 * d), now: base + 16 * S});
-      steps.push({kind: 'quote', symbol: sym, q: quote(base + 18 * S, 100 - 11 * d), now: base + 18 * S});
-    } else {
-      // Holding gap >15s + 30m limit expiration + timer tick
-      steps.push({kind: 'quote', symbol: sym, q: quote(base + 30 * S, 100 + 1.8 * d), now: base + 30 * S});
-      steps.push({kind: 'quote', symbol: sym, q: quote(base + 32 * S, 100 + 1.1 * d), now: base + 32 * S});
-      steps.push({kind: 'quote', symbol: sym, q: quote(base + 34 * S, 100 + 1.0 * d), now: base + 34 * S});
-      steps.push({kind: 'tick', now: base + 31 * M, signals: []});
-    }
-    // Stale/duplicate rejected quote + flush boundary check
-    steps.push({kind: 'quote', symbol: sym, q: quote(base + 10 * S, 99), now: base + 31 * M + S});
-    steps.push({kind: 'tick', now: base + 35 * M, signals: []});
+  // A08: verify all 12 5m slots from :00 to :55
+  const hourBase = Date.parse('2026-12-29T12:00:00Z');
+  for (let slot = 0; slot < 12; slot++) {
+    const close = hourBase + slot * B;
+    const req = 180 + slot;
+    const rows = mk5mRows(req, close);
+    const cache = new KlineCache({now: () => close + 1000});
+    cache.seed('A08USDT', '5m', [...rows, [close, '100', '101', '99', '100', '1', close + B - 1]], close + 1000);
+    const diag = cache.inspectClosed('A08USDT', '5m', close);
+    assert.equal(diag.rawStatus, 'OK');
+    assert.equal(cache.peekClosed('A08USDT', '5m', 192, close), null);
+
+    const obs = inspectAtrObservation({signal: signal('A08USDT', close, {signalAtr1hPct: null}), close, cacheDiag: diag, existingAtr1h: null});
+    assert.equal(obs.decisionTime.required5mCount, req);
+    assert.equal(obs.decisionTime.verificationLevel, 'INDEPENDENT_5M_COMPUTED');
+    assert.equal(obs.decisionTime.cacheCause, 'CACHE_RANGE_INSUFFICIENT');
+    assert.equal(obs.decisionTime.existingSource, 'NONE');
   }
-  assert.ok(steps.length >= 113, `expected >= 113 synthetic steps, got ${steps.length}`);
 
-  async function execute(dir, mode) {
-    let audit = null;
-    if (mode === 'ON' || mode === 'RESTART') {
-      audit = new ReversalAudit({directory: dir, runId: `run-${mode}`, flushMs: 60_000});
-    } else if (mode === 'FAULT') {
-      audit = new ReversalAudit({
-        directory: dir,
-        runId: 'run-FAULT',
-        maxQueue: 4,
-        flushMs: 60_000,
-        fsOps: {
-          mkdir: (d, o) => fs.promises.mkdir(d, o),
-          appendFile: async () => { throw Object.assign(Error('injected EIO'), {code: 'EIO'}); },
-          stat: f => fs.promises.stat(f),
-          readdir: d => fs.promises.readdir(d),
-          unlink: f => fs.promises.unlink(f),
-          statfs: async () => ({bavail: 1, bsize: 4096}),
-        },
-      });
-    }
+  // Verify KlineCache.inspectClosed() NEVER mutates expired quarantine entries (quarantineReleases stays 0!)
+  const qCache = new KlineCache({now: () => hourBase, symbolQuarantineMs: 60_000, symbolReleaseMatches: 0});
+  qCache.quarantine.set('QUSDT|5m', {since: hourBase - 120_000, until: hourBase - 10_000, clean: 0, strikes: 1, bad: 1, lastBadAt: hourBase - 120_000, fields: ['c'], releasedAt: null});
+  const qDiag = qCache.inspectClosed('QUSDT', '5m', hourBase);
+  assert.equal(qDiag.quarantined, false);
+  assert.equal(qCache.quarantineReleases, 0);
+  assert.equal(qCache.quarantine.get('QUSDT|5m').releasedAt, null);
+
+  // Verify 4 verification levels + scanner vs 5m source
+  const scannerOnly = inspectAtrObservation({signal: signal('S1USDT', hourBase, {signalAtr1hPct: 4.1}), close: hourBase, existingAtr1h: 4.1});
+  assert.equal(scannerOnly.decisionTime.verificationLevel, 'SCANNER_VALUE_ONLY');
+  assert.equal(scannerOnly.decisionTime.existingSource, 'SCANNER');
+
+  const insuff = inspectAtrObservation({signal: signal('N1USDT', hourBase, {signalAtr1hPct: null}), close: hourBase, existingAtr1h: null});
+  assert.equal(insuff.decisionTime.verificationLevel, 'INSUFFICIENT_DATA');
+
+  const raw1hBars = Array.from({length: 15}, (_, i) => [hourBase - (15 - i) * H, '100', '104', '100', '100', '10', hourBase - (14 - i) * H - 1]);
+  const raw1hObs = inspectAtrObservation({signal: signal('H1USDT', hourBase, {signalAtr1hPct: 4.0}), close: hourBase, hourlyRows: raw1hBars, existingAtr1h: 4.0});
+  assert.equal(raw1hObs.decisionTime.verificationLevel, 'RAW_1H_CONFIRMED');
+  assert.equal(raw1hObs.decisionTime.raw1hRaw, 4);
+
+  // A09: exact decimal 3% pair produces 2.9999999999999916 (<3) vs 3.0000000000000027 (>3)
+  const lowRows = Array.from({length: 15}, (_, i) => [hourBase - (15 - i) * H, '0.0001', '0.000103', '0.0001', '0.0001', '10', hourBase - (14 - i) * H - 1]);
+  const highRows = Array.from({length: 15}, (_, i) => [hourBase - (15 - i) * H, '0.3', '0.309', '0.3', '0.3', '10', hourBase - (14 - i) * H - 1]);
+  const obsLow = inspectAtrObservation({signal: signal('A09LUSDT', hourBase, {signalAtr1hPct: 3.0}), close: hourBase, hourlyRows: lowRows, existingAtr1h: 3.0});
+  const obsHigh = inspectAtrObservation({signal: signal('A09HUSDT', hourBase, {signalAtr1hPct: 3.0}), close: hourBase, hourlyRows: highRows, existingAtr1h: 3.0});
+  assert.equal(obsLow.calcVersion, ATR_CALC_VERSION);
+  assert.ok(obsLow.decisionTime.verifiedRaw < 3);
+  assert.equal(obsLow.decisionTime.rounded2dp, 3);
+  assert.equal(obsLow.decisionTime.judgmentMismatch, true);
+  assert.equal(obsLow.decisionTime.boundaryCase, true);
+  assert.ok(obsHigh.decisionTime.verifiedRaw > 3);
+  assert.equal(obsHigh.decisionTime.boundaryCase, true);
+});
+
+test('161-step invariance across all 10 books: OFF vs ON vs THROWING_AUDIT vs per-step RESTART = 0 diffs + checkpoint digest link', async t => {
+  const syms = ['AAAUSDT', 'BBBUSDT', 'CCCUSDT', 'DDDUSDT', 'EEEUSDT', 'FFFUSDT', 'GGGUSDT', 'HHHUSDT'];
+  const steps = [{kind: 'tick', now: T - B, fx: 1500, signals: []}];
+  for (let round = 0; round < 20; round++) {
+    const close = T + round * 2 * H;
+    const sym = syms[round % syms.length];
+    const dir = round % 2 === 0 ? 'LONG' : 'SHORT';
+    const d = dir === 'LONG' ? 1 : -1;
+    const sig = signal(sym, close, {direction: dir, score: {score: round % 7 === 0 ? 70 : 84}, signalAtr1hPct: 3.8 + (round % 4) * 0.5, trend4h: round % 5 === 0 ? 'up' : 'range'});
+    steps.push({kind: 'tick', now: close + 4 * S, fx: 1500, signals: [sig]});
+    steps.push({kind: 'quote', sym, q: quote(close + 10 * S, 100), now: close + 10 * S});
+    steps.push({kind: 'quote', sym, q: quote(close + 20 * S, 100 - d * 2.1), now: close + 20 * S});
+    steps.push({kind: 'quote', sym, q: quote(close + 30 * S, 100 - d * 3.8), now: close + 30 * S});
+    steps.push({kind: 'quote', sym, q: quote(close + 33 * S, 100 - d * 3.7), now: close + 33 * S});
+    const win = round % 3 !== 0;
+    const px = win ? (100 + d * 4.2) : (100 - d * 18.0);
+    steps.push({kind: 'quote', sym, q: quote(close + 45 * S, px), now: close + 45 * S});
+    steps.push({kind: 'quote', sym, q: quote(close + 46 * S, win ? (100 + d * 3.0) : px), now: close + 46 * S});
+    steps.push({kind: 'quote', sym, q: quote(close + 49 * S, win ? (100 + d * 3.0) : px), now: close + 49 * S});
+  }
+  assert.equal(steps.length, 161);
+
+  const throwingAudit = new Proxy({}, {get: () => () => { throw new Error('INJECTED_OBSERVER_BOOM'); }});
+
+  const runMode = async mode => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `p1a-inv-${mode}-`));
+    t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+    const audit = mode === 'ON' ? new ReversalAudit({runId: 'run-on', eventLoopMonitor: false})
+      : mode === 'THROW' ? throwingAudit : null;
     let paper = new ReversalPaper({directory: dir, audit});
-    paper.tick({now: T - B, fx: 1500});
-    const latenciesUs = [];
-    for (const step of steps) {
-      const t0 = performance.now();
-      if (step.kind === 'tick') paper.tick({now: step.now, fx: 1500, signals: step.signals});
-      else paper.onQuote(step.symbol, step.q, step.now);
-      latenciesUs.push((performance.now() - t0) * 1000);
+    const snaps = [];
+    for (const st of steps) {
+      if (st.kind === 'tick') paper.tick({now: st.now, fx: st.fx, signals: st.signals});
+      else paper.onQuote(st.sym, st.q, st.now);
       if (mode === 'RESTART') {
         paper.flush();
         await paper.saved();
-        paper = new ReversalPaper({directory: dir, audit});
+        paper = new ReversalPaper({directory: dir, audit: null});
       }
-      if (mode === 'FAULT' && latenciesUs.length % 10 === 0) await audit.flushAsync();
+      snaps.push(canonicalBooks(paper));
     }
     paper.flush();
     await paper.saved();
-    if (audit) { await audit.flushAsync(); audit.stop(); }
-    const fileContent = fs.readFileSync(path.join(dir, REVERSAL_FILE), 'utf8');
-    latenciesUs.sort((a, b) => a - b);
-    const p95 = latenciesUs[Math.floor(latenciesUs.length * 0.95)];
-    const p99 = latenciesUs[Math.floor(latenciesUs.length * 0.99)];
-    return {status: paper.status(), digest: JSON.parse(fileContent).digest, auditStatus: audit?.status() ?? null, p95, p99};
+    const persisted = JSON.parse(fs.readFileSync(path.join(dir, REVERSAL_FILE), 'utf8'));
+    const auditStatus = mode === 'ON' ? audit.status() : null;
+    if (mode === 'ON') audit.stop();
+    return {snaps, digest: persisted.digest, dataJson: JSON.stringify(persisted.data), auditStatus};
+  };
+
+  const rOff = await runMode('OFF');
+  const rOn = await runMode('ON');
+  const rThrow = await runMode('THROW');
+  const rRestart = await runMode('RESTART');
+
+  for (let i = 0; i < steps.length; i++) {
+    assert.equal(rOn.snaps[i], rOff.snaps[i], `OFF vs ON diff at step ${i}`);
+    assert.equal(rThrow.snaps[i], rOff.snaps[i], `OFF vs THROW diff at step ${i}`);
+    assert.equal(rRestart.snaps[i], rOff.snaps[i], `OFF vs RESTART diff at step ${i}`);
   }
-
-  const rOff = await execute(dOff, 'OFF');
-  const rOn = await execute(dOn, 'ON');
-  const rFault = await execute(dFault, 'FAULT');
-  const rRestart = await execute(dRestart, 'RESTART');
-
-  // 0-diff invariance across ALL 10 books + exact persisted digest equality
-  assert.equal(Object.keys(rOff.status.books).length, Object.keys(ARMS).length);
-  assert.deepEqual(rOn.status, rOff.status, 'ON vs OFF must have 0 diff');
-  assert.deepEqual(rFault.status, rOff.status, 'FAULT vs OFF must have 0 diff');
-  assert.deepEqual(rRestart.status, rOff.status, 'RESTART vs OFF must have 0 diff');
-  assert.equal(rOn.digest, rOff.digest, 'persisted checkpoint digest ON === OFF');
-  assert.equal(rFault.digest, rOff.digest, 'persisted checkpoint digest FAULT === OFF');
-  assert.equal(rRestart.digest, rOff.digest, 'persisted checkpoint digest RESTART === OFF');
-
-  // Audit recorded clean contiguous log in ON, and captured drops/errors in FAULT
-  const onReport = analyzeAuditLog(readAllAuditLines(dOn), {ledgerDigest: rOn.digest});
-  assert.equal(onReport.disrupted, false);
-  assert.equal(onReport.checkpointDigestMismatch, false);
-  assert.equal(rOn.auditStatus.dropped.queueFull, 0);
-  assert.equal(rOn.auditStatus.writeErrors, 0);
-  assert.ok(rFault.auditStatus.dropped.queueFull + rFault.auditStatus.dropped.diskLow + rFault.auditStatus.dropped.writeFailed > 0);
-  assert.equal(rFault.auditStatus.continuityBroken, true);
+  assert.equal(rOn.digest, rOff.digest);
+  assert.equal(rThrow.digest, rOff.digest);
+  assert.equal(rRestart.digest, rOff.digest);
+  assert.equal(rOn.dataJson, rOff.dataJson);
+  assert.equal(rOn.auditStatus.lastCheckpoint.ledgerDigest, rOff.digest);
+  assert.ok(rOn.auditStatus.seq > 0);
 });

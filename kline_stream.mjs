@@ -252,12 +252,14 @@ export class KlineCache{
  peekClosed(symbol,interval,count,now=this.now()){
   return this.#lookup(symbol,interval,count,now).rows?.map(row=>row.slice())??null;
  }
- /** Read-only Phase 1A cache diagnostics for a signal close boundary. Never mutates
-  * cache rows, hits, misses, or quarantine state. */
+ /** Truly read-only Phase 1A cache diagnostics for a signal close boundary.
+  * Never mutates cache rows, hits, misses, or quarantine release state. */
  inspectClosed(symbol,interval,now=this.now()){
   const I=intervalMs(interval);
   if(!I)return {rawStatus:'INTERVAL',disabled:this.disabled,degraded:false,trusted:true,quarantined:false,totalRows:0,contiguous:0,firstOpenTime:null,lastOpenTime:null,expectedLastOpenTime:null,rowsUpToClose:[]};
-  const disabled=Boolean(this.disabled),degraded=this.degraded(now),trusted=this.trusted(),quarantined=this.isQuarantined(symbol,interval,now);
+  const disabled=Boolean(this.disabled),degraded=this.degraded(now),trusted=this.trusted();
+  const q=this.symbolQuarantineMs>0?this.quarantine.get(symbol+'|'+interval):null;
+  const quarantined=Boolean(q&&q.releasedAt==null&&(now<q.until||q.clean<this.symbolReleaseMatches));
   const expectedLastOpenTime=Math.floor(now/I)*I-I;
   const e=this.#entry(symbol,interval);
   const totalRows=e?.rows.length??0;
