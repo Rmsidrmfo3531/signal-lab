@@ -206,12 +206,13 @@ export class GateRankFeed{
  async #way(end){const stop=Math.min(end,this.now()+60_000);while(this.busy()&&this.now()<stop)await this.sleep(2000)}
  async #try(fn,until){for(let i=0;;i++){try{return await fn()}catch(e){if(i>=(until===Infinity?4:8)||this.now()+1500>until)throw e;await this.sleep(Math.min(15_000,1500*(i+1)))}}}
  /**
-  * Everything about the full hour `hour`, read by `until` (ms): {hour, seats: [{name, symbol, seat, turnover, price, flow, none, ageHours, grew, share, twin, unread}], unread, ms}. grew: its trade of seven
+  * Everything about the full hour `hour`, read by `until` (ms): {hour, seats: [{name, symbol, seat, turnover, price, flow, none, ageHours, grew, share, twin, unread}], unread, ms, priced, waited}. priced: the part of ms until Gate.io's
+  * prices were read; waited: how long Binance's reads stood in line (patientBinance). grew: its trade of seven
   * days against that of thirty. The first look at a coin reads
   * its thirty days, so an empty store takes a quarter of an hour. Throws when too much is missing.
   */
  async look(hour,until=Infinity){
-  const t0=this.now(),way=until===Infinity?Infinity:t0+90_000;await this.#way(way);
+  const t0=this.now(),way=until===Infinity?Infinity:t0+90_000,wait=this.binance.waited;if(wait)Object.assign(wait,{times:0,used:0});await this.#way(way);
   const raw=await this.#try(()=>this.read('/contracts',{}),until),tick=await this.#try(()=>this.read('/tickers',{}),until);if(!Array.isArray(raw)||!Array.isArray(tick))throw Error('RANK_CONTRACTS_SCHEMA');
   const list=raw.filter(isCoin),by=new Map(list.map(c=>[c.name,c])),day=new Map(tick.map(t=>[t.contract,Number(t.volume_24h_quote)]));if(list.length<100||!by.has(BTC))throw Error('RANK_CONTRACTS_SHORT');
   this.contracts=by;for(const n of [...this.coins.keys()])if(!by.has(n))this.coins.delete(n);
@@ -229,6 +230,7 @@ export class GateRankFeed{
   seats.sort((a,b)=>b[0]-a[0]||(a[1].name<b[1].name?-1:1));seats.length=Math.min(seats.length,RANK_UNIVERSE.seats);
   // A coin that could not be read and had a seat before leaves its place to the next one: how many of those there are is part of what is missing.
   const lost=[...fail.keys()].filter(n=>(this.coins.get(n)?.turnover??day.get(n)??0)>=RANK_UNIVERSE.minTurnover).length;
+  const priced=this.now()-t0;
   await Promise.all([eachOf(seats,2,async([,e,c])=>{await this.#way(way);try{await this.#try(()=>this.#funding(e,c,hour),until)}catch(err){miss(e.name,'funding:'+code(err))}}),
    eachOf(seats,RANK_READ.parallelBinance,async([,e])=>{try{await this.#flow(e,hour,until)}catch(err){miss(e.name,'binance:'+code(err))}})]);
   const btcAt=this.coins.get(BTC);if(!btcAt||rankNext(btcAt.coin)!==hour)throw Error('RANK_BTC_MISSING');
@@ -238,7 +240,7 @@ export class GateRankFeed{
    const price=priceFigures(e.coin,hour,btc,e.funding),F=e.flow,ok=F&&F.first+F.count===hour&&this.#level(e,F.rows,F.first,hour)<=.05,a=ok?Math.max(0,F.count-726):0;
    out.push({name:e.name,symbol:e.name.replace('_',''),seat,turnover,price,flow:ok&&price?flowFigures(F.rows.subarray(a*FC,F.count*FC),price[LVOL]):null,none:e.name===BTC,ageHours:hour-e.coin.from,grew:price?Math.exp(price[GREW]):null,share:ok?this.#share(e,F,hour):null,twin:ok?F.name:null,...(fail.has(e.name)?{unread:fail.get(e.name)}:{}),close:e.coin.rows[(e.coin.count-1)*NC+3],contract:c});
   }
-  const unread=out.filter(s=>s.unread||!s.price).length+lost,result={hour,seats:out,asked:ask.length,unread,lost,failed:[...fail.keys()],why:[...new Set([...fail.values()].flat())].slice(0,6),ms:this.now()-t0};
+  const unread=out.filter(s=>s.unread||!s.price).length+lost,result={hour,seats:out,asked:ask.length,unread,lost,failed:[...fail.keys()],why:[...new Set([...fail.values()].flat())].slice(0,6),ms:this.now()-t0,priced,...(wait?{waited:{...wait}}:{})};
   await this.save();if(out.length<25||unread>Math.max(3,out.length*RANK_READ.maxUnreadPct/100))throw Object.assign(Error('RANK_LOOK_INCOMPLETE'),{result});
   return result;
  }

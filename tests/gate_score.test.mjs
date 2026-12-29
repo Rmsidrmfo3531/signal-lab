@@ -11,8 +11,10 @@ import {SCORE_BAR as B,SCORE_BOOKS,SCORE_DAY as D,SCORE_HOUR as H,SCORE_MIN as M
 import {GateScoreFeed,binanceNames,patientBinance,sameCoin} from '../gate_score_feed.mjs';
 import {GateScorePaper,SCORE_PAPER_FILE} from '../gate_score_paper.mjs';
 import {archiveRows,compareSeen,mergeSeen,seenVerdict,unzipOne} from '../research/score_live_check.mjs';
-import {PublicReadBudget} from '../public_read_budget.mjs';
+import {PublicReadBudget,countedReads} from '../public_read_budget.mjs';
 import {scorePaperHTML} from '../public/gate_score_ui.js';
+import {WHALE_ZONE_DEFAULTS} from '../whale_zones.mjs';
+import {WHALE_CVD_DEFAULTS} from '../whale_cvd.mjs';
 const root=path.resolve(import.meta.dirname,'..'),RAW=JSON.parse(fs.readFileSync(path.join(root,'models/gate_score_4h.json'))),model=scoreModel(RAW);
 const study=JSON.parse(gunzipSync(fs.readFileSync(path.join(root,'tests/fixtures/gate_score_study.json.gz'))));
 const tmp=()=>fs.mkdtempSync(path.join(os.tmpdir(),'score-paper-')),near=(a,b,e=1e-9,m='')=>assert.ok(Math.abs(a-b)<=e,`${m} ${a} != ${b}`),AT=Date.UTC(2027,0,5,3);
@@ -143,6 +145,25 @@ test('Binance reads stand back for the rest of the server, wait, and give up in 
  // Two ledgers with one list: what one of them read counts for the other, which leaves the first some room.
  const c3={t:AT},both=[],one=stats=>patientBinance({get:async()=>1,budget:{snapshot:()=>({usedWeight:0,maxWeightPerMinute:1800,cooldownUntil:0})},stats,sent:both,now:()=>c3.t,sleep:async ms=>{c3.t+=ms}}),a=one(5),b=one(3);
  await a('/futures/data/x');for(let i=0;i<2;i++)await b('/futures/data/x');await assert.rejects(b('/futures/data/x'),/BINANCE_BUSY/);for(let i=0;i<2;i++)await a('/futures/data/x');await assert.rejects(a('/futures/data/x'),/BINANCE_BUSY/);assert.equal(both.length,5);assert.equal(await b('/futures/data/x',AT+6*M),1);assert.ok(c3.t>=AT+5*M);
+});
+
+test('reads that Binance counts but does not weigh neither wait for the shared minute nor use it up, and a pause holds for both',async()=>{
+ const clock={t:AT},now=()=>clock.t,budget=new PublicReadBudget({now}),sent=[],got=[],sleep=async ms=>{clock.t+=ms},get=async(p,b)=>{const r=b.reserve(p);assert.ok(r.ok,r.code);got.push([clock.t,p]);return []};
+ const full=n=>{while(budget.reserve('/fapi/v1/klines?limit=150').ok&&budget.snapshot().usedWeight<n);},rank=patientBinance({budget,share:.55,stats:850,sent,counted:countedReads(budget,{now}),get,now,sleep});
+ // Nothing of the shared minute is left: the counted reads go out all the same, 400 in a minute, and leave no trace in it.
+ full(1800);assert.equal(budget.snapshot().usedWeight,1800);for(let i=0;i<400;i++)await rank('/futures/data/openInterestHist?symbol=A',AT+9*M);assert.equal(clock.t,AT);assert.equal(budget.snapshot().usedWeight,1800);assert.deepEqual(rank.waited,{times:0,used:0});
+ await rank('/futures/data/openInterestHist?symbol=A',AT+9*M);assert.ok(clock.t>=AT+M&&clock.t<AT+M+2000,'the 401st waits a minute');assert.ok(rank.waited.times>0);assert.equal(rank.waited.used,0,'and that was not for the others');
+ // As many as may go in five minutes, whoever sent them.
+ for(let i=401;i<850;i++)await rank('/futures/data/x',AT+9*M);assert.equal(sent.length,850);await assert.rejects(rank('/futures/data/x',clock.t+10_000),/BINANCE_BUSY/);
+ // What is weighed may use the shared minute up to a little below where the real scalp's whale zones stop. With 30 %, as before 2026-12-29 21:00, a server that is always a third busy never let it through.
+ clock.t=AT+20*M;full(700);await rank('/fapi/v1/klines?limit=6',AT+20*M);assert.equal(budget.snapshot().usedWeight,701);await assert.rejects(patientBinance({budget,share:.3,sent:[],get,now,sleep:async()=>{clock.t+=1000;full(700)}})('/fapi/v1/klines?limit=6',AT+29*M),/BINANCE_BUSY/);
+ clock.t=AT+40*M;full(990);const from=clock.t;await rank('/fapi/v1/klines?limit=6',from+9*M);assert.ok(clock.t>=from+M);assert.equal(rank.waited.used,990);
+ for(const d of [WHALE_ZONE_DEFAULTS,WHALE_CVD_DEFAULTS])assert.ok(.55*1800+20<=(1-d.reservePct/100)*1800,'a page of the whale zones still fits when the ledger has read up to its share');
+ // The venue asks for a pause: on whichever side it was heard, both stop.
+ clock.t=AT+60*M;const counted=countedReads(budget,{now});counted.rateLimited(429,'120');for(const b of [budget,counted])assert.equal(b.reserve('/futures/data/x').code,'BINANCE_PUBLIC_COOLDOWN');await assert.rejects(rank('/futures/data/x',clock.t+5000),/BINANCE_BUSY/);await rank('/futures/data/x',clock.t+3*M);assert.ok(clock.t>=AT+62*M);
+ // Together they stay under the 2,400 a minute of the venue, even if it weighed them after all.
+ assert.ok(new PublicReadBudget().maxWeight+400<=2400);
+ const src=fs.readFileSync(path.join(root,'server.mjs'),'utf8');assert.match(src,/patientBinance\(\{budget:publicReadBudget,share:\.55,stats:850,sent:binanceStatsReads,counted:countedReads\(publicReadBudget\),get:\(path,budget\)=>budgetedPublicRead\(path,\{budget,timeoutMs:8000\}\)\}\)/);
 });
 
 /** A ledger on a clock of its own, with chosen prices and faults. */
