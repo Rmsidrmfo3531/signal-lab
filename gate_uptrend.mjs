@@ -315,7 +315,7 @@ export class GateUptrendPaper{
   const list=(id,st)=>s.orders.filter(o=>o.arms[id]?.r?.status===st).sort((a,b)=>(b.arms[id].r.exitAt??b.arms[id].t)-(a.arms[id].r.exitAt??a.arms[id].t)).slice(0,recent).map(o=>row(id,o));
   const arm=id=>{const {verdict,taken,...b}=books[id],a=UP_ARMS[id],why={};for(const v of verdict.values())if(v.why)why[v.why]=(why[v.why]??0)+1;
    return {label:a.label,btc:a.btc,...b,taken:taken.filter(o=>o.r.status!=='EXPIRED').length,why,waiting:list(id,'WAIT'),open:list(id,'OPEN'),closed:list(id,'CLOSED')}};
-  return {ok:true,startedAt:s.startedAt,signature:s.signature,capitalKRW:UP_RULES.krw,coinKRW:UP_RULES.krw*upShare({d:1,score:UP_RULES.minScore,rank:1},UP_ARMS[UP_MAIN])/100,rules:{steps:UP_ARMS[UP_MAIN].steps,takePct:UP_ARMS[UP_MAIN].take,maxOpen:UP_ARMS[UP_MAIN].maxOpen,...UP_RULES},costs:UP_COSTS,review:{...UP_REVIEW,result:s.review??null},btc:s.btc,
+  return {ok:true,startedAt:s.startedAt,rulesId:s.signature,capitalKRW:UP_RULES.krw,coinKRW:UP_RULES.krw*upShare({d:1,score:UP_RULES.minScore,rank:1},UP_ARMS[UP_MAIN])/100,rules:{steps:UP_ARMS[UP_MAIN].steps,takePct:UP_ARMS[UP_MAIN].take,maxOpen:UP_ARMS[UP_MAIN].maxOpen,...UP_RULES},costs:UP_COSTS,review:{...UP_REVIEW,result:s.review??null},btc:s.btc,
    lastSignalAt:s.lastSignalAt,lastLookAt:s.lastLookAt,error:this.errors.enter??this.errors.follow??this.saveError??null,left:s.left,entry:{signals:s.orders.length,delayMs:mean(s.orders.map(o=>o.decidedAt-o.signal.close)),scanMs:mean(s.orders.map(o=>o.signalAt-o.signal.close)),priced:priced.length,driftBp:mean(priced)},
    main:UP_MAIN,arms:Object.fromEntries(ids.map(id=>[id,arm(id)]))};
  }

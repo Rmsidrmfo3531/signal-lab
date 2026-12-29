@@ -9,6 +9,7 @@ import path from 'node:path';
 import {MIN as M,BAR as B,replay} from '../research/gate_scalp/replay.mjs';
 import {GateUptrendPaper,UP_ARMS,UP_COSTS,UP_DAY as D,UP_4H as H4,UP_HOUR as H,UP_PAPER_FILE,UP_REVIEW,UP_RULES,upAccepts,upBook,upRows,upShare,upSignature,upStats,upTrade,upVerdict} from '../gate_uptrend.mjs';
 import {gateDeepMarket} from '../gate_deep_paper.mjs';
+import {pushReport} from '../reports_push.mjs';
 import {GateMarketData} from '../gateio_market.mjs';
 import {uptrendPaperHTML} from '../public/gate_deep_ui.js';
 const S=1000,AT=Date.UTC(2027,0,5,3),tmp=()=>fs.mkdtempSync(path.join(os.tmpdir(),'uptrend-')),near=(a,b,e=1e-9)=>assert.ok(Math.abs(a-b)<=e,`${a} != ${b}`);
@@ -190,6 +191,12 @@ test('through the real Gate.io client: the same trade, and only public reads are
   const p=w.paper(tmp());await w.run(p,AT+5*M);return {x:p.status().arms.up.closed[0],asked};
  };
  const a=await run(true),b=await run(false);assert.ok(a.x.book);assert.deepEqual(a.x,b.x);assert.ok(a.asked.every(x=>/^GET (candlesticks|contracts|funding_rate|order_book|time) Accept$/.test(x)),a.asked.join('\n'));
+});
+test('the results upload takes what the ledger says: no name in it reads like a secret',async()=>{
+ // reports_push.mjs refuses the whole report, every other ledger's part with it, for one key such as "signature".
+ const w=world({coins:{AAAUSDT:UPWARD,BBBUSDT:UPWARD.map(r=>[r[0],100,100.2,99.8,100])}}),p=w.paper(tmp());w.log.push(w.signal(),w.signal('BBBUSDT'),w.signal('CCCUSDT',{trend4h:null}));await w.run(p,AT+5*M);
+ const v=p.status();v.review.result={at:AT,pass:true,why:'ENOUGH',trades:60,netKRW:1,finals:0,winPct:95,closedAt:AT,beside:{},toldAt:AT};assert.ok(v.arms.up.closed.length&&v.arms.up.open.length&&v.arms.rest.waiting.length&&v.left.MISSING_TREND);
+ const dir=tmp();fs.mkdirSync(path.join(dir,'.git'));await pushReport(dir,{gateUptrend:{ok:true,error:null,paper:v}},{git:async()=>''});assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'latest.json'),'utf8')).gateUptrend.paper.rulesId,upSignature);
 });
 test('there is no way from this ledger to an order',()=>{
  const read=f=>fs.readFileSync(new URL('../'+f,import.meta.url),'utf8'),own=read('gate_uptrend.mjs'),server=read('server.mjs'),i=server.indexOf('let gateUptrendPaper=null'),part=server.slice(i,server.indexOf('const gateUptrendSnapshot',i));
