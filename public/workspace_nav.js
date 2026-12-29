@@ -1,7 +1,6 @@
 // Keep each panel mounted while navigating the dashboard.
 const workspaceRoutes = Object.freeze({
   livegate: 'Gate 단타',
-  gatepaper: '가상 - Gate',
   gatecompare: '가상 비교',
   gatenet: '급락 그물',
   gateweak: '처진 알트 숏',
@@ -18,8 +17,8 @@ const workspaceRoutes = Object.freeze({
 });
 const defaultRoute = 'livegate';
 // BingX's 실계좌 · 카피 and 테스트넷 pages and 크라임 후보 were removed on 2026-12-16: their old bookmarks (#real, #live,
-// #paper, #crime) and every other old or unknown hash (#overview, #alerts, #chartPanel, #venues, #scanner, #journal, ...)
-// open Gate 단타.
+// #paper, #crime), retired #gatepaper/#paper_gate (2026-12-29), and every other old or unknown hash
+// (#overview, #alerts, #chartPanel, #venues, #scanner, #journal, ...) open Gate 단타.
 // #firechart, #cvd and #liquidation also open 호가·CVD·청산맵 (its features' names); #orderflow keeps working.
 const workspaceAliases = Object.freeze({
   firechart: 'orderflow',
@@ -29,8 +28,7 @@ const workspaceAliases = Object.freeze({
   econ: 'calendar',
   news: 'calendar',
   external: 'signals',
-  gate: 'livegate',
-  paper_gate: 'gatepaper'
+  gate: 'livegate'
 });
 const workspaceSections = [...document.querySelectorAll('.content > [data-workspace-route]')];
 

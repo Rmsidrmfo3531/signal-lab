@@ -6,26 +6,25 @@ import {readFileSync} from 'node:fs';
 const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
 const ui=readFileSync(new URL('../public/gate_virtual_ui.js',import.meta.url),'utf8');
 
-test('Gate 단타 sits 1st and 가상 - Gate sits right under it, in the menu, the mobile bar and the page order',()=>{
+test('Gate 단타 sits 1st and 가상 비교 sits right under it after retiring 가상 - Gate from navigation',()=>{
  const nav=[...html.matchAll(/<a href="#([a-z]+)" class="navlink\b/g)].map(m=>m[1]);
  assert.equal(nav[0],'livegate');
- assert.equal(nav[nav.indexOf('livegate')+1],'gatepaper');
+ assert.equal(nav[nav.indexOf('livegate')+1],'gatecompare');
+ assert.ok(!nav.includes('gatepaper'));
  const pages=[...html.matchAll(/data-workspace-route="([a-z]+)"/g)].map(m=>m[1]);
  assert.equal(pages[0],'livegate');
- assert.equal(pages[pages.indexOf('livegate')+1],'gatepaper');
+ assert.equal(pages[pages.indexOf('livegate')+1],'gatecompare');
+ assert.ok(!pages.includes('gatepaper'));
  assert.match(html,/<script type="module" src="\/gate_virtual_ui\.js"><\/script>/);
- assert.match(html,/id="gatePaperSummary"[^>]*>/);
+ assert.doesNotMatch(html,/id="gatepaper"|id="gatePaperSummary"/);
 });
 
-test('the paper page reads /api/gate/paper and its only write is the paper 전량 청산; no order, key or switch call',()=>{
+test('the paper UI helper reads /api/gate/paper and its only write is the paper 전량 청산; no order, key or switch call',()=>{
  const urls=[...ui.matchAll(/fetch\('([^']+)'/g)].map(m=>m[1]);
  assert.deepEqual(urls.sort(),['/api/gate/paper','/api/gate/paper/close','/api/gate/paper/live','/api/shadow/gate/universe?book=']);
  assert.equal([...ui.matchAll(/method\s*:/g)].length,1);
  assert.match(ui,/fetch\('\/api\/gate\/paper\/close',\{method:'POST'[^]*?confirm:'CLOSE_GATE_PAPER'/);
  assert.doesNotMatch(ui,/\/api\/(?:real|scalp|live|gate\/(?!paper))|data-testnet-close|apiKey|secret/i);
- const section=html.slice(html.indexOf('<section id="gatepaper"'),html.indexOf('<section id="gatecompare"'));
- assert.ok(section.length>100);
- assert.doesNotMatch(section,/<button|<input|<form/);
 });
 
 test('summary and cards render with the testnet classes, dollars and won',async()=>{
@@ -208,24 +207,29 @@ test('가상 Gate 진입 실패·건너뜀: renders skip counts, symbols, Korean
 });
 
 
-test('가상 비교 has its own panel immediately after 가상 - Gate with active 추매 단계 비교, 단타 검증 and 체결 품질 tabs',()=>{
- assert.match(html,/href="#gatepaper" class="navlink"[^]*?<\/a>\s*<a href="#gatecompare" class="navlink"/);
- assert.match(html,/mobile-bottom-nav[^]*?href="#gatepaper"[^]*?<\/a>\s*<a href="#gatecompare"/);
- const paper=html.indexOf('<section id="gatepaper"'),comparison=html.indexOf('<section id="gatecompare"');
- assert.ok(comparison>paper);
- assert.doesNotMatch(html.slice(paper,comparison),/gateUniverseComparison/);
+test('가상 비교 sits immediately after Gate 단타 with active 단타 검증 (default) and 체결 품질 tabs, and retired ledgers default to opt-in OFF',()=>{
+ assert.match(html,/href="#livegate" class="navlink\b[^]*?<\/a>\s*<a href="#gatecompare" class="navlink"/);
+ assert.match(html,/mobile-bottom-nav[^]*?href="#livegate"[^]*?<\/a>\s*<a href="#gatecompare"/);
+ assert.match(html,/id="navCompareMode">검증</);
+ const live=html.indexOf('<section id="livegate"'),comparison=html.indexOf('<section id="gatecompare"');
+ assert.ok(comparison>live);
  const compare=html.slice(comparison,html.indexOf('<section id="gatenet"'));
- assert.doesNotMatch(compare,/id="gateUniverseComparison"|id="gateSlotPair"/);
- assert.match(compare,/id="gateStrategies"/);
- assert.match(compare,/id="gateEntryQuality"/);
- assert.match(compare,/id="gateReversal" hidden/);
+ assert.doesNotMatch(compare,/id="gateUniverseComparison"|id="gateSlotPair"|id="gateStrategies"|id="gateStrategiesTab"/);
+ assert.match(compare,/id="gateReversal">/);
+ assert.match(compare,/id="gateEntryQuality" hidden/);
  assert.doesNotMatch(compare,/<input|<form|onclick=|type="submit"/);
- assert.deepEqual(Array.from(compare.matchAll(/<button[^>]*>/g),m=>m[0].match(/type="button".*?aria-controls="(\w+)"/)?.[1]),['gateStrategies','gateReversal','gateEntryQuality']);
- // Retired paper comparison runners default to opt-in OFF in server.mjs while ladder trial stays ON.
+ assert.deepEqual(Array.from(compare.matchAll(/<button[^>]*>/g),m=>m[0].match(/type="button".*?aria-controls="(\w+)"/)?.[1]),['gateReversal','gateEntryQuality']);
+ // Retired paper ledgers and 33-book ladder/grow/grid trials default to opt-in OFF in server.mjs,
+ // while paperScanner and 10-arm reversalTrial stay ON by default.
  const srv=readFileSync(new URL('../server.mjs',import.meta.url),'utf8');
+ assert.match(srv,/process\.env\.GATE_PAPER_SCANNER!=='off'/);
+ assert.match(srv,/const gatePaperOn=envOptIn\(process\.env\.GATE_PAPER\)/);
  assert.match(srv,/const pairEnabled=!!gatePaper&&envOptIn\(process\.env\.GATE_SLOT_PAIR\)/);
  assert.match(srv,/const shadowEnabled=!!gatePaper&&envOptIn\(process\.env\.GATE_UNIVERSE_SHADOW\)/);
  assert.match(srv,/const legacyStrategyOn=envOptIn\(process\.env\.GATE_LEGACY_STRATEGY_TRIAL\)/);
  assert.match(srv,/const sevenTrialOn=envOptIn\(process\.env\.GATE_SEVEN_TRIAL\)/);
- assert.match(srv,/const ladderTrialOn=process\.env\.GATE_LADDER_TRIAL!=='off'/);
+ assert.match(srv,/const ladderTrialOn=envOptIn\(process\.env\.GATE_LADDER_TRIAL\)/);
+ assert.match(srv,/const growTrialOn=envOptIn\(process\.env\.GATE_GROW_TRIAL\)/);
+ assert.match(srv,/const gridTrialOn=envOptIn\(process\.env\.GATE_GRID_TRIAL\)/);
+ assert.match(srv,/const reversalOn=process\.env\.GATE_REVERSAL_TRIAL!=='off'/);
 });

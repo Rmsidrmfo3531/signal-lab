@@ -18,19 +18,19 @@ test('the update completion popup uses the running server state rather than the 
  assert.match(notices[0],/카피 꺼짐 · 신호 전략 켜짐 · 되돌림 단타 꺼짐/);
 });
 // The release calendar occupies the former news position on desktop and mobile.
-const routes=['livegate','gatepaper','gatecompare','gatenet','gateweak','gatelisting','gatedeep','gateup','gatescore','gaterank','gatecrowd','orderflow','calendar','dominance','signals'];
+const routes=['livegate','gatecompare','gatenet','gateweak','gatelisting','gatedeep','gateup','gatescore','gaterank','gatecrowd','orderflow','calendar','dominance','signals'];
 
-test('dashboard shows Gate 단타 / 가상 Gate / 가상 비교 / 호가·CVD·청산맵 / 발표 일정 / 도미넌스 / 외부신호',()=>{
+test('dashboard shows Gate 단타 / 가상 비교 / 호가·CVD·청산맵 / 발표 일정 / 도미넌스 / 외부신호 (retired gatepaper hidden)',()=>{
  const markers=[...html.matchAll(/<section\b[^>]*data-workspace-route="([^"]+)"/g)].map(x=>x[1]);
  assert.deepEqual(markers,routes);
- for(const id of ['gatepaper','livegate','orderflow','orderflowRoot','dominance','dominanceBar','calendar','econCalendarBar','signals','externalSignalBar'])
+ for(const id of ['livegate','gatecompare','gateReversal','gateEntryQuality','orderflow','orderflowRoot','dominance','dominanceBar','calendar','econCalendarBar','signals','externalSignalBar'])
   assert.match(html,new RegExp('id="'+id+'"'),'missing view '+id);
- // Removed pages: 대시보드 · 차트 (hero, metrics, chart, quote check, scanner), 알림 · 시스템, and retired 가상 - 알트 추종.
+ // Removed pages: 대시보드 · 차트 (hero, metrics, chart, quote check, scanner), 알림 · 시스템, retired 가상 - 알트 추종, and retired 가상 - Gate / 추매 단계 비교.
  for(const id of ['overview','scanner','workGrid','chartPanel','execution','matched','alerts','notifySettings','scanButton','refreshButton','testNotificationButton','journal','journalForm','closeTradeDialog',
-   // BingX pages removed 2026-12-16 (Gate only), retired 가상 - 알트 추종 removed 2026-12-23.
-   'real','realCopy','live','liveCopySection','liveScalpSection','crime','gatefollow','btcFollowRoot'])
+   // BingX pages removed 2026-12-16 (Gate only), retired 가상 - 알트 추종 removed 2026-12-23, retired 가상 - Gate / 추매 단계 비교 removed 2026-12-29.
+   'real','realCopy','live','liveCopySection','liveScalpSection','crime','gatefollow','btcFollowRoot','gatepaper','gatePaperBody','gateStrategies','gateStrategiesTab'])
   assert.doesNotMatch(html,new RegExp('id="'+id+'"'),'removed view still present: '+id);
- assert.doesNotMatch(html,/class="page-head"|class="metrics"|tradingview|href="#(?:overview|alerts|chartPanel|venues|scanner|journal|gatefollow)"/i);
+ assert.doesNotMatch(html,/class="page-head"|class="metrics"|tradingview|href="#(?:overview|alerts|chartPanel|venues|scanner|journal|gatefollow|gatepaper)"/i);
  // Mobile bottom navigation: all current pages.
  const bottom=html.match(/<nav class="mobile-bottom-nav"[\s\S]*?<\/nav>/)[0];
  assert.deepEqual([...bottom.matchAll(/href="#([a-z]+)"/g)].map(x=>x[1]),routes);
@@ -79,36 +79,34 @@ function harness(hash){
  return {sections,links,crumb,window,document,shown,go};
 }
 
-test('default landing is #livegate; old BingX, retired gatefollow and unknown hashes redirect to #livegate',()=>{
+test('default landing is #livegate; old BingX, retired gatefollow/gatepaper and unknown hashes redirect to #livegate',()=>{
  const h=harness('');
  assert.deepEqual(h.shown(),['livegate']);assert.equal(h.window.location.hash,'#livegate');
  assert.equal(h.crumb.textContent,'Gate 단타');assert.equal(h.links[0].attributes['aria-current'],'page');
- // BingX 실계좌·카피 / 테스트넷 / 크라임 후보 (2026-12-16) and retired 가상 - 알트 추종 (2026-12-23) open Gate 단타.
- for(const old of ['#real','#live','#paper','#crime','#gatefollow','#journal','#overview','#alerts','#chartPanel','#venues','#scanner','#not-a-route']){
+ // BingX 실계좌·카피 / 테스트넷 / 크라임 후보 (2026-12-16), retired 가상 - 알트 추종 (2026-12-23) and retired 가상 - Gate (2026-12-29) open Gate 단타.
+ for(const old of ['#real','#live','#paper','#crime','#gatefollow','#gatepaper','#paper_gate','#journal','#overview','#alerts','#chartPanel','#venues','#scanner','#not-a-route']){
   h.go(old);assert.deepEqual(h.shown(),['livegate'],old);assert.equal(h.window.location.hash,'#livegate',old);
  }
  h.go('#gate');assert.deepEqual(h.shown(),['livegate']);assert.equal(h.window.location.hash,'#livegate');
- h.go('#gatepaper');assert.deepEqual(h.shown(),['gatepaper']);assert.equal(h.crumb.textContent,'가상 - Gate');assert.equal(h.links[1].attributes['aria-current'],'page');
- assert.equal(h.links[0].attributes['aria-current'],undefined);
  h.go('#gatecompare');assert.deepEqual(h.shown(),['gatecompare']);assert.equal(h.crumb.textContent,'가상 비교');
- assert.equal(h.links[2].attributes['aria-current'],'page');assert.equal(h.links[1].attributes['aria-current'],undefined);
- h.go('#gatenet');assert.deepEqual(h.shown(),['gatenet']);assert.equal(h.crumb.textContent,'급락 그물');assert.equal(h.links[3].attributes['aria-current'],'page');
- h.go('#gateweak');assert.deepEqual(h.shown(),['gateweak']);assert.equal(h.crumb.textContent,'처진 알트 숏');assert.equal(h.links[4].attributes['aria-current'],'page');
- h.go('#gatelisting');assert.deepEqual(h.shown(),['gatelisting']);assert.equal(h.crumb.textContent,'상장 뒤 숏');assert.equal(h.links[5].attributes['aria-current'],'page');
- h.go('#gatedeep');assert.deepEqual(h.shown(),['gatedeep']);assert.equal(h.crumb.textContent,'깊은 지정가 단타');assert.equal(h.links[6].attributes['aria-current'],'page');
- h.go('#gateup');assert.deepEqual(h.shown(),['gateup']);assert.equal(h.crumb.textContent,'상승장 단타');assert.equal(h.links[7].attributes['aria-current'],'page');
- h.go('#gatescore');assert.deepEqual(h.shown(),['gatescore']);assert.equal(h.crumb.textContent,'점수 단타');assert.equal(h.links[8].attributes['aria-current'],'page');
- h.go('#gaterank');assert.deepEqual(h.shown(),['gaterank']);assert.equal(h.crumb.textContent,'점수 롱·숏');assert.equal(h.links[9].attributes['aria-current'],'page');
- h.go('#gatecrowd');assert.deepEqual(h.shown(),['gatecrowd']);assert.equal(h.crumb.textContent,'고래-개미 숏');assert.equal(h.links[10].attributes['aria-current'],'page');
+ assert.equal(h.links[1].attributes['aria-current'],'page');assert.equal(h.links[0].attributes['aria-current'],undefined);
+ h.go('#gatenet');assert.deepEqual(h.shown(),['gatenet']);assert.equal(h.crumb.textContent,'급락 그물');assert.equal(h.links[2].attributes['aria-current'],'page');
+ h.go('#gateweak');assert.deepEqual(h.shown(),['gateweak']);assert.equal(h.crumb.textContent,'처진 알트 숏');assert.equal(h.links[3].attributes['aria-current'],'page');
+ h.go('#gatelisting');assert.deepEqual(h.shown(),['gatelisting']);assert.equal(h.crumb.textContent,'상장 뒤 숏');assert.equal(h.links[4].attributes['aria-current'],'page');
+ h.go('#gatedeep');assert.deepEqual(h.shown(),['gatedeep']);assert.equal(h.crumb.textContent,'깊은 지정가 단타');assert.equal(h.links[5].attributes['aria-current'],'page');
+ h.go('#gateup');assert.deepEqual(h.shown(),['gateup']);assert.equal(h.crumb.textContent,'상승장 단타');assert.equal(h.links[6].attributes['aria-current'],'page');
+ h.go('#gatescore');assert.deepEqual(h.shown(),['gatescore']);assert.equal(h.crumb.textContent,'점수 단타');assert.equal(h.links[7].attributes['aria-current'],'page');
+ h.go('#gaterank');assert.deepEqual(h.shown(),['gaterank']);assert.equal(h.crumb.textContent,'점수 롱·숏');assert.equal(h.links[8].attributes['aria-current'],'page');
+ h.go('#gatecrowd');assert.deepEqual(h.shown(),['gatecrowd']);assert.equal(h.crumb.textContent,'고래-개미 숏');assert.equal(h.links[9].attributes['aria-current'],'page');
  h.go('#orderflow');assert.deepEqual(h.shown(),['orderflow']);assert.equal(h.crumb.textContent,'호가·CVD·청산맵');assert.equal(h.document.title,'Signal Lab · 호가·CVD·청산맵');
- assert.equal(h.links[11].attributes['aria-current'],'page');
+ assert.equal(h.links[10].attributes['aria-current'],'page');
  for(const alias of ['#firechart','#cvd','#liquidation']){h.go(alias);assert.deepEqual(h.shown(),['orderflow'],alias);assert.equal(h.window.location.hash,'#orderflow',alias);}
  h.go('#news');assert.deepEqual(h.shown(),['calendar']);assert.equal(h.window.location.hash,'#calendar');
- h.go('#dominance');assert.deepEqual(h.shown(),['dominance']);assert.equal(h.crumb.textContent,'도미넌스 · 시장 주도권');assert.equal(h.links[13].attributes['aria-current'],'page');
+ h.go('#dominance');assert.deepEqual(h.shown(),['dominance']);assert.equal(h.crumb.textContent,'도미넌스 · 시장 주도권');assert.equal(h.links[12].attributes['aria-current'],'page');
  h.go('#dom');assert.deepEqual(h.shown(),['dominance']);assert.equal(h.window.location.hash,'#dominance');
- h.go('#calendar');assert.deepEqual(h.shown(),['calendar']);assert.equal(h.crumb.textContent,'주요 발표 일정');assert.equal(h.links[12].attributes['aria-current'],'page');
+ h.go('#calendar');assert.deepEqual(h.shown(),['calendar']);assert.equal(h.crumb.textContent,'주요 발표 일정');assert.equal(h.links[11].attributes['aria-current'],'page');
  h.go('#econ');assert.deepEqual(h.shown(),['calendar']);assert.equal(h.window.location.hash,'#calendar');
- h.go('#signals');assert.deepEqual(h.shown(),['signals']);assert.equal(h.crumb.textContent,'외부 신호 · 수동 매매');assert.equal(h.links[14].attributes['aria-current'],'page');
+ h.go('#signals');assert.deepEqual(h.shown(),['signals']);assert.equal(h.crumb.textContent,'외부 신호 · 수동 매매');assert.equal(h.links[13].attributes['aria-current'],'page');
  h.go('#external');assert.deepEqual(h.shown(),['signals']);assert.equal(h.window.location.hash,'#signals');
  h.go('#journal');assert.equal(h.document.title,'Signal Lab · Gate 단타');
 });
