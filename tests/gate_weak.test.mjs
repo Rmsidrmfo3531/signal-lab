@@ -721,18 +721,31 @@ test('screens: the switch, what it holds and closed, and what is asked before it
  assert.doesNotMatch(sum,/undefined|NaN/);
 });
 
-test('Telegram: a short message of its own every minute, and a day of its own in the midnight report',async()=>{
+test('Telegram: weak summary sends only on big position/unrealized moves or lineup changes, and routes to dedicated channel when set',async()=>{
  const {AccountAlerts,formatWeakSummary,formatGateDailyReport,kstDay}=await import('../account_alerts.mjs');const {gateSummaryFigures}=await import('../gate_position_actions.mjs');
  const own=[...top10.map(c=>({symbol:c+'USDT',direction:'SHORT',origin:'weak',unrealized:1,avg:2,size:50,venueMargin:50})),{symbol:'BTCUSDT',direction:'LONG',origin:'weak',unrealized:-4,avg:50000,size:.02,venueMargin:50}];
  const rows=gateSummaryFigures(own),text=formatWeakSummary(rows),lines=text.split('\n');assert.equal(lines.length,13);assert.match(lines[0],/처진 알트 숏 10개 \+ BTC 롱<\/b>$/);assert.equal(lines[1],'미실현 <b>+$6.00</b> (+1.1%)');for(const c of top10)assert.ok(lines.includes(`🟢 <b>${c}</b>  <b>+$1.00</b> (+2.0%)`),c);assert.equal(lines[2],'🔴 <b>BTC</b>  <b>−$4.00</b> (−8.0%)');
- // On its own every minute, with or without anything held by hand; the two do not count as each other's message of the minute.
- const sent=[],a=new AccountAlerts({directory:tmp(),sendText:async t=>sent.push(t),sendSummaryText:async t=>sent.push(t)}),mine={symbol:'ETHUSDT',direction:'LONG',origin:'manual',unrealized:2,avg:1,mark:1,size:1};
+ // Separate channel for weak summaries, separate cooldown from hand positions, and big-move-only gating.
+ const sent=[],weakSent=[],a=new AccountAlerts({directory:tmp(),sendText:async t=>sent.push(t),sendSummaryText:async t=>sent.push(t),sendWeakSummaryText:async t=>weakSent.push(t)}),mine={symbol:'ETHUSDT',direction:'LONG',origin:'manual',unrealized:2,avg:1,mark:1,size:1};
  a.store.positionSummaryAlerts=true;a.store.positionSummaryIntervalMin=1;
- const minute=(at,hand)=>Promise.all([a.checkPositionSummary({positions:hand,venue:'GATEIO',layout:'stacked',now:at}),a.checkPositionSummary({positions:rows,venue:'GATEIO_WEAK',layout:'weak',now:at})]);
- let [x1,x2]=await minute(T0,[mine]);assert.ok(x1.sent&&x2.sent);assert.equal(sent.length,2);assert.match(sent[0],/ETH/);assert.doesNotMatch(sent[0],/처진 알트/);assert.equal(sent[1],text);
- [x1,x2]=await minute(T0+60_000,[]);assert.equal(x1.reason,'NO_POSITIONS');assert.ok(x2.sent);assert.equal(sent.length,3);
- [,x2]=await minute(T0+61_000,[]);assert.equal(x2.reason,'COOLDOWN');
- a.store.positionSummaryAlerts=false;[,x2]=await minute(T0+120_000,[]);assert.equal(x2.reason,'DISABLED');
+ const minute=(at,hand,w=rows)=>Promise.all([a.checkPositionSummary({positions:hand,venue:'GATEIO',layout:'stacked',now:at}),a.checkPositionSummary({positions:w,venue:'GATEIO_WEAK',layout:'weak',now:at})]);
+ let [x1,x2]=await minute(T0,[mine]);assert.ok(x1.sent&&x2.sent);assert.equal(sent.length,1);assert.equal(weakSent.length,1);assert.match(sent[0],/ETH/);assert.doesNotMatch(sent[0],/처진 알트/);assert.equal(weakSent[0],text);
+ // Next minute with unchanged weak positions -> UNCHANGED (no spam)
+ [x1,x2]=await minute(T0+60_000,[]);assert.equal(x1.reason,'NO_POSITIONS');assert.equal(x2.sent,false);assert.equal(x2.reason,'UNCHANGED');assert.equal(weakSent.length,1);
+ // Small move (+2%p on one coin, +$1 total) -> still UNCHANGED
+ const smallMove=rows.map((r,i)=>i===0?{...r,unrealized:2}:r);
+ [,x2]=await minute(T0+120_000,[],smallMove);assert.equal(x2.sent,false);assert.equal(x2.reason,'UNCHANGED');
+ // Big single-position move (+6%p ROE on coin 0: unrealized 1 -> 4 on margin 50) -> SENT
+ const bigPosMove=rows.map((r,i)=>i===0?{...r,unrealized:4}:r);
+ [,x2]=await minute(T0+180_000,[],bigPosMove);assert.ok(x2.sent);assert.equal(weakSent.length,2);
+ // Same minute slot -> COOLDOWN
+ [,x2]=await minute(T0+181_000,[],bigPosMove);assert.equal(x2.reason,'COOLDOWN');
+ // Big total unrealized move (+$33 spread across 11 coins, each < 5%p ROE) -> SENT
+ const bigTotalMove=bigPosMove.map(r=>({...r,unrealized:r.unrealized+2}));
+ [,x2]=await minute(T0+240_000,[],bigTotalMove);assert.ok(x2.sent);assert.equal(weakSent.length,3);
+ // Lineup change (one coin closed) -> SENT
+ [,x2]=await minute(T0+300_000,[],bigTotalMove.slice(1));assert.ok(x2.sent);assert.equal(weakSent.length,4);
+ a.store.positionSummaryAlerts=false;[,x2]=await minute(T0+360_000,[]);assert.equal(x2.reason,'DISABLED');
  const day=kstDay(T0),r=formatGateDailyReport({day,dailyByDay:{[day]:10},weakClosed:[{direction:'SHORT',closedAt:T0+1000,netUSD:3},{direction:'LONG',closedAt:T0+1000,netUSD:-1}],weakByDay:{[day]:-2.5}});
  assert.match(r,/처진 알트 숏: <b>−\$2\.50<\/b> \(정리 1건 · 승 1\)/);assert.match(r,/수동: <b>\+\$12\.50/);assert.match(r,/단타·처진 알트 숏을 뺀 값/);
  assert.match(formatGateDailyReport({day,dailyByDay:{[day]:10}}),/단타를 뺀 값/);assert.match(formatGateDailyReport({day,dailyByDay:{[day]:-1},weakByDay:{[day]:-1}}),/\(수수료·펀딩\)/);

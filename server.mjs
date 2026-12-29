@@ -169,6 +169,7 @@ const CONFIG={
  tgToken:process.env.TELEGRAM_BOT_TOKEN||'',tgChat:process.env.TELEGRAM_CHAT_ID||'',tgScannerChat:(process.env.TELEGRAM_SCANNER_CHAT_ID||'').trim(),
  tgCvdToken:(process.env.TELEGRAM_CVD_BOT_TOKEN||'').trim(),tgCvdChat:(process.env.TELEGRAM_CVD_CHAT_ID||'').trim(),
  tgPosToken:(process.env.TELEGRAM_POS_BOT_TOKEN||'').trim(),tgPosChat:(process.env.TELEGRAM_POS_CHAT_ID||'').trim(),
+ tgWeakToken:(process.env.TELEGRAM_WEAK_BOT_TOKEN||'').trim(),tgWeakChat:(process.env.TELEGRAM_WEAK_CHAT_ID||'').trim(),
  tgSweepToken:(process.env.TELEGRAM_SWEEP_BOT_TOKEN||'').trim(),tgSweepChat:(process.env.TELEGRAM_SWEEP_CHAT_ID||'').trim(),
  onchainMonitor:/^(on|true|1|yes)$/i.test(String(process.env.ONCHAIN_MONITOR||'').trim()),
  onchainEtherscanKey:(process.env.ETHERSCAN_API_KEY||'').trim(),
@@ -729,6 +730,7 @@ async function resolveTradeTelegramDestination(){
 }
 // The real account's 💼 summary sender (set below); the paper Gate hourly summary goes the same way (user 2026-12-14 "실계좌 알림 내용 처럼").
 let sendPaperSummaryTelegram=null;
+let sendWeakTradeTelegram=null;
 async function sendTradeTelegram(text,priority=TELEGRAM_PRIORITY.NORMAL){
  if(persisted.notifySettings?.telegramLive===false)return;
  const {chatId:chat_id,paused,error:destErr}=await resolveTradeTelegramDestination();
@@ -810,6 +812,10 @@ function haltAllTrading(reason='MANUAL'){
  };
  const sendPosSummaryTelegram=makeTopicTelegramSender(CONFIG.tgPosToken,CONFIG.tgPosChat,'POS',sendAccountAlertTelegram);
  sendPaperSummaryTelegram=sendPosSummaryTelegram;
+ const weakTok=CONFIG.tgWeakToken||CONFIG.tgPosToken||CONFIG.tgToken;
+ const sendWeakDedicated=CONFIG.tgWeakChat&&weakTok?makeTopicTelegramSender(weakTok,CONFIG.tgWeakChat,'WEAK',null):null;
+ const sendWeakSummaryTelegram=sendWeakDedicated||sendPosSummaryTelegram;
+ sendWeakTradeTelegram=sendWeakDedicated||(text=>sendTradeTelegram(text,TELEGRAM_PRIORITY.TRADE));
  const sendCvdTelegram=makeTopicTelegramSender(CONFIG.tgCvdToken,CONFIG.tgCvdChat,'CVD',sendAccountAlertTelegram);
  const sendOnchainTelegram=makeTopicTelegramSender(CONFIG.tgOnchainToken,CONFIG.tgOnchainChat,'ONCHAIN',sendCvdTelegram);
  // Account alerts on the Gate.io real account: the 💼 1-min position summary, the Gate.io midnight day report and the
@@ -829,6 +835,7 @@ function haltAllTrading(reason='MANUAL'){
   post:CONFIG.tgToken?telegramPost:null,
   sendText:sendAccountAlertTelegram,
   sendSummaryText:sendPosSummaryTelegram,
+  sendWeakSummaryText:sendWeakSummaryTelegram,
   log:(...a)=>console.log(...a),
   // Only the commands that still have something behind them: /help, /pos (Gate.io positions, or the summary period)
   // and /분석 (read-only coin analysis).
@@ -1970,7 +1977,7 @@ const btcFollowSnapshot=()=>btcFollowPaper?btcFollowPaper.status():{ok:false,ena
   gateWeakLive=new GateWeakLive({directory:storage.dir,trade,contracts:async()=>{const m=await market.loadContracts();return new Map([...m].map(([k,c])=>[k,{...c,raw:market.rawContracts.get(k)??null}]))},
    tickers:()=>market.tickers(),klines:(s,n)=>market.klines(s,'4h',n),income:(since,now)=>gateIncomeRows(trade,{since,now}),funding:s=>market.fundingHistory(s,{limit:20}),
    held:()=>scalpGateExec?.heldSymbols?.()??new Set(),available:()=>!updateGate.updating&&!updateGate.paused&&!shuttingDown,drainOnly,
-   now:()=>Date.now()+(venueQuotes.clients.GATEIO?.clockOffsetMs||0),syncClock:()=>venueQuotes.clients.GATEIO.syncClock(),notify:text=>sendTradeTelegram(text,TELEGRAM_PRIORITY.TRADE),log:(...a)=>console.log(...a)});
+   now:()=>Date.now()+(venueQuotes.clients.GATEIO?.clockOffsetMs||0),syncClock:()=>venueQuotes.clients.GATEIO.syncClock(),notify:text=>(sendWeakTradeTelegram?sendWeakTradeTelegram(text):sendTradeTelegram(text,TELEGRAM_PRIORITY.TRADE)),log:(...a)=>console.log(...a)});
   if(drainOnly)void gateWeakLive.disarm('GATE_WEAK_OFF').catch(e=>console.warn('[GATE_WEAK] drain',e?.message));
   const tick=()=>{if(!shuttingDown&&!updateGate.paused)gateWeakLive.tick().catch(e=>console.warn('[GATE_WEAK] tick',e?.message))};
   setInterval(tick,3000).unref?.();
