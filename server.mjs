@@ -570,7 +570,7 @@ if(SCALP_GATE_EXEC.mode!=='OFF'){
    onEvent:ev=>{if(ev?.type==='OPENED'){try{gateTickerStream?.setContracts([...(lastGateRows||[]).map(r=>r?.venueSymbol||r?.symbol),...scalpGateExec.heldSymbols()])}catch{}if(SCALP_GATE_EXEC.mode==='LIVE'&&ev.symbol)checkGateAllClosed([{symbol:ev.symbol,direction:ev.direction}],{now:Number(ev.at)||Date.now(),readAt:Number(ev.at)||Date.now()})}if(GATE_CLOSE_EVENTS.has(ev?.type))gateDailyPnl?.afterClose(Date.now());const t=scalpEventText(ev);if(t)void sendTradeTelegram(`[Gate.io] ${t}`,TELEGRAM_PRIORITY.TRADE)},
    ...gateScalpKlineHooks(),
    budget:null});
-  if(process.env.GATE_PAPER!=='off'){
+  if(process.env.GATE_PAPER_SCANNER!=='off'){
    try{
     paperScanner=new ScalpExecutor({config:gateLiveRunConfig(SCALP_GATE_EXEC),paperScanDirectory:storage.dir,
      ...scanReads,...gateScalpKlineHooks(),
@@ -1587,9 +1587,12 @@ const liveFxForGate=()=>{
 // 가상 포지션 요약 1분마다 (Sung 2026-12-16 "가상매매도 그냥 포지션 실계좌처럼 실시간으로 알려줘"): like the real 💼 summary, each
 // minute while a paper position is held, on the same /pos switch and period, as its own 🧪 가상 Gate message 1.5 s after the
 // real one so the two never merge. GATE_PAPER_SUMMARY=hourly keeps the old once-an-hour summary; off sends none.
-const gatePaperTelegramOn=['on','true','1','yes'].includes(String(process.env.GATE_PAPER_TELEGRAM||'').trim().toLowerCase());
+const envOptIn=v=>['on','true','1','yes'].includes(String(v??'off').trim().toLowerCase());
+// Retired by default (opt-in: GATE_PAPER=on); saved gate-paper.json history stays on disk.
+const gatePaperOn=envOptIn(process.env.GATE_PAPER);
+const gatePaperTelegramOn=envOptIn(process.env.GATE_PAPER_TELEGRAM);
 const paperSummaryOnMinute=process.env.GATE_PAPER_SUMMARY!=='hourly'&&process.env.GATE_PAPER_SUMMARY!=='off';
-if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
+if(scalpGateExec&&gatePaperOn){
  // 가상 보유 중 실시간 시세 (user 2026-12-14 "최대한 실시간으로 보유 중인 포지션에 대한 정보를 실시간으로 받았으면 해"): its own
  // Gate public ticker socket for the paper positions' coins only, apart from the live account's stream (gateTickerStream) so
  // the real account's marks, its 1-min summary and its scalp never see a paper coin. Display only. Off: GATE_PAPER_TICKERS=off.
@@ -1634,7 +1637,6 @@ if(scalpGateExec&&process.env.GATE_PAPER!=='off'){
  }
 }
 // Separate forward comparison. Retired by default (opt-in: GATE_SLOT_PAIR=on); saved history stays on disk.
-const envOptIn=v=>['on','true','1','yes'].includes(String(v??'off').trim().toLowerCase());
 const pairEnabled=!!gatePaper&&envOptIn(process.env.GATE_SLOT_PAIR);
 let gateSlotPair=null,pairError=null,pairStream=null;
 function slotPairSnapshot(){
@@ -1683,20 +1685,22 @@ if(pairEnabled){
  }catch(e){pairError='INIT_FAILED';console.warn('[GATE_PAIR] init',e.message)}
 }
 
-// Read-only strategy comparison. Retired trials (legacy 5-book A/B/C, entry, preparation, seven) default to OFF
-// (opt-in via GATE_LEGACY_STRATEGY_TRIAL / GATE_ENTRY_TRIAL / GATE_PREPARATION_TRIAL / GATE_SEVEN_TRIAL=on),
-// while the active ladder comparisons (GATE_LADDER_TRIAL, GATE_GROW_TRIAL, GATE_GRID_TRIAL) stay ON by default.
+// Read-only strategy comparison. Retired trials (legacy 5-book A/B/C, entry, preparation, seven, ladder, grow, grid)
+// default to OFF (opt-in via GATE_*_TRIAL=on + GATE_PAPER=on); saved history stays on disk.
+// Active 4-arm 단타 검증 (reversalTrial) stays ON by default (opt-in all 10 arms: GATE_REVERSAL_ALL_ARMS=on).
 const legacyStrategyOn=envOptIn(process.env.GATE_LEGACY_STRATEGY_TRIAL);
 const entryTrialOn=envOptIn(process.env.GATE_ENTRY_TRIAL);
 const prepTrialOn=envOptIn(process.env.GATE_PREPARATION_TRIAL);
 const sevenTrialOn=envOptIn(process.env.GATE_SEVEN_TRIAL);
-const ladderTrialOn=process.env.GATE_LADDER_TRIAL!=='off';
-const growTrialOn=process.env.GATE_GROW_TRIAL!=='off';
-const gridTrialOn=process.env.GATE_GRID_TRIAL!=='off';
-const strategyEnabled=!!gatePaper&&process.env.GATE_STRATEGY_TRIAL!=='off'&&(legacyStrategyOn||entryTrialOn||prepTrialOn||sevenTrialOn||ladderTrialOn||growTrialOn||gridTrialOn);
+const ladderTrialOn=envOptIn(process.env.GATE_LADDER_TRIAL);
+const growTrialOn=envOptIn(process.env.GATE_GROW_TRIAL);
+const gridTrialOn=envOptIn(process.env.GATE_GRID_TRIAL);
 // Uses only the running public feed. Disabling all of the existing strategy
 // comparisons still disables the shared stream and this observer as well.
 const reversalOn=process.env.GATE_REVERSAL_TRIAL!=='off';
+const reversalAllArmsOn=envOptIn(process.env.GATE_REVERSAL_ALL_ARMS);
+const legacyTrialsOn=!!gatePaper&&(legacyStrategyOn||entryTrialOn||prepTrialOn||sevenTrialOn||ladderTrialOn||growTrialOn||gridTrialOn);
+const strategyEnabled=!!scalpGateExec&&process.env.GATE_STRATEGY_TRIAL!=='off'&&(legacyTrialsOn||reversalOn);
 let reversalTrial=null,reversalError=reversalOn&&!reversalModule?'MODULE_FAILED':null;
 const reversalHistory=reversalModule?.annualReader()??(()=>null);
 function reversalSnapshot(){
@@ -1728,7 +1732,9 @@ function strategySnapshot(){
  if(!strategyEnabled)return {enabled:false};
  const ladderStatus=ladderTrial?{...ladderTrial.status(),error:ladderTrialError}:ladderTrialError?{error:ladderTrialError}:null;
  const growStatus=growTrial?{...growTrial.status(),error:growTrialError}:growTrialError?{error:growTrialError}:null;
- const gridStatus=gridTrial?{...gridTrial.status(),error:gridTrialError}:gridTrialError?{error:gridTrialError}:null,active=[ladderStatus,growStatus,gridStatus].find(x=>x?.ready);
+ const gridStatus=gridTrial?{...gridTrial.status(),error:gridTrialError}:gridTrialError?{error:gridTrialError}:null;
+ const reversalStatus=reversalSnapshot();
+ const active=[ladderStatus,growStatus,gridStatus,reversalStatus].find(x=>x?.ready);
  const base=strategyTrial?strategyTrial.status():{enabled:true,ready:Boolean(active?.ready),legacyRetired:true,asOf:active?.asOf??null,stale:active?.stale??[]};
  return {...base,stream:strategyStream?.state??'OFF',
   seven:sevenFeed?{...sevenTrial.status(gateEntryReport().actual?.recent),sampling:sevenFeed.stats,error:sevenError}:sevenError?{error:sevenError}:null,
@@ -1736,38 +1742,40 @@ function strategySnapshot(){
   ladder:ladderStatus,
   grow:growStatus,
   grid:gridStatus,
-  reversal:reversalSnapshot(),
+  reversal:reversalStatus,
   preparation:prepTrial?{...prepTrial.status(),error:prepError}:prepError?{error:prepError}:null,
   sourceAt:strategySourceAt,error:strategyError};
 }
 if(strategyEnabled){
  try{
-  if(legacyStrategyOn)strategyTrial=new GateStrategyTrial({directory:storage.dir});
-  if(entryTrialOn)try{entryTrial=new GateStrategyTrial({directory:storage.dir,entry:true})}catch{entryTrialError='INIT_FAILED'}
-  if(ladderTrialOn)try{ladderTrial=new GateStrategyTrial({directory:storage.dir,ladder:true})}catch{ladderTrialError='INIT_FAILED'}
-  if(growTrialOn)try{growTrial=new GateStrategyTrial({directory:storage.dir,grow:true,onVerdict:(v,s)=>{reportsDirty=true;return sendTradeTelegram(growVerdictText(v,s))}})}catch{growTrialError='INIT_FAILED'}
-  if(gridTrialOn)try{gridTrial=new GateStrategyTrial({directory:storage.dir,grid:true,onVerdict:(v,s)=>{reportsDirty=true;return sendTradeTelegram(gridVerdictText(v,s))}})}catch{gridTrialError='INIT_FAILED'}
-  if(prepTrialOn){
-   try{prepTrial=new GateStrategyTrial({directory:storage.dir,preparation:true})}catch{prepError='INIT_FAILED'}
+  if(legacyTrialsOn){
+   if(legacyStrategyOn)strategyTrial=new GateStrategyTrial({directory:storage.dir});
+   if(entryTrialOn)try{entryTrial=new GateStrategyTrial({directory:storage.dir,entry:true})}catch{entryTrialError='INIT_FAILED'}
+   if(ladderTrialOn)try{ladderTrial=new GateStrategyTrial({directory:storage.dir,ladder:true})}catch{ladderTrialError='INIT_FAILED'}
+   if(growTrialOn)try{growTrial=new GateStrategyTrial({directory:storage.dir,grow:true,onVerdict:(v,s)=>{reportsDirty=true;return sendTradeTelegram(growVerdictText(v,s))}})}catch{growTrialError='INIT_FAILED'}
+   if(gridTrialOn)try{gridTrial=new GateStrategyTrial({directory:storage.dir,grid:true,onVerdict:(v,s)=>{reportsDirty=true;return sendTradeTelegram(gridVerdictText(v,s))}})}catch{gridTrialError='INIT_FAILED'}
+   if(prepTrialOn){
+    try{prepTrial=new GateStrategyTrial({directory:storage.dir,preparation:true})}catch{prepError='INIT_FAILED'}
+   }
+   if(sevenTrialOn)try{
+    const pub=new GateMarketData({minIntervalMs:150,maxInFlight:2,timeoutMs:2400,bookCacheMs:0});
+    sevenTrial=new GateStrategyTrial({directory:storage.dir,seven:true});
+    sevenFeed=new SevenFeed({trial:sevenTrial,readHours:s=>pub.klines(s,'1h',18),
+     readDepth:s=>{
+      const reader=scalpGateExec.armed?entryQuality:paperQuality;
+      pub.clockOffsetMs=reader?.clockAt(Date.now())?.offset??venueQuotes.clients.GATEIO.clockOffsetMs??0;
+      return pub.depthBook(s);
+     },
+     rate:s=>venueQuotes.clients.GATEIO.rawContracts?.get(s)?.taker_fee_rate,
+     available:()=>!updateJob.active&&!shuttingDown});
+    // One independent public check after restart, away from the 5m scan.
+    const phase=(Date.now()+25_000)%300_000;
+    const probeDelay=25_000+(phase<45_000?45_000-phase:phase>275_000?345_000-phase:0);
+    setTimeout(()=>{if(!scalpGateExec?.scanning)void sevenFeed.probe().catch(()=>{})},probeDelay).unref?.();
+   }catch{sevenError='INIT_FAILED'}
   }
-  if(sevenTrialOn)try{
-   const pub=new GateMarketData({minIntervalMs:150,maxInFlight:2,timeoutMs:2400,bookCacheMs:0});
-   sevenTrial=new GateStrategyTrial({directory:storage.dir,seven:true});
-   sevenFeed=new SevenFeed({trial:sevenTrial,readHours:s=>pub.klines(s,'1h',18),
-    readDepth:s=>{
-     const reader=scalpGateExec.armed?entryQuality:paperQuality;
-     pub.clockOffsetMs=reader?.clockAt(Date.now())?.offset??venueQuotes.clients.GATEIO.clockOffsetMs??0;
-     return pub.depthBook(s);
-    },
-    rate:s=>venueQuotes.clients.GATEIO.rawContracts?.get(s)?.taker_fee_rate,
-    available:()=>!updateJob.active&&!shuttingDown});
-   // One independent public check after restart, away from the 5m scan.
-   const phase=(Date.now()+25_000)%300_000;
-   const probeDelay=25_000+(phase<45_000?45_000-phase:phase>275_000?345_000-phase:0);
-   setTimeout(()=>{if(!scalpGateExec?.scanning)void sevenFeed.probe().catch(()=>{})},probeDelay).unref?.();
-  }catch{sevenError='INIT_FAILED'}
   if(reversalOn&&reversalModule)try{
-   reversalTrial=new reversalModule.ReversalPaper({directory:storage.dir});
+   reversalTrial=new reversalModule.ReversalPaper({directory:storage.dir,allArms:reversalAllArmsOn});
   }catch{reversalError='INIT_FAILED'}
   strategyStream=new GateTickerStream({enabled:gateTickerStreamEnabled()&&process.env.GATE_PAPER_TICKERS!=='off',
    onTick:reversalTrial?({symbol,contract})=>{
@@ -1775,42 +1783,47 @@ if(strategyEnabled){
     try{reversalTrial.onQuote(symbol,strategyStream.marks.get(contract),Date.now())}
     catch{reversalError='PRICE_FAILED'}
    }:null});
-  const market=new GateMarketData({minIntervalMs:250,maxInFlight:1,timeoutMs:4500});
-  // Keep these add observations in memory only. Never warm the executor's whale or orderflow caches.
-  const readAdds=new GatePaperAccount({config:()=>SCALP_GATE_EXEC,
-   market:{get rawContracts(){return venueQuotes.clients.GATEIO.rawContracts}},
-   isBusy:()=>gatePaper.running||gatePaper.isBusy(),
-   addInputs:gatePaper.addInputs?{
-    zoneCandles:(s,i,l)=>market.klines(s,i,l),
-    whaleZones:(s,o)=>whaleTradeStore.peekSnapshot(s,o),
-    orderflow:s=>{
-     if(!scalpGateExec.armed)return gatePaper.addInputs.orderflow(s);
-     const at=Date.now(),last=gateFlow?.state.rows.findLast(x=>x.symbol===s&&x.at<=at&&at-x.at<=30000&&x.cvd!=null);
-     return last?{ok:true,cvd:{lastDeltaNorm:last.cvd}}:null;
-    }
-   }:null});
-  readAdds.state.liveAdds={from:0};
+  let readAdds=null;
+  if(legacyTrialsOn){
+   const market=new GateMarketData({minIntervalMs:250,maxInFlight:1,timeoutMs:4500});
+   // Keep these add observations in memory only. Never warm the executor's whale or orderflow caches.
+   readAdds=new GatePaperAccount({config:()=>SCALP_GATE_EXEC,
+    market:{get rawContracts(){return venueQuotes.clients.GATEIO.rawContracts}},
+    isBusy:()=>gatePaper.running||gatePaper.isBusy(),
+    addInputs:gatePaper.addInputs?{
+     zoneCandles:(s,i,l)=>market.klines(s,i,l),
+     whaleZones:(s,o)=>whaleTradeStore.peekSnapshot(s,o),
+     orderflow:s=>{
+      if(!scalpGateExec.armed)return gatePaper.addInputs.orderflow(s);
+      const at=Date.now(),last=gateFlow?.state.rows.findLast(x=>x.symbol===s&&x.at<=at&&at-x.at<=30000&&x.cvd!=null);
+      return last?{ok:true,cvd:{lastDeltaNorm:last.cvd}}:null;
+     }
+    }:null});
+   readAdds.state.liveAdds={from:0};
+  }
+  if(!gatePaper)void liveFxForGate();
   let latest=[];
   const tickStrategies=()=>{
    if(updateJob.active||shuttingDown)return;
    try{
-    const now=Date.now(),source=gatePaper.state,scan=Math.max(scalpGateExec.lastScan?.finishedAt||0,paperScanner?.lastScan?.finishedAt||0);
+    const now=Date.now(),source=gatePaper?.state??null,scan=Math.max(scalpGateExec.lastScan?.finishedAt||0,paperScanner?.lastScan?.finishedAt||0);
     if(scan&&scan!==strategySourceAt&&!scalpGateExec.scanning){
      latest=eligibleGateSignals(paperRecords(150),{from:now-300000,to:now,alsoReasons:GATE_PAPER_ACCOUNT_REASONS});
      strategySourceAt=scan;
     }
     const marks=new Map(),rates=new Map();
     if(strategyStream.openedAt)for(const [k,v] of strategyStream.marks)marks.set(k.replace(/_USDT$/,'USDT'),{mark:v.mark,last:v.last,at:v.at});
-    for(const s of new Set([...(strategyTrial?.watched()??[]),...(prepTrial?.watched()??[]),...(entryTrial?.watched()??[]),...(ladderTrial?.watched()??[]),...(growTrial?.watched()??[]),...(gridTrial?.watched()??[])]))rates.set(s,readAdds.market.rawContracts?.get(s)?.taker_fee_rate);
-    const signals=latest.concat(source.signals.filter(x=>x.at>=now-300000));
-    const log={...readAdds.state.addLog};
-    for(const [k,e] of Object.entries(source.addLog??{})){
+    if(readAdds)for(const s of new Set([...(strategyTrial?.watched()??[]),...(prepTrial?.watched()??[]),...(entryTrial?.watched()??[]),...(ladderTrial?.watched()??[]),...(growTrial?.watched()??[]),...(gridTrial?.watched()??[])]))rates.set(s,readAdds.market.rawContracts?.get(s)?.taker_fee_rate);
+    const signals=latest.concat((source?.signals??[]).filter(x=>x.at>=now-300000));
+    const log={...(readAdds?.state.addLog??{})};
+    for(const [k,e] of Object.entries(source?.addLog??{})){
      const old=log[k]||{};
      log[k]={z:(e.z?.at(-1)?.[0]??0)>(old.z?.at(-1)?.[0]??0)?e.z:old.z,
       c:(e.c?.at(-1)?.[0]??0)>(old.c?.at(-1)?.[0]??0)?e.c:old.c};
     }
-    const input={now,config:SCALP_GATE_EXEC,fx:source.fxLive?.rate??source.fx?.rate,marks,rates,
-     signals,bars:gatePaper.bars??new Map(),addLog:readAdds.addInputs?log:null};
+    const fxRate=source?.fxLive?.rate??source?.fx?.rate??liveFxForGate()?.rate??null;
+    const input={now,config:SCALP_GATE_EXEC,fx:fxRate,marks,rates,
+     signals,bars:gatePaper?.bars??new Map(),addLog:readAdds?.addInputs?log:null};
     if(reversalTrial)try{
      // Deliberately no config, wallet, journal, order client, live hooks or
      // market-data fetch. Only existing closed candles may enrich a signal.
@@ -1828,7 +1841,7 @@ if(strategyEnabled){
     const watch=[...new Set([...(strategyTrial?.watched()??[]),...(prepTrial?.watched()??[]),...(entryTrial?.watched()??[]),...(ladderTrial?.watched()??[]),...(growTrial?.watched()??[]),...(gridTrial?.watched()??[]),...(sevenTrial?.watched()??[]),...(reversalTrial?.watched()??[])])];
     if(watch.length||strategyStream.contracts.size)strategyStream.setContracts(watch);
     strategyError=null;
-    if(!readAdds.gathering&&readAdds.addInputs){
+    if(readAdds&&!readAdds.gathering&&readAdds.addInputs){
      const held=new Map(),distance=p=>Math.abs(1-p.currentPrice/p.nextAddPrice);
      for(const p of [...(strategyTrial?.positions()??[]),...(prepTrial?.positions()??[]),...(entryTrial?.positions()??[]),...(ladderTrial?.positions()??[]),...(growTrial?.positions()??[]),...(gridTrial?.positions()??[]),...(sevenTrial?.positions()??[])]){
       if(p.runner||!p.nextAddPrice)continue;
@@ -2241,6 +2254,7 @@ async function uploadReport(force=false){
   if(longBacktest)report.longBacktest=longBacktest.status();
   if(longStudy)report.longStudy=longStudy.status();
   if(gatePaper)report.gatePaper={...gatePaper.status(),scanner:paperScanStatus()};
+  else if(paperScanner)report.gatePaperScanner=paperScanStatus();
   if(paperQuality)report.gatePaperQuality=paperQuality.paperStatus();
   if(pairEnabled)report.gateSlotPair=slotPairSnapshot();
   if(strategyEnabled)report.gateStrategyTrial=strategySnapshot();

@@ -160,3 +160,19 @@ test('recent evidence is bounded, distinguishes unavailable and zero and explain
   delete b.evidence;
   assert.doesNotMatch(render(),/rev-evidence|단일 종목|undefined|NaN|Infinity/);
 });
+
+test('default 4-arm status hides the 6 retired arms in UI and flags a draining retired arm clearly',()=>{
+  const s=status();
+  assert.deepEqual(Object.keys(s.books),['current','growFast','stepFlat','recover']);
+  assert.equal(s.retiredIds.length,6);
+  const html=reversalHTML({reversal:s,scanAt:now});
+  for (const active of ['현행형','초기 축소 · 즉시','종목 횡보 · 단계별 익절','종목 또는 BTC 횡보 · 회복 익절'])
+    assert.ok(html.includes(active),active);
+  for (const retired of ['현행형 · 즉시','초기 축소 · 대기','초기 축소 · 지정가','5단 · 즉시','5단 · 지정가','종목 횡보 · 회복 익절'])
+    assert.ok(!html.includes(retired),'retired arm should stay hidden: '+retired);
+  assert.match(html,/중복된 6개 장부는 신규 진입을 중지하고 화면에서 숨겼습니다/);
+  // Temporarily draining retired arm is visibly labelled without mutating active books.
+  s.profiles.growRest={label:'초기 축소 · 지정가',adds:'limit',steps:[1,2,4,9],entry:'market',gap:3,partial:20,cap:10,retired:true};
+  s.books.growRest={...structuredClone(s.books.growFast),open:[{symbol:'BTCUSDT',direction:'LONG',n:1,avg:100,mark:100,floating:0,next:97,deadline:now+3600000}]};
+  assert.match(reversalHTML({reversal:s,scanAt:now}),/초기 축소 · 지정가[\s\S]{0,120}종료 대기\(신규 중지\)/);
+});
