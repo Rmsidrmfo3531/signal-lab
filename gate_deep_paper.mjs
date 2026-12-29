@@ -28,7 +28,7 @@ export function deepBookPrice(levels,qty){
 /** What the ledger reads, from the public Gate.io client (GateMarketData): the contract list with the venue's own fields, candles, funding, the book. */
 export const gateDeepMarket=market=>({
  contracts:async()=>new Map([...await market.loadContracts()].map(([k,c])=>[k,{...c,raw:market.rawContracts.get(k)??null}])),
- klines:async(symbol,interval,limit)=>{await market.loadContracts();return market.klines(symbol,interval,limit,{priority:false})},
+ klines:async(symbol,interval,limit,{to}={})=>{await market.loadContracts();return market.klines(symbol,interval,limit,{priority:false,to})},
  funding:(symbol,o)=>market.fundingHistory(symbol,o),depth:symbol=>market.depthBook(symbol),
 });
 

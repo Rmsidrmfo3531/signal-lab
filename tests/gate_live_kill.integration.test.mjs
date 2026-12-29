@@ -38,6 +38,14 @@ test('전체 매매 정지 (/api/trading/halt-all) switches the real-account Gat
   const killed=await post(app,'/api/trading/halt-all',{});assert.equal(killed.status,200);await killed.arrayBuffer();
   const after=await(await app.request('/api/scalp/gate')).json();
   assert.equal(after.mode,'LIVE');assert.equal(after.armed,false,'전체 매매 정지 turns the real-account Gate.io scalp off');
+  // Default env (without GATE_PAPER=on): legacy gatePaper and 33-book ladder/grow/grid are OFF, while 4-arm reversalTrial stays ON.
+  const paperSt=await(await app.request('/api/gate/paper')).json();
+  assert.equal(paperSt.enabled,false);
+  const stratSt=await(await app.request('/api/shadow/gate/strategies')).json();
+  assert.equal(stratSt.enabled,true);assert.equal(stratSt.legacyRetired,true);
+  assert.equal(stratSt.ladder,null);assert.equal(stratSt.grow,null);assert.equal(stratSt.grid,null);
+  const revSt=await(await app.request('/api/shadow/gate/strategies?view=reversal')).json();
+  assert.equal(revSt.reversal.enabled,true);assert.notEqual(revSt.reversal.error,'MODULE_FAILED');
  }finally{await app.close()}
 });
 

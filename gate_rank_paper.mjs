@@ -129,9 +129,9 @@ export class GateRankPaper{
  async #decide(round){
   const s=this.state,R=RANK_RULES,row={hour:round};let look;for(const t of this.#open())delete t.leave;
   try{look=await this.feed.look(round,rankTime(round)+R.lookMs)}
-  catch(e){s.totals.failed++;s.error=row.error=code(e);if(e?.result)Object.assign(row,{ms:e.result.ms,seats:e.result.seats.length,unread:e.result.unread,why:e.result.why});s.rounds.push(row);this.log('[GATE_RANK] look',code(e),row.why??'');return}
+  catch(e){s.totals.failed++;s.error=row.error=code(e);if(e?.result)Object.assign(row,{ms:e.result.ms,priced:e.result.priced,waited:e.result.waited,seats:e.result.seats.length,unread:e.result.unread,why:e.result.why});s.rounds.push(row);this.log('[GATE_RANK] look',code(e),row.why??'');return}
   const {score}=rankScores(this.model,look.seats.map(x=>({price:x.price,flow:x.flow,none:x.none||!x.price}))),list=look.seats.map((x,i)=>({...x,score:score[i]})).filter(x=>x.seat<RANK_UNIVERSE.trade&&Number.isFinite(x.score)).sort((a,b)=>b.score-a.score||(a.name<b.name?1:-1)),ranked=list.map(x=>x.name),blind=new Set([...look.seats.filter(x=>x.unread).map(x=>x.name),...(look.failed??[])]),coins={},moves={};
-  Object.assign(row,{ms:look.ms,seats:look.seats.length,ranked:ranked.length,unread:look.unread,twins:look.seats.filter(x=>x.flow).length,why:look.why,long:ranked.slice(0,R.slots),short:ranked.slice(-R.slots).reverse()});
+  Object.assign(row,{ms:look.ms,priced:look.priced,waited:look.waited,seats:look.seats.length,ranked:ranked.length,unread:look.unread,twins:look.seats.filter(x=>x.flow).length,why:look.why,long:ranked.slice(0,R.slots),short:ranked.slice(-R.slots).reverse()});
   // A coin whose smallest order is more than a place is worth leaves it to the next one.
   const want=s.capitalUSD/2/R.slots,large=list.filter(x=>rankStep(x.contract).least*Number(x.contract?.quanto_multiplier)*x.close>want).map(x=>x.name),skip=new Set([...blind,...large]);if(large.length)row.large=large;
   for(const b of RANK_BOOKS){

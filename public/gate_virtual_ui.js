@@ -412,7 +412,7 @@ function bindComparison(root){
 }
 if(typeof document!=='undefined'){
  if($('gateUniverseComparison'))bindComparison($('gateUniverseComparison'));
- else if($('gateStrategies')||$('gateEntryQuality')){
+ else if($('gateReversal')||$('gateStrategies')||$('gateEntryQuality')){
   const badge=$('navCompareMode');
   bindSlotPair(null,(quality,strategies,reversal)=>{if(badge)badge.textContent=reversal?'검증':quality?'체결':'추매'});
  }

@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {MIN as M,BAR as B,replay} from '../research/gate_scalp/replay.mjs';
-import {GateUptrendPaper,UP_ARMS,UP_COSTS,UP_DAY as D,UP_4H as H4,UP_HOUR as H,UP_PAPER_FILE,UP_REVIEW,UP_RULES,upAccepts,upBook,upRows,upShare,upSignature,upStats,upTrade,upVerdict} from '../gate_uptrend.mjs';
+import {GateUptrendPaper,UP_ARMS,UP_COSTS,UP_DAY as D,UP_4H as H4,UP_HOUR as H,UP_PAPER_FILE,UP_METHOD,UP_REVIEW,UP_RULES,UP_SPAN,UP_VIEWS,upAccepts,upBook,upRows,upShare,upSignature,upStats,upTrade,upVerdict} from '../gate_uptrend.mjs';
 import {gateDeepMarket} from '../gate_deep_paper.mjs';
 import {pushReport} from '../reports_push.mjs';
 import {GateMarketData} from '../gateio_market.mjs';
@@ -55,11 +55,23 @@ test('who takes a signal, and for how much',()=>{
  near(upShare(sig(),up),16);near(upShare(sig({score:95}),up),16,1e-9);near(upShare(sig({rank:121}),up),8);near(upShare(sig({rank:null}),up),8);near(upShare(sig({d:-1,direction:'SHORT'}),up),8);near(upShare(sig(),present),16);near(upShare(sig({score:76}),present),12);
  assert.deepEqual([up.steps,up.take,up.partial,up.adds,up.maxOpen,up.adding,up.hold,up.full],[[1,2,4,9],.8,100,'market',3,2,360,180]);assert.deepEqual([rest.entry,rest.offset,rest.patience,rest.cap],['limit',2,30,5]);assert.deepEqual(present.steps,[4,2,4,6]);assert.deepEqual({...other,label:0,btc:0},{...up,label:0,btc:0});
 });
-test('candles: a minute without a trade stands still, the newest one is waited for, what is not over yet does not count',()=>{
- const r=bars(AT,[100,101,102,103]);assert.equal(upRows(r,AT,AT+4*M-1).length,3);assert.equal(upRows(r,AT+M,AT+4*M)[0][0],AT+M);
- assert.deepEqual(upRows([r[0],r[3]],AT,AT+4*M).map(x=>x[4]),[100,100,100,103]);assert.deepEqual(upRows([r[2]],AT,AT+3*M).map(x=>[x[0],x[4]]),[[AT,102],[AT+M,102],[AT+2*M,102]]);
- assert.equal(upRows(r,AT,AT+8*M).length,4,'missing at the end: waited for');assert.equal(upRows(r,AT,AT+20*M).length,20,'gone quiet');assert.deepEqual(upRows([],AT,AT+D),[]);assert.deepEqual(upRows(null,AT,AT+D),[]);
- assert.equal(upRows([[AT,100,101,99,0],r[1]],AT,AT+2*M)[0][4],101,'a broken candle is no price');
+test('candles: those that are there, up to the first one that is missing; no price is made up for that one',()=>{
+ const r=bars(AT,[100,101,102,103]);assert.equal(upRows(r,AT,AT+4*M-1).length,3);assert.equal(upRows(r,AT+M,AT+4*M)[0][0],AT+M);assert.deepEqual(upRows([[AT-M,90,90,90,90],...r,r[3]],AT,AT+D).map(x=>x[4]),[100,101,102,103]);
+ assert.deepEqual(upRows([r[0],r[3]],AT,AT+4*M).map(x=>x[4]),[100],'a hole');assert.deepEqual(upRows([r[2]],AT,AT+3*M),[],'the first one is missing: a later price is not taken back');assert.equal(upRows(r,AT,AT+D).length,4,'and none is taken forward');
+ assert.deepEqual(upRows([],AT,AT+D),[]);assert.deepEqual(upRows(null,AT,AT+D),[]);assert.deepEqual(upRows([[AT,100,101,99,0],r[1]],AT,AT+2*M),[],'a broken candle is no price');
+});
+test('CO\'s cases of 2026-12-29: no fill from a price of after the order had ended, or of before it was there',()=>{
+ // The order waits at 98 for half an hour. The first candle after it is of minute 32, at 95: it was filled in the first minute, at 95.12.
+ const late=Array.from({length:40},(_,k)=>[AT+(32+k)*M,95,95.2,94.8,95.1]),ask=(rows,now,a=rest,o={})=>upTrade(a,{signal:sig(),t:AT,rows:upRows(rows,AT,now),...o});
+ assert.deepEqual(ask(late,AT+80*M),{status:'WAIT',t:AT,until:AT+30*M},'not known, and not a fill');
+ // The price before the first candle is not put into it either: at 96 it lay below the order.
+ assert.equal(ask([[AT-M,96,96,96,96],...late],AT+80*M).status,'WAIT');
+ // The venue's own candles of minutes without a trade, at the last price: looked at to the end, and not filled.
+ const quiet=[...Array.from({length:32},(_,k)=>[AT+k*M,100,100,100,100]),...late];assert.equal(ask(quiet,AT+80*M).status,'EXPIRED');assert.equal(ask(quiet.slice(0,29),AT+80*M).status,'WAIT','one minute of the wait has not been seen');
+ // One candle and then nothing for thirty hours: the time of the trade does not run out on prices that nobody has seen.
+ const one=ask([[AT,100,100.1,99.9,100]],AT+30*H,up,{price:100});assert.deepEqual([one.status,one.asOf],['OPEN',AT+M]);
+ // Bought at the book's price, and the second part in the same minute: the low may be from before.
+ assert.equal(ask([[AT,100,100.1,96.5,99]],AT+M,up,{price:100}).early,true);assert.equal(ask([[AT,100,100.1,99,99],[AT+M,99,99,96,96.5]],AT+2*M,up,{price:100}).early,undefined);
 });
 const go=(list,o={},a=up)=>upTrade(a,{signal:sig(),t:AT,rows:bars(AT,list),...o});
 test('the first part costs what the book gave; what the first minute had reached before that is not a profit',()=>{
@@ -85,13 +97,28 @@ test('the funding of the venue takes the place of the study\'s hundredth of a pe
  near(none.net-guess.net,guess.funding);assert.ok(guess.funding>0);near(none.net-dear.net,.01*10/16);near(dear.funding,.01*10/16);
  const s=upTrade(up,{signal:sig({close:t,d:-1,direction:'SHORT'}),t,rows,funding:[{t:t+30*M,rate:.01}]});near(s.funding,-.01*10/16);
 });
-const closed=(i,net,reason='TARGET')=>({id:'t'+i,signal:sig(),share:16,r:{status:'CLOSED',entryAt:AT+i*H,exitAt:AT+i*H+30*M,lowAt:AT+i*H+M,low:Math.min(0,net),net,reason,fullAt:reason==='FINAL'?AT+i*H:null,lev:10,fees:0,funding:0}});
+const closed=(i,net,reason='TARGET')=>({id:'t'+i,signal:sig(),share:16,r:{status:'CLOSED',t:AT+i*H,entryAt:AT+i*H,exitAt:AT+i*H+30*M,lowAt:AT+i*H+M,low:Math.min(0,net),net,reason,fullAt:reason==='FINAL'?AT+i*H:null,lev:10,fees:0,funding:0}});
 test('the judgement is the one written down before the first trade, and stands',()=>{
  assert.deepEqual({...UP_REVIEW},{trades:60,maxFinals:1,stopFinals:2,stopKRW:1_000_000});const run=(n,net,more=[])=>upVerdict([...Array.from({length:n},(_,i)=>closed(i,net)),...more]);
  assert.equal(run(59,.005),null);assert.deepEqual([run(60,.005).pass,run(60,.005).trades],[true,60]);assert.equal(run(60,-.0001).why,'NO_GAIN');
  const one=closed(-5,-.6,'FINAL'),two=closed(-4,-.6,'FINAL');assert.equal(run(20,.005,[one]),null);assert.equal(run(80,.02,[one]).pass,true);assert.deepEqual([run(20,.005,[one,two]).why,run(20,.005,[one,two]).trades],['FINALS',2]);
  assert.equal(run(20,.005,[closed(-3,-.2,'STOP'),closed(-2,-.2,'STOP')]),null,'a stop before the fourth part counts by its loss alone');assert.equal(run(20,.005,[closed(-3,-.35,'STOP'),closed(-2,-.35,'STOP')]).why,'LOSS');
  assert.equal(run(60,.005,[closed(90,-.6,'FINAL'),closed(91,-.6,'FINAL')]).pass,true,'what comes later does not change it');
+});
+test('the judgement does not hang on the order within a minute, nor on a trade that nobody has seen the end of',()=>{
+ const many=(n,net=.001)=>Array.from({length:n},(_,i)=>closed(i,net)),at=AT+100*H,one=(id,o)=>{const x=closed(100,0);return {...x,id,r:{...x.r,t:at-H,entryAt:at-H,exitAt:at+M-1,...o}}};
+ // CO's C06: a gain and a stop after the fourth part in one minute. By the names of the two it was a pass or none.
+ for(const [a,b] of [['a','b'],['b','a']]){const v=upVerdict([...many(59),one(a,{net:.001,reason:'TARGET'}),one(b,{net:-.6,reason:'FINAL'})]);assert.deepEqual([v.pass,v.why,v.trades,v.finals],[false,'NO_GAIN',61,1])}
+ assert.equal(upVerdict([...many(59),one('a',{exitAt:at,net:.001,reason:'TIME'}),one('b',{exitAt:at+M-1,net:-.6,reason:'FINAL'})]).pass,false,'at its open and at its end: one minute');
+ assert.equal(upVerdict([...many(59),one('a',{net:.001}),one('b',{exitAt:at+M,net:-.6,reason:'FINAL'})]).pass,true,'the next minute is later');
+ // A trade of before that has not been worked out up to then: nothing is said yet. When it has been, it counts, or is still open.
+ const open=(asOf,status='OPEN')=>one('z',{status,exitAt:null,reason:null,net:-.3,asOf});for(const s of ['OPEN','WAIT'])for(const t of [undefined,at-H,at])assert.equal(upVerdict([...many(59),one('a',{net:.001}),open(t,s)]),null);
+ assert.equal(upVerdict([...many(59),one('a',{net:.001}),open(at+M)]).pass,true);assert.equal(upVerdict([...many(60),open(undefined)]).pass,true,'decided after the judgement');
+ // One that never could be: in no sum, not among the 60, and no pass that it could have turned round.
+ const gone=(i,share=16)=>({...closed(i,-.6),id:'u'+i,share,r:{...closed(i,-.6).r,status:'UNKNOWN',reason:'UNKNOWN'}});assert.equal(upVerdict([...many(59),gone(5)]),null);
+ let v=upVerdict([...many(60,.005),gone(5)]);assert.deepEqual([v.pass,v.why,v.trades,v.unknown],[null,'UNSURE',60,1],'60 small gains do not outweigh it, and that is said');v=upVerdict([...many(60,.02),gone(5)]);assert.deepEqual([v.pass,v.unknown,v.finals],[true,1,0]);assert.ok(v.netKRW>1_440_000);
+ v=upVerdict([...many(400,.02),gone(5),gone(6,.001)]);assert.deepEqual([v.pass,v.why,v.trades],[null,'UNSURE',60],'nor any gain two of them');assert.equal(upVerdict([...many(400,.02),gone(5),closed(2,-.6,'FINAL')]).pass,null);assert.equal(upVerdict([...many(60,-.0001),gone(5)]).why,'NO_GAIN');assert.equal(upVerdict([...many(20),gone(5),closed(30,-.6,'FINAL'),closed(31,-.6,'FINAL')]).why,'FINALS');
+ assert.deepEqual([upStats([...many(3),gone(5)]).trades,upStats([...many(3),gone(5)]).unknown],[3,1]);
 });
 
 const EVIDENCE={movePct:6,moveAtr:4,retracedPct:20,climaxVolumeRatio:6,rsiPeak:15};
@@ -103,10 +130,10 @@ function world({coins={},btc='up',trend='range'}={}){
   contracts:async()=>{if(w.fail.contracts)throw Error(w.fail.contracts);return new Map(Object.keys(coins).map(k=>[k,{contractSizeBase:.1}]))},
   depth:async s=>{w.asked.push('depth '+s);if(w.fail.depth)throw Error(w.fail.depth);return {ok:true,mid:100,levels:{asks:[[w.ask,1e6]],bids:[[99.9,1e6]]}}},
   funding:async()=>{if(w.fail.funding)throw Error(w.fail.funding);return [{t:AT-AT%(8*H)+8*H,rate:w.rate}]},
-  klines:async(s,i,limit)=>{
-   w.asked.push(i+' '+s);if(w.fail[s])throw Error(w.fail[s]);
+  klines:async(s,i,limit,{to=Infinity}={})=>{
+   w.asked.push(i+' '+s);if(w.fail[s])throw Error(w.fail[s]);if(w.answer)return w.answer(s,i,limit,to);
    if(i==='4h')return line.map((p,k)=>{const t=at4(w.now)-(309-k)*H4;return [t,p,p,p,p,1,t+H4-1,1]});
-   return coins[s].filter(r=>r[0]<=w.now).slice(-limit).map(r=>[...r,1,r[0]+M-1,1e5]);
+   return coins[s].filter(r=>r[0]<=Math.min(w.now,to)).slice(-limit).map(r=>[...r,1,r[0]+M-1,1e5]);
   }};
  w.paper=dir=>new GateUptrendPaper({directory:dir,market:w.market,signals:()=>{if(w.fail.log)throw Error('LOG');return w.log.filter(r=>r.at<=w.now)},now:()=>w.now,log:()=>{},notify:async t=>{w.said.push(t);return !w.fail.notify}});
  w.run=async(p,until,step=2*S)=>{for(;w.now<=until;w.now+=step)await p.tick()};
@@ -163,16 +190,48 @@ test('no fault gets out: the venue, the log, the Telegram and the disk may all f
  const w=world({coins:{AAAUSDT:UPWARD.map(r=>[r[0],100,100.2,99.8,100]),BBBUSDT:UPWARD}}),p=w.paper(tmp());w.fail.log=true;await w.run(p,AT+4*S);assert.equal(p.status().error,'LOG');w.fail.log=false;w.log.push(w.signal(),w.signal('BBBUSDT'));await w.run(p,AT+20*S);assert.equal(p.status().error,null);
  w.fail.AAAUSDT='HTTP_500';await w.run(p,AT+6*M);let s=p.status();assert.equal(s.arms.up.closed.length,1,'one coin that cannot be read does not hold up the others');assert.equal(s.arms.up.open[0].fault,'HTTP_500');
  delete w.fail.AAAUSDT;await w.run(p,AT+8*M);s=p.status();assert.equal(s.arms.up.open[0].entryAt,AT);assert.equal(s.arms.up.open[0].fault,undefined);
- w.fail.AAAUSDT='CONTRACT_NOT_FOUND';w.now=AT+D+M;await p.tick();assert.equal(p.status().arms.up.closed.find(o=>o.symbol==='AAAUSDT').reason,'LOST');assert.equal(p.status().arms.up.open.length,0);
  const blocked=path.join(tmp(),'x');fs.writeFileSync(blocked,'a file');const q=world({coins:{AAAUSDT:UPWARD}}),r=q.paper(null);r.file=path.join(blocked,'no',UP_PAPER_FILE);q.log.push(q.signal());await q.run(r,AT+20*S);assert.ok(r.status().error);
  // A trade whose candles are slow does not keep the next signal waiting.
  const z=world({coins:{AAAUSDT:UPWARD}}),k=z.paper(tmp()),slow=z.market.klines;let free;z.market.klines=(s,i,l)=>i==='4h'?new Promise(ok=>{free=()=>ok(slow(s,i,l))}):slow(s,i,l);void k.tick();z.log.push(z.signal());z.now=AT+8*S;await k.running.enter;void k.tick();await k.running.enter;assert.equal(k.state.orders.length,1);free();
+});
+test('a trade that cannot be read is looked for as long as the venue has its candles, then kept as unknown',async()=>{
+ const flat=bars(AT,Array(15*1440).fill([100,100.2,99.8,100])),make=(fail,o={})=>{const w=world({coins:{AAAUSDT:flat,BBBUSDT:UPWARD},...o}),dir=tmp();w.log.push(w.signal());return {w,dir,p:w.paper(dir)}},up1=p=>p.status().arms.up;
+ // The server is off for three days and a half: what became of the trade is worked out from the candles of its own time.
+ const a=make();await a.w.run(a.p,AT+10*M);a.w.now=AT+3.5*D;const again=a.w.paper(a.dir);await again.tick();assert.deepEqual(up1(again).closed.map(o=>[o.reason,o.exitAt]),[['TIME',AT+6*H]]);assert.equal(again.status().arms.rest.expired,1);assert.equal(again.state.orders[0].fault,undefined);
+ // The coin cannot be read for two days, then it can: the same. Meanwhile it is asked for every minute at first and every ten minutes later.
+ const b=make();await b.w.run(b.p,AT+10*M);b.w.fail.AAAUSDT='HTTP_500';const n=()=>b.w.asked.filter(x=>x==='1m AAAUSDT').length;let was=n();await b.w.run(b.p,AT+2*D,M);const asked=n()-was;assert.ok(asked>200&&asked<320,String(asked));
+ let s=b.p.status();assert.deepEqual([up1(b.p).open.length,up1(b.p).open[0].fault,s.arms.up.stats.trades,s.arms.rest.waiting.length,s.arms.rest.expired],[1,'HTTP_500',0,1,0]);delete b.w.fail.AAAUSDT;await b.w.run(b.p,AT+2*D+11*M,30*S);assert.deepEqual(up1(b.p).closed.map(o=>[o.reason,o.exitAt]),[['TIME',AT+6*H]]);
+ // It never can again: neither closed nor an order that was not filled, whether it had been read before or not. Nothing more is asked for.
+ for(const until of [AT+10*M,AT+9*S]){
+  const c=make();await c.w.run(c.p,until);c.w.fail.AAAUSDT='CONTRACT_NOT_FOUND';if(until<AT+M)c.p.state.orders[0].arms.up.r={status:'WAIT'};c.w.now=AT+6*D+20*M;await c.p.tick();s=c.p.status();
+  assert.deepEqual([s.arms.up.closed.length,s.arms.up.open.length,s.arms.up.expired,s.arms.up.unknown.length,s.arms.up.stats.unknown,s.arms.up.stats.trades],[0,0,0,1,1,0]);assert.equal(s.arms.rest.unknown.length,1);assert.equal(s.arms.up.stats.netKRW,0);
+  const k=c.w.asked.length;c.w.now+=M;await c.p.tick();assert.equal(c.w.asked.slice(k).filter(x=>x.startsWith('1m')).length,0);assert.match(uptrendPaperHTML(s),/결과를 확인하지 못한 거래 1건/);assert.doesNotMatch(uptrendPaperHTML(s),/undefined|NaN|null/);
+ }
+ // Answers without an error that say less than before: nothing is unlearned, nothing runs out of time, and it is seen as a fault.
+ const e=make();await e.w.run(e.p,AT+3*M);const before=e.p.state.orders[0].arms.up.r.asOf;for(const answer of [()=>[],s=>flat.slice(0,1).map(r=>[...r,1,r[0]+M-1,1])]){
+  e.w.answer=(s,i,l,to)=>i==='4h'?[]:answer(s);await e.w.run(e.p,e.w.now+8*M,20*S);const o=e.p.state.orders[0];assert.deepEqual([o.arms.up.r.status,o.arms.up.r.asOf,o.arms.rest.r.status,o.fault],['OPEN',before,'WAIT','CANDLES_MISSING']);
+ }
+ e.w.now=AT+20*H;await e.p.tick();assert.equal(e.p.state.orders[0].arms.up.r.status,'OPEN');e.w.answer=null;e.w.now+=11*M;await e.p.tick();assert.deepEqual([e.p.state.orders[0].arms.up.r.status,e.p.state.orders[0].arms.up.r.reason,e.p.state.orders[0].fault],['CLOSED','TIME',undefined]);
+ // Its place is free again after the longest it can have lasted: here the third coin finds one, the fourth had not.
+ const o=(id,t,r)=>({id,signal:sig({symbol:id}),r:{t,...r}}),held={status:'OPEN',exitAt:null,addAt:null,fills:[[AT,1/16]]};
+ const book=t=>upBook([o('A',AT,held),o('B',AT+M,held),o('C',AT+2*M,held),o('X',t,held)],up).get('X').why;assert.equal(book(AT+60*M),'SLOTS_FULL');assert.equal(book(AT+UP_SPAN+M),null);
+ const dark={...held,status:'UNKNOWN',exitAt:AT+5*M};assert.equal(upBook([o('A',AT,dark),o('B',AT,held),o('C',AT,held),o('X',AT+60*M,held)],up).get('X').why,'SLOTS_FULL','when it was seen last is not when it ended');
+});
+test('the same orders with other money in them, and since when which method holds',async()=>{
+ const w=world({coins:{AAAUSDT:bars(AT,[100,100,[100,100,97.5,98.2],...Array(400).fill([98.2,99.6,98,99.5])])}}),dir=tmp(),p=w.paper(dir);w.log.push(w.signal());await w.run(p,AT+5*M);
+ const s=p.status(),v=s.views.restFlat;assert.deepEqual([v.of,v.signals,v.stats.trades,s.arms.rest.stats.trades],['rest',1,1,1]);assert.equal(p.state.orders[0].signal.score,90);near(v.stats.netKRW/s.arms.rest.stats.netKRW,16/20,1e-9);
+ near(upShare(sig({score:76}),UP_VIEWS.restFlat.arm),16);near(upShare(sig({score:95}),UP_VIEWS.restFlat.arm),16);near(upShare(sig({d:-1,direction:'SHORT',score:76}),UP_VIEWS.restFlat.arm),8);near(upShare(sig({d:-1,direction:'SHORT',score:76}),rest),6);
+ assert.deepEqual(s.methods,[{...UP_METHOD,since:p.state.startedAt}]);assert.match(uptrendPaperHTML(s),/2% 아래 지정가, 금액 고정/);
+ // The ledger that runs since 2026-12-29 has no such list: its first part was made with the first methods. Its record goes on.
+ const file=path.join(dir,UP_PAPER_FILE),old=JSON.parse(fs.readFileSync(file,'utf8'));delete old.methods;old.startedAt=AT-H;const lost=(id,r)=>({...structuredClone(old.orders[0]),id,arms:{up:{t:AT,price:100,r}}});old.orders.push(lost('l1',{status:'CLOSED',reason:'LOST',exitAt:AT+M,net:.01}),lost('l2',{status:'EXPIRED',unread:true,exitAt:AT}));fs.writeFileSync(file,JSON.stringify(old));const q=w.paper(dir);
+ assert.deepEqual(q.state.orders.slice(1).map(o=>o.arms.up.r.status),['UNKNOWN','UNKNOWN']);q.state.orders.length=1;assert.deepEqual(q.status().methods,[{candles:1,judgement:1,since:AT-H},{...UP_METHOD,since:w.now}]);assert.equal(q.state.orders.length,1);
+ await q.tick();assert.equal(w.paper(dir).status().methods.length,2);
 });
 test('the judgement is said once, and until it has gone out',async()=>{
  const w=world({coins:{AAAUSDT:UPWARD}}),p=w.paper(tmp()),wait=()=>new Promise(r=>setTimeout(r,5));w.log.push(w.signal());await w.run(p,AT+20*S);
  const done=(n,net,reason)=>Array.from({length:n},(_,i)=>({id:'d'+i,signalAt:AT-(100-i)*H,decidedAt:AT-(100-i)*H,signal:sig({symbol:'T'+i+'USDT',close:AT-(100-i)*H}),arms:{up:{t:AT-(100-i)*H,price:100,r:{...closed(i-100,net,reason).r,t:AT-(100-i)*H,addAt:null,fills:[[AT-(100-i)*H,1]]}}}}));
  p.state.orders.unshift(...done(59,.005));w.fail.notify=true;await w.run(p,AT+3*M);await wait();assert.equal(w.said.length,0);await w.run(p,AT+5*M);await wait();assert.ok(w.said.length>=1);assert.equal(p.state.review.toldAt,undefined);
- w.fail.notify=false;w.said.length=0;w.now+=M;await p.tick();await wait();assert.equal(w.said.length,1);assert.match(w.said[0],/상승장 단타 · 가상[\s\S]*실제 주문 아님[\s\S]*60건[\s\S]*지금 실계좌 규칙: 1건[\s\S]*합격/);assert.doesNotMatch(w.said[0],/undefined|NaN|null/);w.now+=M;await p.tick();await wait();assert.equal(w.said.length,1);
+ w.fail.notify=false;w.said.length=0;w.now+=M;await p.tick();await wait();assert.equal(w.said.length,1);assert.match(w.said[0],/상승장 단타 · 가상[\s\S]*실제 주문 아님[\s\S]*60건[\s\S]*지금 실계좌 규칙: 1건[\s\S]*1차 관찰 기준을 충족[\s\S]*실계좌에 넣을 근거는 되지 않습니다/);assert.doesNotMatch(w.said[0],/undefined|NaN|null/);w.now+=M;await p.tick();await wait();assert.equal(w.said.length,1);
  const f=world({coins:{AAAUSDT:UPWARD}}),q=f.paper(tmp());f.log.push(f.signal());await f.run(q,AT+20*S);q.state.orders.unshift(...done(2,-.6,'FINAL'));await f.run(q,AT+2*M);await wait();assert.equal(f.said.length,1);assert.match(f.said[0],/불합격: 큰 손절이 2번/);
 });
 test('through the real Gate.io client: the same trade, and only public reads are made',async()=>{
