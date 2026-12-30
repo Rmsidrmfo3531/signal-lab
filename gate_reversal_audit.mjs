@@ -20,6 +20,8 @@ export const AUDIT_DEFAULTS = Object.freeze({
   maxSymbolsTracked: 200,
   maxSymbolsReported: 50,
   maxRecentBoundaries: 10,
+  maxRecentExpired: 20,
+  maxRecentStale: 20,
 });
 
 const pos = x => Number.isFinite(x) && x > 0;
@@ -101,10 +103,12 @@ function buildHourlyFrom5m(rows, hourBoundary, minPerHour = 12) {
   const map = new Map();
   let duplicates = 0;
   let ohlcInvalid = 0;
+  let offGrid = 0;
   const seenTimes = new Set();
   for (const r of rows) {
     const t = Array.isArray(r) ? Number(r[0]) : Number(r?.t);
     if (!Number.isSafeInteger(t) || t < start || t >= hourBoundary) continue;
+    if (t % BAR_MS !== 0) { offGrid++; continue; }
     if (seenTimes.has(t)) { duplicates++; continue; }
     seenTimes.add(t);
     const oStr = Array.isArray(r) ? String(r[1]) : String(r.o);
@@ -136,7 +140,7 @@ function buildHourlyFrom5m(rows, hourBoundary, minPerHour = 12) {
     if (count > maxBars) maxBars = count;
     if (b && count >= minPerHour) { completeHours++; ordered.push(b); }
   }
-  const calc = ordered.length === 15 && duplicates === 0 && ohlcInvalid === 0
+  const calc = ordered.length === 15 && duplicates === 0 && ohlcInvalid === 0 && offGrid === 0
     ? computeStrictAtr1h(ordered)
     : null;
   return {
@@ -147,6 +151,7 @@ function buildHourlyFrom5m(rows, hourBoundary, minPerHour = 12) {
     barsPerHourMax: maxBars,
     duplicates,
     ohlcInvalid,
+    offGrid,
   };
 }
 
@@ -179,6 +184,19 @@ function buildStrictHourlyFromRaw1h(hourlyRows, hourBoundary) {
 }
 
 /**
+ * Whether the ledger's own enrichment (gate_reversal_signals.mjs) was given the stream's candles and could use them.
+ * Rows lying in the cache are not enough: a degraded, unverified or quarantined cache answers null, and the last candle
+ * must be the signal's own.
+ */
+function ledgerUsedStream(diag, close, hourBoundary, reference) {
+  const rows = diag?.rowsUpToClose;
+  if (diag?.rawStatus !== 'OK' || !(diag.contiguous >= 192) || !Array.isArray(rows) || rows.length < 192) return false;
+  const last = rows[rows.length - 1];
+  if (last[0] !== close - BAR_MS || !(Math.abs(last[4] / reference - 1) < 1e-6)) return false;
+  return rows.filter(r => r[0] < hourBoundary).slice(-180).every(r => [1, 2, 3, 4].every(i => pos(r[i])));
+}
+
+/**
  * Pure read-only ATR observation snapshot at signal decision time.
  * Distinguishes 4 verification levels, identifies scanner vs 5m source, diagnoses A08 cache
  * insufficiency across all 12 5m slots, and preserves A09 floating-point boundary raw values.
@@ -203,8 +221,7 @@ export function inspectAtrObservation({
   let existingSource = 'NONE';
   if (pos(scannerRaw)) existingSource = 'SCANNER';
   else if (pos(existingAtr1h)) {
-    const streamHas192 = Array.isArray(cacheDiag?.rowsUpToClose) && cacheDiag.rowsUpToClose.length >= 192;
-    existingSource = streamHas192 ? 'STREAM_5M' : 'PAPER_BARS';
+    existingSource = ledgerUsedStream(cacheDiag, close, hourBoundary, signal?.candle?.close) ? 'STREAM_5M' : 'PAPER_BARS';
   }
 
   const raw1h = buildStrictHourlyFromRaw1h(hourlyRows, hourBoundary);
@@ -249,11 +266,13 @@ export function inspectAtrObservation({
   const existingGe3 = pos(existingAtr1h) ? existingAtr1h >= 3 : null;
   const independentGe3 = independentRaw !== null ? independentRaw >= 3 : null;
   const rounded2dpGe3 = rounded2dp !== null ? rounded2dp >= 3 : null;
-  const judgmentMismatch = (existingGe3 !== null && independentGe3 !== null && existingGe3 !== independentGe3) ||
-    (independentGe3 !== null && rounded2dpGe3 !== null && independentGe3 !== rounded2dpGe3);
+  // Two questions: do two sources disagree about 3%, and does showing one value with two decimals change its side?
+  const judgmentMismatch = existingGe3 !== null && independentGe3 !== null && existingGe3 !== independentGe3;
+  const roundingFlip = compareRaw !== null && (compareRaw >= 3) !== rounded2dpGe3;
   const boundaryCase = (compareRaw !== null && Math.abs(compareRaw - 3) <= boundaryBandPct) ||
     (pos(existingAtr1h) && Math.abs(existingAtr1h - 3) <= boundaryBandPct) ||
     rounded2dp === 3 ||
+    roundingFlip ||
     judgmentMismatch;
 
   return {
@@ -285,6 +304,7 @@ export function inspectAtrObservation({
       rounded2dp,
       rounded2dpGe3,
       judgmentMismatch,
+      roundingFlip,
       boundaryCase,
       boundaryRawBuckets: boundaryCase && verifiedCalc?.buckets
         ? verifiedCalc.buckets.map(b => ({t: b.t, o: b.oStr, h: b.hStr, l: b.lStr, c: b.cStr, n: b.n}))
@@ -409,13 +429,19 @@ export class ReversalAudit {
     boundaryExact0ms: 0,
     boundaryAfter1ms: 0,
     noTickDuringWait: 0,
+    lateOver15s: 0,
+    lateMaxMs: 0,
   };
+  #recentExpired = [];
+  #recentStale = [];
   #orderRejects = {};
   #atrLevels = {};
   #atrSources = {};
   #atrCacheCauses = {};
   #atrBoundaryCount = 0;
   #atrBoundaryMismatchCount = 0;
+  #atrRoundingFlips = 0;
+  #atrReadFailed = 0;
   #recentBoundaries = [];
   #lastCheckpoint = null;
 
@@ -451,6 +477,17 @@ export class ReversalAudit {
   get seq() { return this.#seq; }
 
   #inc(dict, key) { dict[key] = (dict[key] ?? 0) + 1; }
+
+  #keep(list, row, max) { list.push(row); if (list.length > max) list.shift(); }
+
+  /** With no signal and no order left the ledger stops watching the coin, so the time until it is chosen again is not a
+   * quote gap (nor a restart gap): the next first quote has nothing to be compared with. */
+  #release(symbol) {
+    for (const x of this.#inboxMeta.values()) if (x.symbol === symbol) return;
+    for (const x of this.#activeOrders.values()) if (x.symbol === symbol) return;
+    this.#lastValidTickBySymbol.delete(symbol);
+    this.#restartPendingSymbols.delete(symbol);
+  }
 
   #symbolStats(symbol) {
     if (!symbol) return null;
@@ -544,6 +581,7 @@ export class ReversalAudit {
         direction: r.direction,
         tSignalClose: r.close,
         tRegistered: r.registered,
+        dueAt: r.close + MODEL.quoteTimeoutMs,
         inboxSpan: spanTracker(at),
         preAudit: true,
       });
@@ -578,6 +616,7 @@ export class ReversalAudit {
           tRegistered: r.registered,
           tPendingAt: r.registered,
           tEntryFillAt: null,
+          dueAt: o.until,
           inboxSpan: null,
           pendingSpan: spanTracker(at),
           holdingSpan: null,
@@ -608,11 +647,26 @@ export class ReversalAudit {
     this.#signals.seenDuplicates++;
   }
 
-  onSignalCandidate({signalKey, close, signal, record, accepted, cacheDiag = null, bars = null, hourlyRows = null, now}) {
+  onSignalCandidate({signalKey, close, signal, record, accepted, cacheDiag = null, bars = null, hourlyRows = null, readFailed = 0, now}) {
     this.#seq++;
     this.#signals.total++;
+    this.#atrReadFailed += readFailed;
     if (accepted) this.#signals.accepted++;
     else this.#signals.rejected++;
+
+    // First of all: the comparison of candles below may fail, the wait for the first price must be on record anyway.
+    if (accepted && record) {
+      this.#inboxMeta.set(signalKey, {
+        signalKey,
+        symbol: record.symbol,
+        direction: record.direction,
+        tSignalClose: close,
+        tRegistered: now,
+        dueAt: close + MODEL.quoteTimeoutMs,
+        inboxSpan: spanTracker(now),
+        preAudit: false,
+      });
+    }
 
     const atrDiag = inspectAtrObservation({
       signal,
@@ -631,6 +685,7 @@ export class ReversalAudit {
     if (d.boundaryCase) {
       this.#atrBoundaryCount++;
       if (d.judgmentMismatch) this.#atrBoundaryMismatchCount++;
+      if (d.roundingFlip) this.#atrRoundingFlips++;
       this.#recentBoundaries.push({
         at: now,
         symbol: signal?.symbol ?? null,
@@ -643,22 +698,11 @@ export class ReversalAudit {
         verifiedRawStr: d.verifiedRawStr,
         rounded2dp: d.rounded2dp,
         judgmentMismatch: d.judgmentMismatch,
+        roundingFlip: d.roundingFlip,
       });
       if (this.#recentBoundaries.length > this.#opts.maxRecentBoundaries) {
         this.#recentBoundaries.shift();
       }
-    }
-
-    if (accepted && record) {
-      this.#inboxMeta.set(signalKey, {
-        signalKey,
-        symbol: record.symbol,
-        direction: record.direction,
-        tSignalClose: close,
-        tRegistered: now,
-        inboxSpan: spanTracker(now),
-        preAudit: false,
-      });
     }
   }
 
@@ -721,13 +765,14 @@ export class ReversalAudit {
     }
     this.#lastValidTickBySymbol.set(symbol, q.at);
 
+    // A quote at or after the due time ends the wait, it is not part of it.
     for (const item of this.#inboxMeta.values()) {
-      if (item.symbol === symbol) advanceSpan(item.inboxSpan, q.at, this.#opts.gapMs);
+      if (item.symbol === symbol && q.at < item.dueAt) advanceSpan(item.inboxSpan, q.at, this.#opts.gapMs);
     }
     for (const order of this.#activeOrders.values()) {
       if (order.symbol !== symbol) continue;
       if (order.holdingSpan) advanceSpan(order.holdingSpan, q.at, this.#opts.gapMs);
-      else if (order.pendingSpan) advanceSpan(order.pendingSpan, q.at, this.#opts.gapMs);
+      else if (order.pendingSpan && q.at < order.dueAt) advanceSpan(order.pendingSpan, q.at, this.#opts.gapMs);
     }
   }
 
@@ -737,6 +782,17 @@ export class ReversalAudit {
     if (deltaMs === -1) this.#expirations.boundaryBefore1ms++;
     else if (deltaMs === 0) this.#expirations.boundaryExact0ms++;
     else if (deltaMs === 1) this.#expirations.boundaryAfter1ms++;
+    if (deltaMs > this.#expirations.lateMaxMs) this.#expirations.lateMaxMs = deltaMs;
+    if (deltaMs > this.#opts.gapMs) this.#expirations.lateOver15s++;
+  }
+
+  /** One line per order that ended without an entry. Closed trades already have theirs in the ledger's own report. */
+  #expired({bookId, record, dueAt, actualProcessedAt, span, comp, reason}) {
+    this.#keep(this.#recentExpired, {
+      bookId, symbol: record.symbol, direction: record.direction, close: record.close, reason, dueAt, processedAt: actualProcessedAt,
+      lateMs: Math.max(0, actualProcessedAt - dueAt), ticks: span?.ticks ?? null, gapsOver15s: span?.gapsOver15s ?? null,
+      maxGapMs: span?.maxGapMs ?? null, status: comp.status,
+    }, this.#opts.maxRecentExpired);
   }
 
   onInboxExpired({record, trigger, scheduledExpireAt, actualProcessedAt}) {
@@ -744,10 +800,12 @@ export class ReversalAudit {
     this.#expirations.inbox++;
     const meta = this.#inboxMeta.get(record.key) ?? null;
     this.#inboxMeta.delete(record.key);
-    const closedInbox = closeSpan(meta?.inboxSpan ?? null, actualProcessedAt, this.#opts.gapMs);
+    // Handled late is not the same as no quotes: the wait ends when it was due, the lateness is counted apart.
+    const endAt = Math.min(actualProcessedAt, scheduledExpireAt);
+    const closedInbox = closeSpan(meta?.inboxSpan ?? null, endAt, this.#opts.gapMs);
     const comp = classifyOrderCompleteness({
       order: {
-        preAudit: meta?.preAudit ?? false,
+        preAudit: meta?.preAudit ?? true,
         tSignalClose: record.close,
         tRegistered: record.registered,
         tPendingAt: null,
@@ -756,20 +814,23 @@ export class ReversalAudit {
         pendingSpan: null,
         holdingSpan: null,
       },
-      endAt: actualProcessedAt,
+      endAt,
       gapMs: this.#opts.gapMs,
     });
     this.#countDenom(this.#denominators.expired, comp);
     const cross = Boolean(trigger?.kind === 'QUOTE_EVENT' && trigger.symbol && trigger.symbol !== record.symbol);
     this.#recordExpiryBoundary(actualProcessedAt - scheduledExpireAt, (closedInbox?.ticks ?? 0) === 0, cross);
+    this.#expired({bookId: null, record, dueAt: scheduledExpireAt, actualProcessedAt, span: closedInbox, comp, reason: 'NO_QUOTE_70S'});
+    this.#release(record.symbol);
   }
 
-  onOrderRejected({reason}) {
+  onOrderRejected({bookId = null, record = null, reason, at = null, blockedBy = null}) {
     this.#seq++;
     this.#inc(this.#orderRejects, reason || 'UNKNOWN');
+    if (reason === 'STALE_POSITION') this.#keep(this.#recentStale, {bookId, symbol: record?.symbol ?? null, at, blockedBy}, this.#opts.maxRecentStale);
   }
 
-  onOrderPending({bookId, record, at}) {
+  onOrderPending({bookId, record, until, at}) {
     this.#seq++;
     const inbox = this.#inboxMeta.get(record.key) ?? null;
     const closedInbox = inbox?.inboxSpan ? closeSpan({...inbox.inboxSpan}, at, this.#opts.gapMs) : null;
@@ -781,10 +842,11 @@ export class ReversalAudit {
       tRegistered: record.registered,
       tPendingAt: at,
       tEntryFillAt: null,
+      dueAt: until,
       inboxSpan: closedInbox,
       pendingSpan: spanTracker(at),
       holdingSpan: null,
-      preAudit: inbox?.preAudit ?? false,
+      preAudit: inbox?.preAudit ?? true,
     });
   }
 
@@ -810,30 +872,33 @@ export class ReversalAudit {
         inboxSpan: closedInbox,
         pendingSpan: null,
         holdingSpan: spanTracker(at),
-        preAudit: inbox?.preAudit ?? false,
+        preAudit: inbox?.preAudit ?? true,
       };
       this.#activeOrders.set(key, tracker);
     }
   }
 
   onInboxSubmitted(signalKey) {
+    const symbol = this.#inboxMeta.get(signalKey)?.symbol;
     this.#inboxMeta.delete(signalKey);
+    if (symbol) this.#release(symbol); // every book refused it
   }
 
   onOrderAction() {
     this.#seq++;
   }
 
-  onPendingExpired({bookId, order, trigger, actualProcessedAt}) {
+  onPendingExpired({bookId, order, reason = null, trigger, actualProcessedAt}) {
     this.#seq++;
     this.#expirations.pending++;
     const key = `${bookId}|${order.r.key}`;
     const tracker = this.#activeOrders.get(key) ?? null;
     this.#activeOrders.delete(key);
-    const closedPending = closeSpan(tracker?.pendingSpan ?? null, actualProcessedAt, this.#opts.gapMs);
+    const endAt = Math.min(actualProcessedAt, order.until);
+    const closedPending = closeSpan(tracker?.pendingSpan ?? null, endAt, this.#opts.gapMs);
     const comp = classifyOrderCompleteness({
       order: {
-        preAudit: tracker?.preAudit ?? false,
+        preAudit: tracker?.preAudit ?? true,
         tSignalClose: order.r.close,
         tRegistered: order.r.registered,
         tPendingAt: tracker?.tPendingAt ?? order.r.registered,
@@ -842,12 +907,14 @@ export class ReversalAudit {
         pendingSpan: closedPending,
         holdingSpan: null,
       },
-      endAt: actualProcessedAt,
+      endAt,
       gapMs: this.#opts.gapMs,
     });
     this.#countDenom(this.#denominators.expired, comp);
     const cross = Boolean(trigger?.kind === 'QUOTE_EVENT' && trigger.symbol && trigger.symbol !== order.r.symbol);
     this.#recordExpiryBoundary(actualProcessedAt - order.until, (closedPending?.ticks ?? 0) === 0, cross);
+    this.#expired({bookId, record: order.r, dueAt: order.until, actualProcessedAt, span: closedPending, comp, reason});
+    this.#release(order.r.symbol);
   }
 
   onOrderClosed({bookId, trade, at}) {
@@ -858,7 +925,7 @@ export class ReversalAudit {
     const closedHold = closeSpan(tracker?.holdingSpan ?? null, at, this.#opts.gapMs);
     const comp = classifyOrderCompleteness({
       order: {
-        preAudit: tracker?.preAudit ?? false,
+        preAudit: tracker?.preAudit ?? true,
         tSignalClose: trade.close,
         tRegistered: trade.registered,
         tPendingAt: tracker?.tPendingAt ?? null,
@@ -871,6 +938,7 @@ export class ReversalAudit {
       gapMs: this.#opts.gapMs,
     });
     this.#countDenom(this.#denominators.closed, comp);
+    this.#release(trade.symbol);
   }
 
   #countDenom(denom, comp) {
@@ -930,8 +998,9 @@ export class ReversalAudit {
       trackedSymbols: this.#bySymbol.size,
       scanTimers: {...this.#scanTimers},
       signals: {...this.#signals},
-      expirations: {...this.#expirations},
+      expirations: {...this.#expirations, recent: this.#recentExpired.map(x => ({...x}))},
       orderRejects: {...this.#orderRejects},
+      stalePositions: this.#recentStale.map(x => ({...x})),
       denominators: {
         closed: {...this.#denominators.closed},
         expired: {...this.#denominators.expired},
@@ -946,6 +1015,8 @@ export class ReversalAudit {
         cacheCauses: {...this.#atrCacheCauses},
         boundaryCount: this.#atrBoundaryCount,
         boundaryMismatchCount: this.#atrBoundaryMismatchCount,
+        roundingFlipCount: this.#atrRoundingFlips,
+        readFailed: this.#atrReadFailed,
         recentBoundaries: this.#recentBoundaries.map(x => ({...x})),
       },
       stream: stream ? {...stream} : null,

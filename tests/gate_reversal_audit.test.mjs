@@ -21,6 +21,7 @@ import {
   inspectAtrObservation,
 } from '../gate_reversal_audit.mjs';
 import {KlineCache} from '../kline_stream.mjs';
+import {candidate, signalKey} from '../gate_reversal_signals.mjs';
 
 const T = Date.parse('2026-12-29T06:00:00Z');
 const S = 1000, M = 60 * S, B = 5 * M, H = 60 * M;
@@ -369,4 +370,203 @@ test('161-step invariance across all 10 books: OFF vs ON vs THROWING_AUDIT vs pe
   assert.equal(rOn.dataJson, rOff.dataJson);
   assert.equal(rOn.auditStatus.lastCheckpoint.ledgerDigest, rOff.digest);
   assert.ok(rOn.auditStatus.seq > 0);
+});
+
+// --- 2026-12-30: points from CO's and Claude's reviews of 233fa40
+
+test('a read that fails for the observer costs one observation and never stops the ten ledgers', async t => {
+  const boom = () => { throw new Error('INJECTED_READ_BOOM'); };
+  const run = async (mode, extra) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `p1a-read-${mode}-`));
+    t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+    const audit = mode === 'OFF' ? null : new ReversalAudit({runId: mode, observedFromAt: T, eventLoopMonitor: false});
+    const paper = new ReversalPaper({directory: dir, audit}), snaps = [];
+    paper.tick({now: T - B, fx: 1500, ...extra});
+    for (let k = 0; k < 4; k++) {
+      const close = T + k * 2 * H, sym = ['AAAUSDT', 'BBBUSDT'][k % 2];
+      paper.tick({now: close + 4 * S, fx: 1500, signals: [signal(sym, close, {score: {score: k === 2 ? 70 : 84}})], ...extra});
+      snaps.push(paper.watched().join());
+      for (const [sec, px] of [[10, 100], [20, 97.9], [30, 104.5], [32, 103], [35, 103]]) paper.onQuote(sym, quote(close + sec * S, px), close + sec * S);
+      paper.tick({now: close + 40 * S, fx: 1500, ...extra});
+      snaps.push(canonicalBooks(paper));
+    }
+    paper.flush();
+    await paper.saved();
+    return {snaps, file: fs.readFileSync(path.join(dir, REVERSAL_FILE), 'utf8'), audit: audit?.status(), error: paper.status().error};
+  };
+  const off = await run('OFF', {});
+  assert.ok(off.snaps[0].includes('AAAUSDT'));
+  for (const [mode, extra, failed] of [
+    ['INSPECT', {inspectClosed: boom}, 4], ['HOURLY', {hourlyRows: boom}, 4], ['BOTH', {inspectClosed: boom, hourlyRows: boom}, 8],
+  ]) {
+    const on = await run(mode, extra);
+    assert.deepEqual(on.snaps, off.snaps, mode);
+    assert.equal(on.file, off.file, mode);
+    assert.equal(on.error, off.error);
+    assert.equal(on.audit.atr.readFailed, failed);
+    assert.equal(on.audit.signals.total, 4);
+  }
+});
+
+test('the time in which a coin has neither a signal nor an order is not a quote gap', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'p1a-rewatch-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const later = T + 4 * H;
+  const chosenAgain = paper => {
+    paper.tick({now: later + 4 * S, fx: 1500, signals: [signal('ETHUSDT', later)]});
+    assert.equal(paper.onQuote('ETHUSDT', quote(later + 6 * S), later + 6 * S), true);
+  };
+
+  // 1. every order ends, and the coin is chosen again four hours later
+  const audit = new ReversalAudit({observedFromAt: T, eventLoopMonitor: false}), paper = new ReversalPaper({audit});
+  paper.tick({now: T - B, fx: 1500});
+  paper.tick({now: T + 4 * S, fx: 1500, signals: [signal('ETHUSDT', T)]});
+  let at = T + 4 * S;
+  while (paper.watched().length && at < T + 3 * H) {
+    at += 2 * S;
+    const m = (at - T) / M, px = m < 10 ? 100 + m * .6 : m < 40 ? 106 - (m - 10) * .05 : Math.max(101, 104.5 - (m - 40) * .2);
+    paper.onQuote('ETHUSDT', quote(at, px), at);
+    paper.tick({now: at, fx: 1500});
+  }
+  assert.deepEqual(paper.watched(), []);
+  chosenAgain(paper);
+  let q = audit.status();
+  assert.deepEqual([q.quotes.gapsOver15s, q.quotes.maxGapMs], [0, 2 * S]);
+  assert.equal(q.bySymbol[0].gapsOver15s, 0);
+  // a real silence while it is watched still counts
+  paper.onQuote('ETHUSDT', quote(later + 6 * S + 15_001), later + 6 * S + 15_001);
+  q = audit.status();
+  assert.deepEqual([q.quotes.gapsOver15s, q.quotes.maxGapMs, q.bySymbol[0].gapsOver15s], [1, 15_001, 1]);
+
+  // 2. the same across a restart: the signal ended without a quote after it
+  const before = new ReversalPaper({directory: dir});
+  before.tick({now: T - B, fx: 1500});
+  before.tick({now: T + 4 * S, fx: 1500, signals: [signal('ETHUSDT', T, {direction: 'SHORT'})]});
+  before.flush();
+  await before.saved();
+  const audit2 = new ReversalAudit({observedFromAt: T + 4 * M, eventLoopMonitor: false}), after = new ReversalPaper({directory: dir, audit: audit2});
+  after.tick({now: T + 4 * M, fx: 1500});
+  assert.deepEqual(after.watched(), []);
+  chosenAgain(after);
+  q = audit2.status().quotes;
+  assert.deepEqual([q.afterRestartGapsOver15s, q.afterRestartMaxGapMs, q.gapsOver15s], [0, 0, 0]);
+  await after.saved();
+});
+
+test('a wait ends when it was due: handled late is counted apart from missing quotes', () => {
+  const run = ({lastQuoteMs, handledMs, by, missing = null}) => {
+    const audit = new ReversalAudit({observedFromAt: T, eventLoopMonitor: false}), paper = new ReversalPaper({audit}), due = T + 30 * M;
+    paper.tick({now: T - B, fx: 1500});
+    paper.tick({now: T + 4 * S, fx: 1500, signals: [signal('XRPUSDT', T, {direction: 'SHORT'})]});
+    for (let at = T + 6 * S; at <= due - lastQuoteMs; at += 2 * S) {
+      if (missing && at > T + missing[0] && at < T + missing[1]) continue;
+      paper.onQuote('XRPUSDT', quote(at), at);
+    }
+    if (by === 'TIMER') paper.tick({now: due + handledMs, fx: 1500});
+    else paper.onQuote('XRPUSDT', quote(due + handledMs), due + handledMs);
+    const s = audit.status();
+    assert.equal(s.denominators.expired.total, 3);
+    return s;
+  };
+  for (const by of ['TIMER', 'QUOTE']) {
+    const s = run({lastQuoteMs: 10 * S, handledMs: 10 * S, by});
+    assert.deepEqual([s.denominators.expired.complete, s.denominators.expired.confirmedGap], [3, 0], by);
+    assert.deepEqual([s.expirations.lateMaxMs, s.expirations.lateOver15s], [10 * S, 0]);
+    assert.deepEqual(s.expirations.recent.map(x => [x.lateMs, x.gapsOver15s, x.maxGapMs, x.status, x.reason]),
+      Array(3).fill([10 * S, 0, 10 * S, 'COMPLETE', 'LIMIT_EXPIRE_30M']));
+  }
+  // handled very late with quotes to the end: late, not a gap
+  let s = run({lastQuoteMs: 2 * S, handledMs: 40 * S, by: 'TIMER'});
+  assert.deepEqual([s.denominators.expired.complete, s.expirations.lateOver15s, s.expirations.lateMaxMs], [3, 3, 40 * S]);
+  // quotes really missing, inside the wait or at its end: still a gap
+  s = run({lastQuoteMs: 2 * S, handledMs: 1, by: 'TIMER', missing: [10 * M, 10 * M + 20 * S]});
+  assert.equal(s.denominators.expired.confirmedGap, 3);
+  s = run({lastQuoteMs: 16 * S, handledMs: 1, by: 'TIMER'});
+  assert.equal(s.denominators.expired.confirmedGap, 3);
+
+  // the 70 seconds a signal waits for its first price
+  const audit = new ReversalAudit({observedFromAt: T, eventLoopMonitor: false}), paper = new ReversalPaper({audit});
+  paper.tick({now: T - B, fx: 1500});
+  paper.tick({now: T + 4 * S, fx: 1500, signals: [signal('NOQUSDT', T)]});
+  paper.tick({now: T + 100 * S, fx: 1500});
+  const [line] = audit.status().expirations.recent;
+  assert.deepEqual([line.symbol, line.bookId, line.dueAt, line.lateMs, line.ticks, line.maxGapMs], ['NOQUSDT', null, T + 70 * S, 30 * S, 0, 66 * S]);
+});
+
+test('the recorded volatility source is the one the ledger used', () => {
+  const rows = (pct, n = 200, end = T) => Array.from({length: n}, (_, i) => {
+    const t = end - (n - i) * B;
+    return [t, 100, 100 + pct / 2, 100 - pct / 2, 100, 1, t + B - 1, 100]; // numbers, as gateWsKlineRow makes them
+  });
+  const paperRows = rows(2).map(([t, o, h, l, c]) => ({t, o, h, l, c, q: 100}));
+  const cases = {
+    served: () => {},
+    quarantined: c => c.quarantine.set('ADAUSDT|5m', {until: T + H, clean: 0, releasedAt: null}),
+    degraded: c => { c.degradedUntil = T + H; },
+    unverified: c => { c.requireRecentMatches = 3; },
+    short: c => { c.map.get('ADAUSDT|5m').rows.splice(0, 20); c.map.get('ADAUSDT|5m').contiguous = 180; },
+    otherCandle: c => { c.map.get('ADAUSDT|5m').rows.at(-1)[4] = 101; },
+    badCandle: c => { c.map.get('ADAUSDT|5m').rows.at(-60)[3] = 0; },
+  };
+  const got = {};
+  for (const [name, change] of Object.entries(cases)) {
+    const cache = new KlineCache({maxRows: 400, now: () => T + 4 * S, symbolQuarantineMs: H});
+    for (const r of rows(3)) cache.ingest('ADAUSDT', '5m', r);
+    change(cache);
+    const now = T + 4 * S, sig = signal('ADAUSDT', T, {signalAtr1hPct: null});
+    const bars = new Map([['ADAUSDT', paperRows]]), stamp = signalKey(sig, now, T - B);
+    const {record} = candidate(sig, stamp, {now, bars, closed: (s, n, at) => cache.peekClosed(s, '5m', n, at)});
+    const d = inspectAtrObservation({signal: sig, close: stamp.close, cacheDiag: cache.inspectClosed('ADAUSDT', '5m', stamp.close), bars, existingAtr1h: record.atr1h}).decisionTime;
+    got[name] = d.existingSource;
+    assert.equal(d.existingSource, record.atr1h > 2.5 ? 'STREAM_5M' : 'PAPER_BARS', `${name}: ledger used ${record.atr1h}`);
+  }
+  assert.deepEqual(got, {served: 'STREAM_5M', quarantined: 'PAPER_BARS', degraded: 'PAPER_BARS', unverified: 'PAPER_BARS', short: 'PAPER_BARS', otherCandle: 'PAPER_BARS', badCandle: 'PAPER_BARS'});
+});
+
+test('rounding and disagreement are two fields, and a candle off the five minute grid does not make a full hour', () => {
+  const at = (existingAtr1h, hourlyRows = null) => inspectAtrObservation({signal: signal('RUSDT', T, {signalAtr1hPct: existingAtr1h}), close: T, existingAtr1h, hourlyRows}).decisionTime;
+  const near = at(2.9967995345);
+  assert.deepEqual([near.rounded2dp, near.roundingFlip, near.judgmentMismatch, near.boundaryCase], [3, true, false, true]);
+  assert.deepEqual([at(3.001).roundingFlip, at(2.99).roundingFlip], [false, false]);
+  const hourly = pct => Array.from({length: 15}, (_, i) => [T - (15 - i) * H, '100', String(100 + pct), '100', '100']);
+  const other = at(3.2, hourly(2));
+  assert.deepEqual([other.judgmentMismatch, other.roundingFlip], [true, false]);
+
+  const five = Array.from({length: 192}, (_, i) => [T - (192 - i) * B, '100', '101', '99', '100']);
+  const level = rowsUpToClose => inspectAtrObservation({signal: signal('GUSDT', T, {signalAtr1hPct: null}), close: T, existingAtr1h: null,
+    cacheDiag: {rawStatus: 'OK', disabled: false, degraded: false, trusted: true, quarantined: false, contiguous: 192, rowsUpToClose}}).decisionTime.verificationLevel;
+  assert.equal(level(five), 'INDEPENDENT_5M_COMPUTED');
+  assert.equal(level(five.map((r, i) => i === 60 ? [r[0] + 1, ...r.slice(1)] : r)), 'INSUFFICIENT_DATA');
+});
+
+test('a refusal names the holding that blocked it, the lists stay short, and an order never seen opened is not complete', () => {
+  const audit = new ReversalAudit({observedFromAt: T, eventLoopMonitor: false}), paper = new ReversalPaper({audit});
+  paper.tick({now: T - B, fx: 1500});
+  paper.tick({now: T + 4 * S, fx: 1500, signals: [signal('FOGOUSDT', T)]});
+  paper.onQuote('FOGOUSDT', quote(T + 10 * S), T + 10 * S);
+  paper.tick({now: T + B + 4 * S, fx: 1500, signals: [signal('AIOUSDT', T + B)]});
+  paper.onQuote('AIOUSDT', quote(T + B + 10 * S), T + B + 10 * S);
+  let s = audit.status();
+  const refused = Object.values(paper.status().books).filter(b => b.rejects.STALE_POSITION).length;
+  assert.ok(refused > 0);
+  assert.equal(s.stalePositions.length, refused);
+  assert.deepEqual({...s.stalePositions[0], bookId: 'x'}, {bookId: 'x', symbol: 'AIOUSDT', at: T + B + 10 * S, blockedBy: [{symbol: 'FOGOUSDT', lastAt: T + 10 * S, ageMs: B}]});
+
+  for (let i = 0; i < 60; i++) {
+    audit.onOrderRejected({bookId: 'grow', record: {symbol: 'S' + i}, reason: 'STALE_POSITION', at: T, blockedBy: []});
+    audit.onInboxExpired({record: {key: 'k' + i, symbol: 'S' + i, direction: 'LONG', close: T, registered: T + S}, trigger: null, scheduledExpireAt: T + 70 * S, actualProcessedAt: T + 70 * S});
+  }
+  s = audit.status();
+  assert.deepEqual([s.stalePositions.length, s.stalePositions.at(-1).symbol, s.expirations.recent.length, s.expirations.recent.at(-1).symbol], [20, 'S59', 20, 'S59']);
+  // none of these sixty was ever registered with the observer
+  assert.deepEqual([s.denominators.expired.unknown, s.denominators.expired.complete], [60, 0]);
+  // a comparison of candles that fails does not lose the signal itself
+  const broken = {get rowsUpToClose() { throw new Error('INJECTED'); }};
+  assert.throws(() => audit.onSignalCandidate({signalKey: 'kept', close: T, signal: signal('KEPTUSDT', T, {signalAtr1hPct: null}), record: {symbol: 'KEPTUSDT', direction: 'LONG', atr1h: 3}, accepted: true, cacheDiag: broken, now: T + S}), /INJECTED/);
+  assert.equal(audit.status().denominators.activeInbox, 1);
+  audit.onOrderClosed({bookId: 'grow', trade: {key: 'unseen', symbol: 'UNSEEN', close: T, registered: T + S, entryAt: T + 10 * S}, at: T + 20 * S});
+  assert.deepEqual([audit.status().denominators.closed.unknown, audit.status().denominators.closed.complete], [1, 0]);
+
+  const SECRET = /(api[_-]?key|secret|token|password|passphrase|signature)/i;
+  for (const m of JSON.stringify(s).matchAll(/"([^"]+)":/g)) assert.equal(SECRET.test(m[1]), false, m[1]);
 });

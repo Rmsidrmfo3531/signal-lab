@@ -103,6 +103,15 @@ function observe(b,p,net) {
 
 const note = (audit, fn) => { if (!audit) return; try { fn(audit); } catch {} };
 
+/** What only the observer compares with. A read that fails costs that one
+ * observation; it must never reach the ledger's own error handling. */
+function observed(input, symbol, close) {
+  const got = {cacheDiag: null, hourlyRows: null, readFailed: 0};
+  try { got.cacheDiag = input.inspectClosed?.(symbol, '5m', close) ?? null; } catch { got.readFailed++; }
+  try { got.hourlyRows = input.hourlyRows?.(symbol, close) ?? null; } catch { got.readFailed++; }
+  return got;
+}
+
 function settle(s, b, id, p, reason, t, audit = null) {
   const net = marked(p);
   b.net += net;
@@ -168,7 +177,9 @@ function submit(s,r,q,audit=null) {
   const pair = s.pairs[r.key] = {};
   for (const id of ids) {
     const b=s.books[id], arm=ARMS[id];
-    const logReject = audit ? reason => note(audit, a => a.onOrderRejected({ledgerVersion: VERSION, bookId: id, record: r, reason, at: q.at})) : null;
+    const logReject = audit ? reason => note(audit, a => a.onOrderRejected({ledgerVersion: VERSION, bookId: id, record: r, reason, at: q.at,
+      blockedBy: reason === 'STALE_POSITION'
+        ? b.open.filter(p=>q.at - p.at > MODEL.gapMs).map(p=>({symbol: p.symbol, lastAt: p.at, ageMs: q.at - p.at})) : null})) : null;
     if (!accepts(r,arm)) { reject(b,'TREND',logReject); continue; }
     if (!(arm.trend==='known' ? r.extendedEligible : r.coreEligible)) { reject(b,'COOLDOWN',logReject); continue; }
     const reserve=canEnter(s,b,arm,r,q,logReject);
@@ -301,11 +312,10 @@ function scan(s,input,audit=null) {
     s.observed++;
     s.signalAt = Math.max(r.at,s.signalAt??0);
     const {record,reason} = candidate(r,stamp,input);
-    const cacheDiag = audit ? (input.inspectClosed?.(r.symbol, '5m', stamp.close) ?? null) : null;
-    const hourlyRows = audit ? (input.hourlyRows?.(r.symbol, stamp.close) ?? null) : null;
+    const seen = audit ? observed(input, r.symbol, stamp.close) : null;
     if (!record) {
       count(s.rejected,reason);
-      note(audit, a => a.onSignalCandidate({signalKey: stamp.key, close: stamp.close, signal: r, record: null, reason, accepted: false, cacheDiag, bars: input.bars ?? null, hourlyRows, now}));
+      note(audit, a => a.onSignalCandidate({signalKey: stamp.key, close: stamp.close, signal: r, record: null, reason, accepted: false, ...seen, bars: input.bars ?? null, now}));
       continue;
     }
     // Register a signal once, but never let BTC-only admissions change the
@@ -314,7 +324,7 @@ function scan(s,input,audit=null) {
     record.extendedEligible = !(r.at < s.extendedCooldown[r.symbol]);
     if (!record.coreEligible && !record.extendedEligible) {
       count(s.rejected,'COOLDOWN');
-      note(audit, a => a.onSignalCandidate({signalKey: stamp.key, close: stamp.close, signal: r, record, reason: 'COOLDOWN', accepted: false, coreEligible: record.coreEligible, extendedEligible: record.extendedEligible, cacheDiag, bars: input.bars ?? null, hourlyRows, now}));
+      note(audit, a => a.onSignalCandidate({signalKey: stamp.key, close: stamp.close, signal: r, record, reason: 'COOLDOWN', accepted: false, coreEligible: record.coreEligible, extendedEligible: record.extendedEligible, ...seen, bars: input.bars ?? null, now}));
       continue;
     }
     if (record.coreEligible) s.cooldown[r.symbol] = r.at + 60*MIN;
@@ -325,7 +335,7 @@ function scan(s,input,audit=null) {
     if (!record.atr1h) s.missingAtr++;
     if (!record.five) s.missingIndicators++;
     s.inbox.push(record);
-    note(audit, a => a.onSignalCandidate({signalKey: stamp.key, close: stamp.close, signal: r, record, reason: null, accepted: true, coreEligible: record.coreEligible, extendedEligible: record.extendedEligible, cacheDiag, bars: input.bars ?? null, hourlyRows, now}));
+    note(audit, a => a.onSignalCandidate({signalKey: stamp.key, close: stamp.close, signal: r, record, reason: null, accepted: true, coreEligible: record.coreEligible, extendedEligible: record.extendedEligible, ...seen, bars: input.bars ?? null, now}));
   }
 }
 
