@@ -12,6 +12,9 @@ import {pathToFileURL} from 'node:url';
 
 const BASE='https://s3-ap-northeast-1.amazonaws.com/data.binance.vision/data/futures/um/daily/metrics',MIN=60_000;
 export const SCORE_FIELDS=Object.freeze([['미결제약정','sum_open_interest'],['미결제약정 금액','sum_open_interest_value'],['큰손 계정 비율','count_toptrader_long_short_ratio'],['큰손 포지션 비율','sum_toptrader_long_short_ratio'],['전체 계정 비율','count_long_short_ratio']]);
+/** Per cent within which a figure is the archive's. Binance answers live with the share of accounts rounded to four places and works the ratio out of that, so its
+ * two account ratios are up to 0.04 % off a ratio kept in full (2,291 readings of 2026-12-27 to 29: at most 0.036 %). */
+export const SCORE_SAME=Object.freeze({sum_open_interest:.01,sum_open_interest_value:.01,count_toptrader_long_short_ratio:.04,sum_toptrader_long_short_ratio:.01,count_long_short_ratio:.04});
 /** The one file of a small zip. */
 export function unzipOne(b){
  const end=b.lastIndexOf(Buffer.from([0x50,0x4b,5,6]));if(end<0)throw Error('ZIP_INVALID');
@@ -33,7 +36,7 @@ export function compareSeen(seen,archive,offsets=[-10,-5,0,5,10]){
   const hit=t=>archive(name,new Date(t).toISOString().slice(0,10))?.get(t);if(!hit(slot)){missing++;continue}rows++;if(live.some(v=>v===null))empty++;
   live.forEach((v,i)=>out[i].offsets.forEach(o=>{const a=hit(slot+o.minutes*MIN)?.[i];if(v!==null&&Number.isFinite(a)&&a!==0)o.off.push(Math.abs(v/a-1)*100)}));
  }
- return {rows,missing,empty,fields:out.map(f=>({label:f.label,offsets:f.offsets.map(({minutes,off})=>{off.sort((a,b)=>a-b);return {minutes,n:off.length,same:off.filter(x=>x<=.01).length,median:off.length?off[off.length>>1]:null,worst:off.at(-1)??null}})}))};
+ return {rows,missing,empty,fields:out.map((f,i)=>({label:f.label,offsets:f.offsets.map(({minutes,off})=>{off.sort((a,b)=>a-b);return {minutes,n:off.length,same:off.filter(x=>x<=SCORE_SAME[SCORE_FIELDS[i][1]]).length,median:off.length?off[off.length>>1]:null,worst:off.at(-1)??null}})}))};
 }
 /** The same: at 0 minutes nearly every figure is the archive's, and no other time fits as well. */
 export const seenVerdict=r=>r.rows<50?'자료 부족 (50건 미만)':r.fields.every(f=>{const z=f.offsets.find(o=>o.minutes===0);return z.n>=.9*r.rows&&z.same>=.98*z.n&&f.offsets.every(o=>o===z||!o.n||o.same/o.n<z.same/z.n)})?'같음':'다름: 표를 볼 것';
