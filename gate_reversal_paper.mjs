@@ -101,7 +101,7 @@ function observe(b,p,net) {
   }
 }
 
-const note = (audit, fn) => { if (!audit) return; try { fn(audit); } catch {} };
+const note = (audit, fn) => { if (!audit) return; try { fn(audit); } catch { try { audit.onObserverError?.(); } catch {} } };
 
 /** What only the observer compares with. A read that fails costs that one
  * observation; it must never reach the ledger's own error handling. */
@@ -496,6 +496,7 @@ export class ReversalPaper {
   }
 
   watched() { return this.#failed ? [] : [...this.#watch]; }
+  watching(symbol) { return !this.#failed && this.#watch.has(symbol); }
 
   tick(input) {
     if (this.#failed) throw Error('REVERSAL_HALTED');

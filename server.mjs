@@ -1803,7 +1803,7 @@ if(strategyEnabled){
      try{reversalAudit?.onTickSkipped({reason:updateJob.active?'UPDATING':'SHUTTING_DOWN'})}catch{}
      return;
     }
-    if(reversalAudit&&!reversalTrial.watched().includes(symbol)){
+    if(reversalAudit&&!reversalTrial.watching(symbol)){
      try{reversalAudit.onTickSkipped({reason:'OTHER_STRATEGY_ONLY'})}catch{}
     }
     try{reversalTrial.onQuote(symbol,strategyStream.marks.get(contract),Date.now())}

@@ -262,7 +262,7 @@ export function inspectAtrObservation({
 
   const independentRaw = verifiedCalc?.raw ?? null;
   const compareRaw = independentRaw ?? (pos(existingAtr1h) ? existingAtr1h : null);
-  const rounded2dp = compareRaw !== null ? Math.round(compareRaw * 100) / 100 : null;
+  const rounded2dp = compareRaw !== null ? Number(compareRaw.toFixed(2)) : null;
   const existingGe3 = pos(existingAtr1h) ? existingAtr1h >= 3 : null;
   const independentGe3 = independentRaw !== null ? independentRaw >= 3 : null;
   const rounded2dpGe3 = rounded2dp !== null ? rounded2dp >= 3 : null;
@@ -405,6 +405,8 @@ export class ReversalAudit {
   #activeOrders = new Map();
   #preAuditAttached = {inbox: 0, open: 0, pending: 0};
   #denominators = {closed: emptyDenom(), expired: emptyDenom()};
+  #byBookDenominators = new Map();
+  #observerErrors = 0;
   #quotes = {
     total: 0,
     accepted: 0,
@@ -911,6 +913,7 @@ export class ReversalAudit {
       gapMs: this.#opts.gapMs,
     });
     this.#countDenom(this.#denominators.expired, comp);
+    this.#countBookDenom(bookId, 'expired', comp);
     const cross = Boolean(trigger?.kind === 'QUOTE_EVENT' && trigger.symbol && trigger.symbol !== order.r.symbol);
     this.#recordExpiryBoundary(actualProcessedAt - order.until, (closedPending?.ticks ?? 0) === 0, cross);
     this.#expired({bookId, record: order.r, dueAt: order.until, actualProcessedAt, span: closedPending, comp, reason});
@@ -938,7 +941,22 @@ export class ReversalAudit {
       gapMs: this.#opts.gapMs,
     });
     this.#countDenom(this.#denominators.closed, comp);
+    this.#countBookDenom(bookId, 'closed', comp);
     this.#release(trade.symbol);
+  }
+
+  onObserverError() {
+    this.#observerErrors++;
+  }
+
+  #countBookDenom(bookId, kind, comp) {
+    if (!bookId) return;
+    let entry = this.#byBookDenominators.get(bookId);
+    if (!entry) {
+      entry = {closed: emptyDenom(), expired: emptyDenom()};
+      this.#byBookDenominators.set(bookId, entry);
+    }
+    this.#countDenom(entry[kind], comp);
   }
 
   #countDenom(denom, comp) {
@@ -1001,9 +1019,13 @@ export class ReversalAudit {
       expirations: {...this.#expirations, recent: this.#recentExpired.map(x => ({...x}))},
       orderRejects: {...this.#orderRejects},
       stalePositions: this.#recentStale.map(x => ({...x})),
+      observerErrors: this.#observerErrors,
       denominators: {
         closed: {...this.#denominators.closed},
         expired: {...this.#denominators.expired},
+        byBook: Object.fromEntries(
+          [...this.#byBookDenominators.entries()].map(([id, d]) => [id, {closed: {...d.closed}, expired: {...d.expired}}])
+        ),
         activeOrders: this.#activeOrders.size,
         activeInbox: this.#inboxMeta.size,
         preAuditAttached: {...this.#preAuditAttached},
@@ -1015,7 +1037,7 @@ export class ReversalAudit {
         cacheCauses: {...this.#atrCacheCauses},
         boundaryCount: this.#atrBoundaryCount,
         boundaryMismatchCount: this.#atrBoundaryMismatchCount,
-        roundingFlipCount: this.#atrRoundingFlips,
+        roundingMismatchCount: this.#atrRoundingFlips,
         readFailed: this.#atrReadFailed,
         recentBoundaries: this.#recentBoundaries.map(x => ({...x})),
       },

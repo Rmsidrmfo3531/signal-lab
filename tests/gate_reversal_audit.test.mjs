@@ -570,3 +570,37 @@ test('a refusal names the holding that blocked it, the lists stay short, and an 
   const SECRET = /(api[_-]?key|secret|token|password|passphrase|signature)/i;
   for (const m of JSON.stringify(s).matchAll(/"([^"]+)":/g)) assert.equal(SECRET.test(m[1]), false, m[1]);
 });
+
+test('per-book denominators, observerErrors counter, roundingMismatchCount (toFixed 2), and O(1) watching(symbol)', () => {
+  const audit = new ReversalAudit({observedFromAt: T, eventLoopMonitor: false});
+  const paper = new ReversalPaper({audit});
+  paper.tick({now: T - B, fx: 1500});
+  assert.equal(paper.watching('ETHUSDT'), false);
+
+  // Scanner-only round-up (2.9967995345 -> 3.00) increments roundingMismatchCount, and 3.005 follows legacy +toFixed(2) -> 3
+  assert.equal(inspectAtrObservation({signal: signal('T5USDT', T, {signalAtr1hPct: 3.005}), close: T, existingAtr1h: 3.005}).decisionTime.rounded2dp, 3);
+  paper.tick({now: T + 4 * S, fx: 1500, signals: [signal('ETHUSDT', T, {signalAtr1hPct: 2.9967995345})]});
+  assert.equal(paper.watching('ETHUSDT'), true);
+  assert.equal(paper.watching('BTCUSDT'), false);
+  paper.onQuote('ETHUSDT', quote(T + 10 * S, 100), T + 10 * S);
+  // Fill limit arms at 97.9 and close cleanly at 101 -> recover closes 1, aggregate closes across admitted books
+  paper.onQuote('ETHUSDT', quote(T + 11 * S, 97.9), T + 11 * S);
+  paper.onQuote('ETHUSDT', quote(T + 12 * S, 101), T + 12 * S);
+  paper.onQuote('ETHUSDT', quote(T + 13 * S, 104), T + 13 * S);
+  paper.onQuote('ETHUSDT', quote(T + 14 * S, 103), T + 14 * S);
+  paper.onQuote('ETHUSDT', quote(T + 16 * S, 103), T + 16 * S);
+
+  const s = audit.status();
+  assert.equal(s.atr.roundingMismatchCount, 1);
+  assert.equal(s.denominators.byBook.recover.closed.complete, 1);
+  assert.ok(s.denominators.closed.complete > s.denominators.byBook.recover.closed.complete);
+
+  // Trigger an observer callback exception and confirm observerErrors increments while paper continues
+  audit.onQuoteOutcome = () => { throw new Error('INJECTED_HOOK_ERR'); };
+  paper.tick({now: T + H + 4 * S, fx: 1500, signals: [signal('SOLUSDT', T + H)]});
+  paper.onQuote('SOLUSDT', quote(T + H + 10 * S, 100), T + H + 10 * S);
+  assert.ok(audit.status().observerErrors >= 1);
+  assert.equal(paper.watching('SOLUSDT'), true);
+  audit.stop();
+});
+
