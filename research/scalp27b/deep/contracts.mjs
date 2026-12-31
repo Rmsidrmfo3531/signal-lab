@@ -1,0 +1,8 @@
+// Gate.io의 공개 계약 목록에서 프리마켓·시장가 상한 0·상장폐지 예정인 USDT 계약을 셉니다. 공개 조회만, 주문 없음.
+const get=async u=>{for(let i=0;i<4;i++){try{const r=await fetch('https://api.gateio.ws/api/v4/futures/usdt/'+u);if(r.ok)return r.json();if(r.status===400||r.status===404)return null}catch{}await new Promise(s=>setTimeout(s,2000))}throw Error(u)};
+const kst=s=>new Date(s*1000+324e5).toISOString().slice(0,16).replace('T',' '),now=Date.now()/1000,C=await get('contracts'),T=new Map((await get('tickers')).map(t=>[t.contract,+t.volume_24h_quote]));
+const vol=c=>((T.get(c.name)??NaN)/1e6).toFixed(2)+'M',row=c=>`${c.name} ${vol(c)} status=${c.status} in_delisting=${c.in_delisting} type=${c.contract_type||'-'} pre=${c.is_pre_market} mktMax=${c.market_order_size_max} delisting=${c.delisting_time?kst(c.delisting_time):'-'} delisted=${c.delisted_time?kst(c.delisted_time):'-'}`;
+const trad=/STOCK|EQUIT|METAL|INDEX|INDICE|FOREX|^FX$|CURRENC|COMMODIT|ENERGY|ETF|TRADFI/,open=C.filter(c=>c.status==='trading'&&c.in_delisting!==true&&!trad.test(String(c.contract_type||'').toUpperCase()));
+console.log('지금',kst(now),'전체',C.length,'지금 필터를 통과하는 코인 계약',open.length);
+for(const [n,f] of [['프리마켓',c=>c.is_pre_market===true],['시장가 상한 0',c=>Number(c.market_order_size_max)===0],['상장폐지 시각이 앞으로 7일 안',c=>c.delisting_time>now&&c.delisting_time<now+7*86400],['상장폐지 시각이 지남',c=>c.delisting_time>0&&c.delisting_time<=now],['상장폐지 시각이 7일 뒤보다 멂',c=>c.delisting_time>=now+7*86400]]){const x=open.filter(f);console.log(`\n${n}: ${x.length}`);for(const c of x)console.log('  '+row(c))}
+console.log('\nPAPER_USDT',await get('contracts/PAPER_USDT').then(c=>c?row(c):'없음'));
