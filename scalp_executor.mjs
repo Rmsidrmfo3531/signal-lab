@@ -2998,6 +2998,8 @@ export class ScalpExecutor{
   }
   const directionBlock=this.#directionSkip(d);
   if(directionBlock)return skip(directionBlock);
+  // A Gate.io coin with its delisting announced: no new position on the real account (adds and exits do not pass here).
+  if(this.execMode==='LIVE'&&c?.delistingAt)return skip('DELISTING_SOON');
   // 알림 역매매·단기: TESTNET only, checked again right before any venue call (never a real-account order).
   if(vs.startsWith('NC')&&(!u.signalSymbol||this.execMode!=='TESTNET'||cl?.mode!=='TESTNET'))return skip('CONTRACT_UNAVAILABLE');
   if(det.boxRetest&&(this.execMode!=='TESTNET'||cl?.mode!=='TESTNET'))return skip('SCALP_TESTNET_ONLY');

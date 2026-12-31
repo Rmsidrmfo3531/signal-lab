@@ -24,6 +24,7 @@ test('candidates: what the scan left out for the real account\'s own reasons is 
  assert.equal(deepCandidate({...r,entered:true,reason:null}),null);
  for(const reason of ['SPREAD_TOO_WIDE','SHORT_SQUEEZE_GUARD','CATALYST_BEARISH','BTC_DUMP_GUARD','PRE_FUNDING_EXTREME','SOMETHING_NEW'])assert.equal(deepCandidate({...r,reason}),reason);
  assert.equal(deepCandidate({...r,reason:null}),'UNDECIDED');assert.equal(deepCandidate({...r,recheckedAt:AT}),'OTHER_KIND');assert.equal(deepCandidate({...r,trigger:'PUMP_ALERT'}),'OTHER_KIND');assert.equal(deepCandidate({...r,kind:'TWO_PCT'}),'OTHER_KIND');
+ assert.equal(deepCandidate({...r,reason:'DELISTING_SOON'}),null,"the real account's own refusal");
  assert.equal(deepCandidate({...r,barAt:AT+1}),'MALFORMED');assert.equal(deepCandidate({...r,symbol:'../x'}),'MALFORMED');assert.equal(deepCandidate(null),'OTHER_KIND');
 });
 

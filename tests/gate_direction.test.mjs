@@ -25,4 +25,6 @@ test('live controls only, paper keeps signals skipped solely for the live prefer
  assert.equal(html.match(/data-gd-mode/g).length,3);
  const signals=['SHORT','LONG'].map(direction=>({at:2000,kind:'MOVE_REVERSAL',symbol:'ETHUSDT',direction,reason:'DIRECTION_PREFERENCE'}));
  assert.deepEqual(eligibleGateSignals(signals,{alsoReasons:GATE_PAPER_ACCOUNT_REASONS}),signals);
+ // The refusal of a coin about to be delisted is the real account's own as well: the paper books keep what they kept.
+ const leaving=signals.map(r=>({...r,reason:'DELISTING_SOON'}));assert.deepEqual(eligibleGateSignals(leaving),leaving);assert.ok(GATE_PAPER_ACCOUNT_REASONS.includes('DELISTING_SOON'));
 });
