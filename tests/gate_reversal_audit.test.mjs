@@ -604,3 +604,62 @@ test('per-book denominators, observerErrors counter, roundingMismatchCount (toFi
   audit.stop();
 });
 
+// --- 2026-12-31: CO's two cases on 6f768cc
+
+test('after a restart, a quote of an earlier watch is not what the first quote is compared with', async t => {
+  const S = 1000, run = async (name, quietBefore) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `p1a-${name}-`));
+    t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+    const later = T + 2 * H, first = new ReversalPaper({directory: dir});
+    first.tick({now: T - B, fx: 1500});
+    first.tick({now: T + 4 * S, fx: 1500, signals: [signal('ETHUSDT', T, {trend4h: 'up'})]});
+    for (const [sec, px] of [[10, 100], [11, 97.9], [12, 101]]) first.onQuote('ETHUSDT', quote(T + sec * S, px), T + sec * S);
+    assert.deepEqual(first.watched(), []);
+    first.tick({now: later + 4 * S, fx: 1500, signals: [signal('ETHUSDT', later, {trend4h: 'up'})]});
+    if (!quietBefore) first.onQuote('ETHUSDT', quote(later + 6 * S), later + 6 * S);
+    first.tick({now: later + 9 * S, fx: 1500});
+    first.flush();
+    await first.saved();
+    const audit = new ReversalAudit({observedFromAt: later + 9 * S, eventLoopMonitor: false}), again = new ReversalPaper({directory: dir, audit});
+    assert.equal(again.onQuote('ETHUSDT', quote(later + 40 * S), later + 40 * S), true);
+    await again.saved();
+    return audit.status().quotes;
+  };
+  // Chosen again two hours later, no quote yet, restart: nothing to compare with.
+  const none = await run('again', true);
+  assert.deepEqual([none.afterRestartGapsOver15s, none.afterRestartMaxGapMs, none.gapsOver15s], [0, 0, 0]);
+  // With a quote in the present watch the silence across the restart still counts: 6 s to 40 s.
+  const real = await run('real', false);
+  assert.deepEqual([real.afterRestartGapsOver15s, real.afterRestartMaxGapMs, real.gapsOver15s], [1, 34 * S, 0]);
+});
+
+test('the summary says which closed trade was complete, with the gaps before and during the holding apart', () => {
+  const S = 1000, run = waits => {
+    const audit = new ReversalAudit({observedFromAt: T, eventLoopMonitor: false}), paper = new ReversalPaper({audit});
+    paper.tick({now: T - B, fx: 1500});
+    waits.forEach((wait, i) => {
+      const close = T + i * 2 * B, sym = ['ETHUSDT', 'XRPUSDT'][i], px = i ? [100, 97.9, 103] : [100, 97.9, 101], at = close + (4 + wait) * S;
+      paper.tick({now: close + 4 * S, fx: 1500, signals: [signal(sym, close, {trend4h: 'up'})]});
+      px.forEach((p, k) => paper.onQuote(sym, quote(at + k * S, p), at + k * S));
+    });
+    return {s: audit.status(), books: paper.status().books};
+  };
+  const a = run([18, 14]), b = run([14, 18]);
+  // The counts alone are the same for both.
+  assert.deepEqual(a.s.denominators.byBook.recover, b.s.denominators.byBook.recover);
+  assert.deepEqual([a.s.denominators.byBook.recover.closed.complete, a.s.denominators.byBook.recover.closed.confirmedGap], [1, 1]);
+  const lines = x => x.s.recentClosed.filter(l => l.bookId === 'recover').map(l => [l.symbol, l.status, l.waitGaps, l.waitMaxMs, l.holdGaps]);
+  assert.deepEqual(lines(a), [['ETHUSDT', 'CONFIRMED_GAP', 1, 18 * S, 0], ['XRPUSDT', 'COMPLETE', 0, 14 * S, 0]]);
+  assert.deepEqual(lines(b), [['ETHUSDT', 'COMPLETE', 0, 14 * S, 0], ['XRPUSDT', 'CONFIRMED_GAP', 1, 18 * S, 0]]);
+  // Each line is one of the ledger's own trades: same coin, same signal, same money.
+  for (const x of [a, b]) for (const l of x.s.recentClosed) {
+    const own = x.books[l.bookId].recent.find(r => r.symbol === l.symbol && r.close === l.close);
+    assert.deepEqual([l.net, l.entryAt, l.exitAt, l.reason], [own.net, own.entryAt, own.exitAt, own.reason]);
+  }
+  assert.ok([...a.s.recentClosed, ...b.s.recentClosed].every(l => l.sinceRestart === false));
+  // Bounded.
+  const audit = new ReversalAudit({observedFromAt: T, eventLoopMonitor: false});
+  for (let i = 0; i < 100; i++) audit.onOrderClosed({bookId: 'grow', trade: {key: 'k' + i, symbol: 'S' + i, close: T, registered: T + S, entryAt: T + 10 * S}, reason: 'TARGET', net: i, at: T + 20 * S});
+  assert.deepEqual([audit.status().recentClosed.length, audit.status().recentClosed.at(-1).net, audit.status().recentClosed[0].sinceRestart], [60, 99, true]);
+});
+

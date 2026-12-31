@@ -21,6 +21,7 @@ export const AUDIT_DEFAULTS = Object.freeze({
   maxSymbolsReported: 50,
   maxRecentBoundaries: 10,
   maxRecentExpired: 20,
+  maxRecentClosed: 60,
   maxRecentStale: 20,
 });
 
@@ -436,6 +437,7 @@ export class ReversalAudit {
   };
   #recentExpired = [];
   #recentStale = [];
+  #recentClosed = [];
   #orderRejects = {};
   #atrLevels = {};
   #atrSources = {};
@@ -567,16 +569,12 @@ export class ReversalAudit {
   attachExistingState(state, at = this.#now()) {
     if (!state?.books) return;
     this.#seq++;
-    const ticks = state.ticks ?? {};
-    const markRestartSymbol = sym => {
-      if (!sym || this.#restartPendingSymbols.has(sym)) return;
-      const prevTick = Number.isSafeInteger(ticks[sym]) ? ticks[sym] : (Number.isSafeInteger(state.asOf) ? state.asOf : null);
-      this.#restartPendingSymbols.set(sym, prevTick);
-    };
+    const since = new Map(); // per coin: the earliest registration among what is still open
+    const watchedSince = (sym, registered) => since.set(sym, Math.min(since.get(sym) ?? Infinity, registered));
     let preInbox = 0, preOpen = 0, prePending = 0;
     for (const r of state.inbox ?? []) {
       preInbox++;
-      markRestartSymbol(r.symbol);
+      watchedSince(r.symbol, r.registered);
       this.#inboxMeta.set(r.key, {
         signalKey: r.key,
         symbol: r.symbol,
@@ -591,7 +589,7 @@ export class ReversalAudit {
     for (const [bookId, b] of Object.entries(state.books)) {
       for (const p of b.open ?? []) {
         preOpen++;
-        markRestartSymbol(p.symbol);
+        watchedSince(p.symbol, p.registered);
         this.#activeOrders.set(`${bookId}|${p.key}`, {
           bookId,
           signalKey: p.key,
@@ -609,7 +607,7 @@ export class ReversalAudit {
       for (const o of b.pending ?? []) {
         prePending++;
         const r = o.r;
-        markRestartSymbol(r.symbol);
+        watchedSince(r.symbol, r.registered);
         this.#activeOrders.set(`${bookId}|${r.key}`, {
           bookId,
           signalKey: r.key,
@@ -625,6 +623,12 @@ export class ReversalAudit {
           preAudit: true,
         });
       }
+    }
+    // The state keeps a coin's last quote after the coin is no longer watched. A quote from before the present registration
+    // belongs to an earlier watch: then the first quote after the restart has nothing to be compared with.
+    for (const [sym, registered] of since) {
+      const last = state.ticks?.[sym];
+      if (Number.isSafeInteger(last) && last >= registered) this.#restartPendingSymbols.set(sym, last);
     }
     this.#preAuditAttached = {inbox: preInbox, open: preOpen, pending: prePending};
   }
@@ -920,7 +924,7 @@ export class ReversalAudit {
     this.#release(order.r.symbol);
   }
 
-  onOrderClosed({bookId, trade, at}) {
+  onOrderClosed({bookId, trade, reason = null, net = null, at}) {
     this.#seq++;
     const key = `${bookId}|${trade.key}`;
     const tracker = this.#activeOrders.get(key) ?? null;
@@ -942,6 +946,15 @@ export class ReversalAudit {
     });
     this.#countDenom(this.#denominators.closed, comp);
     this.#countBookDenom(bookId, 'closed', comp);
+    // Which trade was complete, not only how many: the ledger's own line knows the gaps while it was held, not those before.
+    // `sinceRestart`: the trade was open or waiting when this observer started, so its gaps are only those from then on.
+    const wait = [tracker?.inboxSpan, tracker?.pendingSpan].filter(Boolean);
+    this.#keep(this.#recentClosed, {
+      bookId, symbol: trade.symbol, direction: trade.direction, close: trade.close, entryAt: trade.entryAt, exitAt: at, reason, net,
+      status: comp.status, overlapUnknown: comp.overlapUnknown ?? false, sinceRestart: tracker?.preAudit ?? true,
+      waitGaps: wait.length ? wait.reduce((n, x) => n + x.gapsOver15s, 0) : null, waitMaxMs: wait.length ? Math.max(...wait.map(x => x.maxGapMs)) : null,
+      holdGaps: closedHold?.gapsOver15s ?? null, holdMaxMs: closedHold?.maxGapMs ?? null,
+    }, this.#opts.maxRecentClosed);
     this.#release(trade.symbol);
   }
 
@@ -1019,6 +1032,7 @@ export class ReversalAudit {
       expirations: {...this.#expirations, recent: this.#recentExpired.map(x => ({...x}))},
       orderRejects: {...this.#orderRejects},
       stalePositions: this.#recentStale.map(x => ({...x})),
+      recentClosed: this.#recentClosed.map(x => ({...x})),
       observerErrors: this.#observerErrors,
       denominators: {
         closed: {...this.#denominators.closed},
