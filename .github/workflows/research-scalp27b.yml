@@ -109,7 +109,39 @@ jobs:
       - name: Signals
         run: cd research/scalp27b/deep && for p in 0 1 2 3; do node --max-old-space-size=3000 sig.mjs $DATA $DATA/o $p 4 & done; wait; ls -la $DATA/o
       - name: Study
-        run: cd research/scalp27b/deep && node --max-old-space-size=12000 judge.mjs $DATA/o
+        run: cd research/scalp27b/deep && node --max-old-space-size=12000 $(cat judge.txt) $DATA/o
+      - name: Pack the signals
+        run: gzip -1 $DATA/o/sig*.jsonl && ls -la $DATA/o
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signals
+          path: /home/runner/data/o
+          compression-level: 0
+          retention-days: 60
+  # The files later questions need, kept for longer: they would be gone after a week. Copies only.
+  keep:
+    needs: plan
+    if: contains(needs.plan.outputs.make, 'keep')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        what: ['52193760576 bars kept_bars', '52188283118 sym kept_sym', '52118318534 b1 kept_b1', '52118318534 c1 kept_c1', '52120644355 m1 kept_m1', '52120644355 c2 kept_c2', '52127801183 b2 kept_b2', '52133721522 v25 kept_v25', '52138890570 v26 kept_v26', '52189852375 q4b_22 kept_q4b_22', '52189852375 q4b_25 kept_q4b_25', '52189852375 q4b_26 kept_q4b_26', '52194817636 q1_A_full kept_q1_A_full']
+    name: keep ${{ matrix.what }}
+    steps:
+      - name: Fetch
+        id: f
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -- ${{ matrix.what }}; mkdir -p /home/runner/k && gh run download "$1" -R "$GITHUB_REPOSITORY" -n "$2" -D /home/runner/k && du -sh /home/runner/k; echo "name=$3" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.f.outputs.name }}
+          path: /home/runner/k
+          compression-level: 1
+          retention-days: 60
   bin:
     needs: [plan, bars]
     if: contains(needs.plan.outputs.make, 'bin') && !cancelled()
