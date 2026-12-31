@@ -118,6 +118,25 @@ jobs:
           path: /home/runner/data/o
           compression-level: 0
           retention-days: 60
+  # One more measure on the signals of an earlier run (sig.txt), without making them again.
+  look:
+    needs: plan
+    if: contains(needs.plan.outputs.make, 'look')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Signals
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: mkdir -p $DATA/o && gh run download $(cat research/scalp27b/deep/sig.txt) -R "$GITHUB_REPOSITORY" -n signals -D $DATA/o && gunzip $DATA/o/*.gz && ls -la $DATA/o
+      - name: Study
+        run: cd research/scalp27b/deep && node --max-old-space-size=12000 $(cat judge.txt) $DATA/o
   # The files later questions need, kept for longer: they would be gone after a week. Copies only.
   keep:
     needs: plan
