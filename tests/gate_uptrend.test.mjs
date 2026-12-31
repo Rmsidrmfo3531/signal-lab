@@ -9,6 +9,7 @@ import path from 'node:path';
 import {MIN as M,BAR as B,replay} from '../research/gate_scalp/replay.mjs';
 import {GateUptrendPaper,UP_ARMS,UP_COSTS,UP_DAY as D,UP_4H as H4,UP_HOUR as H,UP_PAPER_FILE,UP_METHOD,UP_REVIEW,UP_RULES,UP_SPAN,UP_VIEWS,upAccepts,upBook,upRows,upShare,upSignature,upStats,upTrade,upVerdict} from '../gate_uptrend.mjs';
 import {gateDeepMarket} from '../gate_deep_paper.mjs';
+import {atomicWriteStore} from '../persistence.mjs';
 import {pushReport} from '../reports_push.mjs';
 import {GateMarketData} from '../gateio_market.mjs';
 import {uptrendPaperHTML} from '../public/gate_deep_ui.js';
@@ -278,6 +279,30 @@ test('what has been said stands; should the record say something else later, tha
  w.fail.notify=true;await w.run(p,AT+6*M);await wait();const said=w.said.length;w.fail.notify=false;await w.run(p,AT+8*M);await wait();const v=p.status().review.result;
  assert.deepEqual([v.pass,v.trades,v.differs.pass,v.differs.why,v.differs.trades],[true,60,false,'NO_GAIN',60]);assert.ok(v.differs.toldAt);assert.ok(w.said.length>said);const n=w.said.length;assert.match(w.said.at(-1),/판정을 그대로 쓰지 마십시오[\s\S]*그때: 충족 · 60건[\s\S]*지금: 불합격 · 60건/);assert.doesNotMatch(w.said.at(-1),/undefined|NaN|null/);
  await w.run(w.paper(dir),AT+12*M);await wait();assert.equal(w.said.length,n);assert.match(uptrendPaperHTML(p.status()),/다시 계산하면/);
+});
+test('CO\'s cases of 2026-12-31: of two signals at once, the one that has its price keeps it when the server stops while the other one is asked for',async()=>{
+ const w=world({coins:{AAAUSDT:bars(AT,Array(600).fill(100)),BBBUSDT:bars(AT,Array(600).fill(100))}}),dir=tmp(),p=w.paper(dir);w.log.push(w.signal(),w.signal('BBBUSDT'));
+ const asked=[];let free;const depth=ask=>({ok:true,mid:100,levels:{asks:[[ask,1e6]],bids:[]}});w.market.depth=s=>{asked.push(s);return asked.length===1?Promise.resolve(depth(100.55)):new Promise(ok=>{free=()=>ok(depth(100.7))})};
+ w.now=AT+8*S;const run=p.tick();await new Promise(r=>setTimeout(r,5));assert.equal(asked.length,2);const view=x=>Object.fromEntries(x.state.orders.map(o=>[o.signal.symbol,[o.arms.up.price,o.arms.up.t,o.bookFault??null,o.decidedAt]]));
+ assert.deepEqual(view(w.paper(dir)),{[asked[0]]:[100.55,AT,null,AT+8*S],[asked[1]]:[null,AT+M,'RESTART',AT+8*S]});
+ free();await run;assert.deepEqual(view(w.paper(dir)),{[asked[0]]:[100.55,AT,null,AT+8*S],[asked[1]]:[100.7,AT,null,AT+8*S]});
+});
+test('CO\'s cases of 2026-12-31: a judgement of an earlier way of counting is worked out by the present one too, with no trade left to be followed, and said once',async()=>{
+ const wait=()=>new Promise(r=>setTimeout(r,3)),t=AT-30*8*H+M,gone={id:'gone',signalAt:t,seenAt:t,decidedAt:t,signal:sig({symbol:'GONEUSDT',close:t}),arms:{up:{t,price:100,r:{status:'UNKNOWN',was:'OPEN',reason:'UNKNOWN',exitAt:t+M,asOf:t+M,entryAt:t,addAt:null,fills:[[t,1/16]],lev:10}}}};
+ const v2=[{candles:2,judgement:2,since:AT-60*D}],known=[...v2,{...UP_METHOD,since:AT-D}];
+ // [the record, the methods noted in the file, what is found beside what was said]. The last but one: noted already, and the server stopped before it was worked out.
+ for(const [orders,methods,why] of [[[...before(.0012,60),gone],v2,'UNSURE'],[before(.0012,60),v2,null],[[...before(.0012,60),gone],known,'UNSURE'],[before(.0012,59),v2,'EARLY']]){
+  const w=world(),dir=tmp(),told={at:AT-H,pass:true,why:'ENOUGH',trades:60,netKRW:103_680,wins:60,winPct:100,finals:0,unknown:orders.length-60,toldAt:AT-H,beside:{}},early=why==='EARLY',n=why&&!early?1:0;
+  atomicWriteStore(path.join(dir,UP_PAPER_FILE),{...w.paper(tmp()).state,startedAt:AT-60*D,orders,methods,review:told});
+  // Three servers one after the other, some minutes each: what was said stands, and what is found beside it is said once.
+  for(let i=0;i<3;i++){
+   const p=w.paper(dir);await w.run(p,w.now+3*M,20*S);await wait();const v=w.paper(dir).status().review.result;
+   assert.deepEqual([v.pass,v.why,v.trades,v.differs?.why??null,Boolean(v.differs?.toldAt),v.by===UP_METHOD.judgement,w.said.length],[true,'ENOUGH',60,n?why:null,Boolean(n),!early,n]);
+  }
+  if(n)assert.match(w.said[0],/판정을 그대로 쓰지 마십시오[\s\S]*그때: 충족 · 60건[\s\S]*지금: 판정 보류/);
+  // Too early to say by the present way: held against it as soon as it can be.
+  if(early){const p=w.paper(dir),u=AT-2*H;p.state.orders.push({...before(-.2,1)[0],id:'last',arms:{up:{t:u,price:100,r:{...closed(0,-.2).r,t:u,entryAt:u,exitAt:u+H-1,addAt:null,fills:[[u,1/16]]}}}});await w.run(p,w.now+2*M,20*S);await wait();assert.deepEqual([p.state.review.why,p.state.review.differs?.why,w.said.length],['ENOUGH','NO_GAIN',1])}
+ }
 });
 test('the judgement is said once, and until it has gone out',async()=>{
  const w=world({coins:{AAAUSDT:UPWARD}}),p=w.paper(tmp()),wait=()=>new Promise(r=>setTimeout(r,5));w.log.push(w.signal());await w.run(p,AT+20*S);

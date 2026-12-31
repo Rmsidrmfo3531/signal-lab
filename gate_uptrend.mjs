@@ -312,6 +312,8 @@ export class GateUptrendPaper{
   const s=this.state,books=this.#books(),v=upVerdict(books[UP_MAIN].taken),pick=id=>{const x=books[id].stats;return {trades:x.trades,netKRW:x.netKRW,winPct:x.winPct,finals:x.finals}};
   if(!s.review){if(!v)return;s.review={at:this.now(),...v,beside:{rest:pick('rest'),now:pick('now')}}}
   else if(v&&!s.review.differs&&(v.pass!==s.review.pass||v.why!==s.review.why))s.review.differs={at:this.now(),...v};
+  // The way of counting that it was last held against. Too early to say by this one: asked again.
+  if(v)s.review.by=UP_METHOD.judgement;
   const r=s.review,d=r.differs,say=(x,text)=>{
    if(this.telling||this.now()-x.at>3*UP_DAY)return;
    this.telling=true;void Promise.resolve().then(()=>this.notify(text)).then(ok=>{if(ok===true){x.toldAt=this.now();this.#save()}}).catch(()=>{}).finally(()=>{this.telling=false});
@@ -319,7 +321,7 @@ export class GateUptrendPaper{
   if(!r.toldAt){
    const beside=[['같은 신호, 2% 아래 지정가',r.beside?.rest],['같은 신호, 지금 실계좌 규칙',r.beside?.now]].filter(([,x])=>x?.trades).map(([name,x])=>`\n${name}: ${x.trades}건 · ${man(x.netKRW)}`).join('');
    say(r,`📋 [상승장 단타 · 가상] 미리 정한 기준에 따른 결과입니다 (실제 주문 아님)\n끝난 거래 ${r.trades}건 · 승률 ${r.winPct.toFixed(0)}% · 합계 ${man(r.netKRW)} · 네 번 다 산 뒤 손절 ${r.finals}번${r.unknown?`\n결과를 확인하지 못한 거래 ${r.unknown}건은 합계에서 뺐습니다`:''}${beside}\n${r.pass===null?'판정 보류: 결과를 확인하지 못한 거래가 손실이었다면 중간에 끝났거나 뒤의 거래가 달라졌을 수 있어, 합격도 불합격도 아닙니다':r.pass?'1차 관찰 기준을 충족했습니다. 자료 누락과 급락 손실을 더 확인한 뒤 다음 단계를 판단합니다. 이것만으로 실계좌에 넣을 근거는 되지 않습니다':`불합격: ${VERDICT_WHY[r.why]??''}. 실계좌에는 넣지 않는 것이 맞습니다`}`);
-  }else if(d&&!d.toldAt)say(d,`⚠️ [상승장 단타 · 가상] 앞서 알려 드린 판정을 그대로 쓰지 마십시오 (실제 주문 아님)\n그 뒤 바뀐 가격 자료로 다시 계산하면 결과가 다릅니다\n그때: ${verdictText(r)}\n지금: ${verdictText(d)}`);
+  }else if(d&&!d.toldAt)say(d,`⚠️ [상승장 단타 · 가상] 앞서 알려 드린 판정을 그대로 쓰지 마십시오 (실제 주문 아님)\n그 뒤 바뀐 가격 자료나 고친 계산 방법으로 다시 계산하면 결과가 다릅니다\n그때: ${verdictText(r)}\n지금: ${verdictText(d)}`);
  }
  /** Every two seconds. Signals are taken as soon as the scan writes them down, whatever the candles of the open trades are doing: neither waits for the other.
   * One run of each at a time. Never throws. */
@@ -332,8 +334,9 @@ export class GateUptrendPaper{
   const {fresh,found}=this.#collect();
   // Written down before the book is asked, so that a restart in between loses none of them.
   s.orders.push(...fresh);if(found)this.#save();
-  for(const o of fresh)await this.#decide(o);
-  if(fresh.length){this.#save();this.#changed()}
+  // Each decision is written down before the next book is asked: the price a signal was given stands whatever happens to the one after it.
+  for(const o of fresh){await this.#decide(o);this.#save()}
+  if(fresh.length)this.#changed();
   return found;
  }
  async #follow(){
@@ -341,7 +344,10 @@ export class GateUptrendPaper{
   if(due&&s.orders.some(pending)){
    const sign=()=>s.orders.map(o=>ids.map(id=>o.arms[id]?.r?.status[0]??'-').join('')).join(),was=sign();
    this.looked=minute(now-LAG);await this.#look();s.lastLookAt=now;this.#review();this.#save();if(sign()!==was)this.#changed();
-  }else if(s.review&&!(s.review.differs??s.review).toldAt)this.#review();
+  }else if(s.review&&(due&&s.review.by!==UP_METHOD.judgement||!(s.review.differs??s.review).toldAt)){
+   // A judgement of an earlier way of counting is worked out by the present one too, also when no trade is left to be followed. What comes of it is saved before it is told.
+   const by=s.review.by;this.looked=minute(now-LAG);this.#review();if(s.review.by!==by)this.#save();
+  }
   // The trend of BTC now, for the page. What a signal is counted by is the scan's own reading, written down with it.
   if(s.btc?.bar!==four&&!(now-(this.btcTriedAt??0)<2*MIN)&&!(now<this.quietTill)){
    this.btcTriedAt=now;const rows=await this.market.klines('BTCUSDT','4h',302);if(!rows.some(r=>r[0]===four-UP_4H))throw Error('4H_NOT_READY');
