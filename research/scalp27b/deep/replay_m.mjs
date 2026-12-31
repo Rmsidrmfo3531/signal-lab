@@ -227,7 +227,7 @@ export function createBook(rules, options = {}) {
   const dayAt = time => {
     const k = kstDay(time);
     if (day?.k === k) return day;
-    day = {k, start: lastEquity, peak: lastEquity, net: 0, trades: 0, low: 0, locked: false, losses: new Map()};
+    day = {k, start: lastEquity, peak: lastEquity, net: 0, trades: 0, low: 0, locked: false, losses: new Map(), stops: new Set()};
     daily.set(k, day);
     return day;
   };
@@ -259,6 +259,8 @@ export function createBook(rules, options = {}) {
     k.net += profit;
     k.trades++;
     realized += profit;
+    // Neon's symStop1 (2026-12-31): after a stop the coin is left alone until the next day (KST)
+    if (r.reason === 'STOP' || r.reason === 'FINAL') k.stops.add(w.symbol);
     if (profit < 0) {
       k.losses.set(w.symbol, 1 + (k.losses.get(w.symbol) || 0));
       cooldown.set(w.symbol, r.exitAt + 120 * MIN);
@@ -298,6 +300,7 @@ export function createBook(rules, options = {}) {
     if (rules.pause && lastEquity <= y.start * (1 - rules.pause / 100)) return 'PAUSE';
     if (cooldown.get(w.symbol) > t) return 'COOLDOWN';
     if (y.losses.get(w.symbol) >= 2) return 'TWO_LOSSES';
+    if (rules.symStop && y.stops.has(w.symbol)) return 'SYM_STOP_DAY';
     if (pending.some(p => p.event.w.symbol === w.symbol)) return 'DUPLICATE';
     const held = openRisk(pending, t);
     const deep = held.some(p => p.result.addAt != null && p.result.addAt < t);
