@@ -946,6 +946,8 @@ export class GateWeakLive{
  async #enter(bar,symbol,k,notional,mark,plan){
   const s=this.state,contract=gateOf(symbol);
   if(!k||k.tradable!==true||!mark)return 'NOT_TRADABLE';
+  // The seat goes to the next weakest coin; what is already held is not touched here.
+  if(k.delistingAt)return 'DELISTING_SOON';
   if(this.held().has(symbol))return 'SCALP_HOLDS';
   // Whole contracts only: some coins also trade in fractions, which not every answer of the venue shows.
   const mult=Number(k.contractSizeBase),size=netContracts({notional,price:mark,multiplier:mult,step:1,min:Math.max(1,pos(k.minContracts)??1)});

@@ -185,6 +185,7 @@ const G={
  QUANTITY_SPLIT_BELOW_MINIMUM:['venue','나눈 수량 최소 미만',()=>'목표별로 나눈 수량이 거래소 최소 주문보다 작습니다.'],
  QUANTITY_BELOW_MINIMUM:['venue','최소 주문 미만',()=>'위험 한도로 계산한 수량이 거래소 최소 주문보다 작습니다.'],
  CONTRACT_UNAVAILABLE:['venue','거래 불가 종목',()=>'거래소에서 지금 거래할 수 없는 종목입니다.'],
+ DELISTING_SOON:['venue','상장폐지 예정',()=>'거래소가 상장폐지 시각을 알린 종목이라 새로 들어가지 않습니다.'],
  CONTRACT_GRID_INVALID:['venue','종목 단위 오류',()=>'거래소의 가격·수량 단위 정보가 없거나 이상합니다.'],
  PRICE_UNAVAILABLE:['venue','현재가 확인 실패',()=>'거래소 현재가를 받지 못했습니다.'],
  VENUE_POSITION_EXISTS:['venue','거래소에 포지션 있음',()=>'거래소 계정에 같은 코인 포지션이 이미 있어 섞이지 않게 건너뜁니다.'],

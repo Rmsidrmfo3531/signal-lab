@@ -184,6 +184,22 @@ test('a fill is held to the next 4H open, closed reduce-only at its own size, th
  await go(x,T0+BAR+300_000);near(x.r.status().closed[0].fundingUSD,.32*95*.001,1e-3);near(x.r.status().closed[0].netUSD,gross-fees-.32*95*.001,1e-3);
 });
 
+test('an announced delisting: no order is laid on that coin, the others go on',async()=>{
+ const v=venue(),x=runner(v,{extra:{AUSDT:{delistingAt:T0+8*3600_000}}});await start(x);
+ assert.deepEqual([...new Set(v.sent.map(o=>o.contract))],['B_USDT']);assert.deepEqual(x.r.status().skipped,[{symbol:'AUSDT',reason:'DELISTING_SOON'}]);
+});
+
+test('a delisting announced in the middle of a bar: nothing is laid again there, and an order that waited for its price is not sent',async()=>{
+ const held=new Set(),extra={},v=venue(),x=runner(v,{held,extra});await start(x);assert.equal(resting(v).length,6);
+ held.add('AUSDT');await go(x,T0+60_000);assert.equal(resting(v).length,0);
+ extra.AUSDT={delistingAt:T0+8*3600_000};held.clear();await go(x,T0+73_000);await go(x,T0+140_000);assert.equal(resting(v).length,0);
+ assert.equal(x.r.state.orders.filter(o=>o.symbol==='AUSDT'&&o.reason==='DELISTING_SOON').length,6);assert.equal(resting(v,'B_USDT').length,6);
+ const more={},w=venue({deviate:.05}),y=runner(w,{extra:more});await start(y);
+ const waits=c=>y.r.state.orders.filter(o=>o.st==='WAIT'&&o.contract===c).length;assert.ok(waits('A_USDT')&&waits('B_USDT'));
+ more.AUSDT={delistingAt:T0+8*3600_000};w.mark.set('A_USDT',95);w.mark.set('B_USDT',95);await go(y,T0+60_000);await go(y,T0+75_000);
+ assert.equal(resting(w).length,0);assert.ok(resting(w,'B_USDT').length>0,'the other coin goes on');
+});
+
 test('coins with another position, order, trigger or a scalp reservation are left alone; a later one pulls the orders',async()=>{
  const v=venue(),x=runner(v,{coins:['AUSDT','BUSDT','CUSDT','DUSDT','EUSDT'],held:new Set(['DUSDT'])});
  v.pos.set('A_USDT|-1',7);v.foreignOrders.push({id:'900',contract:'B_USDT',size:1,left:1,price:'50',text:'web',status:'open'});v.triggers.push({initial:{contract:'C_USDT'}});
