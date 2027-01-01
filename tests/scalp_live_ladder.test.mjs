@@ -70,10 +70,10 @@ function fakeVenue({mode='LIVE'}={}){
   }};
  return v;
 }
-function makeExec({v,env={},live=true,v8Entries=false,balance={equity:2000,available:1600},clock={t:T0},book={bid:PX-.01,ask:PX+.01},events=[],dir=null}){
+function makeExec({v,env={},live=true,v8Entries=false,balance={equity:2000,available:1600},clock={t:T0},book={bid:PX-.01,ask:PX+.01},events=[],dir=null,contract=SOL}){
  const config=live?scalpLiveExecConfig({...LIVE_ENV,...env},{v8Entries}):scalpExecConfig({SCALP_ZONE_SIGNALS:'off',SCALP_MIN_SCORE:'0',SCALP_BTC_GUARD:'off',SCALP_STOP_LOSS:'off',...env});
  const bal=typeof balance==='function'?balance:async()=>balance;
- const ex=new ScalpExecutor({config,client:v.client,contracts:async()=>new Map([['SOLUSDT',SOL]]),
+ const ex=new ScalpExecutor({config,client:v.client,contracts:async()=>new Map([['SOLUSDT',contract]]),
   tickers:async()=>[{symbol:'SOL-USDT',lastPrice:String(PX),quoteVolume:'50000000'}],
   candles:async(s,iv)=>iv==='5m'?crash():iv==='1h'?hourly(clock.t):up4h(clock.t),trendCandles:async()=>up4h(clock.t),zoneCandles:async()=>[],
   priceOf:async()=>v.st.mark||PX,markOf:async()=>v.st.mark||PX,bookOf:async()=>{const b=typeof book==='function'?book():book;return {ok:true,...b,mid:(b.bid+b.ask)/2}},
@@ -268,6 +268,19 @@ test('after the day-loss stop the final line and the 24 h close still run; a swi
   clock.t+=10000;await ex.reconcile();assert.equal(ex.isDailyStopped(),true);
   v.setMark(nextAddMark(p));clock.t+=10000;await ex.reconcile();
   assert.equal(addOrders(v).length,0);assert.equal(p.ladder.filled,1)}
+});
+
+test('an announced delisting: the real account does not enter, and nothing is sent to the venue; the same signal enters without it',async()=>{
+ const v=fakeVenue(),asked=[];for(const k of ['setMarginType','setLeverage']){const f=v.client[k];if(f)v.client[k]=(...a)=>{asked.push(k);return f(...a)}}
+ const ex=makeExec({v,contract:{...SOL,delistingAt:T0+8*3600_000}});
+ const st=await ex.scan(T0);assert.equal(st.entered,0);assert.equal(ex.store.open.length,0);assert.equal(ex.store.skips.at(-1).reason,'DELISTING_SOON');assert.equal(v.calls.length,0);assert.deepEqual(asked,[],'the account settings of the coin are left alone');
+ const w=fakeVenue();assert.equal((await makeExec({v:w}).scan(T0)).entered,1);
+});
+
+test('a delisting announced after the entry: the open ladder goes on adding as before',async()=>{
+ const clock={t:T0},contract={...SOL},v=fakeVenue(),ex=makeExec({v,clock,contract});await ex.scan(T0);const p=ex.store.open[0];
+ contract.delistingAt=T0+8*3600_000;v.setMark(nextAddMark(p));clock.t+=61000;await ex.reconcile();
+ assert.ok(addOrders(v).length>0);assert.equal(p.ladder.filled,2);
 });
 
 test('entry: the testnet ladder through the same code (40 % ceiling, LIVE capShare 80 % = 32 % A-base, 2·2·4·6), and the venue stop at -85 % ROE',async()=>{

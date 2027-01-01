@@ -33,6 +33,9 @@ test('Gate.io contract: sizes are in contracts and the minimum is converted to b
  assert.equal(c.minQuantityBase,'0.0001');assert.equal(c.tickSize,'0.1');assert.equal(c.tradable,true);
  assert.equal(normalizeGateContract(gate({order_size_min:3,quanto_multiplier:'0.01'})).minQuantityBase,'0.03');
  assert.deepEqual(normalizeGateContract(gate({in_delisting:true})).reasons,['VENUE_DELISTING']);
+ // An announced delisting: a flag of its own, so that closing and manual orders are not refused with it.
+ const soon=normalizeGateContract(gate({in_delisting:false,delisting_time:1798788600}));assert.equal(soon.delistingAt,1798788600000);assert.equal(soon.tradable,true);assert.deepEqual(soon.reasons,[]);
+ for(const x of [{},{delisting_time:0},{delisting_time:'0'},{delisting_time:null}])assert.equal(normalizeGateContract(gate(x)).delistingAt,null);
  assert.deepEqual(normalizeGateContract(gate({status:'suspend'})).reasons,['VENUE_STATUS_INACTIVE']);
  assert.deepEqual(normalizeGateContract(gate({type:'inverse'})).reasons,['VENUE_CONTRACT_NOT_LINEAR']);
  assert.ok(normalizeGateContract(gate({quanto_multiplier:'0'})).reasons.includes('VENUE_PRECISION_INVALID'));

@@ -13,7 +13,7 @@ const name=s=>esc(String(s??'').replace(/USDT$/,''));
 
 export const WEAK_BADGE='<span class="vp-badge weak" title="매일 한 번, 평균선 아래로 많이 처진 알트 10개를 숏 잡음 (단타와 별개)">처진 알트 숏</span>';
 export const WEAK_REASON={RANK:'순위 밖 · 매일 점검 정리',STOP:'손절 (+20%)',REST:'BTC 급등 · 쉬기',HEDGE:'숏 금액에 맞춤',LOSS_LIMIT:'손실 한도 정리',FLATTEN:'직접 전부 정리',BY_HAND:'Gate에서 직접 청산',NO_STOP:'손절 주문 실패 정리',NO_HEDGE:'BTC 짝 없음 정리',LATE:'뒤늦은 체결 정리',ALONE:'숏이 모두 끝남',NO_BTC:'BTC 롱 빼기'};
-const SKIP={OTHER_POSITION:'다른 포지션 있음',OTHER_ORDER:'다른 주문 있음',SCALP_HOLDS:'단타 보유 중',MARGIN:'증거금 부족',MIN_ORDER:'최소 주문금액이 더 큼',NOT_TRADABLE:'거래 불가',COOLING:'손절 뒤 하루 쉼',NOT_FILLED:'체결 안 됨',NO_STOP:'손절 주문 실패'};
+const SKIP={OTHER_POSITION:'다른 포지션 있음',OTHER_ORDER:'다른 주문 있음',SCALP_HOLDS:'단타 보유 중',MARGIN:'증거금 부족',MIN_ORDER:'최소 주문금액이 더 큼',NOT_TRADABLE:'거래 불가',DELISTING_SOON:'상장폐지 예정',COOLING:'손절 뒤 하루 쉼',NOT_FILLED:'체결 안 됨',NO_STOP:'손절 주문 실패'};
 const ERROR={WEAK_CANDLES_INCOMPLETE:'4시간봉을 다 읽지 못해 다시 시도합니다',WEAK_ORDER_UNCONFIRMED:'주문 결과를 확인하는 중입니다',WEAK_STILL_CLOSING:'정리하는 중입니다',NETWORK_UNREACHABLE:'Gate 연결이 늦습니다',SAVE_FAILED:'기록 파일을 저장하지 못했습니다',WEAK_MARGIN_MODE:'다른 포지션 때문에 교차 마진으로 바꿀 수 없습니다',WEAK_BTC_TAKEN:'직접 잡은 BTC 롱이 있어 멈췄습니다',WEAK_BTC_READ:'BTC 롱 수량을 다시 확인하는 중입니다',UPDATE_IN_PROGRESS:'업데이트가 끝난 뒤 이어서 합니다'};
 const SCALE_KO={.25:'1/4 크기',.5:'1/2 크기',1:'1배 크기'};
 /** Largest fall of the study from a peak, in % of the account, at size 1, shorts only with the look at 09:00 KST (2021 to 2026-11,

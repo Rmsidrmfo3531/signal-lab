@@ -100,7 +100,7 @@ function venue({mode='dual',coins=120}={}){
 function runner(v,{dir=null,clock={now:T0-60_000},held=new Set(),said=[],drainOnly=false,available=()=>true,btc=true}={}){
  v.clock=clock;
  const names=[...v.drop.keys()].map(x=>x+'USDT').concat('BTCUSDT');
- const contracts=new Map(names.map(s=>[s,{symbol:s,tradable:!v.dead?.has(s),tradfi:v.stock?.has(s)??false,contractSizeBase:s==='BTCUSDT'?'0.0001':'0.01',contractStep:v.fraction?.has(s)?'0.1':'1',minContracts:v.fraction?.has(s)?.1:1,tickSize:s==='BTCUSDT'?'0.1':'0.01',raw:{leverage_max:v.levMax?.[s]??'50'}}]));
+ const contracts=new Map(names.map(s=>[s,{symbol:s,tradable:!v.dead?.has(s),delistingAt:v.leaving?.get(s)??null,tradfi:v.stock?.has(s)??false,contractSizeBase:s==='BTCUSDT'?'0.0001':'0.01',contractStep:v.fraction?.has(s)?'0.1':'1',minContracts:v.fraction?.has(s)?.1:1,tickSize:s==='BTCUSDT'?'0.1':'0.01',raw:{leverage_max:v.levMax?.[s]??'50'}}]));
  const r=new GateWeakLive({directory:dir,trade:v.trade,btc,contracts:async()=>contracts,held:()=>held,notify:t=>said.push(t),now:()=>clock.now,sleep:async ms=>{clock.now+=ms;v.onSleep?.()},drainOnly,available,income:async(a,b)=>v.income.filter(x=>x.time>=a&&x.time<=b),funding:async s=>v.rates?.[s]??[],
   tickers:async()=>names.map(s=>{const c=s.replace(/USDT$/,'_USDT');return {contract:c,mark_price:String(v.markOf(c)),volume_24h_quote:s==='BTCUSDT'?'9e9':String(6e6)}}),
   klines:async(s,n)=>{v.reads=(v.reads??0)+1;if(v.dark?.has(s))throw Error('down');const bar=Math.floor(clock.now/BAR)*BAR;return s==='BTCUSDT'?(v.btc??btcRows)(bar):sliding(bar,v.drop.get(s.replace('USDT','')),2e6-Number(s.slice(1,4))*1e3)}});
@@ -162,6 +162,16 @@ test('a coin the venue refuses to close does not hold the others back; it is fin
  await go(x,T0+DAY+L);assert.ok(shorts(v).includes(C(98)));assert.ok(!shorts(v).includes(C(97)));assert.equal(shorts(v).length,10);assert.equal(x.r.state.check,T0+DAY);
  for(let i=0;i<40;i++)await go(x,x.clock.now+9000);assert.equal(x.said.filter(t=>t.includes('정리가 끝나지')).length,1);
  v.fail=null;await wait(x,8);assert.ok(!shorts(v).includes(C(98)));assert.equal(x.r.status().closed[0].reason,'RANK');assert.equal(stops(v).length,9);
+});
+
+test('an announced delisting: no new short there, the seat goes to the next weakest; one it holds already keeps its stop and is closed as ever',async()=>{
+ const v=venue();v.leaving=new Map([[C(98)+'USDT',T0+7.5*3600_000]]);const x=runner(v);await start(x);
+ assert.deepEqual(shorts(v),[C(88),...top10.filter(c=>c!==C(98))]);assert.ok(!opens(v).some(o=>o.contract===C(98)+'_USDT'));assert.ok(!v.log.some(t=>t.startsWith('lev '+C(98)+'_USDT')));
+ assert.deepEqual(x.r.status().look.skipped,[{symbol:C(98)+'USDT',reason:'DELISTING_SOON'}]);
+ const w=venue(),y=runner(w);await start(y);assert.ok(shorts(w).includes(C(97))&&shorts(w).includes(C(96)));
+ w.leaving=new Map([[C(97)+'USDT',T0+3*DAY],[C(96)+'USDT',T0+3*DAY]]);const z=runner(w,{clock:y.clock});z.r.state=y.r.state;w.drop.set(C(97),0);
+ assert.equal(await go(z,T0+DAY+L),true,z.r.lastError);
+ assert.ok(!shorts(w).includes(C(97)),'past rank 20: bought back');assert.ok(shorts(w).includes(C(96)),'still weak: held');assert.ok(stops(w).some(t=>t.initial.contract===C(96)+'_USDT'));
 });
 
 test('a stop that went off is booked at its fill, BTC follows at the next 4H open, the coin stays out for a day',async()=>{

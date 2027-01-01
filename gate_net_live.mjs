@@ -339,6 +339,7 @@ export class GateNetLive{
    s.round.symbols.push(c.symbol);
    const k=contracts.get(c.symbol),gate=gateOf(c.symbol);
    if(!k||k.tradable!==true||!pos(k.contractSizeBase)||!pos(k.tickSize)){skip(c.symbol,'NOT_TRADABLE');continue}
+   if(k.delistingAt){skip(c.symbol,'DELISTING_SOON');continue}
    if(unsettled.has(gate)){skip(c.symbol,'UNSETTLED');continue}
    if(others.has(gate)){skip(c.symbol,'OTHER_POSITION');continue}
    const mult=Number(k.contractSizeBase),list=[];
@@ -402,6 +403,10 @@ export class GateNetLive{
  /** Sends planned orders in portions. What has filled is counted before each of them (not before the first of a bar), so a crash
   * does not fill what is still being laid. A count that fails sends nothing: the rest waits, and #watch comes back to it. */
  async #lay(bar,list,first=false){
+  // Every new order comes through here, also one laid again or one that waited for its price: the delisting may have been announced since the bar began.
+  let contracts;try{contracts=await this.contracts()}catch(e){for(const o of list){o.st='WAIT';o.later=true}throw e}
+  for(const o of list)if(contracts.get(o.symbol)?.delistingAt){o.st='DONE';o.reason='DELISTING_SOON'}
+  list=list.filter(o=>o.st!=='DONE');
   for(let i=0;i<list.length;i+=PORTION){
    if(i||!first){
     let bad=null;try{await this.#cap(bar)}catch(e){bad=e}

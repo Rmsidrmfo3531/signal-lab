@@ -84,7 +84,10 @@ export function normalizeGateContract(raw){
   contractStep:decimalStep?minContracts:'1',decimalStepFallback:minFallback,
   quantityStep:positive(num(multiplier))?(()=>{try{return decimalStep?multiplyDecimal(minContracts,multiplier):multiplier}catch{return null}})():null,
   contractSizeBase:positive(num(multiplier))?multiplier:null,minContracts:positive(num(minContracts))?num(minContracts):null,minQuantityBase,
-  minNotionalUSDT:null,markPrice:positive(num(raw.mark_price))?num(raw.mark_price):null,...gateContractClass(raw),tradable:reasons.length===0,reasons};
+  minNotionalUSDT:null,markPrice:positive(num(raw.mark_price))?num(raw.mark_price):null,...gateContractClass(raw),
+  // Gate names the hour days ahead while status stays 'trading' and in_delisting false (seven coins on 2027-01-01). Kept apart from
+  // `tradable`: only a NEW position of the real account is refused (DELISTING_SOON); closing and manual orders go on.
+  delistingAt:positive(num(raw.delisting_time))?num(raw.delisting_time)*1000:null,tradable:reasons.length===0,reasons};
 }
 
 const level=(price,size)=>{const p=num(price),s=num(size);return positive(p)&&Number.isFinite(s)&&s>=0?[p,s]:null};
