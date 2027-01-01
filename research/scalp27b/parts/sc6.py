@@ -15,6 +15,8 @@
 #             was too kind"; else "not known". Without ticks for more than 5 % of the trades nothing is judged.
 #   Shown, not judged: weighted by the money in the trade, the two groups apart, years, size ranks, what is left of the result at 1 / 4 / 12.5 s.
 # All of this data was seen before. Public data only, no keys, no orders.
+#   Second run (18:30 KST): the first (53115593006) read no trades for most of 2022, 21 % missing, so it judged nothing. The files before December 2022 put a
+#   space before each number and the reader dropped them. Only the reader is changed; its other numbers had been seen by then. Nov 2026 has no trade files.
 import os,sys;os.environ.setdefault('POLARS_MAX_THREADS','1');sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 import glob,io,time,requests,numpy as np,pandas as pd,sc3
 from concurrent.futures import ProcessPoolExecutor,as_completed
@@ -30,7 +32,7 @@ def grab(a):
             r=_s.get(f'{G}futures_usdt/trades/{m}/{s}-{m}.csv.gz',timeout=90)
             if r.status_code in(403,404):return a,None,0
             if r.status_code!=200:raise RuntimeError(r.status_code)
-            x=pl.read_csv(r.content,has_header=False,infer_schema=False,truncate_ragged_lines=True).select([pl.nth(i).cast(pl.Float64,strict=False) for i in range(4)]).to_numpy();o=[]
+            x=pl.read_csv(r.content,has_header=False,infer_schema=False,truncate_ragged_lines=True).select([pl.nth(i).str.strip_chars().cast(pl.Float64,strict=False) for i in range(4)]).to_numpy();o=[]
             x=x[np.isfinite(x[:,[0,2,3]]).all(1)&(x[:,2]>0)];x=x[np.lexsort((x[:,1],x[:,0]))]
             for t in ts:i,j=np.searchsorted(x[:,0],(t,t+300));o.append(x[i:j][:,[0,2,3]]-np.array([t,0,0]))
             return a,o,len(r.content)
