@@ -9,6 +9,7 @@ import path from 'node:path';
 import {MIN as M,BAR as B,replay} from '../research/gate_scalp/replay.mjs';
 import {GateUptrendPaper,UP_ARMS,UP_COSTS,UP_DAY as D,UP_4H as H4,UP_HOUR as H,UP_PAPER_FILE,UP_METHOD,UP_REVIEW,UP_RULES,UP_SPAN,UP_VIEWS,upAccepts,upBook,upRows,upShare,upSignature,upStats,upTrade,upVerdict} from '../gate_uptrend.mjs';
 import {gateDeepMarket} from '../gate_deep_paper.mjs';
+import {atomicWriteStore} from '../persistence.mjs';
 import {pushReport} from '../reports_push.mjs';
 import {GateMarketData} from '../gateio_market.mjs';
 import {uptrendPaperHTML} from '../public/gate_deep_ui.js';
@@ -114,10 +115,11 @@ test('the judgement does not hang on the order within a minute, nor on a trade t
  // A trade of before that has not been worked out up to then: nothing is said yet. When it has been, it counts, or is still open.
  const open=(asOf,status='OPEN')=>one('z',{status,exitAt:null,reason:null,net:-.3,asOf});for(const s of ['OPEN','WAIT'])for(const t of [undefined,at-H,at])assert.equal(upVerdict([...many(59),one('a',{net:.001}),open(t,s)]),null);
  assert.equal(upVerdict([...many(59),one('a',{net:.001}),open(at+M)]).pass,true);assert.equal(upVerdict([...many(60),open(undefined)]).pass,true,'decided after the judgement');
- // One that never could be: in no sum, not among the 60, and no pass that it could have turned round.
+ // One that never could be: in no sum, not among the 60, and with one there is neither a pass nor a fail at the last count, however much the others made. What the known ones alone have ended has ended.
  const gone=(i,share=16)=>({...closed(i,-.6),id:'u'+i,share,r:{...closed(i,-.6).r,status:'UNKNOWN',reason:'UNKNOWN'}});assert.equal(upVerdict([...many(59),gone(5)]),null);
- let v=upVerdict([...many(60,.005),gone(5)]);assert.deepEqual([v.pass,v.why,v.trades,v.unknown],[null,'UNSURE',60,1],'60 small gains do not outweigh it, and that is said');v=upVerdict([...many(60,.02),gone(5)]);assert.deepEqual([v.pass,v.unknown,v.finals],[true,1,0]);assert.ok(v.netKRW>1_440_000);
- v=upVerdict([...many(400,.02),gone(5),gone(6,.001)]);assert.deepEqual([v.pass,v.why,v.trades],[null,'UNSURE',60],'nor any gain two of them');assert.equal(upVerdict([...many(400,.02),gone(5),closed(2,-.6,'FINAL')]).pass,null);assert.equal(upVerdict([...many(60,-.0001),gone(5)]).why,'NO_GAIN');assert.equal(upVerdict([...many(20),gone(5),closed(30,-.6,'FINAL'),closed(31,-.6,'FINAL')]).why,'FINALS');
+ for(const net of [.005,.02,-.0001]){const v=upVerdict([...many(400,net),gone(5,.001)]);assert.deepEqual([v.pass,v.why,v.trades,v.unknown],[null,'UNSURE',60,1],String(net))}
+ assert.equal(upVerdict([...many(400,.02),gone(5),closed(2,-.6,'FINAL')]).pass,null);assert.equal(upVerdict([...many(20),gone(5),closed(30,-.6,'FINAL'),closed(31,-.6,'FINAL')]).why,'FINALS');assert.equal(upVerdict([...many(20),gone(5),closed(30,-.75,'STOP')]).why,'LOSS');assert.equal(upVerdict([...many(400,.005),gone(70)]).pass,true,'decided after the judgement');
+ for(const [asOf,pass] of [[AT+62*H,true],[AT+58*H,null],[undefined,null]]){const o=gone(5,.001);o.r.asOf=asOf;assert.equal(upVerdict([...many(400,.005),o]).pass,pass,'seen open until after the last count, or not')}
  assert.deepEqual([upStats([...many(3),gone(5)]).trades,upStats([...many(3),gone(5)]).unknown],[3,1]);
 });
 
@@ -224,8 +226,83 @@ test('the same orders with other money in them, and since when which method hold
  assert.deepEqual(s.methods,[{...UP_METHOD,since:p.state.startedAt}]);assert.match(uptrendPaperHTML(s),/2% 아래 지정가, 금액 고정/);
  // The ledger that runs since 2026-12-29 has no such list: its first part was made with the first methods. Its record goes on.
  const file=path.join(dir,UP_PAPER_FILE),old=JSON.parse(fs.readFileSync(file,'utf8'));delete old.methods;old.startedAt=AT-H;const lost=(id,r)=>({...structuredClone(old.orders[0]),id,arms:{up:{t:AT,price:100,r}}});old.orders.push(lost('l1',{status:'CLOSED',reason:'LOST',exitAt:AT+M,net:.01}),lost('l2',{status:'EXPIRED',unread:true,exitAt:AT}));fs.writeFileSync(file,JSON.stringify(old));const q=w.paper(dir);
- assert.deepEqual(q.state.orders.slice(1).map(o=>o.arms.up.r.status),['UNKNOWN','UNKNOWN']);q.state.orders.length=1;assert.deepEqual(q.status().methods,[{candles:1,judgement:1,since:AT-H},{...UP_METHOD,since:w.now}]);assert.equal(q.state.orders.length,1);
+ assert.deepEqual(q.state.orders.slice(1).map(o=>o.arms.up.r.status),['WAIT','WAIT'],'looked for again');await q.tick();assert.deepEqual(q.state.orders.slice(1).map(o=>[o.arms.up.r.status,o.arms.up.r.asOf]),[['OPEN',AT+4*M],['OPEN',AT+4*M]]);q.state.orders.length=1;assert.deepEqual(q.status().methods,[{candles:1,judgement:1,since:AT-H},{...UP_METHOD,since:w.now}]);assert.equal(q.state.orders.length,1);
  await q.tick();assert.equal(w.paper(dir).status().methods.length,2);
+});
+/** Fifty-nine closed trades of before, each with the same small gain. */
+const before=(net=.0012,n=59)=>Array.from({length:n},(_,i)=>{const t=AT-(n+1-i)*8*H;return {id:'d'+i,signalAt:t,seenAt:t,decidedAt:t,signal:sig({symbol:'T'+i+'USDT',close:t}),arms:{up:{t,price:100,r:{...closed(0,net).r,t,entryAt:t,exitAt:t+H-1,addAt:null,fills:[[t,1/16]]}}}}});
+test('CO\'s cases of 2026-12-30: a minute counts as looked at once its candle is in, not when the book has given a price',async()=>{
+ const none=upTrade(up,{signal:sig(),t:AT,price:100,rows:[]});assert.deepEqual([none.status,none.asOf],['OPEN',AT]);assert.equal(upTrade(up,{signal:sig(),t:AT,price:100,rows:bars(AT,[100])}).asOf,AT+M);
+ // P10: two trades begin together, one ends with a gain in its first minute, of the other no candle has come in yet. It ended with a loss in that same minute.
+ for(const book of [true,false])for(const late of [true,false]){
+  // Without a book the first part is bought a minute later.
+  const lead=book?[]:[100],win=bars(AT,[...lead,[100,103,100,103],...Array(400).fill(103)]),stop=bars(AT,[...lead,[100,100,80,80],...Array(400).fill(80)]);
+  const w=world({coins:{AAAUSDT:win,BBBUSDT:stop}}),dir=tmp(),p=w.paper(dir),wait=()=>new Promise(r=>setTimeout(r,2));if(!book)w.fail.depth='HTTP_500';w.log.push(w.signal(),w.signal('BBBUSDT'));p.state.orders.push(...before());
+  const held=(s,i,l,to)=>i==='4h'||s==='BBBUSDT'?[]:win.filter(r=>r[0]<=Math.min(w.now,to)).map(r=>[...r,1,r[0]+M-1,1]);if(late)w.answer=held;
+  await w.run(p,AT+(book?1:2)*M+20*S);await wait();if(late){assert.equal(p.state.review,null);assert.equal(w.said.length,0);assert.equal(p.status().arms.up.stats.trades,60)}
+  w.answer=null;await w.run(p,AT+5*M);await wait();const v=w.paper(dir).status().review.result;assert.deepEqual([v.pass,v.why,v.trades,w.said.length],[false,'NO_GAIN',61,1],`${book} ${late}`);assert.equal(v.differs,undefined);
+ }
+});
+test('CO\'s cases of 2026-12-30: the day\'s loss is looked at once a minute, whoever of those that ended in it is asked first',()=>{
+ const o=(id,t,net,exitAt)=>({id,signal:sig({symbol:id}),r:{status:'CLOSED',t,entryAt:t,exitAt,net,addAt:null,fills:[[t,1/16]]}}),won=(krw,share)=>krw/(share*UP_RULES.krw/100);
+ for(const [first,second] of [[-920_000,120_000],[120_000,-920_000]]){
+  const two=[o('A',AT,0,AT+5*M-1),o('B',AT,0,AT+5*M-1)],share=[...upBook(two,up).values()].map(x=>x.share);two[0].r.net=won(first,share[0]);two[1].r.net=won(second,share[1]);
+  assert.equal(upBook([...two,o('C',AT+6*M,0,AT+9*M)],up).get('C').why,null);
+  // Each coin has its own loss all the same. A minute apart they are two, and the first one ends the day.
+  assert.equal(upBook([...two,o(first<0?'A':'B',AT+6*M,0,AT+9*M)],up).get(first<0?'A':'B').why,'LOSS_COOLDOWN');
+ }
+ const a=o('A',AT,-.65,AT+5*M-1),b=o('B',AT,.08,AT+6*M-1);assert.equal(upBook([a,b,o('C',AT+7*M,0,AT+9*M)],up).get('C').why,'DAY_STOP');
+});
+test('CO\'s cases of 2026-12-30: a signal that is waiting for the book when the server stops is not lost',async()=>{
+ const w=world({coins:{AAAUSDT:UPWARD}}),dir=tmp(),p=w.paper(dir);w.log.push(w.signal());let free;w.market.depth=()=>new Promise(ok=>{free=()=>ok({ok:true,mid:100,levels:{asks:[[100.1,1e6]],bids:[]}})});
+ w.now=AT+8*S;const run=p.tick();await new Promise(r=>setTimeout(r,2));assert.equal(p.status().entry.signals,1);assert.doesNotMatch(uptrendPaperHTML(p.status()),/undefined|NaN/);
+ const q=w.paper(dir),x=q.state.orders[0];assert.deepEqual([q.state.orders.length,x.bookFault,x.arms.up.price,x.arms.up.t,x.decidedAt],[1,'RESTART',null,AT+M,AT+8*S]);w.now=AT+5*M;await q.tick();near(q.status().arms.up.closed[0].entryPx,100.2*(1+UP_COSTS.entry/1e4),1e-9);
+ free();await run;assert.deepEqual([p.state.orders.length,p.state.orders[0].arms.up.price],[1,100.1],'the one that was not stopped has it once, at the price of the book');
+});
+test('CO\'s cases of 2026-12-30: a shorter answer ends nothing, a trade is over with the venue\'s own funding, and too many requests stop all reading for a minute',async()=>{
+ const flat=bars(AT,Array(600).fill([100,100.2,99.8,100])),make=()=>{const w=world({coins:{AAAUSDT:flat,BBBUSDT:flat}}),dir=tmp();w.log.push(w.signal());return {w,dir,p:w.paper(dir)}},one=p=>p.state.orders[0].arms.up.r;
+ const a=make();await a.w.run(a.p,AT+26*M);const seen=one(a.p).asOf;a.w.answer=(s,i)=>i==='4h'?[]:UPWARD.slice(0,4).map(r=>[...r,1,r[0]+M-1,1]);await a.w.run(a.p,AT+28*M);assert.deepEqual([one(a.p).status,one(a.p).asOf,a.p.state.orders[0].fault],['OPEN',seen,'CANDLES_MISSING']);
+ // The same end from an answer that reaches as far: the venue has corrected its candles, and it is noted.
+ a.w.answer=(s,i)=>i==='4h'?[]:UPWARD.filter(r=>r[0]<=a.w.now).map(r=>[...r,1,r[0]+M-1,1]);await a.w.run(a.p,AT+30*M);assert.deepEqual([one(a.p).status,one(a.p).reason,one(a.p).revised],['CLOSED','TARGET',true]);
+ const b=make();b.w.rate=.01;b.w.fail.funding='HTTP_500';await b.w.run(b.p,AT+6*H+5*M,30*S);assert.deepEqual([one(b.p).status,b.p.state.orders[0].fault,b.p.status().arms.up.stats.trades],['OPEN','FUNDING_MISSING',0]);delete b.w.fail.funding;await b.w.run(b.p,AT+6*H+20*M,30*S);assert.deepEqual([one(b.p).status,one(b.p).fundingGuess,b.p.state.orders[0].fault],['CLOSED',undefined,undefined]);near(one(b.p).funding,.01*10/16,1e-9);
+ const c=make();c.w.fail.funding='HTTP_500';await c.w.run(c.p,AT+10*M);c.w.now=AT+6*D+20*M;await c.p.tick();assert.deepEqual([one(c.p).status,one(c.p).reason,one(c.p).fundingGuess],['CLOSED','TIME',true],'not to be had any more: the study\'s assumption, and it says so');
+ for(const what of ['funding','AAAUSDT']){
+  const d=make();d.w.log.push(d.w.signal('BBBUSDT'));await d.w.run(d.p,AT+10*M);d.w.fail[what]='HTTP_429';d.w.now=AT+6*H+5*M;const n=d.w.asked.length;d.p.state.btc=null;d.p.btcTriedAt=0;await d.p.tick();assert.deepEqual(d.w.asked.slice(n),['1m AAAUSDT'],what);
+  delete d.w.fail[what];d.w.now+=M+S;await d.p.tick();assert.ok(d.w.asked.slice(n).includes('4h BTCUSDT'));assert.deepEqual(d.p.state.orders.map(o=>o.arms.up.r.status),['CLOSED','CLOSED']);
+ }
+});
+test('what has been said stands; should the record say something else later, that is said too, once',async()=>{
+ const win=bars(AT,[100,[100,103,100,103],...Array(500).fill(103)]),w=world({coins:{AAAUSDT:win,CCCUSDT:bars(AT,Array(500).fill([100,100.2,99.8,100]))}}),dir=tmp(),p=w.paper(dir),wait=()=>new Promise(r=>setTimeout(r,2));
+ w.log.push(w.signal(),w.signal('CCCUSDT'));p.state.orders.push(...before());await w.run(p,AT+4*M);await wait();assert.deepEqual([p.state.review.pass,p.state.review.trades,w.said.length],[true,60,1]);
+ // The venue corrects a candle of before: the trade that was open then had ended with a loss.
+ const cut=bars(AT,[[100,100,80,80],...Array(500).fill(80)]);w.answer=(s,i,l,to)=>i==='4h'?[]:(s==='AAAUSDT'?win:cut).filter(r=>r[0]<=w.now).map(r=>[...r,1,r[0]+M-1,1]);
+ w.fail.notify=true;await w.run(p,AT+6*M);await wait();const said=w.said.length;w.fail.notify=false;await w.run(p,AT+8*M);await wait();const v=p.status().review.result;
+ assert.deepEqual([v.pass,v.trades,v.differs.pass,v.differs.why,v.differs.trades],[true,60,false,'NO_GAIN',60]);assert.ok(v.differs.toldAt);assert.ok(w.said.length>said);const n=w.said.length;assert.match(w.said.at(-1),/판정을 그대로 쓰지 마십시오[\s\S]*그때: 충족 · 60건[\s\S]*지금: 불합격 · 60건/);assert.doesNotMatch(w.said.at(-1),/undefined|NaN|null/);
+ await w.run(w.paper(dir),AT+12*M);await wait();assert.equal(w.said.length,n);assert.match(uptrendPaperHTML(p.status()),/다시 계산하면/);
+});
+test('CO\'s cases of 2026-12-31: of two signals at once, the one that has its price keeps it when the server stops while the other one is asked for',async()=>{
+ const w=world({coins:{AAAUSDT:bars(AT,Array(600).fill(100)),BBBUSDT:bars(AT,Array(600).fill(100))}}),dir=tmp(),p=w.paper(dir);w.log.push(w.signal(),w.signal('BBBUSDT'));
+ const asked=[];let free;const depth=ask=>({ok:true,mid:100,levels:{asks:[[ask,1e6]],bids:[]}});w.market.depth=s=>{asked.push(s);return asked.length===1?Promise.resolve(depth(100.55)):new Promise(ok=>{free=()=>ok(depth(100.7))})};
+ w.now=AT+8*S;const run=p.tick();await new Promise(r=>setTimeout(r,5));assert.equal(asked.length,2);const view=x=>Object.fromEntries(x.state.orders.map(o=>[o.signal.symbol,[o.arms.up.price,o.arms.up.t,o.bookFault??null,o.decidedAt]]));
+ assert.deepEqual(view(w.paper(dir)),{[asked[0]]:[100.55,AT,null,AT+8*S],[asked[1]]:[null,AT+M,'RESTART',AT+8*S]});
+ free();await run;assert.deepEqual(view(w.paper(dir)),{[asked[0]]:[100.55,AT,null,AT+8*S],[asked[1]]:[100.7,AT,null,AT+8*S]});
+});
+test('CO\'s cases of 2026-12-31: a judgement of an earlier way of counting is worked out by the present one too, with no trade left to be followed, and said once',async()=>{
+ const wait=()=>new Promise(r=>setTimeout(r,3)),t=AT-30*8*H+M,gone={id:'gone',signalAt:t,seenAt:t,decidedAt:t,signal:sig({symbol:'GONEUSDT',close:t}),arms:{up:{t,price:100,r:{status:'UNKNOWN',was:'OPEN',reason:'UNKNOWN',exitAt:t+M,asOf:t+M,entryAt:t,addAt:null,fills:[[t,1/16]],lev:10}}}};
+ const v2=[{candles:2,judgement:2,since:AT-60*D}],known=[...v2,{...UP_METHOD,since:AT-D}];
+ // [the record, the methods noted in the file, what is found beside what was said]. The last but one: noted already, and the server stopped before it was worked out.
+ for(const [orders,methods,why] of [[[...before(.0012,60),gone],v2,'UNSURE'],[before(.0012,60),v2,null],[[...before(.0012,60),gone],known,'UNSURE'],[before(.0012,59),v2,'EARLY']]){
+  const w=world(),dir=tmp(),told={at:AT-H,pass:true,why:'ENOUGH',trades:60,netKRW:103_680,wins:60,winPct:100,finals:0,unknown:orders.length-60,toldAt:AT-H,beside:{}},early=why==='EARLY',n=why&&!early?1:0;
+  atomicWriteStore(path.join(dir,UP_PAPER_FILE),{...w.paper(tmp()).state,startedAt:AT-60*D,orders,methods,review:told});
+  // Three servers one after the other, some minutes each: what was said stands, and what is found beside it is said once.
+  for(let i=0;i<3;i++){
+   const p=w.paper(dir);await w.run(p,w.now+3*M,20*S);await wait();const v=w.paper(dir).status().review.result;
+   assert.deepEqual([v.pass,v.why,v.trades,v.differs?.why??null,Boolean(v.differs?.toldAt),v.by===UP_METHOD.judgement,w.said.length],[true,'ENOUGH',60,n?why:null,Boolean(n),!early,n]);
+  }
+  if(n)assert.match(w.said[0],/판정을 그대로 쓰지 마십시오[\s\S]*그때: 충족 · 60건[\s\S]*지금: 판정 보류/);
+  // Too early to say by the present way: held against it as soon as it can be.
+  if(early){const p=w.paper(dir),u=AT-2*H;p.state.orders.push({...before(-.2,1)[0],id:'last',arms:{up:{t:u,price:100,r:{...closed(0,-.2).r,t:u,entryAt:u,exitAt:u+H-1,addAt:null,fills:[[u,1/16]]}}}});await w.run(p,w.now+2*M,20*S);await wait();assert.deepEqual([p.state.review.why,p.state.review.differs?.why,w.said.length],['ENOUGH','NO_GAIN',1])}
+ }
 });
 test('the judgement is said once, and until it has gone out',async()=>{
  const w=world({coins:{AAAUSDT:UPWARD}}),p=w.paper(tmp()),wait=()=>new Promise(r=>setTimeout(r,5));w.log.push(w.signal());await w.run(p,AT+20*S);
