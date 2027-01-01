@@ -101,7 +101,18 @@ function observe(b,p,net) {
   }
 }
 
-function settle(s, b, id, p, reason, t) {
+const note = (audit, fn) => { if (!audit) return; try { fn(audit); } catch { try { audit.onObserverError?.(); } catch {} } };
+
+/** What only the observer compares with. A read that fails costs that one
+ * observation; it must never reach the ledger's own error handling. */
+function observed(input, symbol, close) {
+  const got = {cacheDiag: null, hourlyRows: null, readFailed: 0};
+  try { got.cacheDiag = input.inspectClosed?.(symbol, '5m', close) ?? null; } catch { got.readFailed++; }
+  try { got.hourlyRows = input.hourlyRows?.(symbol, close) ?? null; } catch { got.readFailed++; }
+  return got;
+}
+
+function settle(s, b, id, p, reason, t, audit = null) {
   const net = marked(p);
   b.net += net;
   b.trades++;
@@ -137,36 +148,41 @@ function settle(s, b, id, p, reason, t) {
   if (b.recent.length > HISTORY) b.recent.shift();
   s.pairs[p.key][id] = net;
   match(s,p.key);
+  note(audit, a => a.onOrderClosed({ledgerVersion: VERSION, bookId: id, trade: p, reason, net, at: t}));
 }
 
-function reject(b, reason) {
+function reject(b, reason, onReject = null) {
   count(b.rejects,reason);
+  if (onReject) onReject(reason);
   return null;
 }
 
-function canEnter(s, b, arm, r, q) {
-  if (b.day.stopped) return reject(b,'DAY_STOP');
-  if (b.cooldown[r.symbol] > q.at) return reject(b,'AFTER_LOSS');
-  if (b.day.losses[r.symbol] >= 2) return reject(b,'TWO_LOSSES');
-  if (b.open.some(p=>p.symbol === r.symbol) || b.pending.some(p=>p.r.symbol === r.symbol)) return reject(b,'HELD');
-  if (b.open.some(p=>q.at - p.at > MODEL.gapMs)) return reject(b,'STALE_POSITION');
+function canEnter(s, b, arm, r, q, onReject = null) {
+  if (b.day.stopped) return reject(b,'DAY_STOP',onReject);
+  if (b.cooldown[r.symbol] > q.at) return reject(b,'AFTER_LOSS',onReject);
+  if (b.day.losses[r.symbol] >= 2) return reject(b,'TWO_LOSSES',onReject);
+  if (b.open.some(p=>p.symbol === r.symbol) || b.pending.some(p=>p.r.symbol === r.symbol)) return reject(b,'HELD',onReject);
+  if (b.open.some(p=>q.at - p.at > MODEL.gapMs)) return reject(b,'STALE_POSITION',onReject);
   const active = b.open.filter(p=>!p.runnerAt);
   if (active.length + b.pending.length >= (active.some(p=>p.addAt) ? arm.adding : arm.maxOpen))
-    return reject(b,'CAPACITY');
+    return reject(b,'CAPACITY',onReject);
   const reserved = sum(b.open,p=>p.runnerAt ? p.margin : p.reserve) + sum(b.pending,p=>p.reserve);
   const available = Math.max(0,s.capital - sum(b.open,p=>p.margin));
   const cash = Math.min(budget(r, arm, available), available * arm.total / 100 - reserved);
-  if (!(cash > .01 * s.capital) || cash + reserved > equity(s,b) + 1e-8) return reject(b,'MARGIN');
+  if (!(cash > .01 * s.capital) || cash + reserved > equity(s,b) + 1e-8) return reject(b,'MARGIN',onReject);
   return cash;
 }
 
-function submit(s,r,q) {
+function submit(s,r,q,audit=null) {
   const pair = s.pairs[r.key] = {};
   for (const id of ids) {
     const b=s.books[id], arm=ARMS[id];
-    if (!accepts(r,arm)) { reject(b,'TREND'); continue; }
-    if (!(arm.trend==='known' ? r.extendedEligible : r.coreEligible)) { reject(b,'COOLDOWN'); continue; }
-    const reserve=canEnter(s,b,arm,r,q);
+    const logReject = audit ? reason => note(audit, a => a.onOrderRejected({ledgerVersion: VERSION, bookId: id, record: r, reason, at: q.at,
+      blockedBy: reason === 'STALE_POSITION'
+        ? b.open.filter(p=>q.at - p.at > MODEL.gapMs).map(p=>({symbol: p.symbol, lastAt: p.at, ageMs: q.at - p.at})) : null})) : null;
+    if (!accepts(r,arm)) { reject(b,'TREND',logReject); continue; }
+    if (!(arm.trend==='known' ? r.extendedEligible : r.coreEligible)) { reject(b,'COOLDOWN',logReject); continue; }
+    const reserve=canEnter(s,b,arm,r,q,logReject);
     if (reserve === null) continue;
     b.admitted++;
     pair[id]=null;
@@ -175,54 +191,79 @@ function submit(s,r,q) {
       // market has already moved past it; charge market costs, capped at limit.
       const level=r.reference*(1-r.d*arm.offset/100);
       if (r.d*(q.last-level)>0) {
-        b.pending.push({r,level,reserve,until:r.close+arm.patience*MIN});
+        const until = r.close+arm.patience*MIN;
+        b.pending.push({r,level,reserve,until});
+        note(audit, a => a.onOrderPending({ledgerVersion: VERSION, bookId: id, record: r, level, reserve, until, at: q.at}));
         continue;
       }
-      b.open.push(openTrade(r,arm,reserve,q,null,level));
-    } else b.open.push(openTrade(r,arm,reserve,q));
+      const trade = openTrade(r,arm,reserve,q,null,level);
+      b.open.push(trade);
+      note(audit, a => a.onOrderOpened({ledgerVersion: VERSION, bookId: id, record: r, trade, fromPending: false, at: q.at}));
+    } else {
+      const trade = openTrade(r,arm,reserve,q);
+      b.open.push(trade);
+      note(audit, a => a.onOrderOpened({ledgerVersion: VERSION, bookId: id, record: r, trade, fromPending: false, at: q.at}));
+    }
     updateDraw(s,b);
   }
+  note(audit, a => a.onInboxSubmitted(r.key));
   match(s,r.key);
 }
 
-function expireOrders(s,b,id,t) {
+function expireOrders(s,b,id,t,trigger=null,audit=null) {
   b.pending=b.pending.filter(order=>{
     if (t < order.until && !b.day.stopped) return true;
+    const reason = b.day.stopped && t < order.until ? 'DAY_STOP' : 'LIMIT_EXPIRE_30M';
     b.expired++;
     delete s.pairs[order.r.key][id];
     match(s,order.r.key);
+    note(audit, a => a.onPendingExpired({ledgerVersion: VERSION, bookId: id, order, reason, trigger, actualProcessedAt: t}));
     return false;
   });
 }
 
-function expire(s,t) {
+function expire(s,t,trigger=null,audit=null) {
   s.inbox = s.inbox.filter(r=>{
-    if (t < r.close + MODEL.quoteTimeoutMs) return true;
+    const scheduledExpireAt = r.close + MODEL.quoteTimeoutMs;
+    if (t < scheduledExpireAt) return true;
     s.expired++;
+    note(audit, a => a.onInboxExpired({record: r, trigger, scheduledExpireAt, actualProcessedAt: t}));
     return false;
   });
   for (const id of ids) {
     const b=s.books[id];
     checkDay(s,b,t);
-    if (b.pending.length) expireOrders(s,b,id,t);
+    if (b.pending.length) expireOrders(s,b,id,t,trigger,audit);
   }
 }
 
 
-function consume(s,symbol,q) {
+function consume(s,symbol,q,audit=null) {
+  const prev = s.ticks[symbol];
+  const prevAsOf = s.asOf;
   s.asOf = s.quoteAt = s.ticks[symbol] = q.at;
   s.quotes++;
-  expire(s,q.at);
+  note(audit, a => a.onQuoteOutcome({accepted: true, symbol, q, prev, asOf: prevAsOf, now: q.at, watched: true}));
+  const trigger = audit ? {kind: 'QUOTE_EVENT', symbol} : null;
+  expire(s,q.at,trigger,audit);
   for (const id of ids) {
     const b = s.books[id], arm = ARMS[id];
     const index = b.open.findIndex(p=>p.symbol === symbol);
     if (index >= 0) {
       const p = b.open[index];
+      const before = audit ? {n: p.n, delayed: p.delayed, skipped: p.skipped, runnerAt: p.runnerAt, outReason: p.out?.reason ?? null} : null;
       const done = advanceTrade(p,arm,q);
+      if (audit) {
+        if (p.n > before.n) note(audit, a => a.onOrderAction({ledgerVersion: VERSION, bookId: id, trade: p, action: 'ADD', detail: {fromStep: before.n, toStep: p.n}, at: q.at}));
+        if (p.delayed > before.delayed) note(audit, a => a.onOrderAction({ledgerVersion: VERSION, bookId: id, trade: p, action: 'ADD_DELAYED', at: q.at}));
+        if (p.skipped > before.skipped) note(audit, a => a.onOrderAction({ledgerVersion: VERSION, bookId: id, trade: p, action: 'ADD_SKIPPED', at: q.at}));
+        if (!before.runnerAt && p.runnerAt) note(audit, a => a.onOrderAction({ledgerVersion: VERSION, bookId: id, trade: p, action: 'PARTIAL', at: q.at}));
+        if (!before.outReason && p.out?.reason) note(audit, a => a.onOrderAction({ledgerVersion: VERSION, bookId: id, trade: p, action: 'ARM_EXIT', detail: {reason: p.out.reason, due: p.out.due}, at: q.at}));
+      }
       if (done) {
         b.open.splice(index,1);
-        settle(s,b,id,p,done,q.at);
-        if (b.day.stopped && b.pending.length) expireOrders(s,b,id,q.at);
+        settle(s,b,id,p,done,q.at,audit);
+        if (b.day.stopped && b.pending.length) expireOrders(s,b,id,q.at,trigger,audit);
       }
     }
     const waiting = b.pending.findIndex(o=>o.r.symbol === symbol);
@@ -230,7 +271,9 @@ function consume(s,symbol,q) {
       const o = b.pending[waiting];
       if (limitReached(o.r,q.last,o.level)) {
         b.pending.splice(waiting,1);
-        b.open.push(openTrade(o.r,arm,o.reserve,q,o.level));
+        const trade = openTrade(o.r,arm,o.reserve,q,o.level);
+        b.open.push(trade);
+        note(audit, a => a.onOrderOpened({ledgerVersion: VERSION, bookId: id, record: o.r, trade, fromPending: true, at: q.at}));
       }
     }
     if (index >= 0 || waiting >= 0) updateDraw(s,b);
@@ -238,33 +281,52 @@ function consume(s,symbol,q) {
   s.inbox = s.inbox.filter(r=>{
     if (r.symbol !== symbol || Math.min(q.markAt,q.lastAt) < Math.max(r.close+MODEL.entryMs,r.registered))
       return true;
-    submit(s,r,q);
+    submit(s,r,q,audit);
     return false;
   });
 }
 
-function scan(s,input) {
+function scan(s,input,audit=null) {
   const {now, signals=[]} = input;
   const gap = now-s.heartbeat;
   if (gap>MODEL.gapMs) { s.gaps++; s.gapMs+=gap; }
   s.heartbeat = s.asOf = now;
-  expire(s,now);
+  const trigger = audit ? {kind: 'TIMER_SCAN', symbol: null} : null;
+  if (audit) {
+    const openCount = sum(ids, id => s.books[id].open.length);
+    const pendingCount = sum(ids, id => s.books[id].pending.length);
+    note(audit, a => a.onScanTimer({now, heartbeatGapMs: gap, signalCount: signals.length, inboxCount: s.inbox.length, openCount, pendingCount}));
+  }
+  expire(s,now,trigger,audit);
   for (const m of [s.cooldown,s.extendedCooldown,s.ticks,...ids.map(id=>s.books[id].cooldown)])
     for (const [k,t] of Object.entries(m)) if (t < now-DAY) delete m[k];
   for (const [k,t] of Object.entries(s.seen)) if (t < now-DAY) delete s.seen[k];
   for (const r of signals.filter(Boolean).sort((a,b)=>a.at-b.at || (b.evidence?.movePct||0)-(a.evidence?.movePct||0))) {
     const stamp = signalKey(r,now,s.startedAt);
-    if (!stamp || s.seen[stamp.key]) continue;
+    if (!stamp) continue;
+    if (s.seen[stamp.key]) {
+      note(audit, a => a.onSignalCandidateSeenDuplicate({signalKey: stamp.key, signal: r, priorSeenAt: s.seen[stamp.key], now}));
+      continue;
+    }
     s.seen[stamp.key] = now;
     s.observed++;
     s.signalAt = Math.max(r.at,s.signalAt??0);
     const {record,reason} = candidate(r,stamp,input);
-    if (!record) { count(s.rejected,reason); continue; }
+    const seen = audit ? observed(input, r.symbol, stamp.close) : null;
+    if (!record) {
+      count(s.rejected,reason);
+      note(audit, a => a.onSignalCandidate({signalKey: stamp.key, close: stamp.close, signal: r, record: null, reason, accepted: false, ...seen, bars: input.bars ?? null, now}));
+      continue;
+    }
     // Register a signal once, but never let BTC-only admissions change the
     // symbol cooldown of any range-only book (or vice versa).
     record.coreEligible = record.trend==='range' && !(r.at < s.cooldown[r.symbol]);
     record.extendedEligible = !(r.at < s.extendedCooldown[r.symbol]);
-    if (!record.coreEligible && !record.extendedEligible) { count(s.rejected,'COOLDOWN'); continue; }
+    if (!record.coreEligible && !record.extendedEligible) {
+      count(s.rejected,'COOLDOWN');
+      note(audit, a => a.onSignalCandidate({signalKey: stamp.key, close: stamp.close, signal: r, record, reason: 'COOLDOWN', accepted: false, coreEligible: record.coreEligible, extendedEligible: record.extendedEligible, ...seen, bars: input.bars ?? null, now}));
+      continue;
+    }
     if (record.coreEligible) s.cooldown[r.symbol] = r.at + 60*MIN;
     if (record.extendedEligible) s.extendedCooldown[r.symbol] = r.at + 60*MIN;
     s.accepted++;
@@ -273,6 +335,7 @@ function scan(s,input) {
     if (!record.atr1h) s.missingAtr++;
     if (!record.five) s.missingIndicators++;
     s.inbox.push(record);
+    note(audit, a => a.onSignalCandidate({signalKey: stamp.key, close: stamp.close, signal: r, record, reason: null, accepted: true, coreEligible: record.coreEligible, extendedEligible: record.extendedEligible, ...seen, bars: input.bars ?? null, now}));
   }
 }
 
@@ -408,6 +471,7 @@ function verify(s) {
 
 export class ReversalPaper {
   #file;
+  #audit;
   #state=null;
   #dirty=false;
   #watch=new Set();
@@ -416,8 +480,9 @@ export class ReversalPaper {
   #storageError=false;
   #serial=0;
   #failed=false;
-  constructor({directory=null}={}) {
+  constructor({directory=null,audit=null}={}) {
     this.#file=directory ? path.join(directory,REVERSAL_FILE) : null;
+    this.#audit=audit ?? null;
     if (this.#file && fs.existsSync(this.#file)) {
       const envelope = JSON.parse(fs.readFileSync(this.#file,'utf8'));
       const data=JSON.stringify(envelope?.data);
@@ -426,10 +491,12 @@ export class ReversalPaper {
       this.#state=envelope.data;
       this.#persisted=this.#state.asOf;
       this.#watch=new Set(list(this.#state));
+      note(this.#audit, a => a.attachExistingState(this.#state, this.#state.asOf));
     }
   }
 
   watched() { return this.#failed ? [] : [...this.#watch]; }
+  watching(symbol) { return !this.#failed && this.#watch.has(symbol); }
 
   tick(input) {
     if (this.#failed) throw Error('REVERSAL_HALTED');
@@ -443,7 +510,7 @@ export class ReversalPaper {
     const s=this.#state;
     const before=s.observed, active=this.#watch.size;
     try {
-      scan(s,input);
+      scan(s,input,this.#audit);
       this.#watch=new Set(list(s));
     } catch(err) {
       this.#failed=true;
@@ -456,14 +523,20 @@ export class ReversalPaper {
 
   onQuote(symbol,q,now) {
     const s=this.#state;
-    if (this.#failed || !s || !this.#watch.has(symbol)) return false;
+    if (this.#failed || !s || !this.#watch.has(symbol)) {
+      if (!this.#failed && s && !this.#watch.has(symbol)) {
+        note(this.#audit, a => a.onQuoteOutcome({accepted: false, symbol, q, prev: s.ticks[symbol], asOf: s.asOf, now, watched: false}));
+      }
+      return false;
+    }
     const prev=s.ticks[symbol];
     if (!Number.isSafeInteger(now) || q?.at<s.asOf || !usableQuote(q,prev,now)) {
       if (prev && q?.at<=prev) s.duplicateTicks++; else s.invalidTicks++;
+      note(this.#audit, a => a.onQuoteOutcome({accepted: false, symbol, q, prev, asOf: s.asOf, now, watched: true}));
       return false;
     }
     try {
-      consume(s,symbol,q);
+      consume(s,symbol,q,this.#audit);
       this.#watch=new Set(list(s));
       this.#dirty=true;
       return true;
@@ -477,13 +550,16 @@ export class ReversalPaper {
     try { verify(this.#state); } catch (err) { this.#failed=true; throw err; }
     const data=JSON.stringify(this.#state);
     const digest=createHash('sha256').update(data).digest('hex');
-    return '{"digest":"'+digest+'","data":'+data+'}';
+    const pendingCount = sum(ids, id => this.#state.books[id].pending.length);
+    const openCount = sum(ids, id => this.#state.books[id].open.length);
+    const unresolvedCount = Object.keys(this.#state.pairs).length;
+    return {payload:'{"digest":"'+digest+'","data":'+data+'}',digest,pendingCount,openCount,unresolvedCount};
   }
 
   #schedule() {
     if (this.#saving) { this.#dirty=true; return; }
     if (!this.#file) { this.flush(); return; }
-    const payload=this.#encode(), at=this.#state.asOf, serial=++this.#serial;
+    const {payload,digest,pendingCount,openCount,unresolvedCount}=this.#encode(), at=this.#state.asOf, serial=++this.#serial;
     this.#dirty=false;
     const tmp=this.#file+'.async.tmp';
     // Keep the fsync off the price path. An explicit exit checkpoint supersedes
@@ -493,6 +569,7 @@ export class ReversalPaper {
       fs.renameSync(tmp,this.#file);
       this.#persisted=at;
       this.#storageError=false;
+      note(this.#audit, a => a.onCheckpointCommit({digest,asOf:at,persistedAt:at,pendingCount,openCount,unresolvedCount,mode:'ASYNC'}));
     }).catch(()=>{
       if (serial===this.#serial) { this.#storageError=true; this.#dirty=true; }
     }).finally(()=>{this.#saving=null;});
@@ -506,7 +583,7 @@ export class ReversalPaper {
   flush() {
     if (this.#failed || !this.#state) return;
     ++this.#serial;
-    const payload=this.#encode();
+    const {payload,digest,pendingCount,openCount,unresolvedCount}=this.#encode();
     if (this.#file) {
       const tmp=this.#file+'.tmp';
       fs.writeFileSync(tmp,payload,{mode:0o600,flush:true});
@@ -515,6 +592,7 @@ export class ReversalPaper {
     this.#storageError=false;
     this.#persisted=this.#state.asOf;
     this.#dirty=false;
+    note(this.#audit, a => a.onCheckpointCommit({digest,asOf:this.#state.asOf,persistedAt:this.#state.asOf,pendingCount,openCount,unresolvedCount,mode:'FLUSH'}));
   }
 
   status() {

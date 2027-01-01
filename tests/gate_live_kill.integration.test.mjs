@@ -69,6 +69,9 @@ test('direction buttons change only the Gate live direction and cannot arm it',{
   assert.equal(panel.reversal.enabled,true);assert.notEqual(panel.reversal.error,'MODULE_FAILED');
   assert.equal(panel.history,null);
   assert.notEqual((await post(app,target,{enabled:true})).status,200);
+  const revAudit='/api/shadow/gate/reversal-audit',revAuditSt=await read(revAudit);
+  assert.equal(revAuditSt.enabled,true);assert.equal(revAuditSt.version,1);assert.equal(typeof revAuditSt.runId,'string');
+  assert.notEqual((await post(app,revAudit,{enabled:false})).status,200);
   const quality='/api/shadow/gate/entry-quality',probe=await read(quality);
   assert.equal(probe.enabled,true);assert.equal(probe.observations,0);assert.equal(probe.variants.length,15);
   assert.notEqual((await post(app,quality,{mode:'LIVE'})).status,200);

@@ -252,6 +252,30 @@ export class KlineCache{
  peekClosed(symbol,interval,count,now=this.now()){
   return this.#lookup(symbol,interval,count,now).rows?.map(row=>row.slice())??null;
  }
+ /** Truly read-only Phase 1A cache diagnostics for a signal close boundary.
+  * Never mutates cache rows, hits, misses, or quarantine release state. */
+ inspectClosed(symbol,interval,now=this.now()){
+  const I=intervalMs(interval);
+  if(!I)return {rawStatus:'INTERVAL',disabled:this.disabled,degraded:false,trusted:true,quarantined:false,totalRows:0,contiguous:0,firstOpenTime:null,lastOpenTime:null,expectedLastOpenTime:null,rowsUpToClose:[]};
+  const disabled=Boolean(this.disabled),degraded=this.degraded(now),trusted=this.trusted();
+  const q=this.symbolQuarantineMs>0?this.quarantine.get(symbol+'|'+interval):null;
+  const quarantined=Boolean(q&&q.releasedAt==null&&(now<q.until||q.clean<this.symbolReleaseMatches));
+  const expectedLastOpenTime=Math.floor(now/I)*I-I;
+  const e=this.#entry(symbol,interval);
+  const totalRows=e?.rows.length??0;
+  const firstOpenTime=totalRows?Number(e.rows[0][0]):null;
+  const lastOpenTime=totalRows?Number(e.rows[totalRows-1][0]):null;
+  const rowsUpToClose=totalRows?e.rows.filter(r=>Number(r[0])<=expectedLastOpenTime).map(r=>r.slice()):[];
+  let rawStatus='OK';
+  if(disabled)rawStatus='OFF';
+  else if(degraded)rawStatus='DEGRADED';
+  else if(!trusted)rawStatus='UNVERIFIED';
+  else if(quarantined)rawStatus='QUARANTINED';
+  else if(!totalRows)rawStatus='EMPTY';
+  else if(lastOpenTime<expectedLastOpenTime)rawStatus='STALE';
+  else if(lastOpenTime>expectedLastOpenTime)rawStatus='AHEAD';
+  return {rawStatus,disabled,degraded,trusted,quarantined,totalRows,contiguous:e?.contiguous??0,firstOpenTime,lastOpenTime,expectedLastOpenTime,rowsUpToClose};
+ }
  /** The last `count` closed candles when they are all here, contiguous, and end with the candle that closed last
   * (now's bucket - 1); else null and the reason is counted (the caller then reads REST). */
  #lookup(symbol,interval,count,now){
