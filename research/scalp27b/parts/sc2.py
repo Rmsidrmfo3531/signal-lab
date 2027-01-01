@@ -4,6 +4,8 @@
 #   drawdown  a trade closed on the hour is settled at that hour, not marked once more and settled an hour later
 #   seats     a seat is free if the trade in it ended before the new entry (a bar after the signal), as on the server
 #   also printed: the total without the best five trades and without the best five days, and how many take profits and stops fell in the entry bar itself
+#   Added 2027-01-01 11:55 KST, after sc1's table was read (fails on all three seeds) and before this one was run, as CO asked at 10:36: the first mark is
+#   the first hour after the entry, not after the signal, and the drawdown up to the end of November stands beside the whole one. Marks only, no trade changes.
 # The verdict stays that of sc1; if the corrected table says otherwise, the answer is "not certain".
 import os,sys;sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 import glob,numpy as np,pandas as pd,sc1
@@ -20,7 +22,7 @@ def HIT(k,d,a,b,en,sl,tp,TH):
 def curve2(R):
     a=ix('2022');n=(N5-a)//12+2;V=np.zeros(n);J=np.zeros(n+1)
     for r in R.itertuples():
-        A,_,_,z,_=Px.get(r.k);h0=(r.e-a)//12+1;h1=(r.x-a-1)//12
+        A,_,_,z,_=Px.get(r.k);h0=(r.e+1-a)//12+1;h1=(r.x-a-1)//12
         if h1>=h0:V[h0:h1+1]+=r.s*r.d*(A[a+np.arange(h0,h1+1)*12-1-z,3]/r.en-1)
         J[min(max(h1+1,h0),n)]+=r.s*r.r
     return np.cumsum(J[:n])+V
@@ -42,5 +44,5 @@ for lab,n in(('원래 난수','p1'),('난수 2','p2'),('난수 3','p3')):
         sc1.out=out2 if fix else sc0['out'];sc1.curve=curve2 if fix else sc0['curve'];go=run2 if fix else sc0['run']
         for xs,th in((0,.0002),(.002,.002),(.004,.002)):
             for m,tp,sl in(('A 익3 손절없음',.03,0),('B 익6 손절50',.06,.5)):
-                R=go(Q,2,tp,sl,th,xs);o=rep(R,f'{"교정" if fix else "원표"} {m} 불리{xs*100:.1f}');M=R[R.e<ix('2026-12-01')];q=M.r*M.s*100;one=M[M.x==M.e+2];print(f'      좋은 5건 뺀 합 {q.sum()-q.nlargest(5).sum():+.0f} · 들어간 봉에서 끝남 {len(one)}건(이김 {int((one.r>0).sum())}) · 통과 {all(g[1]>0 for g in o["T"][:4]) and o["yr"]>=o["dd"]}',flush=True)
+                R=go(Q,2,tp,sl,th,xs);o=rep(R,f'{"교정" if fix else "원표"} {m} 불리{xs*100:.1f}');M=R[R.e<ix('2026-12-01')];q=M.r*M.s*100;nov=100*dds(sc1.curve(R)[:(ix('2026-12-01')-ix('2022'))//12]);one=M[M.x==M.e+2];print(f'      11월 말까지 낙 {nov:.1f} · 좋은 5건 뺀 합 {q.sum()-q.nlargest(5).sum():+.0f} · 들어간 봉에서 끝남 {len(one)}건(이김 {int((one.r>0).sum())}) · 통과 {all(g[1]>0 for g in o["T"][:4]) and o["yr"]>=o["dd"]}',flush=True)
 say('끝')
