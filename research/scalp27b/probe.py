@@ -1,3 +1,7 @@
+# probe.txt: the name of one part to run here on files kept by earlier runs; empty: the measure below
+import os,sys,runpy
+_h=os.path.dirname(os.path.abspath(__file__));_n=open(_h+'/probe.txt').read().strip() if os.path.exists(_h+'/probe.txt') else ''
+if _n:sys.path.insert(0,_h+'/parts');runpy.run_path(f'{_h}/parts/{_n}.py',run_name='__main__');sys.exit()
 # Gate's and Binance's traded money by day, for the coins with the most of it: is the higher share of Gate in December real, or is something missing on one side?
 import os,json,subprocess,numpy as np
 D='/home/runner/p';R=os.environ['GITHUB_REPOSITORY'];src=open(os.path.dirname(os.path.abspath(__file__))+'/src.txt').read().split()
