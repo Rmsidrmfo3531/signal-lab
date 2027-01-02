@@ -14,7 +14,7 @@ def load():
     for r,n in(('53127883434','sc4_A_full'),('53065510019','sc1_A_full')):subprocess.run(['gh','run','download',r,'-R',R,'-n',n,'-D',f'{D}/{n}'],check=True)
     z=np.load(D+'/sc1_A_full/sc1_measures.npz');F=list(z['feat']);A=z['A'];e=z['e'].astype(np.int64);k=z['k'].astype(np.int64);key=e*10000+k;o=np.argsort(key);key=key[o];ag=A[:,F.index('age')][o];rk=A[:,F.index('rk')][o];T={}
     for n in('p1','p2','p3'):
-        q=np.load(f'{D}/sc4_A_full/sc4_{n}.npz');t={a:q[a] for a in('e','m','x','k','d','r','s','kind','curve')};j=np.searchsorted(key,t['e']*10000+t['k']);assert (key[j]==t['e']*10000+t['k']).all();t['age']=ag[j];t['rk']=rk[j];T[n]=t
+        q=np.load(f'{D}/sc4_A_full/sc4_{n}.npz',allow_pickle=True);t={a:q[a] for a in('e','m','x','k','d','r','s','kind','curve')};j=np.searchsorted(key,t['e']*10000+t['k']);assert (key[j]==t['e']*10000+t['k']).all();t['age']=ag[j];t['rk']=rk[j];T[n]=t
     return T
 def cut(t):
     m=t['e']<ix('2026-12-01');u={a:v[m] for a,v in t.items() if a!='curve'};o=np.argsort(u['x'],kind='stable');return {a:v[o] for a,v in u.items()}
