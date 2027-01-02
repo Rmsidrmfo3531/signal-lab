@@ -1,2 +1,2 @@
-new sc17 A full
-new sc17 A name
+new sc18 A full
+new sc18 A name
