@@ -2,7 +2,7 @@
 # power of ten of the signal's price at that hour), then runs deep/bnsplit.mjs, where the question is written down. Public data only, no keys, no orders.
 import os,subprocess,json,gzip,glob,numpy as np
 R=os.environ['GITHUB_REPOSITORY'];D='/home/runner/p';H=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-for r,n in((open(H+'/deep/sig.txt').read().strip(),'signals'),('52188283118','sym'),('53065510019','sc1_A_full')):subprocess.run(['gh','run','download',r,'-R',R,'-n',n,'-D',f'{D}/{n}'],check=True)
+for r,n in((open(H+'/deep/sig.txt').read().strip(),'signals'),('52977312231','kept_sym'),('53256403644','kept_sc1_A_full')):subprocess.run(['gh','run','download',r,'-R',R,'-n',n,'-D',f'{D}/'+n.replace('kept_','')],check=True)
 subprocess.run(f'gunzip {D}/signals/*.gz',shell=True,check=True);T0=1609459200;C=json.load(open(D+'/sym/cand.json'));c={k.replace('_',''):v for k,v in C.items()};X={};out={};chk=[0,0]
 def close(s):
     if s not in X:

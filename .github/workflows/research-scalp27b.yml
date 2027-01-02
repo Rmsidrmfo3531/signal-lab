@@ -105,7 +105,7 @@ jobs:
       - name: Bars
         env:
           GH_TOKEN: ${{ github.token }}
-        run: mkdir -p $DATA/o && gh run download $(sed -n 1p research/scalp27b/src.txt) -R "$GITHUB_REPOSITORY" -n bars -D $DATA && df -h / | tail -1
+        run: mkdir -p $DATA/o && gh run download 52977312231 -R "$GITHUB_REPOSITORY" -n kept_bars -D $DATA && df -h / | tail -1
       - name: Signals
         run: cd research/scalp27b/deep && for p in 0 1 2 3; do node --max-old-space-size=3000 sig.mjs $DATA $DATA/o $p 4 & done; wait; ls -la $DATA/o
       - name: Study
@@ -265,9 +265,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p $SRC $DATA/kept; RUN=$(sed -n 1p research/scalp27b/src.txt); RUN2=$(sed -n 2p research/scalp27b/src.txt)
-          gh run download $RUN -R "$GITHUB_REPOSITORY" -n bars -D $SRC; gh run download ${RUN2:-$RUN} -R "$GITHUB_REPOSITORY" -n sym -D $SRC/sym; ls $SRC; ls $SRC/sym | wc -l
-          gh run download 52133721522 -R "$GITHUB_REPOSITORY" -n v25 -D $DATA/kept; gh run download 52138890570 -R "$GITHUB_REPOSITORY" -n v26 -D $DATA/kept
+          mkdir -p $SRC $DATA/kept; K=52977312231 # the copies made by "keep": the runs in src.txt are gone after 2027-01-04
+          gh run download $K -R "$GITHUB_REPOSITORY" -n kept_bars -D $SRC; gh run download $K -R "$GITHUB_REPOSITORY" -n kept_sym -D $SRC/sym; ls $SRC; ls $SRC/sym | wc -l
+          gh run download $K -R "$GITHUB_REPOSITORY" -n kept_v25 -D $DATA/kept; gh run download $K -R "$GITHUB_REPOSITORY" -n kept_v26 -D $DATA/kept
           if [ -f research/scalp27b/more.txt ]; then while read run name dir; do [ -z "$run" ] || gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$name" -D "$DATA/$dir"; done < research/scalp27b/more.txt; fi; df -h / | tail -1
       - name: Measures
         run: set -- ${{ matrix.part }}; cd research/scalp27b && PYTHONPATH=$PWD:$PWD/../scalp27 python3 -u prep2.py $2 $3; touch $DATA/started; free -g | sed -n 2p

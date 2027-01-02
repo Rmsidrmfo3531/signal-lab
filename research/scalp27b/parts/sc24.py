@@ -6,17 +6,18 @@
 #   groups  : old = data and 365 days or more, young = data and less, all = data
 #   JUDGED  : A "it orders old coins": on all three seeds and both marks (full, name): 1 mean order above 0 in each of 2022-2026 (to 11-30)   2 28-day blocks drawn again, 5 % point above 0
 #             3 2026-12-01~26, never learnt from, above 0
-#             B "a quick measure": seed 0, both marks: one-sided 5 % t test on weekly sums as in the twenty-second question. With HALF the past mean: "gain" after 56 days in half of 20,000 futures or more;
+#             B "a quick measure": seed 0, both marks: one-sided 3 % t test on weekly sums (5 % in the twenty-second question; three looks at 5 % call pure chance a gain in 12 % on a made-up normal series, so 3 % here). With HALF the past mean: "gain" after 56 days in half of 20,000 futures or more;
 #             with mean 0: "gain" at any of 56, 112, 182 days in 10 % or fewer
 #   shown   : 2025 and 2026 apart; 4 h; young and all; money: the 12 highest and the 12 lowest of the old against the mean of the old, 24 h, funding counted, before costs, each year and December
 #   caution : a right order is not a gain after costs (the eleventh question: order right, size too small). B only says how long a check takes. Old data are seen data; no book follows from a pass
 #   guess before the run: A passes, B passes; the longs of 2025 and 2026 lie near the mean of the group, the shorts earn the spread
+# Check first: the sixteenth question's book comes back, from the copies of the data that are kept until March.
 # Public data only, no keys, no orders.
 import os,sys;sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 from sc17 import *
 import base64
 from scipy.stats import rankdata
-os.makedirs(W+'/p',exist_ok=True);HZ=[1,2,4,8,12,24,48,72];TQ={8:1.8946,16:1.7531,26:1.7081}
+os.makedirs(W+'/p',exist_ok=True);HZ=[1,2,4,8,12,24,48,72];TQ={8:2.2409,16:2.0343,26:1.9701}
 def b64(x):return base64.b64encode(np.round(np.nan_to_num(x)*1e4).astype('<i2').tobytes()).decode()
 def order(z,m,y,f,a,b,least,k=12):
     # day -> mean order; day -> mean of (high 12, low 12) less the group's mean, as a long and as a short, funding counted
@@ -35,6 +36,9 @@ def power(x,mu,n=20000,b=28):
     x=x[np.isfinite(x)];x=x-x.mean()+mu;N=len(x);r=np.random.default_rng(23);w=x[(r.integers(0,N-b+1,(n,7))[:,:,None]+np.arange(b)).reshape(n,-1)[:,:182]];k=w.reshape(n,26,7).sum(2);R=[k[:,:m].mean(1)/(k[:,:m].std(1,ddof=1)/m**.5)>TQ[m] for m in(8,16,26)]
     return [100*v.mean() for v in R]+[100*(R[0]|R[1]|R[2]).mean()]
 def main():
+    e=dict(full={0:(164,80.2),10:(177.5,59.0),20:(175.5,57.7)},name={0:(168,82.6),10:(179.2,60.0),20:(186.8,69.7)})[HOW];ok=[]
+    for s in SD:o=txt(f'재현 16차 난수 {s}',num(bt(only(G[s],has))));ok.append(bool(abs(o['ann']-e[s][0])<1.01 and abs(o['dd']-e[s][1])<.11))
+    say('재현',ok);assert all(ok)
     Yh={h:np.array(np.load(W+'/Y.npy',mmap_mode='r')[:,:,HZ.index(h)],np.float32) for h in(4,24)};GR={'1년 넘음':(has&(age>=365),20),'1년 안':(has&(age<365),8),'있음 모두':(has,20)};V=[];yd=YR[A+24*np.arange((B-A)//24)]
     for g,(m,least) in GR.items():
         for h in(24,4):
