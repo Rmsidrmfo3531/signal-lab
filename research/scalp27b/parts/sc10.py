@@ -13,7 +13,7 @@ def main():
         t['has']=np.isfinite(tk[np.searchsorted(key,t['e']*10000+t['k'])]);t['cnt']=sc9.count(t['m']);u=sc8.cut(t);p=100*u['r']*u['s'];h=u['has'];e=u['e'];y=u['age']<=30;f=lambda m:f"{int(m.sum())}건 승{100*(u['r'][m]>0).mean():.0f} 건당 {100*u['r'][m].mean():+.2f}% 합 {p[m].sum():+.1f}";print(f'== {n}: 모두',f(h|True))
         for lab,m in(('있음',h),('없음',~h)):
             q=p[m];T4=[p[m&(e>=ix(s))&(e<ix(v))].sum() for s,v in P];print(f'  R {lab}: {f(m)} ({100*q.sum()/p.sum():.0f}%) | 한 해 {q.sum()/4.915:+.1f} 낙폭 {sc9.dd(q):.1f} 비율 {q.sum()/4.915/sc9.dd(q):.2f}');print('     '[:2]+'R   구간',' | '.join(s[:4]+' '+f(m&(e>=ix(s))&(e<ix(v))) for s,v in P));print('  R   상장 30일 안',f(m&y),'| 그 뒤',f(m&~y))
-            x=p[m]-20*u['s'][m];print(f'  R   진입 0.2% 더 불리: 한 해 {x.sum()/4.915:+.1f} 낙폭 {sc9.dd(x):.1f} 구간',[round(float((p-20*u["s"])[m&(e>=ix(s))&(e<ix(v))].sum()),1) for s,v in P])
+            x=p[m]-.2*u['s'][m];print(f'  R   진입 0.2% 더 불리: 한 해 {x.sum()/4.915:+.1f} 낙폭 {sc9.dd(x):.1f} 구간',[round(float((p-.2*u["s"])[m&(e>=ix(s))&(e<ix(v))].sum()),1) for s,v in P])
             if lab=='있음':ok.append(all(v>0 for v in T4));w=np.where(u['cnt'][m]>=15,.5,1);q2=q*w;print(f'  R   9차 무게: 한 해 {q2.sum()/4.915:+.1f} 낙폭 {sc9.dd(q2):.1f} 비율 {q2.sum()/4.915/sc9.dd(q2):.2f}',flush=True)
     print('판정 (기술) 있음만 네 구간 모두 이익',ok)
 if __name__=='__main__':main()
