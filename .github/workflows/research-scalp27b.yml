@@ -146,7 +146,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: ['52193760576 bars kept_bars', '52188283118 sym kept_sym', '52118318534 b1 kept_b1', '52118318534 c1 kept_c1', '52120644355 m1 kept_m1', '52120644355 c2 kept_c2', '52127801183 b2 kept_b2', '52133721522 v25 kept_v25', '52138890570 v26 kept_v26', '52189852375 q4b_22 kept_q4b_22', '52189852375 q4b_25 kept_q4b_25', '52189852375 q4b_26 kept_q4b_26', '52194817636 q1_A_full kept_q1_A_full']
+        what: ['52275999131 q1b_A_full kept_q1b_A_full', '52283450826 n2a kept_n2a', '53065510019 sc1_A_full kept_sc1_A_full', '53103027905 sc3_A_full kept_sc3_A_full', '52194817636 q3_B_full_2025 kept_q3_B_full_2025', '52194817636 q3_B_full_2026 kept_q3_B_full_2026']
     name: keep ${{ matrix.what }}
     steps:
       - name: Fetch
