@@ -309,7 +309,7 @@ export function createBook(rules, options = {}) {
     const basis = env.compound ? lastEquity : 100;
     const available = Math.max(0, basis - sum(pending.map(p => p.margin)));
     const remaining = available * rules.total / 100 - sum(pending.map(p => reserve(p, t)));
-    const desired = w.mode === 'side' ? env.sideShare ?? 100 / 3 : allocation(w, rules) * available / 100;
+    const desired = w.mode === 'side' ? (typeof env.sideShare === 'function' ? env.sideShare(w) : env.sideShare ?? 100 / 3) : allocation(w, rules) * available / 100;
     const budget = Math.min(desired, w.mode ? basis * (env.cap ?? 100) / 100 - sum(pending.map(p => reserve(p, t))) : remaining);
     if (w.mode === 'side' && budget < desired - 1e-6) return 'MARGIN';
     if (budget > lastEquity - sum(pending.map(p => reserve(p,t))) + 1e-9) return 'FUNDS';
