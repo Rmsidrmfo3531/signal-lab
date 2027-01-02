@@ -1,0 +1,43 @@
+// Twelfth question: the rule that changes with BTC's 4h trend, on coins with Binance data only. Written down on 2027-01-02 before any result of it.
+//   Why: the split just seen (bnsplit.mjs) left both parts standing on such coins (flat: two resting orders +6.55 million for a fall of 1.30; rising: the ladder
+//   +4.27 million for 0.86) and the score scalp not. Together they trade in two of BTC's three trends. This choice was made after looking at the same data.
+//   rule   : BTC flat: orders at 6 % and 8 %, both sides, out after 1, 2, 3 hours or at +8 %. BTC rising: longs of 75 points, coin flat, 1-2-4-9, all out at
+//            +0.8 %. One account, 9 million won, three trades of a third. Seats filled from the start with these coins only.
+//   judged : the six points of RULES.md, all six. Passing is a find, not a confirmation.
+//   shown  : one bar (5 minutes) later; the first bar without fills; the same on all coins; the two parts; the months; trades needed to tell it from chance
+// node bnmix.mjs DIR
+import fs from 'node:fs';
+import readline from 'node:readline';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {createBook,trade,eventOrder,feeModel,normal,MIN,BAR} from './replay_m.mjs';
+import {ladderTpPrice} from '../../../scalp_ladder.mjs';
+const DIR=process.argv[2],FUND=480*MIN,K=9,here=path.dirname(fileURLToPath(import.meta.url)),OLD=new Set(fs.readFileSync(here+'/survivors.txt','utf8').trim().split(' ')),qv=new Map(),W=[];
+for(const f of fs.readdirSync(DIR).filter(f=>/^sig\d+\.jsonl$/.test(f)).sort())for await(const l of readline.createInterface({input:fs.createReadStream(DIR+'/'+f)})){const r=JSON.parse(l);if(r.coin){const b=Buffer.from(r.qv,'base64');qv.set(r.coin,new Int32Array(b.buffer.slice(b.byteOffset,b.byteOffset+b.length)))}else W.push(r)}
+const N=[...qv.values()][0].length,names=[...qv.keys()],kst=t=>new Date(t+324e5).toISOString();
+const rankOf=()=>{const R=new Map(names.map(n=>[n,new Uint16Array(N)]));for(let s=0;s<N;s++)names.filter(n=>qv.get(n)[s]>0).sort((a,b)=>qv.get(b)[s]-qv.get(a)[s]).forEach((n,i)=>{R.get(n)[s]=i+1});return R},RK=rankOf();
+for(const w of W){w.year=kst(w.entryAt).slice(0,7)==='2026-12'?'26-12월':kst(w.entryAt).slice(0,4);w.rank=RK.get(w.symbol)?.[w.slot]??0}
+const all=W.filter(w=>w.rank>0&&w.rank<=120),fresh=all.filter(w=>w.year<'2023'||w.year==='26-12월'||!OLD.has(w.symbol)),seen=all.filter(w=>!fresh.includes(w));
+const UP={...normal,steps:[1,2,4,9],adds:'market',partial:100,total:100},SPLIT={off:[6,8],hold:[1,2,3]};
+function pair(e,env){const {w,t,rows,i,ms}=e,{off,hold}=env.shape??SPLIT,d=w.d,c={...feeModel,...env.costs},th=c.tradeThrough/1e4,L=off.map(o=>({px:rows[i][1]*(1-d*o/100),q:0,left:0,at:null,done:false,k:new Set()})),sh=1/off.length;
+ let cash=0,fees=0,fund=0,imp=0,to=0,filled=0,entryAt=0,prev=0,exitAt=0,last='TIME';const end=t+60*MIN,tl=[],sell=(l,q,px,mk)=>{const p=mk?px:px*(1-d*c.exit/1e4);cash+=d*q*(p-l.px);fees+=q*p*((mk?c.maker:c.fee)+c.extra/1e4);to+=q*p;imp+=q*Math.abs(p-px);l.left-=q;if(l.left<1e-12*l.q){l.left=0;l.done=true}};
+ for(let j=i;j<rows.length;j++){const [at,o,h,lo,cl]=rows[j],be=at+ms-1,bad=d>0?lo:h,good=d>0?h:lo;if(prev&&Math.floor(at/FUND)>Math.floor(prev/FUND))for(const l of L)fund+=l.left*o*c.funding;prev=at;
+  for(const l of L){if(l.at==null){if(at<end&&at+ms<=end&&!(env.skipFirst&&j===i)&&d*(bad-l.px)<=-l.px*th){l.at=at;l.q=l.left=sh/l.px;fees+=sh*(c.maker+c.extra/1e4);to+=sh;filled++;if(!entryAt)entryAt=be;l.tp=ladderTpPrice({direction:w.direction,avg:l.px,tpNetPct:8});if(d*(cl-l.tp)>=l.tp*th)sell(l,l.left,l.tp,true)}continue}
+   if(l.done)continue;const n=(at-l.at)/(60*MIN);hold.forEach((x,k)=>{if(!l.done&&n>=x&&!l.k.has(k)){l.k.add(k);sell(l,k===hold.length-1?l.left:Math.min(l.left,l.q/hold.length),o,false)}});if(!l.done&&d*(good-l.tp)>=l.tp*th){sell(l,l.left,l.tp,true);last='TAKE'}}
+  tl.push([be,cash+L.reduce((a,l)=>a+(l.left?d*l.left*(cl-l.px):0),0)-fees-fund,L.reduce((a,l)=>a+l.left*l.px,0),filled]);const wait=at+ms<end;if(!wait&&L.every(l=>l.at==null))return{exitAt:be,filled:0,reason:'MISS',net:0,timeline:null};
+  if(!wait&&L.every(l=>l.at==null||l.done)){exitAt=be;break}if(j===rows.length-1){for(const l of L)if(l.left)sell(l,l.left,cl,false);exitAt=be;last='TRUNCATED'}}
+ return{entryAt,entryPx:0,addAt:null,fullAt:null,runnerAt:null,exitAt,reason:last,lev:1,filled,held:1,net:cash-fees-fund,fees,funding:fund,impact:imp,turnover:to,timeline:tl,gaps:0,ambiguous:0}}
+function mixed(S,env={}){const last=new Map(),E=[],side=env.side??['range'];for(const w0 of [...S].sort((a,b)=>a.entryAt-b.entryAt)){const r=w0.btc?.trend;let w=null;if(env.only!=='side'&&r==='up'&&w0.d>0&&w0.score>=75&&w0.x?.trend==='range')w={...w0,mode:'up'};
+  if(env.only!=='up'&&side.includes(r)&&(w0.d>0?w0.score>=70:w0.score>=75)){const k=last.get(w0.symbol);if(k==null||w0.entryAt-k>=60*MIN){last.set(w0.symbol,w0.entryAt);w={...w0,mode:'side'}}}if(!w||w.bars[0]?.[0]!==w.entryAt)continue;E.push({w,t:w.entryAt,i:0,rows:w.bars,ms:BAR})}
+ E.sort(eventOrder);const B=createBook({...UP,adding:2,maxOpen:3},{...env,execution:(e,p,v)=>e.w.mode==='side'?pair(e,v):trade(e,p,v)});for(const e of E)B.feed(e);return B.finish()}
+const f=v=>(v>=0?'+':'')+(K*v).toFixed(0),YS=['2021','2022','2023','2024','2025','2026','26-12월'],sum=a=>a.reduce((x,t)=>x+t.net,0),mean=a=>a.reduce((x,y)=>x+y,0)/(a.length||1),ANY=['up','down','range'];
+const show=(n,r)=>{const T=r.trades;console.log(n.padEnd(30),YS.map(y=>{const q=T.filter(t=>t.year===y);return `${y} ${f(sum(q))}(${q.length}건${q.length?' '+Math.round(100*q.filter(t=>t.net>0).length/q.length)+'%':''})`}).join(' | '),'| 합',f(r.summary.net),T.length+'건 낙폭',f(r.summary.draw),'최악',f(r.summary.worst))};
+const BN=JSON.parse(fs.readFileSync(DIR+'/bn.json','utf8')),has=w=>BN[w.symbol+w.entryAt]===1,BAD={costs:{tradeThrough:10,extra:10}},ONE={off:[6],hold:[2]},G={'모두':all,'있음':all.filter(has),'없음':all.filter(w=>!has(w))};
+const go=(S,side=['range'],env={})=>mixed(S,{only:'side',side,...env}),yrs=S=>YS.map(y=>{const q=S.filter(w=>w.year===y);return y+' '+(100*q.filter(has).length/(q.length||1)).toFixed(0)+'%'}).join(', ');console.log('== 신호 가운데 있음',yrs(all),'| BTC 횡보만',yrs(all.filter(w=>w.btc?.trend==='range')));console.log('== (만 원, 원금 900만 고정)');
+const IN=all.filter(has),run=(S,env={})=>mixed(S,env),late=S=>S.map(w=>w.bars.length>1?{...w,bars:w.bars.slice(1),entryAt:w.bars[1][0],signal0:w.entryAt}:w);
+show('== 자료 있는 코인, 전환형 (판정)',run(IN));show('==   체결 나쁘게',run(IN,BAD));show('==   고를 때 안 쓴 자료만',run(IN.filter(w=>fresh.includes(w))));show('==   5분 늦게',run(late(IN)));show('==   횡보 부분 첫 5분 체결 빼고',run(IN,{skipFirst:true}));show('==   횡보 부분',run(IN,{only:'side'}));show('==   상승 부분',run(IN,{only:'up'}));show('==   상승 부분 나쁘게',run(IN,{only:'up',...BAD}));show('==   상승 부분 5분 늦게',run(late(IN),{only:'up'}));show('==   상승 부분 안 쓴 자료',run(IN.filter(w=>fresh.includes(w)),{only:'up'}));show('== 모든 코인, 전환형',run(all));show('==   모든 코인 5분 늦게',run(late(all)));
+function six(nm,S){const go=run,r=go(S),T=r.trades,y=YS.slice(0,6).map(k=>sum(T.filter(t=>t.year===k))),D={};for(const t of T){const k=Math.floor((t.exitAt+324e5)/864e5);D[k]=(D[k]||0)+t.net}const best=Object.values(D).sort((a,b)=>b-a).slice(0,5).reduce((a,b)=>a+b,0);let sd=1;const rnd=()=>{sd=(sd*1664525+1013904223)%4294967296;return sd/4294967296},B=new Map();for(const t of T){const k=Math.floor(t.signalAt/(28*864e5));B.set(k,(B.get(k)||0)+t.net)}
+ const k0=Math.floor(Date.UTC(2021,1,1)/(28*864e5)),k1=Math.floor(Date.UTC(2026,11,26)/(28*864e5)),V=[];for(let k=k0;k<=k1;k++)V.push(B.get(k)||0);const Z=[];for(let i=0;i<5000;i++){let s=0;for(let k=0;k<V.length;k++)s+=V[Math.floor(rnd()*V.length)];Z.push(s)}const up=Z.filter(s=>s>0).length/Z.length,g=r.summary.net/5.9,fr=go(S.filter(w=>fresh.includes(w))).summary.net,bad=go(S,BAD).summary.net,ok=[y.filter(v=>v>0).length>=5,fr>0,bad>0,up>=.95,r.summary.net-best>0,g>=-r.summary.draw];
+ const m=mean(T.map(t=>t.net)),s=Math.sqrt(mean(T.map(t=>(t.net-m)**2)));console.log('판정',nm,ok.map((v,i)=>`(${i+1}) ${v?'통과':'탈락'}`).join(' '),`| 이익인 해 ${y.filter(v=>v>0).length}/6 안 쓴 자료 ${f(fr)} 나쁘게 ${f(bad)} 다시 뽑아 이익 ${(100*up).toFixed(1)}% 5일 빼고 ${f(r.summary.net-best)} 한 해 ${f(g)} 낙폭 ${f(r.summary.draw)} | 우연과 가리는 데 ${m>0?Math.ceil((2*s/m)**2):'-'}건, 한 달 ${(T.length/70.8).toFixed(1)}건`);
+ const M={};for(const t of T){const k=kst(t.exitAt).slice(2,7);M[k]=(M[k]||0)+K*t.net}const q=Object.values(M);console.log('==  ',nm,`이익인 달 ${q.filter(x=>x>0).length}/${q.length} 가장 나쁜 달 ${Math.min(...q).toFixed(0)} 가장 나쁜 거래`,T.slice().sort((a,b)=>a.net-b.net).slice(0,6).map(t=>kst(t.signalAt).slice(0,10)+' '+t.symbol+' '+t.direction+' '+f(t.net)).join(', '))}
+six('자료 있는 코인 (판정)',IN);six('모든 코인',all);

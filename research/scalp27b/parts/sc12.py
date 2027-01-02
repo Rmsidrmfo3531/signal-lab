@@ -27,4 +27,4 @@ for w in W:
     if abs(int(u[p])-e)>288:continue
     n+=1;v=out[w['symbol']+str(w['entryAt'])];a+=v==g[i[p]];q[v]+=v!=g[i[p]]
 print(f'== 표시 {len(out)}개, 있음 {100*np.mean(list(out.values())):.1f}% | 점수 연구의 표시와 견줄 수 있는 {n}개 가운데 같은 것 {100*a/max(n,1):.1f}% (여기만 없음 {q[0]}, 여기만 있음 {q[1]})',flush=True)
-subprocess.run(['node','--max-old-space-size=12000',H+'/deep/bnsplit.mjs',D+'/signals'],check=True)
+subprocess.run(['node','--max-old-space-size=12000',H+'/deep/'+os.environ.get('BNS','bnsplit')+'.mjs',D+'/signals'],check=True)
