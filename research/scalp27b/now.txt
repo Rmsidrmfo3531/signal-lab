@@ -1,2 +1,0 @@
-new sc25 A full
-new sc25 A name
